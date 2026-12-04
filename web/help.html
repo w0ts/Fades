@@ -1,0 +1,102 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fades · Help</title>
+<meta name="description" content="Questions about Fades, where it keeps its files, the formats it reads and writes, and how to report a problem.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='s' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0.45' stop-color='%232b8cf5'/%3E%3Cstop offset='1' stop-color='%232b8cf5' stop-opacity='0'/%3E%3C/linearGradient%3E%3ClinearGradient id='m' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0.3' stop-color='%232b8cf5'/%3E%3Cstop offset='1' stop-color='%232b8cf5' stop-opacity='0.25'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Crect x='8' y='6' width='17' height='5' rx='1' fill='%232b8cf5'/%3E%3Crect x='8' y='12.5' width='5' height='14' fill='url%28%23s%29'/%3E%3Crect x='14.5' y='12.5' width='8' height='4.5' fill='url%28%23m%29'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
+<link rel="stylesheet" href="fades.css">
+<!--w0ts:switcher-->
+</head>
+<body>
+<main>
+  <!--w0ts:header-->
+
+  <section>
+    <h2>Questions</h2>
+    <ul class="toc"><li><a href="#files">Files and folders</a></li><li><a href="#formats">Formats</a></li><li><a href="#problems">Something went wrong</a></li><li><a href="#earlier-name">The earlier name</a></li></ul>
+    <dl class="terms">
+      <dt>What does it cost?</dt>
+      <dd>Nothing. Fades is free software under the GPL-3.0 or later: free to use, to read and to change.</dd>
+      <dt>Which systems does it run on?</dt>
+      <dd>macOS 12 or later (generating stems needs macOS 13.4), 64-bit Windows and Linux. Sound goes out through CoreAudio, WASAPI or ALSA. The files and steps for each: <a href="install.html">Install</a>.</dd>
+      <dt>Do stems need a graphics card or a connection?</dt>
+      <dd>No graphics card. The separation model downloads the first time stems are made; after that it works offline, and each result is saved for the next time.</dd>
+      <dt>Can I bring my library from other DJ software?</dt>
+      <dd>Yes. Fades imports collections, history and keyboard and controller mappings from other DJ software, and browses the libraries of several other DJ apps. It only reads them: it never saves into another DJ app's data folder.</dd>
+      <dt>Which controllers work?</dt>
+      <dd>Fifteen controllers have built-in drivers, 36 more have MIDI profiles, and any MIDI device can be mapped with MIDI learn: <a href="controllers.html">Controllers</a>.</dd>
+      <dt>Does Fades send anything about me?</dt>
+      <dd>No usage statistics, ever. It goes online only to look for a newer release at start, to download a model when one is needed, and to ask online release databases about your tracks' tags when you tell it to (with your own key). Reports of problems open in your browser, and nothing is sent until you send them.</dd>
+    </dl>
+  </section>
+
+  <section id="files">
+    <h2>Files and folders</h2>
+    <p><b>Data folder</b>: <code>~/Library/Application Support/Fades</code> on macOS, <code>%APPDATA%\Fades</code> on Windows, <code>~/.local/share/Fades</code> on Linux.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Path</th><th>Contents</th></tr></thead>
+      <tbody>
+        <tr><td><code>settings.json</code></td><td>Preferences and the session state (decks, mixer, effect units)</td></tr>
+        <tr><td><code>ui-state.ron</code></td><td>Window size and panel state</td></tr>
+        <tr><td><code>mappings.json</code></td><td>Controller and keyboard mappings</td></tr>
+        <tr><td><code>library.sqlite</code></td><td>The library: tracks, analysis, cues, playlists, history and sample sets</td></tr>
+        <tr><td><code>Kits/&lt;kit&gt;/</code></td><td>Drum machine kits: a <code>kit.json</code> and the kit's sounds</td></tr>
+        <tr><td><code>Covers/</code></td><td>Imported cover art</td></tr>
+        <tr><td><code>models/</code></td><td>The stem separation model, downloaded on first use (on macOS also its copy compiled for the graphics processor)</td></tr>
+        <tr><td><code>Backup/</code></td><td>Library backups, and copies made before settings are rewritten</td></tr>
+        <tr><td><code>Logs/Fades.log</code></td><td>The session log</td></tr>
+        <tr><td><code>Crashlogs/last-crash.txt</code></td><td>The report of the last unclean exit</td></tr>
+      </tbody>
+    </table></div>
+    <p><b>Music folder</b>: <code>~/Music/Fades/</code>. Each of its folders can be moved in Preferences.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Folder</th><th>Contents</th></tr></thead>
+      <tbody>
+        <tr><td><code>Stems/</code></td><td>Generated stems (<code>.fstem</code>, Opus audio)</td></tr>
+        <tr><td><code>Samples/</code></td><td>Captured samples and loops</td></tr>
+        <tr><td><code>Sample Sets/</code></td><td>Exported sample sets, one folder with a <code>set.json</code> each</td></tr>
+        <tr><td><code>Recordings/</code></td><td>Mix recordings (WAV)</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="formats">
+    <h2>Formats</h2>
+    <p>Everything Fades saves is in its own open formats:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>File</th><th>Contents</th></tr></thead>
+      <tbody>
+        <tr><td><code>.fades</code></td><td>A collection, playlist or history</td></tr>
+        <tr><td><code>.fmap</code></td><td>A controller mapping</td></tr>
+        <tr><td><code>.fctl</code></td><td>A controller's settings with its mapping</td></tr>
+        <tr><td><code>.fkit</code></td><td>A drum machine kit with its sounds</td></tr>
+        <tr><td><code>.fstem</code></td><td>The four stems of a track</td></tr>
+        <tr><td><code>set.json</code></td><td>A sample set, inside its folder</td></tr>
+        <tr><td><code>.m3u</code>, <code>.m3u8</code></td><td>Standard playlists</td></tr>
+        <tr><td><code>.wav</code></td><td>Mix recordings</td></tr>
+      </tbody>
+    </table></div>
+    <p>It reads, and never writes: audio in MP3, AAC/M4A, ALAC, FLAC, WAV, AIFF, Ogg Vorbis and <code>.stem.mp4</code>; and, to import them, the collections, history, analysis caches and keyboard and controller mappings of other DJ software, and the libraries of several other DJ apps.</p>
+  </section>
+
+  <section id="problems">
+    <h2>Something went wrong</h2>
+    <ul>
+      <li><b>Report a Problem…</b> in the app opens a new report on GitHub in your browser, with the session's log; you see it all before you send it.</li>
+      <li>After a crash, Fades offers the same at the next start, with the error, or shows you the log file.</li>
+      <li>Or open an issue yourself: <a href="https://github.com/w0ts/Fades/issues">github.com/w0ts/Fades/issues</a>. Testers with a controller are especially welcome.</li>
+    </ul>
+  </section>
+
+  <section id="earlier-name">
+    <h2>The earlier name</h2>
+    <p>Fades was called Backspn before. The first time Fades starts and finds no <code>Fades</code> data folder but a <code>Backspn</code> one beside it, it copies that folder whole, once, and leaves the earlier one as it was (the log says so). Music folders chosen before stay in use, and files saved under the earlier name (<code>.backspn</code>, <code>.bsmap</code>, <code>.bsctl</code>, <code>.bskit</code>, <code>.bstem</code>) still open.</p>
+  </section>
+
+</main>
+</body>
+</html>

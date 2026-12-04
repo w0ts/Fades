@@ -1,0 +1,87 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fades · About</title>
+<meta name="description" content="Fades: a free and open DJ app for macOS, Windows and Linux. Sync and keylock, stems split on your own computer, 74 effects on the beat, sample decks and support for MIDI and HID controllers. Written in Rust, GPL-3.0.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='s' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0.45' stop-color='%232b8cf5'/%3E%3Cstop offset='1' stop-color='%232b8cf5' stop-opacity='0'/%3E%3C/linearGradient%3E%3ClinearGradient id='m' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0.3' stop-color='%232b8cf5'/%3E%3Cstop offset='1' stop-color='%232b8cf5' stop-opacity='0.25'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Crect x='8' y='6' width='17' height='5' rx='1' fill='%232b8cf5'/%3E%3Crect x='8' y='12.5' width='5' height='14' fill='url%28%23s%29'/%3E%3Crect x='14.5' y='12.5' width='8' height='4.5' fill='url%28%23m%29'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
+<link rel="stylesheet" href="fades.css">
+<!--w0ts:switcher-->
+</head>
+<body>
+<main>
+  <!--w0ts:header-->
+
+  <section>
+    <h2>A free and open DJ app</h2>
+    <p>Fades is a DJ app for macOS, Windows and Linux. Mix on two or four decks with sync and keylock, split any track into stems on your own computer, play effects on the beat and bring the controller you already have. It is written in Rust and released under the GPL-3.0: free to use, to read and to change. It sends no usage statistics.</p>
+    <img class="shot" src="img/screenshot.png" alt="Fades with two tracks loaded: the effect units on top, the two decks either side of the mixer, and the library below ranked as suggestions for the next track" width="1500" height="784">
+  </section>
+
+  <section>
+    <h2>Download</h2>
+    <div class="buttons"><a class="button" href="https://github.com/w0ts/Fades/releases">Releases on GitHub</a><a class="button quiet" href="install.html">How to install</a><a class="button quiet" href="https://github.com/w0ts/Fades#building">Build it from source</a></div>
+    <p>The first builds for macOS, Windows and Linux are coming soon on the releases page. Until then, Fades builds from source with stable Rust. The <a href="install.html">Install</a> page has the steps for each system.</p>
+  </section>
+
+  <section>
+    <h2>Features</h2>
+    <p>Each one in more depth, with pictures: <a href="features.html">Features</a>. The controllers it supports: <a href="controllers.html">Controllers</a>.</p>
+    <div class="grid cards">
+      <div class="card">
+        <h3>Decks</h3>
+        <p>Two or four decks locked to one master clock, half and double time included. Keylock holds the pitch while the tempo moves, in a light or a fine quality. Eight hotcues per deck, loops and beat jumps from 1/32 to 64 beats, slip and reverse.</p>
+      </div>
+      <div class="card">
+        <h3>Stems, live</h3>
+        <p>Drums, bass, other and vocals, split on your own computer: no graphics card and, once the model is downloaded, no connection needed. Separation starts as soon as a track loads and stays ahead of the playhead. Each stem has its own volume, filter and effect send, and the result is kept for the next load.</p>
+      </div>
+      <div class="card">
+        <h3>Mixer</h3>
+        <p>Four channels with an isolator EQ, a filter (standard or resonant), a crossfader, headphone cue on a second output and a limiter on the master.</p>
+      </div>
+      <div class="card">
+        <h3>74 effects on the beat</h3>
+        <p>Delays, echoes, reverbs, filters, flangers and phasers, gates, rolls, stutters, brakes and one-knob macros, timed to their deck's beat. Two or four effect units, each with three effects or one in depth, as an insert, after the fader or as a send.</p>
+      </div>
+      <div class="card">
+        <h3>Drum machine</h3>
+        <p>Any effect unit turns into a step sequencer in time with the mix. Three kits come with the app, their sounds synthesized by Fades itself. Make your own kits from your samples, with eight patterns each and steps down to 1/16 of a beat, and share them as one file.</p>
+      </div>
+      <div class="card">
+        <h3>Sample decks and loops</h3>
+        <p>Any deck becomes a sample deck of four slots to fire loops and one-shots on the beat. The loop recorder catches 4 to 32 beats from the master, the cue or an input, with overdubs and undo; a loop playing on a deck can be saved as a sample too.</p>
+      </div>
+      <div class="card">
+        <h3>Library</h3>
+        <p>Every track is analysed for tempo, beatgrid, key and loudness. Search with filters, playlists, smart playlists that can follow the playing deck, ratings and history. Empty genre, style, label and year fields can be filled from online release databases. Collections and mappings from other DJ software import; everything Fades saves is in its own open formats.</p>
+      </div>
+      <div class="card">
+        <h3>What to play next</h3>
+        <p>The collection ranked against the playing track on tempo, harmonic key, genre, label, energy, mood and, with the optional similarity model, how alike the tracks sound. Weigh each one as you like. An automatic mode blends into the next track, and can keep the mix going on its own.</p>
+      </div>
+      <div class="card">
+        <h3>Drops and breaks</h3>
+        <p>The analysis finds where each drop and break begins and marks it on the deck. Jump to a marker, or set hotcues on them in one go without touching the cues you placed yourself.</p>
+      </div>
+      <div class="card">
+        <h3>Controllers</h3>
+        <p>Built-in drivers for HID and USB controllers, screens included, which Fades draws itself. Ready profiles for many MIDI controllers, and MIDI learn and keyboard mappings for everything else.</p>
+      </div>
+      <div class="card">
+        <h3>Recording and sync</h3>
+        <p>Record the whole mix to WAV. Share tempo and phase with other music apps and devices on your network, and send MIDI clock to drum machines and synths.</p>
+      </div>
+      <div class="card">
+        <h3>Your layout</h3>
+        <p>Each deck from micro to advanced, or all waveforms in parallel lanes. Save layouts and switch from the top bar, and switch off the parts you never use so they leave the screen.</p>
+      </div>
+    </div>
+  </section>
+
+</main>
+</body>
+</html>

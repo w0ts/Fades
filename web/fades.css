@@ -1,0 +1,19 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Fades' own touches on top of the shared w0ts style (common.css), for every page of the site. */
+
+/* --on is black: dark text on #2b8cf5 (the button, the title bar) reads at 6.2:1, the usual #171716 at 5.3 */
+:root { --accent: #2b8cf5; --accent-text-l: #1b62c0; --accent-text-d: #3a96ff; --on: #000; }
+
+.shot { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r-ctl); }
+.grid.cards .card { margin-bottom: 0; }
+.grid.cards .card h3 { margin-top: 0; }
+.grid.cards .card p { margin-bottom: 0; }
+
+/* a picture with its caption; .half caps it at about half the page */
+figure.pic { margin: var(--sp-3) 0; }
+figure.pic img { border: 1px solid var(--line); }
+figure.pic.half img { max-width: min(100%, 560px); }
+figure.pic figcaption { margin-top: 6px; font-size: 13px; color: var(--dim); max-width: 820px; }
+
+/* the "on this page" links under a page's first heading */
+.toc { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; }

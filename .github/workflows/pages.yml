@@ -1,11 +1,12 @@
-name: pages
+# Publish web/ (laid out from site.json by the shared w0ts site builder: w0ts/w0ts.github.io,
+# builder/w0ts_site.py from its main, which also fills in the w0ts header) to GitHub Pages:
+# https://w0ts.github.io/Fades/
+name: Pages
 
 on:
   push:
     branches: [main]
-    paths:
-      - "site/**"
-      - ".github/workflows/pages.yml"
+    paths: ['web/**', 'docs/screenshot.png', 'docs/images/**', 'site.json', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -18,33 +19,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: site
-    steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: site/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site/dist
-
   deploy:
-    needs: build
-    runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: w0ts/w0ts.github.io
+          ref: main
+          path: .w0ts-site
+      - name: the site
+        run: python3 .w0ts-site/builder/w0ts_site.py build . _site
+      - uses: actions/configure-pages@v6
+        with:
+          enablement: true
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

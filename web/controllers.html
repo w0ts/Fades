@@ -1,0 +1,85 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fades · Controllers</title>
+<meta name="description" content="The controllers Fades supports: built-in drivers with screens, ready MIDI profiles, MIDI learn and keyboard mappings, and the setup each system needs.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='s' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0.45' stop-color='%232b8cf5'/%3E%3Cstop offset='1' stop-color='%232b8cf5' stop-opacity='0'/%3E%3C/linearGradient%3E%3ClinearGradient id='m' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0.3' stop-color='%232b8cf5'/%3E%3Cstop offset='1' stop-color='%232b8cf5' stop-opacity='0.25'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Crect x='8' y='6' width='17' height='5' rx='1' fill='%232b8cf5'/%3E%3Crect x='8' y='12.5' width='5' height='14' fill='url%28%23s%29'/%3E%3Crect x='14.5' y='12.5' width='8' height='4.5' fill='url%28%23m%29'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
+<link rel="stylesheet" href="fades.css">
+<!--w0ts:switcher-->
+</head>
+<body>
+<main>
+  <!--w0ts:header-->
+
+  <section>
+    <h2>Controllers</h2>
+    <p>Fades has built-in drivers for HID and USB controllers, screens included, ready profiles for many MIDI controllers, and MIDI learn and keyboard mappings for everything else. Plug the controller in and pick it in <b>Preferences ▸ Controller Manager</b>.</p>
+    <ul class="toc"><li><a href="#supported">Supported controllers</a></li><li><a href="#screens">Screens</a></li><li><a href="#mapping">Your own mapping</a></li><li><a href="#macos">macOS</a></li><li><a href="#windows">Windows</a></li><li><a href="#linux">Linux</a></li></ul>
+  </section>
+
+  <section id="supported">
+    <h2>Supported controllers</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Kind</th><th>Brand</th><th>Models</th></tr></thead>
+      <tbody>
+        <tr><td>Built-in drivers (HID and USB)</td><td>Native Instruments</td><td>Kontrol S4 MK3*, S4 MK2, S4 MK1, S8, S5, D2, S2 MK3, S2 MK2, S3, MX2, X1 MK2, X1 MK3, F1, Z1, Z2</td></tr>
+        <tr><td rowspan="6">MIDI profiles</td><td>AlphaTheta</td><td>DDJ-FLX2, DDJ-FLX4, DDJ-GRV6</td></tr>
+        <tr><td>Pioneer DJ</td><td>DDJ-200, DDJ-400, DDJ-800, DDJ-1000, DDJ-ERGO, DDJ-FLX6, DDJ-RB, DDJ-REV5, DDJ-RR, DDJ-RX, DDJ-RZ, DDJ-RZX, DDJ-SB, DDJ-SB2, DDJ-SP1, DDJ-SR, DDJ-SX, DDJ-SX2, DDJ-SZ, DDJ-WeGO, DDJ-WeGO2, DDJ-WeGO3, DDJ-WeGO4, DDJ-XP1, DDJ-XP2</td></tr>
+        <tr><td>Denon DJ</td><td>MC7000</td></tr>
+        <tr><td>Hercules</td><td>DJControl Inpulse 200, 300, 500</td></tr>
+        <tr><td>Numark</td><td>Mixtrack Pro FX, Mixtrack Platinum FX</td></tr>
+        <tr><td>Reloop</td><td>Buddy, Ready</td></tr>
+        <tr><td>Anything else</td><td></td><td>MIDI learn and keyboard mappings</td></tr>
+      </tbody>
+    </table></div>
+    <p>* Only the Kontrol S4 MK3 is tested on the real hardware so far. The others should work, but have not been tried on the device yet and may have bugs; the app says so next to them. If you own one, please <a href="https://github.com/w0ts/Fades/issues">report</a> what works and what does not (<b>Report a Problem…</b> in the app opens the report for you). Controller names are trademarks of their owners and are used here only to identify the hardware.</p>
+  </section>
+
+  <section id="screens">
+    <h2>Screens</h2>
+    <p>The built-in drivers draw the controller's screens themselves. On the 320 × 240 screens of the S4 MK3, pick Standard, Classic, Waveform or Big Numbers, or one of the booth layouts: Phrase (beat, bar and phrase, bars to the next cue and to the end), Mix (both decks stacked with tempo, phase and key against each other), Cues (every hotcue and the bars until it) and Stems. The 480 × 272 screens of the S8 and D2 add Wide Deck, Wide Waveform and Wide Mix, which also name what the faders, knobs and buttons under the screen are doing.</p>
+    <figure class="pic"><img src="img/s4-screens.webp" alt="The four screen layouts for the S4 MK3: Standard, Classic, Waveform and Big Numbers" width="1456" height="380" loading="lazy"><figcaption>Four of the S4 MK3's screen layouts: Standard, Classic, Waveform and Big Numbers.</figcaption></figure>
+  </section>
+
+  <section id="mapping">
+    <h2>Your own mapping</h2>
+    <p>For a controller without a profile, or to change one: in <b>Preferences ▸ Controller Manager</b>, pick what a control should do, press <b>Learn</b> and move the control. The computer keyboard has a mapping table of its own, edited the same way. Mapping files from other DJ software can be imported. <b>Export…</b> saves a controller's settings with its mapping as one <code>.fctl</code> file, to back it up or share it; <code>.fctl</code> and <code>.fmap</code> files import back.</p>
+  </section>
+
+  <section id="macos">
+    <h2>macOS</h2>
+    <p><b>S4 MK3 screens</b>: the manufacturer's background services (<code>NIHardwareAgent</code> and <code>NTKDaemon</code>) hold the screens, so Fades cannot draw on them while they run. Stop them before opening Fades: open Activity Monitor, search for <code>NIHardwareAgent</code>, select it and press the ✕ button (Force Quit), then the same for <code>NTKDaemon</code>. Or, in Terminal: <code>killall NIHardwareAgent NTKDaemon</code>. They start again with the manufacturer's apps or after a restart, so repeat this if the screens stay blank.</p>
+    <p><b>S4 MK1</b>: it talks raw USB, not HID, so Fades reaches it only while no other driver holds it: quit <code>NIHardwareAgent</code> as above. Untested.</p>
+  </section>
+
+  <section id="windows">
+    <h2>Windows</h2>
+    <p>Buttons, lights and audio work without anything extra. <b>S4 MK3 screens</b>: stop the manufacturer's services first, as on macOS: open Task Manager (Ctrl+Shift+Esc), go to the Details tab, right-click <code>NIHardwareAgent.exe</code> and choose End task, then the same for <code>NTKDaemon.exe</code>.</p>
+    <p>The screens (S4 MK3, S8, S5, D2) use raw USB, so their USB interface needs the WinUSB driver that comes with Windows instead of the manufacturer's one, which Windows may install on its own. When that is the case, the controller's page in Preferences shows <b>Enable screens</b>: press it, accept the administrator prompt, and the screens light up a few seconds later. It changes only the screens' interface (audio, buttons and lights keep their drivers). The manufacturer's software can no longer use those screens until you undo it in Device Manager: on the screens' interface, Driver ▸ Roll Back Driver, or Uninstall device and plug the controller in again. The button runs <a href="https://github.com/w0ts/Fades/blob/main/crates/control/src/screen_driver.ps1"><code>screen_driver.ps1</code></a>.</p>
+    <details>
+      <summary>The same by hand</summary>
+      <p>In Device Manager, open the screens' interface (the S4 MK3's is interface 4, <code>USB\VID_17CC&amp;PID_1720&amp;MI_04</code>), choose Update driver ▸ Browse my computer ▸ Let me pick, clear <i>Show compatible hardware</i> and pick <i>WinUsb Device</i>. Then, in an administrator PowerShell, register the interface and restart it (replace the instance ID with the one Device Manager shows under Details ▸ Device instance path):</p>
+      <pre><code>$id = 'USB\VID_17CC&amp;PID_1720&amp;MI_04\&lt;instance&gt;'
+New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Enum\$id\Device Parameters" `
+  -Name DeviceInterfaceGUIDs -PropertyType MultiString `
+  -Value @('{9C236364-BB55-4FBB-A44E-6B19DB09F530}') -Force
+pnputil /restart-device "$id"</code></pre>
+    </details>
+    <p><b>S4 MK1</b>: besides quitting <code>NIHardwareAgent</code>, it needs the WinUSB driver on its control interface. Untested.</p>
+  </section>
+
+  <section id="linux">
+    <h2>Linux</h2>
+    <p>The manufacturer ships no services for Linux, so there is nothing to stop. To reach HID controllers and the controller screens without <code>sudo</code>, Fades needs its udev rules. The <code>.deb</code> package installs them; with the AppImage or a build from source, install <a href="https://github.com/w0ts/Fades/blob/main/packaging/linux/99-fades.rules"><code>99-fades.rules</code></a> yourself and plug the controller in again:</p>
+    <pre><code>sudo cp 99-fades.rules /etc/udev/rules.d/
+sudo udevadm control --reload &amp;&amp; sudo udevadm trigger</code></pre>
+    <p><b>S4 MK1</b>: Fades takes its control interface from the kernel driver while it runs. Untested.</p>
+  </section>
+
+</main>
+</body>
+</html>
