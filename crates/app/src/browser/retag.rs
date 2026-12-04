@@ -1,0 +1,637 @@
+//! The browser's side of retagging: lookups on the selection or the whole
+//! collection, the tracks waiting for one, and keeping each answer as it comes,
+//! so a run that stops loses nothing. The Tagging page draws it all
+//! (`retag_page`).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use eframe::egui;
+use fades_library::retag::client::{DiscogsClient, Transport};
+use fades_library::retag::credits::known_artists;
+use fades_library::retag::limiter::{Clock, SystemClock};
+use fades_library::retag::release::Query;
+use fades_library::retag::run::{Event, Outcome, Setup};
+use fades_library::retag::store::{self, Answer, Stored, Tried};
+
+use super::Browser;
+use crate::activity::Level;
+use crate::i18n::tr;
+use crate::retag::RetagSettings;
+use crate::retag::fill::TrackFill;
+use crate::retag::http::{Http, user_agent};
+use crate::retag::jobs::Job;
+use crate::retag::secrets::{DISCOGS_TOKEN, Secrets};
+
+/// What a single track's lookup found, for its own little window.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Report {
+    pub title: &'static str,
+    pub body: String,
+    /// Not sure which release: offer the review.
+    pub review: bool,
+}
+
+/// The retagging state of the browser.
+pub(crate) struct Retag {
+    pub settings: RetagSettings,
+    pub secrets: Secrets,
+    pub transport: Arc<dyn Transport>,
+    pub clock: Arc<dyn Clock>,
+    pub(super) job: Option<Job>,
+    /// The tracks of the running lookup not answered yet.
+    pub(super) running: Vec<i64>,
+    /// Tracks asked for while a lookup runs: the next run takes them.
+    pub(super) queued: Vec<(i64, Query)>,
+    /// The Tagging page shows in place of the track list.
+    pub(super) page: bool,
+    /// Preferences ▸ Tagging was asked for from the page.
+    prefs_asked: bool,
+    pub(super) again: bool,
+    /// The line under the buttons: the run's progress, or the summary.
+    pub(super) status: String,
+    /// How fast the running lookup may ask.
+    pub(super) rate: String,
+    counts: Option<Counts>,
+    pub(super) report: Option<Report>,
+    pub(super) review: Option<super::retag_review::Review>,
+    pub(super) fill: Option<Vec<TrackFill>>,
+}
+
+/// The stored answers, counted for the page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Counts {
+    /// What the answers are, in a line.
+    pub line: String,
+    /// Tracks waiting for a review.
+    pub review: usize,
+    /// Tracks with an artist and a title that Discogs has not answered yet.
+    pub unanswered: usize,
+}
+
+impl Default for Retag {
+    fn default() -> Self {
+        Self {
+            settings: RetagSettings::default(),
+            secrets: Secrets::beside_settings(),
+            transport: Arc::new(Http::default()),
+            clock: Arc::new(SystemClock::default()),
+            job: None,
+            running: Vec::new(),
+            queued: Vec::new(),
+            page: false,
+            prefs_asked: false,
+            again: false,
+            status: String::new(),
+            rate: String::new(),
+            counts: None,
+            report: None,
+            review: None,
+            fill: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Retag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Retag")
+            .field("running", &self.job.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A menu entry of the track list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Menu {
+    LookUp,
+    Fill,
+    Page,
+}
+
+/// Where the menu leaves its choice for the browser to pick up.
+fn menu_choice() -> egui::Id {
+    egui::Id::unique("retag-menu-choice")
+}
+
+/// What a Tagging entry of the track list does, in full.
+pub(super) fn hint(menu: Menu) -> &'static str {
+    match menu {
+        Menu::LookUp => {
+            "Look Up on Discogs: ask Discogs (and Spotify, when its key is set) about these tracks again"
+        }
+        Menu::Fill => {
+            "Fill the empty fields of these tracks from what the lookups found. Shows what will change first"
+        }
+        Menu::Page => "The Tagging page: lookups of the whole collection, the review and the fill",
+    }
+}
+
+/// A Tagging entry of the track list was picked: the choice is acted on
+/// later in the frame.
+pub(super) fn choose(ctx: &egui::Context, menu: Menu) {
+    ctx.data_mut(|d| d.insert_temp(menu_choice(), menu));
+}
+
+/// The summary of the stored answers.
+pub(super) fn summary(counts: &HashMap<Answer, usize>, review: usize) -> String {
+    let parts: Vec<String> = [
+        (Answer::Matched, "matched"),
+        (Answer::Review, "to review"),
+        (Answer::Spotify, "found on Spotify"),
+        (Answer::NotFound, "not on Discogs"),
+        (Answer::Skipped, "skipped"),
+        (Answer::Error, "failed (retried next time)"),
+    ]
+    .into_iter()
+    .filter_map(|(answer, label)| {
+        let n = if answer == Answer::Review {
+            review
+        } else {
+            counts.get(&answer).copied().unwrap_or(0)
+        };
+        (n > 0).then(|| format!("{n} {}", tr(label)))
+    })
+    .collect();
+    if parts.is_empty() {
+        tr("No track looked up yet.").to_owned()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// The Review button's words: the count says what waits.
+pub(super) fn review_label(waiting: usize) -> String {
+    match waiting {
+        0 => tr("No matches to review").to_owned(),
+        1 => tr("Review 1 match").to_owned(),
+        n => format!("{} {n} {}", tr("Review"), tr("matches")),
+    }
+}
+
+/// The queue once `add` joins it: a track the running lookup or the queue
+/// holds already is not asked twice.
+pub(super) fn enqueue(
+    queued: &[(i64, Query)],
+    running: &[i64],
+    add: Vec<(i64, Query)>,
+) -> Vec<(i64, Query)> {
+    add.into_iter()
+        .fold(queued.to_vec(), |mut out, (id, query)| {
+            if !running.contains(&id) && out.iter().all(|(o, _)| *o != id) {
+                out.push((id, query));
+            }
+            out
+        })
+}
+
+/// The tracks waiting for a lookup, in the order they will be asked: the
+/// running lookup's unanswered ones, then the queue.
+pub(super) fn waiting(running: &[i64], queued: &[(i64, Query)]) -> Vec<i64> {
+    running
+        .iter()
+        .copied()
+        .chain(queued.iter().map(|(id, _)| *id))
+        .collect()
+}
+
+/// What one track's answer says, for its report.
+pub(super) fn report(name: &str, stored: &Stored) -> Report {
+    let say = |title, body: String, review| Report {
+        title,
+        body: format!("{name}\n\n{body}"),
+        review,
+    };
+    match (stored.answer, &stored.found) {
+        (Answer::Matched, Some(found)) => {
+            let r = &found.record;
+            let styles = if r.styles.is_empty() { &r.genres } else { &r.styles };
+            let year = r.original_year.or(r.year).map_or_else(String::new, |y| y.to_string());
+            say(
+                "Found on Discogs",
+                format!(
+                    "{} — {} {}\n{}  {year}\n\n{}",
+                    found.details.title,
+                    r.label,
+                    r.catno,
+                    styles.join(", "),
+                    tr("Fill the tags from Tagging ▸ Fill Tags."),
+                ),
+                false,
+            )
+        }
+        (Answer::Review, _) => say(
+            "Not sure which release",
+            tr("Discogs has releases for it, but none is a sure match. Pick one now?").to_owned(),
+            true,
+        ),
+        (Answer::Spotify, _) => say(
+            "Found on Spotify",
+            tr("Discogs was not sure of a release, but Spotify knows the track: its label and release date fill the tags from Tagging ▸ Fill Tags.").to_owned(),
+            false,
+        ),
+        (Answer::NotFound, _) => say(
+            "Not on Discogs",
+            tr("Discogs has nothing for this artist and title.").to_owned(),
+            false,
+        ),
+        _ => say("Discogs lookup failed", stored.error.clone(), false),
+    }
+}
+
+impl Browser {
+    pub(super) fn retag_from_menu(&mut self, menu: Menu) {
+        match menu {
+            Menu::LookUp => {
+                let ids = self.resolve_selection();
+                self.look_up(&ids);
+            }
+            Menu::Fill => {
+                let ids: HashSet<i64> = self.resolve_selection().into_iter().collect();
+                self.open_fill(Some(&ids));
+            }
+            Menu::Page => self.open_tagging_page(),
+        }
+    }
+
+    /// Shows the Tagging page in place of the track list, with the review
+    /// open when matches wait for one.
+    pub(crate) fn open_tagging_page(&mut self) {
+        self.addon_page = None;
+        self.close_editor_page();
+        self.suggestions.open = false;
+        self.retag.page = true;
+        if self.retag.review.is_none() && self.retag.fill.is_none() {
+            self.load_review();
+        }
+    }
+
+    /// The tracks waiting for a lookup, as the page lists them.
+    pub(crate) fn retag_waiting(&self) -> Vec<i64> {
+        waiting(&self.retag.running, &self.retag.queued)
+    }
+
+    /// The page's link to Preferences ▸ Tagging was clicked.
+    pub(super) fn ask_tagging_prefs(&mut self) {
+        self.retag.prefs_asked = true;
+    }
+
+    /// Whether Preferences ▸ Tagging was asked for since the last call.
+    pub fn take_tagging_prefs(&mut self) -> bool {
+        std::mem::take(&mut self.retag.prefs_asked)
+    }
+
+    /// Look these tracks up again, even when they have an answer. While a
+    /// lookup runs they wait for it on the Tagging page.
+    pub(crate) fn look_up(&mut self, ids: &[i64]) {
+        let todo: Vec<(i64, Query)> = ids
+            .iter()
+            .filter(|&&id| id >= 0)
+            .filter_map(|&id| Some((id, store::query_of(&*self.row_or_library(id)?)?)))
+            .collect();
+        if todo.is_empty() {
+            crate::toast::info(tr("Discogs needs the tracks' artist and title."));
+            return;
+        }
+        if self.retag.job.is_some() {
+            self.retag.queued = enqueue(&self.retag.queued, &self.retag.running, todo);
+            crate::toast::info(format!(
+                "{} {} {}",
+                tr("A lookup is running: on the Tagging page,"),
+                self.retag_waiting().len(),
+                tr("tracks wait for it."),
+            ));
+            return;
+        }
+        self.start_lookup(todo, true);
+    }
+
+    /// The collection's tracks without an answer (every track with "Look up
+    /// again").
+    pub(super) fn look_up_pending(&mut self) {
+        let again = self.retag.again;
+        let spotify = self.retag.secrets.spotify_key().is_some();
+        let lookups = self.with_lib_value(|lib| lib.lookups()).unwrap_or_default();
+        let rows = spotify.then(|| {
+            self.with_lib_value(|lib| lib.spotify_rows())
+                .unwrap_or_default()
+        });
+        let todo = store::pending(&self.rows, &lookups, rows.as_ref(), again);
+        if todo.is_empty() {
+            crate::toast::info(tr(
+                "Every track with an artist and a title already has an answer from Discogs. Tick \"Look up again\" to ask anyway.",
+            ));
+            return;
+        }
+        self.start_lookup(todo, again);
+        // Only a lookup asked for one track from its menu is reported.
+        if let Some(job) = &mut self.retag.job {
+            job.single = None;
+        }
+    }
+
+    fn start_lookup(&mut self, todo: Vec<(i64, Query)>, again: bool) {
+        let token = self.retag.secrets.get(DISCOGS_TOKEN);
+        let setup = Setup {
+            exact: self.retag.settings.exact_dates,
+            region: self.retag.settings.region(),
+            spotify_key: self.retag.secrets.spotify_key(),
+            spotify_again: again,
+            user_agent: user_agent(),
+            known: known_artists(self.rows.iter().map(|r| r.artist.as_str())),
+            spotify_rows: self
+                .with_lib_value(|lib| lib.spotify_rows())
+                .unwrap_or_default(),
+            transport: Arc::clone(&self.retag.transport),
+            clock: Arc::clone(&self.retag.clock),
+            token,
+        };
+        self.retag.rate = if DiscogsClient::per_minute_for(&setup.token) > 25 {
+            tr("60 a minute (token)").to_owned()
+        } else {
+            tr("25 a minute — add a token in Preferences for 60").to_owned()
+        };
+        self.retag.status = format!(
+            "{} {} {}, {}…",
+            tr("Looking up"),
+            todo.len(),
+            tr("tracks"),
+            self.retag.rate,
+        );
+        self.activity.push(Level::Info, self.retag.status.clone());
+        self.retag.running = todo.iter().map(|(id, _)| *id).collect();
+        self.retag.job = Some(Job::start(todo, setup, self.ctx.clone()));
+    }
+
+    /// Stops the running lookup after its current track; the queue goes too.
+    pub(super) fn stop_lookup(&mut self) {
+        self.retag.queued.clear();
+        if let Some(job) = &self.retag.job {
+            job.stop();
+        }
+    }
+
+    /// Keeps what the running lookup found since the last frame.
+    pub fn collect_retag(&mut self) {
+        let Some(job) = &mut self.retag.job else {
+            return;
+        };
+        let (events, running) = job.poll();
+        let single = job.single;
+        if let Some(ctx) = &self.ctx
+            && running
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        let mut finished = !running;
+        for event in events {
+            finished |= matches!(event, Event::Finished(_));
+            self.keep(event);
+        }
+        if finished {
+            self.retag.job = None;
+            self.retag.running.clear();
+            self.retag.counts = None;
+            if let Some(id) = single
+                && let Ok(Some(stored)) = self.with_lib_value(|lib| lib.lookup_of(id))
+            {
+                self.retag.report = Some(report(&self.track_label(id), &stored));
+            }
+            let next = std::mem::take(&mut self.retag.queued);
+            if !next.is_empty() {
+                self.start_lookup(next, true);
+            }
+        }
+    }
+
+    fn keep(&mut self, event: Event) {
+        let result = match event {
+            Event::Looked(stored) => {
+                self.retag.counts = None;
+                self.retag.running.retain(|&id| id != stored.track_id);
+                self.with_lib(|lib| lib.save_lookup(&stored))
+            }
+            Event::Spotify { track_id, details } => self.with_lib(|lib| match details {
+                Some(d) => lib.save_spotify_search(track_id, &d),
+                None => lib.note_spotify_tried(track_id, Tried::NoMatch),
+            }),
+            Event::Settled(id) => self.with_lib(|lib| match lib.lookup_of(id)? {
+                Some(s) if s.answer == Answer::Review => {
+                    lib.save_lookup(&s.with_answer(Answer::Spotify))
+                }
+                _ => Ok(()),
+            }),
+            Event::Progress { done, total, what } => {
+                if !what.is_empty() {
+                    self.retag.status = format!("{done} / {total}  {what}");
+                }
+                Ok(())
+            }
+            Event::Failed(message) => {
+                self.activity.push(Level::Error, message.clone());
+                crate::toast::error(message);
+                Ok(())
+            }
+            Event::Finished(outcome) => {
+                self.finished(&outcome);
+                Ok(())
+            }
+        };
+        Self::report(result);
+    }
+
+    fn finished(&mut self, outcome: &Outcome) {
+        self.retag.status = if outcome.spotify_left > 0 {
+            format!(
+                "{} {} {}",
+                tr("Done. Spotify was asked about its share for this run;"),
+                outcome.spotify_left,
+                tr(
+                    "more track(s) wait. Press Look up again later (tomorrow is safest) to ask about them."
+                ),
+            )
+        } else {
+            String::new()
+        };
+        let line = summary(
+            &outcome.answers,
+            outcome.answers.get(&Answer::Review).copied().unwrap_or(0),
+        );
+        self.activity
+            .push(Level::Info, format!("{} {line}", tr("Discogs lookup:")));
+    }
+
+    /// The stored answers counted: their summary, how many tracks wait for
+    /// a review and how many Discogs has not answered yet.
+    pub(super) fn retag_counts(&mut self) -> Counts {
+        if let Some(cached) = &self.retag.counts {
+            return cached.clone();
+        }
+        let lookups = self.with_lib_value(|lib| lib.lookups()).unwrap_or_default();
+        let rows = self
+            .with_lib_value(|lib| lib.spotify_rows())
+            .unwrap_or_default();
+        let review = store::review_ids(&lookups, &rows).len();
+        let counted = Counts {
+            line: summary(&store::counts(&lookups), review),
+            review,
+            unanswered: store::pending(
+                &self.rows,
+                &lookups,
+                None::<&HashMap<i64, store::SpotifyRow>>,
+                false,
+            )
+            .len(),
+        };
+        self.retag.counts = Some(counted.clone());
+        counted
+    }
+
+    /// The menu's choice, the review's requests and a single track's report.
+    pub(super) fn retag_windows(&mut self, ctx: &egui::Context) {
+        if let Some(menu) = ctx.data_mut(|d| {
+            let menu = d.get_temp::<Menu>(menu_choice());
+            d.remove::<Menu>(menu_choice());
+            menu
+        }) {
+            self.retag_from_menu(menu);
+        }
+        self.review_requests();
+        self.report_window(ctx);
+    }
+
+    fn report_window(&mut self, ctx: &egui::Context) {
+        let Some(report) = self.retag.report.clone() else {
+            return;
+        };
+        let (mut ok, mut review) = (false, false);
+        egui::Window::new(tr(report.title))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(&report.body);
+                ui.horizontal(|ui| {
+                    if report.review {
+                        review = ui.button(tr("Review")).clicked();
+                        ok = ui.button(tr("Cancel")).clicked();
+                    } else {
+                        ok = ui.button("OK").clicked();
+                    }
+                });
+            });
+        if ok || review {
+            self.retag.report = None;
+        }
+        if review {
+            self.open_review();
+        }
+    }
+
+    pub(super) fn retag_changed(&mut self) {
+        self.retag.counts = None;
+    }
+}
+
+#[cfg(test)]
+impl Browser {
+    /// Lookups through `transport`, with the keys of `folder`.
+    pub(crate) fn retag_offline(
+        &mut self,
+        transport: Arc<dyn Transport>,
+        folder: std::path::PathBuf,
+    ) {
+        self.retag.transport = transport;
+        self.retag.secrets = Secrets::in_folder(folder);
+    }
+
+    pub(crate) fn retag_running(&self) -> bool {
+        self.retag.job.is_some()
+    }
+
+    pub(crate) fn retag_report(&self) -> Option<&'static str> {
+        self.retag.report.as_ref().map(|r| r.title)
+    }
+
+    pub(crate) fn tagging_page_shown(&self) -> bool {
+        self.retag.page
+    }
+
+    /// The tracks the review lists, in its order.
+    pub(crate) fn retag_review_tracks(&self) -> Option<Vec<i64>> {
+        self.retag
+            .review
+            .as_ref()
+            .map(|r| r.items.iter().map(|i| i.track_id).collect())
+    }
+
+    /// How many tracks the fill shown on the page would change.
+    pub(crate) fn retag_fill_shown(&self) -> Option<usize> {
+        self.retag.fill.as_ref().map(Vec::len)
+    }
+
+    pub(crate) fn set_text_for_tests(
+        &mut self,
+        id: i64,
+        field: fades_library::TextField,
+        value: &str,
+    ) {
+        let saved = self.with_lib(|lib| lib.set_text(id, field, value));
+        Self::report(saved);
+        self.refresh_track(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_summary_names_only_what_there_is() {
+        let counts: HashMap<Answer, usize> = [(Answer::Matched, 3), (Answer::Error, 1)].into();
+        assert_eq!(
+            summary(&counts, 2),
+            "3 matched · 2 to review · 1 failed (retried next time)"
+        );
+        assert_eq!(summary(&HashMap::new(), 0), "No track looked up yet.");
+    }
+
+    #[test]
+    fn a_track_waits_once_for_its_lookup() {
+        let q = |t: &str| Query::new("A", t);
+        let queued = vec![(3, q("c"))];
+        let next = enqueue(
+            &queued,
+            &[1, 2],
+            vec![(2, q("b")), (3, q("c")), (4, q("d"))],
+        );
+        let ids: Vec<i64> = next.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [3, 4], "2 runs already, 3 is queued already");
+        assert_eq!(queued.len(), 1, "the queue given is left as it was");
+        assert_eq!(waiting(&[1, 2], &next), [1, 2, 3, 4], "the run first");
+        assert_eq!(waiting(&[], &[]), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn the_review_button_counts_what_waits() {
+        assert_eq!(review_label(0), "No matches to review");
+        assert_eq!(review_label(1), "Review 1 match");
+        assert_eq!(review_label(4), "Review 4 matches");
+    }
+
+    #[test]
+    fn a_doubtful_answer_offers_the_review() {
+        let stored = Stored {
+            track_id: 1,
+            answer: Answer::Review,
+            confidence: None,
+            found: None,
+            candidates: Vec::new(),
+            error: String::new(),
+            looked_up_at: 0.0,
+        };
+        let r = report("A - B", &stored);
+        assert!(r.review && r.body.starts_with("A - B"));
+        let failed = report("A - B", &stored.clone().with_answer(Answer::Error));
+        assert_eq!(failed.title, "Discogs lookup failed");
+    }
+}

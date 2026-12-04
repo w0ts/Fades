@@ -2,9 +2,9 @@ use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use backspn_library::TrackRow;
 use eframe::egui::{self, RichText, Ui};
 use egui_extras::Column;
+use fades_library::TrackRow;
 use serde::{Deserialize, Serialize};
 
 use crate::key_view::KeyView;
@@ -43,7 +43,7 @@ pub fn compare_by(sorting: &[(BrowserColumn, bool)], a: &TrackRow, b: &TrackRow)
 fn key_rank(track: &TrackRow) -> i16 {
     track
         .musical_key
-        .and_then(backspn_formats::nml::MusicalKey::from_value)
+        .and_then(fades_formats::nml::MusicalKey::from_value)
         .map_or(-1, |k| i16::from(k.sort_rank()))
 }
 
@@ -82,11 +82,20 @@ pub enum BrowserColumn {
     Color,
     Cover,
     Stems,
+    /// How well the track matches the one being matched.
+    Score,
+    /// The tempo against the matched track's.
+    BpmMatch,
+    /// The key against the matched track's.
+    KeyMatch,
 }
 
 impl BrowserColumn {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 36] = [
         Self::Number,
+        Self::Score,
+        Self::BpmMatch,
+        Self::KeyMatch,
         Self::Cover,
         Self::Color,
         Self::Preview,
@@ -170,12 +179,17 @@ impl BrowserColumn {
             Self::Color => "Color",
             Self::Cover => "Cover Art",
             Self::Stems => "Stems",
+            Self::Score => "Score",
+            Self::BpmMatch => "BPM Match",
+            Self::KeyMatch => "Key Match",
         }
     }
 
     pub fn width(self) -> Column {
         match self {
             Self::Bpm => Column::exact(60.0),
+            Self::BpmMatch => Column::exact(104.0),
+            Self::KeyMatch => Column::exact(76.0),
             Self::Key => Column::exact(44.0),
             Self::Time | Self::Plays => Column::exact(52.0),
             Self::Rating => Column::exact(70.0),
@@ -186,7 +200,7 @@ impl BrowserColumn {
             Self::Cover => Column::initial(40.0).at_least(24.0).clip(true),
             Self::ImportDate | Self::ReleaseDate | Self::LastPlayed => Column::exact(86.0),
             Self::Modified => Column::exact(124.0),
-            Self::TrackNo => Column::exact(48.0),
+            Self::TrackNo | Self::Score => Column::exact(48.0),
             Self::Bitrate | Self::FileSize => Column::exact(78.0),
             Self::CatalogNo => Column::initial(100.0).clip(true),
             Self::Remixer | Self::Producer | Self::Mix => Column::initial(140.0).clip(true),
@@ -246,7 +260,13 @@ impl BrowserColumn {
         let text = |x: &str, y: &str| x.to_lowercase().cmp(&y.to_lowercase());
         let num = |x: Option<f64>, y: Option<f64>| x.unwrap_or(0.0).total_cmp(&y.unwrap_or(0.0));
         match self {
-            Self::Number | Self::Preview | Self::Cover | Self::Stems => Ordering::Equal,
+            Self::Number
+            | Self::Preview
+            | Self::Cover
+            | Self::Stems
+            | Self::Score
+            | Self::BpmMatch
+            | Self::KeyMatch => Ordering::Equal,
             Self::Color => a.color.cmp(&b.color),
             Self::Title => text(&a.title, &b.title),
             Self::Artist => text(&a.artist, &b.artist),
@@ -293,7 +313,7 @@ impl BrowserColumn {
             Self::Genre => track.genre.clone(),
             Self::Label => track.label.clone(),
             Self::Comment => track.comment.clone(),
-            Self::Bpm => track.bpm.map_or_else(String::new, |b| format!("{b:.2}")),
+            Self::Bpm => fades_library::grid::bpm_text(track),
             Self::Key => keys.text(track),
             Self::Time => track.duration_s.map_or_else(String::new, |d| {
                 let s = d.round() as u64;
@@ -325,8 +345,13 @@ impl BrowserColumn {
             Self::FileSize => track
                 .filesize_kib
                 .map_or_else(String::new, |k| format!("{:.1} MB", k as f64 / 1024.0)),
-            Self::Preview | Self::Cover | Self::Stems => String::new(),
-            Self::Color => backspn_library::smart::COLOR_NAMES[usize::from(track.color.min(7))]
+            Self::Preview
+            | Self::Cover
+            | Self::Stems
+            | Self::Score
+            | Self::BpmMatch
+            | Self::KeyMatch => String::new(),
+            Self::Color => fades_library::smart::COLOR_NAMES[usize::from(track.color.min(7))]
                 .replace("None", ""),
         }
     }
@@ -358,6 +383,10 @@ impl BrowserColumn {
             }
             return None;
         }
+        if self == Self::Rating {
+            crate::star_rating::paint(ui, track.rating, t);
+            return None;
+        }
         if self == Self::Color {
             if let Some(colour) = track_colour(track.color) {
                 let (rect, _) =
@@ -379,7 +408,6 @@ impl BrowserColumn {
                 .monospace()
                 .size(12.0)
                 .color(keys.colour(track).unwrap_or(t.text_dim)),
-            Self::Rating => RichText::new(text).color(t.master).size(11.0),
             Self::Analyzed | Self::Locked => RichText::new(text).color(t.accent),
             Self::Bpm
             | Self::Plays
@@ -433,11 +461,13 @@ pub struct CellContext<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CueMark {
     pub at: f32,
+    /// A loop's length, as a share of the track like `at`; 0 otherwise.
+    pub len: f32,
     pub hotcue: Option<usize>,
-    pub kind: backspn_formats::nml::CueKind,
+    pub kind: fades_formats::nml::CueKind,
 }
 
-pub fn cue_marks(cues: &[backspn_library::CuePoint], duration_s: Option<f64>) -> Vec<CueMark> {
+pub fn cue_marks(cues: &[fades_library::CuePoint], duration_s: Option<f64>) -> Vec<CueMark> {
     let Some(length) = duration_s.filter(|d| *d > 0.0) else {
         return Vec::new();
     };
@@ -445,8 +475,9 @@ pub fn cue_marks(cues: &[backspn_library::CuePoint], duration_s: Option<f64>) ->
         .filter(|c| !c.is_beatgrid())
         .map(|c| CueMark {
             at: (c.start_s / length).clamp(0.0, 1.0) as f32,
+            len: (c.len_s.max(0.0) / length).min(1.0) as f32,
             hotcue: c.hotcue.map(|h| usize::from(h) + 1),
-            kind: backspn_formats::nml::CueKind::from(c.kind),
+            kind: fades_formats::nml::CueKind::from(c.kind),
         })
         .collect()
 }
@@ -483,12 +514,19 @@ fn preview_cell(
     crate::waveform::paint_overview(&painter, rect, &track.overview, cx.preview_at, &style);
     let whole = (0.0, 1.0);
     for mark in cx.cues {
-        let colour = t.hotcue(mark.kind);
-        let at = f64::from(mark.at);
-        match mark.hotcue {
-            Some(n) => crate::waveform::hotcue(&painter, rect, whole, at, n, colour),
-            None => crate::waveform::cue_mark(&painter, rect, whole, at, colour),
-        }
+        let cue = crate::waveform::CueAt {
+            start_s: f64::from(mark.at),
+            len_s: f64::from(mark.len),
+            kind: mark.kind,
+            pad: mark.hotcue.and_then(|n| n.checked_sub(1)),
+        };
+        crate::waveform::cue_point(
+            &painter,
+            rect,
+            whole,
+            cue,
+            crate::theme::cue_type(mark.kind),
+        );
     }
     if let Some(at) = cx.preview_at {
         let x = rect.left() + at * rect.width();
@@ -543,22 +581,52 @@ pub struct ColumnLayout {
     hidden: Vec<BrowserColumn>,
 }
 
+/// Saved column names are read one by one, so a name this version does not
+/// know (a column removed since) is skipped instead of losing the layout.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum LayoutRepr {
     Full {
-        order: Vec<BrowserColumn>,
-        hidden: Vec<BrowserColumn>,
+        order: Vec<serde_json::Value>,
+        #[serde(default)]
+        hidden: Vec<serde_json::Value>,
     },
-    Shown(Vec<BrowserColumn>),
+    Shown(Vec<serde_json::Value>),
+}
+
+fn known(names: Vec<serde_json::Value>) -> Vec<BrowserColumn> {
+    names
+        .into_iter()
+        .filter_map(|name| serde_json::from_value(name).ok())
+        .collect()
 }
 
 impl From<LayoutRepr> for ColumnLayout {
     fn from(repr: LayoutRepr) -> Self {
         match repr {
-            LayoutRepr::Full { order, hidden } => Self { order, hidden }.normalized(),
-            LayoutRepr::Shown(shown) => Self::from_shown(&shown),
+            LayoutRepr::Full { order, hidden } => Self {
+                order: known(order),
+                hidden: known(hidden),
+            }
+            .normalized(),
+            LayoutRepr::Shown(shown) => Self::from_shown(&known(shown)),
         }
+    }
+}
+
+/// The column drawn next to `column` on its left (or right), the one a
+/// "Move left" (or "Move right") puts it beyond. `drawn` is the headers
+/// in the order they are on screen.
+pub fn neighbour(
+    drawn: &[BrowserColumn],
+    column: BrowserColumn,
+    right: bool,
+) -> Option<BrowserColumn> {
+    let at = drawn.iter().position(|&c| c == column)?;
+    if right {
+        drawn.get(at + 1).copied()
+    } else {
+        at.checked_sub(1).map(|i| drawn[i])
     }
 }
 
@@ -602,6 +670,7 @@ impl ColumnLayout {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn all(&self) -> &[BrowserColumn] {
         &self.order
     }
@@ -633,8 +702,12 @@ impl ColumnLayout {
 }
 
 pub fn stars(rating: u8) -> String {
-    let n = ((f32::from(rating) / 51.0).round() as usize).min(5);
-    format!("{}{}", "★".repeat(n), "☆".repeat(5 - n))
+    let n = crate::star_rating::lit(rating);
+    format!(
+        "{}{}",
+        "★".repeat(n),
+        "☆".repeat(crate::star_rating::STARS - n)
+    )
 }
 
 fn file_name(path: &str) -> &str {
@@ -791,7 +864,7 @@ mod tests {
 
     #[test]
     fn cue_marks_skip_grid_markers_and_their_flags_are_clickable() {
-        use backspn_library::CuePoint;
+        use fades_library::CuePoint;
         let cue = |kind, start_s, hotcue| CuePoint {
             kind,
             name: String::new(),
@@ -806,10 +879,16 @@ mod tests {
             cue(CuePoint::GRID, 0.0, None),
             cue(CuePoint::CUE, 25.0, Some(0)),
             cue(CuePoint::LOAD, 50.0, None),
+            CuePoint {
+                len_s: 10.0,
+                ..cue(CuePoint::LOOP, 60.0, None)
+            },
         ];
         let marks = cue_marks(&cues, Some(100.0));
-        assert_eq!(marks.len(), 2, "no grid marker");
+        assert_eq!(marks.len(), 3, "no grid marker");
         assert_eq!((marks[0].at, marks[0].hotcue), (0.25, Some(1)));
+        assert_eq!(marks[0].len, 0.0);
+        assert!((marks[2].len - 0.1).abs() < 1e-6, "the loop's band");
         assert!(cue_marks(&cues, None).is_empty(), "no length, no places");
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 20.0));
         assert_eq!(cue_under(rect, egui::pos2(30.0, 5.0), &marks), Some(0.25));
@@ -843,5 +922,42 @@ mod tests {
         assert_eq!(layout.visible(), [Key, Artist, Bpm, Title]);
         layout.move_column(Bpm, Bpm, true);
         assert_eq!(layout.visible(), [Key, Artist, Bpm, Title], "onto itself");
+    }
+
+    #[test]
+    fn move_left_and_right_step_over_the_drawn_neighbour() {
+        use BrowserColumn::{Artist, Bpm, Comment, Key, Title};
+        let mut layout = ColumnLayout::from_shown(&[Title, Artist, Comment, Bpm, Key]);
+        layout.set_shown(Comment, false);
+        let drawn = layout.visible();
+        assert_eq!(neighbour(&drawn, Title, false), None, "already first");
+        assert_eq!(neighbour(&drawn, Key, true), None, "already last");
+        assert_eq!(neighbour(&drawn, Comment, true), None, "not drawn");
+        let to = neighbour(&drawn, Bpm, false).unwrap();
+        assert_eq!(to, Artist, "the hidden column in between is skipped");
+        layout.move_column(Bpm, to, false);
+        assert_eq!(layout.visible(), [Title, Bpm, Artist, Key]);
+        let drawn = layout.visible();
+        layout.move_column(Title, neighbour(&drawn, Title, true).unwrap(), true);
+        assert_eq!(layout.visible(), [Bpm, Title, Artist, Key]);
+    }
+
+    #[test]
+    fn a_saved_order_skips_unknown_names_and_appends_new_columns() {
+        use BrowserColumn::{Bpm, Key, Title};
+        let saved = r#"{"order":["Key","Gone","Title","Bpm"],"hidden":["Bpm","Gone"]}"#;
+        let layout: ColumnLayout = serde_json::from_str(saved).unwrap();
+        assert_eq!(layout.visible(), [Key, Title]);
+        assert_eq!(&layout.all()[..3], [Key, Title, Bpm]);
+        assert_eq!(
+            layout.all().len(),
+            BrowserColumn::ALL.len(),
+            "new ones appended"
+        );
+        assert!(!layout.is_shown(BrowserColumn::Artist), "and hidden");
+        let old: ColumnLayout = serde_json::from_str(r#"["Bpm","Gone","Title"]"#).unwrap();
+        assert_eq!(old.visible(), [Bpm, Title]);
+        let no_hidden: ColumnLayout = serde_json::from_str(r#"{"order":["Title"]}"#).unwrap();
+        assert_eq!(no_hidden.visible(), [Title]);
     }
 }

@@ -1,19 +1,16 @@
-use std::f32::consts::PI;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align2, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Response, RichText, Sense, Shape,
-    Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, text::LayoutJob, vec2,
+    self, Align2, Color32, CornerRadius, FontId, Galley, Rect, Response, RichText, Sense, Stroke,
+    StrokeKind, TextStyle, Ui, Vec2, pos2, text::LayoutJob, vec2,
 };
 
 use crate::theme::{self, Theme};
-
-const KNOB_SIZE: f32 = 30.0;
-pub const KNOB_WIDTH: f32 = KNOB_SIZE + 10.0;
-const DRAG_PIXELS: f32 = 160.0;
-const START_ANGLE: f32 = 0.75 * PI;
-const SWEEP: f32 = 1.5 * PI;
+pub use crate::toolkit::button::Lit;
+use crate::toolkit::button::{ICON_GAP, ICON_HALF, paint_icon};
+use crate::toolkit::knob::Caption;
+use crate::toolkit::{Icon, Picture, paint_picture};
 
 pub const LABEL_TRACKING: f32 = 0.15;
 pub const BUTTON_TRACKING: f32 = 0.12;
@@ -26,7 +23,7 @@ pub fn knob(
     default: f32,
     label: &str,
 ) -> Response {
-    knob_with(ui, value, range, default, label, KnobLabel::Full)
+    knob_with(ui, value, range, default, label, Caption::Full)
 }
 
 pub fn knob_compact(
@@ -36,34 +33,7 @@ pub fn knob_compact(
     default: f32,
     label: &str,
 ) -> Response {
-    knob_with(ui, value, range, default, label, KnobLabel::Compact)
-}
-
-pub fn knob_bare(
-    ui: &mut Ui,
-    value: &mut f32,
-    range: RangeInclusive<f32>,
-    default: f32,
-    label: &str,
-) -> Response {
-    knob_with(ui, value, range, default, label, KnobLabel::None)
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum KnobLabel {
-    Full,
-    Compact,
-    None,
-}
-
-impl KnobLabel {
-    fn size(self) -> (f32, f32) {
-        match self {
-            Self::Full => (9.0, 14.0),
-            Self::Compact => (7.5, 10.0),
-            Self::None => (0.0, 2.0),
-        }
-    }
+    knob_with(ui, value, range, default, label, Caption::Compact)
 }
 
 fn knob_with(
@@ -72,170 +42,201 @@ fn knob_with(
     range: RangeInclusive<f32>,
     default: f32,
     label: &str,
-    style: KnobLabel,
+    caption: Caption,
 ) -> Response {
-    let (min, max) = (*range.start(), *range.end());
-    let (label_size, label_height) = style.size();
-    let (rect, mut response) = ui.allocate_exact_size(
-        vec2(KNOB_WIDTH, KNOB_SIZE + label_height),
-        Sense::click_and_drag(),
-    );
-    let before = *value;
-    if response.dragged() {
-        let fine = if ui.input(|i| i.modifiers.shift) {
-            0.2
-        } else {
-            1.0
-        };
-        *value -= response.drag_delta().y / DRAG_PIXELS * (max - min) * fine;
-    }
-    if response.double_clicked() {
-        *value = default;
-    }
-    *value = value.clamp(min, max);
-    if (*value - before).abs() > f32::EPSILON {
-        response.mark_changed();
-    }
+    let p = crate::toolkit::palette();
+    let arc = if silenced(*value, &range, default) {
+        p.danger
+    } else {
+        p.sound
+    };
+    ui.add(
+        crate::toolkit::Knob::new(value, range, default, label)
+            .caption(caption)
+            .arc(arc),
+    )
+}
 
-    let t = theme::get(ui.ctx());
-    let painter = ui.painter_at(rect.expand(2.0));
-    let centre = pos2(rect.center().x, rect.top() + KNOB_SIZE / 2.0 + 1.0);
-    let radius = KNOB_SIZE / 2.0 - 1.0;
-    let frac = (*value - min) / (max - min);
-    let zero = if min < 0.0 && max > 0.0 {
-        -min / (max - min)
+/// A level knob turned all the way down from a default above it: the sound
+/// is gone, which the arc shows as a warning.
+fn silenced(value: f32, range: &RangeInclusive<f32>, default: f32) -> bool {
+    let min = *range.start();
+    value <= min && min >= 0.0 && default > min
+}
+
+/// A right-click panel on `response` that stays open while its switches are
+/// clicked: it closes on a click outside it, or when `add` closes it (a
+/// single choice).
+pub fn panel_menu(response: &Response, add: impl FnOnce(&mut Ui)) {
+    egui::Popup::context_menu(response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(add);
+}
+
+fn tree_pane_id() -> egui::Id {
+    egui::Id::unique("tree_pane")
+}
+
+/// Marks where the browser's left pane spans, left to right, so its entries'
+/// bars cover the pane (indent included) and nothing beyond it, and whether
+/// its lists show (`lists`: an add-on page open instead lights none of
+/// them). Called where the pane starts, every frame.
+pub fn tree_pane(ui: &Ui, lists: bool) {
+    let span = ui.max_rect().x_range();
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(tree_pane_id(), (span, lists)));
+}
+
+/// An entry of the browser's left pane: its text, and when selected a blue
+/// bar across the whole pane; a fainter blue one under the pointer.
+pub fn tree_item(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
+    let lists = ui
+        .ctx()
+        .data(|d| d.get_temp::<(egui::Rangef, bool)>(tree_pane_id()))
+        .is_none_or(|(_, lists)| lists);
+    tree_item_lit(ui, selected && lists, text)
+}
+
+/// A left-pane entry lit by `selected` alone, whatever the pane shows.
+pub fn tree_item_lit(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
+    tree_item_icon(ui, selected, None, text)
+}
+
+/// A left-pane entry lit by `selected` alone, `icon` (if any) before its
+/// text, in the text's colour.
+pub fn tree_item_icon(
+    ui: &mut Ui,
+    selected: bool,
+    icon: Option<Icon>,
+    text: impl Into<egui::WidgetText>,
+) -> Response {
+    tree_item_mark(ui, selected, icon.map(Mark::Icon), false, text)
+}
+
+/// What a left-pane entry shows before its text.
+#[derive(Debug, Clone, Copy)]
+pub enum Mark<'a> {
+    Icon(Icon),
+    Picture(&'a Picture),
+}
+
+/// [`tree_item_icon`] with any mark; while `running` (its job runs) the
+/// mark is in the accent's ink, unless the entry is selected and its bar is
+/// the accent already.
+pub fn tree_item_mark(
+    ui: &mut Ui,
+    selected: bool,
+    icon: Option<Mark<'_>>,
+    running: bool,
+    text: impl Into<egui::WidgetText>,
+) -> Response {
+    let pad = vec2(4.0, 3.0);
+    let indent = if icon.is_some() {
+        2.0 * ICON_HALF + ICON_GAP
     } else {
         0.0
     };
-    let angle = |f: f32| START_ANGLE + f * SWEEP;
-    let active = response.hovered() || response.dragged();
-    painter.add(Shape::line(
-        arc(centre, radius, angle(0.0), angle(1.0)),
-        Stroke::new(3.0, t.border),
-    ));
-    let killed = *value <= min && min >= 0.0 && default > min;
-    let arc_color = if killed { t.danger } else { t.accent };
-    if (frac - zero).abs() > 0.002 {
-        painter.add(Shape::line(
-            arc(centre, radius, angle(zero.min(frac)), angle(zero.max(frac))),
-            Stroke::new(3.0, arc_color),
-        ));
-    }
-    let body = radius - 4.5;
-    painter.circle_filled(
-        centre,
-        body,
-        if active { t.control_hover } else { t.control },
+    let galley = text.into().into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (ui.available_width() - 2.0 * pad.x - indent).max(0.0),
+        TextStyle::Button,
     );
-    painter.circle_stroke(centre, body, Stroke::new(1.0, t.border));
-    let dir = vec2(angle(frac).cos(), angle(frac).sin());
-    painter.line_segment(
-        [centre + dir * (body * 0.25), centre + dir * (body - 1.5)],
-        Stroke::new(2.0, t.text),
-    );
-    if style != KnobLabel::None {
-        let galley = painter.layout_job(hud_job(label, label_size, LABEL_TRACKING, t.text_faint));
-        let size = galley.size();
-        painter.galley(
-            pos2(rect.center().x - size.x / 2.0, rect.bottom() - size.y),
-            galley,
-            t.text_faint,
-        );
-    }
-    response.on_hover_text(format!("{label}: {value:.2} (double-click resets)"))
-}
-
-fn arc(centre: Pos2, radius: f32, from: f32, to: f32) -> Vec<Pos2> {
-    let steps = (((to - from) / SWEEP) * 40.0).ceil().max(1.0) as usize;
-    (0..=steps)
-        .map(|i| {
-            let a = from + (to - from) * i as f32 / steps as f32;
-            centre + vec2(a.cos(), a.sin()) * radius
-        })
-        .collect()
-}
-
-pub fn fader(ui: &mut Ui, value: &mut f32, height: f32, default: f32) -> Response {
-    let width = 26.0;
-    let (rect, mut response) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
-    let cap = vec2(width - 4.0, 14.0);
-    let travel = height - cap.y;
-    let before = *value;
-    if response.dragged() {
-        let fine = if ui.input(|i| i.modifiers.shift) {
-            0.2
+    let size = vec2(ui.available_width(), galley.size().y + 2.0 * pad.y);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let pane = ui
+            .ctx()
+            .data(|d| d.get_temp::<(egui::Rangef, bool)>(tree_pane_id()))
+            .map_or_else(|| rect.x_range(), |(span, _)| span);
+        let bar = Rect::from_x_y_ranges(pane, rect.y_range());
+        let painter = ui.painter().with_clip_rect(bar.intersect(ui.clip_rect()));
+        let theme = theme::get(ui.ctx());
+        let blue = theme.accent;
+        if selected {
+            painter.rect_filled(bar, 0.0, blue);
+        } else if response.hovered() {
+            painter.rect_filled(bar, 0.0, blue.gamma_multiply(0.35));
+        }
+        let colour = if selected || response.hovered() {
+            visuals.strong_text_color()
         } else {
-            1.0
+            visuals.text_color()
         };
-        *value -= response.drag_delta().y / travel * fine;
-    }
-    if response.double_clicked() {
-        *value = default;
-    }
-    *value = value.clamp(0.0, 1.0);
-    if (*value - before).abs() > f32::EPSILON {
-        response.mark_changed();
-    }
-
-    let t = theme::get(ui.ctx());
-    let painter = ui.painter_at(rect.expand(1.0));
-    let x = rect.center().x;
-    let top = rect.top() + cap.y / 2.0;
-    let bottom = rect.bottom() - cap.y / 2.0;
-    for i in 0..=10 {
-        let y = bottom - (bottom - top) * i as f32 / 10.0;
-        let w = if i % 5 == 0 { 9.0 } else { 5.0 };
-        painter.line_segment(
-            [pos2(rect.left(), y), pos2(rect.left() + w, y)],
-            Stroke::new(1.0, t.border),
+        let ink = if running && !selected {
+            theme.accent_ink
+        } else {
+            colour
+        };
+        let c = pos2(rect.left() + pad.x + ICON_HALF, rect.center().y);
+        match icon {
+            Some(Mark::Icon(icon)) => paint_icon(ui.painter(), c, icon, ink),
+            Some(Mark::Picture(picture)) => {
+                paint_picture(ui.painter(), c, ICON_HALF, picture, ink);
+            }
+            None => {}
+        }
+        let at = pos2(
+            rect.left() + pad.x + indent,
+            rect.center().y - galley.size().y / 2.0,
         );
+        ui.painter().galley(at, galley, colour);
     }
-    let track = Rect::from_center_size(pos2(x, rect.center().y), vec2(4.0, bottom - top));
-    painter.rect_filled(track, 0.0, t.well);
-    let y = bottom - (bottom - top) * *value;
-    let filled = Rect::from_min_max(pos2(track.left(), y), track.right_bottom());
-    painter.rect_filled(filled, 0.0, t.accent.gamma_multiply(0.7));
-    let cap_rect = Rect::from_center_size(pos2(x, y), cap);
-    let fill = if response.hovered() || response.dragged() {
-        t.control_hover
-    } else {
-        t.control
-    };
-    painter.rect_filled(cap_rect, 0.0, fill);
-    painter.rect_stroke(
-        cap_rect,
-        0.0,
-        Stroke::new(1.0, t.border_strong),
-        StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [
-            pos2(cap_rect.left() + 3.0, y),
-            pos2(cap_rect.right() - 3.0, y),
-        ],
-        Stroke::new(2.0, t.text),
-    );
-    response.on_hover_text(format!("{:.0} % (double-click resets)", *value * 100.0))
+    response
 }
 
-pub fn meter(ui: &mut Ui, levels: &[f32], height: f32) -> Response {
-    const SEGMENTS: usize = 16;
-    let bar_w = 5.0;
-    let width = (bar_w + 2.0) * levels.len() as f32 - 2.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+/// A level meter rising in `length` points, one 4-point bar per level.
+pub fn meter(ui: &mut Ui, levels: &[f32], length: f32) -> Response {
+    meter_along(ui, levels, length, (false, 4.0, 2.0))
+}
+
+/// The same meter lying down, filling to the right, in slim bars `bar`
+/// points thick, 1 point apart.
+pub fn meter_across(ui: &mut Ui, levels: &[f32], length: f32, bar: f32) -> Response {
+    meter_along(ui, levels, length, (true, bar, 1.0))
+}
+
+fn meter_along(
+    ui: &mut Ui,
+    levels: &[f32],
+    length: f32,
+    (across, bar, gap): (bool, f32, f32),
+) -> Response {
+    // Fine segments, about 4 points each, so a long meter reads as dots.
+    let segments = ((length / 4.0) as usize).max(16);
+    let thickness = (bar + gap) * levels.len() as f32 - gap;
+    let size = if across {
+        vec2(length, thickness)
+    } else {
+        vec2(thickness, length)
+    };
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
     let t = theme::get(ui.ctx());
-    let seg_h = height / SEGMENTS as f32;
+    let seg = length / segments as f32;
+    let (orange, red) = (segments * 4 / 5, segments - segments / 16 - 1);
     for (i, &level) in levels.iter().enumerate() {
         let db = 20.0 * level.max(1e-6).log10();
-        let lit = (((db + 48.0) / 48.0).clamp(0.0, 1.0) * SEGMENTS as f32).ceil() as usize;
-        let x0 = rect.left() + (bar_w + 2.0) * i as f32;
-        for s in 0..SEGMENTS {
-            let y1 = rect.bottom() - seg_h * s as f32;
-            let seg = Rect::from_min_max(pos2(x0, y1 - seg_h + 1.0), pos2(x0 + bar_w, y1));
+        let lit = (((db + 48.0) / 48.0).clamp(0.0, 1.0) * segments as f32).ceil() as usize;
+        let side = (bar + gap) * i as f32;
+        for s in 0..segments {
+            // Segment `s` counted from the meter's start (bottom, or left).
+            let from = seg * s as f32;
+            let piece = if across {
+                let x0 = rect.left() + from;
+                Rect::from_min_max(
+                    pos2(x0, rect.top() + side),
+                    pos2(x0 + seg - 1.5, rect.top() + side + bar),
+                )
+            } else {
+                let y1 = rect.bottom() - from;
+                let x0 = rect.left() + side;
+                Rect::from_min_max(pos2(x0, y1 - seg + 1.5), pos2(x0 + bar, y1))
+            };
             let color = match s {
-                s if s >= SEGMENTS - 1 => t.meter[2],
-                s if s >= SEGMENTS - 4 => t.meter[1],
+                s if s >= red => t.meter[2],
+                s if s >= orange => t.meter[1],
                 _ => t.meter[0],
             };
             let fill = if s < lit {
@@ -243,7 +244,7 @@ pub fn meter(ui: &mut Ui, levels: &[f32], height: f32) -> Response {
             } else {
                 color.gamma_multiply(0.12)
             };
-            painter.rect_filled(seg, 0.0, fill);
+            painter.rect_filled(piece, 0.0, fill);
         }
     }
     response
@@ -263,6 +264,94 @@ pub fn hud_job(text: &str, size: f32, tracking: f32, color: Color32) -> LayoutJo
 
 pub fn hud_label(ui: &mut Ui, text: &str, size: f32, color: Color32) -> Response {
     ui.label(hud_job(text, size, LABEL_TRACKING, color))
+}
+
+/// A section's title in a page: larger, spaced out and in the mode blue,
+/// with a blue line under it, so the sections stand apart. `text` is
+/// already translated.
+pub fn section_title(ui: &mut Ui, text: &str) -> Response {
+    let t = theme::get(ui.ctx());
+    let response = hud_label(ui, text, 13.0, t.accent);
+    let y = response.rect.bottom() + 2.0;
+    let x = response.rect.left()..=ui.max_rect().right();
+    ui.painter()
+        .hline(x, y, Stroke::new(1.0, t.accent.gamma_multiply(0.5)));
+    ui.add_space(3.0);
+    response
+}
+
+/// A heading inside a section: in the mode blue, a step softer than a
+/// section's title. `text` is already translated.
+pub fn heading(ui: &mut Ui, text: &str) -> Response {
+    let t = theme::get(ui.ctx());
+    hud_label(ui, text, 11.0, t.accent.gamma_multiply(0.8))
+}
+
+/// Where a table's column stands in the sorting of its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sorted {
+    No,
+    /// The rows are sorted by this column first; `true` ascending.
+    First(bool),
+    /// Then by this column.
+    Then(bool),
+}
+
+/// A table column's heading as the track list draws it: its name in
+/// capitals, and an arrow when it sorts the rows. `name` is already
+/// translated.
+pub fn column_head(ui: &mut Ui, name: &str, sorted: Sorted) -> Response {
+    let t = theme::get(ui.ctx());
+    let (arrow, color) = match sorted {
+        Sorted::First(true) => (" ▲", t.accent),
+        Sorted::First(false) => (" ▼", t.accent),
+        Sorted::Then(true) => (" △", t.text_dim),
+        Sorted::Then(false) => (" ▽", t.text_dim),
+        Sorted::No => ("", t.text_dim),
+    };
+    let text = RichText::new(format!("{}{arrow}", name.to_uppercase()))
+        .size(10.5)
+        .strong()
+        .color(color);
+    ui.add(egui::Label::new(text).selectable(false))
+}
+
+/// A section caption of the browser's left pane that folds its section: a
+/// click on the arrow or the caption opens or closes it, kept between runs.
+/// Returns whether the section is open, and the caption (a drop target).
+pub fn fold_caption(ui: &mut Ui, key: &str, text: &str) -> (bool, Response) {
+    let id = egui::Id::unique(("fold_caption", key));
+    let mut open = ui.data_mut(|d| *d.get_persisted_mut_or(id, true));
+    let t = theme::get(ui.ctx());
+    let (arrow, hit) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::click());
+    let response = hud_label(ui, text, 10.0, t.text_faint).interact(Sense::click());
+    if hit.clicked() || response.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_persisted(id, open));
+    }
+    let c = arrow.center();
+    let points = if open {
+        vec![
+            pos2(c.x - 3.5, c.y - 2.0),
+            pos2(c.x + 3.5, c.y - 2.0),
+            pos2(c.x, c.y + 2.5),
+        ]
+    } else {
+        vec![
+            pos2(c.x - 2.0, c.y - 3.5),
+            pos2(c.x + 2.5, c.y),
+            pos2(c.x - 2.0, c.y + 3.5),
+        ]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(
+        points,
+        t.text_faint,
+        Stroke::NONE,
+    ));
+    (
+        open,
+        response.on_hover_text(crate::i18n::tr("Click to open or close")),
+    )
 }
 
 pub fn caption(ui: &mut Ui, text: &str) {
@@ -289,10 +378,32 @@ pub fn radio<T: PartialEq>(
 ) -> Response {
     let text: String = text.into();
     let text = crate::i18n::tr(&text).to_owned();
+    let selected = *current == value;
+    let response = choice(ui, selected, text);
+    if response.clicked() && !selected {
+        *current = value;
+        let mut response = response;
+        response.mark_changed();
+        return response;
+    }
+    response
+}
+
+/// One entry of a list where a single item is chosen: the chosen one is
+/// drawn in blue, its dot and its text.
+pub fn choice(ui: &mut Ui, selected: bool, text: impl Into<String>) -> Response {
     let t = theme::get(ui.ctx());
+    let lit = crate::toolkit::palette().lit;
     ui.scope(|ui| {
         mark_in_text_colour(ui, &t);
-        ui.radio_value(current, value, body(text, &t))
+        let colour = if selected { lit } else { t.text };
+        if selected {
+            let w = &mut ui.visuals_mut().widgets;
+            for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+                state.fg_stroke.color = lit;
+            }
+        }
+        ui.radio(selected, body(text, &t).color(colour))
     })
     .inner
 }
@@ -415,48 +526,45 @@ fn block_galley(ui: &Ui, text: &str, size: f32) -> Arc<Galley> {
         .layout_job(hud_job(text, size, BUTTON_TRACKING, Color32::PLACEHOLDER))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lit {
-    Off,
-    Half,
-    On,
-}
-
 pub fn toggle(ui: &mut Ui, text: &str, on: bool, color: Color32) -> Response {
     toggle_lit(ui, text, if on { Lit::On } else { Lit::Off }, color)
 }
 
-pub fn toggle_lit(ui: &mut Ui, text: &str, lit: Lit, color: Color32) -> Response {
-    let t = theme::get(ui.ctx());
-    let (look, hover) = match lit {
-        Lit::On => (
-            Look {
-                fill: color,
-                text: Theme::on(color),
-                outline: color,
-            },
-            Hover::Fade,
-        ),
-        Lit::Half => (
-            Look {
-                fill: t.control,
-                text: color,
-                outline: color,
-            },
-            Hover::Fade,
-        ),
-        Lit::Off => (
-            Look {
-                fill: t.control,
-                text: t.text_dim,
-                outline: t.border,
-            },
-            Hover::Invert,
-        ),
-    };
-    let galley = block_galley(ui, text, 11.0);
-    block(ui, galley, vec2(0.0, 22.0), look, hover, Sense::click())
+/// A mode button showing an icon, the size of the bar's other icon
+/// buttons.
+pub fn icon_toggle(ui: &mut Ui, icon: crate::toolkit::Icon, on: bool, color: Color32) -> Response {
+    ui.add(
+        crate::toolkit::Button::icon(icon)
+            .lit(on)
+            .color(color)
+            .size(vec2(30.0, 22.0)),
+    )
 }
+
+/// A mode button of a given width.
+pub fn toggle_sized(ui: &mut Ui, text: &str, on: bool, color: Color32, width: f32) -> Response {
+    ui.add(
+        crate::toolkit::Button::new(text)
+            .state(if on { Lit::On } else { Lit::Off })
+            .color(color)
+            .text_size(TOGGLE_TEXT)
+            .size(vec2(width, 22.0)),
+    )
+}
+
+/// A mode button in the toolkit look (see `toolkit::Button`).
+pub fn toggle_lit(ui: &mut Ui, text: &str, lit: Lit, color: Color32) -> Response {
+    let size = vec2(crate::toolkit::button::width(ui, text, TOGGLE_TEXT), 22.0);
+    ui.add(
+        crate::toolkit::Button::new(text)
+            .state(lit)
+            .color(color)
+            .text_size(TOGGLE_TEXT)
+            .size(size),
+    )
+}
+
+const TOGGLE_TEXT: f32 = 11.5;
 
 pub fn hover_outline(ui: &Ui, response: &Response) {
     if response.hovered() && response.enabled() {
@@ -481,15 +589,17 @@ pub fn cell_fill(on: bool, hovered: bool, color: Color32, t: &Theme) -> Color32 
 }
 
 const CELL: Vec2 = vec2(19.0, 17.0);
-pub const TOGGLE_GRID_WIDTH: f32 = 2.0 * CELL.x;
+/// How wide `toggle_grid` is, and how tall each of its rows.
+pub const TOGGLE_GRID_WIDTH: f32 = CELL.x * 2.0;
+pub const TOGGLE_GRID_ROW: f32 = CELL.y;
 
 pub fn toggle_grid(ui: &mut Ui, states: &[bool], color: Color32, hint: &str) -> Option<usize> {
-    let t = theme::get(ui.ctx());
+    let p = crate::toolkit::palette();
     let rows = states.len().div_ceil(2);
     let (rect, area) =
         ui.allocate_exact_size(vec2(CELL.x * 2.0, CELL.y * rows as f32), Sense::hover());
     let painter = ui.painter_at(rect.expand(1.0));
-    painter.rect_filled(rect, 0.0, t.control);
+    painter.rect_filled(rect, 0.0, p.well);
     let mut clicked = None;
     for (n, &on) in states.iter().enumerate() {
         let cell = Rect::from_min_size(
@@ -499,33 +609,25 @@ pub fn toggle_grid(ui: &mut Ui, states: &[bool], color: Color32, hint: &str) -> 
         let response = ui
             .interact(cell, area.id.with(("grid", n)), Sense::click())
             .on_hover_text(format!("{hint} {}", n + 1));
-        let fill = cell_fill(on, response.hovered(), color, &t);
-        let ink = if on { Theme::on(color) } else { t.text_dim };
-        painter.rect_filled(cell.shrink(0.5), 0.0, fill);
+        let pressed = response.is_pointer_button_down_on();
+        let fill = crate::toolkit::button::fill(on.into(), color, response.hovered(), pressed);
+        let ink = if on {
+            crate::toolkit::ink_on(fill)
+        } else {
+            p.text_dim
+        };
+        painter.rect_filled(cell.shrink(1.0), CornerRadius::same(2), fill);
         painter.text(
             cell.center(),
             Align2::CENTER_CENTER,
             (n + 1).to_string(),
-            FontId::monospace(11.0),
+            crate::toolkit::digits(11.0),
             ink,
         );
         if response.clicked() {
             clicked = Some(n);
         }
     }
-    let line = Stroke::new(1.0, t.border);
-    painter.line_segment(
-        [
-            pos2(rect.center().x, rect.top()),
-            pos2(rect.center().x, rect.bottom()),
-        ],
-        line,
-    );
-    for r in 1..rows {
-        let y = rect.top() + CELL.y * r as f32;
-        painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], line);
-    }
-    painter.rect_stroke(rect, 0.0, line, StrokeKind::Inside);
     clicked
 }
 
@@ -584,96 +686,39 @@ pub fn rail_slider(ui: &mut Ui, slider: eframe::egui::Slider<'_>) -> Response {
     .inner
 }
 
+/// A small round light that switches something on and off.
 pub fn dot(ui: &mut Ui, on: bool, color: Color32, hint: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
-    let t = theme::get(ui.ctx());
-    let light = Rect::from_center_size(rect.center(), vec2(9.0, 9.0));
-    let painter = ui.painter();
-    if on {
-        painter.rect_filled(light, 0.0, color);
-    } else {
-        painter.rect_filled(light, 0.0, t.control);
-        painter.rect_stroke(light, 0.0, Stroke::new(1.0, t.border), StrokeKind::Inside);
-    }
-    if response.hovered() {
-        painter.rect_stroke(
-            light.expand(2.5),
-            0.0,
-            Stroke::new(1.0, t.invert),
-            StrokeKind::Inside,
-        );
-    }
+    let (rect, response) = ui.allocate_exact_size(vec2(DOT, DOT), Sense::click());
+    paint_dot(ui, rect, response, on, color, hint)
+}
+
+/// The same light at a place of its own (`rect` is DOT square), for one
+/// set against another control.
+pub fn dot_at(ui: &mut Ui, rect: Rect, on: bool, color: Color32, hint: &str) -> Response {
+    let response = ui.interact(rect, ui.next_auto_id(), Sense::click());
+    ui.skip_ahead_auto_ids(1);
+    paint_dot(ui, rect, response, on, color, hint)
+}
+
+fn paint_dot(
+    ui: &Ui,
+    rect: Rect,
+    response: Response,
+    on: bool,
+    color: Color32,
+    hint: &str,
+) -> Response {
+    let p = crate::toolkit::palette();
+    let fill = match (on, response.hovered()) {
+        (true, _) => color,
+        (false, true) => p.control_hover,
+        (false, false) => p.control,
+    };
+    ui.painter().circle_filled(rect.center(), DOT * 0.3, fill);
     response.on_hover_text(hint)
 }
 
-pub fn transport(
-    ui: &mut Ui,
-    text: &str,
-    active: bool,
-    color: Color32,
-    size: Vec2,
-    sense: Sense,
-) -> Response {
-    let t = theme::get(ui.ctx());
-    let look = if active {
-        Look {
-            fill: color,
-            text: Theme::on(color),
-            outline: color,
-        }
-    } else {
-        Look {
-            fill: t.control,
-            text: color,
-            outline: color,
-        }
-    };
-    let galley = block_galley(ui, text, 13.0);
-    block(ui, galley, size, look, Hover::Fade, sense)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Icon {
-    Play,
-    Pause,
-}
-
-pub fn transport_icon(
-    ui: &mut Ui,
-    icon: Icon,
-    active: bool,
-    color: Color32,
-    size: Vec2,
-) -> Response {
-    let response = transport(ui, "", active, color, size, Sense::click());
-    let ink = if active { Theme::on(color) } else { color };
-    let c = response.rect.center();
-    let painter = ui.painter();
-    match icon {
-        Icon::Play => {
-            let h = 7.0;
-            painter.add(Shape::convex_polygon(
-                vec![
-                    pos2(c.x - h * 0.7, c.y - h),
-                    pos2(c.x + h, c.y),
-                    pos2(c.x - h * 0.7, c.y + h),
-                ],
-                ink,
-                Stroke::NONE,
-            ));
-        }
-        Icon::Pause => {
-            for dx in [-4.0, 4.0] {
-                painter.rect_filled(
-                    Rect::from_center_size(pos2(c.x + dx, c.y), vec2(4.0, 14.0)),
-                    0.0,
-                    ink,
-                );
-            }
-        }
-    }
-    response
-}
+pub const DOT: f32 = 14.0;
 
 pub fn pad(ui: &mut Ui, text: &str, fill: Option<Color32>, size: Vec2) -> Response {
     let t = theme::get(ui.ctx());
@@ -699,10 +744,6 @@ pub fn pad(ui: &mut Ui, text: &str, fill: Option<Color32>, size: Vec2) -> Respon
     block(ui, galley, size, look, hover, Sense::click())
 }
 
-pub fn chip(ui: &mut Ui, text: &str, color: Color32) -> Response {
-    chip_with(ui, text, color, Sense::hover())
-}
-
 /// A chip that takes clicks.
 pub fn chip_button(ui: &mut Ui, text: &str, color: Color32) -> Response {
     chip_with(ui, text, color, Sense::click())
@@ -724,9 +765,12 @@ fn chip_with(ui: &mut Ui, text: &str, color: Color32, sense: Sense) -> Response 
     response
 }
 
+/// The width a [`divider`] takes.
+pub const DIVIDER_WIDTH: f32 = 9.0;
+
 pub fn divider(ui: &mut Ui, height: f32) {
     let t = theme::get(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(vec2(9.0, height), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(DIVIDER_WIDTH, height), Sense::hover());
     ui.painter().line_segment(
         [rect.center_top(), rect.center_bottom()],
         Stroke::new(1.0, t.border),
@@ -749,25 +793,39 @@ mod tests {
 
     #[test]
     fn a_hovered_check_paints_its_mark_in_the_text_colour() {
-        for id in theme::ThemeId::ALL {
-            let t = id.theme();
+        {
+            let t = theme::DARK;
             let ctx = egui::Context::default();
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 mark_in_text_colour(ui, &t);
                 let w = &ui.visuals().widgets;
-                assert_eq!(w.hovered.fg_stroke.color, t.text, "{}", id.name());
-                assert_eq!(w.active.fg_stroke.color, t.text, "{}", id.name());
+                assert_eq!(w.hovered.fg_stroke.color, t.text);
+                assert_eq!(w.active.fg_stroke.color, t.text);
             });
             output.textures_delta.clear();
-            assert_ne!(t.text, t.invert_fg, "{}", id.name());
+            assert_ne!(t.text, t.invert_fg);
         }
+    }
+
+    #[test]
+    fn a_level_knob_at_its_bottom_reads_as_silenced() {
+        assert!(silenced(0.0, &(0.0..=1.0), 1.0));
+        assert!(!silenced(0.1, &(0.0..=1.0), 1.0));
+        assert!(
+            !silenced(0.0, &(0.0..=1.0), 0.0),
+            "a knob whose default is the bottom"
+        );
+        assert!(!silenced(-1.0, &(-1.0..=1.0), 0.0), "a bipolar knob");
     }
 
     #[test]
     fn padding_a_box_makes_it_exactly_that_tall() {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+            screen_rect: Some(Rect::from_min_size(
+                eframe::egui::Pos2::ZERO,
+                vec2(400.0, 300.0),
+            )),
             ..Default::default()
         };
         let mut heights = (0.0, 0.0);
@@ -819,7 +877,8 @@ mod tests {
 
     #[test]
     fn grid_cells_tint_and_never_invert() {
-        for t in [theme::DARK, theme::LIGHT] {
+        {
+            let t = theme::DARK;
             let off = cell_fill(false, false, t.accent, &t);
             let over = cell_fill(false, true, t.accent, &t);
             assert_eq!(cell_fill(true, true, t.accent, &t), t.accent);

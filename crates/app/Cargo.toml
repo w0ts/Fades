@@ -1,6 +1,6 @@
 [package]
-name = "backspn-app"
-default-run = "Backspn"
+name = "fades-app"
+default-run = "Fades"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,54 +10,77 @@ publish.workspace = true
 [dependencies]
 ab_glyph = "0.2.32"
 anyhow = "1.0.104"
+base64 = "0.22"
 eframe = { version = "0.37.0", features = ["persistence"] }
 egui_extras = "0.37.0"
 env_logger = "0.11.11"
+getrandom = "0.4"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 log = "0.4.34"
 rfd = "0.17.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.10"
 ureq = "3"
 uuid = { version = "1.28.0", features = ["v4"] }
-backspn-analysis = { path = "../analysis" }
-backspn-control = { path = "../control" }
-backspn-decode = { path = "../decode" }
-backspn-dsp = { path = "../dsp" }
-backspn-encode = { path = "../encode" }
-backspn-engine = { path = "../engine" }
-backspn-formats = { path = "../formats" }
-backspn-library = { path = "../library" }
-backspn-link = { path = "../link" }
-backspn-separate = { path = "../separate" }
+fades-analysis = { path = "../analysis" }
+fades-control = { path = "../control" }
+fades-decode = { path = "../decode" }
+fades-dsp = { path = "../dsp" }
+fades-encode = { path = "../encode" }
+fades-engine = { path = "../engine" }
+fades-formats = { path = "../formats" }
+fades-library = { path = "../library" }
+fades-link = { path = "../link" }
+fades-separate = { path = "../separate" }
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = "0.21.2"
 objc2 = { version = "0.6.5", features = ["exception"] }
 objc2-foundation = "0.3.2"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSScreen", "NSWindow"] }
+# The one eframe runs on, for the app's own full screen.
+winit = { version = "0.30.13", default-features = false }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
 
+[dev-dependencies]
+# Feeds a test input to the engine (`app/tests/live_input.rs`).
+rtrb = "0.4.0"
+# Writes a guest drive's one-library database (`app/tests/guests.rs`).
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+
 [lints]
 workspace = true
 
+# The app as a library too, so an edition with an add-on can start it (src/addon).
+[lib]
+name = "fades_app"
+path = "src/lib.rs"
+doctest = false
+
 [[bin]]
-name = "Backspn"
+name = "Fades"
 path = "src/main.rs"
 
+# The product name and the bundle identifier live here only: the release
+# workflow reads them for the bundle, the disk image and the package names.
 [package.metadata.packager]
-product-name = "Backspn"
-identifier = "app.backspn.Backspn"
+product-name = "Fades"
+identifier = "com.w0ts.fades"
 description = "DJ software"
 category = "Music"
-copyright = "Copyright (C) 2026 Xavier Rincón"
+copyright = "Copyright (C) 2026 w0ts"
 license-file = "../../LICENSE"
-before-packaging-command = "cargo build --release -p backspn-app"
-binaries = [{ path = "Backspn", main = true }]
+before-packaging-command = "cargo build --release -p fades-app"
+binaries = [{ path = "Fades", main = true }]
 out-dir = "../../target/packages"
 binaries-dir = "../../target/release"
-icons = ["icon/backspn-app.png", "icon/backspn.icns", "icon/backspn.ico"]
+icons = ["icon/fades-app.png", "icon/fades.icns", "icon/fades.ico"]
 formats = ["app", "dmg", "nsis", "deb", "appimage"]
 # Filled on Windows by packaging/windows/runtime.sh and on Linux by
 # packaging/linux/onnxruntime.sh; on macOS it matches nothing.
@@ -69,4 +92,4 @@ minimum-system-version = "12.0"
 
 [package.metadata.packager.deb]
 depends = ["libasound2"]
-files = { "../../packaging/linux/99-backspn.rules" = "lib/udev/rules.d/99-backspn.rules" }
+files = { "../../packaging/linux/99-fades.rules" = "lib/udev/rules.d/99-fades.rules" }

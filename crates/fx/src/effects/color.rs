@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use backspn_dsp::{DelayLine, Isolator, OnePole, Smoothed, Svf};
+use fades_dsp::{DelayLine, Isolator, OnePole, Smoothed, Svf};
 
 use super::color_reverb::ColorReverb;
 use super::echo::Shifter;

@@ -2,9 +2,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
-use backspn_decode::Track;
-use backspn_engine::{DeckCommand, DeckState};
 use eframe::egui::{self, RichText, Sense, Ui, vec2};
+use fades_decode::Track;
+use fades_engine::{DeckCommand, DeckState};
 
 use crate::browser::TrackDrag;
 use crate::i18n::tr;
@@ -19,6 +19,8 @@ type TextureKey = (u32, [egui::Color32; 3], bool);
 
 struct Loaded {
     track: i64,
+    /// The file: rows of other apps' and guests' lists share their ids.
+    path: PathBuf,
     title: String,
     peaks: Option<Peaks>,
     loading: Option<Receiver<Decoded>>,
@@ -53,7 +55,11 @@ impl Preview {
         title: String,
         from: Option<f32>,
     ) -> Vec<DeckCommand> {
-        if let Some(loaded) = self.loaded.as_mut().filter(|l| l.track == track) {
+        if let Some(loaded) = self
+            .loaded
+            .as_mut()
+            .filter(|l| l.track == track && l.path == path)
+        {
             return match from {
                 Some(at) if loaded.loading.is_none() => vec![
                     DeckCommand::Seek {
@@ -69,8 +75,9 @@ impl Preview {
             };
         }
         let (tx, rx) = mpsc::channel();
+        let file = path.clone();
         std::thread::spawn(move || {
-            let decoded = backspn_decode::decode_file(&path).ok().map(|t| {
+            let decoded = fades_decode::decode_file(&file).ok().map(|t| {
                 let peaks = Peaks::compute(&t);
                 (Arc::new(t), peaks)
             });
@@ -78,6 +85,7 @@ impl Preview {
         });
         self.loaded = Some(Loaded {
             track,
+            path,
             title,
             peaks: None,
             loading: Some(rx),
@@ -221,9 +229,23 @@ mod tests {
         assert!(matches!(first.as_slice(), [DeckCommand::Unload]));
         assert_eq!(p.track(), Some(1));
         assert!(matches!(
-            p.load_or_play(1, PathBuf::new(), "One".into(), None)
+            p.load_or_play(1, PathBuf::from("/nonexistent.wav"), "One".into(), None)
                 .as_slice(),
             [DeckCommand::TogglePlay]
+        ));
+        let other = PathBuf::from("/other/nonexistent.wav");
+        assert!(
+            matches!(
+                p.load_or_play(1, other.clone(), "One".into(), None)
+                    .as_slice(),
+                [DeckCommand::Unload]
+            ),
+            "another list's row with the same id is another file"
+        );
+        assert!(matches!(
+            p.load_or_play(1, PathBuf::from("/nonexistent.wav"), "One".into(), None)
+                .as_slice(),
+            [DeckCommand::Unload]
         ));
         for _ in 0..200 {
             p.poll();

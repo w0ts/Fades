@@ -1,4 +1,4 @@
-use backspn_dsp::{OnePole, Smoothed};
+use fades_dsp::{OnePole, Smoothed};
 
 use super::{EffectKind, beats_per_sample, note_hz, stretch};
 use crate::{Context, Effect};

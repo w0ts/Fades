@@ -332,10 +332,10 @@ const IN_USE: &str = "the screens are in use by another program (on macOS, the \
      controller's own hardware service keeps them while it runs)";
 #[cfg(windows)]
 const IN_USE: &str = "the screens are in use by another program, or the controller's \
-     own driver holds them (README, Controllers)";
+     own driver holds them (see the Controllers page on the website)";
 #[cfg(not(any(target_os = "macos", windows)))]
 const IN_USE: &str = "no permission for the screens: install the udev rules \
-     (packaging/linux/99-backspn.rules) and plug the controller in again";
+     (packaging/linux/99-fades.rules) and plug the controller in again";
 
 /// The first interface of the device with a bulk endpoint out.
 fn bulk_out(device: &rusb::Device<rusb::GlobalContext>) -> Option<(u8, u8)> {

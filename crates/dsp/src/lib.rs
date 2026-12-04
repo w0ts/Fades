@@ -1,3 +1,5 @@
+pub mod click;
+
 use std::f64::consts::PI;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -202,6 +204,19 @@ impl Limiter {
         }
     }
 
+    /// How many frames the output lags the input.
+    pub fn latency(&self) -> usize {
+        self.delay.len()
+    }
+
+    /// Back to how `new` left it, allocating nothing.
+    pub fn reset(&mut self) {
+        self.delay.fill([0.0; 2]);
+        self.pos = 0;
+        self.gain = 1.0;
+        self.min_gain = 1.0;
+    }
+
     #[inline]
     pub fn tick(&mut self, frame: [f32; 2]) -> [f32; 2] {
         let peak = frame[0].abs().max(frame[1].abs());
@@ -352,6 +367,23 @@ mod tests {
         let peak = out[1_000..].iter().map(|f| f[0].abs()).fold(0.0, f32::max);
         assert!(peak <= 1.0 && peak > 0.9, "{peak}");
         assert!(l.min_gain < 0.4);
+    }
+
+    #[test]
+    fn limiter_lags_by_its_latency_and_resets_to_new() {
+        let input: Vec<[f32; 2]> = sine(100.0, 4_800).iter().map(|&s| [s * 3.0, -s]).collect();
+        let mut used = Limiter::new(RATE);
+        for &f in &input {
+            used.tick(f);
+        }
+        used.reset();
+        let mut fresh = Limiter::new(RATE);
+        for &f in &input {
+            assert_eq!(used.tick(f), fresh.tick(f));
+        }
+        let mut l = Limiter::new(RATE);
+        let first = (0..200).position(|n| l.tick([f32::from(u8::from(n == 0)) * 0.5; 2])[0] > 0.1);
+        assert_eq!(first, Some(l.latency()));
     }
 
     #[test]

@@ -1,21 +1,22 @@
 use std::path::PathBuf;
 
-use backspn_library::NodeKind;
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
+use fades_library::NodeKind;
 
-use crate::columns::{BrowserColumn, CellContext, ColumnLayout, sort_clicked, stars};
+use crate::columns::{BrowserColumn, CellContext, ColumnLayout, sort_clicked};
 use crate::i18n::tr;
 use crate::theme;
-use crate::track_edit::TrackEdit;
+use crate::track_edit::{Edit, TrackEdit};
+use crate::widgets::Sorted;
 
-use super::files::reveal;
+use super::track_menu_view;
 use super::{Browser, BrowserAction, Source, TrackDrag};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ColumnDrag(BrowserColumn);
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Pending {
     Click(usize, bool, bool),
     SelectAll,
@@ -27,6 +28,10 @@ pub(super) enum Pending {
     PurgeRecordings,
     Cover(bool),
     Rate(u8),
+    /// A rating picked in the rating popup, for the tracks it named.
+    RateTrack(Vec<i64>, u8),
+    /// A click on a row's stars: opens the rating popup under that point.
+    OpenRating(usize, egui::Pos2),
     Color(u8),
     ResetPlayed,
     Rescan(bool),
@@ -36,12 +41,16 @@ pub(super) enum Pending {
     Preview(i64),
     PreviewFrom(i64, f32),
     Analyse(bool),
+    SectionCues,
     Lock(bool),
     RelocateOne(i64),
     DeleteFromCollection,
     GenerateStems(i64),
     DeleteStems(i64),
 }
+
+/// How much of a track on a drive that is not connected shows.
+const AWAY_OPACITY: f32 = 0.4;
 
 pub(super) fn drop_line(row: &egui::Response, colour: egui::Color32) {
     row.ctx.layer_painter(row.layer_id).hline(
@@ -139,6 +148,19 @@ fn list_ghost(ctx: &egui::Context, list: &DraggedList) -> bool {
     true
 }
 
+/// True when a button is pressed outside `rect`, a popup opened in frame
+/// `opened`. A two finger tap presses and releases in the frame that opens
+/// the popup, and that press must not count as a click outside it.
+pub(super) fn clicked_outside(ctx: &egui::Context, rect: egui::Rect, opened: u64) -> bool {
+    ctx.cumulative_frame_nr() != opened
+        && ctx.input(|i| {
+            i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))
+        })
+}
+
+/// The column picker lays its names out in this many columns.
+const PICKER_COLUMNS: usize = 4;
+
 impl Browser {
     #[allow(clippy::too_many_lines)]
     pub(super) fn table(
@@ -156,18 +178,12 @@ impl Browser {
         };
         let t = theme::get(ui.ctx());
         let header = |ui: &mut Ui, this: &mut Self, column: BrowserColumn| {
-            let (arrow, color) = match this.sort.iter().position(|&(c, _)| c == column) {
-                Some(0) if this.sort[0].1 => (" ▲", t.accent),
-                Some(0) => (" ▼", t.accent),
-                Some(_) if this.sort[1].1 => (" △", t.text_dim),
-                Some(_) => (" ▽", t.text_dim),
-                None => ("", t.text_dim),
+            let sorted = match this.sort.iter().position(|&(c, _)| c == column) {
+                Some(0) => Sorted::First(this.sort[0].1),
+                Some(_) => Sorted::Then(this.sort[1].1),
+                None => Sorted::No,
             };
-            let text = RichText::new(format!("{}{arrow}", column.name().to_uppercase()))
-                .size(10.5)
-                .strong()
-                .color(color);
-            ui.add(egui::Label::new(text).selectable(false));
+            crate::widgets::column_head(ui, column.name(), sorted);
             // The whole cell reacts, not only the text.
             let cell = ui.max_rect();
             let mut zone = ui.interact(
@@ -178,9 +194,13 @@ impl Browser {
             if column.sortable() {
                 zone = zone.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
-            zone.dnd_set_drag_payload(ColumnDrag(column));
+            let movable = super::matches::movable(column);
+            if movable {
+                zone.dnd_set_drag_payload(ColumnDrag(column));
+            }
             let after = |pos: egui::Pos2| pos.x > cell.center().x;
-            if let (Some(_), Some(pos)) = (
+            if let (true, Some(_), Some(pos)) = (
+                movable,
                 zone.dnd_hover_payload::<ColumnDrag>(),
                 ui.ctx().pointer_hover_pos(),
             ) {
@@ -192,7 +212,8 @@ impl Browser {
                 ui.painter()
                     .vline(x, cell.y_range(), egui::Stroke::new(2.0, t.accent));
             }
-            if let (Some(drag), Some(pos)) = (
+            if let (true, Some(drag), Some(pos)) = (
+                movable,
                 zone.dnd_release_payload::<ColumnDrag>(),
                 ui.ctx().pointer_interact_pos(),
             ) {
@@ -207,6 +228,7 @@ impl Browser {
                 && let Some(pos) = zone.interact_pointer_pos()
             {
                 this.columns_menu_at = Some((pos, ui.ctx().cumulative_frame_nr()));
+                this.columns_menu_for = movable.then_some(column);
                 this.columns_query.clear();
             }
         };
@@ -232,12 +254,14 @@ impl Browser {
 
         let ctx = ui.ctx().clone();
         let mut builder = TableBuilder::new(ui);
-        if std::mem::take(&mut self.scroll_to_selected)
+        if std::mem::take(&mut self.scroll_to_top) {
+            builder = builder.vertical_scroll_offset(0.0);
+        } else if std::mem::take(&mut self.scroll_to_selected)
             && let Some(row) = self.selection.cursor()
         {
             builder = builder.scroll_to_row(row, Some(Align::Center));
         }
-        let columns = self.columns.visible();
+        let columns = self.shown_columns(self.columns.visible());
         let with_preview = columns.contains(&BrowserColumn::Preview);
         let with_covers = columns.contains(&BrowserColumn::Cover);
         let with_stems = columns.contains(&BrowserColumn::Stems);
@@ -289,8 +313,14 @@ impl Browser {
                     };
                     let mut wave = None;
                     let mut cells = Vec::with_capacity(columns.len());
+                    // A track on a drive that is not connected, or not on a
+                    // guest's drive, shows greyed.
+                    let away = self.row_away(id, &track.path);
                     for &column in &columns {
                         row.col(|ui| {
+                            if away.is_some() {
+                                ui.multiply_opacity(AWAY_OPACITY);
+                            }
                             cells.push((column, ui.max_rect().x_range()));
                             if let Some(edit) =
                                 inline.as_mut().filter(|e| e.id == id && e.column == column)
@@ -299,12 +329,16 @@ impl Browser {
                                 if let Some(end) = super::inline::edit_box(ui, edit) {
                                     inline_end = Some(end);
                                 }
+                            } else if self.match_cell(ui, column, id) {
                             } else if let Some(rect) = column.cell(ui, n, track, &cx, &t) {
                                 wave = Some(rect);
                             }
                         });
                     }
-                    let response = row.response();
+                    let mut response = row.response();
+                    if let Some(why) = &away {
+                        response = response.on_hover_text(why);
+                    }
                     let title = if track.artist.is_empty() {
                         track.title.clone()
                     } else {
@@ -347,7 +381,15 @@ impl Browser {
                         crate::columns::cue_under(r, p, &marks)
                             .or_else(|| crate::columns::preview_fraction(r, p))
                     });
-                    if on_wave.is_some() {
+                    // The popup opens under the stars, left-aligned with them.
+                    let on_stars = response.hover_pos().and_then(|p| {
+                        let (_, x) = cells
+                            .iter()
+                            .find(|(c, x)| *c == BrowserColumn::Rating && x.contains(p.x))?;
+                        crate::star_rating::star_at(p.x - x.min, crate::star_rating::STAR_WIDTH)?;
+                        Some(egui::pos2(x.min, response.rect.bottom()))
+                    });
+                    if on_wave.is_some() || on_stars.is_some() {
                         response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     if response.clicked() {
@@ -356,230 +398,45 @@ impl Browser {
                         }
                         let m = response.ctx.input(|i| i.modifiers);
                         let only = self.selection.len() == 1 && self.selection.contains(n);
-                        if only
-                            && !m.shift
-                            && !m.command
-                            && !response.double_clicked()
-                            && let Some(pos) = response.interact_pointer_pos()
-                            && let Some(&(column, _)) =
-                                cells.iter().find(|(_, x)| x.contains(pos.x))
-                        {
-                            pending.push(Pending::StartEdit(id, column));
+                        let in_several = self.selection.len() > 1 && self.selection.contains(n);
+                        if let Some(at) = on_stars {
+                            // Stars inside a selection of several keep the
+                            // selection: the popup rates all of it.
+                            if !in_several {
+                                pending.push(Pending::Click(n, m.shift, m.command));
+                            }
+                            pending.push(Pending::OpenRating(n, at));
+                        } else {
+                            if only
+                                && !m.shift
+                                && !m.command
+                                && !response.double_clicked()
+                                && let Some(pos) = response.interact_pointer_pos()
+                                && let Some(&(column, _)) =
+                                    cells.iter().find(|(_, x)| x.contains(pos.x))
+                            {
+                                pending.push(Pending::StartEdit(id, column));
+                            }
+                            pending.push(Pending::Click(n, m.shift, m.command));
                         }
-                        pending.push(Pending::Click(n, m.shift, m.command));
                     }
                     if response.secondary_clicked() && !self.selection.contains(n) {
                         pending.push(Pending::Click(n, false, false));
                     }
-                    let track_path = track.path.clone();
-                    response.context_menu(|ui| {
-                        let count = self.selection.len().max(1);
-                        let stem_file =
-                            crate::stems::is_stem_file(std::path::Path::new(&track_path))
-                                || self.generated_stems(id).is_some();
-                        for deck in 0..deck_count {
-                            let label =
-                                format!("Load to deck {}", backspn_control::deck_letter(deck));
-                            if !stem_file {
-                                if ui.button(label).clicked() {
-                                    actions.push(BrowserAction::Load { deck, track: id });
-                                    ui.close();
-                                }
-                                continue;
-                            }
-                            ui.menu_button(label, |ui| {
-                                for (text, mode) in [
-                                    ("Load as Track", backspn_control::LoadMode::Track),
-                                    ("Load as Stem", backspn_control::LoadMode::Stems),
-                                ] {
-                                    if ui.button(text).clicked() {
-                                        actions.push(BrowserAction::LoadAs {
-                                            deck,
-                                            track: id,
-                                            mode,
-                                        });
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        }
-                        if ui.button(tr("Preview (headphones)")).clicked() {
-                            pending.push(Pending::Preview(id));
-                            ui.close();
-                        }
-                        if count == 1 {
-                            if self.can_generate_stems(id)
-                                && ui.button(tr("Generate Stems")).clicked()
-                            {
-                                pending.push(Pending::GenerateStems(id));
-                                ui.close();
-                            }
-                            if self.has_own_stems(id)
-                                && ui.button(tr("Delete Associated Stems")).clicked()
-                            {
-                                pending.push(Pending::DeleteStems(id));
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        ui.menu_button(tr("Add to playlist"), |ui| {
-                            for (node, name) in &playlists {
-                                if ui.button(name).clicked() {
-                                    pending.push(Pending::AddTo(*node));
-                                    ui.close();
-                                }
-                            }
-                        });
-                        if let Some(node) = in_playlist {
-                            if ui
-                                .button(format!("Remove from playlist ({count})"))
-                                .clicked()
-                            {
-                                pending.push(Pending::RemoveFrom(node));
-                                ui.close();
-                            }
-                            if ui
-                                .button(tr("Consolidate"))
-                                .on_hover_text(tr("Make the order shown the playlist's order"))
-                                .clicked()
-                            {
-                                pending.push(Pending::Consolidate(node));
-                                ui.close();
-                            }
-                        }
-                        if self.source == Source::Loops
-                            && let Some(list) = self.loops
-                            && ui.button(format!("Remove from Loops ({count})")).clicked()
-                        {
-                            pending.push(Pending::RemoveFrom(list));
-                            ui.close();
-                        }
-                        if self.source == Source::Recordings
-                            && ui.button(format!("Delete ({count})")).clicked()
-                        {
-                            pending.push(Pending::PurgeRecordings);
-                            ui.close();
-                        }
-                        if let Source::History(session) = self.source
-                            && ui
-                                .button(format!("Delete from history ({count})"))
-                                .clicked()
-                        {
-                            pending.push(Pending::RemoveFromHistory(session));
-                            ui.close();
-                        }
-                        if ui.button(tr("Reset Played-State")).clicked() {
-                            pending.push(Pending::ResetPlayed);
-                            ui.close();
-                        }
-                        ui.menu_button(tr("Analyze"), |ui| {
-                            if ui.button(tr("All")).clicked() {
-                                pending.push(Pending::Analyse(false));
-                                ui.close();
-                            }
-                            if ui.button(tr("Special…")).clicked() {
-                                pending.push(Pending::Analyse(true));
-                                ui.close();
-                            }
-                        });
-                        if count == 1 {
-                            if ui
-                                .button(tr("Scan"))
-                                .on_hover_text(tr("Read the file's tags again"))
-                                .clicked()
-                            {
-                                pending.push(Pending::Rescan(false));
-                                ui.close();
-                            }
-                        } else {
-                            ui.menu_button(tr("Scan"), |ui| {
-                                if ui
-                                    .button(tr("Full Rescan"))
-                                    .on_hover_text(tr("Read every selected file's tags again"))
-                                    .clicked()
-                                {
-                                    pending.push(Pending::Rescan(false));
-                                    ui.close();
-                                }
-                                if ui
-                                    .button(tr("Quick Scan"))
-                                    .on_hover_text(tr("Read again only the files modified since"))
-                                    .clicked()
-                                {
-                                    pending.push(Pending::Rescan(true));
-                                    ui.close();
-                                }
-                            });
-                        }
-                        if ui.button(tr("Lock analysis")).clicked() {
-                            pending.push(Pending::Lock(true));
-                            ui.close();
-                        }
-                        if ui.button(tr("Unlock analysis")).clicked() {
-                            pending.push(Pending::Lock(false));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button(tr("Import Cover…")).clicked() {
-                            pending.push(Pending::Cover(true));
-                            ui.close();
-                        }
-                        if ui.button(tr("Delete Cover")).clicked() {
-                            pending.push(Pending::Cover(false));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if id >= 0
-                            && ui
-                                .button(tr("Relocate…"))
-                                .on_hover_text(tr("Assign the file of this track"))
-                                .clicked()
-                        {
-                            pending.push(Pending::RelocateOne(id));
-                            ui.close();
-                        }
-                        if ui.button(tr("Show in Finder")).clicked() {
-                            reveal(&track_path);
-                            ui.close();
-                        }
-                        if ui
-                            .button(format!("Delete from collection ({count})"))
-                            .clicked()
-                        {
-                            pending.push(Pending::DeleteFromCollection);
-                            ui.close();
-                        }
-                        if id >= 0 && ui.button(tr("Search in playlists…")).clicked() {
-                            pending.push(Pending::SearchInPlaylists(id));
-                            ui.close();
-                        }
-                        if ui.button(format!("Edit… ({count})")).clicked() {
-                            pending.push(Pending::Edit);
-                            ui.close();
-                        }
-                        ui.menu_button(tr("Color"), |ui| {
-                            for (value, name) in
-                                backspn_library::smart::COLOR_NAMES.iter().enumerate()
-                            {
-                                let value = value as u8;
-                                let mut label = RichText::new(*name);
-                                if let Some(c) = crate::columns::track_colour(value) {
-                                    label = label.color(c);
-                                }
-                                if ui.button(label).clicked() {
-                                    pending.push(Pending::Color(value));
-                                    ui.close();
-                                }
-                            }
-                        });
-                        ui.menu_button(tr("Rating"), |ui| {
-                            for stars_n in 0..=5u8 {
-                                if ui.button(stars(stars_n * 51)).clicked() {
-                                    pending.push(Pending::Rate(stars_n * 51));
-                                    ui.close();
-                                }
-                            }
-                        });
+                    let (path, rating, color) = (track.path.clone(), track.rating, track.color);
+                    crate::widgets::panel_menu(&response, |ui| {
+                        let panel = track_menu_view::Panel {
+                            facts: self.menu_facts(id, &path, deck_count, in_playlist),
+                            path: &path,
+                            rating,
+                            color,
+                            playlists: &playlists,
+                        };
+                        let mut out = track_menu_view::Out {
+                            pending: &mut pending,
+                            actions: &mut *actions,
+                        };
+                        track_menu_view::show(ui, &panel, &mut out);
                     });
                 });
             });
@@ -606,16 +463,9 @@ impl Browser {
             .show(ctx, |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| self.columns_menu(ui));
             });
-        // A two finger tap presses and releases in the frame that opens the
-        // menu, and that press must not count as a click outside it.
-        let clicked_outside = ctx.cumulative_frame_nr() != opened
-            && ctx.input(|i| {
-                i.pointer.any_pressed()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| !area.response.rect.contains(p))
-            });
-        if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if clicked_outside(ctx, area.response.rect, opened)
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
             self.columns_menu_at = None;
         }
     }
@@ -625,6 +475,7 @@ impl Browser {
         // not jump around.
         let size_id = egui::Id::unique("browser-columns-menu-size");
         let full: Option<egui::Vec2> = ui.data(|d| d.get_temp(size_id));
+        self.move_buttons(ui);
         ui.label(RichText::new(tr("Columns")).weak());
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.columns_query)
@@ -656,9 +507,9 @@ impl Browser {
                 ui.label(RichText::new(tr("No matches")).weak());
                 return;
             }
-            let half = BrowserColumn::ALL.len().div_ceil(2);
+            let per_column = BrowserColumn::ALL.len().div_ceil(PICKER_COLUMNS);
             ui.horizontal_top(|ui| {
-                for part in shown.chunks(half) {
+                for part in shown.chunks(per_column) {
                     ui.vertical(|ui| {
                         for &column in part {
                             let mut shown = self.columns.is_shown(column);
@@ -681,6 +532,34 @@ impl Browser {
         if ui.button(tr("Reset columns")).clicked() {
             self.columns = ColumnLayout::default();
         }
+    }
+
+    /// "Move left" and "Move right" for the header the menu was opened on:
+    /// the same move as dragging it past its neighbour. The menu stays open
+    /// so the column can be stepped several places.
+    fn move_buttons(&mut self, ui: &mut Ui) {
+        let Some(column) = self.columns_menu_for else {
+            return;
+        };
+        let drawn: Vec<BrowserColumn> = self
+            .shown_columns(self.columns.visible())
+            .into_iter()
+            .filter(|&c| super::matches::movable(c))
+            .collect();
+        ui.label(RichText::new(column.name()).weak());
+        ui.horizontal(|ui| {
+            for (label, right) in [("Move left", false), ("Move right", true)] {
+                let to = crate::columns::neighbour(&drawn, column, right);
+                if ui
+                    .add_enabled(to.is_some(), egui::Button::new(tr(label)))
+                    .clicked()
+                    && let Some(to) = to
+                {
+                    self.columns.move_column(column, to, right);
+                }
+            }
+        });
+        ui.separator();
     }
 
     pub(super) fn list_keys(&self, ui: &Ui, pending: &mut Vec<Pending>) {
@@ -729,10 +608,8 @@ impl Browser {
                 self.selection.select_all(self.view.len());
                 return;
             }
-            Pending::StartEdit(id, column) => {
-                self.start_edit(id, column);
-                return;
-            }
+            Pending::StartEdit(id, column) => return self.start_edit(id, column),
+            Pending::OpenRating(row, at) => return self.open_rating(row, at),
             Pending::ResetPlayed => {
                 let tracks: Vec<i64> = self.selected_rows().into_iter().map(|(_, id)| id).collect();
                 self.reset_played(&tracks);
@@ -742,7 +619,7 @@ impl Browser {
                 let tracks = self.resolve_selection();
                 self.with_lib(|lib| lib.add_to_playlist(node, &tracks))
             }
-            Pending::Color(_) | Pending::Rate(_) | Pending::Lock(_) => {
+            Pending::Color(_) | Pending::Rate(_) | Pending::RateTrack(..) | Pending::Lock(_) => {
                 return self.edit_selection(&pending);
             }
             Pending::RemoveFrom(node) => {
@@ -772,6 +649,7 @@ impl Browser {
                 }
                 return;
             }
+            Pending::SectionCues => return self.section_cues_on_selection(),
             Pending::Preview(id) => {
                 if let Some(action) = self.preview(id, None) {
                     self.tree_actions.push(action);
@@ -821,24 +699,35 @@ impl Browser {
         self.recompute();
     }
 
+    /// Rates, colours or locks the selected tracks (or the tracks of a
+    /// `RateTrack`).
     pub(super) fn edit_selection(&mut self, pending: &Pending) {
-        let tracks = self.resolve_selection();
-        let result = self.with_lib(|lib| match *pending {
-            Pending::Rate(rating) => tracks.iter().try_for_each(|&id| lib.set_rating(id, rating)),
-            Pending::Color(color) => lib.set_color(&tracks, color),
-            Pending::Lock(locked) => lib.set_locked(&tracks, locked),
-            _ => Ok(()),
-        });
-        for &id in &tracks {
-            self.refresh_track(id);
-        }
-        if matches!(pending, Pending::Rate(_)) {
-            self.tags_changed(&tracks);
-        }
-        Self::report(result);
+        let tracks = match pending {
+            Pending::RateTrack(ids, _) => ids.clone(),
+            _ => self.resolve_selection(),
+        };
+        let edit = match *pending {
+            Pending::Rate(rating) | Pending::RateTrack(_, rating) => Edit::Rating(rating),
+            Pending::Color(color) => Edit::Color(color),
+            Pending::Lock(locked) => {
+                let result = self.with_lib(|lib| lib.set_locked(&tracks, locked));
+                for &id in &tracks {
+                    self.refresh_track(id);
+                }
+                return Self::report(result);
+            }
+            _ => return,
+        };
+        let edits: Vec<(i64, Vec<Edit>)> =
+            tracks.iter().map(|&id| (id, vec![edit.clone()])).collect();
+        self.edit_tracks(&edits, None);
     }
 
     pub(super) fn preview(&mut self, id: i64, from: Option<f32>) -> Option<BrowserAction> {
+        if let Some(name) = self.track_away(id) {
+            crate::toast::warning(Self::away_text(&name));
+            return None;
+        }
         let track = self.row(id)?;
         let path = PathBuf::from(track.path.split('#').next().unwrap_or(&track.path));
         let title = if track.artist.is_empty() {
@@ -866,7 +755,7 @@ impl Browser {
         let path = file.to_string_lossy().into_owned();
         let result = self.with_lib(|lib| {
             if lib.track_by_path(&path)?.is_some() {
-                return Err(backspn_library::Error::Invalid(
+                return Err(fades_library::Error::Invalid(
                     "That file is in the collection already.".into(),
                 ));
             }

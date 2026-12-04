@@ -143,7 +143,7 @@ fn encoder_push_opens_and_closes_the_group_it_is_on() {
 
 #[test]
 fn encoder_push_opens_a_folder_so_the_tree_reaches_its_subfolders() {
-    let root = std::env::temp_dir().join(format!("backspn-tree-open-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("fades-tree-open-{}", std::process::id()));
     drop(std::fs::remove_dir_all(&root));
     std::fs::create_dir_all(root.join("House/Deep")).unwrap();
     std::fs::create_dir_all(root.join("Techno")).unwrap();
@@ -298,7 +298,7 @@ fn selection_moves_and_clamps() {
 }
 
 fn music_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("backspn-browser-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fades-browser-{name}-{}", std::process::id()));
     drop(std::fs::remove_dir_all(&dir));
     std::fs::create_dir_all(dir.join("Sets")).unwrap();
     std::fs::create_dir_all(dir.join(".cache")).unwrap();
@@ -315,7 +315,7 @@ fn music_dir(name: &str) -> PathBuf {
 }
 
 #[test]
-fn folders_list_audio_files_without_importing() {
+fn folders_list_audio_files_before_their_scan_lands() {
     let dir = music_dir("list");
     let mut b = browser(&[]);
     assert!(b.add_folder(dir.clone()).is_some());
@@ -332,6 +332,23 @@ fn folders_list_audio_files_without_importing() {
 }
 
 #[test]
+fn adding_a_folder_scans_it_at_once() {
+    let dir = music_dir("added");
+    let mut b = browser(&[]);
+    assert!(b.add_folder(dir.clone()).is_some());
+    assert!(b.scan.import.is_some(), "the scan starts with the add");
+    for _ in 0..500 {
+        b.continue_folder_import();
+        if b.scan.import.is_none() && !b.rows.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(b.rows.len(), 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn music_folders_import_their_new_files() {
     let dir = music_dir("startup");
     let mut b = browser(&[]);
@@ -339,7 +356,7 @@ fn music_folders_import_their_new_files() {
     b.import_music_folders();
     for _ in 0..500 {
         b.continue_folder_import();
-        if b.folder_import.is_none() && !b.rows.is_empty() {
+        if b.scan.import.is_none() && !b.rows.is_empty() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -395,7 +412,7 @@ fn loading_a_folder_file_imports_it() {
 fn history_lists_the_session_in_play_order() {
     let mut b = browser(&["/m/A.mp3", "/m/B.mp3"]);
     let (a, bb) = (b.view[0], b.view[1]);
-    let now = backspn_library::clock::LocalTime::now();
+    let now = fades_library::clock::LocalTime::now();
     let lib = b.library().unwrap();
     let old = lib.start_history_session(now).unwrap();
     lib.add_history_entry(old, a, 0, now).unwrap();
@@ -444,6 +461,27 @@ fn playlist_edits_follow_the_rows_shown() {
     assert_eq!(b.selected_rows().len(), 2);
     b.apply(Pending::Rate(204));
     assert!(b.view.iter().all(|&id| b.row(id).unwrap().rating == 204));
+}
+
+#[test]
+fn a_picked_rating_rates_the_tracks_it_names_alone() {
+    let mut b = browser(&["/m/Ann - A.mp3", "/m/Bob - B.mp3", "/m/Cid - C.mp3"]);
+    let ids = b.view.clone();
+    b.apply(Pending::Click(0, false, false));
+    b.apply(Pending::Click(2, true, false));
+    assert_eq!(b.selected_rows().len(), 3);
+    b.apply(Pending::RateTrack(vec![ids[1]], 153));
+    let ratings: Vec<u8> = ids.iter().map(|&id| b.row(id).unwrap().rating).collect();
+    assert_eq!(
+        ratings,
+        [0, 153, 0],
+        "the rest of the selection is left alone"
+    );
+    assert_eq!(b.selected_rows().len(), 3);
+    b.apply(Pending::RateTrack(vec![ids[1]], 0));
+    assert_eq!(b.row(ids[1]).unwrap().rating, 0);
+    let stored = b.library().unwrap().track(ids[1]).unwrap().unwrap();
+    assert_eq!(stored.rating, 0, "written to the library");
 }
 
 #[test]
@@ -506,15 +544,15 @@ fn missing_library_is_harmless() {
 fn protects_other_app_folder() {
     assert!(is_inside_other_app_data(Path::new(&format!(
         "/Users/x/{}/App 1.0/collection.nml",
-        backspn_formats::interop::DATA_DIR
+        fades_formats::interop::DATA_DIR
     ))));
     assert!(!is_inside_other_app_data(Path::new("/tmp/collection.nml")));
 }
 
 #[test]
 fn removing_files_reports_what_could_not_be_deleted() {
-    let dir = std::env::temp_dir().join(format!("backspn-remove-{}", std::process::id()));
-    let other_app = dir.join(backspn_formats::interop::DATA_FOLDER);
+    let dir = std::env::temp_dir().join(format!("fades-remove-{}", std::process::id()));
+    let other_app = dir.join(fades_formats::interop::DATA_FOLDER);
     std::fs::create_dir_all(&other_app).unwrap();
     let gone = dir.join("a.mp3");
     let kept = other_app.join("b.mp3");
@@ -568,7 +606,7 @@ fn saved_loops_join_the_loops_node_with_a_locked_beatgrid() {
 
 #[test]
 fn a_folder_becomes_a_playlist_of_its_own_files() {
-    let dir = std::env::temp_dir().join(format!("backspn-folder-list-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fades-folder-list-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("Sub")).unwrap();
     for f in ["A.mp3", "B.wav", "notes.txt", "Sub/C.mp3"] {
         std::fs::write(dir.join(f), b"").unwrap();
@@ -620,7 +658,7 @@ fn load_next_steps_the_selection() {
 
 #[test]
 fn deleting_recordings_purges_their_files_but_keeps_the_entries() {
-    let dir = std::env::temp_dir().join(format!("backspn-purge-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fades-purge-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (a, b) = (dir.join("Recording_a.wav"), dir.join("Recording_b.wav"));
     std::fs::write(&a, b"").unwrap();
@@ -645,16 +683,16 @@ fn saved_cues_reach_the_preview_column() {
     let lib = b.library().unwrap();
     lib.save_analysis(
         id,
-        &backspn_library::AnalysisUpdate {
+        &fades_library::AnalysisUpdate {
             duration_s: Some(100.0),
-            ..backspn_library::AnalysisUpdate::default()
+            ..fades_library::AnalysisUpdate::default()
         },
     )
     .unwrap();
     b.refresh();
     assert!(b.cue_marks(id).is_empty());
-    let cue = backspn_library::CuePoint {
-        kind: backspn_library::CuePoint::CUE,
+    let cue = fades_library::CuePoint {
+        kind: fades_library::CuePoint::CUE,
         name: String::new(),
         start_s: 50.0,
         len_s: 0.0,
@@ -729,7 +767,7 @@ fn list_edits_write_one_track_and_check_what_was_typed() {
 
 #[test]
 fn a_sample_set_lists_its_tracks_and_is_deleted_after_asking() {
-    use backspn_formats::nml::{Location, SampleSet, SetCell};
+    use fades_formats::nml::{Location, SampleSet, SetCell};
     let mut b = browser(&["/m/A.wav", "/m/B.wav"]);
     let (a, bb) = (b.view[0], b.view[1]);
     let mut set = SampleSet {
@@ -760,7 +798,7 @@ fn a_sample_set_lists_its_tracks_and_is_deleted_after_asking() {
 
 fn plain_wav(name: &str) -> PathBuf {
     let path =
-        std::env::temp_dir().join(format!("backspn-browser-{name}-{}.wav", std::process::id()));
+        std::env::temp_dir().join(format!("fades-browser-{name}-{}.wav", std::process::id()));
     let (rate, data) = (44_100u32, 44_100u32 * 4);
     let mut wav = Vec::new();
     for part in [
@@ -896,4 +934,138 @@ fn a_folder_favorite_lists_the_tracks_of_its_lists_once() {
     assert_eq!(b.favorite_label(&collection), "Collection");
     b.show_favorite(&collection);
     assert_eq!(b.source, Source::Collection);
+}
+
+#[test]
+fn a_kept_search_shows_the_collection_searched() {
+    let mut b = browser(&["/m/Alpha.mp3", "/m/Beta.mp3"]);
+    b.favorites[4] = crate::favorites::search_slot("alpha");
+    assert_eq!(b.favorite_label(&b.favorites[4].clone()), "🔍 alpha");
+    b.show_favorite_slot(4);
+    assert_eq!(b.source, Source::Collection);
+    assert_eq!(titles(&b), vec!["Alpha".to_owned()]);
+    assert!(b.favorite_shown(&b.favorites[4].clone()));
+    assert!(
+        !b.favorite_shown("$COLLECTION"),
+        "the whole collection is not what shows"
+    );
+}
+
+#[test]
+fn picking_a_list_leaves_an_addon_page() {
+    let mut b = browser(&[]);
+    b.addon_page = Some(crate::addon::PageKey {
+        addon: "probe".into(),
+        page: "one".into(),
+    });
+    b.show(Source::Collection);
+    assert_eq!(b.addon_page, None, "the track list comes back");
+    assert_eq!(b.addon_place(), None);
+}
+
+#[test]
+fn addon_entries_come_last_in_the_left_pane_after_their_icon() {
+    struct Pages;
+    impl crate::addon::Addon for Pages {
+        fn name(&self) -> String {
+            "probe".into()
+        }
+        fn pages(&self) -> Vec<crate::addon::Page> {
+            vec![crate::addon::Page {
+                id: "one".into(),
+                title: "Probe page".into(),
+                icon: Some(crate::addon::Icon::Drive),
+                ..Default::default()
+            }]
+        }
+    }
+    crate::addon::register(vec![Box::new(Pages)]);
+    let mut b = browser(&[]);
+    let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| b.tree(ui));
+    output.textures_delta.clear();
+    crate::addon::unregister_all();
+    let texts: Vec<(String, egui::Pos2)> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos)),
+            _ => None,
+        })
+        .collect();
+    let at = |name: &str| {
+        texts
+            .iter()
+            .find(|(t, _)| t.contains(name))
+            .map_or_else(|| panic!("no {name} in {texts:?}"), |&(_, pos)| pos)
+    };
+    let page = at("Probe page");
+    let playlists = at("PLAYLISTS");
+    assert!(playlists.y < page.y, "{texts:?}");
+    let editor = at("Track Editor");
+    assert!(page.y < editor.y, "the Track Editor comes last: {texts:?}");
+    assert!(
+        texts
+            .iter()
+            .all(|(t, pos)| t == "Probe page" || t == "Track Editor" || pos.y < page.y),
+        "the page's entry is last but for the Track Editor: {texts:?}"
+    );
+    assert!(
+        page.x > at("Collection").x + 10.0,
+        "the icon stands before the title"
+    );
+}
+
+#[test]
+fn an_addon_picture_turns_blue_while_its_job_runs() {
+    struct Pages(bool);
+    impl crate::addon::Addon for Pages {
+        fn name(&self) -> String {
+            "probe".into()
+        }
+        fn pages(&self) -> Vec<crate::addon::Page> {
+            vec![crate::addon::Page {
+                id: "one".into(),
+                title: "Probe page".into(),
+                icon: Some(crate::addon::Icon::Drive),
+                picture: crate::addon::Picture::new(2, vec![255; 4]),
+                running: self.0,
+                ..Default::default()
+            }]
+        }
+    }
+    let ink = |running: bool| {
+        crate::addon::register(vec![Box::new(Pages(running))]);
+        let mut b = browser(&[]);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| b.tree(ui));
+        output.textures_delta.clear();
+        crate::addon::unregister_all();
+        let tinted: Vec<egui::Color32> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    m.vertices.first().map(|v| v.color)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tinted.len(), 1, "the picture, in place of the icon");
+        (tinted[0], crate::theme::get(&ctx))
+    };
+    let (idle, theme) = ink(false);
+    assert_ne!(idle, theme.accent_ink);
+    let (running, theme) = ink(true);
+    assert_eq!(running, theme.accent_ink);
+}
+
+#[test]
+fn next_opens_once_and_stays_open() {
+    let mut b = browser(&[]);
+    b.open_matching();
+    assert!(b.matching());
+    b.open_matching();
+    assert!(b.matching(), "opening again keeps it open");
+    b.toggle_matching();
+    assert!(!b.matching());
 }

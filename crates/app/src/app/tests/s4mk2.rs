@@ -1,0 +1,293 @@
+//! The S4 MK2's pad modes and options through the app: its driver (with
+//! no device behind it) in the app's controls, its presses carried out.
+
+use eframe::egui::{self, Shape, epaint::ClippedShape};
+use fades_control::kontrol::s4mk2::{LAYOUT, NAME, offline};
+use fades_control::pad_modes::ControllerPads;
+use fades_control::{Action, Input, InputEvent, MappingSet};
+
+use super::Harness;
+use super::cues::{card, click, frame_with, loaded, text_at};
+use crate::controls::Controls;
+
+fn with_mk2(name: &str) -> Harness {
+    let mut h = Harness::new(name);
+    let set = MappingSet {
+        mappings: (LAYOUT.default_mappings)(),
+        natives: Some(vec![NAME.to_owned()]),
+        ..MappingSet::default()
+    };
+    let mut controls = Controls::detached_with(set);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    controls.plug(offline(tx, Box::new(|| {})).expect("the driver starts"));
+    h.app.controls = Some(controls);
+    h.frame();
+    h
+}
+
+/// Sends a press or a release of control `name` and carries out what it
+/// does; returns the actions.
+fn send(h: &mut Harness, name: &str, down: bool) -> Vec<Action> {
+    let event = InputEvent {
+        input: Input::Hid(name.into()),
+        value: 1.0,
+        raw: 0,
+        pressed: Some(down),
+    };
+    let controls = h.app.controls.as_mut().expect("controls");
+    let triggers = controls.map(LAYOUT.source, &event);
+    let state = h.app.engine_state();
+    for &(action, trigger) in &triggers {
+        h.app.execute(action, trigger, &state);
+    }
+    h.app.flush();
+    triggers.into_iter().map(|(a, _)| a).collect()
+}
+
+fn tap(h: &mut Harness, name: &str) -> Vec<Action> {
+    let out = send(h, name, true);
+    send(h, name, false);
+    out
+}
+
+/// The dots in `colour` in `shape`, by where they sit across.
+fn walk(shape: &Shape, colour: egui::Color32, xs: &mut Vec<f32>) {
+    match shape {
+        Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, colour, xs)),
+        Shape::Circle(c) if c.fill == colour && (c.radius - MARK_RADIUS).abs() < 0.01 => {
+            xs.push(c.center.x);
+        }
+        _ => {}
+    }
+}
+
+/// The radius of the controller's dot on a deck pad.
+const MARK_RADIUS: f32 = 3.25;
+
+/// One frame; where the dots in deck A's colour sit across (the
+/// controller's marks on the deck's hot cue pads), and every shape.
+fn marks(h: &mut Harness) -> (Vec<f32>, Vec<ClippedShape>) {
+    let shapes = frame_with(h, Vec::new());
+    let colour = crate::theme::get(&h.ctx).deck(0);
+    let mut xs = Vec::new();
+    for ClippedShape { shape, .. } in &shapes {
+        walk(shape, colour, &mut xs);
+    }
+    (xs, shapes)
+}
+
+fn hotcues(upper: bool) -> ControllerPads {
+    ControllerPads::Hotcues {
+        upper,
+        stems: false,
+    }
+}
+
+/// Tap SHIFT, then hold it: the selector opens; pad `pad` picks.
+fn pick_mode(h: &mut Harness, pad: usize) {
+    tap(h, "Left.Shift");
+    send(h, "Left.Shift", true);
+    std::thread::sleep(fades_control::kontrol::s4mk2::pad_mode::DOUBLE_TAP * 2);
+    h.frame();
+    assert_eq!(tap(h, &format!("Left.Pads.{pad}")), [], "the pad picks");
+    send(h, "Left.Shift", false);
+    h.frame();
+}
+
+fn double_tap(h: &mut Harness) {
+    tap(h, "Left.Shift");
+    tap(h, "Left.Shift");
+    h.frame();
+}
+
+#[test]
+fn with_stems_the_deck_marks_the_four_hot_cues_the_mk2_s_colour_pads_reach() {
+    let mut h = with_mk2("mk2-banks");
+    loaded(&mut h);
+    h.app.decks[0].give_stems();
+    h.frame();
+    h.frame();
+    assert!(
+        h.app.decks[0].pad_modes.is_none(),
+        "no controller pad row for the MK2"
+    );
+    let stems = |upper| Some(ControllerPads::Hotcues { upper, stems: true });
+    assert_eq!(h.app.decks[0].controller_pads, stems(false));
+    let (low, shapes) = marks(&mut h);
+    assert_eq!(low.len(), 4, "a dot on pads 1–4");
+    assert_eq!(text_at(&shapes, "Stem 1", card(&h)).len(), 1);
+    double_tap(&mut h);
+    assert_eq!(h.app.decks[0].controller_pads, stems(true));
+    assert_eq!(h.app.decks[1].controller_pads, Some(hotcues(false)));
+    assert_eq!(marks(&mut h).0, low, "pads 1–4 now show hot cues 5–8");
+    assert_eq!(
+        tap(&mut h, "Left.Pads.2"),
+        [Action::Hotcue { deck: 0, slot: 5 }]
+    );
+    double_tap(&mut h);
+    assert_eq!(h.app.decks[0].controller_pads, stems(false));
+}
+
+#[test]
+fn with_all_eight_pads_on_hot_cues_no_dots_and_a_double_tap_does_nothing() {
+    let mut h = with_mk2("mk2-eight");
+    assert_eq!(h.app.decks[0].controller_pads, Some(hotcues(false)));
+    assert!(marks(&mut h).0.is_empty(), "a track without stems");
+    double_tap(&mut h);
+    assert_eq!(h.app.decks[0].controller_pads, Some(hotcues(false)));
+    pick_mode(&mut h, 2);
+    assert_eq!(h.app.decks[0].controller_pads, Some(hotcues(false)));
+    assert!(marks(&mut h).0.is_empty(), "hot cues 1–8");
+    double_tap(&mut h);
+    assert_eq!(
+        h.app.decks[0].controller_pads,
+        Some(hotcues(false)),
+        "no flip"
+    );
+    assert_eq!(
+        tap(&mut h, "Left.Pads.2"),
+        [Action::Hotcue { deck: 0, slot: 1 }]
+    );
+}
+
+#[test]
+fn in_loops_the_deck_pads_set_the_mk2_s_loops_and_a_double_tap_brings_the_cues_back() {
+    let mut h = with_mk2("mk2-loops");
+    loaded(&mut h);
+    pick_mode(&mut h, 4);
+    assert_eq!(h.app.decks[0].controller_pads, Some(ControllerPads::Loops));
+    let (dots, shapes) = marks(&mut h);
+    assert!(dots.is_empty(), "no hot cue reached");
+    // The sizes no other part of the deck shows.
+    for size in ["1/4", "1/2", "16", "32"] {
+        assert_eq!(text_at(&shapes, size, card(&h)).len(), 1, "{size}");
+    }
+    assert_eq!(
+        tap(&mut h, "Left.Remix.2"),
+        [Action::FastLoopSize {
+            deck: 0,
+            beats: 0.5
+        }],
+        "the MK2's pad 6"
+    );
+    h.until_engine("a half-beat loop", |s| s.decks[0].loop_active);
+    let pad = text_at(&shapes, "1/2", card(&h))[0];
+    click(&mut h, pad.center(), egui::PointerButton::Primary);
+    h.until_engine("the deck's pad 6 leaves it", |s| !s.decks[0].loop_active);
+    assert!((h.app.decks[0].loop_beats() - 0.5).abs() < 1e-9);
+    tap(&mut h, "Left.Shift");
+    tap(&mut h, "Left.Shift");
+    h.frame();
+    assert_eq!(
+        h.app.decks[0].controller_pads,
+        Some(hotcues(false)),
+        "a double tap: back to hot cues"
+    );
+    assert!(marks(&mut h).0.is_empty(), "no stems: no dots");
+}
+
+#[test]
+fn in_beat_jump_the_deck_pads_show_the_jumps() {
+    let mut h = with_mk2("mk2-jumps");
+    pick_mode(&mut h, 3);
+    assert_eq!(
+        h.app.decks[0].controller_pads,
+        Some(ControllerPads::BeatJump)
+    );
+    let (_, shapes) = marks(&mut h);
+    for jump in ["◀ 1", "◀ 8", "1 ▶", "8 ▶"] {
+        assert_eq!(text_at(&shapes, jump, card(&h)).len(), 1, "{jump}");
+    }
+    assert_eq!(
+        tap(&mut h, "Left.Pads.2"),
+        [Action::BeatJump {
+            deck: 0,
+            beats: -2.0
+        }]
+    );
+}
+
+#[test]
+fn undo_held_and_cue_a_give_channel_a_s_knob_mixer_fx_one_unless_switched_off() {
+    let mut h = with_mk2("mk2-fx-picker");
+    send(&mut h, "Mixer.LoopRec.Delete", true);
+    tap(&mut h, "Mixer.A.Cue");
+    send(&mut h, "Mixer.LoopRec.Delete", false);
+    assert_eq!(h.app.mixer.mixer_fx().map(|(fx, _)| fx), [1, 0, 0, 0]);
+
+    h.app.settings.s4.fx_picker = false;
+    h.frame();
+    let undo = send(&mut h, "Mixer.LoopRec.Delete", true);
+    assert!(
+        undo.iter()
+            .any(|a| matches!(a, Action::LoopRecorder { .. })),
+        "{undo:?}"
+    );
+    assert_eq!(
+        tap(&mut h, "Mixer.C.Cue"),
+        [Action::MonitorCue { channel: 2 }]
+    );
+    send(&mut h, "Mixer.LoopRec.Delete", false);
+    assert_eq!(h.app.mixer.mixer_fx().map(|(fx, _)| fx), [1, 0, 0, 0]);
+}
+
+#[test]
+fn with_the_options_off_a_double_tap_and_wheel_touch_do_nothing() {
+    let mut h = with_mk2("mk2-options-off");
+    h.app.settings.s4.shift_flip = false;
+    h.app.settings.s4.jog_touch = false;
+    h.frame();
+    tap(&mut h, "Left.Shift");
+    tap(&mut h, "Left.Shift");
+    h.frame();
+    assert_eq!(h.app.decks[0].controller_pads, Some(hotcues(false)));
+    assert_eq!(
+        tap(&mut h, "Left.Pads.3"),
+        [Action::Hotcue { deck: 0, slot: 2 }]
+    );
+    assert_eq!(send(&mut h, "Left.Jog.Touch", true), []);
+}
+
+#[test]
+fn shift_and_move_move_a_loop_by_one_beat() {
+    let mut h = with_mk2("mk2-shift-move");
+    loaded(&mut h);
+    h.press(Action::FastLoopSize {
+        deck: 0,
+        beats: 4.0,
+    });
+    h.until_engine("a 4-beat loop plays", |s| s.decks[0].loop_active);
+    let state = h.app.engine_state();
+    let (start, end) = (
+        state.decks[0].loop_start_s.expect("start"),
+        state.decks[0].loop_end_s.expect("end"),
+    );
+    send(&mut h, "Left.Shift", true);
+    let turn = InputEvent {
+        input: Input::Hid("Left.Move.Turn".into()),
+        value: 1.0,
+        raw: 0,
+        pressed: None,
+    };
+    let controls = h.app.controls.as_mut().expect("controls");
+    let triggers = controls.map(LAYOUT.source, &turn);
+    assert_eq!(
+        triggers.iter().map(|(a, _)| *a).collect::<Vec<_>>(),
+        [Action::LoopMoveBeat { deck: 0 }]
+    );
+    let state = h.app.engine_state();
+    for (action, trigger) in triggers {
+        h.app.execute(action, trigger, &state);
+    }
+    h.app.flush();
+    send(&mut h, "Left.Shift", false);
+    // A beat at 120 BPM is half a second.
+    h.until_engine("the loop moves a beat on", |s| {
+        s.decks[0]
+            .loop_start_s
+            .is_some_and(|s| (s - start - 0.5).abs() < 1e-3)
+    });
+    let moved = h.app.engine_state().decks[0];
+    let length = moved.loop_end_s.expect("end") - moved.loop_start_s.expect("start");
+    assert!((length - (end - start)).abs() < 1e-3, "the same length");
+}

@@ -1,4 +1,4 @@
-use backspn_dsp::{DelayLine, OnePole, Smoothed};
+use fades_dsp::{DelayLine, OnePole, Smoothed};
 
 use super::{EffectKind, delay_mix};
 use crate::{Context, Effect};

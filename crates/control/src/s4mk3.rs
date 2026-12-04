@@ -650,6 +650,25 @@ fn event(name: &str, value: f32, raw: u8, pressed: Option<bool>) -> InputEvent {
 }
 
 impl Decoder {
+    /// The releases of every button held in the last report. A link that
+    /// drops loses them, which would leave a jog touched (its deck held as
+    /// if scratched) or SHIFT down until pressed again.
+    pub fn release_all(&mut self) -> Vec<InputEvent> {
+        let Some(last) = self.previous.get(&0x01).cloned() else {
+            return Vec::new();
+        };
+        let mut released = last.clone();
+        for button in self.layout.buttons.iter().filter(|b| b.byte != 0) {
+            if let Some(v) = released.get_mut(button.byte) {
+                *v &= !(1u8 << button.bit);
+            }
+        }
+        let mut out = Vec::new();
+        self.decode_buttons(&released, Some(&last), &mut out);
+        self.previous.insert(0x01, released);
+        out
+    }
+
     pub fn decode(&mut self, report: &[u8]) -> Vec<InputEvent> {
         let Some(&id) = report.first() else {
             return Vec::new();
@@ -908,10 +927,13 @@ pub mod colour {
     pub const RED: u8 = 4;
     pub const ORANGE: u8 = 12;
     pub const YELLOW: u8 = 20;
+    pub const LIME: u8 = 24;
     pub const GREEN: u8 = 28;
     pub const MINT: u8 = 32;
+    pub const CYAN: u8 = 36;
     pub const SKY: u8 = 40;
     pub const BLUE: u8 = 44;
+    pub const PURPLE: u8 = 52;
     pub const WHITE: u8 = 68;
     pub const BRIGHT: u8 = 2;
     pub const MIXER_FX: [u8; 5] = [ORANGE, RED, GREEN, BLUE, YELLOW];
@@ -958,6 +980,48 @@ pub mod colour {
             .map_or(0, |(i, _)| i);
         4 * (best as u8 + 1)
     }
+
+    /// How far apart a colour's strongest and weakest channels may be and
+    /// still read as a grey.
+    const GREY_SPREAD: u8 = 48;
+
+    /// The light a pad shows for `rgb`: its colour of the nearest hue (the
+    /// pads show full colours only), white for a grey.
+    pub fn pad(rgb: [u8; 3]) -> u8 {
+        let Some(want) = hue(rgb) else {
+            return WHITE;
+        };
+        let apart = |p: &[u8; 3]| {
+            let d = (hue(*p).unwrap_or(0.0) - want).abs();
+            d.min(360.0 - d)
+        };
+        let best = PALETTE
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| apart(a).total_cmp(&apart(b)))
+            .map_or(0, |(i, _)| i);
+        4 * (best as u8 + 1)
+    }
+
+    /// The hue of `rgb` in degrees; `None` for a grey.
+    fn hue([r, g, b]: [u8; 3]) -> Option<f32> {
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        if max - min < GREY_SPREAD {
+            return None;
+        }
+        let (r, g, b) = (f32::from(r), f32::from(g), f32::from(b));
+        let span = f32::from(max - min);
+        let max = f32::from(max);
+        let hue = if (max - r).abs() < f32::EPSILON {
+            60.0 * (g - b) / span
+        } else if (max - g).abs() < f32::EPSILON {
+            60.0 * (b - r) / span + 120.0
+        } else {
+            60.0 * (r - g) / span + 240.0
+        };
+        Some(hue.rem_euclid(360.0))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1001,6 +1065,22 @@ impl Leds {
                 }
                 None => colour + if on { colour::BRIGHT } else { 0 },
             };
+        }
+    }
+
+    /// An RGB button lit in `colour` at `level` (0 to 1) of its full
+    /// brightness; other buttons lit when `level` is at least half.
+    pub fn set_level(&mut self, decoder: &Decoder, name: &str, colour: u8, level: f32) {
+        let Some(base) = decoder.button(name).and_then(|b| b.rgb) else {
+            self.set(decoder, name, colour, level >= 0.5);
+            return;
+        };
+        let level = level.clamp(0.0, 1.0);
+        for (k, c) in colour::rgb(colour).iter().enumerate() {
+            if let Some(byte) = self.0.get_mut(base + k) {
+                let full = f32::from(*c) * 127.0 / 255.0;
+                *byte = (full * level).round() as u8;
+            }
         }
     }
 
@@ -1071,6 +1151,8 @@ pub struct Device {
     reports: Sender<Vec<Vec<u8>>>,
     running: Arc<AtomicBool>,
     link: Arc<LinkStatus>,
+    /// Hears from the device's thread once it has let go of the device.
+    stopped: std::sync::Mutex<Receiver<()>>,
 }
 
 impl std::fmt::Debug for Device {
@@ -1081,9 +1163,17 @@ impl std::fmt::Debug for Device {
     }
 }
 
+/// How long closing waits for the device's thread to switch its lights off.
+const STOP_WAIT: Duration = Duration::from_millis(500);
+
 impl Drop for Device {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
+        let stopped = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stopped.recv_timeout(STOP_WAIT).ok();
     }
 }
 
@@ -1112,6 +1202,7 @@ impl Device {
         let running = Arc::new(AtomicBool::new(true));
         let link_status = Arc::new(LinkStatus::default());
         let (alive, online) = (Arc::clone(&running), Arc::clone(&link_status));
+        let (stopped_tx, stopped_rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name(layout.source.to_ascii_lowercase().replace(' ', ""))
             .spawn(move || {
@@ -1124,6 +1215,7 @@ impl Device {
                     reports: reports_rx,
                 };
                 link(layout, &events, &outputs, &alive, &online, &wake);
+                stopped_tx.send(()).ok();
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
@@ -1136,6 +1228,7 @@ impl Device {
             reports: reports_tx,
             running,
             link: link_status,
+            stopped: std::sync::Mutex::new(stopped_rx),
         })
     }
 
@@ -1207,6 +1300,27 @@ impl Outputs {
         self.motors.try_iter().for_each(drop);
         self.calibration.try_iter().for_each(drop);
         self.reports.try_iter().for_each(drop);
+    }
+
+    /// While the device is away: keeps only the latest of each output, sent
+    /// once it is back, so the queues do not grow all set long.
+    fn keep_latest(&self, last: &mut Sent) {
+        if let Some(latest) = self.leds.try_iter().last() {
+            last.leds = Some(latest);
+        }
+        if let Some(latest) = self.meters.try_iter().last() {
+            last.meters = Some(latest);
+        }
+        if let Some(latest) = self.rings.try_iter().last() {
+            last.rings = Some(latest);
+        }
+        if let Some(latest) = self.motors.try_iter().last() {
+            last.motors = Some(latest);
+        }
+        if let Some(latest) = self.reports.try_iter().last() {
+            last.reports = Some(latest);
+        }
+        self.calibration.try_iter().for_each(drop);
     }
 }
 
@@ -1308,9 +1422,9 @@ fn supervise(
             connected.store(false, Ordering::Relaxed);
             wake();
         }
-        outputs.calibration.try_iter().for_each(drop);
         let until = std::time::Instant::now() + RETRY;
         while running.load(Ordering::Relaxed) && std::time::Instant::now() < until {
+            outputs.keep_latest(&mut last);
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -1339,6 +1453,9 @@ fn run(
     }
     for report in layout.connect_reports {
         drop(device.write(report));
+    }
+    if layout.name == crate::kontrol::s4mk2::NAME {
+        drop(device.send_feature_report(&crate::kontrol::s4mk2::FULL_BRIGHTNESS));
     }
     let mut buf = [0u8; 512];
     for &(id, len) in layout.initial_reports {
@@ -1433,7 +1550,14 @@ fn run(
                     wake();
                 }
             }
-            Err(_) => return,
+            Err(_) => {
+                // The link dropped: let go of what was held.
+                for e in decoder.release_all() {
+                    drop(events.send((source.into(), e)));
+                }
+                wake();
+                return;
+            }
         }
     }
     if layout.motors
@@ -1441,6 +1565,24 @@ fn run(
     {
         drop(device.write(&stop));
     }
+    for report in dark_reports(layout) {
+        drop(device.write(&report));
+    }
+}
+
+/// The reports that switch off every light and meter of `layout`, sent
+/// when the app lets go of the device.
+fn dark_reports(layout: &Layout) -> Vec<Vec<u8>> {
+    layout
+        .led_reports
+        .iter()
+        .chain(layout.meter_report.iter())
+        .map(|&(id, len)| {
+            let mut report = vec![0u8; len + 1];
+            report[0] = id;
+            report
+        })
+        .collect()
 }
 
 fn read_calibration(
@@ -1742,6 +1884,50 @@ pub fn shifted(name: &str) -> Option<Option<(Action, Interaction)>> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn letting_go_of_an_mk2_switches_all_its_lights_off() {
+        let dark = dark_reports(&crate::kontrol::s4mk2::LAYOUT);
+        let shape: Vec<(u8, usize)> = dark.iter().map(|r| (r[0], r.len())).collect();
+        assert_eq!(shape, [(0x80, 53), (0x81, 63), (0x82, 61)]);
+        assert!(dark.iter().all(|r| r[1..].iter().all(|&b| b == 0)));
+    }
+
+    #[test]
+    fn letting_go_of_an_mk3_also_clears_its_meters() {
+        let ids: Vec<u8> = dark_reports(&S4).iter().map(|r| r[0]).collect();
+        assert_eq!(ids, [LED_REPORT, METER_REPORT]);
+    }
+
+    #[test]
+    fn outputs_for_an_absent_device_keep_only_the_latest() {
+        use std::sync::mpsc::channel;
+        let (leds, leds_rx) = channel();
+        let (meters, meters_rx) = channel();
+        let (calibration, calibration_rx) = channel();
+        let outputs = Outputs {
+            leds: leds_rx,
+            meters: meters_rx,
+            rings: channel().1,
+            motors: channel().1,
+            calibration: calibration_rx,
+            reports: channel().1,
+        };
+        let mut last = Sent::default();
+        for level in 0..200u8 {
+            leds.send(Leds(vec![level])).unwrap();
+            meters.send(Meters(vec![level])).unwrap();
+        }
+        calibration.send(Vec::new()).unwrap();
+        outputs.keep_latest(&mut last);
+        assert_eq!(last.leds, Some(Leds(vec![199])));
+        assert_eq!(last.meters, Some(Meters(vec![199])));
+        assert!(outputs.leds.try_recv().is_err(), "the queue is empty");
+        assert!(outputs.meters.try_recv().is_err());
+        assert!(outputs.calibration.try_recv().is_err());
+        outputs.keep_latest(&mut last);
+        assert_eq!(last.leds, Some(Leds(vec![199])), "nothing new: kept");
+    }
 
     #[test]
     fn hid_outlives_the_thread_that_first_used_it() {
@@ -2069,5 +2255,19 @@ pub(crate) mod tests {
         assert_eq!(colour::nearest([255, 128, 0]), colour::ORANGE);
         assert_eq!(colour::nearest([0, 255, 0]), colour::GREEN);
         assert_eq!(colour::nearest([0, 170, 255]), colour::SKY);
+    }
+
+    #[test]
+    fn a_pad_shows_the_colour_of_the_nearest_hue_and_white_for_greys() {
+        // A soft blue is nearer the sky entry by distance, but its hue is
+        // the blue one.
+        assert_eq!(colour::pad([0x2F, 0x7B, 0xFF]), colour::BLUE);
+        assert_eq!(colour::pad([0xA3, 0xD9, 0x4F]), colour::LIME);
+        assert_eq!(colour::pad([0x2F, 0xE0, 0xD0]), colour::CYAN);
+        assert_eq!(colour::pad([0xFF, 0x7A, 0x1A]), colour::ORANGE);
+        assert_eq!(colour::pad([0xC0, 0x70, 0xFF]), colour::PURPLE);
+        assert_eq!(colour::pad([250, 10, 10]), colour::RED);
+        assert_eq!(colour::pad([0xA3, 0xA3, 0xA9]), colour::WHITE);
+        assert_eq!(colour::pad([0, 0, 0]), colour::WHITE);
     }
 }

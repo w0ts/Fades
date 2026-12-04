@@ -1,6 +1,6 @@
-use backspn_formats::nml::MusicalKey;
-use backspn_library::{TextField, TrackRow};
 use eframe::egui::{self, Ui};
+use fades_formats::nml::MusicalKey;
+use fades_library::{TextField, TrackRow};
 
 use crate::columns::BrowserColumn;
 use crate::track_edit::Edit;
@@ -83,6 +83,7 @@ pub(super) fn edit_box(ui: &mut Ui, edit: &mut InlineEdit) -> Option<bool> {
 impl Browser {
     pub(super) fn start_edit(&mut self, id: i64, column: BrowserColumn) {
         if !self.inplace_edit
+            || self.read_only(id)
             || self
                 .inline
                 .as_ref()

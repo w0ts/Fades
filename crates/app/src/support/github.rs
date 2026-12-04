@@ -75,7 +75,7 @@ mod tests {
         assert_eq!(encode("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
         assert_eq!(
             issue_url("Crash", "x\ny"),
-            "https://github.com/suitux/Backspn/issues/new?title=Crash&body=x%0Ay"
+            "https://github.com/w0ts/Fades/issues/new?title=Crash&body=x%0Ay"
         );
     }
 

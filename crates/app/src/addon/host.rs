@@ -1,0 +1,113 @@
+//! The app's side of the add-on hook: what it lends an add-on, and where it calls it.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use eframe::egui;
+
+use super::{Host, Secrets, Services};
+use crate::App;
+use crate::deck_view::DeckView;
+use crate::retag::secrets::Secrets as Keys;
+
+impl Secrets for Keys {
+    fn get(&self, name: &str) -> String {
+        Keys::get(self, name)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        Keys::set(self, name, value)
+    }
+
+    fn spotify_key(&self) -> Option<(String, String)> {
+        Keys::spotify_key(self)
+    }
+}
+
+impl Host for App {
+    fn library(&mut self) -> Option<&mut fades_library::Library> {
+        self.browser.library()
+    }
+
+    fn selected_track(&self) -> Option<i64> {
+        self.browser.selected()
+    }
+
+    fn loaded_tracks(&self) -> Vec<i64> {
+        self.decks.iter().filter_map(DeckView::track_id).collect()
+    }
+
+    fn track_changed(&mut self, id: i64) {
+        if let Some(library) = self.browser.library()
+            && let Err(e) = library.update_from_file(id)
+        {
+            log::warn!("add-on: cannot read track {id} again: {e}");
+        }
+        self.browser.refresh_track(id);
+    }
+
+    fn library_changed(&mut self) {
+        self.browser.refresh();
+    }
+
+    fn notify(&mut self, text: &str) {
+        crate::toast::info(text);
+    }
+
+    fn preview(&mut self, command: fades_engine::DeckCommand) {
+        self.outbox.push(fades_engine::Command::Preview(command));
+    }
+
+    fn preview_state(&mut self) -> fades_engine::DeckState {
+        self.engine_state().preview
+    }
+
+    fn row_height(&self) -> f32 {
+        self.browser.row_height
+    }
+}
+
+impl App {
+    fn addon_services(&self) -> Services {
+        let settings = crate::prefs::settings_path();
+        Services {
+            secrets: Arc::new(Keys::beside_settings()),
+            transport: Arc::new(crate::retag::http::Http::default()),
+            user_agent: crate::retag::http::user_agent(),
+            data_dir: settings
+                .parent()
+                .map_or_else(crate::dirs::data, Path::to_path_buf),
+            music_folders: self.settings.music_folders.clone(),
+        }
+    }
+
+    /// Starts the add-ons, once the app is built.
+    pub(crate) fn start_addons(&mut self) {
+        let services = self.addon_services();
+        super::start(&services, self);
+        self.browser.set_guest_readers(super::guest_readers());
+    }
+
+    /// The add-ons' work and windows, every frame.
+    pub(crate) fn addon_frame(&mut self, ctx: &egui::Context) {
+        super::frame(ctx, self);
+    }
+
+    /// The add-on page the library shows, in the place the browser kept for
+    /// it (where the track list goes). A page no add-on offers any more
+    /// gives the place back to the track list.
+    pub(crate) fn addon_page(&mut self, ui: &mut egui::Ui) {
+        let Some((key, rect)) = self.browser.addon_place() else {
+            return;
+        };
+        let shown = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                super::page_ui(&key, ui, self)
+            })
+            .inner;
+        if !shown {
+            self.browser.close_addon_page();
+        }
+    }
+}

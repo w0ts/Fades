@@ -2,10 +2,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
 
-use backspn_engine::{
-    Assign, Band, Command, DeckCommand, DrumMachine, EffectKind, FxCommand, FxMode, Grid,
-    MixerCommand, StemCommand, StemControls, StemMaster, StemMasterSettings, Stems, SyncCommand,
-    Track, channel, create_effect, fx_pattern,
+use fades_engine::{
+    Assign, Band, ClickSound, Command, DeckCommand, DrumMachine, EDITOR, EffectKind, FxCommand,
+    FxMode, Grid, MixerCommand, StemCommand, StemControls, StemMaster, StemMasterSettings, Stems,
+    SyncCommand, Track, channel, create_effect, fx_pattern,
 };
 
 struct Counting;
@@ -65,18 +65,14 @@ fn audio_callback_does_not_allocate() {
             per_beat: 4,
         }; fx_pattern::PATTERNS],
     };
-    let (tap, _feed) = backspn_engine::record_tap(rate, 2.0);
+    let (tap, _feed) = fades_engine::record_tap(rate, 2.0);
     let build = |with_loads: bool| {
         let mut commands = Vec::new();
         for deck in 0..2 {
             if with_loads {
                 commands.push(Command::Deck(deck, DeckCommand::Load(Arc::clone(&track))));
             }
-            let grid = Grid {
-                bpm: 120.0 + deck as f64 * 4.0,
-                anchor_s: 0.0,
-                ..Grid::FIXED
-            };
+            let grid = Grid::new(120.0 + deck as f64 * 4.0, 0.0);
             commands.push(Command::Deck(deck, DeckCommand::SetGrid(Some(grid))));
             commands.push(Command::Deck(deck, DeckCommand::Play));
         }
@@ -192,6 +188,17 @@ fn audio_callback_does_not_allocate() {
                 ),
             ),
             Command::Deck(2, DeckCommand::SetKeylock(true)),
+        ]);
+        // The Track Editor's deck, its click on and synced.
+        if with_loads {
+            commands.push(Command::Deck(EDITOR, DeckCommand::Load(Arc::clone(&track))));
+        }
+        commands.extend([
+            Command::Deck(EDITOR, DeckCommand::SetGrid(Some(Grid::new(126.0, 0.1)))),
+            Command::Deck(EDITOR, DeckCommand::Play),
+            Command::Sync(SyncCommand::SetSync(EDITOR, true)),
+            Command::Mixer(MixerCommand::Cue(EDITOR, true)),
+            Command::EditorClick(Some(ClickSound::Hat)),
         ]);
         commands
     };

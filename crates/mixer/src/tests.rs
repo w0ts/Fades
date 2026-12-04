@@ -120,6 +120,47 @@ fn limiter_prevents_clipping() {
 }
 
 #[test]
+fn the_dynamics_button_cycles_and_reads_back() {
+    assert_eq!(Dynamics::Off.next(), Dynamics::Limiter);
+    assert_eq!(Dynamics::Limiter.next(), Dynamics::CompressorLimiter);
+    assert_eq!(Dynamics::CompressorLimiter.next(), Dynamics::Off);
+    for d in [
+        Dynamics::Off,
+        Dynamics::Limiter,
+        Dynamics::CompressorLimiter,
+    ] {
+        assert_eq!(Dynamics::of(d.limits(), d.compresses()), d);
+    }
+    assert_eq!(
+        Dynamics::of(false, true),
+        Dynamics::Off,
+        "no compressor without the limiter"
+    );
+}
+
+#[test]
+fn the_master_compressor_works_only_when_switched_on() {
+    let loud = tone(100.0, 48_000, 0.9);
+    let mut plain = Mixer::new(RATE);
+    plain.handle(Command::MasterVolume(1.0));
+    let (dry, _) = run(&mut plain, &[loud.clone(), loud.clone()], 20);
+    assert!(
+        plain.state().compressor_db.abs() < f32::EPSILON,
+        "off: reports nothing"
+    );
+    let mut squeezed = Mixer::new(RATE);
+    squeezed.handle(Command::MasterVolume(1.0));
+    squeezed.handle(Command::Dynamics(Dynamics::CompressorLimiter));
+    let (wet, _) = run(&mut squeezed, &[loud.clone(), loud], 20);
+    assert!(
+        squeezed.state().compressor_db < -1.0,
+        "on: works on loud music"
+    );
+    let peak = |v: &[f32]| v.iter().fold(0.0f32, |p, x| p.max(x.abs()));
+    assert!(peak(&wet) <= peak(&dry) && peak(&wet) <= 1.0);
+}
+
+#[test]
 fn meters_track_and_decay() {
     let mut m = quiet_mixer();
     run(&mut m, &[tone(440.0, 48_000, 0.5)], 5);

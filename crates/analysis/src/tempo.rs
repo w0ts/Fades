@@ -96,7 +96,7 @@ pub fn novelty(env: &Envelopes) -> Vec<f32> {
     detrend(&mixed, (0.25 * ENVELOPE_RATE) as usize)
 }
 
-const GRID_LEAD_S: f64 = 0.0025;
+pub(crate) const GRID_LEAD_S: f64 = 0.0025;
 
 const SNAP_TOLERANCE_BPM: f64 = 0.02;
 

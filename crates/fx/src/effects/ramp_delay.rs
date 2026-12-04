@@ -1,4 +1,4 @@
-use backspn_dsp::{DelayLine, Smoothed, Svf};
+use fades_dsp::{DelayLine, Smoothed, Svf};
 
 use super::delay_t3::{SYNC_32NDS, filter_of};
 use super::{EffectKind, delay_mix};

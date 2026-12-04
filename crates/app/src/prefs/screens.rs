@@ -5,7 +5,6 @@ use eframe::egui::{self, Color32, RichText, Sense, TextureHandle, Ui, Vec2};
 use super::{Settings, search};
 use crate::i18n::tr;
 use crate::screen::{self, Layout, ScreenDeck};
-use crate::theme::ThemeId;
 use crate::waveform::{Peaks, WaveStyle};
 
 const PREVIEW: Vec2 = Vec2::new(160.0, 120.0);
@@ -13,10 +12,10 @@ const PREVIEW_WIDE: Vec2 = Vec2::new(180.0, 102.0);
 
 #[derive(Default)]
 pub(super) struct Previews {
-    rendered_for: Option<(ThemeId, WaveStyle, (usize, usize))>,
+    rendered_for: Option<(WaveStyle, (usize, usize))>,
     textures: Vec<(Layout, TextureHandle)>,
     peaks: Option<Peaks>,
-    logo: Option<(ThemeId, Option<PathBuf>, TextureHandle)>,
+    logo: Option<(Option<PathBuf>, TextureHandle)>,
 }
 
 impl Previews {
@@ -24,7 +23,7 @@ impl Previews {
         let fresh = self
             .logo
             .as_ref()
-            .is_some_and(|(theme, path, _)| *theme == s.theme && *path == s.screen_logo);
+            .is_some_and(|(path, _)| *path == s.screen_logo);
         if !fresh {
             self.logo = None;
         }
@@ -38,28 +37,31 @@ impl Previews {
                 );
                 let texture =
                     ctx.load_texture("screen-preview-logo", image, egui::TextureOptions::LINEAR);
-                (s.theme, s.screen_logo.clone(), texture)
+                (s.screen_logo.clone(), texture)
             })
-            .2
+            .1
     }
 
     fn ensure(&mut self, ctx: &egui::Context, s: &Settings, size: (usize, usize)) {
         let theme = crate::theme::get(ctx);
         let style = s.wave_style(&theme);
-        if self.rendered_for == Some((s.theme, style, size)) {
+        if self.rendered_for == Some((style, size)) {
             return;
         }
         let peaks = self.peaks.get_or_insert_with(sample_peaks);
         let state = sample_state();
-        let other = backspn_engine::DeckState {
+        let grid = sample_grid();
+        let other = fades_engine::DeckState {
             position_s: 74.9,
             tempo: 1.0,
             loop_active: false,
+            grid: Some(grid.summary_at(74.9, 1)),
             ..state
         };
         let deck = ScreenDeck {
             index: 0,
             state: &state,
+            grid: Some(&grid),
             name: "Artist - Title of the Track",
             peaks: Some(peaks),
             loop_beats: 8.0,
@@ -76,8 +78,9 @@ impl Previews {
             partner: Some(screen::Partner {
                 index: 1,
                 state: &other,
+                grid: Some(&grid),
                 peaks: Some(peaks),
-                key: backspn_formats::nml::MusicalKey::parse("9A"),
+                key: fades_formats::nml::MusicalKey::parse("9A"),
             }),
         };
         self.textures = Layout::for_panel(size)
@@ -95,12 +98,16 @@ impl Previews {
                 )
             })
             .collect();
-        self.rendered_for = Some((s.theme, style, size));
+        self.rendered_for = Some((style, size));
     }
 }
 
-fn sample_state() -> backspn_engine::DeckState {
-    let mut state = backspn_engine::DeckState {
+fn sample_grid() -> fades_engine::Grid {
+    fades_engine::Grid::new(124.0, 0.2)
+}
+
+fn sample_state() -> fades_engine::DeckState {
+    let mut state = fades_engine::DeckState {
         loaded: true,
         playing: true,
         duration_s: 180.0,
@@ -108,17 +115,13 @@ fn sample_state() -> backspn_engine::DeckState {
         tempo: 1.02,
         keylock: true,
         loop_active: true,
-        grid: Some(backspn_engine::Grid {
-            bpm: 124.0,
-            anchor_s: 0.2,
-            ..backspn_engine::Grid::FIXED
-        }),
-        ..backspn_engine::DeckState::default()
+        grid: Some(sample_grid().summary_at(61.3, 1)),
+        ..fades_engine::DeckState::default()
     };
     let cue = |start_s, loop_s| {
-        Some(backspn_engine::HotcuePoint {
+        Some(fades_engine::HotcuePoint {
             start_s,
-            kind: backspn_engine::CueKind::Cue,
+            kind: fades_engine::CueKind::Cue,
             loop_s,
         })
     };
@@ -151,7 +154,7 @@ fn sample_peaks() -> Peaks {
     let samples: Vec<f32> = (0..rate * 180 * 2)
         .map(|i| (i as f32 * 0.05).sin() * ((i / 4000) % 7) as f32 / 7.0)
         .collect();
-    let track = backspn_decode::Track::from_stereo(rate as u32, samples);
+    let track = fades_decode::Track::from_stereo(rate as u32, samples);
     Peaks::compute(&track)
 }
 
@@ -236,7 +239,7 @@ pub(super) fn screens(
                 s.screen_logo = None;
             }
         } else {
-            ui.label(RichText::new(tr("Backspn logo")).weak());
+            ui.label(RichText::new(tr("Fades logo")).weak());
         }
     })
     .response

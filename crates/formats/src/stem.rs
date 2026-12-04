@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn reads_factory_stems() {
-        let Some(dir) = std::env::var_os("BACKSPN_STEM_FILES") else {
+        let Some(dir) = crate::env::var_os("FADES_STEM_FILES") else {
             return;
         };
         let dir = std::path::Path::new(&dir);

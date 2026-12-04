@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use backspn_deck::{Command as DeckCommand, Grid, Track};
+use fades_deck::{Command as DeckCommand, Grid, Track};
 
 use super::*;
 
@@ -13,11 +13,7 @@ fn deck(bpm: f64, anchor_s: f64) -> Deck {
     d.handle(DeckCommand::Load(Arc::new(Track::from_stereo(
         RATE, samples,
     ))));
-    d.handle(DeckCommand::SetGrid(Some(Grid {
-        bpm,
-        anchor_s,
-        ..Grid::FIXED
-    })));
+    d.handle(DeckCommand::SetGrid(Some(Grid::new(bpm, anchor_s))));
     d
 }
 
@@ -218,6 +214,39 @@ fn phase_to_the_master_is_published() {
 }
 
 #[test]
+fn a_jump_by_part_of_a_beat_leaves_the_phase_lock_and_stays_where_it_went() {
+    let mut decks = [deck(128.0, 0.0), deck(126.0, 0.0)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetMaster(Some(0)));
+    sync.handle(Command::SetSync(1, true));
+    decks[0].handle(DeckCommand::Play);
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 100);
+    for beats in [4.0, -1.0, 16.0] {
+        sync.jumped(1, beats);
+        decks[1].handle(DeckCommand::BeatJump {
+            beats,
+            stay_in_loop: false,
+        });
+        run(&mut sync, &mut decks, 20);
+    }
+    assert!(sync.state().phase_locked[1], "whole beats stay locked");
+    assert!(phase_gap(&decks[0], &decks[1]) < 1e-6);
+    sync.jumped(0, 0.5);
+    assert!(sync.state().phase_locked[1], "another deck's jump");
+    sync.jumped(1, 0.25);
+    decks[1].handle(DeckCommand::BeatJump {
+        beats: 0.25,
+        stay_in_loop: false,
+    });
+    run(&mut sync, &mut decks, 300);
+    let s = sync.state();
+    assert!(s.synced[1] && !s.phase_locked[1], "tempo sync only");
+    let gap = phase_gap(&decks[0], &decks[1]);
+    assert!((gap - 0.25).abs() < 1e-6, "not pulled back: {gap}");
+}
+
+#[test]
 fn bending_a_synced_deck_keeps_tempo_sync_and_drops_phase_lock() {
     let mut decks = [deck(128.0, 0.0), deck(126.0, 0.0)];
     let mut sync = Sync::default();
@@ -258,11 +287,7 @@ fn a_new_track_on_a_synced_deck_locks_phase_again() {
     decks[1].handle(DeckCommand::Load(Arc::new(Track::from_stereo(
         RATE, samples,
     ))));
-    decks[1].handle(DeckCommand::SetGrid(Some(Grid {
-        bpm: 124.0,
-        anchor_s: 0.21,
-        ..Grid::FIXED
-    })));
+    decks[1].handle(DeckCommand::SetGrid(Some(Grid::new(124.0, 0.21))));
     decks[1].handle(DeckCommand::Play);
     run(&mut sync, &mut decks, 2);
     assert!(sync.state().phase_locked[1]);
@@ -287,11 +312,7 @@ fn a_grid_that_arrives_while_playing_is_aligned_at_once() {
     let period = 60.0 / 126.0;
     let behind = (decks[0].beat_position().unwrap() - 0.15).rem_euclid(1.0);
     let anchor_s = (decks[1].state().position_s - behind * period).rem_euclid(period);
-    decks[1].handle(DeckCommand::SetGrid(Some(Grid {
-        bpm: 126.0,
-        anchor_s,
-        ..Grid::FIXED
-    })));
+    decks[1].handle(DeckCommand::SetGrid(Some(Grid::new(126.0, anchor_s))));
     run(&mut sync, &mut decks, 2);
     assert!(phase_gap(&decks[0], &decks[1]) < 0.01);
 }
@@ -317,6 +338,47 @@ fn reverse_on_a_synced_deck_plays_back_without_phase_jumps() {
     decks[1].handle(DeckCommand::Reverse(false));
     run(&mut sync, &mut decks, 50);
     assert!(phase_gap(&decks[0], &decks[1]) < 0.01);
+}
+
+#[test]
+fn the_follower_stays_on_the_beat_of_a_master_that_jumps() {
+    use fades_deck::{CueKind, HotcuePoint};
+    let mut decks = [deck(128.0, 0.1), deck(122.0, 0.37)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetMaster(Some(0)));
+    sync.handle(Command::SetSync(1, true));
+    decks[0].handle(DeckCommand::Seek { seconds: 20.0 });
+    decks[0].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 10);
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 100);
+    let jump = |beats| DeckCommand::BeatJump {
+        beats,
+        stay_in_loop: false,
+    };
+    let jumps = [
+        jump(0.25),
+        jump(0.5),
+        jump(1.0),
+        jump(4.0),
+        jump(-0.25),
+        DeckCommand::Seek { seconds: 33.3 },
+        DeckCommand::JumpToCue(HotcuePoint {
+            start_s: 41.17,
+            kind: CueKind::Cue,
+            loop_s: None,
+        }),
+    ];
+    for command in jumps {
+        let case = format!("{command:?}");
+        decks[0].handle(command);
+        run(&mut sync, &mut decks, 3);
+        let gap = phase_gap(&decks[0], &decks[1]);
+        assert!(gap < 1e-6, "{case}: off the master's beat by {gap}");
+        let s = sync.state();
+        assert!(s.synced[1] && s.phase_locked[1], "{case}");
+        run(&mut sync, &mut decks, 20);
+    }
 }
 
 #[test]
@@ -530,4 +592,176 @@ fn a_playing_sample_deck_can_lead_unless_the_preference_says_no() {
         Some(1),
         "a sample deck with no audio cannot"
     );
+}
+
+#[test]
+fn with_link_a_playing_master_deck_leads_and_ignores_the_session_phase() {
+    let mut decks = [deck(124.0, 0.0)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetLink(true));
+    sync.handle(Command::SetAutoMaster(false));
+    sync.handle(Command::SetMaster(Some(0)));
+    decks[0].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 3);
+    assert_eq!(sync.state().master, Some(0));
+    assert!(sync.state().leading);
+    assert!((sync.state().clock_bpm - 124.0).abs() < 1e-9);
+
+    let before = sync.state().clock_beat;
+    sync.follow_link(wrap_phase(before + 0.4).rem_euclid(1.0));
+    assert!((sync.state().clock_beat - before).abs() < 1e-9);
+
+    decks[0].handle(DeckCommand::Pause);
+    run(&mut sync, &mut decks, 1);
+    assert!(!sync.state().leading);
+}
+
+#[test]
+fn a_new_session_tempo_retunes_the_master_deck() {
+    let mut decks = [deck(124.0, 0.0), deck(124.0, 0.0)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetLink(true));
+    sync.handle(Command::SetAutoMaster(false));
+    sync.handle(Command::SetMaster(Some(0)));
+    sync.handle(Command::SetSync(1, true));
+    decks[0].handle(DeckCommand::Play);
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 3);
+
+    sync.handle(Command::SetSessionBpm(128.0));
+    run(&mut sync, &mut decks, 200);
+    assert!((sync.state().clock_bpm - 128.0).abs() < 1e-6);
+    assert!((decks[0].state().effective_bpm().unwrap() - 128.0).abs() < 1e-6);
+    assert!((decks[1].state().effective_bpm().unwrap() - 128.0).abs() < 1.3);
+}
+
+fn bar_gap(a: &Deck, b: &Deck) -> f64 {
+    let gap = a.beat_position().unwrap() - b.beat_position().unwrap();
+    ((gap + 2.0).rem_euclid(4.0) - 2.0).abs()
+}
+
+#[test]
+fn bar_shift_is_the_nearest_whole_beats() {
+    assert!((bar_shift(5.0, 8.0) + 1.0).abs() < 1e-12);
+    assert!((bar_shift(7.0, 8.0) - 1.0).abs() < 1e-12);
+    assert!((bar_shift(9.0, 8.0) + 1.0).abs() < 1e-12);
+    assert!((bar_shift(6.0, 8.0).abs() - 2.0).abs() < 1e-12);
+    assert!(bar_shift(4.02, 8.0).abs() < 1e-12, "already on beat one");
+    assert!((bar_shift(13.0, 2.0) - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn sync_puts_beat_one_on_the_masters_beat_one() {
+    let mut decks = [deck(120.0, 0.0), deck(124.0, 0.3)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetMaster(Some(0)));
+    decks[0].handle(DeckCommand::Seek { seconds: 10.0 });
+    decks[0].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 10);
+    // The follower stands a beat later in its bar than the master.
+    let period = 60.0 / 124.0;
+    decks[1].handle(DeckCommand::Seek {
+        seconds: 0.3 + 42.1 * period,
+    });
+    sync.handle(Command::SetSync(1, true));
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 2);
+    assert!(
+        bar_gap(&decks[0], &decks[1]) < 0.01,
+        "bar gap {}",
+        bar_gap(&decks[0], &decks[1])
+    );
+    let moved = decks[1].beat_position().unwrap() - 42.1;
+    assert!(
+        (moved + 0.8).abs() < 0.3,
+        "back to the nearest beat one: moved {moved}"
+    );
+    run(&mut sync, &mut decks, 500);
+    assert!(bar_gap(&decks[0], &decks[1]) < 0.01);
+}
+
+#[test]
+fn without_a_master_deck_sync_keeps_to_the_beat_only() {
+    let mut decks = [deck(120.0, 0.0)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetAutoMaster(false));
+    run(&mut sync, &mut decks, 1);
+    // Two beats from the clock's bar position: a bar alignment would move it.
+    let start = sync.state().clock_beat + 42.0;
+    decks[0].handle(DeckCommand::Seek {
+        seconds: start * 0.5,
+    });
+    sync.handle(Command::SetSync(0, true));
+    decks[0].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 2);
+    let played = 2.0 * BLOCK as f64 / f64::from(RATE) * 2.0;
+    let moved = decks[0].beat_position().unwrap() - start - played;
+    assert!(moved.abs() < 0.5, "no whole beats: moved {moved}");
+}
+
+#[test]
+fn with_own_tempo_start_a_deck_started_alone_plays_its_tempo_and_leads() {
+    let mut decks = [deck(120.0, 0.0), deck(128.0, 0.0)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetOwnTempoStart(true));
+    sync.handle(Command::SetSync(0, true));
+    sync.handle(Command::SetSync(1, true));
+    run(&mut sync, &mut decks, 4);
+    assert!(
+        (decks[1].state().tempo - 1.0).abs() < 1e-9,
+        "nothing plays: a synced deck waits at its own tempo"
+    );
+    decks[0].handle(DeckCommand::SetTempo(1.05));
+    decks[0].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 4);
+    assert!((decks[0].state().tempo - 1.0).abs() < 1e-9, "own tempo");
+    assert_eq!(sync.state().master, Some(0));
+    assert!(
+        (sync.state().clock_bpm - 120.0).abs() < 1e-6,
+        "the clock takes it"
+    );
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 4);
+    assert!(
+        (decks[1].state().tempo - 120.0 / 128.0).abs() < 0.011,
+        "a second deck follows as usual"
+    );
+}
+
+#[test]
+fn without_own_tempo_start_a_synced_deck_keeps_the_clock_tempo() {
+    let mut decks = [deck(120.0, 0.0), deck(128.0, 0.0)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetClockBpm(124.0));
+    sync.handle(Command::SetSync(1, true));
+    run(&mut sync, &mut decks, 4);
+    assert!((decks[1].state().tempo - 124.0 / 128.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_seek_on_a_synced_deck_keeps_beat_and_bar_with_the_master() {
+    let mut decks = [deck(120.0, 0.0), deck(124.0, 0.3)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetMaster(Some(0)));
+    decks[0].handle(DeckCommand::Seek { seconds: 10.0 });
+    decks[0].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 10);
+    sync.handle(Command::SetSync(1, true));
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 50);
+    assert!(bar_gap(&decks[0], &decks[1]) < 0.01);
+    // A click a beat and a bit off in the bar, while playing in sync.
+    let period = 60.0 / 124.0;
+    let beat = decks[1].beat_position().unwrap();
+    decks[1].handle(DeckCommand::Seek {
+        seconds: 0.3 + (beat + 33.1) * period,
+    });
+    run(&mut sync, &mut decks, 2);
+    assert!(
+        bar_gap(&decks[0], &decks[1]) < 0.01,
+        "bar gap {}",
+        bar_gap(&decks[0], &decks[1])
+    );
+    let moved = decks[1].beat_position().unwrap() - beat - 33.1;
+    assert!(moved.abs() < 2.5, "near the click: moved {moved}");
 }

@@ -1,7 +1,7 @@
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
-use backspn_control::display::Frame;
-use backspn_engine::DeckState;
 use eframe::egui::Color32;
+use fades_control::display::Frame;
+use fades_engine::{DeckState, Grid};
 
 use crate::deck_view::{SIZES, clock};
 use crate::theme::Theme;
@@ -26,6 +26,8 @@ const PAD: i32 = 10;
 pub struct ScreenDeck<'a> {
     pub index: usize,
     pub state: &'a DeckState,
+    /// The deck's grid (`DeckView::grid`).
+    pub grid: Option<&'a Grid>,
     pub name: &'a str,
     pub peaks: Option<&'a Peaks>,
     pub loop_beats: f64,
@@ -48,8 +50,9 @@ pub struct ScreenDeck<'a> {
 pub struct Partner<'a> {
     pub index: usize,
     pub state: &'a DeckState,
+    pub grid: Option<&'a Grid>,
     pub peaks: Option<&'a Peaks>,
-    pub key: Option<backspn_formats::nml::MusicalKey>,
+    pub key: Option<fades_formats::nml::MusicalKey>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -390,7 +393,7 @@ fn draw_image(c: &mut Canvas, picture: &image::RgbaImage, (left, top): (i32, i32
 /// The logo screen: the chosen picture fitted to the screen, or ours with
 /// the name under it.
 pub fn render_logo(t: &Theme, custom: Option<&std::path::Path>) -> Frame {
-    const NAME: &str = "Backspn";
+    const NAME: &str = "Fades";
     const NAME_SIZE: f32 = 30.0;
     const GAP: i32 = 10;
     let mut c = Canvas::new(t.base);
@@ -534,11 +537,7 @@ fn remaining(s: &DeckState) -> String {
 }
 
 pub fn deck_color(index: usize, t: &Theme) -> Color32 {
-    if index >= 2 {
-        Color32::from_rgb(0xFF, 0x8A, 0x1E)
-    } else {
-        t.accent
-    }
+    t.deck(index)
 }
 
 fn chip(
@@ -574,7 +573,7 @@ fn draw_zoomed(
 ) {
     draw_zoomed_in(
         c,
-        deck.state,
+        (deck.state, deck.grid),
         deck.peaks,
         style,
         t,
@@ -589,7 +588,7 @@ fn draw_zoomed(
 #[allow(clippy::too_many_arguments)]
 fn draw_zoomed_in(
     c: &mut Canvas,
-    s: &DeckState,
+    (s, grid): (&DeckState, Option<&Grid>),
     peaks: Option<&Peaks>,
     style: &WaveStyle,
     t: &Theme,
@@ -602,7 +601,7 @@ fn draw_zoomed_in(
         return;
     };
     let window = (s.position_s - zoom_s, s.position_s + zoom_s);
-    if let Some(grid) = s.grid {
+    if let Some(grid) = grid {
         for (at, bar) in grid.beats_in(window.0, window.1) {
             let line = if bar { t.text_faint } else { t.border };
             c.vline(x_of(xs, window, at), y0, y1 - 1, line);
@@ -966,10 +965,17 @@ mod tests {
         }
     }
 
+    /// The grid of the decks the tests show.
+    static BOOTH_GRID: Grid = Grid::Fixed {
+        bpm: 123.0,
+        anchor_s: 0.1,
+    };
+
     fn deck(state: &DeckState, loop_beats: f64) -> ScreenDeck<'_> {
         ScreenDeck {
             index: 0,
             state,
+            grid: state.grid.map(|_| &BOOTH_GRID),
             name: "",
             peaks: None,
             loop_beats,
@@ -1116,14 +1122,14 @@ mod tests {
 
     #[test]
     fn screen_snapshots() {
-        let Some(dir) = std::env::var_os("BACKSPN_SCREEN_SNAPSHOT") else {
+        let Some(dir) = fades_formats::env::var_os("FADES_SCREEN_SNAPSHOT") else {
             return;
         };
         let rate = 8000;
         let samples: Vec<f32> = (0..rate * 60 * 2)
             .map(|i| (i as f32 * 0.05).sin() * ((i / 4000) % 7) as f32 / 7.0)
             .collect();
-        let track = backspn_decode::Track::from_stereo(rate as u32, samples);
+        let track = fades_decode::Track::from_stereo(rate as u32, samples);
         let peaks = Peaks::compute(&track);
         let mut state = DeckState {
             loaded: true,
@@ -1134,9 +1140,9 @@ mod tests {
             loop_active: true,
             ..DeckState::default()
         };
-        state.hotcues[0] = Some(backspn_engine::HotcuePoint {
+        state.hotcues[0] = Some(fades_engine::HotcuePoint {
             start_s: 5.0,
-            kind: backspn_engine::CueKind::Cue,
+            kind: fades_engine::CueKind::Cue,
             loop_s: None,
         });
         let d = ScreenDeck {
@@ -1199,17 +1205,13 @@ mod tests {
             loop_active: true,
             loop_start_s: Some(20.0),
             loop_end_s: Some(23.9),
-            grid: Some(backspn_engine::Grid {
-                bpm: 123.0,
-                anchor_s: 0.1,
-                ..backspn_engine::Grid::FIXED
-            }),
+            grid: Some(BOOTH_GRID.summary_at(21.3, 1)),
             ..DeckState::default()
         };
         let cue = |start_s, loop_s| {
-            Some(backspn_engine::HotcuePoint {
+            Some(fades_engine::HotcuePoint {
                 start_s,
-                kind: backspn_engine::CueKind::Cue,
+                kind: fades_engine::CueKind::Cue,
                 loop_s,
             })
         };
@@ -1246,6 +1248,7 @@ mod tests {
         let loaded = booth_state();
         let other = DeckState {
             position_s: 30.0,
+            grid: Some(BOOTH_GRID.summary_at(30.0, 1)),
             ..booth_state()
         };
         for size in every_size() {
@@ -1258,8 +1261,9 @@ mod tests {
                             partner: with_extras.then_some(Partner {
                                 index: 1,
                                 state: &other,
+                                grid: Some(&BOOTH_GRID),
                                 peaks: None,
-                                key: backspn_formats::nml::MusicalKey::parse("9A"),
+                                key: fades_formats::nml::MusicalKey::parse("9A"),
                             }),
                             ..deck(state, 4.0)
                         };
@@ -1321,8 +1325,10 @@ mod tests {
 
     #[test]
     fn the_phrase_screen_lights_the_beat_of_the_bar() {
+        let position_s = 0.1 + 2.0 * 60.0 / 123.0 + 0.01;
         let state = DeckState {
-            position_s: 0.1 + 2.0 * 60.0 / 123.0 + 0.01,
+            position_s,
+            grid: Some(BOOTH_GRID.summary_at(position_s, 1)),
             ..booth_state()
         };
         let frame = render(&deck(&state, 4.0), &style(), &DARK, Layout::Phrase);
@@ -1334,19 +1340,20 @@ mod tests {
 
     #[test]
     fn layout_previews() {
-        let Some(dir) = std::env::var_os("BACKSPN_SCREEN_SNAPSHOT") else {
+        let Some(dir) = fades_formats::env::var_os("FADES_SCREEN_SNAPSHOT") else {
             return;
         };
         let rate = 8000;
         let samples: Vec<f32> = (0..rate * 60 * 2)
             .map(|i| (i as f32 * 0.05).sin() * ((i / 4000) % 7) as f32 / 7.0)
             .collect();
-        let track = backspn_decode::Track::from_stereo(rate as u32, samples);
+        let track = fades_decode::Track::from_stereo(rate as u32, samples);
         let peaks = Peaks::compute(&track);
         let state = booth_state();
         let other = DeckState {
             position_s: 33.4,
             tempo: 1.0,
+            grid: Some(BOOTH_GRID.summary_at(33.4, 1)),
             ..booth_state()
         };
         let d = ScreenDeck {
@@ -1360,8 +1367,9 @@ mod tests {
             partner: Some(Partner {
                 index: 1,
                 state: &other,
+                grid: Some(&BOOTH_GRID),
                 peaks: Some(&peaks),
-                key: backspn_formats::nml::MusicalKey::parse("9A"),
+                key: fades_formats::nml::MusicalKey::parse("9A"),
             }),
             ..deck(&state, 8.0)
         };
@@ -1447,7 +1455,7 @@ mod tests {
 
     #[test]
     fn a_custom_logo_fills_the_screen_and_a_missing_one_falls_back() {
-        let dir = std::env::temp_dir().join(format!("backspn-logo-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-logo-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("logo.png");
         image::RgbaImage::from_pixel(32, 24, image::Rgba([255, 0, 0, 255]))

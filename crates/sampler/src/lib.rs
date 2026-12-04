@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use backspn_deck::{Command as DeckCommand, Deck, Grid, LoopRange, Track, wrap_phase};
-use backspn_dsp::Smoothed;
-use backspn_sync::grid_multiple;
+use fades_deck::{Command as DeckCommand, Deck, Grid, LoopRange, Track, wrap_phase};
+use fades_dsp::Smoothed;
+use fades_sync::grid_multiple;
 
 mod sequencer;
 pub use sequencer::{PatternMode, STEPS, Sequencer};
@@ -389,7 +389,7 @@ impl Slot {
         CellState::Loaded
     }
 
-    fn load(&mut self, cell: usize) -> Option<backspn_deck::Material> {
+    fn load(&mut self, cell: usize) -> Option<fades_deck::Material> {
         let audio = self.cells.get(cell).and_then(Option::as_ref)?.clone();
         let old = self
             .player
@@ -401,7 +401,7 @@ impl Slot {
         old
     }
 
-    fn unload(&mut self) -> Option<backspn_deck::Material> {
+    fn unload(&mut self) -> Option<fades_deck::Material> {
         self.loaded = None;
         self.follow = None;
         self.player.handle(DeckCommand::Unload)
@@ -508,7 +508,7 @@ impl SampleDeck {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub fn handle(&mut self, command: Command) -> Option<backspn_deck::Material> {
+    pub fn handle(&mut self, command: Command) -> Option<fades_deck::Material> {
         match command {
             Command::LoadCell { slot, cell, audio } => {
                 let s = self.slots.get_mut(slot)?;
@@ -525,7 +525,7 @@ impl SampleDeck {
                 {
                     return Some(old);
                 }
-                return old_cell.map(|a| backspn_deck::Material::Track(a.track));
+                return old_cell.map(|a| fades_deck::Material::Track(a.track));
             }
             Command::UnloadCell { slot, cell } => {
                 let s = self.slots.get_mut(slot)?;
@@ -533,7 +533,7 @@ impl SampleDeck {
                 if s.loaded == Some(cell) {
                     s.unload();
                 }
-                return old.map(|a| backspn_deck::Material::Track(a.track));
+                return old.map(|a| fades_deck::Material::Track(a.track));
             }
             Command::SetCellParams { slot, cell, params } => {
                 let s = self.slots.get_mut(slot)?;

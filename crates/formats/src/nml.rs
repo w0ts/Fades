@@ -295,6 +295,11 @@ impl Loudness {
     }
 }
 
+/// A cue point's type. Codes 0 to 5 are the collection file's own
+/// (`CUE_V2` `TYPE`); `Drop` and `Break` are Fades' own types, stored
+/// with codes of their own ([`CueKind::DROP`], [`CueKind::BREAK`]) far from
+/// the file's, so they never collide with them. Anything else is kept as
+/// `Other` and shows as a plain cue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CueKind {
     Cue,
@@ -303,7 +308,18 @@ pub enum CueKind {
     Load,
     Grid,
     Loop,
+    /// Where a drop starts (the bass comes in).
+    Drop,
+    /// Where a break starts (the bass goes out).
+    Break,
     Other(i32),
+}
+
+impl CueKind {
+    /// The stored code of [`CueKind::Drop`].
+    pub const DROP: i32 = 100;
+    /// The stored code of [`CueKind::Break`].
+    pub const BREAK: i32 = 101;
 }
 
 impl From<i32> for CueKind {
@@ -315,6 +331,8 @@ impl From<i32> for CueKind {
             3 => Self::Load,
             4 => Self::Grid,
             5 => Self::Loop,
+            Self::DROP => Self::Drop,
+            Self::BREAK => Self::Break,
             other => Self::Other(other),
         }
     }
@@ -329,6 +347,8 @@ impl From<CueKind> for i32 {
             CueKind::Load => 3,
             CueKind::Grid => 4,
             CueKind::Loop => 5,
+            CueKind::Drop => CueKind::DROP,
+            CueKind::Break => CueKind::BREAK,
             CueKind::Other(v) => v,
         }
     }
@@ -632,10 +652,12 @@ mod tests {
 
     #[test]
     fn cue_kind_ids_round_trip() {
-        for id in [0, 1, 2, 3, 4, 5, 9, -1] {
+        for id in [0, 1, 2, 3, 4, 5, 9, -1, 100, 101] {
             assert_eq!(i32::from(CueKind::from(id)), id);
         }
         assert_eq!(CueKind::from(5), CueKind::Loop);
+        assert_eq!(CueKind::from(CueKind::DROP), CueKind::Drop);
+        assert_eq!(CueKind::from(CueKind::BREAK), CueKind::Break);
     }
 
     #[test]

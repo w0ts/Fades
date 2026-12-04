@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 
-use backspn_library::{Library, TrackRow};
 use eframe::egui::{self, RichText, ScrollArea};
+use fades_library::{Library, TrackRow};
 
 use crate::i18n::tr;
 use crate::modal::{self, Ask};
 use crate::theme::WindowExt;
 use crate::track_edit::{self, TrackEdit};
+use crate::undo::{Change, Note, Step};
 
 use super::{Browser, Source};
 
@@ -48,6 +49,9 @@ impl Browser {
             }
             BrowserAsk::ClearCollection => {
                 let result = self.with_lib(Library::clear_collection);
+                if result.is_ok() {
+                    self.undo_notes.push(Note::Cleared);
+                }
                 Self::report(result);
                 self.refresh();
             }
@@ -111,9 +115,9 @@ impl Browser {
                     ui.label(RichText::new(tr("The track is in no playlist.")).weak());
                 }
                 for id in &lists {
-                    let path = crate::favorites::node_path(&self.nodes, *id)
-                        .map(|p| p.trim_start_matches("$PLAYLIST/t").replace("/t", " / "))
-                        .unwrap_or_default();
+                    let path = crate::favorites::node_path(&self.nodes, *id).map_or_default(|p| {
+                        p.trim_start_matches("$PLAYLIST/t").replace("/t", " / ")
+                    });
                     if ui.selectable_label(false, path).clicked() {
                         chosen = Some(*id);
                     }
@@ -185,32 +189,71 @@ impl Browser {
         self.write_changes(&edit.targets(), &edit.edits());
     }
 
-    pub(super) fn write_changes(&mut self, targets: &[i64], changes: &[track_edit::Edit]) {
-        let result = self.with_lib(|lib| {
-            for &id in targets {
-                for change in changes {
-                    match change {
-                        track_edit::Edit::Text(field, value) => lib.set_text(id, *field, value)?,
-                        track_edit::Edit::Key(key) => lib.set_key(id, *key)?,
-                        track_edit::Edit::Rating(r) => lib.set_rating(id, *r)?,
-                        track_edit::Edit::TrackNumber(n) => lib.set_track_number(id, *n)?,
-                        track_edit::Edit::PlayCount(n) => lib.set_play_count(id, *n)?,
-                    }
+    pub(crate) fn write_changes(&mut self, targets: &[i64], changes: &[track_edit::Edit]) {
+        let edits: Vec<(i64, Vec<track_edit::Edit>)> =
+            targets.iter().map(|&id| (id, changes.to_vec())).collect();
+        self.edit_tracks(&edits, None);
+    }
+
+    /// Writes each track's edits and keeps them as one undo step, named
+    /// `label` or after the edits. Returns the tracks written.
+    pub(super) fn edit_tracks(
+        &mut self,
+        edits: &[(i64, Vec<track_edit::Edit>)],
+        label: Option<&'static str>,
+    ) -> Vec<i64> {
+        let changes: Vec<_> = edits
+            .iter()
+            .filter(|(id, list)| *id >= 0 && !list.is_empty())
+            .filter_map(|(id, after)| {
+                let row = self.library_track(*id)?;
+                Some(Change {
+                    track: *id,
+                    before: after.iter().map(|e| e.current(&row)).collect(),
+                    after: after.clone(),
+                })
+            })
+            .collect();
+        let written = self.apply_edits(edits);
+        let changes = changes
+            .into_iter()
+            .filter(|c| written.contains(&c.track))
+            .collect();
+        if let Some(step) = Step::fields(label, changes) {
+            self.undo_notes.push(Note::Edit(step));
+        }
+        written
+    }
+
+    /// Writes each track's edits to the collection (and the file tags when
+    /// they are written after changes); undo and redo write through here.
+    pub(crate) fn apply_edits(&mut self, edits: &[(i64, Vec<track_edit::Edit>)]) -> Vec<i64> {
+        let mut written = Vec::new();
+        let mut tagged = Vec::new();
+        for (id, list) in edits {
+            let result = self.with_lib(|lib| list.iter().try_for_each(|e| e.write(lib, *id)));
+            if result.is_ok() {
+                written.push(*id);
+                if list.iter().any(track_edit::Edit::in_file_tags) {
+                    tagged.push(*id);
                 }
             }
-            Ok(())
-        });
-        Self::report(result);
-        for &id in targets {
-            self.refresh_track(id);
+            Self::report(result);
+            self.refresh_track(*id);
         }
-        if !changes.is_empty() {
-            self.tags_changed(targets);
+        if !tagged.is_empty() {
+            self.tags_changed(&tagged);
         }
+        written
     }
 
     pub(super) fn check_consistency(&mut self) {
-        match self.lib.as_ref().map(Library::consistency_report) {
+        let mounts = self.scan.drives.mounts().clone();
+        let report = self
+            .lib
+            .as_ref()
+            .map(|lib| lib.consistency_report_with(&mut |p| mounts.availability_now(p)));
+        match report {
             Ok(Ok(report)) => self.consistency = Some(report),
             Ok(Err(e)) => crate::toast::error(e.to_string()),
             Err(_) => {}
@@ -292,6 +335,7 @@ impl Browser {
                         for (label, n) in [
                             ("Total Tracks", report.total),
                             ("Tracks Missing", report.missing.len()),
+                            ("Tracks on Drives Not Connected", report.away.len()),
                             ("Tracks Not Analyzed", report.not_analyzed.len()),
                         ] {
                             ui.label(label);

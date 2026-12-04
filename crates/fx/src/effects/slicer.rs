@@ -1,4 +1,4 @@
-use backspn_dsp::{DelayLine, Smoothed};
+use fades_dsp::{DelayLine, Smoothed};
 
 use super::{EffectKind, beats_per_sample};
 use crate::{Context, Effect};

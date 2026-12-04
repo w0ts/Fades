@@ -93,7 +93,17 @@ pub fn stem_file(base: &Path, hash: [u32; 4]) -> PathBuf {
 pub fn own_stem_file(base: &Path, hash: [u32; 4]) -> PathBuf {
     let (folder, name) = file_name(hash);
     base.join(folder)
-        .join(format!("{name}.{}", backspn_formats::bstem::EXTENSION))
+        .join(format!("{name}.{}", fades_formats::bstem::EXTENSION))
+}
+
+/// Where [`own_stem_file`] was written under the app's earlier name (the
+/// earlier extension): still looked for, never written.
+pub fn earlier_own_stem_file(base: &Path, hash: [u32; 4]) -> PathBuf {
+    let (folder, name) = file_name(hash);
+    base.join(folder).join(format!(
+        "{name}.{}",
+        fades_formats::bstem::EARLIER_EXTENSION
+    ))
 }
 
 #[cfg(test)]
@@ -137,13 +147,17 @@ mod tests {
         );
         assert_eq!(
             own_stem_file(base, [5, 0, 0, 0]),
+            Path::new("/stems/005/FAAAAAAAAAAAAAAAAAAAAAAAAAAA.fstem")
+        );
+        assert_eq!(
+            earlier_own_stem_file(base, [5, 0, 0, 0]),
             Path::new("/stems/005/FAAAAAAAAAAAAAAAAAAAAAAAAAAA.bstem")
         );
     }
 
     #[test]
     fn the_audio_id_decides_and_files_without_one_use_their_contents() {
-        let dir = std::env::temp_dir().join(format!("backspn-storage-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-storage-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.mp3");
         std::fs::write(&file, b"some audio").unwrap();

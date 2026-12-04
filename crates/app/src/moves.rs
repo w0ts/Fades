@@ -1,5 +1,5 @@
-use backspn_control::{MoveMode, MoveSize};
-use backspn_engine::{DeckCommand, LoopEdge};
+use fades_control::{MoveMode, MoveSize};
+use fades_engine::{DeckCommand, LoopEdge};
 
 pub fn command(mode: MoveMode, size: MoveSize, steps: i32, loop_beats: f64) -> Option<DeckCommand> {
     if steps == 0 {

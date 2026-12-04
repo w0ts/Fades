@@ -1,5 +1,5 @@
 [package]
-name = "backspn-decode"
+name = "fades-decode"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,7 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-backspn-formats = { path = "../formats" }
+fades-formats = { path = "../formats" }
 opus = "0.4.0"
 symphonia = { version = "0.6.1", features = ["all"] }
 thiserror.workspace = true

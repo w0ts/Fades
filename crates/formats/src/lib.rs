@@ -1,10 +1,12 @@
 pub mod bstem;
 pub mod dj_playlists;
+pub mod env;
 pub mod interop;
 pub mod mpeg;
 pub mod music_library;
 pub mod nml;
 pub mod stem;
+pub mod tempo;
 pub mod transients;
 pub mod tsi;
 pub mod xml;

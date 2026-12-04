@@ -4,9 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use backspn_library::external::ExternalNode;
-use backspn_library::{Node, NodeKind};
 use eframe::egui;
+use fades_library::external::ExternalNode;
+use fades_library::{Node, NodeKind};
 
 use super::external::node_at;
 use super::files::subfolders;
@@ -29,14 +29,20 @@ pub(super) enum Fold {
     Group(Group),
     /// A folder of the computer.
     Dir(PathBuf),
-    /// A folder of another library.
+    /// A folder of another library; at no path, the library's own row (a
+    /// guest drive's, the only one that folds).
     Outside(Outside, Vec<usize>),
 }
 
 impl Fold {
-    /// Folders of playlists start open, the rest closed.
+    /// Folders of playlists and a library's own row start open, the rest
+    /// closed.
     fn opens_by_default(&self) -> bool {
-        matches!(self, Self::Group(Group::Playlists(_)))
+        match self {
+            Self::Group(group) => matches!(group, Group::Playlists(_)),
+            Self::Outside(_, at) => at.is_empty(),
+            Self::Dir(_) => false,
+        }
     }
 }
 
@@ -48,6 +54,21 @@ pub(super) enum Stop {
 }
 
 impl Browser {
+    /// The folder of the computer the browser shows, if it shows one.
+    #[cfg(test)]
+    pub(crate) fn shown_folder(&self) -> Option<&Path> {
+        match &self.source {
+            Source::Folder(dir) => Some(dir),
+            _ => None,
+        }
+    }
+
+    /// Whether the tree shows `dir`'s subfolders.
+    #[cfg(test)]
+    pub(crate) fn folder_open(&self, dir: &Path) -> bool {
+        self.is_open(&Fold::Dir(dir.to_owned()))
+    }
+
     pub(super) fn is_open(&self, fold: &Fold) -> bool {
         self.folds
             .get(fold)
@@ -100,6 +121,9 @@ impl Browser {
         self.playlist_stops(None, &mut out);
         for root in &self.folders {
             self.folder_stops(root, &mut out);
+        }
+        for guest in &self.scan.guests.list {
+            self.outside_stops(Outside::Guest(guest.id), &mut out);
         }
         if self.shown(TreeNode::DjSoftware) {
             for i in 0..self.programs.len() {
@@ -182,6 +206,9 @@ impl Browser {
             }
         }
         out.push(Stop::Source(Source::External(kind, Vec::new())));
+        if !self.is_open(&Fold::Outside(kind, Vec::new())) {
+            return;
+        }
         if let Some(lib) = self.outside_library(kind) {
             walk(self, kind, &lib.playlists, &[], out);
         }
@@ -224,6 +251,9 @@ impl Browser {
                 }
                 Fold::Dir(dir)
             }
+            (None, Source::External(kind @ Outside::Guest(_), at)) if at.is_empty() => {
+                Fold::Outside(*kind, Vec::new())
+            }
             (None, Source::External(kind, at)) => {
                 let folder = self
                     .outside_library(*kind)
@@ -239,5 +269,20 @@ impl Browser {
         let open = !self.is_open(&fold);
         self.folds.insert(fold.clone(), open);
         self.toggled = Some(fold);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playlist_folders_and_library_rows_start_open_the_rest_closed() {
+        assert!(Fold::Group(Group::Playlists(1)).opens_by_default());
+        assert!(Fold::Outside(Outside::Guest(1), Vec::new()).opens_by_default());
+        assert!(Fold::Outside(Outside::Program(0), Vec::new()).opens_by_default());
+        assert!(!Fold::Outside(Outside::Guest(1), vec![0]).opens_by_default());
+        assert!(!Fold::Group(Group::Archive).opens_by_default());
+        assert!(!Fold::Dir(PathBuf::from("/x")).opens_by_default());
     }
 }

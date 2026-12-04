@@ -1,4 +1,4 @@
-use backspn_dsp::{OnePole, Smoothed};
+use fades_dsp::{OnePole, Smoothed};
 
 use super::tank::{Shape, Tank};
 use super::{EffectKind, note_hz, stretch};

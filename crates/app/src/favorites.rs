@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use backspn_library::Node;
+use fades_library::Node;
 
 pub const SLOTS: usize = 12;
 
@@ -34,6 +34,8 @@ pub enum Target {
     Archive(i64),
     Set(i64),
     Folder(PathBuf),
+    /// The collection searched for this text.
+    Search(String),
     External {
         library: String,
         at: Vec<usize>,
@@ -74,11 +76,17 @@ pub fn encode(nodes: &[Node], target: &Target) -> Option<String> {
         Target::Archive(id) => format!("$ARCHIVE/{id}"),
         Target::Set(id) => format!("$SET/{id}"),
         Target::Folder(dir) => format!("$FOLDER/{}", dir.display()),
+        Target::Search(text) => search_slot(text),
         Target::External { library, at, name } => {
             let at: Vec<String> = at.iter().map(usize::to_string).collect();
             format!("$EXTERNAL/{library}/{}/{name}", at.join("."))
         }
     })
+}
+
+/// The favorite that keeps a search of the collection.
+pub fn search_slot(text: &str) -> String {
+    format!("$SEARCH/{text}")
 }
 
 pub fn resolve(nodes: &[Node], slot: &str) -> Option<Target> {
@@ -94,6 +102,9 @@ pub fn resolve(nodes: &[Node], slot: &str) -> Option<Target> {
     }
     if let Some(id) = slot.strip_prefix("$SET/") {
         return id.parse().ok().map(Target::Set);
+    }
+    if let Some(text) = slot.strip_prefix("$SEARCH/") {
+        return (!text.is_empty()).then(|| Target::Search(text.to_owned()));
     }
     if let Some(dir) = slot.strip_prefix("$FOLDER/") {
         return Some(Target::Folder(PathBuf::from(dir)));
@@ -127,7 +138,7 @@ pub fn resolve(nodes: &[Node], slot: &str) -> Option<Target> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use backspn_library::NodeKind;
+    use fades_library::NodeKind;
 
     #[test]
     fn slots_follow_a_moved_node() {
@@ -203,6 +214,7 @@ mod tests {
         assert_eq!(resolve(&nodes, "$HISTORY"), Some(Target::History));
         assert_eq!(resolve(&nodes, "$RECORDER"), Some(Target::Recordings));
         assert_eq!(resolve(&nodes, ""), None);
+        assert_eq!(resolve(&nodes, "$SEARCH/"), None, "no empty search");
         assert_eq!(defaults().len(), SLOTS);
         for target in [
             Target::Collection,
@@ -211,6 +223,7 @@ mod tests {
             Target::Archive(7),
             Target::Set(4),
             Target::Folder(PathBuf::from("/Music/House")),
+            Target::Search("techno $BPM ~ 128".into()),
             Target::External {
                 library: "serato".into(),
                 at: vec![0, 3],

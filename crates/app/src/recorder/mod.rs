@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use backspn_engine::{Command, RecordFeed, record_tap};
-use backspn_library::clock::LocalTime;
+use fades_engine::{Command, RecordFeed, record_tap};
+use fades_library::clock::LocalTime;
 
 pub use wav::Format;
 use wav::WavWriter;
@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn a_recording_is_cut_and_closed() {
-        let dir = std::env::temp_dir().join(format!("backspn-rec-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-rec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut rec = Recorder::default();
         let options = Options {
@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(files.len(), 2, "{files:?}");
         assert!(files[1].to_string_lossy().ends_with("_00h00m01s.wav"));
         assert_eq!(rec.last.as_ref(), files.last());
-        let first = backspn_decode::decode_file(&files[0]).unwrap();
+        let first = fades_decode::decode_file(&files[0]).unwrap();
         assert_eq!(first.frames(), 1000);
         assert!(!rec.status().recording);
         let _ = std::fs::remove_dir_all(&dir);
@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn existing_files_are_kept() {
-        let dir = std::env::temp_dir().join(format!("backspn-rec-free-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-rec-free-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.wav"), b"x").unwrap();
         assert_eq!(free_path(&dir, "a"), dir.join("a 2.wav"));

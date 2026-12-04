@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use backspn_engine::MAX_KEY_ADJUST;
+use fades_engine::MAX_KEY_ADJUST;
 
 pub const FINE_STEP: f32 = 0.01;
 pub const RESET_HOLD: Duration = Duration::from_millis(350);

@@ -1,7 +1,7 @@
 
 use std::path::{Path, PathBuf};
 
-use backspn_formats::nml::Entry;
+use fades_formats::nml::Entry;
 
 pub fn audio_path(entry: &Entry) -> PathBuf {
     let rel = entry.location.relative_path();

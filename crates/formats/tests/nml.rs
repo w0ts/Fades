@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use backspn_formats::nml::{CueKind, Nml, Node};
+use fades_formats::nml::{CueKind, Nml, Node};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -101,9 +101,9 @@ fn rejects_non_nml_root() {
 }
 
 #[test]
-#[ignore = "needs BACKSPN_NML pointing to a copy of a real collection.nml"]
+#[ignore = "needs FADES_NML pointing to a copy of a real collection.nml"]
 fn reads_real_collection() {
-    let path = std::env::var("BACKSPN_NML").expect("BACKSPN_NML not set");
+    let path = fades_formats::env::var("FADES_NML").expect("FADES_NML not set");
     let nml = Nml::from_path(&path).unwrap();
 
     let declared: usize = nml
@@ -161,10 +161,10 @@ fn reads_real_collection() {
 }
 
 #[test]
-#[ignore = "needs BACKSPN_TSI pointing to a copy of a real .tsi file"]
+#[ignore = "needs FADES_TSI pointing to a copy of a real .tsi file"]
 fn reads_real_settings_mappings() {
-    let path = std::env::var("BACKSPN_TSI").expect("BACKSPN_TSI not set");
-    let tsi = backspn_formats::tsi::Tsi::from_path(path).unwrap();
+    let path = fades_formats::env::var("FADES_TSI").expect("FADES_TSI not set");
+    let tsi = fades_formats::tsi::Tsi::from_path(path).unwrap();
     assert_ne!(tsi.devices.len(), 0, "no mapped devices");
     for d in &tsi.devices {
         eprintln!("{} / {:?}: {} mappings", d.entry, d.name, d.mappings.len());

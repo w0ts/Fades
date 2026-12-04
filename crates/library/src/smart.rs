@@ -1,9 +1,13 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use backspn_formats::nml::MusicalKey;
+use fades_formats::nml::MusicalKey;
 
 use crate::TrackRow;
+
+mod master;
+
+pub use master::{MASTER, Master, is_master, query_follows_master};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Attribute {
@@ -331,6 +335,8 @@ pub struct ParseError {
 pub struct Context<'a> {
     pub played: Option<&'a HashSet<i64>>,
     pub today: i64,
+    /// The tempo-master deck, for the rules whose value is `MASTER`.
+    pub master: Option<Master>,
 }
 
 impl Default for Context<'_> {
@@ -339,6 +345,7 @@ impl Default for Context<'_> {
         Self {
             played: None,
             today: days_from_civil(i64::from(now.year), now.month, now.day),
+            master: None,
         }
     }
 }
@@ -467,6 +474,9 @@ fn file_name(path: &str) -> &str {
 impl Term {
     fn matches(&self, track: &TrackRow, cx: &Context) -> bool {
         use Attribute as A;
+        if let Some(hit) = self.master_matches(track, cx) {
+            return hit;
+        }
         match self.attribute.kind() {
             Kind::Text => {
                 let text = match self.attribute {
@@ -548,15 +558,7 @@ impl Term {
         let Some(key) = key else {
             return self.op == Op::Ne;
         };
-        match self.op {
-            Op::Eq => key == wanted,
-            Op::Ne => key != wanted,
-            Op::Similar => match (MusicalKey::from_value(key), MusicalKey::from_value(wanted)) {
-                (Some(a), Some(b)) => a.matches(b),
-                _ => false,
-            },
-            _ => false,
-        }
+        keys_match(self.op, key, wanted)
     }
 
     fn date_matches(&self, stored: &str, cx: &Context) -> bool {
@@ -598,6 +600,18 @@ fn color_value(text: &str) -> Option<u8> {
         .position(|n| n.eq_ignore_ascii_case(text))
         .map(|i| i as u8)
         .or_else(|| text.parse().ok().filter(|v| *v < 8))
+}
+
+fn keys_match(op: Op, key: u8, wanted: u8) -> bool {
+    match op {
+        Op::Eq => key == wanted,
+        Op::Ne => key != wanted,
+        Op::Similar => match (MusicalKey::from_value(key), MusicalKey::from_value(wanted)) {
+            (Some(a), Some(b)) => a.matches(b),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 fn compare(lhs: f64, op: Op, rhs: f64, around: f64) -> bool {
@@ -864,6 +878,7 @@ mod tests {
         let cx = Context {
             played: None,
             today,
+            master: None,
         };
         let t = TrackRow {
             import_date: "2025/3/8".into(),
@@ -901,6 +916,7 @@ mod tests {
         let cx = Context {
             played: Some(&played),
             today: 0,
+            master: None,
         };
         let q = Query::parse("$PLAYED == TRUE").unwrap();
         assert!(q.matches_in(&t, &cx));

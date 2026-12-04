@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use super::{analog, button, encoder, jog, linear_meter, map};
+use super::{analog, button, encoder, jog, level_meter, map};
 use crate::feedback::Feedback;
 use crate::modifier::Condition;
 use crate::poti::StoredCalibration;
@@ -168,7 +168,7 @@ const METER_SEGMENTS: usize = 4;
 
 fn meter_leds(feedback: &Feedback, _decoder: &Decoder, leds: &mut Leds) {
     for (ch, &first) in METER_FIRST.iter().enumerate() {
-        linear_meter(
+        level_meter(
             &mut leds.0,
             at(R80, first),
             METER_SEGMENTS,

@@ -1,7 +1,9 @@
-use backspn_analysis::Analysis;
-use backspn_engine::{Grid, HOTCUES, HotcuePoint};
-use backspn_formats::nml::MusicalKey;
-use backspn_library::{AnalysisUpdate, CuePoint, TrackRow, Transient};
+use fades_analysis::Analysis;
+use fades_engine::{HOTCUES, HotcuePoint};
+use fades_formats::nml::MusicalKey;
+use fades_formats::tempo::TempoMap;
+use fades_library::external::ExternalTrack;
+use fades_library::{AnalysisUpdate, CuePoint, TrackRow, Transient};
 
 use crate::deck_view::LoadRequest;
 
@@ -19,19 +21,9 @@ pub fn load_request(track: &TrackRow, cues: &[CuePoint], cue_to_marker: bool) ->
     request.artist.clone_from(&track.artist);
     request.comment.clone_from(&track.comment);
     request.track_id = Some(track.id);
-    request.grid = match (track.bpm, track.grid_anchor_s) {
-        (Some(bpm), Some(anchor_s)) if bpm > 0.0 => Some(Grid {
-            bpm,
-            anchor_s,
-            ..Grid::FIXED
-        }),
-        _ => None,
-    };
-    request.cue_s = cues
-        .iter()
-        .find(|c| c.hotcue.is_none() && matches!(c.kind, CuePoint::LOAD | CuePoint::CUE))
-        .filter(|_| cue_to_marker)
-        .map(|c| c.start_s);
+    request.tempo = fades_library::grid::track_map(track, cues);
+    request.grid_stored = track.grid_map.is_some();
+    request.cue_s = load_cue(cues).filter(|_| cue_to_marker);
     request.cues = cues.to_vec();
     request.key_text = (!track.key_text.is_empty()).then(|| track.key_text.clone());
     request.lufs = track.lufs;
@@ -40,27 +32,69 @@ pub fn load_request(track: &TrackRow, cues: &[CuePoint], cue_to_marker: bool) ->
     request
 }
 
-pub fn onset(t: &Transient) -> backspn_analysis::Transient {
-    backspn_analysis::Transient {
+/// Where a track loads: at its load point, on a pad or not, and without
+/// one at its first memory cue.
+pub fn load_cue(cues: &[CuePoint]) -> Option<f64> {
+    let first = |wanted: fn(&CuePoint) -> bool| cues.iter().find(|c| wanted(c));
+    first(|c| c.kind == CuePoint::LOAD)
+        .or_else(|| first(|c| c.hotcue.is_none() && c.kind == CuePoint::CUE))
+        .map(|c| c.start_s)
+}
+
+/// The twin of `load_request` for a guest's track: it loads the same way,
+/// with no library track behind it (`track_id` stays `None`: nothing of it
+/// is stored).
+pub fn guest_request(track: &ExternalTrack, cue_to_marker: bool) -> LoadRequest {
+    let row = TrackRow {
+        path: track.path.clone(),
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        comment: track.comment.clone(),
+        key_text: track.key_text.clone(),
+        bpm: track.grid.as_ref().map(|g| g.bpm),
+        grid_anchor_s: track.grid.as_ref().map(|g| g.anchor_s),
+        ..TrackRow::default()
+    };
+    let markers = track.grid.iter().flat_map(|g| &g.markers_s);
+    let cues: Vec<CuePoint> = track
+        .cues
+        .iter()
+        .cloned()
+        .chain(markers.map(|&start_s| CuePoint {
+            kind: CuePoint::GRID,
+            name: String::new(),
+            start_s,
+            len_s: 0.0,
+            hotcue: None,
+            display_order: 0,
+            repeats: -1,
+            color: None,
+        }))
+        .collect();
+    let mut request = load_request(&row, &cues, cue_to_marker);
+    request.track_id = None;
+    request
+}
+
+pub fn onset(t: &Transient) -> fades_analysis::Transient {
+    fades_analysis::Transient {
         position_s: t.position_s,
         weight: t.weight,
         bass_weight: t.bass_weight,
     }
 }
 
-pub fn analysed_grid(g: &crate::browser::AnalysedGrid, old: Option<Grid>) -> Option<Grid> {
-    Some(Grid {
-        bpm: g.bpm?,
-        anchor_s: g.anchor_s.or(old.map(|o| o.anchor_s))?,
-        ..Grid::FIXED
-    })
-}
-
-pub fn grid_update(grid: Grid) -> AnalysisUpdate {
-    AnalysisUpdate {
-        bpm: Some(grid.bpm),
-        grid_anchor_s: Some(grid.anchor_s),
-        ..AnalysisUpdate::default()
+/// The grid an analysis gives a deck that holds `old`: the tempo map it
+/// stored for a track whose tempo changes, else its tempo, and its anchor
+/// or else the old one; the old markers stay (`TempoMap::retimed`).
+pub fn analysed_grid(g: &crate::browser::AnalysedGrid, old: Option<&TempoMap>) -> Option<TempoMap> {
+    if let Some(map) = &g.map {
+        return Some(map.clone());
+    }
+    let bpm = g.bpm?;
+    match old {
+        Some(old) => old.retimed(bpm, g.anchor_s.unwrap_or(old.anchors()[0].time_s)),
+        None => TempoMap::constant(bpm, g.anchor_s?),
     }
 }
 
@@ -70,7 +104,7 @@ pub fn analysis_update(analysis: &Analysis, keep_grid: bool, known_key: bool) ->
     AnalysisUpdate {
         bpm: grid.map(|g| g.bpm),
         grid_anchor_s: grid.map(|g| g.anchor_s),
-        musical_key: key.map(backspn_analysis::Key::nml_value),
+        musical_key: key.map(fades_analysis::Key::nml_value),
         key_text: key
             .and_then(|k| MusicalKey::from_value(k.nml_value()))
             .map(MusicalKey::open_key),
@@ -107,6 +141,10 @@ pub fn batch_update(analysis: &Analysis, parts: &crate::analysis_queue::Parts) -
 }
 
 pub type HotcueSet = [Option<HotcuePoint>; HOTCUES];
+
+/// What the hotcue watch follows on a deck with a guest's track: no
+/// library track has this id.
+pub const GUEST_TRACK: i64 = -1;
 
 pub struct Watch {
     track_id: i64,
@@ -162,7 +200,7 @@ pub fn duplicate_source(
 
 #[cfg(test)]
 mod tests {
-    use backspn_engine::CueKind;
+    use fades_engine::CueKind;
 
     use super::*;
 
@@ -252,38 +290,116 @@ mod tests {
         assert_eq!(r.path, std::path::PathBuf::from("/m/a.mp3"));
         assert_eq!(r.name, "Artist - Track");
         assert_eq!(r.track_id, Some(4));
-        assert_eq!(
-            r.grid,
-            Some(Grid {
-                bpm: 128.0,
-                anchor_s: 0.1,
-                ..Grid::FIXED
-            })
-        );
+        assert_eq!(r.tempo, TempoMap::constant(128.0, 0.1));
+        assert!(!r.grid_stored);
         assert_eq!(r.cues, cues);
-        assert_eq!(r.cue_s, Some(3.0), "first load/cue marker");
+        assert_eq!(r.cue_s, Some(3.0), "the load point");
         assert_eq!(r.key_text.as_deref(), Some("6m"));
         assert_eq!(load_request(&track, &cues, false).cue_s, None);
     }
 
     #[test]
-    fn analysed_tempo_keeps_the_old_marker_unless_the_grid_was_set() {
-        let old = Grid {
-            bpm: 120.0,
-            anchor_s: 0.3,
-            ..Grid::FIXED
+    fn a_track_loads_at_its_load_point_even_on_a_pad_or_else_its_first_memory_cue() {
+        let on_pad = [
+            cue(CuePoint::CUE, 1.0, 0.0, None),
+            cue(CuePoint::LOAD, 4.0, 0.0, Some(3)),
+        ];
+        assert_eq!(load_cue(&on_pad), Some(4.0), "the load point wins");
+        let none = [
+            cue(CuePoint::CUE, 1.0, 0.0, Some(0)),
+            cue(CuePoint::FADE_IN, 2.0, 0.0, None),
+            cue(CuePoint::CUE, 3.0, 0.0, None),
+        ];
+        assert_eq!(load_cue(&none), Some(3.0), "the first memory cue");
+        assert_eq!(load_cue(&none[..2]), None, "a hotcue is not a load cue");
+    }
+
+    #[test]
+    fn a_guest_track_loads_like_a_library_one_without_its_id() {
+        let track = ExternalTrack {
+            path: "/Volumes/KEY/a.mp3".into(),
+            title: "Track".into(),
+            artist: "Guest".into(),
+            key_text: "8A".into(),
+            grid: Some(fades_library::external::Grid {
+                bpm: 126.0,
+                anchor_s: 0.2,
+                markers_s: vec![60.0],
+            }),
+            cues: vec![cue(CuePoint::CUE, 1.0, 0.0, Some(0))],
+            ..ExternalTrack::default()
         };
+        let r = guest_request(&track, true);
+        assert_eq!(r.track_id, None);
+        assert_eq!(r.name, "Guest - Track");
+        assert_eq!(
+            r.tempo,
+            TempoMap::constant(126.0, 0.2),
+            "markers off the pads are not read"
+        );
+        assert_eq!(r.key_text.as_deref(), Some("8A"));
+        assert_eq!(r.cues.len(), 2);
+        assert_eq!((r.cues[1].kind, r.cues[1].start_s), (CuePoint::GRID, 60.0));
+        assert_eq!(
+            r.cover,
+            crate::covers::Source::File("/Volumes/KEY/a.mp3".into()),
+            "read from the file, kept in memory"
+        );
+        let plain = guest_request(&ExternalTrack::default(), true);
+        assert_eq!((plain.tempo, plain.key_text), (None, None));
+    }
+
+    #[test]
+    fn analysed_tempo_keeps_the_old_marker_unless_the_grid_was_set() {
+        let old = TempoMap::constant(120.0, 0.3).unwrap();
+        let marked = TempoMap::from_legacy(120.0, 0.3, &[60.2]).unwrap();
         let g = |bpm, anchor_s| crate::browser::AnalysedGrid {
             track: 1,
             bpm,
             anchor_s,
+            map: None,
         };
-        let tempo = analysed_grid(&g(Some(126.0), None), Some(old)).unwrap();
-        assert_eq!((tempo.bpm, tempo.anchor_s), (126.0, 0.3));
-        let grid = analysed_grid(&g(Some(126.0), Some(0.1)), Some(old)).unwrap();
-        assert_eq!(grid.anchor_s, 0.1);
+        let tempo = analysed_grid(&g(Some(126.0), None), Some(&old)).unwrap();
+        assert_eq!(tempo, TempoMap::constant(126.0, 0.3).unwrap());
+        let grid = analysed_grid(&g(Some(126.0), Some(0.1)), Some(&old)).unwrap();
+        assert_eq!(grid, TempoMap::constant(126.0, 0.1).unwrap());
         assert_eq!(analysed_grid(&g(Some(126.0), None), None), None);
-        assert_eq!(analysed_grid(&g(None, Some(0.1)), Some(old)), None);
+        assert_eq!(analysed_grid(&g(None, Some(0.1)), Some(&old)), None);
+        let kept = analysed_grid(&g(Some(126.0), Some(0.1)), Some(&marked)).unwrap();
+        assert_eq!(
+            kept,
+            TempoMap::from_legacy(126.0, 0.1, &[60.2]).unwrap(),
+            "the marker stays"
+        );
+        let changing = TempoMap::from_legacy(124.0, 0.2, &[61.0]).unwrap();
+        let found = crate::browser::AnalysedGrid {
+            map: Some(changing.clone()),
+            ..g(Some(124.0), Some(0.2))
+        };
+        assert_eq!(analysed_grid(&found, Some(&marked)), Some(changing));
+    }
+
+    #[test]
+    fn a_track_loads_with_its_markers_or_its_stored_map() {
+        let track = TrackRow {
+            bpm: Some(128.0),
+            grid_anchor_s: Some(0.1),
+            ..TrackRow::default()
+        };
+        let cues = [
+            cue(CuePoint::GRID, 0.1, 0.0, None),
+            cue(CuePoint::GRID, 61.3, 0.0, Some(4)),
+        ];
+        let r = load_request(&track, &cues, true);
+        assert_eq!(r.tempo, TempoMap::from_legacy(128.0, 0.1, &[61.3]));
+        let map = TempoMap::constant(126.0, 0.4).unwrap();
+        let stored = TrackRow {
+            grid_map: Some(map.clone()),
+            ..track
+        };
+        let r = load_request(&stored, &cues, true);
+        assert_eq!(r.tempo, Some(map));
+        assert!(r.grid_stored);
     }
 
     #[test]
@@ -296,17 +412,18 @@ mod tests {
         };
         let r = load_request(&track, &[], true);
         assert_eq!(r.name, "Some File");
-        assert_eq!(r.grid, None);
+        assert_eq!(r.tempo, None);
     }
 
     #[test]
     fn analysis_keeps_a_locked_grid_and_a_known_key() {
         let analysis = Analysis {
-            beatgrid: Some(backspn_analysis::Beatgrid {
+            beatgrid: Some(fades_analysis::Beatgrid {
                 bpm: 124.0,
                 anchor_s: 0.5,
             }),
-            key: Some(backspn_analysis::Key::from_nml_value(21).unwrap()),
+            tempo_map: None,
+            key: Some(fades_analysis::Key::from_nml_value(21).unwrap()),
             loudness: None,
             transients: Vec::new(),
         };

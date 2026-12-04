@@ -1,13 +1,12 @@
-use backspn_engine::{Command, CueKind, DeckCommand, DeckState};
 use eframe::egui::{self, Button, Rect, Sense, Ui, vec2};
+use fades_engine::{Command, DeckCommand, DeckState};
 
-use crate::cue_list::CueList;
-use crate::theme;
+use crate::toolkit::{self, palette};
 use crate::waveform;
-use crate::widgets;
+use crate::{cue_look, theme};
 
 use super::header::{key_label, resulting_key};
-use super::{DeckView, OVERVIEW, PLAYHEAD_AT, ZOOM_STEP};
+use super::{Area, DeckView, OVERVIEW, PLAYHEAD_AT, ZOOM_STEP, ZoomKind};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct OverviewKey {
@@ -35,14 +34,69 @@ fn upload(
 }
 
 impl DeckView {
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn waveforms(&mut self, ui: &mut Ui, state: &DeckState, out: &mut Vec<Command>) {
-        self.zoom_view(ui, state, self.zoom_height, out);
-        ui.add_space(2.0);
-        self.overview_row(ui, state, false, out);
+    /// Paints the waveform of `window`: in the stems' colours when the
+    /// style asks for them and the track has stems, else as the style says.
+    fn paint_wave(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        (peaks, window): (&waveform::Peaks, (f64, f64)),
+        position_s: f64,
+        style: &waveform::WaveStyle,
+    ) {
+        let stems = (style.mode == waveform::WaveMode::Stems)
+            .then(|| self.stem_wave(theme::get(painter.ctx()).text_faint))
+            .flatten();
+        match stems {
+            Some(stems) => {
+                waveform::paint_stems(painter, rect, (peaks, &stems), window, position_s, style);
+            }
+            None => waveform::paint(painter, rect, peaks, window, position_s, style),
+        }
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// The loaded track's waveform of `window` in `rect` in `style`, with
+    /// the decks' painters, and finer once the decoded track is there:
+    /// zoomed in past the bins, its own samples shape it. In the stems'
+    /// colours when the style asks for them and `stems` are given (the
+    /// Track Editor's); `false` without a track.
+    pub(crate) fn paint_track(
+        &self,
+        painter: &egui::Painter,
+        (rect, window): (Rect, (f64, f64)),
+        position_s: f64,
+        style: &waveform::WaveStyle,
+        stems: Option<&waveform::StemWave<'_>>,
+    ) -> bool {
+        let Some(loaded) = &self.loaded else {
+            return false;
+        };
+        let peaks = &loaded.peaks;
+        match (
+            stems.filter(|_| style.mode == waveform::WaveMode::Stems),
+            loaded.audio.as_deref(),
+        ) {
+            (Some(stems), _) => {
+                waveform::paint_stems(painter, rect, (peaks, stems), window, position_s, style);
+            }
+            (None, Some(audio)) => {
+                waveform::paint_fine(painter, rect, (peaks, audio), window, position_s, style);
+            }
+            (None, None) => waveform::paint(painter, rect, peaks, window, position_s, style),
+        }
+        true
+    }
+
+    /// The seconds a zoomed waveform of that kind shows, around the
+    /// playhead.
+    pub(super) fn zoom_window(&self, state: &DeckState, kind: ZoomKind) -> (f64, f64) {
+        let span = 2.0 * self.zoom_of(kind) * state.tempo.max(0.05);
+        (
+            state.position_s - span * PLAYHEAD_AT,
+            state.position_s + span * (1.0 - PLAYHEAD_AT),
+        )
+    }
+
     pub fn zoom_view(
         &mut self,
         ui: &mut Ui,
@@ -50,57 +104,51 @@ impl DeckView {
         height: f32,
         out: &mut Vec<Command>,
     ) {
-        let mut zoom_texture = self.zoom_texture.take();
-        let t = theme::get(ui.ctx());
+        // With a strip above the decks (its size's or the layout's) this
+        // is that strip; otherwise, the deck's own close-up.
+        let kind = if self.strip_wave() == super::WaveAbove::Off {
+            ZoomKind::Deck
+        } else {
+            ZoomKind::Strip
+        };
         let width = ui.available_width();
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), zoom_sense(kind));
+        let state = &self.scrolled(state);
+        let window = self.zoom_window(state, kind);
+        self.zoom_wave(ui, (rect, &response), (window, kind), state, out);
+    }
+
+    /// The zoomed waveform of `window` in `rect`, with its markers, its
+    /// mouse (`response`, sensed as `zoom_sense` says) and its − / +.
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn zoom_wave(
+        &mut self,
+        ui: &mut Ui,
+        (rect, response): (Rect, &egui::Response),
+        (window, kind): ((f64, f64), ZoomKind),
+        state: &DeckState,
+        out: &mut Vec<Command>,
+    ) {
+        let mut zoom_texture = self.zoom_texture.take();
+        if kind == ZoomKind::Deck {
+            self.wave_drawn = Some(rect);
+        }
+        let t = theme::get(ui.ctx());
         let mut seek = None;
         let mut save = false;
-
-        let parallel = self.size.parallel_wave().is_some();
-        let sense = if parallel {
-            Sense::click_and_drag()
-        } else {
-            Sense::click()
-        };
-        let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
+        let parallel = kind == ZoomKind::Strip;
         let painter = ui.painter_at(rect);
         let radius = if parallel { 0.0 } else { 6.0 };
         painter.rect_filled(rect, radius, t.well);
         let style = waveform::WaveStyle::get(ui.ctx());
-        let cue_marks: Vec<(f64, CueKind)> = self
-            .cues()
-            .into_iter()
-            .flat_map(CueList::cues)
-            .filter(|c| c.hotcue.is_none())
-            .map(|c| (c.start_s, CueKind::from(c.kind)))
-            .collect();
+        let marks = cue_look::marks(self.cues(), &state.hotcues);
+        let mut menu = None;
         let peaks = self
             .loaded
             .as_ref()
             .filter(|_| state.loaded)
             .map(|l| &l.peaks);
-        let span = 2.0 * self.zoom_s * state.tempo.max(0.05);
-        let window = (
-            state.position_s - span * PLAYHEAD_AT,
-            state.position_s + span * (1.0 - PLAYHEAD_AT),
-        );
         if let Some(peaks) = peaks {
-            if let Some(grid) = state.grid {
-                for (at, bar) in grid.beats_in(window.0, window.1) {
-                    let (color, width) = if bar {
-                        (t.text.gamma_multiply(0.75), 1.5)
-                    } else {
-                        (t.beat.gamma_multiply(1.6), 1.0)
-                    };
-                    waveform::marker(
-                        &painter,
-                        rect,
-                        waveform::x_of(rect, window, at),
-                        color,
-                        width,
-                    );
-                }
-            }
             if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
                 waveform::loop_region(&painter, rect, window, (start, end), state.loop_active);
             }
@@ -119,9 +167,13 @@ impl DeckView {
                 waveform::paint_texture(&painter, rect, &texture);
                 waveform::dim_played(&painter, rect, window, state.position_s);
             } else {
-                waveform::paint(&painter, rect, peaks, window, state.position_s, &style);
+                self.paint_wave(&painter, rect, (peaks, window), state.position_s, &style);
             }
-            Self::markers(&painter, rect, window, state, &cue_marks, &t);
+            // Over the waveform, which fills its row and would hide it.
+            self.paint_grid(&painter, (rect, window), state);
+            Self::cue_marker(&painter, rect, window, state, &t);
+            self.automatic_marks(ui, (rect, window), "zoom", out);
+            menu = self.cue_marks(ui, (rect, window), (&marks, true), out);
             slip_marker(&painter, rect, window, state, 3.0, &t);
             if response.clicked()
                 && let Some(pos) = response.interact_pointer_pos()
@@ -151,15 +203,40 @@ impl DeckView {
             t.danger,
             egui::Stroke::NONE,
         ));
-        self.zoom_buttons(ui, rect, &t);
+        self.zoom_buttons(ui, rect, kind);
+        self.layout_popup(response, Area::BigView);
 
         self.zoom_texture = zoom_texture;
         self.pending_save_loop |= save;
+        if let Some(id) = menu {
+            self.open_cue_menu(ui.ctx(), id);
+        }
         if let Some(seconds) = seek {
             out.push(self.deck(DeckCommand::Seek { seconds }));
         }
         if parallel {
-            self.drag_track(&response, rect, window, state.loaded, out);
+            self.drag_track(response, rect, window, state.loaded, out);
+        }
+    }
+
+    /// The beat grid of `window` in `rect`, each bar's first beat stronger.
+    pub(super) fn paint_grid(
+        &self,
+        painter: &egui::Painter,
+        (rect, window): (Rect, (f64, f64)),
+        state: &DeckState,
+    ) {
+        let Some(grid) = self.grid(state) else { return };
+        let t = theme::get(painter.ctx());
+        for (at, bar) in grid.beats_in(window.0, window.1) {
+            let (color, width) = grid_line(bar, &t);
+            waveform::marker(
+                painter,
+                rect,
+                waveform::x_of(rect, window, at),
+                color,
+                width,
+            );
         }
     }
 
@@ -203,30 +280,37 @@ impl DeckView {
         let style = waveform::WaveStyle::get(ui.ctx());
         let mut seek = None;
         let mut save = false;
-        let cue_marks: Vec<(f64, CueKind)> = self
-            .cues()
-            .into_iter()
-            .flat_map(CueList::cues)
-            .filter(|c| c.hotcue.is_none())
-            .map(|c| (c.start_s, CueKind::from(c.kind)))
-            .collect();
+        let marks = cue_look::marks(self.cues(), &state.hotcues);
+        let mut menu = None;
         let peaks = self
             .loaded
             .as_ref()
             .filter(|_| state.loaded)
             .map(|l| &l.peaks);
-        ui.horizontal(|ui| {
+        // A Micro deck's strip and play button take the height its row
+        // leaves under the header.
+        let tall = if micro {
+            ui.available_height().max(OVERVIEW)
+        } else {
+            OVERVIEW
+        };
+        let mut drawn = (None, None);
+        let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().button_padding.x = 3.0;
             if micro {
                 let icon = if state.playing {
-                    widgets::Icon::Pause
+                    toolkit::Icon::Pause
                 } else {
-                    widgets::Icon::Play
+                    toolkit::Icon::Play
                 };
-                if widgets::transport_icon(ui, icon, state.playing, t.play, vec2(44.0, OVERVIEW))
-                    .clicked()
-                {
+                let play = toolkit::Button::icon(icon)
+                    .lit(state.playing)
+                    .color(palette().play)
+                    .size(vec2(44.0, tall));
+                let play = ui.add(play);
+                drawn.0 = Some(play.rect);
+                if play.clicked() {
                     out.push(self.deck(DeckCommand::TogglePlay));
                 }
             } else if ui
@@ -239,7 +323,10 @@ impl DeckView {
             let key_width = if micro { 0.0 } else { KEY_CONTROL };
             let strip = (ui.available_width() - key_width - 4.0).max(40.0);
             let (rect, response) =
-                ui.allocate_exact_size(vec2(strip, OVERVIEW), Sense::click_and_drag());
+                ui.allocate_exact_size(vec2(strip, tall), Sense::click_and_drag());
+            if micro {
+                drawn.1 = Some(rect);
+            }
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 0.0, t.well);
             if let Some(peaks) = peaks.filter(|_| state.duration_s > 0.0) {
@@ -273,7 +360,7 @@ impl DeckView {
                     waveform::paint_texture(&painter, rect, &texture);
                     waveform::dim_played(&painter, rect, whole, state.position_s);
                 } else {
-                    waveform::paint(&painter, rect, peaks, whole, state.position_s, &style);
+                    self.paint_wave(&painter, rect, (peaks, whole), state.position_s, &style);
                 }
                 if let Some(since) = self.end_warning_since
                     && crate::track_end::overlay_on(since.elapsed().as_secs_f64())
@@ -286,7 +373,9 @@ impl DeckView {
                         t.danger.gamma_multiply(0.35),
                     );
                 }
-                Self::markers(&painter, rect, whole, state, &cue_marks, &t);
+                Self::cue_marker(&painter, rect, whole, state, &t);
+                self.automatic_marks(ui, (rect, whole), "overview", out);
+                menu = self.cue_marks(ui, (rect, whole), (&marks, false), out);
                 slip_marker(&painter, rect, whole, state, 1.0, &t);
                 waveform::marker(
                     &painter,
@@ -316,9 +405,19 @@ impl DeckView {
             if !micro {
                 self.key_control(ui, state, key_width, out);
             }
+            Some(response)
         });
+        if micro {
+            self.micro_drawn = drawn;
+        }
+        if let Some(strip) = row.inner {
+            self.layout_popup(&strip, Area::Overview);
+        }
         self.overview_texture = overview_texture;
         self.pending_save_loop |= save;
+        if let Some(id) = menu {
+            self.open_cue_menu(ui.ctx(), id);
+        }
         if let Some(seconds) = seek {
             out.push(self.deck(DeckCommand::Seek { seconds }));
         }
@@ -399,12 +498,30 @@ impl DeckView {
                 egui::StrokeKind::Inside,
             );
         }
-        match label {
-            Some(label) => {
+        match label.as_deref().map(super::header::key_lines) {
+            // The key, and the transpose on a second line under it.
+            Some((key, Some(steps))) => {
+                let middle = rect.center();
+                painter.text(
+                    middle - vec2(0.0, 1.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    key,
+                    egui::FontId::monospace(13.0),
+                    ink,
+                );
+                painter.text(
+                    middle + vec2(0.0, 1.0),
+                    egui::Align2::CENTER_TOP,
+                    steps,
+                    egui::FontId::monospace(10.5),
+                    ink,
+                );
+            }
+            Some((key, None)) => {
                 painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    label,
+                    key,
                     egui::FontId::monospace(13.0),
                     ink,
                 );
@@ -427,20 +544,32 @@ impl DeckView {
         }
     }
 
-    fn zoom_buttons(&mut self, ui: &mut Ui, rect: Rect, t: &theme::Theme) {
-        let size = vec2(20.0, 18.0);
-        let buttons = [
-            ("−", ZOOM_STEP, "Zoom out"),
-            ("+", 1.0 / ZOOM_STEP, "Zoom in"),
-        ];
+    /// − and + in the top right corner of a zoomed view. A click zooms
+    /// that kind on every deck (the app applies it).
+    pub(super) fn zoom_buttons(&mut self, ui: &mut Ui, rect: Rect, kind: ZoomKind) {
+        let t = theme::get(ui.ctx());
+        let size = vec2(20.0, (rect.height() - 4.0).min(18.0));
+        let top = ((rect.height() - size.y) / 2.0).min(4.0);
+        let buttons = match kind {
+            ZoomKind::Deck => [
+                ("−", ZOOM_STEP, "Zoom out, on every deck"),
+                ("+", 1.0 / ZOOM_STEP, "Zoom in, on every deck"),
+            ],
+            ZoomKind::Strip => [
+                ("−", ZOOM_STEP, "Zoom out, on every waveform strip"),
+                ("+", 1.0 / ZOOM_STEP, "Zoom in, on every waveform strip"),
+            ],
+        };
         for (i, (label, factor, hint)) in buttons.into_iter().enumerate() {
-            let min = rect.right_top() + vec2(-(2.0 - i as f32) * (size.x + 2.0) - 2.0, 4.0);
+            let min = rect.right_top() + vec2(-(2.0 - i as f32) * (size.x + 2.0) - 2.0, top);
             let area = Rect::from_min_size(min, size);
-            let id = ui.scope_id().with(("zoom", self.index, i));
+            let id = ui
+                .scope_id()
+                .with(("zoom", self.index, kind == ZoomKind::Strip, i));
             let response = ui
                 .interact(area, id, Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(hint);
+                .on_hover_text(crate::i18n::tr(hint));
             let (fill, ink) = if response.is_pointer_button_down_on() {
                 (t.invert.gamma_multiply(0.8), t.invert_fg)
             } else if response.hovered() {
@@ -457,29 +586,94 @@ impl DeckView {
                 ink,
             );
             if response.clicked() {
-                self.set_zoom(self.zoom_s * factor);
+                self.zoom(kind, factor);
             }
         }
     }
 
-    fn markers(
+    /// The deck's cue point (CUE).
+    fn cue_marker(
         painter: &egui::Painter,
         rect: Rect,
         window: (f64, f64),
         state: &DeckState,
-        cue_marks: &[(f64, CueKind)],
         t: &theme::Theme,
     ) {
         let cue_x = waveform::x_of(rect, window, state.cue_s);
         waveform::marker(painter, rect, cue_x, t.cue, 2.0);
-        for &(at, kind) in cue_marks {
-            waveform::cue_mark(painter, rect, window, at, t.hotcue(kind));
-        }
-        for (n, h) in state.hotcues.iter().enumerate() {
-            if let Some(h) = h {
-                waveform::hotcue(painter, rect, window, h.start_s, n + 1, t.hotcue(h.kind));
+    }
+
+    /// The hotcues and memory cues on a waveform, each in its type's colour
+    /// and shape, with their names after them when `names` and there is
+    /// room. A click on a tag goes there; a right-click asks for the cue's
+    /// menu: the cue it returns.
+    fn cue_marks(
+        &self,
+        ui: &Ui,
+        (rect, window): (Rect, (f64, f64)),
+        (marks, names): (&[cue_look::Mark], bool),
+        out: &mut Vec<Command>,
+    ) -> Option<u32> {
+        let painter = ui.painter_at(rect);
+        let xs: Vec<f32> = marks
+            .iter()
+            .map(|m| waveform::x_of(rect, window, m.start_s))
+            .collect();
+        let rooms = cue_look::name_rooms(
+            &xs,
+            rect.right(),
+            (waveform::TAG + waveform::NAME_GAP, waveform::NAME_GAP),
+        );
+        let mut seek = None;
+        let mut menu = None;
+        for (n, mark) in marks.iter().enumerate() {
+            let colour = theme::cue_type(mark.kind);
+            let at = waveform::CueAt {
+                start_s: mark.start_s,
+                len_s: mark.len_s,
+                kind: mark.kind,
+                pad: mark.pad,
+            };
+            let Some(tag) = waveform::cue_point(&painter, rect, window, at, colour) else {
+                continue;
+            };
+            if names && !mark.name.trim().is_empty() {
+                let name = cue_look::shown_name(&mark.name);
+                waveform::cue_name(&painter, tag, &name, rooms[n], colour);
+            }
+            let Some(id) = mark.id else {
+                continue;
+            };
+            let hint = format!(
+                "{} · {}",
+                cue_look::label(&mark.name, mark.kind),
+                cue_look::type_name(mark.kind)
+            );
+            let sense_id = ui.scope_id().with(("cue mark", self.index, names, id));
+            let response = ui
+                .interact(tag.expand(2.0), sense_id, Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(hint);
+            if response.clicked() {
+                seek = Some(mark.start_s);
+            }
+            if response.secondary_clicked() {
+                menu = Some(id);
             }
         }
+        if let Some(seconds) = seek {
+            out.push(self.deck(DeckCommand::Seek { seconds }));
+        }
+        menu
+    }
+}
+
+/// What a zoomed waveform of that kind senses: the strips above the decks
+/// are dragged to move the track, the close-up in the deck is clicked.
+pub(super) fn zoom_sense(kind: ZoomKind) -> Sense {
+    match kind {
+        ZoomKind::Strip => Sense::click_and_drag(),
+        ZoomKind::Deck => Sense::click(),
     }
 }
 
@@ -505,7 +699,7 @@ fn slip_marker(
     waveform::marker(painter, rect, x, t.accent, width);
 }
 
-const KEY_CONTROL: f32 = 104.0;
+const KEY_CONTROL: f32 = 72.0;
 const KEY_ARROW: f32 = 18.0;
 
 fn padlock(painter: &egui::Painter, center: egui::Pos2, locked: bool, colour: egui::Color32) {
@@ -532,4 +726,28 @@ fn padlock(painter: &egui::Painter, center: egui::Pos2, locked: bool, colour: eg
         [egui::pos2(right, top + r), egui::pos2(right, right_end)],
         stroke,
     );
+}
+
+/// A beat line over a waveform: a bar's first beat stands out from the
+/// others. `bar` for a bar's first beat.
+fn grid_line(bar: bool, t: &theme::Theme) -> (egui::Color32, f32) {
+    if bar {
+        (t.text.gamma_multiply(0.85), 2.0)
+    } else {
+        (t.text.gamma_multiply(0.35), 1.0)
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+
+    #[test]
+    fn over_a_waveform_a_bar_line_stands_out_from_its_beats() {
+        let t = theme::DARK;
+        let (bar, bar_width) = grid_line(true, &t);
+        let (beat, beat_width) = grid_line(false, &t);
+        assert!(bar.a() > beat.a() * 2, "{bar:?} vs {beat:?}");
+        assert!(bar_width > beat_width);
+    }
 }

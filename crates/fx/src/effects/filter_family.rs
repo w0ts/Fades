@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use backspn_dsp::{Smoothed, Svf};
+use fades_dsp::{Smoothed, Svf};
 
 use super::{EffectKind, LfoStart, note_hz};
 use crate::{Context, Effect};

@@ -1,4 +1,4 @@
-use backspn_control::profile::Audio;
+use fades_control::profile::Audio;
 
 use crate::mixer_cards::MixerCard;
 use eframe::egui::{self, Align2, Context, RichText, Vec2};
@@ -47,7 +47,7 @@ fn activate(settings: &mut Settings, offer: &Offer) {
     }
 }
 
-fn routing(inputs: &backspn_control::profile::Inputs) -> crate::prefs::InputRouting {
+fn routing(inputs: &fades_control::profile::Inputs) -> crate::prefs::InputRouting {
     crate::prefs::InputRouting {
         decks: std::array::from_fn(|d| inputs.decks.get(d).copied().flatten()),
         microphone: inputs.microphone,
@@ -77,12 +77,12 @@ impl Offer {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct AudioOffer {
     asking: Option<Offer>,
     dont_ask: bool,
-    card_checked: Option<std::time::Instant>,
-    mixers_checked: Option<std::time::Instant>,
+    /// Lists the outputs off the UI thread, every `CARD_CHECK`.
+    scan: Option<crate::device_scan::OutputScan>,
     devices: Vec<String>,
     pub(super) closed_failure: Option<String>,
 }
@@ -105,40 +105,32 @@ const CARD_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl App {
     pub(crate) fn offer_audio(&mut self, ctx: &Context) {
+        let listed = self
+            .audio_offer
+            .scan
+            .get_or_insert_with(|| crate::device_scan::OutputScan::start(CARD_CHECK, ctx.clone()))
+            .poll();
         if let Some(controls) = &mut self.controls
             && controls.native_card_pending()
-            && self
-                .audio_offer
-                .card_checked
-                .is_none_or(|t| t.elapsed() >= CARD_CHECK)
+            && let Some(devices) = &listed
         {
-            self.audio_offer.card_checked = Some(std::time::Instant::now());
-            controls.offer_native_card(&backspn_engine::output_devices());
-            ctx.request_repaint_after(CARD_CHECK);
+            controls.offer_native_card(devices);
         }
-        if self.wizard.is_none()
-            && let Some(audio) = self
-                .controls
-                .as_mut()
-                .and_then(crate::controls::Controls::take_audio_offer)
+        if let Some(audio) = self
+            .controls
+            .as_mut()
+            .and_then(crate::controls::Controls::take_audio_offer)
         {
-            self.consider(Offer::Controller(audio), &backspn_engine::output_devices());
+            self.consider(Offer::Controller(audio), &fades_engine::output_devices());
         }
-        if self.wizard.is_none()
-            && self.audio_offer.asking.is_none()
-            && self
-                .audio_offer
-                .mixers_checked
-                .is_none_or(|t| t.elapsed() >= CARD_CHECK)
+        if self.audio_offer.asking.is_none()
+            && let Some(devices) = listed
         {
-            self.audio_offer.mixers_checked = Some(std::time::Instant::now());
-            let devices = backspn_engine::output_devices();
             let offers = new_mixer_cards(&devices, &self.audio_offer.devices);
             self.audio_offer.devices.clone_from(&devices);
             for offer in offers {
                 self.consider(offer, &devices);
             }
-            ctx.request_repaint_after(CARD_CHECK);
         }
         if self.audio_failure(ctx) {
             return;
@@ -151,7 +143,7 @@ impl App {
         let mut open = true;
         let mut dont_ask = self.audio_offer.dont_ask;
         egui::Window::new("Audio Device")
-            .id(egui::Id::unique("backspn-audio-offer"))
+            .id(egui::Id::unique("fades-audio-offer"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
@@ -185,11 +177,9 @@ impl App {
     }
 
     /// Whether the question about the failed audio device is up: it waits for
-    /// the setup assistant, the crash report and the usage statistics notice.
+    /// the crash report.
     pub(crate) fn asking_device(&self) -> bool {
-        self.wizard.is_none()
-            && self.crash_ask.is_none()
-            && self.insights_ask.is_none()
+        self.crash_ask.is_none()
             && ask_device(
                 self.engine.as_ref().err().map(String::as_str),
                 self.audio_offer.closed_failure.as_deref(),
@@ -207,7 +197,7 @@ impl App {
         let (mut changed, mut retry, mut close) = (false, false, false);
         let mut open = true;
         egui::Window::new(tr("Audio Unavailable"))
-            .id(egui::Id::unique("backspn-audio-failure"))
+            .id(egui::Id::unique("fades-audio-failure"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
@@ -246,10 +236,6 @@ impl App {
             }
             Decision::Nothing | Decision::Ask => {}
         }
-    }
-
-    pub(crate) fn switch_audio(&mut self, audio: &Audio) {
-        self.switch_audio_to(&Offer::Controller(audio.clone()));
     }
 
     fn switch_audio_to(&mut self, offer: &Offer) {
@@ -307,7 +293,7 @@ mod tests {
             master: (0, 1),
             monitor: (2, 3),
             buffer_frames: Some(512),
-            inputs: backspn_control::profile::Inputs::NONE,
+            inputs: fades_control::profile::Inputs::NONE,
         }
     }
 
@@ -317,7 +303,7 @@ mod tests {
         let before = s.input_routing;
         activate(&mut s, &Offer::Controller(flx4()));
         assert_eq!(s.input_routing, before, "no inputs: routing untouched");
-        let inputs = backspn_control::profile::Inputs {
+        let inputs = fades_control::profile::Inputs {
             decks: [Some((2, 3)), Some((4, 5)), None, None],
             microphone: Some((0, 1)),
             send: Some((6, 7)),

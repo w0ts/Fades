@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use backspn_dsp::{DelayLine, Isolator, Smoothed, Svf};
+use fades_dsp::{DelayLine, Isolator, Smoothed, Svf};
 
 use super::echo::{ECHO_BEATS, HIGH_BAND_HZ, LOW_BAND_HZ, centred};
 use super::{EffectKind, beats_per_sample, pick};

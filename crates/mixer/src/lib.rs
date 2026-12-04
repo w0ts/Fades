@@ -5,6 +5,7 @@ pub mod club_filter;
 pub mod curves;
 pub mod four_band;
 pub mod hilbert;
+mod master_dynamics;
 mod rbj;
 pub mod stem_master;
 pub mod stem_strip;
@@ -14,16 +15,15 @@ pub mod transparent_limiter;
 pub mod wide_bands_eq;
 pub mod wide_isolator;
 pub mod z_filter;
-use backspn_dsp::{Isolator, Limiter, Smoothed, Svf};
+use fades_dsp::{Isolator, Smoothed, Svf};
 use serde::{Deserialize, Serialize};
 
 use classic_eq::ClassicEq;
-use classic_limiter::ClassicLimiter;
 use club_filter::ClubFilter;
 use four_band::FourBandEq;
+use master_dynamics::MasterDynamics;
 use sweeping_shelves_eq::SweepingShelvesEq;
 use three_centre_eq::ThreeCentreEq;
-use transparent_limiter::TransparentLimiter;
 use wide_bands_eq::WideBandsEq;
 use wide_isolator::WideIsolator;
 use z_filter::ZFilter;
@@ -32,11 +32,14 @@ pub use curves::{
     FilterSetting, balance_gains, crossfader_gains, eq_gain, fader_gain, filter_setting,
 };
 
-pub const CHANNELS: usize = 4;
+/// The player decks' channels and the Track Editor's.
+pub const CHANNELS: usize = 5;
 pub const LOW_CROSSOVER_HZ: f64 = 250.0;
 pub const HIGH_CROSSOVER_HZ: f64 = 2_500.0;
 const FILTER_Q: f64 = 1.0;
 const CONTROL_BLOCK: usize = 32;
+/// How long the channel filter takes to move between low- and high-pass.
+const FILTER_MODE_S: f64 = 0.01;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Band {
@@ -83,8 +86,12 @@ pub enum Command {
     FilterModel(FilterModel),
     EqModel(EqModel),
     FilterResonance(f32),
+    /// The limiter alone on (true) or nothing (false).
     Limiter(bool),
+    Dynamics(Dynamics),
     LimiterModel(LimiterModel),
+    /// How hard the master compressor works, 0 to 1.
+    CompressorAmount(f32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -147,6 +154,46 @@ pub enum LimiterModel {
     Classic,
 }
 
+/// What keeps the master in check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dynamics {
+    /// Nothing: the master only clips at full scale.
+    Off,
+    #[default]
+    Limiter,
+    /// A gentle compressor, then the limiter.
+    CompressorLimiter,
+}
+
+impl Dynamics {
+    pub fn limits(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn compresses(self) -> bool {
+        self == Self::CompressorLimiter
+    }
+
+    /// The next one on the master's button: off, limiter, both, off…
+    #[must_use]
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Limiter,
+            Self::Limiter => Self::CompressorLimiter,
+            Self::CompressorLimiter => Self::Off,
+        }
+    }
+
+    #[must_use]
+    pub fn of(limiter: bool, compressor: bool) -> Self {
+        match (limiter, compressor) {
+            (false, _) => Self::Off,
+            (true, false) => Self::Limiter,
+            (true, true) => Self::CompressorLimiter,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MixerState {
     pub channels: [ChannelState; CHANNELS],
@@ -159,7 +206,9 @@ pub struct MixerState {
     pub headroom_db: f32,
     pub cue_mix: f32,
     pub cue_volume: f32,
-    pub limiter: bool,
+    /// What keeps the master in check: nothing, the limiter, or a gentle
+    /// compressor ahead of the limiter.
+    pub dynamics: Dynamics,
     pub limiter_model: LimiterModel,
     pub filter_model: FilterModel,
     pub eq_model: EqModel,
@@ -167,6 +216,9 @@ pub struct MixerState {
     pub channel_peaks: [f32; CHANNELS],
     pub master_peak: [f32; 2],
     pub limiter_db: f32,
+    /// How much the master compressor turned the sound down in the last
+    /// block, in dB (0 or below).
+    pub compressor_db: f32,
 }
 
 impl Default for MixerState {
@@ -182,7 +234,7 @@ impl Default for MixerState {
             headroom_db: DEFAULT_HEADROOM_DB,
             cue_mix: 0.0,
             cue_volume: 0.8,
-            limiter: true,
+            dynamics: Dynamics::Limiter,
             limiter_model: LimiterModel::Standard,
             filter_model: FilterModel::Standard,
             eq_model: EqModel::Isolator,
@@ -190,6 +242,7 @@ impl Default for MixerState {
             channel_peaks: [0.0; CHANNELS],
             master_peak: [0.0; 2],
             limiter_db: 0.0,
+            compressor_db: 0.0,
         }
     }
 }
@@ -201,7 +254,10 @@ pub struct ChannelFilter {
     ladder: ZFilter,
     wet: Smoothed,
     knob: Smoothed,
-    high_pass: bool,
+    /// How much of the high-pass output plays (1) rather than the low-pass
+    /// (0): it moves smoothly when the knob crosses the middle, and stays
+    /// while the filter fades out.
+    high_pass: Smoothed,
 }
 
 impl ChannelFilter {
@@ -212,7 +268,7 @@ impl ChannelFilter {
             ladder: ZFilter::new(rate),
             wet: Smoothed::new(0.0, 0.01, rate),
             knob: Smoothed::new(0.0, 0.02, rate / CONTROL_BLOCK as f64),
-            high_pass: false,
+            high_pass: Smoothed::new(0.0, FILTER_MODE_S, rate),
         }
     }
 
@@ -225,7 +281,6 @@ impl ChannelFilter {
 
     fn start_block(&mut self, model: FilterModel, resonance: f32, rate: f64) {
         let knob = self.knob.tick();
-        self.high_pass = false;
         if model != FilterModel::Club {
             self.club.settle();
         }
@@ -234,8 +289,17 @@ impl ChannelFilter {
                 FilterSetting::Off => self.wet.set(0.0),
                 setting @ (FilterSetting::LowPass(hz) | FilterSetting::HighPass(hz)) => {
                     self.filter.set(hz, FILTER_Q, rate);
+                    let high = if matches!(setting, FilterSetting::HighPass(_)) {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    if self.wet.value() == 0.0 {
+                        // Silent: the mode starts where it belongs.
+                        self.high_pass = Smoothed::new(high, FILTER_MODE_S, rate);
+                    }
+                    self.high_pass.set(high);
                     self.wet.set(1.0);
-                    self.high_pass = matches!(setting, FilterSetting::HighPass(_));
                 }
             },
             FilterModel::Ladder => self.wet.set(0.0),
@@ -254,11 +318,11 @@ impl ChannelFilter {
             FilterModel::Club => return self.club.tick(frame),
             FilterModel::Standard => {}
         }
+        let high = self.high_pass.tick();
         for (ch, x) in frame.iter_mut().enumerate() {
             let dry = *x;
             let (lp, hp) = self.filter.tick(ch, dry);
-            let filtered = if self.high_pass { hp } else { lp };
-            *x = dry + (filtered - dry) * wet;
+            *x = dry + (filter_mode_mix(lp, hp, high) - dry) * wet;
         }
     }
 
@@ -328,9 +392,7 @@ pub struct Mixer {
     headroom: f32,
     cue_mix: Smoothed,
     cue_volume: Smoothed,
-    limiter: Limiter,
-    transparent: TransparentLimiter,
-    classic_limiter: ClassicLimiter,
+    master_dynamics: MasterDynamics,
     decay_per_frame: f32,
 }
 
@@ -348,15 +410,41 @@ impl Mixer {
             headroom: db_to_gain(DEFAULT_HEADROOM_DB),
             cue_mix: smooth(state.cue_mix),
             cue_volume: smooth(fader_gain(state.cue_volume)),
-            limiter: Limiter::new(rate),
-            transparent: TransparentLimiter::new(rate),
-            classic_limiter: ClassicLimiter::new(rate),
+            master_dynamics: MasterDynamics::new(rate),
             decay_per_frame: 10f32.powf(-20.0 / 20.0 / sample_rate as f32),
         };
         for i in 0..CHANNELS {
             mixer.update_level(i);
         }
         mixer
+    }
+
+    /// The master and headphone levels, and the master's compressor and
+    /// limiter.
+    fn master_command(&mut self, command: Command) {
+        let s = &mut self.state;
+        match command {
+            Command::MasterVolume(value) => {
+                s.master_volume = value.clamp(0.0, 1.0);
+                self.master_volume.set(fader_gain(s.master_volume));
+            }
+            Command::CueMix(value) => {
+                s.cue_mix = value.clamp(0.0, 1.0);
+                self.cue_mix.set(s.cue_mix);
+            }
+            Command::CueVolume(value) => {
+                s.cue_volume = value.clamp(0.0, 1.0);
+                self.cue_volume.set(fader_gain(s.cue_volume));
+            }
+            Command::Limiter(on) => s.dynamics = Dynamics::of(on, false),
+            Command::Dynamics(dynamics) => s.dynamics = dynamics,
+            Command::CompressorAmount(amount) => {
+                self.master_dynamics
+                    .set_compressor_amount(amount, self.rate);
+            }
+            Command::LimiterModel(model) => s.limiter_model = model,
+            _ => {}
+        }
     }
 
     pub fn handle(&mut self, command: Command) {
@@ -432,20 +520,13 @@ impl Mixer {
                 s.crossfader_curve = value.clamp(0.0, 1.0);
                 self.update_all_levels();
             }
-            Command::MasterVolume(value) => {
-                s.master_volume = value.clamp(0.0, 1.0);
-                self.master_volume.set(fader_gain(s.master_volume));
-            }
-            Command::CueMix(value) => {
-                s.cue_mix = value.clamp(0.0, 1.0);
-                self.cue_mix.set(s.cue_mix);
-            }
-            Command::CueVolume(value) => {
-                s.cue_volume = value.clamp(0.0, 1.0);
-                self.cue_volume.set(fader_gain(s.cue_volume));
-            }
-            Command::Limiter(on) => s.limiter = on,
-            Command::LimiterModel(model) => s.limiter_model = model,
+            c @ (Command::MasterVolume(_)
+            | Command::CueMix(_)
+            | Command::CueVolume(_)
+            | Command::Limiter(_)
+            | Command::Dynamics(_)
+            | Command::CompressorAmount(_)
+            | Command::LimiterModel(_)) => self.master_command(c),
             Command::FilterModel(model) => s.filter_model = model,
             Command::EqModel(model) => {
                 s.eq_model = model;
@@ -591,21 +672,15 @@ impl Mixer {
         let (master, _) = master.as_chunks_mut::<2>();
         let (cue, _) = cue.as_chunks_mut::<2>();
         let mut peak = [0.0f32; 2];
-        self.limiter.min_gain = 1.0;
-        self.transparent.min_gain = 1.0;
-        self.classic_limiter.min_gain = 1.0;
+        self.master_dynamics
+            .start_block(self.state.dynamics, self.state.limiter_model);
         for (m, c) in master.iter_mut().zip(cue.iter_mut()) {
             let volume = self.master_volume.tick();
             let balance = [self.master_balance[0].tick(), self.master_balance[1].tick()];
             let gain = volume * self.headroom;
             let pre = [m[0] * gain * balance[0], m[1] * gain * balance[1]];
             peak = [peak[0].max(pre[0].abs()), peak[1].max(pre[1].abs())];
-            let out = match (self.state.limiter, self.state.limiter_model) {
-                (false, _) => pre.map(|s| s.clamp(-1.0, 1.0)),
-                (true, LimiterModel::Standard) => self.limiter.tick(pre),
-                (true, LimiterModel::Transparent) => self.transparent.tick(pre),
-                (true, LimiterModel::Classic) => self.classic_limiter.tick(pre),
-            };
+            let out = self.master_dynamics.tick(pre);
             let out = if self.state.master_mono {
                 mono(out)
             } else {
@@ -627,12 +702,11 @@ impl Mixer {
         for (held, new) in self.state.master_peak.iter_mut().zip(peak) {
             *held = (*held * decay).max(new);
         }
-        let min_gain = match self.state.limiter_model {
-            LimiterModel::Standard => self.limiter.min_gain,
-            LimiterModel::Transparent => self.transparent.min_gain,
-            LimiterModel::Classic => self.classic_limiter.min_gain,
-        };
+        let min_gain = self
+            .master_dynamics
+            .limiter_min_gain(self.state.limiter_model);
         self.state.limiter_db = 20.0 * min_gain.max(1e-6).log10();
+        self.state.compressor_db = 20.0 * self.master_dynamics.squeeze().max(1e-6).log10();
     }
 
     pub fn finish_external(&mut self, outputs: &mut [&mut [f32]]) {
@@ -656,6 +730,19 @@ impl Mixer {
     }
 }
 
+/// The low-pass output, the high-pass one, or (while the mode moves) a
+/// blend: `high` is the high-pass share.
+#[inline]
+fn filter_mode_mix(lp: f32, hp: f32, high: f32) -> f32 {
+    if high <= 0.0 {
+        lp
+    } else if high >= 1.0 {
+        hp
+    } else {
+        lp + (hp - lp) * high
+    }
+}
+
 fn mono([l, r]: [f32; 2]) -> [f32; 2] {
     let m = f32::midpoint(l, r);
     [m, m]
@@ -671,3 +758,6 @@ fn db_to_gain(db: f32) -> f32 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod switch_clicks;

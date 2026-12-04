@@ -1,4 +1,4 @@
-use backspn_dsp::{DelayLine, Smoothed};
+use fades_dsp::{DelayLine, Smoothed};
 
 use super::pulse_hold::{AllPass, allpass_coefs};
 use super::{EffectKind, LfoStart, beats_per_sample, note_hz};

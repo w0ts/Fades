@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 
-use backspn_formats::dj_playlists::{self, Colour, Mark};
-use backspn_formats::music_library::{MusicLibrary, MusicPlaylist};
-use backspn_formats::nml::MusicalKey;
+use fades_formats::dj_playlists::{self, Colour, Mark, MarkKind};
+use fades_formats::music_library::{MusicLibrary, MusicPlaylist};
+use fades_formats::nml::MusicalKey;
 use rusqlite::{OptionalExtension, params, types::Value};
 
 use crate::{CuePoint, ImportReport, Library, NodeKind, Result, paths};
@@ -270,7 +270,7 @@ fn track_from_xml(t: &dj_playlists::Track) -> ExternalTrack {
     }
 }
 
-fn color(c: Colour) -> u8 {
+pub(crate) fn color(c: Colour) -> u8 {
     match c {
         Colour::Red => 1,
         Colour::Orange => 2,
@@ -282,7 +282,9 @@ fn color(c: Colour) -> u8 {
     }
 }
 
-fn date(text: &str) -> String {
+/// A `YYYY-MM-DD` date as the library keeps import dates (`YYYY/M/D`); empty
+/// when it is not one.
+pub fn date(text: &str) -> String {
     let mut parts = text.trim().split('-').map(|p| p.parse::<u32>().ok());
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(Some(y)), Some(Some(m)), Some(Some(d)), None)
@@ -315,10 +317,12 @@ fn grid(tempos: &[dj_playlists::Tempo], total: f64) -> Option<Grid> {
 fn cue(m: &Mark) -> CuePoint {
     let len_s = m.end.map_or(0.0, |e| e - m.start);
     CuePoint {
-        kind: if m.end.is_some() {
-            CuePoint::LOOP
-        } else {
-            CuePoint::CUE
+        kind: match m.kind {
+            MarkKind::Cue => CuePoint::CUE,
+            MarkKind::FadeIn => CuePoint::FADE_IN,
+            MarkKind::FadeOut => CuePoint::FADE_OUT,
+            MarkKind::Load => CuePoint::LOAD,
+            MarkKind::Loop => CuePoint::LOOP,
         },
         name: m.name.clone(),
         start_s: m.start,
@@ -575,6 +579,9 @@ mod tests {
       <TEMPO Inizio="60.5" Bpm="130" Metro="4/4" Battito="1"/>
       <POSITION_MARK Name="Drop" Type="0" Start="30" Num="2" Red="255" Green="0" Blue="16"/>
       <POSITION_MARK Name="" Type="4" Start="10" End="12" Num="-1"/>
+      <POSITION_MARK Name="In" Type="1" Start="4" Num="-1"/>
+      <POSITION_MARK Name="Out" Type="2" Start="250" Num="-1"/>
+      <POSITION_MARK Name="Start" Type="3" Start="1" Num="3"/>
     </TRACK>
     <TRACK TrackID="2" Name="Two" TotalTime="100" Location="file://localhost/music/two.mp3"/>
   </COLLECTION>
@@ -609,6 +616,17 @@ mod tests {
         assert_eq!(t.cues[0].hotcue, Some(2));
         assert_eq!(t.cues[0].color.as_deref(), Some("#FF0010"));
         assert_eq!((t.cues[1].kind, t.cues[1].len_s), (CuePoint::LOOP, 2.0));
+        let kinds: Vec<(i32, Option<u8>)> =
+            t.cues[2..].iter().map(|c| (c.kind, c.hotcue)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (CuePoint::FADE_IN, None),
+                (CuePoint::FADE_OUT, None),
+                (CuePoint::LOAD, Some(3))
+            ],
+            "fade in, fade out and load marks keep their types"
+        );
         assert_eq!(lib.playlists[0].all_tracks(), [1, 0]);
     }
 
@@ -622,7 +640,7 @@ mod tests {
             ..MusicPlaylist::default()
         };
         let music = MusicLibrary {
-            tracks: vec![backspn_formats::music_library::MusicTrack {
+            tracks: vec![fades_formats::music_library::MusicTrack {
                 id: 7,
                 title: "T".into(),
                 path: "/m/t.mp3".into(),
@@ -683,7 +701,7 @@ mod tests {
         assert_eq!(row.bpm, Some(128.0));
         let cues = lib.cues(id).unwrap();
         assert_eq!(cues.iter().filter(|c| c.is_beatgrid()).count(), 1);
-        assert_eq!(cues.iter().filter(|c| !c.is_beatgrid()).count(), 2);
+        assert_eq!(cues.iter().filter(|c| !c.is_beatgrid()).count(), 5);
 
         let mut changed = ext.tracks[0].clone();
         changed.title = "Other".into();
@@ -698,7 +716,8 @@ mod tests {
                 .iter()
                 .filter(|c| !c.is_beatgrid())
                 .count(),
-            2
+            5,
+            "keeps its own cues"
         );
     }
 

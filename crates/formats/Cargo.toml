@@ -1,5 +1,5 @@
 [package]
-name = "backspn-formats"
+name = "fades-formats"
 description = "Readers for DJ library interchange formats (NML collections, transient caches, stem files)"
 version.workspace = true
 edition.workspace = true

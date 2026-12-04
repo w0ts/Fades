@@ -26,6 +26,12 @@ impl Hilbert {
         }
     }
 
+    /// Back to how `new` left it.
+    pub fn reset(&mut self) {
+        self.state = [[[0.0; LANES]; MAX_DELAY]; SECTIONS];
+        self.pos = 0;
+    }
+
     #[inline]
     pub fn process(&mut self, l: f32, r: f32) -> [f32; LANES] {
         let read = (self.pos + MAX_DELAY - self.delay) % MAX_DELAY;

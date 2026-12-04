@@ -1,26 +1,28 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use backspn_control::controller::{self, Controller};
-use backspn_control::display::Frame;
-use backspn_control::feedback::{
+use eframe::egui::{self, RichText, Ui};
+use fades_control::controller::{self, Controller};
+use fades_control::display::Frame;
+use fades_control::feedback::{
     BrowserFeedback, Feedback, HotcueKind, MixerKnobs, STEMS, StemFeedback,
 };
-use backspn_control::{Action, Input, InputEvent, Learn, MappingSet, Trigger, midi};
-use backspn_engine::{CueKind, DECKS, EngineState, FxMode};
-use eframe::egui::{self, RichText, Ui};
+use fades_control::{Action, Input, InputEvent, Learn, MappingSet, Trigger, midi};
+use fades_engine::{CueKind, DECKS, EngineState, FxMode};
 
 use crate::i18n::tr;
 use crate::keys;
 
 mod calibrate;
+mod config;
 mod leds;
+mod list;
 mod manager;
 mod profiles;
 mod tables;
 
 pub(crate) fn mappings_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("BACKSPN_MAPPINGS") {
+    if let Some(path) = fades_formats::env::var_os("FADES_MAPPINGS") {
         return PathBuf::from(path);
     }
     crate::dirs::data().join("mappings.json")
@@ -38,23 +40,27 @@ pub struct Controls {
     message: Option<String>,
     manager: manager::Manager,
     clock: Option<crate::midi_clock::ClockHandlers>,
-    sources: std::collections::HashMap<String, backspn_control::relative::Source>,
+    sources: std::collections::HashMap<String, fades_control::relative::Source>,
     leds: Vec<leds::Led>,
-    pulses: backspn_control::output::Pulses,
+    pulses: fades_control::output::Pulses,
     learn_output: bool,
     shown: Feedback,
     set_since: Vec<(Action, f32)>,
     repeat_at: std::time::Instant,
     ports_checked: std::time::Instant,
-    audio_offer: Option<backspn_control::profile::Audio>,
-    dropouts: backspn_control::feedback::DropoutWatch,
+    audio_offer: Option<fades_control::profile::Audio>,
+    dropouts: fades_control::feedback::DropoutWatch,
     seen_inputs: Vec<String>,
-    profiles: Vec<backspn_control::profile::Profile>,
+    profiles: Vec<fades_control::profile::Profile>,
     cards_offered: Vec<&'static str>,
     calibration: Option<calibrate::Calibration>,
     calibration_outcome: Option<calibrate::Outcome>,
     calibration_device: Option<&'static str>,
     dialog: crate::dialog::Then<Controls>,
+    /// Which native drivers were connected at the last frame.
+    plugged: Vec<bool>,
+    /// Whether the system's MIDI ports are used (not in tests).
+    system_midi: bool,
 }
 
 impl Controls {
@@ -95,28 +101,30 @@ impl Controls {
             clock: Some(clock),
             sources: std::collections::HashMap::new(),
             leds: Vec::new(),
-            pulses: backspn_control::output::Pulses::default(),
+            pulses: fades_control::output::Pulses::default(),
             learn_output: false,
             shown: Feedback::default(),
             set_since: Vec::new(),
             repeat_at: std::time::Instant::now(),
             ports_checked: std::time::Instant::now(),
             audio_offer: None,
-            dropouts: backspn_control::feedback::DropoutWatch::default(),
+            dropouts: fades_control::feedback::DropoutWatch::default(),
             seen_inputs: Vec::new(),
-            profiles: backspn_control::profile::all(),
+            profiles: fades_control::profile::all(),
             cards_offered: Vec::new(),
             calibration: None,
             calibration_outcome: None,
             calibration_device: None,
             dialog: crate::dialog::Then::new("controls"),
+            plugged: Vec::new(),
+            system_midi: true,
         };
-        let (user, errors) = backspn_control::profile::read_dir(&profiles::user_dir());
-        controls.profiles = backspn_control::profile::with_user(user);
+        controls.list_old_natives();
+        let (user, errors) = fades_control::profile::read_dir(&profiles::user_dir());
+        controls.profiles = fades_control::profile::with_user(user);
         if !errors.is_empty() {
             controls.message = Some(format!("Cannot read profiles: {}", errors.join("; ")));
         }
-        controls.refresh_stock_tables();
         for name in controls.set.midi_inputs.clone() {
             controls.connect(&name, ctx);
         }
@@ -124,18 +132,33 @@ impl Controls {
             controls.connect_output(&name);
         }
         controls.watch_devices(ctx);
+        // After the drivers start: a native controller's stock rows come
+        // from its driver.
+        controls.refresh_stock_tables();
         controls
+    }
+
+    /// What the controllers were last shown.
+    #[cfg(test)]
+    pub fn shown(&self) -> &Feedback {
+        &self.shown
     }
 
     #[cfg(test)]
     pub fn detached() -> Self {
+        Self::detached_with(MappingSet {
+            mappings: MappingSet::default_keyboard(),
+            midi_inputs: Vec::new(),
+            ..MappingSet::default()
+        })
+    }
+
+    /// Controls on a saved setup, without ports, drivers or files.
+    #[cfg(test)]
+    pub fn detached_with(set: MappingSet) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self {
-            set: MappingSet {
-                mappings: MappingSet::default_keyboard(),
-                midi_inputs: Vec::new(),
-                ..MappingSet::default()
-            },
+        let mut controls = Self {
+            set,
             path: PathBuf::new(),
             ports: Vec::new(),
             devices: Vec::new(),
@@ -148,21 +171,51 @@ impl Controls {
             clock: None,
             sources: std::collections::HashMap::new(),
             leds: Vec::new(),
-            pulses: backspn_control::output::Pulses::default(),
+            pulses: fades_control::output::Pulses::default(),
             learn_output: false,
             shown: Feedback::default(),
             set_since: Vec::new(),
             repeat_at: std::time::Instant::now(),
             ports_checked: std::time::Instant::now(),
             audio_offer: None,
-            dropouts: backspn_control::feedback::DropoutWatch::default(),
+            dropouts: fades_control::feedback::DropoutWatch::default(),
             seen_inputs: Vec::new(),
-            profiles: backspn_control::profile::all(),
+            profiles: fades_control::profile::all(),
             cards_offered: Vec::new(),
             calibration: None,
             calibration_outcome: None,
             calibration_device: None,
             dialog: crate::dialog::Then::new("controls"),
+            plugged: Vec::new(),
+            system_midi: false,
+        };
+        controls.list_old_natives();
+        controls
+    }
+
+    /// Adds a native controller's driver, for the app's tests.
+    #[cfg(test)]
+    pub fn plug(&mut self, device: Box<dyn Controller>) {
+        self.plugged.push(device.connected());
+        self.devices.push(device);
+        self.merged.push(false);
+    }
+
+    /// The MIDI inputs of the system (none in tests).
+    fn input_ports(&self) -> Vec<String> {
+        if self.system_midi {
+            midi::input_ports()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The MIDI outputs of the system (none in tests).
+    fn output_ports(&self) -> Vec<String> {
+        if self.system_midi {
+            midi::output_ports()
+        } else {
+            Vec::new()
         }
     }
 
@@ -173,6 +226,7 @@ impl Controls {
                 Ok(device) => {
                     self.devices.push(device);
                     self.merged.push(false);
+                    self.plugged.push(false);
                 }
                 Err(e) => self.message = Some(format!("{}: {e}", model.name)),
             }
@@ -181,11 +235,13 @@ impl Controls {
 
     fn merge_default_mappings(&mut self) {
         let mut changed = false;
-        for (device, merged) in self.devices.iter().zip(&mut self.merged) {
-            if *merged || !device.connected() {
-                continue;
-            }
-            *merged = true;
+        let fresh: Vec<usize> = (0..self.devices.len())
+            .filter(|&i| !self.merged[i] && self.devices[i].connected())
+            .collect();
+        for i in fresh {
+            self.merged[i] = true;
+            changed |= self.refresh_native_stock(self.devices[i].name());
+            let device = &self.devices[i];
             for mapping in &mut self.set.mappings {
                 if let Some(new) = device.upgrade_mapping(mapping) {
                     *mapping = new;
@@ -280,11 +336,7 @@ impl Controls {
             let Some(modes) = modes.filter(|_| self.ports.iter().any(|p| p.name == port)) else {
                 continue;
             };
-            let modifiers = self
-                .sources
-                .get(port)
-                .map(|s| s.modifiers)
-                .unwrap_or_default();
+            let modifiers = self.sources.get(port).map_or_default(|s| s.modifiers);
             for side in 0..modes.channels.len() {
                 let Some(panel) = modes.panel(side, &modifiers, &self.set.mappings, port) else {
                     continue;
@@ -302,7 +354,7 @@ impl Controls {
                     .and_then(|m| modes.pads(side, m, &self.set.mappings, port))
                     .unwrap_or(panel);
                 let lit = panel.pads.map(|a| {
-                    a.and_then(|a| backspn_control::output::value(a, &self.shown, &modifiers))
+                    a.and_then(|a| fades_control::output::value(a, &self.shown, &modifiers))
                         .is_some_and(lit)
                 });
                 *slot = Some(PadPanel {
@@ -315,6 +367,16 @@ impl Controls {
             }
         }
         panels
+    }
+
+    /// Per deck, what the pads of a controller with pad modes of its own
+    /// show on it.
+    pub fn controller_pads(&self) -> [Option<fades_control::pad_modes::ControllerPads>; DECKS] {
+        std::array::from_fn(|d| {
+            self.devices
+                .iter()
+                .find_map(|device| device.controller_pads(d))
+        })
     }
 
     pub fn send_screens(&self, frames: Vec<Frame>) {
@@ -331,14 +393,16 @@ impl Controls {
     pub fn show(
         &mut self,
         state: &EngineState,
-        quantize: bool,
+        (quantize, snap): (bool, bool),
         turntable: [bool; DECKS],
         app: &AppFeedback,
     ) {
+        self.list_plugged_natives();
         self.merge_default_mappings();
         let mut feedback = Feedback {
             jog_tension: app.jog_tension,
             tempo_fader_relative: app.tempo_fader_relative,
+            s4: app.s4,
             browser: app.browser,
             knobs: app.knobs,
             focus: app.focus,
@@ -367,8 +431,11 @@ impl Controls {
             deck.live = live;
         }
         feedback.microphone = app.microphone;
+        feedback.snap = snap;
         feedback.audio_overloaded = app.audio_overloaded;
         feedback.fx_units = app.fx_units;
+        feedback.deck_count = app.deck_count;
+        feedback.stem_levels = app.stem_levels;
         feedback.audio_dropout = self
             .dropouts
             .update(app.audio_dropouts, std::time::Instant::now());
@@ -393,7 +460,7 @@ impl Controls {
             c.mixer_fx_on = on;
         }
         for device in &mut self.devices {
-            device.show(&feedback);
+            device.show(&feedback, &self.set);
         }
         self.send_leds(&feedback);
         self.shown = feedback;
@@ -410,7 +477,7 @@ impl Controls {
     }
 
     fn connect(&mut self, name: &str, ctx: &egui::Context) {
-        if !midi::input_ports().iter().any(|p| p == name) {
+        if !self.input_ports().iter().any(|p| p == name) {
             log::info!("MIDI input {name:?} not present yet");
             return;
         }
@@ -428,7 +495,8 @@ impl Controls {
             return;
         }
         self.ports_checked = std::time::Instant::now();
-        let available = midi::input_ports();
+        // Listed on the thread that opens the ports; timed, as it can stall.
+        let available = crate::device_scan::timed("the MIDI inputs", midi::input_ports);
         let appeared: Vec<String> = available
             .iter()
             .filter(|p| !self.seen_inputs.contains(p))
@@ -449,17 +517,26 @@ impl Controls {
         self.watch_ports(ctx);
         let mut events = Vec::new();
         if !ctx.text_edit_focused() {
+            let mut mapped = Vec::new();
             ctx.input(|i| {
                 for e in &i.events {
                     if let egui::Event::Key {
                         key,
                         physical_key,
                         pressed,
-                        repeat: false,
+                        repeat,
                         modifiers,
                     } = e
                     {
                         let name = keys::name(physical_key.unwrap_or(*key), *modifiers);
+                        if *pressed && key_mapped(&self.set, &name) {
+                            mapped.push((*key, *modifiers));
+                        }
+                        if *repeat {
+                            // A held key repeats through the mapping's own
+                            // repeat.
+                            continue;
+                        }
                         events.push((
                             KEYBOARD.to_owned(),
                             InputEvent {
@@ -472,7 +549,14 @@ impl Controls {
                     }
                 }
             });
-            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+            ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+                // A key a mapping uses acts through the mapping only: the
+                // list and the other panels do not also take it.
+                for (key, modifiers) in mapped {
+                    i.consume_key(modifiers, key);
+                }
+            });
         }
         while let Ok(event) = self.rx.try_recv() {
             events.push(event);
@@ -482,12 +566,21 @@ impl Controls {
 
     pub fn map(&mut self, source: &str, event: &InputEvent) -> Vec<(Action, Trigger)> {
         if let Some(device) = self.devices.iter_mut().find(|d| d.source() == source) {
+            // A native controller taken out of the list does nothing.
+            let listed = self
+                .set
+                .natives
+                .as_ref()
+                .is_some_and(|n| n.iter().any(|name| name == device.name()));
+            if !listed {
+                return Vec::new();
+            }
             return device.translate(&self.set, event);
         }
         let state = self
             .sources
             .entry(source.to_owned())
-            .or_insert_with(|| backspn_control::relative::Source::for_port(source));
+            .or_insert_with(|| fades_control::relative::Source::for_port(source));
         let (shown, set_since) = (&self.shown, &self.set_since);
         let current = |action: Action| {
             if matches!(action, Action::Tempo { .. }) && shown.tempo_fader_relative {
@@ -498,7 +591,7 @@ impl Controls {
                 .rev()
                 .find(|(a, _)| *a == action)
                 .map(|&(_, v)| v)
-                .or_else(|| backspn_control::output::position(action, shown))
+                .or_else(|| fades_control::output::position(action, shown))
         };
         let triggers = self.set.map_source(event, state, shown, &current);
         for &(action, t) in &triggers {
@@ -510,7 +603,7 @@ impl Controls {
     }
 
     pub fn repeats(&mut self, ctx: &egui::Context) -> Vec<(Action, Trigger)> {
-        use backspn_control::relative::REPEAT_PERIOD;
+        use fades_control::relative::REPEAT_PERIOD;
         let now = std::time::Instant::now();
         let behind = now.saturating_duration_since(self.repeat_at);
         if behind >= REPEAT_PERIOD {
@@ -523,6 +616,9 @@ impl Controls {
             if device.busy() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(20));
             }
+            if let Some(step) = device.animation() {
+                ctx.request_repaint_after(step);
+            }
         }
         while self.repeat_at <= now {
             self.repeat_at += REPEAT_PERIOD;
@@ -533,28 +629,11 @@ impl Controls {
         if self
             .sources
             .values()
-            .any(backspn_control::relative::Source::repeating)
+            .any(fades_control::relative::Source::repeating)
         {
             ctx.request_repaint_after(self.repeat_at - now);
         }
         out
-    }
-
-    pub fn models(&self) -> Vec<String> {
-        let shipped = backspn_control::profile::all();
-        let mut models: Vec<String> = self
-            .devices
-            .iter()
-            .filter(|d| d.connected())
-            .map(|d| d.name().to_owned())
-            .collect();
-        for port in &self.ports {
-            models.push(shipped.iter().find(|p| p.owns(&port.name)).map_or_else(
-                || "other-midi".to_owned(),
-                backspn_control::profile::Profile::name,
-            ));
-        }
-        models
     }
 
     pub fn native_connected(&self, name: &str) -> bool {
@@ -577,20 +656,11 @@ impl Controls {
             ui.label(RichText::new(line).weak());
         }
         screen_driver_setup(ui, device.as_ref());
-        if ui
-            .button(tr("Restore default mapping"))
-            .on_hover_text(tr(
-                "Uses the stock mapping; your own mappings stay in the Controller Manager's Mapping list",
-            ))
-            .clicked()
-        {
-            self.sync_tables();
-            self.use_stock_of(&backspn_control::table::Owner::Native(name.to_owned()));
-        }
+        ui.label(RichText::new(tr("Device Target: each side's deck.")).weak());
     }
 
     fn import_tsi(&mut self, _ctx: &egui::Context) {
-        let documents = crate::dirs::home().join(backspn_formats::interop::DATA_DIR);
+        let documents = crate::dirs::home().join(fades_formats::interop::DATA_DIR);
         self.dialog.open(
             move || {
                 rfd::FileDialog::new()
@@ -603,7 +673,7 @@ impl Controls {
     }
 
     fn import_tsi_from(&mut self, path: &std::path::Path) {
-        let tsi = match backspn_formats::tsi::Tsi::from_path(path) {
+        let tsi = match fades_formats::tsi::Tsi::from_path(path) {
             Ok(tsi) => tsi,
             Err(e) => {
                 self.message = Some(format!("Cannot read {}: {e}", path.display()));
@@ -618,12 +688,12 @@ impl Controls {
         let mut results: Vec<_> = tsi
             .devices
             .iter()
-            .map(backspn_control::tsi_import::import)
+            .map(fades_control::tsi_import::import)
             .collect();
-        let modifiers_apart = backspn_control::tsi_import::separate_modifiers(&mut results);
+        let modifiers_apart = fades_control::tsi_import::separate_modifiers(&mut results);
         for (device, result) in tsi.devices.iter().zip(results) {
             let Some(d) = result.device else {
-                tables.push(backspn_control::table::from_tsi(device));
+                tables.push(fades_control::table::from_tsi(device));
                 continue;
             };
             imported += result.mappings.len();
@@ -655,23 +725,23 @@ impl Controls {
             .devices
             .iter()
             .filter(|d| imported_ports.contains(&d.in_port))
-            .map(|d| backspn_control::table::Owner::Device(d.id))
+            .map(|d| fades_control::table::Owner::Device(d.id))
             .collect();
         for owner in &owners {
             self.set.fork_table(owner);
         }
         for file in tables {
             let owner = match &file.target {
-                backspn_control::table::For::Native(name) => {
-                    backspn_control::table::Owner::Native(name.clone())
+                fades_control::table::For::Native(name) => {
+                    fades_control::table::Owner::Native(name.clone())
                 }
                 _ => match self
                     .set
                     .devices
                     .iter()
-                    .find(|d| d.kind == backspn_control::device::Kind::Keyboard)
+                    .find(|d| d.kind == fades_control::device::Kind::Keyboard)
                 {
-                    Some(k) => backspn_control::table::Owner::Device(k.id),
+                    Some(k) => fades_control::table::Owner::Device(k.id),
                     None => continue,
                 },
             };
@@ -697,25 +767,37 @@ pub struct AppFeedback {
     pub browser: BrowserFeedback,
     pub knobs: MixerKnobs,
     pub focus: usize,
-    pub platters: [backspn_control::feedback::PlatterFeedback; DECKS],
+    pub platters: [fades_control::feedback::PlatterFeedback; DECKS],
     pub tempo_ranges: [u8; DECKS],
     pub loop_sizes: [u8; DECKS],
     pub microphone: bool,
     pub audio_overloaded: bool,
     pub fx_units: u8,
+    /// Decks shown in the app (2 or 4).
+    pub deck_count: u8,
+    /// Each deck's stem levels, in slot order.
+    pub stem_levels: [[f32; STEMS]; DECKS],
     /// The engine's dropout count so far.
     pub audio_dropouts: u64,
-    pub pattern_steps: [(u16, u8); backspn_control::feedback::FX_UNITS],
+    pub pattern_steps: [(u16, u8); fades_control::feedback::FX_UNITS],
     pub stems: [Option<[StemFeedback; STEMS]>; DECKS],
-    pub sample_deck: [Option<backspn_control::feedback::SampleFeedback>; DECKS],
+    pub sample_deck: [Option<fades_control::feedback::SampleFeedback>; DECKS],
     pub end_warnings: [bool; DECKS],
     pub tempo_locked: [bool; DECKS],
     pub live: [bool; DECKS],
     pub pad_fx: [[u16; 2]; DECKS],
     pub tempo_fader_relative: bool,
+    pub s4: fades_control::s4_options::S4Options,
 }
 
 const PORT_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether a keyboard mapping uses the key named `name`.
+fn key_mapped(set: &MappingSet, name: &str) -> bool {
+    set.mappings
+        .iter()
+        .any(|m| matches!(&m.input, Input::Key(key) if key == name))
+}
 
 fn port_changes(
     wanted: &[String],
@@ -743,12 +825,12 @@ pub struct PadPanel {
     pub mode: usize,
     /// The mode the controller is in.
     pub controller_mode: usize,
-    pub pads: [Option<Action>; backspn_control::pad_modes::PADS],
-    pub lit: [bool; backspn_control::pad_modes::PADS],
+    pub pads: [Option<Action>; fades_control::pad_modes::PADS],
+    pub lit: [bool; fades_control::pad_modes::PADS],
 }
 
-fn lit(value: backspn_control::output::OutValue) -> bool {
-    use backspn_control::output::OutValue;
+fn lit(value: fades_control::output::OutValue) -> bool {
+    use fades_control::output::OutValue;
     match value {
         OutValue::OnOff(on) | OutValue::Pulse(on) => on,
         OutValue::Number { value, min, .. } => value > min,
@@ -770,7 +852,8 @@ fn hotcue_kind(kind: CueKind) -> HotcueKind {
         CueKind::Load => HotcueKind::Load,
         CueKind::Grid => HotcueKind::Grid,
         CueKind::Loop => HotcueKind::Loop,
-        CueKind::Cue | CueKind::Other(_) => HotcueKind::Cue,
+        // Drop and break are our own types: plain cues to the controllers.
+        CueKind::Cue | CueKind::Drop | CueKind::Break | CueKind::Other(_) => HotcueKind::Cue,
     }
 }
 
@@ -779,7 +862,8 @@ fn feedback(state: &EngineState, quantize: bool, turntable: [bool; DECKS]) -> Fe
     let r = &state.loop_recorder;
     let mut f = Feedback {
         quantize,
-        loop_recorder: backspn_control::feedback::LoopRecorderFeedback {
+        clock_master: fades_control::feedback::clock_leads(state.sync.master, state.sync.auto),
+        loop_recorder: fades_control::feedback::LoopRecorderFeedback {
             state: r.state.code(),
             undo: r.undo,
             size: u8::try_from(r.size).unwrap_or(0),
@@ -810,10 +894,18 @@ fn feedback(state: &EngineState, quantize: bool, turntable: [bool; DECKS]) -> Fe
         d.hotcues = s
             .hotcues
             .map(|h| h.map_or(HotcueKind::Empty, |h| hotcue_kind(h.kind)));
+        d.hotcue_colours = s
+            .hotcues
+            .map(|h| h.map_or([0; 3], |h| crate::theme::cue_type_rgb(h.kind)));
     }
     for (ch, c) in f.channels.iter_mut().enumerate().take(DECKS) {
         c.cue = state.mixer.channels[ch].cue;
         c.fx_assign = state.fx.assign[ch];
+        c.xfader_side = match state.mixer.channels[ch].assign {
+            fades_engine::Assign::Thru => None,
+            fades_engine::Assign::A => Some(false),
+            fades_engine::Assign::B => Some(true),
+        };
         c.level = state.mixer.channel_peaks[ch];
         c.mute = state.mixer.channels[ch].mute;
     }
@@ -840,10 +932,10 @@ fn feedback(state: &EngineState, quantize: bool, turntable: [bool; DECKS]) -> Fe
 /// The button that sets up a controller's screen interface when Windows
 /// gives it to another driver, and how the last setup went.
 fn screen_driver_setup(ui: &mut Ui, device: &dyn Controller) {
-    use backspn_control::screen_driver::{self, Failure, Setup};
+    use fades_control::screen_driver::{self, Failure, Setup};
     let Some(interface) = device
         .screens()
-        .and_then(backspn_control::controller::ScreenSink::missing_driver)
+        .and_then(fades_control::controller::ScreenSink::missing_driver)
     else {
         return;
     };
@@ -887,16 +979,104 @@ fn screen_driver_setup(ui: &mut Ui, device: &dyn Controller) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_a_key_a_mapping_uses_counts_as_mapped() {
+        let mut set = MappingSet::default();
+        set.mappings.push(fades_control::Mapping::new(
+            Input::Key("Down".into()),
+            Action::BrowserUpDown,
+            fades_control::Interaction::Relative,
+        ));
+        assert!(key_mapped(&set, "Down"));
+        assert!(!key_mapped(&set, "Up"));
+    }
     use super::*;
 
-    use backspn_engine::HotcuePoint;
+    use fades_engine::HotcuePoint;
+
+    /// A native driver without a device: plugged in or not, as told.
+    struct Native {
+        layout: &'static fades_control::s4mk3::Layout,
+        connected: bool,
+    }
+
+    impl Controller for Native {
+        fn name(&self) -> &'static str {
+            self.layout.name
+        }
+        fn source(&self) -> &'static str {
+            self.layout.source
+        }
+        fn connected(&self) -> bool {
+            self.connected
+        }
+        fn default_mappings(&self) -> Vec<fades_control::Mapping> {
+            (self.layout.default_mappings)()
+        }
+        fn upgrade_mapping(&self, m: &fades_control::Mapping) -> Option<fades_control::Mapping> {
+            self.layout.upgrade.and_then(|upgrade| upgrade(m))
+        }
+        fn owns_input(&self, input: &Input) -> bool {
+            matches!(input, Input::Hid(name) if self.layout.has(name))
+        }
+    }
+
+    #[test]
+    fn the_stock_rows_of_the_controller_plugged_in_are_in_use_after_a_start() {
+        let mk2 = fades_control::kontrol::s4mk2::NAME;
+        let mk3 = fades_control::s4mk3::NAME;
+        let table = |id, name: &str| {
+            format!(
+                r#"{{"id":{id},"owner":{{"Native":"{name}"}},"name":"{name}","stock":"{name}","untouched":true,"active":true}}"#
+            )
+        };
+        let saved = format!(
+            r#"{{"mappings":[{{"input":{{"Hid":"Mixer.A.Gain"}},"action":{{"action":"Gain","channel":0}},"interaction":"Direct"}}],"midi_inputs":[],"tables":[{},{}],"natives":["{mk2}"]}}"#,
+            table(1, mk2),
+            table(2, mk3)
+        );
+        let (set, skipped) = MappingSet::from_json(&saved).expect("readable");
+        assert_eq!(skipped, 0);
+        let mut c = Controls::detached_with(set);
+        for (name, connected) in [(mk3, false), (mk2, true)] {
+            let layout = fades_control::kontrol::layout(name).expect("layout");
+            c.devices.push(Box::new(Native { layout, connected }));
+            c.merged.push(false);
+            c.plugged.push(false);
+        }
+        c.refresh_stock_tables();
+        c.merge_default_mappings();
+        let mk2_layout = fades_control::kontrol::layout(mk2).expect("layout");
+        let live: Vec<fades_control::Mapping> = c
+            .set
+            .mappings
+            .iter()
+            .filter(|m| matches!(&m.input, Input::Hid(name) if mk2_layout.has(name)))
+            .cloned()
+            .collect();
+        assert_eq!(live, (mk2_layout.default_mappings)());
+        let gain: Vec<_> = live
+            .iter()
+            .filter(|m| m.input == Input::Hid("Mixer.A.Gain".into()))
+            .map(|m| (m.action, m.interaction, m.encoder))
+            .collect();
+        assert_eq!(
+            gain,
+            [(
+                Action::Gain { channel: 0 },
+                fades_control::Interaction::Relative,
+                fades_control::relative::Encoder::TwosComplement
+            )]
+        );
+    }
 
     #[test]
     fn a_controller_card_is_recognised_by_its_name() {
         assert!(plays_through("Traktor Kontrol S4 MK3", "Kontrol S4 MK3"));
         assert!(plays_through(
             "Speakers (Traktor Kontrol S3)",
-            backspn_control::kontrol::s3::NAME
+            fades_control::kontrol::s3::NAME
         ));
         assert!(!plays_through("MacBook Pro Speakers", "Kontrol S4 MK3"));
         assert!(!plays_through("offline", ""));
@@ -931,6 +1111,7 @@ mod tests {
         state.sync.master = Some(1);
         state.mixer.channels[3].cue = true;
         state.fx.assign[0][1] = true;
+        state.mixer.channels[1].assign = fades_engine::Assign::B;
         state.fx.units[2].on = true;
         state.fx.units[2].mode = FxMode::Single;
         state.fx.units[2].buttons = [false, true, false];
@@ -946,9 +1127,22 @@ mod tests {
                 HotcueKind::FadeOut
             ]
         );
+        assert_eq!(
+            d.hotcue_colours[..4],
+            [
+                crate::theme::cue_type_rgb(CueKind::Cue),
+                [0; 3],
+                crate::theme::cue_type_rgb(CueKind::Loop),
+                crate::theme::cue_type_rgb(CueKind::FadeOut)
+            ],
+            "the controllers light each hotcue in its type's colour"
+        );
         assert!(f.channels[3].cue && f.channels[0].fx_assign[1]);
+        assert_eq!(f.channels[1].xfader_side, Some(true));
+        assert_eq!(f.channels[2].xfader_side, None, "thru");
         assert!(f.fx[2].on && f.fx[2].buttons == [false, true, false]);
         assert!(f.quantize && !f.decks[0].loaded);
+        assert!(!f.clock_master, "deck B leads, not the clock");
         state.decks[0].keylock = true;
         state.mixer.channels[2].mute = true;
         state.ticks[3] = true;
@@ -963,5 +1157,12 @@ mod tests {
         state.fx.units[1].pattern.duck = true;
         let f = feedback(&state, true, [false; DECKS]);
         assert_eq!(f.fx[1].buttons, [false, false, true]);
+        state.sync.master = None;
+        assert!(feedback(&state, true, [false; DECKS]).clock_master);
+        state.sync.auto = true;
+        assert!(
+            !feedback(&state, true, [false; DECKS]).clock_master,
+            "auto master waits for a deck"
+        );
     }
 }

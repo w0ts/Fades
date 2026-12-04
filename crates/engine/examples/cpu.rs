@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use backspn_engine::{
+use fades_engine::{
     Band, Command, DeckCommand, EffectKind, FxCommand, Grid, MixerCommand, SyncCommand, Track,
     channel, create_effect,
 };
@@ -23,11 +23,7 @@ fn main() {
             Command::Deck(deck, DeckCommand::Load(Arc::clone(&track))),
             Command::Deck(
                 deck,
-                DeckCommand::SetGrid(Some(Grid {
-                    bpm: 124.0 + deck as f64,
-                    anchor_s: 0.0,
-                    ..Grid::FIXED
-                })),
+                DeckCommand::SetGrid(Some(Grid::new(124.0 + deck as f64, 0.0))),
             ),
             Command::Deck(deck, DeckCommand::SetKeylock(true)),
             Command::Deck(deck, DeckCommand::Play),

@@ -34,6 +34,12 @@ impl SlidingMax {
         }
     }
 
+    fn reset(&mut self) {
+        self.levels.fill(0.0);
+        self.max = FLOOR_DB;
+        self.left = 0;
+    }
+
     fn push(&mut self, pos: usize, level: f32) -> f32 {
         let len = self.levels.len();
         self.levels[pos] = level;
@@ -82,6 +88,13 @@ impl Hann {
             count: 0,
             restart: restart.max(n),
         }
+    }
+
+    fn reset(&mut self) {
+        self.history.fill(0.0);
+        self.pos = 0;
+        self.banks = [[0.0; 3]; 2];
+        self.count = 0;
     }
 
     fn step(bank: &mut [f64; 3], two_cos: f64, x: f64) -> f64 {
@@ -180,6 +193,21 @@ impl TransparentLimiter {
 
     pub fn latency(&self) -> usize {
         self.lookahead - 1
+    }
+
+    /// Back to how `new` left it, allocating nothing.
+    pub fn reset(&mut self) {
+        self.delay.fill([0.0; 2]);
+        for window in &mut self.windows {
+            window.reset();
+        }
+        self.pos = 0;
+        self.hilbert.reset();
+        self.env = [0.0; 2];
+        self.hold_db = 0.0;
+        self.smooth_db = 0.0;
+        self.hann.reset();
+        self.min_gain = 1.0;
     }
 
     #[inline]
@@ -290,5 +318,21 @@ mod tests {
             }
         }
         assert_eq!(first, Some(LOOKAHEAD - 1));
+    }
+
+    #[test]
+    fn reset_sounds_like_new() {
+        let input: Vec<[f32; 2]> = (0..96_000)
+            .map(|n| [3.0 * (n as f32 * 0.01).sin(), (n as f32 * 0.03).cos()])
+            .collect();
+        let mut used = TransparentLimiter::new(48_000.0);
+        for &f in &input[..50_000] {
+            used.tick(f);
+        }
+        used.reset();
+        let mut fresh = TransparentLimiter::new(48_000.0);
+        for &f in &input {
+            assert_eq!(used.tick(f), fresh.tick(f));
+        }
     }
 }

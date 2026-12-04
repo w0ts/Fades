@@ -1,23 +1,19 @@
-use backspn_control::Action;
-use backspn_engine::{CueKind, DeckState, HOTCUES};
-use backspn_library::CuePoint;
-use eframe::egui::{Button, TextEdit, Ui, vec2};
+use eframe::egui::{self, Button, Rect, Response, Sense, TextEdit, Ui, pos2, vec2};
+use fades_control::Action;
+use fades_engine::{CueKind, DeckState};
+use fades_library::CuePoint;
 
-use crate::cue_list::CueList;
 use crate::i18n::tr;
-use crate::theme;
-use crate::widgets;
+use crate::{cue_look, theme, toolkit, waveform};
 
 use super::{DeckEvent, DeckView};
 use crate::select::select;
 
-const TYPES: [(CueKind, &str); 5] = [
-    (CueKind::Cue, "Cue"),
-    (CueKind::FadeIn, "Fade-In"),
-    (CueKind::FadeOut, "Fade-Out"),
-    (CueKind::Load, "Load"),
-    (CueKind::Loop, "Loop"),
-];
+/// A row of the cue list: its type's shape, its name, its type, its pad.
+const ROW: egui::Vec2 = vec2(230.0, 20.0);
+/// The pad column at the row's right end, and the type's column before it.
+const PAD_COLUMN: f32 = 14.0;
+const TYPE_COLUMN: f32 = 64.0;
 
 pub(super) fn position_label(seconds: f64) -> String {
     let tenths = (seconds.max(0.0) * 10.0).round() as u64;
@@ -29,40 +25,36 @@ pub(super) fn position_label(seconds: f64) -> String {
     )
 }
 
-pub(super) fn list_entry(index: usize, name: &str) -> String {
-    format!("{index:02}: {name}")
-}
-
-fn type_name(kind: i32) -> &'static str {
-    TYPES
-        .iter()
-        .find(|(k, _)| i32::from(*k) == kind)
-        .map_or("Grid", |(_, name)| name)
-}
+/// A cue of the list: its index (for picking it), its id (for its menu)
+/// and the cue.
+type Entry = (usize, u32, CuePoint);
 
 impl DeckView {
     pub(super) fn cue_panel(&mut self, ui: &mut Ui, state: &DeckState) {
         let mut events = Vec::new();
-        let (entries, selected): (Vec<(usize, String)>, Option<CuePoint>) = self
-            .cues()
-            .map(|list| {
-                let entries = list
-                    .cues()
-                    .enumerate()
-                    .filter(|(_, c)| c.kind != CuePoint::GRID)
-                    .map(|(i, c)| (i, list_entry(i, &c.name)))
-                    .collect();
-                (entries, list.selected_cue().cloned())
-            })
-            .unwrap_or_default();
-        let selected_index = self.cues().and_then(CueList::selected);
-        self.cue_info_row(
-            ui,
-            state,
-            (&entries, selected_index, selected.as_ref()),
-            &mut events,
-        );
-        self.cue_button_row(ui, state, selected.is_some(), &mut events);
+        let (entries, selected): (Vec<Entry>, Option<usize>) = self.cues().map_or_default(|list| {
+            let entries = list
+                .entries()
+                .enumerate()
+                .filter(|(_, (_, c))| c.kind != CuePoint::GRID)
+                .map(|(i, (id, c))| (i, id, c.clone()))
+                .collect();
+            (entries, list.selected())
+        });
+        let selected = selected.and_then(|i| entries.iter().find(|e| e.0 == i));
+        // The cue's list, name, type and place, then the buttons (the
+        // hotcue pads above the panel serve MAP): on one line, or on two in
+        // a narrow deck.
+        if self.split.cue {
+            self.cue_info_row(ui, state, (&entries, selected), &mut events);
+            self.cue_button_row(ui, selected.is_some(), &mut events);
+        } else {
+            ui.horizontal(|ui| {
+                self.cue_info_row(ui, state, (&entries, selected), &mut events);
+                ui.add_space(8.0);
+                self.cue_button_row(ui, selected.is_some(), &mut events);
+            });
+        }
         self.events.extend(events);
     }
 
@@ -70,36 +62,49 @@ impl DeckView {
         &mut self,
         ui: &mut Ui,
         state: &DeckState,
-        (entries, selected_index, selected): (&[(usize, String)], Option<usize>, Option<&CuePoint>),
+        (entries, selected): (&[Entry], Option<&Entry>),
         events: &mut Vec<DeckEvent>,
     ) {
         let deck = self.index;
+        let mut menu = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let shown = selected_index
-                .and_then(|i| entries.iter().find(|(j, _)| *j == i))
-                .map_or("---", |(_, e)| e.as_str());
-            select(("cue list", deck), shown)
+            let shown = selected.map_or_else(
+                || "---".to_owned(),
+                |(_, _, c)| cue_look::label(&c.name, CueKind::from(c.kind)).into_owned(),
+            );
+            let list = select(("cue list", deck), shown)
                 .width(110.0)
                 .show(ui, |ui| {
-                    for (i, entry) in entries {
-                        if ui
-                            .selectable_label(selected_index == Some(*i), entry)
-                            .clicked()
-                        {
+                    ui.set_min_width(ROW.x);
+                    for (i, id, cue) in entries {
+                        let row = cue_row(ui, cue, selected.is_some_and(|s| s.1 == *id))
+                            .on_hover_text(tr(
+                                "Click: go to the cue · Right-click: name, type, pad or delete",
+                            ));
+                        if row.clicked() {
                             events.push(DeckEvent::CuePick { deck, index: *i });
                         }
+                        if row.secondary_clicked() {
+                            menu = Some(*id);
+                        }
                     }
-                });
-            let mut name = self.cue_name.clone().unwrap_or_else(|| {
-                selected
-                    .as_ref()
-                    .map(|c| c.name.clone())
-                    .unwrap_or_default()
-            });
+                })
+                .response;
+            if list.secondary_clicked() {
+                menu = selected.map(|s| s.1);
+            }
+            let selected = selected.map(|s| &s.2);
+            let mut name = self
+                .cue_name
+                .clone()
+                .unwrap_or_else(|| selected.map_or_default(|c| c.name.clone()));
+            let kind = selected.map(|c| CueKind::from(c.kind));
             let edit = ui.add_enabled(
                 selected.is_some(),
-                TextEdit::singleline(&mut name).desired_width(110.0),
+                TextEdit::singleline(&mut name)
+                    .hint_text(kind.map_or("", cue_look::type_word))
+                    .desired_width(110.0),
             );
             if edit.changed() {
                 self.cue_name = Some(name.clone());
@@ -111,18 +116,23 @@ impl DeckView {
             } else if !edit.has_focus() {
                 self.cue_name = None;
             }
-            let kind = selected.map(|c| c.kind);
             ui.add_enabled_ui(selected.is_some(), |ui| {
-                select(("cue type", deck), kind.map_or("Floating", type_name))
-                    .width(80.0)
-                    .show(ui, |ui| {
-                        for (k, label) in TYPES {
-                            let id = i32::from(k);
-                            if ui.selectable_label(kind == Some(id), label).clicked() {
-                                events.push(DeckEvent::Action(Action::CueType { deck, kind: id }));
-                            }
+                select(
+                    ("cue type", deck),
+                    kind.map_or(tr("Floating"), cue_look::type_name),
+                )
+                .width(80.0)
+                .show(ui, |ui| {
+                    for k in cue_look::OFFERED {
+                        if ui
+                            .selectable_label(kind == Some(k), cue_look::type_name(k))
+                            .clicked()
+                        {
+                            let kind = i32::from(k);
+                            events.push(DeckEvent::Action(Action::CueType { deck, kind }));
                         }
-                    });
+                    }
+                });
             });
             let at = selected.map_or(state.cue_s, |c| c.start_s);
             ui.label(if state.loaded {
@@ -131,16 +141,12 @@ impl DeckView {
                 "---".to_owned()
             });
         });
+        if let Some(id) = menu {
+            self.open_cue_menu(ui.ctx(), id);
+        }
     }
 
-    fn cue_button_row(
-        &mut self,
-        ui: &mut Ui,
-        state: &DeckState,
-        has_selection: bool,
-        events: &mut Vec<DeckEvent>,
-    ) {
-        let t = theme::get(ui.ctx());
+    fn cue_button_row(&mut self, ui: &mut Ui, has_selection: bool, events: &mut Vec<DeckEvent>) {
         let deck = self.index;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -166,41 +172,93 @@ impl DeckView {
                 }));
             }
             if ui
-                .add_sized(vec2(52.0, h), Button::new("STORE"))
+                .add(toolkit::Button::new("STORE").size(vec2(52.0, h)))
                 .on_hover_text(tr("Store the cue point or loop on the next free hotcue"))
                 .clicked()
             {
                 events.push(DeckEvent::Action(Action::CueStore { deck }));
             }
-            if widgets::toggle(ui, "MAP", self.cue_map, t.accent)
+            if ui
+                .add(toolkit::Button::new("MAP").lit(self.cue_map))
                 .on_hover_text(tr(
-                    "Then click a hotcue to store the cue point or loop on it",
+                    "Then click a hotcue pad to store the cue point or loop on it",
                 ))
                 .clicked()
             {
                 self.cue_map = !self.cue_map;
             }
             if ui
-                .add_enabled(has_selection, Button::new("DELETE").min_size(vec2(52.0, h)))
+                .add_enabled_ui(has_selection, |ui| {
+                    ui.add(toolkit::Button::new("DELETE").size(vec2(52.0, h)))
+                })
+                .inner
                 .clicked()
             {
                 events.push(DeckEvent::Action(Action::CueDelete { deck }));
             }
-            let gap = ui.spacing().item_spacing.x;
-            let width = ((ui.available_width() - gap * 7.0) / 8.0).clamp(20.0, 34.0);
-            for slot in 0..HOTCUES {
-                let fill = state.hotcues[slot].map(|h| t.hotcue(h.kind));
-                if widgets::pad(ui, &(slot + 1).to_string(), fill, vec2(width, h)).clicked() {
-                    if self.cue_map {
-                        self.cue_map = false;
-                        events.push(DeckEvent::Action(Action::MapHotcue { deck, slot }));
-                    } else {
-                        events.push(DeckEvent::Action(Action::Hotcue { deck, slot }));
-                    }
-                }
+            let show = self.automatic.show;
+            if ui
+                .add(toolkit::Button::new("AUTO").lit(show).size(vec2(48.0, h)))
+                .on_hover_text(tr("Show the automatic hot cues on the waveforms"))
+                .clicked()
+            {
+                self.automatic
+                    .ask(crate::automatic_cues::Request::Show(!show));
             }
         });
     }
+}
+
+/// One row of the cue list: the shape of the cue's type in its colour, its
+/// name (or type), its type and its pad (a dash for a memory cue).
+fn cue_row(ui: &mut Ui, cue: &CuePoint, selected: bool) -> Response {
+    let kind = CueKind::from(cue.kind);
+    let width = ui.available_width().max(ROW.x);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW.y), Sense::click());
+    let visuals = ui.style().interact_selectable(&response, selected);
+    let painter = ui.painter_at(rect);
+    if selected || response.hovered() {
+        painter.rect_filled(rect, 0.0, visuals.weak_bg_fill);
+    }
+    let ink = visuals.text_color();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mid = rect.center().y;
+    let tag = Rect::from_center_size(pos2(rect.left() + 9.0, mid), vec2(10.0, 10.0));
+    waveform::paint_tag(&painter, tag, (kind, None), theme::cue_type(kind));
+    let pad_at = pos2(rect.right() - 4.0, mid);
+    painter.text(
+        pad_at,
+        egui::Align2::RIGHT_CENTER,
+        cue_look::pad_column(cue.hotcue),
+        font.clone(),
+        ink,
+    );
+    let type_at = pos2(pad_at.x - PAD_COLUMN - 6.0, mid);
+    let dim = ink.gamma_multiply(0.6);
+    painter.text(
+        type_at,
+        egui::Align2::RIGHT_CENTER,
+        cue_look::type_name(kind),
+        font.clone(),
+        dim,
+    );
+    let name_room = type_at.x - TYPE_COLUMN - (tag.right() + 6.0);
+    let fits = |text: &str| {
+        painter
+            .layout_no_wrap(text.to_owned(), font.clone(), ink)
+            .size()
+            .x
+            <= name_room
+    };
+    let name = cue_look::crop(&cue_look::label(&cue.name, kind), fits);
+    painter.text(
+        pos2(tag.right() + 6.0, mid),
+        egui::Align2::LEFT_CENTER,
+        name,
+        font,
+        ink,
+    );
+    response
 }
 
 #[cfg(test)]
@@ -212,8 +270,5 @@ mod tests {
         assert_eq!(position_label(83.44), "01:23.4");
         assert_eq!(position_label(59.96), "01:00.0");
         assert_eq!(position_label(-1.0), "00:00.0");
-        assert_eq!(list_entry(3, "Drop"), "03: Drop");
-        assert_eq!(type_name(2), "Fade-Out");
-        assert_eq!(type_name(4), "Grid");
     }
 }

@@ -1,5 +1,7 @@
 use super::*;
 
+mod variable_grid;
+
 const RATE: u32 = 1_000;
 
 fn ramp_at(rate: u32, seconds: u32) -> Arc<Track> {
@@ -76,7 +78,7 @@ fn resamples_to_output_rate() {
 #[test]
 fn interpolation_is_exact_on_lines() {
     let track = ramp(1);
-    let [l, r] = interpolate(&track, 100.25);
+    let [l, r] = interpolate(Layers::Tracks(std::slice::from_ref(&*track)), 0, 100.25);
     assert!((l - 100.25 / 1_000.0).abs() < 1e-6);
     assert!((r - 1.0).abs() < 1e-6);
 }
@@ -198,11 +200,7 @@ fn stops_at_end_and_play_restarts_from_cue() {
 #[test]
 fn load_returns_previous_track_and_resets() {
     let mut deck = loaded();
-    deck.handle(Command::SetGrid(Some(Grid {
-        bpm: 120.0,
-        anchor_s: 0.0,
-        ..Grid::FIXED
-    })));
+    deck.handle(Command::SetGrid(Some(Grid::new(120.0, 0.0))));
     deck.handle(Command::Hotcue(0));
     let generation = deck.state().generation;
     let old = deck.handle(Command::Load(ramp(1)));
@@ -229,11 +227,7 @@ fn tempo_scales_playback_speed() {
 #[test]
 fn effective_bpm_follows_tempo() {
     let mut deck = loaded();
-    deck.handle(Command::SetGrid(Some(Grid {
-        bpm: 128.0,
-        anchor_s: 0.0,
-        ..Grid::FIXED
-    })));
+    deck.handle(Command::SetGrid(Some(Grid::new(128.0, 0.0))));
     deck.handle(Command::SetTempo(1.05));
     assert!((deck.state().effective_bpm().unwrap() - 134.4).abs() < 1e-9);
 }
@@ -306,11 +300,7 @@ fn toggling_keylock_while_playing_fades_and_keeps_position() {
 
 fn with_grid(bpm: f64, anchor_s: f64) -> Deck {
     let mut deck = loaded();
-    deck.handle(Command::SetGrid(Some(Grid {
-        bpm,
-        anchor_s,
-        ..Grid::FIXED
-    })));
+    deck.handle(Command::SetGrid(Some(Grid::new(bpm, anchor_s))));
     deck
 }
 
@@ -340,7 +330,7 @@ fn quantized_hotcue_jump_keeps_phase() {
     deck.handle(Command::Hotcue(2));
     run(&mut deck, 20);
     let pos = deck.state().position_s;
-    let grid = deck.state().grid.unwrap();
+    let grid = deck.grid().unwrap();
     assert!(pos > 4.1 && pos < 4.2, "{pos}");
     assert!(
         (grid.offset_from_beat(pos) - 0.14).abs() < 0.02,
@@ -379,6 +369,34 @@ fn manual_loop_repeats() {
         s.position_s
     );
     assert_near(s.position_s, 1.2);
+}
+
+#[test]
+fn a_snapped_out_point_behind_the_playhead_still_loops() {
+    // 120 BPM: beats every 0.5 s. OUT at 2.1 s snaps back to 2.0 s,
+    // behind the playhead; the loop must still play.
+    let mut deck = with_grid(120.0, 0.0);
+    deck.handle(Command::SetSnap(true));
+    deck.handle(Command::Seek { seconds: 1.0 });
+    deck.handle(Command::LoopIn);
+    deck.handle(Command::Seek { seconds: 2.1 });
+    deck.handle(Command::LoopOut);
+    let s = deck.state();
+    assert_eq!((s.loop_start_s, s.loop_end_s), (Some(1.0), Some(2.0)));
+    assert!(
+        s.position_s >= 1.0 && s.position_s < 2.0,
+        "{}",
+        s.position_s
+    );
+    deck.handle(Command::Play);
+    run(&mut deck, 2000);
+    let s = deck.state();
+    assert!(s.loop_active);
+    assert!(
+        s.position_s >= 1.0 && s.position_s < 2.0,
+        "{}",
+        s.position_s
+    );
 }
 
 #[test]
@@ -462,11 +480,7 @@ fn keylocked_loop_repeats() {
     let rate = 44_100;
     let mut deck = Deck::new(rate);
     deck.handle(Command::Load(ramp_at(rate, 20)));
-    deck.handle(Command::SetGrid(Some(Grid {
-        bpm: 120.0,
-        anchor_s: 0.0,
-        ..Grid::FIXED
-    })));
+    deck.handle(Command::SetGrid(Some(Grid::new(120.0, 0.0))));
     deck.handle(Command::SetKeylock(true));
     deck.handle(Command::Seek { seconds: 4.0 });
     deck.handle(Command::AutoLoop { beats: 1.0 });
@@ -493,6 +507,26 @@ fn beat_jump_moves_the_playhead_but_not_the_loop() {
     let s = deck.state();
     assert_near(s.position_s, 3.0);
     assert_eq!(s.loop_start_s, Some(4.0));
+}
+
+#[test]
+fn whole_beat_jumps_land_on_the_beat_of_a_grid_with_tempo_markers() {
+    let mut deck = Deck::new(RATE);
+    deck.handle(Command::Load(ramp(60)));
+    // 120 BPM, then beats of 0.49 s from 10 s on (a marker 20 beats on).
+    let grid = Grid::new(120.0, 0.0).with_markers(&[10.0, 19.8]);
+    deck.handle(Command::SetGrid(Some(grid)));
+    deck.handle(Command::Seek { seconds: 8.1 });
+    let phase = |deck: &Deck| wrap_phase(deck.beat_position().unwrap());
+    let before = phase(&deck);
+    for beats in [4.0, 16.0, -1.0, 32.0, -8.0, 1.0] {
+        deck.handle(Command::BeatJump {
+            beats,
+            stay_in_loop: false,
+        });
+        let gap = phase(&deck) - before;
+        assert!(gap.abs() < 1e-9, "{beats} beats: off the beat by {gap}");
+    }
 }
 
 #[test]
@@ -602,9 +636,10 @@ fn hotcues_can_be_replaced_and_cues_jumped_to() {
         kind: CueKind::Load,
         loop_s: None,
     });
-    deck.handle(Command::SetHotcues(hotcues));
+    deck.handle(Command::SetHotcues(hotcues, 7));
     let s = deck.state();
     assert_eq!(s.hotcues, hotcues);
+    assert_eq!(s.hotcue_sets, 7, "shows which set it took");
     assert_near(s.cue_s, 1.0);
     assert_near(s.position_s, 1.0);
     deck.handle(Command::JumpToCue(HotcuePoint {
@@ -844,11 +879,7 @@ fn slip_beat_jump_returns_when_released() {
 
 fn gridded() -> Deck {
     let mut deck = loaded();
-    deck.handle(Command::SetGrid(Some(Grid {
-        bpm: 120.0,
-        anchor_s: 0.0,
-        ..Grid::FIXED
-    })));
+    deck.handle(Command::SetGrid(Some(Grid::new(120.0, 0.0))));
     deck
 }
 
@@ -1081,9 +1112,7 @@ fn seeking_and_jumping_back_go_before_the_start() {
     assert!(deck.state().position_s > 0.0);
 }
 
-#[test]
-fn a_keylocked_jump_while_playing_has_no_gap() {
-    let rate = 44_100;
+fn sine_deck(rate: u32, engine: KeylockEngine) -> Deck {
     let frames = rate as usize * 20;
     let samples = (0..frames)
         .flat_map(|i| {
@@ -1093,26 +1122,85 @@ fn a_keylocked_jump_while_playing_has_no_gap() {
         .collect();
     let mut deck = Deck::new(rate);
     deck.handle(Command::Load(Arc::new(Track::from_stereo(rate, samples))));
-    deck.handle(Command::SetTempo(1.05));
-    deck.handle(Command::SetKeylock(true));
-    deck.handle(Command::Play);
-    run(&mut deck, rate as usize);
-    deck.handle(Command::Seek {
-        seconds: deck.state().position_s + 0.5,
-    });
-    let left: Vec<f32> = run(&mut deck, rate as usize / 4)
-        .chunks(2)
-        .map(|c| c[0])
-        .collect();
-    let quiet = left
-        .windows(100)
+    deck.set_keylock_engine(keylock(&deck, engine));
+    deck
+}
+
+/// `engine` for `deck`, its Fine engines built here.
+pub(crate) fn keylock(deck: &Deck, engine: KeylockEngine) -> Keylock {
+    match engine {
+        KeylockEngine::Light => Keylock::Light,
+        KeylockEngine::Fine => Keylock::Fine(deck.fine_keylock()),
+    }
+}
+
+/// The longest run of frames (in windows of 100) that stays under 0.25.
+fn longest_quiet(out: &[f32]) -> usize {
+    let left: Vec<f32> = out.chunks(2).map(|c| c[0]).collect();
+    left.windows(100)
         .map(|w| w.iter().fold(0.0f32, |a, b| a.max(b.abs())))
         .fold((0, 0), |(run, longest), peak| {
             let run = if peak < 0.25 { run + 1 } else { 0 };
             (run, longest.max(run))
         })
-        .1;
-    assert!(quiet < rate as usize / 100, "{quiet} quiet frames");
+        .1
+}
+
+#[test]
+fn a_keylocked_jump_while_playing_has_no_gap() {
+    let rate = 44_100;
+    for engine in [KeylockEngine::Light, KeylockEngine::Fine] {
+        let mut deck = sine_deck(rate, engine);
+        deck.handle(Command::SetTempo(1.05));
+        deck.handle(Command::SetKeylock(true));
+        deck.handle(Command::Play);
+        run(&mut deck, rate as usize);
+        deck.handle(Command::Seek {
+            seconds: deck.state().position_s + 0.5,
+        });
+        let quiet = longest_quiet(&run(&mut deck, rate as usize / 4));
+        assert!(
+            quiet < rate as usize / 100,
+            "{engine:?}: {quiet} quiet frames"
+        );
+    }
+}
+
+#[test]
+fn switching_keylock_engine_while_playing_fades_and_keeps_position() {
+    let rate = 44_100;
+    let mut deck = sine_deck(rate, KeylockEngine::Light);
+    deck.handle(Command::SetKeylock(true));
+    deck.handle(Command::Seek { seconds: 1.0 });
+    deck.handle(Command::Play);
+    run(&mut deck, rate as usize / 2);
+    deck.set_keylock_engine(keylock(&deck, KeylockEngine::Fine));
+    let out = run(&mut deck, rate as usize / 2);
+    let left: Vec<f32> = out.chunks(2).map(|c| c[0]).collect();
+    // A 440 Hz sine at 0.5 moves at most 0.031 a frame: a hard switch would click.
+    let steepest = left
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(steepest < 0.05, "a step of {steepest}");
+    assert!(longest_quiet(&out) < rate as usize / 100);
+    deck.set_keylock_engine(Keylock::Light);
+    run(&mut deck, rate as usize / 2);
+    assert!((deck.state().position_s - 2.5).abs() < 0.01);
+}
+
+#[test]
+fn a_keylock_engine_picked_while_stopped_plays_at_once() {
+    let rate = 44_100;
+    let mut deck = sine_deck(rate, KeylockEngine::Light);
+    deck.handle(Command::SetKeylock(true));
+    deck.handle(Command::SetTempo(0.9));
+    deck.set_keylock_engine(keylock(&deck, KeylockEngine::Fine));
+    deck.handle(Command::Play);
+    let out = run(&mut deck, rate as usize / 2);
+    // Only the declick fade-in is quiet.
+    assert!(longest_quiet(&out) < rate as usize / 100);
+    assert!((deck.state().position_s - 0.45).abs() < 0.01);
 }
 
 #[test]
@@ -1141,11 +1229,7 @@ fn keylocked_short_loops_play_only_the_loop() {
     for beats in [0.5, 0.25, 1.0 / 16.0] {
         let mut deck = Deck::new(rate);
         deck.handle(Command::Load(ramp_at(rate, 20)));
-        deck.handle(Command::SetGrid(Some(Grid {
-            bpm: 120.0,
-            anchor_s: 0.0,
-            ..Grid::FIXED
-        })));
+        deck.handle(Command::SetGrid(Some(Grid::new(120.0, 0.0))));
         deck.handle(Command::SetKeylock(true));
         deck.handle(Command::Seek { seconds: 4.0 });
         deck.handle(Command::Play);
@@ -1191,11 +1275,7 @@ fn halving_a_tiny_loop_never_lets_go() {
             for wait in (0..20).map(|i| 200 + i * 73) {
                 let mut deck = Deck::new(rate);
                 deck.handle(Command::Load(ramp_at(rate, 20)));
-                deck.handle(Command::SetGrid(Some(Grid {
-                    bpm: 128.0,
-                    anchor_s: 0.0,
-                    ..Grid::FIXED
-                })));
+                deck.handle(Command::SetGrid(Some(Grid::new(128.0, 0.0))));
                 deck.handle(Command::SetSnap(true));
                 deck.handle(Command::SetKeylock(keylock));
                 deck.handle(Command::Seek { seconds: 4.0 });
@@ -1227,4 +1307,269 @@ fn halving_a_tiny_loop_never_lets_go() {
             }
         }
     }
+}
+
+/// A mix of `blocks` growing blocks whose right channel is 2, and stems
+/// whose right channels are 0.1, 0.2, 0.3 and 0.4.
+fn growing_mix(blocks: usize) -> Arc<GrowingStems> {
+    let frames = blocks * growing::BLOCK;
+    let samples = (0..frames).flat_map(|_| [0.5, 2.0]).collect();
+    Arc::new(GrowingStems::new(Arc::new(Track::from_stereo(
+        RATE, samples,
+    ))))
+}
+
+fn fill(g: &GrowingStems, b: usize) {
+    let len = g.block_frames(b).len();
+    let block = StemBlock(std::array::from_fn(|s| {
+        (0..len)
+            .flat_map(|_| [0.0, 0.1 * (s + 1) as f32])
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    }));
+    assert!(g.publish(b, Arc::new(block)));
+}
+
+fn growing_deck(g: &Arc<GrowingStems>) -> Deck {
+    let mut deck = Deck::with_stems(RATE);
+    deck.handle(Command::Load(Arc::clone(g.mix_arc())));
+    assert!(
+        deck.handle(Command::Grow(Arc::clone(g))).is_some(),
+        "the old track"
+    );
+    deck
+}
+
+/// Right channels of the four stem slots and the mix slot, `frames` long.
+fn layer_run(deck: &mut Deck, frames: usize) -> Vec<Vec<f32>> {
+    let mut layers = vec![vec![0.0; 2 * frames]; STEMS + 1];
+    let mut outs: Vec<&mut [f32]> = layers.iter_mut().map(Vec::as_mut_slice).collect();
+    deck.process_layers(&mut outs);
+    layers
+        .iter()
+        .map(|l| l.iter().skip(1).step_by(2).copied().collect())
+        .collect()
+}
+
+#[test]
+fn growing_starts_only_on_the_track_it_was_made_from() {
+    let g = growing_mix(2);
+    let mut deck = Deck::with_stems(RATE);
+    deck.handle(Command::Load(ramp(10)));
+    assert!(matches!(
+        deck.handle(Command::Grow(Arc::clone(&g))),
+        Some(Material::Growing(_))
+    ));
+    assert!(!deck.is_growing());
+    let mut small = Deck::new(RATE);
+    small.handle(Command::Load(Arc::clone(g.mix_arc())));
+    assert!(small.handle(Command::Grow(Arc::clone(&g))).is_some());
+    assert!(!small.is_growing(), "no room for the mix and four stems");
+
+    let mut deck = Deck::with_stems(RATE);
+    deck.handle(Command::Load(Arc::clone(g.mix_arc())));
+    deck.handle(Command::Play);
+    run(&mut deck, 500);
+    let before = deck.state();
+    assert!(matches!(
+        deck.handle(Command::Grow(Arc::clone(&g))),
+        Some(Material::Track(_))
+    ));
+    let after = deck.state();
+    assert!(deck.is_growing() && deck.has_stems() && after.stems);
+    assert_eq!(after.position_s, before.position_s, "keeps playing");
+    assert_eq!(after.generation, before.generation);
+    assert!(after.playing);
+}
+
+#[test]
+fn the_mix_plays_until_the_stems_are_ready() {
+    let g = growing_mix(3);
+    let mut deck = growing_deck(&g);
+    deck.handle(Command::Play);
+    let out = layer_run(&mut deck, 2_000);
+    assert!(out[..STEMS].iter().all(|l| l.iter().all(|&s| s == 0.0)));
+    assert!((out[STEMS][1_999] - 2.0).abs() < 1e-6, "the mix plays");
+    let plain = run(&mut growing_deck(&g), 10);
+    assert!(plain.iter().all(|&s| s == 0.0), "stopped");
+}
+
+#[test]
+fn ready_stems_take_over_from_the_mix_with_a_short_fade() {
+    let g = growing_mix(3);
+    let mut deck = growing_deck(&g);
+    deck.handle(Command::Play);
+    layer_run(&mut deck, 1_000);
+    fill(&g, 0);
+    let out = layer_run(&mut deck, 1_000);
+    let last = 999;
+    for s in 0..STEMS {
+        let want = 0.1 * (s + 1) as f32;
+        assert!(
+            (out[s][last] - want).abs() < 1e-6,
+            "stem {s}: {}",
+            out[s][last]
+        );
+    }
+    assert!(out[STEMS][last].abs() < 1e-6, "the mix is gone");
+    // The mix fades out no faster than the declick ramp.
+    let step = 1.0 / (DECLICK_S * f64::from(RATE)) as f32;
+    let mix = &out[STEMS];
+    assert!(mix.windows(2).all(|w| (w[0] - w[1]) / 2.0 <= step + 1e-6));
+    let mut whole = growing_deck(&g);
+    whole.handle(Command::Play);
+    let summed = run(&mut whole, 1_000);
+    let total = 0.1 + 0.2 + 0.3 + 0.4;
+    assert!(
+        (summed[2 * 999 + 1] - total).abs() < 1e-5,
+        "{}",
+        summed[2 * 999 + 1]
+    );
+}
+
+#[test]
+fn the_mix_returns_before_the_stems_run_out() {
+    let g = growing_mix(3);
+    fill(&g, 0);
+    let mut deck = growing_deck(&g);
+    let lead = 10_000;
+    deck.handle(Command::Seek {
+        seconds: (growing::BLOCK - lead) as f64 / f64::from(RATE),
+    });
+    deck.handle(Command::Play);
+    let out = layer_run(&mut deck, lead + 5_000);
+    assert!(
+        out[STEMS][lead / 2].abs() < 1e-6,
+        "stems play well before the edge"
+    );
+    assert!(
+        (out[STEMS][lead] - 2.0).abs() < 1e-6,
+        "only the mix at the edge"
+    );
+    // Never a gap: stems (1 in all) and mix (2) cross-fade, nothing drops.
+    for i in 10..lead + 5_000 {
+        let heard: f32 = out.iter().map(|l| l[i]).sum();
+        assert!(heard > 0.999, "frame {i}: {heard}");
+    }
+}
+
+#[test]
+fn a_jump_into_a_part_not_separated_plays_the_mix_at_once() {
+    let g = growing_mix(3);
+    fill(&g, 0);
+    let mut deck = growing_deck(&g);
+    deck.handle(Command::Play);
+    layer_run(&mut deck, 1_000);
+    let ready = layer_run(&mut deck, 100);
+    assert!(ready[STEMS][99].abs() < 1e-6, "stems at the start");
+    deck.handle(Command::Seek {
+        seconds: 2.5 * growing::BLOCK as f64 / f64::from(RATE),
+    });
+    let out = layer_run(&mut deck, 1_000);
+    assert!((out[STEMS][999] - 2.0).abs() < 1e-6);
+    assert!(out[..STEMS].iter().all(|l| l[999] == 0.0));
+}
+
+#[test]
+fn a_jump_between_stems_and_the_mix_cross_fades_without_a_gap() {
+    let g = growing_mix(3);
+    fill(&g, 0);
+    let mut deck = growing_deck(&g);
+    deck.handle(Command::Play);
+    layer_run(&mut deck, 1_000);
+    // Into the part not separated, and back.
+    for blocks in [2.5, 0.5] {
+        deck.handle(Command::Seek {
+            seconds: blocks * growing::BLOCK as f64 / f64::from(RATE),
+        });
+        let out = layer_run(&mut deck, 1_000);
+        for i in 0..1_000 {
+            let heard: f32 = out.iter().map(|l| l[i]).sum();
+            assert!(heard > 0.999, "{blocks} blocks, frame {i}: {heard}");
+        }
+    }
+}
+
+/// `track` as a decoding track with blocks `ready` there.
+fn partial(track: &Track, ready: impl Fn(usize) -> bool) -> Arc<GrowingTrack> {
+    let p = GrowingTrack::new(track.sample_rate(), track.frames(), 1);
+    for b in (0..p.blocks()).filter(|&b| ready(b)) {
+        let frames = p.block_frames(b);
+        let block = track.samples()[2 * frames.start..2 * frames.end].into();
+        assert!(p.publish(b, vec![block].into()));
+    }
+    Arc::new(p)
+}
+
+#[test]
+fn a_decoded_partial_track_plays_exactly_like_the_track() {
+    let track = ramp(200);
+    let mut whole = Deck::new(RATE);
+    whole.handle(Command::Load(Arc::clone(&track)));
+    let mut growing = Deck::new(RATE);
+    let p = partial(&track, |_| true);
+    growing.handle(Command::LoadPartial(Arc::clone(&p)));
+    let script = [
+        Command::Play,
+        Command::SetTempo(1.3),
+        Command::SetKeylock(true),
+        Command::Seek { seconds: 150.0 },
+        Command::Reverse(true),
+        Command::Reverse(false),
+    ];
+    for command in script {
+        whole.handle(command.clone());
+        growing.handle(command);
+        assert_eq!(run(&mut growing, 300), run(&mut whole, 300));
+    }
+    let wrong = growing.handle(Command::Complete {
+        id: p.id() + 1,
+        material: Material::Track(Arc::clone(&track)),
+    });
+    assert!(matches!(wrong, Some(Material::Track(_))), "not this track");
+    let before = growing.state();
+    let old = growing.handle(Command::Complete {
+        id: p.id(),
+        material: Material::Track(Arc::clone(&track)),
+    });
+    assert!(matches!(old, Some(Material::Partial(_))));
+    let after = growing.state();
+    assert_eq!(
+        (after.position_s, after.playing, after.generation),
+        (before.position_s, before.playing, before.generation)
+    );
+    assert_eq!(run(&mut growing, 300), run(&mut whole, 300));
+}
+
+#[test]
+fn a_partial_track_holds_where_it_is_not_decoded_yet() {
+    let track = ramp(200);
+    let p = partial(&track, |b| b == 0);
+    let mut deck = Deck::new(RATE);
+    deck.handle(Command::LoadPartial(Arc::clone(&p)));
+    assert!(deck.state().loaded && !deck.state().stems);
+    assert_near(deck.state().duration_s, 200.0);
+    deck.handle(Command::Play);
+    assert!(
+        run(&mut deck, 1_000).iter().any(|&s| s != 0.0),
+        "block 0 plays"
+    );
+    assert_near(deck.state().position_s, 1.0);
+    deck.handle(Command::Seek { seconds: 140.0 });
+    run(&mut deck, 200); // fades out where it was, then jumps
+    let held = deck.state().position_s;
+    assert!((140.0..140.1).contains(&held), "{held}");
+    for _ in 0..3 {
+        assert!(run(&mut deck, 500).iter().all(|&s| s == 0.0), "silent");
+        assert_eq!(deck.state().position_s, held, "waits");
+    }
+    let frames = p.block_frames(2);
+    assert!(p.publish(
+        2,
+        vec![track.samples()[2 * frames.start..2 * frames.end].into()].into()
+    ));
+    let out = run(&mut deck, 1_000);
+    assert!(out[1].abs() < 0.5, "fades back in");
+    assert!((out[2 * 999 + 1] - 1.0).abs() < 1e-6);
+    assert_near(deck.state().position_s, held + 1.0);
 }

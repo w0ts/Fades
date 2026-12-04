@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use backspn_engine::DeckCommand;
+use fades_engine::DeckCommand;
 
 pub fn bend_factor(sensitivity: f64) -> f64 {
     0.1 + 1.8 * sensitivity.clamp(0.0, 1.0)
@@ -14,12 +14,34 @@ pub struct Bend {
 
 pub const IDLE: Duration = Duration::from_millis(150);
 
+/// Track seconds one turn moves a playing track when nudging, as a CD
+/// player's jog does: a turn a second plays 8 % faster while it lasts.
+pub const BEND_SECONDS_PER_TURN: f64 = 0.08;
+/// The most a nudge bends the speed, as a share of normal speed.
+pub const MAX_BEND: f64 = 0.10;
+/// How much bend a nudge may take at once after a rest, in time at
+/// [`MAX_BEND`]: turns read together in one frame share it.
+const BEND_BURST: Duration = Duration::from_millis(50);
+
+/// The nudge factor for `seconds` of a turn (as scaled by the scratch
+/// setting, `seconds_per_turn`): [`BEND_SECONDS_PER_TURN`] a turn, times
+/// the nudge sensitivity.
+pub fn nudge_scale(sensitivity: f64, seconds_per_turn: f64) -> f64 {
+    bend_factor(sensitivity) * BEND_SECONDS_PER_TURN / seconds_per_turn.max(1e-3)
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Jog {
     pub turntable: bool,
     touched: bool,
     idle_scratch: Option<Instant>,
     spinning: Option<Instant>,
+    /// Bend seconds a nudge may still take, and when that was last counted.
+    bend_room: f64,
+    bend_at: Option<Instant>,
+    /// The deck position a search started from and the target it was sent
+    /// to (see [`Jog::search`]).
+    searched: Option<(f64, f64)>,
 }
 
 impl Jog {
@@ -31,8 +53,10 @@ impl Jog {
     }
 
     pub fn touch(&mut self, down: bool) -> DeckCommand {
+        // Only a wheel really let go spins on: a release with no touch
+        // before (the touch switched off) leaves the turns to bend.
+        self.spinning = (!down && self.touched).then(Instant::now);
         self.touched = down;
-        self.spinning = (!down).then(Instant::now);
         if down {
             self.idle_scratch = None;
             DeckCommand::ScratchStart
@@ -57,8 +81,12 @@ impl Jog {
                     .spinning
                     .is_some_and(|last| now.saturating_duration_since(last) < IDLE);
             self.spinning = spin.then_some(now);
-            let factor = if spin { bend.spin } else { bend.nudge };
-            vec![DeckCommand::Nudge(seconds * factor)]
+            let moved = if spin {
+                seconds * bend.spin
+            } else {
+                self.capped_bend(seconds * bend.nudge, now)
+            };
+            vec![DeckCommand::Nudge(moved)]
         } else if !playing {
             let mut out = Vec::new();
             if self.idle_scratch.is_none() && !self.touched {
@@ -70,6 +98,43 @@ impl Jog {
         } else {
             Vec::new()
         }
+    }
+
+    /// `wanted` seconds of nudge, held to [`MAX_BEND`] of the time passed
+    /// (with up to [`BEND_BURST`] of it at once after a rest).
+    fn capped_bend(&mut self, wanted: f64, now: Instant) -> f64 {
+        if !wanted.is_finite() {
+            return 0.0;
+        }
+        let burst = MAX_BEND * BEND_BURST.as_secs_f64();
+        let refill = self.bend_at.map_or(burst, |at| {
+            MAX_BEND * now.saturating_duration_since(at).as_secs_f64()
+        });
+        let room = (self.bend_room + refill).min(burst);
+        let moved = wanted.clamp(-room, room);
+        self.bend_room = room - moved.abs();
+        self.bend_at = Some(now);
+        moved
+    }
+
+    /// Whether the deck is held under the jog: its top touched, or an
+    /// untouched scrub of a stopped deck going on.
+    pub fn holds(&self) -> bool {
+        self.touched || self.idle_scratch.is_some()
+    }
+
+    /// Where a search of `seconds` takes the playhead: on from
+    /// `position_s`, the deck's position as last reported, or on from the
+    /// previous search's target while the deck has reported no new
+    /// position since (the turns read in one frame all see one report).
+    pub fn search(&mut self, position_s: f64, seconds: f64) -> f64 {
+        let from = match self.searched {
+            Some((seen, target)) if seen.to_bits() == position_s.to_bits() => target,
+            _ => position_s,
+        };
+        let target = (from + seconds).max(0.0);
+        self.searched = Some((position_s, target));
+        target
     }
 
     pub fn tick(&mut self, now: Instant) -> (Option<DeckCommand>, bool) {
@@ -151,27 +216,134 @@ mod tests {
             [DeckCommand::Nudge(s)] => s,
             _ => panic!("{cmds:?}"),
         };
+        // 0.01 s of a turn: the nudge stays under the bend cap, the spin
+        // (a wheel let go) is not capped.
         let mut jog = Jog::new(false);
         let t0 = Instant::now();
-        assert!((factor(jog.turn(1.0, bend, true, false, t0)) - 0.2).abs() < 1e-9);
+        assert!((factor(jog.turn(0.01, bend, true, false, t0)) - 0.002).abs() < 1e-9);
         jog.touch(true);
         jog.touch(false);
         let t1 = Instant::now();
-        assert!((factor(jog.turn(1.0, bend, true, false, t1)) - 1.0).abs() < 1e-9);
+        assert!((factor(jog.turn(0.01, bend, true, false, t1)) - 0.01).abs() < 1e-9);
         let t2 = t1 + IDLE / 2;
-        assert!((factor(jog.turn(1.0, bend, true, false, t2)) - 1.0).abs() < 1e-9);
+        assert!((factor(jog.turn(0.01, bend, true, false, t2)) - 0.01).abs() < 1e-9);
         let later = t2 + IDLE;
         assert!(
-            (factor(jog.turn(1.0, bend, true, false, later)) - 0.2).abs() < 1e-9,
+            (factor(jog.turn(0.01, bend, true, false, later)) - 0.002).abs() < 1e-9,
             "the wheel stopped: the next turn is a nudge"
+        );
+    }
+
+    #[test]
+    fn a_release_without_a_touch_leaves_the_turns_to_bend() {
+        let bend = Bend {
+            spin: 1.0,
+            nudge: nudge_scale(0.5, 1.8),
+        };
+        let mut jog = Jog::new(false);
+        jog.touch(false);
+        let t0 = Instant::now();
+        let step = Duration::from_millis(10);
+        let moved: f64 = (1..=100)
+            .map(|k| nudge_of(&jog.turn(-0.05 * 1.8, bend, true, false, t0 + step * k)))
+            .sum();
+        assert!(moved < 0.0, "turning back slows down: {moved}");
+        assert!(
+            moved.abs() <= MAX_BEND + MAX_BEND * BEND_BURST.as_secs_f64() + 1e-9,
+            "about {MAX_BEND} s in a second at most, never backwards: {moved}"
         );
     }
 
     #[test]
     fn nudge_is_scaled() {
         let mut jog = Jog::new(false);
-        let cmds = jog.turn(1.0, B(0.25), true, false, Instant::now());
-        assert!(matches!(cmds[..], [DeckCommand::Nudge(s)] if (s - 0.25).abs() < 1e-9));
+        let cmds = jog.turn(0.01, B(0.25), true, false, Instant::now());
+        assert!(matches!(cmds[..], [DeckCommand::Nudge(s)] if (s - 0.0025).abs() < 1e-9));
+    }
+
+    fn nudge_of(cmds: &[DeckCommand]) -> f64 {
+        match cmds {
+            [DeckCommand::Nudge(s)] => *s,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The track seconds nudged by turning the ring of a playing deck at
+    /// `turns_per_second` for one second, read in `reads` even steps, at
+    /// the default settings (1.8 s per turn, sensitivity 0.5).
+    fn nudged_in_a_second(turns_per_second: f64, reads: u32) -> f64 {
+        let bend = Bend {
+            spin: 1.0,
+            nudge: nudge_scale(0.5, 1.8),
+        };
+        let mut jog = Jog::new(false);
+        let t0 = Instant::now();
+        let step = Duration::from_secs(1) / reads;
+        let turns = turns_per_second / f64::from(reads);
+        (1..=reads)
+            .map(|k| nudge_of(&jog.turn(turns * 1.8, bend, true, false, t0 + step * k)))
+            .sum()
+    }
+
+    #[test]
+    fn the_ring_bends_the_speed_a_little_like_a_cd_players_jog() {
+        assert!((nudge_scale(0.5, 1.8) * 1.8 - BEND_SECONDS_PER_TURN).abs() < 1e-12);
+        let normal = nudged_in_a_second(1.0, 500);
+        assert!(
+            (normal - 0.08).abs() < 1e-9,
+            "a turn a second: 8 % faster, got {normal}"
+        );
+        let slow = nudged_in_a_second(-0.5, 500);
+        assert!((slow + 0.04).abs() < 1e-9, "half a turn back: 4 % slower");
+        let fast = nudged_in_a_second(5.0, 500);
+        let most = MAX_BEND + MAX_BEND * BEND_BURST.as_secs_f64();
+        assert!(
+            fast <= most + 1e-9 && fast >= MAX_BEND - 1e-9,
+            "a fast spin is held to the cap: {fast}"
+        );
+    }
+
+    #[test]
+    fn turns_read_in_one_frame_share_the_bend_cap() {
+        let mut jog = Jog::new(false);
+        let now = Instant::now();
+        let total: f64 = (0..20)
+            .map(|_| nudge_of(&jog.turn(0.1, B(1.0), true, false, now)))
+            .sum();
+        assert!((total - MAX_BEND * BEND_BURST.as_secs_f64()).abs() < 1e-9);
+        let frame = now + Duration::from_millis(16);
+        let next = nudge_of(&jog.turn(0.1, B(1.0), true, false, frame));
+        assert!((next - MAX_BEND * 0.016).abs() < 1e-9, "{next}");
+    }
+
+    #[test]
+    fn a_search_carries_on_from_its_target_until_the_deck_reports() {
+        let mut jog = Jog::new(false);
+        assert!((jog.search(10.0, 2.0) - 12.0).abs() < 1e-9);
+        assert!(
+            (jog.search(10.0, 2.0) - 14.0).abs() < 1e-9,
+            "the same report: the turns add up"
+        );
+        assert!(
+            (jog.search(14.0, 2.0) - 16.0).abs() < 1e-9,
+            "a new report: on from where the deck is"
+        );
+        assert!(jog.search(1.0, -5.0).abs() < 1e-9, "not before the start");
+    }
+
+    #[test]
+    fn the_deck_is_held_while_touched_or_scrubbed() {
+        let mut jog = Jog::new(false);
+        assert!(!jog.holds());
+        jog.touch(true);
+        assert!(jog.holds());
+        jog.touch(false);
+        assert!(!jog.holds());
+        let now = Instant::now();
+        jog.turn(0.1, B(1.0), false, false, now);
+        assert!(jog.holds(), "an untouched scrub of a stopped deck");
+        jog.tick(now + IDLE);
+        assert!(!jog.holds());
     }
 
     #[test]

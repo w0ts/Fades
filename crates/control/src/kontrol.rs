@@ -11,6 +11,7 @@ pub mod s2mk3;
 pub mod s3;
 pub mod s4mk1;
 pub mod s4mk2;
+pub(crate) mod s4mk2_import;
 pub mod s5;
 pub mod s8;
 pub mod x1mk2;
@@ -111,15 +112,26 @@ fn db_meter(bytes: &mut [u8], first: usize, thresholds: &[f32], level: f32, on: 
     }
 }
 
-fn linear_meter(bytes: &mut [u8], first: usize, segments: usize, level: f32, on: u8) {
+/// How far below full scale a meter of evenly spread segments reaches, in
+/// decibels: the scale of the app's own level meters.
+const METER_RANGE_DB: f32 = 48.0;
+
+/// How many of a meter's `segments` light for a peak `level` (1.0 at full
+/// scale): the decibels from [`METER_RANGE_DB`] below full scale up to full
+/// scale, spread evenly, a segment lit once the level passes into it.
+fn lit_segments(level: f32, segments: usize) -> usize {
+    let fraction = ((db(level) + METER_RANGE_DB) / METER_RANGE_DB).clamp(0.0, 1.0);
+    let reach = fraction * segments as f32;
+    (0..segments).filter(|&i| reach > i as f32).count()
+}
+
+/// A level meter of `segments` LEDs from `first`, then its clip LED: the
+/// lit ones at `on` (full brightness), the rest off.
+fn level_meter(bytes: &mut [u8], first: usize, segments: usize, level: f32, on: u8) {
+    let lit = lit_segments(level, segments);
     for i in 0..segments {
-        let threshold = if i == 0 {
-            f32::EPSILON
-        } else {
-            i as f32 / segments as f32
-        };
         if let Some(b) = bytes.get_mut(first + i) {
-            *b = if level >= threshold { on } else { 0 };
+            *b = if i < lit { on } else { 0 };
         }
     }
     if let Some(b) = bytes.get_mut(first + segments) {
@@ -324,9 +336,29 @@ mod tests {
             0x7E,
         );
         assert_eq!(&bytes[1..7], &[0x7E; 6], "clip lit over full scale");
-        let mut bytes = [0u8; 16];
-        linear_meter(&mut bytes, 0, 14, 0.5, 0x7F);
-        assert_eq!(&bytes[..8], &[0x7F; 8]);
-        assert!(bytes[8..15].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn level_meters_spread_48_decibels_like_the_app_s_meters() {
+        let at_db = |db: f32| 10f32.powf(db / 20.0);
+        let lit = |db| lit_segments(at_db(db), 6);
+        assert_eq!(lit_segments(0.0, 6), 0, "silence");
+        assert_eq!(lit(-60.0), 0, "below the scale");
+        assert_eq!(lit(-47.0), 1);
+        assert_eq!(lit(-20.0), 4);
+        assert_eq!(lit(-12.0), 5, "a typical level lights most of it");
+        assert_eq!(lit(-6.0), 6);
+        assert_eq!(lit(0.0), 6);
+        assert!(
+            (-60..=0).map(|d| lit(d as f32)).is_sorted(),
+            "rises with the level"
+        );
+        let mut bytes = [0u8; 9];
+        level_meter(&mut bytes, 1, 6, at_db(-20.0), 0x7F);
+        assert_eq!(bytes, [0, 0x7F, 0x7F, 0x7F, 0x7F, 0, 0, 0, 0]);
+        level_meter(&mut bytes, 1, 6, 1.2, 0x7F);
+        assert_eq!(bytes[1..8], [0x7F; 7], "every segment and the clip");
+        level_meter(&mut bytes, 1, 4, at_db(-30.0), 0x7F);
+        assert_eq!(bytes[1..6], [0x7F, 0x7F, 0, 0, 0], "a four-segment meter");
     }
 }

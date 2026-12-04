@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
-use backspn_analysis::{Analysis, BpmRange, Options};
+use fades_analysis::{Analysis, BpmRange, Options};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(clippy::struct_excessive_bools)]
@@ -14,6 +14,7 @@ pub struct Parts {
     pub gain: bool,
     pub replace_locked: bool,
     pub range: BpmRange,
+    /// Several tracks at once (see [`workers`]); one at a time when off.
     pub parallel: bool,
 }
 
@@ -26,7 +27,7 @@ impl Default for Parts {
             gain: true,
             replace_locked: false,
             range: BpmRange::AUTOMATIC,
-            parallel: false,
+            parallel: true,
         }
     }
 }
@@ -36,9 +37,17 @@ pub struct Done {
     pub parts: Parts,
     pub result: Result<Analysis, String>,
     pub overview: Vec<u8>,
+    /// The track's sound vector, when the similarity model is there.
+    pub sound: Option<Result<Vec<f32>, String>>,
+    /// The numbers matching compares tracks by, measured from the signal.
+    pub measures: Vec<(&'static str, f64)>,
+    /// The automatic cues (drops, breaks) on the grid the analysis found.
+    pub automatic: Option<fades_library::automatic_cues::AutomaticCues>,
 }
 
-type Job = (i64, PathBuf, Parts);
+/// A track, its file, what to analyse, and the tempo to count bars at when
+/// the analysis does not set the tempo.
+type Job = (i64, PathBuf, Parts, Option<f64>);
 
 pub struct AnalysisQueue {
     jobs: Arc<Mutex<Vec<Job>>>,
@@ -46,6 +55,7 @@ pub struct AnalysisQueue {
     done: Receiver<Done>,
     cancel: Arc<AtomicBool>,
     running: Arc<Mutex<usize>>,
+    pub sound: crate::sound_model::Shared,
     pub total: usize,
     pub finished: usize,
 }
@@ -68,14 +78,28 @@ impl Default for AnalysisQueue {
             done,
             cancel: Arc::default(),
             running: Arc::default(),
+            sound: Arc::default(),
             total: 0,
             finished: 0,
         }
     }
 }
 
+/// How many tracks are analysed at once: half the processor's threads, so
+/// playback and the interface keep the other half; at least two.
+fn workers() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(2))
+}
+
 impl AnalysisQueue {
-    pub fn add(&mut self, tracks: Vec<(i64, PathBuf)>, parts: Parts, wake: &eframe::egui::Context) {
+    /// Queues `tracks`, each with the tempo its bars are counted at when
+    /// the analysis does not set one.
+    pub fn add(
+        &mut self,
+        tracks: Vec<(i64, PathBuf, Option<f64>)>,
+        parts: Parts,
+        wake: &eframe::egui::Context,
+    ) {
         if self.is_idle() {
             self.total = 0;
             self.finished = 0;
@@ -83,13 +107,14 @@ impl AnalysisQueue {
         self.cancel.store(false, Ordering::Relaxed);
         self.total += tracks.len();
         if let Ok(mut jobs) = self.jobs.lock() {
-            jobs.splice(0..0, tracks.into_iter().map(|(id, path)| (id, path, parts)));
+            jobs.splice(
+                0..0,
+                tracks
+                    .into_iter()
+                    .map(|(id, path, tempo)| (id, path, parts, tempo)),
+            );
         }
-        let workers = if parts.parallel {
-            std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(2))
-        } else {
-            1
-        };
+        let workers = if parts.parallel { workers() } else { 1 };
         let running = self.running.lock().map_or(0, |r| *r);
         for _ in running..workers {
             self.spawn(wake.clone());
@@ -97,11 +122,12 @@ impl AnalysisQueue {
     }
 
     fn spawn(&self, wake: eframe::egui::Context) {
-        let (jobs, done, cancel, running) = (
+        let (jobs, done, cancel, running, model) = (
             Arc::clone(&self.jobs),
             self.done_tx.clone(),
             Arc::clone(&self.cancel),
             Arc::clone(&self.running),
+            Arc::clone(&self.sound),
         );
         if let Ok(mut r) = running.lock() {
             *r += 1;
@@ -114,27 +140,44 @@ impl AnalysisQueue {
                         break;
                     }
                     let job = jobs.lock().ok().and_then(|mut j| j.pop());
-                    let Some((track, path, parts)) = job else {
+                    let Some((track, path, parts, tempo)) = job else {
                         break;
                     };
                     let mut overview = Vec::new();
-                    let result = backspn_decode::decode_file(&path)
-                        .map(|t| {
-                            let options = Options {
-                                bpm_range: parts.range,
-                                ..Options::default()
-                            };
-                            overview = crate::waveform::Peaks::compute(&t)
-                                .overview(crate::waveform::OVERVIEW_COLUMNS);
-                            backspn_analysis::analyze(&t, &options)
-                        })
-                        .map_err(|e| e.to_string());
+                    let mut sound = None;
+                    let mut measures = Vec::new();
+                    let mut automatic = None;
+                    let result = crate::support::crash::job(|| {
+                        fades_decode::decode_file(&path)
+                            .map(|t| {
+                                let options = Options {
+                                    bpm_range: parts.range,
+                                    ..Options::default()
+                                };
+                                overview = crate::waveform::Peaks::compute(&t)
+                                    .overview(crate::waveform::OVERVIEW_COLUMNS);
+                                sound = model.lock().ok().and_then(|mut m| m.vector(&t));
+                                let (analysis, measured) =
+                                    fades_analysis::analyze_and_measure(&t, &options, tempo);
+                                measures = measured;
+                                automatic = crate::automatic_cues::find(
+                                    &t,
+                                    analysis.beatgrid,
+                                    analysis.tempo_map.as_ref(),
+                                );
+                                analysis
+                            })
+                            .map_err(|e| e.to_string())
+                    });
                     if done
                         .send(Done {
                             track,
                             parts,
                             result,
                             overview,
+                            sound,
+                            measures,
+                            automatic,
                         })
                         .is_err()
                     {
@@ -149,6 +192,10 @@ impl AnalysisQueue {
             });
         if let Err(e) = spawned {
             log::warn!("analysis: cannot start a worker: {e}");
+            // Not running: else the queue never looks idle again.
+            if let Ok(mut r) = self.running.lock() {
+                *r -= 1;
+            }
         }
     }
 
@@ -200,7 +247,7 @@ mod tests {
         wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
         wav.extend_from_slice(&data);
         let path =
-            std::env::temp_dir().join(format!("backspn-queue-{name}-{}.wav", std::process::id()));
+            std::env::temp_dir().join(format!("fades-queue-{name}-{}.wav", std::process::id()));
         std::fs::write(&path, wav).unwrap();
         path
     }
@@ -221,7 +268,10 @@ mod tests {
         let wav = click_wav("ok");
         let mut queue = AnalysisQueue::default();
         queue.add(
-            vec![(1, wav.clone()), (2, PathBuf::from("/nonexistent.wav"))],
+            vec![
+                (1, wav.clone(), None),
+                (2, PathBuf::from("/nonexistent.wav"), None),
+            ],
             Parts::default(),
             &ctx,
         );
@@ -246,7 +296,7 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         let mut queue = AnalysisQueue::default();
         let jobs = (0..50)
-            .map(|i| (i, PathBuf::from("/nonexistent.wav")))
+            .map(|i| (i, PathBuf::from("/nonexistent.wav"), None))
             .collect();
         queue.add(jobs, Parts::default(), &ctx);
         queue.cancel();

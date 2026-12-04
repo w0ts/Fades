@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use backspn_library::TrackRow;
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle};
+use fades_library::TrackRow;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Source {
@@ -16,7 +16,7 @@ pub enum Source {
 impl Source {
     pub fn read(&self) -> Option<Vec<u8>> {
         match self {
-            Self::File(path) => backspn_decode::cover_art(path),
+            Self::File(path) => fades_decode::cover_art(path),
             Self::Stored(path) => std::fs::read(path).ok(),
             Self::None => None,
         }
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn only_pictures_that_decode_are_stored_once() {
-        let dir = std::env::temp_dir().join(format!("backspn-covers-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-covers-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("a.png");
         image::RgbImage::new(4, 4).save(&png).unwrap();

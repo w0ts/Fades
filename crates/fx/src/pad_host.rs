@@ -1,4 +1,4 @@
-use backspn_dsp::Smoothed;
+use fades_dsp::Smoothed;
 
 use crate::effects::color::{self, ColorFx};
 use crate::pad_fx::{LAYERS, PadFxType, PadPreset};

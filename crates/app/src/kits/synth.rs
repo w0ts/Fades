@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 
-use backspn_dsp::Biquad;
+use fades_dsp::Biquad;
 
 pub const RATE: u32 = 44_100;
 

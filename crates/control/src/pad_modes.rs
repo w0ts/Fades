@@ -40,6 +40,78 @@ impl Panel {
     }
 }
 
+/// What the pads of a controller with its own pad modes show on a deck, for
+/// the deck's own pad row to mirror.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControllerPads {
+    /// Hot cues; `upper` when its four colour pads play hot cues 5–8,
+    /// `stems` when its other four play the deck's stems.
+    Hotcues { upper: bool, stems: bool },
+    /// Pads 1–4 jump back by [`JUMP_BEATS`], pads 5–8 forward.
+    BeatJump,
+    /// The pads set loops of [`LOOP_BEATS`].
+    Loops,
+}
+
+/// The beat jumps of the beat jump mode, pad by pad on each half.
+pub const JUMP_BEATS: [f64; PADS / 2] = [1.0, 2.0, 4.0, 8.0];
+/// Loop sizes in beats of the loops mode, pad by pad.
+pub const LOOP_BEATS: [f64; PADS] = [1.0, 2.0, 4.0, 8.0, 0.25, 0.5, 16.0, 32.0];
+
+/// One pad of a deck's row while such a controller plays the deck.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RowPad {
+    /// Hot cue `slot`; `reached` when the controller's colour pads play it.
+    Hotcue { slot: usize, reached: bool },
+    /// Mutes or unmutes stem `0`.
+    Stem(usize),
+    /// Jumps by this many beats, back when below zero.
+    Jump(f64),
+    /// Sets (or leaves) a loop of this many beats.
+    Loop(f64),
+}
+
+impl RowPad {
+    /// What the pad does on `deck`: what the controller's pad does.
+    pub fn action(self, deck: usize) -> Action {
+        match self {
+            Self::Hotcue { slot, .. } => Action::Hotcue { deck, slot },
+            Self::Stem(stem) => Action::Stem {
+                deck,
+                stem,
+                part: crate::StemPart::Mute,
+            },
+            Self::Jump(beats) => Action::BeatJump { deck, beats },
+            Self::Loop(beats) => Action::FastLoopSize { deck, beats },
+        }
+    }
+}
+
+impl ControllerPads {
+    /// The deck's pad row as the controller's pads play it: the hot cues in
+    /// their places (the stems on pads 5–8 while the controller plays
+    /// them, the hot cues its colour pads play then on pads 1–4), or the
+    /// beat jumps, or the loops.
+    pub fn row(self) -> [RowPad; PADS] {
+        let half = PADS / 2;
+        std::array::from_fn(|pad| match self {
+            Self::Hotcues { upper, stems: true } if pad < half => RowPad::Hotcue {
+                slot: pad + if upper { half } else { 0 },
+                reached: true,
+            },
+            Self::Hotcues { stems: true, .. } => RowPad::Stem(pad - half),
+            // All eight pads play hot cues: no one bank to mark.
+            Self::Hotcues { .. } => RowPad::Hotcue {
+                slot: pad,
+                reached: false,
+            },
+            Self::BeatJump if pad < half => RowPad::Jump(-JUMP_BEATS[pad]),
+            Self::BeatJump => RowPad::Jump(JUMP_BEATS[pad - half]),
+            Self::Loops => RowPad::Loop(LOOP_BEATS[pad]),
+        })
+    }
+}
+
 impl PadModes {
     /// The mode of one side and what its pads do, from the mappings on
     /// `port`.
@@ -144,5 +216,39 @@ mod tests {
             "another mode, picked on screen"
         );
         assert_eq!(modes.pads(0, 8, &set.mappings, "DDJ-FLX4"), None);
+    }
+
+    #[test]
+    fn the_deck_row_mirrors_each_controller_mode() {
+        let cue = |slot, reached| RowPad::Hotcue { slot, reached };
+        let hotcues = |upper, stems| ControllerPads::Hotcues { upper, stems }.row();
+        let all = [0, 1, 2, 3, 4, 5, 6, 7].map(|s| cue(s, false));
+        assert_eq!(hotcues(false, false), all, "all eight on cues: no marks");
+        assert_eq!(hotcues(true, false), all);
+        let stems = hotcues(true, true);
+        assert_eq!(stems[..4], [4, 5, 6, 7].map(|s| cue(s, true)));
+        assert_eq!(stems[4..], [0, 1, 2, 3].map(RowPad::Stem));
+        assert_eq!(hotcues(false, true)[0], cue(0, true));
+        let jumps = ControllerPads::BeatJump.row();
+        assert_eq!(
+            jumps,
+            [-1.0, -2.0, -4.0, -8.0, 1.0, 2.0, 4.0, 8.0].map(RowPad::Jump)
+        );
+        assert_eq!(ControllerPads::Loops.row(), LOOP_BEATS.map(RowPad::Loop));
+        assert_eq!(
+            RowPad::Jump(-2.0).action(1),
+            Action::BeatJump {
+                deck: 1,
+                beats: -2.0
+            }
+        );
+        assert_eq!(
+            RowPad::Stem(3).action(0),
+            Action::Stem {
+                deck: 0,
+                stem: 3,
+                part: crate::StemPart::Mute
+            }
+        );
     }
 }

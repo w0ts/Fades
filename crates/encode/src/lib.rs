@@ -1,8 +1,8 @@
 use std::path::Path;
 
-use backspn_analysis::signal::resample_stereo;
-use backspn_formats::bstem::{Header, StemFile, VERSION};
-use backspn_formats::stem::StemInfo;
+use fades_analysis::signal::resample_stereo;
+use fades_formats::bstem::{Header, Separation, StemFile, VERSION};
+use fades_formats::stem::StemInfo;
 
 pub const STEMS: usize = 4;
 
@@ -38,9 +38,11 @@ pub fn generated_stems() -> Vec<StemInfo> {
     .to_vec()
 }
 
+/// Encodes separated stems; `made_by`: the separation that made them.
 pub fn encode(
     rate: u32,
     stems: [&[f32]; STEMS],
+    made_by: &Separation,
     progress: &mut dyn FnMut(f32),
 ) -> Result<StemFile, Error> {
     let len = stems[0].len();
@@ -79,6 +81,7 @@ pub fn encode(
             frames: frames as u64,
             pre_skip: u32::try_from(pre_skip).unwrap_or(0),
             stems: generated_stems(),
+            separation: Some(made_by.clone()),
         },
         packets,
     })
@@ -88,9 +91,10 @@ pub fn write(
     path: &Path,
     rate: u32,
     stems: [&[f32]; STEMS],
+    made_by: &Separation,
     progress: &mut dyn FnMut(f32),
 ) -> Result<(), Error> {
-    let bytes = encode(rate, stems, progress)?
+    let bytes = encode(rate, stems, made_by, progress)?
         .to_bytes()
         .ok_or_else(|| Error::Encode("a packet is too long".into()))?;
     std::fs::write(path, bytes)?;

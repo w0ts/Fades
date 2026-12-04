@@ -1,8 +1,8 @@
-use backspn_control::controller::Controller;
-use backspn_control::device::{self, Kind};
-use backspn_control::table::{self, For, Owner, Rows, TableFile};
-use backspn_control::{Input, MappingSet};
 use eframe::egui::{self, Ui};
+use fades_control::controller::Controller;
+use fades_control::device::{self, Kind};
+use fades_control::table::{self, For, Owner, Rows, TableFile};
+use fades_control::{Input, MappingSet};
 
 use super::Controls;
 use super::manager::{Confirm, Selected};
@@ -27,7 +27,7 @@ impl Controls {
     pub(super) fn profile_names(&self) -> Vec<String> {
         self.profiles
             .iter()
-            .map(backspn_control::profile::Profile::name)
+            .map(fades_control::profile::Profile::name)
             .collect()
     }
 
@@ -45,13 +45,17 @@ impl Controls {
         }
     }
 
-    /// Brings every untouched stock table up to date with its stock rows.
+    /// Brings every untouched stock table up to date with its stock rows,
+    /// but a native controller's table in use: controllers share the names
+    /// of their controls, so its rows are put in use when it connects
+    /// ([`Self::refresh_native_stock`]), or one not plugged in would take
+    /// the controls of the one that is.
     pub(super) fn refresh_stock_tables(&mut self) {
         let owners: Vec<Owner> = self
             .set
             .tables
             .iter()
-            .filter(|t| t.untouched)
+            .filter(|t| t.untouched && !(t.active && matches!(t.owner, Owner::Native(_))))
             .map(|t| t.owner.clone())
             .collect();
         for owner in owners {
@@ -61,6 +65,25 @@ impl Controls {
             let owns = owns_fn(&self.devices, &owner);
             self.set.refresh_stock(&owner, &name, rows, &owns);
         }
+    }
+
+    /// Puts the stock rows of a native controller that just connected in
+    /// use, when its table in use is the untouched stock one. Whether the
+    /// rows changed.
+    pub(super) fn refresh_native_stock(&mut self, name: &str) -> bool {
+        let owner = Owner::Native(name.to_owned());
+        let stock_in_use = self.set.active_table(&owner).is_some_and(|i| {
+            let t = &self.set.tables[i];
+            t.untouched && t.stock.as_deref() == Some(name)
+        });
+        if !stock_in_use {
+            return false;
+        }
+        let Some((name, rows)) = self.stock_of(&owner) else {
+            return false;
+        };
+        let owns = owns_fn(&self.devices, &owner);
+        self.set.refresh_stock(&owner, &name, rows, &owns)
     }
 
     pub(super) fn selected_owner(&self) -> Option<Owner> {
@@ -122,13 +145,6 @@ impl Controls {
         }
     }
 
-    pub(super) fn use_stock(&mut self) {
-        let Some(owner) = self.selected_owner() else {
-            return;
-        };
-        self.use_stock_of(&owner);
-    }
-
     pub(super) fn use_stock_of(&mut self, owner: &Owner) {
         let Some((name, rows)) = self.stock_of(owner) else {
             return;
@@ -155,8 +171,6 @@ impl Controls {
         let mut choose = None;
         let mut want_stock = false;
         let mut duplicate = false;
-        let mut import = false;
-        let mut export = false;
         let mut delete = false;
         ui.horizontal(|ui| {
             ui.label(tr("Mapping"));
@@ -186,22 +200,21 @@ impl Controls {
                 .button(tr("Duplicate"))
                 .on_hover_text(tr("A copy of this mapping to change without losing it"))
                 .clicked();
-            import = ui
-                .button(tr("Import…"))
+            let restorable = stock.is_some()
+                && active.is_none_or(|i| {
+                    let t = &self.set.tables[i];
+                    !t.untouched || t.stock != stock
+                });
+            want_stock |= ui
+                .add_enabled(restorable, egui::Button::new(tr("Restore default")))
                 .on_hover_text(tr(
-                    "Adds a mapping from a file (one exported from this app, or a .tsi); yours stay",
+                    "Uses the stock mapping again; your own mappings stay in the list",
                 ))
-                .clicked();
-            export = ui
-                .button(tr("Export…"))
-                .on_hover_text(tr("Saves this mapping to a file, to use it on another computer"))
                 .clicked();
             let deletable = active.is_some_and(|i| self.set.can_delete_table(i));
             delete = ui
                 .add_enabled(deletable, egui::Button::new(tr("Delete")))
-                .on_disabled_hover_text(tr(
-                    "The stock mapping and a device's only mapping stay",
-                ))
+                .on_disabled_hover_text(tr("The stock mapping and a device's only mapping stay"))
                 .clicked();
         });
         if let Some(i) = active {
@@ -222,12 +235,6 @@ impl Controls {
             drop(owns);
             self.tables_changed();
             self.manager.focus_table_name = true;
-        }
-        if import {
-            self.import_table(&owner);
-        }
-        if export && let Some(i) = active {
-            self.export_table(i, &owner);
         }
         if delete && let Some(i) = active {
             self.manager.ask = Some(modal::Ask::yes_no(
@@ -291,44 +298,7 @@ impl Controls {
         });
     }
 
-    fn export_table(&mut self, i: usize, owner: &Owner) {
-        let owns = owns_fn(&self.devices, owner);
-        let text = self.set.export_table(i, &owns);
-        drop(owns);
-        let Some(text) = text else {
-            return;
-        };
-        let name = self.set.tables[i].name.clone();
-        let file_name = table::file_name(&name);
-        self.dialog.open(
-            move || {
-                rfd::FileDialog::new()
-                    .add_filter("Mapping", &[table::EXTENSION])
-                    .set_file_name(file_name)
-                    .save_file()
-            },
-            move |c: &mut Self, path| {
-                c.message = Some(match std::fs::write(&path, text) {
-                    Ok(()) => format!("Exported {name} to {}", path.display()),
-                    Err(e) => format!("Cannot write {}: {e}", path.display()),
-                });
-            },
-        );
-    }
-
-    fn import_table(&mut self, owner: &Owner) {
-        let owner = owner.clone();
-        self.dialog.open(
-            || {
-                rfd::FileDialog::new()
-                    .add_filter("Mapping", &[table::EXTENSION, "tsi"])
-                    .pick_file()
-            },
-            move |c: &mut Self, path| c.import_table_from(&owner, &path),
-        );
-    }
-
-    fn import_table_from(&mut self, owner: &Owner, path: &std::path::Path) {
+    pub(super) fn import_table_from(&mut self, owner: &Owner, path: &std::path::Path) {
         match read_tables(path) {
             Ok(files) => self.add_imported(owner, files),
             Err(e) => self.message = Some(format!("Cannot read {}: {e}", path.display())),
@@ -369,7 +339,7 @@ pub(super) fn read_tables(path: &std::path::Path) -> Result<Vec<TableFile>, Stri
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("tsi"));
     if tsi {
-        let tsi = backspn_formats::tsi::Tsi::from_path(path).map_err(|e| e.to_string())?;
+        let tsi = fades_formats::tsi::Tsi::from_path(path).map_err(|e| e.to_string())?;
         return Ok(tsi.devices.iter().map(table::from_tsi).collect());
     }
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -396,13 +366,13 @@ mod tests {
         set.devices
             .push(device::Device::midi("Knobs", Some("K".into()), None));
         set.sync_tables(&[]);
-        let i = set.active_table(&set.owner_of(1).unwrap()).unwrap();
-        let ours = dir.join("knobs.bsmap");
+        let i = set.active_table(&set.owner_of(0).unwrap()).unwrap();
+        let ours = dir.join("knobs.fmap");
         std::fs::write(&ours, set.export_table(i, &table::no_native).unwrap()).unwrap();
         let files = read_tables(&ours).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].target, For::Midi);
-        assert!(read_tables(&dir.join("missing.bsmap")).is_err());
+        assert!(read_tables(&dir.join("missing.fmap")).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 

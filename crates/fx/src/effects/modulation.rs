@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 
-use backspn_dsp::{DelayLine, Smoothed};
+use fades_dsp::{DelayLine, Smoothed};
 
 use super::{EffectKind, LFO_BEATS, beats_per_sample, pick};
 use crate::{Context, Effect};

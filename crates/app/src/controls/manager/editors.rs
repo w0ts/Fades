@@ -1,9 +1,9 @@
-use backspn_control::modifier::{COUNT, Condition, Gate, MAX};
-use backspn_control::output::OutMapping;
-use backspn_control::relative::Encoder;
-use backspn_control::state::{Control as StateControl, StateCondition};
-use backspn_control::{Action, Input, Interaction, Mapping, MidiKind, deck_letter, midi};
 use eframe::egui::{self, RichText, Ui};
+use fades_control::modifier::{COUNT, Condition, Gate, MAX};
+use fades_control::output::OutMapping;
+use fades_control::relative::Encoder;
+use fades_control::state::{Control as StateControl, StateCondition};
+use fades_control::{Action, Input, Interaction, Mapping, MidiKind, deck_letter, midi};
 
 use crate::i18n::tr;
 use crate::select::select;
@@ -174,7 +174,7 @@ pub(super) fn assignment(ui: &mut Ui, action: &mut Action, focus: &mut bool) -> 
                 if ui.selectable_label(*focus, "Device Target").clicked() {
                     *focus = true;
                 }
-                for d in 0..backspn_engine::DECKS {
+                for d in 0..fades_engine::DECKS {
                     let current = !*focus && *action == action.on_deck(d);
                     if ui
                         .selectable_label(current, format!("Deck {}", deck_letter(d)))
@@ -189,7 +189,7 @@ pub(super) fn assignment(ui: &mut Ui, action: &mut Action, focus: &mut bool) -> 
             select("cm-assignment", label).options(
                 ui,
                 unit,
-                (0..backspn_engine::DECKS).map(|u| (u, format!("FX Unit {}", u + 1))),
+                (0..fades_engine::DECKS).map(|u| (u, format!("FX Unit {}", u + 1))),
             );
         } else {
             ui.label(label);

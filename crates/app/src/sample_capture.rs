@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use backspn_engine::{DeckState, Grid, Track};
-use backspn_library::clock::LocalTime;
+use fades_engine::{DeckState, Grid, Track};
+use fades_library::clock::LocalTime;
 
 use crate::recorder::wav::{Format, WavWriter};
 
@@ -16,9 +16,7 @@ pub fn range(state: &DeckState, loop_beats: f64) -> Option<(f64, f64)> {
     if let Some(range) = active_loop(state) {
         return Some(range);
     }
-    let beat_s = state
-        .grid
-        .map_or(60.0 / FALLBACK_BPM, |g| g.period_at(state.position_s));
+    let beat_s = 60.0 / state.grid.map_or(FALLBACK_BPM, |g| g.local_bpm);
     let start = state.position_s.max(0.0);
     Some((start, start + loop_beats.max(0.0) * beat_s))
 }
@@ -40,12 +38,8 @@ pub fn grid_anchor(grid: Option<&Grid>, start_s: f64) -> Option<f64> {
     Some((grid.time_of(beat) - start_s).max(0.0))
 }
 
-pub fn bpm(state: &DeckState, start_s: f64) -> f64 {
-    in_range(
-        state
-            .grid
-            .map_or(FALLBACK_BPM, |g| 60.0 / g.period_at(start_s)),
-    )
+pub fn bpm(grid: Option<&Grid>, start_s: f64) -> f64 {
+    in_range(grid.map_or(FALLBACK_BPM, |g| 60.0 / g.period_at(start_s)))
 }
 
 pub fn in_range(bpm: f64) -> f64 {
@@ -121,7 +115,7 @@ mod tests {
             loaded: true,
             position_s: 2.0,
             duration_s: 60.0,
-            grid: Some(Grid::new(120.0, 0.0)),
+            grid: Some(Grid::new(120.0, 0.0).summary_at(2.0, 1)),
             ..DeckState::default()
         }
     }
@@ -155,10 +149,10 @@ mod tests {
 
     #[test]
     fn tempo_out_of_range_falls_back() {
-        let mut s = state();
-        assert!((bpm(&s, 0.0) - 120.0).abs() < 1e-9);
-        s.grid = Some(Grid::new(300.0, 0.0));
-        assert!((bpm(&s, 0.0) - FALLBACK_BPM).abs() < 1e-9);
+        assert!((bpm(Some(&Grid::new(120.0, 0.0)), 0.0) - 120.0).abs() < 1e-9);
+        let fast = Grid::new(300.0, 0.0);
+        assert!((bpm(Some(&fast), 0.0) - FALLBACK_BPM).abs() < 1e-9);
+        assert!((bpm(None, 0.0) - FALLBACK_BPM).abs() < 1e-9);
         assert!((in_range(97.5) - 97.5).abs() < 1e-9);
         assert!((in_range(0.0) - FALLBACK_BPM).abs() < 1e-9);
     }
@@ -177,7 +171,7 @@ mod tests {
 
     #[test]
     fn wav_files_round_trip_and_never_overwrite() {
-        let dir = std::env::temp_dir().join(format!("backspn-capture-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-capture-{}", std::process::id()));
         let track = Track::from_stereo(8_000, vec![0.25; 2 * 800]);
         let a = write_wav(&dir, "Loop: test", &track).unwrap();
         let b = write_wav(&dir, "Loop: test", &track).unwrap();
@@ -189,7 +183,7 @@ mod tests {
                 .unwrap()
                 .starts_with("Loop_ test")
         );
-        let back = backspn_decode::decode_file(&a).unwrap();
+        let back = fades_decode::decode_file(&a).unwrap();
         assert_eq!(back.frames(), 800);
         assert!((back.frame(10)[0] - 0.25).abs() < 1e-3);
         let _ = std::fs::remove_dir_all(dir);

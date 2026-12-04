@@ -46,7 +46,7 @@ pub fn show<T>(ctx: &egui::Context, slot: &mut Option<Ask<T>>) -> Option<T> {
     let mut clicked = None;
     let mut open = true;
     egui::Window::new(tr(&ask.title).to_owned())
-        .id(egui::Id::unique("backspn-modal"))
+        .id(egui::Id::unique("fades-modal"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)

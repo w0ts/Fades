@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use super::{linear_meter, loop_display, map};
+use super::{level_meter, loop_display, map};
 use crate::feedback::Feedback;
 use crate::s4mk3::{Analog, Button, Decoder, Encoder, Jog, Layout, Leds, Shifted};
 use crate::{Action, Interaction, LoopRecorderPart, Mapping};
@@ -513,7 +513,7 @@ const METER_SEGMENTS: usize = 6;
 
 fn meter_leds(feedback: &Feedback, _decoder: &Decoder, leds: &mut Leds) {
     for (ch, &first) in METER_FIRST.iter().enumerate() {
-        linear_meter(
+        level_meter(
             &mut leds.0,
             first,
             METER_SEGMENTS,
@@ -618,7 +618,7 @@ fn state_leds(feedback: &Feedback, layer: [usize; 2], leds: &mut Leds) {
 }
 
 fn default_mappings() -> Vec<Mapping> {
-    let mut v: Vec<Mapping> = super::s4mk2::default_mappings()
+    let mut v: Vec<Mapping> = super::s4mk2::family_mappings()
         .into_iter()
         .filter(|m| LAYOUT.has_input(m))
         .collect();
@@ -658,7 +658,7 @@ fn default_mappings() -> Vec<Mapping> {
 }
 
 fn shifted(name: &str) -> Shifted {
-    super::s4mk2::shifted(name)
+    super::s4mk2::family_shifted(name)
 }
 
 pub static LAYOUT: LazyLock<Layout> = LazyLock::new(|| Layout {

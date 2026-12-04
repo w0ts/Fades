@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use super::map;
-use super::{analog, button, encoder, jog, linear_meter};
+use super::{analog, button, encoder, jog, level_meter};
 use crate::feedback::Feedback;
 use crate::s4mk3::{Analog, Button, Decoder, Encoder, Jog, Layout, Leds, Shifted, colour};
 use crate::{Action, Interaction, Mapping};
@@ -178,7 +178,7 @@ const MASTER_CLIP: usize = 0x56;
 
 fn meter_leds(feedback: &Feedback, _decoder: &Decoder, leds: &mut Leds) {
     for (ch, &first) in METER_FIRST.iter().enumerate() {
-        linear_meter(
+        level_meter(
             &mut leds.0,
             first,
             METER_SEGMENTS,

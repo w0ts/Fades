@@ -1,10 +1,10 @@
-use backspn_control::device::{self, Device, Kind};
-use backspn_control::modifier::Gate;
-use backspn_control::output::{self, OutMapping};
-use backspn_control::{
-    Action, Input, InputEvent, Interaction, Learn, Mapping, MidiId, MidiKind, deck_letter, midi,
-};
 use eframe::egui::{self, Button, RichText, Ui};
+use fades_control::device::{self, Device, Kind};
+use fades_control::modifier::Gate;
+use fades_control::output::{self, OutMapping};
+use fades_control::{
+    Action, Input, InputEvent, Interaction, Learn, Mapping, MidiId, MidiKind, deck_letter,
+};
 
 use super::{Controls, KEYBOARD};
 use crate::i18n::tr;
@@ -43,16 +43,49 @@ pub(super) struct Manager {
     pub row: Option<Row>,
     pub pending: Option<Pending>,
     pub ask: Option<modal::Ask<Confirm>>,
-    pub editing_comment: bool,
     pub name_draft: Option<(usize, String)>,
     pub focus_name: bool,
     pub table_draft: Option<(usize, String)>,
     pub focus_table_name: bool,
+    /// The MIDI ports the page offers, listed again every `PORT_LIST`.
+    pub ports: PortLists,
+}
+
+/// How often the page lists the MIDI ports again: listing them every frame
+/// would stall the UI while a device is plugged in or out.
+const PORT_LIST: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The MIDI inputs and outputs, as last listed.
+#[derive(Default)]
+pub(super) struct PortLists {
+    listed: Option<(std::time::Instant, Vec<String>, Vec<String>)>,
+}
+
+impl PortLists {
+    /// The ports, listed with `list` when the last listing is `PORT_LIST` old.
+    fn get(
+        &mut self,
+        now: std::time::Instant,
+        list: impl FnOnce() -> (Vec<String>, Vec<String>),
+    ) -> (Vec<String>, Vec<String>) {
+        let fresh = self
+            .listed
+            .as_ref()
+            .is_some_and(|(at, ..)| now.saturating_duration_since(*at) < PORT_LIST);
+        if !fresh {
+            let (inputs, outputs) = list();
+            self.listed = Some((now, inputs, outputs));
+        }
+        self.listed
+            .as_ref()
+            .map_or_default(|(_, i, o)| (i.clone(), o.clone()))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Confirm {
     RemoveDevice(usize),
+    RemoveNative(&'static str),
     DeleteTable(usize),
 }
 
@@ -240,8 +273,7 @@ impl Controls {
                     .devices
                     .iter()
                     .find(|d| d.name() == name)
-                    .map(|d| d.default_mappings())
-                    .unwrap_or_default();
+                    .map_or_default(|d| d.default_mappings());
                 for (i, m) in self.set.mappings.iter().enumerate() {
                     if matches!(m.input, Input::Hid(_)) {
                         rows.push((Row::In(i), in_cells(m), is_factory(m, &defaults)));
@@ -272,16 +304,14 @@ impl Controls {
 
     fn fix_selection(&mut self) {
         let valid = match self.manager.selected {
-            Some(Selected::Native(name)) => self.devices.iter().any(|d| d.name() == name),
+            Some(Selected::Native(name)) => {
+                self.is_listed_native(name) && self.devices.iter().any(|d| d.name() == name)
+            }
             Some(Selected::Device(i)) => i < self.set.devices.len(),
             None => false,
         };
         if !valid {
-            self.manager.selected = self
-                .devices
-                .first()
-                .map(|d| Selected::Native(d.name()))
-                .or_else(|| (!self.set.devices.is_empty()).then_some(Selected::Device(0)));
+            self.manager.selected = self.list_rows().into_iter().next().map(|r| r.pick);
             self.manager.row = None;
             self.manager.pending = None;
             self.learn = None;
@@ -298,12 +328,11 @@ impl Controls {
         }
     }
 
-    fn select(&mut self, selected: Selected) {
+    pub(super) fn select(&mut self, selected: Selected) {
         if self.manager.selected.as_ref() != Some(&selected) {
             self.manager.selected = Some(selected);
             self.manager.row = None;
             self.manager.pending = None;
-            self.manager.editing_comment = false;
             self.manager.name_draft = None;
             self.manager.table_draft = None;
             self.learn = None;
@@ -311,181 +340,102 @@ impl Controls {
         }
     }
 
-    pub fn contents(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    /// The Controllers page: the list of controllers, and under it the one
+    /// chosen: its settings, ports, mappings and configuration file.
+    /// `native` draws a native controller's own settings.
+    pub fn contents(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        native: &mut dyn FnMut(&mut Ui, &mut Controls, &'static str),
+    ) {
         self.sync_tables();
         self.fix_selection();
-        self.device_setup(ui, ctx);
+        self.controller_list(ui, ctx);
+        ui.add_space(8.0);
         ui.separator();
-        self.assignment_table(ui);
-        ui.separator();
-        self.device_mapping(ui);
-        ui.separator();
-        self.mapping_details(ui);
+        if self.manager.selected.is_some() {
+            self.editor(ui, ctx, native);
+        } else {
+            ui.label(RichText::new(tr("Choose a controller in the list, or add one.")).weak());
+        }
         if let Some(message) = &self.message {
             ui.label(RichText::new(message.as_str()).weak());
         }
         match modal::show(ctx, &mut self.manager.ask) {
-            Some(Confirm::RemoveDevice(i)) => {
-                self.set.remove_device(i);
-                self.manager.selected = None;
-                self.resend_leds();
-                self.save();
-            }
+            Some(Confirm::RemoveDevice(i)) => self.remove_device(i),
+            Some(Confirm::RemoveNative(name)) => self.remove_native(name),
             Some(Confirm::DeleteTable(i)) => self.delete_table(i),
             None => {}
         }
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn device_setup(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.heading(tr("Device Setup"));
-        let title = match self.manager.selected {
-            Some(Selected::Native(name)) => name.to_owned(),
-            Some(Selected::Device(i)) => self
-                .set
-                .devices
-                .get(i)
-                .map(Device::title)
-                .unwrap_or_default(),
-            None => "—".to_owned(),
+    /// The controller chosen in the list.
+    fn editor(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        native: &mut dyn FnMut(&mut Ui, &mut Controls, &'static str),
+    ) {
+        let Some(row) = self
+            .list_rows()
+            .into_iter()
+            .find(|r| self.manager.selected.as_ref() == Some(&r.pick))
+        else {
+            return;
         };
-        let mut select = None;
-        let mut add_profile = None;
-        let mut add_generic = false;
-        let mut entries = Vec::new();
-        for d in &self.devices {
-            let chosen = self.manager.selected == Some(Selected::Native(d.name()));
-            let tested = backspn_control::profile::native_tested(d.name());
-            entries.push(
-                Entry::item(Pick::Native(d.name()), d.name(), chosen).with_hint(hint("", tested)),
-            );
-        }
-        for (i, d) in self.set.devices.iter().enumerate() {
-            let chosen = self.manager.selected == Some(Selected::Device(i));
-            entries.push(Entry::item(Pick::Device(i), d.title(), chosen));
-        }
-        entries.push(Entry::Separator);
-        entries.push(Entry::Heading(
-            tr("Add: loads the model's mappings").to_owned(),
-        ));
-        for (i, p) in self.profiles.iter().enumerate() {
-            if self.set.devices.iter().any(|d| d.name == p.name()) {
-                continue;
-            }
-            entries.push(
-                Entry::item(Pick::Profile(i), p.name(), false).with_hint(hint(&p.notes, p.tested)),
-            );
-        }
         ui.horizontal(|ui| {
-            ui.label(tr("Device"));
-            let (response, pick) = search_combo::show(ui, "cm-device", title, 260.0, &entries);
-            response.on_hover_text(tr(
-                "The controller or mixer in use; a model not listed yet is added with its mappings",
-            ));
-            match pick {
-                Some(Pick::Native(name)) => select = Some(Selected::Native(name)),
-                Some(Pick::Device(i)) => select = Some(Selected::Device(i)),
-                Some(Pick::Profile(i)) => add_profile = self.profiles.get(i).cloned(),
-                None => {}
-            }
-            if ui
-                .button(tr("Add…"))
-                .on_hover_text(tr(
-                    "A new Generic MIDI device for your own hardware: pick its In-Port, then Add In… and Learn each control",
-                ))
-                .clicked()
-            {
-                add_generic = true;
-            }
-            self.edit_menu(ui);
-            if ui
-                .button(tr("Import .tsi…"))
-                .on_hover_text(tr(
-                    "Adds the devices of a .tsi file with their mappings; to add only a mapping, use Import… in Mapping",
-                ))
-                .clicked()
-            {
-                self.import_tsi(ctx);
-            }
+            ui.label(RichText::new(&row.name).size(16.0).strong());
+            crate::widgets::caption(ui, &row.kind.label().to_uppercase());
         });
-        if let Some(selected) = select {
-            self.select(selected);
-        }
-        if let Some(profile) = add_profile {
-            let input = super::profiles::input_for(&profile, &midi::input_ports(), |port| {
-                self.set.has_port(port)
-            });
-            self.add_profile(&profile, &input, ctx);
-            if let Some(i) = self
-                .set
-                .devices
-                .iter()
-                .position(|d| d.kind == Kind::Midi && d.in_port.as_deref() == Some(&input))
-            {
-                self.select(Selected::Device(i));
-            }
-        }
-        if add_generic {
-            let used: Vec<&str> = self
-                .set
-                .devices
-                .iter()
-                .filter_map(|d| d.in_port.as_deref())
-                .collect();
-            let input = midi::input_ports()
-                .into_iter()
-                .find(|p| !used.contains(&p.as_str()));
-            let output = input.clone().filter(|p| midi::output_ports().contains(p));
-            self.set.devices.push(Device::midi(
-                device::GENERIC_MIDI,
-                input.clone(),
-                output.clone(),
-            ));
-            if let Some(input) = &input
-                && !self.set.midi_inputs.contains(input)
-            {
-                self.set.midi_inputs.push(input.clone());
-                self.connect(input, ctx);
-            }
-            if let Some(output) = &output
-                && !self.set.midi_outputs.contains(output)
-            {
-                self.set.midi_outputs.push(output.clone());
-                self.connect_output(output);
-            }
-            self.select(Selected::Device(self.set.devices.len() - 1));
-            self.manager.focus_name = true;
-            self.save();
-        }
-        if let Some((i, _)) = self.selected_device() {
-            self.name_row(ui, i);
-        }
-        if self.manager.editing_comment
-            && let Some((i, _)) = self.selected_device()
-        {
-            ui.horizontal(|ui| {
-                ui.label(tr("Comment"));
-                let comment = &mut self.set.devices[i].comment;
-                if ui.text_edit_singleline(comment).lost_focus() {
-                    self.manager.editing_comment = false;
-                    self.save();
-                }
-            });
-        }
+        ui.add_space(4.0);
+        heading(ui, "Settings");
         match self.manager.selected {
-            Some(Selected::Native(name)) => {
-                self.native_status(ui, name);
-            }
+            Some(Selected::Native(name)) => native(ui, self, name),
             Some(Selected::Device(i)) => {
+                self.name_row(ui, i);
+                self.comment_row(ui, i);
+                self.target_row(ui, i);
                 if self.set.devices[i].kind == Kind::Midi {
+                    ui.add_space(6.0);
+                    heading(ui, "Ports");
                     self.port_row(ui, i, ctx);
                 }
-                self.target_row(ui, i);
             }
             None => {}
         }
+        ui.add_space(6.0);
+        heading(ui, "Mapping");
         self.mapping_row(ui);
         self.modifier_state(ui);
+        ui.add_space(4.0);
+        self.assignment_table(ui);
+        ui.add_space(4.0);
+        self.device_mapping(ui);
+        ui.add_space(4.0);
+        self.mapping_details(ui);
+        ui.add_space(6.0);
+        heading(ui, "Configuration");
+        ui.horizontal(|ui| {
+            if ui
+                .button(tr("Import…"))
+                .on_hover_text(tr(
+                    "Reads a controller file of this app (settings and mapping), or adds a mapping from a .fmap (or .bsmap) or .tsi file (only read)",
+                ))
+                .clicked()
+            {
+                self.import_config();
+            }
+            if ui
+                .button(tr("Export…"))
+                .on_hover_text(tr(
+                    "Saves this controller's settings and mapping to a file, to use them on another computer",
+                ))
+                .clicked()
+            {
+                self.export_config();
+            }
+        });
     }
 
     fn name_row(&mut self, ui: &mut Ui, i: usize) {
@@ -532,75 +482,7 @@ impl Controls {
         });
     }
 
-    fn edit_menu(&mut self, ui: &mut Ui) {
-        let mut restore = false;
-        let mut remove = None;
-        let mut duplicate = None;
-        let mut comment = false;
-        ui.menu_button(tr("Edit…"), |ui| match self.manager.selected {
-            Some(Selected::Native(_)) => {
-                if ui.button(tr("Restore default mapping")).clicked() {
-                    restore = true;
-                    ui.close();
-                }
-            }
-            Some(Selected::Device(i)) => {
-                if ui.button(tr("Edit Comment")).clicked() {
-                    comment = true;
-                    ui.close();
-                }
-                let has_preset = self
-                    .set
-                    .owner_of(i)
-                    .is_some_and(|o| self.stock_of(&o).is_some());
-                if has_preset && ui.button(tr("Restore default mapping")).clicked() {
-                    restore = true;
-                    ui.close();
-                }
-                if self.set.devices[i].kind == Kind::Midi
-                    && ui
-                        .button(tr("Duplicate"))
-                        .on_hover_text(tr(
-                            "A second device with the same mappings and ports (two units of the same hardware): move one to another In-Port",
-                        ))
-                        .clicked()
-                {
-                    duplicate = Some(i);
-                    ui.close();
-                }
-                let names = self.profile_names();
-                if !self.set.devices[i].is_default(&names)
-                    && ui.button(tr("Delete")).clicked()
-                {
-                    remove = Some(i);
-                    ui.close();
-                }
-            }
-            None => {}
-        });
-        if comment {
-            self.manager.editing_comment = true;
-        }
-        if let Some(i) = duplicate {
-            self.duplicate_device(i);
-        }
-        if restore {
-            self.use_stock();
-        }
-        if let Some(i) = remove {
-            let device = &self.set.devices[i];
-            self.manager.ask = Some(modal::Ask::yes_no(
-                "Remove device",
-                format!(
-                    "Do you really want to remove the device: {} from the device list?",
-                    device.title()
-                ),
-                Confirm::RemoveDevice(i),
-            ));
-        }
-    }
-
-    fn duplicate_device(&mut self, i: usize) {
+    pub(super) fn duplicate_device(&mut self, i: usize) {
         if let Some(copy) = self.set.duplicate_device(i) {
             self.set.copy_tables(i, copy);
             self.select(Selected::Device(copy));
@@ -608,20 +490,17 @@ impl Controls {
         }
     }
 
-    fn native_status(&self, ui: &mut Ui, name: &str) {
-        let Some(device) = self.devices.iter().find(|d| d.name() == name) else {
-            return;
-        };
-        if device.connected() {
-            ui.label(tr("Connected."));
-        } else {
-            ui.label(RichText::new(tr("Not found (plug it in any time).")).weak());
-        }
-        for line in device.status() {
-            ui.label(RichText::new(line).weak());
-        }
-        super::screen_driver_setup(ui, device.as_ref());
-        ui.label(RichText::new(tr("Device Target: each side's deck.")).weak());
+    fn comment_row(&mut self, ui: &mut Ui, i: usize) {
+        ui.horizontal(|ui| {
+            ui.label(tr("Comment"));
+            let comment = &mut self.set.devices[i].comment;
+            let field = ui
+                .add(egui::TextEdit::singleline(comment).desired_width(260.0))
+                .on_hover_text(tr("Shown after the name, to tell two units apart"));
+            if field.lost_focus() {
+                self.save();
+            }
+        });
     }
 
     fn port_row(&mut self, ui: &mut Ui, i: usize, ctx: &egui::Context) {
@@ -631,75 +510,84 @@ impl Controls {
         };
         let mut new_in = None;
         let mut new_out = None;
+        let mut ports = std::mem::take(&mut self.manager.ports);
+        let (inputs, outputs) = ports.get(std::time::Instant::now(), || {
+            (self.input_ports(), self.output_ports())
+        });
+        self.manager.ports = ports;
         ui.horizontal(|ui| {
             ui.label(tr("In-Port"));
-            new_in = port_combo(
-                ui,
-                "cm-in-port",
-                in_port.as_deref(),
-                "All Ports",
-                midi::input_ports(),
-            )
-            .map(PortChoice::port);
+            new_in = port_combo(ui, "cm-in-port", in_port.as_deref(), "All Ports", inputs)
+                .map(PortChoice::port);
             ui.label(tr("Out-Port"));
-            new_out = port_combo(
-                ui,
-                "cm-out-port",
-                out_port.as_deref(),
-                "None",
-                midi::output_ports(),
-            )
-            .map(PortChoice::port);
+            new_out = port_combo(ui, "cm-out-port", out_port.as_deref(), "None", outputs)
+                .map(PortChoice::port);
         });
         if let Some(port) = new_in
-            && port != in_port
+            && self.move_in_port(i, port.as_deref())
         {
-            self.set.set_in_port(i, port.clone());
-            if let Some(old) = &in_port
-                && !self
-                    .set
-                    .devices
-                    .iter()
-                    .any(|d| d.in_port.as_deref() == Some(old))
-            {
-                self.set.midi_inputs.retain(|p| p != old);
-                self.ports.retain(|p| p.name != *old);
-            }
             if let Some(new) = &port
-                && !self.set.midi_inputs.contains(new)
+                && !self.ports.iter().any(|p| p.name == *new)
             {
-                self.set.midi_inputs.push(new.clone());
-                if midi::input_ports().contains(new) {
-                    self.connect(new, ctx);
-                }
+                self.connect(new, ctx);
             }
             self.save();
         }
         if let Some(port) = new_out
-            && port != out_port
+            && self.move_out_port(i, port.as_deref())
         {
-            self.set.set_out_port(i, port.clone());
-            if let Some(old) = &out_port
-                && !self
-                    .set
-                    .devices
-                    .iter()
-                    .any(|d| d.out_port.as_deref() == Some(old))
-            {
-                self.set.midi_outputs.retain(|p| p != old);
-                self.close_output_named(old);
-            }
             if let Some(new) = &port
-                && !self.set.midi_outputs.contains(new)
+                && !self.leds.iter().any(|l| l.port.name == *new)
             {
-                self.set.midi_outputs.push(new.clone());
-                if midi::output_ports().contains(new) {
-                    self.connect_output(new);
-                }
+                self.connect_output(new);
             }
             self.resend_leds();
             self.save();
         }
+    }
+
+    /// Moves a MIDI controller to another In-Port, closing the old one when
+    /// no controller listens there any more. Whether it changed.
+    pub(super) fn move_in_port(&mut self, i: usize, port: Option<&str>) -> bool {
+        let port = port.map(str::to_owned);
+        let Some(old) = self.set.devices.get(i).map(|d| d.in_port.clone()) else {
+            return false;
+        };
+        if old == port {
+            return false;
+        }
+        self.set.set_in_port(i, port.clone());
+        if let Some(old) = &old {
+            self.release_in(old);
+        }
+        if let Some(new) = &port
+            && !self.set.midi_inputs.contains(new)
+        {
+            self.set.midi_inputs.push(new.clone());
+        }
+        true
+    }
+
+    /// Moves a MIDI controller to another Out-Port, closing the old one
+    /// when no controller answers there any more. Whether it changed.
+    pub(super) fn move_out_port(&mut self, i: usize, port: Option<&str>) -> bool {
+        let port = port.map(str::to_owned);
+        let Some(old) = self.set.devices.get(i).map(|d| d.out_port.clone()) else {
+            return false;
+        };
+        if old == port {
+            return false;
+        }
+        self.set.set_out_port(i, port.clone());
+        if let Some(old) = &old {
+            self.release_out(old);
+        }
+        if let Some(new) = &port
+            && !self.set.midi_outputs.contains(new)
+        {
+            self.set.midi_outputs.push(new.clone());
+        }
+        true
     }
 
     fn target_row(&mut self, ui: &mut Ui, i: usize) {
@@ -716,7 +604,7 @@ impl Controls {
                     ui,
                     &mut target,
                     std::iter::once(None)
-                        .chain((0..backspn_engine::DECKS).map(Some))
+                        .chain((0..fades_engine::DECKS).map(Some))
                         .map(|t| (t, label(t))),
                 )
                 .on_hover_text(tr(
@@ -760,7 +648,7 @@ impl Controls {
     }
 
     fn assignment_table(&mut self, ui: &mut Ui) {
-        ui.heading(tr("Assignment Table"));
+        heading(ui, "Assignment Table");
         let rows = self.rows();
         let mut clicked = None;
         let height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
@@ -904,7 +792,7 @@ impl Controls {
     }
 
     fn device_mapping(&mut self, ui: &mut Ui) {
-        ui.heading(tr("Device Mapping"));
+        heading(ui, "Device Mapping");
         let Some((action, output)) = self.row_action() else {
             ui.label(RichText::new(tr("Select a row, or add a command.")).weak());
             return;
@@ -1098,7 +986,7 @@ impl Controls {
     }
 
     fn mapping_details(&mut self, ui: &mut Ui) {
-        ui.heading(tr("Mapping Details"));
+        heading(ui, "Mapping Details");
         let changed = match self.manager.row {
             Some(Row::In(i)) if i < self.set.mappings.len() => {
                 editors::in_details(ui, &mut self.set.mappings[i])
@@ -1124,11 +1012,15 @@ impl Controls {
     }
 }
 
-#[derive(Clone)]
-enum Pick {
-    Native(&'static str),
-    Device(usize),
-    Profile(usize),
+/// A part's title under the controller chosen: a label in the mode blue.
+fn heading(ui: &mut Ui, text: &str) {
+    let t = crate::theme::get(ui.ctx());
+    crate::widgets::hud_label(
+        ui,
+        &tr(text).to_uppercase(),
+        11.0,
+        t.accent.gamma_multiply(0.8),
+    );
 }
 
 #[derive(Clone)]
@@ -1177,7 +1069,7 @@ pub(super) fn midi_input(channel: u8, kind: MidiKind, number: u8) -> Input {
     .input()
 }
 
-fn hint(notes: &str, tested: bool) -> String {
+pub(super) fn hint(notes: &str, tested: bool) -> String {
     let untested =
         tr("Not tried with the real device yet: tell us how it goes with Report a Problem…");
     match (notes.is_empty(), tested) {
@@ -1192,18 +1084,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_page_lists_the_ports_again_only_every_two_seconds() {
+        let mut lists = PortLists::default();
+        let mut listings = 0;
+        let mut list = || {
+            listings += 1;
+            (vec![format!("in {listings}")], Vec::new())
+        };
+        let t0 = std::time::Instant::now();
+        assert_eq!(lists.get(t0, &mut list).0, ["in 1"]);
+        let soon = t0 + std::time::Duration::from_millis(500);
+        assert_eq!(lists.get(soon, &mut list).0, ["in 1"], "every frame: kept");
+        assert_eq!(lists.get(t0 + PORT_LIST, &mut list).0, ["in 2"]);
+        assert_eq!(listings, 2);
+    }
+
+    #[test]
     fn untested_models_get_a_hint() {
         assert_eq!(hint("", true), "");
         assert_eq!(hint("No jogs.", true), "No jogs.");
         assert!(hint("", false).starts_with("Not tried with the real device yet"));
         assert!(hint("No jogs.", false).starts_with("No jogs.\n\nNot tried"));
-        assert!(backspn_control::profile::native_tested(
-            backspn_control::s4mk3::NAME
+        assert!(fades_control::profile::native_tested(
+            fades_control::s4mk3::NAME
         ));
-        assert!(!backspn_control::profile::native_tested(
-            backspn_control::kontrol::s3::NAME
+        assert!(!fades_control::profile::native_tested(
+            fades_control::kontrol::s3::NAME
         ));
-        assert!(backspn_control::profile::all().iter().all(|p| !p.tested));
+        assert!(fades_control::profile::all().iter().all(|p| !p.tested));
     }
 
     #[test]
@@ -1214,7 +1122,7 @@ mod tests {
         for frame in 0..3 {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    c.contents(ui, &ctx);
+                    c.contents(ui, &ctx, &mut |_, _, _| {});
                 });
             });
             out.textures_delta.clear();
@@ -1224,6 +1132,45 @@ mod tests {
         }
         assert_eq!(c.manager.row, Some(Row::In(0)));
         assert_eq!(c.set.tables.len(), 1, "the keyboard's table");
+    }
+
+    #[test]
+    fn a_midi_controller_shows_its_settings_ports_and_configuration() {
+        let mut c = Controls::detached();
+        c.set
+            .devices
+            .push(Device::midi("Knobs", Some("K".into()), None));
+        c.sync_tables();
+        c.manager.selected = Some(Selected::Device(1));
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    c.contents(ui, &ctx, &mut |_, _, _| {});
+                });
+            });
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+        }
+        for part in [
+            "SETTINGS",
+            "PORTS",
+            "MAPPING",
+            "CONFIGURATION",
+            "Remove",
+            "Export…",
+        ] {
+            assert!(texts.iter().any(|t| t == part), "{part} in {texts:?}");
+        }
+        assert_eq!(c.manager.selected, Some(Selected::Device(1)));
     }
 
     #[test]
@@ -1290,12 +1237,10 @@ mod tests {
             Action::Cue { deck: 0 },
             Interaction::Hold,
         );
-        m.gate
-            .conditions
-            .push(backspn_control::modifier::Condition {
-                modifier: 0,
-                value: 1,
-            });
+        m.gate.conditions.push(fades_control::modifier::Condition {
+            modifier: 0,
+            value: 1,
+        });
         m.comment = "pad".into();
         assert_eq!(
             in_cells(&m),
@@ -1316,8 +1261,8 @@ mod tests {
             Action::Volume { channel: 0 },
         );
         o.focus = true;
-        o.states.push(backspn_control::state::StateCondition {
-            control: backspn_control::state::Control::Playing,
+        o.states.push(fades_control::state::StateCondition {
+            control: fades_control::state::Control::Playing,
             channel: Some(1),
             value: 1,
         });

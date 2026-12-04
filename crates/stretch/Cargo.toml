@@ -1,5 +1,5 @@
 [package]
-name = "backspn-stretch"
+name = "fades-stretch"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 signalsmith-stretch = "0.1.3"
+rubberband = { path = "../../vendor/rubberband" }
 
 [lints]
 workspace = true

@@ -174,22 +174,46 @@ impl MappingSet {
             Some(input.to_owned()),
             Some(output.to_owned()),
         ));
+        self.add_rows(profile, input, output, None);
+    }
+
+    /// Adds one more unit of `profile` next to the devices set up, even on
+    /// a port another one uses: nothing is replaced. Returns its index.
+    pub fn add_instance(&mut self, profile: &Profile, input: &str, output: &str) -> usize {
+        self.sync_devices();
+        let mut device = crate::device::Device::midi(
+            profile.name(),
+            Some(input.to_owned()),
+            Some(output.to_owned()),
+        );
+        device.id = self.devices.iter().map(|d| d.id).max().unwrap_or(0) + 1;
+        let id = device.id;
+        self.devices.push(device);
+        self.add_rows(profile, input, output, Some(id));
+        self.devices.len() - 1
+    }
+
+    fn add_rows(&mut self, profile: &Profile, input: &str, output: &str, device: Option<u32>) {
         for m in &profile.mappings {
             self.mappings.push(Mapping {
                 port: Some(input.to_owned()),
+                device,
                 ..m.clone()
             });
         }
         for o in &profile.outputs {
             self.outputs.push(OutMapping {
                 port: Some(output.to_owned()),
+                device,
                 ..o.clone()
             });
         }
         for r in &profile.pair_ranges {
             self.set_pair_range(*r);
         }
-        if let Some(m) = &profile.messages {
+        if let Some(m) = &profile.messages
+            && !self.port_messages.iter().any(|p| p.port == output)
+        {
             self.port_messages.push(PortMessages {
                 port: output.to_owned(),
                 ..m.clone()
@@ -235,6 +259,29 @@ mod tests {
 
     use super::*;
     use crate::{Action, Trigger};
+
+    #[test]
+    fn a_second_unit_of_a_model_keeps_the_first_one() {
+        let flx4 = for_port("DDJ-FLX4").unwrap();
+        let mut set = MappingSet::default();
+        set.add_profile(&flx4, "DDJ-FLX4", "DDJ-FLX4");
+        set.sync_devices();
+        let rows = set.mappings.len();
+        let second = set.add_instance(&flx4, "DDJ-FLX4 #2", "DDJ-FLX4 #2");
+        let (first, second) = (set.devices[0].clone(), set.devices[second].clone());
+        assert_eq!(
+            (first.name.as_str(), second.name.as_str()),
+            (flx4.name().as_str(), flx4.name().as_str())
+        );
+        assert_ne!(first.id, second.id);
+        assert_eq!(set.mappings.len(), rows * 2);
+        assert_eq!(set.mappings.iter().filter(|m| first.owns(m)).count(), rows);
+        assert_eq!(set.mappings.iter().filter(|m| second.owns(m)).count(), rows);
+        let shared = set.add_instance(&flx4, "DDJ-FLX4", "DDJ-FLX4");
+        assert_eq!(set.devices.len(), 3, "a third on the first one's port");
+        assert_eq!(set.mappings.iter().filter(|m| first.owns(m)).count(), rows);
+        assert_eq!(set.devices[shared].in_port.as_deref(), Some("DDJ-FLX4"));
+    }
 
     #[test]
     fn shipped_profiles_load_and_have_mappings() {
@@ -999,8 +1046,7 @@ mod tests {
 
     #[test]
     fn user_profiles_join_and_replace_the_shipped_ones() {
-        let dir =
-            std::env::temp_dir().join(format!("backspn-user-profiles-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-user-profiles-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut mine = for_port("DDJ-FLX4").unwrap();
         mine.notes = "mine".into();

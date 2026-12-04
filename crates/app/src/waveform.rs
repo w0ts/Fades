@@ -1,11 +1,12 @@
 use std::f32::consts::TAU;
 
-use backspn_decode::Track;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Ui, pos2};
+use fades_decode::Track;
 
 use serde::{Deserialize, Serialize};
 
 use crate::theme::Theme;
+use fades_engine::STEMS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WaveMode {
@@ -13,16 +14,20 @@ pub enum WaveMode {
     ThreeBand,
     Spectrum,
     Mono,
+    /// The four stems in their colours, where the track has stems; the
+    /// three bands where it has none.
+    Stems,
 }
 
 impl WaveMode {
-    pub const ALL: [Self; 3] = [Self::ThreeBand, Self::Spectrum, Self::Mono];
+    pub const ALL: [Self; 4] = [Self::ThreeBand, Self::Spectrum, Self::Mono, Self::Stems];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::ThreeBand => "3 bands",
             Self::Spectrum => "Spectrum",
             Self::Mono => "Mono",
+            Self::Stems => "Stems",
         }
     }
 }
@@ -131,7 +136,7 @@ impl WavePalette {
 }
 
 fn style_id() -> egui::Id {
-    egui::Id::unique("backspn-wave-style")
+    egui::Id::unique("fades-wave-style")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -156,15 +161,40 @@ impl WaveStyle {
     }
 }
 
+/// A waveform's look of its own: its mode and its colours (the Track
+/// Editor's, apart from the decks'). Read field by field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WaveLook {
+    pub mode: WaveMode,
+    pub palette: WavePalette,
+}
+
+impl WaveLook {
+    /// The style it draws with; `custom`: the custom palette's colours.
+    pub fn style(self, theme: &Theme, custom: [[u8; 3]; 3]) -> WaveStyle {
+        WaveStyle {
+            mode: self.mode,
+            colors: self.palette.colors(theme, custom),
+            direct: crate::density::is_direct(self.palette),
+        }
+    }
+}
+
+mod fine;
+pub use fine::{Fine, FineOutline};
+
 const LOW_HZ: f32 = 200.0;
 const HIGH_HZ: f32 = 2_500.0;
 
-pub use backspn_library::overview::COLUMNS as OVERVIEW_COLUMNS;
-use backspn_library::overview::{OLD_STRIDE as OLD_OVERVIEW_STRIDE, stride as overview_stride};
+pub use fades_library::overview::COLUMNS as OVERVIEW_COLUMNS;
+use fades_library::overview::{OLD_STRIDE as OLD_OVERVIEW_STRIDE, stride as overview_stride};
 
 pub const FRAMES_PER_BIN: usize = 256;
 
-#[derive(Debug, Clone, Default)]
+type Outline = (Vec<(f32, f32)>, Vec<[f32; 3]>, Vec<[f32; 3]>);
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Peaks {
     bins: Vec<(f32, f32)>,
     bands: Vec<[f32; 3]>,
@@ -174,7 +204,27 @@ pub struct Peaks {
 }
 
 impl Peaks {
+    /// The outline, bands and density of `track`. The density, the
+    /// slowest part, is worked out on a second thread.
     pub fn compute(track: &Track) -> Self {
+        std::thread::scope(|scope| {
+            let density = scope.spawn(|| crate::density::Density::compute(track));
+            let (bins, bands, band_max) = Self::outline(track);
+            Self {
+                bins,
+                bands,
+                band_max,
+                bin_s: FRAMES_PER_BIN as f64 / f64::from(track.sample_rate()),
+                density: density
+                    .join()
+                    .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+            }
+        })
+    }
+
+    /// Per bin: the lowest and highest sample, the mean and the peak of the
+    /// three bands.
+    fn outline(track: &Track) -> Outline {
         let rate = track.sample_rate() as f32;
         let coeff = |hz: f32| 1.0 - (-TAU * hz / rate).exp();
         let (a_low, a_high) = (coeff(LOW_HZ), coeff(HIGH_HZ));
@@ -206,13 +256,38 @@ impl Peaks {
             bands.push(energy.map(|e| e / n));
             band_max.push(peak);
         }
-        let bin_s = FRAMES_PER_BIN as f64 / f64::from(track.sample_rate());
+        (bins, bands, band_max)
+    }
+
+    /// Flat peaks for a track of `frames` frames whose audio comes later,
+    /// part by part (`fill`). Only the outline (mono lanes) is kept.
+    pub fn silent(frames: usize, rate: u32) -> Self {
+        let bins = frames.div_ceil(FRAMES_PER_BIN);
         Self {
-            bins,
-            bands,
-            band_max,
-            bin_s,
-            density: crate::density::Density::compute(track),
+            bins: vec![(0.0, 0.0); bins],
+            bands: vec![[0.0; 3]; bins],
+            band_max: vec![[0.0; 3]; bins],
+            bin_s: FRAMES_PER_BIN as f64 / f64::from(rate),
+            density: crate::density::Density::compute(&Track::from_stereo(rate, Vec::new())),
+        }
+    }
+
+    /// The outline of `stereo`, which starts at frame `first` (a multiple of
+    /// `FRAMES_PER_BIN`).
+    pub fn fill(&mut self, first: usize, stereo: &[f32]) {
+        let start = (first / FRAMES_PER_BIN).min(self.bins.len());
+        for (bin, chunk) in self.bins[start..]
+            .iter_mut()
+            .zip(stereo.chunks(FRAMES_PER_BIN * 2))
+        {
+            *bin = chunk
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .fold((0.0f32, 0.0f32), |(lo, hi), &[l, r]| {
+                    let s = l.midpoint(r);
+                    (lo.min(s), hi.max(s))
+                });
         }
     }
 
@@ -269,6 +344,12 @@ impl Peaks {
         })
     }
 
+    /// The highest level, either side of zero, between the two times.
+    pub fn amplitude(&self, from_s: f64, to_s: f64) -> f32 {
+        let (lo, hi) = self.range(from_s, to_s);
+        hi.max(-lo)
+    }
+
     fn range(&self, from_s: f64, to_s: f64) -> (f32, f32) {
         self.bin_range(from_s, to_s).map_or((0.0, 0.0), |r| {
             self.bins[r]
@@ -291,6 +372,19 @@ pub fn spectral_color(colors: [Color32; 3], [low, mid, high]: [f32; 3]) -> Color
     Color32::from_rgb(r, g, b)
 }
 
+/// `colour` at full brightness: the same hue, its strongest channel at the
+/// top, so a mix of the band colours does not come out muddy.
+pub(crate) fn vivid(colour: Color32) -> Color32 {
+    let [r, g, b, _] = colour.to_array();
+    let top = r.max(g).max(b);
+    if top == 0 {
+        return colour;
+    }
+    let scale = 255.0 / f32::from(top);
+    let up = |v: u8| (f32::from(v) * scale).round().min(255.0) as u8;
+    Color32::from_rgb(up(r), up(g), up(b))
+}
+
 pub const PLAYED_DIM: f32 = 0.45;
 const BAND_SCALE: [f32; 3] = [1.0, 0.8, 0.6];
 
@@ -311,7 +405,7 @@ fn layers(
     (lo, hi): (f32, f32),
 ) -> Vec<(f32, f32, Color32)> {
     match style.mode {
-        WaveMode::ThreeBand => {
+        WaveMode::ThreeBand | WaveMode::Stems => {
             let mut layers: [(f32, Color32); 3] = std::array::from_fn(|b| {
                 let level = [low, mids, high][b];
                 ((level * BAND_SCALE[b]).min(1.0), style.colors[b])
@@ -330,11 +424,80 @@ fn layers(
             let c = if style.mode == WaveMode::Mono {
                 style.colors[1]
             } else {
-                let colour = spectral_color(style.colors, mean_bands);
-                colour.gamma_multiply((hi.max(-lo) * 1.2).clamp(0.3, 1.0))
+                // Full-bright hue, a little dimmer where the track is quiet.
+                let colour = vivid(spectral_color(style.colors, mean_bands));
+                colour.gamma_multiply((hi.max(-lo) * 1.5).clamp(0.65, 1.0))
             };
             vec![(hi, lo, c)]
         }
+    }
+}
+
+/// The lowest and highest sample (the middle of left and right) of `audio`
+/// between the two times, as the bins keep them; `None` outside the track.
+pub fn sample_range(audio: &Track, from_s: f64, to_s: f64) -> Option<(f32, f32)> {
+    let rate = f64::from(audio.sample_rate());
+    let frames = audio.frames();
+    let start = ((from_s.max(0.0) * rate) as usize).min(frames);
+    let end = ((to_s.max(0.0) * rate).ceil() as usize).clamp(start, frames);
+    let stereo = audio.samples().get(2 * start..2 * end)?;
+    (start < end).then(|| {
+        stereo
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .fold((0.0f32, 0.0f32), |(lo, hi), &[l, r]| {
+                let s = l.midpoint(r);
+                (lo.min(s), hi.max(s))
+            })
+    })
+}
+
+/// A column's `layers` drawn from the bins (whose outline is `coarse`),
+/// made as fine as the samples' outline `fine`: the outline itself where
+/// the style draws it, else the bands scaled to it.
+fn refined(
+    layers: Vec<(f32, f32, Color32)>,
+    mode: WaveMode,
+    coarse: (f32, f32),
+    (lo, hi): (f32, f32),
+) -> Vec<(f32, f32, Color32)> {
+    match mode {
+        WaveMode::Spectrum | WaveMode::Mono => layers
+            .into_iter()
+            .filter(|_| hi > lo)
+            .map(|(_, _, c)| (hi, lo, c))
+            .collect(),
+        WaveMode::ThreeBand | WaveMode::Stems => {
+            let coarse = coarse.1.max(-coarse.0);
+            if coarse <= 0.0 {
+                return layers;
+            }
+            let scale = (hi.max(-lo) / coarse).min(1.0);
+            layers
+                .into_iter()
+                .map(|(top, bottom, c)| (top * scale, bottom * scale, c))
+                .collect()
+        }
+    }
+}
+
+/// A column as `column` draws it, finer where it is shorter than a bin:
+/// its outline then comes from `fine` (the decoded audio itself, or a
+/// finer outline of it).
+fn fine_column<F: Fine + ?Sized>(
+    (peaks, fine): (&Peaks, &F),
+    style: &WaveStyle,
+    t0: f64,
+    t1: f64,
+) -> Vec<(f32, f32, Color32)> {
+    let layers = column(peaks, style, t0, t1);
+    if t1 - t0 >= peaks.bin_s {
+        return layers;
+    }
+    match fine.outline(t0, t1) {
+        Some(fine) => refined(layers, style.mode, peaks.range(t0, t1), fine),
+        None => layers,
     }
 }
 
@@ -342,19 +505,45 @@ pub fn paint(
     painter: &egui::Painter,
     rect: Rect,
     peaks: &Peaks,
-    (from_s, to_s): (f64, f64),
+    window: (f64, f64),
     position_s: f64,
     style: &WaveStyle,
 ) {
-    let width = rect.width().max(1.0);
-    let seconds_per_px = (to_s - from_s) / f64::from(width);
+    paint_columns(painter, rect, window, position_s, |t0, t1| {
+        column(peaks, style, t0, t1)
+    });
+}
+
+/// As [`paint`], from a finer source too (the decoded audio, or a
+/// [`FineOutline`]) where a column is shorter than a bin: zoomed far in,
+/// the waveform keeps the track's own detail instead of the bins' steps.
+pub fn paint_fine<F: Fine + ?Sized>(
+    painter: &egui::Painter,
+    rect: Rect,
+    sources: (&Peaks, &F),
+    window: (f64, f64),
+    position_s: f64,
+    style: &WaveStyle,
+) {
+    paint_columns(painter, rect, window, position_s, |t0, t1| {
+        fine_column(sources, style, t0, t1)
+    });
+}
+
+/// Draws each column of `window` in `rect` as `layers` gives it, dimmed
+/// where it is played.
+fn paint_columns(
+    painter: &egui::Painter,
+    rect: Rect,
+    (from_s, to_s): (f64, f64),
+    position_s: f64,
+    layers: impl Fn(f64, f64) -> Vec<(f32, f32, Color32)>,
+) {
     let mid = rect.center().y;
     let half = rect.height() * 0.48;
-    let mut x = rect.left();
-    while x < rect.right() {
-        let t0 = from_s + f64::from(x - rect.left()) * seconds_per_px;
-        let t1 = t0 + seconds_per_px;
-        for (top, bottom, c) in column(peaks, style, t0, t1) {
+    let ppp = painter.ctx().pixels_per_point();
+    for (x, t0, t1) in columns(rect, (from_s, to_s), ppp) {
+        for (top, bottom, c) in layers(t0, t1) {
             let c = if t0 < position_s {
                 c.gamma_multiply(PLAYED_DIM)
             } else {
@@ -365,7 +554,122 @@ pub fn paint(
                 Stroke::new(1.0, c),
             );
         }
-        x += 1.0;
+    }
+}
+
+/// The columns, one a point wide, that draw the seconds `window` in
+/// `rect`: each as `(x, from_s, to_s)`. A column always covers the same
+/// stretch of the track (whole multiples of a column's seconds, from the
+/// track's start), moved to within half a screen pixel of where that
+/// stretch starts: while the track scrolls, the columns move with it by
+/// whole screen pixels and keep their shapes, instead of being cut afresh
+/// at every frame.
+pub(crate) fn columns(
+    rect: Rect,
+    (from_s, to_s): (f64, f64),
+    pixels_per_point: f32,
+) -> impl Iterator<Item = (f32, f64, f64)> {
+    let step = (to_s - from_s) / f64::from(rect.width().max(1.0));
+    let valid = step > 0.0 && step.is_finite() && from_s.is_finite();
+    let at = if valid { from_s / step } else { 0.0 };
+    let mut first = at.floor();
+    let ppp = f64::from(pixels_per_point.max(0.5));
+    // Points left of the rect the first column starts, in whole pixels.
+    let mut shift = ((at - first) * ppp).round() / ppp;
+    if shift >= 1.0 {
+        first += 1.0;
+        shift -= 1.0;
+    }
+    let (left, right) = (rect.left(), rect.right());
+    let count = if valid {
+        (f64::from(right - left) + shift).ceil().max(0.0) as usize
+    } else {
+        0
+    };
+    (0..count).filter_map(move |i| {
+        let x = left - shift as f32 + i as f32;
+        let t0 = (first + i as f64) * step;
+        (x < right).then_some((x.max(left), t0, t0 + step))
+    })
+}
+
+/// The stems of a track, for a waveform drawn in their colours.
+pub struct StemWave<'a> {
+    pub peaks: &'a [Peaks; STEMS],
+    /// In the order they stack, from the centre line out.
+    pub order: [usize; STEMS],
+    pub colours: [Color32; STEMS],
+}
+
+/// Where each stem's band sits in a column as tall as the mix (`mix`,
+/// 0..1 from the centre line), in proportion to the stem's level: each
+/// band as `(from, to)`, stacked in `order`. `None` while the stems are
+/// silent there (not separated yet), so the bands show instead.
+pub fn stem_stack(
+    mix: f32,
+    levels: [f32; STEMS],
+    order: [usize; STEMS],
+) -> Option<[(f32, f32); STEMS]> {
+    let sum: f32 = levels.iter().sum();
+    if sum <= 1e-4 || mix <= 0.0 {
+        return None;
+    }
+    let scale = mix.min(1.0) / sum;
+    let mut bands = [(0.0, 0.0); STEMS];
+    let mut at = 0.0;
+    for stem in order {
+        let to = at + levels[stem] * scale;
+        bands[stem] = (at, to);
+        at = to;
+    }
+    Some(bands)
+}
+
+/// A waveform as tall as the mix, split into the stems' colours; where the
+/// stems are silent it draws `fallback` (the three bands).
+pub fn paint_stems(
+    painter: &egui::Painter,
+    rect: Rect,
+    (mix, stems): (&Peaks, &StemWave),
+    (from_s, to_s): (f64, f64),
+    position_s: f64,
+    fallback: &WaveStyle,
+) {
+    let mid = rect.center().y;
+    let half = rect.height() * 0.48;
+    let ppp = painter.ctx().pixels_per_point();
+    for (x, t0, t1) in columns(rect, (from_s, to_s), ppp) {
+        let played = |c: Color32| {
+            if t0 < position_s {
+                c.gamma_multiply(PLAYED_DIM)
+            } else {
+                c
+            }
+        };
+        let levels = std::array::from_fn(|s| stems.peaks[s].amplitude(t0, t1));
+        if let Some(bands) = stem_stack(mix.amplitude(t0, t1), levels, stems.order) {
+            for (stem, (from, to)) in bands.into_iter().enumerate() {
+                if to - from < 0.002 {
+                    continue;
+                }
+                let stroke = Stroke::new(1.0, played(stems.colours[stem]));
+                painter.line_segment(
+                    [pos2(x, mid - to * half), pos2(x, mid - from * half)],
+                    stroke,
+                );
+                painter.line_segment(
+                    [pos2(x, mid + from * half), pos2(x, mid + to * half)],
+                    stroke,
+                );
+            }
+        } else {
+            for (top, bottom, c) in column(mix, fallback, t0, t1) {
+                painter.line_segment(
+                    [pos2(x, mid - top * half), pos2(x, mid - bottom * half)],
+                    Stroke::new(1.0, played(c)),
+                );
+            }
+        }
     }
 }
 
@@ -483,19 +787,6 @@ pub fn marker(painter: &egui::Painter, rect: Rect, x: f32, color: Color32, width
     }
 }
 
-pub fn cue_mark(painter: &egui::Painter, rect: Rect, window: (f64, f64), t_s: f64, color: Color32) {
-    let x = x_of(rect, window, t_s);
-    if x < rect.left() || x > rect.right() {
-        return;
-    }
-    marker(painter, rect, x, color, 1.0);
-    painter.rect_filled(
-        Rect::from_min_size(pos2(x, rect.top()), egui::vec2(5.0, 5.0)),
-        0.0,
-        color,
-    );
-}
-
 pub fn loop_region(
     painter: &egui::Painter,
     rect: Rect,
@@ -513,7 +804,7 @@ pub fn loop_region(
     }
 }
 
-const LOOP_IN: Color32 = Color32::from_rgb(90, 220, 120);
+const LOOP_IN: Color32 = crate::toolkit::LOOP;
 
 /// Where IN marked a loop that still waits for its OUT.
 pub fn pending_loop_in(start_s: Option<f64>, end_s: Option<f64>) -> Option<f64> {
@@ -544,28 +835,144 @@ pub fn loop_span(rect: Rect, window: (f64, f64), (start_s, end_s): (f64, f64)) -
     (x1 > x0).then(|| Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom())))
 }
 
-pub fn hotcue(
+/// The tag of a hotcue at the top of its line; a memory cue's is smaller
+/// and carries no number.
+pub const TAG: f32 = 11.0;
+const MEMORY_TAG: f32 = 7.0;
+/// How tall a loop cue's band runs along the top.
+const LOOP_BAND: f32 = 3.0;
+/// The space between a tag and the cue's name after it.
+pub const NAME_GAP: f32 = 3.0;
+
+/// A cue point as its mark draws it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CueAt {
+    pub start_s: f64,
+    /// A loop's length; 0 for the other types.
+    pub len_s: f64,
+    pub kind: fades_engine::CueKind,
+    /// The hotcue pad (from 0); `None` for a memory cue.
+    pub pad: Option<usize>,
+}
+
+/// Where the tag of a cue whose line is at `x` is drawn, and clicked.
+pub fn tag_rect(rect: Rect, x: f32, pad: bool) -> Rect {
+    let size = if pad { TAG } else { MEMORY_TAG };
+    Rect::from_min_size(pos2(x, rect.top()), egui::vec2(size, size))
+}
+
+/// Draws a cue point's mark in `colour`: its line, and at the top a tag in
+/// the shape of its type (`cue_look::shape`), with its pad's number; a loop
+/// also lays a band over its length. The tag's place, when it shows.
+pub fn cue_point(
     painter: &egui::Painter,
     rect: Rect,
     window: (f64, f64),
-    t_s: f64,
-    number: usize,
-    color: Color32,
-) {
-    let x = x_of(rect, window, t_s);
-    if x < rect.left() || x > rect.right() {
-        return;
+    cue: CueAt,
+    colour: Color32,
+) -> Option<Rect> {
+    let shape = crate::cue_look::shape(cue.kind);
+    if shape == crate::cue_look::Shape::Loop
+        && cue.len_s > 0.0
+        && let Some(span) = loop_span(rect, window, (cue.start_s, cue.start_s + cue.len_s))
+    {
+        painter.rect_filled(span, 0.0, colour.gamma_multiply(LOOP_FILL));
+        let band = Rect::from_min_max(span.min, pos2(span.right(), span.top() + LOOP_BAND));
+        painter.rect_filled(band, 0.0, colour);
     }
-    marker(painter, rect, x, color, 1.5);
-    let tag = Rect::from_min_size(pos2(x, rect.top()), egui::vec2(11.0, 11.0));
-    painter.rect_filled(tag, 0.0, color);
-    painter.text(
-        tag.center(),
-        egui::Align2::CENTER_CENTER,
-        number.to_string(),
-        egui::FontId::monospace(9.0),
-        Color32::BLACK,
+    let x = x_of(rect, window, cue.start_s);
+    if x < rect.left() || x > rect.right() {
+        return None;
+    }
+    marker(
+        painter,
+        rect,
+        x,
+        colour,
+        if cue.pad.is_some() { 1.5 } else { 1.0 },
     );
+    let tag = tag_rect(rect, x, cue.pad.is_some());
+    paint_tag(painter, tag, (cue.kind, cue.pad), colour);
+    Some(tag)
+}
+
+/// Paints a cue's tag in `tag`: the shape of its type (`cue_look::shape`)
+/// in `colour`, with the number of its pad when it has one.
+pub fn paint_tag(
+    painter: &egui::Painter,
+    tag: Rect,
+    (kind, pad): (fades_engine::CueKind, Option<usize>),
+    colour: Color32,
+) {
+    use crate::cue_look::Shape;
+    let (l, t, r, b) = (tag.left(), tag.top(), tag.right(), tag.bottom());
+    // Where the number sits inside the shape, as fractions of the tag.
+    let (points, number_at) = match crate::cue_look::shape(kind) {
+        Shape::Flag | Shape::Loop | Shape::Grid => (None, (0.5, 0.5)),
+        Shape::Load => (
+            Some(vec![pos2(l, t), pos2(r, tag.center().y), pos2(l, b)]),
+            (0.35, 0.5),
+        ),
+        Shape::FadeIn => (Some(vec![pos2(l, b), pos2(r, t), pos2(r, b)]), (0.68, 0.68)),
+        Shape::FadeOut => (Some(vec![pos2(l, t), pos2(r, b), pos2(l, b)]), (0.32, 0.68)),
+        Shape::Drop => (
+            Some(vec![pos2(l, t), pos2(r, t), pos2(tag.center().x, b)]),
+            (0.5, 0.32),
+        ),
+        Shape::Break => {
+            let middle = tag.center();
+            let diamond = vec![
+                pos2(middle.x, t),
+                pos2(r, middle.y),
+                pos2(middle.x, b),
+                pos2(l, middle.y),
+            ];
+            (Some(diamond), (0.5, 0.5))
+        }
+    };
+    let size = if points.is_some() { 7.5 } else { 9.0 };
+    match points {
+        Some(points) => {
+            painter.add(egui::Shape::convex_polygon(points, colour, Stroke::NONE));
+        }
+        None => {
+            painter.rect_filled(tag, 0.0, colour);
+        }
+    }
+    if let Some(pad) = pad {
+        let at = pos2(
+            l + number_at.0 * tag.width(),
+            t + number_at.1 * tag.height(),
+        );
+        painter.text(
+            at,
+            egui::Align2::CENTER_CENTER,
+            (pad + 1).to_string(),
+            egui::FontId::monospace(size),
+            Color32::BLACK,
+        );
+    }
+}
+
+/// How strongly a loop cue's band tints the waveform under it.
+const LOOP_FILL: f32 = 0.14;
+
+/// Writes a cue's name after its tag, cut to `room` (nothing when not even
+/// a letter fits).
+pub fn cue_name(painter: &egui::Painter, tag: Rect, name: &str, room: f32, colour: Color32) {
+    let font = egui::FontId::proportional(10.5);
+    let fits = |text: &str| {
+        painter
+            .layout_no_wrap(text.to_owned(), font.clone(), colour)
+            .size()
+            .x
+            <= room
+    };
+    let shown = crate::cue_look::crop(name, fits);
+    if !shown.is_empty() {
+        let at = pos2(tag.right() + NAME_GAP, tag.top());
+        painter.text(at, egui::Align2::LEFT_TOP, shown, font, colour);
+    }
 }
 
 #[cfg(test)]
@@ -581,6 +988,57 @@ mod tests {
             "the loop shows"
         );
         assert_eq!(pending_loop_in(None, None), None);
+    }
+
+    #[test]
+    fn a_hotcue_s_tag_is_bigger_than_a_memory_cue_s_and_starts_at_its_line() {
+        let rect = Rect::from_min_max(pos2(0.0, 20.0), pos2(100.0, 60.0));
+        let hotcue = tag_rect(rect, 30.0, true);
+        assert_eq!((hotcue.left(), hotcue.top()), (30.0, 20.0));
+        assert_eq!(hotcue.width(), TAG);
+        assert!(tag_rect(rect, 30.0, false).width() < TAG);
+    }
+
+    #[test]
+    fn a_cue_point_shows_only_inside_the_window_but_a_loop_s_band_reaches_in() {
+        use fades_engine::CueKind;
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 10.0));
+        let cue = |start_s, kind| CueAt {
+            start_s,
+            len_s: 4.0,
+            kind,
+            pad: Some(0),
+        };
+        let ctx = egui::Context::default();
+        let mut tags = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter_at(rect);
+            let white = Color32::WHITE;
+            tags.push(cue_point(
+                &painter,
+                rect,
+                (0.0, 10.0),
+                cue(2.0, CueKind::Load),
+                white,
+            ));
+            tags.push(cue_point(
+                &painter,
+                rect,
+                (5.0, 15.0),
+                cue(2.0, CueKind::Loop),
+                white,
+            ));
+        });
+        output.textures_delta.clear();
+        assert_eq!(tags[0].map(|t| t.left()), Some(20.0));
+        assert_eq!(tags[1], None, "its line is left of the window");
+        let band = output.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Rect(r) => {
+                r.rect.left().abs() < 1e-3 && (r.rect.right() - 10.0).abs() < 1e-3
+            }
+            _ => false,
+        });
+        assert!(band, "the loop's band from the window's edge to its end");
     }
 
     #[test]
@@ -616,9 +1074,9 @@ mod tests {
             .collect();
         let peaks = Peaks::compute(&Track::from_stereo(rate as u32, samples));
         let o = peaks.overview(10);
-        assert_eq!(o.len(), 10 * backspn_library::overview::STRIDE);
+        assert_eq!(o.len(), 10 * fades_library::overview::STRIDE);
         assert_eq!(o[0], 0, "silent start");
-        let end = backspn_library::overview::STRIDE * 8;
+        let end = fades_library::overview::STRIDE * 8;
         assert!(o[end] > 150, "loud end: {}", o[end]);
         assert!(o[end + 1] > o[end + 3], "low band over high");
         assert!(
@@ -696,6 +1154,9 @@ mod tests {
         assert_eq!(spectral_color(t.wave, [0.0, 0.0, 1.0]), t.wave[2]);
         let half = spectral_color(t.wave, [0.5, 0.5, 0.0]);
         assert!(diff(half, t.wave[0].lerp_to_gamma(t.wave[1], 0.5)) <= 40);
+        let top = vivid(half).to_array()[..3].iter().copied().max();
+        assert_eq!(top, Some(255), "the spectrum's hue at full brightness");
+        assert_eq!(vivid(Color32::BLACK), Color32::BLACK);
     }
 
     #[test]
@@ -729,5 +1190,178 @@ mod tests {
         assert_eq!(peaks.range(0.0, 3.0), (-0.3, 0.4));
         assert_eq!(peaks.range(5.0, 6.0), (0.0, 0.0));
         assert_eq!(peaks.range(-2.0, -1.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn stems_split_the_height_of_the_mix_in_their_order() {
+        let order = [0, 1, 2, 3];
+        let bands = stem_stack(0.8, [0.4, 0.2, 0.2, 0.0], order).unwrap();
+        let close =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6;
+        assert!(close(bands[0], (0.0, 0.4)), "{bands:?}");
+        assert!(close(bands[1], (0.4, 0.6)), "{bands:?}");
+        assert!(close(bands[2], (0.6, 0.8)), "{bands:?}");
+        assert!(close(bands[3], (0.8, 0.8)), "a silent stem takes no room");
+        let reversed = stem_stack(0.8, [0.4, 0.2, 0.2, 0.0], [3, 2, 1, 0]).unwrap();
+        assert!(
+            close(reversed[0], (0.4, 0.8)),
+            "the first stem in order sits outside"
+        );
+        assert!(close(reversed[2], (0.0, 0.2)), "{reversed:?}");
+        let loud = stem_stack(1.7, [1.0; 4], order).unwrap();
+        assert!((loud[3].1 - 1.0).abs() < 1e-6, "never over the edge");
+        assert_eq!(stem_stack(0.5, [0.0; 4], order), None, "not separated yet");
+        assert_eq!(stem_stack(0.0, [0.3; 4], order), None, "silence");
+    }
+
+    #[test]
+    fn the_stems_mode_shows_the_bands_without_stems() {
+        let style = |mode| WaveStyle {
+            mode,
+            colors: [Color32::RED, Color32::GREEN, Color32::BLUE],
+            direct: false,
+        };
+        let levels = [0.6, 0.3, 0.1];
+        assert_eq!(
+            layers(&style(WaveMode::Stems), levels, levels, (-0.6, 0.6)),
+            layers(&style(WaveMode::ThreeBand), levels, levels, (-0.6, 0.6))
+        );
+        assert!(WaveMode::ALL.contains(&WaveMode::Stems));
+    }
+
+    #[test]
+    fn an_outline_filled_part_by_part_equals_the_whole() {
+        let mut samples = vec![0.0; FRAMES_PER_BIN * 2 * 3];
+        samples[0] = 0.8;
+        samples[FRAMES_PER_BIN * 2 * 2 + 1] = -0.6;
+        let whole = Peaks::compute(&Track::from_stereo(256, samples.clone()));
+        let mut parts = Peaks::silent(FRAMES_PER_BIN * 3, 256);
+        assert_eq!(parts.range(0.0, 3.0), (0.0, 0.0), "nothing yet");
+        let half = FRAMES_PER_BIN * 2;
+        parts.fill(FRAMES_PER_BIN * 2, &samples[2 * half..]);
+        parts.fill(0, &samples[..2 * half]);
+        assert_eq!(parts.bins, whole.bins);
+        assert_eq!(parts.range(0.0, 3.0), (-0.3, 0.4));
+    }
+
+    #[test]
+    fn scrolling_columns_keep_their_stretch_and_move_by_whole_pixels() {
+        let rect = Rect::from_min_size(pos2(10.25, 0.0), egui::vec2(800.0, 80.0));
+        let span = 8.0;
+        let window = |p: f64| (p - span * 0.35, p + span * 0.65);
+        let step = span / 800.0;
+        let mut seen = std::collections::HashMap::new();
+        // A playhead moving a fraction of a column per frame.
+        for frame in 0..200 {
+            let p = 30.0 + f64::from(frame) * 0.0037;
+            let w = window(p);
+            let cols: Vec<_> = columns(rect, w, 2.0).collect();
+            assert_eq!(cols[0].0, rect.left(), "the first column at the left edge");
+            assert!(
+                cols.iter()
+                    .all(|c| c.0 >= rect.left() && c.0 < rect.right())
+            );
+            assert!(cols.len() >= 800 && cols.len() <= 801, "{}", cols.len());
+            for &(x, t0, t1) in &cols[1..] {
+                // On the track's own grid of columns, a column wide.
+                let k = (t0 / step).round();
+                assert!((t0 - k * step).abs() < 1e-9 && (t1 - t0 - step).abs() < 1e-12);
+                // Within half a screen pixel of where its stretch starts,
+                // on whole screen pixels from one frame to the next.
+                assert!((x - x_of(rect, w, t0)).abs() <= 0.25 + 1e-3, "{x} {t0}");
+                let shifted = x - rect.left();
+                if let Some(before) = seen.insert(k as i64, shifted) {
+                    let moved = (before - shifted) * 2.0;
+                    assert!((moved - moved.round()).abs() < 1e-3, "{moved}");
+                }
+            }
+        }
+        // No window, no columns.
+        assert_eq!(columns(rect, (5.0, 5.0), 2.0).count(), 0);
+    }
+
+    /// One bin: a click of 0.8 in its first frame, silence after.
+    fn a_click_in_a_bin() -> Track {
+        let mut samples = vec![0.0; FRAMES_PER_BIN * 2];
+        samples[0] = 0.8;
+        samples[1] = 0.8;
+        Track::from_stereo(256, samples)
+    }
+
+    #[test]
+    fn the_samples_give_a_columns_outline() {
+        let audio = a_click_in_a_bin();
+        assert_eq!(sample_range(&audio, 0.0, 0.1), Some((0.0, 0.8)));
+        assert_eq!(sample_range(&audio, 0.5, 0.6), Some((0.0, 0.0)), "silence");
+        assert_eq!(sample_range(&audio, -0.2, 0.002), Some((0.0, 0.8)));
+        assert_eq!(sample_range(&audio, 1.5, 2.0), None, "after the end");
+        assert_eq!(sample_range(&audio, -1.0, -0.5), None, "before the start");
+    }
+
+    #[test]
+    fn zoomed_in_past_a_bin_the_samples_shape_the_column() {
+        let audio = a_click_in_a_bin();
+        let peaks = Peaks::compute(&audio);
+        let style = |mode| WaveStyle {
+            mode,
+            colors: [Color32::RED, Color32::GREEN, Color32::BLUE],
+            direct: false,
+        };
+        for mode in WaveMode::ALL {
+            let style = style(mode);
+            // A column as long as the bin: the bins alone.
+            assert_eq!(
+                fine_column((&peaks, &audio), &style, 0.0, 1.0),
+                column(&peaks, &style, 0.0, 1.0),
+                "{mode:?}"
+            );
+            // A tenth of the bin: the click, then the silence after it.
+            let click = fine_column((&peaks, &audio), &style, 0.0, 0.1);
+            assert!(!click.is_empty(), "{mode:?}");
+            let after = fine_column((&peaks, &audio), &style, 0.5, 0.6);
+            assert!(
+                after
+                    .iter()
+                    .all(|&(top, bottom, _)| top == 0.0 && bottom == 0.0)
+                    || after.is_empty(),
+                "{mode:?}: {after:?}"
+            );
+            assert!(
+                !column(&peaks, &style, 0.5, 0.6).is_empty(),
+                "the bin alone draws the click there"
+            );
+        }
+    }
+
+    #[test]
+    fn refining_keeps_the_bands_within_the_bins() {
+        let layers = vec![(0.6, -0.6, Color32::RED), (0.3, -0.3, Color32::GREEN)];
+        let half = refined(
+            layers.clone(),
+            WaveMode::ThreeBand,
+            (-0.8, 0.8),
+            (-0.4, 0.2),
+        );
+        assert_eq!(
+            half,
+            vec![(0.3, -0.3, Color32::RED), (0.15, -0.15, Color32::GREEN)]
+        );
+        assert_eq!(
+            refined(layers.clone(), WaveMode::ThreeBand, (0.0, 0.0), (0.0, 0.5)),
+            layers,
+            "silent bins: as they are"
+        );
+        let outline = refined(
+            vec![(0.8, -0.8, Color32::RED)],
+            WaveMode::Mono,
+            (-0.8, 0.8),
+            (-0.1, 0.3),
+        );
+        assert_eq!(outline, vec![(0.3, -0.1, Color32::RED)]);
+        assert_eq!(
+            refined(outline, WaveMode::Spectrum, (-0.8, 0.8), (0.0, 0.0)),
+            Vec::new(),
+            "silence: nothing"
+        );
     }
 }

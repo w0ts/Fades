@@ -1,5 +1,5 @@
-use backspn_engine::EngineState;
 use eframe::egui::{Context, ViewportCommand};
+use fades_engine::EngineState;
 
 use crate::App;
 use crate::i18n::tr;
@@ -105,7 +105,7 @@ fn reset_text() -> String {
         }
         text.push_str("\n\n");
     }
-    text.push_str(tr("Backspn closes and starts again as on first launch."));
+    text.push_str(tr("Fades closes and starts again as on first launch."));
     text
 }
 

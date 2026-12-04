@@ -1,4 +1,4 @@
-use backspn_engine::{DECKS, FX_UNITS};
+use fades_engine::{DECKS, FX_UNITS};
 
 use crate::App;
 use crate::layouts::{DeckSetup, ScreenLayout};
@@ -30,9 +30,7 @@ impl App {
             return;
         };
         saved.layout.apply_to(&mut self.settings);
-        for (deck, &size) in self.decks.iter_mut().zip(&self.settings.deck_sizes) {
-            deck.set_size(size);
-        }
+        self.restore_deck_layouts();
         let mut out = Vec::new();
         for u in 0..FX_UNITS {
             self.fx.set_kit(u, &saved.layout.fx_kits[u], &mut out);

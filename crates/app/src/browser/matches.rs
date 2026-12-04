@@ -1,0 +1,258 @@
+//! The track list as the matches of a deck's track ("Next"): the bar over
+//! the list, the match columns, loads from the list (the only loads the
+//! AUTO modes act on), and the measures matching reads, taken in the
+//! background.
+
+use std::path::PathBuf;
+
+use eframe::egui::Ui;
+
+use super::{Browser, BrowserAction};
+use crate::columns::BrowserColumn;
+use crate::matching::{DeckFacts, cells};
+use crate::measure_queue::Job;
+
+/// The match columns, in the order they are put first in the list.
+const MATCH_COLUMNS: [BrowserColumn; 3] = [
+    BrowserColumn::Score,
+    BrowserColumn::BpmMatch,
+    BrowserColumn::KeyMatch,
+];
+
+/// False for the match columns: they always lead the list while matching,
+/// so the User cannot move them.
+pub(super) fn movable(column: BrowserColumn) -> bool {
+    !MATCH_COLUMNS.contains(&column)
+}
+
+impl Browser {
+    /// Whether the list shows the matches.
+    pub fn matching(&self) -> bool {
+        self.suggestions.open
+    }
+
+    /// Shows the matches, as at start: Next is the pane's first and default
+    /// entry.
+    pub fn open_matching(&mut self) {
+        if !self.matching() {
+            self.toggle_matching();
+        }
+    }
+
+    /// Shows the matches, best first, or the source again.
+    pub(crate) fn toggle_matching(&mut self) {
+        self.suggestions.open = !self.suggestions.open;
+        self.sort.clear();
+        self.recompute();
+    }
+
+    /// Whether the list is to go back to its top (tests).
+    #[cfg(test)]
+    pub(crate) fn scroll_to_top_asked(&mut self) -> bool {
+        std::mem::take(&mut self.scroll_to_top)
+    }
+
+    pub fn set_decks(&mut self, decks: [DeckFacts; 4], deck_count: usize) {
+        self.suggestions.matching.set_decks(decks, deck_count);
+    }
+
+    /// Ranks again when anything it reads changed, and lists the result.
+    pub(crate) fn update_matches(&mut self) {
+        if !self.matching() {
+            return;
+        }
+        let searching = !self.search.trim().is_empty();
+        let Ok(lib) = &mut self.lib else { return };
+        let before = self.suggestions.matching.shown_source();
+        if self
+            .suggestions
+            .matching
+            .update(lib, &self.rows, &self.sounds, searching)
+        {
+            self.recompute();
+            // Back to the top for a new track to follow, not for a tempo
+            // nudge or a new analysis, so scrolling down is never undone.
+            if self.suggestions.matching.shown_source() != before {
+                self.scroll_to_top = true;
+            }
+        }
+    }
+
+    /// The tracks that follow `track` (playing at `tempo`) best, ranked
+    /// with the cards, for Auto DJ.
+    pub(crate) fn ranking_after(&mut self, track: i64, tempo: Option<f64>) -> Vec<i64> {
+        let Ok(lib) = &mut self.lib else {
+            return Vec::new();
+        };
+        self.suggestions
+            .matching
+            .ranking_after(lib, &self.rows, &self.sounds, (track, tempo))
+    }
+
+    /// The bar over the matched list.
+    pub(super) fn matches_bar(&mut self, ui: &mut Ui) {
+        self.suggestions
+            .matching
+            .bar(ui, &self.rows, &self.index, &mut self.auto_button);
+    }
+
+    /// The columns to show: the match columns first while matching, and
+    /// never otherwise.
+    pub(crate) fn shown_columns(&self, columns: Vec<BrowserColumn>) -> Vec<BrowserColumn> {
+        let rest = columns.into_iter().filter(|c| !MATCH_COLUMNS.contains(c));
+        if !self.matching() {
+            return rest.collect();
+        }
+        let mut rest: Vec<BrowserColumn> = rest.collect();
+        let at = usize::from(rest.first() == Some(&BrowserColumn::Number));
+        rest.splice(at..at, MATCH_COLUMNS);
+        rest
+    }
+
+    /// A match column's cell, when `column` is one.
+    pub(super) fn match_cell(&self, ui: &mut Ui, column: BrowserColumn, id: i64) -> bool {
+        if !MATCH_COLUMNS.contains(&column) {
+            return false;
+        }
+        let Some(shown) = self.suggestions.matching.shown() else {
+            return true;
+        };
+        let (Some(cell), Some(row)) = (shown.cells.get(&id), self.row(id)) else {
+            return true;
+        };
+        let source = shown.source;
+        let mono = |text: String, colour| {
+            eframe::egui::RichText::new(text)
+                .monospace()
+                .size(12.0)
+                .color(colour)
+        };
+        let t = crate::theme::get(ui.ctx());
+        let text = match column {
+            BrowserColumn::Score => mono(cells::score_text(cell), t.text),
+            BrowserColumn::BpmMatch => {
+                let scored = source.and_then(|s| s.1).is_some() && row.bpm.is_some();
+                mono(
+                    cells::tempo_text(row.bpm, cell, source.and_then(|s| s.1)),
+                    cells::tempo_colour(cell, scored),
+                )
+            }
+            _ => {
+                let scored = source.and_then(|s| s.2).is_some() && row.musical_key.is_some();
+                mono(
+                    cells::key_text(
+                        row.musical_key,
+                        cell,
+                        source.and_then(|s| s.2),
+                        self.keys.notation,
+                    ),
+                    cells::key_colour(scored.then_some(cell.key_score)),
+                )
+            }
+        };
+        ui.label(text);
+        true
+    }
+
+    /// While the list shows the matches, its loads are loads from the
+    /// matches: the AUTO mode and Key-T's shift apply to them.
+    pub(crate) fn mark_match_loads(&self, actions: &mut [BrowserAction]) {
+        if !self.matching() {
+            return;
+        }
+        for action in actions.iter_mut() {
+            *action = match *action {
+                BrowserAction::Load { deck, track } => BrowserAction::LoadMatch {
+                    deck,
+                    track,
+                    mode: None,
+                },
+                BrowserAction::LoadAs { deck, track, mode } => BrowserAction::LoadMatch {
+                    deck,
+                    track,
+                    mode: Some(mode),
+                },
+                _ => continue,
+            };
+        }
+    }
+
+    /// The key shift Key-T sets for a load of `track` from the matches.
+    pub(crate) fn match_shift(&self, track: i64) -> i32 {
+        self.suggestions.matching.shift_for(track).unwrap_or(0)
+    }
+
+    fn measure_job(&self, id: i64) -> Option<Job> {
+        let row = self.row_or_library(id)?;
+        if self.drive_away(&row.path).is_some() {
+            return None;
+        }
+        let file: PathBuf = fades_library::paths::local_file(&row.path)?;
+        Some((id, file, row.bpm))
+    }
+
+    /// A deck loads `track`: its measures come first when it has none.
+    pub(crate) fn measure_loaded(&mut self, track: i64) {
+        self.start_measures();
+        if self.measures.is_known(track) {
+            return;
+        }
+        let (Some(ctx), Some(job)) = (self.ctx.clone(), self.measure_job(track)) else {
+            return;
+        };
+        self.measures.first(job, &ctx);
+    }
+
+    /// The tracks without measures are measured in the background, once
+    /// the collection is read, and again when tracks are added.
+    fn start_measures(&mut self) {
+        // Until the drives were looked at once, nobody knows which tracks
+        // can be read.
+        if !self.scan.drives.known() {
+            return;
+        }
+        if !self.measures.library_read {
+            let measured = self
+                .lib
+                .as_ref()
+                .map(|lib| lib.measured(crate::matching::SIGNAL).unwrap_or_default());
+            let Ok(measured) = measured else { return };
+            self.measures.knows(measured);
+            self.measures.library_read = true;
+        }
+        let Some(ctx) = self.ctx.clone() else { return };
+        let jobs: Vec<Job> = self
+            .rows
+            .iter()
+            .filter(|r| !self.measures.is_known(r.id))
+            .filter(|r| self.drive_away(&r.path).is_none())
+            .filter_map(|r| {
+                let file = fades_library::paths::local_file(&r.path)?;
+                Some((r.id, file, r.bpm))
+            })
+            .collect();
+        self.measures.later(jobs, &ctx);
+    }
+
+    /// Stores the measures the background took, and asks for the tracks
+    /// still without any.
+    pub(crate) fn collect_measures(&mut self) {
+        if self.scan.drives.known() && self.rows.len() != self.measures_rows {
+            self.measures_rows = self.rows.len();
+            self.start_measures();
+        }
+        for done in self.measures.poll() {
+            match done.result {
+                Ok(measures) => {
+                    log::debug!(
+                        "measures: track {} in {} ms",
+                        done.track,
+                        done.took.as_millis()
+                    );
+                    self.store_measures(done.track, &measures);
+                }
+                Err(e) => log::warn!("measures: track {} not measured: {e}", done.track),
+            }
+        }
+    }
+}

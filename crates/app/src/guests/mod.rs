@@ -1,0 +1,113 @@
+//! Guest drives: any drive mounted that is not one the collection or the
+//! music folders live on shows its music in the browser as a guest
+//! library. It is read where it is, played without joining the collection,
+//! and nothing of it stays once it is unplugged (only the history notes
+//! what was played). The rules, without drawing or threads.
+
+pub mod files;
+pub mod loader;
+#[cfg(test)]
+mod real_key;
+pub mod stems;
+
+use std::collections::BTreeSet;
+
+/// A drive that opens as a guest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// Where it is mounted.
+    pub root: String,
+    /// Its volume name, as the user sees it.
+    pub name: String,
+}
+
+/// The volume name of the drive mounted at `root`: its folder's name, or
+/// the letter (`E:`) for a drive letter.
+pub fn volume_name(root: &str) -> String {
+    let trimmed = root.trim_end_matches(['/', '\\']);
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(trimmed)
+        .to_owned()
+}
+
+/// The drives that open as guests: every drive mounted (`mounted`, the
+/// system's own already left out) but the drives the collection and the
+/// music folders live on (`own`) and those switched "Not a guest drive"
+/// (`not_guest`, by volume name).
+pub fn candidates(
+    mounted: &BTreeSet<String>,
+    own: &BTreeSet<String>,
+    not_guest: &[String],
+) -> Vec<Candidate> {
+    mounted
+        .iter()
+        .filter(|root| !own.contains(*root))
+        .map(|root| Candidate {
+            root: root.clone(),
+            name: volume_name(root),
+        })
+        .filter(|c| !not_guest.contains(&c.name))
+        .collect()
+}
+
+/// `not_guest` with the drive `name` switched to a guest drive (`guest`)
+/// or not.
+pub fn switched(not_guest: &[String], name: &str, guest: bool) -> Vec<String> {
+    let others = not_guest.iter().filter(|n| *n != name).cloned();
+    if guest {
+        others.collect()
+    } else {
+        others.chain(std::iter::once(name.to_owned())).collect()
+    }
+}
+
+/// A guest's track on a deck.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GuestTrack {
+    /// The guest it came from (its stems' scratch folder goes with it).
+    pub guest: u64,
+    /// What the history notes of it.
+    pub play: fades_library::GuestPlay,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn volume_names_come_from_the_mount() {
+        assert_eq!(volume_name("/Volumes/DJ KEY"), "DJ KEY");
+        assert_eq!(volume_name("/media/me/USB/"), "USB");
+        assert_eq!(volume_name("E:\\"), "E:");
+    }
+
+    #[test]
+    fn every_drive_but_the_users_own_and_those_switched_off_is_a_guest() {
+        let mounted = set(&["/Volumes/Music", "/Volumes/KEY", "/Volumes/Backup"]);
+        let own = set(&["/Volumes/Music"]);
+        let not_guest = vec!["Backup".to_owned()];
+        assert_eq!(
+            candidates(&mounted, &own, &not_guest),
+            [Candidate {
+                root: "/Volumes/KEY".into(),
+                name: "KEY".into()
+            }]
+        );
+        assert_eq!(candidates(&mounted, &mounted, &[]), []);
+    }
+
+    #[test]
+    fn the_switch_is_remembered_by_name() {
+        let off = switched(&[], "KEY", false);
+        assert_eq!(off, ["KEY"]);
+        assert_eq!(switched(&off, "KEY", false), ["KEY"], "once");
+        assert_eq!(switched(&off, "KEY", true), Vec::<String>::new());
+    }
+}

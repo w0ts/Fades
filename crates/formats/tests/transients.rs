@@ -1,11 +1,11 @@
 use std::path::Path;
 
-use backspn_formats::transients;
+use fades_formats::transients;
 
 #[test]
-#[ignore = "needs BACKSPN_TRANSIENTS pointing to a Transients directory"]
+#[ignore = "needs FADES_TRANSIENTS pointing to a Transients directory"]
 fn reads_real_transient_cache() {
-    let dir = std::env::var("BACKSPN_TRANSIENTS").expect("BACKSPN_TRANSIENTS not set");
+    let dir = fades_formats::env::var("FADES_TRANSIENTS").expect("FADES_TRANSIENTS not set");
     let mut files = 0;
     let mut onsets = 0;
     visit(Path::new(&dir), &mut |path| {

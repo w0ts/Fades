@@ -1,32 +1,84 @@
 name: release
 
+# Builds the installers and publishes them.
+#   - A pushed tag vX.Y.Z[-suffix] that matches the workspace version builds
+#     them, publishes the release with the models and announces it.
+#   - A manual run (Actions tab) only builds them, as artifacts of the run.
+#
+# macOS and Windows build on the organization's own machines (runner labels
+# self-hosted + macOS / Windows), Linux on a GitHub-hosted runner. Only tag
+# pushes and manual runs start this workflow, and both need write access to
+# the repository, so no pull request ever reaches those machines. Forks build
+# everything on GitHub-hosted runners instead.
+#
+# macOS signing (packaging/macos/sign.sh) uses these secrets when they are set:
+#   MACOS_CERTIFICATE_P12   Developer ID Application certificate and key (.p12, base64)
+#   MACOS_CERTIFICATE_PWD   its password
+#   DEVELOPER_ID_APP        the identity, "Developer ID Application: <name> (<team>)"
+#   NOTARY_APPLE_ID, NOTARY_TEAM_ID, NOTARY_PASSWORD
+#                           the Apple ID, team and app-specific password that notarize
+# Without the first three the app is signed ad hoc; without the last three it
+# is signed but not notarized.
+
 on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PACKAGER_VERSION: 0.11.8
+  CREATE_DMG_VERSION: 1.3.0
+  CREATE_DMG_SHA256: c50d2bc97c3d6292642bac55f530d247eaf4bf65ee605f26b4caf339383e381c
 
 jobs:
   version:
     runs-on: ubuntu-latest
     outputs:
+      version: ${{ steps.tag.outputs.version }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
+      release: ${{ steps.tag.outputs.release }}
+      product: ${{ steps.tag.outputs.product }}
     steps:
       - uses: actions/checkout@v5
       - id: tag
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          version="${tag%%-*}"
           workspace=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          if [ "$version" != "$workspace" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match the workspace version $workspace"
+          # The product's name, used for the bundle, the disk image and the
+          # package names, has one source: the packager's settings.
+          product=$(sed -n 's/^product-name = "\(.*\)"/\1/p' crates/app/Cargo.toml)
+          if [ -z "$product" ]; then
+            echo "::error::No product-name in crates/app/Cargo.toml"
             exit 1
           fi
-          if [ "$tag" != "$version" ]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            # A manual run: packages of the workspace version, no release.
+            tag="$workspace"
+            release=false
           else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            tag="${GITHUB_REF_NAME#v}"
+            release=true
+            if [ "${tag%%-*}" != "$workspace" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match the workspace version $workspace"
+              exit 1
+            fi
           fi
+          prerelease=false
+          if [ "$tag" != "${tag%%-*}" ]; then prerelease=true; fi
+          {
+            echo "product=$product"
+            echo "version=$tag"
+            echo "release=$release"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
 
   package:
     needs: version
@@ -34,21 +86,91 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            formats: app
-            platform: apple
+          - platform: apple
             arch: universal
-          - os: windows-latest
+            formats: app
+            runner: [self-hosted, macOS]
+            fork-runner: macos-latest
+          - platform: windows
+            arch: x86_64
             formats: nsis
-            platform: windows
+            runner: [self-hosted, Windows]
+            fork-runner: windows-latest
+          - platform: linux
             arch: x86_64
-          - os: ubuntu-24.04
             formats: deb,appimage
-            platform: linux
-            arch: x86_64
-    runs-on: ${{ matrix.os }}
+            runner: ubuntu-24.04
+            fork-runner: ubuntu-24.04
+    runs-on: ${{ github.repository_owner == 'w0ts' && matrix.runner || matrix.fork-runner }}
+    timeout-minutes: 150
+    env:
+      FADES_VERSION: ${{ needs.version.outputs.version }}
+      PRODUCT: ${{ needs.version.outputs.product }}
+      DEVELOPER_ID: ${{ secrets.MACOS_CERTIFICATE_P12 != '' && secrets.MACOS_CERTIFICATE_PWD != '' && secrets.DEVELOPER_ID_APP != '' }}
     steps:
       - uses: actions/checkout@v5
+
+      # The bash steps need Git's bash, which the Windows machine's runner
+      # service does not have on its PATH.
+      - name: Bash on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH "$env:ProgramFiles\Git\bin"
+
+      # The Mac's runner runs as the Mac's user, with that user's rustup. Its
+      # proxies go first on the PATH, in front of any other cargo (one from a
+      # package manager knows neither the toolchain file nor the Intel target).
+      # The build runs at the lowest priority and on half the cores, since
+      # someone works on that Mac.
+      - name: Rust on the Mac
+        if: runner.os == 'macOS' && runner.environment == 'self-hosted'
+        run: |
+          for dir in "$HOME/.cargo/bin" /opt/homebrew/opt/rustup/bin /usr/local/opt/rustup/bin; do
+            if [ -x "$dir/rustup" ] || [ -x "$dir/rustc" ]; then proxies="$dir"; break; fi
+          done
+          if [ -z "${proxies:-}" ]; then
+            echo "::error::No rustup on this Mac"
+            exit 1
+          fi
+          echo "$proxies" >> "$GITHUB_PATH"
+          echo "CARGO_BUILD_JOBS=$(( $(sysctl -n hw.ncpu) / 2 ))" >> "$GITHUB_ENV"
+
+      # The Windows machine's runner service has no Rust of its own: rustup is
+      # installed once in the runner's tool cache, which stays between runs.
+      - name: Rust on the Windows machine
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TOOL_CACHE 'rust'
+          $env:RUSTUP_HOME = Join-Path $root 'rustup'
+          $env:CARGO_HOME = Join-Path $root 'cargo'
+          $bin = Join-Path $env:CARGO_HOME 'bin'
+          if (-not (Test-Path (Join-Path $bin 'rustup.exe'))) {
+            $url = 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe'
+            $init = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+            Invoke-WebRequest $url -OutFile $init
+            Invoke-WebRequest "$url.sha256" -OutFile "$init.sha256"
+            $expected = ((Get-Content -Raw "$init.sha256").Trim() -split '\s+')[0]
+            if ((Get-FileHash $init -Algorithm SHA256).Hash -ne $expected) { throw 'rustup-init.exe does not match its checksum' }
+            & $init -y --no-modify-path --profile minimal --default-toolchain none
+            if ($LASTEXITCODE -ne 0) { throw "rustup-init failed: $LASTEXITCODE" }
+          }
+          "RUSTUP_HOME=$env:RUSTUP_HOME" >> $env:GITHUB_ENV
+          "CARGO_HOME=$env:CARGO_HOME" >> $env:GITHUB_ENV
+          Add-Content $env:GITHUB_PATH $bin
+
+      # The Fine keylock's bindings are generated with libclang.
+      - name: libclang on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dirs = @("$env:ProgramFiles\LLVM\bin")
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          if ($vs) { $dirs += "$vs\VC\Tools\Llvm\x64\bin" }
+          $dir = $dirs | Where-Object { Test-Path (Join-Path $_ 'libclang.dll') } | Select-Object -First 1
+          if (-not $dir) { throw "No libclang.dll in $($dirs -join ', '): install LLVM or Visual Studio's C++ Clang tools" }
+          "LIBCLANG_PATH=$dir" >> $env:GITHUB_ENV
+
       - name: Linux packages
         if: runner.os == 'Linux'
         run: |
@@ -57,54 +179,178 @@ jobs:
             pkg-config cmake libclang-dev libasound2-dev libudev-dev \
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev \
             libfuse2t64
+
+      # The newest stable, as on GitHub's runners: the Mac's rustup may lag.
+      - name: Toolchain
+        shell: bash
+        run: rustup update stable --no-self-update
+
       - name: Intel target
         if: runner.os == 'macOS'
         run: rustup target add x86_64-apple-darwin
+
+      # Only on GitHub's runners: the cache's cleanup would prune the shared
+      # Cargo home of the organization's machines.
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+
+      # In the runner's tool cache rather than the machine user's ~/.cargo/bin.
       - name: Packager
-        run: cargo install cargo-packager --locked --version 0.11.8
+        shell: bash
+        run: |
+          root="$RUNNER_TOOL_CACHE/cargo-packager-$PACKAGER_VERSION"
+          cargo install cargo-packager --locked --version "$PACKAGER_VERSION" --root "$root"
+          echo "$root/bin" >> "$GITHUB_PATH"
+
       - name: Windows runtime
         if: runner.os == 'Windows'
         shell: bash
         run: packaging/windows/runtime.sh target/runtime
+
       - name: Linux runtime
         if: runner.os == 'Linux'
         run: packaging/linux/onnxruntime.sh target/runtime
+
       - name: Package
         working-directory: crates/app
         shell: bash
-        run: |
-          export BACKSPN_VERSION="${GITHUB_REF_NAME#v}"
-          cargo packager --release --formats ${{ matrix.formats }}
-      - name: Sign and make the disk image
+        run: ${{ runner.os == 'macOS' && 'nice -n 19' || '' }} cargo packager --release --formats ${{ matrix.formats }}
+
+      - name: Universal app
+        if: runner.os == 'macOS'
+        run: nice -n 19 packaging/macos/universal.sh "target/packages/$PRODUCT.app"
+
+      - name: Signing keychain
+        if: runner.os == 'macOS' && env.DEVELOPER_ID == 'true'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+        run: packaging/macos/keychain.sh import >> "$GITHUB_ENV"
+
+      - name: Sign the app
+        if: runner.os == 'macOS'
+        env:
+          DEVELOPER_ID_APP: ${{ env.DEVELOPER_ID == 'true' && secrets.DEVELOPER_ID_APP || '' }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: packaging/macos/sign.sh "target/packages/$PRODUCT.app"
+
+      - name: Disk image
         if: runner.os == 'macOS'
         run: |
-          export BACKSPN_VERSION="${GITHUB_REF_NAME#v}"
-          packaging/macos/universal.sh target/packages/Backspn.app
-          brew install create-dmg
-          codesign --force --deep --sign - target/packages/Backspn.app
-          codesign --verify --deep --strict target/packages/Backspn.app
-          packaging/macos/dmg/make-dmg.sh target/packages/Backspn.app target/packages/Backspn.dmg
+          dir="$RUNNER_TOOL_CACHE/create-dmg-$CREATE_DMG_VERSION"
+          if [ ! -x "$dir/create-dmg" ]; then
+            archive="$RUNNER_TEMP/create-dmg.tar.gz"
+            curl -fsSL -o "$archive" "https://github.com/create-dmg/create-dmg/archive/refs/tags/v$CREATE_DMG_VERSION.tar.gz"
+            echo "$CREATE_DMG_SHA256  $archive" | shasum -a 256 -c -
+            mkdir -p "$dir"
+            tar -xzf "$archive" -C "$dir" --strip-components 1
+          fi
+          CREATE_DMG="$dir/create-dmg" packaging/macos/dmg/make-dmg.sh \
+            "target/packages/$PRODUCT.app" "target/packages/$PRODUCT.dmg"
+
+      - name: Sign the disk image
+        if: runner.os == 'macOS'
+        env:
+          DEVELOPER_ID_APP: ${{ env.DEVELOPER_ID == 'true' && secrets.DEVELOPER_ID_APP || '' }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: packaging/macos/sign.sh "target/packages/$PRODUCT.dmg"
+
+      - name: Remove the signing keychain
+        if: always() && runner.os == 'macOS' && env.DEVELOPER_ID == 'true'
+        run: packaging/macos/keychain.sh remove
+
       - name: Name the packages
         working-directory: target/packages
         shell: bash
         run: |
-          name="Backspn_${GITHUB_REF_NAME#v}_${{ matrix.platform }}_${{ matrix.arch }}"
+          name="${PRODUCT// /-}_${FADES_VERSION}_${{ matrix.platform }}_${{ matrix.arch }}"
           for f in *.dmg *.exe *.deb *.AppImage; do
-            if [ -e "$f" ]; then mv "$f" "$name.${f##*.}"; fi
+            if [ -e "$f" ]; then
+              out="$name.${f##*.}"
+              mv "$f" "$out"
+              if command -v sha256sum >/dev/null; then
+                sha256sum "$out" > "$out.sha256"
+              else
+                shasum -a 256 "$out" > "$out.sha256"
+              fi
+              cat "$out.sha256"
+            fi
           done
+
       - uses: actions/upload-artifact@v4
         with:
-          name: backspn-${{ runner.os }}
+          name: packages-${{ runner.os }}
           path: |
-            target/packages/*.dmg
-            target/packages/*.exe
-            target/packages/*.deb
-            target/packages/*.AppImage
+            target/packages/*.dmg*
+            target/packages/*.exe*
+            target/packages/*.deb*
+            target/packages/*.AppImage*
+          if-no-files-found: error
+
+  # The similarity model, built from its published weights and attached to
+  # every release; the app downloads it from the latest one and checks it
+  # against MODEL_SHA256 in crates/separate/src/embed.rs.
+  similarity-model:
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: Export
+        run: |
+          uv run --python 3.13 --with torch==2.11.0 --with transformers==5.8.0 \
+            --with onnx==1.21.0 --with huggingface_hub \
+            python scripts/export_similarity_model.py "$RUNNER_TEMP/model"
+      - name: Check it matches the app
+        run: |
+          expected=$(sed -n 's/^pub const MODEL_SHA256: &str = "\(.*\)";/\1/p' crates/separate/src/embed.rs)
+          actual=$(shasum -a 256 "$RUNNER_TEMP/model/clap_audio.onnx" | cut -d' ' -f1)
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::clap_audio.onnx hashes to $actual, the app expects $expected"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: similarity-model
+          path: ${{ runner.temp }}/model/clap_audio.onnx
+          if-no-files-found: error
+
+  # The stem separation model: the network of the published htdemucs
+  # export, cut out and rewritten for graphics processors, attached to every
+  # release; the app downloads it from the latest one and checks it against
+  # MODEL_SHA256 in crates/separate/src/model.rs.
+  stem-model:
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: Export
+        run: |
+          uv run --no-project --python 3.12 --with onnx==1.23.2 --with protobuf==7.36.2 \
+            --with onnxruntime==1.24.4 --with numpy==2.5.5 \
+            python scripts/export_stem_model.py "$RUNNER_TEMP/stem-model"
+      - name: Check it matches the app
+        run: |
+          expected=$(sed -n 's/^pub const MODEL_SHA256: &str = "\(.*\)";/\1/p' crates/separate/src/model.rs)
+          actual=$(shasum -a 256 "$RUNNER_TEMP/stem-model/htdemucs_core.onnx" | cut -d' ' -f1)
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::htdemucs_core.onnx hashes to $actual, the app expects $expected"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stem-model
+          path: ${{ runner.temp }}/stem-model/htdemucs_core.onnx
           if-no-files-found: error
 
   release:
-    needs: [version, package]
+    needs: [version, package, similarity-model, stem-model]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -138,6 +384,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          PRODUCT: ${{ needs.version.outputs.product }}
         run: |
           if [ -z "$WEBHOOK" ]; then
             echo "::warning::DISCORD_WEBHOOK_URL is not set, skipping"
@@ -147,8 +394,8 @@ jobs:
           name=$(jq -r '.name // empty' <<<"$release")
           url=$(jq -r '.url' <<<"$release")
           body=$(jq -r '.body // ""' <<<"$release")
-          title="🚀 Backspn ${name:-$GITHUB_REF_NAME}"
+          title="🚀 $PRODUCT ${name:-$GITHUB_REF_NAME}"
           if [ "$PRERELEASE" = "true" ]; then title="$title (pre-release)"; fi
-          jq -n --arg t "$title" --arg u "$url" --arg d "${body:0:4000}" \
-            '{username: "Backspn Releases", embeds: [{title: $t, url: $u, description: $d, color: 5814783}]}' \
+          jq -n --arg t "$title" --arg u "$url" --arg d "${body:0:4000}" --arg n "$PRODUCT Releases" \
+            '{username: $n, embeds: [{title: $t, url: $u, description: $d, color: 5814783}]}' \
           | curl -sSf -H "Content-Type: application/json" -d @- "$WEBHOOK"

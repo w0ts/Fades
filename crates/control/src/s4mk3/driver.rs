@@ -7,6 +7,7 @@ use crate::controller::{Controller, EventSender, ScreenSink, Waker};
 use crate::feedback::{
     DECKS, DeckFeedback, Feedback, HotcueKind, STEMS, SampleFeedback, StemFeedback,
 };
+use crate::kontrol::s4mk2::pad_mode::{DeckPads, DoubleShift, PadMode};
 use crate::{
     Action, Input, InputEvent, Interaction, Mapping, MappingSet, SamplePart, SampleSlotPart,
     StemPart, Trigger, trigger,
@@ -99,7 +100,9 @@ impl Controller for S4Mk3 {
     }
 
     fn tick(&mut self) -> Vec<(Action, Trigger)> {
-        click_due(&mut self.state, std::time::Instant::now())
+        let now = std::time::Instant::now();
+        mk2_pads::hold(&mut self.state, now);
+        click_due(&mut self.state, now)
     }
 
     fn busy(&self) -> bool {
@@ -108,6 +111,14 @@ impl Controller for S4Mk3 {
 
     fn held_stem(&self, deck: usize) -> Option<usize> {
         self.state.active_stem.get(deck).copied().flatten()
+    }
+
+    fn controller_pads(&self, deck: usize) -> Option<crate::pad_modes::ControllerPads> {
+        mk2_pads::shown(&self.state, deck)
+    }
+
+    fn animation(&self) -> Option<std::time::Duration> {
+        mk2_pads::animating(&self.state).then_some(crate::kontrol::s4mk2::pad_mode::PULSE_STEP)
     }
 
     fn held_slot(&self, deck: usize) -> Option<(usize, bool)> {
@@ -130,7 +141,7 @@ impl Controller for S4Mk3 {
         translate(&mut self.state, set, &event)
     }
 
-    fn show(&mut self, feedback: &Feedback) {
+    fn show(&mut self, feedback: &Feedback, set: &MappingSet) {
         self.state.shown = *feedback;
         self.state.stems = feedback.decks.map(|d| d.stems);
         self.state.sample_deck = feedback.decks.map(|d| d.sample_deck);
@@ -138,6 +149,7 @@ impl Controller for S4Mk3 {
         self.state.turntable = feedback.decks.map(|d| d.turntable);
         self.state.tempo_relative = feedback.tempo_fader_relative;
         self.state.mixer_fx_on = std::array::from_fn(|c| feedback.channels[c].mixer_fx_on);
+        self.state.show_stem_levels(feedback);
         self.state.drop_unsupported_modes();
         let rings: [JogRing; 2] = std::array::from_fn(|i| {
             let deck = self.state.layer[i];
@@ -187,6 +199,16 @@ impl Controller for S4Mk3 {
                 &mut leds,
             );
         }
+        if self.state.function_leds {
+            function_leds::show(&self.decoder, &self.state, set, feedback, &mut leds);
+        }
+        mk2_pads::leds(
+            &self.decoder,
+            &self.state,
+            feedback,
+            &mut leds,
+            std::time::Instant::now(),
+        );
         if let Some(bar) = self.layout.touch_strips.first().and_then(|s| s.bar) {
             let levels = self
                 .state
@@ -269,8 +291,7 @@ impl Controller for S4Mk3 {
             Some(Ok(s)) if s.connected() => vec!["Screens: showing the decks.".into()],
             Some(Ok(s)) => s
                 .problem()
-                .map(|p| vec![format!("Screens: {p}.")])
-                .unwrap_or_default(),
+                .map_or_default(|p| vec![format!("Screens: {p}.")]),
             Some(Err(e)) => vec![format!("Screens: {e}.")],
         };
         device.into_iter().chain(screens).collect()
@@ -629,6 +650,29 @@ struct S4State {
     strip: crate::strip::Strip,
     /// A press the strip took, whose release it swallows too.
     strip_took: Option<Input>,
+    /// The remix slot buttons take the stems of a deck that has them.
+    remix_stems: bool,
+    /// The buttons' lights follow what they do now.
+    function_leds: bool,
+    /// The remix slot held on each side, and whether an encoder moved since.
+    remix_stem: [Option<usize>; 2],
+    remix_turned: [bool; 2],
+    /// Each side's SHIFT reaches the mixer channels of its side apart from
+    /// the others, and a button held for a layer lets go of it under SHIFT.
+    side_shift: bool,
+    /// With two decks in use, mixer channels C and D set the stems of the
+    /// decks beside them.
+    stem_knobs: bool,
+    two_decks: bool,
+    stem_pickup: crate::kontrol::s4mk2::StemPickup,
+    /// The S4 MK2's pad modes, picked with a double SHIFT.
+    mk2_pads: bool,
+    pad_mode: [DeckPads; DECKS],
+    double_shift: [DoubleShift; 2],
+    /// When the pads showing hot cues 5–8 started to pulse.
+    pulse_from: std::time::Instant,
+    /// An S4 (MK1, MK2, MK3): the S4 options apply.
+    s4_family: bool,
 }
 
 impl Default for S4State {
@@ -673,6 +717,19 @@ impl Default for S4State {
             has_strip: false,
             strip: crate::strip::Strip::default(),
             strip_took: None,
+            remix_stems: false,
+            function_leds: false,
+            remix_stem: [None; 2],
+            remix_turned: [false; 2],
+            side_shift: false,
+            stem_knobs: false,
+            two_decks: false,
+            stem_pickup: crate::kontrol::s4mk2::StemPickup::default(),
+            mk2_pads: false,
+            pad_mode: [DeckPads::default(); DECKS],
+            double_shift: [DoubleShift::default(); 2],
+            pulse_from: std::time::Instant::now(),
+            s4_family: false,
         }
     }
 }
@@ -689,8 +746,49 @@ impl S4State {
             mx2: layout.mx2_transport,
             shared_shift: layout.shared_shift,
             has_strip: !layout.touch_strips.is_empty(),
+            remix_stems: layout.name == crate::kontrol::s4mk2::NAME,
+            function_leds: layout.name == crate::kontrol::s4mk2::NAME,
+            side_shift: layout.name == crate::kontrol::s4mk2::NAME,
+            stem_knobs: layout.name == crate::kontrol::s4mk2::NAME,
+            mk2_pads: crate::s4_options::has_pickers(layout.name),
+            s4_family: crate::s4_options::is_s4(layout.name),
             ..Self::default()
         }
+    }
+
+    /// Follows the app's deck count and stem levels for the stem knobs.
+    fn show_stem_levels(&mut self, feedback: &Feedback) {
+        let two = self.stem_knobs && feedback.deck_count == 2;
+        if two != self.two_decks {
+            self.stem_pickup.release();
+        }
+        self.two_decks = two;
+        self.stem_pickup.shown(std::array::from_fn(|d| {
+            self.stems[d].map(|_| feedback.stem_levels[d])
+        }));
+    }
+
+    /// A mixer knob that sets a stem level now: the level to set, if the
+    /// knob holds the stem; nothing for a deck without stems.
+    fn stem_knob(&mut self, name: &str, position: f32) -> Option<Vec<(Action, Trigger)>> {
+        if !self.two_decks {
+            return None;
+        }
+        let (deck, stem) = crate::kontrol::s4mk2::stem_knob(name)?;
+        if self.stems[deck].is_none() {
+            return Some(Vec::new());
+        }
+        let current = self.shown.stem_levels[deck][stem];
+        let level = self.stem_pickup.turn(deck, stem, position, current);
+        Some(
+            level
+                .map(|v| {
+                    let part = StemPart::Volume;
+                    (Action::Stem { deck, stem, part }, Trigger::Set(v))
+                })
+                .into_iter()
+                .collect(),
+        )
     }
 
     fn pads_mode(&self, deck: usize) -> PadsMode {
@@ -786,6 +884,30 @@ fn stem_pads(
         return Some(Vec::new());
     }
     let selected = state.active_stem[deck]?;
+    stem_encoders(state, side, selected, control, event)
+}
+
+/// The MOVE encoder sets the level of the stem `selected` of the side's
+/// deck, the LOOP encoder its filter; their pushes set them back.
+fn stem_encoders(
+    state: &S4State,
+    side: usize,
+    selected: usize,
+    control: &str,
+    event: &InputEvent,
+) -> Option<Vec<(Action, Trigger)>> {
+    let deck = state.layer[side];
+    let pressed = event.pressed == Some(true);
+    let stem = |part, trigger| {
+        (
+            Action::Stem {
+                deck,
+                stem: 0,
+                part,
+            },
+            trigger,
+        )
+    };
     if !matches!(
         control,
         "Loop.Turn" | "Loop.Push" | "Move.Turn" | "Move.Push"
@@ -837,13 +959,71 @@ fn z1_mode(state: &mut S4State, name: &str, event: &InputEvent) -> Option<Vec<(A
     })
 }
 
+/// Remix slot buttons that take the stems while the side's deck plays a
+/// track with stems: a tap on slot N mutes or unmutes stem N, SHIFT + slot
+/// N switches its effect, and while slot N is held the MOVE and LOOP
+/// encoders set its level and filter (the tap then mutes nothing).
+fn remix_stems(
+    state: &mut S4State,
+    side: usize,
+    control: &str,
+    event: &InputEvent,
+) -> Option<Vec<(Action, Trigger)>> {
+    let deck = state.layer[side];
+    if !state.remix_stems || state.mk2_mode(deck).mode != PadMode::HotcuesStems {
+        state.remix_stem[side] = None;
+        return None;
+    }
+    if state.stems[deck].is_none() {
+        state.remix_stem[side] = None;
+        return None;
+    }
+    let toggle = |part, n| {
+        let stem = Action::Stem {
+            deck,
+            stem: n,
+            part,
+        };
+        vec![(stem, Trigger::Press)]
+    };
+    let Some(slot) = control.strip_prefix("Remix.") else {
+        let selected = state.remix_stem[side]?;
+        let triggers = stem_encoders(state, side, selected, control, event)?;
+        state.remix_turned[side] = true;
+        return Some(triggers);
+    };
+    let n = slot.parse::<usize>().ok()?.checked_sub(1)?;
+    if n >= STEMS {
+        return None;
+    }
+    if event.pressed == Some(true) {
+        if state.shift[side] {
+            return Some(toggle(StemPart::FxOn, n));
+        }
+        state.remix_stem[side] = Some(n);
+        state.remix_turned[side] = false;
+        return Some(Vec::new());
+    }
+    if state.remix_stem[side] != Some(n) {
+        return Some(Vec::new());
+    }
+    state.remix_stem[side] = None;
+    Some(if state.remix_turned[side] {
+        Vec::new()
+    } else {
+        toggle(StemPart::Mute, n)
+    })
+}
+
 fn side_functions(
     state: &mut S4State,
     side: usize,
     control: &str,
     event: &InputEvent,
 ) -> Option<Vec<(Action, Trigger)>> {
-    mx2_transport(state, side, control, event)
+    mk2_pads::pads(state, side, control, event)
+        .or_else(|| remix_stems(state, side, control, event))
+        .or_else(|| mx2_transport(state, side, control, event))
         .or_else(|| pattern_and_loop_pads(state, side, control, event))
         .or_else(|| stem_pads(state, side, control, event))
         .or_else(|| sample_pads(state, side, control, event))
@@ -1127,7 +1307,8 @@ fn pad_leds(
         _ => {
             for (slot, &kind) in s.hotcues.iter().enumerate() {
                 let pad = n(&format!("Pads.{}", slot + 1));
-                leds.set(d, &pad, hotcue_colour(kind), kind != HotcueKind::Empty);
+                let set = kind != HotcueKind::Empty;
+                leds.set(d, &pad, hotcue_colour(s, slot), set);
             }
         }
     }
@@ -1493,6 +1674,12 @@ fn translate_controls(
     if set.overrides(&event.input) {
         return map_table(state, set, event);
     }
+    if !name.ends_with(".Shift") {
+        mk2_pads::other_press(state, event);
+    }
+    if let Some(triggers) = state.stem_knob(name, event.value) {
+        return triggers;
+    }
     let side = if name.starts_with("Left.") {
         Some(0)
     } else if name.starts_with("Right.") {
@@ -1510,6 +1697,7 @@ fn translate_controls(
                 } else {
                     state.shift[side] = held;
                 }
+                mk2_pads::shift(state, side, held, std::time::Instant::now());
                 return Vec::new();
             }
             "Jog Mode.Grid" => {
@@ -1520,6 +1708,14 @@ fn translate_controls(
                 if event.pressed == Some(true) {
                     state.scratch_on_touch[side] = !state.scratch_on_touch[side];
                 }
+                return Vec::new();
+            }
+            "Jog.Touch"
+                if state.s4_family && !state.shown.s4.jog_touch && event.pressed == Some(true) =>
+            {
+                // Touch switched off: the wheel only bends, as by its edge. A
+                // release still goes out, for a touch made before.
+                state.touched[side] = false;
                 return Vec::new();
             }
             "Jog.Touch" => {
@@ -1549,9 +1745,13 @@ fn translate_controls(
     }
     let shift_held = match side {
         Some(side) => state.shift[side],
-        None => state.shift.contains(&true),
+        None => state.shift.contains(&true) || mk2_pads::recorder_direct(state, name),
     };
     let grid = side.is_some_and(|side| state.grid[side]) && name.ends_with(".Jog.Turn");
+    let by_side = state
+        .side_shift
+        .then(|| crate::kontrol::s4mk2::side_shifted(name, state.shift))
+        .flatten();
     let replaced = if grid {
         Some(Some((
             Action::GridAdjust {
@@ -1559,6 +1759,8 @@ fn translate_controls(
             },
             Interaction::Relative,
         )))
+    } else if by_side.is_some() {
+        by_side
     } else if shift_held {
         match state.modifier_hooks {
             Some(hooks) => (hooks.shifted)(name, &state.source.modifiers),
@@ -1567,6 +1769,10 @@ fn translate_controls(
     } else {
         None
     };
+    if state.side_shift && replaced.is_some() && event.pressed == Some(false) {
+        // Only what the release does to modifiers counts.
+        drop(map_table(state, set, event));
+    }
     let triggers = match replaced {
         None => map_table(state, set, event),
         Some(None) => Vec::new(),
@@ -1768,16 +1974,23 @@ fn apply_layer(
     triggers
 }
 
-fn hotcue_colour(kind: HotcueKind) -> u8 {
-    match kind {
-        HotcueKind::Empty => colour::OFF,
-        HotcueKind::Cue => colour::BLUE,
-        HotcueKind::FadeIn | HotcueKind::FadeOut => colour::ORANGE,
-        HotcueKind::Load => colour::YELLOW,
-        HotcueKind::Grid => colour::WHITE,
-        HotcueKind::Loop => colour::GREEN,
+/// A hotcue pad's light: the colour the app shows the cue in (by its
+/// type), off while the slot is empty.
+fn hotcue_colour(deck: &DeckFeedback, slot: usize) -> u8 {
+    match deck.hotcues.get(slot) {
+        Some(HotcueKind::Empty) | None => colour::OFF,
+        Some(_) => colour::pad(deck.hotcue_colours[slot]),
     }
 }
+
+mod function_leds;
+mod mk2_pads;
+
+#[cfg(test)]
+mod s4mk2_tests;
+
+#[cfg(test)]
+mod s4mk2_stock_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2364,6 +2577,27 @@ mod tests {
         assert_eq!(at("Left.Pad Mode.Stems"), colour::BLUE + colour::BRIGHT);
         assert_eq!(at("Left.Pad Mode.Hotcues"), colour::BLUE);
         assert_eq!(at("Right.Pad Mode.Stems"), 0);
+    }
+
+    #[test]
+    fn hotcue_pads_light_in_the_colour_the_app_gives_their_type() {
+        let d = Decoder::default();
+        let st = S4State::default();
+        let mut f = Feedback::default();
+        f.decks[0].hotcues[0] = HotcueKind::Cue;
+        f.decks[0].hotcue_colours[0] = [0x2F, 0x7B, 0xFF];
+        f.decks[0].hotcues[2] = HotcueKind::FadeOut;
+        f.decks[0].hotcue_colours[2] = [0xC0, 0x70, 0xFF];
+        f.decks[0].hotcues[7] = HotcueKind::Grid;
+        f.decks[0].hotcue_colours[7] = [0xA3, 0xA3, 0xA9];
+        // A colour left behind by an emptied slot does not light it.
+        f.decks[0].hotcue_colours[1] = [255, 0, 0];
+        let leds = leds(&d, &st, &f);
+        let at = |name: &str| leds.0[d.led(name).unwrap()];
+        assert_eq!(at("Left.Pads.1"), colour::BLUE + colour::BRIGHT);
+        assert_eq!(at("Left.Pads.2"), colour::OFF);
+        assert_eq!(at("Left.Pads.3"), colour::PURPLE + colour::BRIGHT);
+        assert_eq!(at("Left.Pads.8"), colour::WHITE + colour::BRIGHT);
     }
 
     fn sample_deck(st: &mut S4State, deck: usize) -> SampleFeedback {

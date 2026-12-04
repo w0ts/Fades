@@ -1,6 +1,6 @@
 # Puts the WinUSB driver that ships with Windows on a controller's screen
-# interface and registers the interface for raw USB access, so Backspn can
-# draw on the screens. Runs elevated; Backspn sets $HardwareId before this
+# interface and registers the interface for raw USB access, so Fades can
+# draw on the screens. Runs elevated; Fades sets $HardwareId before this
 # script, for example 'USB\VID_17CC&PID_1720&MI_04'.
 #
 # Exit codes: 0 done, 3 no such interface plugged in, 4 the driver could not
@@ -15,7 +15,7 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
-public static class BackspnScreenDriver
+public static class FadesScreenDriver
 {
     const int DI_ENUMSINGLEINF = 0x00010000;
     const int DI_FLAGSEX_ALLOWEXCLUDEDDRVS = 0x00000800;
@@ -154,7 +154,7 @@ foreach ($device in $devices) {
     $id = $device.InstanceId
     $service = (Get-PnpDeviceProperty -InstanceId $id -KeyName 'DEVPKEY_Device_Service').Data
     if ($service -ne 'WINUSB') {
-        $why = [BackspnScreenDriver]::Install($id, $inf)
+        $why = [FadesScreenDriver]::Install($id, $inf)
         if ($why) {
             Write-Host "${id}: $why"
             exit 4

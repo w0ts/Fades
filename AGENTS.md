@@ -1,9 +1,8 @@
 # Agent instructions
 
-Backspn: DJ app in Rust (egui/eframe), macOS · Windows · Linux,
+Fades: DJ app in Rust (egui/eframe), macOS · Windows · Linux,
 GPL-3.0-or-later. Workspace in `crates/*` (crate table in
-`CONTRIBUTING.md`). Also: `insights/` (Cloudflare Worker, TypeScript) and
-`site/` (website in Astro).
+`CONTRIBUTING.md`). Also: `site/` (website in Astro).
 
 Crates missing from the `CONTRIBUTING.md` table: `sampler` (sample decks),
 `encode` (writes `.bstem` in Opus), `separate` (stem separation with an
@@ -16,6 +15,10 @@ ONNX model, downloaded with permission and verified by SHA-256) and `link`
   Commands go through `rtrb`, freed data goes back through the garbage
   channel, state uses atomics/triple buffer.
 - DSP/analysis refactors: check bit for bit against the previous output.
+- Each channel's deck or sample deck and stem controls render on a worker
+  thread of their own (`crates/engine/src/channel_workers.rs`): that
+  rendering touches only its own channel; anything that needs several
+  channels runs after, on the audio thread.
 
 ## Way of working
 
@@ -42,11 +45,8 @@ ONNX model, downloaded with permission and verified by SHA-256) and `link`
 - Controller profiles live in `crates/control/profiles/<manufacturer>/`.
 - `unsafe_code = "deny"` across the workspace. Every `#[allow]` states its
   reason and is removed once no longer needed.
-- UI text goes through `i18n::tr`; add the translation to
-  `crates/app/lang/es.tsv` (English<TAB>Spanish).
-- Usage statistics: only counts and flags in `insights::Report`. If the
-  report changes, change `insights/src/schema.ts` too and refresh the
-  fixture with `BACKSPN_BLESS=1 cargo test -p backspn-app server_fixture`.
+- UI text is English only and goes through `i18n::tr`.
+- The app sends no usage statistics.
 
 ## Names, trademarks and formats
 
@@ -57,8 +57,8 @@ ONNX model, downloaded with permission and verified by SHA-256) and `link`
   them (`crates/formats/src/interop.rs`, `crates/library/src/outside/`,
   `crates/app/src/browser/external.rs`, `crates/control/profiles/`).
 - **Write only our own formats**: other apps' files are read to import
-  them, but everything Backspn saves or exports uses its own formats
-  (`.backspn`, `.bstem`, `.bskit`, `set.json`…). Never write another
+  them, but everything Fades saves or exports uses its own formats
+  (`.fades`, `.fstem`, `.fkit`, `.fctl`, `.fmap`, `set.json`…; files of the earlier name, `.backspn`, `.bstem`, `.bskit`, `.bsctl`, `.bsmap`, stay readable). Never write another
   application's format.
 - Always describe the app's behaviour in our own words; never mention
   where a piece of logic comes from or how it was worked out.
@@ -72,10 +72,10 @@ ONNX model, downloaded with permission and verified by SHA-256) and `link`
 - Never commit real data (`*.nml`, `*.tsi`, collections, personal paths or
   emails). `tests/fixtures/` only holds synthetic files.
 - Tests against real data are opt-in (`#[ignore]`, enabled by
-  `BACKSPN_NML`, `BACKSPN_TRANSIENTS`, `BACKSPN_TSI`…), always on copies:
-  `BACKSPN_NML=/tmp/copy.nml scripts/check.sh`.
-- To try the app without touching real data: `BACKSPN_SETTINGS`,
-  `BACKSPN_LIBRARY` and `BACKSPN_MAPPINGS` point to alternative files.
+  `FADES_NML`, `FADES_TRANSIENTS`, `FADES_TSI`…), always on copies:
+  `FADES_NML=/tmp/copy.nml scripts/check.sh`.
+- To try the app without touching real data: `FADES_SETTINGS`,
+  `FADES_LIBRARY` and `FADES_MAPPINGS` point to alternative files.
 
 ## Releases
 

@@ -1,5 +1,5 @@
 [package]
-name = "backspn-sampler"
+name = "fades-sampler"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-backspn-deck = { path = "../deck" }
-backspn-decode = { path = "../decode" }
-backspn-dsp = { path = "../dsp" }
-backspn-sync = { path = "../sync" }
+fades-deck = { path = "../deck" }
+fades-decode = { path = "../decode" }
+fades-dsp = { path = "../dsp" }
+fades-sync = { path = "../sync" }

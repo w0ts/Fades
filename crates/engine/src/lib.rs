@@ -2,48 +2,60 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use backspn_deck::Deck;
-pub use backspn_deck::{
-    Command as DeckCommand, CueKind, DeckState, FreezeView, Grid, HOTCUES, HotcuePoint,
-    KeylockRange, LoopEdge, MAX_KEY_ADJUST, MAX_TEMPO, MIN_TEMPO, Material, STEMS, Stems, Track,
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{BufferSize, ErrorKind, SampleFormat, StreamConfig, SupportedBufferSize};
+use fades_deck::Deck;
+pub use fades_deck::{
+    Command as DeckCommand, CueKind, DeckState, FineKeylock, FreezeView, Grid, GridSummary,
+    GrowingStems, GrowingTrack, HOTCUES, HotcuePoint, Keylock, KeylockEngine, KeylockRange,
+    LoopEdge, MAX_KEY_ADJUST, MAX_TEMPO, MIN_TEMPO, Material, STEMS, StemBlock, Stems, Track,
     freeze::{SLICE_SIZES, SLICES},
+    growing::BLOCK as STEM_BLOCK,
+    wrap_phase,
 };
-use backspn_fx::Rack;
-pub use backspn_fx::mixer_fx::{
+use fades_fx::Rack;
+pub use fades_fx::mixer_fx::{
     DEFAULT_SLOTS as MIXER_FX_SLOTS, MAX_FADE_S as MIXER_FX_MAX_FADE_S, MixerFx,
 };
-pub use backspn_fx::{
+pub use fades_fx::{
     CHANNELS as FX_CHANNELS, Command as FxCommand, DrumMachine, EffectInfo, EffectKind,
     Mode as FxMode, PATTERN_KNOBS, RackState, Routing as FxRouting, SLOTS as FX_SLOTS,
     UNITS as FX_UNITS, create as create_effect, pad_fx, pad_host, pattern as fx_pattern,
 };
-use backspn_mixer::Mixer;
-pub use backspn_mixer::stem_master::{
-    CompressorSettings, StemLimiterSettings, StemMaster, StemMasterSettings,
+use fades_mixer::Mixer;
+pub use fades_mixer::stem_master::{
+    BUS_DEFAULT_AMOUNT, CompressorSettings, StemLimiterSettings, StemMaster, StemMasterSettings,
 };
-pub use backspn_mixer::stem_strip::StemControls;
-use backspn_mixer::stem_strip::StemStrip;
-pub use backspn_mixer::{
-    Assign, Band, ChannelState, Command as MixerCommand, DEFAULT_HEADROOM_DB, EqModel, FilterModel,
-    LimiterModel, MAX_AUTO_GAIN_DB, MixerState, crossfader_gains, eq_gain, fader_gain,
+pub use fades_mixer::stem_strip::StemControls;
+use fades_mixer::stem_strip::StemStrip;
+pub use fades_mixer::{
+    Assign, Band, ChannelState, Command as MixerCommand, DEFAULT_HEADROOM_DB, Dynamics, EqModel,
+    FilterModel, FilterSetting, LimiterModel, MAX_AUTO_GAIN_DB, MixerState, crossfader_gains,
+    eq_gain, fader_gain, filter_setting,
 };
-pub use backspn_sampler::{
+pub use fades_sampler::{
     Behaviour as SampleBehaviour, CELLS as SAMPLE_CELLS, CellAudio, CellParams, CellState,
     Command as SampleCommand, PAGES as SAMPLE_PAGES, PlayType, PlayerState, QUANTIZE_BEATS,
     SIZE_STEPS as SAMPLE_SIZE_STEPS, SLOTS as SAMPLE_SLOTS, SampleDeck, SampleState, SlotState,
     TriggerType, size_factor as sample_size_factor,
 };
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, ErrorKind, SampleFormat, StreamConfig, SupportedBufferSize};
+mod beat_clicks;
+mod channel_workers;
 pub mod input;
+pub mod live_tap;
+mod load_fade;
 pub mod loop_recorder;
 mod metronome;
 mod midi_clock;
 mod record;
-use backspn_sync::Sync;
-use backspn_sync::midi_clock::ClockSender;
-use backspn_sync::midi_clock_in::ClockReceiver;
-pub use backspn_sync::{
+mod stream_guard;
+use beat_clicks::BeatClicks;
+pub use beat_clicks::ClickSound;
+use channel_workers::{ChannelWorkers, Channels, Source};
+use fades_sync::Sync;
+use fades_sync::midi_clock::ClockSender;
+use fades_sync::midi_clock_in::ClockReceiver;
+pub use fades_sync::{
     Command as SyncCommand, DEFAULT_CLOCK_BPM, MAX_CLOCK_BPM, MIN_CLOCK_BPM, SyncState,
 };
 use metronome::Metronome;
@@ -52,12 +64,25 @@ pub use midi_clock::{
     midi_clock_input, midi_clock_tap,
 };
 pub use record::{RecordFeed, RecordTap, record_tap};
+pub use stream_guard::in_audio_render;
 
+/// The player decks (A to D).
 pub const DECKS: usize = 4;
+/// The Track Editor's deck: a slot after the player decks, with a channel of
+/// its own (fader, CUE, sync, master) but no FX, never in a layout or on a
+/// controller.
+pub const EDITOR: usize = DECKS;
+/// Every deck the engine plays: the player decks and the editor's.
+pub const SLOTS: usize = DECKS + 1;
+// The sync engine follows as many decks as the engine plays.
+const _: () = assert!(SLOTS == fades_sync::MAX_DECKS);
 pub const DEFAULT_BUFFER_FRAMES: u32 = 256;
 
 const COMMAND_CAPACITY: usize = 1024;
-const GARBAGE_CAPACITY: usize = 16;
+/// Room for what a full command queue can retire (a deck lets go of a track
+/// and a tempo map at most per command) and more: a full garbage queue
+/// would free on the audio thread.
+const GARBAGE_CAPACITY: usize = 2 * COMMAND_CAPACITY + 64;
 const MAX_BLOCK_FRAMES: usize = 4096;
 
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +97,8 @@ pub enum Error {
     Backend(#[from] cpal::Error),
     #[error("the device cannot run at {0} Hz")]
     RateUnavailable(u32),
+    #[error("the audio render failed")]
+    RenderFailed,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -110,6 +137,8 @@ fn moving(from: f64, to: f64) -> bool {
 #[derive(Debug)]
 pub enum Command {
     Deck(usize, DeckCommand),
+    /// A deck's keylock engine (`Controller::keylock_command`).
+    Keylock(usize, Keylock),
     Preview(DeckCommand),
     Mixer(MixerCommand),
     Sync(SyncCommand),
@@ -118,8 +147,11 @@ pub enum Command {
     MasterTick(bool),
     RecordTap(Option<RecordTap>),
     Stem(usize, StemCommand),
-    LinkTimeline(Option<backspn_link::Timeline>),
+    LinkTimeline(Option<fades_link::Timeline>),
     LiveInput(usize, Option<(u16, u16)>),
+    /// A live input deck's trim, as a gain (1 is unity); it ramps there
+    /// (`live_tap::GainRamp`).
+    LiveGain(usize, f32),
     Microphone(Option<((u16, u16), f32)>),
     SendInput(Option<(u16, u16)>),
     RecordSource(RecordSource),
@@ -128,6 +160,9 @@ pub enum Command {
     LoopRecorderCopy(Box<loop_recorder::LoopCopy>),
     MidiClock(MidiClockCommand),
     SampleDeck(usize, SampleDeckCommand),
+    /// The editor deck's click on its grid's beats, and its sound; `None`
+    /// is off.
+    EditorClick(Option<ClickSound>),
 }
 
 #[derive(Debug)]
@@ -155,7 +190,10 @@ pub enum StemCommand {
 #[derive(Debug)]
 pub enum Garbage {
     Material(Material),
-    Effects(backspn_fx::Retired),
+    /// A deck's tempo map (`Deck::take_retired_grid`).
+    Grid(Grid),
+    Keylock(FineKeylock),
+    Effects(fades_fx::Retired),
     RecordTap(RecordTap),
     StemMaster(Box<StemMaster>),
     MidiClockTap(MidiClockTap),
@@ -166,7 +204,8 @@ pub enum Garbage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EngineState {
-    pub decks: [DeckState; DECKS],
+    /// The player decks, then the editor's (`EDITOR`).
+    pub decks: [DeckState; SLOTS],
     pub preview: DeckState,
     pub mixer: MixerState,
     pub sync: SyncState,
@@ -177,6 +216,10 @@ pub struct EngineState {
     pub midi_clock_running: bool,
     pub sample_deck: [Option<SampleState>; DECKS],
     pub loop_recorder: loop_recorder::LoopRecorderState,
+    /// Link host time (µs) at which `sync.clock_beat` is heard; `None` without Link.
+    pub link_clock_us: Option<i64>,
+    /// The editor deck's click (`Command::EditorClick`).
+    pub editor_click: Option<ClickSound>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +249,8 @@ pub struct Stats {
     max_callback_ns: AtomicU64,
     output_latency_ns: AtomicU64,
     load_permille: AtomicU64,
+    stalls: AtomicU64,
+    last_stall_ns: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -216,6 +261,10 @@ pub struct StatsSnapshot {
     pub max_callback: Duration,
     pub output_latency: Duration,
     pub load_permille: u64,
+    /// Times the device stopped calling for audio for a while (`STALL`).
+    pub stalls: u64,
+    /// How long the latest of them lasted.
+    pub last_stall: Duration,
 }
 
 impl Stats {
@@ -227,13 +276,15 @@ impl Stats {
             max_callback: Duration::from_nanos(self.max_callback_ns.load(Ordering::Relaxed)),
             output_latency: Duration::from_nanos(self.output_latency_ns.load(Ordering::Relaxed)),
             load_permille: self.load_permille.load(Ordering::Relaxed),
+            stalls: self.stalls.load(Ordering::Relaxed),
+            last_stall: Duration::from_nanos(self.last_stall_ns.load(Ordering::Relaxed)),
         }
     }
 }
 
 #[derive(Debug)]
 pub struct Renderer {
-    decks: [Deck; DECKS],
+    decks: [Deck; SLOTS],
     preview: Deck,
     preview_buffer: Box<[f32]>,
     mixer: Mixer,
@@ -244,32 +295,37 @@ pub struct Renderer {
     state: triple_buffer::Input<EngineState>,
     stats: Arc<Stats>,
     sample_rate: u32,
-    deck_buffers: [Box<[f32]>; DECKS],
+    deck_buffers: [Box<[f32]>; SLOTS],
     master: Box<[f32]>,
     cue: Box<[f32]>,
     send_bus: Box<[f32]>,
     send_dry: Box<[f32]>,
-    ticks: [bool; DECKS],
-    deck_clicks: [Metronome; DECKS],
+    ticks: [bool; SLOTS],
+    deck_clicks: [Metronome; SLOTS],
     master_tick: bool,
     master_click: Metronome,
+    editor_clicks: BeatClicks,
     record: Option<RecordTap>,
     record_dropped: u32,
-    stem_strips: [StemStrip; DECKS],
-    stem_masters: [Option<Box<StemMaster>>; DECKS],
-    stem_buffers: [Box<[f32]>; STEMS],
-    stem_bypass: Box<[f32]>,
+    stem_strips: [StemStrip; SLOTS],
+    stem_masters: [Option<Box<StemMaster>>; SLOTS],
+    /// Renders the channels' decks side by side.
+    channel_workers: ChannelWorkers,
     midi_clock: ClockSender,
     midi_clock_tap: Option<MidiClockTap>,
     midi_clock_in: ClockReceiver,
     midi_clock_input: Option<MidiClockInFeed>,
-    sample_deck: [Option<Box<SampleDeck>>; DECKS],
+    sample_deck: [Option<Box<SampleDeck>>; SLOTS],
     block_start: Instant,
+    /// When the last callback started (`note_stall`).
+    last_callback: Option<Instant>,
     epoch: Instant,
-    link_timeline: Option<backspn_link::Timeline>,
+    link_timeline: Option<fades_link::Timeline>,
+    link_clock_us: Option<i64>,
     output_latency_us: i64,
     input: Option<input::InputFeed>,
-    live: [Option<(u16, u16)>; DECKS],
+    live: [Option<(u16, u16)>; SLOTS],
+    live_taps: live_tap::Taps,
     microphone: Option<((u16, u16), f32)>,
     send_input: Option<(u16, u16)>,
     record_source: RecordSource,
@@ -277,23 +333,50 @@ pub struct Renderer {
     loop_source: Box<[f32]>,
     outputs: Outputs,
     fx_return: Box<[f32]>,
+    /// A load waiting for its deck to fade out (`load_fade`), and the
+    /// frames it has waited.
+    held: Option<Command>,
+    held_frames: usize,
 }
 
 #[derive(Debug)]
 pub struct Controller {
     commands: rtrb::Producer<Command>,
+    sample_rate: u32,
+    /// The keylock engine last asked for on each deck.
+    keylock: [KeylockEngine; SLOTS],
     garbage: rtrb::Consumer<Garbage>,
     state: triple_buffer::Output<EngineState>,
     stats: Arc<Stats>,
     loop_copy: Option<Box<loop_recorder::LoopCopy>>,
+    live_taps: live_tap::TapReaders,
 }
 
 pub fn channel(sample_rate: u32) -> (Renderer, Controller) {
+    channel_with_workers(sample_rate, ChannelWorkers::default_threads())
+}
+
+/// `channel`, with `workers` threads rendering channels beside the audio
+/// thread (`channel` starts one per channel beyond the audio thread's, as
+/// the cores allow). For tests and measures.
+pub fn channel_with_workers(sample_rate: u32, workers: usize) -> (Renderer, Controller) {
+    channel_with_period(sample_rate, workers, DEFAULT_BUFFER_FRAMES)
+}
+
+/// `channel_with_workers` for a device that calls back every
+/// `period_frames` frames: the workers' real-time priority is set for that
+/// period.
+pub fn channel_with_period(
+    sample_rate: u32,
+    workers: usize,
+    period_frames: u32,
+) -> (Renderer, Controller) {
     let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(COMMAND_CAPACITY);
     let (gc_tx, gc_rx) = rtrb::RingBuffer::new(GARBAGE_CAPACITY);
     let (state_in, state_out) = triple_buffer::TripleBuffer::new(&EngineState::default()).split();
     let stats = Arc::new(Stats::default());
     let buffer = || vec![0.0f32; MAX_BLOCK_FRAMES * 2].into_boxed_slice();
+    let (live_taps, live_readers) = live_tap::taps(sample_rate);
     let renderer = Renderer {
         decks: std::array::from_fn(|_| Deck::with_stems(sample_rate)),
         preview: Deck::new(sample_rate),
@@ -311,26 +394,29 @@ pub fn channel(sample_rate: u32) -> (Renderer, Controller) {
         cue: buffer(),
         send_bus: buffer(),
         send_dry: buffer(),
-        ticks: [false; DECKS],
+        ticks: [false; SLOTS],
         deck_clicks: std::array::from_fn(|_| Metronome::new(sample_rate)),
         master_tick: false,
         master_click: Metronome::new(sample_rate),
+        editor_clicks: BeatClicks::new(sample_rate),
         record: None,
         record_dropped: 0,
         stem_strips: std::array::from_fn(|_| StemStrip::new(f64::from(sample_rate))),
         stem_masters: std::array::from_fn(|_| None),
-        stem_buffers: std::array::from_fn(|_| buffer()),
-        stem_bypass: buffer(),
+        channel_workers: ChannelWorkers::new(sample_rate, workers, period_frames),
         midi_clock: ClockSender::default(),
         midi_clock_tap: None,
         midi_clock_in: ClockReceiver::default(),
         midi_clock_input: None,
         sample_deck: std::array::from_fn(|_| None),
         block_start: Instant::now(),
+        last_callback: None,
         link_timeline: None,
+        link_clock_us: None,
         output_latency_us: 0,
         input: None,
-        live: [None; DECKS],
+        live: [None; SLOTS],
+        live_taps,
         microphone: None,
         send_input: None,
         record_source: RecordSource::Master,
@@ -339,13 +425,18 @@ pub fn channel(sample_rate: u32) -> (Renderer, Controller) {
         epoch: Instant::now(),
         outputs: Outputs::Internal,
         fx_return: buffer(),
+        held: None,
+        held_frames: 0,
     };
     let controller = Controller {
         commands: cmd_tx,
+        sample_rate,
+        keylock: [KeylockEngine::Light; SLOTS],
         garbage: gc_rx,
         state: state_out,
         stats,
         loop_copy: None,
+        live_taps: live_readers,
     };
     (renderer, controller)
 }
@@ -364,6 +455,9 @@ impl Renderer {
                 started + Duration::from_secs_f64(done as f64 / f64::from(self.sample_rate));
             done += frames;
             self.render_block(frames);
+            if self.held.is_some() {
+                self.held_frames += frames;
+            }
             if let Outputs::External(pairs) = self.outputs {
                 self.write_external(block, channels, &pairs);
                 continue;
@@ -388,7 +482,9 @@ impl Renderer {
                 }
             }
         }
+        self.retire_keylocks();
         self.publish();
+        self.note_stall(started, out.len() / channels);
         self.record_timing(started.elapsed(), out.len() / channels);
     }
 
@@ -401,6 +497,9 @@ impl Renderer {
             .map(|(p, b)| (*p, &b[..2 * frames]))
             .chain([
                 (pairs.preview, &self.preview_buffer[..2 * frames]),
+                // The editor deck has no output of its own: it goes where
+                // the preview player goes.
+                (pairs.preview, &self.deck_buffers[EDITOR][..2 * frames]),
                 (pairs.fx_return, &self.fx_return[..2 * frames]),
             ]);
         block.fill(0.0);
@@ -425,19 +524,48 @@ impl Renderer {
     }
 
     fn drain_commands(&mut self) {
-        while let Ok(command) = self.commands.pop() {
+        let mut released = match self.held.take() {
+            Some(held) if self.still_fading(&held) => {
+                self.held = Some(held);
+                return;
+            }
+            held => held,
+        };
+        self.held_frames = 0;
+        loop {
+            let command = if let Some(c) = released.take() {
+                c
+            } else {
+                match self.commands.pop() {
+                    Ok(c) if self.fade_out_first(&c) => {
+                        self.held = Some(c);
+                        return;
+                    }
+                    Ok(c) => c,
+                    Err(_) => return,
+                }
+            };
             match command {
                 Command::Deck(i, command) => {
-                    if let Some(deck) = self.decks.get_mut(i)
-                        && let Some(old) = deck.handle(command)
-                    {
-                        drop(self.garbage.push(Garbage::Material(old)));
+                    if let DeckCommand::BeatJump { beats, .. } = command {
+                        self.sync.jumped(i, beats);
+                    }
+                    if let Some(deck) = self.decks.get_mut(i) {
+                        let old = deck.handle(command);
+                        let grid = deck.take_retired_grid();
+                        self.retire(old, grid);
                     }
                 }
-                Command::Preview(command) => {
-                    if let Some(old) = self.preview.handle(command) {
-                        drop(self.garbage.push(Garbage::Material(old)));
+                Command::Keylock(i, keylock) => {
+                    if let Some(deck) = self.decks.get_mut(i) {
+                        deck.set_keylock_engine(keylock);
                     }
+                    self.retire_keylocks();
+                }
+                Command::Preview(command) => {
+                    let old = self.preview.handle(command);
+                    let grid = self.preview.take_retired_grid();
+                    self.retire(old, grid);
                 }
                 Command::Mixer(command) => self.mixer.handle(command),
                 Command::Sync(command) => self.sync.handle(command),
@@ -458,6 +586,7 @@ impl Renderer {
                         *live = routing;
                     }
                 }
+                Command::LiveGain(ch, gain) => self.live_taps.set_gain(ch, gain),
                 Command::Microphone(mic) => self.microphone = mic,
                 Command::SendInput(send) => self.send_input = send,
                 Command::RecordSource(source) => self.record_source = source,
@@ -485,6 +614,26 @@ impl Renderer {
                 }
                 Command::MidiClock(command) => self.midi_clock_command(command),
                 Command::SampleDeck(i, command) => self.sample_command(i, command),
+                Command::EditorClick(sound) => self.editor_clicks.set(sound),
+            }
+        }
+    }
+
+    /// What a deck let go of (its track, its tempo map) goes to be freed.
+    fn retire(&mut self, material: Option<Material>, grid: Option<Grid>) {
+        if let Some(old) = material {
+            drop(self.garbage.push(Garbage::Material(old)));
+        }
+        if let Some(old) = grid {
+            drop(self.garbage.push(Garbage::Grid(old)));
+        }
+    }
+
+    /// Fine keylock engines the decks no longer use go to be freed.
+    fn retire_keylocks(&mut self) {
+        for deck in &mut self.decks {
+            if let Some(fine) = deck.take_retired_keylock() {
+                drop(self.garbage.push(Garbage::Keylock(fine)));
             }
         }
     }
@@ -516,11 +665,13 @@ impl Renderer {
 
     fn follow_link(&mut self, frames: usize) {
         let Some(tl) = self.link_timeline else {
+            self.link_clock_us = None;
             return;
         };
         let block_us = (frames as f64 * 1e6 / f64::from(self.sample_rate)) as i64;
-        let t = backspn_link::micros_at(self.block_start) + block_us + self.output_latency_us;
-        self.sync.follow_link(backspn_link::phase_at(&tl, t, 1.0));
+        let t = fades_link::micros_at(self.block_start) + block_us + self.output_latency_us;
+        self.link_clock_us = Some(t);
+        self.sync.follow_link(fades_link::phase_at(&tl, t, 1.0));
     }
 
     pub fn set_input(&mut self, feed: Option<input::InputFeed>) {
@@ -579,56 +730,31 @@ impl Renderer {
         }
     }
 
-    fn render_sample_deck(&mut self, ch: usize, len: usize) {
-        let [a, b, c, d] = &mut self.stem_buffers;
-        let mut slots: [&mut [f32]; STEMS] =
-            [&mut a[..len], &mut b[..len], &mut c[..len], &mut d[..len]];
-        if let Some(deck) = &mut self.sample_deck[ch] {
-            deck.process(&mut slots);
-        }
-        let filter = self.mixer.filter_settings();
-        self.stem_strips[ch].process(
-            &mut slots,
-            &mut self.deck_buffers[ch][..len],
-            &mut self.stem_bypass[..len],
-            filter,
-        );
-    }
-
-    fn render_sample_channel(
-        &mut self,
-        ch: usize,
-        len: usize,
-        clock: &SyncState,
-        context: &mut backspn_fx::Context,
-    ) {
+    /// Sets a sample deck's tempo from the clock before it renders; returns
+    /// its beat then.
+    fn prepare_sample_deck(&mut self, ch: usize, clock: &SyncState) -> Option<f64> {
         let bend = self.sync.bend(ch);
-        let Some(sample_deck) = &mut self.sample_deck[ch] else {
-            return;
-        };
+        let sample_deck = self.sample_deck[ch].as_mut()?;
         if clock.master == Some(ch) {
             sample_deck.set_bend(bend);
         } else {
             sample_deck.follow_clock(clock.synced[ch], clock.clock_bpm, clock.clock_beat, bend);
         }
-        let beat = sample_deck.beat_position();
-        self.render_sample_deck(ch, len);
-        if let Some(sample_deck) = &self.sample_deck[ch]
-            && moving(beat, sample_deck.beat_position())
-        {
-            *context = backspn_fx::Context {
-                bpm: sample_deck.effective_bpm(),
-                beat,
-                beat_end: sample_deck.beat_position(),
-            };
-        }
-        self.fx
-            .process(ch, &mut self.deck_buffers[ch][..len], context);
-        self.finish_stems(ch, len);
+        Some(sample_deck.beat_position())
+    }
+
+    /// The effects' context for a sample deck that was at `beat`.
+    fn sample_context(&self, ch: usize, beat: Option<f64>) -> Option<fades_fx::Context> {
+        let (sample_deck, beat) = (self.sample_deck[ch].as_ref()?, beat?);
+        moving(beat, sample_deck.beat_position()).then(|| fades_fx::Context {
+            bpm: sample_deck.effective_bpm(),
+            beat,
+            beat_end: sample_deck.beat_position(),
+        })
     }
 
     fn stem_command(&mut self, deck: usize, command: StemCommand) {
-        if deck >= DECKS {
+        if deck >= SLOTS {
             return;
         }
         match command {
@@ -641,24 +767,46 @@ impl Renderer {
         }
     }
 
-    fn render_stems(&mut self, ch: usize, len: usize) {
-        let [a, b, c, d] = &mut self.stem_buffers;
-        let mut stems: [&mut [f32]; STEMS] =
-            [&mut a[..len], &mut b[..len], &mut c[..len], &mut d[..len]];
-        self.decks[ch].process_layers(&mut stems);
-        let filter = self.mixer.filter_settings();
-        self.stem_strips[ch].process(
-            &mut stems,
-            &mut self.deck_buffers[ch][..len],
-            &mut self.stem_bypass[..len],
-            filter,
-        );
+    /// The editor deck's click into its channel, before the channel's strip
+    /// (its fader and CUE take it along): on the grid's beats crossed since
+    /// `from_s`, the deck's playhead at the block's start.
+    fn editor_click(&mut self, from_s: Option<f64>, frames: usize) {
+        if self.editor_clicks.sound().is_none() {
+            return;
+        }
+        let deck = &self.decks[EDITOR];
+        let beat = match (from_s, deck.position_s(), deck.grid()) {
+            (Some(from_s), Some(to_s), Some(grid)) if grid.is_usable() => {
+                beat_clicks::beats_in_block(
+                    from_s,
+                    to_s,
+                    frames,
+                    |t| grid.beat_at(t),
+                    |b| grid.time_of(b),
+                )
+                .next()
+            }
+            _ => None,
+        };
+        self.editor_clicks
+            .render(beat, &mut self.deck_buffers[EDITOR][..2 * frames]);
+    }
+
+    /// Channel `ch`'s rendering (`channel_workers`) into its buffer.
+    fn take_output(&mut self, ch: usize, len: usize) {
+        let out = &mut self.deck_buffers[ch][..len];
+        match self.channel_workers.output(ch, len) {
+            Some((sound, _)) => out.copy_from_slice(sound),
+            None => out.fill(0.0),
+        }
     }
 
     fn finish_stems(&mut self, ch: usize, len: usize) {
         let out = &mut self.deck_buffers[ch][..len];
-        for (x, y) in out.iter_mut().zip(&self.stem_bypass[..len]) {
-            *x += y;
+        if let Some((_, bypass)) = self.channel_workers.output(ch, len) {
+            for (x, y) in out.iter_mut().zip(bypass) {
+                *x += y;
+            }
         }
         if let Some(master) = &mut self.stem_masters[ch] {
             let (frames, _) = out.as_chunks_mut::<2>();
@@ -670,13 +818,13 @@ impl Renderer {
 
     fn update_sync(&mut self, frames: usize) {
         let mixer = self.mixer.state();
-        let on_air: [bool; DECKS] =
+        let on_air: [bool; SLOTS] =
             std::array::from_fn(|i| on_air(&mixer.channels[i], mixer.crossfader));
         self.receive_midi_clock();
         self.follow_link(frames);
         let beat = self.sync.state().clock_beat;
-        let leads: [Option<backspn_sync::Lead>; DECKS] = std::array::from_fn(|i| {
-            self.sample_deck[i].as_ref().map(|r| backspn_sync::Lead {
+        let leads: [Option<fades_sync::Lead>; SLOTS] = std::array::from_fn(|i| {
+            self.sample_deck[i].as_ref().map(|r| fades_sync::Lead {
                 loaded: r.has_audio(),
                 playing: r.is_playing(),
                 bpm: r.effective_bpm(),
@@ -691,72 +839,104 @@ impl Renderer {
     #[allow(clippy::too_many_lines)]
     fn render_block(&mut self, frames: usize) {
         let clock_from = self.sync.state().clock_beat;
-        let beats_from: [Option<f64>; DECKS] =
+        let beats_from: [Option<f64>; SLOTS] =
             std::array::from_fn(|i| self.decks[i].beat_position());
         self.update_sync(frames);
         let clock = self.sync.state();
-        let clock_ctx = backspn_fx::Context {
+        let clock_ctx = fades_fx::Context {
             bpm: clock.clock_bpm,
             beat: clock_from,
             beat_end: clock.clock_beat,
         };
         self.fx.set_clock(clock_ctx);
-        let mut contexts = [clock_ctx; DECKS];
+        let mut contexts = [clock_ctx; SLOTS];
         let len = 2 * frames;
         if let Some(feed) = &mut self.input {
             feed.pull(frames);
         }
-        for ch in 0..DECKS {
+        let sources: [Source; SLOTS] = std::array::from_fn(|ch| {
+            if self.live[ch].is_some() {
+                Source::None
+            } else if self.sample_deck[ch].is_some() {
+                Source::Sample
+            } else {
+                Source::Deck
+            }
+        });
+        let mut sample_beats = [None; SLOTS];
+        for (ch, beat) in sample_beats.iter_mut().enumerate() {
+            *beat = self.prepare_sample_deck(ch, &clock);
+        }
+        let before: [(Option<f64>, Option<f64>, bool); SLOTS] = std::array::from_fn(|ch| {
+            let deck = &self.decks[ch];
+            let bpm = deck.state().effective_bpm();
+            (bpm, deck.beat_position(), deck.has_stems())
+        });
+        let editor_from = self.decks[EDITOR].position_s();
+        let mut channels = Channels {
+            decks: &mut self.decks,
+            samples: &mut self.sample_deck,
+            strips: &mut self.stem_strips,
+        };
+        let filter = self.mixer.filter_settings();
+        self.channel_workers
+            .render(&mut channels, sources, filter, frames);
+        for ch in 0..SLOTS {
             if let Some(routing) = self.live[ch] {
                 let buf = &mut self.deck_buffers[ch][..len];
                 match &self.input {
                     Some(feed) => feed.stereo(routing, buf),
                     None => buf.fill(0.0),
                 }
+                self.live_taps.process(ch, buf);
                 self.fx.process(ch, buf, &contexts[ch]);
                 continue;
             }
-            if self.sample_deck[ch].is_some() {
-                self.render_sample_channel(ch, len, &clock, &mut contexts[ch]);
-                continue;
-            }
-            let bpm = self.decks[ch].state().effective_bpm();
-            let from = self.decks[ch].beat_position();
-            let stems = self.decks[ch].has_stems();
-            if stems {
-                self.render_stems(ch, len);
+            self.take_output(ch, len);
+            let stems = if sources[ch] == Source::Sample {
+                if let Some(context) = self.sample_context(ch, sample_beats[ch]) {
+                    contexts[ch] = context;
+                }
+                true
             } else {
-                self.decks[ch].process(&mut self.deck_buffers[ch][..len]);
+                let (bpm, from, stems) = before[ch];
+                if let (Some(bpm), Some(beat), Some(beat_end)) =
+                    (bpm, from, self.decks[ch].beat_position())
+                    && moving(beat, beat_end)
+                {
+                    contexts[ch] = fades_fx::Context {
+                        bpm,
+                        beat,
+                        beat_end,
+                    };
+                }
+                stems
+            };
+            if ch < FX_CHANNELS {
+                self.fx
+                    .process(ch, &mut self.deck_buffers[ch][..len], &contexts[ch]);
             }
-            if let (Some(bpm), Some(beat), Some(beat_end)) =
-                (bpm, from, self.decks[ch].beat_position())
-                && moving(beat, beat_end)
-            {
-                contexts[ch] = backspn_fx::Context {
-                    bpm,
-                    beat,
-                    beat_end,
-                };
-            }
-            self.fx
-                .process(ch, &mut self.deck_buffers[ch][..len], &contexts[ch]);
             if stems {
                 self.finish_stems(ch, len);
             }
         }
-        let [a, b, c, d] = &mut self.deck_buffers;
-        let mut inputs: [&mut [f32]; DECKS] = [
-            &mut a[..2 * frames],
-            &mut b[..2 * frames],
-            &mut c[..2 * frames],
-            &mut d[..2 * frames],
-        ];
+        self.editor_click(editor_from, frames);
+        let mut all: [&mut [f32]; SLOTS] =
+            self.deck_buffers.each_mut().map(|b| &mut b[..2 * frames]);
+        // Without a track the editor's channel is silent: its strip costs
+        // nothing then.
+        let channels = if self.decks[EDITOR].position_s().is_some() {
+            SLOTS
+        } else {
+            DECKS
+        };
+        let inputs = &mut all[..channels];
         let len = 2 * frames;
-        self.mixer.pre_channels(&mut inputs);
-        for (ch, input) in inputs.iter_mut().enumerate() {
+        self.mixer.pre_channels(inputs);
+        for (ch, input) in inputs.iter_mut().enumerate().take(FX_CHANNELS) {
             self.fx.process_mixer_fx(ch, input, &contexts[ch]);
         }
-        self.mixer.post_channels(&mut inputs, &mut self.cue[..len]);
+        self.mixer.post_channels(inputs, &mut self.cue[..len]);
         let external = matches!(self.outputs, Outputs::External(_));
         for (i, deck) in self.decks.iter().enumerate() {
             if self.ticks[i] && !external {
@@ -774,11 +954,11 @@ impl Renderer {
                 &mut self.cue[..len],
             );
         }
-        for (ch, input) in inputs.iter_mut().enumerate() {
+        for (ch, input) in inputs.iter_mut().enumerate().take(FX_CHANNELS) {
             self.fx.process_post_fader(ch, input, &contexts[ch]);
         }
         let master = &mut self.master[..len];
-        Mixer::sum(&inputs, master);
+        Mixer::sum(inputs, master);
         if external {
             let fx_return = &mut self.fx_return[..len];
             match (&self.input, self.send_input) {
@@ -802,7 +982,7 @@ impl Renderer {
             }
             let bus = &mut self.send_bus[..len];
             bus.fill(0.0);
-            for (ch, input) in inputs.iter().enumerate() {
+            for (ch, input) in inputs.iter().enumerate().take(FX_CHANNELS) {
                 if self.fx.assigned(ch, unit) {
                     for (b, x) in bus.iter_mut().zip(input.iter()) {
                         *b += x;
@@ -862,7 +1042,7 @@ impl Renderer {
             external,
         );
         if external {
-            self.mixer.finish_external(&mut inputs);
+            self.mixer.finish_external(inputs);
             master.fill(0.0);
         } else {
             self.mixer.finish(master, &mut self.cue[..len]);
@@ -890,7 +1070,7 @@ impl Renderer {
 
     fn external_clicks(
         &mut self,
-        beats_from: &[Option<f64>; DECKS],
+        beats_from: &[Option<f64>; SLOTS],
         clock_from: f64,
         clock_to: f64,
         len: usize,
@@ -931,12 +1111,14 @@ impl Renderer {
             mixer: self.mixer.state(),
             sync: self.sync.state(),
             fx: self.fx.state(),
-            ticks: self.ticks,
+            ticks: std::array::from_fn(|i| self.ticks[i]),
             master_tick: self.master_tick,
             record_dropped: self.record_dropped,
             midi_clock_running: self.midi_clock.running(),
             sample_deck: std::array::from_fn(|i| self.sample_deck[i].as_ref().map(|d| d.state())),
             loop_recorder: self.loop_recorder.state,
+            link_clock_us: self.link_clock_us,
+            editor_click: self.editor_clicks.sound(),
         };
         self.state.write(state);
     }
@@ -955,6 +1137,28 @@ impl Renderer {
             }
         }
     }
+
+    /// Counts a stall: the device called for this block (of `frames`
+    /// frames, starting at `started`) long after the last, as when it
+    /// stops and restarts its stream. The audio is silent meanwhile.
+    fn note_stall(&mut self, started: Instant, frames: usize) {
+        let last = self.last_callback.replace(started);
+        let Some(last) = last else {
+            return;
+        };
+        let gap = started.saturating_duration_since(last);
+        let block = Duration::from_secs_f64(frames as f64 / f64::from(self.sample_rate));
+        if gap > stalled_after(block) {
+            let nanos = u64::try_from(gap.as_nanos()).unwrap_or(u64::MAX);
+            self.stats.last_stall_ns.store(nanos, Ordering::Relaxed);
+            self.stats.stalls.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A gap between two callbacks of `block` each that counts as a stall.
+fn stalled_after(block: Duration) -> Duration {
+    (4 * block).max(Duration::from_millis(50))
 }
 
 impl Controller {
@@ -967,6 +1171,23 @@ impl Controller {
 
     pub fn state(&mut self) -> EngineState {
         *self.state.read()
+    }
+
+    /// The command that puts deck `deck` on `engine`, or `None` if that was
+    /// already asked for. Fine engines are built here, off the audio thread
+    /// (a few megabytes per stem); the deck hands them back through the
+    /// garbage queue once Light replaces them.
+    pub fn keylock_command(&mut self, deck: usize, engine: KeylockEngine) -> Option<Command> {
+        let asked = self.keylock.get_mut(deck)?;
+        if *asked == engine {
+            return None;
+        }
+        *asked = engine;
+        let keylock = match engine {
+            KeylockEngine::Light => Keylock::Light,
+            KeylockEngine::Fine => Keylock::Fine(FineKeylock::new(self.sample_rate, STEMS + 1)),
+        };
+        Some(Command::Keylock(deck, keylock))
     }
 
     pub fn stats(&self) -> StatsSnapshot {
@@ -993,6 +1214,8 @@ pub struct Engine {
     controller: Controller,
     info: StreamInfo,
     lost: Arc<AtomicBool>,
+    /// The render kept panicking: only a new engine plays again.
+    failed: Arc<AtomicBool>,
     #[allow(dead_code)]
     input: Option<cpal::Stream>,
 }
@@ -1027,13 +1250,10 @@ fn open_device(config: &Config, rate: Option<u32>) -> Result<Opened, Error> {
     if default.sample_format() != SampleFormat::F32 {
         return Err(Error::UnsupportedFormat(default.sample_format()));
     }
-    let offered: Vec<_> = device
-        .supported_output_configs()
-        .map(|c| {
-            c.filter(|c| c.sample_format() == SampleFormat::F32)
-                .collect()
-        })
-        .unwrap_or_default();
+    let offered: Vec<_> = device.supported_output_configs().map_or_default(|c| {
+        c.filter(|c| c.sample_format() == SampleFormat::F32)
+            .collect()
+    });
     // An aggregate device's default format can describe only its first
     // subdevice, while the offered configurations count every channel.
     let channels = output_channels(
@@ -1103,9 +1323,11 @@ fn play(
     renderer: &Arc<Mutex<Renderer>>,
     stats: &Arc<Stats>,
     lost: &Arc<AtomicBool>,
+    failed: &Arc<AtomicBool>,
 ) -> Result<cpal::Stream, Error> {
     let (stats, error_stats) = (Arc::clone(stats), Arc::clone(stats));
     let (renderer, lost) = (Arc::clone(renderer), Arc::clone(lost));
+    let mut guard = stream_guard::RenderGuard::new(Arc::clone(failed));
     let channel_count = usize::from(opened.info.channels);
     let monitor_channels = opened
         .info
@@ -1125,7 +1347,9 @@ fn play(
                     if let Some(latency) = latency {
                         r.set_output_latency(latency);
                     }
-                    r.render(data, channel_count, monitor_channels);
+                    guard.render(data, |out| {
+                        r.render(out, channel_count, monitor_channels);
+                    });
                 }
                 Err(_) => data.fill(0.0),
             }
@@ -1134,7 +1358,7 @@ fn play(
             ErrorKind::Xrun => {
                 error_stats.xruns.fetch_add(1, Ordering::Relaxed);
             }
-            ErrorKind::DeviceNotAvailable => {
+            kind if stream_guard::stops_stream(kind) => {
                 log::warn!("audio device lost: {err}");
                 lost.store(true, Ordering::Relaxed);
             }
@@ -1161,10 +1385,15 @@ fn open_input(info: &mut StreamInfo, renderer: &Arc<Mutex<Renderer>>) -> Option<
 impl Engine {
     pub fn start(config: &Config) -> Result<Self, Error> {
         let mut opened = open_device(config, None)?;
-        let (renderer, controller) = channel(opened.info.sample_rate);
+        let (renderer, controller) = channel_with_period(
+            opened.info.sample_rate,
+            ChannelWorkers::default_threads(),
+            opened.info.buffer_frames.unwrap_or(DEFAULT_BUFFER_FRAMES),
+        );
         let renderer = Arc::new(Mutex::new(renderer));
         let lost = Arc::new(AtomicBool::new(false));
-        let stream = play(&mut opened, &renderer, &controller.stats, &lost)?;
+        let failed = Arc::new(AtomicBool::new(false));
+        let stream = play(&mut opened, &renderer, &controller.stats, &lost, &failed)?;
         let input = open_input(&mut opened.info, &renderer);
         log::info!("audio started: {:?}", opened.info);
         Ok(Self {
@@ -1173,18 +1402,27 @@ impl Engine {
             controller,
             info: opened.info,
             lost,
+            failed,
             input,
         })
     }
 
+    /// The stream stopped (device gone, rate changed, render given up): the
+    /// app reopens it, or restarts the engine when `reopen` says so.
     pub fn lost(&self) -> bool {
-        self.lost.load(Ordering::Relaxed)
+        self.lost.load(Ordering::Relaxed) || self.failed.load(Ordering::Relaxed)
     }
 
+    /// Opens the stream again. On an error the engine stays lost, so the app
+    /// tries again later; `Error::needs_restart` says when only a new engine
+    /// will play.
     pub fn reopen(&mut self, config: &Config) -> Result<(), Error> {
         let Some(renderer) = self.renderer.clone() else {
             return Ok(());
         };
+        if self.failed.load(Ordering::Relaxed) {
+            return Err(Error::RenderFailed);
+        }
         self.stream = None;
         let rate = self.info.sample_rate;
         let mut opened = open_device(config, Some(rate))?;
@@ -1193,7 +1431,9 @@ impl Engine {
         }
         self.lost.store(false, Ordering::Relaxed);
         self.input = None;
-        let stream = play(&mut opened, &renderer, &self.controller.stats, &self.lost)?;
+        let stats = &self.controller.stats;
+        let stream = play(&mut opened, &renderer, stats, &self.lost, &self.failed)
+            .inspect_err(|_| self.lost.store(true, Ordering::Relaxed))?;
         self.input = open_input(&mut opened.info, &renderer);
         log::info!("audio reopened: {:?}", opened.info);
         self.stream = Some(stream);
@@ -1220,6 +1460,7 @@ impl Engine {
                 controller,
                 info,
                 lost: Arc::new(AtomicBool::new(false)),
+                failed: Arc::new(AtomicBool::new(false)),
                 input: None,
             },
             renderer,
@@ -1286,6 +1527,13 @@ impl Error {
     pub fn device_missing(&self) -> bool {
         matches!(self, Self::NoDevice | Self::DeviceNotFound(_))
     }
+
+    /// Reopening cannot help: the device came back without the engine's
+    /// sample rate, or the render failed. Any other error may pass (a device
+    /// that is still waking up), so the reopen is tried again later.
+    pub fn needs_restart(&self) -> bool {
+        matches!(self, Self::RateUnavailable(_) | Self::RenderFailed)
+    }
 }
 
 pub fn device_present(wanted: Option<&str>, available: &[String]) -> bool {
@@ -1298,13 +1546,15 @@ pub fn device_present(wanted: Option<&str>, available: &[String]) -> bool {
 pub fn output_devices() -> Vec<String> {
     cpal::default_host()
         .output_devices()
-        .map(|devices| {
+        .map_or_default(|devices| {
             devices
                 .filter_map(|d| d.description().ok().map(|desc| desc.name().to_owned()))
                 .collect()
         })
-        .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod editor_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1321,6 +1571,20 @@ mod tests {
         assert!(!device_present(None, &[]));
         assert!(Error::DeviceNotFound("S4".into()).device_missing());
         assert!(!Error::RateUnavailable(44_100).device_missing());
+    }
+
+    #[test]
+    fn only_a_lost_rate_or_a_failed_render_needs_a_new_engine() {
+        assert!(Error::RateUnavailable(44_100).needs_restart());
+        assert!(Error::RenderFailed.needs_restart());
+        assert!(!Error::DeviceNotFound("S4".into()).needs_restart());
+        assert!(!Error::NoDevice.needs_restart());
+    }
+
+    #[test]
+    fn an_offline_engine_is_not_lost() {
+        let (engine, _) = Engine::offline(RATE);
+        assert!(!engine.lost());
     }
 
     fn tone_track() -> Arc<Track> {
@@ -1398,6 +1662,116 @@ mod tests {
     }
 
     #[test]
+    fn a_growing_deck_plays_the_mix_where_stems_are_missing() {
+        let (mut renderer, mut controller) = channel(RATE);
+        let mix = Arc::new(Track::from_stereo(
+            RATE,
+            [0.6; 2].repeat(fades_deck::growing::BLOCK * 2),
+        ));
+        let growing = Arc::new(fades_deck::GrowingStems::new(Arc::clone(&mix)));
+        controller
+            .send(Command::Deck(0, DeckCommand::Load(mix)))
+            .unwrap();
+        controller
+            .send(Command::Deck(0, DeckCommand::Grow(Arc::clone(&growing))))
+            .unwrap();
+        stem_deck_settings(&mut controller);
+        let mute = StemControls {
+            mute: true,
+            ..StemControls::default()
+        };
+        for stem in 0..STEMS {
+            controller
+                .send(Command::Stem(0, StemCommand::Controls(stem, mute)))
+                .unwrap();
+        }
+        let mut out = vec![0.0; 4_800 * 2];
+        renderer.render(&mut out, 2, None);
+        assert!(controller.state().decks[0].stems);
+        let last = out[out.len() - 2];
+        assert!(
+            (last - 0.6).abs() < 0.01,
+            "the mix, untouched by the muted stems: {last}"
+        );
+        let len = 2 * growing.block_frames(0).len();
+        let block =
+            fades_deck::StemBlock(std::array::from_fn(|_| vec![0.15; len].into_boxed_slice()));
+        assert!(growing.publish(0, Arc::new(block)));
+        for _ in 0..10 {
+            renderer.render(&mut out, 2, None);
+        }
+        let last = out[out.len() - 2];
+        assert!(last.abs() < 0.01, "stems ready, all muted: {last}");
+        for stem in 0..STEMS {
+            controller
+                .send(Command::Stem(
+                    0,
+                    StemCommand::Controls(stem, StemControls::default()),
+                ))
+                .unwrap();
+        }
+        renderer.render(&mut out, 2, None);
+        let last = out[out.len() - 2];
+        assert!((last - 0.6).abs() < 0.01, "the four stems: {last}");
+        controller
+            .send(Command::Deck(0, DeckCommand::Unload))
+            .unwrap();
+        renderer.render(&mut out, 2, None);
+        assert!(
+            matches!(
+                controller.garbage.pop(),
+                Ok(Garbage::Material(Material::Track(_)))
+            ),
+            "the plain track the stems replaced"
+        );
+    }
+
+    #[test]
+    fn fine_keylock_engines_are_built_and_freed_off_the_audio_thread() {
+        let (mut renderer, mut controller) = channel(RATE);
+        let mut out = vec![0.0f32; 2 * 256];
+        assert!(
+            controller
+                .keylock_command(0, KeylockEngine::Light)
+                .is_none(),
+            "decks start on Light"
+        );
+        let fine = controller.keylock_command(0, KeylockEngine::Fine).unwrap();
+        assert!(controller.keylock_command(0, KeylockEngine::Fine).is_none());
+        controller.send(fine).unwrap();
+        renderer.render(&mut out, 2, None);
+        assert_eq!(
+            controller.state().decks[0].keylock_engine,
+            KeylockEngine::Fine
+        );
+        let light = controller.keylock_command(0, KeylockEngine::Light).unwrap();
+        controller.send(light).unwrap();
+        renderer.render(&mut out, 2, None);
+        assert!(
+            matches!(controller.garbage.pop(), Ok(Garbage::Keylock(_))),
+            "the Fine engines come back to be freed"
+        );
+        assert!(
+            controller
+                .keylock_command(SLOTS, KeylockEngine::Fine)
+                .is_none()
+        );
+    }
+
+    fn stem_deck_settings(controller: &mut Controller) {
+        controller
+            .send(Command::Deck(0, DeckCommand::Play))
+            .unwrap();
+        for c in [
+            MixerCommand::MasterVolume(1.0),
+            MixerCommand::Limiter(false),
+            MixerCommand::Headroom(0.0),
+        ] {
+            controller.send(Command::Mixer(c)).unwrap();
+        }
+    }
+
+    #[test]
     fn the_stems_mastering_runs_after_them() {
         let (mut renderer, mut controller) = channel(RATE);
         stem_deck(&mut controller);
@@ -1449,6 +1823,26 @@ mod tests {
         );
         assert!(state.mixer.channel_peaks[1] > 0.4);
         assert_eq!(controller.stats().callbacks, 1);
+    }
+
+    #[test]
+    fn a_device_that_stops_calling_for_a_while_is_counted_as_a_stall() {
+        let (mut renderer, controller) = channel(RATE);
+        let mut out = vec![0.0; 192 * 2];
+        renderer.render(&mut out, 2, None);
+        renderer.render(&mut out, 2, None);
+        assert_eq!(controller.stats().stalls, 0, "callbacks in a row");
+        let block = Duration::from_secs_f64(192.0 / f64::from(RATE));
+        assert_eq!(stalled_after(block), Duration::from_millis(50));
+        assert_eq!(
+            stalled_after(Duration::from_millis(20)),
+            Duration::from_millis(80)
+        );
+        std::thread::sleep(Duration::from_millis(60));
+        renderer.render(&mut out, 2, None);
+        let stats = controller.stats();
+        assert_eq!(stats.stalls, 1);
+        assert!(stats.last_stall >= Duration::from_millis(60));
     }
 
     #[test]

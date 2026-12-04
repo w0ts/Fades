@@ -3,7 +3,7 @@
 #
 # Puts the universal (Apple Silicon and Intel) ONNX Runtime library that stem
 # separation loads on macOS in <dir>/libonnxruntime.dylib, checked by SHA-256.
-# The release copies it into Backspn.app/Contents/Frameworks; for development,
+# The release copies it into Fades.app/Contents/Frameworks; for development,
 # point it at target/debug or target/release.
 set -euo pipefail
 
@@ -11,17 +11,22 @@ set -euo pipefail
 dir="$1"
 
 # The newest official build with an Intel slice. It runs on macOS 13.4 and
-# later (MIN_MACOS in crates/separate/src/runtime.rs).
+# later (MIN_MACOS in crates/separate/src/runtime.rs). Microsoft's NuGet
+# package carries the Apple Silicon and Intel libraries apart; they are joined
+# into one universal library here.
 version=1.23.2
-name="onnxruntime-osx-universal2-$version"
-sha256=49ae8e3a66ccb18d98ad3fe7f5906b6d7887df8a5edd40f49eb2b14e20885809
+name="microsoft.ml.onnxruntime.$version"
+sha256=25fe172f7fcdf34f2b5b02c8b997f6b88abc282956849d4af4335af23d0c4e4a
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-curl -fsSL -o "$tmp/$name.tgz" \
-    "https://github.com/microsoft/onnxruntime/releases/download/v$version/$name.tgz"
-echo "$sha256  $tmp/$name.tgz" | shasum -a 256 -c - >/dev/null
-tar -xzf "$tmp/$name.tgz" -C "$tmp"
+curl -fsSL -o "$tmp/$name.nupkg" \
+    "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$version/$name.nupkg"
+echo "$sha256  $tmp/$name.nupkg" | shasum -a 256 -c - >/dev/null
+unzip -q "$tmp/$name.nupkg" 'runtimes/osx-*/native/libonnxruntime.dylib' -d "$tmp"
 mkdir -p "$dir"
-cp "$tmp/$name/lib/libonnxruntime.$version.dylib" "$dir/libonnxruntime.dylib"
+lipo -create \
+    "$tmp/runtimes/osx-arm64/native/libonnxruntime.dylib" \
+    "$tmp/runtimes/osx-x64/native/libonnxruntime.dylib" \
+    -output "$dir/libonnxruntime.dylib"

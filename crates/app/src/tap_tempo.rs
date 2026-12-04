@@ -1,4 +1,4 @@
-use backspn_engine::{MAX_CLOCK_BPM, MIN_CLOCK_BPM};
+use fades_engine::{MAX_CLOCK_BPM, MIN_CLOCK_BPM};
 
 const RESTART_GAP_S: f64 = 1.5;
 const FIRST_TAP_S: f64 = 8.0;

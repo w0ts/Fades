@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use backspn_dsp::Smoothed;
+use fades_dsp::Smoothed;
 
 use crate::Context;
 

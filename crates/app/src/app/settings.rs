@@ -1,10 +1,11 @@
-use backspn_engine::loop_recorder::{Command as LoopRecorderCommand, Source};
-use backspn_engine::{
-    Command, DECKS, DeckCommand, Engine, FX_UNITS, KeylockRange, MixerCommand, SyncCommand,
-};
 use eframe::egui;
+use fades_engine::loop_recorder::{Command as LoopRecorderCommand, Source};
+use fades_engine::{
+    Command, DECKS, DeckCommand, Engine, FX_UNITS, KeylockEngine, KeylockRange, MixerCommand,
+    SLOTS, SyncCommand,
+};
 
-use crate::deck_view::DeckView;
+use crate::deck_view::{DeckView, ZoomKind, by_row, row_lead};
 #[cfg(target_os = "macos")]
 use crate::menu;
 use crate::prefs::Settings;
@@ -12,8 +13,36 @@ use crate::status::DeckType;
 use crate::{App, theme};
 
 impl App {
+    /// Applies the decks' − / + clicks to the shared zooms (deck close-up,
+    /// strips above the decks), then shows both on every deck. True when a
+    /// click changed one, so the next frame draws it.
+    pub(crate) fn share_zooms(&mut self) -> bool {
+        let mut changed = false;
+        for deck in &mut self.decks {
+            if let Some((kind, factor)) = deck.take_zoom_click() {
+                let zoom = match kind {
+                    ZoomKind::Deck => &mut self.settings.wave_zoom_s,
+                    ZoomKind::Strip => &mut self.settings.strip_zoom_s,
+                };
+                *zoom = crate::deck_view::zoom_step(*zoom, factor);
+                changed = true;
+            }
+        }
+        for deck in &mut self.decks {
+            deck.set_zoom(self.settings.wave_zoom_s);
+            deck.set_strip_zoom(self.settings.strip_zoom_s);
+        }
+        changed
+    }
+
     fn sync_browser_settings(&mut self) {
-        self.settings.suggest_criteria = self.browser.suggestions.criteria;
+        let matching = &mut self.browser.suggestions.matching.settings;
+        matching.take_rules(&self.settings.matching);
+        if self.settings.matching != *matching {
+            self.settings
+                .matching
+                .clone_from(&self.browser.suggestions.matching.settings);
+        }
         if self.settings.favorites != self.browser.favorites {
             self.settings.favorites.clone_from(&self.browser.favorites);
         }
@@ -22,15 +51,22 @@ impl App {
                 .browser_columns
                 .clone_from(&self.browser.columns);
         }
-        self.browser.show_favorites = self.settings.show_favorites;
-        self.browser
-            .set_hidden_nodes(&self.settings.hidden_tree_nodes);
-        self.browser.show_preview_player = self.settings.show_preview_player;
+        self.browser.panes.favorites = self.settings.show_favorites;
+        self.browser.panes.status_bar = self.settings.show_status_bar;
+        self.browser.set_hidden_nodes(
+            &self
+                .settings
+                .features
+                .tree_nodes(&self.settings.hidden_tree_nodes),
+        );
+        self.browser.features.clone_from(&self.settings.features);
+        self.browser.panes.preview_player = self.settings.show_preview_player;
         self.browser.row_height = self.settings.row_height;
         self.browser.inplace_edit = self.settings.list_inplace_edit;
+        self.browser.retag.settings.clone_from(&self.settings.retag);
         self.browser.set_tag_writing(
             self.settings.tags_serialization == 2,
-            backspn_formats::nml::KeyNotation::from_value(self.settings.key_notation_exported),
+            fades_formats::nml::KeyNotation::from_value(self.settings.key_notation_exported),
         );
     }
 
@@ -48,47 +84,60 @@ impl App {
             self.prefs.toggle();
         }
         self.settings.deck_tempo_ranges = std::array::from_fn(|d| self.decks[d].tempo_range());
-        self.settings.deck_sizes = std::array::from_fn(|d| self.decks[d].size());
+        self.share_deck_layout();
         self.settings.beat_jump_pages = std::array::from_fn(|d| self.pad_pages[d].beat_jump);
         self.settings.xfader_curve = self.mixer.curve();
         self.sync_fx_settings();
         self.sync_browser_settings();
         let before = self.settings.clone();
         #[cfg(target_os = "macos")]
+        let mut reset = false;
+        #[cfg(target_os = "macos")]
+        let mut history = None;
+        #[cfg(target_os = "macos")]
         if let Some(menu) = &self.menu {
             for command in menu.commands() {
                 match command {
                     menu::MenuCommand::Preferences => self.prefs.toggle(),
-                    menu::MenuCommand::SetupWizard => {
-                        self.wizard = Some(crate::app::Wizard::default());
-                    }
+                    menu::MenuCommand::Undo => history = Some(crate::undo::Direction::Undo),
+                    menu::MenuCommand::Redo => history = Some(crate::undo::Direction::Redo),
                     menu::MenuCommand::ImportNml => self.browser.import_nml(),
                     menu::MenuCommand::ImportLibraryXml => self.browser.import_library_xml(),
                     menu::MenuCommand::ImportCollection => self.browser.import_collection(),
                     menu::MenuCommand::ExportCollection => self.browser.export_collection(),
-                    menu::MenuCommand::ToggleBrowser => {
-                        self.settings.show_browser = !self.settings.show_browser;
-                    }
                     menu::MenuCommand::ToggleFx => self.settings.show_fx = !self.settings.show_fx,
                     menu::MenuCommand::Decks(count) => self.settings.deck_count = count,
-                    menu::MenuCommand::Theme(id) => self.settings.theme = id,
                     menu::MenuCommand::ReportProblem => Self::report_problem(),
                     menu::MenuCommand::ShowLogFile => Self::show_log_file(),
+                    menu::MenuCommand::ResetSettings => reset = true,
+                    menu::MenuCommand::ToggleFullScreen => self.full_screen.switch(),
                 }
             }
             menu.sync(
-                self.settings.show_browser,
                 self.settings.show_fx,
                 self.settings.deck_count,
-                self.settings.theme,
+                self.undo.undo_label(),
+                self.undo.redo_label(),
             );
         }
+        // Asked after the menu is let go: the question borrows the app.
+        #[cfg(target_os = "macos")]
+        if reset {
+            self.ask_reset();
+        }
+        #[cfg(target_os = "macos")]
+        match history {
+            Some(crate::undo::Direction::Undo) => self.undo(),
+            Some(crate::undo::Direction::Redo) => self.redo(),
+            None => {}
+        }
         let mut restart = false;
-        if self.prefs.open {
-            self.prefs.deck_setup = self.deck_setup();
+        if self.browser.take_tagging_prefs() {
+            self.prefs.open_section(ctx, crate::prefs::Section::Tagging);
         }
         if self.prefs.open {
-            self.prefs.insights_status = Some(self.insights_status());
+            self.prefs.deck_setup = self.deck_setup();
+            self.show_folder_rows();
         }
         if self.prefs.open
             && let Some(controls) = &mut self.controls
@@ -110,15 +159,13 @@ impl App {
                 self.apply_layout(i);
             }
             match changes.global {
-                Some(crate::prefs::Global::SetupWizard) => self.start_wizard(),
                 Some(crate::prefs::Global::ReportProblem) => Self::report_problem(),
                 Some(crate::prefs::Global::ShowLogFile) => Self::show_log_file(),
                 Some(crate::prefs::Global::ResetSettings) => self.ask_reset(),
-                Some(crate::prefs::Global::InsightsPreview) => self.preview_insights(),
-                Some(crate::prefs::Global::InsightsSend) => self.send_insights(),
                 None => {}
             }
             self.apply_kit_edits();
+            self.apply_folder_actions();
         }
         let s = self.settings.clone();
         if (s.music_use_xml, &s.music_xml) != (before.music_use_xml, &before.music_xml) {
@@ -177,19 +224,11 @@ impl App {
         if s.music_folders != before.music_folders {
             self.browser.set_folders(s.music_folders.clone());
         }
-        if s.language != before.language {
-            crate::i18n::set(s.language);
-            #[cfg(target_os = "macos")]
-            if let Some(menu) = &self.menu {
-                menu.retitle();
-            }
+        if s.recording_gain.to_bits() != before.recording_gain.to_bits() {
+            self.recorder.set_gain(s.recording_gain);
         }
-        crate::toast::set_seconds(s.toast_seconds);
         if s.show_tooltips != before.show_tooltips {
             theme::set_tooltips(ctx, s.show_tooltips);
-        }
-        if s.theme != before.theme {
-            theme::apply(ctx, s.theme.theme());
         }
         if (s.wave_zoom_s - before.wave_zoom_s).abs() > f64::EPSILON {
             for deck in &mut self.decks {
@@ -238,19 +277,25 @@ impl App {
         }
         self.audio_checked = std::time::Instant::now();
         let config = self.settings.audio_config();
-        if !backspn_engine::device_present(
-            config.device.as_deref(),
-            &backspn_engine::output_devices(),
-        ) {
+        if !fades_engine::device_present(config.device.as_deref(), &fades_engine::output_devices())
+        {
             return;
         }
         if let Ok(engine) = &mut self.engine {
             match engine.reopen(&config) {
                 Ok(()) => return,
-                Err(e) => log::warn!("audio device back, cannot reopen it: {e}"),
+                // Most likely still waking up: tried again at the next check,
+                // without unloading the decks.
+                Err(e) if !e.needs_restart() => {
+                    log::warn!("audio device back, cannot reopen it yet: {e}");
+                    return;
+                }
+                Err(e) => log::warn!("audio device back, restarting the audio: {e}"),
             }
         }
         self.restart_audio();
+        // The device is there: a start that failed is tried again too.
+        self.audio_missing |= self.engine.is_err();
     }
 
     pub(crate) fn change_audio(&mut self) {
@@ -279,9 +324,7 @@ impl App {
         for (deck, &range) in self.decks.iter_mut().zip(&self.settings.deck_tempo_ranges) {
             deck.set_tempo_range(range);
         }
-        for (deck, &size) in self.decks.iter_mut().zip(&self.settings.deck_sizes) {
-            deck.set_size(size);
-        }
+        self.restore_deck_layouts();
         self.watch = std::array::from_fn(|_| None);
         self.bend_base = [None; DECKS];
         self.bend_held = [None; DECKS];
@@ -300,8 +343,8 @@ impl App {
     pub(crate) fn apply_midi_clock(&mut self, fresh: bool) {
         let s = &self.settings;
         self.midi_clock.configure(
-            s.midi_clock_send,
-            s.midi_clock_output.as_deref(),
+            (s.midi_clock_send, s.midi_clock_all_ports),
+            &s.midi_clock_outputs,
             s.midi_clock_offset_ms,
             fresh,
             &mut self.outbox,
@@ -309,7 +352,7 @@ impl App {
     }
 
     pub(crate) fn send_mixer_settings(&mut self) {
-        self.mixer.four_band = self.settings.eq_model == backspn_engine::EqModel::FourBand;
+        self.mixer.four_band = self.settings.eq_model == fades_engine::EqModel::FourBand;
         let (headroom_db, on_meters) = self.settings.headroom();
         self.mixer.meter_gain = crate::mixer_view::channel_meter_gain(headroom_db, on_meters);
         let external = self.settings.external_mixer;
@@ -353,10 +396,38 @@ impl App {
         self.settings.status = self.current_status(&state);
     }
 
+    /// Every deck takes the size and parts the settings keep for its row
+    /// (its row's first deck's, for settings saved with one per deck).
+    pub(crate) fn restore_deck_layouts(&mut self) {
+        self.settings.deck_sizes = by_row(self.settings.deck_sizes);
+        self.settings.deck_parts = by_row(self.settings.deck_parts);
+        for (d, deck) in self.decks.iter_mut().enumerate() {
+            deck.set_layout(self.settings.deck_sizes[d], self.settings.deck_parts[d]);
+        }
+    }
+
+    /// The two decks of a row share one layout: a deck whose size or parts
+    /// changed (a click on it) sets them for its row, in the settings and
+    /// on the other deck.
+    pub(crate) fn share_deck_layout(&mut self) {
+        for d in 0..DECKS {
+            let layout = (self.decks[d].size(), self.decks[d].parts());
+            if layout == (self.settings.deck_sizes[d], self.settings.deck_parts[d]) {
+                continue;
+            }
+            let lead = row_lead(d);
+            for deck in [lead, lead + 1] {
+                self.settings.deck_sizes[deck] = layout.0;
+                self.settings.deck_parts[deck] = layout.1;
+                self.decks[deck].set_layout(layout.0, layout.1);
+            }
+        }
+    }
+
     fn apply_deck_views(&mut self, before: &Settings, s: &Settings) {
-        if s.deck_sizes != before.deck_sizes {
-            for (deck, &size) in self.decks.iter_mut().zip(&s.deck_sizes) {
-                deck.set_size(size);
+        if s.deck_sizes != before.deck_sizes || s.deck_parts != before.deck_parts {
+            for (d, deck) in self.decks.iter_mut().enumerate() {
+                deck.set_layout(s.deck_sizes[d], s.deck_parts[d]);
             }
         }
         if (s.tempo_range - before.tempo_range).abs() > f32::EPSILON {
@@ -373,6 +444,7 @@ impl App {
             Command::Sync(SyncCommand::SetSampleDecksLead(
                 self.settings.sample_decks_master,
             )),
+            Command::Sync(SyncCommand::SetOwnTempoStart(self.settings.own_tempo_start)),
         ]);
         let (snap, quantize) = (self.settings.snap, self.settings.quantize);
         let range = if self.settings.keylock_scratch_range {
@@ -380,7 +452,17 @@ impl App {
         } else {
             KeylockRange::Normal
         };
-        for deck in 0..DECKS {
+        let engine = if self.settings.keylock_fine {
+            KeylockEngine::Fine
+        } else {
+            KeylockEngine::Light
+        };
+        if let Ok(audio) = &mut self.engine {
+            let controller = audio.controller();
+            self.outbox
+                .extend((0..SLOTS).filter_map(|deck| controller.keylock_command(deck, engine)));
+        }
+        for deck in 0..SLOTS {
             self.outbox
                 .push(Command::Deck(deck, DeckCommand::SetSnap(snap)));
             self.outbox
@@ -405,15 +487,17 @@ fn deck_settings_changed(before: &Settings, now: &Settings) -> bool {
     now.snap != before.snap
         || now.quantize != before.quantize
         || now.keylock_scratch_range != before.keylock_scratch_range
+        || now.keylock_fine != before.keylock_fine
         || now.slip_pause != before.slip_pause
         || now.auto_master != before.auto_master
         || now.on_air_master != before.on_air_master
         || now.sample_decks_master != before.sample_decks_master
+        || now.own_tempo_start != before.own_tempo_start
 }
 
 fn midi_clock_changed(before: &Settings, now: &Settings) -> bool {
     now.midi_clock_send != before.midi_clock_send
-        || now.midi_clock_output != before.midi_clock_output
+        || now.midi_clock_outputs != before.midi_clock_outputs
 }
 
 fn mixer_settings_changed(before: &Settings, s: &Settings) -> bool {
@@ -430,7 +514,7 @@ fn mixer_settings_changed(before: &Settings, s: &Settings) -> bool {
 
 const AUDIO_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
-pub(crate) fn start_engine(config: &backspn_engine::Config) -> (Result<Engine, String>, bool) {
+pub(crate) fn start_engine(config: &fades_engine::Config) -> (Result<Engine, String>, bool) {
     match Engine::start(config) {
         Ok(engine) => (Ok(engine), false),
         Err(e) => {

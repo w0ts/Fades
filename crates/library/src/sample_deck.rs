@@ -1,5 +1,5 @@
-use backspn_formats::nml::{Location, SET_CELLS, SET_SLOTS, SampleSet, SetCell, SetSlot};
-use backspn_formats::xml::{self, Element};
+use fades_formats::nml::{Location, SET_CELLS, SET_SLOTS, SampleSet, SetCell, SetSlot};
+use fades_formats::xml::{self, Element};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{Library, Result, paths};

@@ -12,11 +12,12 @@ use super::files::audio_files;
 impl Browser {
     pub(super) fn rescan(&mut self, tracks: &[i64], quick: bool) {
         let Some(ctx) = self.ctx.clone() else { return };
+        let tracks = self.without_away(tracks);
         let jobs: Vec<Job> = tracks
             .iter()
             .filter(|&&id| id > 0)
             .filter_map(|&id| {
-                let file = backspn_library::paths::local_file(&self.row(id)?.path)?;
+                let file = fades_library::paths::local_file(&self.row(id)?.path)?;
                 let stamp = self
                     .lib
                     .as_ref()

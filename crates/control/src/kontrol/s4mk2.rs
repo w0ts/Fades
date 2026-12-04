@@ -1,12 +1,9 @@
 use std::sync::LazyLock;
 
-use super::{analog, button, encoder, jog, linear_meter, loop_display, map};
+use super::{analog, button, encoder, jog, level_meter, loop_display};
 use crate::feedback::Feedback;
-use crate::modifier::Condition;
 use crate::poti::StoredCalibration;
-use crate::relative::Encoder as EncoderMode;
-use crate::s4mk3::{Analog, Button, Decoder, Encoder, Jog, Layout, Leds, Shifted};
-use crate::{Action, Interaction, Mapping, MoveMode, SampleSlotPart};
+use crate::s4mk3::{Analog, Button, Decoder, Encoder, Jog, Layout, Leds};
 
 pub const NAME: &str = "Kontrol S4 MK2";
 pub const SOURCE: &str = "S4 MK2";
@@ -19,6 +16,18 @@ const R81: usize = 52;
 const R82: usize = 114;
 const SINGLE: Option<(u8, u8)> = Some((0x7F, 0x09));
 const METER_ON: u8 = 0x7F;
+/// The light byte that sets the brightness of the main out level meter,
+/// which the device drives from the audio itself.
+pub(crate) const MAIN_OUT_BRIGHTNESS: usize = at(R80, 0x2A);
+pub(crate) const FULL: u8 = 0x7F;
+/// Sent once at every connect: feature report 0xF0 at full in all 36
+/// places sets the brightness of the lights the device drives itself, the
+/// main out level meter among them.
+pub(crate) const FULL_BRIGHTNESS: [u8; 37] = {
+    let mut report = [0x7F; 37];
+    report[0] = 0xF0;
+    report
+};
 const JOG_STEPS: f64 = 1024.0;
 
 const fn at(base: usize, offset: usize) -> usize {
@@ -65,7 +74,9 @@ fn buttons() -> Vec<Button> {
         plain("Left.Loop.Push", 0x13, 0x02),
         plain("Left.Loop.Active", 0x13, 0x01),
         plain("Left.Jog.Touch", 0x11, 0x01),
-        b("Left.Deck Select", 0x0F, 0x20, at(R81, 0x2E)),
+        // The DECK C button's own light; the deck letters A and C beside the
+        // loop display are separate lights (`DECK_LETTERS`, Display.Deck C/D).
+        b("Left.Deck Select", 0x0F, 0x20, at(R82, 0x13)),
         led_only("Left.Display.Deck C/D", 1, at(R81, 0x31)),
         b("Left.Load", 0x0F, 0x10, at(R82, 0x14)),
         b("Left.FX.Button 1", 0x12, 0x80, at(R82, 0x01)),
@@ -84,7 +95,7 @@ fn buttons() -> Vec<Button> {
         plain("Right.Loop.Push", 0x13, 0x10),
         plain("Right.Loop.Active", 0x13, 0x08),
         plain("Right.Jog.Touch", 0x11, 0x02),
-        b("Right.Deck Select", 0x0A, 0x20, at(R81, 0x34)),
+        b("Right.Deck Select", 0x0A, 0x20, at(R82, 0x16)),
         led_only("Right.Display.Deck C/D", 2, at(R81, 0x37)),
         b("Right.Load", 0x0A, 0x10, at(R82, 0x15)),
         b("Right.FX.Button 1", 0x10, 0x08, at(R82, 0x0D)),
@@ -111,8 +122,15 @@ fn buttons() -> Vec<Button> {
         plain("Mixer.Browse.Push", 0x13, 0x04),
         b("Mixer.Preview", 0x0F, 0x01, at(R81, 0x3D)),
         b("Mixer.LoopRec.Record", 0x0F, 0x04, at(R80, 0x34)),
+        // Read from the device: SIZE and PLAY beside REC, UNDO above PLAY
+        // (named Delete in mapping files), MASTER between SNAP and QUANT.
+        plain("Mixer.LoopRec.Size", 0x0F, 0x08),
+        plain("Mixer.LoopRec.Play", 0x0F, 0x02),
+        plain("Mixer.LoopRec.Delete", 0x0A, 0x01),
+        b("Mixer.Master Button", 0x0A, 0x04, at(R80, 0x30)),
         b("Mixer.Quant", 0x0A, 0x08, at(R80, 0x31)),
-        plain("Mixer.Snap", 0x0A, 0x02),
+        // Its light sits left of MASTER's (0x30), as QUANT's is right of it.
+        b("Mixer.Snap", 0x0A, 0x02, at(R80, 0x2F)),
         led_only("Mixer.A.Loaded", 3, at(R80, 0x10)),
         led_only("Mixer.B.Loaded", 4, at(R80, 0x18)),
         led_only("Mixer.C.Loaded", 5, at(R80, 0x08)),
@@ -140,12 +158,15 @@ fn buttons() -> Vec<Button> {
     v
 }
 
+/// The MASTER knob: it sets the controller's own audio output in hardware,
+/// so the app neither reads nor maps it.
+pub(crate) const MASTER: &str = "Mixer.Master";
+
 const ANALOGS: &[Analog] = &[
     analog("Left.Tempo", 0x09),
     analog("Right.Tempo", 0x0B),
     analog("Mixer.Xfader", 0x07),
     analog("Mixer.Cue Mix", 0x0D),
-    analog("Mixer.Master", 0x11),
     analog("Mixer.A.Volume", 0x37),
     analog("Mixer.B.Volume", 0x39),
     analog("Mixer.C.Volume", 0x3B),
@@ -214,15 +235,42 @@ const MASTER_PEAK: [usize; 2] = [0x3B, 0x3C];
 
 const LOOP_DISPLAY: [usize; 2] = [0x1B, 0x2B];
 const SEGMENT_ON: u8 = 0x7F;
+/// The letters A (left) and B (right) beside each loop display: lit while
+/// the side plays its upper deck, dim on C / D.
+const DECK_LETTERS: [usize; 2] = [at(R81, 0x2E), at(R81, 0x34)];
 
 fn deck_leds(feedback: &Feedback, decoder: &Decoder, layer: [usize; 2], leds: &mut Leds) {
+    for (&deck, &led) in layer.iter().zip(&DECK_LETTERS) {
+        if let (Some(byte), Some((on, off))) = (leds.0.get_mut(led), SINGLE) {
+            *byte = if deck < 2 { on } else { off };
+        }
+    }
     let phase = loop_display::phase_ms();
     for (&deck, &first) in layer.iter().zip(&LOOP_DISPLAY) {
         let d = &feedback.decks[deck];
         let digits = loop_display::loop_display(d.loop_size, d.loop_active, d.live, phase);
         loop_display::write_digits(&mut leds.0, at(R82, first), digits, SEGMENT_ON);
     }
-    remix_leds(feedback, decoder, layer, leds, SEGMENT_ON);
+    stem_leds(feedback, decoder, layer, leds);
+}
+
+/// On a side whose deck has stems the remix slot buttons show them: lit
+/// while the stem plays, dim while it is muted.
+fn stem_leds(feedback: &Feedback, decoder: &Decoder, layer: [usize; 2], leds: &mut Leds) {
+    for (&deck, side) in layer.iter().zip(["Left", "Right"]) {
+        let Some(stems) = feedback.decks[deck].stems else {
+            continue;
+        };
+        for (slot, stem) in stems.iter().enumerate().take(4) {
+            if let Some(led) = decoder.led(&format!("{side}.Remix.{}", slot + 1)) {
+                leds.0[led] = if stem.muted {
+                    SEGMENT_ON / 4
+                } else {
+                    SEGMENT_ON
+                };
+            }
+        }
+    }
 }
 
 /// The remix slot buttons show the sample deck of the lower layer.
@@ -252,7 +300,7 @@ fn remix_led(state: u8, on: u8) -> u8 {
 
 fn meter_leds(feedback: &Feedback, _decoder: &Decoder, leds: &mut Leds) {
     for (ch, &first) in METER_FIRST.iter().enumerate() {
-        linear_meter(
+        level_meter(
             &mut leds.0,
             at(R80, first),
             METER_SEGMENTS,
@@ -269,210 +317,15 @@ fn meter_leds(feedback: &Feedback, _decoder: &Decoder, leds: &mut Leds) {
     }
 }
 
-const PREVIEW_MODIFIER: usize = 7;
+mod family;
+pub mod pad_mode;
+mod stem_knobs;
+mod stock;
 
-fn when_preview(mut mapping: Mapping, value: u8) -> Mapping {
-    mapping.gate.conditions = vec![Condition {
-        modifier: PREVIEW_MODIFIER,
-        value,
-    }];
-    mapping
-}
-
-fn browse_mappings() -> Vec<Mapping> {
-    let mut v = vec![
-        when_preview(
-            map(
-                "Mixer.Browse.Turn",
-                Action::BrowserUpDown,
-                Interaction::Relative,
-            ),
-            0,
-        ),
-        when_preview(
-            map(
-                "Mixer.Browse.Turn",
-                Action::PreviewSeek,
-                Interaction::Relative,
-            ),
-            1,
-        ),
-        map(
-            "Mixer.Browse.Push",
-            Action::PreviewLoad,
-            Interaction::Trigger,
-        ),
-    ];
-    for (from, to) in [(0, 1), (1, 0)] {
-        let mut toggle = map(
-            "Mixer.Browse.Push",
-            Action::Modifier {
-                index: PREVIEW_MODIFIER,
-            },
-            Interaction::Direct,
-        );
-        toggle.gate.value = Some(to);
-        v.push(when_preview(toggle, from));
-    }
-    v
-}
-
-pub(super) fn default_mappings() -> Vec<Mapping> {
-    let mut v: Vec<Mapping> = super::default_mappings(&LAYOUT, Vec::new())
-        .into_iter()
-        .filter(|m| !matches!(m.action, Action::Gain { .. }))
-        .collect();
-    for (channel, ch) in ["A", "B", "C", "D"].into_iter().enumerate() {
-        let mut gain = map(
-            &format!("Mixer.{ch}.Gain"),
-            Action::Gain { channel },
-            Interaction::Relative,
-        );
-        gain.encoder = EncoderMode::TwosComplement;
-        v.push(gain);
-        v.push(map(
-            &format!("Mixer.{ch}.Gain Push"),
-            Action::Gain { channel },
-            Interaction::Reset,
-        ));
-    }
-    for (deck, side) in [(0usize, "Left"), (1, "Right")] {
-        v.push(map(
-            &format!("{side}.Loop.In"),
-            Action::LoopIn { deck },
-            Interaction::Trigger,
-        ));
-        v.push(map(
-            &format!("{side}.Loop.Out"),
-            Action::LoopOut { deck },
-            Interaction::Trigger,
-        ));
-        v.push(map(
-            &format!("{side}.Loop.Active"),
-            Action::LoopActive { deck },
-            Interaction::Toggle,
-        ));
-        v.push(map(
-            &format!("{side}.Tempo Reset"),
-            Action::TempoReset { deck },
-            Interaction::Trigger,
-        ));
-        v.push(map(
-            &format!("{side}.Load"),
-            Action::LoadSelected { deck },
-            Interaction::Trigger,
-        ));
-        v.push(map(
-            &format!("{side}.FX.Mode"),
-            Action::FxMode { unit: deck },
-            Interaction::Relative,
-        ));
-        for slot in 0..4 {
-            v.push(map(
-                &format!("{side}.Remix.{}", slot + 1),
-                Action::SampleSlot {
-                    deck: deck + 2,
-                    slot,
-                    part: SampleSlotPart::Primary,
-                },
-                Interaction::Hold,
-            ));
-        }
-    }
-    v.extend(browse_mappings());
-    v.push(map(
-        "Mixer.Preview",
-        Action::BrowserPreview,
-        Interaction::Hold,
-    ));
-    v.push(map("Mixer.Snap", Action::Snap, Interaction::Toggle));
-    v.push(map(
-        "Mixer.LoopRec.Record",
-        Action::LoopRecorder {
-            part: crate::LoopRecorderPart::Record,
-        },
-        Interaction::Toggle,
-    ));
-    v
-}
-
-pub(super) fn shifted(name: &str) -> Shifted {
-    let (side, control) = name.split_once('.')?;
-    let deck = match side {
-        "Left" => 0,
-        "Right" => 1,
-        "Mixer" => {
-            return match control {
-                "Browse.Turn" => Some(Some((Action::BrowserFavoriteStep, Interaction::Relative))),
-                "Quant" => Some(Some((Action::Snap, Interaction::Toggle))),
-                _ => {
-                    let (ch, rest) = control.split_once('.')?;
-                    let channel = usize::from(ch.as_bytes().first()?.checked_sub(b'A')?);
-                    Some(Some(match rest {
-                        "FX Assign 1" => (
-                            Action::XfaderSide {
-                                channel,
-                                right: false,
-                            },
-                            Interaction::Trigger,
-                        ),
-                        "FX Assign 2" => (
-                            Action::XfaderSide {
-                                channel,
-                                right: true,
-                            },
-                            Interaction::Trigger,
-                        ),
-                        _ => return None,
-                    }))
-                }
-            };
-        }
-        _ => return None,
-    };
-    Some(Some(match control {
-        "Play" => (Action::Keylock { deck }, Interaction::Toggle),
-        "Sync" => (Action::Master { deck }, Interaction::Trigger),
-        "Loop.In" => (
-            Action::MoveMode {
-                deck,
-                mode: MoveMode::LoopIn,
-            },
-            Interaction::Trigger,
-        ),
-        "Loop.Out" => (
-            Action::MoveMode {
-                deck,
-                mode: MoveMode::LoopOut,
-            },
-            Interaction::Trigger,
-        ),
-        "FX.Button 2" => (
-            Action::FxSelect {
-                unit: deck,
-                slot: 0,
-            },
-            Interaction::Relative,
-        ),
-        "FX.Button 3" => (
-            Action::FxSelect {
-                unit: deck,
-                slot: 1,
-            },
-            Interaction::Relative,
-        ),
-        "FX.Button 4" => (
-            Action::FxSelect {
-                unit: deck,
-                slot: 2,
-            },
-            Interaction::Relative,
-        ),
-        "FX.Mode" => (Action::FxSnapshotStore { unit: deck }, Interaction::Trigger),
-        "FX.Button 1" => return Some(None),
-        _ => return super::common_shifted(name),
-    }))
-}
+pub(super) use family::{rows as family_mappings, shifted as family_shifted};
+pub(crate) use stem_knobs::{StemPickup, stem_knob};
+pub(crate) use stock::{PICKER, side_shifted};
+use stock::{default_mappings, shifted};
 
 pub static LAYOUT: LazyLock<Layout> = LazyLock::new(|| Layout {
     name: NAME,
@@ -504,6 +357,8 @@ pub static LAYOUT: LazyLock<Layout> = LazyLock::new(|| Layout {
     meters: None,
     meter_leds: Some(meter_leds),
     deck_leds: Some(deck_leds),
+    // MASTER sets the controller's own audio output in hardware; the
+    // app does not read it.
     hardware_main: false,
     default_mappings,
     shifted,
@@ -527,10 +382,57 @@ pub fn start(
     crate::s4mk3::driver::start_with(&LAYOUT, events, wake)
 }
 
+/// The driver with no controller behind it: it maps and lights as for a
+/// plugged one but reaches no device, for tests of the app around it.
+pub fn offline(
+    events: crate::controller::EventSender,
+    wake: crate::controller::Waker,
+) -> Result<Box<dyn crate::controller::Controller>, String> {
+    crate::s4mk3::driver::start_on(&LAYOUT, events, wake, |_, _, _, _, _, _| {})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Input;
+
+    #[test]
+    fn a_dropped_link_lets_go_of_the_touched_jog() {
+        let mut d = crate::s4mk3::Decoder::new(&LAYOUT);
+        let mut r = vec![0u8; 26];
+        r[0] = 0x01;
+        d.decode(&r);
+        r[0x11] |= 0x01;
+        d.decode(&r);
+        let released = d.release_all();
+        let touch = Input::Hid("Left.Jog.Touch".into());
+        assert!(
+            released
+                .iter()
+                .any(|e| e.input == touch && e.pressed == Some(false))
+        );
+        assert_eq!(released.len(), 1, "only what was held");
+        assert!(d.release_all().is_empty(), "released once");
+    }
+
+    #[test]
+    fn channel_meters_light_full_segments_on_the_app_s_decibel_scale() {
+        let mut f = Feedback::default();
+        // Channel A at -12 dB (a typical level), B silent, C clipping.
+        f.channels[0].level = 10f32.powf(-12.0 / 20.0);
+        f.channels[2].level = 1.2;
+        let mut leds = Leds::for_layout(&LAYOUT);
+        meter_leds(&f, &Decoder::new(&LAYOUT), &mut leds);
+        let meter = |ch: usize| {
+            let first = at(R80, METER_FIRST[ch]);
+            leds.0[first..=first + METER_SEGMENTS].to_vec()
+        };
+        let on = METER_ON;
+        assert_eq!(meter(0), [on, on, on, on, on, 0, 0], "five of six, no clip");
+        assert_eq!(meter(1), [0; 7], "silence: dark");
+        assert_eq!(meter(2), [on; 7], "full and the clip");
+        assert_eq!(on, 0x7F, "lit at the brightness of a lit button");
+    }
 
     #[test]
     fn leds_span_the_three_reports() {
@@ -548,96 +450,27 @@ mod tests {
     }
 
     #[test]
-    fn defaults_follow_the_factory_mapping() {
-        let defaults = default_mappings();
-        let find = |name: &str| {
-            defaults
-                .iter()
-                .find(|m| m.input == Input::Hid(name.into()))
-                .cloned()
-        };
-        let gain = find("Mixer.C.Gain").expect("gain");
-        assert_eq!(
-            (gain.action, gain.interaction),
-            (Action::Gain { channel: 2 }, Interaction::Relative)
-        );
-        assert_eq!(
-            find("Mixer.C.Gain Push").map(|m| m.interaction),
-            Some(Interaction::Reset)
-        );
-        assert_eq!(
-            find("Right.Remix.3").map(|m| m.action),
-            Some(Action::SampleSlot {
-                deck: 3,
-                slot: 2,
-                part: SampleSlotPart::Primary
-            })
-        );
-        assert_eq!(
-            find("Left.Loop.In").map(|m| m.action),
-            Some(Action::LoopIn { deck: 0 })
-        );
-        assert_eq!(shifted("Mixer.B.Cue"), None, "SHIFT + PFL is PFL");
-        assert_eq!(
-            shifted("Left.Cue"),
-            Some(Some((
-                Action::ReturnToStart { deck: 0 },
-                Interaction::Trigger
-            )))
-        );
-        assert_eq!(
-            shifted("Right.FX.Mode"),
-            Some(Some((
-                Action::FxSnapshotStore { unit: 1 },
-                Interaction::Trigger
-            )))
-        );
-        assert_eq!(
-            shifted("Mixer.Browse.Turn"),
-            Some(Some((Action::BrowserFavoriteStep, Interaction::Relative)))
-        );
-        assert_eq!(
-            find("Left.Load").map(|m| m.action),
-            Some(Action::LoadSelected { deck: 0 })
-        );
-        assert_eq!(
-            find("Right.FX.Mode").map(|m| (m.action, m.interaction)),
-            Some((Action::FxMode { unit: 1 }, Interaction::Relative))
-        );
-        assert_eq!(
-            shifted("Left.Play"),
-            Some(Some((Action::Keylock { deck: 0 }, Interaction::Toggle)))
-        );
+    fn the_centre_buttons_have_their_lights_side_by_side() {
+        let d = Decoder::new(&LAYOUT);
+        assert_eq!(d.led("Mixer.Snap"), Some(at(R80, 0x2F)));
+        assert_eq!(d.led("Mixer.Master Button"), Some(at(R80, 0x30)));
+        assert_eq!(d.led("Mixer.Quant"), Some(at(R80, 0x31)));
     }
 
     #[test]
-    fn the_browse_push_switches_the_encoder_to_the_preview() {
-        let defaults = default_mappings();
-        let on = |name: &str| -> Vec<Mapping> {
-            defaults
-                .iter()
-                .filter(|m| m.input == Input::Hid(name.into()))
-                .cloned()
-                .collect()
-        };
-        let turn = on("Mixer.Browse.Turn");
-        assert_eq!(turn.len(), 2);
-        assert_eq!(turn[0].action, Action::BrowserUpDown);
-        assert_eq!(turn[0].gate.conditions[0].value, 0);
-        assert_eq!(turn[1].action, Action::PreviewSeek);
-        assert_eq!(turn[1].gate.conditions[0].value, 1);
-        let push = on("Mixer.Browse.Push");
-        assert!(push.iter().any(|m| m.action == Action::PreviewLoad));
-        let toggles: Vec<(u8, Option<u8>)> = push
-            .iter()
-            .filter(|m| matches!(m.action, Action::Modifier { index: 7 }))
-            .map(|m| (m.gate.conditions[0].value, m.gate.value))
-            .collect();
-        assert_eq!(toggles, [(0, Some(1)), (1, Some(0))]);
+    fn deck_letters_show_the_upper_deck_and_the_deck_buttons_have_their_own_lights() {
+        let f = Feedback::default();
+        let d = Decoder::new(&LAYOUT);
+        let mut leds = Leds::for_layout(&LAYOUT);
+        deck_leds(&f, &d, [0, 3], &mut leds);
+        assert_eq!(leds.0[at(R81, 0x2E)], 0x7F, "A lit");
+        assert_eq!(leds.0[at(R81, 0x34)], 0x09, "B dim on D");
+        assert_eq!(d.led("Left.Deck Select"), Some(at(R82, 0x13)));
+        assert_eq!(d.led("Right.Deck Select"), Some(at(R82, 0x16)));
     }
 
     #[test]
-    fn displays_show_each_side_s_loop_size_and_remix_slots() {
+    fn displays_show_each_side_s_loop_size() {
         let mut f = Feedback::default();
         f.decks[0].loop_size = 7;
         f.decks[3].loop_size = 0;
@@ -653,11 +486,18 @@ mod tests {
         assert_eq!(&leds.0[at(R82, 0x1B)..at(R82, 0x2B)], &want);
         loop_display::write_digits(&mut want, 0, loop_display::loop_size_digits(0), 0x7F);
         assert_eq!(&leds.0[at(R82, 0x2B)..at(R82, 0x3B)], &want);
-        assert_eq!(leds.0[d.led("Left.Remix.2").expect("led")], 0);
         deck_leds(&f, &d, [2, 3], &mut leds);
-        assert_eq!(leds.0[d.led("Left.Remix.1").expect("led")], 0);
-        assert_eq!(leds.0[d.led("Left.Remix.2").expect("led")], 0x3F);
-        assert_eq!(leds.0[d.led("Left.Remix.3").expect("led")], 0x1F);
+        assert_eq!(
+            leds.0[d.led("Left.Remix.2").expect("led")],
+            0,
+            "the remix slots hold hotcues, lit by what they do"
+        );
+    }
+
+    #[test]
+    fn the_brightness_report_sets_every_place_to_full() {
+        assert_eq!(FULL_BRIGHTNESS[0], 0xF0);
+        assert!(FULL_BRIGHTNESS[1..].iter().all(|&b| b == 0x7F));
     }
 
     #[test]

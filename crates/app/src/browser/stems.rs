@@ -7,7 +7,7 @@ use crate::stem_jobs::{Finished, Job};
 use crate::stems::StemDirs;
 use crate::theme::WindowExt;
 
-use super::Browser;
+use super::{Browser, file_hash};
 
 const FAILED: &str = "Could not generate the stems of: ";
 const LOADED: &str = "Unload the track from its deck before removing its stems.";
@@ -25,14 +25,14 @@ impl Browser {
         if id < 0 {
             return None;
         }
-        backspn_library::paths::local_file(&self.row(id)?.path)
+        fades_library::paths::local_file(&self.row(id)?.path)
     }
 
     fn stem_hash(&self, id: i64) -> Option<[u32; 4]> {
         let lib = self.lib.as_ref().ok()?;
         match lib.audio_id(id).ok().flatten() {
             Some(audio_id) => {
-                backspn_library::storage::track_hash(Some(&audio_id), Path::new("")).ok()
+                fades_library::storage::track_hash(Some(&audio_id), Path::new("")).ok()
             }
             None => lib.stem_hash(id).ok().flatten(),
         }
@@ -42,10 +42,61 @@ impl Browser {
         if let Some(hash) = self.stem_hash(id) {
             return Some(hash);
         }
-        let hash = backspn_library::storage::track_hash(None, file).ok()?;
+        let hash = fades_library::storage::track_hash(None, file).ok()?;
         let result = self.with_lib(|lib| lib.set_stem_hash(id, Some(hash)));
         Self::report(result);
         Some(hash)
+    }
+
+    /// Whether track `id`'s stem hash is still being worked out. Without a
+    /// stored one it comes from the whole file, read on a thread of its own
+    /// (started here); once there, it is stored.
+    pub fn stem_hash_waits(&mut self, id: i64) -> bool {
+        if self.stem_hash(id).is_some() {
+            return false;
+        }
+        let Some(file) = self.local_file(id) else {
+            return false;
+        };
+        match self.file_hashes.get(id, &file) {
+            file_hash::Hashing::Running => true,
+            file_hash::Hashing::Failed => false,
+            file_hash::Hashing::Done(hash) => {
+                let result = self.with_lib(|lib| lib.set_stem_hash(id, Some(hash)));
+                Self::report(result);
+                false
+            }
+        }
+    }
+
+    pub fn stem_jobs(&self) -> &crate::stem_jobs::StemJobs {
+        &self.stem_jobs
+    }
+
+    pub fn stem_jobs_mut(&mut self) -> &mut crate::stem_jobs::StemJobs {
+        &mut self.stem_jobs
+    }
+
+    /// The file of a library track, where its realtime stems go once
+    /// separated, and the cache folder when they go there; none for a track
+    /// that is not a local file, or a stem file.
+    pub fn live_stem_place(
+        &mut self,
+        id: i64,
+        keep: crate::realtime_stems::Keep,
+    ) -> Option<(PathBuf, Vec<PathBuf>, Option<PathBuf>)> {
+        let file = self
+            .local_file(id)
+            .filter(|f| !crate::stems::is_stem_file(f))?;
+        let hash = self.new_stem_hash(id, &file)?;
+        let cache = self.stem_dirs.cache.clone();
+        match (keep, cache) {
+            (crate::realtime_stems::Keep::Cache, Some(dir)) => {
+                let target = fades_library::storage::own_stem_file(&dir, hash);
+                Some((file, vec![target], Some(dir)))
+            }
+            _ => Some((file.clone(), self.stem_dirs.targets(hash, &file), None)),
+        }
     }
 
     pub fn generated_stems(&self, id: i64) -> Option<PathBuf> {
@@ -54,21 +105,23 @@ impl Browser {
         }
         let found = self
             .stem_hash(id)
-            .and_then(|hash| self.stem_dirs.find(hash));
+            .and_then(|hash| self.stem_dirs.find(hash, self.local_file(id).as_deref()));
         self.generated.borrow_mut().insert(id, found.clone());
         found
     }
 
-    pub(super) fn stems_path(&self, id: i64) -> Option<PathBuf> {
+    pub(crate) fn stems_path(&self, id: i64) -> Option<PathBuf> {
         self.row(id)
             .map(|t| PathBuf::from(&t.path))
             .filter(|p| crate::stems::is_stem_file(p))
             .or_else(|| self.generated_stems(id))
     }
 
-    pub(super) fn can_generate_stems(&self, id: i64) -> bool {
-        self.local_file(id)
-            .is_some_and(|f| !crate::stems::is_stem_file(&f))
+    pub(crate) fn can_generate_stems(&self, id: i64) -> bool {
+        self.features.on(crate::features::Feature::Stems)
+            && self
+                .local_file(id)
+                .is_some_and(|f| !crate::stems::is_stem_file(&f))
             && self.generated_stems(id).is_none()
             && !self.stem_jobs.has_track(id)
     }
@@ -78,12 +131,12 @@ impl Browser {
             .is_some_and(|f| self.stem_dirs.is_own(&f))
     }
 
-    pub(super) fn generate_stems(&mut self, id: i64) {
+    pub(crate) fn generate_stems(&mut self, id: i64) {
         if !self.can_generate_stems(id) {
             return;
         }
-        if !backspn_separate::supported() {
-            let (major, minor) = backspn_separate::MIN_MACOS;
+        if !fades_separate::supported() {
+            let (major, minor) = fades_separate::MIN_MACOS;
             crate::toast::warning(format!("{} {major}.{minor}", tr(UNSUPPORTED)));
             return;
         }
@@ -102,8 +155,8 @@ impl Browser {
             crate::toast::error(format!("{FAILED}{}", file.display()));
             return;
         };
-        let target = self.stem_dirs.target(hash);
-        log::info!("stems: {} -> {}", file.display(), target.display());
+        let targets = self.stem_dirs.targets(hash, &file);
+        log::info!("stems: {} -> {}", file.display(), targets[0].display());
         let model = self.stem_jobs.model().to_path_buf();
         let jobs = download
             .then_some(Job::Download(model))
@@ -111,13 +164,41 @@ impl Browser {
             .chain([Job::Separate {
                 track: id,
                 file,
-                target,
+                targets,
+                replaces: None,
             }]);
         self.activity.push(
             crate::activity::Level::Info,
             format!("{} {}", tr("Stems queued:"), self.track_label(id)),
         );
         self.stem_jobs.add(jobs, &ctx);
+    }
+
+    /// Separates again, in the background, the stems `stale` of track
+    /// `id` that an earlier separation made (`stems::stale`): the new
+    /// stems replace them in the same place, under the current extension,
+    /// once they are whole; until then (and if the separation fails) the
+    /// old ones stay.
+    pub fn refresh_stems(&mut self, id: i64, stale: &Path) {
+        let (Some(file), Some(ctx)) = (self.local_file(id), self.ctx.clone()) else {
+            return;
+        };
+        let target = stale.with_extension(fades_formats::bstem::EXTENSION);
+        log::info!(
+            "stems: {} come from an earlier separation, separating again",
+            stale.display()
+        );
+        self.activity.push(
+            crate::activity::Level::Info,
+            format!("{} {}", tr("Updating stems:"), self.track_label(id)),
+        );
+        let job = Job::Separate {
+            track: id,
+            file,
+            targets: vec![target],
+            replaces: Some(stale.to_path_buf()),
+        };
+        self.stem_jobs.add([job], &ctx);
     }
 
     pub(super) fn delete_stems(&mut self, id: i64) {
@@ -151,16 +232,28 @@ impl Browser {
                     self.activity
                         .push(crate::activity::Level::Done, tr("Stem model downloaded"));
                 }
-                Finished::Separated { track, result } => {
+                Finished::Separated { track, result, .. } if track < 0 => match result {
+                    // A guest's track: its stems stay in the scratch folder
+                    // (and go if the guest left meanwhile).
+                    Ok(saved) => self.drop_left_guest_stems(&saved),
+                    Err(e) => log::warn!("guest stems: {e}"),
+                },
+                Finished::Separated {
+                    track,
+                    result,
+                    refresh,
+                } => {
                     self.generated.borrow_mut().remove(&track);
                     let name = self.track_label(track);
                     match &result {
                         Ok(_) => {
-                            self.usage.stems_separated += 1;
-                            self.activity.push(
-                                crate::activity::Level::Done,
-                                format!("{} {name}", tr("Stems ready:")),
-                            );
+                            let done = if refresh {
+                                "Stems updated:"
+                            } else {
+                                "Stems ready:"
+                            };
+                            self.activity
+                                .push(crate::activity::Level::Done, format!("{} {name}", tr(done)));
                         }
                         Err(e) if e == "cancelled" => self.activity.push(
                             crate::activity::Level::Info,
@@ -174,7 +267,8 @@ impl Browser {
                     if let Err(e) = result {
                         let file = self.local_file(track).unwrap_or_default();
                         log::warn!("stems of {}: {e}", file.display());
-                        if e != "cancelled" {
+                        // Stale stems separated unasked keep playing: no toast.
+                        if e != "cancelled" && !refresh {
                             crate::toast::error(format!("{FAILED}{}", file.display()));
                         }
                     }
@@ -212,7 +306,7 @@ impl Browser {
                 ui.label(format!(
                     "Generating stems needs the separation model (htdemucs, {} MB), \
                      downloaded once from Hugging Face.",
-                    backspn_separate::MODEL_SIZE / 1_000_000
+                    fades_separate::MODEL_SIZE / 1_000_000
                 ));
                 ui.label(
                     RichText::new(model_note(self.stem_jobs.model()))
@@ -249,13 +343,14 @@ mod tests {
         b.set_stem_dirs(StemDirs {
             own: dir.join("own"),
             theirs: Some(dir.join("theirs")),
+            beside_track: false,
+            cache: None,
         });
         (b, id, file)
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("backspn-bstems-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-bstems-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -272,11 +367,11 @@ mod tests {
         let hash = b.new_stem_hash(id, &file).unwrap();
         assert_eq!(
             hash,
-            backspn_library::storage::track_hash(None, &file).unwrap()
+            fades_library::storage::track_hash(None, &file).unwrap()
         );
         assert_eq!(b.stem_hash(id), Some(hash), "kept");
 
-        let theirs = backspn_library::storage::stem_file(&dir.join("theirs"), hash);
+        let theirs = fades_library::storage::stem_file(&dir.join("theirs"), hash);
         std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
         std::fs::write(&theirs, b"x").unwrap();
         b.generated.borrow_mut().clear();
@@ -292,7 +387,7 @@ mod tests {
         assert!(theirs.exists());
 
         std::fs::remove_file(&theirs).unwrap();
-        let own = backspn_library::storage::stem_file(&dir.join("own"), hash);
+        let own = fades_library::storage::stem_file(&dir.join("own"), hash);
         std::fs::create_dir_all(own.parent().unwrap()).unwrap();
         std::fs::write(&own, b"x").unwrap();
         b.generated.borrow_mut().clear();
@@ -307,6 +402,59 @@ mod tests {
         b.delete_stems(id);
         assert!(!own.exists());
         assert_eq!(b.generated_stems(id), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stale_cached_stems_are_replaced_in_the_cache_once_separated_again() {
+        let dir = scratch("refresh");
+        let mut b = Browser::in_memory();
+        let mix = fades_decode::Track::from_stereo(44_100, vec![0.1; 2 * 4410]);
+        let file = crate::sample_capture::write_wav(&dir, "song", &mix).unwrap();
+        let id = b.add_files(std::slice::from_ref(&file))[0];
+        let cache = dir.join("cache");
+        b.set_stem_dirs(StemDirs {
+            own: dir.join("own"),
+            theirs: None,
+            beside_track: false,
+            cache: Some(cache.clone()),
+        });
+        let hash = b.new_stem_hash(id, &file).unwrap();
+        let stale = fades_library::storage::earlier_own_stem_file(&cache, hash);
+        crate::stems::write_stale(&stale, 4410);
+        assert_eq!(b.generated_stems(id), Some(stale.clone()));
+        assert!(crate::stems::stale(&stale));
+        let model = dir.join("model.onnx");
+        std::fs::write(&model, b"stand-in").unwrap();
+        b.stem_jobs = crate::stem_jobs::StemJobs::new(model);
+        b.stem_jobs.stand_in(crate::stem_jobs::stand_in);
+        b.set_context(&egui::Context::default());
+
+        b.refresh_stems(id, &stale);
+        let start = std::time::Instant::now();
+        while !b.stem_jobs.is_idle() {
+            assert!(start.elapsed().as_secs() < 20, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        b.collect_stems();
+        let new = fades_library::storage::own_stem_file(&cache, hash);
+        assert_eq!(
+            b.generated_stems(id),
+            Some(new.clone()),
+            "found in the cache"
+        );
+        assert!(!stale.exists(), "the earlier file went once replaced");
+        assert!(!crate::stems::stale(&new));
+        assert_eq!(
+            crate::stems::separated_by(&new),
+            Some(fades_separate::separation())
+        );
+        assert_eq!(b.stem_hash(id), Some(hash), "the track keeps its hash");
+        let failed = format!("{FAILED}{}", file.display());
+        assert!(
+            !crate::toast::showing(crate::toast::Kind::Error, |t| t == failed),
+            "nothing to say"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -50,7 +50,7 @@ fn import_reports_counts() {
     );
     let tracks = lib.tracks().unwrap();
     assert_eq!(tracks[0].title, "First Light (Club Mix)");
-    let location = backspn_formats::nml::Location {
+    let location = fades_formats::nml::Location {
         dir: "/:Music/:Techno/:".into(),
         file: "Test Artist - First Light.flac".into(),
         volume: "DJ".into(),
@@ -252,10 +252,10 @@ fn added_files_get_new_entries() {
 }
 
 #[test]
-#[ignore = "needs BACKSPN_NML pointing to a copy of a real collection.nml"]
+#[ignore = "needs FADES_NML pointing to a copy of a real collection.nml"]
 fn real_collection_imports() {
-    let path = std::env::var("BACKSPN_NML").expect("BACKSPN_NML not set");
-    let nml = backspn_formats::nml::Nml::from_path(&path).unwrap();
+    let path = fades_formats::env::var("FADES_NML").expect("FADES_NML not set");
+    let nml = fades_formats::nml::Nml::from_path(&path).unwrap();
     let mut lib = Library::open_in_memory().unwrap();
     let report = lib.import_nml(&path).unwrap();
     eprintln!("{report:?}");
@@ -277,7 +277,7 @@ fn import_keeps_the_extra_metadata() {
 
 #[test]
 fn older_databases_gain_the_extra_columns_filled_from_nml() {
-    let dir = std::env::temp_dir().join(format!("backspn-migrate-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fades-migrate-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("old.sqlite");
     let _ = std::fs::remove_file(&path);
@@ -301,7 +301,7 @@ fn older_databases_gain_the_extra_columns_filled_from_nml() {
 fn tagged_wav(name: &str) -> PathBuf {
     use lofty::config::WriteOptions;
     use lofty::tag::{Accessor, ItemKey, Tag, TagExt, TagType};
-    let path = std::env::temp_dir().join(format!("backspn-tags-{name}-{}.wav", std::process::id()));
+    let path = std::env::temp_dir().join(format!("fades-tags-{name}-{}.wav", std::process::id()));
     let (rate, channels, bits) = (44_100u32, 2u16, 16u16);
     let data_len = rate * u32::from(channels) * u32::from(bits / 8);
     let mut wav = Vec::new();
@@ -353,7 +353,7 @@ fn added_files_take_their_tags() {
 
 #[test]
 fn written_tags_read_back_and_keep_the_rest_of_the_file() {
-    use backspn_formats::nml::KeyNotation;
+    use fades_formats::nml::KeyNotation;
     use lofty::config::WriteOptions;
     use lofty::id3::v2::{Frame, FrameId, Id3v2Tag, PopularimeterFrame, PrivateFrame};
     use lofty::tag::{ItemKey, TagExt};
@@ -367,6 +367,12 @@ fn written_tags_read_back_and_keep_the_rest_of_the_file() {
         "other@example.com",
         0,
         12,
+    )));
+    // The app's own rating as written under its earlier name: replaced.
+    other.insert(Frame::Popularimeter(PopularimeterFrame::new(
+        tags::EARLIER_RATING_EMAIL,
+        51,
+        5,
     )));
     other.save_to_path(&path, WriteOptions::default()).unwrap();
     let mut lib = Library::open_in_memory().unwrap();
@@ -425,7 +431,7 @@ fn written_tags_read_back_and_keep_the_rest_of_the_file() {
     assert_eq!(
         ratings,
         [
-            (tags::RATING_EMAIL.to_owned(), 204, 0),
+            (tags::RATING_EMAIL.to_owned(), 204, 5),
             ("other@example.com".to_owned(), 0, 12)
         ]
     );
@@ -455,7 +461,7 @@ fn writing_tags_of_a_missing_file_fails() {
     let mut lib = Library::open_in_memory().unwrap();
     let id = lib.add_file(Path::new("/nonexistent/Ann - X.mp3")).unwrap();
     let err = lib
-        .write_tags(id, backspn_formats::nml::KeyNotation::OpenKey)
+        .write_tags(id, fades_formats::nml::KeyNotation::OpenKey)
         .unwrap_err();
     assert!(err.to_string().contains("not taggable"), "{err}");
 }
@@ -511,9 +517,9 @@ fn list_sorting_lives_in_the_collection() {
 }
 
 #[test]
-#[ignore = "needs BACKSPN_HISTORY"]
+#[ignore = "needs FADES_HISTORY"]
 fn real_history_imports() {
-    let Some(path) = std::env::var_os("BACKSPN_HISTORY") else {
+    let Some(path) = fades_formats::env::var_os("FADES_HISTORY") else {
         return;
     };
     let mut lib = Library::open_in_memory().unwrap();
@@ -575,7 +581,7 @@ fn imported_tracks_keep_their_audio_id() {
         lib.audio_id(1).unwrap().as_deref(),
         Some("AXh2fXyYlt/s7+7/muvcrZuc6w==")
     );
-    let dir = std::env::temp_dir().join(format!("backspn-audioid-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fades-audioid-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("new.wav");
     std::fs::write(&file, b"RIFF").unwrap();
@@ -605,7 +611,7 @@ fn with_set(tag: &str) -> PathBuf {
 </SETS>
 "#;
     let text = original.replace("<SETS ENTRIES=\"0\"></SETS>\n", set);
-    let path = std::env::temp_dir().join(format!("backspn-set-{tag}-{}.nml", std::process::id()));
+    let path = std::env::temp_dir().join(format!("fades-set-{tag}-{}.nml", std::process::id()));
     std::fs::write(&path, &text).unwrap();
     path
 }
@@ -630,12 +636,12 @@ fn saved_sets_are_stored_from_their_rows() {
     let mut lib = Library::open_in_memory().unwrap();
     lib.import_nml(&path).unwrap();
     let _ = std::fs::remove_file(path);
-    let mut set = backspn_formats::nml::SampleSet {
+    let mut set = fades_formats::nml::SampleSet {
         title: "Tools".to_owned(),
         bpm: Some(128.0),
-        ..backspn_formats::nml::SampleSet::default()
+        ..fades_formats::nml::SampleSet::default()
     };
-    let mut cell = backspn_formats::nml::SetCell::new(2, backspn_formats::nml::Location::default());
+    let mut cell = fades_formats::nml::SetCell::new(2, fades_formats::nml::Location::default());
     cell.name = "Locked".to_owned();
     cell.play_type = 1;
     set.slots[1].cells.push(cell);
@@ -703,7 +709,7 @@ fn a_track_without_a_tempo_takes_the_tags() {
 
 #[test]
 fn adding_the_scan_column_keeps_edits() {
-    let dir = std::env::temp_dir().join(format!("backspn-scan-col-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fades-scan-col-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("old.sqlite");
     let _ = std::fs::remove_file(&path);

@@ -92,8 +92,33 @@ pub struct Beat {
     pub marker: bool,
 }
 
+/// What a position mark is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkKind {
+    Cue,
+    FadeIn,
+    FadeOut,
+    Load,
+    Loop,
+}
+
+impl MarkKind {
+    /// The kind of a mark's `Type` value.
+    fn of(value: i64) -> Option<Self> {
+        Some(match value {
+            0 => Self::Cue,
+            1 => Self::FadeIn,
+            2 => Self::FadeOut,
+            3 => Self::Load,
+            4 => Self::Loop,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mark {
+    pub kind: MarkKind,
     pub name: String,
     pub start: f64,
     pub end: Option<f64>,
@@ -138,15 +163,14 @@ pub fn parse(text: &str) -> Result<Library, Error> {
     let by_id = tree.is_some_and(keyed_by_id);
     let mut tracks = Vec::new();
     for e in child(&root, "COLLECTION")
-        .map(|c| c.children.as_slice())
-        .unwrap_or_default()
+        .map_or_default(|c| c.children.as_slice())
         .iter()
         .filter(|e| named(e, "TRACK"))
     {
         let ordinal = tracks.len() as i64 + 1;
         tracks.push(track(e, by_id, ordinal));
     }
-    let playlists = tree.map(|t| nodes(&t.children)).unwrap_or_default();
+    let playlists = tree.map_or_default(|t| nodes(&t.children));
     Ok(Library { tracks, playlists })
 }
 
@@ -218,7 +242,7 @@ fn track(e: &Element, by_id: bool, ordinal: i64) -> Track {
         comments: text(e, "Comments"),
         play_count: unsigned(e, "PlayCount"),
         stars: u8::try_from((unsigned(e, "Rating") / 51).min(5)).unwrap_or(0),
-        location: e.attr("Location").map(location).unwrap_or_default(),
+        location: e.attr("Location").map_or_default(location),
         remixer: text(e, "Remixer"),
         tonality: text(e, "Tonality"),
         label: text(e, "Label"),
@@ -251,8 +275,7 @@ pub fn location(url: &str) -> String {
     decoded
         .to_ascii_lowercase()
         .find(PREFIX)
-        .map(|at| decoded[at + PREFIX.len()..].replace('\\', "/"))
-        .unwrap_or_default()
+        .map_or_default(|at| decoded[at + PREFIX.len()..].replace('\\', "/"))
 }
 
 fn tempos(e: &Element) -> Vec<Tempo> {
@@ -324,11 +347,10 @@ const MEMORY_MARKS: usize = 10;
 fn marks(e: &Element, total: f64) -> Vec<Mark> {
     let mut kept: Vec<Mark> = Vec::new();
     for m in e.children.iter().filter(|c| named(c, "POSITION_MARK")) {
-        let loop_mark = match integer(m, "Type") {
-            Some(0) => false,
-            Some(4) => true,
-            _ => continue,
+        let Some(kind) = integer(m, "Type").and_then(MarkKind::of) else {
+            continue;
         };
+        let loop_mark = kind == MarkKind::Loop;
         let start = decimal(m, "Start");
         let end = decimal(m, "End");
         if !(0.0..=total).contains(&start) || (loop_mark && !(start..=total).contains(&end)) {
@@ -345,6 +367,7 @@ fn marks(e: &Element, total: f64) -> Vec<Mark> {
             _ => None,
         };
         let mark = Mark {
+            kind,
             name: text(m, "Name"),
             start,
             end: loop_mark.then_some(end),
@@ -356,6 +379,7 @@ fn marks(e: &Element, total: f64) -> Vec<Mark> {
             Some(slot) => k.hot_cue == Some(slot),
             None => {
                 k.hot_cue.is_none()
+                    && k.kind == kind
                     && ms(k.start) == ms(start)
                     && ms(k.end.unwrap_or(0.0)) == ms(end * f64::from(u8::from(loop_mark)))
             }
@@ -470,14 +494,42 @@ mod tests {
     }
 
     #[test]
-    fn marks_keep_cues_and_loops_only() {
+    fn marks_keep_their_kind_and_drop_what_lies_outside_the_track() {
         let t = &parse(FILE).unwrap().tracks[0];
         let names: Vec<&str> = t.marks.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["", "Loop", "Drop2"]);
-        assert_eq!(t.marks[1].end, Some(31.875));
-        assert_eq!(t.marks[2].hot_cue, Some(0));
-        assert_eq!(t.marks[2].rgb, None);
+        assert_eq!(names, ["", "Fade", "Loop", "Drop2"]);
+        let kinds: Vec<MarkKind> = t.marks.iter().map(|m| m.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                MarkKind::Cue,
+                MarkKind::FadeIn,
+                MarkKind::Loop,
+                MarkKind::Cue
+            ]
+        );
+        assert_eq!(t.marks[2].end, Some(31.875));
+        assert_eq!(t.marks[3].hot_cue, Some(0));
+        assert_eq!(t.marks[3].rgb, None);
         assert_eq!(t.marks[0].hot_cue, None);
+    }
+
+    #[test]
+    fn mark_types_read_as_their_kinds_and_unknown_ones_are_skipped() {
+        let file = concat!(
+            r#"<DJ_PLAYLISTS><COLLECTION><TRACK TotalTime="100">"#,
+            r#"<POSITION_MARK Type="2" Start="80" Num="-1"/>"#,
+            r#"<POSITION_MARK Type="3" Start="5" Num="1"/>"#,
+            r#"<POSITION_MARK Type="9" Start="6" Num="-1"/>"#,
+            r#"</TRACK></COLLECTION></DJ_PLAYLISTS>"#
+        );
+        let marks = &parse(file).unwrap().tracks[0].marks;
+        let kinds: Vec<(MarkKind, Option<u8>)> =
+            marks.iter().map(|m| (m.kind, m.hot_cue)).collect();
+        assert_eq!(
+            kinds,
+            [(MarkKind::FadeOut, None), (MarkKind::Load, Some(1))]
+        );
     }
 
     #[test]

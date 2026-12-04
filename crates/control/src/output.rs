@@ -194,6 +194,8 @@ pub fn value(action: Action, f: &Feedback, modifiers: &Modifiers) -> Option<OutV
         }
         Action::LoopRecorder { part } => loop_recorder(part, &f.loop_recorder)?,
         Action::Quantize => on(f.quantize),
+        Action::Snap => on(f.snap),
+        Action::ClockMaster => on(f.clock_master),
         Action::TempoRange { deck: d } => OutValue::Number {
             value: f32::from(deck(d)?.tempo_range),
             min: 0.0,
@@ -207,9 +209,16 @@ pub fn value(action: Action, f: &Feedback, modifiers: &Modifiers) -> Option<OutV
         Action::MonitorCue { channel: c } => on(channel(c)?.cue),
         Action::Mute { channel: c } => on(channel(c)?.mute),
         Action::MixerFxOn { channel: c } => on(channel(c)?.mixer_fx_on),
+        Action::ChannelFxSelect { channel: c, slot } => {
+            on(usize::from(channel(c)?.mixer_fx) == slot)
+        }
         Action::FxAssign { channel: c, unit } | Action::FxAssignHeld { channel: c, unit } => {
             on(*channel(c)?.fx_assign.get(unit)?)
         }
+        Action::XfaderSide { channel: c, right } => on(channel(c)?.xfader_side == Some(right)),
+        Action::BrowserPreview => on(f.browser.preview),
+        Action::BrowserView => on(f.browser.maximized),
+        Action::BrowserFavorites => on(f.browser.favorites),
         Action::FxOn { unit } => on(f.fx.get(unit)?.on),
         Action::FxMode { unit } => OutValue::Number {
             value: f32::from(f.fx.get(unit)?.mode),
@@ -420,6 +429,20 @@ mod tests {
         assert_eq!(value(kill, &f, &m), Some(OutValue::OnOff(false)));
         f.knobs.kill[2][1] = true;
         assert_eq!(value(kill, &f, &m), Some(OutValue::OnOff(true)));
+    }
+
+    #[test]
+    fn snap_and_quantize_light_while_they_are_on() {
+        let mut f = Feedback::default();
+        let m = Modifiers::default();
+        assert_eq!(value(Action::Snap, &f, &m), Some(OutValue::OnOff(false)));
+        f.snap = true;
+        assert_eq!(value(Action::Snap, &f, &m), Some(OutValue::OnOff(true)));
+        assert_eq!(
+            value(Action::Quantize, &f, &m),
+            Some(OutValue::OnOff(false)),
+            "each its own"
+        );
     }
     use crate::feedback::HotcueKind;
 

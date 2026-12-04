@@ -4,7 +4,7 @@ pub mod pad_fx;
 pub mod pad_host;
 pub mod pattern;
 
-use backspn_dsp::{Smoothed, Svf};
+use fades_dsp::{Smoothed, Svf};
 use serde::{Deserialize, Serialize};
 
 pub use effects::{EffectInfo, EffectKind, create};

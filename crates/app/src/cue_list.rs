@@ -1,9 +1,8 @@
-use backspn_engine::{CueKind, DeckState, HOTCUES, HotcuePoint};
-use backspn_library::CuePoint;
+use fades_engine::{CueKind, DeckState, Grid, HOTCUES, HotcuePoint};
+use fades_library::CuePoint;
 
 use crate::track_store::HotcueSet;
 
-const NEW_NAME: &str = "n.n.";
 const NAVIGATE_FROM_S: f64 = 0.000_1;
 const AT_PLAYHEAD_S: f64 = 1e-10;
 const SAME_S: f64 = 1e-6;
@@ -34,8 +33,8 @@ pub fn active_cue(s: &DeckState) -> Option<HotcuePoint> {
     })
 }
 
-pub fn cue_here(s: &DeckState) -> Option<HotcuePoint> {
-    let start_s = match s.grid {
+pub fn cue_here(s: &DeckState, grid: Option<&Grid>) -> Option<HotcuePoint> {
+    let start_s = match grid {
         Some(grid) if s.snap => grid.nearest_beat(s.position_s).max(0.0),
         _ => s.position_s,
     };
@@ -46,8 +45,8 @@ pub fn cue_here(s: &DeckState) -> Option<HotcuePoint> {
     })
 }
 
-pub fn loop_length(s: &DeckState, start_s: f64, beats: f64) -> Option<f64> {
-    let len = beats * s.grid?.period_s();
+pub fn loop_length(s: &DeckState, grid: Option<&Grid>, start_s: f64, beats: f64) -> Option<f64> {
+    let len = grid?.span_s(start_s, beats);
     (start_s + len <= s.duration_s).then_some(len)
 }
 
@@ -55,6 +54,19 @@ fn same_point(a: &HotcuePoint, b: &HotcuePoint) -> bool {
     a.kind == b.kind
         && (a.start_s - b.start_s).abs() < SAME_S
         && (a.loop_s.unwrap_or(0.0) - b.loop_s.unwrap_or(0.0)).abs() < SAME_S
+}
+
+/// A change to one cue point, from its menu (or dragged in the Track
+/// Editor).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CueEdit {
+    Rename(String),
+    Type(CueKind),
+    /// The hotcue pad it is on; `None` for a memory cue.
+    Pad(Option<usize>),
+    Delete,
+    /// Moved to start at these seconds (never before the start).
+    MoveTo(f64),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -100,34 +112,18 @@ impl CueList {
     }
 
     pub fn map_hotcue(&mut self, active: HotcuePoint, slot: usize) {
-        let Ok(slot) = u8::try_from(slot) else { return };
-        if usize::from(slot) >= HOTCUES {
+        if slot >= HOTCUES {
             return;
         }
-        for (_, cue) in &mut self.cues {
-            if cue.hotcue == Some(slot) {
-                cue.hotcue = None;
-            }
-        }
-        let id = self.insert(CuePoint {
-            hotcue: Some(slot),
-            ..new_cue(active)
-        });
+        let id = self.insert(new_cue(active));
+        self.set_slot(id, Some(slot));
         self.selected = Some(id);
     }
 
     pub fn select_hotcue(&mut self, slot: usize) {
-        if let Some((id, _)) = self
-            .cues
-            .iter()
-            .find(|(_, c)| c.hotcue.map(usize::from) == Some(slot))
-        {
-            self.selected = Some(*id);
+        if let Some((id, _)) = self.on_slot(slot) {
+            self.selected = Some(id);
         }
-    }
-
-    pub fn selected_cue(&self) -> Option<&CuePoint> {
-        self.selected().map(|i| &self.cues[i].1)
     }
 
     pub fn select(&mut self, index: usize) -> Option<HotcuePoint> {
@@ -137,24 +133,11 @@ impl CueList {
     }
 
     pub fn rename_selected(&mut self, name: &str) -> bool {
-        let Some(index) = self.selected() else {
-            return false;
-        };
-        let cue = &mut self.cues[index].1;
-        if cue.name == name {
-            return false;
-        }
-        name.clone_into(&mut cue.name);
-        true
+        self.selected_id().is_some_and(|id| self.rename(id, name))
     }
 
     pub fn delete_selected(&mut self) -> bool {
-        let Some(index) = self.selected() else {
-            return false;
-        };
-        self.cues.remove(index);
-        self.selected = None;
-        true
+        self.selected_id().is_some_and(|id| self.delete(id))
     }
 
     pub fn navigate(&mut self, forward: bool, position_s: f64) -> Option<HotcuePoint> {
@@ -210,19 +193,8 @@ impl CueList {
     }
 
     pub fn set_selected_type(&mut self, kind: CueKind, loop_s: Option<f64>) -> bool {
-        let Some(index) = self.selected() else {
-            return false;
-        };
-        let cue = &mut self.cues[index].1;
-        let kind = i32::from(kind);
-        if cue.kind == kind {
-            return false;
-        }
-        cue.kind = kind;
-        if let Some(len) = loop_s.filter(|_| kind == CuePoint::LOOP) {
-            cue.len_s = len;
-        }
-        true
+        self.selected_id()
+            .is_some_and(|id| self.set_type(id, kind, loop_s))
     }
 
     pub fn sync_hotcues(&mut self, deck: &HotcueSet) -> bool {
@@ -262,6 +234,116 @@ impl CueList {
         changed
     }
 
+    /// Every cue with the id the edits below take, in the list's order.
+    pub fn entries(&self) -> impl Iterator<Item = (u32, &CuePoint)> {
+        self.cues.iter().map(|(id, c)| (*id, c))
+    }
+
+    pub fn get(&self, id: u32) -> Option<&CuePoint> {
+        self.index_of(id).map(|i| &self.cues[i].1)
+    }
+
+    /// The cue on hotcue `slot`, with its id.
+    pub fn on_slot(&self, slot: usize) -> Option<(u32, &CuePoint)> {
+        self.entries()
+            .find(|(_, c)| c.hotcue.map(usize::from) == Some(slot))
+    }
+
+    pub fn rename(&mut self, id: u32, name: &str) -> bool {
+        let Some(cue) = self.get_mut(id) else {
+            return false;
+        };
+        if cue.name == name {
+            return false;
+        }
+        name.clone_into(&mut cue.name);
+        true
+    }
+
+    /// Gives the cue the type `kind`; a cue turned into a loop takes the
+    /// length `loop_s`, when there is one.
+    pub fn set_type(&mut self, id: u32, kind: CueKind, loop_s: Option<f64>) -> bool {
+        let Some(cue) = self.get_mut(id) else {
+            return false;
+        };
+        let kind = i32::from(kind);
+        if cue.kind == kind {
+            return false;
+        }
+        cue.kind = kind;
+        if let Some(len) = loop_s.filter(|_| kind == CuePoint::LOOP) {
+            cue.len_s = len;
+        }
+        true
+    }
+
+    /// Puts the cue on hotcue `slot`, taking the slot from the cue that had
+    /// it (which stays, as a memory cue); `None` keeps the cue as a memory
+    /// cue only.
+    pub fn set_slot(&mut self, id: u32, slot: Option<usize>) -> bool {
+        let slot = match slot {
+            Some(slot) if slot < HOTCUES => u8::try_from(slot).ok(),
+            Some(_) => return false,
+            None => None,
+        };
+        if self.get(id).is_none_or(|c| c.hotcue == slot) {
+            return false;
+        }
+        for (other, cue) in &mut self.cues {
+            if *other == id {
+                cue.hotcue = slot;
+            } else if slot.is_some() && cue.hotcue == slot {
+                cue.hotcue = None;
+            }
+        }
+        true
+    }
+
+    pub fn delete(&mut self, id: u32) -> bool {
+        let Some(index) = self.index_of(id) else {
+            return false;
+        };
+        self.cues.remove(index);
+        if self.selected == Some(id) {
+            self.selected = None;
+        }
+        true
+    }
+
+    /// Applies `edit` to the cue `id`; `loop_s` is the length a cue turned
+    /// into a loop takes. Whether anything changed.
+    pub fn apply(&mut self, id: u32, edit: &CueEdit, loop_s: Option<f64>) -> bool {
+        match edit {
+            CueEdit::Rename(name) => self.rename(id, name),
+            CueEdit::Type(kind) => self.set_type(id, *kind, loop_s),
+            CueEdit::Pad(slot) => self.set_slot(id, *slot),
+            CueEdit::Delete => self.delete(id),
+            CueEdit::MoveTo(start_s) => self.move_to(id, *start_s),
+        }
+    }
+
+    fn move_to(&mut self, id: u32, start_s: f64) -> bool {
+        let Some(index) = self.index_of(id).filter(|_| start_s.is_finite()) else {
+            return false;
+        };
+        let start_s = start_s.max(0.0);
+        if (self.cues[index].1.start_s - start_s).abs() < SAME_S {
+            return false;
+        }
+        let (id, mut cue) = self.cues.remove(index);
+        cue.start_s = start_s;
+        self.place(id, cue);
+        true
+    }
+
+    fn selected_id(&self) -> Option<u32> {
+        self.selected.filter(|&id| self.index_of(id).is_some())
+    }
+
+    fn get_mut(&mut self, id: u32) -> Option<&mut CuePoint> {
+        self.index_of(id).map(|i| &mut self.cues[i].1)
+    }
+
     fn index_of(&self, id: u32) -> Option<usize> {
         self.cues.iter().position(|(i, _)| *i == id)
     }
@@ -291,15 +373,17 @@ impl CueList {
     }
 }
 
+/// The cue a hotcue point becomes: a loop, a drop or a break keeps its
+/// type, anything else is a plain cue.
 fn new_cue(active: HotcuePoint) -> CuePoint {
     let looping = active.kind == CueKind::Loop;
+    let kind = match active.kind {
+        CueKind::Loop | CueKind::Drop | CueKind::Break => active.kind,
+        _ => CueKind::Cue,
+    };
     CuePoint {
-        kind: if looping {
-            CuePoint::LOOP
-        } else {
-            CuePoint::CUE
-        },
-        name: NEW_NAME.into(),
+        kind: i32::from(kind),
+        name: String::new(),
         start_s: active.start_s,
         len_s: if looping {
             active.loop_s.unwrap_or(0.0)
@@ -347,6 +431,24 @@ mod tests {
     }
 
     #[test]
+    fn a_dragged_cue_moves_to_its_place_in_time_order() {
+        let mut list = CueList::new(&[
+            cue(0, 1.0, Some(0)),
+            cue(0, 5.0, Some(1)),
+            cue(0, 9.0, None),
+        ]);
+        let (id, _) = list.on_slot(0).unwrap();
+        assert!(list.apply(id, &CueEdit::MoveTo(7.0), None));
+        assert_eq!(starts(&list), [5.0, 7.0, 9.0]);
+        assert_eq!(slots(&list)[..2], [Some(1), Some(0)], "it keeps its pad");
+        assert!(!list.apply(id, &CueEdit::MoveTo(7.0), None), "no change");
+        assert!(list.apply(id, &CueEdit::MoveTo(-2.0), None));
+        assert_eq!(starts(&list)[0], 0.0, "never before the start");
+        assert!(!list.apply(id, &CueEdit::MoveTo(f64::NAN), None));
+        assert!(!list.apply(999, &CueEdit::MoveTo(3.0), None));
+    }
+
+    #[test]
     fn store_keeps_the_active_loop_or_the_cue_point() {
         let mut s = DeckState {
             loaded: true,
@@ -367,19 +469,15 @@ mod tests {
                 loop_s: Some(2.0)
             })
         );
-        assert_eq!(cue_here(&s), Some(at(5.1)));
-        s.grid = Some(backspn_engine::Grid {
-            bpm: 120.0,
-            anchor_s: 0.0,
-            ..backspn_engine::Grid::FIXED
-        });
-        assert_eq!(cue_here(&s), Some(at(5.1)), "without snap");
+        assert_eq!(cue_here(&s, None), Some(at(5.1)));
+        let grid = Grid::new(120.0, 0.0);
+        let g = Some(&grid);
+        assert_eq!(cue_here(&s, g), Some(at(5.1)), "without snap");
         s.snap = true;
-        assert_eq!(cue_here(&s), Some(at(5.0)));
-        assert_eq!(loop_length(&s, 1.0, 4.0), Some(2.0));
-        assert_eq!(loop_length(&s, 9.0, 4.0), None, "past the end");
-        s.grid = None;
-        assert_eq!(loop_length(&s, 1.0, 4.0), None, "no grid");
+        assert_eq!(cue_here(&s, g), Some(at(5.0)));
+        assert_eq!(loop_length(&s, g, 1.0, 4.0), Some(2.0));
+        assert_eq!(loop_length(&s, g, 9.0, 4.0), None, "past the end");
+        assert_eq!(loop_length(&s, None, 1.0, 4.0), None, "no grid");
         assert_eq!(active_cue(&DeckState::default()), None);
     }
 
@@ -411,7 +509,7 @@ mod tests {
         let new: Vec<_> = list.cues().collect();
         assert_eq!(
             (new[2].kind, new[2].len_s, new[2].name.as_str()),
-            (CuePoint::LOOP, 2.0, "n.n.")
+            (CuePoint::LOOP, 2.0, "")
         );
         assert_eq!(slots(&list), [Some(0), Some(1), Some(2)]);
         assert_eq!(list.selected(), Some(2));
@@ -443,6 +541,13 @@ mod tests {
         assert_eq!(list.hotcues()[2].map(|h| h.start_s), Some(4.0));
         list.map_hotcue(at(5.0), 8);
         assert_eq!(starts(&list), [1.0, 4.0], "slot out of range");
+        let drop = HotcuePoint {
+            kind: CueKind::Drop,
+            ..at(9.0)
+        };
+        list.map_hotcue(drop, 5);
+        assert_eq!(list.hotcues()[5].map(|h| h.kind), Some(CueKind::Drop));
+        assert!(list.entries().any(|(_, c)| c.kind == CuePoint::DROP));
     }
 
     #[test]
@@ -456,7 +561,8 @@ mod tests {
         assert_eq!(list.select(1).map(|p| p.kind), Some(CueKind::Loop));
         assert!(list.rename_selected("Drop"));
         assert!(!list.rename_selected("Drop"), "unchanged");
-        assert_eq!(list.selected_cue().map(|c| c.name.as_str()), Some("Drop"));
+        let picked = list.selected().and_then(|i| list.cues().nth(i));
+        assert_eq!(picked.map(|c| c.name.as_str()), Some("Drop"));
     }
 
     #[test]
@@ -557,6 +663,57 @@ mod tests {
         assert_eq!(starts(&list), [0.5, 1.0, 3.0]);
         assert_eq!(slots(&list), [Some(4), Some(0), None]);
         assert_eq!(list.selected(), None, "the deleted cue was selected");
-        assert_eq!(list.cues().next().map(|c| c.name.as_str()), Some("n.n."));
+        assert_eq!(list.cues().next().map(|c| c.name.as_str()), Some(""));
+    }
+
+    fn id_of(list: &CueList, start_s: f64) -> u32 {
+        list.entries()
+            .find(|(_, c)| (c.start_s - start_s).abs() < 1e-9)
+            .map(|(id, _)| id)
+            .expect("a cue there")
+    }
+
+    #[test]
+    fn a_pad_change_moves_the_cue_and_leaves_the_one_it_replaces_as_a_memory_cue() {
+        let mut list = CueList::new(&[
+            cue(CuePoint::CUE, 1.0, Some(0)),
+            cue(CuePoint::CUE, 2.0, Some(3)),
+            cue(CuePoint::LOAD, 3.0, None),
+        ]);
+        let (a, b, c) = (id_of(&list, 1.0), id_of(&list, 2.0), id_of(&list, 3.0));
+        assert!(list.set_slot(c, Some(3)));
+        assert_eq!(slots(&list), [Some(0), None, Some(3)]);
+        assert_eq!(starts(&list), [1.0, 2.0, 3.0], "nothing deleted");
+        assert!(!list.set_slot(c, Some(3)), "already there");
+        assert!(list.set_slot(a, None), "off its pad: a memory cue");
+        assert_eq!(slots(&list), [None, None, Some(3)]);
+        assert!(list.hotcues()[0].is_none());
+        assert!(!list.set_slot(b, Some(HOTCUES)), "no such pad");
+        assert!(!list.set_slot(99, Some(1)), "no such cue");
+        assert_eq!(list.on_slot(3).map(|(id, _)| id), Some(c));
+    }
+
+    #[test]
+    fn edits_by_id_reach_the_cue_whatever_is_selected() {
+        let mut list = CueList::new(&[
+            cue(CuePoint::CUE, 1.0, Some(0)),
+            cue(CuePoint::CUE, 2.0, None),
+        ]);
+        list.select_hotcue(0);
+        let other = id_of(&list, 2.0);
+        assert!(list.apply(other, &CueEdit::Rename("Drop".into()), None));
+        assert!(!list.apply(other, &CueEdit::Rename("Drop".into()), None));
+        assert!(list.apply(other, &CueEdit::Type(CueKind::Loop), Some(4.0)));
+        assert_eq!(
+            list.get(other).map(|c| (c.name.as_str(), c.kind, c.len_s)),
+            Some(("Drop", CuePoint::LOOP, 4.0))
+        );
+        assert!(list.apply(other, &CueEdit::Pad(Some(5)), None));
+        assert_eq!(list.hotcues()[5].and_then(|h| h.loop_s), Some(4.0));
+        assert_eq!(list.selected(), Some(0), "the selection stays");
+        assert!(list.apply(other, &CueEdit::Delete, None));
+        assert_eq!(starts(&list), [1.0]);
+        assert_eq!(list.selected(), Some(0));
+        assert!(!list.apply(other, &CueEdit::Delete, None), "gone");
     }
 }

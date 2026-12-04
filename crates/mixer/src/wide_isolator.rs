@@ -1,4 +1,4 @@
-use backspn_dsp::Isolator;
+use fades_dsp::Isolator;
 
 use crate::block_ramp::BlockRamp;
 

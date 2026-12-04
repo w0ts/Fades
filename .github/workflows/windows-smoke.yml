@@ -1,7 +1,7 @@
 # Installs a published Windows build on a clean runner and checks that it
 # starts and that its stem separation runtime loads: natively, and under
 # Intel SDE pretending to be older processors. A run that reaches `main`
-# writes %APPDATA%\Backspn\Logs\Backspn.log.
+# writes %APPDATA%\Fades\Logs\Fades.log.
 name: Windows smoke test
 
 on:
@@ -48,10 +48,10 @@ jobs:
         shell: pwsh
         run: |
           Start-Process .\setup.exe -ArgumentList '/S' -Wait
-          $exe = Get-ChildItem "$env:LOCALAPPDATA\Backspn", "$env:ProgramFiles\Backspn" -Filter Backspn.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $exe) { throw 'Backspn.exe not found after installing' }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Fades", "$env:ProgramFiles\Fades" -Filter Fades.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw 'Fades.exe not found after installing' }
           Get-ChildItem $exe.DirectoryName | Format-Table Name, Length
-          "BACKSPN_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+          "FADES_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
 
       - name: Intel SDE
         if: matrix.cpu != 'native'
@@ -65,12 +65,12 @@ jobs:
         shell: pwsh
         run: |
           if ('${{ matrix.cpu }}' -eq 'native') {
-            $p = Start-Process $env:BACKSPN_EXE -PassThru -RedirectStandardError err.txt
+            $p = Start-Process $env:FADES_EXE -PassThru -RedirectStandardError err.txt
             $wait = 60
           } else {
-            # Only Backspn.exe's own instructions: Windows' DLLs pick theirs
+            # Only Fades.exe's own instructions: Windows' DLLs pick theirs
             # from the real processor, which the emulator can't hide.
-            $p = Start-Process $env:SDE -ArgumentList "-${{ matrix.cpu }}", '-chip_check_exe_only', '--', "`"$env:BACKSPN_EXE`"" -PassThru -RedirectStandardError err.txt
+            $p = Start-Process $env:SDE -ArgumentList "-${{ matrix.cpu }}", '-chip_check_exe_only', '--', "`"$env:FADES_EXE`"" -PassThru -RedirectStandardError err.txt
             $wait = 600
           }
           if ($p.WaitForExit($wait * 1000)) {
@@ -87,7 +87,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $dll = Join-Path (Split-Path $env:BACKSPN_EXE) 'onnxruntime.dll'
+          $dll = Join-Path (Split-Path $env:FADES_EXE) 'onnxruntime.dll'
           if (-not (Test-Path $dll)) { "No onnxruntime.dll in this build"; exit 0 }
           @'
           import ctypes, sys
@@ -116,8 +116,8 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $log = "$env:APPDATA\Backspn\Logs\Backspn.log"
-          Get-Content "$env:APPDATA\Backspn\Crashlogs\last-crash.txt" -ErrorAction SilentlyContinue
+          $log = "$env:APPDATA\Fades\Logs\Fades.log"
+          Get-Content "$env:APPDATA\Fades\Crashlogs\last-crash.txt" -ErrorAction SilentlyContinue
           if (-not (Test-Path $log)) { throw "No log: it died before main" }
           "Reached main:"
           Get-Content $log -Tail 40
@@ -127,4 +127,4 @@ jobs:
         shell: pwsh
         run: |
           Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error','Windows Error Reporting'} -MaxEvents 20 -ErrorAction SilentlyContinue |
-            Where-Object Message -like '*Backspn*' | Format-List TimeCreated, Message
+            Where-Object Message -like '*Fades*' | Format-List TimeCreated, Message

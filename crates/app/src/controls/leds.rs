@@ -1,9 +1,9 @@
-use backspn_control::feedback::Feedback;
-use backspn_control::output::{self, OutMapping};
+use fades_control::feedback::Feedback;
+use fades_control::output::{self, OutMapping};
 use std::time::{Duration, Instant};
 
-use backspn_control::modifier::Modifiers;
-use backspn_control::{Action, midi, session};
+use fades_control::modifier::Modifiers;
+use fades_control::{Action, midi, session};
 
 use super::Controls;
 
@@ -20,17 +20,13 @@ impl Controls {
     }
 
     pub(super) fn connect_output(&mut self, name: &str) {
-        if !midi::output_ports().iter().any(|p| p == name) {
+        if !self.output_ports().iter().any(|p| p == name) {
             log::info!("MIDI output {name:?} not present yet");
             return;
         }
         match midi::Output::open(name) {
             Ok(mut port) => {
-                for message in self
-                    .port_messages(name)
-                    .map(|m| m.on_connect())
-                    .unwrap_or_default()
-                {
+                for message in self.port_messages(name).map_or_default(|m| m.on_connect()) {
                     if let Err(e) = port.send(message) {
                         log::warn!("MIDI output {name}: {e}");
                     }
@@ -55,7 +51,7 @@ impl Controls {
             .set
             .outputs
             .iter()
-            .filter(|o| m.clear_leds && backspn_control::on_port(o.port.as_deref(), Some(&name)))
+            .filter(|o| m.clear_leds && fades_control::on_port(o.port.as_deref(), Some(&name)))
             .filter_map(|o| output::message(&o.output, 0))
             .map(|c| c.to_vec())
             .collect();
@@ -89,7 +85,8 @@ impl Controls {
 
     pub(super) fn watch_outputs(&mut self) {
         let open: Vec<String> = self.leds.iter().map(|l| l.port.name.clone()).collect();
-        let (add, gone) = super::port_changes(&self.set.midi_outputs, &open, &midi::output_ports());
+        let available = crate::device_scan::timed("the MIDI outputs", midi::output_ports);
+        let (add, gone) = super::port_changes(&self.set.midi_outputs, &open, &available);
         self.leds.retain(|l| !gone.contains(&l.port.name));
         if !add.is_empty() {
             for name in add {
@@ -113,13 +110,12 @@ impl Controls {
             let mut modifiers = self
                 .sources
                 .get(&led.port.name)
-                .map(|s| s.modifiers)
-                .unwrap_or_default();
+                .map_or_default(|s| s.modifiers);
             let outputs: Vec<OutMapping> = self
                 .set
                 .outputs
                 .iter()
-                .filter(|o| backspn_control::on_port(o.port.as_deref(), Some(&led.port.name)))
+                .filter(|o| fades_control::on_port(o.port.as_deref(), Some(&led.port.name)))
                 .map(|o| {
                     let mut o = o.clone();
                     if o.focus {

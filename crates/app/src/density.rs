@@ -1,9 +1,9 @@
 use std::f32::consts::TAU;
 
-use backspn_decode::Track;
 use eframe::egui::{Color32, ColorImage};
+use fades_decode::Track;
 
-use crate::waveform::{FRAMES_PER_BIN, WavePalette, spectral_color};
+use crate::waveform::{FRAMES_PER_BIN, WavePalette, spectral_color, vivid};
 
 pub const ROWS: usize = 32;
 
@@ -56,13 +56,13 @@ impl Splitter {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Cell {
     hits: u16,
     bands: [u8; 3],
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Density {
     bins: Vec<[Cell; ROWS]>,
     bin_s: f64,
@@ -141,8 +141,8 @@ impl Density {
             if start >= end {
                 continue;
             }
-            let frames = ((end - start) * FRAMES_PER_BIN) as f32;
-            for y in 0..ROWS {
+            let mut column = [None; ROWS];
+            for (y, cell) in column.iter_mut().enumerate() {
                 let mut n = 0u32;
                 let mut sum = [0.0f32; 3];
                 for bin in &self.bins[start..end] {
@@ -156,12 +156,14 @@ impl Density {
                     continue;
                 }
                 let bands = sum.map(|s| s / (n as f32 * 255.0));
-                let colour = band_colour(bands, colors, direct);
-                let density = (n as f32 / frames).sqrt() * DENSITY_GAIN;
-                let alpha = (density.min(1.0) * 255.0) as u8;
+                *cell = Some((band_colour(bands, colors, direct), n));
+            }
+            let densest = column.iter().flatten().map(|&(_, n)| n).max().unwrap_or(0);
+            for (y, cell) in column.iter().enumerate() {
+                let Some((colour, n)) = *cell else { continue };
                 let [r, g, b, _] = colour.to_array();
                 pixels[(ROWS - 1 - y) * width + x] =
-                    Color32::from_rgba_unmultiplied(r, g, b, alpha);
+                    Color32::from_rgba_unmultiplied(r, g, b, opacity(n, densest));
             }
         }
         ColorImage::new([width, ROWS], pixels)
@@ -196,11 +198,23 @@ pub fn band_colour(bands: [f32; 3], colors: [Color32; 3], direct: bool) -> Color
         let [r, g, b] = bands.map(|v| (v / top * 255.0) as u8);
         Color32::from_rgb(r, g, b)
     } else {
-        spectral_color(colors, bands)
+        vivid(spectral_color(colors, bands))
     }
 }
 
-const DENSITY_GAIN: f32 = 1.6;
+/// The faintest a row the wave passes through is drawn.
+const LEAST_OPACITY: f32 = 0.25;
+
+/// A row's opacity from how often the wave passes through it (`hits`),
+/// against the column's densest row: the densest is opaque, so every column
+/// is bright whatever the track's level; the wave's height shows the level.
+fn opacity(hits: u32, densest: u32) -> u8 {
+    if hits == 0 || densest == 0 {
+        return 0;
+    }
+    let share = (hits as f32 / densest as f32).sqrt();
+    ((LEAST_OPACITY + (1.0 - LEAST_OPACITY) * share).min(1.0) * 255.0) as u8
+}
 
 pub fn is_direct(palette: WavePalette) -> bool {
     palette == WavePalette::Spectrum
@@ -251,6 +265,18 @@ mod tests {
         assert!(alpha(ROWS / 2) > 0, "it crosses the middle");
         let p = image.pixels[10 + 5];
         assert!(p.r() > p.g() && p.r() > p.b(), "{p:?}");
+    }
+
+    #[test]
+    fn the_densest_row_is_opaque_and_a_rare_one_still_shows() {
+        assert_eq!(opacity(40, 40), 255);
+        let rare = opacity(1, 400);
+        assert!(
+            rare >= (LEAST_OPACITY * 255.0) as u8 && rare < 128,
+            "{rare}"
+        );
+        assert_eq!(opacity(0, 40), 0);
+        assert!(opacity(10, 40) < opacity(30, 40));
     }
 
     #[test]

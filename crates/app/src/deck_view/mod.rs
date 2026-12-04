@@ -2,12 +2,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
-use backspn_analysis::{Analysis, Options as AnalysisOptions};
-use backspn_control::{MoveMode, MoveSize};
-use backspn_engine::{Command, DeckCommand, DeckState, Grid, StemCommand, SyncState};
-use backspn_formats::nml::{KeyNotation, MusicalKey};
-use backspn_library::CuePoint;
 use eframe::egui::{self, Align, Layout, Rect, Ui, vec2};
+use fades_analysis::{Analysis, Options as AnalysisOptions};
+use fades_control::{MoveMode, MoveSize};
+use fades_engine::{Command, DeckCommand, DeckState, Grid, Material, StemCommand, SyncState};
+use fades_formats::nml::{KeyNotation, MusicalKey};
+use fades_formats::tempo::TempoMap;
+use fades_library::CuePoint;
 
 use crate::browser::TrackDrag;
 use crate::covers;
@@ -17,35 +18,68 @@ use crate::grid_edit::GridEdit;
 use crate::theme;
 use crate::waveform::{self, Peaks};
 
+mod automatic_cues;
 mod bottom;
+mod cue_menu;
 mod cue_panel;
+mod feed;
 mod grid_panel;
 mod header;
+pub mod heights;
+pub(crate) mod layout_menu;
 mod move_panel;
 mod pad_panel;
+mod parts;
+mod prepare;
+mod readouts;
 mod stem_row;
+pub(crate) mod strip;
 mod waveforms;
 
 pub use pad_panel::{PadLabel, PadModeView};
+use parts::Area;
+pub use parts::{BigView, DeckParts, LayoutEdit, by_row, row_lead};
+#[cfg(test)]
+pub use readouts::Readout;
 
 pub(crate) use header::clock;
+pub(crate) use stem_row::{stem_colour, stem_name};
 use waveforms::OverviewKey;
 
 pub const DEFAULT_ZOOM_S: f64 = 4.0;
 pub const MIN_ZOOM_S: f64 = 0.5;
 pub const MAX_ZOOM_S: f64 = 32.0;
-const CARD_OUTER: f32 = 22.0;
-const MIN_ZOOM_HEIGHT: f32 = 40.0;
 
 const COVER: f32 = 58.0;
-const TEMPO_COLUMN: f32 = 30.0;
+/// The tempo fader's column: as wide as the fader, so nothing in it
+/// reaches into the gap beside the body.
+const TEMPO_COLUMN: f32 = crate::toolkit::FADER_WIDTH;
 const PLAYHEAD_AT: f64 = 0.35;
 const JUMP_BUTTON: f32 = 34.0;
 const SIZE_BUTTON: f32 = 34.0;
 const ARROW: f32 = 20.0;
-const OVERVIEW: f32 = 28.0;
+const OVERVIEW: f32 = 40.0;
 
 const ZOOM_STEP: f64 = 1.5;
+
+/// What a − / + button zooms: each kind has one value shared by every deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomKind {
+    /// The close-up inside the deck: its zoomed waveform, or its stem lanes.
+    Deck,
+    /// The long waveform strips above the decks (parallel sizes).
+    Strip,
+}
+
+/// The half window (seconds) after a − / + step, kept within the limits.
+pub fn zoom_step(half_window_s: f64, factor: f64) -> f64 {
+    let zoomed = half_window_s * factor;
+    if zoomed.is_finite() {
+        zoomed.clamp(MIN_ZOOM_S, MAX_ZOOM_S)
+    } else {
+        half_window_s
+    }
+}
 pub(crate) const SIZES: [(f64, &str); 12] = [
     (1.0 / 32.0, "1/32"),
     (0.0625, "1/16"),
@@ -73,13 +107,7 @@ pub const TEMPO_RANGES: [f32; 14] = [
 ];
 
 enum LoadEvent {
-    Decoded(
-        Arc<backspn_decode::Track>,
-        Peaks,
-        Option<egui::ColorImage>,
-        Option<Box<crate::stems::StemLoad>>,
-        Option<f64>,
-    ),
+    Step(prepare::Step),
     Analyzed(Box<Analysis>),
     Failed(String),
 }
@@ -89,7 +117,12 @@ struct Loading {
     events: Receiver<LoadEvent>,
     decoded: bool,
     analysing: bool,
+    /// The id and layers of the track the deck plays while it decodes.
+    growing: Option<(u64, usize)>,
 }
+
+/// One waveform per stem, for the stem lanes.
+type StemPeaks = [Peaks; fades_engine::STEMS];
 
 struct Loaded {
     name: String,
@@ -104,9 +137,17 @@ struct Loaded {
     lufs: Option<f64>,
     cues: CueList,
     locked: bool,
-    stems: Option<Vec<backspn_formats::stem::StemInfo>>,
-    audio: Arc<backspn_decode::Track>,
+    /// The track's grid is its stored map (`LoadRequest::grid_stored`).
+    grid_stored: bool,
+    stems: Option<Vec<fades_formats::stem::StemInfo>>,
+    stem_peaks: Option<Box<StemPeaks>>,
+    /// Stems still being separated (realtime stems).
+    growing: Option<Box<stem_row::GrowingLanes>>,
+    /// The whole decoded track (`None` while it still decodes).
+    audio: Option<Arc<fades_decode::Track>>,
     path: PathBuf,
+    /// A guest's track: how it was loaded, for a copy on another deck.
+    guest: Option<Box<LoadRequest>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -123,16 +164,83 @@ pub enum DeckSize {
 }
 
 impl DeckSize {
+    /// The sizes to pick from. The big waveform above the decks is a
+    /// choice on top of Full or Advanced (`with_wave`), not a size
+    /// of its own; the parallel values stay so saved settings still read.
+    /// Full and Advanced are one size to pick: Full, whose Move/Cue/Grid
+    /// panel the deck's tabs open and close (Advanced is Full with it
+    /// open, and stays so saved settings read).
+    pub const ALL: [Self; 3] = [Self::Micro, Self::Essential, Self::Full];
+
+    /// The size as the lists show it: Advanced reads as Full.
+    pub fn picked(self) -> Self {
+        match self.base() {
+            Self::Advanced => Self::Full,
+            size => size,
+        }
+    }
+
+    /// `self` changed to the listed `size`: picking Full keeps an open
+    /// panel open.
+    #[must_use]
+    pub fn pick(self, size: Self) -> Self {
+        if size == Self::Full && self.base() == Self::Advanced {
+            Self::Advanced
+        } else {
+            size
+        }
+    }
+
+    /// The size without the waveform above the decks.
+    pub fn base(self) -> Self {
+        match self {
+            Self::ParallelSlim | Self::ParallelFull => Self::Full,
+            Self::ParallelSlimAdvanced | Self::ParallelFullAdvanced => Self::Advanced,
+            size => size,
+        }
+    }
+
+    /// Where the big waveform is: in the deck, or above the decks small or
+    /// big.
+    pub fn wave_above(self) -> WaveAbove {
+        match self {
+            Self::ParallelSlim | Self::ParallelSlimAdvanced => WaveAbove::Small,
+            Self::ParallelFull | Self::ParallelFullAdvanced => WaveAbove::Big,
+            _ => WaveAbove::Off,
+        }
+    }
+
+    /// The same size with the big waveform there. Micro and Essential have
+    /// no room for it in the deck either: above, they become Full.
+    pub fn with_wave(self, wave: WaveAbove) -> Self {
+        let advanced = self.base() == Self::Advanced;
+        match (wave, advanced) {
+            (WaveAbove::Off, _) => self.base(),
+            (WaveAbove::Small, false) => Self::ParallelSlim,
+            (WaveAbove::Small, true) => Self::ParallelSlimAdvanced,
+            (WaveAbove::Big, false) => Self::ParallelFull,
+            (WaveAbove::Big, true) => Self::ParallelFullAdvanced,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Micro => "Micro",
+            Self::Essential => "Essential",
+            Self::Full => "Full",
+            Self::Advanced => "Advanced",
+            Self::ParallelSlim => "Parallel Slim",
+            Self::ParallelFull => "Parallel Full",
+            Self::ParallelSlimAdvanced => "Parallel Slim Advanced",
+            Self::ParallelFullAdvanced => "Parallel Full Advanced",
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
             Self::Micro => Self::Essential,
             Self::Essential => Self::Full,
-            Self::Full => Self::Advanced,
-            Self::Advanced => Self::Micro,
-            Self::ParallelSlim => Self::ParallelFull,
-            Self::ParallelFull => Self::ParallelSlimAdvanced,
-            Self::ParallelSlimAdvanced => Self::ParallelFullAdvanced,
-            Self::ParallelFullAdvanced => Self::ParallelSlim,
+            _ => Self::Micro,
         }
     }
 
@@ -151,17 +259,46 @@ impl DeckSize {
             Self::Advanced | Self::ParallelSlimAdvanced | Self::ParallelFullAdvanced
         )
     }
+}
 
-    fn without_wave(self) -> bool {
-        self == Self::Micro || self.parallel_wave().is_some()
+/// Where the deck's big view is: in the deck, or in a strip above the
+/// decks, small or big.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaveAbove {
+    Off,
+    Small,
+    Big,
+}
+
+impl WaveAbove {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Small, Self::Big];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "In the deck",
+            Self::Small => "Above, small",
+            Self::Big => "Above, big",
+        }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum PanelTab {
     Move,
+    #[default]
     Cue,
     Grid,
+}
+
+impl PanelTab {
+    /// The panel's name in the deck's layout menu.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Move => "Beat jump and move panel",
+            Self::Cue => "Cue panel",
+            Self::Grid => "Grid panel",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -172,7 +309,11 @@ pub struct LoadRequest {
     pub artist: String,
     pub comment: String,
     pub track_id: Option<i64>,
-    pub grid: Option<Grid>,
+    /// The track's tempo map (`fades_library::grid::track_map`).
+    pub tempo: Option<TempoMap>,
+    /// The map is the library's stored one: the grid-marker cues are not
+    /// read into it any more.
+    pub grid_stored: bool,
     pub cue_s: Option<f64>,
     pub cues: Vec<CuePoint>,
     pub key_text: Option<String>,
@@ -183,6 +324,8 @@ pub struct LoadRequest {
     pub cover: covers::Source,
     pub stems: Option<PathBuf>,
     pub output_rate: u32,
+    /// A guest's track (`track_id` is then `None`).
+    pub guest: Option<crate::guests::GuestTrack>,
 }
 
 impl LoadRequest {
@@ -199,7 +342,8 @@ impl LoadRequest {
             artist: String::new(),
             comment: String::new(),
             track_id: None,
-            grid: None,
+            tempo: None,
+            grid_stored: false,
             cue_s: None,
             cues: Vec::new(),
             key_text: None,
@@ -209,6 +353,7 @@ impl LoadRequest {
             analysis: Some(AnalysisOptions::default()),
             stems: None,
             output_rate: 44_100,
+            guest: None,
         }
     }
 }
@@ -233,7 +378,7 @@ pub enum DeckEvent {
         direction: f64,
         down: bool,
     },
-    Action(backspn_control::Action),
+    Action(fades_control::Action),
     Grid {
         deck: usize,
         edit: GridEdit,
@@ -254,6 +399,8 @@ pub enum DeckEvent {
         deck: usize,
         name: String,
     },
+    /// A layout change from the deck's right-click menu.
+    Layout(LayoutEdit),
 }
 
 #[derive(Default)]
@@ -282,7 +429,7 @@ impl Hold {
 #[allow(clippy::struct_excessive_bools)]
 pub struct DeckView {
     pub index: usize,
-    pub stem_controls: [backspn_engine::StemControls; backspn_engine::STEMS],
+    pub stem_controls: [fades_engine::StemControls; fades_engine::STEMS],
     loading: Option<Loading>,
     loaded: Option<Loaded>,
     informer: DeckInformer,
@@ -296,56 +443,121 @@ pub struct DeckView {
     key_notation: KeyNotation,
     rev_button: Hold,
     bend: [Hold; 2],
-    slice_buttons: [Hold; backspn_engine::SLICES],
+    slice_buttons: [Hold; fades_engine::SLICES],
     events: Vec<DeckEvent>,
     loop_beats: f64,
     size_offset: usize,
     shown_size: Option<(f64, usize)>,
-    pub show_pads: bool,
+    /// The parts shown; the settings keep a copy, like the size.
+    parts: DeckParts,
+    /// How many decks the screen shows (the layout menu offers 2 or 4).
+    pub deck_count: usize,
+    /// Whether sample decks are on (the layout menu offers the type).
+    pub sample_decks: bool,
     /// The pads of the controller playing this deck, while it has pad modes.
     pub pad_modes: Option<PadModeView>,
     /// The pad mode picked on screen, shown instead of the controller's.
     pub pad_mode_pick: Option<usize>,
     /// The controller's pad mode when last seen.
     pub pad_mode_seen: Option<usize>,
+    /// What the pads of a controller with pad modes of its own show on this
+    /// deck (the S4 MK2: hot cues 1–4 or 5–8, beat jump, loops).
+    pub controller_pads: Option<fades_control::pad_modes::ControllerPads>,
     pub panel: Option<PanelTab>,
     cue_map: bool,
     cue_name: Option<String>,
+    /// The menu of one cue point, while it is open.
+    cue_menu: Option<cue_menu::CueMenu>,
+    /// Edits from the cue menu, for the app to make: the cue's id in the
+    /// deck's list and the edit.
+    cue_edits: Vec<(u32, crate::cue_list::CueEdit)>,
+    /// How many hotcue sets the app has sent this deck.
+    hotcue_sets: u64,
+    /// The grid last given to the deck (`set_grid`): the one the engine
+    /// counts beats with, drawn while the engine holds a grid.
+    grid: Option<Grid>,
+    /// How many grids the view gave the deck: the engine's count
+    /// (`GridSummary::generation`) once it has taken them all.
+    grids_sent: u64,
     confirm_autogrid: bool,
-    /// Width the grid panel needs on one row, measured last frame.
-    grid_row_width: f32,
+    /// The grid panel's tools go on a second row (from the plan).
+    split: heights::Split,
     pub tick: bool,
+    /// The phase against the master once it holds still: what the grid
+    /// panel's FIX moves the grid by.
+    pub phase_fix: Option<f64>,
     pub focused: bool,
     move_mode: MoveMode,
     move_size: MoveSize,
     move_held: Option<(i32, std::time::Instant, u32)>,
     zoom_texture: Option<egui::TextureHandle>,
+    /// The playhead the scrolling waveforms are drawn at, moved on every
+    /// frame between the engine's reports.
+    scroll: crate::scroll_clock::ScrollClock,
     overview_texture: Option<(egui::TextureHandle, OverviewKey)>,
     rect: Option<Rect>,
     wave_rect: Option<Rect>,
-    zoom_height: f32,
+    /// The strip above the decks the layout gives this deck, whatever its
+    /// own size (`strip::shared`); the stored size stays as it is.
+    strip_given: WaveAbove,
+    pub(crate) zoom_height: f32,
+    /// The deck's height, card included (from the plan).
     pub height: f32,
-    chrome: f32,
+    /// How far the last frame's contents went past their bands (or the
+    /// grid panel's row past the deck): a check for the tests, never fed
+    /// back into the layout.
+    pub(crate) overflow: f32,
+    /// Where the last frame drew the card's bands, top to bottom (tests).
+    pub(crate) bands: Vec<Rect>,
+    /// A Micro deck's play button and whole-track strip as drawn.
+    pub(crate) micro_drawn: (Option<Rect>, Option<Rect>),
+    /// The body's right edge as given and the tempo column as drawn, in a
+    /// deck with a body (tests).
+    pub(crate) sides: Option<(f32, Rect)>,
+    /// The transport row and the hotcue row as drawn (tests).
+    pub(crate) rows_drawn: (Option<Rect>, Option<Rect>),
+    /// The zoomed waveform in the deck as drawn (tests).
+    pub(crate) wave_drawn: Option<Rect>,
+    /// The stem lanes in the deck as drawn, top to bottom, each with the x
+    /// ranges its stem's waveform is drawn over (tests).
+    pub(crate) lanes_drawn: Vec<(Rect, Vec<(f32, f32)>)>,
     pub zoom_s: f64,
+    /// The strips' zoom, shown here; the value lives in the settings.
+    strip_zoom_s: f64,
+    /// A − / + click waiting for the app to apply it to every deck.
+    zoom_click: Option<(ZoomKind, f64)>,
     pub end_warning_s: f64,
     pub auto_cue_db: Option<i32>,
     end_warning_since: Option<std::time::Instant>,
     pub compact: bool,
+    /// Whether the stems feature is on.
+    pub show_stems: bool,
+    /// Whether stems will come for the track the deck loads or plays
+    /// (`realtime_stems::stems_coming`, from the app): their controls have
+    /// their place before the stems are there.
+    pub stems_coming: bool,
     size: DeckSize,
-    last_tab: PanelTab,
     pub pending_open: Option<PathBuf>,
     pub pending_track: Option<i64>,
     pub pending_save_loop: bool,
     pub sample_deck: Option<Box<crate::sample_view::SampleView>>,
-    pub sample_state: Option<backspn_engine::SampleState>,
+    pub sample_state: Option<fades_engine::SampleState>,
     pub live: bool,
+    /// The live input's meter, trim, spectrum and scope, while `live`
+    /// (`App::feed_live_views`).
+    pub(crate) live_view: Option<Box<crate::live_input::LiveView>>,
+    /// Whether the last load asked for stems ("Load as Track" does not):
+    /// realtime separation starts only when it did.
+    pub stems_wanted: bool,
+    /// The analysis's automatic cues of the loaded track, kept by the app.
+    pub automatic: crate::automatic_cues::Marks,
 }
 
 impl DeckView {
     pub fn new(index: usize) -> Self {
         Self {
             index,
-            stem_controls: [backspn_engine::StemControls::default(); backspn_engine::STEMS],
+            stem_controls: [fades_engine::StemControls::default(); fades_engine::STEMS],
             loading: None,
             loaded: None,
             informer: DeckInformer::default(),
@@ -357,8 +569,9 @@ impl DeckView {
             tempo_range: 0.08,
             key_notation: KeyNotation::default(),
             compact: false,
+            show_stems: true,
+            stems_coming: false,
             size: DeckSize::Full,
-            last_tab: PanelTab::Cue,
             rev_button: Hold::default(),
             bend: [Hold::default(), Hold::default()],
             slice_buttons: std::array::from_fn(|_| Hold::default()),
@@ -366,28 +579,47 @@ impl DeckView {
             loop_beats: crate::status::DeckStatus::default().loop_beats,
             size_offset: 0,
             shown_size: None,
-            show_pads: false,
+            parts: DeckParts::default(),
+            deck_count: 2,
+            sample_decks: true,
             pad_modes: None,
             pad_mode_pick: None,
+            controller_pads: None,
             pad_mode_seen: None,
             panel: None,
             cue_map: false,
             cue_name: None,
+            cue_menu: None,
+            cue_edits: Vec::new(),
+            hotcue_sets: 0,
+            grid: None,
+            grids_sent: 0,
             confirm_autogrid: false,
-            grid_row_width: 0.0,
+            split: heights::Split::default(),
             tick: false,
+            phase_fix: None,
             focused: false,
             move_mode: crate::status::DeckStatus::default().move_mode,
             move_size: crate::status::DeckStatus::default().move_size,
             move_held: None,
             zoom_texture: None,
+            scroll: crate::scroll_clock::ScrollClock::default(),
             overview_texture: None,
             rect: None,
             wave_rect: None,
+            strip_given: WaveAbove::Off,
             zoom_height: 80.0,
             height: 300.0,
-            chrome: 200.0,
+            overflow: 0.0,
+            bands: Vec::new(),
+            micro_drawn: (None, None),
+            sides: None,
+            rows_drawn: (None, None),
+            wave_drawn: None,
+            lanes_drawn: Vec::new(),
             zoom_s: DEFAULT_ZOOM_S,
+            strip_zoom_s: DEFAULT_ZOOM_S,
+            zoom_click: None,
             end_warning_s: crate::track_end::DEFAULT_WARNING_S,
             auto_cue_db: None,
             end_warning_since: None,
@@ -396,7 +628,10 @@ impl DeckView {
             pending_save_loop: false,
             sample_deck: None,
             live: false,
+            live_view: None,
+            stems_wanted: true,
             sample_state: None,
+            automatic: crate::automatic_cues::Marks::default(),
         }
     }
 
@@ -412,8 +647,8 @@ impl DeckView {
     pub fn apply_stem(
         &mut self,
         stem: usize,
-        part: backspn_control::StemPart,
-        trigger: backspn_control::Trigger,
+        part: fades_control::StemPart,
+        trigger: fades_control::Trigger,
         out: &mut Vec<Command>,
     ) {
         if let Some(controls) = self.stem_controls.get_mut(stem)
@@ -455,59 +690,60 @@ impl DeckView {
     }
 
     pub fn letter(&self) -> char {
-        backspn_control::deck_letter(self.index)
+        fades_control::deck_letter(self.index)
     }
 
     fn deck(&self, command: DeckCommand) -> Command {
         Command::Deck(self.index, command)
     }
 
+    /// The command giving the deck `grid`, which the view keeps to draw:
+    /// the view and the engine count beats on the same map.
+    pub fn set_grid(&mut self, grid: Option<Grid>) -> Command {
+        self.grid.clone_from(&grid);
+        self.grids_sent += 1;
+        self.deck(DeckCommand::SetGrid(grid))
+    }
+
+    /// The engine has taken the last grid the view gave the deck.
+    #[cfg(test)]
+    pub fn grid_applied(&self, state: &DeckState) -> bool {
+        state.grid.is_some_and(|g| g.generation == self.grids_sent)
+    }
+
+    /// The deck's grid, while the engine holds one (`state`): the one
+    /// last given to it.
+    pub fn grid<'a>(&'a self, state: &DeckState) -> Option<&'a Grid> {
+        state.grid.and(self.grid.as_ref())
+    }
+
     pub fn load(&mut self, request: LoadRequest) {
+        self.stems_wanted = true;
         let (tx, rx) = mpsc::channel();
-        let path = request.path.clone();
-        let cover = request.cover.clone();
         let missing =
-            request.grid.is_none() || request.key_text.is_none() || request.lufs.is_none();
+            request.tempo.is_none() || request.key_text.is_none() || request.lufs.is_none();
         let options = request.analysis.filter(|_| missing);
         let analysing = options.is_some();
-        let (stems, output_rate) = (request.stems.clone(), request.output_rate);
-        let auto_cue = self
-            .auto_cue_db
-            .filter(|_| request.cue_s.is_none() && request.duplicate_of.is_none());
+        let sources = prepare::Sources {
+            path: request.path.clone(),
+            cover: request.cover.clone(),
+            stems: request.stems.clone(),
+            output_rate: request.output_rate,
+            auto_cue_db: self
+                .auto_cue_db
+                .filter(|_| request.cue_s.is_none() && request.duplicate_of.is_none()),
+        };
         std::thread::spawn(move || {
-            let track = match backspn_decode::decode_file(&path) {
-                Ok(track) => Arc::new(track),
-                Err(e) => {
-                    drop(tx.send(LoadEvent::Failed(e.to_string())));
-                    return;
+            let sent = |step| tx.send(LoadEvent::Step(step)).is_ok();
+            match prepare::prepare(&sources, &sent) {
+                Ok(Some(track)) => {
+                    if let Some(options) = options {
+                        let analysis = fades_analysis::analyze(&track, &options);
+                        drop(tx.send(LoadEvent::Analyzed(Box::new(analysis))));
+                    }
                 }
-            };
-            let peaks = Peaks::compute(&track);
-            let cover = cover.read().and_then(|b| covers::thumbnail(&b, COVER));
-            let stems = stems
-                .and_then(|file| {
-                    crate::stems::load(&file, output_rate)
-                        .map_err(|e| log::warn!("stems of {}: {e}", file.display()))
-                        .ok()
-                })
-                .map(Box::new);
-            let cue_s = auto_cue
-                .and_then(|db| crate::auto_cue::position(track.samples(), track.sample_rate(), db));
-            if tx
-                .send(LoadEvent::Decoded(
-                    Arc::clone(&track),
-                    peaks,
-                    cover,
-                    stems,
-                    cue_s,
-                ))
-                .is_err()
-            {
-                return;
-            }
-            if let Some(options) = options {
-                let analysis = backspn_analysis::analyze(&track, &options);
-                drop(tx.send(LoadEvent::Analyzed(Box::new(analysis))));
+                Ok(None) => {}
+                Err(e) => drop(tx.send(LoadEvent::Failed(e))),
             }
         });
         for key in [Key::DeckLocked, Key::DeckType, Key::Unplayable] {
@@ -518,6 +754,7 @@ impl DeckView {
             events: rx,
             decoded: false,
             analysing,
+            growing: None,
         });
     }
 
@@ -525,7 +762,7 @@ impl DeckView {
     /// as much as the fader moved, wherever the fader is.
     pub fn apply_tempo(
         &mut self,
-        trigger: backspn_control::Trigger,
+        trigger: fades_control::Trigger,
         relative: bool,
         out: &mut Vec<Command>,
     ) {
@@ -537,17 +774,13 @@ impl DeckView {
     }
 
     /// The controller's tempo fader moved without changing the tempo.
-    pub fn move_tempo_fader_only(&mut self, trigger: backspn_control::Trigger) {
-        if let backspn_control::Trigger::Set(v) = trigger {
+    pub fn move_tempo_fader_only(&mut self, trigger: fades_control::Trigger) {
+        if let fades_control::Trigger::Set(v) = trigger {
             self.hardware_fader = Some(v);
         }
     }
 
-    pub fn apply_platter_tempo(
-        &mut self,
-        trigger: backspn_control::Trigger,
-        out: &mut Vec<Command>,
-    ) {
+    pub fn apply_platter_tempo(&mut self, trigger: fades_control::Trigger, out: &mut Vec<Command>) {
         self.move_tempo_fader(trigger, out, crate::platter::tempo_ratio);
     }
 
@@ -562,19 +795,19 @@ impl DeckView {
 
     fn move_tempo_fader(
         &mut self,
-        trigger: backspn_control::Trigger,
+        trigger: fades_control::Trigger,
         out: &mut Vec<Command>,
         ratio: impl Fn(f32) -> f64,
     ) {
         if let Some(lock) = &mut self.tempo_lock {
-            if let backspn_control::Trigger::Set(v) = trigger {
+            if let fades_control::Trigger::Set(v) = trigger {
                 lock.fader = Some(v);
             }
             return;
         }
         let fader = match trigger {
-            backspn_control::Trigger::Set(v) => v * 2.0 - 1.0,
-            backspn_control::Trigger::Delta(d) => self.tempo_fader + d / 100.0,
+            fades_control::Trigger::Set(v) => v * 2.0 - 1.0,
+            fades_control::Trigger::Delta(d) => self.tempo_fader + d / 100.0,
             _ => return,
         };
         self.tempo_fader = fader.clamp(-1.0, 1.0);
@@ -584,7 +817,7 @@ impl DeckView {
     pub fn toggle_tempo_lock(&mut self, absolute: bool, out: &mut Vec<Command>) {
         if let Some(lock) = self.tempo_lock.take() {
             if let (true, Some(v)) = (absolute, lock.fader) {
-                self.apply_tempo(backspn_control::Trigger::Set(v), false, out);
+                self.apply_tempo(fades_control::Trigger::Set(v), false, out);
             }
         } else {
             self.tempo_lock = Some(TempoLock::default());
@@ -644,7 +877,7 @@ impl DeckView {
         self.tempo_range = range;
     }
 
-    pub fn apply_tempo_range(&mut self, trigger: backspn_control::Trigger) {
+    pub fn apply_tempo_range(&mut self, trigger: fades_control::Trigger) {
         if let Some(i) = tempo_range_after(self.tempo_range_index(), trigger) {
             self.tempo_range = TEMPO_RANGES[i];
         }
@@ -666,7 +899,7 @@ impl DeckView {
     pub fn apply_key_adjust(
         &self,
         state: &DeckState,
-        trigger: backspn_control::Trigger,
+        trigger: fades_control::Trigger,
         out: &mut Vec<Command>,
     ) {
         if let Some(semitones) = key_adjust(state.key_adjust, trigger) {
@@ -705,6 +938,13 @@ impl DeckView {
         }
     }
 
+    /// The track's grid is now its stored map.
+    pub fn set_grid_stored(&mut self) {
+        if let Some(l) = &mut self.loaded {
+            l.grid_stored = true;
+        }
+    }
+
     pub fn cues(&self) -> Option<&CueList> {
         self.loaded.as_ref().map(|l| &l.cues)
     }
@@ -717,13 +957,55 @@ impl DeckView {
         self.loaded.as_ref().and_then(|l| l.track_id)
     }
 
-    pub fn audio(&self) -> Option<(Arc<backspn_decode::Track>, String)> {
+    /// The guest's track the deck plays, if it plays one.
+    pub fn guest(&self) -> Option<&crate::guests::GuestTrack> {
+        self.loaded.as_ref()?.guest.as_ref()?.guest.as_ref()
+    }
+
+    /// The guest's track the deck loads, or else plays, and its file.
+    pub fn coming_guest(&self) -> Option<(&crate::guests::GuestTrack, &std::path::Path)> {
+        let request = match &self.loading {
+            Some(loading) => &loading.request,
+            None => self.loaded.as_ref()?.guest.as_deref()?,
+        };
+        Some((request.guest.as_ref()?, &request.path))
+    }
+
+    /// The guest's track the deck plays, to load it on another deck: as it
+    /// was loaded, with the cues as they are now (edits stay in memory).
+    pub fn guest_copy(&self, state: &DeckState) -> Option<LoadRequest> {
+        let loaded = self.loaded.as_ref()?;
+        let mut request = LoadRequest::clone(loaded.guest.as_ref()?);
+        request.cues = loaded.cues.cues().cloned().collect();
+        if let Some(map) = self.grid(state).and_then(Grid::to_map) {
+            request.tempo = Some(map);
+        }
+        request.cue_s = None;
+        Some(request)
+    }
+
+    /// The library track the deck loads, else the one it plays.
+    pub fn coming_track(&self) -> Option<i64> {
+        match &self.loading {
+            Some(loading) => loading.request.track_id,
+            None => self.track_id(),
+        }
+    }
+
+    /// Whether the deck loads a track from a stem file.
+    pub fn loads_stem_file(&self) -> bool {
+        self.loading
+            .as_ref()
+            .is_some_and(|l| l.request.stems.is_some())
+    }
+
+    pub fn audio(&self) -> Option<(Arc<fades_decode::Track>, String)> {
         let l = self.loaded.as_ref()?;
         let name = l
             .path
             .file_stem()
             .map_or_else(|| l.name.clone(), |s| s.to_string_lossy().into_owned());
-        Some((Arc::clone(&l.audio), name))
+        Some((Arc::clone(l.audio.as_ref()?), name))
     }
 
     pub fn is_decoding(&self) -> bool {
@@ -742,25 +1024,25 @@ impl DeckView {
     }
 
     fn send_load(
-        &self,
-        track: Arc<backspn_decode::Track>,
-        stems: Option<Box<crate::stems::StemLoad>>,
+        &mut self,
+        audio: prepare::Audio,
+        stems: Option<crate::stems::StemHead>,
         out: &mut Vec<Command>,
-    ) -> Option<Vec<backspn_formats::stem::StemInfo>> {
-        let Some(load) = stems else {
-            out.push(self.deck(DeckCommand::Load(track)));
+    ) -> Option<Vec<fades_formats::stem::StemInfo>> {
+        // A new track starts without a grid.
+        self.grid = None;
+        out.push(self.deck(match audio {
+            prepare::Audio::Partial(p) => DeckCommand::LoadPartial(p),
+            prepare::Audio::Track(t) => DeckCommand::Load(t),
+            prepare::Audio::Stems(s) => DeckCommand::LoadStems(s),
+        }));
+        let Some(head) = stems else {
             out.push(Command::Stem(self.index, StemCommand::Mastering(None)));
             return None;
         };
-        let crate::stems::StemLoad {
-            stems,
-            master,
-            info,
-        } = *load;
-        out.push(self.deck(DeckCommand::LoadStems(stems)));
         out.push(Command::Stem(
             self.index,
-            StemCommand::Mastering(Some(master)),
+            StemCommand::Mastering(Some(head.master)),
         ));
         for (stem, controls) in self.stem_controls.iter().enumerate() {
             out.push(Command::Stem(
@@ -768,7 +1050,111 @@ impl DeckView {
                 StemCommand::Controls(stem, *controls),
             ));
         }
-        Some(info)
+        Some(head.info)
+    }
+
+    /// The track can play: the deck gets it (still decoding, or whole),
+    /// with its grid and cues.
+    fn start_playing(
+        &mut self,
+        playable: prepare::Playable,
+        request: LoadRequest,
+        out: &mut Vec<Command>,
+        events: &mut Vec<DeckEvent>,
+    ) {
+        let prepare::Playable {
+            audio,
+            frames,
+            rate,
+            cover,
+            stems,
+            auto_cue_s,
+        } = playable;
+        let cues = CueList::new(&request.cues);
+        let stem_info = self.send_load(audio, stems, out);
+        if let Some(map) = &request.tempo {
+            let command = self.set_grid(Some(Grid::shared(map.clone())));
+            out.push(command);
+        }
+        out.push(self.deck(DeckCommand::RestoreCues {
+            cue_s: request.cue_s.or(auto_cue_s),
+            hotcues: cues.hotcues(),
+        }));
+        if let Some(from) = request.duplicate_of {
+            events.push(DeckEvent::Duplicate {
+                deck: self.index,
+                from,
+            });
+        }
+        let guest = request.guest.is_some().then(|| Box::new(request.clone()));
+        self.loaded = Some(Loaded {
+            name: request.name,
+            title: request.title,
+            artist: request.artist,
+            comment: request.comment,
+            cover,
+            cover_texture: None,
+            // The waveforms follow (`prepare::Step::Waveforms`).
+            peaks: Peaks::silent(frames, rate),
+            track_id: request.track_id,
+            key_text: request.key_text,
+            lufs: request.lufs,
+            locked: request.locked,
+            grid_stored: request.grid_stored,
+            cues,
+            stems: stem_info,
+            stem_peaks: None,
+            growing: None,
+            audio: None,
+            path: request.path,
+            guest,
+        });
+    }
+
+    /// The track is decoded: the deck plays the whole track from where it
+    /// is (`growing`: the id and layers of what it played while decoding).
+    fn complete(
+        &mut self,
+        whole: prepare::Whole,
+        growing: Option<(u64, usize)>,
+        out: &mut Vec<Command>,
+    ) {
+        let index = self.index;
+        let Some(loaded) = &mut self.loaded else {
+            return;
+        };
+        loaded.audio = Some(Arc::clone(&whole.track));
+        let Some((id, layers)) = growing else {
+            return;
+        };
+        let material = match (layers > 1, whole.stems) {
+            (true, Some(stems)) => Material::Stems(stems),
+            (true, None) => {
+                log::warn!("the stems of {} broke off: the track plays", loaded.name);
+                loaded.stems = None;
+                out.push(Command::Deck(index, DeckCommand::Load(whole.track)));
+                out.push(Command::Stem(index, StemCommand::Mastering(None)));
+                return;
+            }
+            (false, _) => Material::Track(whole.track),
+        };
+        out.push(Command::Deck(index, DeckCommand::Complete { id, material }));
+    }
+
+    /// The waveforms of the track that is playing arrived.
+    fn show_waveforms(&mut self, waveforms: prepare::Waveforms, events: &mut Vec<DeckEvent>) {
+        let Some(loaded) = &mut self.loaded else {
+            return;
+        };
+        if let Some(track_id) = loaded.track_id {
+            events.push(DeckEvent::Overview {
+                track_id,
+                overview: waveforms.peaks.overview(waveform::OVERVIEW_COLUMNS),
+            });
+        }
+        loaded.peaks = waveforms.peaks;
+        loaded.stem_peaks = waveforms.stem_peaks;
+        self.overview_texture = None;
     }
 
     #[allow(clippy::too_many_lines)]
@@ -784,68 +1170,35 @@ impl DeckView {
                 }
             };
             match event {
-                LoadEvent::Decoded(track, peaks, cover, stems, auto_cue_s) => {
+                LoadEvent::Step(prepare::Step::Playable(playable)) => {
                     loading.decoded = true;
-                    let analysing = loading.analysing;
+                    loading.growing = match &playable.audio {
+                        prepare::Audio::Partial(p) => Some((p.id(), p.layers())),
+                        _ => None,
+                    };
                     let request = loading.request.clone();
-                    let cues = CueList::new(&request.cues);
-                    let audio = Arc::clone(&track);
-                    let stem_info = self.send_load(track, stems, out);
-                    let markers: Vec<f64> = cues
-                        .cues()
-                        .filter(|c| c.kind == CuePoint::GRID)
-                        .map(|c| c.start_s)
-                        .collect();
-                    if let Some(grid) = request.grid {
-                        let grid = Grid::new(grid.bpm, grid.anchor_s).with_markers(&markers);
-                        out.push(self.deck(DeckCommand::SetGrid(Some(grid))));
-                    }
-                    out.push(self.deck(DeckCommand::RestoreCues {
-                        cue_s: request.cue_s.or(auto_cue_s),
-                        hotcues: cues.hotcues(),
-                    }));
-                    if let Some(track_id) = request.track_id {
-                        events.push(DeckEvent::Overview {
-                            track_id,
-                            overview: peaks.overview(waveform::OVERVIEW_COLUMNS),
-                        });
-                    }
-                    if let Some(from) = request.duplicate_of {
-                        events.push(DeckEvent::Duplicate {
-                            deck: self.index,
-                            from,
-                        });
-                    }
-                    self.loaded = Some(Loaded {
-                        name: request.name,
-                        title: request.title,
-                        artist: request.artist,
-                        comment: request.comment,
-                        cover,
-                        cover_texture: None,
-                        peaks,
-                        track_id: request.track_id,
-                        key_text: request.key_text,
-                        lufs: request.lufs,
-                        locked: request.locked,
-                        cues,
-                        stems: stem_info,
-                        audio,
-                        path: request.path,
-                    });
-                    if !analysing {
+                    self.start_playing(*playable, request, out, &mut events);
+                }
+                LoadEvent::Step(prepare::Step::Whole(whole)) => {
+                    let growing = loading.growing;
+                    self.complete(*whole, growing, out);
+                }
+                LoadEvent::Step(prepare::Step::Waveforms(waveforms)) => {
+                    let done = !loading.analysing;
+                    self.show_waveforms(*waveforms, &mut events);
+                    if done {
                         self.loading = None;
                     }
                 }
                 LoadEvent::Analyzed(analysis) => {
-                    let known_grid = loading.request.grid.is_some();
+                    let known_grid = loading.request.tempo.is_some();
                     if !known_grid {
-                        let grid = analysis.beatgrid.map(|g| Grid {
-                            bpm: g.bpm,
-                            anchor_s: g.anchor_s,
-                            ..Grid::FIXED
-                        });
-                        out.push(self.deck(DeckCommand::SetGrid(grid)));
+                        let grid = analysis
+                            .beatgrid
+                            .and_then(|g| TempoMap::constant(g.bpm, g.anchor_s))
+                            .map(Grid::shared);
+                        let command = self.set_grid(grid);
+                        out.push(command);
                     }
                     if let Some(loaded) = &mut self.loaded {
                         if loaded.key_text.is_none() {
@@ -872,6 +1225,11 @@ impl DeckView {
                 }
                 LoadEvent::Failed(e) => {
                     log::warn!("cannot load {}: {e}", loading.request.name);
+                    if loading.decoded {
+                        // It started while decoding and cannot finish.
+                        out.push(self.deck(DeckCommand::Unload));
+                        self.loaded = None;
+                    }
                     self.notify_for(Notice::unplayable(), Key::Unplayable);
                     self.loading = None;
                 }
@@ -883,69 +1241,286 @@ impl DeckView {
     pub fn ui(&mut self, ui: &mut Ui, state: &DeckState, sync: &SyncState, out: &mut Vec<Command>) {
         let t = theme::get(ui.ctx());
         let frame = theme::card(&t);
-        let inner = self.height - CARD_OUTER;
-        self.zoom_height = (inner - self.chrome).max(MIN_ZOOM_HEIGHT);
+        let inner = self.height - heights::CARD;
+        self.update_growing();
+        self.overflow = 0.0;
+        self.bands.clear();
+        self.micro_drawn = (None, None);
+        self.sides = None;
+        self.rows_drawn = (None, None);
+        self.wave_drawn = None;
+        self.lanes_drawn.clear();
         let response = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(inner);
-            let start = ui.cursor().top();
-            self.header(ui, state, sync, out);
-            if let Some(sample_deck) = &mut self.sample_deck {
-                sample_deck.ui(ui, self.sample_state.as_ref(), &mut self.stem_controls, out);
-            } else if self.size == DeckSize::Micro {
-                self.overview_row(ui, state, true, out);
-            } else {
-                ui.horizontal_top(|ui| {
-                    let gap = ui.spacing().item_spacing.x;
-                    let left = (ui.available_width() - TEMPO_COLUMN - gap - 2.0).max(120.0);
-                    let body = ui
-                        .allocate_ui_with_layout(
-                            vec2(left, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                self.control_row(ui, state, sync, out);
-                                if self.size.parallel_wave().is_some() {
-                                    self.overview_row(ui, state, false, out);
-                                } else {
-                                    self.waveforms(ui, state, out);
-                                }
-                            },
-                        )
-                        .response
-                        .rect
-                        .height();
-                    ui.allocate_ui_with_layout(
-                        vec2(TEMPO_COLUMN, body),
-                        Layout::top_down(Align::Center),
-                        |ui| self.tempo_fader(ui, state, sync, body, out),
-                    );
-                });
-                self.bottom_bar(ui, state, out);
-                if state.stems && !self.compact {
-                    self.stem_row(ui, out);
-                }
-                if self.show_pads && !self.compact {
-                    self.hotcue_row(ui, state, out);
-                }
-                if !self.compact {
-                    self.pad_mode_panel(ui, state);
-                }
-                if let Some(tab) = self.panel {
-                    self.advanced_panel(ui, state, tab, out);
-                }
-            }
-            ui.cursor().top() - start - ui.spacing().item_spacing.y
+            ui.spacing_mut().item_spacing.y = heights::GAP;
+            self.area(ui, Area::Deck, |this, ui| {
+                this.card(ui, state, sync, inner, out);
+            });
         });
         let card = &response.response;
-        if response.inner > 0.0 {
-            self.chrome = if self.without_wave() {
-                response.inner
-            } else {
-                response.inner - self.zoom_height
-            };
-        }
         self.track_drop(ui, card);
         self.rect = Some(card.rect);
+        self.cue_menu(ui);
+    }
+
+    /// Where the deck's strip above the decks was drawn last.
+    #[cfg(test)]
+    pub(crate) fn strip_rect(&self) -> Option<Rect> {
+        self.wave_rect.filter(|_| self.parallel_strip().is_some())
+    }
+
+    /// Where the deck's card was drawn last.
+    pub(crate) fn card_rect(&self) -> Option<Rect> {
+        self.rect
+    }
+
+    /// Where the plan puts the deck: its height, its waveform's, and
+    /// whether it shares the screen with a second row.
+    pub fn place(&mut self, placed: heights::Placed) {
+        self.height = placed.height;
+        self.zoom_height = placed.zoom;
+        self.split = placed.split;
+        self.compact = placed.compact;
+    }
+
+    /// The deck's menu, for the place that stands for the deck while it
+    /// shows as a mixer strip only (a live input on C or D).
+    pub(crate) fn deck_menu(&mut self, ui: &mut Ui) {
+        self.layout_menu(ui, Area::Deck);
+    }
+
+    /// What decides the deck's height, with the strip the layout gives it.
+    pub fn shape(&self) -> heights::DeckShape {
+        heights::DeckShape {
+            kind: strip::kind(self.own_kind(), self.strip_given),
+            ..self.own_shape()
+        }
+    }
+
+    fn own_kind(&self) -> heights::Kind {
+        heights::Kind::of(self.size, self.sample_deck.is_some())
+    }
+
+    /// The deck's shape from its own size alone.
+    fn own_shape(&self) -> heights::DeckShape {
+        heights::DeckShape {
+            kind: self.own_kind(),
+            big_view: self.parts.big_view,
+            stems: self.show_stems
+                && (self.loaded.as_ref().is_some_and(|l| l.stems.is_some()) || self.stems_coming),
+            pad_modes: self.pad_modes.is_some(),
+            panel: self.panel,
+            confirm_autogrid: self.confirm_autogrid,
+        }
+    }
+
+    /// Draws `add` in a band exactly `height` tall: what the band holds
+    /// never changes the deck's height.
+    fn band<R>(
+        &mut self,
+        ui: &mut Ui,
+        height: f32,
+        add: impl FnOnce(&mut Self, &mut Ui) -> R,
+    ) -> R {
+        let size = vec2(ui.available_width(), height);
+        let shown = ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+            // Before the contents: egui counts a least height from the
+            // cursor.
+            ui.set_min_height(height);
+            let inner = add(self, ui);
+            self.overflow = self.overflow.max(ui.min_rect().height() - height);
+            inner
+        });
+        self.bands.push(shown.response.rect);
+        shown.inner
+    }
+
+    /// Draws `add` in a part of the deck whose background opens the layout
+    /// menu on a right-click, with that part's column under the pointer.
+    /// The widgets inside keep their own clicks.
+    fn area<R>(&mut self, ui: &mut Ui, area: Area, add: impl FnOnce(&mut Self, &mut Ui) -> R) -> R {
+        let builder = egui::UiBuilder::new()
+            .id_salt(("deck area", area))
+            .sense(egui::Sense::click());
+        let shown = ui.scope_builder(builder, |ui| add(self, ui));
+        self.layout_popup(&shown.response, area);
+        shown.inner
+    }
+
+    /// The card's contents, part by part in bands of the heights the plan
+    /// counts with (`heights`).
+    fn card(
+        &mut self,
+        ui: &mut Ui,
+        state: &DeckState,
+        sync: &SyncState,
+        inner: f32,
+        out: &mut Vec<Command>,
+    ) {
+        // What the plan counted with: a click while drawing shows next frame.
+        let shape = self.shape();
+        match shape.kind {
+            heights::Kind::Micro => {
+                self.header_band(ui, state, sync, out);
+                self.band(ui, heights::micro_strip(inner), |this, ui| {
+                    this.overview_row(ui, state, true, out);
+                });
+            }
+            heights::Kind::Sample => {
+                self.header_band(ui, state, sync, out);
+                self.band(ui, heights::SAMPLE_VIEW, |this, ui| {
+                    if let Some(sample_deck) = &mut this.sample_deck {
+                        sample_deck.ui(
+                            ui,
+                            this.sample_state.as_ref(),
+                            &mut this.stem_controls,
+                            out,
+                        );
+                    }
+                });
+            }
+            heights::Kind::Standard { .. } => {
+                // The header and the body on the left; the tempo fader on
+                // the right over the deck's whole height.
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = heights::GAP;
+                    let width = heights::body_width(ui.available_width() + heights::CARD);
+                    let body_right = ui.cursor().left() + width;
+                    ui.allocate_ui_with_layout(
+                        vec2(width, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            self.header_band(ui, state, sync, out);
+                            self.body(ui, state, (sync, shape), out);
+                        },
+                    );
+                    let tempo = ui.allocate_ui_with_layout(
+                        vec2(TEMPO_COLUMN, inner),
+                        Layout::top_down(Align::Center),
+                        |ui| self.tempo_fader(ui, state, sync, inner, out),
+                    );
+                    self.sides = Some((body_right, tempo.response.rect));
+                });
+            }
+        }
+    }
+
+    /// The header, in its band: one line in the small sizes.
+    fn header_band(
+        &mut self,
+        ui: &mut Ui,
+        state: &DeckState,
+        sync: &SyncState,
+        out: &mut Vec<Command>,
+    ) {
+        let small = !matches!(
+            self.shape().kind,
+            heights::Kind::Standard { small: false, .. }
+        );
+        let height = if small {
+            heights::HEADER_SMALL
+        } else {
+            heights::HEADER
+        };
+        self.band(ui, height, |this, ui| {
+            this.area(ui, Area::Header, |this, ui| {
+                this.header(ui, state, sync, out);
+            });
+        });
+    }
+
+    /// The big view that shows, above the decks (`above`) or in the deck:
+    /// the lanes need a track with stems and the stems feature; above the
+    /// decks the big strip too (the small strip shows the waveform). In
+    /// the deck they show with one row of decks and two alike.
+    fn big_shown(&self, above: bool) -> BigView {
+        if above {
+            self.shape().big_above()
+        } else {
+            self.shape().big_in_deck()
+        }
+    }
+
+    /// Everything under the header, left of the tempo fader.
+    fn body(
+        &mut self,
+        ui: &mut Ui,
+        state: &DeckState,
+        (sync, shape): (&SyncState, heights::DeckShape),
+        out: &mut Vec<Command>,
+    ) {
+        use heights::{CONTROL_ROW, HOTCUE_ROW, OVERVIEW_ROW, PAD_MODES, TRANSPORT, UNDER_ZOOM};
+        self.band(ui, CONTROL_ROW, |this, ui| {
+            this.control_row(ui, state, sync, out);
+        });
+        // The big view, unless it is above the decks: right under the sync
+        // row, above the whole-track strip.
+        match shape.big_in_deck() {
+            BigView::Off => {}
+            view if shape.stem_column() => {
+                // The lanes, or the waveform, with the stems' controls in
+                // a column at their left: as tall as the waveform with a
+                // row of the controls.
+                let height = heights::lanes_band(self.zoom_height, self.split);
+                let lane = stem_row::lane_in(height);
+                let lanes = view == BigView::StemLanes;
+                self.band(ui, height, |this, ui| {
+                    this.area(ui, Area::BigView, |this, ui| {
+                        this.stem_row(ui, state, (lane, ZoomKind::Deck), lanes, out);
+                    });
+                });
+            }
+            _ => {
+                let zoom = self.zoom_height;
+                self.band(ui, zoom + UNDER_ZOOM, |this, ui| {
+                    if this.live {
+                        this.live_input_view(ui, zoom);
+                    } else {
+                        this.zoom_view(ui, state, zoom, out);
+                    }
+                });
+            }
+        }
+        // The stems' controls where the big view would be, when the deck
+        // shows none of its own: the parts under it stay where they are.
+        if shape.stem_controls() {
+            let two_rows = self.split.stems;
+            self.band(ui, stem_row::controls_height(two_rows), |this, ui| {
+                this.stem_controls_row(ui, two_rows, out);
+            });
+        }
+        // A live input without a big view of its own shows it here.
+        let live_here = self.live && shape.big_in_deck() == BigView::Off;
+        self.band(ui, OVERVIEW_ROW, |this, ui| {
+            if live_here {
+                this.live_input_view(ui, OVERVIEW_ROW);
+                return;
+            }
+            this.area(ui, Area::Overview, |this, ui| {
+                this.overview_row(ui, state, false, out);
+            });
+        });
+        self.band(ui, TRANSPORT, |this, ui| {
+            this.area(ui, Area::Transport, |this, ui| {
+                this.bottom_bar(ui, state, out);
+            });
+        });
+        self.rows_drawn.0 = self.bands.last().copied();
+        // The hotcue pads, always, and on their right the MOVE / CUE / GRID
+        // tabs, which open and close the panel under the deck.
+        self.band(ui, HOTCUE_ROW, |this, ui| this.hotcue_row(ui, state, out));
+        self.rows_drawn.1 = self.bands.last().copied();
+        // The controller's pad modes, with one row of decks and two.
+        if shape.pad_modes {
+            self.band(ui, PAD_MODES, |this, ui| this.pad_mode_panel(ui, state));
+        }
+        if let Some(tab) = shape.panel {
+            let height = shape.panel_height(tab, self.split);
+            self.band(ui, height, |this, ui| {
+                this.advanced_panel(ui, state, tab, out);
+            });
+        }
     }
 
     pub fn wave_drop(&mut self, ui: &Ui, response: &egui::Response) {
@@ -979,29 +1554,120 @@ impl DeckView {
     }
 
     pub fn contains(&self, pos: egui::Pos2) -> bool {
-        let parallel = self
-            .wave_rect
-            .filter(|_| self.size.parallel_wave().is_some());
+        let parallel = self.wave_rect.filter(|_| self.parallel_strip().is_some());
         [self.rect, parallel]
             .into_iter()
             .flatten()
             .any(|r| r.contains(pos))
     }
 
-    fn without_wave(&self) -> bool {
-        self.sample_deck.is_some() || self.size.without_wave()
+    /// The height of the strip this deck shows above the decks (its big
+    /// view there), unless the big view is hidden: the same for the
+    /// waveform and the stem lanes, which shrink to fit it, and the same
+    /// with or without a track (`strip::height`).
+    pub fn parallel_strip(&self) -> Option<f32> {
+        let wave = strip::wave_height(self.strip_wave());
+        strip::height(wave, self.big_shown(true), self.live)
     }
 
-    pub fn min_height(&self) -> f32 {
-        let zoom = if self.without_wave() {
-            0.0
+    /// The strip above the decks the deck shows its big view in: its own
+    /// size's or the one the layout gives it, `Off` for none.
+    pub(super) fn strip_wave(&self) -> WaveAbove {
+        match self.shape().kind {
+            heights::Kind::Standard { wave_above, .. } => wave_above,
+            _ => WaveAbove::Off,
+        }
+    }
+
+    /// The strip the deck's own size asks for and shows, for the layout
+    /// to share (`strip::shared`): `Off` when its big view is hidden or it
+    /// is a live input.
+    pub fn strip_asked(&self) -> WaveAbove {
+        let own = strip::wave_height(self.size.wave_above());
+        if strip::height(own, self.own_shape().big_above(), self.live).is_some() {
+            self.size.wave_above()
         } else {
-            MIN_ZOOM_HEIGHT
-        };
-        self.chrome + zoom + CARD_OUTER
+            WaveAbove::Off
+        }
     }
 
-    pub fn flex(&self, grid: Grid) -> Grid {
+    /// The strip the layout gives the deck (`strip::shared`).
+    pub fn give_strip(&mut self, wave: WaveAbove) {
+        self.strip_given = wave;
+    }
+
+    /// The strip above the decks: the big waveform or the stem lanes, with
+    /// the deck's letter over them just left of the playhead.
+    pub fn strip_above(
+        &mut self,
+        ui: &mut Ui,
+        state: &DeckState,
+        height: f32,
+        out: &mut Vec<Command>,
+    ) {
+        let whole = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+        let view = egui::UiBuilder::new()
+            .max_rect(whole)
+            .layout(Layout::top_down(Align::Min));
+        ui.scope_builder(view, |ui| self.strip_view(ui, state, height, out));
+        // Over the waveform, no background: just left of the playhead.
+        let t = theme::get(ui.ctx());
+        let playhead = crate::waveform::x_of(whole, (0.0, 1.0), PLAYHEAD_AT);
+        ui.painter().text(
+            strip::letter_end(whole, playhead),
+            egui::Align2::RIGHT_CENTER,
+            self.letter(),
+            egui::FontId::proportional(strip::letter_size(height)),
+            t.deck_ink(self.index),
+        );
+    }
+
+    /// The big view in the strip above the decks.
+    fn strip_view(&mut self, ui: &mut Ui, state: &DeckState, height: f32, out: &mut Vec<Command>) {
+        if self.big_shown(true) == BigView::StemLanes {
+            self.area(ui, Area::BigView, |this, ui| {
+                ui.set_min_size(vec2(ui.available_width(), height));
+                let lane = stem_row::lane_in(height);
+                this.stem_row(ui, state, (lane, ZoomKind::Strip), true, out);
+            });
+        } else {
+            self.zoom_view(ui, state, height, out);
+        }
+    }
+
+    /// The parts the deck shows, with the panel it has open.
+    pub fn parts(&self) -> DeckParts {
+        DeckParts {
+            panel: self.panel.unwrap_or(self.parts.panel),
+            ..self.parts
+        }
+    }
+
+    pub fn set_parts(&mut self, parts: DeckParts) {
+        self.parts = parts;
+        if self.panel.is_some() {
+            self.panel = Some(parts.panel);
+        }
+    }
+
+    /// The size and parts the settings keep for this deck.
+    pub fn set_layout(&mut self, size: DeckSize, parts: DeckParts) {
+        self.set_size(size);
+        self.set_parts(parts);
+    }
+
+    /// The deck's least height, card included, where it is placed now.
+    #[cfg(test)]
+    pub fn min_height(&self) -> f32 {
+        self.shape().least(self.compact, self.split)
+    }
+
+    /// The deck's grid with the grid markers among its cues, as earlier
+    /// versions kept them: a stored map has them as pins, so it stays.
+    pub fn flex(&self, grid: &Grid) -> Grid {
+        if self.loaded.as_ref().is_some_and(|l| l.grid_stored) {
+            return grid.clone();
+        }
         let markers: Vec<f64> = self
             .cues()
             .into_iter()
@@ -1009,7 +1675,7 @@ impl DeckView {
             .filter(|c| c.kind == CuePoint::GRID)
             .map(|c| c.start_s)
             .collect();
-        Grid::new(grid.bpm, grid.anchor_s).with_markers(&markers)
+        Grid::new(grid.bpm(), grid.anchor_s()).with_markers(&markers)
     }
 
     pub fn size(&self) -> DeckSize {
@@ -1018,31 +1684,68 @@ impl DeckView {
 
     pub fn set_size(&mut self, size: DeckSize) {
         if let Some(tab) = self.panel {
-            self.last_tab = tab;
+            self.parts.panel = tab;
         }
         self.size = size;
-        self.panel = size.advanced().then_some(self.last_tab);
-    }
-
-    pub fn zoom_s(&self) -> f64 {
-        self.zoom_s
+        self.panel = size.advanced().then_some(self.parts.panel);
     }
 
     pub fn set_zoom(&mut self, half_window_s: f64) {
         if half_window_s.is_finite() {
-            self.zoom_s = half_window_s.clamp(MIN_ZOOM_S, MAX_ZOOM_S);
+            self.zoom_s = zoom_step(half_window_s, 1.0);
+        }
+    }
+
+    pub fn set_strip_zoom(&mut self, half_window_s: f64) {
+        if half_window_s.is_finite() {
+            self.strip_zoom_s = zoom_step(half_window_s, 1.0);
+        }
+    }
+
+    /// A − / + click: widens (factor > 1) or narrows the zoom of that
+    /// kind on every deck, once the app takes it.
+    pub fn zoom(&mut self, kind: ZoomKind, factor: f64) {
+        self.zoom_click = Some((kind, factor));
+    }
+
+    /// The − / + click of the last frame, if any: the app applies it to
+    /// the shared value of its kind.
+    pub fn take_zoom_click(&mut self) -> Option<(ZoomKind, f64)> {
+        self.zoom_click.take()
+    }
+
+    /// The half window (seconds) of that kind this deck shows.
+    pub fn zoom_of(&self, kind: ZoomKind) -> f64 {
+        match kind {
+            ZoomKind::Deck => self.zoom_s,
+            ZoomKind::Strip => self.strip_zoom_s,
+        }
+    }
+
+    /// The frame at `now` draws the deck in `state`: its scrolling
+    /// waveforms' playhead moves on (once per frame).
+    pub fn follow_playhead(&mut self, state: &DeckState, now: std::time::Instant) {
+        self.scroll.follow(state, now);
+    }
+
+    /// `state` with the playhead where the scrolling waveforms draw it
+    /// this frame.
+    fn scrolled(&self, state: &DeckState) -> DeckState {
+        DeckState {
+            position_s: self.scroll.position(state),
+            ..*state
         }
     }
 }
 
-fn tempo_range_after(at: u8, trigger: backspn_control::Trigger) -> Option<usize> {
+fn tempo_range_after(at: u8, trigger: fades_control::Trigger) -> Option<usize> {
     let n = TEMPO_RANGES.len();
     match trigger {
-        backspn_control::Trigger::Delta(d) if d.round() != 0.0 => {
+        fades_control::Trigger::Delta(d) if d.round() != 0.0 => {
             let step = d.round() as i64;
             Some((i64::from(at) + step).rem_euclid(n as i64) as usize)
         }
-        backspn_control::Trigger::Set(v) => {
+        fades_control::Trigger::Set(v) => {
             Some(((v.clamp(0.0, 1.0) * (n - 1) as f32).round() as usize).min(n - 1))
         }
         _ => None,
@@ -1053,10 +1756,10 @@ fn tempo_range_after(at: u8, trigger: backspn_control::Trigger) -> Option<usize>
 /// from where the fader last was (nothing the first time it is seen).
 fn fader_trigger(
     last: &mut Option<f32>,
-    trigger: backspn_control::Trigger,
+    trigger: fades_control::Trigger,
     relative: bool,
-) -> Option<backspn_control::Trigger> {
-    use backspn_control::Trigger;
+) -> Option<fades_control::Trigger> {
+    use fades_control::Trigger;
     match trigger {
         Trigger::Set(v) => {
             let before = last.replace(v);
@@ -1071,16 +1774,16 @@ fn fader_trigger(
 }
 
 fn relative_tempo_fader(fader: f32, steps: f32, range: f32) -> f32 {
-    let lowest = ((backspn_engine::MIN_TEMPO - 1.0) as f32) / range;
-    let highest = ((backspn_engine::MAX_TEMPO - 1.0) as f32) / range;
+    let lowest = ((fades_engine::MIN_TEMPO - 1.0) as f32) / range;
+    let highest = ((fades_engine::MAX_TEMPO - 1.0) as f32) / range;
     (fader + steps / 100.0).clamp(lowest, highest)
 }
 
-fn key_adjust(current: f32, trigger: backspn_control::Trigger) -> Option<f32> {
-    let max = backspn_engine::MAX_KEY_ADJUST;
+fn key_adjust(current: f32, trigger: fades_control::Trigger) -> Option<f32> {
+    let max = fades_engine::MAX_KEY_ADJUST;
     let semitones = match trigger {
-        backspn_control::Trigger::Set(v) => (v * 2.0 - 1.0) * max,
-        backspn_control::Trigger::Delta(d) => current + d,
+        fades_control::Trigger::Set(v) => (v * 2.0 - 1.0) * max,
+        fades_control::Trigger::Delta(d) => current + d,
         _ => return None,
     };
     Some(semitones.clamp(-max, max))
@@ -1106,8 +1809,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_zoom_step_scales_the_window_within_the_limits() {
+        assert!((zoom_step(4.0, ZOOM_STEP) - 6.0).abs() < 1e-9, "− widens");
+        assert!(
+            (zoom_step(6.0, 1.0 / ZOOM_STEP) - 4.0).abs() < 1e-9,
+            "+ narrows"
+        );
+        assert!((zoom_step(MAX_ZOOM_S, ZOOM_STEP) - MAX_ZOOM_S).abs() < 1e-9);
+        assert!((zoom_step(MIN_ZOOM_S, 1.0 / ZOOM_STEP) - MIN_ZOOM_S).abs() < 1e-9);
+        assert!(
+            (zoom_step(4.0, f64::NAN) - 4.0).abs() < 1e-9,
+            "ignores nonsense"
+        );
+    }
+
+    #[test]
+    fn the_deck_and_the_strip_zoom_their_own_windows() {
+        let mut v = DeckView::new(0);
+        v.set_zoom(2.0);
+        v.set_strip_zoom(16.0);
+        assert!((v.zoom_of(ZoomKind::Deck) - 2.0).abs() < 1e-9);
+        assert!((v.zoom_of(ZoomKind::Strip) - 16.0).abs() < 1e-9);
+        v.set_strip_zoom(f64::INFINITY);
+        assert!((v.zoom_of(ZoomKind::Strip) - 16.0).abs() < 1e-9, "kept");
+    }
+
+    #[test]
     fn tempo_lock_holds_the_original_tempo_until_released() {
-        use backspn_control::Trigger;
+        use fades_control::Trigger;
         let mut v = DeckView::new(0);
         let mut out = Vec::new();
         v.apply_tempo(Trigger::Set(0.75), false, &mut out);
@@ -1133,7 +1862,7 @@ mod tests {
 
     #[test]
     fn a_controller_fader_moves_the_tempo_from_where_it_is() {
-        use backspn_control::Trigger;
+        use fades_control::Trigger;
         let mut deck = DeckView::new(0);
         let mut out = Vec::new();
         deck.apply_tempo(Trigger::Set(0.5), true, &mut out);
@@ -1175,7 +1904,7 @@ mod tests {
         }
         assert!((relative_tempo_fader(0.0, -1e6, 0.08) - (-0.95 / 0.08)).abs() < 1e-3);
         assert!((relative_tempo_fader(0.0, 1e6, 0.08) - (3.0 / 0.08)).abs() < 1e-3);
-        v.apply_tempo(backspn_control::Trigger::Delta(1.0), false, &mut out);
+        v.apply_tempo(fades_control::Trigger::Delta(1.0), false, &mut out);
         assert!((v.tempo_fader_position() - 1.0).abs() < 1e-6);
         v.toggle_tempo_lock(false, &mut out);
         out.clear();
@@ -1185,7 +1914,7 @@ mod tests {
 
     #[test]
     fn tempo_range_steps_wrap_round() {
-        use backspn_control::Trigger;
+        use fades_control::Trigger;
         assert_eq!(tempo_range_after(3, Trigger::Delta(1.0)), Some(4));
         assert_eq!(tempo_range_after(13, Trigger::Delta(1.0)), Some(0));
         assert_eq!(tempo_range_after(0, Trigger::Delta(-1.0)), Some(13));
@@ -1196,7 +1925,7 @@ mod tests {
 
     #[test]
     fn key_adjust_from_knob_and_encoder() {
-        use backspn_control::Trigger;
+        use fades_control::Trigger;
         assert_eq!(key_adjust(0.0, Trigger::Set(1.0)), Some(12.0));
         assert_eq!(key_adjust(0.0, Trigger::Set(0.5)), Some(0.0));
         assert_eq!(key_adjust(0.0, Trigger::Set(0.0)), Some(-12.0));
@@ -1224,6 +1953,15 @@ mod tests {
         );
         assert_eq!(key_label(None, n, true, 0.0), None);
         assert_eq!(key_label(None, n, true, -2.0).as_deref(), Some("-2.00"));
+    }
+
+    #[test]
+    fn the_key_box_puts_the_transpose_on_a_second_line() {
+        use super::header::key_lines;
+        assert_eq!(key_lines("Bm +2"), ("Bm", Some("+2")));
+        assert_eq!(key_lines("G#m -1"), ("G#m", Some("-1")));
+        assert_eq!(key_lines("2m"), ("2m", None), "no transpose: the key alone");
+        assert_eq!(key_lines("+0.30"), ("+0.30", None));
     }
 
     #[test]
@@ -1259,33 +1997,68 @@ mod tests {
     fn sizes_cycle_and_advanced_shows_the_panel() {
         let mut deck = DeckView::new(0);
         assert_eq!(deck.size(), DeckSize::Full);
-        deck.set_size(deck.size().next());
-        assert_eq!(deck.size(), DeckSize::Advanced);
+        deck.set_size(DeckSize::Advanced);
         assert_eq!(deck.panel, Some(PanelTab::Cue));
         deck.panel = Some(PanelTab::Grid);
         deck.set_size(deck.size().next());
         assert_eq!((deck.size(), deck.panel), (DeckSize::Micro, None));
+        deck.set_size(deck.size().next().next());
+        assert_eq!(deck.size(), DeckSize::Full, "Micro, Essential, Full");
         deck.set_size(DeckSize::Advanced);
         assert_eq!(deck.panel, Some(PanelTab::Grid), "remembers the tab");
     }
 
     #[test]
-    fn parallel_advanced_keeps_the_parallel_wave_and_shows_the_panel() {
-        let mut deck = DeckView::new(0);
-        deck.set_size(DeckSize::ParallelFull);
-        assert_eq!(deck.panel, None);
-        deck.set_size(deck.size().next());
-        assert_eq!(deck.size(), DeckSize::ParallelSlimAdvanced);
-        assert_eq!(deck.panel, Some(PanelTab::Cue));
-        deck.set_size(deck.size().next());
-        assert_eq!(deck.size(), DeckSize::ParallelFullAdvanced);
+    fn full_and_advanced_are_one_size_in_the_lists() {
+        assert!(!DeckSize::ALL.contains(&DeckSize::Advanced));
+        assert_eq!(DeckSize::Advanced.picked(), DeckSize::Full);
+        assert_eq!(DeckSize::ParallelFullAdvanced.picked(), DeckSize::Full);
         assert_eq!(
-            deck.size().parallel_wave(),
-            DeckSize::ParallelFull.parallel_wave()
+            DeckSize::Advanced.pick(DeckSize::Full),
+            DeckSize::Advanced,
+            "the panel stays open"
         );
+        assert_eq!(DeckSize::Full.pick(DeckSize::Full), DeckSize::Full);
+        assert_eq!(DeckSize::Advanced.pick(DeckSize::Micro), DeckSize::Micro);
+    }
+
+    #[test]
+    fn the_waveform_above_is_a_switch_on_full_or_advanced() {
+        let mut deck = DeckView::new(0);
+        deck.set_size(DeckSize::Full.with_wave(WaveAbove::Big));
+        assert_eq!(deck.size(), DeckSize::ParallelFull);
+        assert_eq!(deck.panel, None);
+        deck.set_size(DeckSize::Advanced.with_wave(WaveAbove::Big));
+        assert_eq!(deck.size(), DeckSize::ParallelFullAdvanced, "still above");
+        assert_eq!(deck.size().base(), DeckSize::Advanced);
         assert_eq!(deck.panel, Some(PanelTab::Cue));
-        deck.set_size(deck.size().next());
-        assert_eq!((deck.size(), deck.panel), (DeckSize::ParallelSlim, None));
+        assert_eq!(deck.size().with_wave(WaveAbove::Off), DeckSize::Advanced);
+        assert_eq!(
+            DeckSize::Micro.with_wave(WaveAbove::Big),
+            DeckSize::ParallelFull
+        );
+        assert_eq!(
+            DeckSize::ParallelSlimAdvanced.base(),
+            DeckSize::Advanced,
+            "older saved sizes still read"
+        );
+        assert!(DeckSize::ALL.iter().all(|s| s.parallel_wave().is_none()));
+    }
+
+    #[test]
+    fn the_waveform_above_comes_small_or_big() {
+        for base in [DeckSize::Full, DeckSize::Advanced] {
+            for wave in WaveAbove::ALL {
+                let size = base.with_wave(wave);
+                assert_eq!(size.wave_above(), wave, "{base:?} {wave:?}");
+                if wave != WaveAbove::Off {
+                    assert_eq!(size.advanced(), base.advanced(), "{base:?} {wave:?}");
+                }
+            }
+        }
+        let small = DeckSize::Advanced.with_wave(WaveAbove::Small);
+        assert_eq!(small, DeckSize::ParallelSlimAdvanced);
+        assert_eq!(small.parallel_wave(), Some(35.0));
     }
 
     #[test]
@@ -1295,5 +2068,34 @@ mod tests {
         assert_eq!(hold.update(true), Some(true));
         assert_eq!(hold.update(true), None);
         assert_eq!(hold.update(false), Some(false));
+    }
+
+    #[test]
+    fn the_waveforms_draw_the_playhead_the_frame_moved_on() {
+        let mut view = DeckView::new(0);
+        let start = std::time::Instant::now();
+        let state = DeckState {
+            loaded: true,
+            playing: true,
+            tempo: 1.0,
+            position_s: 10.0,
+            duration_s: 60.0,
+            ..DeckState::default()
+        };
+        view.follow_playhead(&state, start);
+        // No new report from the engine 8 ms later: the playhead moves on.
+        view.follow_playhead(&state, start + std::time::Duration::from_millis(8));
+        let drawn = view.scrolled(&state);
+        assert!(
+            drawn.position_s > 10.007 && drawn.position_s < 10.009,
+            "{drawn:?}"
+        );
+        assert_eq!(drawn.cue_s, state.cue_s);
+        // A report this frame did not follow draws as the engine has it.
+        let other = DeckState {
+            position_s: 10.5,
+            ..state
+        };
+        assert_eq!(view.scrolled(&other).position_s, 10.5);
     }
 }

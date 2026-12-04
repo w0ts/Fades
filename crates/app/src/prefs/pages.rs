@@ -1,19 +1,15 @@
 use std::path::PathBuf;
 
-use backspn_engine::{
-    EqModel, FilterModel, LimiterModel, MIXER_FX_MAX_FADE_S, MixerFx, StreamInfo,
-};
 use eframe::egui::{self, RichText, Ui};
+use fades_engine::{EqModel, FilterModel, LimiterModel, MIXER_FX_MAX_FADE_S, MixerFx, StreamInfo};
 
-use crate::columns::{BrowserColumn, ColumnLayout};
 use crate::deck_view::TEMPO_RANGES;
 use crate::i18n::tr;
-use crate::theme::ThemeId;
 use crate::waveform::{WaveMode, WavePalette};
 
 use super::search;
 use super::settings::settings_path;
-use super::{Monitor, Prefs, RecordingSource, Settings};
+use super::{FolderList, Monitor, Prefs, RecordingSource, Settings};
 use crate::select::select;
 
 pub(super) fn input_routing(ui: &mut Ui, s: &mut Settings, audio: Option<&StreamInfo>) {
@@ -51,7 +47,7 @@ pub(super) fn input_routing(ui: &mut Ui, s: &mut Settings, audio: Option<&Stream
         });
     };
     for d in 0..s.input_routing.decks.len() {
-        let title = format!("Input Deck {}", backspn_control::deck_letter(d));
+        let title = format!("Input Deck {}", fades_control::deck_letter(d));
         row(ui, &title.clone(), &title, &mut s.input_routing.decks[d]);
     }
     row(
@@ -152,7 +148,7 @@ fn external_outputs(ui: &mut Ui, s: &mut Settings, channels: u16) {
         .enumerate()
         .map(|(d, pair)| {
             (
-                format!("Output Deck {}", backspn_control::deck_letter(d)),
+                format!("Output Deck {}", fades_control::deck_letter(d)),
                 pair,
             )
         })
@@ -228,7 +224,7 @@ pub(super) fn bpm_range_name(mode: u8) -> String {
     if mode == 9 {
         return "Automatic".to_owned();
     }
-    let r = backspn_analysis::BpmRange::from_mode(mode);
+    let r = fades_analysis::BpmRange::from_mode(mode);
     format!("{:.0} - {:.0} BPM", r.min, r.max)
 }
 
@@ -293,6 +289,20 @@ pub(super) fn transport(ui: &mut Ui, s: &mut Settings, s4: bool) {
                 ],
             );
             ui.end_row();
+            search::title(ui, "Keylock quality");
+            let shown = if s.keylock_fine { "Fine" } else { "Light" };
+            select("keylock quality", tr(shown))
+                .options(
+                    ui,
+                    &mut s.keylock_fine,
+                    [(false, tr("Light")), (true, tr("Fine"))],
+                )
+                .on_hover_text(tr(
+                    "Fine keeps the pitch exact and the stereo image truer, for about five \
+                     times the processor time of Light. Changing it fades a keylocked deck \
+                     out and back in",
+                ));
+            ui.end_row();
             search::title(ui, "Slip on pause");
             crate::widgets::check(
                 ui,
@@ -333,50 +343,66 @@ pub(super) fn transport(ui: &mut Ui, s: &mut Settings, s4: bool) {
                 "A playing sample deck with samples loaded can lead the clock",
             ));
             ui.end_row();
+            ui.label("");
+            crate::widgets::check(
+                ui,
+                &mut s.own_tempo_start,
+                "Start at the track's own tempo when nothing plays",
+            )
+            .on_hover_text(tr(
+                "With Auto Master: a deck started alone plays at its track's tempo and sets the master tempo",
+            ));
+            ui.end_row();
             search::title(ui, "Progressive tempo bend");
             crate::widgets::check(ui, &mut s.bend_progressive, "Bend grows while held");
             ui.end_row();
-            search::title(ui, "Scratch: audio per jog turn");
-            ui.add(egui::Slider::new(&mut s.jog_seconds_per_turn, 0.5..=4.0).suffix(" s"));
-            ui.end_row();
-            search::title(ui, "Jog nudge sensitivity");
-            ui.add(
-                egui::Slider::new(&mut s.jog_nudge_sensitivity, 0.0..=1.0)
-                    .custom_formatter(|v, _| format!("×{:.2}", crate::jog::bend_factor(v))),
-            )
-            .on_hover_text(crate::i18n::tr(
-                "How far the track moves for each turn when nudging a playing deck \
-                 (turning the ring, or the platter in jog mode)",
-            ));
-            ui.end_row();
-            search::title(ui, "Jog spin sensitivity");
-            ui.add(
-                egui::Slider::new(&mut s.jog_sensitivity, 0.0..=1.0)
-                    .custom_formatter(|v, _| format!("×{:.2}", crate::jog::bend_factor(v))),
-            )
-            .on_hover_text(crate::i18n::tr(
-                "How far the track moves for each turn of a jog wheel let go while \
-                 turning (×1.00 follows the wheel)",
-            ));
-            ui.end_row();
-            if s4 {
-                search::title(ui, "Jogwheel tension (S4 MK3)");
-                ui.add(egui::Slider::new(&mut s.jog_tension, 0..=255))
-                    .on_hover_text(crate::i18n::tr(
-                        "Turning resistance the jog wheel motors give in jog mode; \
-                         low values let a spun wheel run on longer",
-                    ));
-                ui.end_row();
-            }
-            search::title(ui, "Played-state delay");
-            ui.add(egui::Slider::new(&mut s.played_state_delay, 0.0..=120.0).suffix(" s"))
-                .on_hover_text(tr(
-                    "How long a track must be heard (playing, channel fader up) to count as played",
-                ));
-            ui.end_row();
+            jog_rows(ui, s, s4);
         });
     ui.add_space(4.0);
     ui.label(RichText::new(tr("1.8 s per turn is a 33⅓ rpm record.")).weak());
+}
+
+/// The fine jog settings and the played-state delay: advanced rows of the
+/// transport grid.
+fn jog_rows(ui: &mut Ui, s: &mut Settings, s4: bool) {
+    search::title(ui, "Scratch: audio per jog turn");
+    ui.add(egui::Slider::new(&mut s.jog_seconds_per_turn, 0.5..=4.0).suffix(" s"));
+    ui.end_row();
+    search::title(ui, "Jog nudge sensitivity");
+    ui.add(
+        egui::Slider::new(&mut s.jog_nudge_sensitivity, 0.0..=1.0)
+            .custom_formatter(|v, _| format!("×{:.2}", crate::jog::bend_factor(v))),
+    )
+    .on_hover_text(crate::i18n::tr(
+        "How far the track moves for each turn when nudging a playing deck \
+                 (turning the ring, or the platter in jog mode)",
+    ));
+    ui.end_row();
+    search::title(ui, "Jog spin sensitivity");
+    ui.add(
+        egui::Slider::new(&mut s.jog_sensitivity, 0.0..=1.0)
+            .custom_formatter(|v, _| format!("×{:.2}", crate::jog::bend_factor(v))),
+    )
+    .on_hover_text(crate::i18n::tr(
+        "How far the track moves for each turn of a jog wheel let go while \
+                 turning (×1.00 follows the wheel)",
+    ));
+    ui.end_row();
+    if s4 {
+        search::title(ui, "Jogwheel tension (S4 MK3)");
+        ui.add(egui::Slider::new(&mut s.jog_tension, 0..=255))
+            .on_hover_text(crate::i18n::tr(
+                "Turning resistance the jog wheel motors give in jog mode; \
+                         low values let a spun wheel run on longer",
+            ));
+        ui.end_row();
+    }
+    search::title(ui, "Played-state delay");
+    ui.add(egui::Slider::new(&mut s.played_state_delay, 0.0..=120.0).suffix(" s"))
+        .on_hover_text(tr(
+            "How long a track must be heard (playing, channel fader up) to count as played",
+        ));
+    ui.end_row();
 }
 
 pub(super) fn key_notation_name(value: u8) -> &'static str {
@@ -674,6 +700,33 @@ pub(super) fn waveform_settings(ui: &mut Ui, s: &mut Settings) {
         ))
         .weak(),
     );
+    ui.add_space(6.0);
+    search::check(
+        ui,
+        &mut s.show_automatic_cues,
+        "Automatic cues: show on waveforms",
+    );
+    ui.label(
+        RichText::new(tr(
+            "The drops and breaks every analysis finds, as thin markers apart from your \
+             hotcues. Click one to jump to it; right-click it to make it a hotcue.",
+        ))
+        .weak(),
+    );
+    ui.add_space(6.0);
+    search::check(
+        ui,
+        &mut s.fill_hotcues,
+        "Fill empty hotcues 1–8 with section cues",
+    );
+    ui.label(
+        RichText::new(tr(
+            "After each analysis and on load, the hotcue slots you have not set get the \
+             track's drops and breaks. Your own hotcues are never changed, and a slot you \
+             clear stays empty.",
+        ))
+        .weak(),
+    );
 }
 
 pub(super) fn palette_select(ui: &mut Ui, s: &mut Settings) {
@@ -697,35 +750,6 @@ pub(super) fn palette_select(ui: &mut Ui, s: &mut Settings) {
             });
         s.wave_palette = chosen;
     });
-}
-
-fn theme_swatch(ui: &mut Ui, id: ThemeId) {
-    const SQUARE: f32 = 8.0;
-    const GAP: f32 = 3.0;
-    let t = id.theme();
-    let colors = [
-        t.accent, t.decks[0], t.decks[1], t.decks[2], t.decks[3], t.invert,
-    ];
-    #[allow(clippy::cast_precision_loss)]
-    let width = colors.len() as f32 * (SQUARE + GAP) + GAP;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 16.0), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, t.surface);
-    painter.rect_stroke(
-        rect,
-        0.0,
-        egui::Stroke::new(1.0, t.border_strong),
-        egui::StrokeKind::Inside,
-    );
-    let mut x = rect.left() + GAP;
-    for c in colors {
-        let square = egui::Rect::from_min_size(
-            egui::pos2(x, rect.center().y - SQUARE / 2.0),
-            egui::vec2(SQUARE, SQUARE),
-        );
-        painter.rect_filled(square, 0.0, c);
-        x += SQUARE + GAP;
-    }
 }
 
 pub(super) fn paint_swatch(
@@ -891,36 +915,9 @@ pub(super) fn sample_decks(ui: &mut Ui, s: &mut Settings) {
     );
 }
 
-pub fn theme_combo(ui: &mut Ui, s: &mut Settings) -> bool {
-    theme_swatch(ui, s.theme);
-    let mut chosen = s.theme;
-    select("theme", s.theme.name()).width(130.0).show(ui, |ui| {
-        for id in ThemeId::ALL {
-            ui.horizontal(|ui| {
-                theme_swatch(ui, id);
-                ui.selectable_value(&mut chosen, id, id.name());
-            });
-        }
-    });
-    let changed = chosen != s.theme;
-    s.theme = chosen;
-    changed
-}
-
-pub(super) fn global_settings(
-    ui: &mut Ui,
-    s: &mut Settings,
-    insights: Option<&(String, bool)>,
-) -> Option<super::Global> {
+pub(super) fn global_settings(ui: &mut Ui) -> Option<super::Global> {
     let mut action = None;
     ui.horizontal(|ui| {
-        if ui
-            .button(tr("Setup Assistant…"))
-            .on_hover_text(tr("Sets up the controller or mixer again, step by step"))
-            .clicked()
-        {
-            action = Some(super::Global::SetupWizard);
-        }
         if ui
             .button(tr("Report a Problem…"))
             .on_hover_text(tr(
@@ -940,96 +937,13 @@ pub(super) fn global_settings(
         if ui
             .button(tr("Reset All Settings…"))
             .on_hover_text(tr(
-                "Deletes all of Backspn's configuration and restarts it as on first launch; \
+                "Deletes all of Fades' configuration and restarts it as on first launch; \
                  the music library stays",
             ))
             .clicked()
         {
             action = Some(super::Global::ResetSettings);
         }
-    });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        search::title(ui, "Theme");
-        theme_combo(ui, s);
-    });
-    search::check(ui, &mut s.show_tooltips, "Show Tooltips")
-        .on_hover_text(tr("Enables or disables the tooltips"));
-    ui.horizontal(|ui| {
-        search::title(ui, "Language");
-        select("language", s.language.name()).options(
-            ui,
-            &mut s.language,
-            crate::i18n::Language::ALL.map(|l| (l, l.name())),
-        );
-    })
-    .response
-    .on_hover_text(tr("The language of the app"));
-    search::heading(ui, "Notifications");
-    let kinds = ["Info", "Warning", "Error"];
-    for (seconds, kind) in s.toast_seconds.iter_mut().zip(kinds) {
-        ui.horizontal(|ui| {
-            search::title(ui, kind);
-            ui.add(
-                egui::Slider::new(seconds, 1.0..=30.0)
-                    .step_by(1.0)
-                    .suffix(" s"),
-            );
-        })
-        .response
-        .on_hover_text(tr("How long these notices stay at the bottom right"));
-    }
-    if let Some((status, editable)) = insights {
-        action = insights_settings(ui, s, status, *editable).or(action);
-    }
-    action
-}
-
-fn insights_settings(
-    ui: &mut Ui,
-    s: &mut Settings,
-    status: &str,
-    editable: bool,
-) -> Option<super::Global> {
-    let mut action = None;
-    search::heading(ui, "Anonymous Usage Statistics");
-    if ui
-        .add_enabled_ui(editable, |ui| {
-            search::check(
-                ui,
-                &mut s.insights_enabled,
-                "Send anonymous usage statistics",
-            )
-        })
-        .inner
-        .on_hover_text(tr(
-            "Once a day: version, system, audio settings, controller models, library size and \
-             counts such as mixes made. Never track names, file paths or device names.",
-        ))
-        .changed()
-    {
-        s.insights_notice_seen = true;
-    }
-    ui.label(RichText::new(status).weak());
-    ui.horizontal(|ui| {
-        if ui
-            .button(tr("Show What Is Sent…"))
-            .on_hover_text(tr("Shows the exact report Backspn would send now"))
-            .clicked()
-        {
-            action = Some(super::Global::InsightsPreview);
-        }
-        if ui
-            .add_enabled(
-                editable && s.insights_enabled,
-                egui::Button::new(tr("Send Now")),
-            )
-            .clicked()
-        {
-            s.insights_notice_seen = true;
-            action = Some(super::Global::InsightsSend);
-        }
-        ui.hyperlink_to(tr("Public statistics"), crate::insights::PAGE);
     });
     action
 }
@@ -1059,7 +973,7 @@ pub fn tags_serialization(ui: &mut Ui, s: &mut Settings) {
 }
 
 pub(super) fn file_management(ui: &mut Ui) {
-    let library = std::env::var_os("BACKSPN_LIBRARY")
+    let library = fades_formats::env::var_os("FADES_LIBRARY")
         .map_or_else(|| crate::dirs::data().join("library.sqlite"), PathBuf::from);
     egui::Grid::new("files")
         .num_columns(2)
@@ -1073,8 +987,6 @@ pub(super) fn file_management(ui: &mut Ui) {
             ui.end_row();
         });
 }
-
-const PER_ROW: usize = 3;
 
 impl Prefs {
     fn library_nodes(ui: &mut Ui, s: &mut Settings) {
@@ -1099,35 +1011,7 @@ impl Prefs {
     }
 
     pub(super) fn browser_details(ui: &mut Ui, s: &mut Settings) {
-        search::heading(ui, "Columns");
-        let columns: Vec<BrowserColumn> = s.browser_columns.all().to_vec();
-        egui::Grid::new("columns")
-            .num_columns(PER_ROW)
-            .spacing([24.0, 4.0])
-            .show(ui, |ui| {
-                for (i, column) in columns.iter().enumerate() {
-                    let mut shown = s.browser_columns.is_shown(*column);
-                    if search::check(ui, &mut shown, column.name()).changed() {
-                        s.browser_columns.set_shown(*column, shown);
-                    }
-                    if i % PER_ROW == PER_ROW - 1 {
-                        ui.end_row();
-                    }
-                }
-            });
-        ui.horizontal(|ui| {
-            if ui.button(tr("Reset columns")).clicked() {
-                s.browser_columns = ColumnLayout::default();
-            }
-            ui.label(
-                RichText::new(crate::i18n::tr(
-                    "Shown left to right in this order; drag a header to move a column. \
-                     Also: right-click a column header.",
-                ))
-                .weak(),
-            );
-        });
-        ui.add_space(10.0);
+        // The columns are chosen with a right-click on a column header.
         Self::library_nodes(ui, s);
         ui.add_space(10.0);
         egui::Grid::new("keys")
@@ -1170,6 +1054,9 @@ impl Prefs {
                 search::title(ui, "Show playlist favorites");
                 search::check(ui, &mut s.show_favorites, "");
                 ui.end_row();
+                search::title(ui, "Show status bar");
+                search::check(ui, &mut s.show_status_bar, "");
+                ui.end_row();
                 search::title(ui, "Show Preview Player");
                 search::check(ui, &mut s.show_preview_player, "");
                 ui.end_row();
@@ -1185,41 +1072,18 @@ impl Prefs {
     }
 }
 
-pub(super) fn file_management_page(ui: &mut Ui, s: &mut Settings) {
+pub(super) fn file_management_page(ui: &mut Ui, s: &mut Settings, list: &mut FolderList) {
     file_management(ui);
-    search::check(
-        ui,
-        &mut s.import_folders_at_startup,
-        "Import music folders at startup",
-    )
-    .on_hover_text(tr(
-        "New tracks in the music folders join the collection when the app starts",
-    ));
+    super::folders::folders(ui, s, list);
+    ui.add_space(8.0);
     tags_serialization(ui, s);
     ui.add_space(8.0);
-    stem_folders(ui, s);
-    ui.add_space(8.0);
-    search::heading(ui, "Music folders");
-    if s.music_folders.is_empty() {
-        ui.label(RichText::new(tr("None yet: use + next to FOLDERS in the browser.")).weak());
+    if s.features.on(crate::features::Feature::Stems) {
+        stem_folders(ui, s);
+        ui.add_space(8.0);
+        realtime_stems(ui, s);
+        ui.add_space(8.0);
     }
-    let mut remove = None;
-    for (i, folder) in s.music_folders.iter().enumerate() {
-        ui.horizontal(|ui| {
-            if ui
-                .small_button("✖")
-                .on_hover_text(tr("Remove from the list"))
-                .clicked()
-            {
-                remove = Some(i);
-            }
-            ui.label(RichText::new(folder.display().to_string()).monospace());
-        });
-    }
-    if let Some(i) = remove {
-        s.music_folders.remove(i);
-    }
-    ui.add_space(8.0);
     music_library(ui, s);
 }
 
@@ -1263,6 +1127,40 @@ fn choose_folder(ui: &mut Ui, dir: &mut PathBuf) {
     }
 }
 
+fn realtime_stems(ui: &mut Ui, s: &mut Settings) {
+    search::heading(ui, "Realtime Stems");
+    search::check(ui, &mut s.realtime_stems, "Separate on load").on_hover_text(tr(
+        "Loading a track without stems starts separating it, ahead of the playhead. \
+         Until the stems are there the track plays as it is. Switch off on a computer \
+         that cannot keep up.",
+    ));
+    if !s.realtime_stems {
+        return;
+    }
+    ui.horizontal(|ui| {
+        for keep in crate::realtime_stems::Keep::ALL {
+            search::radio(ui, &mut s.realtime_stems_keep, keep, keep.name());
+        }
+    });
+    if s.realtime_stems_keep == crate::realtime_stems::Keep::Cache {
+        ui.horizontal(|ui| {
+            search::title(ui, "Stem Cache Size");
+            ui.add(
+                egui::DragValue::new(&mut s.stem_cache_gb)
+                    .range(1..=500)
+                    .suffix(" GB"),
+            );
+        });
+    }
+    ui.label(
+        RichText::new(tr(
+            "Stem files go where Generate Stems puts them. The stem cache is a folder \
+             next to the settings: when it is full, the stems used longest ago go first.",
+        ))
+        .weak(),
+    );
+}
+
 fn stem_folders(ui: &mut Ui, s: &mut Settings) {
     egui::Grid::new("stem-folders")
         .num_columns(2)
@@ -1273,6 +1171,14 @@ fn stem_folders(ui: &mut Ui, s: &mut Settings) {
                 ui.label(RichText::new(s.stems_dir.display().to_string()).monospace());
                 choose_folder(ui, &mut s.stems_dir);
             });
+            ui.end_row();
+            search::title(ui, "Save Next to the Track");
+            crate::widgets::check(ui, &mut s.stems_beside_track, "").on_hover_text(
+                crate::i18n::tr(
+                    "New stems are saved beside their track (Song.mp3 gives Song.fstem). \
+                     When that folder cannot be written, they go to the folder above.",
+                ),
+            );
             ui.end_row();
             search::title(ui, "Also read stems from");
             ui.horizontal(|ui| {
@@ -1297,7 +1203,30 @@ fn stem_folders(ui: &mut Ui, s: &mut Settings) {
     );
 }
 
+/// The features page: one switch per feature.
+pub(super) fn features_page(ui: &mut Ui, s: &mut Settings) {
+    ui.label(
+        RichText::new(tr(
+            "A feature switched off leaves the main window and Preferences, and its \
+             controller actions do nothing. Its settings are kept.",
+        ))
+        .weak(),
+    );
+    ui.add_space(8.0);
+    for feature in crate::features::Feature::ALL {
+        let mut on = s.features.on(feature);
+        if search::check(ui, &mut on, feature.label()).changed() {
+            s.features = s.features.with(feature, on);
+        }
+    }
+}
+
 pub(super) fn loop_recorder(ui: &mut Ui, s: &mut Settings) {
+    loop_recorder_timing(ui, s);
+    loop_recorder_note(ui);
+}
+
+fn loop_recorder_timing(ui: &mut Ui, s: &mut Settings) {
     ui.horizontal(|ui| {
         search::title(ui, "Loop Decay");
         ui.add(egui::Slider::new(&mut s.loop_recorder_decay, 0.0..=100.0).suffix(" %"));
@@ -1312,10 +1241,13 @@ pub(super) fn loop_recorder(ui: &mut Ui, s: &mut Settings) {
     .on_hover_text(tr(
         "With the EXT source: how late its input arrives, so it is recorded on the beat",
     ));
+}
+
+fn loop_recorder_note(ui: &mut Ui) {
     ui.label(
         RichText::new(crate::i18n::tr(
-            "The recorder's panel shows in the global section's left side \
-             (Decks Layout ▸ Global section left).",
+            "The recorder's panel shows on the FX row's left side \
+             (right-click the FX row to choose it there).",
         ))
         .weak(),
     );
@@ -1342,6 +1274,14 @@ fn recording_source_name(source: RecordingSource) -> &'static str {
 }
 
 pub(super) fn mix_recorder(ui: &mut Ui, s: &mut Settings) {
+    ui.horizontal(|ui| {
+        search::title(ui, "Recording level:");
+        ui.add(egui::Slider::new(&mut s.recording_gain, 0.0..=1.0).show_value(false));
+        ui.label(format!(
+            "{:+.1} dB",
+            20.0 * crate::recorder::gain(s.recording_gain).log10()
+        ));
+    });
     search::heading(ui, "Source");
     ui.horizontal(|ui| {
         search::title(ui, "Mix Recorder Source:");
@@ -1421,33 +1361,23 @@ pub(super) fn external_sync(ui: &mut Ui, s: &mut Settings) {
     ));
     ui.add_space(8.0);
     search::heading(ui, "MIDI Clock Settings");
-    search::check(ui, &mut s.midi_clock_send, "Enable MIDI Clock").on_hover_text(tr(
-        "Extends the master clock panel with START, SYNC and the clock offset.",
+    let mut mode = (s.midi_clock_send, s.midi_clock_all_ports);
+    ui.horizontal(|ui| {
+        search::title(ui, "MIDI Clock Out:");
+        search::radio(ui, &mut mode, (false, s.midi_clock_all_ports), "Off");
+        search::radio(ui, &mut mode, (true, true), "All MIDI Ports");
+        search::radio(ui, &mut mode, (true, false), "Chosen Ports");
+    })
+    .response
+    .on_hover_text(tr(
+        "On, the master clock panel shows START, SYNC and the clock offset. All MIDI Ports \
+         sends to every MIDI output there is, plugged in now or later.",
     ));
-    ui.add_enabled_ui(s.midi_clock_send, |ui| {
-        ui.horizontal(|ui| {
-            search::title(ui, "MIDI Clock Output");
-            let mut entries = vec![crate::search_combo::Entry::item(
-                None,
-                tr("None"),
-                s.midi_clock_output.is_none(),
-            )];
-            for port in backspn_control::midi::output_ports() {
-                let on = s.midi_clock_output.as_deref() == Some(port.as_str());
-                entries.push(crate::search_combo::Entry::item(
-                    Some(port.clone()),
-                    port,
-                    on,
-                ));
-            }
-            let current = s.midi_clock_output.clone().unwrap_or_else(|| "None".into());
-            if let (_, Some(port)) =
-                crate::search_combo::show(ui, "midi-clock-output", current, 220.0, &entries)
-            {
-                s.midi_clock_output = port;
-            }
-        });
-    });
+    (s.midi_clock_send, s.midi_clock_all_ports) = mode;
+    if s.midi_clock_send && !s.midi_clock_all_ports {
+        search::title(ui, "MIDI Clock Outputs");
+        clock_outputs(ui, &mut s.midi_clock_outputs);
+    }
     ui.label(
         RichText::new(crate::i18n::tr(
             "24 ticks a beat at the master clock's tempo. START sends Start on the next \
@@ -1465,11 +1395,37 @@ pub(super) fn external_sync(ui: &mut Ui, s: &mut Settings) {
     );
 }
 
+/// A switch for each MIDI output the clock can go to; an output switched
+/// on but unplugged stays listed, so it can be switched off.
+fn clock_outputs(ui: &mut Ui, outputs: &mut Vec<String>) {
+    let present = fades_control::midi::output_ports();
+    let missing = outputs.iter().filter(|o| !present.contains(o)).cloned();
+    let listed: Vec<(String, bool)> = present
+        .iter()
+        .map(|p| (p.clone(), true))
+        .chain(missing.map(|m| (m, false)))
+        .collect();
+    if listed.is_empty() {
+        ui.label(RichText::new(tr("No MIDI output found")).weak());
+    }
+    for (port, plugged) in listed {
+        let mut on = outputs.contains(&port);
+        let text = if plugged {
+            port.clone()
+        } else {
+            format!("{port} {}", tr("(unplugged)"))
+        };
+        if crate::widgets::check(ui, &mut on, text).changed() {
+            *outputs = super::settings::switched(outputs, &port, on);
+        }
+    }
+}
+
 fn auto_cue(ui: &mut Ui, s: &mut Settings) {
     ui.horizontal(|ui| {
         search::title(ui, "Auto Cue:");
         for (d, on) in s.auto_cue.iter_mut().enumerate() {
-            crate::widgets::check(ui, on, backspn_control::deck_letter(d).to_string());
+            crate::widgets::check(ui, on, fades_control::deck_letter(d).to_string());
         }
     });
     ui.horizontal(|ui| {

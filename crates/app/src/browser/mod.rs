@@ -2,36 +2,54 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use backspn_library::{Library, Node, NodeKind, TrackRow};
 use eframe::egui::{self, Align, Layout, ScrollArea, Ui};
+use fades_library::{Library, Node, NodeKind, TrackRow};
 
 use crate::analysis_queue::{AnalysisQueue, Parts};
-use crate::columns::{BrowserColumn, ColumnLayout, MAX_SORT_CRITERIA, Sorting, compare_by};
+use crate::columns::{BrowserColumn, ColumnLayout, MAX_SORT_CRITERIA, Sorting};
 use crate::key_view::KeyView;
 use crate::preview::Preview;
 use crate::selection::Selection;
 use crate::smartlist_editor::SmartlistEditor;
-use crate::suggest_panel::{self, Master, SuggestPanel};
+use crate::suggest_panel::{Master, SuggestPanel};
 use crate::tag_writer::TagWriter;
 use crate::track_edit::TrackEdit;
-use crate::track_filter::TrackFilter;
 use crate::{theme, widgets};
 
 mod analysis;
+pub(crate) mod auto_button;
+mod automatic_cues;
 pub use analysis::AnalysedGrid;
 mod dialogs;
+mod drives;
 mod external;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use external::LIBRARY_XML_HINT;
 pub use external::{Outside, default_music_xml, music_source};
+mod editor_page;
+mod file_hash;
 mod files;
+mod follow;
 pub(crate) use files::reveal;
+mod guests;
+pub use guests::GuestLoad;
 mod inline;
+mod matches;
+mod rating_popup;
 mod rescan;
+mod retag;
+mod retag_fill;
+mod retag_page;
+mod retag_review;
+mod section_cues;
+mod stats_page;
 mod stems;
 mod table;
 mod tags;
 mod toolbar;
+pub(crate) mod tools;
+mod track_menu;
+mod track_menu_view;
 mod tree;
 mod walk;
 pub use tree::TreeNode;
@@ -96,7 +114,7 @@ pub enum BrowserAction {
     LoadAs {
         deck: usize,
         track: i64,
-        mode: backspn_control::LoadMode,
+        mode: fades_control::LoadMode,
     },
     LoadSet {
         deck: usize,
@@ -105,10 +123,50 @@ pub enum BrowserAction {
     ExportSet(i64),
     ImportSet,
     FoldersChanged(Vec<PathBuf>),
+    /// These music folders were scanned just now.
+    FoldersScanned(Vec<PathBuf>),
     LibraryXmlChanged(Option<PathBuf>),
-    Preview(Vec<backspn_engine::DeckCommand>),
+    Preview(Vec<fades_engine::DeckCommand>),
     SaveLoop(crate::sample_view::LoopDrag),
+    /// A load from the matches: the AUTO mode and Key-T's key shift
+    /// apply to it, as to no other load.
+    LoadMatch {
+        deck: usize,
+        track: i64,
+        mode: Option<fades_control::LoadMode>,
+    },
+    /// The drive `name` opens as a guest (`guest`) or never again.
+    GuestDrive {
+        name: String,
+        guest: bool,
+    },
+    /// The Track Editor opens with this track (its row's menu).
+    EditInTrackEditor(i64),
+    /// The Track Editor opens with the track of this deck (its cover
+    /// dropped on the editor).
+    EditDeckInTrackEditor(usize),
 }
+
+/// Which optional parts of the browser show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Panes {
+    pub favorites: bool,
+    pub status_bar: bool,
+    pub preview_player: bool,
+}
+
+impl Default for Panes {
+    fn default() -> Self {
+        Self {
+            favorites: true,
+            status_bar: true,
+            preview_player: true,
+        }
+    }
+}
+
+/// Height of the line under the track list.
+const STATUS_BAR: f32 = 22.0;
 
 #[allow(clippy::struct_excessive_bools)]
 pub struct Browser {
@@ -121,7 +179,7 @@ pub struct Browser {
     hidden_nodes: Vec<TreeNode>,
     source: Source,
     folders: Vec<PathBuf>,
-    histories: Vec<backspn_library::HistorySession>,
+    histories: Vec<fades_library::HistorySession>,
     current_history: Option<i64>,
     played: HashSet<i64>,
     history_positions: Vec<(i64, i64)>,
@@ -140,7 +198,6 @@ pub struct Browser {
     tree_cursor: Option<walk::Group>,
     tree_actions: Vec<BrowserAction>,
     search: String,
-    filter: TrackFilter,
     search_error: Option<String>,
     search_history: Vec<String>,
     view: Vec<i64>,
@@ -148,13 +205,22 @@ pub struct Browser {
     sort: Sorting,
     pub columns: ColumnLayout,
     pub favorites: Vec<String>,
-    pub show_favorites: bool,
-    pub show_preview_player: bool,
+    pub panes: Panes,
+    /// The add-on page shown in place of the track list, if any.
+    addon_page: Option<crate::addon::PageKey>,
+    /// Where that page goes this frame, kept by `ui` for the app to draw in.
+    addon_rect: Option<egui::Rect>,
+    /// The Track Editor's page.
+    editor_page: editor_page::EditorPage,
     pub row_height: f32,
     pub inplace_edit: bool,
     inline: Option<inline::InlineEdit>,
-    folder_import: Option<files::FolderImport>,
+    /// The music folders' scan and the drives they live on.
+    scan: drives::FolderScan,
     columns_menu_at: Option<(egui::Pos2, u64)>,
+    /// The header the columns menu was opened on.
+    columns_menu_for: Option<BrowserColumn>,
+    rating_popup: Option<rating_popup::RatingPopup>,
     columns_query: String,
     analysis: AnalysisQueue,
     pub activity: crate::activity::Activity,
@@ -162,24 +228,48 @@ pub struct Browser {
     deletion: Option<files::Deletion>,
     analysis_dialog: Option<(Vec<i64>, Parts)>,
     stem_jobs: crate::stem_jobs::StemJobs,
+    /// Stem hashes of track files being worked out off the UI thread.
+    file_hashes: file_hash::FileHashes,
+    section_jobs: crate::section_cues::SectionJobs,
+    /// Tracks whose automatic cues changed since the app last asked.
+    automatic_changed: Vec<i64>,
+    pub(crate) auto_button: auto_button::AutoButton,
+    /// Measures for matching, taken in the background.
+    measures: crate::measure_queue::MeasureQueue,
+    /// How many tracks the collection had when measures were last asked.
+    measures_rows: usize,
+    pub(crate) tools: tools::BrowserTools,
+    pub(crate) retag: retag::Retag,
+    /// The tracks' sound vectors, for "sounds like" suggestions.
+    sounds: HashMap<i64, Vec<f32>>,
+    /// The tempo-master deck the smartlists that follow it compare with.
+    master: Option<fades_library::smart::Master>,
+    /// Whether the list shown follows the master deck.
+    follows_master: bool,
+    /// When the list shown last followed a change of the master deck.
+    master_followed: Option<std::time::Instant>,
+    /// The features switched on, for the menus.
+    pub features: crate::features::Features,
     stem_dirs: crate::stems::StemDirs,
     generated: std::cell::RefCell<HashMap<i64, Option<PathBuf>>>,
     stem_model_ask: Option<i64>,
-    analysis_range: backspn_analysis::BpmRange,
+    analysis_range: fades_analysis::BpmRange,
     analyze_imports: bool,
+    /// Fill empty hotcue slots with section cues after each analysis.
+    fill_hotcues: bool,
     tag_writer: TagWriter,
     ctx: Option<egui::Context>,
     keys: KeyView,
     editing: Option<TrackEdit>,
     found_in: Option<(i64, Vec<i64>)>,
     preview: Preview,
-    preview_state: backspn_engine::DeckState,
+    preview_state: fades_engine::DeckState,
     loaded: Vec<i64>,
-    sets: Vec<backspn_library::SampleSetRow>,
+    sets: Vec<fades_library::SampleSetRow>,
     sample_decks: [bool; 4],
     deleting: Option<(Vec<i64>, bool)>,
     ask: Option<crate::modal::Ask<dialogs::BrowserAsk>>,
-    consistency: Option<backspn_library::maintenance::ConsistencyReport>,
+    consistency: Option<fades_library::maintenance::ConsistencyReport>,
     smart_editor: Option<SmartlistEditor>,
     renaming: Option<(i64, String, Option<String>)>,
     folder_playlist: Option<(PathBuf, String, Option<String>)>,
@@ -188,9 +278,13 @@ pub struct Browser {
     pub suggestions: SuggestPanel,
     selection: Selection,
     scroll_to_selected: bool,
+    /// The list goes back to its top on the next frame (Next's matches
+    /// changed).
+    scroll_to_top: bool,
     message: Option<String>,
-    pub(crate) usage: crate::insights::Usage,
     dialog: crate::dialog::Then<Browser>,
+    /// Edits (and removed tracks) for the app's undo history.
+    pub(crate) undo_notes: Vec<crate::undo::Note>,
 }
 
 const PREPARATION: &str = "Preparation";
@@ -211,12 +305,21 @@ impl Browser {
         }
         let mut browser = Self::with_library(lib);
         browser.folders = folders;
+        browser.scan.drives = crate::drive_watch::DriveWatch::system();
+        browser.watch_drives();
+        // Only the library on disk uses the similarity model kept beside it.
+        if let Ok(mut m) = browser.analysis.sound.lock() {
+            m.set_path(Some(crate::sound_model::path()));
+        }
         browser
     }
 
     #[cfg(test)]
     pub fn in_memory() -> Self {
-        Self::with_library(Library::open_in_memory().map_err(|e| e.to_string()))
+        let mut browser = Self::with_library(Library::open_in_memory().map_err(|e| e.to_string()));
+        // Never the real separation model: it is the user's, and heavy.
+        browser.stem_jobs = crate::stem_jobs::StemJobs::new(PathBuf::from("in-memory/no-model"));
+        browser
     }
 
     fn with_library(lib: Result<Library, String>) -> Self {
@@ -249,20 +352,23 @@ impl Browser {
             tree_actions: Vec::new(),
             search: String::new(),
             search_error: None,
-            filter: TrackFilter::default(),
             search_history: Vec::new(),
             view: Vec::new(),
             view_source: Vec::new(),
             sort: Sorting::new(),
             columns: ColumnLayout::default(),
             favorites: crate::favorites::defaults(),
-            show_favorites: true,
-            show_preview_player: true,
+            panes: Panes::default(),
+            addon_page: None,
+            addon_rect: None,
+            editor_page: editor_page::EditorPage::default(),
             row_height: 24.0,
             inplace_edit: true,
             inline: None,
-            folder_import: None,
+            scan: drives::FolderScan::default(),
             columns_menu_at: None,
+            columns_menu_for: None,
+            rating_popup: None,
             columns_query: String::new(),
             suggestions: SuggestPanel::default(),
             covers: std::cell::RefCell::default(),
@@ -278,28 +384,40 @@ impl Browser {
             editing: None,
             found_in: None,
             preview: Preview::default(),
-            preview_state: backspn_engine::DeckState::default(),
+            preview_state: fades_engine::DeckState::default(),
             analysis: AnalysisQueue::default(),
             activity: crate::activity::Activity::default(),
             rescan: crate::rescan_queue::RescanQueue::default(),
             deletion: None,
             analysis_dialog: None,
             stem_jobs: crate::stem_jobs::StemJobs::new(crate::prefs::stem_model_path()),
-            stem_dirs: crate::stems::StemDirs {
-                own: crate::stems::default_dir(),
-                theirs: None,
-            },
+            file_hashes: file_hash::FileHashes::default(),
+            section_jobs: crate::section_cues::SectionJobs::default(),
+            automatic_changed: Vec::new(),
+            auto_button: auto_button::AutoButton::default(),
+            measures: crate::measure_queue::MeasureQueue::default(),
+            measures_rows: 0,
+            tools: tools::BrowserTools::default(),
+            retag: retag::Retag::default(),
+            sounds: HashMap::new(),
+            master: None,
+            follows_master: false,
+            master_followed: None,
+            features: crate::features::Features::default(),
+            stem_dirs: crate::stems::StemDirs::own_only(),
             generated: std::cell::RefCell::default(),
             stem_model_ask: None,
-            analysis_range: backspn_analysis::BpmRange::AUTOMATIC,
+            analysis_range: fades_analysis::BpmRange::AUTOMATIC,
             analyze_imports: false,
+            fill_hotcues: true,
             tag_writer: TagWriter::default(),
             ctx: None,
             selection: Selection::default(),
             scroll_to_selected: false,
+            scroll_to_top: false,
             message: None,
-            usage: crate::insights::Usage::default(),
             dialog: crate::dialog::Then::new("browser"),
+            undo_notes: Vec::new(),
         };
         browser.refresh();
         browser.show(Source::Collection);
@@ -315,12 +433,14 @@ impl Browser {
         let Ok(lib) = &mut self.lib else { return };
         self.recordings = lib.recordings_list().ok();
         self.loops = lib.loops_list().ok();
+        self.sounds = lib.sounds(fades_separate::embed::MODEL).unwrap_or_default();
+        self.suggestions.matching.forget_measures();
         match (lib.tracks(), lib.nodes(), lib.history_sessions()) {
             (Ok(rows), Ok(nodes), Ok(histories)) => {
                 self.index = rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
                 self.by_path = rows.iter().map(|r| (r.path.clone(), r.id)).collect();
                 self.rows = rows;
-                self.nodes = backspn_library::playlists::visible(&nodes);
+                self.nodes = fades_library::playlists::visible(&nodes);
                 self.histories = histories;
                 let gone = match &self.source {
                     Source::Node(id) => !self.nodes.iter().any(|n| n.id == *id),
@@ -333,6 +453,8 @@ impl Browser {
             }
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => crate::toast::error(e.to_string()),
         }
+        self.scan.generation += 1;
+        self.watch_drives();
         self.refresh_sets();
         self.recompute();
     }
@@ -352,7 +474,7 @@ impl Browser {
         self.select_track(track);
     }
 
-    pub fn set_preview_state(&mut self, state: &backspn_engine::DeckState) {
+    pub fn set_preview_state(&mut self, state: &fades_engine::DeckState) {
         self.preview_state = *state;
     }
 
@@ -453,11 +575,11 @@ impl Browser {
         self.lib.as_ref().ok()?.track(id).ok()?
     }
 
-    pub(crate) fn library_sets(&self) -> Vec<backspn_library::SampleSetRow> {
+    pub(crate) fn library_sets(&self) -> Vec<fades_library::SampleSetRow> {
         self.sets.clone()
     }
 
-    pub(crate) fn library_set(&self, id: i64) -> Option<backspn_library::SampleSetRow> {
+    pub(crate) fn library_set(&self, id: i64) -> Option<fades_library::SampleSetRow> {
         self.lib.as_ref().ok()?.sample_set(id).ok()?
     }
 
@@ -468,7 +590,7 @@ impl Browser {
     pub(crate) fn save_library_set(
         &mut self,
         target: Option<i64>,
-        set: &backspn_formats::nml::SampleSet,
+        set: &fades_formats::nml::SampleSet,
         tracks: &[Option<i64>],
     ) -> Option<i64> {
         let result = self.with_lib_value(|lib| lib.save_sample_set(target, set, tracks));
@@ -484,7 +606,7 @@ impl Browser {
     }
 
     #[cfg(test)]
-    pub(crate) fn library_cues(&self, id: i64) -> Vec<backspn_library::CuePoint> {
+    pub(crate) fn library_cues(&self, id: i64) -> Vec<fades_library::CuePoint> {
         self.lib
             .as_ref()
             .ok()
@@ -508,6 +630,9 @@ impl Browser {
     pub fn resolve(&mut self, id: i64) -> Option<i64> {
         if id >= 0 {
             return Some(id);
+        }
+        if self.read_only(id) {
+            return None;
         }
         let new_id = if let Some(track) = self.external_track_to_import(id) {
             self.lib.as_mut().ok()?.import_external_track(&track).ok()?
@@ -534,15 +659,26 @@ impl Browser {
             self.recompute();
         }
         self.folders = folders;
+        self.watch_drives();
     }
 
-    pub fn add_folder(&mut self, folder: PathBuf) -> Option<BrowserAction> {
+    /// Adds `folder` to the music folders; the new list, or `None` when it
+    /// is no folder or in the list already.
+    pub fn add_music_folder(&mut self, folder: PathBuf) -> Option<Vec<PathBuf>> {
         if !folder.is_dir() || self.folders.contains(&folder) {
             return None;
         }
-        self.folders.push(folder.clone());
+        self.folders.push(folder);
+        self.watch_drives();
+        Some(self.folders.clone())
+    }
+
+    /// Adds `folder` to the music folders, scans it and shows it.
+    pub fn add_folder(&mut self, folder: PathBuf) -> Option<BrowserAction> {
+        let folders = self.add_music_folder(folder.clone())?;
+        self.import_folders(vec![folder.clone()]);
         self.show(Source::Folder(folder));
-        Some(BrowserAction::FoldersChanged(self.folders.clone()))
+        Some(BrowserAction::FoldersChanged(folders))
     }
 
     fn remember_selection(&self) -> (Vec<i64>, Option<i64>) {
@@ -582,65 +718,59 @@ impl Browser {
             return;
         }
         self.history_positions.clear();
-        let source: Vec<i64> = match self.source.clone() {
-            Source::Folder(dir) => self.list_folder(&dir),
-            Source::External(kind, at) => self.list_external(kind, &at),
-            Source::Collection => self.rows.iter().map(|r| r.id).collect(),
-            Source::Node(node) => {
-                let cx = backspn_library::smart::Context {
-                    played: Some(&self.played),
-                    ..backspn_library::smart::Context::default()
-                };
-                let folder = self
-                    .nodes
-                    .iter()
-                    .any(|n| n.id == node && n.kind == NodeKind::Folder);
-                let lists = if folder {
-                    self.folder_lists(node)
-                } else {
-                    vec![node]
-                };
-                let mut seen = HashSet::new();
-                self.lib
-                    .as_ref()
-                    .map(|lib| {
+        self.follows_master = false;
+        let source: Vec<i64> = if self.matching() {
+            self.suggestions.matching.list()
+        } else {
+            match self.source.clone() {
+                Source::Folder(dir) => self.list_folder(&dir),
+                Source::External(kind, at) => self.list_external(kind, &at),
+                Source::Collection => self.rows.iter().map(|r| r.id).collect(),
+                Source::Node(node) => {
+                    let cx = fades_library::smart::Context {
+                        played: Some(&self.played),
+                        master: self.master,
+                        ..fades_library::smart::Context::default()
+                    };
+                    let folder = self
+                        .nodes
+                        .iter()
+                        .any(|n| n.id == node && n.kind == NodeKind::Folder);
+                    let lists = if folder {
+                        self.folder_lists(node)
+                    } else {
+                        vec![node]
+                    };
+                    self.follows_master = self.lists_follow_master(&lists);
+                    let mut seen = HashSet::new();
+                    self.lib.as_ref().map_or_default(|lib| {
                         lists
                             .into_iter()
                             .flat_map(|list| lib.node_tracks_in(list, &cx).unwrap_or_default())
                             .filter(|id| !folder || seen.insert(*id))
                             .collect()
                     })
-                    .unwrap_or_default()
-            }
-            Source::Recordings => self.recorded_tracks(),
-            Source::Loops => self.loop_tracks(),
-            Source::Set(id) => self
-                .sets
-                .iter()
-                .find(|s| s.id == id)
-                .map(backspn_library::SampleSetRow::distinct_tracks)
-                .unwrap_or_default(),
-            Source::History(session) => {
-                let entries = self
-                    .lib
-                    .as_ref()
-                    .map(|lib| lib.history_entries(session).unwrap_or_default())
-                    .unwrap_or_default();
-                self.history_positions = entries
+                }
+                Source::Recordings => self.recorded_tracks(),
+                Source::Loops => self.loop_tracks(),
+                Source::Set(id) => self
+                    .sets
                     .iter()
-                    .filter_map(|e| Some((e.track_id?, e.position)))
-                    .collect();
-                self.history_positions.iter().map(|&(t, _)| t).collect()
+                    .find(|s| s.id == id)
+                    .map_or_default(fades_library::SampleSetRow::distinct_tracks),
+                Source::History(session) => self.list_history(session),
             }
         };
         let mut order: Vec<usize> = (0..source.len()).collect();
-        match backspn_library::Query::parse_search(&self.search) {
+        match fades_library::Query::parse_search(&self.search) {
             Ok(None) => self.search_error = None,
             Ok(Some(query)) => {
                 self.search_error = None;
-                let cx = backspn_library::smart::Context {
+                self.follows_master |= query.follows_master();
+                let cx = fades_library::smart::Context {
                     played: Some(&self.played),
-                    ..backspn_library::smart::Context::default()
+                    master: self.master,
+                    ..fades_library::smart::Context::default()
                 };
                 order.retain(|&i| {
                     self.row(source[i])
@@ -652,9 +782,6 @@ impl Browser {
                 order.clear();
             }
         }
-        if self.filter.active() {
-            order.retain(|&i| self.row(source[i]).is_some_and(|t| self.filter.matches(t)));
-        }
         if !self.sort.is_empty() {
             let (rows, index, external) = (&self.rows, &self.index, &self.external);
             let get = |id: i64| {
@@ -664,7 +791,11 @@ impl Browser {
                     &rows[index[&id]]
                 }
             };
-            order.sort_by(|&a, &b| compare_by(&self.sort, get(source[a]), get(source[b])));
+            let shown = self.suggestions.matching.shown();
+            order.sort_by(|&a, &b| {
+                let (a, b) = (source[a], source[b]);
+                crate::matching::compare(&self.sort, shown, (a, get(a)), (b, get(b)))
+            });
         }
         self.view = order.iter().map(|&i| source[i]).collect();
         self.view_source = order;
@@ -689,9 +820,10 @@ impl Browser {
         }
         ui.style_mut().interaction.selectable_labels = false;
         self.ctx = Some(ui.ctx().clone());
+        self.follow_master(master);
         self.collect_tag_writes();
         self.continue_folder_import();
-        if self.folder_import.is_some() {
+        if self.scan.import.is_some() {
             ui.ctx().request_repaint();
         }
         let loaded = self.preview.poll();
@@ -704,62 +836,72 @@ impl Browser {
             ));
         }
         self.keyboard(ui, deck_count, playing, &mut actions);
+        self.addon_rect = None;
+        self.editor_page.rect = None;
+        self.settle_stats_page();
         ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(210.0, ui.available_height()),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    widgets::caption(ui, "LIBRARY");
-                    ScrollArea::vertical()
-                        .id_salt("tree")
-                        .show(ui, |ui| self.tree(ui));
-                },
-            );
+            self.left_pane(ui);
             widgets::divider(ui, ui.available_height());
+            if self.addon_page.is_some() {
+                // The add-on page takes the whole right pane; the app draws
+                // it there once the browser is done.
+                let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+                self.addon_rect = Some(rect);
+                return;
+            }
+            if self.editor_page.open {
+                // The Track Editor takes the right pane too; the app draws
+                // it there.
+                let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+                self.editor_page.rect = Some(rect);
+                return;
+            }
+            if self.retag.page {
+                let size = ui.available_size();
+                ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                    self.tagging_page(ui);
+                });
+                return;
+            }
             ui.vertical(|ui| {
-                self.toolbar(ui);
-                if self.show_favorites {
+                if self.panes.favorites {
                     self.favorites_bar(ui);
                 }
-                if self.filter.open && self.filter.ui(ui) {
-                    self.recompute();
-                }
-                if self.show_preview_player {
+                if self.panes.preview_player {
                     let state = self.preview_state;
                     let commands = self.preview.ui(ui, &state);
                     if !commands.is_empty() {
                         actions.push(BrowserAction::Preview(commands));
                     }
                 }
-                ui.horizontal_top(|ui| {
-                    let panel = if self.suggestions.open {
-                        suggest_panel::WIDTH + 2.0 * ui.spacing().item_spacing.x + 1.0
+                let status = if self.panes.status_bar {
+                    STATUS_BAR
+                } else {
+                    0.0
+                };
+                let list = egui::vec2(ui.available_width(), ui.available_height() - status);
+                ui.allocate_ui_with_layout(list, Layout::top_down(Align::Min), |ui| {
+                    if self.matching() {
+                        self.update_matches();
+                        self.matches_bar(ui);
+                    }
+                    if self.stats_page_open() {
+                        // Next's Stats in place of the list, under the bar.
+                        self.suggestions.matching.stats_page(ui);
                     } else {
-                        0.0
-                    };
-                    let size = egui::vec2(ui.available_width() - panel, ui.available_height());
-                    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
                         ScrollArea::horizontal().id_salt("columns").show(ui, |ui| {
                             self.table(ui, deck_count, &mut actions);
                         });
-                    });
-                    if self.suggestions.open {
-                        widgets::divider(ui, ui.available_height());
-                        let cx = suggest_panel::Context {
-                            rows: &self.rows,
-                            index: &self.index,
-                            master,
-                            played: &self.played,
-                            deck_count,
-                            playing,
-                        };
-                        ui.vertical(|ui| self.suggestions.ui(ui, &cx, &mut actions));
                     }
                 });
+                if self.panes.status_bar {
+                    self.status_bar(ui);
+                }
             });
         });
         drag_preview(ui.ctx(), self.dragged_list(ui.ctx()));
         self.columns_popup(ui.ctx());
+        self.show_rating_popup(ui.ctx());
         self.rename_dialog(ui.ctx());
         self.folder_playlist_dialog(ui.ctx());
         self.smartlist_dialog(ui.ctx());
@@ -770,8 +912,26 @@ impl Browser {
         self.stem_model_dialog(ui.ctx());
         self.edit_dialog(ui.ctx());
         self.found_in_dialog(ui.ctx());
+        self.retag_windows(ui.ctx());
         actions.append(&mut self.tree_actions);
+        self.mark_match_loads(&mut actions);
         actions
+    }
+
+    /// The search box over the library tree.
+    fn left_pane(&mut self, ui: &mut Ui) {
+        ui.allocate_ui_with_layout(
+            egui::vec2(210.0, ui.available_height()),
+            Layout::top_down(Align::Min),
+            |ui| {
+                self.search_box(ui);
+                ui.add_space(4.0);
+                widgets::caption(ui, "LIBRARY");
+                ScrollArea::vertical()
+                    .id_salt("tree")
+                    .show(ui, |ui| self.tree(ui));
+            },
+        );
     }
 
     fn keyboard(
@@ -848,8 +1008,31 @@ impl Browser {
         covers.get(ctx, row).map(egui::TextureHandle::id)
     }
 
+    /// The add-on page to draw and where, this frame.
+    pub fn addon_place(&self) -> Option<(crate::addon::PageKey, egui::Rect)> {
+        Some((self.addon_page.clone()?, self.addon_rect?))
+    }
+
+    /// Back to the track list from an add-on page.
+    pub fn close_addon_page(&mut self) {
+        self.addon_page = None;
+    }
+
+    /// What the library pane shows, for the log.
+    pub fn page_label(&self) -> String {
+        match &self.addon_page {
+            Some(key) => format!("the add-on page {}/{}", key.addon, key.page),
+            None if self.retag.page => "the Tagging page".to_owned(),
+            None => "the track list".to_owned(),
+        }
+    }
+
     fn show(&mut self, source: Source) {
+        self.addon_page = None;
+        self.close_editor_page();
+        self.retag.page = false;
         self.source = source;
+        self.suggestions.open = false;
         self.tree_cursor = None;
         self.sort = self
             .sorting_path()
@@ -946,7 +1129,7 @@ impl Browser {
         let s = &self.preview_state;
         (s.loaded && s.duration_s > 0.0).then(|| {
             let at = (s.position_s / s.duration_s + f64::from(steps) * 0.01).clamp(0.0, 1.0);
-            BrowserAction::Preview(vec![backspn_engine::DeckCommand::Seek {
+            BrowserAction::Preview(vec![fades_engine::DeckCommand::Seek {
                 seconds: at * s.duration_s,
             }])
         })
@@ -968,6 +1151,13 @@ impl Browser {
         }
     }
 
+    /// Shows the favourite in `slot`, when that slot holds one.
+    pub fn show_favorite_slot(&mut self, slot: usize) {
+        if let Some(favorite) = self.favorites.get(slot).filter(|f| !f.is_empty()).cloned() {
+            self.show_favorite(&favorite);
+        }
+    }
+
     fn favorite(&self, slot: &str) -> Option<crate::favorites::Target> {
         use crate::favorites::{Target, resolve};
         let target = resolve(&self.nodes, slot)?;
@@ -983,7 +1173,7 @@ impl Browser {
     pub(super) fn favorite_source(&self, slot: &str) -> Option<Source> {
         use crate::favorites::Target;
         Some(match self.favorite(slot)? {
-            Target::Collection => Source::Collection,
+            Target::Collection | Target::Search(_) => Source::Collection,
             Target::History => Source::History(self.current_history?),
             Target::Recordings => Source::Recordings,
             Target::Loops => Source::Loops,
@@ -1046,11 +1236,29 @@ impl Browser {
                 || dir.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             ),
+            Target::Search(text) => format!("🔍 {text}"),
             Target::External { name, .. } => name,
         }
     }
 
+    /// Whether the list shown is the favorite's: its list, and for a kept
+    /// search also that search.
+    pub(super) fn favorite_shown(&self, slot: &str) -> bool {
+        use crate::favorites::Target;
+        let search_ok = match self.favorite(slot) {
+            Some(Target::Search(text)) => self.search.trim() == text,
+            Some(Target::Collection) => self.search.trim().is_empty(),
+            _ => true,
+        };
+        search_ok && self.favorite_source(slot).as_ref() == Some(&self.source)
+    }
+
     pub(super) fn show_favorite(&mut self, slot: &str) {
+        if let Some(crate::favorites::Target::Search(text)) = self.favorite(slot) {
+            self.search = text;
+            self.show(Source::Collection);
+            return;
+        }
         match self.favorite_source(slot) {
             Some(Source::External(kind, at)) => self.open_outside(kind, at),
             Some(source) => self.show(source),
@@ -1089,11 +1297,11 @@ impl Browser {
 
     pub(crate) fn with_lib_value<T>(
         &mut self,
-        f: impl FnOnce(&mut Library) -> backspn_library::Result<T>,
-    ) -> backspn_library::Result<T> {
+        f: impl FnOnce(&mut Library) -> fades_library::Result<T>,
+    ) -> fades_library::Result<T> {
         match &mut self.lib {
             Ok(lib) => f(lib),
-            Err(e) => Err(backspn_library::Error::Invalid(e.clone())),
+            Err(e) => Err(fades_library::Error::Invalid(e.clone())),
         }
     }
 
@@ -1111,12 +1319,12 @@ impl Browser {
 
     fn with_lib(
         &mut self,
-        f: impl FnOnce(&mut Library) -> backspn_library::Result<()>,
-    ) -> backspn_library::Result<()> {
+        f: impl FnOnce(&mut Library) -> fades_library::Result<()>,
+    ) -> fades_library::Result<()> {
         self.lib.as_mut().map_or(Ok(()), f)
     }
 
-    fn report(result: backspn_library::Result<()>) {
+    fn report(result: fades_library::Result<()>) {
         if let Err(e) = result {
             crate::toast::error(e.to_string());
         }
@@ -1127,5 +1335,7 @@ impl Browser {
     }
 }
 
+#[cfg(test)]
+mod list_ui_tests;
 #[cfg(test)]
 mod tests;

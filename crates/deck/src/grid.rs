@@ -1,142 +1,205 @@
-pub const MAX_MARKERS: usize = 8;
+use std::sync::Arc;
 
+use fades_formats::tempo::{Beats, TempoMap};
+
+/// The deck's beat grid: one tempo held by value (a sample deck sets one
+/// while it plays, so it must cost no allocation), or a track's tempo map
+/// shared with the app, which draws the same `Arc` the deck plays by. A
+/// deck never frees a map: one it lets go of comes back through
+/// `Deck::take_retired_grid`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Grid {
+    /// One tempo from an anchor (beat 0).
+    Fixed { bpm: f64, anchor_s: f64 },
+    /// A tempo map: one tempo or several.
+    Map(Arc<TempoMap>),
+}
+
+/// What the deck tells of its grid with its state (copied each block): the
+/// grid itself is the `Arc` the app keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Segment {
-    pub t_s: f64,
+pub struct GridSummary {
+    /// Counts the grids the deck took (`Command::SetGrid`).
+    pub generation: u64,
+    /// The tempo at the playhead: 60 over the beat length there.
+    pub local_bpm: f64,
+    /// The beat at the playhead.
     pub beat: f64,
-    pub len_s: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Segments {
-    items: [Segment; MAX_MARKERS],
-    len: usize,
-}
-
-impl Segments {
-    pub const NONE: Self = Self {
-        items: [Segment {
-            t_s: 0.0,
-            beat: 0.0,
-            len_s: 0.0,
-        }; MAX_MARKERS],
-        len: 0,
-    };
-
-    fn as_slice(&self) -> &[Segment] {
-        &self.items[..self.len]
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Grid {
-    pub bpm: f64,
-    pub anchor_s: f64,
-    pub segments: Segments,
 }
 
 impl Grid {
-    pub const FIXED: Self = Self {
+    pub const FIXED: Self = Self::Fixed {
         bpm: 120.0,
         anchor_s: 0.0,
-        segments: Segments::NONE,
     };
 
     pub fn new(bpm: f64, anchor_s: f64) -> Self {
-        Self {
-            bpm,
-            anchor_s,
-            ..Self::FIXED
-        }
+        Self::Fixed { bpm, anchor_s }
     }
 
+    /// A track's map, to share between the app and the deck.
+    pub fn shared(map: TempoMap) -> Self {
+        Self::Map(Arc::new(map))
+    }
+
+    /// The grid with tempo markers, as earlier versions stored it
+    /// (`TempoMap::from_legacy`); without markers, as it is.
     #[must_use]
     pub fn with_markers(self, markers: &[f64]) -> Self {
-        let mut times: Vec<f64> = markers
-            .iter()
-            .copied()
-            .filter(|t| t.is_finite() && *t > self.anchor_s + 1e-6)
-            .collect();
-        times.sort_by(f64::total_cmp);
-        let mut segments = Segments::NONE;
-        let (mut t, mut beat, mut beat_len) = (self.anchor_s, 0.0, self.period_s());
-        for next in times {
-            if segments.len + 1 >= MAX_MARKERS {
-                break;
-            }
-            let stretch = next - t;
-            let beats = (stretch / beat_len).round();
-            if beats < 1.0 {
-                continue;
-            }
-            beat_len = stretch / beats;
-            segments.items[segments.len] = Segment {
-                t_s: t,
-                beat,
-                len_s: beat_len,
-            };
-            segments.len += 1;
-            t = next;
-            beat += beats;
+        if markers.is_empty() {
+            return self;
         }
-        if segments.len > 0 {
-            segments.items[segments.len] = Segment {
-                t_s: t,
-                beat,
-                len_s: beat_len,
-            };
-            segments.len += 1;
-        }
-        Self { segments, ..self }
+        TempoMap::from_legacy(self.bpm(), self.anchor_s(), markers).map_or(self, Self::shared)
     }
 
-    pub fn segments(&self) -> &[Segment] {
-        self.segments.as_slice()
+    /// The tempo map this grid holds. `None` without a usable tempo.
+    pub fn to_map(&self) -> Option<TempoMap> {
+        match self {
+            Self::Fixed { bpm, anchor_s } => TempoMap::constant(*bpm, *anchor_s),
+            Self::Map(map) => Some(TempoMap::clone(map)),
+        }
+    }
+
+    /// The shared map, if the grid is one.
+    pub fn map(&self) -> Option<&Arc<TempoMap>> {
+        match self {
+            Self::Fixed { .. } => None,
+            Self::Map(map) => Some(map),
+        }
+    }
+
+    /// The tempo given with the grid (a map's: its single pin's tempo).
+    pub fn bpm(&self) -> f64 {
+        match self {
+            Self::Fixed { bpm, .. } => *bpm,
+            Self::Map(map) => map.bpm(),
+        }
+    }
+
+    /// Where beat 0 of the grid's first stretch lies (a map's first pin).
+    pub fn anchor_s(&self) -> f64 {
+        match self {
+            Self::Fixed { anchor_s, .. } => *anchor_s,
+            Self::Map(map) => map.anchors()[0].time_s,
+        }
+    }
+
+    /// A tempo the deck can count beats with.
+    pub fn is_usable(&self) -> bool {
+        let bpm = self.bpm();
+        bpm > 0.0 && bpm.is_finite()
     }
 
     pub fn period_s(&self) -> f64 {
-        60.0 / self.bpm
+        60.0 / self.bpm()
     }
 
     pub fn period_at(&self, t_s: f64) -> f64 {
-        self.segment_at_time(t_s)
-            .map_or(self.period_s(), |s| s.len_s)
+        match self {
+            Self::Fixed { .. } => self.period_s(),
+            Self::Map(map) => map.period_at(t_s),
+        }
     }
 
-    fn segment_at_time(&self, t_s: f64) -> Option<&Segment> {
-        let segs = self.segments();
-        segs.iter().rev().find(|s| s.t_s <= t_s).or(segs.first())
+    /// The tempo at `t_s`: the grid's own with one tempo, else the
+    /// stretch's there.
+    pub fn local_bpm(&self, t_s: f64) -> f64 {
+        match self {
+            Self::Fixed { bpm, .. } => *bpm,
+            Self::Map(map) => map.local_bpm(t_s),
+        }
     }
 
     pub fn beat_at(&self, t_s: f64) -> f64 {
-        match self.segment_at_time(t_s) {
-            Some(s) => s.beat + (t_s - s.t_s) / s.len_s,
-            None => (t_s - self.anchor_s) / self.period_s(),
+        match self {
+            Self::Fixed { anchor_s, .. } => (t_s - anchor_s) / self.period_s(),
+            Self::Map(map) => map.beat_at(t_s),
         }
     }
 
     pub fn time_of(&self, beat: f64) -> f64 {
-        let segs = self.segments();
-        match segs.iter().rev().find(|s| s.beat <= beat).or(segs.first()) {
-            Some(s) => s.t_s + (beat - s.beat) * s.len_s,
-            None => self.anchor_s + beat * self.period_s(),
+        match self {
+            Self::Fixed { anchor_s, .. } => anchor_s + beat * self.period_s(),
+            Self::Map(map) => map.time_of(beat),
+        }
+    }
+
+    /// The stretch of a map holding `t_s`, looked for from `hint` (the one
+    /// last found: `TempoMap::anchor_index_near`); 0 for one tempo.
+    pub fn stretch_near(&self, t_s: f64, hint: usize) -> usize {
+        match self {
+            Self::Fixed { .. } => 0,
+            Self::Map(map) => map.anchor_index_near(t_s, hint),
+        }
+    }
+
+    /// `beat_at`, the stretch found from `hint` (`stretch_near`): the same
+    /// beat, mostly without a search.
+    pub fn beat_near(&self, t_s: f64, hint: usize) -> f64 {
+        match self {
+            Self::Fixed { .. } => self.beat_at(t_s),
+            Self::Map(map) => map.beat_from(map.anchor_index_near(t_s, hint), t_s),
+        }
+    }
+
+    /// `period_at`, the stretch found from `hint` (`stretch_near`).
+    pub fn period_near(&self, t_s: f64, hint: usize) -> f64 {
+        match self {
+            Self::Fixed { .. } => self.period_s(),
+            Self::Map(map) => map.period_from(map.anchor_index_near(t_s, hint)),
+        }
+    }
+
+    /// What a deck playing at `t_s` tells of this grid (`GridSummary`).
+    pub fn summary_at(&self, t_s: f64, generation: u64) -> GridSummary {
+        GridSummary {
+            generation,
+            local_bpm: 60.0 / self.period_at(t_s),
+            beat: self.beat_at(t_s),
         }
     }
 
     pub fn beats_in(&self, from_s: f64, to_s: f64) -> impl Iterator<Item = (f64, bool)> + '_ {
-        let first = self.beat_at(from_s.max(0.0)).ceil();
-        (0..)
-            .map(move |n| first + f64::from(n))
-            .map(|beat| (self.time_of(beat), beat.rem_euclid(4.0) == 0.0))
-            .take_while(move |&(t, _)| t < to_s)
+        Beats::beats_in(self, from_s, to_s)
     }
 
     pub fn nearest_beat(&self, t_s: f64) -> f64 {
-        self.time_of(self.beat_at(t_s).round())
+        Beats::nearest_beat(self, t_s)
     }
 
     pub fn offset_from_beat(&self, t_s: f64) -> f64 {
-        t_s - self.nearest_beat(t_s)
+        Beats::offset_from_beat(self, t_s)
+    }
+
+    /// How long `beats` beats last from `from_s` (`Beats::span_s`).
+    pub fn span_s(&self, from_s: f64, beats: f64) -> f64 {
+        Beats::span_s(self, from_s, beats)
+    }
+
+    /// One tempo everywhere.
+    pub fn is_constant(&self) -> bool {
+        match self {
+            Self::Fixed { .. } => true,
+            Self::Map(map) => map.is_constant(),
+        }
+    }
+}
+
+impl Beats for Grid {
+    fn beat_at(&self, t_s: f64) -> f64 {
+        Grid::beat_at(self, t_s)
+    }
+
+    fn time_of(&self, beat: f64) -> f64 {
+        Grid::time_of(self, beat)
+    }
+
+    fn period_at(&self, t_s: f64) -> f64 {
+        Grid::period_at(self, t_s)
+    }
+
+    fn is_constant(&self) -> bool {
+        Grid::is_constant(self)
     }
 }
 
@@ -145,57 +208,4 @@ pub fn wrap_phase(beats: f64) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn beat_arithmetic() {
-        let g = Grid::new(120.0, 0.1);
-        assert!((g.beat_at(1.1) - 2.0).abs() < 1e-12);
-        assert!((g.time_of(-1.0) + 0.4).abs() < 1e-12);
-        assert!((g.nearest_beat(1.32) - 1.1).abs() < 1e-12);
-        assert!((g.offset_from_beat(1.32) - 0.22).abs() < 1e-12);
-    }
-
-    #[test]
-    fn beats_in_a_window_mark_the_bars() {
-        let grid = Grid::new(120.0, 0.25);
-        let beats: Vec<(f64, bool)> = grid.beats_in(-1.0, 2.3).collect();
-        assert_eq!(
-            beats,
-            [
-                (0.25, true),
-                (0.75, false),
-                (1.25, false),
-                (1.75, false),
-                (2.25, true)
-            ]
-        );
-        assert_eq!(grid.beats_in(5.0, 5.0).count(), 0);
-    }
-
-    #[test]
-    fn flexgrid_stretches_have_whole_beats() {
-        let g = Grid::new(120.0, 0.0).with_markers(&[4.1, 6.2]);
-        assert_eq!(g.segments().len(), 3);
-        assert!((g.beat_at(4.1) - 8.0).abs() < 1e-12);
-        assert!((g.beat_at(6.2) - 12.0).abs() < 1e-12);
-        assert!((g.time_of(13.0) - 6.725).abs() < 1e-12);
-        assert!(
-            (g.time_of(-2.0) + 1.025).abs() < 1e-12,
-            "first stretch before"
-        );
-        assert!((g.period_at(5.0) - 0.525).abs() < 1e-12);
-        assert_eq!(
-            Grid::new(120.0, 0.0).with_markers(&[]),
-            Grid::new(120.0, 0.0)
-        );
-    }
-
-    #[test]
-    fn wraps_phase() {
-        assert!((wrap_phase(0.75) + 0.25).abs() < 1e-12);
-        assert!((wrap_phase(-0.75) - 0.25).abs() < 1e-12);
-        assert!((wrap_phase(3.1) - 0.1).abs() < 1e-9);
-    }
-}
+mod tests;

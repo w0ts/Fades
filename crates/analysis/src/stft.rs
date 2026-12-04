@@ -23,6 +23,14 @@ pub struct Stft {
     scratch: Vec<Complex<f32>>,
 }
 
+impl std::fmt::Debug for Stft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stft")
+            .field("len", &self.input.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Stft {
     pub fn hann(len: usize) -> Self {
         Self::new(len, hann(len))

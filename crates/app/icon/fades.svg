@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="253 250 530 530" width="512" height="512"><title>Fades</title>
+<defs>
+<linearGradient id="stem" gradientUnits="userSpaceOnUse" x1="0" y1="410" x2="0" y2="780"><stop offset="0" stop-color="#2b8cf5"/><stop offset="0.35" stop-color="#2b8cf5"/><stop offset="1" stop-color="#2b8cf5" stop-opacity="0"/></linearGradient>
+<linearGradient id="mid" gradientUnits="userSpaceOnUse" x1="490" y1="0" x2="690" y2="0"><stop offset="0" stop-color="#2b8cf5"/><stop offset="1" stop-color="#2b8cf5" stop-opacity="0.25"/></linearGradient>
+</defs>
+<rect x="330" y="250" width="376" height="134" rx="14" fill="#2b8cf5"/><rect x="330" y="410" width="134" height="370" rx="14" fill="url(#stem)"/><rect x="490" y="410" width="180" height="134" rx="14" fill="url(#mid)"/>
+</svg>

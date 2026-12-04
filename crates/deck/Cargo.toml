@@ -1,5 +1,5 @@
 [package]
-name = "backspn-deck"
+name = "fades-deck"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-backspn-decode = { path = "../decode" }
-backspn-formats = { path = "../formats" }
-backspn-stretch = { path = "../stretch" }
+fades-decode = { path = "../decode" }
+fades-formats = { path = "../formats" }
+fades-stretch = { path = "../stretch" }
+
+[dev-dependencies]
+fades-dsp = { path = "../dsp" }

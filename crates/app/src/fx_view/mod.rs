@@ -1,13 +1,14 @@
 mod pattern;
+mod placement;
 
 use std::collections::HashMap;
 
-use backspn_engine::{
+use eframe::egui::{self, RichText, Ui};
+use fades_engine::{
     Command, DECKS, EffectKind, FX_SLOTS, FX_UNITS, FxCommand, FxMode, FxRouting, create_effect,
 };
-use eframe::egui::{self, RichText, Ui};
 
-use backspn_control::{Action, Trigger, deck_letter};
+use fades_control::{Action, Trigger};
 
 use crate::i18n::tr;
 use crate::kits::KitLibrary;
@@ -63,12 +64,18 @@ pub fn mode_name(mode: FxMode) -> &'static str {
     }
 }
 
+/// The modes a unit can take: the drum machine only while it is on.
+pub fn modes(drum_machine: bool) -> &'static [FxMode] {
+    const ALL: [FxMode; 3] = [FxMode::Group, FxMode::Single, FxMode::DrumMachine];
+    if drum_machine { &ALL } else { &ALL[..2] }
+}
+
 pub fn mode_select(
     ui: &mut Ui,
     id: impl egui::AsIdSalt,
     mode: &mut FxMode,
-    width: f32,
-    text_size: f32,
+    (width, text_size): (f32, f32),
+    drum_machine: bool,
 ) -> bool {
     let before = *mode;
     select(id, mode_name(*mode))
@@ -77,7 +84,7 @@ pub fn mode_select(
         .options(
             ui,
             mode,
-            [FxMode::Group, FxMode::Single, FxMode::DrumMachine].map(|m| (m, mode_name(m))),
+            modes(drum_machine).iter().map(|&m| (m, mode_name(m))),
         );
     *mode != before
 }
@@ -105,7 +112,10 @@ const SINGLE_SELECTOR: usize = 9;
 
 const SEARCH_LIST_MAX: f32 = 260.0;
 
-const COMPACT_HEADER: f32 = 150.0;
+const COMPACT_HEADER: f32 = 66.0;
+const UNIT_HEADER: f32 = 72.0;
+/// The widest an effect slot gets: room for the longest effect name, no more.
+const SLOT_MAX: f32 = 130.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -123,6 +133,22 @@ pub struct SingleSnapshot {
     pub on: bool,
 }
 
+/// One side of the FX row as drawn: its card and the units inside it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrawnSide {
+    pub card: egui::Rect,
+    pub units: egui::Rect,
+}
+
+impl Default for DrawnSide {
+    fn default() -> Self {
+        Self {
+            card: egui::Rect::NOTHING,
+            units: egui::Rect::NOTHING,
+        }
+    }
+}
+
 pub struct FxView {
     units: [UnitControls; FX_UNITS],
     routing: [FxRouting; FX_UNITS],
@@ -134,7 +160,15 @@ pub struct FxView {
     patterns: [PatternControls; FX_UNITS],
     pub kit_choice: [String; FX_UNITS],
     pub natural_heights: [f32; 2],
+    /// How wide each unit was last frame.
+    natural_widths: [f32; FX_UNITS],
+    /// Each side as drawn in the last frame.
+    pub drawn: [DrawnSide; 2],
+    /// Each unit as last drawn (a hidden unit keeps its last place).
+    pub drawn_units: [egui::Rect; FX_UNITS],
     defaults: [KnobDefaults; FX_UNITS],
+    /// Whether the drum machine feature is on.
+    drum_machine: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -172,12 +206,22 @@ impl FxView {
             patterns: std::array::from_fn(|_| PatternControls::new()),
             kit_choice: std::array::from_fn(|_| String::new()),
             natural_heights: [0.0; 2],
+            natural_widths: [0.0; FX_UNITS],
+            drawn: [DrawnSide::default(); 2],
+            drawn_units: [egui::Rect::NOTHING; FX_UNITS],
             defaults: [KnobDefaults::default(); FX_UNITS],
+            drum_machine: true,
         }
     }
 
     pub fn modes(&self) -> [FxMode; FX_UNITS] {
         self.units.map(|c| c.mode)
+    }
+
+    /// The modes a unit can take now: the drum machine only while it is
+    /// on (the FX row's right-click panel offers these).
+    pub fn mode_choices(&self) -> &'static [FxMode] {
+        modes(self.drum_machine)
     }
 
     pub fn effects(&self) -> [[EffectKind; FX_SLOTS]; FX_UNITS] {
@@ -210,6 +254,19 @@ impl FxView {
         }
     }
 
+    /// Switches the drum machine on or off; a unit showing it goes back to
+    /// the group mode.
+    pub fn set_drum_machine(&mut self, on: bool, out: &mut Vec<Command>) {
+        self.drum_machine = on;
+        if !on {
+            for u in 0..FX_UNITS {
+                if self.units[u].mode == FxMode::DrumMachine {
+                    self.set_mode(u, FxMode::Group, out);
+                }
+            }
+        }
+    }
+
     pub fn set_mode(&mut self, u: usize, mode: FxMode, out: &mut Vec<Command>) {
         if u < FX_UNITS && self.units[u].mode != mode {
             self.units[u].mode = mode;
@@ -225,13 +282,18 @@ impl FxView {
         }
     }
 
+    /// The unit's name and ON on one line. Its mode is picked in the FX
+    /// row's right-click panel (`crate::fx_menu`).
     fn header(&mut self, ui: &mut Ui, u: usize, compact: bool, out: &mut Vec<Command>) {
+        let name_size = if compact { 13.0 } else { 14.0 };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            self.title(ui, u, name_size, out);
+        });
+    }
+
+    fn title(&mut self, ui: &mut Ui, u: usize, name_size: f32, out: &mut Vec<Command>) {
         let t = theme::get(ui.ctx());
-        let (name_size, mode_width, mode_text) = if compact {
-            (13.0, 58.0, 11.0)
-        } else {
-            (14.0, 96.0, 12.0)
-        };
         let name = ui
             .add(
                 egui::Label::new(
@@ -257,36 +319,6 @@ impl FxView {
         if widgets::toggle(ui, "ON", c.on, t.accent).clicked() {
             c.on = !c.on;
             out.push(Command::Fx(FxCommand::SetOn(u, c.on)));
-        }
-        if !compact {
-            widgets::divider(ui, 18.0);
-        }
-        let mut mode = c.mode;
-        if mode_select(ui, ("fx-mode", u), &mut mode, mode_width, mode_text) {
-            self.set_mode(u, mode, out);
-        }
-    }
-
-    fn assign_toggles(&mut self, ui: &mut Ui, u: usize, out: &mut Vec<Command>) {
-        let t = theme::get(ui.ctx());
-        let c = &mut self.units[u];
-        for deck in 0..DECKS {
-            if widgets::toggle(
-                ui,
-                &deck_letter(deck).to_string(),
-                c.assign[deck],
-                t.deck(deck),
-            )
-            .on_hover_text(tr("Route this deck through the unit"))
-            .clicked()
-            {
-                c.assign[deck] = !c.assign[deck];
-                out.push(Command::Fx(FxCommand::Assign {
-                    channel: deck,
-                    unit: u,
-                    on: c.assign[deck],
-                }));
-            }
         }
     }
 
@@ -507,6 +539,15 @@ impl FxView {
             send(FxCommand::SetMode(u, c.mode));
             send(FxCommand::SetOn(u, c.on));
             send(FxCommand::SetDryWet(u, c.dry_wet));
+            // Every channel, the ones off too: the engine may still hold
+            // the assignment the app started with.
+            for (channel, &on) in c.assign.iter().enumerate() {
+                send(FxCommand::Assign {
+                    channel,
+                    unit: u,
+                    on,
+                });
+            }
             for slot in 0..FX_SLOTS {
                 send(FxCommand::SetAmount(u, slot, c.amounts[slot]));
                 send(FxCommand::SetSlotOn(u, slot, c.slot_on[slot]));
@@ -530,40 +571,114 @@ impl FxView {
 
     pub fn side(&mut self, ui: &mut Ui, side: usize, units: usize, out: &mut Vec<Command>) -> f32 {
         let units = units.min(FX_UNITS);
-        theme::card(&theme::get(ui.ctx()))
+        let card = theme::card(&theme::get(ui.ctx()))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if units >= 4 {
-                    for (n, u) in [side, side + 2].into_iter().enumerate() {
-                        if n > 0 {
-                            ui.separator();
-                        }
-                        self.compact_unit(ui, u, out);
-                    }
-                } else if side < units {
-                    self.unit(ui, side, out);
-                }
+                self.side_units(ui, side, units, out);
                 let natural = ui.min_rect().height();
+                if (natural - self.natural_heights[side]).abs() > 0.5 {
+                    // The other side pads to this height from its next frame.
+                    ui.ctx().request_repaint();
+                }
                 self.natural_heights[side] = natural;
                 widgets::pad_to_height(ui, self.natural_heights[1 - side]);
             })
             .response
-            .rect
-            .height()
+            .rect;
+        self.drawn[side].card = card;
+        card.height()
+    }
+
+    /// A side's units, each laid out over its whole room whatever its
+    /// place, so that what it measures never depends on where it sat: the
+    /// right side's units sit against the right end of their rooms (the
+    /// card's right edge), placed by the width they took last frame. A unit
+    /// that changes width (Single and Group) is in place on the next frame,
+    /// which is asked for at once. With 4 units a side's two go side by
+    /// side, full size, when the card holds both at their normal width, and
+    /// compact one over the other otherwise.
+    fn side_units(&mut self, ui: &mut Ui, side: usize, units: usize, out: &mut Vec<Command>) {
+        let full = ui.available_width();
+        let gap = ui.spacing().item_spacing.x;
+        let shown = side_unit_list(side, units);
+        let widths: Vec<f32> = shown.iter().map(|&u| self.natural_widths[u]).collect();
+        let spots = placement::spots(side, full, &widths, unit_width(gap), gap);
+        let stacked = spots.iter().any(|s| s.row > 0);
+        let mut rows = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let mut drawn = egui::Rect::NOTHING;
+        let row_count = spots.iter().map(|s| s.row + 1).max().unwrap_or(0);
+        for row in 0..row_count {
+            if row > 0 {
+                rows.separator();
+            }
+            let left = rows.available_rect_before_wrap().left();
+            let mut line = egui::Rect::NOTHING;
+            for (&u, &spot) in shown.iter().zip(&spots).filter(|(_, s)| s.row == row) {
+                let (placed, kept) = self.place_unit(&mut rows, u, (left, spot), stacked, out);
+                drawn = drawn.union(placed);
+                line = line.union(kept);
+            }
+            rows.advance_cursor_after_rect(line);
+            row_dividers(&rows, (left, line), &spots, row, gap);
+        }
+        let kept = rows.min_rect();
+        ui.advance_cursor_after_rect(kept);
+        self.drawn[side].units = if drawn.is_finite() { drawn } else { kept };
+    }
+
+    /// Unit `u` at `spot` of the row whose rooms start at `left`: its rect
+    /// as drawn, and as kept in the card. Sitting further right than its
+    /// room's start and wider than last frame, the part past its room waits
+    /// for the next frame instead of widening the card.
+    fn place_unit(
+        &mut self,
+        rows: &mut Ui,
+        u: usize,
+        (left, spot): (f32, placement::Spot),
+        compact: bool,
+        out: &mut Vec<Command>,
+    ) -> (egui::Rect, egui::Rect) {
+        let mut room = rows.available_rect_before_wrap();
+        room.min.x = left + spot.x;
+        room.max.x = room.min.x + spot.room_width;
+        let end = left + spot.room_left + spot.room_width;
+        let mut child = rows.new_child(
+            egui::UiBuilder::new()
+                .max_rect(room)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        if spot.shifted() {
+            let mut clip = child.clip_rect();
+            clip.max.x = clip.max.x.min(end);
+            child.set_clip_rect(clip);
+        }
+        if compact {
+            self.compact_unit(&mut child, u, out);
+        } else {
+            self.unit(&mut child, u, out);
+        }
+        let placed = child.min_rect();
+        let mut kept = placed;
+        if spot.shifted() {
+            kept.max.x = kept.max.x.min(end);
+        }
+        if (placed.width() - self.natural_widths[u]).abs() > 0.5 {
+            rows.ctx().request_repaint();
+        }
+        self.natural_widths[u] = placed.width();
+        self.drawn_units[u] = placed;
+        (placed, kept)
     }
 
     fn compact_unit(&mut self, ui: &mut Ui, u: usize, out: &mut Vec<Command>) {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(COMPACT_HEADER);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    self.header(ui, u, true, out);
-                });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    self.assign_toggles(ui, u, out);
-                });
+                self.header(ui, u, true, out);
             });
             let label = self.dry_wet_label(u);
             let c = &mut self.units[u];
@@ -576,8 +691,8 @@ impl FxView {
                 FxMode::Group | FxMode::DrumMachine => FX_SLOTS,
             };
             let gap = ui.spacing().item_spacing.x;
-            let slot_width =
-                ((ui.available_width() - gap * (columns - 1) as f32) / columns as f32).max(60.0);
+            let slot_width = ((ui.available_width() - gap * (columns - 1) as f32) / columns as f32)
+                .clamp(60.0, SLOT_MAX);
             match self.units[u].mode {
                 FxMode::Group => {
                     for slot in 0..FX_SLOTS {
@@ -684,13 +799,11 @@ impl FxView {
     }
 
     fn unit(&mut self, ui: &mut Ui, u: usize, out: &mut Vec<Command>) {
-        ui.horizontal(|ui| {
-            self.header(ui, u, false, out);
-            widgets::divider(ui, 18.0);
-            ui.spacing_mut().item_spacing.x = 3.0;
-            self.assign_toggles(ui, u, out);
-        });
         ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(UNIT_HEADER);
+                self.header(ui, u, false, out);
+            });
             let label = self.dry_wet_label(u);
             let c = &mut self.units[u];
             if knob(ui, &mut c.dry_wet, 0.0..=1.0, 1.0, label).changed() {
@@ -698,8 +811,9 @@ impl FxView {
             }
             widgets::divider(ui, 60.0);
             let gap = ui.spacing().item_spacing.x;
-            let slot_width =
-                ((ui.available_width() - gap * (FX_SLOTS - 1) as f32) / FX_SLOTS as f32).max(90.0);
+            let slot_width = ((ui.available_width() - gap * (FX_SLOTS - 1) as f32)
+                / FX_SLOTS as f32)
+                .clamp(90.0, SLOT_MAX);
             match self.units[u].mode {
                 FxMode::Group => {
                     for slot in 0..FX_SLOTS {
@@ -774,8 +888,10 @@ impl FxView {
         });
     }
 
+    /// The effect on the left, its three knobs (each with its button under
+    /// it) on the right.
     fn single(&mut self, ui: &mut Ui, u: usize, slot_width: f32, out: &mut Vec<Command>) {
-        ui.vertical(|ui| {
+        ui.horizontal_top(|ui| {
             let current = self.units[u].kinds[0];
             if let Some(kind) =
                 self.effect_combo(ui, (u, SINGLE_SELECTOR), current, slot_width - 8.0)
@@ -935,7 +1051,7 @@ impl FxView {
                 }
             }
             Action::FxMode { unit } if unit < FX_UNITS => {
-                if let Some(mode) = mode_after(self.units[unit].mode, trigger) {
+                if let Some(mode) = mode_after(self.units[unit].mode, trigger, self.drum_machine) {
                     self.set_mode(unit, mode, out);
                 }
             }
@@ -945,15 +1061,54 @@ impl FxView {
     }
 }
 
-fn mode_after(current: FxMode, trigger: Trigger) -> Option<FxMode> {
-    const MODES: [FxMode; 3] = [FxMode::Group, FxMode::Single, FxMode::DrumMachine];
+/// The units a side shows out of `units`: with 4, units 1 and 3 on the
+/// left, 2 and 4 on the right; otherwise its own one, if there is one.
+fn side_unit_list(side: usize, units: usize) -> Vec<usize> {
+    if units >= 4 {
+        vec![side, side + 2]
+    } else if side < units {
+        vec![side]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The lines between row `row`'s units side by side: their rooms start at
+/// `left`, `line` is their span.
+fn row_dividers(
+    ui: &Ui,
+    (left, line): (f32, egui::Rect),
+    spots: &[placement::Spot],
+    row: usize,
+    gap: f32,
+) {
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    for spot in spots.iter().filter(|s| s.row == row).skip(1) {
+        let x = left + spot.room_left - placement::between(gap) / 2.0;
+        ui.painter().vline(x, line.y_range(), stroke);
+    }
+}
+
+/// A full unit's normal width: every effect slot at [`SLOT_MAX`], items
+/// `gap` apart.
+fn unit_width(gap: f32) -> f32 {
+    let items = UNIT_HEADER
+        + crate::toolkit::knob::width(crate::toolkit::knob::DIAMETER)
+        + widgets::DIVIDER_WIDTH
+        + FX_SLOTS as f32 * SLOT_MAX;
+    items + (FX_SLOTS + 2) as f32 * gap
+}
+
+fn mode_after(current: FxMode, trigger: Trigger, drum_machine: bool) -> Option<FxMode> {
+    let modes = modes(drum_machine);
     let steps = match trigger {
         Trigger::Delta(steps) => steps.round() as i32,
         Trigger::Press => 1,
         _ => return None,
     };
-    let at = MODES.iter().position(|&m| m == current).unwrap_or(0) as i32;
-    (steps != 0).then(|| MODES[(at + steps).rem_euclid(3) as usize])
+    let at = modes.iter().position(|&m| m == current).unwrap_or(0) as i32;
+    let count = modes.len() as i32;
+    (steps != 0).then(|| modes[(at + steps).rem_euclid(count) as usize])
 }
 
 /// Tooltip for an effect parameter: what its short label does, or the label
@@ -992,6 +1147,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn four_units_put_one_and_three_left_two_and_four_right() {
+        assert_eq!(side_unit_list(0, 4), [0, 2]);
+        assert_eq!(side_unit_list(1, 4), [1, 3]);
+        assert_eq!(side_unit_list(0, 2), [0]);
+        assert_eq!(side_unit_list(1, 2), [1]);
+        assert_eq!(side_unit_list(1, 1), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_full_unit_is_as_wide_as_its_parts() {
+        // Header 72, knob 40, divider 9, three slots of 130, five gaps.
+        assert!((unit_width(6.0) - 541.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn param_hint_explains_filters_and_size_and_keeps_other_labels() {
         assert!(param_hint("HP").starts_with("High-pass"));
         assert!(param_hint("LP").starts_with("Low-pass"));
@@ -1002,18 +1172,30 @@ mod tests {
     #[test]
     fn the_unit_mode_selector_wraps_round() {
         assert_eq!(
-            mode_after(FxMode::Group, Trigger::Press),
+            mode_after(FxMode::Group, Trigger::Press, true),
             Some(FxMode::Single)
         );
         assert_eq!(
-            mode_after(FxMode::DrumMachine, Trigger::Delta(1.0)),
+            mode_after(FxMode::DrumMachine, Trigger::Delta(1.0), true),
             Some(FxMode::Group)
         );
         assert_eq!(
-            mode_after(FxMode::Group, Trigger::Delta(-1.0)),
+            mode_after(FxMode::Group, Trigger::Delta(-1.0), true),
             Some(FxMode::DrumMachine)
         );
-        assert_eq!(mode_after(FxMode::Single, Trigger::Release), None);
+        assert_eq!(mode_after(FxMode::Single, Trigger::Release, true), None);
+    }
+
+    #[test]
+    fn without_the_drum_machine_the_mode_cycles_between_two() {
+        assert_eq!(
+            mode_after(FxMode::Single, Trigger::Press, false),
+            Some(FxMode::Group)
+        );
+        assert_eq!(
+            mode_after(FxMode::Group, Trigger::Delta(-1.0), false),
+            Some(FxMode::Single)
+        );
     }
 
     fn fx(out: &[Command]) -> Vec<String> {

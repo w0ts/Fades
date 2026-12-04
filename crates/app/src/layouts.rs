@@ -1,7 +1,7 @@
-use backspn_engine::{DECKS, EffectKind, FX_SLOTS, FX_UNITS, FxMode, FxRouting};
+use fades_engine::{DECKS, EffectKind, FX_SLOTS, FX_UNITS, FxMode, FxRouting};
 use serde::{Deserialize, Serialize};
 
-use crate::deck_view::DeckSize;
+use crate::deck_view::{DeckParts, DeckSize};
 use crate::prefs::Settings;
 use crate::status::DeckType;
 use crate::waveform::{WaveMode, WavePalette};
@@ -12,11 +12,11 @@ use crate::waveform::{WaveMode, WavePalette};
 pub struct ScreenLayout {
     pub deck_count: usize,
     pub deck_sizes: [DeckSize; DECKS],
+    pub deck_parts: [DeckParts; DECKS],
     pub show_fx: bool,
     pub fx_units: usize,
     pub global_left_loop_recorder: bool,
     pub show_crossfader: bool,
-    pub show_browser: bool,
     pub show_favorites: bool,
     pub show_preview_player: bool,
     pub fx_modes: [FxMode; FX_UNITS],
@@ -38,11 +38,11 @@ impl ScreenLayout {
         Self {
             deck_count: s.deck_count,
             deck_sizes: s.deck_sizes,
+            deck_parts: s.deck_parts,
             show_fx: s.show_fx,
             fx_units: s.fx_units,
             global_left_loop_recorder: s.global_left_loop_recorder,
             show_crossfader: s.show_crossfader,
-            show_browser: s.show_browser,
             show_favorites: s.show_favorites,
             show_preview_player: s.show_preview_player,
             fx_modes: s.fx_panel_mode,
@@ -57,11 +57,11 @@ impl ScreenLayout {
     pub fn apply_to(&self, s: &mut Settings) {
         s.deck_count = self.deck_count;
         s.deck_sizes = self.deck_sizes;
+        s.deck_parts = self.deck_parts;
         s.show_fx = self.show_fx;
         s.fx_units = self.fx_units;
         s.global_left_loop_recorder = self.global_left_loop_recorder;
         s.show_crossfader = self.show_crossfader;
-        s.show_browser = self.show_browser;
         s.show_favorites = self.show_favorites;
         s.show_preview_player = self.show_preview_player;
         s.fx_panel_mode = self.fx_modes;
@@ -106,7 +106,7 @@ pub struct SavedLayout {
 pub fn deck_summary(saved: &SavedLayout, label: impl Fn(&str) -> &str) -> String {
     (0..saved.layout.deck_count.min(DECKS))
         .map(|d| {
-            let letter = backspn_control::deck_letter(d);
+            let letter = fades_control::deck_letter(d);
             format!("{letter} {}", label(saved.setup.deck_types[d].label()))
         })
         .collect::<Vec<_>>()
@@ -198,7 +198,6 @@ mod tests {
     fn four_decks() -> ScreenLayout {
         ScreenLayout {
             deck_count: 4,
-            show_browser: false,
             ..ScreenLayout::default()
         }
     }

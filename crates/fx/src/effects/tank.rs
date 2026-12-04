@@ -1,4 +1,4 @@
-use backspn_dsp::DelayLine;
+use fades_dsp::DelayLine;
 
 const MAX_S: f64 = 0.2;
 const DIFFUSION: f32 = 0.5;

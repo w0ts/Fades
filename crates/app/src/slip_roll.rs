@@ -1,4 +1,4 @@
-use backspn_engine::DeckCommand;
+use fades_engine::DeckCommand;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SlipRoll {

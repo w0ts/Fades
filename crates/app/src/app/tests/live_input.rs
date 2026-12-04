@@ -1,0 +1,180 @@
+//! A live input deck shows its input: the trim knob, the level meter, the
+//! spectrum and the scope; the knob reaches the engine's trim.
+
+use eframe::egui;
+use fades_engine::input::InputFeed;
+
+use super::Harness;
+use super::layout::themed;
+use crate::live_input::{Drawn, Show};
+
+/// Frames the harness renders per frame (`Harness::frame`).
+const FRAMES: usize = 512;
+
+/// Deck A live on input 1/2 of a two-channel input that plays a tone.
+fn live_a(name: &str) -> (Harness, rtrb::Producer<f32>) {
+    let mut h = themed(name);
+    let (producer, consumer) = rtrb::RingBuffer::<f32>::new(FRAMES * 2 * 16);
+    h.renderer
+        .set_input(Some(InputFeed::new(consumer, 2, 4096)));
+    h.app.settings.input_routing.decks[0] = Some((0, 1));
+    let state = h.app.engine_state();
+    h.app.set_live(0, true, &state);
+    (h, producer)
+}
+
+/// One frame with a block of the tone (amplitude 0.25) at the input.
+fn frame(h: &mut Harness, input: &mut rtrb::Producer<f32>, at: &mut usize) {
+    for _ in 0..FRAMES {
+        let x = (*at as f32 * 2.0 * std::f32::consts::PI * 440.0 / 44_100.0).sin() * 0.25;
+        *at += 1;
+        let _ = input.push(x);
+        let _ = input.push(x);
+    }
+    h.frame();
+}
+
+fn drawn(h: &Harness) -> Drawn {
+    h.app.decks[0]
+        .live_view
+        .as_ref()
+        .and_then(|v| v.drawn)
+        .expect("deck A draws its live input")
+}
+
+fn peak(h: &Harness) -> f32 {
+    let view = h.app.decks[0].live_view.as_ref().expect("a live view");
+    view.shown().peak[0]
+}
+
+#[test]
+fn a_live_input_deck_shows_its_meter_knob_spectrum_and_scope() {
+    let (mut h, mut input) = live_a("live-view");
+    let mut at = 0;
+    for _ in 0..12 {
+        frame(&mut h, &mut input, &mut at);
+    }
+    let parts = drawn(&h);
+    let wave = h.app.decks[0].bands.clone();
+    assert!(
+        parts.knob.width() > 20.0 && parts.meter.height() > 30.0,
+        "{parts:?}"
+    );
+    let spectrum = parts.spectrum.expect("the spectrum shows");
+    let scope = parts.scope.expect("the scope shows beside it");
+    assert!(
+        spectrum.width() > 100.0 && scope.width() > 50.0,
+        "{parts:?}"
+    );
+    assert!(
+        wave.iter()
+            .any(|band| band.contains_rect(spectrum.shrink(0.5))),
+        "in the deck, where its waveform would be"
+    );
+    assert!(
+        (peak(&h) - 0.25).abs() < 0.02,
+        "the meter reads the input: {}",
+        peak(&h)
+    );
+    let view = h.app.decks[0].live_view.as_ref().unwrap();
+    let band = (0..crate::live_input::analyser::BANDS)
+        .max_by(|&a, &b| view.spectrum().bars[a].total_cmp(&view.spectrum().bars[b]))
+        .unwrap();
+    let low = crate::live_input::analyser::band_edge_hz(band);
+    let high = crate::live_input::analyser::band_edge_hz(band + 1);
+    assert!(low < 470.0 && high > 410.0, "440 Hz in {low}–{high} Hz");
+
+    // The switches: the scope off leaves the spectrum the whole width,
+    // and the choice is kept in the settings.
+    let switch = egui::pos2(scope.right() - 6.0, scope.top() + 8.0);
+    click(&mut h, switch);
+    frame(&mut h, &mut input, &mut at);
+    assert_eq!(h.app.settings.live_input.decks[0].show, Show::Spectrum);
+    assert!(drawn(&h).scope.is_none());
+}
+
+#[test]
+fn turning_the_trim_knob_reaches_the_engine_and_the_settings() {
+    let (mut h, mut input) = live_a("live-trim");
+    let mut at = 0;
+    for _ in 0..8 {
+        frame(&mut h, &mut input, &mut at);
+    }
+    assert!((peak(&h) - 0.25).abs() < 0.02, "{}", peak(&h));
+    let knob = drawn(&h).knob.center();
+    drag_up(&mut h, knob, 60.0);
+    let trim = h.app.settings.live_input.decks[0].trim_db;
+    assert!(trim > 3.0, "the knob turned up: {trim} dB");
+    for _ in 0..8 {
+        frame(&mut h, &mut input, &mut at);
+    }
+    let expected = 0.25 * crate::live_input::analyser::gain_of_db(trim);
+    let louder = peak(&h);
+    assert!(
+        (louder - expected).abs() < 0.03,
+        "the engine trims the input: {louder}, {expected} expected"
+    );
+}
+
+fn pointer(h: &mut Harness, events: Vec<egui::Event>) {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, h.screen)),
+        events,
+        ..egui::RawInput::default()
+    };
+    let app = &mut h.app;
+    let mut output = h.ctx.run_ui(input, |ui| app.frame(ui));
+    output.textures_delta.clear();
+}
+
+fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn click(h: &mut Harness, pos: egui::Pos2) {
+    pointer(h, vec![egui::Event::PointerMoved(pos)]);
+    pointer(h, vec![button(pos, true)]);
+    pointer(h, vec![button(pos, false)]);
+}
+
+fn drag_up(h: &mut Harness, from: egui::Pos2, by: f32) {
+    pointer(h, vec![egui::Event::PointerMoved(from)]);
+    pointer(h, vec![button(from, true)]);
+    for step in 1..=10 {
+        let at = from - egui::vec2(0.0, by * step as f32 / 10.0);
+        pointer(h, vec![egui::Event::PointerMoved(at)]);
+    }
+    let to = from - egui::vec2(0.0, by);
+    pointer(h, vec![button(to, false)]);
+    // The view's change reaches the settings the frame after.
+    pointer(h, vec![]);
+}
+
+#[test]
+fn a_live_c_shows_its_input_in_the_place_it_leaves() {
+    let mut h = themed("live-folded");
+    h.app.settings.deck_count = 4;
+    let state = h.app.engine_state();
+    h.app.set_live(2, true, &state);
+    h.frame();
+    h.frame();
+    let place = h.app.drawn_rows[1]
+        .folded
+        .iter()
+        .find(|&&(d, _)| d == 2)
+        .map(|&(_, rect)| rect)
+        .expect("C leaves a place");
+    let parts = h.app.decks[2]
+        .live_view
+        .as_ref()
+        .and_then(|v| v.drawn)
+        .expect("C draws its live input there");
+    let spectrum = parts.spectrum.expect("with its spectrum");
+    assert!(place.contains_rect(spectrum) && place.contains_rect(parts.knob));
+    assert!(spectrum.height() > 100.0, "{spectrum:?} in {place:?}");
+}

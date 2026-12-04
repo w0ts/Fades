@@ -13,7 +13,8 @@ pub enum Kind {
     Error,
 }
 
-pub const DEFAULT_SECONDS: [f32; 3] = [5.0, 6.0, 8.0];
+/// How long each kind of notice stays: info, warning, error.
+const SECONDS: [f32; 3] = [5.0, 6.0, 8.0];
 
 #[derive(Debug, Clone, PartialEq)]
 struct Toast {
@@ -23,11 +24,10 @@ struct Toast {
     born: Instant,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Toasts {
     items: Vec<Toast>,
     next: u64,
-    seconds: [f32; 3],
 }
 
 const MAX: usize = 4;
@@ -48,44 +48,26 @@ impl Toasts {
     }
 
     fn expire(&mut self, now: Instant) {
-        let seconds = self.seconds;
         self.items
-            .retain(|t| now.duration_since(t.born) < lifespan(seconds, t.kind));
+            .retain(|t| now.duration_since(t.born) < lifespan(t.kind));
     }
 
     fn next_expiry(&self, now: Instant) -> Option<Duration> {
         self.items
             .iter()
-            .map(|t| (t.born + lifespan(self.seconds, t.kind)).saturating_duration_since(now))
+            .map(|t| (t.born + lifespan(t.kind)).saturating_duration_since(now))
             .min()
     }
 }
 
-impl Default for Toasts {
-    fn default() -> Self {
-        Self {
-            items: Vec::new(),
-            next: 0,
-            seconds: DEFAULT_SECONDS,
-        }
-    }
-}
-
-fn lifespan(seconds: [f32; 3], kind: Kind) -> Duration {
-    Duration::from_secs_f32(seconds[kind as usize].max(0.0))
+fn lifespan(kind: Kind) -> Duration {
+    Duration::from_secs_f32(SECONDS[kind as usize])
 }
 
 static TOASTS: Mutex<Toasts> = Mutex::new(Toasts {
     items: Vec::new(),
     next: 0,
-    seconds: DEFAULT_SECONDS,
 });
-
-pub fn set_seconds(seconds: [f32; 3]) {
-    if let Ok(mut toasts) = TOASTS.lock() {
-        toasts.seconds = seconds;
-    }
-}
 
 fn post(kind: Kind, text: String) {
     if let Ok(mut toasts) = TOASTS.lock() {
@@ -141,7 +123,7 @@ pub fn show(ctx: &egui::Context, bottom: f32) {
     let mut closed = None;
     let mut sliding = false;
     for toast in toasts.items.iter().rev() {
-        let id = egui::Id::unique("backspn-toast").with(toast.id);
+        let id = egui::Id::unique("fades-toast").with(toast.id);
         let height = ctx.memory(|m| m.area_rect(id)).map_or(52.0, |r| r.height());
         let top = ctx.animate_value_with_time(id.with("top"), floor - height, MOVE_S);
         floor -= height + GAP;
@@ -226,19 +208,16 @@ mod tests {
     }
 
     #[test]
-    fn each_kind_stays_as_long_as_the_settings_say() {
+    fn each_kind_stays_its_own_time() {
         let t0 = Instant::now();
-        let mut toasts = Toasts {
-            seconds: [1.0, 2.0, 3.0],
-            ..Toasts::default()
-        };
+        let mut toasts = Toasts::default();
         toasts.push(Kind::Info, "i".into(), t0);
         toasts.push(Kind::Warning, "w".into(), t0);
         toasts.push(Kind::Error, "e".into(), t0);
-        toasts.expire(t0 + Duration::from_millis(1500));
+        toasts.expire(t0 + Duration::from_millis(5500));
         let kinds: Vec<Kind> = toasts.items.iter().map(|t| t.kind).collect();
         assert_eq!(kinds, [Kind::Warning, Kind::Error]);
-        toasts.expire(t0 + Duration::from_millis(2500));
+        toasts.expire(t0 + Duration::from_millis(6500));
         assert_eq!(toasts.items.len(), 1);
     }
 

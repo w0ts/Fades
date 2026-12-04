@@ -384,8 +384,12 @@ fn same_rows(a: &[Mapping], b: &[Mapping]) -> bool {
             .all(|d| a.iter().any(|m| m.input == d.input && m.action == d.action))
 }
 
-pub const EXTENSION: &str = "bsmap";
-const FORMAT: &str = "backspn-mapping";
+pub const EXTENSION: &str = "fmap";
+/// The extension of mapping files written under the app's earlier name.
+pub const EARLIER_EXTENSION: &str = "bsmap";
+const FORMAT: &str = "fades-mapping";
+/// The format name in mapping files written under the app's earlier name.
+const EARLIER_FORMAT: &str = "backspn-mapping";
 const VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,7 +445,7 @@ pub fn file_name(name: &str) -> String {
 
 pub fn parse(text: &str) -> Result<TableFile, String> {
     let raw: Raw = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    if raw.format != FORMAT {
+    if raw.format != FORMAT && raw.format != EARLIER_FORMAT {
         return Err("not a mapping file".to_owned());
     }
     if raw.version > VERSION {
@@ -477,12 +481,12 @@ pub enum Mismatch {
     For(For),
 }
 
-pub fn from_tsi(device: &backspn_formats::tsi::Device) -> TableFile {
+pub fn from_tsi(device: &fades_formats::tsi::Device) -> TableFile {
     let kind = device.name.to_ascii_lowercase();
     let target = if kind.contains("keyboard") {
         For::Keyboard
-    } else if kind.contains("s4 mk3") {
-        For::Native(crate::s4mk3::NAME.to_owned())
+    } else if let Some(model) = crate::tsi_import::native(device) {
+        For::Native(model.to_owned())
     } else {
         For::Midi
     };
@@ -795,8 +799,8 @@ mod tests {
             mappings: defaults.clone(),
             ..MappingSet::default()
         };
-        to.sync_native_table("S4", &defaults, &owns);
         to.sync_tables(&[]);
+        to.sync_native_table("S4", &defaults, &owns);
         let mine = to.active_table(&s4).unwrap();
         assert!(to.tables[mine].untouched);
         let keyboard = to.owner_of(0).unwrap();
@@ -921,7 +925,7 @@ mod tests {
 
     #[test]
     fn a_tsi_device_gives_a_table_for_its_kind() {
-        let mut d = backspn_formats::tsi::Device {
+        let mut d = fades_formats::tsi::Device {
             name: "Generic MIDI".into(),
             comment: "Knobs".into(),
             ..Default::default()
@@ -953,9 +957,9 @@ mod tests {
 
     #[test]
     fn the_file_name_is_the_table_name() {
-        assert_eq!(file_name("Xavi's S4"), "Xavi's S4.bsmap");
-        assert_eq!(file_name("A/B: C?"), "A-B- C-.bsmap");
-        assert_eq!(file_name(" .. "), "mapping.bsmap");
+        assert_eq!(file_name("Xavi's S4"), "Xavi's S4.fmap");
+        assert_eq!(file_name("A/B: C?"), "A-B- C-.fmap");
+        assert_eq!(file_name(" .. "), "mapping.fmap");
     }
 
     #[test]
@@ -963,7 +967,7 @@ mod tests {
         assert!(parse("{}").is_err());
         assert!(parse(r#"{"format":"x","version":1,"for":"Midi","name":"a"}"#).is_err());
         assert!(
-            parse(r#"{"format":"backspn-mapping","version":9,"for":"Midi","name":"a"}"#).is_err()
+            parse(r#"{"format":"fades-mapping","version":9,"for":"Midi","name":"a"}"#).is_err()
         );
         let set = set();
         let t = set.active_table(&owner(&set, 2)).unwrap();
@@ -971,14 +975,24 @@ mod tests {
         let file = parse(&text.replacen("\"Cue\"", "\"SomethingNew\"", 1)).unwrap();
         assert_eq!(file.skipped, 1);
     }
+
+    #[test]
+    fn mapping_files_of_the_earlier_name_are_read() {
+        let set = set();
+        let t = set.active_table(&owner(&set, 2)).unwrap();
+        let text = set.export_table(t, &no_native).unwrap();
+        assert!(text.contains(FORMAT));
+        let earlier = text.replacen(FORMAT, EARLIER_FORMAT, 1);
+        assert_eq!(parse(&earlier).unwrap(), parse(&text).unwrap());
+    }
 }
 
 #[cfg(test)]
 mod real_data {
     #[test]
-    #[ignore = "reads BACKSPN_MAPPINGS_COPY"]
+    #[ignore = "reads FADES_MAPPINGS_COPY"]
     fn the_users_file_gets_tables() {
-        let path = std::env::var("BACKSPN_MAPPINGS_COPY").unwrap();
+        let path = fades_formats::env::var("FADES_MAPPINGS_COPY").unwrap();
         let (mut set, skipped) = crate::MappingSet::load(std::path::Path::new(&path)).unwrap();
         let rows = set.mappings.len();
         let names: Vec<String> = crate::profile::all()

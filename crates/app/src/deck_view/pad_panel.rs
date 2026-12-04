@@ -1,9 +1,10 @@
-use backspn_control::pad_modes::PADS;
-use backspn_engine::DeckState;
 use eframe::egui::{Ui, vec2};
+use fades_control::pad_modes::PADS;
+use fades_engine::DeckState;
 
 use crate::i18n::tr;
 use crate::theme;
+use crate::toolkit::{self, palette};
 use crate::widgets;
 
 use super::DeckView;
@@ -24,7 +25,7 @@ pub struct PadModeView {
 pub struct PadLabel {
     pub text: String,
     pub lit: bool,
-    /// The hot cue the pad plays, shown in its colour.
+    /// The hot cue the pad plays, shown with its name in its type's colour.
     pub hotcue: Option<usize>,
 }
 
@@ -35,7 +36,9 @@ impl DeckView {
         };
         let t = theme::get(ui.ctx());
         let mut picked = None;
-        ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        // One row of modes, as the deck's height counts it.
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
             for (i, name) in view.names.iter().enumerate() {
                 let colour = if i == view.mode { t.accent } else { t.text_dim };
@@ -58,20 +61,38 @@ impl DeckView {
         let Some(view) = &self.pad_modes else {
             return;
         };
+        let mut menu = None;
         ui.horizontal(|ui| {
             let gap = ui.spacing().item_spacing.x;
-            let width = ((ui.available_width() - gap * 7.0) / 8.0).max(24.0);
+            let room = ui.available_width() - gap * 7.0;
+            let width = (room / 8.0).max(24.0);
             for pad in &view.pads {
                 let cue = pad
                     .hotcue
-                    .and_then(|slot| state.hotcues.get(slot).copied().flatten());
-                let fill = match cue {
-                    Some(h) => Some(t.hotcue(h.kind)),
-                    None => pad.lit.then_some(t.accent),
+                    .and_then(|slot| Some((slot, state.hotcues.get(slot).copied().flatten()?)));
+                let listed = cue.and_then(|(slot, _)| self.cues()?.on_slot(slot));
+                let (text, fill) = match cue {
+                    Some((slot, h)) => {
+                        let name = listed.map_or("", |(_, c)| c.name.as_str());
+                        let text = super::bottom::pad_text(ui, Some((name, h.kind)), slot, width);
+                        (text, Some(theme::cue_type(h.kind)))
+                    }
+                    None => (pad.text.clone(), pad.lit.then_some(palette().lit)),
                 };
-                widgets::pad(ui, &pad.text, fill, vec2(width, 22.0))
+                let button = toolkit::Button::new(&text)
+                    .lit(fill.is_some())
+                    .color(fill.unwrap_or(palette().control))
+                    .size(vec2(width, 22.0));
+                let response = ui
+                    .add(button)
                     .on_hover_text(tr("What this pad does on the controller in this mode"));
+                if response.secondary_clicked() {
+                    menu = listed.map(|(id, _)| id);
+                }
             }
         });
+        if let Some(id) = menu {
+            self.open_cue_menu(ui.ctx(), id);
+        }
     }
 }

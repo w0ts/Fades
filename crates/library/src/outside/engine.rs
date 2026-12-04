@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use backspn_formats::nml::MusicalKey;
+use fades_formats::nml::MusicalKey;
 use rusqlite::{Connection, OpenFlags, types::Value};
 
 use crate::CuePoint;
@@ -29,6 +29,12 @@ pub fn find() -> Vec<PathBuf> {
     out
 }
 
+/// The library on the drive mounted at `drive`, if it holds one.
+pub fn on_drive(drive: &Path) -> Option<PathBuf> {
+    let root = drive.join(FOLDER);
+    root.join(DATABASE).is_file().then_some(root)
+}
+
 pub fn read(root: &Path) -> crate::Result<ExternalLibrary> {
     let conn = Connection::open_with_flags(
         root.join(DATABASE),
@@ -47,13 +53,13 @@ fn read_db(conn: &Connection, root: &Path) -> crate::Result<ExternalLibrary> {
     Ok(ExternalLibrary { tracks, playlists })
 }
 
-fn has_table(conn: &Connection, name: &str) -> crate::Result<bool> {
+pub(super) fn has_table(conn: &Connection, name: &str) -> crate::Result<bool> {
     Ok(conn
         .prepare("SELECT 1 FROM sqlite_master WHERE name = ?1 AND type IN ('table', 'view')")?
         .exists([name])?)
 }
 
-fn int(v: &Value) -> Option<i64> {
+pub(super) fn int(v: &Value) -> Option<i64> {
     match v {
         Value::Integer(i) => Some(*i),
         #[allow(clippy::cast_possible_truncation)]
@@ -63,7 +69,7 @@ fn int(v: &Value) -> Option<i64> {
     }
 }
 
-fn real(v: &Value) -> Option<f64> {
+pub(super) fn real(v: &Value) -> Option<f64> {
     match v {
         #[allow(clippy::cast_precision_loss)]
         Value::Integer(i) => Some(*i as f64),
@@ -73,7 +79,7 @@ fn real(v: &Value) -> Option<f64> {
     }
 }
 
-fn text(v: &Value) -> String {
+pub(super) fn text(v: &Value) -> String {
     match v {
         Value::Text(t) => t.clone(),
         _ => String::new(),
@@ -124,7 +130,7 @@ fn read_tracks(conn: &Connection, root: &Path) -> crate::Result<(Vec<i64>, Vec<E
             label: text(&v[7]),
             producer: text(&v[8]),
             remixer: text(&v[9]),
-            key_text: key.map(MusicalKey::open_key).unwrap_or_default(),
+            key_text: key.map_or_default(MusicalKey::open_key),
             musical_key: key.map(MusicalKey::value),
             bpm,
             duration_s: real(&v[12]).filter(|l| *l > 0.0),
@@ -172,11 +178,10 @@ fn rating(engine: i64) -> i64 {
     (engine.clamp(0, 100) * 255 + 50) / 100
 }
 
-fn date(secs: Option<i64>) -> String {
+pub(super) fn date(secs: Option<i64>) -> String {
     secs.and_then(|s| u64::try_from(s).ok())
         .filter(|s| *s > 0)
-        .map(|s| crate::clock::LocalTime::from_unix(s).date_text())
-        .unwrap_or_default()
+        .map_or_default(|s| crate::clock::LocalTime::from_unix(s).date_text())
 }
 
 fn read_performance(
@@ -201,7 +206,9 @@ fn read_performance(
             .as_ref()
             .map(|b| b.sample_rate)
             .filter(|r| *r > 0.0)
-            .or_else(|| uncompress(blob(&v[1])).and_then(|d| track_data_rate(&d)));
+            .or_else(|| uncompress(blob(&v[1])).and_then(|d| track_data_rate(&d)))
+            .filter(|r| *r > 0.0)
+            .or_else(|| file_rate(Path::new(&tracks[t].path)));
         let Some(rate) = rate.filter(|r| *r > 0.0) else {
             continue;
         };
@@ -266,6 +273,21 @@ impl Cursor<'_> {
 
 fn track_data_rate(data: &[u8]) -> Option<f64> {
     Cursor(data).f64_be()
+}
+
+/// The sample rate the audio file at `path` has, for a track whose
+/// performance data does not say it (a library written without beat or
+/// track data still has its cues, in samples). Reads the file's header.
+fn file_rate(path: &Path) -> Option<f64> {
+    use lofty::file::AudioFile;
+    let file = lofty::probe::Probe::open(path)
+        .ok()?
+        .options(lofty::config::ParseOptions::new().read_tags(false))
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    file.properties().sample_rate().map(f64::from)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -422,8 +444,9 @@ pub fn cues(rate: f64, quick: Option<&QuickCues>, loops: &[Loop]) -> Vec<CuePoin
                 ));
             }
         }
+        // The main cue is where the track loads: a memory load point.
         if q.main_cue > 0.0 {
-            out.push(cue(CuePoint::CUE, "", q.main_cue / rate, 0.0, None, None));
+            out.push(cue(CuePoint::LOAD, "", q.main_cue / rate, 0.0, None, None));
         }
     }
     for l in loops
@@ -812,7 +835,8 @@ mod tests {
         );
         assert_eq!(
             (c[2].hotcue, c[2].start_s, c[2].kind),
-            (None, 0.5, CuePoint::CUE)
+            (None, 0.5, CuePoint::LOAD),
+            "the main cue is a memory load point"
         );
         assert_eq!(
             (c[3].kind, c[3].start_s, c[3].len_s),
@@ -894,7 +918,7 @@ mod tests {
     #[test]
     fn reads_a_library_read_only() {
         let dir = std::env::temp_dir()
-            .join(format!("backspn-engine-{}", std::process::id()))
+            .join(format!("fades-engine-{}", std::process::id()))
             .join(FOLDER);
         let _ = std::fs::remove_dir_all(&dir);
         sample_db(&dir);
@@ -946,5 +970,52 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A silent WAV header and one frame, at `rate`.
+    fn wav(path: &Path, rate: u32) {
+        let mut wav = b"RIFF".to_vec();
+        wav.extend(40u32.to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(rate.to_le_bytes());
+        wav.extend((rate * 2).to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(4u32.to_le_bytes());
+        wav.extend([0; 4]);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, wav).unwrap();
+    }
+
+    #[test]
+    fn cues_without_beat_or_track_data_take_the_files_rate() {
+        let dir = std::env::temp_dir()
+            .join(format!("fades-engine-rate-{}", std::process::id()))
+            .join(FOLDER);
+        let _ = std::fs::remove_dir_all(&dir);
+        sample_db(&dir);
+        let conn = Connection::open(dir.join(DATABASE)).unwrap();
+        conn.execute(
+            "INSERT INTO PerformanceData (trackId, quickCues) VALUES (2, ?1), (4, ?1)",
+            [compress(&quick_blob(
+                &[("Drop", 96_000.0, [255, 0, 0, 0])],
+                -1.0,
+            ))],
+        )
+        .unwrap();
+        drop(conn);
+        wav(&dir.parent().unwrap().join("Music/d.mp3"), 48_000);
+        let lib = read(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        let d = &lib.tracks[2];
+        assert_eq!(d.title, "D");
+        assert_eq!(d.cues.len(), 1);
+        assert_eq!((d.cues[0].name.as_str(), d.cues[0].start_s), ("Drop", 2.0));
+        assert_eq!(d.grid, None);
+        assert!(lib.tracks[1].cues.is_empty(), "no file, no rate: no cues");
     }
 }

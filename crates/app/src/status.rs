@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
-use backspn_control::{MoveMode, MoveSize};
-use backspn_engine::{
+use fades_control::{MoveMode, MoveSize};
+use fades_engine::{
     Command, DECKS, DEFAULT_CLOCK_BPM, DeckCommand, EngineState, FX_UNITS, SyncCommand,
 };
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,8 @@ pub struct DeckStatus {
     #[serde(alias = "flavor")]
     pub deck_kind: DeckKind,
     pub live: bool,
+    /// SYNC on: it comes back on at the next start.
+    pub synced: bool,
 }
 
 impl Default for DeckStatus {
@@ -42,6 +44,7 @@ impl Default for DeckStatus {
             slip: false,
             deck_kind: DeckKind::default(),
             live: false,
+            synced: false,
         }
     }
 }
@@ -83,6 +86,8 @@ pub struct Status {
     pub clock_bpm: f64,
     pub clock_external: bool,
     pub fx: Option<[UnitStatus; FX_UNITS]>,
+    /// Link on: it comes back on at the next start.
+    pub link: bool,
 }
 
 impl Default for Status {
@@ -93,6 +98,7 @@ impl Default for Status {
             clock_bpm: DEFAULT_CLOCK_BPM,
             clock_external: false,
             fx: None,
+            link: false,
         }
     }
 }
@@ -112,6 +118,7 @@ impl App {
                 Command::Deck(d, DeckCommand::SetKeyAdjust(deck.key_adjust)),
                 Command::Deck(d, DeckCommand::SetTempo(deck.tempo)),
                 Command::Deck(d, DeckCommand::SetSlip(deck.slip)),
+                Command::Sync(SyncCommand::SetSync(d, deck.synced)),
             ]);
             self.set_deck_kind(d, deck.deck_kind);
             if deck.live {
@@ -124,6 +131,9 @@ impl App {
             Command::Sync(SyncCommand::SetClockBpm(status.clock_bpm)),
             Command::Sync(SyncCommand::SetExternal(status.clock_external)),
         ]);
+        if status.link {
+            self.set_link(true);
+        }
         if let Some(fx) = &status.fx {
             let mut out = Vec::new();
             self.fx.restore(fx, &mut out);
@@ -144,11 +154,13 @@ impl App {
                 slip: state.decks[d].slip,
                 deck_kind: self.deck_kind(d),
                 live: self.decks[d].live,
+                synced: state.sync.synced[d],
             }),
             mixer: self.mixer.status(),
             clock_bpm: state.sync.clock_bpm,
             clock_external: state.sync.external,
             fx: Some(self.fx.status()),
+            link: self.link.enabled(),
         }
     }
 
@@ -171,6 +183,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_is_read_with_the_status_and_off_when_an_earlier_version_saved_it() {
+        let earlier: Status = serde_json::from_str(r#"{"clock_bpm": 128.0}"#).unwrap();
+        assert!(!earlier.link);
+        assert!((earlier.clock_bpm - 128.0).abs() < 1e-9);
+        let on: Status = serde_json::from_str(r#"{"link": true}"#).unwrap();
+        assert!(on.link);
+        let saved = serde_json::to_string(&on).unwrap();
+        assert!(serde_json::from_str::<Status>(&saved).unwrap().link);
+    }
 
     #[test]
     fn live_input_wins_over_the_kind_and_the_kind_over_track() {

@@ -1,5 +1,5 @@
 [package]
-name = "backspn-analysis"
+name = "fades-analysis"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,11 +9,12 @@ publish.workspace = true
 [dependencies]
 ebur128 = "0.1.10"
 realfft = "3.5.0"
-backspn-decode = { path = "../decode" }
+rustfft = "6.4.1"
+fades-decode = { path = "../decode" }
+fades-formats = { path = "../formats" }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 rayon = "1.12.0"
-backspn-formats = { path = "../formats" }

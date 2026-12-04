@@ -1,5 +1,5 @@
-use backspn_decode::Track;
 use ebur128::{EbuR128, Mode};
+use fades_decode::Track;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Loudness {

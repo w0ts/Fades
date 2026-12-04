@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use backspn_analysis::{BpmRange, Profile, key, loudness, onset, signal, tempo};
+use fades_analysis::{BpmRange, Profile, key, loudness, onset, signal, tempo};
 
 fn main() {
     let path = std::env::args().nth(1).expect("usage: profile FILE");
@@ -9,7 +9,7 @@ fn main() {
         println!("{label:<12} {:>7.3} s", t.elapsed().as_secs_f64());
         t = Instant::now();
     };
-    let track = backspn_decode::decode_file(&path).expect("decodable file");
+    let track = fades_decode::decode_file(&path).expect("decodable file");
     lap("decode");
     let mono = signal::mono_at_analysis_rate(&track);
     lap("resample");

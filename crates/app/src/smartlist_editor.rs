@@ -1,6 +1,6 @@
-use backspn_formats::nml::MusicalKey;
-use backspn_library::smart::{self, Attribute, Kind, Op, Query, Term};
 use eframe::egui::{self, RichText, Ui};
+use fades_formats::nml::MusicalKey;
+use fades_library::smart::{self, Attribute, Kind, Op, Query, Term};
 
 use crate::i18n::tr;
 use crate::select::select;
@@ -90,6 +90,7 @@ impl Row {
                 n.trim_end_matches(')').to_owned()
             }
             Kind::Date => term.value.replace('-', "/"),
+            Kind::Tempo | Kind::Key if term.follows_master() => smart::MASTER.to_owned(),
             Kind::Key => MusicalKey::parse(&term.value)
                 .map_or_else(|| term.value.clone(), |k| k.value().to_string()),
             _ => term.value.clone(),
@@ -114,6 +115,7 @@ impl Row {
                 }
                 v.to_owned()
             }
+            Kind::Tempo | Kind::Key if smart::is_master(v) => smart::MASTER.to_owned(),
             Kind::Tempo | Kind::Number | Kind::Rating => {
                 v.parse::<f64>()
                     .map_err(|_| "Please enter a valid number!")?;
@@ -157,6 +159,9 @@ impl Row {
 }
 
 const INVALID_DATE: &str = "Please fill a valid date! The format should be YYYY/MM/DD.";
+
+/// The value choice that makes a BPM or key rule follow the tempo-master deck.
+const MASTER_DECK: &str = "the master deck";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -240,7 +245,7 @@ impl SmartlistEditor {
         } else {
             "New Smartlist"
         };
-        egui::Window::new(title)
+        egui::Window::new(tr(title))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -266,24 +271,24 @@ impl SmartlistEditor {
                 match &query {
                     Ok(q) => {
                         let n = preview(q);
-                        ui.label(RichText::new(format!("{n} matching tracks")).weak());
+                        ui.label(RichText::new(format!("{n} {}", tr("matching tracks"))).weak());
                     }
                     Err(e) => {
-                        ui.colored_label(theme::get(ui.ctx()).danger, e);
+                        ui.colored_label(theme::get(ui.ctx()).danger, tr(e));
                     }
                 }
                 if let Some(e) = &self.error {
-                    ui.colored_label(theme::get(ui.ctx()).danger, e);
+                    ui.colored_label(theme::get(ui.ctx()).danger, tr(e));
                 }
                 ui.horizontal(|ui| {
                     let ok = ui
-                        .add_enabled(query.is_ok(), egui::Button::new("OK"))
+                        .add_enabled(query.is_ok(), egui::Button::new(tr("OK")))
                         .clicked();
                     if ui.button(tr("Cancel")).clicked() {
                         *open = false;
                     }
                     if ok && let Ok(query) = query {
-                        if backspn_library::playlists::valid_name(&self.name) {
+                        if fades_library::playlists::valid_name(&self.name) {
                             outcome = Some(Outcome::Save {
                                 node: self.node,
                                 parent: self.parent,
@@ -392,15 +397,33 @@ fn value_ui(ui: &mut Ui, i: usize, row: &mut Row) {
                 .parse::<u8>()
                 .ok()
                 .and_then(MusicalKey::from_value);
-            let shown = key.map_or_else(String::new, |k| format!("{k} ({})", k.open_key()));
+            let shown = if smart::is_master(&row.value) {
+                tr(MASTER_DECK).to_owned()
+            } else {
+                key.map_or_else(String::new, |k| format!("{k} ({})", k.open_key()))
+            };
+            let master = (smart::MASTER.to_owned(), tr(MASTER_DECK).to_owned());
             select(("smart-key", i), shown).options(
                 ui,
                 &mut row.value,
-                (0..24u8).map(|v| {
+                std::iter::once(master).chain((0..24u8).map(|v| {
                     let k = MusicalKey::from_value(v).expect("in range");
                     (v.to_string(), format!("{k} ({})", k.open_key()))
-                }),
+                })),
             );
+        }
+        Kind::Tempo => {
+            let mut follow = smart::is_master(&row.value);
+            if !follow {
+                text(ui, &mut row.value, "");
+            }
+            if crate::widgets::check(ui, &mut follow, MASTER_DECK).changed() {
+                row.value = if follow {
+                    smart::MASTER.to_owned()
+                } else {
+                    String::new()
+                };
+            }
         }
         Kind::Date if row.choice().relative => {
             ui.add(egui::TextEdit::singleline(&mut row.value).desired_width(50.0));
@@ -416,7 +439,7 @@ fn value_ui(ui: &mut Ui, i: usize, row: &mut Row) {
             select(("smart-color", i), row.value.clone()).options(
                 ui,
                 &mut row.value,
-                backspn_library::smart::COLOR_NAMES
+                fades_library::smart::COLOR_NAMES
                     .iter()
                     .map(|name| ((*name).to_owned(), *name)),
             );
@@ -478,6 +501,22 @@ mod tests {
             ..Row::new(Attribute::ImportDate)
         }];
         assert_eq!(e.query().unwrap_err(), INVALID_DATE);
+    }
+
+    #[test]
+    fn master_deck_rows_round_trip() {
+        let text = "$BPM ~ MASTER & $KEY ~ MASTER";
+        let e = SmartlistEditor::edit(3, "Follow".into(), text);
+        assert_eq!(e.rows.len(), 2);
+        assert!(e.rows.iter().all(|r| r.value == smart::MASTER));
+        assert_eq!(e.rows[1].choice().label, "is matching");
+        assert_eq!(e.query().unwrap(), text);
+        let mut typed = SmartlistEditor::create(None, "x".into());
+        typed.rows = vec![Row {
+            value: " master ".into(),
+            ..Row::new(Attribute::Bpm)
+        }];
+        assert_eq!(typed.query().unwrap(), "$BPM ~ MASTER");
     }
 
     #[test]

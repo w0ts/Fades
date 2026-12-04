@@ -1,18 +1,26 @@
+pub mod automatic_cues;
 pub mod clock;
+pub mod date_lists;
+pub mod drives;
 pub mod energy;
 pub mod exchange;
 pub mod external;
+pub mod grid;
 mod history;
 pub mod library_file;
 pub mod maintenance;
+pub mod matching;
+pub mod measures;
 mod nml_io;
 pub mod outside;
 pub mod overview;
 pub mod paths;
 pub mod playlists;
+pub mod retag;
 pub mod sample_deck;
 pub mod scan;
 pub mod smart;
+mod sound;
 pub mod storage;
 pub mod suggest;
 pub mod tags;
@@ -20,11 +28,11 @@ pub mod tags;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use backspn_formats::transients;
-pub use backspn_formats::transients::Transient;
+use fades_formats::transients;
+pub use fades_formats::transients::Transient;
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub use history::{HistoryEntry, HistorySession};
+pub use history::{GuestPlay, HistoryEntry, HistorySession};
 pub use sample_deck::SampleSetRow;
 pub use smart::Query;
 
@@ -107,7 +115,7 @@ pub enum Error {
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
     #[error("NML error: {0}")]
-    Nml(#[from] backspn_formats::Error),
+    Nml(#[from] fades_formats::Error),
     #[error("cannot write {path}: {source}")]
     Io {
         path: std::path::PathBuf,
@@ -157,6 +165,8 @@ pub struct TrackRow {
     pub modified_time: Option<u32>,
     pub cover: Option<String>,
     pub sample_type: Option<i32>,
+    /// The stored tempo map (`grid::track_map` gives the one that plays).
+    pub grid_map: Option<fades_formats::tempo::TempoMap>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +188,10 @@ impl CuePoint {
     pub const LOAD: i32 = 3;
     pub const GRID: i32 = 4;
     pub const LOOP: i32 = 5;
+    /// Fades' own types, with codes apart from the collection file's
+    /// (`fades_formats::nml::CueKind`).
+    pub const DROP: i32 = fades_formats::nml::CueKind::DROP;
+    pub const BREAK: i32 = fades_formats::nml::CueKind::BREAK;
 
     pub fn is_beatgrid(&self) -> bool {
         self.kind == Self::GRID && self.hotcue.is_none()
@@ -334,9 +348,9 @@ pub struct Library {
 pub(crate) const TRACK_COLUMNS: &str = "id, path, title, artist, album, genre, label, comment, key_text, \
     musical_key, bpm, grid_anchor_s, duration_s, rating, playcount, import_date, lufs, analyzed, locked, \
     remixer, producer, mix, catalog_no, release_date, last_played, comment2, bitrate, track_number, \
-    filesize_kib, overview, color, modified_date, modified_time, cover, sample_type";
+    filesize_kib, overview, color, modified_date, modified_time, cover, sample_type, grid_map";
 
-const ADDED_COLUMNS: [(&str, &str); 18] = [
+const ADDED_COLUMNS: [(&str, &str); 19] = [
     ("remixer", "TEXT NOT NULL DEFAULT ''"),
     ("producer", "TEXT NOT NULL DEFAULT ''"),
     ("mix", "TEXT NOT NULL DEFAULT ''"),
@@ -355,13 +369,15 @@ const ADDED_COLUMNS: [(&str, &str); 18] = [
     ("stem_hash", "TEXT"),
     ("sample_type", "INTEGER"),
     ("scanned_mtime", "INTEGER"),
+    ("grid_map", "TEXT"),
 ];
 
-const NOT_FROM_NML: [&str; 2] = ["stem_hash", "scanned_mtime"];
+const NOT_FROM_NML: [&str; 3] = ["stem_hash", "scanned_mtime", "grid_map"];
 
 pub(crate) fn track_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRow> {
+    let id: i64 = r.get(0)?;
     Ok(TrackRow {
-        id: r.get(0)?,
+        id,
         path: r.get(1)?,
         title: r.get(2)?,
         artist: r.get(3)?,
@@ -398,6 +414,7 @@ pub(crate) fn track_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRow
         modified_time: r.get(32)?,
         cover: r.get(33)?,
         sample_type: r.get(34)?,
+        grid_map: grid::read_stored(id, r.get::<_, Option<String>>(35)?.as_deref()),
     })
 }
 
@@ -571,9 +588,16 @@ impl Library {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(history::SCHEMA)?;
+        history::migrate(&conn)?;
         sample_deck::rename_old_tables(&conn)?;
         conn.execute_batch(sample_deck::SCHEMA)?;
+        conn.execute_batch(sound::SCHEMA)?;
+        conn.execute_batch(measures::SCHEMA)?;
+        conn.execute_batch(automatic_cues::SCHEMA)?;
+        automatic_cues::migrate(&conn)?;
+        conn.execute_batch(retag::store::SCHEMA)?;
         migrate(&conn)?;
+        automatic_cues::type_section_cues(&conn, false)?;
         Ok(Self { conn })
     }
 
@@ -724,9 +748,8 @@ impl Library {
 
     pub fn set_key(&mut self, id: i64, key: Option<u8>) -> Result<()> {
         let text = key
-            .and_then(backspn_formats::nml::MusicalKey::from_value)
-            .map(backspn_formats::nml::MusicalKey::open_key)
-            .unwrap_or_default();
+            .and_then(fades_formats::nml::MusicalKey::from_value)
+            .map_or_default(fades_formats::nml::MusicalKey::open_key);
         self.conn.execute(
             "UPDATE tracks SET musical_key = ?2, key_text = ?3, dirty = 1 WHERE id = ?1",
             params![id, key, text],
@@ -817,11 +840,7 @@ impl Library {
         Ok(())
     }
 
-    pub fn write_tags(
-        &mut self,
-        id: i64,
-        notation: backspn_formats::nml::KeyNotation,
-    ) -> Result<()> {
+    pub fn write_tags(&mut self, id: i64, notation: fades_formats::nml::KeyNotation) -> Result<()> {
         let Some(track) = self.track(id)? else {
             return Ok(());
         };
@@ -884,12 +903,17 @@ impl Library {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
-        if update.grid_anchor_s.is_none()
+        let mapped = match update.bpm {
+            Some(bpm) => grid::retime_stored(&tx, id, bpm, update.grid_anchor_s)?,
+            None => false,
+        };
+        if !mapped
+            && update.grid_anchor_s.is_none()
             && let Some(bpm) = update.bpm
         {
             tx.execute("UPDATE tracks SET bpm = ?2 WHERE id = ?1", params![id, bpm])?;
         }
-        if let (Some(bpm), Some(anchor)) = (update.bpm, update.grid_anchor_s) {
+        if !mapped && let (Some(bpm), Some(anchor)) = (update.bpm, update.grid_anchor_s) {
             tx.execute(
                 "UPDATE tracks SET bpm = ?2, grid_anchor_s = ?3 WHERE id = ?1",
                 params![id, bpm, anchor],
@@ -1195,7 +1219,7 @@ impl Library {
     }
 
     pub fn import_nml(&mut self, path: impl AsRef<Path>) -> Result<ImportReport> {
-        let nml = backspn_formats::nml::Nml::from_path(path)?;
+        let nml = fades_formats::nml::Nml::from_path(path)?;
         nml_io::import(&mut self.conn, &nml)
     }
 

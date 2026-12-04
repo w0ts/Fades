@@ -1,9 +1,10 @@
 pub mod midi_clock;
 pub mod midi_clock_in;
 
-use backspn_deck::{Deck, wrap_phase};
+use fades_deck::{Deck, Grid, wrap_phase};
 
-pub const MAX_DECKS: usize = 4;
+/// The player decks and the Track Editor's deck.
+pub const MAX_DECKS: usize = 5;
 pub const MIN_CLOCK_BPM: f64 = 40.0;
 pub const MAX_CLOCK_BPM: f64 = 300.0;
 pub const DEFAULT_CLOCK_BPM: f64 = 120.0;
@@ -11,8 +12,15 @@ const MAX_CORRECTION: f64 = 0.01;
 const CORRECTION_TIME_S: f64 = 1.0;
 const JUMP_THRESHOLD_BEATS: f64 = 0.25;
 const PHASE_TOLERANCE_BEATS: f64 = 0.001;
+/// Beats in a bar of the grid: beat one is every fourth beat from the
+/// grid's anchor.
+const BAR_BEATS: f64 = 4.0;
 
 const LINK_PHASE_EPSILON: f64 = 1e-4;
+/// How far past the halfway point (√2 between two multiples) a synced
+/// deck's tempo must go before its multiple changes: a drift of a few
+/// percent never flips it.
+const MULTIPLE_HOLD: f64 = 1.1;
 
 const LEAD_BPM: std::ops::RangeInclusive<f64> = 40.0..=300.0;
 
@@ -22,10 +30,17 @@ pub enum Command {
     SetAutoMaster(bool),
     SetMaster(Option<usize>),
     SetOnAirOnly(bool),
+    /// With the auto master: a deck started while nothing plays runs at
+    /// its track's own tempo and leads (the clock takes that tempo), and
+    /// synced decks wait at their own tempo while nothing plays.
+    SetOwnTempoStart(bool),
     SetSampleDecksLead(bool),
     TempoSync(usize),
     PhaseSync(usize),
     SetClockBpm(f64),
+    /// A tempo set from outside (the Link session): the clock takes it and a
+    /// master deck is retuned to it.
+    SetSessionBpm(f64),
     Bend(usize, f64),
     ReleasePhase(usize),
     SetExternal(bool),
@@ -45,6 +60,9 @@ pub struct SyncState {
     pub external: bool,
     pub external_playing: bool,
     pub link: bool,
+    /// Link is on and a master deck plays: the deck sets the session's tempo
+    /// and beat phase instead of following them.
+    pub leading: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -52,14 +70,34 @@ pub struct Sync {
     state: SyncState,
     was_playing: [bool; MAX_DECKS],
     needs_alignment: [bool; MAX_DECKS],
+    /// A new track arrived on the deck this pass.
+    loaded_new: [bool; MAX_DECKS],
     loaded: [(u64, bool); MAX_DECKS],
-    on_air_only: bool,
-    sample_decks_lead: bool,
+    /// Each deck's seek count last seen: a seek lines a synced deck up
+    /// again, beat and bar.
+    seeks: [u64; MAX_DECKS],
+    /// Each deck's jump count last seen: a jump of the master deck takes
+    /// the clock, and the decks following it, along.
+    jumps: [u64; MAX_DECKS],
+    master_jumped: bool,
+    rules: Rules,
     pending_tempo: [bool; MAX_DECKS],
     pending_phase: [bool; MAX_DECKS],
     bend: [f64; MAX_DECKS],
     clock_master: Option<usize>,
     follower: midi_clock_in::Follower,
+    retempo_master: bool,
+    /// The multiple each synced deck plays to the clock, chosen when it
+    /// engages (`held_multiple`).
+    multiple: [Option<f64>; MAX_DECKS],
+}
+
+/// The user's choices on who leads and how a start follows.
+#[derive(Debug, Clone, Copy)]
+struct Rules {
+    on_air_only: bool,
+    own_tempo_start: bool,
+    sample_decks_lead: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,6 +115,7 @@ struct Candidate {
     bpm: Option<f64>,
     beat: Option<f64>,
     away: bool,
+    jumps: u64,
 }
 
 impl Candidate {
@@ -88,6 +127,7 @@ impl Candidate {
                 bpm: Some(l.bpm).filter(|b| *b > 0.0),
                 beat: Some(l.beat),
                 away: false,
+                jumps: 0,
             },
             None => Self {
                 loaded: deck.state().loaded,
@@ -95,6 +135,7 @@ impl Candidate {
                 bpm: deck.state().effective_bpm(),
                 beat: deck.beat_position(),
                 away: deck.state().reverse || deck.state().scratching,
+                jumps: deck.state().jumps,
             },
         }
     }
@@ -110,14 +151,23 @@ impl Default for Sync {
             },
             was_playing: [false; MAX_DECKS],
             needs_alignment: [false; MAX_DECKS],
+            seeks: [0; MAX_DECKS],
+            jumps: [0; MAX_DECKS],
+            master_jumped: false,
+            loaded_new: [false; MAX_DECKS],
             loaded: [(0, false); MAX_DECKS],
-            on_air_only: false,
-            sample_decks_lead: true,
+            rules: Rules {
+                on_air_only: false,
+                own_tempo_start: false,
+                sample_decks_lead: true,
+            },
             pending_tempo: [false; MAX_DECKS],
             pending_phase: [false; MAX_DECKS],
             bend: [1.0; MAX_DECKS],
             clock_master: None,
             follower: midi_clock_in::Follower::default(),
+            retempo_master: false,
+            multiple: [None; MAX_DECKS],
         }
     }
 }
@@ -129,6 +179,7 @@ impl Sync {
                 self.state.synced[deck] = on;
                 self.state.phase_locked[deck] = on;
                 self.needs_alignment[deck] = on;
+                self.multiple[deck] = None;
             }
             Command::Bend(deck, factor)
                 if deck < MAX_DECKS && factor.is_finite() && factor > 0.0 =>
@@ -148,12 +199,17 @@ impl Sync {
                     self.state.synced[i] = false;
                 }
             }
-            Command::SetOnAirOnly(on) => self.on_air_only = on,
-            Command::SetSampleDecksLead(on) => self.sample_decks_lead = on,
+            Command::SetOnAirOnly(on) => self.rules.on_air_only = on,
+            Command::SetOwnTempoStart(on) => self.rules.own_tempo_start = on,
+            Command::SetSampleDecksLead(on) => self.rules.sample_decks_lead = on,
             Command::TempoSync(deck) if deck < MAX_DECKS => self.pending_tempo[deck] = true,
             Command::PhaseSync(deck) if deck < MAX_DECKS => self.pending_phase[deck] = true,
             Command::SetClockBpm(bpm) if bpm.is_finite() && bpm > 0.0 && !self.state.external => {
                 self.state.clock_bpm = bpm.clamp(MIN_CLOCK_BPM, MAX_CLOCK_BPM);
+            }
+            Command::SetSessionBpm(bpm) if bpm.is_finite() && bpm > 0.0 && !self.state.external => {
+                self.state.clock_bpm = bpm.clamp(MIN_CLOCK_BPM, MAX_CLOCK_BPM);
+                self.retempo_master = true;
             }
             Command::SetExternal(on) => {
                 self.state.external = on;
@@ -162,13 +218,23 @@ impl Sync {
                     self.state.master = None;
                 }
             }
-            Command::SetLink(on) => {
-                self.state.link = on;
-                if on {
-                    self.state.master = None;
-                }
-            }
+            Command::SetLink(on) => self.state.link = on,
             _ => {}
+        }
+    }
+
+    /// A synced deck jumped by `beats`. Whole beats keep it on the beat. A
+    /// part of a beat moves its phase on purpose: like a nudge, the deck
+    /// leaves the phase lock (its tempo stays synced) rather than being
+    /// pulled back. The master deck keeps its lock: the clock follows its
+    /// jumps.
+    pub fn jumped(&mut self, deck: usize, beats: f64) {
+        if deck < MAX_DECKS
+            && self.state.synced[deck]
+            && self.state.master != Some(deck)
+            && !is_whole_beats(beats)
+        {
+            self.state.phase_locked[deck] = false;
         }
     }
 
@@ -184,7 +250,7 @@ impl Sync {
     }
 
     pub fn follow_link(&mut self, phase: f64) {
-        if !self.state.link {
+        if !self.state.link || self.state.leading {
             return;
         }
         let delta = phase - self.state.clock_beat.rem_euclid(1.0);
@@ -214,35 +280,62 @@ impl Sync {
         rate: u32,
     ) {
         let n = decks.len().min(MAX_DECKS);
+        self.retempo_master(decks, leads, n);
+        let idle = self.start_at_own_tempo(decks, leads, n);
         let mut candidates = [Candidate::default(); MAX_DECKS];
         for (i, c) in candidates.iter_mut().enumerate().take(n) {
             *c = match leads.get(i).and_then(Option::as_ref) {
-                Some(_) if !self.sample_decks_lead => Candidate::default(),
+                Some(_) if !self.rules.sample_decks_lead => Candidate::default(),
                 lead => Candidate::of(&decks[i], lead),
             };
         }
         let candidates = &candidates[..n];
-        self.state.master = if self.state.external || self.state.link {
+        self.state.master = if self.state.external {
             None
         } else {
             self.check_master(candidates, on_air)
         };
-        self.advance_clock(candidates, frames, rate);
+        self.state.leading =
+            self.state.link && self.state.master.is_some_and(|m| candidates[m].playing);
+        self.master_jumped = self
+            .state
+            .master
+            .is_some_and(|m| candidates[m].jumps != self.jumps[m]);
+        for (seen, c) in self.jumps.iter_mut().zip(candidates) {
+            *seen = c.jumps;
+        }
+        if self.state.master != self.clock_master {
+            // A new lead: each synced deck picks its multiple again.
+            self.multiple = [None; MAX_DECKS];
+        }
+        let variable = self.state.master.is_some_and(|m| {
+            leads.get(m).and_then(Option::as_ref).is_none()
+                && decks[m].grid().is_some_and(|g| !Grid::is_constant(g))
+        });
+        self.advance_clock(candidates, variable, frames, rate);
         let reference = self.phase_reference(candidates);
+        let bar = self.bar_reference(candidates, leads);
         for (i, deck) in decks[..n].iter_mut().enumerate() {
             let tempo_sync = std::mem::take(&mut self.pending_tempo[i]);
             let phase_sync = std::mem::take(&mut self.pending_phase[i]);
             self.notice_new_track(i, deck);
             if Some(i) != self.state.master {
-                self.sync_once(deck, tempo_sync, phase_sync && reference);
+                self.sync_once(i, deck, tempo_sync, phase_sync && reference);
             }
-            if self.state.synced[i] && Some(i) != self.state.master {
+            let waits =
+                idle && !deck.is_playing() && leads.get(i).and_then(Option::as_ref).is_none();
+            if waits && self.loaded_new[i] {
+                // Loaded while nothing plays: the track's own tempo.
+                deck.set_tempo(1.0);
+            }
+            self.loaded_new[i] = false;
+            if self.state.synced[i] && Some(i) != self.state.master && !waits {
                 let phase_lock = reference && self.state.phase_locked[i];
-                self.follow(i, deck, phase_lock);
+                self.follow(i, deck, phase_lock, bar);
             }
             self.state.phase[i] = if reference && deck.is_playing() && Some(i) != self.state.master
             {
-                self.phase_of(deck).unwrap_or(0.0) as f32
+                self.phase_of(i, deck).unwrap_or(0.0) as f32
             } else {
                 0.0
             };
@@ -250,8 +343,49 @@ impl Sync {
         }
     }
 
+    /// A new session tempo moves the master deck itself, so the clock it leads
+    /// lands on that tempo too.
+    fn retempo_master(&mut self, decks: &mut [Deck], leads: &[Option<Lead>], n: usize) {
+        if !std::mem::take(&mut self.retempo_master) {
+            return;
+        }
+        let deck = self
+            .state
+            .master
+            .filter(|&m| m < n && leads.get(m).and_then(Option::as_ref).is_none());
+        if let Some(m) = deck {
+            self.sync_once(m, &mut decks[m], true, false);
+        }
+    }
+
+    /// With the setting and the auto master, when nothing played on the
+    /// previous pass: a track deck that starts goes back to its own tempo
+    /// (it then leads, and the clock takes its tempo). Returns whether
+    /// nothing plays now, when synced decks wait at their own tempo.
+    fn start_at_own_tempo(&mut self, decks: &mut [Deck], leads: &[Option<Lead>], n: usize) -> bool {
+        if !self.rules.own_tempo_start || !self.state.auto || self.state.external || self.state.link
+        {
+            return false;
+        }
+        let nothing_played = !self.was_playing[..n].iter().any(|&p| p);
+        let mut playing = false;
+        for (i, deck) in decks[..n].iter_mut().enumerate() {
+            let track = leads.get(i).and_then(Option::as_ref).is_none();
+            if deck.is_playing() {
+                playing = true;
+                if nothing_played && track {
+                    deck.set_tempo(1.0);
+                }
+            }
+        }
+        !playing
+    }
+
     fn notice_new_track(&mut self, i: usize, deck: &Deck) {
         let state = deck.state();
+        if std::mem::replace(&mut self.seeks[i], state.seeks) != state.seeks {
+            self.needs_alignment[i] |= self.state.synced[i];
+        }
         let loaded = (state.generation, state.grid.is_some());
         let before = std::mem::replace(&mut self.loaded[i], loaded);
         if before == loaded {
@@ -259,19 +393,32 @@ impl Sync {
         }
         if before.0 != loaded.0 {
             self.state.phase_locked[i] = self.state.synced[i];
+            self.loaded_new[i] = true;
         }
         self.needs_alignment[i] = self.state.synced[i];
+        self.multiple[i] = None;
     }
 
     fn phase_reference(&self, candidates: &[Candidate]) -> bool {
         self.state.master.is_none_or(|m| candidates[m].playing)
     }
 
-    fn phase_of(&self, deck: &Deck) -> Option<f64> {
-        let grid = deck.state().grid.filter(|_| deck.state().loaded)?;
+    /// The playing master deck's beat, whose grid places beat one of its
+    /// bars. A sample deck or an outside clock leads beats only.
+    fn bar_reference(&self, candidates: &[Candidate], leads: &[Option<Lead>]) -> Option<f64> {
+        let m = self.state.master?;
+        if leads.get(m).and_then(Option::as_ref).is_some() {
+            return None;
+        }
+        candidates.get(m).filter(|c| c.playing)?.beat
+    }
+
+    /// Deck `i`'s beat against the clock's, −0.5 … 0.5, at the multiple it
+    /// plays to the clock.
+    fn phase_of(&self, i: usize, deck: &Deck) -> Option<f64> {
         let beat = deck.beat_position()?;
-        let bpm = 60.0 / grid.period_at(deck.state().position_s);
-        let multiple = grid_multiple(self.state.clock_bpm, bpm);
+        let bpm = deck.local_bpm()?;
+        let multiple = held_multiple(self.multiple[i], self.state.clock_bpm, bpm);
         Some(wrap_phase(beat - self.state.clock_beat * multiple))
     }
 
@@ -279,7 +426,7 @@ impl Sync {
         let c = &candidates[i];
         c.loaded
             && c.playing
-            && (!self.on_air_only || on_air.get(i).copied().unwrap_or(true))
+            && (!self.rules.on_air_only || on_air.get(i).copied().unwrap_or(true))
             && c.bpm.is_some_and(|bpm| LEAD_BPM.contains(&bpm))
     }
 
@@ -332,7 +479,18 @@ impl Sync {
         best
     }
 
-    fn advance_clock(&mut self, candidates: &[Candidate], frames: usize, rate: u32) {
+    /// The clock moves on a block: with a playing master deck, to its
+    /// tempo and beat. A master whose tempo changes along its track
+    /// (`variable`) gives the clock its beat every block, so the clock
+    /// never drifts from it where the tempo steps inside a block; with
+    /// one tempo the clock counts on.
+    fn advance_clock(
+        &mut self,
+        candidates: &[Candidate],
+        variable: bool,
+        frames: usize,
+        rate: u32,
+    ) {
         let lead = self.state.master.and_then(|i| {
             let c = &candidates[i];
             Some((c.bpm?, c.beat?, c.playing))
@@ -346,13 +504,14 @@ impl Sync {
             lead => lead,
         };
         let master = self.state.master;
-        let realign = master.is_some_and(|m| self.clock_master != Some(m) || !self.was_playing[m]);
+        let realign = self.master_jumped
+            || master.is_some_and(|m| self.clock_master != Some(m) || !self.was_playing[m]);
         self.clock_master = master;
         let seconds = frames as f64 / f64::from(rate);
         match lead {
             Some((bpm, beat, playing)) => {
                 self.state.clock_bpm = bpm;
-                if realign || !playing {
+                if realign || !playing || variable {
                     self.state.clock_beat = beat;
                 } else {
                     self.state.clock_beat += seconds * bpm / 60.0;
@@ -364,29 +523,36 @@ impl Sync {
         }
     }
 
-    fn sync_once(&self, deck: &mut Deck, tempo: bool, phase: bool) {
-        let Some(grid) = deck.state().grid.filter(|_| deck.state().loaded) else {
+    fn sync_once(&self, i: usize, deck: &mut Deck, tempo: bool, phase: bool) {
+        let Some(bpm) = deck.local_bpm().filter(|_| deck.state().loaded) else {
             return;
         };
-        let bpm = 60.0 / grid.period_at(deck.state().position_s);
         if tempo && bpm >= MIN_CLOCK_BPM {
             deck.set_tempo(self.state.clock_bpm / bpm);
         }
-        if phase && let Some(offset) = self.phase_of(deck) {
+        if phase && let Some(offset) = self.phase_of(i, deck) {
             deck.shift_beats(-offset);
         }
     }
 
-    fn follow(&mut self, i: usize, deck: &mut Deck, phase_lock: bool) {
-        let Some(grid) = deck.state().grid else {
+    /// Deck `i` follows the clock: the clock's tempo times its multiple
+    /// over its own tempo at the playhead, with a pull of up to 1 % onto
+    /// the clock's beat.
+    fn follow(&mut self, i: usize, deck: &mut Deck, phase_lock: bool, bar: Option<f64>) {
+        let Some(bpm) = deck.local_bpm() else {
             return;
         };
         let Some(beat) = deck.beat_position() else {
             return;
         };
         let clock_bpm = self.state.clock_bpm;
-        let bpm = 60.0 / grid.period_at(deck.state().position_s);
-        let multiple = grid_multiple(clock_bpm, bpm);
+        let just_started = !self.was_playing[i];
+        let engaging = just_started || self.needs_alignment[i];
+        if engaging {
+            self.multiple[i] = None;
+        }
+        let multiple = held_multiple(self.multiple[i], clock_bpm, bpm);
+        self.multiple[i] = Some(multiple);
         let tempo = clock_bpm * multiple / bpm * self.bend[i];
         let away = deck.state().reverse || deck.state().scratching;
         if !deck.is_playing() || !phase_lock || away {
@@ -394,11 +560,17 @@ impl Sync {
             return;
         }
         let error = wrap_phase(self.state.clock_beat * multiple - beat);
-        let just_started = !self.was_playing[i];
-        if just_started || self.needs_alignment[i] || error.abs() > JUMP_THRESHOLD_BEATS {
+        if engaging || self.master_jumped || error.abs() > JUMP_THRESHOLD_BEATS {
+            // On engaging, beat one of the follower's bar goes onto beat
+            // one of the master's bar. Not when the follower counts two
+            // beats to each of the master's: its bar is then half of one.
+            let bars = bar
+                .filter(|_| engaging && multiple <= 1.0)
+                .map_or(0.0, |m| bar_shift(beat + error, m * multiple));
+            let shift = error + bars;
             deck.set_tempo(tempo);
-            if error.abs() > PHASE_TOLERANCE_BEATS {
-                deck.shift_beats(error);
+            if shift.abs() > PHASE_TOLERANCE_BEATS {
+                deck.shift_beats(shift);
             }
             self.needs_alignment[i] = false;
             return;
@@ -410,6 +582,30 @@ impl Sync {
             0.0
         };
         deck.set_tempo(tempo * (1.0 + correction));
+    }
+}
+
+/// The whole beats (−2 … +2, the nearest) that put `beat` at the same
+/// place in its bar as `master_beat`.
+pub fn bar_shift(beat: f64, master_beat: f64) -> f64 {
+    let half = BAR_BEATS / 2.0;
+    ((master_beat - beat + half).rem_euclid(BAR_BEATS) - half).round()
+}
+
+/// Whether a move of `beats` is a whole number of beats.
+pub fn is_whole_beats(beats: f64) -> bool {
+    (beats - beats.round()).abs() < 1e-9
+}
+
+/// The multiple a synced deck keeps: `held` while the tempo it asks stays
+/// within `MULTIPLE_HOLD` past the halfway point to the next one, else the
+/// nearest (`grid_multiple`). A tempo that drifts a few percent around the
+/// halfway point never flips it.
+pub fn held_multiple(held: Option<f64>, clock_bpm: f64, grid_bpm: f64) -> f64 {
+    let bound = (std::f64::consts::SQRT_2 * MULTIPLE_HOLD).ln();
+    match held {
+        Some(m) if (clock_bpm * m / grid_bpm).ln().abs() <= bound => m,
+        _ => grid_multiple(clock_bpm, grid_bpm),
     }
 }
 
@@ -426,3 +622,6 @@ pub fn grid_multiple(clock_bpm: f64, grid_bpm: f64) -> f64 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod variable_tests;

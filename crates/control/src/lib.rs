@@ -15,6 +15,7 @@ pub mod pads;
 pub mod poti;
 pub mod profile;
 pub mod relative;
+pub mod s4_options;
 pub mod s4mk3;
 pub mod sample_deck;
 pub mod screen_driver;
@@ -219,6 +220,9 @@ pub enum Action {
     ClockResync,
     ClockExternal,
     ClockLink,
+    /// Clock master on and off: on, the internal clock leads and auto
+    /// master goes off; off, auto master picks the leading deck again.
+    ClockMaster,
     LiveInput {
         deck: usize,
     },
@@ -267,6 +271,11 @@ pub enum Action {
     LoopMove {
         deck: usize,
     },
+    /// Moves the loop playing by one beat a step; with no loop, as
+    /// [`Action::LoopMove`].
+    LoopMoveBeat {
+        deck: usize,
+    },
     Tempo {
         deck: usize,
     },
@@ -303,6 +312,12 @@ pub enum Action {
         channel: usize,
     },
     MixerFxSelect {
+        slot: usize,
+    },
+    /// What channel `channel`'s FX knob plays: 0 the filter, 1 to 4 the
+    /// mixer FX slots.
+    ChannelFxSelect {
+        channel: usize,
         slot: usize,
     },
     /// Every channel to the next mixer effect, round to the filter.
@@ -474,6 +489,10 @@ pub enum Action {
     BrowserPreview,
     BrowserFavorites,
     BrowserFavoriteStep,
+    /// Shows one favourite (0 = the first).
+    BrowserFavorite {
+        slot: usize,
+    },
     PreviewLoad,
     PreviewSeek,
     LoopSizeStep {
@@ -609,6 +628,7 @@ impl Action {
                 | Self::LoopSizeStep { .. }
                 | Self::TempoRange { .. }
                 | Self::LoopMove { .. }
+                | Self::LoopMoveBeat { .. }
                 | Self::CueMove { .. }
                 | Self::XfaderAssign { .. }
                 | Self::XfaderCurve
@@ -630,6 +650,7 @@ impl Action {
                     | Self::TempoRange { .. }
                     | Self::FxSelect { .. }
                     | Self::LoopMove { .. }
+                    | Self::LoopMoveBeat { .. }
                     | Self::CueMove { .. }
                     | Self::KeyAdjust { .. }
                     | Self::KeyFine { .. }
@@ -678,6 +699,7 @@ impl Action {
             | Self::LoopSize { deck, .. }
             | Self::BeatJump { deck, .. }
             | Self::LoopMove { deck }
+            | Self::LoopMoveBeat { deck }
             | Self::Tempo { deck }
             | Self::TempoRelative { deck }
             | Self::TempoFaderMove { deck }
@@ -736,6 +758,7 @@ impl Action {
             | Self::EqKill { channel, .. }
             | Self::Filter { channel }
             | Self::MixerFxOn { channel }
+            | Self::ChannelFxSelect { channel, .. }
             | Self::MonitorCue { channel }
             | Self::ChannelLevel { channel }
             | Self::FxAssign { channel, .. }
@@ -818,6 +841,7 @@ impl Action {
             | Self::TempoRange { .. }
             | Self::FxSelect { .. }
             | Self::LoopMove { .. }
+            | Self::LoopMoveBeat { .. }
             | Self::KeyFine { .. }
             | Self::CueMove { .. }
             | Self::DeckType { .. }
@@ -834,6 +858,7 @@ impl Action {
             | Self::MasterTick
             | Self::ClockSend
             | Self::ClockExternal
+            | Self::ClockMaster
             | Self::RecordStop
             | Self::DeckTick { .. }
             | Self::Mute { .. }
@@ -916,6 +941,7 @@ impl Action {
             Self::ClockResync => "Clock Trigger MIDI Sync".into(),
             Self::ClockExternal => "Clock Int/Ext".into(),
             Self::ClockLink => "Link On/Off".into(),
+            Self::ClockMaster => "Clock Master On/Off".into(),
             Self::LiveInput { deck } => format!("Deck {} Live Input", d(deck)),
             Self::LinkDownbeat => "Link Reset Downbeat".into(),
             Self::Modifier { index } => format!("Modifier #{}", index + 1),
@@ -940,6 +966,7 @@ impl Action {
                 format!("Deck {} Jump {:+}", d(deck), beats_label(beats))
             }
             Self::LoopMove { deck } => format!("Deck {} Move by Loop Size", d(deck)),
+            Self::LoopMoveBeat { deck } => format!("Deck {} Move Loop by a Beat", d(deck)),
             Self::Tempo { deck } => format!("Deck {} Tempo", d(deck)),
             Self::TempoRelative { deck } => format!("Deck {} Tempo (relative)", d(deck)),
             Self::TempoFaderMove { deck } => {
@@ -968,6 +995,12 @@ impl Action {
             Self::MixerFxOn { channel } => format!("Ch {} Mixer FX On", d(channel)),
             Self::MixerFxSelect { slot: 0 } => "Mixer FX Select Filter".to_owned(),
             Self::MixerFxSelect { slot } => format!("Mixer FX Select {slot}"),
+            Self::ChannelFxSelect { channel, slot: 0 } => {
+                format!("Ch {} FX Select Filter", d(channel))
+            }
+            Self::ChannelFxSelect { channel, slot } => {
+                format!("Ch {} FX Select {slot}", d(channel))
+            }
             Self::MixerFxNext => "Mixer FX Select Next".to_owned(),
             Self::MonitorCue { channel } => format!("Ch {} Cue", d(channel)),
             Self::Crossfader => "Crossfader".into(),
@@ -1051,6 +1084,7 @@ impl Action {
             Self::BrowserPreview => "Preview Player (hold)".into(),
             Self::BrowserFavorites => "Favorites (hold)".into(),
             Self::BrowserFavoriteStep => "Favorites Selector".into(),
+            Self::BrowserFavorite { slot } => format!("Favorite {}", slot + 1),
             Self::PreviewLoad => "Preview Player Load Selected".into(),
             Self::PreviewSeek => "Preview Player Seek".into(),
             Self::BrowserView => "Browser Maximize".into(),
@@ -1287,6 +1321,10 @@ pub struct MappingSet {
     pub devices: Vec<device::Device>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tables: Vec<table::Table>,
+    /// The native controllers in the controller list, by model name.
+    /// `None` in files saved before the list: the app works it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub natives: Option<Vec<String>>,
 }
 
 impl MappingSet {
@@ -1333,6 +1371,8 @@ impl MappingSet {
             devices: Vec<serde_json::Value>,
             #[serde(default)]
             tables: Vec<serde_json::Value>,
+            #[serde(default)]
+            natives: Option<serde_json::Value>,
         }
         fn readable<T: serde::de::DeserializeOwned>(raw: Vec<serde_json::Value>) -> Vec<T> {
             raw.into_iter()
@@ -1370,6 +1410,10 @@ impl MappingSet {
             port_messages: readable(raw.port_messages),
             devices: readable(raw.devices),
             tables,
+            natives: match raw.natives {
+                Some(serde_json::Value::Array(names)) => Some(readable(names)),
+                _ => None,
+            },
         };
         let skipped = total - set.mappings.len() - set.outputs.len() - read_in_tables;
         Ok((set, skipped))

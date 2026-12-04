@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use backspn_decode::Track;
+use fades_decode::Track;
 
 pub const ANALYSIS_RATE: u32 = 22_050;
 
@@ -30,34 +30,97 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
     if from == to || input.is_empty() {
         return input.to_vec();
     }
-    let ratio = f64::from(to) / f64::from(from);
-    let cutoff = CUTOFF * ratio.min(1.0);
-    let half_width = (ZERO_CROSSINGS as f64 / cutoff).ceil() as usize;
-    let kernel = Kernel::new(half_width, cutoff);
-
-    let out_len = (input.len() as f64 * ratio).floor() as usize;
-    let half = isize::try_from(half_width).expect("kernel size fits isize");
-    let len = isize::try_from(input.len()).expect("input size fits isize");
-    (0..out_len)
-        .map(|n| {
-            let t = n as f64 / ratio;
-            let base = t.floor();
-            let phase = (((t - base) * PHASES as f64).round() as usize).min(PHASES);
-            let taps = kernel.taps(phase);
-            let start = base as isize - half + 1;
-            let mut acc = 0.0f32;
-            for (k, &w) in taps.iter().enumerate() {
-                let i = start + k as isize;
-                if (0..len).contains(&i) {
-                    let x = input[i as usize];
-                    acc += x * w;
-                }
-            }
-            acc
-        })
+    let resampler = Resampler::new(from, to);
+    (0..resampler.output_len(input.len()))
+        .map(|n| resampler.at(input.len(), n, |i| input[i]))
         .collect()
 }
 
+/// A resampler that works by position: any stretch of its output, computed
+/// on its own, equals the same stretch of the whole input resampled, sample
+/// for sample. So a long signal can be resampled piece by piece as its parts
+/// become known.
+#[derive(Debug)]
+pub struct Resampler {
+    ratio: f64,
+    half: isize,
+    kernel: Option<Kernel>,
+}
+
+impl Resampler {
+    pub fn new(from: u32, to: u32) -> Self {
+        if from == to {
+            return Self {
+                ratio: 1.0,
+                half: 0,
+                kernel: None,
+            };
+        }
+        let ratio = f64::from(to) / f64::from(from);
+        let cutoff = CUTOFF * ratio.min(1.0);
+        let half_width = (ZERO_CROSSINGS as f64 / cutoff).ceil() as usize;
+        Self {
+            ratio,
+            half: isize::try_from(half_width).expect("kernel size fits isize"),
+            kernel: Some(Kernel::new(half_width, cutoff)),
+        }
+    }
+
+    /// How many output samples `len` input samples give.
+    pub fn output_len(&self, len: usize) -> usize {
+        if self.kernel.is_none() {
+            return len;
+        }
+        (len as f64 * self.ratio).floor() as usize
+    }
+
+    /// The input samples that outputs `outputs` read (may reach outside the
+    /// input: those samples count as absent).
+    pub fn input_span(&self, outputs: std::ops::Range<usize>) -> std::ops::Range<isize> {
+        if self.kernel.is_none() || outputs.is_empty() {
+            let at = |n: usize| isize::try_from(n).expect("index fits isize");
+            return at(outputs.start)..at(outputs.end);
+        }
+        let base = |n: usize| (n as f64 / self.ratio).floor() as isize;
+        let first = base(outputs.start) - self.half + 1;
+        let last = base(outputs.end - 1) + self.half;
+        first..last + 1
+    }
+
+    /// Output sample `n` of an input `len` samples long, read through `x`.
+    pub fn at(&self, len: usize, n: usize, x: impl Fn(usize) -> f32) -> f32 {
+        let Some(kernel) = &self.kernel else {
+            return x(n);
+        };
+        let len = isize::try_from(len).expect("input size fits isize");
+        let t = n as f64 / self.ratio;
+        let base = t.floor();
+        let phase = (((t - base) * PHASES as f64).round() as usize).min(PHASES);
+        let taps = kernel.taps(phase);
+        let start = base as isize - self.half + 1;
+        let mut acc = 0.0f32;
+        for (k, &w) in taps.iter().enumerate() {
+            let i = start + k as isize;
+            if (0..len).contains(&i) {
+                let x = x(i as usize);
+                acc += x * w;
+            }
+        }
+        acc
+    }
+
+    /// Output frames `frames` of interleaved stereo `stereo`, interleaved;
+    /// frames past the end of the output are left out.
+    pub fn stereo_frames(&self, stereo: &[f32], frames: std::ops::Range<usize>) -> Vec<f32> {
+        let len = stereo.len() / 2;
+        let end = frames.end.min(self.output_len(len));
+        (frames.start.min(end)..end)
+            .flat_map(|n| [0, 1].map(|c| self.at(len, n, |i| stereo[2 * i + c])))
+            .collect()
+    }
+}
+
+#[derive(Debug)]
 struct Kernel {
     width: usize,
     table: Vec<f32>,
@@ -146,5 +209,52 @@ mod tests {
         assert!((out[mid * 2] - 0.5).abs() < 1e-3);
         assert!((out[mid * 2 + 1] + 0.25).abs() < 1e-3);
         assert_eq!(resample_stereo(&stereo, 44_100, 44_100), stereo);
+    }
+
+    #[test]
+    fn pieces_equal_the_whole_resampled_bit_for_bit() {
+        let stereo: Vec<f32> = (0..9_001)
+            .flat_map(|i| {
+                let t = i as f32;
+                [(t * 0.013).sin(), (t * 0.031).cos() * 0.5]
+            })
+            .collect();
+        for (from, to) in [
+            (48_000, 44_100),
+            (44_100, 48_000),
+            (44_100, 44_100),
+            (96_000, 44_100),
+        ] {
+            let whole = resample_stereo(&stereo, from, to);
+            let r = Resampler::new(from, to);
+            assert_eq!(r.output_len(stereo.len() / 2), whole.len() / 2);
+            let mut pieces = Vec::new();
+            for start in (0..whole.len() / 2 + 500).step_by(1_000) {
+                pieces.extend(r.stereo_frames(&stereo, start..start + 1_000));
+            }
+            assert_eq!(
+                pieces.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                whole.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                "{from} -> {to}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_input_span_holds_every_sample_read() {
+        let input: Vec<f32> = (0..5_000).map(|i| (i as f32 * 0.1).sin()).collect();
+        for (from, to) in [(48_000, 44_100), (44_100, 48_000), (44_100, 44_100)] {
+            let r = Resampler::new(from, to);
+            let outputs = 1_000..1_200;
+            let span = r.input_span(outputs.clone());
+            let inside = |i: usize| {
+                let i = isize::try_from(i).unwrap();
+                assert!(span.contains(&i), "{from} -> {to}: {i} outside {span:?}");
+                input[i as usize]
+            };
+            for n in outputs {
+                r.at(input.len(), n, inside);
+            }
+        }
     }
 }

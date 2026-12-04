@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  What the hardened runtime lets the app do (packaging/macos/sign.sh). The app
+  is not sandboxed, so it needs no entitlement for the network, for controllers
+  or for the music library; macOS still asks the user for the microphone and
+  the music library, with the texts in Info.plist.
+-->
+<plist version="1.0">
+<dict>
+	<!-- Live Input decks, the microphone and the recorders read audio inputs. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

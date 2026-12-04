@@ -1,4 +1,4 @@
-use backspn_dsp::{DelayLine, OnePole, Smoothed};
+use fades_dsp::{DelayLine, OnePole, Smoothed};
 
 const COMB_MS: [(f64, f64); 5] = [
     (22.094, 38.667),

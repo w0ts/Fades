@@ -1,5 +1,5 @@
 [package]
-name = "backspn-encode"
+name = "fades-encode"
 description = "Writes the app's own stem files (Opus)"
 version.workspace = true
 edition.workspace = true
@@ -8,13 +8,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-backspn-analysis = { path = "../analysis" }
-backspn-formats = { path = "../formats" }
+fades-analysis = { path = "../analysis" }
+fades-formats = { path = "../formats" }
 opus = "0.4.0"
 thiserror.workspace = true
 
 [dev-dependencies]
-backspn-decode = { path = "../decode" }
+fades-decode = { path = "../decode" }
 
 [lints]
 workspace = true

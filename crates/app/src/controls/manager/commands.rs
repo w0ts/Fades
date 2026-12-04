@@ -1,5 +1,5 @@
-use backspn_control::{Action, LoadMode, LoopRecorderPart, MoveMode, MoveSize, StemPart};
 use eframe::egui::Ui;
+use fades_control::{Action, LoadMode, LoopRecorderPart, MoveMode, MoveSize, StemPart};
 
 use crate::i18n::tr;
 
@@ -99,6 +99,7 @@ fn cue_loops(d: usize) -> Vec<Action> {
             beats: 4.0,
         },
         Action::LoopMove { deck: d },
+        Action::LoopMoveBeat { deck: d },
         Action::BeatJump {
             deck: d,
             beats: -4.0,
@@ -141,7 +142,7 @@ fn cue_loops(d: usize) -> Vec<Action> {
     v.extend((0..8).map(|slot| Action::Hotcue { deck: d, slot }));
     v.extend((0..8).map(|slot| Action::DeleteHotcue { deck: d, slot }));
     v.push(Action::Freeze { deck: d });
-    v.extend((0..backspn_engine::SLICES).map(|slot| Action::Slice { deck: d, slot }));
+    v.extend((0..fades_engine::SLICES).map(|slot| Action::Slice { deck: d, slot }));
     v.extend((0..8).map(|pad| Action::BeatJumpPad { deck: d, pad }));
     for direction in [-1.0, 1.0] {
         for far in [false, true] {
@@ -186,7 +187,7 @@ fn track_deck(d: usize) -> Vec<Action> {
 }
 
 fn stem_deck(d: usize) -> Vec<Action> {
-    (0..backspn_engine::STEMS)
+    (0..fades_engine::STEMS)
         .flat_map(|stem| {
             StemPart::ALL.map(|part| Action::Stem {
                 deck: d,
@@ -198,7 +199,7 @@ fn stem_deck(d: usize) -> Vec<Action> {
 }
 
 fn sample_deck(d: usize) -> Vec<Action> {
-    use backspn_control::{SamplePart, SampleSlotPart};
+    use fades_control::{SamplePart, SampleSlotPart};
     let mut v: Vec<Action> = SamplePart::ALL
         .map(|part| Action::SampleDeck { deck: d, part })
         .to_vec();
@@ -322,6 +323,7 @@ fn master_clock() -> Vec<Action> {
         Action::ClockExternal,
         Action::ClockLink,
         Action::LinkDownbeat,
+        Action::ClockMaster,
     ]
 }
 
@@ -389,14 +391,16 @@ fn categories() -> Vec<Category> {
         },
         Category {
             name: "Browser",
-            actions: vec![
+            actions: [
                 Action::BrowserUpDown,
                 Action::BrowserTree,
                 Action::BrowserExpand,
                 Action::BrowserFavoriteStep,
-                Action::PreviewLoad,
-                Action::PreviewSeek,
-            ],
+            ]
+            .into_iter()
+            .chain((0..12).map(|slot| Action::BrowserFavorite { slot }))
+            .chain([Action::PreviewLoad, Action::PreviewSeek])
+            .collect(),
         },
         Category {
             name: "Modifier",

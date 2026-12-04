@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn only_the_configuration_goes() {
-        let data = std::env::temp_dir().join("Backspn");
+        let data = std::env::temp_dir().join("Fades");
         let t = targets(
             &data.join("settings.json"),
             &data.join("ui-state.ron"),

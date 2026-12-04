@@ -95,7 +95,15 @@ pub struct Check {
 }
 
 impl Check {
+    /// Looks for a newer release in the background, unless
+    /// `FADES_NO_UPDATE_CHECK` is set (local development builds).
     pub fn start() -> Self {
+        if fades_formats::env::var_os("FADES_NO_UPDATE_CHECK").is_some() {
+            return Self {
+                answer: None,
+                release: None,
+            };
+        }
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let release = fetch_tags()
@@ -197,7 +205,7 @@ mod tests {
         assert_eq!(r.version(), "0.1.0-beta3");
         assert_eq!(
             r.url(),
-            "https://github.com/suitux/Backspn/releases/tag/v0.1.0-beta3"
+            "https://github.com/w0ts/Fades/releases/tag/v0.1.0-beta3"
         );
         assert!(shows(&r, None));
         assert!(!shows(&r, Some("0.1.0-beta3")));

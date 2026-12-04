@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use backspn_library::clock::LocalTime;
+use fades_library::clock::LocalTime;
 
 const OPEN: &str = ">>> LOG OPEN, ";
 const CLOSE: &str = "<<< LOG CLOSE, ";
@@ -13,7 +13,7 @@ const KEEP: usize = 1 << 20;
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 
 pub fn path() -> PathBuf {
-    super::folder("Logs").join("Backspn.log")
+    super::folder("Logs").join("Fades.log")
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -58,7 +58,7 @@ fn open(path: &Path) -> std::io::Result<Previous> {
         String::new(),
         format!("{OPEN}{}", ctime(now)),
         format!("Executable path: {}", exe.unwrap_or_default()),
-        format!("Starting Backspn ({}).", super::version()),
+        format!("Starting Fades ({}).", super::version()),
     ];
     for line in lines {
         writeln!(file, "{}", stamped(now, &line))?;
@@ -243,8 +243,8 @@ mod tests {
 
     #[test]
     fn opening_appends_and_reports_the_last_session() {
-        let dir = std::env::temp_dir().join(format!("backspn-log-{}", std::process::id()));
-        let file = dir.join("Logs/Backspn.log");
+        let dir = std::env::temp_dir().join(format!("fades-log-{}", std::process::id()));
+        let file = dir.join("Logs/Fades.log");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "x - >>> LOG OPEN, a\nx - boom\n").unwrap();
         let previous = open(&file).unwrap();
@@ -260,7 +260,7 @@ mod tests {
             1,
             "a second close adds nothing"
         );
-        assert!(last_session(&text).contains("Starting Backspn ("));
+        assert!(last_session(&text).contains("Starting Fades ("));
         fs::remove_dir_all(&dir).ok();
     }
 }

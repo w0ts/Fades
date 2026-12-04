@@ -1,6 +1,6 @@
-use backspn_formats::nml::MusicalKey;
-use backspn_library::{TextField, TrackRow};
 use eframe::egui::{self, RichText};
+use fades_formats::nml::MusicalKey;
+use fades_library::{Library, TextField, TrackRow};
 
 use crate::columns::stars;
 use crate::i18n::tr;
@@ -14,6 +14,38 @@ pub enum Edit {
     Rating(u8),
     TrackNumber(Option<u32>),
     PlayCount(u32),
+    Color(u8),
+}
+
+impl Edit {
+    /// The same field holding the value `track` has now.
+    pub fn current(&self, track: &TrackRow) -> Self {
+        match self {
+            Self::Text(field, _) => Self::Text(*field, field.get(track).to_owned()),
+            Self::Key(_) => Self::Key(track.musical_key),
+            Self::Rating(_) => Self::Rating(track.rating),
+            Self::TrackNumber(_) => Self::TrackNumber(track.track_number),
+            Self::PlayCount(_) => Self::PlayCount(track.playcount),
+            Self::Color(_) => Self::Color(track.color),
+        }
+    }
+
+    /// Stores the edit in the collection.
+    pub fn write(&self, lib: &mut Library, id: i64) -> fades_library::Result<()> {
+        match self {
+            Self::Text(field, value) => lib.set_text(id, *field, value),
+            Self::Key(key) => lib.set_key(id, *key),
+            Self::Rating(r) => lib.set_rating(id, *r),
+            Self::TrackNumber(n) => lib.set_track_number(id, *n),
+            Self::PlayCount(n) => lib.set_play_count(id, *n),
+            Self::Color(c) => lib.set_color(&[id], *c),
+        }
+    }
+
+    /// Whether the edit goes into the music file's tags too.
+    pub fn in_file_tags(&self) -> bool {
+        !matches!(self, Self::Color(_))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,5 +382,35 @@ mod tests {
             .position(|&f| f == TextField::Title)
             .unwrap();
         assert!(edit.overview[title].is_empty(), "no overview for titles");
+    }
+
+    #[test]
+    fn an_edit_reads_the_value_it_replaces() {
+        let t = TrackRow {
+            musical_key: Some(4),
+            track_number: Some(3),
+            playcount: 9,
+            color: 2,
+            ..track(1, "Ann", "One")
+        };
+        let now = |e: Edit| e.current(&t);
+        assert_eq!(
+            now(Edit::Text(TextField::Title, "x".into())),
+            Edit::Text(TextField::Title, "One".into())
+        );
+        assert_eq!(
+            now(Edit::Text(TextField::Artist, "x".into())),
+            Edit::Text(TextField::Artist, "Ann".into())
+        );
+        assert_eq!(now(Edit::Key(None)), Edit::Key(Some(4)));
+        assert_eq!(now(Edit::Rating(0)), Edit::Rating(153));
+        assert_eq!(now(Edit::TrackNumber(None)), Edit::TrackNumber(Some(3)));
+        assert_eq!(now(Edit::PlayCount(0)), Edit::PlayCount(9));
+        assert_eq!(now(Edit::Color(0)), Edit::Color(2));
+        assert!(Edit::Rating(0).in_file_tags());
+        assert!(
+            !Edit::Color(0).in_file_tags(),
+            "colours stay in the collection"
+        );
     }
 }

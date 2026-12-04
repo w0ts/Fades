@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
-use backspn_library::scan::{self, FileScan};
+use fades_library::scan::{self, FileScan};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
@@ -81,7 +81,8 @@ impl RescanQueue {
                     }
                     break;
                 };
-                let outcome = process(&job, quick);
+                let outcome = crate::support::crash::job(|| Ok(process(&job, quick)))
+                    .unwrap_or(Outcome::Failed);
                 if tx.send((job.track, outcome)).is_err() {
                     running.store(false, Ordering::Release);
                     break;
@@ -96,8 +97,7 @@ impl RescanQueue {
         let done: Vec<_> = self
             .channel
             .as_ref()
-            .map(|(_, rx)| rx.try_iter().collect())
-            .unwrap_or_default();
+            .map_or_default(|(_, rx)| rx.try_iter().collect());
         for (_, outcome) in &done {
             self.finished += 1;
             match outcome {
@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn a_quick_scan_skips_files_read_since_their_last_change() {
-        let file = std::env::temp_dir().join(format!("backspn-rescan-{}.txt", std::process::id()));
+        let file = std::env::temp_dir().join(format!("fades-rescan-{}.txt", std::process::id()));
         std::fs::write(&file, b"not audio").unwrap();
         let stamp = scan::file_mtime(&file);
         let job = Job {

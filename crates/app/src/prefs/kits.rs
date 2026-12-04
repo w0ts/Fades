@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
-use backspn_engine::fx_pattern::{PATTERNS, RESOLUTIONS, pattern_index, pitch_semitones};
 use eframe::egui::{self, RichText, Ui};
+use fades_engine::fx_pattern::{PATTERNS, RESOLUTIONS, pattern_index, pitch_semitones};
 
 use super::Prefs;
 use super::search;
 use crate::fx_view::resolution_label;
 use crate::i18n::tr;
-use crate::kits::{EXTENSION, Kit, KitLibrary, OLD_EXTENSION};
+use crate::kits::{EARLIER_EXTENSION, EXTENSION, Kit, KitLibrary, OLD_EXTENSION};
 use crate::modal::{self, Ask};
 use crate::select::select;
 use crate::{theme, widgets};
@@ -118,7 +118,7 @@ impl Prefs {
                 let import = ui.button(tr("Import…"));
                 if let Some(from) = crate::dialog::ask(import.id, import.clicked(), || {
                     rfd::FileDialog::new()
-                        .add_filter("Kit", &[EXTENSION, OLD_EXTENSION])
+                        .add_filter("Kit", &[EXTENSION, EARLIER_EXTENSION, OLD_EXTENSION])
                         .pick_file()
                 }) {
                     self.kit.selected = Some(kits.import(&from)?);
@@ -126,7 +126,7 @@ impl Prefs {
                 if ui
                     .button(tr("Restore factory kits"))
                     .on_hover_text(tr(
-                        "Adds the kits that come with Backspn again, undoing their edits",
+                        "Adds the kits that come with Fades again, undoing their edits",
                     ))
                     .clicked()
                 {
@@ -310,7 +310,7 @@ fn file_label(path: &Path) -> String {
 fn ask_restore() -> Ask<()> {
     Ask::yes_no(
         "Restore factory kits",
-        "Restore the kits that come with Backspn? Your edits to them will be lost.",
+        "Restore the kits that come with Fades? Your edits to them will be lost.",
         (),
     )
 }

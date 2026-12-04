@@ -1,17 +1,40 @@
 use std::path::PathBuf;
 
-use backspn_engine::{
+use fades_engine::{
     Config, DECKS, EffectKind, EqModel, FX_UNITS, FilterModel, FxMode, FxRouting, LimiterModel,
     MIXER_FX_MAX_FADE_S, MIXER_FX_SLOTS, MixerFx,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::columns::ColumnLayout;
-use crate::theme::ThemeId;
 use crate::waveform::{WaveMode, WavePalette, WaveStyle};
 
+/// A list saved as a list, a single value, or nothing.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        Many(Vec<String>),
+        One(Option<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::Many(all) => all,
+        OneOrMany::One(one) => one.into_iter().collect(),
+    })
+}
+
+/// `outputs` with `port` switched on or off.
+pub(crate) fn switched(outputs: &[String], port: &str, on: bool) -> Vec<String> {
+    let others = outputs.iter().filter(|o| *o != port).cloned();
+    if on {
+        others.chain(std::iter::once(port.to_owned())).collect()
+    } else {
+        others.collect()
+    }
+}
+
 pub(crate) fn settings_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("BACKSPN_SETTINGS") {
+    if let Some(path) = fades_formats::env::var_os("FADES_SETTINGS") {
         return PathBuf::from(path);
     }
     crate::dirs::data().join("settings.json")
@@ -20,7 +43,7 @@ pub(crate) fn settings_path() -> PathBuf {
 pub fn stem_model_path() -> PathBuf {
     settings_path()
         .with_file_name("models")
-        .join(backspn_separate::MODEL_FILE)
+        .join(fades_separate::MODEL_FILE)
 }
 
 pub fn ui_state_path() -> PathBuf {
@@ -82,11 +105,11 @@ impl Default for ExternalMixer {
 }
 
 impl ExternalMixer {
-    pub fn outputs(&self) -> backspn_engine::Outputs {
+    pub fn outputs(&self) -> fades_engine::Outputs {
         if !self.on {
-            return backspn_engine::Outputs::Internal;
+            return fades_engine::Outputs::Internal;
         }
-        backspn_engine::Outputs::External(backspn_engine::ExternalOutputs {
+        fades_engine::Outputs::External(fades_engine::ExternalOutputs {
             decks: self.decks,
             preview: self.preview,
             fx_return: self.fx_return,
@@ -131,8 +154,8 @@ pub enum RecordingSource {
 }
 
 impl RecordingSource {
-    pub fn engine(self, inputs: &InputRouting) -> backspn_engine::RecordSource {
-        use backspn_engine::RecordSource::{Input, Master};
+    pub fn engine(self, inputs: &InputRouting) -> fades_engine::RecordSource {
+        use fades_engine::RecordSource::{Input, Master};
         match self {
             Self::Internal => Master,
             Self::Deck(d) => Input(inputs.decks.get(d).copied().flatten()),
@@ -165,7 +188,12 @@ pub struct Settings {
     pub limiter_model: LimiterModel,
     pub tempo_range: f32,
     pub deck_tempo_ranges: [f32; DECKS],
+    /// The decks' sizes. The two decks of a row share theirs (B takes A's,
+    /// D takes C's when read: see `deck_view::by_row`).
     pub deck_sizes: [crate::deck_view::DeckSize; DECKS],
+    /// The parts the decks show (big view, strip, loop controls, pads,
+    /// header readouts), shared by the two decks of a row like the sizes.
+    pub deck_parts: [crate::deck_view::DeckParts; DECKS],
     pub beat_jump_pages: [u8; DECKS],
     pub screen_layout: crate::screen::Layout,
     /// The layout of the 480 × 272 screens.
@@ -180,12 +208,20 @@ pub struct Settings {
     pub bend_sensitivity: f64,
     pub bend_progressive: bool,
     pub keylock_scratch_range: bool,
+    /// Keylock quality: the fine engine instead of the light one.
+    pub keylock_fine: bool,
     #[serde(alias = "flux_pause")]
     pub slip_pause: bool,
     pub auto_master: bool,
+    /// When Link starts: true keeps Fades' tempo and sets it on the
+    /// session; false takes the session's tempo.
+    pub link_lead: bool,
     pub clock_source_link: bool,
     pub on_air_master: bool,
     pub sample_decks_master: bool,
+    /// With the auto master: a deck started while nothing plays runs at its
+    /// track's own tempo, and the master tempo takes it.
+    pub own_tempo_start: bool,
     pub auto_gain: bool,
     pub end_warning_s: f64,
     pub auto_fade_s: f64,
@@ -199,9 +235,13 @@ pub struct Settings {
     pub mixer_fx_fade_s: f32,
     pub jog_turntable: bool,
     pub tempo_fader_relative: bool,
+    /// The S4 controllers' own options.
+    pub s4: fades_control::s4_options::S4Options,
     pub platter_45: bool,
     pub played_state_delay: f64,
     pub deck_count: usize,
+    /// The FX row (the FX units) shown. The master section stays in the
+    /// app's bar (see `MASTER_IN_FX_ROW` in `app/layout.rs`).
     pub show_fx: bool,
     pub global_left_loop_recorder: bool,
     pub loop_recorder_decay: f32,
@@ -221,7 +261,11 @@ pub struct Settings {
     pub recording_gain: f32,
     pub recording_format: crate::recorder::Format,
     pub midi_clock_send: bool,
-    pub midi_clock_output: Option<String>,
+    /// The outputs the clock goes to. Earlier versions kept one, or none.
+    #[serde(alias = "midi_clock_output", deserialize_with = "one_or_many")]
+    pub midi_clock_outputs: Vec<String>,
+    /// The clock goes to every MIDI output instead of the chosen ones.
+    pub midi_clock_all_ports: bool,
     pub audio_switch: std::collections::BTreeMap<String, bool>,
     pub inactive_devices: std::collections::BTreeMap<String, DeviceAudio>,
     pub midi_clock_offset_ms: i32,
@@ -239,6 +283,16 @@ pub struct Settings {
     pub samples_dir: PathBuf,
     pub sets_dir: PathBuf,
     pub stems_dir: PathBuf,
+    pub stems_beside_track: bool,
+    /// Separation starts when a track without stems is loaded, ahead of
+    /// the playhead.
+    pub realtime_stems: bool,
+    /// Where realtime stems go once the whole track is separated.
+    pub realtime_stems_keep: crate::realtime_stems::Keep,
+    /// The stem cache's size limit.
+    pub stem_cache_gb: u32,
+    /// Features the user switched off.
+    pub features: crate::features::Features,
     #[serde(alias = "reference_stems_dir")]
     pub foreign_stems_dir: Option<PathBuf>,
     pub fx_restore_params: bool,
@@ -247,10 +301,10 @@ pub struct Settings {
     pub fx_selection: Vec<EffectKind>,
     #[serde(default = "first_catalogue")]
     pub fx_catalogue: Vec<EffectKind>,
-    pub show_browser: bool,
     pub layouts: Vec<crate::layouts::SavedLayout>,
     pub browser_columns: ColumnLayout,
-    pub suggest_criteria: backspn_library::suggest::Criteria,
+    /// The cards and rules of "Next".
+    pub matching: crate::matching::MatchSettings,
     pub snap: bool,
     pub quantize: bool,
     pub load_only_stopped: bool,
@@ -259,7 +313,11 @@ pub struct Settings {
     pub auto_cue: [bool; DECKS],
     pub auto_cue_level_db: i32,
     pub music_folders: Vec<PathBuf>,
+    /// When each music folder was last scanned, in seconds since 1970.
+    pub folder_scans: std::collections::BTreeMap<PathBuf, u64>,
     pub tags_serialization: u8,
+    /// How lookups fill the library (the keys are not here: `retag::secrets`).
+    pub retag: crate::retag::RetagSettings,
     pub auto_analyze_import: bool,
     pub auto_analyze_on_load: bool,
     pub bpm_range_mode: u8,
@@ -277,21 +335,42 @@ pub struct Settings {
     /// Latest factory kit generation installed, so kits added later reach
     /// existing users once.
     pub factory_kits: u8,
+    #[serde(deserialize_with = "crate::browser::TreeNode::read_list")]
     pub hidden_tree_nodes: Vec<crate::browser::TreeNode>,
+    /// Drives that never open as guests, by volume name.
+    pub not_guest_drives: Vec<String>,
     pub favorites: Vec<String>,
     pub show_favorites: bool,
+    /// The line under the track list (count, time, size).
+    pub show_status_bar: bool,
     pub show_preview_player: bool,
     pub show_tooltips: bool,
-    pub language: crate::i18n::Language,
-    pub toast_seconds: [f32; 3],
     pub dismissed_version: Option<String>,
-    pub insights_enabled: bool,
-    pub insights_notice_seen: bool,
-    pub theme: ThemeId,
     pub wave_mode: WaveMode,
     pub wave_palette: WavePalette,
     pub wave_custom: [[u8; 3]; 3],
+    /// The Track Editor's waveform mode and colours, its own: the decks'
+    /// choices do not change it, nor it theirs.
+    pub track_editor_wave: crate::waveform::WaveLook,
+    /// Half the seconds the deck's close-up shows (zoomed waveform, stem
+    /// lanes), the same on every deck.
     pub wave_zoom_s: f64,
+    /// Half the seconds the waveform strips above the decks show, the same
+    /// on every strip.
+    pub strip_zoom_s: f64,
+    /// The AUTO button's mode and the `AutoMix` transition length.
+    pub automation: crate::automation::AutomationSettings,
+    /// The date-list choices earlier versions saved, kept as they were so
+    /// an add-on can take them over; the app itself no longer reads them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date_lists: Option<serde_json::Value>,
+    /// The analysis's automatic cues (drops, breaks) on the decks' waveforms.
+    pub show_automatic_cues: bool,
+    /// Empty hotcue slots 1–8 filled with the track's section cues on
+    /// their own, after each analysis and on load.
+    pub fill_hotcues: bool,
+    /// Each live input deck's trim and what its view shows.
+    pub live_input: crate::live_input::LiveInputSettings,
 }
 
 impl Default for Settings {
@@ -305,13 +384,14 @@ impl Default for Settings {
             master_mono: false,
             monitor_mono: false,
             eq_model: EqModel::WideIsolator,
-            headroom_db: backspn_engine::DEFAULT_HEADROOM_DB,
+            headroom_db: fades_engine::DEFAULT_HEADROOM_DB,
             headroom_on_meters: false,
             limiter_model: LimiterModel::Transparent,
             tempo_range: 0.08,
             deck_tempo_ranges: [0.08; DECKS],
             deck_sizes: [crate::deck_view::DeckSize::Full; DECKS],
-            beat_jump_pages: [backspn_control::pads::BEAT_JUMP_PAGE_START; DECKS],
+            deck_parts: [crate::deck_view::DeckParts::default(); DECKS],
+            beat_jump_pages: [fades_control::pads::BEAT_JUMP_PAGE_START; DECKS],
             screen_layout: crate::screen::Layout::Standard,
             screen_layout_wide: crate::screen::Layout::WideDeck,
             screen_idle_logo: true,
@@ -324,11 +404,14 @@ impl Default for Settings {
             bend_sensitivity: 100.0,
             bend_progressive: false,
             keylock_scratch_range: true,
+            keylock_fine: false,
             slip_pause: false,
             auto_master: true,
+            link_lead: false,
             clock_source_link: true,
             on_air_master: false,
             sample_decks_master: true,
+            own_tempo_start: true,
             auto_gain: true,
             end_warning_s: crate::track_end::DEFAULT_WARNING_S,
             auto_fade_s: crate::auto_fade::DEFAULT_TIME_S,
@@ -341,6 +424,7 @@ impl Default for Settings {
             mixer_fx_fade_s: 1.0,
             jog_turntable: false,
             tempo_fader_relative: true,
+            s4: fades_control::s4_options::S4Options::default(),
             platter_45: false,
             played_state_delay: 10.0,
             deck_count: 2,
@@ -363,7 +447,8 @@ impl Default for Settings {
             recording_source: RecordingSource::default(),
             recording_format: crate::recorder::Format::default(),
             midi_clock_send: false,
-            midi_clock_output: None,
+            midi_clock_outputs: Vec::new(),
+            midi_clock_all_ports: false,
             audio_switch: std::collections::BTreeMap::new(),
             inactive_devices: std::collections::BTreeMap::new(),
             midi_clock_offset_ms: 0,
@@ -376,15 +461,19 @@ impl Default for Settings {
             samples_dir: crate::dirs::music().join("Samples"),
             sets_dir: crate::dirs::music().join("Sample Sets"),
             stems_dir: crate::stems::default_dir(),
+            stems_beside_track: false,
+            realtime_stems: true,
+            realtime_stems_keep: crate::realtime_stems::Keep::default(),
+            stem_cache_gb: crate::realtime_stems::DEFAULT_CACHE_GB,
+            features: crate::features::Features::default(),
             foreign_stems_dir: Some(crate::stems::default_foreign_dir()),
             fx_restore_params: false,
             fx_snapshots: std::collections::HashMap::new(),
             fx_selection: default_fx_selection(),
             fx_catalogue: default_fx_selection(),
-            show_browser: true,
             layouts: Vec::new(),
             browser_columns: ColumnLayout::default(),
-            suggest_criteria: backspn_library::suggest::Criteria::default(),
+            matching: crate::matching::MatchSettings::default(),
             snap: true,
             quantize: true,
             load_only_stopped: true,
@@ -393,7 +482,9 @@ impl Default for Settings {
             auto_cue: [true; DECKS],
             auto_cue_level_db: crate::auto_cue::DEFAULT_LEVEL_DB,
             music_folders: Vec::new(),
+            folder_scans: std::collections::BTreeMap::new(),
             tags_serialization: 2,
+            retag: crate::retag::RetagSettings::default(),
             auto_analyze_import: true,
             auto_analyze_on_load: true,
             bpm_range_mode: 9,
@@ -410,20 +501,24 @@ impl Default for Settings {
             factory_kits_installed: false,
             factory_kits: 0,
             hidden_tree_nodes: Vec::new(),
+            not_guest_drives: Vec::new(),
             favorites: crate::favorites::defaults(),
             show_favorites: true,
+            show_status_bar: true,
             show_preview_player: true,
             show_tooltips: true,
-            language: crate::i18n::Language::default(),
-            toast_seconds: crate::toast::DEFAULT_SECONDS,
             dismissed_version: None,
-            insights_enabled: true,
-            insights_notice_seen: false,
-            theme: ThemeId::default(),
             wave_mode: WaveMode::default(),
             wave_palette: WavePalette::default(),
             wave_custom: [[0x2D, 0x6C, 0xFF], [0xFF, 0x9A, 0x2E], [0xF4, 0xF4, 0xF4]],
+            track_editor_wave: crate::waveform::WaveLook::default(),
             wave_zoom_s: crate::deck_view::DEFAULT_ZOOM_S,
+            strip_zoom_s: crate::deck_view::DEFAULT_ZOOM_S,
+            automation: crate::automation::AutomationSettings::default(),
+            date_lists: None,
+            show_automatic_cues: true,
+            fill_hotcues: true,
+            live_input: crate::live_input::LiveInputSettings::default(),
         }
     }
 }
@@ -461,23 +556,28 @@ pub fn default_fx_selection() -> Vec<EffectKind> {
 }
 
 impl Settings {
-    pub fn analysis_options(&self) -> backspn_analysis::Options {
-        backspn_analysis::Options {
-            bpm_range: backspn_analysis::BpmRange::from_mode(self.bpm_range_mode),
-            ..backspn_analysis::Options::default()
+    pub fn analysis_options(&self) -> fades_analysis::Options {
+        fades_analysis::Options {
+            bpm_range: fades_analysis::BpmRange::from_mode(self.bpm_range_mode),
+            ..fades_analysis::Options::default()
         }
     }
 
-    pub fn load_analysis(&self) -> Option<backspn_analysis::Options> {
+    pub fn load_analysis(&self) -> Option<fades_analysis::Options> {
         self.auto_analyze_on_load.then(|| self.analysis_options())
     }
 
     pub fn wave_style(&self, theme: &crate::theme::Theme) -> WaveStyle {
-        WaveStyle {
+        let look = crate::waveform::WaveLook {
             mode: self.wave_mode,
-            colors: self.wave_palette.colors(theme, self.wave_custom),
-            direct: crate::density::is_direct(self.wave_palette),
-        }
+            palette: self.wave_palette,
+        };
+        look.style(theme, self.wave_custom)
+    }
+
+    /// The Track Editor's own waveform style.
+    pub fn track_editor_style(&self, theme: &crate::theme::Theme) -> WaveStyle {
+        self.track_editor_wave.style(theme, self.wave_custom)
     }
 
     pub fn exists() -> bool {
@@ -507,6 +607,16 @@ impl Settings {
     }
 
     pub fn from_json(text: &str) -> (Self, Vec<String>) {
+        let (mut settings, rejected) = Self::read_fields(text);
+        // Files from before the strips had a zoom of their own: the strips
+        // keep the zoom they showed.
+        if !text.contains("\"strip_zoom_s\"") {
+            settings.strip_zoom_s = settings.wave_zoom_s;
+        }
+        (settings, rejected)
+    }
+
+    fn read_fields(text: &str) -> (Self, Vec<String>) {
         if let Ok(settings) = serde_json::from_str(text) {
             return (settings, Vec::new());
         }
@@ -592,17 +702,14 @@ mod tests {
     #[test]
     fn each_mixing_mode_keeps_its_headroom_and_auto_gain() {
         let mut s = Settings::default();
-        assert_eq!(s.headroom(), (backspn_engine::DEFAULT_HEADROOM_DB, false));
-        assert_eq!(
-            s.external_mixer.outputs(),
-            backspn_engine::Outputs::Internal
-        );
+        assert_eq!(s.headroom(), (fades_engine::DEFAULT_HEADROOM_DB, false));
+        assert_eq!(s.external_mixer.outputs(), fades_engine::Outputs::Internal);
         s.external_mixer.on = true;
         s.auto_gain = false;
         assert_eq!(s.headroom(), (0.0, false));
         assert!(s.auto_gain_on());
         s.external_mixer.decks[1] = Some((2, 3));
-        let backspn_engine::Outputs::External(o) = s.external_mixer.outputs() else {
+        let fades_engine::Outputs::External(o) = s.external_mixer.outputs() else {
             panic!("external");
         };
         assert_eq!(o.decks[1], Some((2, 3)));
@@ -638,10 +745,52 @@ mod tests {
     }
 
     #[test]
+    fn clock_outputs_switch_on_and_off_one_by_one() {
+        let on = switched(&[], "Jank", true);
+        let both = switched(&on, "Jank #2", true);
+        assert_eq!(both, ["Jank", "Jank #2"]);
+        assert_eq!(switched(&both, "Jank #2", true), ["Jank", "Jank #2"]);
+        assert_eq!(switched(&both, "Jank", false), ["Jank #2"]);
+    }
+
+    #[test]
+    fn one_clock_output_saved_by_earlier_versions_loads_as_a_list() {
+        let one: Settings = serde_json::from_str(r#"{"midi_clock_output": "Jank"}"#).unwrap();
+        assert_eq!(one.midi_clock_outputs, ["Jank"]);
+        let none: Settings = serde_json::from_str(r#"{"midi_clock_output": null}"#).unwrap();
+        assert_eq!(none.midi_clock_outputs, Vec::<String>::new());
+        let many: Settings =
+            serde_json::from_str(r#"{"midi_clock_outputs": ["Jank", "Jank #2"]}"#).unwrap();
+        assert_eq!(many.midi_clock_outputs, ["Jank", "Jank #2"]);
+    }
+
+    #[test]
+    fn strips_keep_the_zoom_of_files_from_before_they_had_their_own() {
+        let (old, _) = Settings::from_json(r#"{"wave_zoom_s": 12.0}"#);
+        assert!((old.strip_zoom_s - 12.0).abs() < 1e-9);
+        let (new, _) = Settings::from_json(r#"{"wave_zoom_s": 12.0, "strip_zoom_s": 3.0}"#);
+        assert!((new.wave_zoom_s - 12.0).abs() < 1e-9);
+        assert!((new.strip_zoom_s - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn settings_saved_with_the_old_field_names_load() {
         let s: Settings =
             serde_json::from_str(r#"{"flux_pause": true, "remix_auto_gain": true}"#).unwrap();
         assert!(s.slip_pause && s.sample_auto_gain);
+    }
+
+    #[test]
+    fn earlier_date_list_choices_are_kept_as_saved() {
+        let saved = r#"{"date_lists": {"imported_months": 6, "imported_prefix": "in-"}}"#;
+        let (s, rejected) = Settings::from_json(saved);
+        assert_eq!(rejected, Vec::<String>::new());
+        let text = serde_json::to_string(&s).unwrap();
+        let again: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(again["date_lists"]["imported_months"], 6);
+        assert_eq!(again["date_lists"]["imported_prefix"], "in-");
+        let fresh = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(!fresh.contains("date_lists"), "nothing new is written");
     }
 
     #[test]
@@ -670,6 +819,14 @@ mod tests {
         };
         let text = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), s);
+        let (later, rejected) =
+            Settings::from_json(r#"{"hidden_tree_nodes": ["Tagging", "Unknown", "Loops"]}"#);
+        assert!(rejected.is_empty(), "{rejected:?}");
+        assert_eq!(
+            later.hidden_tree_nodes,
+            [TreeNode::Tagging, TreeNode::Loops],
+            "a node of a later version is skipped, the others kept"
+        );
     }
 
     #[test]
@@ -685,6 +842,76 @@ mod tests {
         assert_eq!(rejected.len(), 1);
         let (_, rejected) = Settings::from_json(r#"{"deck_count": 2}"#);
         assert_eq!(rejected, Vec::<String>::new());
+    }
+
+    #[test]
+    fn automatic_cues_show_unless_switched_off() {
+        let (old, _) = Settings::from_json(r#"{"deck_count": 2}"#);
+        assert!(old.show_automatic_cues, "files from before show them");
+        let (off, _) = Settings::from_json(r#"{"show_automatic_cues": false}"#);
+        assert!(!off.show_automatic_cues);
+        let (bad, rejected) = Settings::from_json(r#"{"show_automatic_cues": "yes"}"#);
+        assert_eq!(rejected, ["show_automatic_cues"]);
+        assert!(bad.show_automatic_cues);
+    }
+
+    #[test]
+    fn empty_hotcues_fill_unless_switched_off() {
+        let (old, _) = Settings::from_json(r#"{"deck_count": 2}"#);
+        assert!(old.fill_hotcues, "files from before fill them");
+        let (off, _) = Settings::from_json(r#"{"fill_hotcues": false}"#);
+        assert!(!off.fill_hotcues);
+        let (bad, rejected) = Settings::from_json(r#"{"fill_hotcues": 1}"#);
+        assert_eq!(rejected, ["fill_hotcues"]);
+        assert!(bad.fill_hotcues);
+    }
+
+    #[test]
+    fn folder_scan_times_round_trip_and_old_files_have_none() {
+        let (old, rejected) = Settings::from_json(r#"{"music_folders": ["/Volumes/USB/Music"]}"#);
+        assert_eq!(rejected, Vec::<String>::new());
+        assert_eq!(old.music_folders, [PathBuf::from("/Volumes/USB/Music")]);
+        assert!(old.folder_scans.is_empty(), "never scanned");
+        let s = Settings {
+            folder_scans: [(PathBuf::from("/Volumes/USB/Music"), 1_790_000_000)].into(),
+            ..old
+        };
+        let text = serde_json::to_string(&s).unwrap();
+        assert_eq!(Settings::from_json(&text).0, s);
+        let (bad, rejected) = Settings::from_json(r#"{"folder_scans": {"/m": "today"}}"#);
+        assert_eq!(rejected, ["folder_scans"]);
+        assert!(bad.folder_scans.is_empty());
+    }
+
+    #[test]
+    fn the_track_editor_keeps_a_waveform_look_of_its_own() {
+        use crate::waveform::{WaveLook, WaveMode, WavePalette};
+        let (old, rejected) = Settings::from_json(r#"{"wave_mode": "Mono"}"#);
+        assert_eq!(rejected, Vec::<String>::new());
+        assert_eq!(
+            old.track_editor_wave,
+            WaveLook::default(),
+            "files from before"
+        );
+        let (s, _) = Settings::from_json(
+            r#"{"wave_mode": "Mono", "track_editor_wave": {"mode": "Spectrum", "palette": "Fire"}}"#,
+        );
+        assert_eq!(s.wave_mode, WaveMode::Mono);
+        assert_eq!(
+            s.track_editor_wave,
+            WaveLook {
+                mode: WaveMode::Spectrum,
+                palette: WavePalette::Fire,
+            }
+        );
+        let (part, _) = Settings::from_json(r#"{"track_editor_wave": {"palette": "Ice"}}"#);
+        assert_eq!(part.track_editor_wave.palette, WavePalette::Ice);
+        assert_eq!(part.track_editor_wave.mode, WaveMode::default());
+        let (bad, rejected) =
+            Settings::from_json(r#"{"deck_count": 2, "track_editor_wave": {"mode": "Hologram"}}"#);
+        assert_eq!(rejected, ["track_editor_wave"]);
+        assert_eq!(bad.deck_count, 2, "the rest is kept");
+        assert_eq!(bad.track_editor_wave, WaveLook::default());
     }
 
     #[test]

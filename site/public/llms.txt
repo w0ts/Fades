@@ -1,6 +1,6 @@
-# Backspn
+# Fades
 
-> Backspn is free, open source DJ software for macOS, Windows and Linux, written in Rust and made
+> Fades is free, open source DJ software for macOS, Windows and Linux, written in Rust and made
 > for any controller. Mix with sync and keylock, split any track into stems on your own machine,
 > and play 74 effects on the beat. It is in public beta: every listed feature is finished.
 
@@ -12,7 +12,7 @@
 
 ## What it is for
 
-DJs who want a full mixing application without a subscription or a locked ecosystem. Backspn
+DJs who want a full mixing application without a subscription or a locked ecosystem. Fades
 plays on two or four decks, works with native HID controllers, MIDI profiles or MIDI learn, and
 reads the libraries of other DJ applications, so you can bring your collection and your mappings
 with you. Everything it writes uses its own open formats.
@@ -71,7 +71,7 @@ cargo run --release -p backspn-app
 
 ## Privacy
 
-Backspn can send an anonymous summary of counts once a day (version, system, settings, usage
+Fades can send an anonymous summary of counts once a day (version, system, settings, usage
 counts). Nothing is sent until the user answers the notice on first launch, and it can be turned
 off in Preferences or with BACKSPN_INSIGHTS=0. Track, artist and playlist names, file paths, tags,
 device names and IP addresses are never sent. Public results: https://backspn.com/insights
@@ -83,4 +83,4 @@ device names and IP addresses are never sent. Public results: https://backspn.co
 - Usage statistics: https://backspn.com/insights
 - Issues: https://github.com/suitux/Backspn/issues
 
-Controller and other product names are trademarks of their owners, used only to identify compatible hardware and files. Backspn is not affiliated with or endorsed by any of them.
+Controller and other product names are trademarks of their owners, used only to identify compatible hardware and files. Fades is not affiliated with or endorsed by any of them.

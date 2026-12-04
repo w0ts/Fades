@@ -151,6 +151,17 @@ impl Compressor {
         }
     }
 
+    fn reset(&mut self) {
+        if let Some(filters) = &mut self.high_pass {
+            for filter in filters {
+                filter.s1 = 0.0;
+                filter.s2 = 0.0;
+            }
+        }
+        self.state = 0.0;
+        self.feedback = 0.0;
+    }
+
     fn gain(&mut self, frame: [f32; 2]) -> f32 {
         let x = frame.map(|s| s * self.input_gain);
         let detected = match &mut self.high_pass {
@@ -197,6 +208,70 @@ impl Delay {
         self.frames[self.pos] = frame;
         self.pos = (self.pos + 1) % self.frames.len();
         out
+    }
+}
+
+/// A gentle compressor for the master bus, ahead of the limiter: no delay,
+/// level unchanged while it does not work.
+#[derive(Debug, Clone)]
+pub struct BusCompressor(Compressor);
+
+const BUS_COMPRESSOR: CompressorSettings = CompressorSettings {
+    enabled: true,
+    input_gain_db: 0.0,
+    // Takes back the compressor's built-in make-up gain.
+    output_gain_db: -20.0 * WET_MAKEUP_EXP10,
+    threshold_db: BUS_THRESHOLD_DB,
+    dry_wet: 100.0,
+    attack_s: 0.01,
+    release_s: 0.3,
+    ratio: 2.0,
+    hp_cutoff: 0.0,
+};
+const BUS_THRESHOLD_DB: f32 = -6.0;
+
+/// The master compressor's amount out of the box: -6 dB threshold, 2:1.
+pub const BUS_DEFAULT_AMOUNT: f32 = 0.25;
+
+/// The bus compressor's settings for `amount` from 0 (light: -2 dB, 1.5:1)
+/// to 1 (strong: -18 dB, 3.5:1).
+fn bus_settings(amount: f32) -> CompressorSettings {
+    let a = amount.clamp(0.0, 1.0);
+    CompressorSettings {
+        threshold_db: BUS_THRESHOLD_DB + 4.0 - 16.0 * a,
+        ratio: 1.5 + 2.0 * a,
+        ..BUS_COMPRESSOR
+    }
+}
+
+impl BusCompressor {
+    pub fn new(rate: f64) -> Self {
+        Self(Compressor::new(&BUS_COMPRESSOR, rate as f32))
+    }
+
+    /// Changes how hard it works, keeping its envelope (no jump in level).
+    /// Allocates nothing: safe in the audio callback.
+    pub fn set_amount(&mut self, amount: f32, rate: f64) {
+        let (state, feedback) = (self.0.state, self.0.feedback);
+        self.0 = Compressor::new(&bus_settings(amount), rate as f32);
+        self.0.state = state;
+        self.0.feedback = feedback;
+    }
+
+    /// Back to rest: no gain reduction, nothing heard. Allocates nothing.
+    pub fn reset(&mut self) {
+        self.0.reset();
+    }
+
+    #[inline]
+    pub fn tick(&mut self, frame: [f32; 2]) -> [f32; 2] {
+        let gain = self.0.gain(frame);
+        frame.map(|s| s * gain)
+    }
+
+    /// How much it turns the sound down now, as a gain (1 = not at all).
+    pub fn reduction(&self) -> f32 {
+        (self.0.state * -32.0).clamp(-32.0, 0.0).exp2()
     }
 }
 
@@ -252,7 +327,69 @@ impl StemMaster {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_default_amount_is_the_built_in_bus_compressor() {
+        let d = bus_settings(BUS_DEFAULT_AMOUNT);
+        assert!((d.threshold_db - BUS_COMPRESSOR.threshold_db).abs() < 1e-6);
+        assert!((d.ratio - BUS_COMPRESSOR.ratio).abs() < 1e-6);
+        assert!(
+            bus_settings(1.0).threshold_db < d.threshold_db,
+            "stronger goes lower"
+        );
+        assert!(bus_settings(0.0).ratio < d.ratio);
+    }
+
     const RATE: f64 = 44_100.0;
+
+    #[test]
+    fn a_reset_bus_compressor_sounds_like_new() {
+        let input: Vec<[f32; 2]> = (0..8_000)
+            .map(|n| [(n as f32 * 0.02).sin(), 0.5 * (n as f32 * 0.05).cos()])
+            .collect();
+        let mut used = BusCompressor::new(RATE);
+        for &f in &input {
+            used.tick(f);
+        }
+        assert!(used.reduction() < 1.0, "it worked");
+        used.reset();
+        let mut fresh = BusCompressor::new(RATE);
+        for &f in &input {
+            assert_eq!(used.tick(f), fresh.tick(f));
+        }
+    }
+
+    /// Probe: the bus compressor's reduction in dB for a sine at `db` dBFS.
+    fn bus_reduction_db(db: f32) -> (f32, f32) {
+        let mut c = BusCompressor::new(RATE);
+        let amp = 10f32.powf(db / 20.0);
+        let mut out_peak = 0.0f32;
+        let n = (2.0 * RATE) as usize;
+        for i in 0..n {
+            let x = amp * (std::f32::consts::TAU * 1_000.0 * i as f32 / RATE as f32).sin();
+            let [l, _] = c.tick([x, x]);
+            if i > n / 2 {
+                out_peak = out_peak.max(l.abs());
+            }
+        }
+        (
+            20.0 * c.reduction().log10(),
+            20.0 * (out_peak / amp).log10(),
+        )
+    }
+
+    #[test]
+    fn the_bus_compressor_leaves_quiet_music_alone_and_tames_loud_music() {
+        let (r, g) = bus_reduction_db(-20.0);
+        assert!(
+            r.abs() < 0.01 && g.abs() < 0.01,
+            "quiet: untouched ({r}, {g})"
+        );
+        let (r, g) = bus_reduction_db(-6.0);
+        assert!((-4.0..-2.5).contains(&r), "loud: about 3 dB less ({r})");
+        assert!((g - r).abs() < 0.05, "what it reports is what it does");
+        let (r, _) = bus_reduction_db(0.0);
+        assert!((-7.0..-5.0).contains(&r), "about 2:1 ({r})");
+    }
 
     fn sine_peak(master: &mut StemMaster, amplitude: f32, seconds: f32) -> f32 {
         let n = (seconds * RATE as f32) as usize;

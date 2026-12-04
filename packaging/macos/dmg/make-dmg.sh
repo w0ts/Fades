@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Usage: packaging/macos/dmg/make-dmg.sh <Backspn.app> <out.dmg>
+# Usage: packaging/macos/dmg/make-dmg.sh <App.app> <out.dmg>
 #
-# Builds the drag-to-Applications disk image with create-dmg
-# (brew install create-dmg). It lays out the window through Finder, so it needs
-# a logged-in session: macOS 26 Finder ignores backgrounds in a .DS_Store
-# written by other tools.
+# Builds the drag-to-Applications disk image, named after the app, with
+# create-dmg (brew install create-dmg, or CREATE_DMG=<path to it>). It lays
+# out the window through Finder, so it needs a logged-in session: macOS 26
+# Finder ignores backgrounds in a .DS_Store written by other tools.
 set -euo pipefail
 
 [[ $# -eq 2 ]] || { echo "usage: $0 <app> <out.dmg>" >&2; exit 1; }
@@ -21,13 +21,14 @@ tiffutil -cathidpicheck "$here/background.png" "$here/background@2x.png" -out "$
 mkdir "$tmp/src"
 cp -R "$app" "$tmp/src/"
 name="$(basename "$app")"
+volume="${name%.app}"
 rm -f "$out"
 
 # The window is 68 points taller than the image: 400 points of it show under
 # macOS 26's title and tab bars, 440 under the plain title bar of older versions.
 "${CREATE_DMG:-create-dmg}" \
-    --volname Backspn \
-    --volicon "$repo/crates/app/icon/backspn.icns" \
+    --volname "$volume" \
+    --volicon "$repo/crates/app/icon/fades.icns" \
     --background "$tmp/background.tiff" \
     --window-pos 200 120 \
     --window-size 660 468 \

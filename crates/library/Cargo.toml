@@ -1,5 +1,5 @@
 [package]
-name = "backspn-library"
+name = "fades-library"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,15 +7,23 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes = "0.8"
 base64 = "0.22"
+cbc = "0.1"
 flate2 = "1.1"
+hmac = "0.12"
 libc = "0.2.190"
 lofty = "0.25.4"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+regex = "1.13.1"
+rusqlite = { version = "0.40.2", features = ["bundled", "serialize"] }
 serde = { version = "1.0.229", features = ["derive"] }
+log = "0.4.34"
 serde_json = "1.0.154"
+sha2 = "0.10"
 thiserror.workspace = true
-backspn-formats = { path = "../formats" }
+unicode-normalization = "0.1"
+fades-formats = { path = "../formats" }
 
 [lints]
 workspace = true

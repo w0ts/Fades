@@ -1,14 +1,15 @@
-use backspn_formats::nml::{KeyNotation, MusicalKey};
-use backspn_library::TrackRow;
 use eframe::egui::Color32;
+use fades_formats::nml::{KeyNotation, MusicalKey};
+use fades_library::TrackRow;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Highlight {
     Off,
     Matching,
-    #[default]
     Adjacent,
+    /// Every key in its colour, whatever plays.
+    #[default]
     All,
 }
 

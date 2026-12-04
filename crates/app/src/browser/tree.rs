@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use backspn_library::{Node, NodeKind};
 use eframe::egui::{self, RichText, Ui};
+use fades_library::{Node, NodeKind};
 
 use crate::i18n::tr;
 use crate::modal::Ask;
@@ -25,10 +25,13 @@ pub enum TreeNode {
     History,
     Archive,
     DjSoftware,
+    Folders,
+    Tagging,
+    TrackEditor,
 }
 
 impl TreeNode {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Music,
         Self::SampleSets,
         Self::Recordings,
@@ -36,7 +39,21 @@ impl TreeNode {
         Self::History,
         Self::Archive,
         Self::DjSoftware,
+        Self::Folders,
+        Self::Tagging,
+        Self::TrackEditor,
     ];
+
+    /// A saved list of nodes, read name by name: a name this version does
+    /// not know (written by a later one) is skipped, the rest are kept.
+    pub fn read_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Self>, D::Error> {
+        use serde::Deserialize;
+        let names = Vec::<serde_json::Value>::deserialize(d)?;
+        Ok(names
+            .into_iter()
+            .filter_map(|n| serde_json::from_value(n).ok())
+            .collect())
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -47,6 +64,9 @@ impl TreeNode {
             Self::History => "History",
             Self::Archive => "Archive",
             Self::DjSoftware => "DJ Software",
+            Self::Folders => "Folders",
+            Self::Tagging => "Tagging",
+            Self::TrackEditor => "Track Editor",
         }
     }
 
@@ -58,6 +78,7 @@ impl TreeNode {
             Source::Recordings => Self::Recordings,
             Source::Loops => Self::Loops,
             Source::History(_) => Self::History,
+            Source::Folder(_) => Self::Folders,
             _ => return None,
         })
     }
@@ -74,7 +95,7 @@ fn mark_cursor(ui: &Ui, rect: egui::Rect) {
     );
 }
 
-pub(super) fn set_label(set: &backspn_formats::nml::SampleSet) -> String {
+pub(super) fn set_label(set: &fades_formats::nml::SampleSet) -> String {
     format!("{} ({})", set.title, set.entry_count())
 }
 
@@ -88,6 +109,12 @@ impl Browser {
             return;
         }
         self.hidden_nodes = hidden.to_vec();
+        if !self.shown(TreeNode::Tagging) {
+            self.retag.page = false;
+        }
+        if !self.shown(TreeNode::TrackEditor) {
+            self.close_editor_page();
+        }
         let archived =
             matches!(self.source, Source::History(id) if Some(id) != self.current_history);
         if TreeNode::of(&self.source).is_some_and(|n| !self.shown(n))
@@ -115,20 +142,102 @@ impl Browser {
         }
     }
 
-    pub(super) fn tree(&mut self, ui: &mut Ui) {
-        let collection = ui
-            .selectable_label(self.source == Source::Collection, tr("◉  Collection"))
-            .interact(egui::Sense::drag());
+    /// The collection is the one item selected only while the suggestions
+    /// list is closed.
+    fn collection_selected(&self) -> bool {
+        self.source == Source::Collection && !self.suggestions.open
+    }
+
+    /// The Tagging page's entry, at the head of the pages near the end of
+    /// the pane: a click shows the page in place of the track list.
+    fn tagging_entry(&mut self, ui: &mut Ui) {
+        let running = self.retag.job.is_some();
+        let label = if running {
+            format!("{} •", tr("Tagging"))
+        } else {
+            tr("Tagging").to_owned()
+        };
+        let mark = Some(crate::widgets::Mark::Icon(crate::toolkit::Icon::Tag));
+        let entry = crate::widgets::tree_item_mark(ui, self.retag.page, mark, running, label)
+            .on_hover_text(tr(
+                "Look tracks up on Discogs and Spotify, review the doubtful matches and fill the empty fields",
+            ));
+        if entry.clicked() {
+            self.open_tagging_page();
+        }
+    }
+
+    /// The pages near the end of the pane: Tagging, one entry per add-on
+    /// page, then the Track Editor. Each shows its page in place of the
+    /// track list.
+    fn page_entries(&mut self, ui: &mut Ui) {
+        let tagging = self.shown(TreeNode::Tagging);
+        let pages = crate::addon::pages();
+        if tagging || !pages.is_empty() || self.shown(TreeNode::TrackEditor) {
+            ui.add_space(8.0);
+        }
+        if tagging {
+            self.tagging_entry(ui);
+        }
+        self.addon_entries(ui, pages);
+        self.editor_entry(ui);
+    }
+
+    /// The add-ons' pages, one entry each: a click shows the page in place
+    /// of the track list.
+    fn addon_entries(
+        &mut self,
+        ui: &mut Ui,
+        pages: Vec<(crate::addon::PageKey, crate::addon::Page)>,
+    ) {
+        for (key, page) in pages {
+            let label = if page.busy {
+                format!("{} •", page.title)
+            } else {
+                page.title.clone()
+            };
+            let open = self.addon_page.as_ref() == Some(&key);
+            let mark = match &page.picture {
+                Some(picture) => Some(crate::widgets::Mark::Picture(picture)),
+                None => page.icon.map(crate::widgets::Mark::Icon),
+            };
+            let entry = crate::widgets::tree_item_mark(ui, open, mark, page.running, label)
+                .on_hover_text(&page.hint);
+            if entry.clicked() {
+                self.suggestions.open = false;
+                self.retag.page = false;
+                self.close_editor_page();
+                self.addon_page = Some(key);
+            }
+        }
+    }
+
+    /// The whole collection, right under Next.
+    fn collection_entry(&mut self, ui: &mut Ui) {
+        let collection =
+            crate::widgets::tree_item(ui, self.collection_selected(), tr("◉  Collection"))
+                .interact(egui::Sense::drag());
         collection.dnd_set_drag_payload(SourceDrag(Source::Collection));
         if collection.clicked() {
             self.show(Source::Collection);
         }
         collection.context_menu(|ui| self.node_menu(ui, None));
+    }
+
+    pub(super) fn tree(&mut self, ui: &mut Ui) {
+        // Marks the pane's span for the entries' bars.
+        crate::widgets::tree_pane(
+            ui,
+            self.addon_page.is_none() && !self.retag.page && !self.editor_page_open(),
+        );
+        self.suggest_node(ui);
+        self.collection_entry(ui);
         self.fixed_nodes(ui);
         ui.add_space(8.0);
+        let mut playlists = true;
         ui.horizontal(|ui| {
-            let faint = theme::get(ui.ctx()).text_faint;
-            let root = widgets::hud_label(ui, "PLAYLISTS", 10.0, faint);
+            let (open, root) = widgets::fold_caption(ui, "playlists", "PLAYLISTS");
+            playlists = open;
             if let Some(drag) = root.dnd_release_payload::<NodeDrag>() {
                 self.move_node(drag.0, None);
             }
@@ -149,10 +258,28 @@ impl Browser {
                     .on_hover_text(tr("New playlist or smartlist"));
             });
         });
-        self.subtree(ui, None);
-        ui.add_space(8.0);
+        if playlists {
+            self.subtree(ui, None);
+        }
+        if self.shown(TreeNode::Folders) {
+            ui.add_space(8.0);
+            self.folders_section(ui);
+        }
+        self.guests_tree(ui);
+        if self.shown(TreeNode::DjSoftware) {
+            self.programs_tree(ui);
+        }
+        self.library_xml_tree(ui);
+        self.page_entries(ui);
+    }
+
+    /// FOLDERS: the folders of the computer added to the pane, folding
+    /// like PLAYLISTS.
+    fn folders_section(&mut self, ui: &mut Ui) {
+        let mut folders = true;
         ui.horizontal(|ui| {
-            widgets::caption(ui, "FOLDERS");
+            let (open, _) = widgets::fold_caption(ui, "folders", "FOLDERS");
+            folders = open;
             let add = theme::accent_hover(ui, |ui| {
                 ui.add(egui::Button::new("+").frame(false))
                     .on_hover_text(tr("Add a folder of your computer"))
@@ -170,6 +297,9 @@ impl Browser {
                 );
             }
         });
+        if !folders {
+            return;
+        }
         if self.folders.is_empty() {
             ui.label(
                 RichText::new(tr("Add a folder to browse its files."))
@@ -212,10 +342,6 @@ impl Browser {
             self.tree_actions
                 .push(BrowserAction::FoldersChanged(self.folders.clone()));
         }
-        if self.shown(TreeNode::DjSoftware) {
-            self.programs_tree(ui);
-        }
-        self.library_xml_tree(ui);
     }
 
     fn sets_node(&mut self, ui: &mut Ui) {
@@ -230,8 +356,7 @@ impl Browser {
                 ui.label(RichText::new(tr("No Sample Sets in the collection")).weak());
             }
             for (id, label) in rows {
-                let response = ui
-                    .selectable_label(b.source == Source::Set(id), &label)
+                let response = crate::widgets::tree_item(ui, b.source == Source::Set(id), &label)
                     .interact(egui::Sense::drag());
                 response.dnd_set_drag_payload(SetDrag(id));
                 if response.clicked() {
@@ -277,9 +402,12 @@ impl Browser {
     }
 
     fn recordings_node(&mut self, ui: &mut Ui) {
-        let response = ui
-            .selectable_label(self.source == Source::Recordings, tr("⏺ Audio Recordings"))
-            .interact(egui::Sense::drag());
+        let response = crate::widgets::tree_item(
+            ui,
+            self.source == Source::Recordings,
+            tr("⏺ Audio Recordings"),
+        )
+        .interact(egui::Sense::drag());
         response.dnd_set_drag_payload(SourceDrag(Source::Recordings));
         if response.clicked() {
             self.show(Source::Recordings);
@@ -293,9 +421,19 @@ impl Browser {
         });
     }
 
+    /// Opens or closes the suggestions beside the list.
+    fn suggest_node(&mut self, ui: &mut Ui) {
+        let suggest = crate::widgets::tree_item(ui, self.suggestions.open, tr("✨  Next"))
+            .on_hover_text(tr("Tracks that mix well after the one on the master deck"));
+        if suggest.clicked() {
+            self.retag.page = false;
+            self.close_editor_page();
+            self.toggle_matching();
+        }
+    }
+
     fn loops_node(&mut self, ui: &mut Ui) {
-        let response = ui
-            .selectable_label(self.source == Source::Loops, tr("🔁 Loops"))
+        let response = crate::widgets::tree_item(ui, self.source == Source::Loops, tr("🔁 Loops"))
             .interact(egui::Sense::drag());
         response.dnd_set_drag_payload(SourceDrag(Source::Loops));
         if response.clicked() {
@@ -339,12 +477,12 @@ impl Browser {
 
     pub(super) fn history_tree(&mut self, ui: &mut Ui) {
         let current = self.current_history;
-        let label = ui
-            .selectable_label(
-                current.is_some_and(|c| self.source == Source::History(c)),
-                "🕘 History",
-            )
-            .interact(egui::Sense::drag());
+        let label = crate::widgets::tree_item(
+            ui,
+            current.is_some_and(|c| self.source == Source::History(c)),
+            "🕘 History",
+        )
+        .interact(egui::Sense::drag());
         if self.tree_cursor_on(Group::History) {
             mark_cursor(ui, label.rect);
         }
@@ -372,7 +510,7 @@ impl Browser {
             if ui
                 .button(tr("Import history files…"))
                 .on_hover_text(tr(
-                    "Backspn history files, or NML ones of another DJ application (only read)",
+                    "Fades history files, or NML ones of another DJ application (only read)",
                 ))
                 .clicked()
             {
@@ -380,7 +518,7 @@ impl Browser {
                 self.import_histories();
             }
         });
-        let archived: Vec<backspn_library::HistorySession> = self
+        let archived: Vec<fades_library::HistorySession> = self
             .histories
             .iter()
             .rev()
@@ -393,9 +531,12 @@ impl Browser {
         let title = tr("Archive");
         self.group(ui, title, "history-archive", Group::Archive, |b, ui| {
             for h in archived {
-                let response = ui
-                    .selectable_label(b.source == Source::History(h.id), format!("🕘 {}", h.name))
-                    .interact(egui::Sense::drag());
+                let response = crate::widgets::tree_item(
+                    ui,
+                    b.source == Source::History(h.id),
+                    format!("🕘 {}", h.name),
+                )
+                .interact(egui::Sense::drag());
                 response.dnd_set_drag_payload(SourceDrag(Source::History(h.id)));
                 if response.clicked() {
                     b.show(Source::History(h.id));
@@ -452,7 +593,7 @@ impl Browser {
         let selected = matches!(&self.source, Source::Folder(f) if f == dir);
         let label = RichText::new(format!("📁  {name}"));
         let response = if children.is_empty() {
-            ui.selectable_label(selected, label)
+            crate::widgets::tree_item(ui, selected, label)
         } else {
             let id = ui.make_persistent_id(("folder", dir));
             let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
@@ -467,7 +608,7 @@ impl Browser {
             let mut response = None;
             state
                 .show_header(ui, |ui| {
-                    response = Some(ui.selectable_label(selected, label));
+                    response = Some(crate::widgets::tree_item(ui, selected, label));
                 })
                 .body(|ui| {
                     for child in &children {
@@ -528,7 +669,8 @@ impl Browser {
                     } else {
                         "⚙"
                     };
-                    let response = ui.selectable_label(
+                    let response = crate::widgets::tree_item(
+                        ui,
                         self.source == Source::Node(node.id),
                         format!("{icon} {}", node.name),
                     );
@@ -587,8 +729,7 @@ impl Browser {
             Some(n) => self
                 .lib
                 .as_ref()
-                .map(|lib| lib.node_tracks(n.id).unwrap_or_default())
-                .unwrap_or_default(),
+                .map_or_default(|lib| lib.node_tracks(n.id).unwrap_or_default()),
         }
     }
 
@@ -603,7 +744,7 @@ impl Browser {
         if folder
             && ui
                 .button(tr("Import playlist…"))
-                .on_hover_text(tr("Backspn, NML or M3U"))
+                .on_hover_text(tr("Fades, NML or M3U"))
                 .clicked()
         {
             self.import_list(parent);
@@ -612,7 +753,7 @@ impl Browser {
         if (!folder || node.is_none())
             && ui
                 .button(tr("Export playlist…"))
-                .on_hover_text(tr("Backspn or M3U"))
+                .on_hover_text(tr("Fades or M3U"))
                 .clicked()
         {
             self.export_list(node);
@@ -642,6 +783,10 @@ impl Browser {
             self.check_consistency();
             ui.close();
         }
+        if node.is_none() && ui.button(tr("Library Tools…")).clicked() {
+            self.tools.open_requested = true;
+            ui.close();
+        }
         if ui.button(tr("Reset Played-State")).clicked() {
             let tracks = self.list_tracks(node);
             self.reset_played(&tracks);
@@ -652,7 +797,7 @@ impl Browser {
     pub(super) fn node_menu(&mut self, ui: &mut Ui, node: Option<&Node>) {
         let folder = node.is_none_or(|n| n.kind == NodeKind::Folder);
         let parent = node.map(|n| n.id);
-        let mut result: Option<backspn_library::Result<i64>> = None;
+        let mut result: Option<fades_library::Result<i64>> = None;
         if folder {
             for (label, kind, base) in [
                 ("New playlist", NodeKind::Playlist, "New Playlist"),
@@ -791,12 +936,12 @@ impl Browser {
         &mut self,
         dir: &Path,
         name: &str,
-    ) -> backspn_library::Result<()> {
+    ) -> fades_library::Result<()> {
         let files = super::files::audio_files(dir);
         let lib = self
             .lib
             .as_mut()
-            .map_err(|e| backspn_library::Error::Invalid(e.clone()))?;
+            .map_err(|e| fades_library::Error::Invalid(e.clone()))?;
         let list = lib.create_playlist_named(None, name)?;
         let tracks: Vec<i64> = files.iter().filter_map(|f| lib.add_file(f).ok()).collect();
         lib.add_to_playlist(list, &tracks)?;
@@ -811,13 +956,14 @@ impl Browser {
             return;
         };
         let mut open = true;
-        let cx = backspn_library::smart::Context {
+        let cx = fades_library::smart::Context {
             played: Some(&self.played),
-            ..backspn_library::smart::Context::default()
+            master: self.master,
+            ..fades_library::smart::Context::default()
         };
         let rows = &self.rows;
         let outcome = editor.ui(ctx, &mut open, |query| {
-            backspn_library::Query::parse(query)
+            fades_library::Query::parse(query)
                 .map_or(0, |q| rows.iter().filter(|t| q.matches_in(t, &cx)).count())
         });
         match outcome {

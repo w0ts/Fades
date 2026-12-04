@@ -1,6 +1,6 @@
 use eframe::egui::{self, Response, Shape, Ui};
 
-use super::Page;
+use super::Section;
 use crate::i18n::tr;
 
 #[derive(Debug, Clone, Default)]
@@ -60,20 +60,24 @@ fn setting(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui) -> Response) -> Re
     response
 }
 
-pub(super) fn title(ui: &mut Ui, text: &str) -> Response {
+pub fn title(ui: &mut Ui, text: &str) -> Response {
     let text = tr(text);
     setting(ui, text, |ui| ui.label(text))
 }
 
-pub(super) fn heading(ui: &mut Ui, text: &str) -> Response {
+pub fn heading(ui: &mut Ui, text: &str) -> Response {
     let text = tr(text);
-    let t = crate::theme::get(ui.ctx());
-    setting(ui, text, |ui| {
-        crate::widgets::hud_label(ui, text, 11.0, t.text_faint)
-    })
+    setting(ui, text, |ui| crate::widgets::heading(ui, text))
 }
 
-pub(super) fn check(ui: &mut Ui, value: &mut bool, text: &str) -> Response {
+/// A section's title in a page: larger, spaced out and in the mode blue,
+/// with a blue line under it, so the sections stand apart.
+pub(super) fn section_title(ui: &mut Ui, text: &str) -> Response {
+    let text = tr(text);
+    setting(ui, text, |ui| crate::widgets::section_title(ui, text))
+}
+
+pub fn check(ui: &mut Ui, value: &mut bool, text: &str) -> Response {
     let text = tr(text);
     setting(ui, text, |ui| crate::widgets::check(ui, value, text))
 }
@@ -88,22 +92,29 @@ pub(super) fn radio<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, text: 
 #[derive(Debug, Default)]
 pub(super) struct Search {
     pub query: String,
-    pub index: Option<Vec<(Page, String)>>,
+    pub index: Option<Vec<(Section, String)>>,
 }
 
 impl Search {
-    pub fn results(&self, native: Option<&'static str>) -> Vec<(Page, String)> {
+    pub fn results(
+        &self,
+        native: Option<&'static str>,
+        features: &crate::features::Features,
+    ) -> Vec<(Section, String)> {
         let words = words(&self.query);
-        let pages = Page::shown(native)
+        let shown = |s: Section| super::groups::shown(s, native, features);
+        let pages = Section::ALL
+            .into_iter()
+            .filter(|&s| shown(s))
             .filter(|p| matches(p.title_for(native), &words))
             .map(|p| (p, p.title_for(native).to_owned()));
         let titles = self
             .index
             .iter()
             .flatten()
-            .filter(|(p, t)| matches(t, &words) && (native.is_some() || *p != Page::Native))
+            .filter(|(p, t)| matches(t, &words) && shown(*p))
             .cloned();
-        let mut out: Vec<(Page, String)> = Vec::new();
+        let mut out: Vec<(Section, String)> = Vec::new();
         for r in pages.chain(titles) {
             if !out.contains(&r) {
                 out.push(r);
@@ -118,7 +129,12 @@ impl Search {
     }
 
     pub fn target(ui: &Ui, title: String) {
-        with_pass(ui, |p| p.target = Some(title));
+        Self::target_in(ui.ctx(), title);
+    }
+
+    /// Scrolls to the setting titled `title` the next time it is drawn.
+    pub fn target_in(ctx: &egui::Context, title: String) {
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Pass>(pass_id()).target = Some(title));
     }
 
     pub fn collect(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) -> Vec<String> {
@@ -145,16 +161,19 @@ mod tests {
         let s = Search {
             query: "mixer".into(),
             index: Some(vec![
-                (Page::Mixer, "Crossfader curve".into()),
-                (Page::DecksLayout, "Show mixer".into()),
-                (Page::DecksLayout, "Show mixer".into()),
+                (Section::Mixer, "Crossfader curve".into()),
+                (Section::DecksLayout, "Show mixer".into()),
+                (Section::DecksLayout, "Show mixer".into()),
             ]),
         };
         assert_eq!(
-            s.results(Some("Kontrol S4 MK3")),
+            s.results(
+                Some("Kontrol S4 MK3"),
+                &crate::features::Features::default()
+            ),
             [
-                (Page::Mixer, "Mixer".to_owned()),
-                (Page::DecksLayout, "Show mixer".to_owned())
+                (Section::Mixer, "Mixer".to_owned()),
+                (Section::DecksLayout, "Show mixer".to_owned())
             ]
         );
     }
@@ -163,15 +182,18 @@ mod tests {
     fn the_hidden_controller_page_is_not_found() {
         let s = Search {
             query: "kontrol".into(),
-            index: Some(vec![(Page::Native, "Kontrol jog mode".into())]),
+            index: Some(vec![(Section::Native, "Kontrol jog mode".into())]),
         };
         assert_eq!(
-            s.results(Some("Kontrol S4 MK3")),
+            s.results(
+                Some("Kontrol S4 MK3"),
+                &crate::features::Features::default()
+            ),
             [
-                (Page::Native, "Kontrol S4 MK3".to_owned()),
-                (Page::Native, "Kontrol jog mode".to_owned())
+                (Section::Native, "Kontrol S4 MK3".to_owned()),
+                (Section::Native, "Kontrol jog mode".to_owned())
             ]
         );
-        assert_eq!(s.results(None), []);
+        assert_eq!(s.results(None, &crate::features::Features::default()), []);
     }
 }

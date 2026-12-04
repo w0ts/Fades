@@ -2,17 +2,17 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
-use backspn_control::feedback::{SampleFeedback, SampleSlotFeedback};
-use backspn_control::sample_deck::{CellProperty, ModeLatch, mode_button};
-use backspn_control::{CellMode, SamplePart, SampleSlotPart, Trigger};
-use backspn_engine::{
+use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui, vec2};
+use fades_control::feedback::{SampleFeedback, SampleSlotFeedback};
+use fades_control::sample_deck::{CellProperty, ModeLatch, mode_button};
+use fades_control::{CellMode, SamplePart, SampleSlotPart, Trigger};
+use fades_engine::{
     CellAudio, CellParams, CellState, Command, PlayType, PlayerState, QUANTIZE_BEATS, SAMPLE_CELLS,
     SAMPLE_PAGES, SAMPLE_SLOTS, SampleBehaviour, SampleCommand, SampleDeckCommand, SampleState,
     StemCommand, StemControls, Track, TriggerType, sample_size_factor,
 };
-use backspn_formats::nml::{SampleSet, SetCell, SetSlot};
-use backspn_library::{SampleSetRow, TrackRow};
-use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui, vec2};
+use fades_formats::nml::{SampleSet, SetCell, SetSlot};
+use fades_library::{SampleSetRow, TrackRow};
 use serde::{Deserialize, Serialize};
 
 use crate::browser::{SetDrag, TrackDrag};
@@ -261,7 +261,7 @@ impl SampleView {
             .next()
             .unwrap_or(&track.path)
             .to_owned();
-        let mut location = backspn_library::paths::location_of(Path::new(&path), startup_volume);
+        let mut location = fades_library::paths::location_of(Path::new(&path), startup_volume);
         location.volume_id = None;
         let old = self.cell(slot, cell).cloned();
         let mut new = SetCell::new(cell as u32, location);
@@ -315,7 +315,7 @@ impl SampleView {
             return;
         }
         let mut location =
-            backspn_library::paths::location_of(Path::new(&track.path), startup_volume);
+            fades_library::paths::location_of(Path::new(&track.path), startup_volume);
         location.volume_id = None;
         let old = self.cell(slot, cell).cloned();
         let mut new = SetCell::new(cell as u32, location);
@@ -356,7 +356,7 @@ impl SampleView {
     fn decode(&mut self, slot: usize, cell: usize, path: String) {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = backspn_decode::decode_file(&path)
+            let result = fades_decode::decode_file(&path)
                 .map(Arc::new)
                 .map_err(|e| e.to_string());
             drop(tx.send(result));
@@ -669,7 +669,7 @@ impl SampleView {
             }
             let sync = widgets::toggle(ui, "SYNC", self.is_synced, t.sync);
             if sync.clicked() {
-                out.push(Command::Sync(backspn_engine::SyncCommand::SetSync(
+                out.push(Command::Sync(fades_engine::SyncCommand::SetSync(
                     self.deck,
                     !self.is_synced,
                 )));
@@ -680,9 +680,7 @@ impl SampleView {
                     .clicked()
             {
                 let master = (!self.is_master).then_some(self.deck);
-                out.push(Command::Sync(backspn_engine::SyncCommand::SetMaster(
-                    master,
-                )));
+                out.push(Command::Sync(fades_engine::SyncCommand::SetMaster(master)));
             }
             ui.label(
                 RichText::new(format!("{:.2}", state.bpm))
@@ -765,10 +763,7 @@ impl SampleView {
     ) {
         let slot_state = state.slots[slot];
         let active = self.set.slots[slot].active_cell as usize;
-        let name = self
-            .cell(slot, active)
-            .map(|c| c.name.clone())
-            .unwrap_or_default();
+        let name = self.cell(slot, active).map_or_default(|c| c.name.clone());
         let fill = self
             .cell(slot, active)
             .map_or(t.control, |c| Self::colour(c, colour));
@@ -878,7 +873,7 @@ impl SampleView {
                 .options(
                     ui,
                     &mut step,
-                    (0..backspn_engine::SAMPLE_SIZE_STEPS).map(|s| (s, size_label(s))),
+                    (0..fades_engine::SAMPLE_SIZE_STEPS).map(|s| (s, size_label(s))),
                 );
             if step != self.size_steps[slot] {
                 self.set_size_step(slot, step, out);
@@ -1204,7 +1199,7 @@ fn copy_source(trigger: Trigger) -> Option<usize> {
     let Trigger::Set(v) = trigger else {
         return None;
     };
-    let steps = (SAMPLE_SLOTS * backspn_engine::DECKS) as f32;
+    let steps = (SAMPLE_SLOTS * fades_engine::DECKS) as f32;
     let value = (v.clamp(0.0, 1.0) * steps).round() as usize;
     value.checked_sub(1)
 }
@@ -1293,7 +1288,7 @@ impl SampleView {
             let c = self.cell(slot, index);
             ScreenCell {
                 number: index + 1,
-                name: c.map(|c| c.name.clone()).unwrap_or_default(),
+                name: c.map_or_default(|c| c.name.clone()),
                 colour: c.map(|c| Self::colour(c, deck_colour)),
                 looped: c.is_some_and(|c| c.play_type == 0),
                 playing: state.slots[slot].cells[index] == CellState::Playing,
@@ -1411,7 +1406,7 @@ impl SampleView {
             SampleSlotPart::SizeAdjust => {
                 if let Some(step) = list_index(
                     self.size_steps[slot],
-                    backspn_engine::SAMPLE_SIZE_STEPS,
+                    fades_engine::SAMPLE_SIZE_STEPS,
                     trigger,
                 ) {
                     self.set_size_step(slot, step, out);
@@ -1767,7 +1762,7 @@ fn size_label(step: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use backspn_formats::nml::Location;
+    use fades_formats::nml::Location;
 
     fn track(id: i64, sample_type: Option<i32>) -> TrackRow {
         TrackRow {
@@ -2021,7 +2016,7 @@ mod tests {
     fn a_cell_transposes_by_semitones_and_offsets_by_beats() {
         let mut cell = SetCell::new(
             0,
-            backspn_formats::nml::Location {
+            fades_formats::nml::Location {
                 dir: String::new(),
                 file: String::new(),
                 volume: String::new(),

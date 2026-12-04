@@ -1,5 +1,5 @@
-use backspn_control::calibration::Step;
 use eframe::egui::{RichText, Ui};
+use fades_control::calibration::Step;
 
 use super::Controls;
 use crate::i18n::tr;
@@ -56,10 +56,6 @@ impl Controls {
                 let names = d.calibration_groups().iter().map(|g| g.name).collect();
                 (d.name(), names)
             })
-    }
-
-    pub fn can_calibrate(&self) -> bool {
-        self.calibratable(None).is_some()
     }
 
     fn send_calibration(&self, group: usize, steps: &[Step]) -> bool {

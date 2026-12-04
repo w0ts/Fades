@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use backspn_control::{LoadMode, StemPart, Trigger};
-use backspn_engine::{
+use fades_control::{LoadMode, StemPart, Trigger};
+use fades_engine::{
     CompressorSettings, StemControls, StemLimiterSettings, StemMaster, StemMasterSettings, Stems,
 };
-use backspn_formats::stem::{StemInfo, StemMetadata};
+use fades_formats::stem::{StemInfo, StemMetadata};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -89,6 +89,15 @@ fn engages_filter(amount: f32) -> bool {
     (amount - 0.5).abs() > FILTER_ENGAGE
 }
 
+/// The stem slots (drums, bass, other, vocals) in the order they are
+/// drawn, foundation first: left to right in a row, bottom to top in a
+/// column (a column top-down walks it reversed). The drums sit on the left
+/// and at the bottom, the vocals on the right and on top. Display only:
+/// files, the engine and the controls keep the slot order.
+pub fn display_order() -> [usize; fades_engine::STEMS] {
+    std::array::from_fn(|slot| slot)
+}
+
 pub fn is_stem_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
@@ -106,40 +115,94 @@ pub fn stems_to_play(
     } else {
         associated?
     };
+    wants_stems(preference, how).then(|| source.to_path_buf())
+}
+
+/// Whether a load asks for stems: the preferred way, the other one, or an
+/// explicit "Load as Track" / "Load as Stem".
+pub fn wants_stems(preference: DefaultLoad, how: LoadAs) -> bool {
     let primary = preference == DefaultLoad::Stems;
-    let stems = match how {
+    match how {
         LoadAs::Primary => primary,
         LoadAs::Alternative => !primary,
         LoadAs::Track => false,
         LoadAs::Stems => true,
-    };
-    stems.then(|| source.to_path_buf())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StemDirs {
     pub own: PathBuf,
     pub theirs: Option<PathBuf>,
+    /// Save new stems next to their track instead of in `own`.
+    pub beside_track: bool,
+    /// The stem cache of realtime stems, looked in last.
+    pub cache: Option<PathBuf>,
+}
+
+/// The stem file kept next to a track: `Song.mp3` -> `Song.fstem`.
+pub fn beside(track: &Path) -> PathBuf {
+    track.with_extension(fades_formats::bstem::EXTENSION)
+}
+
+/// Where [`beside`] put it under the app's earlier name: `Song.bstem`.
+fn earlier_beside(track: &Path) -> PathBuf {
+    track.with_extension(fades_formats::bstem::EARLIER_EXTENSION)
+}
+
+/// Both places of an own stem file in `base`: the current extension, then
+/// the earlier one.
+fn own_stem_files(base: &Path, hash: [u32; 4]) -> [PathBuf; 2] {
+    use fades_library::storage::{earlier_own_stem_file, own_stem_file};
+    [own_stem_file(base, hash), earlier_own_stem_file(base, hash)]
 }
 
 impl StemDirs {
-    pub fn find(&self, hash: [u32; 4]) -> Option<PathBuf> {
-        use backspn_library::storage::{own_stem_file, stem_file};
-        std::iter::once(own_stem_file(&self.own, hash))
+    /// The app's own folder alone, before the settings are read.
+    pub fn own_only() -> Self {
+        Self {
+            own: default_dir(),
+            theirs: None,
+            beside_track: false,
+            cache: None,
+        }
+    }
+
+    /// Stems already made for a track, wherever they were saved: next to the
+    /// track, then the own folder, then another application's folder, then
+    /// the stem cache. Own stem files under the earlier extension are found
+    /// too.
+    pub fn find(&self, hash: [u32; 4], track: Option<&Path>) -> Option<PathBuf> {
+        use fades_library::storage::stem_file;
+        track
+            .into_iter()
+            .flat_map(|t| [beside(t), earlier_beside(t)])
+            .chain(own_stem_files(&self.own, hash))
             .chain(
                 std::iter::once(&self.own)
                     .chain(&self.theirs)
                     .map(|base| stem_file(base, hash)),
             )
+            .chain(self.cache.iter().flat_map(|dir| own_stem_files(dir, hash)))
             .find(|p| p.is_file())
     }
 
-    pub fn target(&self, hash: [u32; 4]) -> PathBuf {
-        backspn_library::storage::own_stem_file(&self.own, hash)
+    /// Where new stems go, in order of preference: next to the track when
+    /// the setting asks for it, else (or when that folder cannot be written)
+    /// the own folder.
+    pub fn targets(&self, hash: [u32; 4], track: &Path) -> Vec<PathBuf> {
+        let own = fades_library::storage::own_stem_file(&self.own, hash);
+        if self.beside_track {
+            vec![beside(track), own]
+        } else {
+            vec![own]
+        }
     }
 
+    /// Stems the app made (and may delete): anything in the own folder, or
+    /// a file in the app's own stem format.
     pub fn is_own(&self, file: &Path) -> bool {
-        file.starts_with(&self.own)
+        file.starts_with(&self.own) || fades_formats::bstem::is_own_stem_file(file)
     }
 }
 
@@ -148,7 +211,7 @@ pub fn default_dir() -> PathBuf {
 }
 
 pub fn default_foreign_dir() -> PathBuf {
-    crate::dirs::home().join(backspn_formats::interop::STEMS_DIR)
+    crate::dirs::home().join(fades_formats::interop::STEMS_DIR)
 }
 
 pub fn mastering(meta: &StemMetadata) -> StemMasterSettings {
@@ -175,50 +238,148 @@ pub fn mastering(meta: &StemMetadata) -> StemMasterSettings {
     }
 }
 
-pub struct StemLoad {
-    pub stems: Arc<Stems>,
+/// What a stem file says about its stems: how to master them and their
+/// names and colours.
+pub struct StemHead {
     pub master: Box<StemMaster>,
     pub info: Vec<StemInfo>,
 }
 
-impl std::fmt::Debug for StemLoad {
+impl std::fmt::Debug for StemHead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StemLoad")
+        f.debug_struct("StemHead")
             .field("info", &self.info)
             .finish_non_exhaustive()
     }
 }
 
-pub fn load(path: &Path, output_rate: u32) -> Result<StemLoad, String> {
+pub fn head(path: &Path, output_rate: u32) -> Result<StemHead, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let (settings, info) = if backspn_formats::bstem::is_own_stem_file(path) {
-        let header = backspn_formats::bstem::header(&bytes);
+    let (settings, info) = if fades_formats::bstem::is_own_stem_file(path) {
+        let header = fades_formats::bstem::header(&bytes);
         (
             StemMasterSettings::default(),
-            header.map(|h| h.stems).unwrap_or_default(),
+            header.map_or_default(|h| h.stems),
         )
     } else {
-        let meta = backspn_formats::stem::metadata(&bytes);
+        let meta = fades_formats::stem::metadata(&bytes);
         (
-            meta.as_ref().map(mastering).unwrap_or_default(),
-            meta.map(|m| m.stems).unwrap_or_default(),
+            meta.as_ref().map_or_default(mastering),
+            meta.map_or_default(|m| m.stems),
         )
     };
-    drop(bytes);
-    let tracks = backspn_decode::decode_stems(path).map_err(|e| e.to_string())?;
-    let stems: [backspn_engine::Track; backspn_engine::STEMS] = tracks
-        .try_into()
-        .map_err(|t: Vec<_>| format!("{} stems instead of 4", t.len()))?;
-    Ok(StemLoad {
-        stems: Arc::new(Stems(stems)),
+    Ok(StemHead {
         master: Box::new(StemMaster::new(&settings, f64::from(output_rate))),
         info,
     })
 }
 
+/// What separated the stems of the file at `path`: what an own stem file
+/// records (the earliest separation when it records none); `None` for
+/// another application's stem file, or a file that cannot be read.
+pub fn separated_by(path: &Path) -> Option<fades_formats::bstem::Separation> {
+    use fades_formats::bstem;
+    bstem::is_own_stem_file(path)
+        .then(|| bstem::read_header(path))
+        .flatten()
+        .map(|h| h.separated_by())
+}
+
+/// Whether the stems at `path` were made by an earlier separation (or
+/// another model) than this build's, and should be separated again.
+pub fn stale(path: &Path) -> bool {
+    fades_formats::bstem::stale(separated_by(path).as_ref(), &fades_separate::separation())
+}
+
+/// Writes stems of `frames` silent frames at `path`, as a separation from
+/// before separations were recorded wrote them (tests).
+#[cfg(test)]
+pub(crate) fn write_stale(path: &Path, frames: usize) {
+    let silence = vec![0.0; 2 * frames];
+    let mut file = fades_encode::encode(
+        44_100,
+        std::array::from_fn(|_| silence.as_slice()),
+        &fades_formats::bstem::Separation::earliest(),
+        &mut |_| {},
+    )
+    .expect("silent stems encode");
+    file.header.separation = None;
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(path, file.to_bytes().expect("short packets")));
+    written.expect("a test folder");
+}
+
+/// The four stems of `path`; `progress` hears each one along the way.
+pub fn decode(path: &Path, progress: &dyn fades_decode::Progress) -> Result<Arc<Stems>, String> {
+    let tracks = fades_decode::decode_stems_with(path, progress).map_err(|e| e.to_string())?;
+    let stems: [fades_engine::Track; fades_engine::STEMS] = tracks
+        .try_into()
+        .map_err(|t: Vec<_>| format!("{} stems instead of 4", t.len()))?;
+    Ok(Arc::new(Stems(stems)))
+}
+
+/// The longest label under a mixer stem knob.
+const SHORT_NAME: usize = 4;
+
+/// A stem's name short enough for the label under its knob in the mixer:
+/// the usual names by their short forms, any other by its first letters.
+pub fn short_name(name: &str) -> String {
+    let short = match name.trim().to_lowercase().as_str() {
+        "vocals" | "vocal" | "voice" => "VOX",
+        "drums" | "drum" => "DRUM",
+        "other" | "others" => "OTHR",
+        "melody" => "MEL",
+        "instruments" | "instrumental" => "INST",
+        _ => {
+            return name
+                .trim()
+                .chars()
+                .take(SHORT_NAME)
+                .collect::<String>()
+                .to_uppercase();
+        }
+    };
+    short.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drums_sit_at_the_bottom_and_on_the_left() {
+        let names: Vec<String> = display_order()
+            .iter()
+            .map(|&slot| fades_encode::generated_stems()[slot].name.clone())
+            .collect();
+        assert_eq!(names, ["Drums", "Bass", "Other", "Vocals"], "left to right");
+        let short: Vec<String> = names.iter().map(|n| short_name(n)).collect();
+        assert_eq!(short, ["DRUM", "BASS", "OTHR", "VOX"]);
+        assert_eq!(
+            short_name("Keyboards"),
+            "KEYB",
+            "any other name: its first letters"
+        );
+        let top_down: Vec<&str> = names.iter().rev().map(String::as_str).collect();
+        assert_eq!(
+            top_down,
+            ["Vocals", "Other", "Bass", "Drums"],
+            "top to bottom"
+        );
+    }
+
+    #[test]
+    fn load_as_track_asks_for_no_stems() {
+        assert!(!wants_stems(DefaultLoad::Stems, LoadAs::Track));
+        assert!(
+            !wants_stems(DefaultLoad::Track, LoadAs::Primary),
+            "tracks by default"
+        );
+        assert!(wants_stems(DefaultLoad::Stems, LoadAs::Primary));
+        assert!(wants_stems(DefaultLoad::Track, LoadAs::Stems));
+    }
 
     #[test]
     fn the_preference_and_the_action_pick_stems_or_track() {
@@ -248,27 +409,172 @@ mod tests {
 
     #[test]
     fn generated_stems_are_found_in_the_own_folder_first() {
-        let root = std::env::temp_dir().join(format!("backspn-stemdirs-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("fades-stemdirs-{}", std::process::id()));
         let dirs = StemDirs {
             own: root.join("own"),
             theirs: Some(root.join("theirs")),
+            beside_track: false,
+            cache: None,
         };
         let hash = [1, 2, 3, 4];
-        assert_eq!(dirs.find(hash), None);
-        let theirs = backspn_library::storage::stem_file(&root.join("theirs"), hash);
+        assert_eq!(dirs.find(hash, None), None);
+        let theirs = fades_library::storage::stem_file(&root.join("theirs"), hash);
         std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
         std::fs::write(&theirs, b"x").unwrap();
-        assert_eq!(dirs.find(hash), Some(theirs.clone()));
+        assert_eq!(dirs.find(hash, None), Some(theirs.clone()));
         assert!(!dirs.is_own(&theirs));
-        let older = backspn_library::storage::stem_file(&root.join("own"), hash);
+        let older = fades_library::storage::stem_file(&root.join("own"), hash);
         std::fs::create_dir_all(older.parent().unwrap()).unwrap();
         std::fs::write(&older, b"x").unwrap();
-        assert_eq!(dirs.find(hash), Some(older.clone()), "an older own file");
-        let own = dirs.target(hash);
-        assert!(backspn_formats::bstem::is_own_stem_file(&own));
+        assert_eq!(
+            dirs.find(hash, None),
+            Some(older.clone()),
+            "an older own file"
+        );
+        let track = root.join("music/Song.mp3");
+        let targets = dirs.targets(hash, &track);
+        assert_eq!(targets.len(), 1, "one target without the setting");
+        let own = targets[0].clone();
+        assert!(fades_formats::bstem::is_own_stem_file(&own));
         std::fs::write(&own, b"x").unwrap();
-        assert_eq!(dirs.find(hash), Some(own.clone()));
+        assert_eq!(dirs.find(hash, Some(&track)), Some(own.clone()));
         assert!(dirs.is_own(&own));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stems_saved_under_the_earlier_extension_are_still_found() {
+        let root = std::env::temp_dir().join(format!("fades-earlier-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = StemDirs {
+            own: root.join("own"),
+            theirs: None,
+            beside_track: false,
+            cache: Some(root.join("cache")),
+        };
+        let write = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        };
+        let (a, b, c) = ([1, 1, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3]);
+        let cached = fades_library::storage::earlier_own_stem_file(&root.join("cache"), a);
+        write(&cached);
+        assert_eq!(dirs.find(a, None), Some(cached.clone()));
+        assert!(dirs.is_own(&cached));
+        let own = fades_library::storage::earlier_own_stem_file(&dirs.own, b);
+        write(&own);
+        assert_eq!(dirs.find(b, None), Some(own));
+        let track = root.join("music/Song.mp3");
+        let next_to = root.join("music/Song.bstem");
+        write(&next_to);
+        assert_eq!(dirs.find(c, Some(&track)), Some(next_to.clone()));
+        assert!(dirs.is_own(&next_to));
+        assert!(
+            dirs.targets(c, &track)
+                .iter()
+                .all(|t| t.extension().is_some_and(|e| e == "fstem")),
+            "new stems take the current extension"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_stem_cache_is_looked_in_last() {
+        let root = std::env::temp_dir().join(format!("fades-cache-find-{}", std::process::id()));
+        let dirs = StemDirs {
+            own: root.join("own"),
+            theirs: None,
+            beside_track: false,
+            cache: Some(root.join("cache")),
+        };
+        let hash = [9, 9, 9, 9];
+        let cached = fades_library::storage::own_stem_file(&root.join("cache"), hash);
+        assert_eq!(dirs.find(hash, None), None);
+        std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        std::fs::write(&cached, b"x").unwrap();
+        assert_eq!(dirs.find(hash, None), Some(cached.clone()));
+        assert!(dirs.is_own(&cached), "cached stems may be removed");
+        let own = dirs.targets(hash, &root.join("song.mp3"))[0].clone();
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, b"x").unwrap();
+        assert_eq!(dirs.find(hash, None), Some(own));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stems_next_to_the_track_come_first_and_fall_back_to_the_own_folder() {
+        let root = std::env::temp_dir().join(format!("fades-beside-{}", std::process::id()));
+        let dirs = StemDirs {
+            own: root.join("own"),
+            theirs: None,
+            beside_track: true,
+            cache: None,
+        };
+        let hash = [5, 6, 7, 8];
+        let track = root.join("music/Artist - Song.v2.mp3");
+        let next_to = root.join("music/Artist - Song.v2.fstem");
+        assert_eq!(beside(&track), next_to);
+        assert_eq!(
+            dirs.targets(hash, &track),
+            vec![
+                next_to.clone(),
+                fades_library::storage::own_stem_file(&dirs.own, hash)
+            ]
+        );
+        std::fs::create_dir_all(next_to.parent().unwrap()).unwrap();
+        std::fs::write(&next_to, b"x").unwrap();
+        let without_setting = StemDirs {
+            beside_track: false,
+            ..dirs.clone()
+        };
+        assert_eq!(
+            without_setting.find(hash, Some(&track)),
+            Some(next_to.clone())
+        );
+        assert!(dirs.is_own(&next_to));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_own_stems_from_an_earlier_separation_are_stale() {
+        use fades_formats::bstem::{Header, Separation, StemFile, VERSION};
+        let root = std::env::temp_dir().join(format!("fades-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let write = |name: &str, separation: Option<Separation>| {
+            let path = root.join(name);
+            let file = StemFile {
+                header: Header {
+                    version: VERSION,
+                    rate: 48_000,
+                    frames: 0,
+                    pre_skip: 0,
+                    stems: fades_encode::generated_stems(),
+                    separation,
+                },
+                packets: vec![Vec::new(); 4],
+            };
+            std::fs::write(&path, file.to_bytes().unwrap()).unwrap();
+            path
+        };
+        let current = write("current.fstem", Some(fades_separate::separation()));
+        assert!(!stale(&current));
+        assert_eq!(separated_by(&current), Some(fades_separate::separation()));
+        let before = write("before.fstem", None);
+        assert!(stale(&before), "made before versions: the earliest");
+        assert_eq!(separated_by(&before), Some(Separation::earliest()));
+        assert!(
+            stale(&write("earlier-name.bstem", None)),
+            "the earlier extension"
+        );
+        let other_model = Separation {
+            model: "another".into(),
+            ..fades_separate::separation()
+        };
+        assert!(stale(&write("other.fstem", Some(other_model))));
+        let theirs = write("Theirs.stem.mp4", None);
+        assert!(!stale(&theirs), "another application's file: never");
+        assert_eq!(separated_by(&theirs), None);
+        assert!(!stale(&root.join("missing.fstem")));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -320,7 +626,7 @@ mod tests {
 
     #[test]
     fn loads_a_factory_stem_file() {
-        let Some(dir) = std::env::var_os("BACKSPN_STEM_FILES") else {
+        let Some(dir) = fades_formats::env::var_os("FADES_STEM_FILES") else {
             return;
         };
         let dir = std::path::Path::new(&dir);
@@ -332,8 +638,8 @@ mod tests {
         }) else {
             return;
         };
-        let load = load(&file, 48_000).unwrap();
-        assert_eq!(load.info.len(), 4);
-        assert!(load.stems.0.iter().all(|t| t.frames() > 0));
+        assert_eq!(head(&file, 48_000).unwrap().info.len(), 4);
+        let stems = decode(&file, &fades_decode::Silent).unwrap();
+        assert!(stems.0.iter().all(|t| t.frames() > 0));
     }
 }

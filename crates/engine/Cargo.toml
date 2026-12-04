@@ -1,5 +1,5 @@
 [package]
-name = "backspn-engine"
+name = "fades-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,16 +11,20 @@ cpal = "0.18.2"
 log = "0.4.34"
 rtrb = "0.4.0"
 thiserror.workspace = true
-backspn-deck = { path = "../deck" }
-backspn-fx = { path = "../fx" }
-backspn-link = { path = "../link" }
-backspn-mixer = { path = "../mixer" }
-backspn-sampler = { path = "../sampler" }
-backspn-sync = { path = "../sync" }
+fades-deck = { path = "../deck" }
+fades-formats = { path = "../formats" }
+fades-fx = { path = "../fx" }
+fades-link = { path = "../link" }
+fades-mixer = { path = "../mixer" }
+fades-sampler = { path = "../sampler" }
+fades-sync = { path = "../sync" }
 triple_buffer = "9.0.0"
+crossbeam-queue = "0.3.14"
+audio_thread_priority = { version = "0.38", default-features = false }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-backspn-decode = { path = "../decode" }
+fades-decode = { path = "../decode" }
+fades-dsp = { path = "../dsp" }

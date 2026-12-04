@@ -3,7 +3,7 @@
 These profiles are generated from the
 Mixxx controller mappings (<https://github.com/mixxxdj/mixxx>,
 `res/controllers/`), published under the GNU General Public License,
-version 2 or later (GPL-2.0-or-later). Backspn is distributed under the
+version 2 or later (GPL-2.0-or-later). Fades is distributed under the
 GPL-3.0-or-later, which is compatible with it. The original files carry their
 copyright and authors; they are kept here.
 

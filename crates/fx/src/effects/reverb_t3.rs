@@ -1,4 +1,4 @@
-use backspn_dsp::{Smoothed, Svf};
+use fades_dsp::{Smoothed, Svf};
 
 use super::tank::{Shape, Tank};
 use super::{EffectKind, note_hz, reverb_mix};

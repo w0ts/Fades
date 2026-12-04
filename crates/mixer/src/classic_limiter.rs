@@ -36,6 +36,22 @@ impl ClassicLimiter {
         }
     }
 
+    /// How many frames the output lags the input.
+    pub fn latency(&self) -> usize {
+        self.delay.len() - 1
+    }
+
+    /// Back to how `new` left it, allocating nothing.
+    pub fn reset(&mut self) {
+        self.delay.fill([0.0; 2]);
+        self.peaks.fill(0.0);
+        self.held.fill(0.0);
+        self.pos = 1 % self.peaks.len();
+        self.prev = 0;
+        self.max = None;
+        self.min_gain = 1.0;
+    }
+
     fn window_max(&mut self, peak: f32) -> f32 {
         let (max, at) = match self.max {
             Some((max, _)) if peak >= max => (peak, self.pos),
@@ -124,5 +140,22 @@ mod tests {
             }
         }
         assert_eq!(first, Some(32));
+        assert_eq!(lim.latency(), 32);
+    }
+
+    #[test]
+    fn reset_sounds_like_new() {
+        let input: Vec<[f32; 2]> = (0..4_800)
+            .map(|n| [3.0 * (n as f32 * 0.01).sin(), (n as f32 * 0.03).cos()])
+            .collect();
+        let mut used = ClassicLimiter::new(48_000.0);
+        for &f in &input {
+            used.tick(f);
+        }
+        used.reset();
+        let mut fresh = ClassicLimiter::new(48_000.0);
+        for &f in &input {
+            assert_eq!(used.tick(f), fresh.tick(f));
+        }
     }
 }

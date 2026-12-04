@@ -7,9 +7,9 @@
     reason = "drawing code: c canvas, t theme, f fonts, s deck state, as in the other layouts"
 )]
 
-use backspn_engine::{DeckState, HOTCUES};
-use backspn_formats::nml::MusicalKey;
 use eframe::egui::Color32;
+use fades_engine::{DeckState, Grid, HOTCUES};
+use fades_formats::nml::MusicalKey;
 
 use super::{
     Canvas, Partner, ScreenDeck, StemOverlay, WIDTH, chip, deck_color, draw_band_overview,
@@ -41,8 +41,8 @@ pub fn beat_pos(beat: f64) -> BeatPos {
 }
 
 /// Beats from the playhead to a time on the track, on the track's grid.
-pub fn beats_to(s: &DeckState, to_s: f64) -> Option<f64> {
-    let grid = s.grid?;
+pub fn beats_to(grid: Option<&Grid>, s: &DeckState, to_s: f64) -> Option<f64> {
+    let grid = grid?;
     Some(grid.beat_at(to_s) - grid.beat_at(s.position_s))
 }
 
@@ -66,8 +66,8 @@ pub fn bars_beats(beats: f64) -> String {
 
 /// How far this deck's beat is ahead of the other's, in beats from −0.5 to 0.5.
 pub fn phase_offset(a: &DeckState, b: &DeckState) -> Option<f64> {
-    let fa = a.grid?.beat_at(a.position_s);
-    let fb = b.grid?.beat_at(b.position_s);
+    let fa = a.grid?.beat;
+    let fb = b.grid?.beat;
     let d = (fa - fb).rem_euclid(1.0);
     Some(if d >= 0.5 { d - 1.0 } else { d })
 }
@@ -280,7 +280,7 @@ pub(super) fn render_phrase(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> 
         );
         return c;
     };
-    let pos = beat_pos(grid.beat_at(s.position_s));
+    let pos = beat_pos(grid.beat);
     beat_boxes(&mut c, (10, 32), (300, 40), pos.beat, lit, t);
     let label = format!("BAR {} / {}", pos.bar, PHRASE_BARS);
     text(&mut c, &f.mono, 22.0, (10.0, 80.0), 200.0, t.text, &label);
@@ -293,7 +293,7 @@ pub(super) fn render_phrase(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> 
         &format!("PHRASE {}", pos.phrase),
     );
     phrase_bars(&mut c, (10, 110), 300, pos, lit, t);
-    match next_cue(s).and_then(|(n, at)| beats_to(s, at).map(|b| (n, b))) {
+    match next_cue(s).and_then(|(n, at)| beats_to(deck.grid, s, at).map(|b| (n, b))) {
         Some((n, beats)) => countdown(
             &mut c,
             (10, 136),
@@ -304,7 +304,7 @@ pub(super) fn render_phrase(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> 
         ),
         None => countdown(&mut c, (10, 136), "TO CUE", "—", false, t),
     }
-    let to_end = beats_to(s, s.duration_s).unwrap_or(0.0);
+    let to_end = beats_to(deck.grid, s, s.duration_s).unwrap_or(0.0);
     countdown(
         &mut c,
         (170, 136),
@@ -336,7 +336,7 @@ pub(super) fn render_mix(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> Can
     let window = deck.zoom_s;
     draw_zoomed_in(
         &mut c,
-        s,
+        (s, deck.grid),
         deck.peaks,
         style,
         t,
@@ -360,7 +360,7 @@ pub(super) fn render_mix(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> Can
     };
     draw_zoomed_in(
         &mut c,
-        p.state,
+        (p.state, p.grid),
         p.peaks,
         style,
         t,
@@ -490,7 +490,7 @@ pub(super) fn render_cues(deck: &ScreenDeck, t: &Theme) -> Canvas {
             t.text,
             &crate::deck_view::clock(h.start_s),
         );
-        let ahead = beats_to(s, h.start_s);
+        let ahead = beats_to(deck.grid, s, h.start_s);
         let rel = match ahead {
             Some(b) if b >= 0.0 => format!("in {}", bars_beats(b)),
             Some(b) => format!("-{}", bars_beats(-b)),
@@ -625,14 +625,10 @@ pub(super) fn render_stems(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use backspn_engine::{CueKind, HotcuePoint};
+    use fades_engine::{CueKind, HotcuePoint};
 
-    fn grid(bpm: f64) -> backspn_engine::Grid {
-        backspn_engine::Grid {
-            bpm,
-            anchor_s: 0.0,
-            ..backspn_engine::Grid::FIXED
-        }
+    fn grid(bpm: f64) -> Grid {
+        Grid::new(bpm, 0.0)
     }
 
     #[test]
@@ -718,24 +714,20 @@ mod tests {
 
     #[test]
     fn beats_and_phase_follow_the_grid() {
-        let a = DeckState {
-            grid: Some(grid(120.0)),
-            position_s: 1.25,
+        let g = grid(120.0);
+        let at = |position_s: f64| DeckState {
+            grid: Some(g.summary_at(position_s, 1)),
+            position_s,
             ..DeckState::default()
         };
-        assert!((beats_to(&a, 3.25).unwrap() - 4.0).abs() < 1e-9);
-        let b = DeckState {
-            position_s: 1.0,
-            ..a
-        };
+        let a = at(1.25);
+        assert!((beats_to(Some(&g), &a, 3.25).unwrap() - 4.0).abs() < 1e-9);
+        let b = at(1.0);
         assert!(
             (phase_offset(&a, &b).unwrap() - 0.5).abs() < 1e-9
                 || (phase_offset(&a, &b).unwrap() + 0.5).abs() < 1e-9
         );
-        let c = DeckState {
-            position_s: 1.2,
-            ..a
-        };
+        let c = at(1.2);
         assert!((phase_offset(&a, &c).unwrap() - 0.1).abs() < 1e-9, "ahead");
         assert!((phase_offset(&c, &a).unwrap() + 0.1).abs() < 1e-9, "behind");
         assert_eq!(phase_offset(&a, &DeckState::default()), None);

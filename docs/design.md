@@ -4,6 +4,36 @@ Visual rules for the app (`crates/app`). Inspiration: the pricing page of an
 open-source generative AI studio (ArtCraft), whose real CSS variables
 (`:root` and `[data-theme=dark]`) were extracted in October 2026.
 
+## Toolkit and colour language (new look, in progress)
+
+The interface is moving to `crates/app/src/toolkit/` (one palette,
+`Palette::STUDIO`; gallery with `FADES_GALLERY=1`). Done so far: the
+mixer and the decks; every knob (`widgets::knob*`) and mode button
+(`widgets::toggle*`) of the other screens draws with the toolkit too. The
+Dark theme takes its blue and orange from the toolkit (`toolkit::BLUE`,
+`toolkit::ORANGE`) for `accent`, `sync`, `play`, `master` and `cue`. Panel
+surfaces come later. Colour carries meaning, and only
+a little of it:
+
+| Colour | Means | Examples |
+| --- | --- | --- |
+| Greys | A control at rest; white for values, pointers and caps | knobs, faders, unlit buttons |
+| Blue (`lit`, `play`) | A mode or state that is on, and PLAY | sync, master, keylock, crossfader side, headphone cue |
+| Green (`LOOP`) | Loops | loop size, loop switch, the loop on the waveforms |
+| Orange (`sound`, `cue`) | Whatever changes the sound, and CUE | FX on and arcs, filter and every mixer FX, FX routing |
+| Red (`danger`) | Warnings only | EQ kill, limiter working, clipping |
+| Deck colours | Which deck something belongs to, never a control | deck letter |
+
+No other colour on a control. Cue points take the colour of their type,
+the same on pads, waveform marks, the browser preview, the cue list and
+controller pads (`theme::cue_type`): Cue blue, Loop green, Load point cyan,
+Fade in orange, Fade out purple, Drop a dusty brick red, Break a dusty
+ochre (both duller and darker than Cue and Loop, so they never stand out
+more), and grey for the grid marker. A cue's stored colour is kept with it
+but not shown.
+
+The rules below describe the screens not yet moved to the toolkit.
+
 ## The four rules
 
 1. **A grid of lines, not of surfaces.** Cards (decks, mixer, FX units,
@@ -21,8 +51,8 @@ open-source generative AI studio (ArtCraft), whose real CSS variables
    - Blocks (toggles, pads, transport, egui buttons): Geist Mono,
      11–13 px, UPPERCASE, 0.12 em tracking and 8 px side padding
      (`widgets::toggle`, `widgets::pad`, `widgets::transport`). A layout
-     that reserves room for a block measures it (`widgets::toggle_width`),
-     never with a constant. egui's `Button` style is mono 11.5
+     that reserves room for a block measures it
+     (`toolkit::button::width`), never with a constant. egui's `Button` style is mono 11.5
      (no automatic uppercase: egui does not apply it).
    - Margins: the FX, deck and waveform cards run edge to edge of the
      window; only the browser content leaves 10 px on each side.
@@ -64,8 +94,9 @@ background (`theme::mix`), because in the app every background is `base`.
 | `--accent-ink` | `#74aaff` | `#1659c4` | `accent_ink` (accent as text, links) |
 | `--invert-bg` / `--invert-fg` | `#fff` / `#0b0b0c` | `#101014` / `#f2f1ee` | `invert`, `invert_fg` |
 | `--danger` | `#ff6259` | `#b3261e` | `danger` |
-| `--plan` basic / pro / max / enterprise | `#00a873` `#9d4cff` `#d97700` `#3568c9` | same | `decks` D / C / B / A (fills) and `play` / `cue` |
-| `--plan-ink` | `#2fd39c` `#c08fff` `#ffb347` `#7ea3ee` | `#007a54` `#7a2fe0` `#b35f00` `#2a55a8` | `decks_ink` (deck as text on the background: deck letter) |
+| `--plan` basic / max | `#00a873` `#d97700` | same | `play` / `cue` |
+| decks A / B / C / D | `#00a5c8` `#e0408f` `#9d4cff` `#8fb32a` | same | `decks` (fills; the theme and the controller screens). Never the UI's blue, orange, green, yellow or red |
+| decks ink A / B / C / D | `#4fd3f0` `#ff7ab8` `#c08fff` `#c3e35c` | `#00708a` `#b0206a` `#7a2fe0` `#5c7a00` | `decks_ink` (deck as text on the background: deck letter) |
 
 Own (not on the page): `master` yellow `#e0b020` /
 `#9a6b00`; `control_hover` (touched knob or fader) ink 10 % / 8 %; default
@@ -75,8 +106,7 @@ Chips (key, loudness) copy `plan-check`: the colour at 16 % over the
 background behind text in that colour, no outline, and they keep upper and
 lower case (musical keys need it).
 
-Old theme names (`Midnight`, `Graphite` → Dark; `Daylight` →
-Light) still load from `settings.json` (`serde(alias)`).
+There is one theme, Dark.
 
 ## Fonts
 

@@ -5,7 +5,7 @@
     packaging/macos/dmg/render.sh
   Keep everything within the top 400 points: since macOS 26 Finder shows a tab
   bar in the window, which hides the bottom 40. Icon centres are set in
-  make-dmg.sh: Backspn at (170, 196), Applications at (490, 196).
+  make-dmg.sh: Fades at (170, 196), Applications at (490, 196).
 -->
 <html>
 <head>
@@ -32,8 +32,8 @@
   .glow {
     position: absolute; inset: 0;
     background:
-      radial-gradient(420px 220px at 50% 432px, rgb(45 129 255 / 0.22), transparent 70%),
-      radial-gradient(260px 160px at 86% 0%, rgb(143 85 252 / 0.10), transparent 70%);
+      radial-gradient(420px 220px at 50% 432px, rgb(43 140 245 / 0.22), transparent 70%),
+      radial-gradient(260px 160px at 86% 0%, rgb(58 150 255 / 0.08), transparent 70%);
   }
   .grain {
     position: absolute; inset: 0;
@@ -94,7 +94,7 @@
   <div class="bars">
     <i style="background:#3568c9"></i><i style="background:#d97700"></i><i style="background:#a55cff"></i><i style="background:#00a873"></i>
   </div>
-  <div class="title">Install Backspn</div>
+  <div class="title">Install Fades</div>
   <div class="hint">Free &amp; open source<br>DJ software</div>
 
   <div class="slot a"><span class="tag" style="color:#7ea3ee">DECK A</span><div class="plate"></div></div>
@@ -102,14 +102,14 @@
 
   <div class="wave" id="wave"></div>
   <svg class="head" width="24" height="24" viewBox="0 0 24 24">
-    <path d="M7 4 L17 12 L7 20" fill="none" stroke="#FE63B7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M7 4 L17 12 L7 20" fill="none" stroke="#3a96ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>
 
-  <div class="foot">Drag <b>Backspn</b> onto <b>Applications</b></div>
+  <div class="foot">Drag <b>Fades</b> onto <b>Applications</b></div>
 
   <script>
-    // Waveform from the logo gradient: blue on the app side, pink at the arrow.
-    const stops = ['#44BEFD', '#478BFD', '#7362FC', '#B24CFC', '#E648EB', '#FE63B7'];
+    // Waveform in the accent blue, faint on the app side and full at the arrow (like the mark's fade).
+    const stops = ['#1b4a82', '#2470c8', '#2b8cf5', '#3a96ff'];
     const heights = [6, 10, 16, 12, 22, 30, 18, 26, 34, 20, 14, 24, 16, 10, 8, 5];
     const lerp = (a, b, t) => a + (b - a) * t;
     const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));

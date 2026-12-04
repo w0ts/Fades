@@ -2,13 +2,15 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use backspn_formats::nml::{Location, SET_CELLS, SampleSet, SetCell, SetSlot};
-use backspn_library::clock::LocalTime;
+use fades_formats::nml::{Location, SET_CELLS, SampleSet, SetCell, SetSlot};
+use fades_library::clock::LocalTime;
 use serde::{Deserialize, Serialize};
 
 pub const SET_FILE: &str = "set.json";
 
-const FORMAT: &str = "backspn.sample-set";
+const FORMAT: &str = "fades.sample-set";
+/// The format name in sets written under the app's earlier name: still read.
+const EARLIER_FORMAT: &str = "backspn.sample-set";
 const VERSION: u32 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -219,8 +221,7 @@ fn unique_name(folder: &Path, source: &Path) -> String {
         .map_or_else(|| "sample".to_owned(), |f| f.to_string_lossy().into_owned());
     let ext = source
         .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
+        .map_or_default(|e| format!(".{}", e.to_string_lossy()));
     (2..10_000)
         .map(|n| format!("{stem} {n}{ext}"))
         .find(|f| !folder.join(f).exists())
@@ -231,7 +232,7 @@ pub fn read(folder: &Path) -> Result<(SampleSet, Vec<Option<PathBuf>>), String> 
     let text = std::fs::read_to_string(folder.join(SET_FILE))
         .map_err(|e| format!("{}: {e}", folder.join(SET_FILE).display()))?;
     let file: SetFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    if file.format != FORMAT {
+    if file.format != FORMAT && file.format != EARLIER_FORMAT {
         return Err(format!(
             "{}: not a sample set",
             folder.join(SET_FILE).display()
@@ -285,7 +286,7 @@ mod tests {
 
     #[test]
     fn a_set_goes_out_to_a_folder_and_back() {
-        let dir = std::env::temp_dir().join(format!("backspn-setfolder-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-setfolder-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let src = dir.join("src");
         std::fs::create_dir_all(src.join("other")).unwrap();
@@ -320,10 +321,7 @@ mod tests {
         assert_eq!(again, out.join("Kit-A_2026-10-22 01-01-01"));
 
         let text = std::fs::read_to_string(folder.join(SET_FILE)).unwrap();
-        assert!(
-            text.contains("\"format\": \"backspn.sample-set\""),
-            "{text}"
-        );
+        assert!(text.contains("\"format\": \"fades.sample-set\""), "{text}");
         let (back, paths) = read(&folder).unwrap();
         assert_eq!(back.title, "Kit/A");
         assert_eq!(
@@ -341,6 +339,14 @@ mod tests {
         assert_eq!(paths[0], Some(folder.join("kick.wav")));
         assert_eq!(paths[1], Some(folder.join("kick 2.wav")));
         assert_eq!(paths[2], None);
+        let earlier = text.replace(FORMAT, EARLIER_FORMAT);
+        std::fs::write(folder.join(SET_FILE), &earlier).unwrap();
+        assert_eq!(
+            read(&folder).unwrap().0.title,
+            "Kit/A",
+            "a set of the earlier name"
+        );
+        std::fs::write(folder.join(SET_FILE), &text).unwrap();
 
         let sets = dir.join("sets");
         let kept = copy_in(&folder, &sets, &back.title, at(0)).unwrap();

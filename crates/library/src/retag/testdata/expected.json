@@ -1,0 +1,6664 @@
+{
+ "ratio": [
+  [
+   "jeff mills",
+   "mills jeff",
+   0.5
+  ],
+  [
+   "lacchesi",
+   "lacchessi",
+   0.9411764705882353
+  ],
+  [
+   "come again",
+   "come agian",
+   0.9
+  ],
+  [
+   "aero",
+   "aera",
+   0.75
+  ],
+  [
+   "black dog",
+   "the black dog",
+   0.8181818181818182
+  ],
+  [
+   "abcd",
+   "bcde",
+   0.75
+  ],
+  [
+   "",
+   "x",
+   0.0
+  ],
+  [
+   "a b c",
+   "c b a",
+   0.6
+  ],
+  [
+   "abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc ",
+   "abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd xyz",
+   0.008639308855291577
+  ],
+  [
+   "the quick brown fox jumps over the lazy dog the quick brown fox jumps over the lazy dog the quick brown fox jumps over the lazy dog the quick brown fox jumps over the lazy dog the quick brown fox jumps over the lazy dog the quick brown fox jumps over the lazy dog ",
+   "a quick brown dog jumps over the lazy fox a quick brown dog jumps over the lazy fox a quick brown dog jumps over the lazy fox a quick brown dog jumps over the lazy fox a quick brown dog jumps over the lazy fox a quick brown dog jumps over the lazy fox ",
+   0.0
+  ]
+ ],
+ "similarity": [
+  [
+   "jeff mills",
+   "mills jeff",
+   1.0
+  ],
+  [
+   "lacchesi",
+   "lacchessi",
+   0.9411764705882353
+  ],
+  [
+   "come again",
+   "come agian",
+   0.9
+  ],
+  [
+   "aero",
+   "aera",
+   0.75
+  ],
+  [
+   "black dog",
+   "the black dog",
+   0.8181818181818182
+  ],
+  [
+   "abcd",
+   "bcde",
+   0.75
+  ],
+  [
+   "",
+   "x",
+   0.0
+  ],
+  [
+   "a b c",
+   "c b a",
+   1.0
+  ],
+  [
+   "abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc abc ",
+   "abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd abd xyz",
+   0.008639308855291577
+  ],
+  [
+   "the quick brown fox jumps over the lazy dog the quick brown fox jumps over the lazy dog the quick brown fox jumps over the lazy dog the quick brown fox jumps over the lazy dog the quick brown fox jumps over the lazy dog the quick brown fox jumps over the lazy dog ",
+   "a quick brown dog jumps over the lazy fox a quick brown dog jumps over the lazy fox a quick brown dog jumps over the lazy fox a quick brown dog jumps over the lazy fox a quick brown dog jumps over the lazy fox a quick brown dog jumps over the lazy fox ",
+   0.8888888888888888
+  ]
+ ],
+ "norm_title": [
+  [
+   "Come Again (Original Mix)",
+   "come again"
+  ],
+  [
+   "Dust [Extended Mix]",
+   "dust"
+  ],
+  [
+   "Song feat. Someone",
+   "song"
+  ],
+  [
+   "Diode (Oscar Mulero Remix)",
+   "diode oscar mulero remix"
+  ],
+  [
+   "Die Autos (2014)",
+   "die autos"
+  ],
+  [
+   "Song 2014",
+   "song 2014"
+  ],
+  [
+   "Straße",
+   "strasse"
+  ],
+  [
+   "Track [Remastered 2009]",
+   "track"
+  ],
+  [
+   "Track (Remaster)",
+   "track"
+  ],
+  [
+   "Velvet Hour (Radio Edit)",
+   "velvet hour"
+  ],
+  [
+   "Fünf Hügel – Teil II",
+   "funf hugel teil ii"
+  ],
+  [
+   "ﬁre & ice",
+   "fire and ice"
+  ],
+  [
+   "Ｆｕｌｌ Ｗｉｄｔｈ",
+   "full width"
+  ],
+  [
+   "ẞig Room",
+   "ssig room"
+  ],
+  [
+   "////\\\\\\\\",
+   ""
+  ],
+  [
+   "  spaced   out  ",
+   "spaced out"
+  ],
+  [
+   "Under_Score",
+   "under_score"
+  ],
+  [
+   "Glass (Club Version) ft. Mira Vane",
+   "glass"
+  ],
+  [
+   "Sigma ς end",
+   "sigma σ end"
+  ]
+ ],
+ "search_title": [
+  [
+   "Come Again (Original Mix)",
+   "Come Again"
+  ],
+  [
+   "Dust [Extended Mix]",
+   "Dust"
+  ],
+  [
+   "Song feat. Someone",
+   "Song feat. Someone"
+  ],
+  [
+   "Diode (Oscar Mulero Remix)",
+   "Diode (Oscar Mulero Remix)"
+  ],
+  [
+   "Die Autos (2014)",
+   "Die Autos (2014)"
+  ],
+  [
+   "Song 2014",
+   "Song 2014"
+  ],
+  [
+   "Straße",
+   "Straße"
+  ],
+  [
+   "Track [Remastered 2009]",
+   "Track"
+  ],
+  [
+   "Track (Remaster)",
+   "Track"
+  ],
+  [
+   "Velvet Hour (Radio Edit)",
+   "Velvet Hour"
+  ],
+  [
+   "Fünf Hügel – Teil II",
+   "Fünf Hügel – Teil II"
+  ],
+  [
+   "ﬁre & ice",
+   "ﬁre & ice"
+  ],
+  [
+   "Ｆｕｌｌ Ｗｉｄｔｈ",
+   "Ｆｕｌｌ Ｗｉｄｔｈ"
+  ],
+  [
+   "ẞig Room",
+   "ẞig Room"
+  ],
+  [
+   "////\\\\\\\\",
+   "////\\\\\\\\"
+  ],
+  [
+   "  spaced   out  ",
+   "spaced out"
+  ],
+  [
+   "Under_Score",
+   "Under_Score"
+  ],
+  [
+   "Glass (Club Version) ft. Mira Vane",
+   "Glass ft. Mira Vane"
+  ],
+  [
+   "Sigma ς end",
+   "Sigma ς end"
+  ]
+ ],
+ "norm_artist": [
+  [
+   "Swayzak (2)",
+   "swayzak"
+  ],
+  [
+   "Nørbak*",
+   "norbak"
+  ],
+  [
+   "The Black Dog",
+   "black dog"
+  ],
+  [
+   "Øyvind Æsir",
+   "oyvind aesir"
+  ],
+  [
+   "ANNĒ",
+   "anne"
+  ],
+  [
+   "Beyoncé",
+   "beyonce"
+  ],
+  [
+   "Kastil, Oscar Mulero",
+   "kastil oscar mulero"
+  ],
+  [
+   "Datassette/Datashat",
+   "datassette datashat"
+  ],
+  [
+   "A & B",
+   "a and b"
+  ],
+  [
+   "Mira Vane feat. Tolu",
+   "mira vane"
+  ],
+  [
+   "Thebes",
+   "thebes"
+  ],
+  [
+   "Ćelo Đurić",
+   "celo duric"
+  ],
+  [
+   "Ł ódź",
+   "l odz"
+  ]
+ ],
+ "title_similarity": [
+  [
+   "Songs from Liquid Days: No. 1, Changing Opinion",
+   "Changing Opinion",
+   0.9
+  ],
+  [
+   "Days",
+   "Changing Days",
+   0.5
+  ],
+  [
+   "Opinion",
+   "Changing Opinion",
+   0.9
+  ],
+  [
+   "////\\\\\\\\",
+   "////\\\\\\\\",
+   1.0
+  ],
+  [
+   "////",
+   "\\\\\\\\",
+   0.0
+  ],
+  [
+   "Come Again (Original Mix)",
+   "Come Again",
+   1.0
+  ],
+  [
+   "Velvet Hour",
+   "Velvet Hours",
+   0.9565217391304348
+  ],
+  [
+   "Night Drive (Remix)",
+   "Night Drive",
+   0.9
+  ],
+  [
+   "Low Tide",
+   "Lowtide",
+   0.9333333333333333
+  ],
+  [
+   "",
+   "Something",
+   0.0
+  ]
+ ],
+ "artist_score": [
+  [
+   "Oscar Mulero",
+   "Kastil, Oscar Mulero",
+   1.0
+  ],
+  [
+   "Datassette/Datashat",
+   "Datashat",
+   1.0
+  ],
+  [
+   "Mills Jeff",
+   "Jeff Mills",
+   1.0
+  ],
+  [
+   "Aero",
+   "Aera",
+   0.75
+  ],
+  [
+   "Mira Vane & Tolu",
+   "Tolu",
+   1.0
+  ],
+  [
+   "Mira Vane",
+   "Various",
+   0.25
+  ],
+  [
+   "Mira Vane",
+   "",
+   0.0
+  ],
+  [
+   "The Black Dog",
+   "Black Dog (3)",
+   1.0
+  ]
+ ],
+ "rank": [
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "",
+    null
+   ],
+   "region": "europe",
+   "order": [
+    [
+     5,
+     1.0
+    ],
+    [
+     3,
+     1.0
+    ],
+    [
+     2,
+     1.0
+    ],
+    [
+     4,
+     0.75
+    ],
+    [
+     1,
+     0.5
+    ],
+    [
+     6,
+     0.25
+    ],
+    [
+     7,
+     0.0
+    ]
+   ]
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "",
+    null
+   ],
+   "region": "north_america",
+   "order": [
+    [
+     3,
+     1.0
+    ],
+    [
+     5,
+     1.0
+    ],
+    [
+     2,
+     1.0
+    ],
+    [
+     4,
+     0.75
+    ],
+    [
+     1,
+     0.5
+    ],
+    [
+     6,
+     0.25
+    ],
+    [
+     7,
+     0.0
+    ]
+   ]
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "",
+    null
+   ],
+   "region": "",
+   "order": [
+    [
+     3,
+     1.0
+    ],
+    [
+     5,
+     1.0
+    ],
+    [
+     2,
+     1.0
+    ],
+    [
+     4,
+     0.75
+    ],
+    [
+     1,
+     0.5
+    ],
+    [
+     6,
+     0.25
+    ],
+    [
+     7,
+     0.0
+    ]
+   ]
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "",
+    null
+   ],
+   "region": "japan",
+   "order": [
+    [
+     3,
+     1.0
+    ],
+    [
+     5,
+     1.0
+    ],
+    [
+     2,
+     1.0
+    ],
+    [
+     4,
+     0.75
+    ],
+    [
+     1,
+     0.5
+    ],
+    [
+     6,
+     0.25
+    ],
+    [
+     7,
+     0.0
+    ]
+   ]
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "Straight From The Shoulder",
+    null
+   ],
+   "region": "europe",
+   "order": [
+    [
+     5,
+     0.9890909090909091
+    ],
+    [
+     3,
+     0.9890909090909091
+    ],
+    [
+     2,
+     0.9890909090909091
+    ],
+    [
+     4,
+     0.6941176470588236
+    ],
+    [
+     1,
+     0.41904761904761906
+    ],
+    [
+     6,
+     0.22222222222222224
+    ],
+    [
+     7,
+     0.07441860465116279
+    ]
+   ]
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "Straight From The Shoulder",
+    null
+   ],
+   "region": "north_america",
+   "order": [
+    [
+     3,
+     0.9890909090909091
+    ],
+    [
+     5,
+     0.9890909090909091
+    ],
+    [
+     2,
+     0.9890909090909091
+    ],
+    [
+     4,
+     0.6941176470588236
+    ],
+    [
+     1,
+     0.41904761904761906
+    ],
+    [
+     6,
+     0.22222222222222224
+    ],
+    [
+     7,
+     0.07441860465116279
+    ]
+   ]
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "Straight From The Shoulder",
+    null
+   ],
+   "region": "",
+   "order": [
+    [
+     3,
+     0.9890909090909091
+    ],
+    [
+     5,
+     0.9890909090909091
+    ],
+    [
+     2,
+     0.9890909090909091
+    ],
+    [
+     4,
+     0.6941176470588236
+    ],
+    [
+     1,
+     0.41904761904761906
+    ],
+    [
+     6,
+     0.22222222222222224
+    ],
+    [
+     7,
+     0.07441860465116279
+    ]
+   ]
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "Straight From The Shoulder",
+    null
+   ],
+   "region": "japan",
+   "order": [
+    [
+     3,
+     0.9890909090909091
+    ],
+    [
+     5,
+     0.9890909090909091
+    ],
+    [
+     2,
+     0.9890909090909091
+    ],
+    [
+     4,
+     0.6941176470588236
+    ],
+    [
+     1,
+     0.41904761904761906
+    ],
+    [
+     6,
+     0.22222222222222224
+    ],
+    [
+     7,
+     0.07441860465116279
+    ]
+   ]
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "Techno Hits 2024",
+    null
+   ],
+   "region": "europe",
+   "order": [
+    [
+     5,
+     0.8444444444444444
+    ],
+    [
+     3,
+     0.8444444444444444
+    ],
+    [
+     2,
+     0.8444444444444444
+    ],
+    [
+     4,
+     0.6166666666666668
+    ],
+    [
+     1,
+     0.6000000000000001
+    ],
+    [
+     6,
+     0.23076923076923078
+    ],
+    [
+     7,
+     0.04848484848484849
+    ]
+   ]
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "Techno Hits 2024",
+    null
+   ],
+   "region": "north_america",
+   "order": [
+    [
+     3,
+     0.8444444444444444
+    ],
+    [
+     5,
+     0.8444444444444444
+    ],
+    [
+     2,
+     0.8444444444444444
+    ],
+    [
+     4,
+     0.6166666666666668
+    ],
+    [
+     1,
+     0.6000000000000001
+    ],
+    [
+     6,
+     0.23076923076923078
+    ],
+    [
+     7,
+     0.04848484848484849
+    ]
+   ]
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "Techno Hits 2024",
+    null
+   ],
+   "region": "",
+   "order": [
+    [
+     3,
+     0.8444444444444444
+    ],
+    [
+     5,
+     0.8444444444444444
+    ],
+    [
+     2,
+     0.8444444444444444
+    ],
+    [
+     4,
+     0.6166666666666668
+    ],
+    [
+     1,
+     0.6000000000000001
+    ],
+    [
+     6,
+     0.23076923076923078
+    ],
+    [
+     7,
+     0.04848484848484849
+    ]
+   ]
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "Techno Hits 2024",
+    null
+   ],
+   "region": "japan",
+   "order": [
+    [
+     3,
+     0.8444444444444444
+    ],
+    [
+     5,
+     0.8444444444444444
+    ],
+    [
+     2,
+     0.8444444444444444
+    ],
+    [
+     4,
+     0.6166666666666668
+    ],
+    [
+     1,
+     0.6000000000000001
+    ],
+    [
+     6,
+     0.23076923076923078
+    ],
+    [
+     7,
+     0.04848484848484849
+    ]
+   ]
+  }
+ ],
+ "rank_results": [
+  {
+   "id": 1,
+   "title": "Various - Techno Hits 2024",
+   "format": [
+    "CD"
+   ],
+   "country": "Germany"
+  },
+  {
+   "id": 2,
+   "title": "Aero - Straight From The Shoulder EP",
+   "format": [
+    "Vinyl",
+    "12\""
+   ],
+   "country": "UK"
+  },
+  {
+   "id": 3,
+   "title": "Aero - Straight From The Shoulder EP",
+   "format": [
+    "File",
+    "MP3"
+   ],
+   "country": "US"
+  },
+  {
+   "id": 4,
+   "title": "Aera - Shoulder",
+   "format": [
+    "File"
+   ],
+   "country": "Worldwide"
+  },
+  {
+   "id": 5,
+   "title": "Aero - Straight From The Shoulder EP",
+   "format": [
+    "File",
+    "WAV"
+   ],
+   "country": "Germany"
+  },
+  {
+   "id": 6,
+   "title": "Someone Else - Come Again",
+   "format": [
+    "Cassette"
+   ]
+  },
+  {
+   "id": 7,
+   "title": "No Separator Here"
+  }
+ ],
+ "score_release": [
+  {
+   "query": [
+    "Aero",
+    "Come Again (Original Mix)",
+    "",
+    401
+   ],
+   "confidence": 1.0,
+   "artist": 1.0,
+   "title": 1.0,
+   "duration": 1.0,
+   "position": "A2",
+   "track_title": "Come Again",
+   "accepted": true
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "",
+    180
+   ],
+   "confidence": 0.8500000000000001,
+   "artist": 1.0,
+   "title": 1.0,
+   "duration": 0.0,
+   "position": "A2",
+   "track_title": "Come Again",
+   "accepted": true
+  },
+  {
+   "query": [
+    "Aero",
+    "Come Again",
+    "",
+    null
+   ],
+   "confidence": 0.925,
+   "artist": 1.0,
+   "title": 1.0,
+   "duration": 0.5,
+   "position": "A2",
+   "track_title": "Come Again",
+   "accepted": true
+  },
+  {
+   "query": [
+    "Mira Vane",
+    "Come Again (Dub)",
+    "",
+    420
+   ],
+   "confidence": 1.0,
+   "artist": 1.0,
+   "title": 1.0,
+   "duration": 1.0,
+   "position": "B1",
+   "track_title": "Come Again (Dub)",
+   "accepted": true
+  },
+  {
+   "query": [
+    "Madonna",
+    "Come Again",
+    "",
+    403
+   ],
+   "confidence": 0.7454545454545455,
+   "artist": 0.36363636363636365,
+   "title": 1.0,
+   "duration": 1.0,
+   "position": "A2",
+   "track_title": "Come Again",
+   "accepted": false
+  },
+  {
+   "query": [
+    "Aero",
+    "Night Drive",
+    "",
+    300
+   ],
+   "confidence": 0.925,
+   "artist": 1.0,
+   "title": 1.0,
+   "duration": 0.5,
+   "position": "B2",
+   "track_title": "Night Drive",
+   "accepted": true
+  },
+  {
+   "query": [
+    "Aero",
+    "Side A",
+    "",
+    null
+   ],
+   "confidence": 0.0,
+   "artist": 0.0,
+   "title": 0.0,
+   "duration": 0.0,
+   "position": "",
+   "track_title": "",
+   "accepted": false
+  }
+ ],
+ "release": {
+  "artists": [
+   {
+    "name": "Aero"
+   }
+  ],
+  "tracklist": [
+   {
+    "type_": "heading",
+    "title": "Side A"
+   },
+   {
+    "type_": "track",
+    "position": "A1",
+    "title": "Straight",
+    "duration": "6:10"
+   },
+   {
+    "type_": "track",
+    "position": "A2",
+    "title": "Come Again",
+    "duration": "6:43"
+   },
+   {
+    "position": "B1",
+    "title": "Come Again (Dub)",
+    "duration": "7:02",
+    "artists": [
+     {
+      "name": "Aero"
+     },
+     {
+      "name": "Mira Vane"
+     }
+    ]
+   },
+   {
+    "type_": "track",
+    "position": "B2",
+    "title": "Night Drive",
+    "duration": ""
+   }
+  ]
+ },
+ "parse_duration": [
+  [
+   "5:32",
+   332.0
+  ],
+  [
+   "1:02:10",
+   3730.0
+  ],
+  [
+   "",
+   null
+  ],
+  [
+   "5'32",
+   null
+  ],
+  [
+   "7",
+   null
+  ],
+  [
+   "0:00",
+   0.0
+  ],
+  [
+   ":30",
+   null
+  ]
+ ],
+ "lookup": {
+  "quick": {
+   "query": [
+    "Aero",
+    "Come Again (Original Mix)",
+    "",
+    401
+   ],
+   "exact": false,
+   "searches": {
+    "{\"artist\": \"Aero\", \"track\": \"Come Again\"}": [
+     {
+      "id": 12,
+      "master_id": 900,
+      "title": "Aero - Shoulder EP",
+      "year": "2016",
+      "format": [
+       "Vinyl",
+       "12\""
+      ],
+      "country": "Germany",
+      "label": [
+       "Ridge Lines (2)"
+      ],
+      "catno": "RL 004",
+      "genre": [
+       "Electronic"
+      ],
+      "style": [
+       "Techno",
+       "Minimal"
+      ],
+      "thumb": "https://example.invalid/t.jpg",
+      "uri": "/release/11"
+     },
+     {
+      "id": 11,
+      "master_id": 900,
+      "title": "Aero - Shoulder EP",
+      "year": "2019",
+      "format": [
+       "File",
+       "MP3"
+      ],
+      "country": "UK",
+      "label": [
+       "Ridge Lines (2)"
+      ],
+      "catno": "RL 004",
+      "genre": [
+       "Electronic"
+      ],
+      "style": [
+       "Techno",
+       "Minimal"
+      ],
+      "thumb": "https://example.invalid/t.jpg",
+      "uri": "/release/11"
+     }
+    ]
+   },
+   "releases": {},
+   "fail": null,
+   "calls": [
+    [
+     "search",
+     "{\"artist\": \"Aero\", \"track\": \"Come Again\"}"
+    ]
+   ],
+   "status": "matched",
+   "confidence": 1.0,
+   "record": {
+    "release_id": 11,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno",
+     "Minimal"
+    ],
+    "label": "Ridge Lines",
+    "catno": "RL 004",
+    "country": "UK",
+    "released": "2019",
+    "year": 2019,
+    "original_year": 2016,
+    "origin": [],
+    "master_id": 900,
+    "title": "Shoulder EP",
+    "formats": [
+     "File",
+     "MP3"
+    ],
+    "cover": "https://example.invalid/t.jpg",
+    "uri": "/release/11",
+    "verified": false
+   },
+   "error": "",
+   "candidates": [
+    {
+     "release_id": 11,
+     "title": "Aero - Shoulder EP",
+     "year": 2019,
+     "label": "Ridge Lines (2)",
+     "catno": "RL 004",
+     "format": "File, MP3",
+     "score": 1.0,
+     "country": "UK",
+     "master_id": 900
+    },
+    {
+     "release_id": 12,
+     "title": "Aero - Shoulder EP",
+     "year": 2016,
+     "label": "Ridge Lines (2)",
+     "catno": "RL 004",
+     "format": "Vinyl, 12\"",
+     "score": 1.0,
+     "country": "Germany",
+     "master_id": 900
+    }
+   ]
+  },
+  "exact": {
+   "query": [
+    "Aero",
+    "Come Again",
+    "",
+    400
+   ],
+   "exact": true,
+   "searches": {
+    "{\"artist\": \"Aero\", \"track\": \"Come Again\"}": [
+     {
+      "id": 21,
+      "master_id": 0,
+      "title": "Aero - Come Again",
+      "year": "2021",
+      "format": [
+       "File"
+      ],
+      "label": [
+       "Self"
+      ],
+      "catno": "none"
+     }
+    ]
+   },
+   "releases": {
+    "21": {
+     "id": 21,
+     "title": "Come Again",
+     "year": 2021,
+     "master_id": null,
+     "country": "Worldwide",
+     "released": "2021-03-00",
+     "genres": [
+      "Electronic"
+     ],
+     "styles": [
+      "Deep House"
+     ],
+     "labels": [
+      {
+       "name": "Self (4)",
+       "catno": "SELF01"
+      }
+     ],
+     "formats": [
+      {
+       "name": "File"
+      }
+     ],
+     "community": {
+      "rating": {
+       "average": 4.2,
+       "count": 5
+      },
+      "have": 10,
+      "want": 3
+     },
+     "images": [
+      {
+       "uri150": "https://example.invalid/c150.jpg",
+       "uri": "https://example.invalid/c.jpg"
+      }
+     ],
+     "uri": "https://example.invalid/release/21",
+     "artists": [
+      {
+       "name": "Aero"
+      }
+     ],
+     "tracklist": [
+      {
+       "position": "1",
+       "title": "Come Again",
+       "duration": "6:40"
+      }
+     ]
+    }
+   },
+   "fail": null,
+   "calls": [
+    [
+     "search",
+     "{\"artist\": \"Aero\", \"track\": \"Come Again\"}"
+    ],
+    [
+     "release",
+     "21"
+    ]
+   ],
+   "status": "matched",
+   "confidence": 1.0,
+   "record": {
+    "release_id": 21,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Deep House"
+    ],
+    "label": "Self",
+    "catno": "SELF01",
+    "country": "Worldwide",
+    "released": "2021-03-00",
+    "year": 2021,
+    "original_year": 2021,
+    "origin": [],
+    "master_id": null,
+    "title": "Come Again",
+    "formats": [
+     "File"
+    ],
+    "position": "1",
+    "track_title": "Come Again",
+    "rating": 4.2,
+    "votes": 5,
+    "have": 10,
+    "want": 3,
+    "cover": "https://example.invalid/c150.jpg",
+    "uri": "https://example.invalid/release/21",
+    "verified": true
+   },
+   "error": "",
+   "candidates": [
+    {
+     "release_id": 21,
+     "title": "Aero - Come Again",
+     "year": 2021,
+     "label": "Self",
+     "catno": "",
+     "format": "File",
+     "score": 1.0,
+     "country": "",
+     "master_id": 0
+    }
+   ]
+  },
+  "fetched": {
+   "query": [
+    "Aero",
+    "Come Again",
+    "",
+    400
+   ],
+   "exact": false,
+   "searches": {
+    "{\"artist\": \"Aero\", \"track\": \"Come Again\"}": [
+     {
+      "id": 11,
+      "master_id": 900,
+      "title": "Aero - Shoulder EP",
+      "year": "2019",
+      "format": [
+       "File",
+       "MP3"
+      ],
+      "country": "UK",
+      "label": [
+       "Ridge Lines (2)"
+      ],
+      "catno": "RL 004",
+      "genre": [
+       "Electronic"
+      ],
+      "style": [
+       "Techno",
+       "Minimal"
+      ],
+      "thumb": "https://example.invalid/t.jpg",
+      "uri": "/release/11"
+     },
+     {
+      "id": 21,
+      "master_id": 0,
+      "title": "Aero - Come Again",
+      "year": "2021",
+      "format": [
+       "File"
+      ],
+      "label": [
+       "Self"
+      ],
+      "catno": "none"
+     }
+    ]
+   },
+   "releases": {
+    "11": {
+     "id": 41,
+     "title": "Come Again",
+     "year": 2001,
+     "artists": [
+      {
+       "name": "Lumen Ash"
+      }
+     ],
+     "tracklist": [
+      {
+       "position": "A",
+       "title": "Come Again",
+       "duration": "3:00"
+      }
+     ]
+    },
+    "21": {
+     "id": 21,
+     "title": "Come Again",
+     "year": 2021,
+     "master_id": null,
+     "country": "Worldwide",
+     "released": "2021-03-00",
+     "genres": [
+      "Electronic"
+     ],
+     "styles": [
+      "Deep House"
+     ],
+     "labels": [
+      {
+       "name": "Self (4)",
+       "catno": "SELF01"
+      }
+     ],
+     "formats": [
+      {
+       "name": "File"
+      }
+     ],
+     "community": {
+      "rating": {
+       "average": 4.2,
+       "count": 5
+      },
+      "have": 10,
+      "want": 3
+     },
+     "images": [
+      {
+       "uri150": "https://example.invalid/c150.jpg",
+       "uri": "https://example.invalid/c.jpg"
+      }
+     ],
+     "uri": "https://example.invalid/release/21",
+     "artists": [
+      {
+       "name": "Aero"
+      }
+     ],
+     "tracklist": [
+      {
+       "position": "1",
+       "title": "Come Again",
+       "duration": "6:40"
+      }
+     ]
+    }
+   },
+   "fail": null,
+   "calls": [
+    [
+     "search",
+     "{\"artist\": \"Aero\", \"track\": \"Come Again\"}"
+    ],
+    [
+     "release",
+     "11"
+    ],
+    [
+     "release",
+     "21"
+    ]
+   ],
+   "status": "matched",
+   "confidence": 1.0,
+   "record": {
+    "release_id": 21,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Deep House"
+    ],
+    "label": "Self",
+    "catno": "SELF01",
+    "country": "Worldwide",
+    "released": "2021-03-00",
+    "year": 2021,
+    "original_year": 2021,
+    "origin": [],
+    "master_id": null,
+    "title": "Come Again",
+    "formats": [
+     "File"
+    ],
+    "position": "1",
+    "track_title": "Come Again",
+    "rating": 4.2,
+    "votes": 5,
+    "have": 10,
+    "want": 3,
+    "cover": "https://example.invalid/c150.jpg",
+    "uri": "https://example.invalid/release/21",
+    "verified": true
+   },
+   "error": "",
+   "candidates": [
+    {
+     "release_id": 11,
+     "title": "Aero - Shoulder EP",
+     "year": 2019,
+     "label": "Ridge Lines (2)",
+     "catno": "RL 004",
+     "format": "File, MP3",
+     "score": 1.0,
+     "country": "UK",
+     "master_id": 900
+    },
+    {
+     "release_id": 21,
+     "title": "Aero - Come Again",
+     "year": 2021,
+     "label": "Self",
+     "catno": "",
+     "format": "File",
+     "score": 1.0,
+     "country": "",
+     "master_id": 0
+    }
+   ]
+  },
+  "album": {
+   "query": [
+    "Aero",
+    "Come Again",
+    "Night Moves",
+    400
+   ],
+   "exact": false,
+   "searches": {
+    "{\"release_title\": \"Night Moves\", \"track\": \"Come Again\"}": [
+     {
+      "id": 31,
+      "master_id": 0,
+      "title": "Various - Night Moves",
+      "year": "2020",
+      "format": [
+       "CD"
+      ],
+      "label": [
+       "Compiled"
+      ],
+      "catno": "CMP1"
+     }
+    ]
+   },
+   "releases": {
+    "31": {
+     "id": 31,
+     "title": "Night Moves",
+     "year": 2020,
+     "master_id": 0,
+     "released": "2020",
+     "labels": [
+      {
+       "name": "Compiled",
+       "catno": "CMP1"
+      }
+     ],
+     "artists": [
+      {
+       "name": "Various"
+      }
+     ],
+     "tracklist": [
+      {
+       "position": "1",
+       "title": "Come Again",
+       "duration": "6:41",
+       "artists": [
+        {
+         "name": "Aero"
+        }
+       ]
+      },
+      {
+       "position": "2",
+       "title": "Other",
+       "duration": "5:00",
+       "artists": [
+        {
+         "name": "Lumen Ash"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "fail": null,
+   "calls": [
+    [
+     "search",
+     "{\"artist\": \"Aero\", \"track\": \"Come Again\"}"
+    ],
+    [
+     "search",
+     "{\"release_title\": \"Night Moves\", \"track\": \"Come Again\"}"
+    ],
+    [
+     "release",
+     "31"
+    ]
+   ],
+   "status": "matched",
+   "confidence": 1.0,
+   "record": {
+    "release_id": 31,
+    "genres": [],
+    "styles": [],
+    "label": "Compiled",
+    "catno": "CMP1",
+    "country": "",
+    "released": "2020",
+    "year": 2020,
+    "original_year": 2020,
+    "origin": [],
+    "master_id": 0,
+    "title": "Night Moves",
+    "formats": [],
+    "position": "1",
+    "track_title": "Come Again",
+    "rating": null,
+    "votes": null,
+    "have": null,
+    "want": null,
+    "cover": "",
+    "uri": "",
+    "verified": true
+   },
+   "error": "",
+   "candidates": [
+    {
+     "release_id": 31,
+     "title": "Various - Night Moves",
+     "year": 2020,
+     "label": "Compiled",
+     "catno": "CMP1",
+     "format": "CD",
+     "score": 0.6,
+     "country": "",
+     "master_id": 0
+    }
+   ]
+  },
+  "free_text_review": {
+   "query": [
+    "Lumen Ash",
+    "Come Again (Live)",
+    "",
+    400
+   ],
+   "exact": false,
+   "searches": {
+    "{\"q\": \"Lumen Ash Come Again (Live)\"}": [
+     {
+      "id": 41,
+      "title": "Lumen Ash - Come Again",
+      "year": "2001",
+      "format": [
+       "Vinyl"
+      ]
+     },
+     {
+      "id": 21,
+      "master_id": 0,
+      "title": "Aero - Come Again",
+      "year": "2021",
+      "format": [
+       "File"
+      ],
+      "label": [
+       "Self"
+      ],
+      "catno": "none"
+     }
+    ]
+   },
+   "releases": {
+    "41": {
+     "id": 41,
+     "title": "Come Again",
+     "year": 2001,
+     "artists": [
+      {
+       "name": "Lumen Ash"
+      }
+     ],
+     "tracklist": [
+      {
+       "position": "A",
+       "title": "Come Again",
+       "duration": "3:00"
+      }
+     ]
+    },
+    "21": {
+     "id": 21,
+     "title": "Come Again",
+     "year": 2021,
+     "master_id": null,
+     "country": "Worldwide",
+     "released": "2021-03-00",
+     "genres": [
+      "Electronic"
+     ],
+     "styles": [
+      "Deep House"
+     ],
+     "labels": [
+      {
+       "name": "Self (4)",
+       "catno": "SELF01"
+      }
+     ],
+     "formats": [
+      {
+       "name": "File"
+      }
+     ],
+     "community": {
+      "rating": {
+       "average": 4.2,
+       "count": 5
+      },
+      "have": 10,
+      "want": 3
+     },
+     "images": [
+      {
+       "uri150": "https://example.invalid/c150.jpg",
+       "uri": "https://example.invalid/c.jpg"
+      }
+     ],
+     "uri": "https://example.invalid/release/21",
+     "artists": [
+      {
+       "name": "Aero"
+      }
+     ],
+     "tracklist": [
+      {
+       "position": "1",
+       "title": "Come Again",
+       "duration": "6:40"
+      }
+     ]
+    }
+   },
+   "fail": null,
+   "calls": [
+    [
+     "search",
+     "{\"artist\": \"Lumen Ash\", \"track\": \"Come Again (Live)\"}"
+    ],
+    [
+     "search",
+     "{\"q\": \"Lumen Ash Come Again (Live)\"}"
+    ],
+    [
+     "release",
+     "41"
+    ],
+    [
+     "release",
+     "21"
+    ]
+   ],
+   "status": "review",
+   "confidence": 0.805,
+   "record": null,
+   "error": "",
+   "candidates": [
+    {
+     "release_id": 41,
+     "title": "Lumen Ash - Come Again",
+     "year": 2001,
+     "label": "",
+     "catno": "",
+     "format": "Vinyl",
+     "score": 1.0,
+     "country": "",
+     "master_id": null
+    }
+   ]
+  },
+  "nothing": {
+   "query": [
+    "Nobody",
+    "Nothing",
+    "",
+    100
+   ],
+   "exact": false,
+   "searches": {},
+   "releases": {},
+   "fail": null,
+   "calls": [
+    [
+     "search",
+     "{\"artist\": \"Nobody\", \"track\": \"Nothing\"}"
+    ],
+    [
+     "search",
+     "{\"q\": \"Nobody Nothing\"}"
+    ]
+   ],
+   "status": "none",
+   "confidence": null,
+   "record": null,
+   "error": "",
+   "candidates": []
+  },
+  "implausible": {
+   "query": [
+    "Quill Moss",
+    "Come Again",
+    "",
+    400
+   ],
+   "exact": false,
+   "searches": {
+    "{\"artist\": \"Quill Moss\", \"track\": \"Come Again\"}": [
+     {
+      "id": 41,
+      "title": "Lumen Ash - Come Again",
+      "year": "2001",
+      "format": [
+       "Vinyl"
+      ]
+     }
+    ]
+   },
+   "releases": {
+    "41": {
+     "id": 41,
+     "title": "Come Again",
+     "year": 2001,
+     "artists": [
+      {
+       "name": "Lumen Ash"
+      }
+     ],
+     "tracklist": [
+      {
+       "position": "A",
+       "title": "Come Again",
+       "duration": "3:00"
+      }
+     ]
+    }
+   },
+   "fail": null,
+   "calls": [
+    [
+     "search",
+     "{\"artist\": \"Quill Moss\", \"track\": \"Come Again\"}"
+    ],
+    [
+     "release",
+     "41"
+    ]
+   ],
+   "status": "none",
+   "confidence": null,
+   "record": null,
+   "error": "",
+   "candidates": []
+  },
+  "error_5xx": {
+   "query": [
+    "Aero",
+    "Come Again",
+    "",
+    400
+   ],
+   "exact": false,
+   "searches": {},
+   "releases": {},
+   "fail": [
+    "search",
+    500
+   ],
+   "calls": [
+    [
+     "search",
+     "{\"artist\": \"Aero\", \"track\": \"Come Again\"}"
+    ]
+   ],
+   "status": "error",
+   "confidence": null,
+   "record": null,
+   "error": "boom",
+   "candidates": []
+  },
+  "error_404": {
+   "query": [
+    "Aero",
+    "Come Again",
+    "",
+    400
+   ],
+   "exact": true,
+   "searches": {
+    "{\"artist\": \"Aero\", \"track\": \"Come Again\"}": [
+     {
+      "id": 21,
+      "master_id": 0,
+      "title": "Aero - Come Again",
+      "year": "2021",
+      "format": [
+       "File"
+      ],
+      "label": [
+       "Self"
+      ],
+      "catno": "none"
+     },
+     {
+      "id": 41,
+      "title": "Lumen Ash - Come Again",
+      "year": "2001",
+      "format": [
+       "Vinyl"
+      ]
+     }
+    ]
+   },
+   "releases": {},
+   "fail": [
+    "release",
+    404
+   ],
+   "calls": [
+    [
+     "search",
+     "{\"artist\": \"Aero\", \"track\": \"Come Again\"}"
+    ],
+    [
+     "release",
+     "21"
+    ]
+   ],
+   "status": "none",
+   "confidence": null,
+   "record": null,
+   "error": "boom",
+   "candidates": []
+  },
+  "error_401": {
+   "query": [
+    "Aero",
+    "Come Again",
+    "",
+    400
+   ],
+   "exact": false,
+   "searches": {},
+   "releases": {},
+   "fail": [
+    "search",
+    401
+   ],
+   "calls": [
+    [
+     "search",
+     "{\"artist\": \"Aero\", \"track\": \"Come Again\"}"
+    ]
+   ],
+   "status": "error",
+   "confidence": null,
+   "record": null,
+   "error": "boom",
+   "candidates": []
+  }
+ },
+ "dates": [
+  [
+   "2024-11-15",
+   null,
+   "2024/11/15"
+  ],
+  [
+   "1987-07-00",
+   null,
+   "1987/7/1"
+  ],
+  [
+   "1998-00-00",
+   null,
+   "1998/1/1"
+  ],
+  [
+   "1998",
+   null,
+   "1998/1/1"
+  ],
+  [
+   "",
+   2001,
+   "2001/1/1"
+  ],
+  [
+   "",
+   null,
+   ""
+  ],
+  [
+   "garbage",
+   null,
+   ""
+  ],
+  [
+   "2019-02-31",
+   null,
+   "2019/2/1"
+  ],
+  [
+   "2020-02-29",
+   null,
+   "2020/2/29"
+  ],
+  [
+   "2019-02-29",
+   null,
+   "2019/2/1"
+  ],
+  [
+   "0999-01-01",
+   null,
+   ""
+  ],
+  [
+   "2024-13-05",
+   null,
+   "2024/1/1"
+  ],
+  [
+   "2024-4",
+   null,
+   "2024/4/1"
+  ],
+  [
+   "2024-04-31",
+   null,
+   "2024/4/1"
+  ]
+ ],
+ "planned": [
+  {
+   "record": "full",
+   "current": 0,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Deep House",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "Planet Rhythm Records",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "PRRUK 108",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 0,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Deep House",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "Planet Rhythm Records",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "PRRUK 108",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 0,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic / Deep House",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Deep House, Minimal",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 0,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic / Deep House",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Deep House, Minimal",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 0,
+   "mapping": 2,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 0,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 0,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic, Pop",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 0,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic, Pop",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 0,
+   "mapping": 4,
+   "replace": false,
+   "changes": [
+    [
+     "label",
+     "",
+     "UK",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 0,
+   "mapping": 4,
+   "replace": true,
+   "changes": [
+    [
+     "label",
+     "",
+     "UK",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 1,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "label",
+     "",
+     "Planet Rhythm Records",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "PRRUK 108",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 1,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "label",
+     "",
+     "Planet Rhythm Records",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "PRRUK 108",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 1,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic / Deep House",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Deep House, Minimal",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 1,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic / Deep House",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Deep House, Minimal",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 1,
+   "mapping": 2,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 1,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 1,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 1,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 1,
+   "mapping": 4,
+   "replace": false,
+   "changes": [
+    [
+     "label",
+     "",
+     "UK",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 1,
+   "mapping": 4,
+   "replace": true,
+   "changes": [
+    [
+     "label",
+     "",
+     "UK",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 2,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Deep House",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "Planet Rhythm Records",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "PRRUK 108",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 2,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Deep House",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "Planet Rhythm Records",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "PRRUK 108",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "2024/1/1",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 2,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic / Deep House",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Deep House, Minimal",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 2,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic / Deep House",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Deep House, Minimal",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 2,
+   "mapping": 2,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "full",
+   "current": 2,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "2024/1/1",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 2,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic, Pop",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 2,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic, Pop",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "2024/1/1",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 2,
+   "mapping": 4,
+   "replace": false,
+   "changes": [
+    [
+     "label",
+     "",
+     "UK",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 2,
+   "mapping": 4,
+   "replace": true,
+   "changes": [
+    [
+     "label",
+     "",
+     "UK",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 3,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Deep House",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "Planet Rhythm Records",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "PRRUK 108",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 3,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Deep House",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "Planet Rhythm Records",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "PRRUK 108",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "2016/1/1",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 3,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment2",
+     "",
+     "Deep House, Minimal",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 3,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment2",
+     "",
+     "Deep House, Minimal",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 3,
+   "mapping": 2,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "full",
+   "current": 3,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "2016/1/1",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 3,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic, Pop",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 3,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic, Pop",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "2016/1/1",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 3,
+   "mapping": 4,
+   "replace": false,
+   "changes": [
+    [
+     "label",
+     "",
+     "UK",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 3,
+   "mapping": 4,
+   "replace": true,
+   "changes": [
+    [
+     "label",
+     "",
+     "UK",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 4,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Deep House",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "PRRUK 108",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 4,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Deep House",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "PRRUK 108",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 4,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic / Deep House",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Deep House, Minimal",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 4,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic / Deep House",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Deep House, Minimal",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 4,
+   "mapping": 2,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 4,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 4,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic, Pop",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 4,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic, Pop",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "2024/11/15",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "full",
+   "current": 4,
+   "mapping": 4,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "full",
+   "current": 4,
+   "mapping": 4,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 0,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 0,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 0,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 0,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 0,
+   "mapping": 2,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2016/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 0,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2016/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 0,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 0,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 0,
+   "mapping": 4,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 0,
+   "mapping": 4,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 1,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 1,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 1,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 1,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 1,
+   "mapping": 2,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2016/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 1,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2016/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 1,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 1,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 1,
+   "mapping": 4,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 1,
+   "mapping": 4,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 2,
+   "mapping": 0,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 2,
+   "mapping": 0,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 2,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 2,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 2,
+   "mapping": 2,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 2,
+   "mapping": 2,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 2,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 2,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 2,
+   "mapping": 4,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 2,
+   "mapping": 4,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 3,
+   "mapping": 0,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 3,
+   "mapping": 0,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 3,
+   "mapping": 1,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 3,
+   "mapping": 1,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 3,
+   "mapping": 2,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 3,
+   "mapping": 2,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 3,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 3,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 3,
+   "mapping": 4,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 3,
+   "mapping": 4,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 4,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 4,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 4,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 4,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Electronic",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 4,
+   "mapping": 2,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2016/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 4,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "2016/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 4,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 4,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Electronic",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "1994/1/1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "reissue",
+   "current": 4,
+   "mapping": 4,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "reissue",
+   "current": 4,
+   "mapping": 4,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 0,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "L",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "C1",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 0,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "L",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "C1",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 0,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Techno",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 0,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Techno",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 0,
+   "mapping": 2,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 0,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 0,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 0,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 0,
+   "mapping": 4,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 0,
+   "mapping": 4,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 1,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "label",
+     "",
+     "L",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "C1",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 1,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "label",
+     "",
+     "L",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "C1",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 1,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Techno",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 1,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Techno",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 1,
+   "mapping": 2,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 1,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 1,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 1,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 1,
+   "mapping": 4,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 1,
+   "mapping": 4,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 2,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "L",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "C1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 2,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "L",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "C1",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "2024/1/1",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 2,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Techno",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 2,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Techno",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 2,
+   "mapping": 2,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 2,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "2024/1/1",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 2,
+   "mapping": 3,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 2,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "2024/1/1",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 2,
+   "mapping": 4,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 2,
+   "mapping": 4,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 3,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "L",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "C1",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 3,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "label",
+     "",
+     "L",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "C1",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "2016/1/1",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 3,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment2",
+     "",
+     "Techno",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 3,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment2",
+     "",
+     "Techno",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 3,
+   "mapping": 2,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 3,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "2016/1/1",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 3,
+   "mapping": 3,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 3,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "2016/1/1",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 3,
+   "mapping": 4,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 3,
+   "mapping": 4,
+   "replace": true,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 4,
+   "mapping": 0,
+   "replace": false,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "C1",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 4,
+   "mapping": 0,
+   "replace": true,
+   "changes": [
+    [
+     "genre",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "catalog_no",
+     "",
+     "C1",
+     "Discogs"
+    ],
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 4,
+   "mapping": 1,
+   "replace": false,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Techno",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 4,
+   "mapping": 1,
+   "replace": true,
+   "changes": [
+    [
+     "comment",
+     "",
+     "Techno",
+     "Discogs"
+    ],
+    [
+     "comment2",
+     "",
+     "Techno",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 4,
+   "mapping": 2,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 4,
+   "mapping": 2,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 4,
+   "mapping": 3,
+   "replace": false,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 4,
+   "mapping": 3,
+   "replace": true,
+   "changes": [
+    [
+     "release_date",
+     "",
+     "1994/5/2",
+     "Discogs"
+    ]
+   ]
+  },
+  {
+   "record": "first",
+   "current": 4,
+   "mapping": 4,
+   "replace": false,
+   "changes": []
+  },
+  {
+   "record": "first",
+   "current": 4,
+   "mapping": 4,
+   "replace": true,
+   "changes": []
+  }
+ ],
+ "planned_currents": [
+  {},
+  {
+   "genre": "Techno",
+   "label": "",
+   "catalog_no": "",
+   "release_date": ""
+  },
+  {
+   "release_date": "2024/1/1"
+  },
+  {
+   "comment": " x ",
+   "release_date": "2016/1/1"
+  },
+  {
+   "genre": " ",
+   "label": "Planet Rhythm Records"
+  }
+ ],
+ "planned_mappings": [
+  {
+   "genre": "style",
+   "comment": "",
+   "comment2": "",
+   "label": "label",
+   "catalog_no": "catno",
+   "release_date": "original_date"
+  },
+  {
+   "genre": "",
+   "comment": "genre_style",
+   "comment2": "styles",
+   "label": "",
+   "catalog_no": "",
+   "release_date": ""
+  },
+  {
+   "genre": "",
+   "comment": "",
+   "comment2": "",
+   "label": "",
+   "catalog_no": "",
+   "release_date": "release_date"
+  },
+  {
+   "genre": "genres",
+   "comment": "",
+   "comment2": "",
+   "label": "",
+   "catalog_no": "",
+   "release_date": "original_date"
+  },
+  {
+   "genre": "release_date",
+   "comment": "",
+   "comment2": "",
+   "label": "country",
+   "catalog_no": "",
+   "release_date": ""
+  }
+ ],
+ "merge": [
+  {
+   "d": "D",
+   "s": "S",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "S",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "big beat"
+    ],
+    "styles": [],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": [
+     [
+      "genres",
+      "Spotify"
+     ],
+     [
+      "styles",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D",
+   "s": "S",
+   "order": "discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "S",
+   "order": "spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "big beat"
+    ],
+    "styles": [],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": [
+     [
+      "genres",
+      "Spotify"
+     ],
+     [
+      "styles",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D",
+   "s": "S_BARE",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "S_BARE",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "S_BARE",
+   "order": "discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "S_BARE",
+   "order": "spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [],
+    "styles": [],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "S_ODD",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "S_ODD",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "S_ODD",
+   "order": "discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "S_ODD",
+   "order": "spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [],
+    "styles": [],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "none",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "none",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "none",
+   "order": "discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D",
+   "s": "none",
+   "order": "spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [],
+    "styles": [],
+    "label": "Planet Rhythm",
+    "catno": "PRR 1",
+    "country": "UK",
+    "released": "2019-04-12",
+    "year": 2019,
+    "original_year": 2019,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "big beat"
+    ],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": [
+     [
+      "genres",
+      "Spotify"
+     ],
+     [
+      "styles",
+      "Spotify"
+     ],
+     [
+      "label",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S",
+   "order": "discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S",
+   "order": "spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "big beat"
+    ],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": [
+     [
+      "genres",
+      "Spotify"
+     ],
+     [
+      "styles",
+      "Spotify"
+     ],
+     [
+      "label",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S_BARE",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S_BARE",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S_BARE",
+   "order": "discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S_BARE",
+   "order": "spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S_ODD",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S_ODD",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S_ODD",
+   "order": "discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "S_ODD",
+   "order": "spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "none",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "none",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "none",
+   "order": "discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "none",
+   "order": "spotify",
+   "record": {
+    "release_id": 1,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 5,
+    "genres": [
+     "big beat"
+    ],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "genres",
+      "Spotify"
+     ],
+     [
+      "styles",
+      "Spotify"
+     ],
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 5,
+    "genres": [
+     "big beat"
+    ],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "genres",
+      "Spotify"
+     ],
+     [
+      "styles",
+      "Spotify"
+     ],
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S",
+   "order": "discogs",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S",
+   "order": "spotify",
+   "record": {
+    "release_id": 5,
+    "genres": [
+     "big beat"
+    ],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "genres",
+      "Spotify"
+     ],
+     [
+      "styles",
+      "Spotify"
+     ],
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S_BARE",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S_BARE",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S_BARE",
+   "order": "discogs",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S_BARE",
+   "order": "spotify",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S_ODD",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "20x1",
+    "year": null,
+    "original_year": null,
+    "origin": [
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S_ODD",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "20x1",
+    "year": null,
+    "original_year": null,
+    "origin": [
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S_ODD",
+   "order": "discogs",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "20x1",
+    "year": null,
+    "original_year": null,
+    "origin": [
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "S_ODD",
+   "order": "spotify",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "20x1",
+    "year": null,
+    "original_year": null,
+    "origin": [
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "none",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "",
+    "year": null,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "none",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "",
+    "year": null,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "none",
+   "order": "discogs",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "",
+    "year": null,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_EMPTY",
+   "s": "none",
+   "order": "spotify",
+   "record": {
+    "release_id": 5,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "",
+    "year": null,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "none",
+   "s": "S",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 0,
+    "genres": [
+     "big beat"
+    ],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "genres",
+      "Spotify"
+     ],
+     [
+      "styles",
+      "Spotify"
+     ],
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "S",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 0,
+    "genres": [
+     "big beat"
+    ],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "genres",
+      "Spotify"
+     ],
+     [
+      "styles",
+      "Spotify"
+     ],
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "S",
+   "order": "discogs",
+   "record": {
+    "release_id": 0,
+    "genres": [],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "S",
+   "order": "spotify",
+   "record": {
+    "release_id": 0,
+    "genres": [
+     "big beat"
+    ],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "genres",
+      "Spotify"
+     ],
+     [
+      "styles",
+      "Spotify"
+     ],
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "S_BARE",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 0,
+    "genres": [],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "S_BARE",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 0,
+    "genres": [],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "S_BARE",
+   "order": "discogs",
+   "record": {
+    "release_id": 0,
+    "genres": [],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "S_BARE",
+   "order": "spotify",
+   "record": {
+    "release_id": 0,
+    "genres": [],
+    "styles": [],
+    "label": "Ninja Tune",
+    "catno": "",
+    "country": "",
+    "released": "2021-06-01",
+    "year": 2021,
+    "original_year": null,
+    "origin": [
+     [
+      "label",
+      "Spotify"
+     ],
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "S_ODD",
+   "order": "discogs,spotify",
+   "record": {
+    "release_id": 0,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "20x1",
+    "year": null,
+    "original_year": null,
+    "origin": [
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "S_ODD",
+   "order": "spotify,discogs",
+   "record": {
+    "release_id": 0,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "20x1",
+    "year": null,
+    "original_year": null,
+    "origin": [
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "S_ODD",
+   "order": "discogs",
+   "record": {
+    "release_id": 0,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "20x1",
+    "year": null,
+    "original_year": null,
+    "origin": [
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "S_ODD",
+   "order": "spotify",
+   "record": {
+    "release_id": 0,
+    "genres": [],
+    "styles": [],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "20x1",
+    "year": null,
+    "original_year": null,
+    "origin": [
+     [
+      "year",
+      "Spotify"
+     ]
+    ]
+   }
+  },
+  {
+   "d": "none",
+   "s": "none",
+   "order": "discogs,spotify",
+   "record": null
+  },
+  {
+   "d": "none",
+   "s": "none",
+   "order": "spotify,discogs",
+   "record": null
+  },
+  {
+   "d": "none",
+   "s": "none",
+   "order": "discogs",
+   "record": null
+  },
+  {
+   "d": "none",
+   "s": "none",
+   "order": "spotify",
+   "record": null
+  }
+ ],
+ "clean_label": [
+  [
+   "℗ 2017 Ninja Tune",
+   "Ninja Tune"
+  ],
+  [
+   "(P) 2023 Mutual Rytm",
+   "Mutual Rytm"
+  ],
+  [
+   "2021 Isaiah. All Rights Reserved",
+   "Isaiah"
+  ],
+  [
+   "℗ 2020 Arcade Fire Music Under Exclusive License to Sony Music Entertainment",
+   "Arcade Fire Music"
+  ],
+  [
+   "© 2019 Soma Quality Recordings, distributed by Believe",
+   "Soma Quality Recordings"
+  ],
+  [
+   "℗ 2022 Believe",
+   ""
+  ],
+  [
+   "℗ 2022 FUGA",
+   ""
+  ],
+  [
+   "℗ 2018 2429111 Records DK",
+   ""
+  ],
+  [
+   "℗ 2023 AKIVV011",
+   ""
+  ],
+  [
+   "ISH11",
+   "ISH11"
+  ],
+  [
+   "UFO Inc.",
+   "UFO Inc."
+  ],
+  [
+   "Smile Sessions - all rights reserved",
+   "Smile Sessions"
+  ],
+  [
+   "℗ Night Service, All Rights Reserved",
+   "Night Service"
+  ],
+  [
+   "All rights reserved to Format Records",
+   "Format Records"
+  ],
+  [
+   "©Vibrant Collective 2023",
+   "Vibrant Collective"
+  ],
+  [
+   "Frenzy Recordings 2024. All rights of the producer reserved. Unauthorised copying prohibited.",
+   "Frenzy Recordings"
+  ],
+  [
+   "",
+   ""
+  ],
+  [
+   "www.freemusic.com",
+   ""
+  ],
+  [
+   "Self-Released",
+   ""
+  ],
+  [
+   "Northern Mastering",
+   ""
+  ],
+  [
+   "Ridge Lines Records Ltd",
+   "Ridge Lines Records Ltd"
+  ],
+  [
+   "Ridge Lines (2)",
+   "Ridge Lines (2)"
+  ],
+  [
+   "Ridge Lines [Digital]",
+   "Ridge Lines [Digital]"
+  ],
+  [
+   "Tidal Pressing Co",
+   ""
+  ]
+ ],
+ "canonical_label": [
+  [
+   "℗ 2017 Ninja Tune",
+   "2017 ninja tune"
+  ],
+  [
+   "(P) 2023 Mutual Rytm",
+   "p 2023 mutual rytm"
+  ],
+  [
+   "2021 Isaiah. All Rights Reserved",
+   "2021 isaiah all rights reserved"
+  ],
+  [
+   "℗ 2020 Arcade Fire Music Under Exclusive License to Sony Music Entertainment",
+   "2020 arcade fire music under exclusive license to sony music entertainment"
+  ],
+  [
+   "© 2019 Soma Quality Recordings, distributed by Believe",
+   "2019 soma quality recordings distributed by believe"
+  ],
+  [
+   "℗ 2022 Believe",
+   "2022 believe"
+  ],
+  [
+   "℗ 2022 FUGA",
+   "2022 fuga"
+  ],
+  [
+   "℗ 2018 2429111 Records DK",
+   "2018 2429111 records dk"
+  ],
+  [
+   "℗ 2023 AKIVV011",
+   "2023 akivv011"
+  ],
+  [
+   "ISH11",
+   "ish11"
+  ],
+  [
+   "UFO Inc.",
+   "ufo"
+  ],
+  [
+   "Smile Sessions - all rights reserved",
+   "smile sessions all rights reserved"
+  ],
+  [
+   "℗ Night Service, All Rights Reserved",
+   "night service all rights reserved"
+  ],
+  [
+   "All rights reserved to Format Records",
+   "all rights reserved to format"
+  ],
+  [
+   "©Vibrant Collective 2023",
+   "vibrant collective 2023"
+  ],
+  [
+   "Frenzy Recordings 2024. All rights of the producer reserved. Unauthorised copying prohibited.",
+   "frenzy recordings 2024 all rights of the producer reserved unauthorised copying prohibited"
+  ],
+  [
+   "",
+   ""
+  ],
+  [
+   "www.freemusic.com",
+   ""
+  ],
+  [
+   "Self-Released",
+   ""
+  ],
+  [
+   "Northern Mastering",
+   ""
+  ],
+  [
+   "Ridge Lines Records Ltd",
+   "ridge lines"
+  ],
+  [
+   "Ridge Lines (2)",
+   "ridge lines"
+  ],
+  [
+   "Ridge Lines [Digital]",
+   "ridge lines"
+  ],
+  [
+   "Tidal Pressing Co",
+   ""
+  ]
+ ],
+ "label_of": [
+  [
+   [
+    {
+     "type": "C",
+     "text": "© 2020 Some Imprint"
+    },
+    {
+     "type": "P",
+     "text": "℗ 2020 Believe"
+    }
+   ],
+   "Some Imprint"
+  ],
+  [
+   [
+    {
+     "text": "© 2021 X",
+     "type": "C"
+    },
+    {
+     "text": "℗ 2021 Typeless",
+     "type": "P"
+    }
+   ],
+   "Typeless"
+  ],
+  [
+   [],
+   ""
+  ]
+ ],
+ "song_title": [
+  [
+   "Matroda - True G (feat. BRUX) [Basstrick Remix)",
+   "Matroda",
+   "true g"
+  ],
+  [
+   "Mommy (Original Mix)",
+   "BRN",
+   "mommy"
+  ],
+  [
+   "The Dance Extended Mix",
+   "",
+   "the dance"
+  ],
+  [
+   "Plastico Fino - Rendher Remix",
+   "",
+   "plastico fino"
+  ],
+  [
+   "365 featuring shygirl",
+   "",
+   "365"
+  ],
+  [
+   "Asbestos - Sleeparchive Remix",
+   "Regis, Sleeparchive",
+   "asbestos"
+  ],
+  [
+   "Velvet Hour VIP",
+   "Mira Vane",
+   "velvet hour"
+  ],
+  [
+   "Crème Brûlée (Dub)",
+   "x",
+   "creme brulee"
+  ],
+  [
+   "Song_Name (Toobris Remix)",
+   "",
+   "song name"
+  ],
+  [
+   "Glass - Extended Version",
+   "",
+   "glass"
+  ]
+ ],
+ "remix_of": [
+  [
+   "Matroda - True G (feat. BRUX) [Basstrick Remix)",
+   "basstrick remix"
+  ],
+  [
+   "Mommy (Original Mix)",
+   ""
+  ],
+  [
+   "The Dance Extended Mix",
+   ""
+  ],
+  [
+   "Plastico Fino - Rendher Remix",
+   "rendher remix"
+  ],
+  [
+   "365 featuring shygirl",
+   ""
+  ],
+  [
+   "Asbestos - Sleeparchive Remix",
+   "sleeparchive remix"
+  ],
+  [
+   "Velvet Hour VIP",
+   "velvet hour vip"
+  ],
+  [
+   "Crème Brûlée (Dub)",
+   "dub"
+  ],
+  [
+   "Song_Name (Toobris Remix)",
+   "toobris remix"
+  ],
+  [
+   "Glass - Extended Version",
+   ""
+  ],
+  [
+   "Track (Extended Mix)",
+   ""
+  ],
+  [
+   "Track (Radio Edit)",
+   ""
+  ],
+  [
+   "Track - JKS Rework",
+   "jks rework"
+  ],
+  [
+   "Track (Club Edit)",
+   ""
+  ],
+  [
+   "Track [Lumen Ash Bootleg]",
+   "lumen ash bootleg"
+  ],
+  [
+   "Plain",
+   ""
+  ]
+ ],
+ "names": [
+  [
+   "Modis/Populous",
+   [
+    "modis",
+    "populous",
+    "zed ka"
+   ],
+   [
+    "modis",
+    "populous"
+   ],
+   [
+    "Modis",
+    "Populous"
+   ]
+  ],
+  [
+   "Modis, Populous",
+   [
+    "modis",
+    "populous",
+    "zed ka"
+   ],
+   [
+    "modis",
+    "populous"
+   ],
+   [
+    "Modis",
+    "Populous"
+   ]
+  ],
+  [
+   "JKS & Lacchesi",
+   [
+    "jks lacchesi",
+    "zed ka"
+   ],
+   [
+    "jks lacchesi",
+    "jks",
+    "lacchesi"
+   ],
+   [
+    "JKS & Lacchesi"
+   ]
+  ],
+  [
+   "Mala (4)",
+   [
+    "mala",
+    "zed ka"
+   ],
+   [
+    "mala"
+   ],
+   [
+    "Mala (4)"
+   ]
+  ],
+  [
+   "Âme*",
+   [
+    "ame",
+    "zed ka"
+   ],
+   [
+    "ame"
+   ],
+   [
+    "Âme*"
+   ]
+  ],
+  [
+   "DJ Rolando",
+   [
+    "rolando",
+    "zed ka"
+   ],
+   [
+    "rolando"
+   ],
+   [
+    "DJ Rolando"
+   ]
+  ],
+  [
+   "Carvalho(BR)",
+   [
+    "carvalho",
+    "zed ka"
+   ],
+   [
+    "carvalho"
+   ],
+   [
+    "Carvalho(BR)"
+   ]
+  ],
+  [
+   "A feat. B",
+   [
+    "a",
+    "b",
+    "zed ka"
+   ],
+   [
+    "a",
+    "b"
+   ],
+   [
+    "A",
+    "B"
+   ]
+  ],
+  [
+   "A x B",
+   [
+    "a",
+    "b",
+    "zed ka"
+   ],
+   [
+    "a",
+    "b"
+   ],
+   [
+    "A",
+    "B"
+   ]
+  ],
+  [
+   "A vs. B; C",
+   [
+    "a",
+    "b",
+    "c",
+    "zed ka"
+   ],
+   [
+    "a",
+    "b",
+    "c"
+   ],
+   [
+    "A",
+    "B",
+    "C"
+   ]
+  ],
+  [
+   "The Black Dog with Someone",
+   [
+    "black dog",
+    "someone",
+    "zed ka"
+   ],
+   [
+    "black dog",
+    "someone"
+   ],
+   [
+    "The Black Dog",
+    "Someone"
+   ]
+  ],
+  [
+   "",
+   [
+    "zed ka"
+   ],
+   [],
+   []
+  ]
+ ],
+ "share": [
+  [
+   "Ragie Ban & Carvalho",
+   "Ragie Ban, Carvalho(BR)",
+   true
+  ],
+  [
+   "Lacchesi",
+   "Lacchessi",
+   true
+  ],
+  [
+   "Abc",
+   "Abd",
+   false
+  ],
+  [
+   "Modis/Populous",
+   "Populous",
+   true
+  ],
+  [
+   "Mira",
+   "Mila",
+   false
+  ]
+ ],
+ "who": [
+  [
+   "Piotr Blacha",
+   "Regis - Asbestos (Sleeparchive Remix)",
+   "",
+   [
+    "Piotr Blacha",
+    "Regis",
+    "Sleeparchive"
+   ],
+   [
+    "regis",
+    "asbestos"
+   ]
+  ],
+  [
+   "BRN",
+   "Mommy (Original Mix)",
+   "",
+   [
+    "BRN"
+   ],
+   [
+    "mommy"
+   ]
+  ],
+  [
+   "A, B",
+   "Song (Extended Mix)",
+   "/music/C - Song.mp3",
+   [
+    "A",
+    "B",
+    "C"
+   ],
+   [
+    "song"
+   ]
+  ],
+  [
+   "",
+   "Title",
+   "",
+   [],
+   [
+    "title"
+   ]
+  ],
+  [
+   "X",
+   "Y - Z",
+   "/m/X - Y - Z.flac",
+   [
+    "X",
+    "Y"
+   ],
+   [
+    "y",
+    "z"
+   ]
+  ]
+ ],
+ "spotify_search": {
+  "sure_second": {
+   "args": [
+    "t",
+    "BRN",
+    "Mommy (Original Mix)",
+    492.0
+   ],
+   "answers": {
+    "*": [
+     {
+      "uri": "spotify:track:0",
+      "name": "Mommy (Radio Edit)",
+      "duration_ms": 200000,
+      "artists": [
+       {
+        "name": "BRN"
+       }
+      ]
+     },
+     {
+      "uri": "spotify:track:1",
+      "name": "Mommy",
+      "duration_ms": 492000,
+      "artists": [
+       {
+        "name": "BRN"
+       }
+      ]
+     }
+    ]
+   },
+   "asked": [
+    "track:\"mommy\" artist:\"BRN\""
+   ],
+   "match": {
+    "uri": "spotify:track:1",
+    "artist": "BRN",
+    "title": "Mommy",
+    "duration_s": 492.0,
+    "sure": true
+   }
+  },
+  "empty": {
+   "args": [
+    "t",
+    "A",
+    "T",
+    100.0
+   ],
+   "answers": {},
+   "asked": [
+    "track:\"t\" artist:\"A\"",
+    "A t"
+   ],
+   "match": null
+  },
+  "regis": {
+   "args": [
+    "t",
+    "Piotr Blacha",
+    "Regis - Asbestos (Sleeparchive Remix)",
+    349.0
+   ],
+   "answers": {
+    "regis": [
+     {
+      "uri": "spotify:track:asb",
+      "name": "Asbestos - Sleeparchive Remix",
+      "duration_ms": 347000,
+      "artists": [
+       {
+        "name": "Regis"
+       },
+       {
+        "name": "Sleeparchive"
+       }
+      ]
+     }
+    ]
+   },
+   "asked": [
+    "track:\"regis\" artist:\"Piotr Blacha\""
+   ],
+   "match": {
+    "uri": "spotify:track:asb",
+    "artist": "Regis, Sleeparchive",
+    "title": "Asbestos - Sleeparchive Remix",
+    "duration_s": 347.0,
+    "sure": true
+   }
+  },
+  "stranger": {
+   "args": [
+    "t",
+    "Beatrice M./Jan Loup",
+    "Shallow",
+    240.0
+   ],
+   "answers": {
+    "*": [
+     {
+      "uri": "spotify:track:x",
+      "name": "New Vision/Beatrice",
+      "duration_ms": 363000,
+      "artists": [
+       {
+        "name": "Coconut Dalí"
+       }
+      ]
+     }
+    ]
+   },
+   "asked": [
+    "track:\"shallow\" artist:\"Beatrice M.\"",
+    "track:\"shallow\" artist:\"Jan Loup\"",
+    "Beatrice M. shallow",
+    "Jan Loup shallow"
+   ],
+   "match": null
+  },
+  "close_only": {
+   "args": [
+    "t",
+    "Mira Vane",
+    "Low Tide",
+    300.0
+   ],
+   "answers": {
+    "*": [
+     {
+      "uri": "spotify:track:5",
+      "name": "Low Tide (Edit)",
+      "duration_ms": 200000,
+      "artists": [
+       {
+        "name": "Mira Vane"
+       }
+      ]
+     }
+    ]
+   },
+   "asked": [
+    "track:\"low tide\" artist:\"Mira Vane\"",
+    "Mira Vane low tide"
+   ],
+   "match": {
+    "uri": "spotify:track:5",
+    "artist": "Mira Vane",
+    "title": "Low Tide (Edit)",
+    "duration_s": 200.0,
+    "sure": false
+   }
+  }
+ }
+}

@@ -1,7 +1,7 @@
-use backspn_control::{Action, Trigger};
-use backspn_engine::fx_pattern::{PATTERNS, STEPS, Steps, pattern_index, pitch_semitones};
-use backspn_engine::{Command, DrumMachine, FX_CHANNELS, FX_UNITS, FxCommand, FxMode};
 use eframe::egui::{self, RichText, Ui};
+use fades_control::{Action, Trigger};
+use fades_engine::fx_pattern::{PATTERNS, STEPS, Steps, pattern_index, pitch_semitones};
+use fades_engine::{Command, DrumMachine, FX_CHANNELS, FX_UNITS, FxCommand, FxMode};
 
 use super::FxView;
 use crate::i18n::tr;
@@ -31,7 +31,7 @@ pub(super) struct PatternStatus {
 impl Default for PatternStatus {
     fn default() -> Self {
         Self {
-            knobs: backspn_engine::PATTERN_KNOBS,
+            knobs: fades_engine::PATTERN_KNOBS,
             duck: false,
             sound: 0,
             live: Vec::new(),
@@ -55,7 +55,7 @@ pub(super) struct PatternControls {
 impl PatternControls {
     pub(super) fn new() -> Self {
         Self {
-            knobs: backspn_engine::PATTERN_KNOBS,
+            knobs: fades_engine::PATTERN_KNOBS,
             ..Self::default()
         }
     }
@@ -259,7 +259,7 @@ impl FxView {
         }
     }
 
-    pub fn set_pattern_steps(&mut self, state: &backspn_engine::RackState) {
+    pub fn set_pattern_steps(&mut self, state: &fades_engine::RackState) {
         for (p, unit) in self.patterns.iter_mut().zip(&state.units) {
             p.step = unit.pattern.step.filter(|_| unit.on);
         }
@@ -533,7 +533,7 @@ impl FxView {
             });
             ui.horizontal_top(|ui| {
                 for i in SHOWN {
-                    let defaults = backspn_engine::PATTERN_KNOBS;
+                    let defaults = fades_engine::PATTERN_KNOBS;
                     let mut v = self.patterns[u].knobs[i];
                     let r = knob(ui, &mut v, 0.0..=1.0, defaults[i], KNOBS[i]);
                     let r = match i {
@@ -718,7 +718,7 @@ mod tests {
 
     #[test]
     fn save_overwrites_the_kit_with_the_live_steps() {
-        let dir = std::env::temp_dir().join(format!("backspn-save-kit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-save-kit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut kits = crate::kits::KitLibrary::open(dir.clone());
         kits.save("test", &kit(2)).unwrap();
@@ -759,7 +759,7 @@ mod tests {
 
     #[test]
     fn the_sound_picked_plays_and_one_past_the_kit_is_ignored() {
-        let dir = std::env::temp_dir().join(format!("backspn-fx-sound-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-fx-sound-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut kits = crate::kits::KitLibrary::open(dir.clone());
         kits.save("test", &kit(3)).unwrap();
@@ -779,7 +779,7 @@ mod tests {
 
     #[test]
     fn a_restored_session_brings_back_units_and_the_drum_machine() {
-        let dir = std::env::temp_dir().join(format!("backspn-fx-status-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-fx-status-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut kits = crate::kits::KitLibrary::open(dir.clone());
         kits.save("test", &kit(3)).unwrap();
@@ -923,7 +923,7 @@ mod tests {
     #[test]
     fn an_off_unit_shows_no_playing_step() {
         let mut v = view_with(kit(1));
-        let mut state = backspn_engine::RackState::default();
+        let mut state = fades_engine::RackState::default();
         state.units[0].pattern.step = Some(5);
         v.set_pattern_steps(&state);
         assert_eq!(v.patterns[0].step, None, "off");

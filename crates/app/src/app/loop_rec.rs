@@ -1,10 +1,10 @@
-use backspn_control::{LoopRecorderPart, Trigger, loop_recorder::list_after};
-use backspn_engine::loop_recorder::{
+use eframe::egui::{self, Ui, vec2};
+use fades_control::{LoopRecorderPart, Trigger, loop_recorder::list_after};
+use fades_engine::loop_recorder::{
     Command as Lr, LoopCopy, LoopRecorderState, SIZES, Source, State,
 };
-use backspn_engine::{Command, EngineState, Track};
-use backspn_library::clock::LocalTime;
-use eframe::egui::{self, Ui, vec2};
+use fades_engine::{Command, EngineState, Track};
+use fades_library::clock::LocalTime;
 
 use crate::i18n::tr;
 use crate::sample_capture;
@@ -126,8 +126,9 @@ impl App {
             return;
         };
         let track = sample_capture::cut(&audio, start, end);
-        let bpm = sample_capture::bpm(deck_state, start);
-        let anchor = sample_capture::grid_anchor(deck_state.grid.as_ref(), start);
+        let grid = self.decks[deck].grid(deck_state);
+        let bpm = sample_capture::bpm(grid, start);
+        let anchor = sample_capture::grid_anchor(grid, start);
         let name = sample_capture::name(&name, LocalTime::now());
         self.save_loop_file(&track, bpm, &name, anchor);
     }

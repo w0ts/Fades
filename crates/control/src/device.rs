@@ -137,7 +137,7 @@ fn target_of(devices: &[Device], kind: Kind, port: Option<&str>) -> Target {
 
 impl MappingSet {
     pub fn sync_devices(&mut self) {
-        if !self.devices.iter().any(|d| d.kind == Kind::Keyboard) {
+        if self.needs_keyboard() {
             self.devices.insert(0, Device::keyboard());
         }
         let in_ports: Vec<Option<String>> = self
@@ -177,6 +177,28 @@ impl MappingSet {
                 ));
             }
         }
+        self.assign_ids();
+    }
+
+    /// Whether the keyboard device is missing: a new set gets it, and so
+    /// does one with keyboard mappings; once removed, it stays out.
+    fn needs_keyboard(&self) -> bool {
+        let fresh = self.devices.is_empty() && self.tables.is_empty() && self.natives.is_none();
+        let keys = self
+            .mappings
+            .iter()
+            .any(|m| matches!(m.input, Input::Key(_)));
+        !self.devices.iter().any(|d| d.kind == Kind::Keyboard) && (fresh || keys)
+    }
+
+    /// Puts the keyboard back with its stock keys, first in the list.
+    pub fn add_keyboard(&mut self) {
+        if self.devices.iter().any(|d| d.kind == Kind::Keyboard) {
+            return;
+        }
+        self.mappings.retain(|m| !matches!(m.input, Input::Key(_)));
+        self.mappings.extend(MappingSet::default_keyboard());
+        self.devices.insert(0, Device::keyboard());
         self.assign_ids();
     }
 
@@ -496,6 +518,32 @@ mod tests {
         assert_eq!(set.target_deck(&set.mappings[0], 1), 2, "deck C");
         assert_eq!(set.target_deck(&set.mappings[1], 1), 1, "Focus");
         assert_eq!(set.output_target_deck(&set.outputs[0], 1), 2);
+    }
+
+    #[test]
+    fn a_removed_keyboard_stays_out_until_added_again() {
+        let mut set = MappingSet {
+            mappings: vec![midi(60, Some("X"), 0)],
+            ..MappingSet::default()
+        };
+        set.sync_devices();
+        assert_eq!(set.devices[0].kind, Kind::Keyboard, "a new set has it");
+        set.remove_device(0);
+        set.sync_devices();
+        assert!(set.devices.iter().all(|d| d.kind == Kind::Midi));
+        set.add_keyboard();
+        set.add_keyboard();
+        assert_eq!(set.devices[0].kind, Kind::Keyboard);
+        assert_eq!(set.devices.len(), 2, "only one keyboard");
+        let keys = set.mappings.iter().filter(|m| set.devices[0].owns(m));
+        assert_eq!(keys.count(), MappingSet::default_keyboard().len());
+        let mut old = MappingSet {
+            mappings: MappingSet::default_keyboard(),
+            devices: vec![Device::midi("Y", Some("Y".into()), None)],
+            ..MappingSet::default()
+        };
+        old.sync_devices();
+        assert_eq!(old.devices[0].kind, Kind::Keyboard, "keys bring it back");
     }
 
     #[test]

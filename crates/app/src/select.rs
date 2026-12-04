@@ -16,6 +16,15 @@ pub struct Select<'a> {
     size: Option<f32>,
 }
 
+impl std::fmt::Debug for Select<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Select")
+            .field("text", &self.text)
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A select showing `text` (already translated if it needs to be).
 pub fn select<'a>(id_salt: impl AsIdSalt, text: impl Into<String>) -> Select<'a> {
     Select {
@@ -141,20 +150,15 @@ mod tests {
 
     #[test]
     fn a_hovered_select_shows_its_text_in_the_inverted_colour() {
-        for id in theme::ThemeId::ALL {
-            let t = id.theme();
+        {
+            let t = theme::DARK;
             let ctx = egui::Context::default();
-            theme::apply(&ctx, t);
+            theme::apply(&ctx);
             frame(&ctx, None);
             let (rect, _) = frame(&ctx, None);
             frame(&ctx, Some(rect.center()));
             let (_, shapes) = frame(&ctx, Some(rect.center()));
-            assert_eq!(
-                text_colour(&shapes, "Ride"),
-                Some(t.invert_fg),
-                "{}",
-                id.name()
-            );
+            assert_eq!(text_colour(&shapes, "Ride"), Some(t.invert_fg));
         }
     }
 }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use backspn_engine::{Command, Config, DeckCommand, Engine};
+use fades_engine::{Command, Config, DeckCommand, Engine};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut seconds = 60u64;
@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(path) = &file {
         let started = Instant::now();
-        let track = backspn_decode::decode_file(path)?;
+        let track = fades_decode::decode_file(path)?;
         println!(
             "decoded {path} in {:.2} s: {:.1} s at {} Hz",
             started.elapsed().as_secs_f64(),
@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn report(engine: &mut Engine, elapsed: Duration) -> backspn_engine::StatsSnapshot {
+fn report(engine: &mut Engine, elapsed: Duration) -> fades_engine::StatsSnapshot {
     let s = engine.controller().stats();
     println!(
         "{:>5.0} s  callbacks {:>8}  xruns {}  overruns {}  max callback {:.3} ms  load {:.1} %  output latency {:.2} ms",

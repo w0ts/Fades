@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn every_format_decodes_back() {
-        let dir = std::env::temp_dir().join(format!("backspn-wav-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-wav-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let samples: Vec<f32> = (0..2000).map(|i| ((i as f32) * 0.01).sin() * 0.5).collect();
         for (format, tolerance) in [
@@ -163,7 +163,7 @@ mod tests {
             w.write(&samples, 1.5).unwrap();
             assert_eq!(w.data_bytes(), 2000 * u64::from(format.bytes()));
             w.finish().unwrap();
-            let track = backspn_decode::decode_file(&path).unwrap();
+            let track = fades_decode::decode_file(&path).unwrap();
             assert_eq!(track.sample_rate(), 44_100, "{format:?}");
             assert_eq!(track.frames(), 1000, "{format:?}");
             for (got, x) in track.samples().iter().zip(&samples) {

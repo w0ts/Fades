@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
 use serde::{Deserialize, Serialize};
@@ -74,6 +74,8 @@ pub struct Criteria {
     pub same_genre: bool,
     pub skip_played: bool,
     pub count: usize,
+    /// How much sounding alike counts, 0 to leave it out.
+    pub sound: f64,
 }
 
 impl Default for Criteria {
@@ -87,6 +89,7 @@ impl Default for Criteria {
             same_genre: false,
             skip_played: true,
             count: 50,
+            sound: 1.0,
         }
     }
 }
@@ -107,7 +110,22 @@ pub struct Suggestion {
     pub key_distance: Option<u8>,
     pub energy: Option<f64>,
     pub energy_delta: Option<f64>,
+    /// How alike the track sounds to the reference, up to 1.
+    pub sound: Option<f32>,
     pub score: f64,
+}
+
+/// The sound vectors of the reference track and of the candidates.
+#[derive(Debug, Clone, Copy)]
+pub struct Sounds<'a> {
+    pub reference: &'a [f32],
+    pub tracks: &'a HashMap<i64, Vec<f32>>,
+}
+
+/// How alike two sound vectors are: 1 for the same sound, lower for less
+/// alike (the vectors have unit length).
+pub fn similarity(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 fn wheel(key: u8) -> (u8, bool) {
@@ -139,6 +157,27 @@ pub fn suggest<S: BuildHasher>(
     candidates: &[TrackRow],
     played: &HashSet<i64, S>,
     criteria: &Criteria,
+) -> Vec<Suggestion> {
+    suggest_with_sound(reference, candidates, played, criteria, None)
+}
+
+/// Sound term of the score: 0 for the same sound, up to 2 for none in
+/// common; a candidate without a vector takes the middle.
+fn sound_score(criteria: &Criteria, sounds: Option<Sounds>, sound: Option<f32>) -> f64 {
+    match (sounds, sound) {
+        (None, _) => 0.0,
+        (Some(_), Some(s)) => criteria.sound * f64::from(1.0 - s) * 2.0,
+        (Some(_), None) => criteria.sound * 0.5,
+    }
+}
+
+/// [`suggest`], with tracks that sound like the reference ranked higher.
+pub fn suggest_with_sound<S: BuildHasher>(
+    reference: &Reference,
+    candidates: &[TrackRow],
+    played: &HashSet<i64, S>,
+    criteria: &Criteria,
+    sounds: Option<Sounds>,
 ) -> Vec<Suggestion> {
     let genre = reference.genre.trim().to_lowercase();
     let mut out: Vec<Suggestion> = candidates
@@ -188,13 +227,19 @@ pub fn suggest<S: BuildHasher>(
                 (_, None) => 0.0,
             };
             let genre_bonus = if same_genre { -0.5 } else { 0.0 };
+            let sound = sounds.and_then(|s| Some(similarity(s.reference, s.tracks.get(&t.id)?)));
             Some(Suggestion {
                 track_id: t.id,
                 bpm_offset,
                 key_distance: key_distance.flatten(),
                 energy,
                 energy_delta,
-                score: tempo + key + energy_score + genre_bonus,
+                sound,
+                score: tempo
+                    + key
+                    + energy_score
+                    + genre_bonus
+                    + sound_score(criteria, sounds, sound),
             })
         })
         .collect();
@@ -210,6 +255,39 @@ pub fn suggest<S: BuildHasher>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracks_that_sound_alike_rank_first() {
+        let tracks = [1, 2, 3].map(|id| track(id, 128.0, C, ""));
+        let reference = Reference {
+            track_id: None,
+            bpm: Some(128.0),
+            key: Some(C),
+            energy: None,
+            genre: String::new(),
+        };
+        let vectors = HashMap::from([(1, vec![0.0, 1.0]), (2, vec![1.0, 0.0])]);
+        let sounds = Sounds {
+            reference: &[1.0, 0.0],
+            tracks: &vectors,
+        };
+        let c = Criteria::default();
+        let order = |s| {
+            suggest_with_sound(&reference, &tracks, &HashSet::new(), &c, s)
+                .iter()
+                .map(|x| x.track_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(Some(sounds)), [2, 3, 1], "no vector takes the middle");
+        assert_eq!(order(None), [1, 2, 3]);
+        let off = Criteria { sound: 0.0, ..c };
+        let flat = suggest_with_sound(&reference, &tracks, &HashSet::new(), &off, Some(sounds));
+        assert_eq!(
+            flat.iter().map(|x| x.track_id).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert_eq!(flat[1].sound, Some(1.0));
+    }
 
     const C: u8 = 0;
     const A_MINOR: u8 = 21;

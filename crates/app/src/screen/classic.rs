@@ -1,5 +1,5 @@
-use backspn_engine::CueKind;
 use eframe::egui::Color32;
+use fades_engine::CueKind;
 
 use super::{Canvas, ScreenDeck, draw_band_overview_in, fonts, text, text_width, title};
 use crate::theme::Theme;
@@ -52,6 +52,7 @@ fn hotcue_color(kind: CueKind, t: &Theme) -> Color32 {
         CueKind::FadeIn | CueKind::FadeOut => t.master,
         CueKind::Load => t.cue,
         CueKind::Loop => t.play,
+        CueKind::Drop | CueKind::Break => crate::theme::cue_type(kind),
     }
 }
 

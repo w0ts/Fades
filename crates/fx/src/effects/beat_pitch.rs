@@ -1,4 +1,4 @@
-use backspn_dsp::{Biquad, Isolator, Smoothed};
+use fades_dsp::{Biquad, Isolator, Smoothed};
 
 use super::EffectKind;
 use super::echo::{HIGH_BAND_HZ, LOW_BAND_HZ};

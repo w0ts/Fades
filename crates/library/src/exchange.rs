@@ -80,7 +80,7 @@ impl Library {
         file: &Path,
         parent: Option<i64>,
     ) -> Result<ImportReport> {
-        let nml = backspn_formats::nml::Nml::from_path(file)?;
+        let nml = fades_formats::nml::Nml::from_path(file)?;
         nml_io::merge(&mut self.conn, &nml, parent)
     }
 }
@@ -117,9 +117,9 @@ mod tests {
             .unwrap();
         lib.add_to_playlist(list, &[b, a, b]).unwrap();
 
-        let dir = std::env::temp_dir().join(format!("backspn-exchange-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-exchange-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let own = dir.join("Set.backspn");
+        let own = dir.join("Set.fades");
         std::fs::write(&own, lib.export_list(Some(list), "Set").unwrap()).unwrap();
         let m3u_file = dir.join("Set.m3u");
         std::fs::write(&m3u_file, lib.export_list_m3u(Some(list)).unwrap()).unwrap();

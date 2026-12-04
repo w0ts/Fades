@@ -1,4 +1,4 @@
-use backspn_engine::{Command, DECKS, DeckCommand, EngineState};
+use fades_engine::{Command, DECKS, DeckCommand, EngineState};
 
 use crate::App;
 use crate::sample_view::DeckKind;
@@ -58,6 +58,17 @@ impl App {
             }
         } else {
             self.set_live(deck, true, state);
+        }
+    }
+
+    /// An input pair picked in a live mixer strip feeds that channel from now
+    /// on (the same setting as in the audio settings).
+    pub(crate) fn apply_picked_input(&mut self) {
+        if let Some((deck, routing)) = self.mixer.picked_input.take()
+            && deck < DECKS
+        {
+            self.settings.input_routing.decks[deck] = routing;
+            self.send_inputs();
         }
     }
 

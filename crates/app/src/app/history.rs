@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use backspn_engine::{DECKS, EngineState};
+use fades_engine::{DECKS, EngineState};
 
 use crate::{App, played};
 
@@ -16,9 +16,15 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f64();
         self.last_frame = now;
-        self.tick_insights(state, dt);
         let samples: [played::DeckSample; DECKS] = std::array::from_fn(|d| played::DeckSample {
-            track: self.decks[d].track_id(),
+            track: self.decks[d]
+                .track_id()
+                .map(played::Played::Library)
+                .or_else(|| {
+                    self.decks[d]
+                        .guest()
+                        .map(|g| played::Played::Guest(g.clone()))
+                }),
             playing: state.decks[d].playing,
             fader: state.mixer.channels[d].fader,
         });
@@ -26,25 +32,22 @@ impl App {
             .play_clock
             .tick(dt, &samples, self.settings.played_state_delay);
         for event in events {
-            if let played::PlayEvent::Played { deck, .. } = event
-                && self.insights_on()
-            {
-                self.insights.played(deck);
-            }
             if let Err(e) = self.apply_play_event(event) {
                 log::warn!("cannot store the played state: {e}");
             }
         }
     }
 
-    fn apply_play_event(&mut self, event: played::PlayEvent) -> backspn_library::Result<()> {
+    fn apply_play_event(&mut self, event: played::PlayEvent) -> fades_library::Result<()> {
         let Some(lib) = self.browser.library() else {
             return Ok(());
         };
-        let now = backspn_library::clock::LocalTime::now();
+        let now = fades_library::clock::LocalTime::now();
         match event {
             played::PlayEvent::Played { deck, track } => {
-                lib.mark_played(track, now)?;
+                if let played::Played::Library(id) = track {
+                    lib.mark_played(id, now)?;
+                }
                 let session = match self.history.session {
                     Some(s) => s,
                     None => *self.history.session.insert(lib.start_history_session(now)?),
@@ -53,8 +56,18 @@ impl App {
                     lib.set_last_history_entry_private(session)?;
                 }
                 self.history.last_deck = Some(deck);
-                self.history.entry[deck] = Some(lib.add_history_entry(session, track, deck, now)?);
-                self.browser.mark_played(track);
+                let entry = match &track {
+                    played::Played::Library(id) => {
+                        lib.add_history_entry(session, *id, deck, now)?
+                    }
+                    played::Played::Guest(g) => {
+                        lib.add_guest_history_entry(session, &g.play, deck, now)?
+                    }
+                };
+                self.history.entry[deck] = Some(entry);
+                if let played::Played::Library(id) = track {
+                    self.browser.mark_played(id);
+                }
                 self.browser.history_changed(session);
             }
             played::PlayEvent::Left { deck, seconds, .. } => {

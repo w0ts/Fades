@@ -1,7 +1,7 @@
-use backspn_control::{Action, Trigger};
-use backspn_engine::pad_fx::{self, LAYERS, LayerOp, PadFxPads, PadFxType};
-use backspn_engine::pad_host::{self, PadCommand};
-use backspn_engine::{Command, DeckCommand, FxCommand};
+use fades_control::{Action, Trigger};
+use fades_engine::pad_fx::{self, LAYERS, LayerOp, PadFxPads, PadFxType};
+use fades_engine::pad_host::{self, PadCommand};
+use fades_engine::{Command, DeckCommand, FxCommand};
 
 use crate::App;
 

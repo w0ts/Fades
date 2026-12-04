@@ -67,6 +67,12 @@ pub struct SampleFeedback {
     pub slots: [SampleSlotFeedback; 4],
 }
 
+/// The internal clock leads: no deck is the tempo master and auto master
+/// is off (with it on, the clock only waits for a deck to take over).
+pub fn clock_leads(master: Option<usize>, auto: bool) -> bool {
+    master.is_none() && !auto
+}
+
 pub fn loop_size_index(beats: f64) -> u8 {
     if beats.is_nan() || beats <= 0.0 {
         return 5;
@@ -153,6 +159,8 @@ pub struct DeckFeedback {
     pub pad_fx: [u16; 2],
     pub tempo: f64,
     pub hotcues: [HotcueKind; HOTCUES],
+    /// Each hotcue's colour as the app shows it (by its type).
+    pub hotcue_colours: [[u8; 3]; HOTCUES],
     pub stems: Option<[StemFeedback; STEMS]>,
     pub sample_deck: Option<SampleFeedback>,
 }
@@ -163,6 +171,8 @@ pub struct ChannelFeedback {
     pub mixer_fx: u8,
     pub mixer_fx_on: bool,
     pub fx_assign: [bool; FX_UNITS],
+    /// The crossfader side: `None` for none, `Some(false)` left, `Some(true)` right.
+    pub xfader_side: Option<bool>,
     pub level: f32,
     pub mute: bool,
 }
@@ -205,6 +215,10 @@ pub struct Feedback {
     pub channels: [ChannelFeedback; DECKS],
     pub fx: [FxFeedback; FX_UNITS],
     pub quantize: bool,
+    /// Snap (cue points and loops land on the beat) is on.
+    pub snap: bool,
+    /// The internal clock is the tempo master: see [`clock_leads`].
+    pub clock_master: bool,
     pub jog_tension: u8,
     pub browser: BrowserFeedback,
     pub master_level: [f32; 2],
@@ -219,8 +233,14 @@ pub struct Feedback {
     pub audio_overloaded: bool,
     /// FX units shown in the app (2 or 4).
     pub fx_units: u8,
+    /// Decks shown in the app (2 or 4; 0 when not told).
+    pub deck_count: u8,
+    /// Each deck's stem levels, in slot order (1.0 the normal level).
+    pub stem_levels: [[f32; STEMS]; DECKS],
     /// The audio dropped out a moment ago.
     pub audio_dropout: bool,
+    /// The S4 controllers' options.
+    pub s4: crate::s4_options::S4Options,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -254,6 +274,13 @@ mod tests {
         assert!(!audio_overloaded(799));
         assert!(audio_overloaded(800));
         assert!(audio_overloaded(1200));
+    }
+
+    #[test]
+    fn the_clock_leads_only_when_no_deck_does_and_auto_master_is_off() {
+        assert!(clock_leads(None, false));
+        assert!(!clock_leads(None, true), "waits for a deck");
+        assert!(!clock_leads(Some(1), false));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use backspn_formats::nml::{KeyNotation, MusicalKey};
+use fades_formats::nml::{KeyNotation, MusicalKey};
 use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::flac::FlacFile;
@@ -15,7 +15,12 @@ use lofty::tag::{Accessor, ItemKey, MergeTag, SplitTag, Tag};
 
 use crate::TrackRow;
 
-pub const RATING_EMAIL: &str = "backspn";
+/// The e-mail field of the rating frame (ID3 `POPM`) the app writes.
+pub const RATING_EMAIL: &str = "fades";
+
+/// The same field as written under the app's earlier name: a rating frame
+/// with it is the app's own too, replaced by the current one on writing.
+pub const EARLIER_RATING_EMAIL: &str = "backspn";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FileTags {
@@ -44,8 +49,7 @@ pub fn read(path: &Path) -> Option<FileTags> {
     let mut tags = file
         .primary_tag()
         .or_else(|| file.first_tag())
-        .map(from_tag)
-        .unwrap_or_default();
+        .map_or_default(from_tag);
     if let Some(raw) = first_popm(path, file.file_type()) {
         tags.rating = raw;
     }
@@ -94,8 +98,7 @@ fn from_tag(tag: &Tag) -> FileTags {
         catalog_no: text(ItemKey::CatalogNumber),
         release_date: tag
             .date()
-            .map(|d| release_date(d.year, d.month, d.day))
-            .unwrap_or_default(),
+            .map_or_default(|d| release_date(d.year, d.month, d.day)),
         track_number: tag.track(),
         bpm: [ItemKey::Bpm, ItemKey::IntegerBpm]
             .into_iter()
@@ -203,7 +206,9 @@ fn id3v2_with(mut tag: Id3v2Tag, track: &TrackRow, notation: KeyNotation) -> Id3
     let others: Vec<Frame<'static>> = tag
         .remove(&popm)
         .filter(|frame| match frame {
-            Frame::Popularimeter(p) if p.email == RATING_EMAIL => {
+            Frame::Popularimeter(p)
+                if p.email == RATING_EMAIL || p.email == EARLIER_RATING_EMAIL =>
+            {
                 counter = p.counter;
                 false
             }
@@ -241,14 +246,12 @@ fn fill(tag: &mut Tag, t: &TrackRow, notation: KeyNotation) {
     let key = t
         .musical_key
         .and_then(MusicalKey::from_value)
-        .map(|k| k.name(notation))
-        .unwrap_or_default();
+        .map_or_default(|k| k.name(notation));
     text(ItemKey::InitialKey, &key);
     let bpm = t
         .bpm
         .filter(|b| *b > 0.0)
-        .map(|b| format!("{}", b.round()))
-        .unwrap_or_default();
+        .map_or_default(|b| format!("{}", b.round()));
     text(ItemKey::Bpm, "");
     text(ItemKey::IntegerBpm, &bpm);
     tag.remove_key(ItemKey::Year);

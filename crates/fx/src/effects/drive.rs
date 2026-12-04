@@ -1,4 +1,4 @@
-use backspn_dsp::{Biquad, DelayLine, OnePole, Smoothed};
+use fades_dsp::{Biquad, DelayLine, OnePole, Smoothed};
 
 use super::{EffectKind, reverb_mix};
 use crate::{Context, Effect};

@@ -1,4 +1,4 @@
-use backspn_dsp::{Smoothed, Svf};
+use fades_dsp::{Smoothed, Svf};
 use serde::{Deserialize, Serialize};
 
 use crate::effects::color::{self, ColorFx};

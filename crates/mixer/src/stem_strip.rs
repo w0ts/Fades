@@ -1,4 +1,4 @@
-use backspn_dsp::Smoothed;
+use fades_dsp::Smoothed;
 
 use crate::{ChannelFilter, FilterModel};
 

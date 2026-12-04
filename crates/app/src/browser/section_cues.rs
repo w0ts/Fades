@@ -1,0 +1,216 @@
+//! The browser's side of section cues: starting the detection for the
+//! selected tracks and storing what it finds.
+
+use std::path::PathBuf;
+
+use fades_analysis::sections::Section;
+use fades_library::CuePoint;
+
+use crate::activity::Level;
+use crate::automatic_cues;
+use crate::i18n::tr;
+use crate::section_cues::{self, Job, Purpose};
+
+use super::Browser;
+
+impl Browser {
+    pub(super) fn section_cues_on_selection(&mut self) {
+        let tracks = self.resolve_selection();
+        self.set_section_cues(&tracks);
+    }
+
+    /// Starts the detection on the tracks that have a file and a beatgrid.
+    pub(super) fn set_section_cues(&mut self, tracks: &[i64]) {
+        if self.ctx.is_none() {
+            return;
+        }
+        let (jobs, no_grid): (Vec<Option<Job>>, Vec<_>) = tracks
+            .iter()
+            .filter_map(|&id| {
+                let row = self.row_or_library(id)?;
+                let file: PathBuf = fades_library::paths::local_file(&row.path)?;
+                let grid = fades_library::grid::track_map(&row, &[]);
+                Some(grid.map(|grid| (id, file, grid)))
+            })
+            .partition(Option::is_some);
+        let jobs: Vec<Job> = jobs.into_iter().flatten().collect();
+        if !no_grid.is_empty() {
+            self.activity.push(
+                Level::Info,
+                format!(
+                    "{} {}",
+                    tr("Section cues need a beatgrid; analyze first:"),
+                    super::analysis::count(no_grid.len())
+                ),
+            );
+        }
+        if !jobs.is_empty() {
+            self.activity.push(
+                Level::Info,
+                format!(
+                    "{} {}",
+                    tr("Looking for drops and breaks:"),
+                    super::analysis::count(jobs.len())
+                ),
+            );
+            self.queue_sections(jobs, Purpose::Hotcues { force: false });
+        }
+    }
+
+    /// Stores the cues of the tracks finished since the last call. Returns
+    /// each changed track with its new cues, for the decks holding it.
+    pub fn collect_section_cues(&mut self) -> Vec<(i64, Vec<CuePoint>)> {
+        let mut changed = Vec::new();
+        for found in self.section_jobs.poll() {
+            let name = self.track_label(found.track);
+            let all = match found.sections {
+                Ok(s) => s,
+                Err(e) => {
+                    if !matches!(found.purpose, Purpose::Hotcues { .. }) {
+                        log::warn!("automatic cues of {name}: {e}");
+                        continue;
+                    }
+                    self.activity.push(
+                        Level::Error,
+                        format!("{} {name}: {e}", tr("Section cues failed:")),
+                    );
+                    self.note_hotcue(&name, Err(""));
+                    continue;
+                }
+            };
+            if !found.from_store {
+                let kept = automatic_cues::from_found(&found.grid, &all);
+                self.store_automatic_cues(found.track, &kept);
+            }
+            let force = match found.purpose {
+                Purpose::Hotcues { force } => force,
+                Purpose::Store => continue,
+                Purpose::Fill => {
+                    let sections = automatic_cues::for_hotcues(&all, &found.grid);
+                    if let Some(cues) = self.fill_hotcues_of(found.track, &sections) {
+                        changed.push((found.track, cues));
+                    }
+                    continue;
+                }
+            };
+            let sections = automatic_cues::for_hotcues(&all, &found.grid);
+            if sections.is_empty() {
+                self.note_hotcue(&name, Err(found.why));
+            }
+            let bpm = self
+                .row_or_library(found.track)
+                .and_then(|r| r.bpm)
+                .unwrap_or_default();
+            let existing = match self.lib.as_ref().map(|lib| lib.cues(found.track)) {
+                Ok(Ok(cues)) => cues,
+                Ok(Err(e)) => {
+                    crate::toast::error(e.to_string());
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            let Some(cues) = section_cues::plan_with(&existing, &sections, bpm, force) else {
+                if !sections.is_empty() {
+                    self.note_hotcue(&name, Ok(None));
+                }
+                let why = if section_cues::has_own_hotcues(&existing) {
+                    tr("Section cues: kept the track's own hotcues on")
+                } else {
+                    tr("Section cues: nothing new on")
+                };
+                self.activity.push(Level::Info, format!("{why} {name}"));
+                continue;
+            };
+            let saved = self.save_section_cues(found.track, &cues);
+            if saved.is_ok() {
+                self.remember_asked_for(found.track, &cues);
+                self.activity
+                    .push(Level::Done, format!("{} {name}", tr("Section cues set on")));
+                if !sections.is_empty() {
+                    self.note_hotcue(&name, Ok(Some(section_cues::describe(&cues))));
+                }
+                self.refresh_track(found.track);
+                changed.push((found.track, cues));
+            }
+            Self::report(saved);
+        }
+        changed
+    }
+
+    /// Starts filling the empty hotcue slots of `track` with its section
+    /// cues, when it has a beatgrid and a slot that could change. Returns
+    /// whether it started.
+    pub(crate) fn fill_section_cues(&mut self, track: i64) -> bool {
+        let Some(row) = self.row_or_library(track) else {
+            return false;
+        };
+        let grid = fades_library::grid::track_map(&row, &[]);
+        let file = fades_library::paths::local_file(&row.path);
+        let (Some(grid), Some(file)) = (grid, file) else {
+            return false;
+        };
+        let Ok(lib) = &self.lib else { return false };
+        let (Ok(existing), Ok(memory)) = (lib.cues(track), lib.filled_slots(track)) else {
+            return false;
+        };
+        if !section_cues::worth_filling(&existing, &memory) {
+            return false;
+        }
+        self.queue_sections(vec![(track, file, grid)], Purpose::Fill);
+        true
+    }
+
+    /// Fills the empty hotcue slots of `track` with `sections` and stores
+    /// the result: the new cues when they changed.
+    fn fill_hotcues_of(&mut self, track: i64, sections: &[Section]) -> Option<Vec<CuePoint>> {
+        let bpm = self
+            .row_or_library(track)
+            .and_then(|r| r.bpm)
+            .unwrap_or_default();
+        let lib = self.lib.as_ref().ok()?;
+        let (existing, memory) = match (lib.cues(track), lib.filled_slots(track)) {
+            (Ok(cues), Ok(memory)) => (cues, memory),
+            (Err(e), _) | (_, Err(e)) => {
+                log::warn!("cannot read the cues of track {track}: {e}");
+                return None;
+            }
+        };
+        let (cues, remembered) = section_cues::fill(&existing, sections, bpm, &memory);
+        if let Some(cues) = &cues {
+            let saved = self.save_section_cues(track, cues);
+            if saved.is_err() {
+                Self::report(saved);
+                return None;
+            }
+        }
+        if remembered != memory {
+            Self::report(self.with_lib(|lib| lib.save_filled_slots(track, &remembered)));
+        }
+        let cues = cues?;
+        let name = self.track_label(track);
+        self.activity
+            .push(Level::Done, format!("{} {name}", tr("Section cues set on")));
+        self.refresh_track(track);
+        Some(cues)
+    }
+
+    /// After section cues the user asked for: their slots are no longer
+    /// taken back from the automatic filling.
+    fn remember_asked_for(&mut self, track: i64, cues: &[CuePoint]) {
+        let Ok(lib) = &self.lib else { return };
+        let Ok(memory) = lib.filled_slots(track) else {
+            return;
+        };
+        let remembered = section_cues::asked_for(cues);
+        if remembered != memory {
+            Self::report(self.with_lib(|lib| lib.save_filled_slots(track, &remembered)));
+        }
+    }
+
+    /// Stores a track's cues; the beatgrid marker is kept by the library
+    /// itself, so it is not written again.
+    fn save_section_cues(&mut self, track: i64, cues: &[CuePoint]) -> fades_library::Result<()> {
+        let cues: Vec<CuePoint> = cues.iter().filter(|c| !c.is_beatgrid()).cloned().collect();
+        self.with_lib(|lib| lib.save_cues(track, &cues))
+    }
+}

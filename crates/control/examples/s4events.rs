@@ -1,8 +1,8 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use backspn_control::Input;
-use backspn_control::s4mk3::{self, Leds, colour};
+use fades_control::Input;
+use fades_control::s4mk3::{self, Leds, colour};
 
 fn main() {
     let seconds: u64 = std::env::args()
@@ -45,7 +45,7 @@ fn main() {
             None if s4mk3::is_encoder(name.as_str()) => {
                 println!(
                     "{name:32} {:+}",
-                    backspn_control::midi::relative_steps(event.raw)
+                    fades_control::midi::relative_steps(event.raw)
                 );
             }
             None => println!("{name:32} {:.3}", event.value),

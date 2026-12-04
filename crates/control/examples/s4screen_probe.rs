@@ -1,4 +1,4 @@
-use backspn_control::s4mk3::screen::{self, Frame, HEIGHT, WIDTH};
+use fades_control::s4mk3::screen::{self, Frame, HEIGHT, WIDTH};
 
 fn main() {
     match screen::probe() {

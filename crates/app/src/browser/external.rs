@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
-use backspn_library::TrackRow;
-use backspn_library::external::{ExternalLibrary, ExternalNode, ExternalTrack};
 use eframe::egui::{self, RichText, Ui};
+use fades_library::TrackRow;
+use fades_library::external::{ExternalLibrary, ExternalNode, ExternalTrack};
+use fades_library::outside::Program;
 
 use super::dialogs::BrowserAsk;
 use super::walk::Fold;
@@ -20,59 +21,20 @@ pub enum Outside {
     Xml,
     Music,
     Program(usize),
+    /// A guest drive, by its number (`guests::Guest::id`).
+    Guest(u64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Program {
-    Serato,
-    VirtualDj,
-    EngineDj,
-}
-
-fn outside_key(kind: Outside) -> &'static str {
-    match kind {
-        Outside::Xml => "library-xml",
-        Outside::Music => "apple-music",
-        Outside::Program(_) => "dj-program",
-    }
-}
-
-impl Program {
-    const ALL: [Self; 3] = [Self::Serato, Self::VirtualDj, Self::EngineDj];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Serato => "Serato",
-            Self::VirtualDj => "VirtualDJ",
-            Self::EngineDj => "Engine DJ",
-        }
-    }
-
-    fn find(self) -> Vec<PathBuf> {
-        use backspn_library::outside::{engine, serato, virtualdj};
-        match self {
-            Self::Serato => serato::find(),
-            Self::VirtualDj => virtualdj::find(),
-            Self::EngineDj => engine::find(),
-        }
-    }
-
-    fn read(self, root: &std::path::Path) -> Result<ExternalLibrary, String> {
-        use backspn_library::outside::{engine, serato, virtualdj};
-        match self {
-            Self::Serato => serato::read(root),
-            Self::VirtualDj => virtualdj::read(root),
-            Self::EngineDj => engine::read(root),
-        }
-        .map_err(|e| e.to_string())
-    }
+/// Reads a program's library off the UI thread, its error as text.
+fn read_program(program: Program, root: &std::path::Path) -> Result<ExternalLibrary, String> {
+    program.read(root).map_err(|e| e.to_string())
 }
 
 fn drive_name(root: &std::path::Path) -> Option<String> {
     drive_name_in(
         root,
         &crate::dirs::home(),
-        &backspn_library::outside::drives(),
+        &fades_library::outside::drives(),
     )
 }
 
@@ -157,12 +119,12 @@ impl OutsideLibrary {
         std::thread::spawn(move || {
             let read = match (music, path) {
                 (_, Some(root)) if program.is_some() => {
-                    program.map_or_else(|| Err(String::new()), |p| p.read(&root))
+                    program.map_or_else(|| Err(String::new()), |p| read_program(p, &root))
                 }
-                (None, Some(file)) => backspn_formats::dj_playlists::read(&file)
+                (None, Some(file)) => fades_formats::dj_playlists::read(&file)
                     .map(|lib| ExternalLibrary::from_dj_playlists(&lib))
                     .map_err(|e| e.to_string()),
-                (Some(MusicSource::Xml(file)), _) => backspn_formats::music_library::read(&file)
+                (Some(MusicSource::Xml(file)), _) => fades_formats::music_library::read(&file)
                     .map(|lib| ExternalLibrary::from_music(&lib))
                     .map_err(|e| e.to_string()),
                 (Some(MusicSource::Api), _) => read_music_api(),
@@ -174,9 +136,15 @@ impl OutsideLibrary {
     }
 
     fn poll(&mut self) -> bool {
-        if let State::Loading(rx) = &self.state
-            && let Ok(read) = rx.try_recv()
-        {
+        if let State::Loading(rx) = &self.state {
+            let read = match rx.try_recv() {
+                Ok(read) => read,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                // The reader died without an answer (a panic, logged).
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Err(tr("The library could not be read (see the log)").to_owned())
+                }
+            };
             self.state = match read {
                 Ok(lib) if self.kind == Outside::Music && lib.tracks.is_empty() => {
                     State::Failed("The music library is empty!".to_owned())
@@ -203,7 +171,7 @@ impl OutsideLibrary {
                 || path.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             ),
-            (Outside::Xml | Outside::Program(_), None) => String::new(),
+            (Outside::Xml | Outside::Program(_), None) | (Outside::Guest(_), _) => String::new(),
             (Outside::Program(_), Some(root)) => {
                 let name = self.program.map_or("", Program::name);
                 drive_name(root).map_or_else(|| name.to_owned(), |d| format!("{name} — {d}"))
@@ -230,13 +198,13 @@ fn read_music_api() -> Result<ExternalLibrary, String> {
     Err("The music library can only be read from its XML file here".to_owned())
 }
 
-fn with_marks(program: Option<Program>, track: &ExternalTrack) -> ExternalTrack {
+pub(super) fn with_marks(program: Option<Program>, track: &ExternalTrack) -> ExternalTrack {
     let mut track = track.clone();
     if program == Some(Program::Serato)
         && track.cues.is_empty()
         && track.grid.is_none()
         && let Some((cues, grid)) =
-            backspn_library::outside::serato::file_marks(std::path::Path::new(&track.path))
+            fades_library::outside::serato::file_marks(std::path::Path::new(&track.path))
     {
         track.cues = cues;
         track.grid = grid;
@@ -256,17 +224,15 @@ pub(super) fn node_at<'a>(lib: &'a ExternalLibrary, at: &[usize]) -> Option<&'a 
     Some(node)
 }
 
-fn tracks_at(lib: &ExternalLibrary, at: &[usize]) -> Vec<usize> {
+pub(super) fn tracks_at(lib: &ExternalLibrary, at: &[usize]) -> Vec<usize> {
     if at.is_empty() {
         (0..lib.tracks.len()).collect()
     } else {
-        node_at(lib, at)
-            .map(ExternalNode::all_tracks)
-            .unwrap_or_default()
+        node_at(lib, at).map_or_default(ExternalNode::all_tracks)
     }
 }
 
-fn row(id: i64, t: &ExternalTrack) -> TrackRow {
+pub(super) fn row(id: i64, t: &ExternalTrack) -> TrackRow {
     TrackRow {
         id,
         path: t.path.clone(),
@@ -308,6 +274,7 @@ fn pick<'a>(
         Outside::Xml => xml,
         Outside::Music => music,
         Outside::Program(i) => programs.get(i),
+        Outside::Guest(_) => None,
     }
 }
 
@@ -326,11 +293,15 @@ impl Browser {
             Outside::Xml => self.library_xml.as_mut(),
             Outside::Music => self.music.as_mut(),
             Outside::Program(i) => self.programs.get_mut(i),
+            Outside::Guest(_) => None,
         }
     }
 
     pub(super) fn outside_library(&self, kind: Outside) -> Option<&ExternalLibrary> {
-        self.outside(kind)?.library()
+        match kind {
+            Outside::Guest(id) => Some(&self.guest(id)?.library),
+            _ => self.outside(kind)?.library(),
+        }
     }
 
     pub(super) fn outside_key(&self, kind: Outside) -> Option<String> {
@@ -338,6 +309,8 @@ impl Browser {
             Outside::Xml => self.library_xml.as_ref().map(|_| "xml".to_owned()),
             Outside::Music => self.music.as_ref().map(|_| "music".to_owned()),
             Outside::Program(i) => Some(self.programs.get(i)?.program?.name().to_lowercase()),
+            // A guest comes and goes: no favourite keeps it.
+            Outside::Guest(_) => None,
         }
     }
 
@@ -355,18 +328,13 @@ impl Browser {
     }
 
     pub(super) fn outside_name(&self, kind: Outside, at: &[usize]) -> Option<String> {
-        let lib = self.outside(kind)?;
-        let Some((&first, rest)) = at.split_first() else {
-            return Some(lib.label());
-        };
-        let mut node = lib.library()?.playlists.get(first)?;
-        for &i in rest {
-            let ExternalNode::Folder { children, .. } = node else {
-                return None;
+        if at.is_empty() {
+            return match kind {
+                Outside::Guest(id) => Some(self.guest(id)?.label()),
+                _ => Some(self.outside(kind)?.label()),
             };
-            node = children.get(i)?;
         }
-        Some(node.name().to_owned())
+        Some(node_at(self.outside_library(kind)?, at)?.name().to_owned())
     }
 
     pub fn set_library_xml(&mut self, path: Option<PathBuf>) {
@@ -403,8 +371,71 @@ impl Browser {
     }
 
     pub(super) fn list_external(&mut self, kind: Outside, at: &[usize]) -> Vec<i64> {
-        self.external.clear();
+        let before = std::mem::take(&mut self.external);
         self.external_origin.clear();
+        let ids = match kind {
+            Outside::Guest(id) => self.list_guest(id, at),
+            _ => self.list_outside(kind, at),
+        };
+        self.forget_covers(&before);
+        ids
+    }
+
+    /// The history session's rows: its collection tracks, and a row of its
+    /// own (read only, no file) for each guest's track played.
+    pub(super) fn list_history(&mut self, session: i64) -> Vec<i64> {
+        let entries = self
+            .lib
+            .as_ref()
+            .map_or_default(|lib| lib.history_entries(session).unwrap_or_default());
+        let before = std::mem::take(&mut self.external);
+        self.external_origin.clear();
+        self.history_positions = entries
+            .into_iter()
+            .filter_map(|e| {
+                let id = match (e.track_id, e.guest) {
+                    (Some(id), _) => id,
+                    (None, Some(g)) => {
+                        let id = -(self.external.len() as i64) - 1;
+                        let track = ExternalTrack {
+                            title: g.title,
+                            artist: g.artist,
+                            bpm: g.bpm,
+                            key_text: g.key,
+                            // The drive it came from.
+                            comment: g.source,
+                            ..ExternalTrack::default()
+                        };
+                        self.external.push(row(id, &track));
+                        self.external_origin.push(None);
+                        id
+                    }
+                    (None, None) => return None,
+                };
+                Some((id, e.position))
+            })
+            .collect();
+        self.forget_covers(&before);
+        self.history_positions.iter().map(|&(t, _)| t).collect()
+    }
+
+    /// Ids start over for each list: a row now of another file than in
+    /// `before` loses the cover it had.
+    fn forget_covers(&self, before: &[TrackRow]) {
+        let changed: Vec<i64> = (0..before.len())
+            .filter(|&i| {
+                self.external
+                    .get(i)
+                    .is_none_or(|r| r.path != before[i].path)
+            })
+            .map(|i| -(i as i64) - 1)
+            .collect();
+        if let Some(covers) = self.covers.borrow_mut().as_mut() {
+            covers.forget(&changed);
+        }
+    }
+
+    fn list_outside(&mut self, kind: Outside, at: &[usize]) -> Vec<i64> {
         let Some(lib) = pick(
             self.library_xml.as_ref(),
             self.music.as_ref(),
@@ -433,6 +464,7 @@ impl Browser {
         let Source::External(kind, _) = &self.source else {
             return None;
         };
+        // A guest's tracks never join the collection.
         let program = self.outside(*kind)?.program;
         Some(with_marks(program, self.external_track(id)?))
     }
@@ -473,7 +505,6 @@ impl Browser {
         let Ok(db) = &mut self.lib else { return };
         match db.import_external_tracks(&tracks) {
             Ok(ids) => {
-                self.usage.imports.add(outside_key(kind));
                 self.message = Some(format!("Imported {} tracks", ids.len()));
             }
             Err(e) => crate::toast::error(format!("Import failed: {e}")),
@@ -517,7 +548,6 @@ impl Browser {
         for node in &nodes {
             match db.import_external_node(lib, node, None) {
                 Ok(r) => {
-                    self.usage.imports.add(outside_key(kind));
                     tracks += r.tracks;
                     lists += r.playlists;
                 }
@@ -593,9 +623,11 @@ impl Browser {
         });
         if self.programs.is_empty() {
             ui.label(
-                RichText::new(tr("No Serato, VirtualDJ or Engine DJ library found."))
-                    .weak()
-                    .size(11.0),
+                RichText::new(tr(
+                    "No Serato, VirtualDJ, Engine DJ or OneLibrary library found.",
+                ))
+                .weak()
+                .size(11.0),
             );
         }
         for i in 0..self.programs.len() {
@@ -622,10 +654,7 @@ impl Browser {
             return;
         };
         let (label, status, path) = (lib.label(), lib.status(), lib.path.clone());
-        let top: Vec<ExternalNode> = lib
-            .library()
-            .map(|l| l.playlists.clone())
-            .unwrap_or_default();
+        let top: Vec<ExternalNode> = lib.library().map_or_default(|l| l.playlists.clone());
         let icon = if kind == Outside::Music {
             "♫"
         } else {
@@ -697,7 +726,13 @@ impl Browser {
         }
     }
 
-    fn outside_node(&mut self, ui: &mut Ui, kind: Outside, node: &ExternalNode, at: &[usize]) {
+    pub(super) fn outside_node(
+        &mut self,
+        ui: &mut Ui,
+        kind: Outside,
+        node: &ExternalNode,
+        at: &[usize],
+    ) {
         let selected = self.source == Source::External(kind, at.to_vec());
         let response = match node {
             ExternalNode::Playlist { name, .. } => {
@@ -739,6 +774,9 @@ impl Browser {
     }
 
     fn outside_menu(&mut self, ui: &mut Ui, kind: Outside, at: &[usize]) {
+        if let Outside::Guest(id) = kind {
+            return self.guest_menu(ui, id);
+        }
         let ready = self.outside_library(kind).is_some();
         if ui
             .add_enabled(ready, egui::Button::new(tr("Import to Collection")))
@@ -791,7 +829,7 @@ mod tests {
           </COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT">
             <NODE Type="0" Name="F"><NODE Type="1" Name="L" KeyType="0"><TRACK Key="2"/></NODE></NODE>
           </NODE></PLAYLISTS></DJ_PLAYLISTS>"#;
-        ExternalLibrary::from_dj_playlists(&backspn_formats::dj_playlists::parse(text).unwrap())
+        ExternalLibrary::from_dj_playlists(&fades_formats::dj_playlists::parse(text).unwrap())
     }
 
     #[test]
@@ -837,6 +875,17 @@ mod tests {
         assert!(names.contains(&"F".to_owned()) && names.contains(&"L".to_owned()));
         b.import_outside_tracks(Outside::Xml, &[]);
         assert_eq!(b.rows.len(), 2);
+    }
+
+    #[test]
+    fn a_reader_that_dies_ends_the_loading_with_an_error() {
+        let mut lib = OutsideLibrary::music(MusicSource::Api);
+        let (tx, rx) = mpsc::channel();
+        lib.state = State::Loading(rx);
+        assert!(!lib.poll(), "still reading");
+        drop(tx);
+        assert!(lib.poll());
+        assert!(matches!(lib.state, State::Failed(_)));
     }
 
     #[test]

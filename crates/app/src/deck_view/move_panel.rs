@@ -1,13 +1,12 @@
 use std::time::Instant;
 
-use backspn_control::{MoveMode, MoveSize};
-use backspn_engine::{Command, DeckCommand, DeckState};
 use eframe::egui::{Button, Ui, vec2};
+use fades_control::{MoveMode, MoveSize};
+use fades_engine::{Command, DeckCommand, DeckState};
 
 use crate::i18n::tr;
 use crate::repeat;
-use crate::theme;
-use crate::widgets;
+use crate::toolkit;
 
 use super::DeckView;
 use crate::select::select;
@@ -16,7 +15,6 @@ const MENU_SIZES: std::ops::RangeInclusive<u8> = 2..=11;
 
 impl DeckView {
     pub(super) fn move_panel(&mut self, ui: &mut Ui, state: &DeckState, out: &mut Vec<Command>) {
-        let t = theme::get(ui.ctx());
         let h = 24.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -30,7 +28,8 @@ impl DeckView {
                 .on_hover_text(tr(
                     "What ◀ / ▶ move: the playhead, the loop or one of its ends",
                 ));
-            if widgets::toggle(ui, "FINE", self.move_size == MoveSize::FINE, t.accent)
+            if ui
+                .add(toolkit::Button::new("FINE").lit(self.move_size == MoveSize::FINE))
                 .on_hover_text(tr("Steps of 1/32 beat"))
                 .clicked()
             {
@@ -50,7 +49,8 @@ impl DeckView {
                     MENU_SIZES.filter_map(MoveSize::new).map(|s| (s, s.label())),
                 )
                 .on_hover_text(tr("Step size in beats"));
-            if widgets::toggle(ui, "LOOP", self.move_size == MoveSize::LOOP, t.accent)
+            if ui
+                .add(toolkit::Button::new("LOOP").lit(self.move_size == MoveSize::LOOP))
                 .on_hover_text(tr("Steps of the loop size"))
                 .clicked()
             {

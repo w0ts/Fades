@@ -353,7 +353,7 @@ impl LoopRecorder {
 }
 
 pub fn gains(p: f32) -> (f32, f32) {
-    backspn_mixer::crossfader_gains(p, 0.0)
+    fades_mixer::crossfader_gains(p, 0.0)
 }
 
 #[cfg(test)]

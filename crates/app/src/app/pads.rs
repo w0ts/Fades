@@ -1,7 +1,7 @@
-use backspn_control::pads::{self, KeySlot};
-use backspn_control::{Action, MoveSize, Trigger};
-use backspn_engine::pad_fx;
-use backspn_engine::{Command, DECKS, DeckCommand, EngineState};
+use fades_control::pads::{self, KeySlot};
+use fades_control::{Action, MoveSize, Trigger};
+use fades_engine::pad_fx;
+use fades_engine::{Command, DECKS, DeckCommand, EngineState};
 
 use crate::App;
 use crate::controls::PadPanel;
@@ -95,11 +95,14 @@ impl App {
     }
 
     /// Shows on each deck what its controller's pads do, while the
-    /// controller has pad modes.
+    /// controller has pad modes, and what the pads of one with its own show.
     pub(crate) fn show_pad_modes(&mut self) {
         let Some(controls) = &self.controls else {
             return;
         };
+        for (view, pads) in self.decks.iter_mut().zip(controls.controller_pads()) {
+            view.controller_pads = pads;
+        }
         let picked = std::array::from_fn(|d| self.decks[d].pad_mode_pick);
         for (d, panel) in controls.pad_panels(picked).into_iter().enumerate() {
             let view = &mut self.decks[d];
@@ -132,6 +135,8 @@ impl App {
             }
             Action::FastLoopSize { deck, beats } if deck < DECKS => {
                 if pressed {
+                    // The size shown (and lit on the controllers) follows.
+                    self.decks[deck].set_loop_beats(beats);
                     self.outbox
                         .push(Command::Deck(deck, DeckCommand::FastLoop { beats }));
                 }
@@ -257,13 +262,13 @@ fn pad_label(action: Action, pages: PadPages) -> String {
         Action::Hotcue { slot, .. } => (slot + 1).to_string(),
         Action::PadFx { bank, pad, .. } => pad_fx::factory(bank, pad)
             .map_or_else(|| format!("FX {}", pad + 1), |p| p.kind.name().to_owned()),
-        Action::BeatJumpPad { pad, .. } => pads::beat_jump(pages.beat_jump, pad)
-            .map(|(size, forward)| {
+        Action::BeatJumpPad { pad, .. } => {
+            pads::beat_jump(pages.beat_jump, pad).map_or_default(|(size, forward)| {
                 let arrow = if forward { "▶" } else { "◀" };
                 let beats = size.map_or(MoveSize::FINE.beats().unwrap_or(0.0), f64::abs);
                 format!("{arrow} {}", crate::screen::beats_label(beats))
             })
-            .unwrap_or_default(),
+        }
         Action::SampleCell { slot, cell, .. } => format!("{}·{}", slot + 1, cell + 1),
         Action::KeyboardPad { pad, .. } if pages.key_cue.is_none() => (pad + 1).to_string(),
         Action::KeyboardPad { pad, .. } => key(pages.keyboard, pad),

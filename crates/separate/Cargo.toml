@@ -1,5 +1,5 @@
 [package]
-name = "backspn-separate"
+name = "fades-separate"
 description = "Splits a track into drums, bass, other and vocals with an open separation model"
 version.workspace = true
 edition.workspace = true
@@ -10,14 +10,17 @@ publish.workspace = true
 [dependencies]
 sha2 = "0.10"
 thiserror.workspace = true
-backspn-analysis = { path = "../analysis" }
-backspn-decode = { path = "../decode" }
+fades-analysis = { path = "../analysis" }
+fades-decode = { path = "../decode" }
+fades-formats = { path = "../formats" }
 ureq = "3"
+log = "0.4.34"
+realfft = "3.5.0"
 
 # The runtime is a library shipped with the app (packaging/*/onnxruntime.sh)
 # and loaded only when stems are generated, so the app starts on any processor
 # and system even where the runtime can't run.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "load-dynamic", "api-23"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "load-dynamic", "api-23", "coreml", "directml", "cuda"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = "0.3.2"

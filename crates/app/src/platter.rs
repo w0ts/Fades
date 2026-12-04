@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use backspn_engine::DeckCommand;
+use fades_engine::DeckCommand;
 
 pub const LOCK: f64 = 0.5;
 const FAST_BACK: f64 = -0.5;

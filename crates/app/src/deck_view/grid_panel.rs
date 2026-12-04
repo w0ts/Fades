@@ -1,15 +1,51 @@
-use backspn_control::Action;
-use backspn_engine::{Command, CueKind, DeckState};
-use eframe::egui::{Button, DragValue, Ui, vec2};
+use eframe::egui::{Button, DragValue, Ui, Vec2, vec2};
+use fades_control::Action;
+use fades_engine::{Command, DeckState};
 
 use crate::grid_edit::GridEdit;
 use crate::i18n::tr;
-use crate::theme;
-use crate::widgets;
+use crate::toolkit::{self, palette};
 
+use super::parts::with_panel;
 use super::{DeckEvent, DeckView, PanelTab};
 
+/// A tab of the panel under the deck, and the three with their gaps.
+const TAB: Vec2 = vec2(46.0, 24.0);
+/// Between two tabs.
+const TAB_SPACE: f32 = 4.0;
+pub(super) const TABS_WIDTH: f32 = 3.0 * TAB.x + 2.0 * TAB_SPACE;
+
 impl DeckView {
+    /// The tabs of the panel under the deck: a click opens its panel (in
+    /// the advanced size nearest the deck's), a click on the open one
+    /// closes it. `scale` shrinks them with the rest of a narrow row.
+    pub(super) fn panel_tabs(&mut self, ui: &mut Ui, scale: f32) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = TAB_SPACE * scale;
+            for (label, tab) in [
+                ("MOVE", PanelTab::Move),
+                ("CUE", PanelTab::Cue),
+                ("GRID", PanelTab::Grid),
+            ] {
+                let open = self.panel == Some(tab);
+                if ui
+                    .add(
+                        toolkit::Button::new(label)
+                            .lit(open)
+                            .size(vec2(TAB.x * scale, TAB.y)),
+                    )
+                    .on_hover_text(tr(tab.name()))
+                    .clicked()
+                {
+                    self.set_size(with_panel(self.size, !open));
+                    if !open {
+                        self.panel = Some(tab);
+                    }
+                }
+            }
+        });
+    }
+
     pub(super) fn advanced_panel(
         &mut self,
         ui: &mut Ui,
@@ -17,19 +53,6 @@ impl DeckView {
         tab: PanelTab,
         out: &mut Vec<Command>,
     ) {
-        let t = theme::get(ui.ctx());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (label, this) in [
-                ("MOVE", PanelTab::Move),
-                ("CUE", PanelTab::Cue),
-                ("GRID", PanelTab::Grid),
-            ] {
-                if widgets::toggle(ui, label, tab == this, t.accent).clicked() {
-                    self.panel = Some(this);
-                }
-            }
-        });
         match tab {
             PanelTab::Move => self.move_panel(ui, state, out),
             PanelTab::Cue => self.cue_panel(ui, state),
@@ -43,9 +66,13 @@ impl DeckView {
         let editable = state.loaded && !locked && state.grid.is_some();
         let mut events = Vec::new();
         // Tempo controls and grid tools share a row while they fit; on a
-        // narrow deck the tools move to a second row.
+        // narrow deck (the plan says) the tools move to a second row.
         let gap = 4.0;
-        let split = self.grid_row_width > ui.available_width();
+        let split = self.split.grid;
+        // The question shows from the next frame, as the deck's height
+        // counts it.
+        let confirm = self.confirm_autogrid;
+        let room = ui.available_width();
         let mut row = |ui: &mut Ui, tools: bool| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -68,8 +95,10 @@ impl DeckView {
             })
             .inner
         };
-        self.grid_row_width = tempo + gap + tools;
-        if self.confirm_autogrid {
+        if !split {
+            self.overflow = self.overflow.max(tempo + gap + tools - room);
+        }
+        if confirm {
             ui.horizontal(|ui| {
                 ui.label(tr("Reset the beatgrid of this track?"));
                 if ui.button(tr("Reset")).clicked() {
@@ -91,14 +120,17 @@ impl DeckView {
         editable: bool,
         events: &mut Vec<DeckEvent>,
     ) {
-        let t = theme::get(ui.ctx());
         let deck = self.index;
         let locked = self.locked();
         let grid = |edit| DeckEvent::Grid { deck, edit };
         let h = 24.0;
         let lock = ui
             .add_enabled_ui(state.loaded && self.track_id().is_some(), |ui| {
-                widgets::toggle(ui, "LOCK", locked, t.danger)
+                ui.add(
+                    toolkit::Button::new("LOCK")
+                        .lit(locked)
+                        .color(palette().danger),
+                )
             })
             .inner;
         if lock
@@ -110,7 +142,9 @@ impl DeckView {
                 locked: !locked,
             });
         }
-        let mut bpm = state.grid.map_or(0.0, |g| g.bpm);
+        let mut bpm = self
+            .grid(state)
+            .map_or(0.0, |g| g.local_bpm(state.position_s));
         let field = ui.add_enabled(
             editable,
             DragValue::new(&mut bpm)
@@ -178,7 +212,7 @@ impl DeckView {
         }
         if ui
             .add_enabled_ui(state.loaded, |ui| {
-                widgets::toggle(ui, "TICK", self.tick, theme::get(ui.ctx()).accent)
+                ui.add(toolkit::Button::new("TICK").lit(self.tick))
             })
             .inner
             .on_hover_text(tr("A click on each beat of the grid, in the headphones"))
@@ -200,18 +234,71 @@ impl DeckView {
                 events.push(grid(edit));
             }
         }
-        if ui
-            .add_enabled(editable, Button::new("+M").min_size(vec2(28.0, h)))
-            .on_hover_text(tr(
+        self.phase_fix_button(ui, state, editable, events);
+        let markers = self
+            .grid(state)
+            .map_or(0, |g| g.map().map_or(1, |m| m.anchors().len()));
+        for (label, edit, enabled, hint) in [
+            (
+                "+M",
+                GridEdit::AddMarker,
+                true,
                 "Add a grid marker here: the tempo may change from marker to marker",
+            ),
+            (
+                "−M",
+                GridEdit::RemoveMarker,
+                markers > 1,
+                "Remove the grid marker before the playhead",
+            ),
+        ] {
+            if ui
+                .add_enabled(
+                    editable && enabled,
+                    Button::new(label).min_size(vec2(28.0, h)),
+                )
+                .on_hover_text(tr(hint))
+                .clicked()
+            {
+                events.push(grid(edit));
+            }
+        }
+    }
+
+    /// FIX: moves the grid by the phase that holds against the master once
+    /// the beats were nudged together by ear.
+    fn phase_fix_button(
+        &self,
+        ui: &mut Ui,
+        state: &DeckState,
+        editable: bool,
+        events: &mut Vec<DeckEvent>,
+    ) {
+        let fix = self.phase_fix.filter(|_| editable);
+        let response = ui
+            .add_enabled(fix.is_some(), Button::new("FIX").min_size(vec2(36.0, 24.0)))
+            .on_disabled_hover_text(tr(
+                "Match the tempo to the master and nudge until the beats sound together: once the phase holds still for a few seconds, this moves the grid by it",
+            ));
+        let Some(phase) = fix else {
+            return;
+        };
+        let bpm = self
+            .grid(state)
+            .map_or(0.0, |g| g.local_bpm(state.position_s));
+        let ms = crate::grid_fix::phase_to_s(phase, bpm).unwrap_or(0.0) * 1000.0;
+        if response
+            .on_hover_text(format!(
+                "{} {ms:+.0} ms ({phase:+.3} {})",
+                tr("Move the grid by the phase that holds against the master:"),
+                tr("beat")
             ))
             .clicked()
         {
-            events.push(DeckEvent::Action(Action::CueSetStore { deck }));
-            events.push(DeckEvent::Action(Action::CueType {
-                deck,
-                kind: i32::from(CueKind::Grid),
-            }));
+            events.push(DeckEvent::Grid {
+                deck: self.index,
+                edit: GridEdit::FixPhase(phase),
+            });
         }
     }
 }

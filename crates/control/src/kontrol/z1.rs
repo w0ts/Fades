@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use super::{analog, button, linear_meter};
+use super::{analog, button, level_meter};
 use crate::Mapping;
 use crate::feedback::Feedback;
 use crate::poti::StoredCalibration;
@@ -64,7 +64,7 @@ const METER_SEGMENTS: usize = 7;
 fn meter_leds(feedback: &Feedback, _decoder: &Decoder, leds: &mut Leds) {
     for (ch, &first) in METER_FIRST.iter().enumerate() {
         let mut bytes = [0u8; 8];
-        linear_meter(
+        level_meter(
             &mut bytes,
             0,
             METER_SEGMENTS,
@@ -204,7 +204,8 @@ mod tests {
     #[test]
     fn meters_fill_from_the_bottom() {
         let mut f = Feedback::default();
-        f.channels[1].level = 3.0 / 7.0 + 0.01;
+        // -24 dB: half way up a 48 dB scale, four of the seven segments.
+        f.channels[1].level = 10f32.powf(-24.0 / 20.0);
         let mut leds = Leds::for_layout(&LAYOUT);
         meter_leds(&f, &Decoder::new(&LAYOUT), &mut leds);
         assert_eq!(

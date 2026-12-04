@@ -120,7 +120,7 @@ impl FactoryKit {
     pub fn kit(&self) -> Kit {
         Kit {
             name: self.name.to_owned(),
-            author: "Backspn".to_owned(),
+            author: "Fades".to_owned(),
             knobs: DEFAULT_KNOBS,
             sounds: Voice::ALL
                 .iter()

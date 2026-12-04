@@ -1,6 +1,6 @@
-use backspn_control::{Action, SamplePart, Trigger};
-use backspn_engine::loop_recorder::LoopCopy;
-use backspn_engine::{
+use fades_control::{Action, SamplePart, Trigger};
+use fades_engine::loop_recorder::LoopCopy;
+use fades_engine::{
     Command, DECKS, DeckCommand, EngineState, SampleDeck, SampleDeckCommand, Track,
 };
 
@@ -153,7 +153,7 @@ impl App {
             .lufs
             .filter(|_| self.settings.sample_auto_gain)
             .map(crate::auto_gain::auto_gain_db);
-        let startup = backspn_library::paths::startup_volume();
+        let startup = fades_library::paths::startup_volume();
         if let Some(view) = &mut self.decks[deck].sample_deck {
             view.load_cell(slot, cell, &row, auto_gain, &startup);
         }
@@ -184,7 +184,7 @@ impl App {
             let cell = r.cell(from_slot, active)?.clone();
             Some((
                 cell,
-                r.tracks[from_slot * backspn_engine::SAMPLE_CELLS + active]?,
+                r.tracks[from_slot * fades_engine::SAMPLE_CELLS + active]?,
             ))
         }) else {
             return;
@@ -210,7 +210,7 @@ impl App {
             return;
         };
         self.autosave_set(deck);
-        let tracks: Vec<Option<backspn_library::TrackRow>> = row
+        let tracks: Vec<Option<fades_library::TrackRow>> = row
             .tracks
             .iter()
             .map(|t| t.and_then(|t| self.browser.library_track(t)))
@@ -324,9 +324,10 @@ impl App {
             ));
             return;
         }
-        let bpm = crate::sample_capture::bpm(&state.decks[source], start);
+        let grid = self.decks[source].grid(&state.decks[source]);
+        let bpm = crate::sample_capture::bpm(grid, start);
         let track = crate::sample_capture::cut(&audio, start, end);
-        let name = crate::sample_capture::name(&name, backspn_library::clock::LocalTime::now());
+        let name = crate::sample_capture::name(&name, fades_library::clock::LocalTime::now());
         self.store_capture(deck, slot, cell, track, name, bpm);
     }
 
@@ -388,7 +389,7 @@ impl App {
             name,
             bpm,
         };
-        let startup = backspn_library::paths::startup_volume();
+        let startup = fades_library::paths::startup_volume();
         if let Some(view) = &mut self.decks[deck].sample_deck {
             view.load_captured(slot, cell, &captured, &row, &startup, &mut self.outbox);
         }
@@ -493,7 +494,7 @@ impl App {
             if self.decks[deck].sample_deck.is_some() {
                 self.outbox.push(Command::SampleDeck(
                     deck,
-                    SampleDeckCommand::Deck(backspn_engine::SampleCommand::SetBehaviour(behaviour)),
+                    SampleDeckCommand::Deck(fades_engine::SampleCommand::SetBehaviour(behaviour)),
                 ));
             }
         }

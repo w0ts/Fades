@@ -5,9 +5,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use backspn_formats::mpeg;
-use backspn_formats::nml::{Nml, Node as NmlNode};
-use backspn_formats::xml::{self, Element};
+use fades_formats::mpeg;
+use fades_formats::nml::{Nml, Node as NmlNode};
+use fades_formats::xml::{self, Element};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{ImportReport, Result, paths};
@@ -35,8 +35,7 @@ pub fn import(conn: &mut Connection, nml: &Nml) -> Result<ImportReport> {
     let mut ids_by_key = HashMap::new();
     let elements = root
         .child("COLLECTION")
-        .map(|c| c.children_named("ENTRY").collect::<Vec<_>>())
-        .unwrap_or_default();
+        .map_or_default(|c| c.children_named("ENTRY").collect::<Vec<_>>());
     for (entry, element) in nml.entries.iter().zip(elements) {
         let mut path = paths::local_path(&entry.location)
             .to_string_lossy()
@@ -61,8 +60,7 @@ pub fn import(conn: &mut Connection, nml: &Nml) -> Result<ImportReport> {
     }
     let set_elements: Vec<&Element> = root
         .child("SETS")
-        .map(|c| c.children_named("SET").collect())
-        .unwrap_or_default();
+        .map_or_default(|c| c.children_named("SET").collect());
     crate::sample_deck::import(&tx, &nml.sets, &set_elements, &ids_by_key)?;
     tx.commit()?;
     Ok(report)
@@ -70,51 +68,50 @@ pub fn import(conn: &mut Connection, nml: &Nml) -> Result<ImportReport> {
 
 fn insert_entry(
     tx: &Transaction<'_>,
-    entry: &backspn_formats::nml::Entry,
+    entry: &fades_formats::nml::Entry,
     element: &Element,
     path: &str,
 ) -> Result<(i64, usize)> {
-    let grid = entry.grid_cue();
     let lead_s = untrimmed_lead_s(&paths::local_path(&entry.location));
-    let seconds = |ms: f64| ms / 1000.0 - lead_s;
+    let t = entry_track(entry, path.to_owned(), lead_s);
     tx.execute(
         "INSERT INTO tracks (path, title, artist, album, genre, label, comment, key_text, musical_key, \
          bpm, grid_anchor_s, duration_s, rating, playcount, import_date, lufs, analyzed, locked, nml_raw, dirty) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, NULL, ?16, ?17, ?18, 0)",
         params![
-            path,
-            entry.title.as_deref().unwrap_or(""),
-            entry.artist.as_deref().unwrap_or(""),
-            entry.album.as_ref().and_then(|a| a.title.as_deref()).unwrap_or(""),
-            entry.info.genre.as_deref().unwrap_or(""),
-            entry.info.label.as_deref().unwrap_or(""),
-            entry.info.comment.as_deref().unwrap_or(""),
-            entry.info.key_text.as_deref().unwrap_or(""),
-            entry.musical_key.map(backspn_formats::nml::MusicalKey::value),
-            entry.tempo.and_then(|t| t.bpm),
-            grid.map(|g| seconds(g.start_ms)),
-            entry.info.playtime_float.or(entry.info.playtime.map(f64::from)),
-            entry.info.ranking.unwrap_or(0),
-            entry.info.playcount.unwrap_or(0),
-            entry.info.import_date.as_deref().unwrap_or(""),
-            grid.is_some() && entry.tempo.and_then(|t| t.bpm).is_some(),
+            t.path,
+            t.title,
+            t.artist,
+            t.album,
+            t.genre,
+            t.label,
+            t.comment,
+            t.key_text,
+            t.musical_key,
+            t.bpm,
+            entry.grid_cue().map(|g| g.start_ms / 1000.0 - lead_s),
+            t.duration_s,
+            t.rating,
+            t.playcount,
+            t.import_date,
+            entry.grid_cue().is_some() && t.bpm.is_some(),
             entry.locked,
             element_text(element),
         ],
     )?;
     let id = tx.last_insert_rowid();
     store_extras(tx, id, element)?;
-    for (position, cue) in entry.cues.iter().enumerate() {
+    for (position, cue) in t.cues.iter().enumerate() {
         tx.execute(
             "INSERT INTO cues (track_id, position, kind, name, start_s, len_s, hotcue, display_order, repeats, color) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 id,
                 position as i64,
-                i32::from(cue.kind),
+                cue.kind,
                 cue.name,
-                seconds(cue.start_ms),
-                cue.len_ms / 1000.0,
+                cue.start_s,
+                cue.len_s,
                 cue.hotcue.map_or(-1, i64::from),
                 cue.display_order,
                 cue.repeats,
@@ -122,7 +119,73 @@ fn insert_entry(
             ],
         )?;
     }
-    Ok((id, entry.cues.len()))
+    Ok((id, t.cues.len()))
+}
+
+/// A collection file's entry as a track at `path`: its names, tempo, key,
+/// cues and grid, positions in seconds of our decoder (`lead_s`: what
+/// [`untrimmed_lead_s`] gives for its file). The one mapping of an entry,
+/// for the import and for a guest drive's collection file.
+pub(crate) fn entry_track(
+    entry: &fades_formats::nml::Entry,
+    path: String,
+    lead_s: f64,
+) -> crate::external::ExternalTrack {
+    let seconds = |ms: f64| ms / 1000.0 - lead_s;
+    let text = |t: &Option<String>| t.clone().unwrap_or_default();
+    let bpm = entry.tempo.and_then(|t| t.bpm);
+    let grid = entry.grid_cue().and_then(|g| {
+        Some(crate::external::Grid {
+            bpm: g.grid_bpm.or(bpm)?,
+            anchor_s: seconds(g.start_ms),
+            markers_s: Vec::new(),
+        })
+    });
+    let cues = entry
+        .cues
+        .iter()
+        .map(|cue| crate::CuePoint {
+            kind: i32::from(cue.kind),
+            name: cue.name.clone(),
+            start_s: seconds(cue.start_ms),
+            len_s: cue.len_ms / 1000.0,
+            hotcue: cue.hotcue,
+            display_order: cue.display_order,
+            repeats: cue.repeats,
+            color: cue.color.clone(),
+        })
+        .collect();
+    crate::external::ExternalTrack {
+        path,
+        title: text(&entry.title),
+        artist: text(&entry.artist),
+        album: entry
+            .album
+            .as_ref()
+            .and_then(|a| a.title.clone())
+            .unwrap_or_default(),
+        genre: text(&entry.info.genre),
+        label: text(&entry.info.label),
+        comment: text(&entry.info.comment),
+        producer: text(&entry.info.producer),
+        key_text: text(&entry.info.key_text),
+        musical_key: entry.musical_key.map(fades_formats::nml::MusicalKey::value),
+        bpm,
+        duration_s: entry
+            .info
+            .playtime_float
+            .or(entry.info.playtime.map(f64::from)),
+        rating: i64::from(entry.info.ranking.unwrap_or(0)),
+        playcount: i64::from(entry.info.playcount.unwrap_or(0)),
+        import_date: text(&entry.info.import_date),
+        last_played: text(&entry.info.last_played),
+        bitrate: entry.info.bitrate.map(i64::from),
+        track_number: entry.album.as_ref().and_then(|a| a.track).map(i64::from),
+        filesize_kib: entry.info.filesize_kib.and_then(|k| i64::try_from(k).ok()),
+        grid,
+        cues,
+        ..crate::external::ExternalTrack::default()
+    }
 }
 
 pub fn merge(conn: &mut Connection, nml: &Nml, parent: Option<i64>) -> Result<ImportReport> {
@@ -133,8 +196,7 @@ pub fn merge(conn: &mut Connection, nml: &Nml, parent: Option<i64>) -> Result<Im
         .document
         .root
         .child("COLLECTION")
-        .map(|c| c.children_named("ENTRY").collect::<Vec<_>>())
-        .unwrap_or_default();
+        .map_or_default(|c| c.children_named("ENTRY").collect::<Vec<_>>());
     for (entry, element) in nml.entries.iter().zip(elements) {
         let path = paths::local_path(&entry.location)
             .to_string_lossy()
@@ -227,8 +289,7 @@ pub fn import_history(conn: &mut Connection, nml: &Nml, name: &str) -> Result<(i
         .document
         .root
         .child("COLLECTION")
-        .map(|c| c.children_named("ENTRY").collect::<Vec<_>>())
-        .unwrap_or_default();
+        .map_or_default(|c| c.children_named("ENTRY").collect::<Vec<_>>());
     let mut ids_by_key = HashMap::new();
     for (entry, element) in nml.entries.iter().zip(elements) {
         if entry.location.volume.is_empty() {
@@ -357,15 +418,14 @@ pub fn sorting(conn: &Connection, path: &str) -> Result<Vec<(u32, bool)>> {
     Ok(indexing
         .children_named("SORTING_INFO")
         .find(|i| i.attr("PATH") == Some(path))
-        .map(|i| {
+        .map_or_default(|i| {
             i.children_named("CRITERIA")
                 .filter_map(|c| {
                     let attribute = c.attr("ATTRIBUTE")?.parse().ok()?;
                     Some((attribute, c.attr("DIRECTION") == Some("1")))
                 })
                 .collect()
-        })
-        .unwrap_or_default())
+        }))
 }
 
 pub fn set_sorting(conn: &Connection, path: &str, sorting: &[(u32, bool)]) -> Result<()> {
@@ -449,7 +509,7 @@ fn store_extras(conn: &Connection, id: i64, entry: &Element) -> Result<()> {
 /// Seconds by which an NML position is later than ours in this file. Those
 /// positions count an MP3's header frame and encoder delay, which our decoder
 /// trims; other files and unreadable ones line up as they are.
-fn untrimmed_lead_s(path: &Path) -> f64 {
+pub(crate) fn untrimmed_lead_s(path: &Path) -> f64 {
     let is_mp3 = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
@@ -549,6 +609,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_entry_s_cues_keep_their_types_fade_in_fade_out_and_load() {
+        let text = concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="no" ?>"#,
+            r#"<NML VERSION="19"><HEAD COMPANY="" PROGRAM=""></HEAD><COLLECTION ENTRIES="1">"#,
+            r#"<ENTRY TITLE="T"><LOCATION DIR="/:m/:" FILE="t.wav" VOLUME="V"></LOCATION>"#,
+            r#"<CUE_V2 NAME="In" DISPL_ORDER="0" TYPE="1" START="1000.0" LEN="0" REPEATS="-1" HOTCUE="-1"></CUE_V2>"#,
+            r#"<CUE_V2 NAME="Out" DISPL_ORDER="0" TYPE="2" START="90000.0" LEN="0" REPEATS="-1" HOTCUE="4"></CUE_V2>"#,
+            r#"<CUE_V2 NAME="" DISPL_ORDER="0" TYPE="3" START="500.0" LEN="0" REPEATS="-1" HOTCUE="-1"></CUE_V2>"#,
+            r#"</ENTRY></COLLECTION></NML>"#
+        );
+        let nml =
+            Nml::from_document(fades_formats::xml::parse(text).expect("xml")).expect("parses");
+        let t = entry_track(&nml.entries[0], "/m/t.wav".into(), 0.0);
+        let cues: Vec<(i32, Option<u8>, f64)> = t
+            .cues
+            .iter()
+            .map(|c| (c.kind, c.hotcue, c.start_s))
+            .collect();
+        assert_eq!(
+            cues,
+            [
+                (crate::CuePoint::FADE_IN, None, 1.0),
+                (crate::CuePoint::FADE_OUT, Some(4), 90.0),
+                (crate::CuePoint::LOAD, None, 0.5)
+            ]
+        );
+    }
+
+    #[test]
     fn civil_dates() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(20_531), (2026, 3, 19));
@@ -575,7 +664,7 @@ mod tests {
         for _ in 0..3 {
             bytes.extend(&frame);
         }
-        let dir = std::env::temp_dir().join(format!("backspn-lead-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-lead-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mp3 = dir.join("a.MP3");
         let other = dir.join("a.wav");

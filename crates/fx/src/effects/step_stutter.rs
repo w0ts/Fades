@@ -1,4 +1,4 @@
-use backspn_dsp::{Smoothed, Svf};
+use fades_dsp::{Smoothed, Svf};
 
 use super::{EffectKind, beats_per_sample, note_hz};
 use crate::{Context, Effect};

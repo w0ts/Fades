@@ -1,9 +1,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 
-use backspn_formats::nml::MusicalKey;
 use base64::Engine as _;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use fades_formats::nml::MusicalKey;
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType};
 use lofty::flac::FlacFile;
@@ -35,6 +35,12 @@ pub fn find() -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// The library on the drive mounted at `drive`, if it holds one.
+pub fn on_drive(drive: &Path) -> Option<PathBuf> {
+    let root = drive.join(FOLDER);
+    root.join(DATABASE).is_file().then_some(root)
 }
 
 pub fn read(root: &Path) -> crate::Result<ExternalLibrary> {
@@ -350,7 +356,7 @@ pub fn file_marks(path: &Path) -> Option<(Vec<CuePoint>, Option<Grid>)> {
         return None;
     }
     Some((
-        markers.as_deref().map(markers2).unwrap_or_default(),
+        markers.as_deref().map_or_default(markers2),
         grid.as_deref().and_then(beatgrid),
     ))
 }
@@ -444,7 +450,7 @@ fn cue(data: &[u8]) -> Option<CuePoint> {
     let rgb = data.get(7..10)?;
     Some(CuePoint {
         kind: CuePoint::CUE,
-        name: data.get(12..).map(c_text).unwrap_or_default(),
+        name: data.get(12..).map_or_default(c_text),
         start_s: f64::from(ms) / 1000.0,
         len_s: 0.0,
         hotcue: (index < HOT_CUES).then_some(index),
@@ -460,7 +466,7 @@ fn saved_loop(data: &[u8]) -> Option<CuePoint> {
     let argb = data.get(14..18)?;
     Some(CuePoint {
         kind: CuePoint::LOOP,
-        name: data.get(20..).map(c_text).unwrap_or_default(),
+        name: data.get(20..).map_or_default(c_text),
         start_s: f64::from(start) / 1000.0,
         len_s: f64::from(end.saturating_sub(start)) / 1000.0,
         hotcue: None,
@@ -545,8 +551,7 @@ mod tests {
     }
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("backspn-serato-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-serato-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(FOLDER).join("Subcrates")).unwrap();
         dir

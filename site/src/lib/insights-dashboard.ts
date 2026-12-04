@@ -489,7 +489,7 @@ export function initInsightsDashboard(root: HTMLElement): void {
       }
       for (const details of tables) renderTable(details);
     } catch (error) {
-      console.error('Could not load Backspn statistics:', error);
+      console.error('Could not load Fades statistics:', error);
       status.textContent = labels.error;
     } finally {
       content.style.opacity = '';

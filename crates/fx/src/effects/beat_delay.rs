@@ -1,4 +1,4 @@
-use backspn_dsp::{DelayLine, Isolator, Smoothed};
+use fades_dsp::{DelayLine, Isolator, Smoothed};
 
 use super::echo::{ECHO_BEATS, GROUP_BEATS, HIGH_BAND_HZ, LOW_BAND_HZ, centred, mix_of};
 use super::{EffectKind, beats_per_sample, pick};

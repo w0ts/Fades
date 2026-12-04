@@ -34,7 +34,9 @@ pub trait Controller {
     fn translate(&mut self, set: &MappingSet, event: &InputEvent) -> Vec<(Action, Trigger)> {
         set.map(event)
     }
-    fn show(&mut self, _feedback: &Feedback) {}
+    /// Shows the app's state on the device; `set` tells what each control
+    /// does now, for lights that follow it.
+    fn show(&mut self, _feedback: &Feedback, _set: &MappingSet) {}
     fn tick(&mut self) -> Vec<(Action, Trigger)> {
         Vec::new()
     }
@@ -42,6 +44,16 @@ pub trait Controller {
         None
     }
     fn held_slot(&self, _deck: usize) -> Option<(usize, bool)> {
+        None
+    }
+    /// What the pads of a controller with pad modes of its own show on
+    /// `deck`; `None` without them or when the deck is not on a side.
+    fn controller_pads(&self, _deck: usize) -> Option<crate::pad_modes::ControllerPads> {
+        None
+    }
+    /// How often the lights change on their own (a pulse), when they do:
+    /// the app shows the state again that often.
+    fn animation(&self) -> Option<std::time::Duration> {
         None
     }
     fn busy(&self) -> bool {

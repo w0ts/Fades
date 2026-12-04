@@ -10,30 +10,42 @@ use crate::theme::WindowExt;
 
 use super::Browser;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AnalysedGrid {
     pub track: i64,
     pub bpm: Option<f64>,
     pub anchor_s: Option<f64>,
+    /// The tempo map stored for a track whose tempo changes: the decks
+    /// take it as it is.
+    pub map: Option<fades_formats::tempo::TempoMap>,
 }
 
 impl Browser {
     pub fn set_analysis_defaults(
         &mut self,
-        range: backspn_analysis::BpmRange,
+        range: fades_analysis::BpmRange,
         analyze_imports: bool,
     ) {
         self.analysis_range = range;
         self.analyze_imports = analyze_imports;
     }
 
+    /// "Fill empty hotcues 1–8 with section cues": after each analysis.
+    pub fn set_fill_hotcues(&mut self, on: bool) {
+        self.fill_hotcues = on;
+    }
+
     pub(super) fn analyse(&mut self, tracks: &[i64], parts: Parts) {
         let Some(ctx) = self.ctx.clone() else { return };
-        let jobs: Vec<(i64, PathBuf)> = tracks
+        let tracks = self.without_away(tracks);
+        let jobs: Vec<(i64, PathBuf, Option<f64>)> = tracks
             .iter()
             .filter_map(|&id| {
-                backspn_library::paths::local_file(&self.row_or_library(id)?.path)
-                    .map(|file| (id, file))
+                let row = self.row_or_library(id)?;
+                let keeps_tempo =
+                    !(parts.bpm || parts.grid) || (row.locked && !parts.replace_locked);
+                let tempo = row.bpm.filter(|_| keeps_tempo);
+                fades_library::paths::local_file(&row.path).map(|file| (id, file, tempo))
             })
             .collect();
         if !jobs.is_empty() {
@@ -73,11 +85,19 @@ impl Browser {
     }
 
     pub fn collect_analysis(&mut self) -> Vec<AnalysedGrid> {
+        self.collect_measures();
         self.collect_rescan();
         self.collect_deletion();
         let mut grids = Vec::new();
-        for done in self.analysis.poll() {
+        for mut done in self.analysis.poll() {
             self.store_overview(done.track, &done.overview);
+            if let Some(sound) = done.sound.take() {
+                self.store_sound(done.track, sound);
+            }
+            self.store_measures(done.track, &done.measures);
+            if let Some(found) = done.automatic.take() {
+                self.store_automatic_cues(done.track, &found);
+            }
             let name = self.track_label(done.track);
             let result = match done.result {
                 Ok(analysis) => {
@@ -87,15 +107,23 @@ impl Browser {
                     let applies =
                         update.replace_locked || !self.row(done.track).is_some_and(|t| t.locked);
                     let saved = self.with_lib(|lib| lib.save_analysis(done.track, &update));
+                    let grid_set = applies && saved.is_ok() && update.grid_anchor_s.is_some();
+                    let map = analysis
+                        .tempo_map
+                        .filter(|map| grid_set && self.store_tempo_map(done.track, map));
                     if applies && saved.is_ok() && update.bpm.is_some() {
                         grids.push(AnalysedGrid {
                             track: done.track,
                             bpm: update.bpm,
                             anchor_s: update.grid_anchor_s,
+                            map,
                         });
                     }
                     self.refresh_track(done.track);
                     self.tags_changed(&[done.track]);
+                    if self.fill_hotcues && saved.is_ok() {
+                        self.fill_section_cues(done.track);
+                    }
                     saved
                 }
                 Err(e) => {
@@ -111,6 +139,53 @@ impl Browser {
             self.refresh_track(done.track);
         }
         grids
+    }
+
+    /// Stores the tempo map an analysis found for a track whose tempo
+    /// changes (never over a locked grid); whether it was stored.
+    fn store_tempo_map(&mut self, track: i64, map: &fades_formats::tempo::TempoMap) -> bool {
+        match self.with_lib_value(|lib| lib.save_grid_map(track, map)) {
+            Ok(stored) => stored,
+            Err(e) => {
+                Self::report(Err(e));
+                false
+            }
+        }
+    }
+
+    pub(super) fn store_measures(&mut self, track: i64, measures: &[(&'static str, f64)]) {
+        if measures.is_empty() {
+            return;
+        }
+        let family = crate::matching::SIGNAL;
+        let saved = self.with_lib(|lib| lib.save_measures(track, family, measures));
+        Self::report(saved);
+        self.measures.knows([track]);
+        self.suggestions.matching.measures_arrived();
+    }
+
+    fn store_sound(&mut self, track: i64, sound: Result<Vec<f32>, String>) {
+        match sound {
+            Ok(vector) => {
+                let model = fades_separate::embed::MODEL;
+                let saved = self.with_lib(|lib| {
+                    lib.save_sound(track, model, &vector)?;
+                    crate::matching::save_heard(lib, track, &vector)
+                });
+                if saved.is_ok() {
+                    self.suggestions.matching.measures_arrived();
+                    self.sounds.insert(track, vector);
+                }
+                Self::report(saved);
+            }
+            Err(e) => {
+                log::warn!("the similarity model cannot run: {e}");
+                self.activity.push(
+                    Level::Error,
+                    format!("{} {e}", tr("The similarity model cannot run:")),
+                );
+            }
+        }
     }
 
     pub(super) fn analysis_status(&mut self, ui: &mut Ui) {
@@ -233,13 +308,13 @@ pub(super) fn count(n: usize) -> String {
     }
 }
 
-fn analysed_text(name: &str, analysis: &backspn_analysis::Analysis) -> String {
+fn analysed_text(name: &str, analysis: &fades_analysis::Analysis) -> String {
     let mut found = Vec::new();
     if let Some(g) = analysis.beatgrid {
         found.push(format!("{:.2} BPM", g.bpm));
     }
     if let Some(k) = analysis.key
-        && let Some(key) = backspn_formats::nml::MusicalKey::from_value(k.nml_value())
+        && let Some(key) = fades_formats::nml::MusicalKey::from_value(k.nml_value())
     {
         found.push(key.open_key());
     }
@@ -256,11 +331,12 @@ mod tests {
 
     #[test]
     fn a_finished_analysis_reads_with_its_tempo() {
-        let analysis = backspn_analysis::Analysis {
-            beatgrid: Some(backspn_analysis::Beatgrid {
+        let analysis = fades_analysis::Analysis {
+            beatgrid: Some(fades_analysis::Beatgrid {
                 bpm: 128.0,
                 anchor_s: 0.1,
             }),
+            tempo_map: None,
             key: None,
             loudness: None,
             transients: Vec::new(),
@@ -269,7 +345,7 @@ mod tests {
             analysed_text("A - B", &analysis),
             "Analysed: A - B (128.00 BPM)"
         );
-        let none = backspn_analysis::Analysis {
+        let none = fades_analysis::Analysis {
             beatgrid: None,
             ..analysis
         };

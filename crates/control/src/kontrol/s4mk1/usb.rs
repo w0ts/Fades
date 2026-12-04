@@ -16,17 +16,17 @@ const DEVICE_INFO: u8 = 0x01;
 const TIMEOUT: Duration = Duration::from_millis(200);
 const READ: Duration = Duration::from_millis(10);
 /// Set to print every decoded control to stderr, for testing the hardware.
-const TRACE: &str = "BACKSPN_CONTROL_TRACE";
+const TRACE: &str = "FADES_CONTROL_TRACE";
 
 #[cfg(target_os = "macos")]
 const IN_USE: &str = "in use by another driver (quit the manufacturer's hardware \
-     service; README, Controllers)";
+     service; see the Controllers page on the website)";
 #[cfg(windows)]
 const IN_USE: &str = "in use by another driver; it needs the WinUSB driver on its \
-     control interface (README, Controllers)";
+     control interface (see the Controllers page on the website)";
 #[cfg(not(any(target_os = "macos", windows)))]
 const IN_USE: &str = "no permission: install the udev rules \
-     (packaging/linux/99-backspn.rules) and plug the controller in again";
+     (packaging/linux/99-fades.rules) and plug the controller in again";
 
 /// Keeps the controller connected over USB bulk transfers.
 pub(crate) fn supervise(
@@ -117,7 +117,7 @@ fn run(
     let source = layout.source;
     let mut decoder = Decoder::new(layout);
     let mut blocks = Blocks::default();
-    let trace = std::env::var_os(TRACE).is_some();
+    let trace = fades_formats::env::var_os(TRACE).is_some();
     let _ = handle.write_bulk(COMMANDS, &[DEVICE_INFO], TIMEOUT);
     let mut sent: Option<Vec<u8>> = None;
     let mut buf = [0u8; 512];

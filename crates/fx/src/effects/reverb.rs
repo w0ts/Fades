@@ -1,4 +1,4 @@
-use backspn_dsp::Smoothed;
+use fades_dsp::Smoothed;
 
 use super::{EffectKind, stretch};
 use crate::{Context, Effect};

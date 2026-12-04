@@ -1,4 +1,4 @@
-# Contributing to Backspn
+# Contributing to Fades
 
 ## Workspace
 
@@ -11,10 +11,9 @@
 | `crates/analysis` | Transients, BPM and beatgrid, key and EBU R128 loudness |
 | `crates/stretch`, `crates/mixer`, `crates/sync` | Keylock (Signalsmith Stretch), mixer (EQ, filters, limiter) and master clock |
 | `crates/fx`, `crates/dsp` | Beat-synced effects and DSP building blocks |
-| `crates/library` | SQLite library: import, own export format (`.backspn`), search, playlists, smartlists |
+| `crates/library` | SQLite library: import, own export format (`.fades`), search, playlists, smartlists |
 | `crates/control` | MIDI and keyboard mappings, MIDI learn, native HID drivers behind a trait (`control::controller`) |
 | `crates/app` | The egui application |
-| `insights/` | Cloudflare Worker that collects the anonymous usage reports and serves the public statistics (TypeScript, own workflow `.github/workflows/insights.yml`) |
 
 ## Checks
 
@@ -24,16 +23,16 @@ pull request:
 
 ```sh
 scripts/check.sh                                                          # fmt + clippy -D warnings + tests
-cargo run --release -p backspn-engine --example soak -- --seconds 3600    # xruns/latency
-cargo run --release -p backspn-engine --example cpu                       # worst-case CPU
-cargo run --release -p backspn-library --example nml -- import COPY.nml library.sqlite
+cargo run --release -p fades-engine --example soak -- --seconds 3600    # xruns/latency
+cargo run --release -p fades-engine --example cpu                       # worst-case CPU
+cargo run --release -p fades-library --example nml -- import COPY.nml library.sqlite
 ```
 
 Tests against real data are opt-in. Always use copies, never the originals:
 
 ```sh
 cp "<your collection folder>/collection.nml" /tmp/collection.nml
-BACKSPN_NML=/tmp/collection.nml scripts/check.sh
+FADES_NML=/tmp/collection.nml scripts/check.sh
 ```
 
 Real user data is never committed; `tests/fixtures/` only holds synthetic
@@ -61,16 +60,11 @@ files.
 - **Tolerant persistence**: settings and mappings are read field by field; an
   unreadable value falls back to its default, is logged, and a `.bak` copy is
   saved before rewriting. Saved formats accept earlier versions.
-- **Own formats only**: Backspn reads other applications' files to import
+- **Own formats only**: Fades reads other applications' files to import
   them, but everything it writes uses its own formats.
 - **Lints**: clippy `pedantic` with `-D warnings`; every `#[allow]` states its
   reason and is removed once it is no longer needed.
 - **Interface**: follow the visual rules in [docs/design.md](docs/design.md).
-- **Usage statistics**: only counts and flags go into `insights::Report`
-  (`crates/app/src/insights/`), never names, paths or free text. Changing the
-  report means changing `insights/src/schema.ts` too, then refreshing the shared
-  fixture with `BACKSPN_BLESS=1 cargo test -p backspn-app server_fixture`; both
-  the Rust and the Worker tests read it, so they fail while the two disagree.
 
 ## Releases
 

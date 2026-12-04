@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use backspn_formats::nml::Location;
+use fades_formats::nml::Location;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum System {

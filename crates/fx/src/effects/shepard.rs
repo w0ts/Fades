@@ -1,4 +1,4 @@
-use backspn_dsp::DelayLine;
+use fades_dsp::DelayLine;
 
 use super::echo::ECHO_BEATS;
 use super::{EffectKind, beats_per_sample, pick};

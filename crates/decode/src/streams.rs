@@ -1,0 +1,212 @@
+//! Decodes the audio tracks of one file, each on its own thread, while the
+//! file is read once: one reader hands every packet to its track's decoder.
+//! Each decoder sees the same packets in the same order as a single-threaded
+//! loop would, so the output is the same.
+
+use std::sync::mpsc::{SyncSender, sync_channel};
+
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::registry::CodecRegistry;
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::FormatReader;
+use symphonia::core::packet::Packet;
+
+use crate::{Error, Progress, Track, append_as_stereo};
+
+/// How many packets the reader may run ahead of a decoder.
+const PACKETS_AHEAD: usize = 256;
+
+struct Stream {
+    /// The stream's place among those decoded (for `Progress`).
+    index: usize,
+    params: AudioCodecParameters,
+    decoder: Box<dyn AudioDecoder>,
+    sample_rate: Option<u32>,
+    /// The length the file states, in frames.
+    frames: Option<u64>,
+}
+
+/// What a decoder made of its track: the rate it found and the stereo data.
+type Decoded = (Option<u32>, Vec<f32>);
+
+/// How reading the file ended.
+enum End {
+    Complete,
+    /// The file broke off: what was decoded until then is kept.
+    Truncated(SymphoniaError),
+}
+
+pub(crate) fn decode_tracks(
+    format: &mut dyn FormatReader,
+    ids: &[u32],
+    progress: &dyn Progress,
+) -> Result<Vec<Track>, Error> {
+    let codecs = symphonia::default::get_codecs();
+    let streams = ids
+        .iter()
+        .enumerate()
+        .map(|(index, &id)| Stream::open(format, index, id, codecs))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut packets = Packets {
+        format,
+        ids,
+        end: None,
+    };
+    let decoded = if streams.len() == 1 && packets.format.tracks().len() == 1 {
+        // Nothing to skip: reading and decoding on one thread is quicker.
+        streams
+            .into_iter()
+            .map(|s| s.decode_all(packets.by_ref().map(|(_, p)| p), codecs, progress))
+            .collect()
+    } else {
+        decode_in_parallel(streams, &mut packets, codecs, progress)
+    };
+    let end = packets.end.unwrap_or(Ok(End::Complete));
+    let end = end?;
+    let decoded = decoded.into_iter().collect::<Result<Vec<_>, _>>()?;
+    if let End::Truncated(e) = end
+        && decoded.iter().all(|(_, stereo)| stereo.is_empty())
+    {
+        return Err(e.into());
+    }
+    decoded.into_iter().map(into_track).collect()
+}
+
+fn into_track((sample_rate, stereo): Decoded) -> Result<Track, Error> {
+    let sample_rate = sample_rate.ok_or(Error::Empty)?;
+    if stereo.is_empty() || sample_rate == 0 {
+        return Err(Error::Empty);
+    }
+    Ok(Track::from_stereo(sample_rate, stereo))
+}
+
+/// Every packet of the tracks `ids`, with the index of its track; `end`
+/// says how reading stopped.
+struct Packets<'a> {
+    format: &'a mut dyn FormatReader,
+    ids: &'a [u32],
+    end: Option<Result<End, Error>>,
+}
+
+impl Iterator for Packets<'_> {
+    type Item = (usize, Packet);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.end.is_none() {
+            match self.format.next_packet() {
+                Ok(Some(packet)) => {
+                    if let Some(at) = self.ids.iter().position(|&id| id == packet.track_id) {
+                        return Some((at, packet));
+                    }
+                }
+                Ok(None) => self.end = Some(Ok(End::Complete)),
+                Err(e @ SymphoniaError::IoError(_)) => self.end = Some(Ok(End::Truncated(e))),
+                Err(e) => self.end = Some(Err(e.into())),
+            }
+        }
+        None
+    }
+}
+
+/// One thread per track; this thread reads the file and hands each packet
+/// to its track's decoder.
+fn decode_in_parallel(
+    streams: Vec<Stream>,
+    packets: &mut Packets,
+    codecs: &'static CodecRegistry,
+    progress: &dyn Progress,
+) -> Vec<Result<Decoded, Error>> {
+    std::thread::scope(|scope| {
+        let (senders, workers): (Vec<SyncSender<Packet>>, Vec<_>) = streams
+            .into_iter()
+            .map(|stream| {
+                let (tx, rx) = sync_channel(PACKETS_AHEAD);
+                (
+                    tx,
+                    scope.spawn(move || stream.decode_all(rx, codecs, progress)),
+                )
+            })
+            .unzip();
+        for (at, packet) in packets {
+            // A decoder that stopped on an error is reported when joined.
+            drop(senders[at].send(packet));
+        }
+        drop(senders);
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    })
+}
+
+fn new_decoder(
+    codecs: &CodecRegistry,
+    params: &AudioCodecParameters,
+) -> Result<Box<dyn AudioDecoder>, Error> {
+    codecs
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|e| Error::Unsupported(e.to_string()))
+}
+
+impl Stream {
+    fn open(
+        format: &dyn FormatReader,
+        index: usize,
+        id: u32,
+        codecs: &CodecRegistry,
+    ) -> Result<Self, Error> {
+        let track = format.tracks().iter().find(|t| t.id == id);
+        let params = track
+            .and_then(|t| t.codec_params.as_ref())
+            .and_then(|p| p.audio())
+            .ok_or_else(|| Error::Unsupported("track has no audio codec parameters".into()))?
+            .clone();
+        let decoder = new_decoder(codecs, &params)?;
+        Ok(Self {
+            index,
+            sample_rate: params.sample_rate,
+            frames: track.and_then(|t| t.num_frames),
+            params,
+            decoder,
+        })
+    }
+
+    fn decode_all(
+        mut self,
+        packets: impl IntoIterator<Item = Packet>,
+        codecs: &CodecRegistry,
+        progress: &dyn Progress,
+    ) -> Result<Decoded, Error> {
+        let expected = self.frames.and_then(|f| usize::try_from(f).ok());
+        let mut stereo = Vec::with_capacity(expected.map_or(0, |f| 2 * f));
+        let mut packet_samples: Vec<f32> = Vec::new();
+        for packet in packets {
+            let buffer = match self.decoder.decode(&packet) {
+                Ok(buffer) => buffer,
+                Err(SymphoniaError::DecodeError(_)) => continue,
+                Err(SymphoniaError::ResetRequired) => {
+                    self.decoder = new_decoder(codecs, &self.params)?;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let spec = buffer.spec();
+            let rate = *self.sample_rate.get_or_insert(spec.rate());
+            let channels = spec.channels().count();
+            if channels == 0 {
+                continue;
+            }
+            buffer.copy_to_vec_interleaved(&mut packet_samples);
+            let first = stereo.is_empty();
+            append_as_stereo(&mut stereo, &packet_samples, channels);
+            if stereo.is_empty() {
+                continue;
+            }
+            if first {
+                progress.start(self.index, rate, self.frames);
+            }
+            progress.decoded(self.index, &stereo);
+        }
+        Ok((self.sample_rate, stereo))
+    }
+}

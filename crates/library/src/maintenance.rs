@@ -8,7 +8,10 @@ use crate::{Error, Library, Result};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConsistencyReport {
     pub total: usize,
+    /// Files gone from a drive that is there.
     pub missing: Vec<i64>,
+    /// Files on a drive that is not connected: kept as they are.
+    pub away: Vec<i64>,
     pub not_analyzed: Vec<i64>,
 }
 
@@ -20,9 +23,7 @@ pub struct RelocateReport {
     pub missing: Vec<i64>,
 }
 
-fn file_of(path: &str) -> &Path {
-    Path::new(path.split('#').next().unwrap_or(path))
-}
+use crate::drives::{Availability, file_of};
 
 fn is_local(path: &str) -> bool {
     crate::paths::local_file(path).is_some()
@@ -101,18 +102,16 @@ impl Library {
         }
         self.conn
             .execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
-        let mut backups: Vec<PathBuf> = std::fs::read_dir(dir)
-            .map(|e| {
-                e.filter_map(std::result::Result::ok)
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name()
-                            .is_some_and(|n| n.to_string_lossy().starts_with("library_"))
-                            && p.extension().is_some_and(|e| e == "sqlite")
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut backups: Vec<PathBuf> = std::fs::read_dir(dir).map_or_default(|e| {
+            e.filter_map(std::result::Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with("library_"))
+                        && p.extension().is_some_and(|e| e == "sqlite")
+                })
+                .collect()
+        });
         backups.sort();
         backups.reverse();
         if let Some(previous) = backups.iter().find(|p| **p != path)
@@ -132,7 +131,17 @@ impl Library {
         self.delete_tracks(&all)
     }
 
+    /// The collection's tracks whose file is missing or on a drive that is
+    /// not connected, and those not analysed. Reads the disk.
     pub fn consistency_report(&self) -> Result<ConsistencyReport> {
+        self.consistency_report_with(&mut crate::drives::availability_now)
+    }
+
+    /// `consistency_report`, asking `availability` about each track's path.
+    pub fn consistency_report_with(
+        &self,
+        availability: &mut dyn FnMut(&str) -> Availability,
+    ) -> Result<ConsistencyReport> {
         let mut stmt = self
             .conn
             .prepare("SELECT id, path, analyzed FROM tracks ORDER BY id")?;
@@ -147,8 +156,12 @@ impl Library {
         for row in rows {
             let (id, path, analyzed) = row?;
             report.total += 1;
-            if is_local(&path) && !file_of(&path).is_file() {
-                report.missing.push(id);
+            if is_local(&path) {
+                match availability(&path) {
+                    Availability::Available => {}
+                    Availability::DriveAway(_) => report.away.push(id),
+                    Availability::Missing => report.missing.push(id),
+                }
             }
             if !analyzed {
                 report.not_analyzed.push(id);
@@ -210,7 +223,7 @@ mod tests {
     use crate::NodeKind;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("backspn-maint-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-maint-{name}-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -272,6 +285,20 @@ mod tests {
     }
 
     #[test]
+    fn tracks_on_a_drive_away_are_not_missing() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let away = lib.add_file(Path::new("/Volumes/USB/Set/a.mp3")).unwrap();
+        let gone = lib.add_file(Path::new("/Volumes/Here/b.mp3")).unwrap();
+        let report = lib
+            .consistency_report_with(&mut |p| {
+                let root = crate::drives::drive_root(p);
+                crate::drives::availability(|| false, root, |r| r.name == "Here")
+            })
+            .unwrap();
+        assert_eq!((report.missing, report.away), (vec![gone], vec![away]));
+    }
+
+    #[test]
     fn report_relocate_and_delete() {
         let root = scratch("lib");
         let here = root.join("Here/Kept.mp3");
@@ -282,9 +309,14 @@ mod tests {
             .add_file(Path::new("/Volumes/Gone/Set/Moved.mp3"))
             .unwrap();
         let lost = lib.add_file(Path::new("/Volumes/Gone/Lost.mp3")).unwrap();
-        let report = lib.consistency_report().unwrap();
+        let report = lib
+            .consistency_report_with(&mut |p| {
+                crate::drives::availability(|| file_of(p).is_file(), None, |_| true)
+            })
+            .unwrap();
         assert_eq!(report.total, 3);
         assert_eq!(report.missing, [gone, lost]);
+        assert_eq!(report.away, Vec::<i64>::new());
         assert_eq!(report.not_analyzed.len(), 3);
 
         touch(&root.join("New/Set/Moved.mp3"));

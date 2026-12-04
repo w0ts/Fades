@@ -189,7 +189,7 @@ fn learn_tells_14_bit_pairs_by_their_numbers() {
 
 #[test]
 fn persistence_round_trip() {
-    let dir = std::env::temp_dir().join(format!("backspn-control-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fades-control-{}", std::process::id()));
     let path = dir.join("mappings.json");
     let mut s = set(MappingSet::default_keyboard());
     s.midi_inputs.push("My Controller".into());
@@ -365,6 +365,21 @@ fn unreadable_mappings_are_skipped_not_fatal() {
         MappingSet::from_json("[1, 2]").is_err(),
         "not a mapping file"
     );
+}
+
+#[test]
+fn the_native_controller_list_reads_field_by_field() {
+    let (old, _) = MappingSet::from_json(r#"{"mappings": []}"#).unwrap();
+    assert_eq!(old.natives, None, "saved before the list");
+    let json = serde_json::to_string(&old).unwrap();
+    assert!(!json.contains("natives"), "{json}");
+    let (set, _) =
+        MappingSet::from_json(r#"{"mappings": [], "natives": ["Kontrol X1 MK2", 7]}"#).unwrap();
+    assert_eq!(set.natives, Some(vec!["Kontrol X1 MK2".to_owned()]));
+    let (odd, _) = MappingSet::from_json(r#"{"mappings": [], "natives": "x"}"#).unwrap();
+    assert_eq!(odd.natives, None);
+    let (none, _) = MappingSet::from_json(r#"{"mappings": [], "natives": []}"#).unwrap();
+    assert_eq!(none.natives, Some(Vec::new()), "all removed");
 }
 
 #[test]

@@ -135,6 +135,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "aes"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+dependencies = [
+ "cfg-if",
+ "cipher",
+ "cpufeatures",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -300,7 +311,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -530,205 +541,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "audio_thread_priority"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0b30b2f3d2da482d0faeaafd8f88a38fbc62abb58d3b402cfa195793f4c92ab"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "log",
+ "mach2 0.4.3",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
-
-[[package]]
-name = "backspn-analysis"
-version = "0.0.38"
-dependencies = [
- "backspn-decode",
- "backspn-formats",
- "ebur128",
- "rayon",
- "realfft",
-]
-
-[[package]]
-name = "backspn-app"
-version = "0.0.38"
-dependencies = [
- "ab_glyph",
- "anyhow",
- "backspn-analysis",
- "backspn-control",
- "backspn-decode",
- "backspn-dsp",
- "backspn-encode",
- "backspn-engine",
- "backspn-formats",
- "backspn-library",
- "backspn-link",
- "backspn-separate",
- "eframe",
- "egui_extras",
- "env_logger",
- "image",
- "log",
- "muda",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "rfd",
- "serde",
- "serde_json",
- "ureq",
- "uuid",
- "winresource",
-]
-
-[[package]]
-name = "backspn-control"
-version = "0.0.38"
-dependencies = [
- "backspn-formats",
- "base64 0.22.1",
- "hidapi",
- "midir",
- "rusb",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "backspn-deck"
-version = "0.0.38"
-dependencies = [
- "backspn-decode",
- "backspn-formats",
- "backspn-stretch",
-]
-
-[[package]]
-name = "backspn-decode"
-version = "0.0.38"
-dependencies = [
- "backspn-formats",
- "opus",
- "symphonia",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "backspn-dsp"
-version = "0.0.38"
-
-[[package]]
-name = "backspn-encode"
-version = "0.0.38"
-dependencies = [
- "backspn-analysis",
- "backspn-decode",
- "backspn-formats",
- "opus",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "backspn-engine"
-version = "0.0.38"
-dependencies = [
- "backspn-deck",
- "backspn-decode",
- "backspn-fx",
- "backspn-link",
- "backspn-mixer",
- "backspn-sampler",
- "backspn-sync",
- "cpal",
- "log",
- "rtrb",
- "thiserror 2.0.21",
- "triple_buffer",
-]
-
-[[package]]
-name = "backspn-formats"
-version = "0.0.38"
-dependencies = [
- "quick-xml 0.42.0",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "backspn-fx"
-version = "0.0.38"
-dependencies = [
- "backspn-dsp",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "backspn-library"
-version = "0.0.38"
-dependencies = [
- "backspn-formats",
- "base64 0.22.1",
- "flate2",
- "libc",
- "lofty",
- "rusqlite",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "backspn-link"
-version = "0.0.38"
-dependencies = [
- "if-addrs",
- "socket2",
-]
-
-[[package]]
-name = "backspn-mixer"
-version = "0.0.38"
-dependencies = [
- "backspn-dsp",
- "serde",
-]
-
-[[package]]
-name = "backspn-sampler"
-version = "0.0.38"
-dependencies = [
- "backspn-deck",
- "backspn-decode",
- "backspn-dsp",
- "backspn-sync",
-]
-
-[[package]]
-name = "backspn-separate"
-version = "0.0.38"
-dependencies = [
- "backspn-analysis",
- "backspn-decode",
- "objc2-foundation 0.3.2",
- "ort",
- "sha2",
- "thiserror 2.0.21",
- "ureq",
-]
-
-[[package]]
-name = "backspn-stretch"
-version = "0.0.38"
-dependencies = [
- "signalsmith-stretch",
-]
-
-[[package]]
-name = "backspn-sync"
-version = "0.0.38"
-dependencies = [
- "backspn-deck",
-]
 
 [[package]]
 name = "base64"
@@ -769,6 +598,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "bindgen"
+version = "0.71.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f58bf3d7db68cfbac37cfc485a8d711e87e064c3d0fe0435b92f7a407f9d6b3"
+dependencies = [
+ "bitflags 2.13.2",
+ "cexpr",
+ "clang-sys",
+ "itertools 0.13.0",
+ "log",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustc-hash 2.1.3",
+ "shlex 1.3.0",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -803,6 +652,15 @@ name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
+dependencies = [
+ "generic-array",
+]
+
+[[package]]
+name = "block-padding"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8894febbff9f758034a5b8e12d87918f56dfc64a8e1fe757d65e29041538d93"
 dependencies = [
  "generic-array",
 ]
@@ -958,6 +816,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cbc"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6"
+dependencies = [
+ "cipher",
+]
+
+[[package]]
 name = "cc"
 version = "1.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1013,6 +880,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ced0551234e87afee12411d535648dd89d2e7f34c78b753395567aff3d447ff"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "cipher"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
+dependencies = [
+ "crypto-common",
+ "inout",
 ]
 
 [[package]]
@@ -1187,7 +1064,7 @@ dependencies = [
  "jni 0.22.4",
  "js-sys",
  "libc",
- "mach2",
+ "mach2 0.6.0",
  "ndk",
  "ndk-context",
  "num-derive",
@@ -1246,6 +1123,15 @@ name = "crossbeam-epoch"
 version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-queue"
+version = "0.3.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03e8bd762f7479489c70ed6c768ddca99d7296857de437a68dcb2a94365b3fae"
 dependencies = [
  "crossbeam-utils",
 ]
@@ -1442,6 +1328,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
+ "subtle",
 ]
 
 [[package]]
@@ -1830,7 +1717,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1873,6 +1760,228 @@ name = "extended"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
+
+[[package]]
+name = "fades-analysis"
+version = "0.0.1"
+dependencies = [
+ "ebur128",
+ "fades-decode",
+ "fades-formats",
+ "rayon",
+ "realfft",
+ "rustfft",
+]
+
+[[package]]
+name = "fades-app"
+version = "0.0.1"
+dependencies = [
+ "ab_glyph",
+ "anyhow",
+ "base64 0.22.1",
+ "eframe",
+ "egui_extras",
+ "env_logger",
+ "fades-analysis",
+ "fades-control",
+ "fades-decode",
+ "fades-dsp",
+ "fades-encode",
+ "fades-engine",
+ "fades-formats",
+ "fades-library",
+ "fades-link",
+ "fades-separate",
+ "getrandom 0.4.3",
+ "image",
+ "log",
+ "muda",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "rfd",
+ "rtrb",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "ureq",
+ "uuid",
+ "winit",
+ "winresource",
+]
+
+[[package]]
+name = "fades-control"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "fades-formats",
+ "hidapi",
+ "midir",
+ "rusb",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fades-deck"
+version = "0.0.1"
+dependencies = [
+ "fades-decode",
+ "fades-dsp",
+ "fades-formats",
+ "fades-stretch",
+]
+
+[[package]]
+name = "fades-decode"
+version = "0.0.1"
+dependencies = [
+ "fades-formats",
+ "opus",
+ "symphonia",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "fades-dsp"
+version = "0.0.1"
+
+[[package]]
+name = "fades-encode"
+version = "0.0.1"
+dependencies = [
+ "fades-analysis",
+ "fades-decode",
+ "fades-formats",
+ "opus",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "fades-engine"
+version = "0.0.1"
+dependencies = [
+ "audio_thread_priority",
+ "cpal",
+ "crossbeam-queue",
+ "fades-deck",
+ "fades-decode",
+ "fades-dsp",
+ "fades-formats",
+ "fades-fx",
+ "fades-link",
+ "fades-mixer",
+ "fades-sampler",
+ "fades-sync",
+ "log",
+ "rtrb",
+ "thiserror 2.0.21",
+ "triple_buffer",
+]
+
+[[package]]
+name = "fades-formats"
+version = "0.0.1"
+dependencies = [
+ "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "fades-fx"
+version = "0.0.1"
+dependencies = [
+ "fades-dsp",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fades-library"
+version = "0.0.1"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "cbc",
+ "fades-formats",
+ "flate2",
+ "hmac",
+ "libc",
+ "lofty",
+ "log",
+ "pbkdf2",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "fades-link"
+version = "0.0.1"
+dependencies = [
+ "if-addrs",
+ "socket2",
+]
+
+[[package]]
+name = "fades-mixer"
+version = "0.0.1"
+dependencies = [
+ "fades-dsp",
+ "serde",
+]
+
+[[package]]
+name = "fades-sampler"
+version = "0.0.1"
+dependencies = [
+ "fades-deck",
+ "fades-decode",
+ "fades-dsp",
+ "fades-sync",
+]
+
+[[package]]
+name = "fades-separate"
+version = "0.0.1"
+dependencies = [
+ "fades-analysis",
+ "fades-decode",
+ "fades-formats",
+ "log",
+ "objc2-foundation 0.3.2",
+ "ort",
+ "realfft",
+ "sha2",
+ "thiserror 2.0.21",
+ "ureq",
+]
+
+[[package]]
+name = "fades-stretch"
+version = "0.0.1"
+dependencies = [
+ "rubberband",
+ "signalsmith-stretch",
+]
+
+[[package]]
+name = "fades-sync"
+version = "0.0.1"
+dependencies = [
+ "fades-deck",
+ "fades-formats",
+]
 
 [[package]]
 name = "fallible-iterator"
@@ -2592,6 +2701,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest",
+]
+
+[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2745,6 +2863,16 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
+]
+
+[[package]]
+name = "inout"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
+dependencies = [
+ "block-padding",
+ "generic-array",
 ]
 
 [[package]]
@@ -3127,6 +3255,15 @@ name = "log"
 version = "0.4.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
+
+[[package]]
+name = "mach2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "mach2"
@@ -3921,7 +4058,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.45.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3998,6 +4135,16 @@ name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+
+[[package]]
+name = "pbkdf2"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
+dependencies = [
+ "digest",
+ "hmac",
+]
 
 [[package]]
 name = "peniko"
@@ -4635,6 +4782,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9278fb35b3e730abe136e9b395b5b81b96d06b9f5478a50f0c8430a2237b22de"
 
 [[package]]
+name = "rubberband"
+version = "0.1.5"
+dependencies = [
+ "bitflags 2.13.2",
+ "rubberband-sys",
+]
+
+[[package]]
+name = "rubberband-sys"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f5da3be376569632abdaa5d772cf0bfe2d80d618c61072df0cbde38e215044e"
+dependencies = [
+ "bindgen 0.71.1",
+ "cc",
+]
+
+[[package]]
 name = "rusb"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4717,7 +4882,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4900,6 +5065,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "signal-hook"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
 name = "signal-hook-registry"
 version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4915,7 +5090,7 @@ version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51dae6f10b5532510f65c309c4d868babe3aecf6ce0782678081338311f176fd"
 dependencies = [
- "bindgen",
+ "bindgen 0.70.1",
  "cc",
  "dasp",
 ]
@@ -5391,10 +5566,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5494,6 +5669,12 @@ dependencies = [
  "displaydoc",
  "zerovec",
 ]
+
+[[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokio"
@@ -5696,6 +5877,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-properties"
@@ -6317,7 +6507,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

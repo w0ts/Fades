@@ -10,8 +10,23 @@ use serde_json::{Map, Value};
 
 use crate::{Error, ImportReport, Library, NodeKind, Result};
 
-pub const EXTENSION: &str = "backspn";
-const FORMAT: &str = "backspn.library";
+/// The extension of the library, playlist and history files the app writes.
+pub const EXTENSION: &str = "fades";
+/// The extension they had under the app's earlier name: still read.
+pub const EARLIER_EXTENSION: &str = "backspn";
+/// Every extension of these files, the current one first.
+pub const EXTENSIONS: [&str; 2] = [EXTENSION, EARLIER_EXTENSION];
+const FORMAT: &str = "fades.library";
+/// The format name in the files written under the app's earlier name.
+const EARLIER_FORMAT: &str = "backspn.library";
+
+/// Whether `path` is a library, playlist or history file of the app, by its
+/// extension.
+pub fn is_library_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
 const VERSION: u32 = 1;
 
 const SKIPPED_TRACK_COLUMNS: [&str; 3] = ["id", "nml_raw", "dirty"];
@@ -55,7 +70,12 @@ struct SessionFile {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct PlayFile {
-    track: usize,
+    /// The track, among the file's (none for a guest's track).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    track: Option<usize>,
+    /// A guest's track: what it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guest: Option<crate::GuestPlay>,
     deck: usize,
     start_date: u32,
     start_time: u32,
@@ -269,12 +289,18 @@ impl Library {
         let mut w = Written::new(&self.conn);
         let mut entries = Vec::new();
         for e in self.history_entries(session)? {
-            let Some(track) = e.track_id else { continue };
-            let Some(track) = w.track(track)? else {
-                continue;
+            let track = match e.track_id {
+                Some(id) => Some(w.track(id)?),
+                None => None,
+            };
+            let (track, guest) = match (track, e.guest) {
+                (Some(Some(track)), _) => (Some(track), None),
+                (None, Some(guest)) => (None, Some(guest)),
+                _ => continue,
             };
             entries.push(PlayFile {
                 track,
+                guest,
                 deck: e.deck,
                 start_date: e.start_date,
                 start_time: e.start_time,
@@ -323,6 +349,8 @@ impl Library {
         for s in &data.history {
             self.import_session(s, &tracks)?;
         }
+        // A file of an earlier version holds section cues as plain cues.
+        crate::automatic_cues::type_section_cues(&self.conn, true)?;
         Ok(report)
     }
 
@@ -399,7 +427,18 @@ impl Library {
         let session = tx.last_insert_rowid();
         let mut played = 0;
         for (position, e) in s.entries.iter().enumerate() {
-            let Some(&track) = tracks.get(e.track) else {
+            let track = e.track.and_then(|t| tracks.get(t).copied());
+            let Some(track) = track else {
+                if let Some(guest) = &e.guest {
+                    played += 1;
+                    let at = (e.deck, e.start_date, e.start_time);
+                    crate::history::insert_guest_entry(&tx, session, position as i64, guest, at)?;
+                    tx.execute(
+                        "UPDATE history_entries SET duration = ?3, played_public = ?4 \
+                         WHERE session_id = ?1 AND position = ?2",
+                        params![session, position as i64, e.duration, e.played_public],
+                    )?;
+                }
                 continue;
             };
             played += 1;
@@ -430,7 +469,7 @@ fn read(file: &Path) -> Result<LibraryFile> {
     })?;
     let data: LibraryFile =
         serde_json::from_str(&text).map_err(|e| Error::Invalid(e.to_string()))?;
-    if data.format != FORMAT {
+    if data.format != FORMAT && data.format != EARLIER_FORMAT {
         return Err(Error::Invalid(format!(
             "{}: not a library file",
             file.display()
@@ -446,7 +485,7 @@ mod tests {
     use crate::clock::LocalTime;
 
     fn temp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("backspn-libfile-{}-{name}", std::process::id()))
+        std::env::temp_dir().join(format!("fades-libfile-{}-{name}", std::process::id()))
     }
 
     fn cue(start_s: f64) -> CuePoint {
@@ -481,9 +520,9 @@ mod tests {
             .unwrap();
 
         let text = lib.export_collection().unwrap();
-        assert!(text.contains("\"format\": \"backspn.library\""));
+        assert!(text.contains("\"format\": \"fades.library\""));
         assert!(!text.contains("NML"), "nothing of a foreign format");
-        let file = temp("collection.backspn");
+        let file = temp("collection.fades");
         std::fs::write(&file, text).unwrap();
 
         let mut other = Library::open_in_memory().unwrap();
@@ -525,6 +564,32 @@ mod tests {
     }
 
     #[test]
+    fn drop_and_break_cues_keep_their_type_through_the_library_and_its_file() {
+        let typed = |kind, start_s, hotcue| CuePoint {
+            kind,
+            name: String::new(),
+            hotcue,
+            ..cue(start_s)
+        };
+        let cues = [
+            typed(CuePoint::DROP, 30.0, Some(0)),
+            typed(CuePoint::BREAK, 60.0, None),
+            typed(CuePoint::FADE_IN, 1.0, None),
+        ];
+        let mut lib = Library::open_in_memory().unwrap();
+        let a = lib.add_file(Path::new("/m/Ann - A.mp3")).unwrap();
+        lib.save_cues(a, &cues).unwrap();
+        assert_eq!(lib.cues(a).unwrap(), cues, "the library table");
+        let file = temp("typed.fades");
+        std::fs::write(&file, lib.export_collection().unwrap()).unwrap();
+        let mut other = Library::open_in_memory().unwrap();
+        other.import_file(&file, None).unwrap();
+        let a2 = other.track_by_path("/m/Ann - A.mp3").unwrap().unwrap();
+        assert_eq!(other.cues(a2.id).unwrap(), cues, "the library file");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
     fn a_history_session_goes_out_and_back() {
         let mut lib = Library::open_in_memory().unwrap();
         let a = lib.add_file(Path::new("/m/Ann - A.mp3")).unwrap();
@@ -536,16 +601,56 @@ mod tests {
         };
         let session = lib.start_history_session(now).unwrap();
         lib.add_history_entry(session, a, 1, now).unwrap();
-        let file = temp("history.backspn");
-        std::fs::write(&file, lib.export_history(session).unwrap()).unwrap();
+        let guest = crate::GuestPlay {
+            artist: "Guest".into(),
+            title: "Theirs".into(),
+            bpm: Some(125.0),
+            key: "5A".into(),
+            source: "KEY".into(),
+        };
+        let played = lib
+            .add_guest_history_entry(session, &guest, 0, now)
+            .unwrap();
+        lib.set_history_duration(session, played, 12.5).unwrap();
+        let file = temp("history.fades");
+        let text = lib.export_history(session).unwrap();
+        assert!(text.contains("\"guest\""));
+        std::fs::write(&file, text).unwrap();
 
         let mut other = Library::open_in_memory().unwrap();
-        assert_eq!(other.import_history_file(&file).unwrap(), 1);
+        assert_eq!(other.import_history_file(&file).unwrap(), 2);
         let sessions = other.history_sessions().unwrap();
         assert_eq!(sessions.len(), 1);
         let entries = other.history_entries(sessions[0].id).unwrap();
-        assert_eq!(entries.len(), 1);
+        assert_eq!(entries.len(), 2);
         assert_eq!((entries[0].deck, entries[0].start_time), (1, 3600));
+        assert_eq!(
+            (entries[1].track_id, entries[1].guest.as_ref()),
+            (None, Some(&guest))
+        );
+        assert!((entries[1].duration - 12.5).abs() < 1e-9);
+        assert_eq!(
+            other.tracks().unwrap().len(),
+            1,
+            "the guest's track stays out"
+        );
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_history_file_from_before_guests_still_reads() {
+        let file = temp("old-history.fades");
+        let text = r#"{"format": "fades.library", "version": 1, "tracks": [], "history": [
+            {"name": "old", "entries": [{"track": 3, "deck": 0, "start_date": 1,
+             "start_time": 2, "duration": 0.0, "played_public": true}]}]}"#;
+        std::fs::write(&file, text).unwrap();
+        let mut lib = Library::open_in_memory().unwrap();
+        assert_eq!(
+            lib.import_history_file(&file).unwrap(),
+            0,
+            "its track is not in it"
+        );
+        assert_eq!(lib.history_sessions().unwrap().len(), 1);
         let _ = std::fs::remove_file(&file);
     }
 
@@ -558,5 +663,26 @@ mod tests {
         std::fs::write(&file, r#"{"format": "backspn.library", "version": 1}"#).unwrap();
         assert!(lib.import_history_file(&file).is_err(), "no history in it");
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn files_written_under_the_earlier_name_are_read() {
+        let file = temp("earlier.backspn");
+        let earlier = r#"{"format": "backspn.library", "version": 1,
+            "tracks": [{"fields": {"path": "/m/Ann - A.mp3", "rating": 3}}]}"#;
+        std::fs::write(&file, earlier).unwrap();
+        let mut lib = Library::open_in_memory().unwrap();
+        assert_eq!(lib.import_file(&file, None).unwrap().tracks, 1);
+        let a = lib.track_by_path("/m/Ann - A.mp3").unwrap().unwrap();
+        assert_eq!(a.rating, 3);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn library_files_go_by_either_extension() {
+        assert!(is_library_file(Path::new("/x/Set.fades")));
+        assert!(is_library_file(Path::new("/x/Set.BACKSPN")));
+        assert!(!is_library_file(Path::new("/x/Set.nml")));
+        assert!(!is_library_file(Path::new("/x/fades")));
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: packaging/windows/runtime.sh <dir>
 #
-# Puts the DLLs the installer ships next to Backspn.exe in <dir>
+# Puts the DLLs the installer ships next to Fades.exe in <dir>
 # (crates/app/Cargo.toml, `resources`):
 #
 # - onnxruntime.dll, which stem separation loads (packaging/windows/onnxruntime.sh).

@@ -3,41 +3,37 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use backspn_library::{FileFacts, Node, TrackRow};
+use fades_library::{FileFacts, Node, TrackRow};
 
 use super::dialogs::BrowserAsk;
 use super::{Browser, Source};
 use crate::modal::Ask;
 
 pub(super) fn audio_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter(|e| {
-                    e.file_type()
-                        .is_ok_and(|t| t.is_file() || (t.is_symlink() && e.path().is_file()))
-                })
-                .map(|e| e.path())
-                .filter(|p| !is_hidden(p) && crate::is_audio(p))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.file_type()
+                    .is_ok_and(|t| t.is_file() || (t.is_symlink() && e.path().is_file()))
+            })
+            .map(|e| e.path())
+            .filter(|p| !is_hidden(p) && crate::is_audio(p))
+            .collect()
+    });
     files.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
     files
 }
 
 pub(super) fn subfolders(dir: &Path) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                .map(|e| e.path())
-                .filter(|p| !is_hidden(p))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .filter(|p| !is_hidden(p))
+            .collect()
+    });
     dirs.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
     dirs
 }
@@ -66,7 +62,7 @@ pub(crate) fn reveal(path: &str) {
     }
 }
 
-pub(super) fn open_file(path: &Path) {
+pub(crate) fn open_file(path: &Path) {
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(path).spawn();
     #[cfg(windows)]
@@ -80,7 +76,7 @@ pub(super) fn open_file(path: &Path) {
 
 pub(super) fn is_inside_other_app_data(path: &Path) -> bool {
     path.components()
-        .any(|c| c.as_os_str() == backspn_formats::interop::DATA_FOLDER)
+        .any(|c| c.as_os_str() == fades_formats::interop::DATA_FOLDER)
 }
 
 const DELETE_CHUNK: usize = 50;
@@ -116,13 +112,9 @@ pub(super) fn remove_files(files: &[PathBuf]) -> Vec<String> {
     problems
 }
 
-const LIBRARY_FILE: &str = backspn_library::library_file::EXTENSION;
-const LIBRARY_FILTER: &[(&str, &[&str])] = &[("Backspn library", &[LIBRARY_FILE])];
-
-fn is_library_file(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(LIBRARY_FILE))
-}
+use fades_library::library_file::{
+    EXTENSION as LIBRARY_FILE, EXTENSIONS as LIBRARY_FILES, is_library_file,
+};
 
 pub(super) const FOLDER_IMPORT_BATCH: usize = 200;
 
@@ -132,6 +124,8 @@ const IMPORT_READERS: usize = 4;
 
 pub(super) struct FolderImport {
     files: Receiver<(PathBuf, FileFacts)>,
+    /// The folders the scan reads: those that are there.
+    scanned: Receiver<Vec<PathBuf>>,
     refreshed: Instant,
 }
 
@@ -159,7 +153,7 @@ fn read_in_parallel(files: Vec<PathBuf>, tx: &Sender<(PathBuf, FileFacts)>) {
 }
 
 pub fn library_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("BACKSPN_LIBRARY") {
+    if let Some(path) = fades_formats::env::var_os("FADES_LIBRARY") {
         return PathBuf::from(path);
     }
     crate::dirs::data().join("library.sqlite")
@@ -167,7 +161,7 @@ pub fn library_path() -> PathBuf {
 
 impl Browser {
     pub(crate) fn import_nml(&mut self) {
-        let documents = crate::dirs::home().join(backspn_formats::interop::DATA_DIR);
+        let documents = crate::dirs::home().join(fades_formats::interop::DATA_DIR);
         self.dialog.open(
             move || {
                 rfd::FileDialog::new()
@@ -229,7 +223,6 @@ impl Browser {
         };
         match result {
             Ok(r) => {
-                self.usage.imports.add("nml");
                 self.message = Some(format!(
                     "Imported {} tracks, {} playlists, {} smartlists",
                     r.tracks, r.playlists, r.smartlists
@@ -255,7 +248,7 @@ impl Browser {
     pub(crate) fn export_collection(&mut self) {
         self.save_path(
             format!("collection.{LIBRARY_FILE}"),
-            LIBRARY_FILTER,
+            &[("Fades library", &[LIBRARY_FILE])],
             |b, path| {
                 let text = b.with_lib_value(|lib| lib.export_collection());
                 b.exported(&path, text.map(|t| std::fs::write(&path, t)));
@@ -267,7 +260,7 @@ impl Browser {
         self.dialog.open(
             || {
                 rfd::FileDialog::new()
-                    .add_filter(LIBRARY_FILTER[0].0, LIBRARY_FILTER[0].1)
+                    .add_filter("Fades library", &LIBRARY_FILES)
                     .pick_file()
             },
             |b: &mut Self, path| b.import_library_file(&path, None),
@@ -277,7 +270,6 @@ impl Browser {
     fn import_library_file(&mut self, path: &Path, parent: Option<i64>) {
         match self.with_lib_value(|lib| lib.import_file(path, parent)) {
             Ok(r) => {
-                self.usage.imports.add("collection");
                 self.message = Some(format!(
                     "Imported {} new tracks, {} playlists, {} smartlists",
                     r.tracks, r.playlists, r.smartlists
@@ -322,7 +314,7 @@ impl Browser {
         self.save_path(
             format!("{name}.{LIBRARY_FILE}"),
             &[
-                ("Backspn playlist", &[LIBRARY_FILE]),
+                ("Fades playlist", &[LIBRARY_FILE]),
                 ("M3U playlist", &["m3u", "m3u8"]),
             ],
             move |b, path| b.export_list_to(id, &name, &path),
@@ -343,7 +335,7 @@ impl Browser {
         self.exported(path, text.map(|t| std::fs::write(path, t)));
     }
 
-    fn exported(&mut self, path: &Path, result: backspn_library::Result<std::io::Result<()>>) {
+    fn exported(&mut self, path: &Path, result: fades_library::Result<std::io::Result<()>>) {
         match result {
             Ok(Ok(())) => self.message = Some(format!("Exported to {}", path.display())),
             Ok(Err(e)) => crate::toast::error(format!("Export failed: {e}")),
@@ -384,7 +376,10 @@ impl Browser {
         self.dialog.open(
             || {
                 rfd::FileDialog::new()
-                    .add_filter("Playlist", &[LIBRARY_FILE, "nml", "m3u", "m3u8"])
+                    .add_filter(
+                        "Playlist",
+                        &[LIBRARY_FILES[0], LIBRARY_FILES[1], "nml", "m3u", "m3u8"],
+                    )
                     .pick_file()
             },
             move |b: &mut Self, path| b.import_list_from(&path, parent),
@@ -414,7 +409,6 @@ impl Browser {
         });
         match result {
             Ok(text) => {
-                self.usage.imports.add(if nml { "nml" } else { "m3u" });
                 self.message = Some(text);
             }
             Err(e) => crate::toast::error(format!("Import failed: {e}")),
@@ -437,7 +431,7 @@ impl Browser {
         self.dialog.open(
             || {
                 rfd::FileDialog::new()
-                    .add_filter("History", &[LIBRARY_FILE, "nml"])
+                    .add_filter("History", &[LIBRARY_FILES[0], LIBRARY_FILES[1], "nml"])
                     .pick_files()
             },
             |b: &mut Self, files| b.import_history_files(files),
@@ -454,7 +448,6 @@ impl Browser {
             };
             match imported {
                 Ok(n) => {
-                    self.usage.imports.add("history");
                     sessions += 1;
                     entries += n;
                 }
@@ -520,6 +513,9 @@ impl Browser {
             let n = deletion.queue.len().min(DELETE_CHUNK);
             let (ids, files): (Vec<i64>, Vec<Option<PathBuf>>) = deletion.queue.drain(..n).unzip();
             let result = self.with_lib(|lib| lib.delete_tracks(&ids));
+            if result.is_ok() {
+                self.undo_notes.push(crate::undo::Note::Removed(ids));
+            }
             Self::report(result);
             let files: Vec<PathBuf> = files.into_iter().flatten().collect();
             deletion.problems.extend(remove_files(&files));
@@ -551,7 +547,7 @@ impl Browser {
 
     pub fn running_tasks(&self) -> Vec<&'static str> {
         [
-            (self.folder_import.is_some(), "Importing music folders"),
+            (self.scan.import.is_some(), "Importing music folders"),
             (!self.analysis.is_idle(), "Analyzing tracks"),
             (!self.rescan.is_idle(), "Rescanning tracks"),
             (!self.stem_jobs.is_idle(), "Generating stems"),
@@ -566,7 +562,7 @@ impl Browser {
     pub fn backup(&self) {
         let Ok(lib) = &self.lib else { return };
         let dir = library_path().with_file_name("Backup");
-        match lib.backup_to(&dir, backspn_library::clock::LocalTime::now()) {
+        match lib.backup_to(&dir, fades_library::clock::LocalTime::now()) {
             Ok(Some(path)) => log::info!("library backed up to {}", path.display()),
             Ok(None) => {}
             Err(e) => log::warn!("cannot back the library up: {e}"),
@@ -574,12 +570,39 @@ impl Browser {
     }
 
     pub fn import_music_folders(&mut self) {
-        let folders = self.folders.clone();
+        self.import_folders(self.folders.clone());
+    }
+
+    /// Adds the new audio files of `folders` to the collection, in the
+    /// background. A folder whose drive is not connected (or that is not
+    /// found) is left as it is. A scan running already finishes first.
+    pub fn import_folders(&mut self, folders: Vec<PathBuf>) {
+        if self.scan.import.is_some() {
+            for folder in folders {
+                if !self.scan.queue.contains(&folder) {
+                    self.scan.queue.push(folder);
+                }
+            }
+            return;
+        }
         let known: HashSet<String> = self.by_path.keys().cloned().collect();
+        let mounts = self.scan.drives.mounts().clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let (scanned_tx, scanned) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            let present: Vec<PathBuf> = folders
+                .into_iter()
+                .filter(|f| {
+                    let state = crate::music_folders::state_now(f, &mounts);
+                    if state != crate::music_folders::FolderState::Present {
+                        log::info!("music folders: {} not scanned: {state:?}", f.display());
+                    }
+                    state == crate::music_folders::FolderState::Present
+                })
+                .collect();
+            drop(scanned_tx.send(present.clone()));
             let mut found = Vec::new();
-            let mut stack = folders;
+            let mut stack = present;
             while let Some(dir) = stack.pop() {
                 stack.extend(subfolders(&dir));
                 found.extend(
@@ -590,14 +613,15 @@ impl Browser {
             }
             read_in_parallel(found, &tx);
         });
-        self.folder_import = Some(FolderImport {
+        self.scan.import = Some(FolderImport {
             files: rx,
+            scanned,
             refreshed: Instant::now(),
         });
     }
 
     pub(super) fn continue_folder_import(&mut self) {
-        let Some(import) = &mut self.folder_import else {
+        let Some(import) = &mut self.scan.import else {
             return;
         };
         let mut batch = Vec::new();
@@ -616,8 +640,7 @@ impl Browser {
         let added: Vec<i64> = match &mut self.lib {
             Ok(lib) if !batch.is_empty() => lib
                 .add_read_files(batch)
-                .map(|ids| ids.into_iter().flatten().collect())
-                .unwrap_or_default(),
+                .map_or_default(|ids| ids.into_iter().flatten().collect()),
             _ => Vec::new(),
         };
         let refresh =
@@ -625,14 +648,23 @@ impl Browser {
         if refresh {
             import.refreshed = Instant::now();
         }
+        let scanned = finished.then(|| import.scanned.try_recv().ok()).flatten();
         if finished {
-            self.folder_import = None;
-            self.message = Some("Music folders imported".to_owned());
+            // Quietly: the new tracks showing in the list say it.
+            self.scan.import = None;
         }
         if refresh {
             self.refresh();
         }
         self.analyse_imported(&added);
+        if let Some(folders) = scanned.filter(|f| !f.is_empty()) {
+            self.tree_actions
+                .push(super::BrowserAction::FoldersScanned(folders));
+        }
+        if finished && !self.scan.queue.is_empty() {
+            let next = std::mem::take(&mut self.scan.queue);
+            self.import_folders(next);
+        }
     }
 
     pub(super) fn list_folder(&mut self, dir: &Path) -> Vec<i64> {
@@ -645,7 +677,7 @@ impl Browser {
                 ids.push(id);
                 continue;
             }
-            let (artist, title) = backspn_library::paths::names_from_file_name(&path);
+            let (artist, title) = fades_library::paths::names_from_file_name(&path);
             let id = -(self.external.len() as i64) - 1;
             self.external.push(TrackRow {
                 id,
@@ -700,7 +732,7 @@ impl Browser {
             lib.set_sample_type(id, Some(0))?;
             lib.save_analysis(
                 id,
-                &backspn_library::AnalysisUpdate {
+                &fades_library::AnalysisUpdate {
                     bpm: Some(bpm),
                     grid_anchor_s,
                     duration_s: Some(duration_s),
@@ -791,7 +823,6 @@ impl Browser {
         for &id in tracks {
             self.refresh_track(id);
         }
-        self.suggestions.forget_covers(tracks);
         if let Some(covers) = self.covers.get_mut() {
             covers.forget(tracks);
         }

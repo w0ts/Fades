@@ -1,0 +1,565 @@
+//! A flat button: grey at rest, filled with its colour when lit, half lit
+//! (dimmed colour) for a state that is on but not settled.
+
+use eframe::egui::{
+    Align2, Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2,
+    Widget, pos2, vec2,
+};
+
+use super::{darker, ink_on, palette, sans};
+
+mod icons;
+
+const RADIUS: u8 = 2;
+/// The room between a button's edge and its icon or text.
+pub(crate) const PADDING: f32 = 8.0;
+/// How much a half-lit button's colour is dimmed.
+const HALF: f32 = 0.55;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lit {
+    Off,
+    /// On but not settled (synced, phase not yet aligned; loop size picked
+    /// but no loop playing).
+    Half,
+    On,
+}
+
+impl From<bool> for Lit {
+    fn from(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Icon {
+    Play,
+    Pause,
+    Headphones,
+    /// Two arrows chasing each other round: start again in step.
+    Sync,
+    /// Two chain links, the second down and right of the first: the
+    /// network tempo session.
+    Link,
+    /// One line splitting into four: a track separated into its stems.
+    Stems,
+    /// A circle struck through: switched off.
+    Off,
+    /// A wand with a spark at its tip: done for you.
+    Wand,
+    /// A horseshoe magnet: points snap to beats.
+    Magnet,
+    /// Three grid lines, a block sitting on the middle one: in time with
+    /// the beat.
+    Quantize,
+    /// A metronome: a narrow upright trapezoid, its arm leaning right.
+    Metronome,
+    /// The tempo fader: an upright slot, a wide cap across it above the
+    /// middle.
+    Fader,
+    /// A musical note: a round head, its stem rising on the right to a
+    /// flag.
+    Note,
+    /// An hourglass: two triangles meeting at their tips, sand in the
+    /// lower one.
+    Hourglass,
+    /// A clock face: a circle, one hand up and one to the right.
+    Clock,
+    /// Four dots in a row running up to an upright end line.
+    Beats,
+    /// A cue flag: an upright pole, a pennant at its top pointing right.
+    Flag,
+    /// A sharp sign: two upright strokes crossed by two rising ones.
+    Sharp,
+    /// A sine wave across, two periods.
+    Wave,
+    /// Four thin bars stacked: one lane per stem.
+    Lanes,
+    /// A deck outline with a bar inside along its top: the waveform in the
+    /// deck.
+    WaveInDeck,
+    /// A thin bar over a deck outline: the small strip above the decks.
+    WaveAboveSmall,
+    /// A thick bar over a short deck outline: the big strip above the
+    /// decks.
+    WaveAboveBig,
+    /// Three bars side by side, tall, middle and short: low, mid and high.
+    Bands,
+    /// Six thin bars standing on a line, rising then falling: a spectrum.
+    Spectrum,
+    /// A solid six-sided lens: a waveform in one colour.
+    Mono,
+    /// A short outlined box on the baseline: a small deck.
+    BoxSmall,
+    /// An outlined box half the icon's height on the baseline.
+    BoxMedium,
+    /// An outlined box the icon's full height: a full deck.
+    BoxLarge,
+    /// A record: an outer ring around a solid label.
+    Record,
+    /// Four solid squares in a 2 x 2 grid: sample pads.
+    Pads,
+    /// A microphone: a rounded capsule, a cup under it and a stand.
+    Mic,
+    /// Four upright boxes in a row, the last two only outlined: decks C
+    /// and D.
+    FourDecks,
+    /// A bin: a lid with a handle over a box narrowing to its foot.
+    Trash,
+    /// A short bar across: take out.
+    Minus,
+    /// A cross of two bars: add.
+    Plus,
+    /// Three lines growing longer downwards: put in order.
+    Order,
+    /// Three quarters of a circle ending in an arrow head on its left:
+    /// back to the start.
+    Undo,
+    /// Three lines across, each with a small knob at another place:
+    /// settings.
+    Sliders,
+    /// A padlock: a solid body under a closed shackle.
+    Lock,
+    /// A padlock with its shackle lifted open on the right.
+    Unlock,
+    /// A magnifying glass: a ring with a handle down to the right.
+    Magnifier,
+    /// A label tag: a pentagon pointing left, a hole near its point.
+    Tag,
+    /// A lightning bolt: quick.
+    Bolt,
+    /// A picture: a frame with a mountain and a sun inside.
+    Image,
+    /// A folder: a box with a tab on its top left.
+    Folder,
+    /// A page with its top right corner folded.
+    File,
+    /// A pencil leaning right, its tip down on the left.
+    Pencil,
+    /// A five-pointed star, solid.
+    Star,
+    /// An arrow pointing down into an open tray: fetch.
+    Download,
+    /// A memory stick standing up: a body with a plug on its top, two
+    /// holes in the plug.
+    Drive,
+    /// The crossfader: a slot across, an upright cap on it left of the
+    /// middle.
+    Crossfader,
+    /// One ring: one FX unit.
+    OneUnit,
+    /// Two rings side by side: two FX units.
+    TwoUnits,
+    /// Four rings in a 2 x 2 grid: four FX units.
+    FourUnits,
+}
+
+/// Half the width of an icon, to place a text after it.
+pub(crate) const ICON_HALF: f32 = 8.0;
+/// The room between an icon and its text.
+pub(crate) const ICON_GAP: f32 = 3.0;
+
+pub struct Button<'a> {
+    text: &'a str,
+    icon: Option<Icon>,
+    lit: Lit,
+    color: Color32,
+    size: Option<Vec2>,
+    text_size: f32,
+    sense: Sense,
+}
+
+impl<'a> Button<'a> {
+    pub fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            icon: None,
+            lit: Lit::Off,
+            color: palette().lit,
+            size: None,
+            text_size: 11.5,
+            sense: Sense::click(),
+        }
+    }
+
+    /// A button showing an icon and a short text after it.
+    pub fn icon_text(icon: Icon, text: &'a str) -> Self {
+        Self {
+            icon: Some(icon),
+            ..Self::new(text)
+        }
+    }
+
+    /// A button showing an icon instead of text.
+    pub fn icon(icon: Icon) -> Self {
+        Self {
+            icon: Some(icon),
+            ..Self::new("")
+        }
+    }
+
+    /// Lit: filled with its colour.
+    pub fn lit(mut self, lit: bool) -> Self {
+        self.lit = lit.into();
+        self
+    }
+
+    /// Off, half lit or lit.
+    pub fn state(mut self, lit: Lit) -> Self {
+        self.lit = lit;
+        self
+    }
+
+    /// The colour when lit (default: the palette's mode blue).
+    pub fn color(mut self, color: Color32) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// A fixed size; by default the button fits its text.
+    pub fn size(mut self, size: Vec2) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    pub fn text_size(mut self, size: f32) -> Self {
+        self.text_size = size;
+        self
+    }
+
+    /// What the button reacts to: a click by default; press-and-hold buttons
+    /// (cue, reverse) also need the drag.
+    pub fn sense(mut self, sense: Sense) -> Self {
+        self.sense = sense;
+        self
+    }
+}
+
+/// The fill of a button in each state.
+pub fn fill(lit: Lit, color: Color32, hovered: bool, pressed: bool) -> Color32 {
+    let p = palette();
+    let base = match lit {
+        Lit::On => color,
+        Lit::Half => darker(color, HALF),
+        Lit::Off => {
+            return match (pressed, hovered) {
+                (true, _) => p.control_press,
+                (false, true) => p.control_hover,
+                (false, false) => p.control,
+            };
+        }
+    };
+    match (pressed, hovered) {
+        (true, _) => darker(base, 0.25),
+        (false, true) => darker(base, 0.1),
+        (false, false) => base,
+    }
+}
+
+/// The width a text button needs, for layouts that reserve room for it.
+pub fn width(ui: &Ui, text: &str, text_size: f32) -> f32 {
+    let text = crate::i18n::tr(text);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), sans(text_size), palette().text);
+    galley.size().x + 2.0 * PADDING
+}
+
+/// The width a button with an icon and a text needs.
+pub fn icon_text_width(ui: &Ui, text: &str, text_size: f32) -> f32 {
+    width(ui, text, text_size) + 2.0 * ICON_HALF + ICON_GAP
+}
+
+impl Widget for Button<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let p = palette();
+        let font = sans(self.text_size);
+        let text = crate::i18n::tr(self.text);
+        let natural = if self.icon.is_some() && !text.is_empty() {
+            icon_text_width(ui, self.text, self.text_size)
+        } else {
+            width(ui, self.text, self.text_size)
+        };
+        let size = self
+            .size
+            .unwrap_or_else(|| vec2(natural, self.text_size + 10.0));
+        let (rect, response) = ui.allocate_exact_size(size, self.sense);
+        let pressed = response.is_pointer_button_down_on();
+        let fill = fill(self.lit, self.color, response.hovered(), pressed);
+        let enabled = ui.is_enabled();
+        let fill = if enabled { fill } else { p.control };
+        let ink = match self.lit {
+            _ if !enabled => p.text_faint,
+            Lit::On | Lit::Half => ink_on(fill),
+            Lit::Off if response.hovered() => p.text,
+            Lit::Off => p.text_dim,
+        };
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
+        match self.icon {
+            // An icon with a text: the icon on the left, the text after it.
+            Some(icon) if !text.is_empty() => {
+                let at = pos2(rect.left() + PADDING + ICON_HALF, rect.center().y);
+                paint_icon(&painter, at, icon, ink);
+                let after = pos2(at.x + ICON_HALF + ICON_GAP, rect.center().y);
+                painter.text(after, Align2::LEFT_CENTER, text, font, ink);
+            }
+            Some(icon) => paint_icon(&painter, rect.center(), icon, ink),
+            None => {
+                painter.text(rect.center(), Align2::CENTER_CENTER, text, font, ink);
+            }
+        }
+        response
+    }
+}
+
+/// Draws an icon centred on `c`.
+pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
+    match icon {
+        Icon::Play => {
+            let h = 7.0;
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(c.x - h * 0.7, c.y - h),
+                    pos2(c.x + h, c.y),
+                    pos2(c.x - h * 0.7, c.y + h),
+                ],
+                ink,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Pause => {
+            for dx in [-4.0, 4.0] {
+                painter.rect_filled(
+                    Rect::from_center_size(pos2(c.x + dx, c.y), vec2(4.0, 14.0)),
+                    0.0,
+                    ink,
+                );
+            }
+        }
+        Icon::Headphones => paint_headphones(painter, c, ink),
+        Icon::Sync => paint_sync(painter, c, ink),
+        Icon::Link => paint_link(painter, c, ink),
+        Icon::Stems => paint_stems(painter, c, ink),
+        Icon::Off => {
+            painter.circle_stroke(c, 6.0, Stroke::new(1.6, ink));
+            let d = 6.0 * std::f32::consts::FRAC_1_SQRT_2;
+            painter.line_segment(
+                [pos2(c.x - d, c.y + d), pos2(c.x + d, c.y - d)],
+                Stroke::new(1.6, ink),
+            );
+        }
+        Icon::Wand => paint_wand(painter, c, ink),
+        Icon::Magnet => paint_magnet(painter, c, ink),
+        Icon::Quantize => paint_quantize(painter, c, ink),
+        Icon::Metronome => icons::metronome(painter, c, ink),
+        Icon::Fader => icons::fader(painter, c, ink),
+        Icon::Note => icons::note(painter, c, ink),
+        Icon::Hourglass => icons::hourglass(painter, c, ink),
+        Icon::Clock => icons::clock(painter, c, ink),
+        Icon::Beats => icons::beats(painter, c, ink),
+        Icon::Flag => icons::flag(painter, c, ink),
+        Icon::Sharp => icons::sharp(painter, c, ink),
+        Icon::Wave => icons::wave(painter, c, ink),
+        Icon::Lanes => icons::lanes(painter, c, ink),
+        Icon::WaveInDeck => icons::wave_in_deck(painter, c, ink),
+        Icon::WaveAboveSmall => icons::wave_above(painter, c, ink, 2.0),
+        Icon::WaveAboveBig => icons::wave_above(painter, c, ink, 6.0),
+        Icon::Bands => icons::bands(painter, c, ink),
+        Icon::Spectrum => icons::spectrum(painter, c, ink),
+        Icon::Mono => icons::mono(painter, c, ink),
+        Icon::BoxSmall => icons::deck_box(painter, c, ink, 4.0),
+        Icon::BoxMedium => icons::deck_box(painter, c, ink, 8.0),
+        Icon::BoxLarge => icons::deck_box(painter, c, ink, 13.0),
+        Icon::Record => icons::record(painter, c, ink),
+        Icon::Pads => icons::pads(painter, c, ink),
+        Icon::Mic => icons::mic(painter, c, ink),
+        Icon::FourDecks => icons::four_decks(painter, c, ink),
+        Icon::Trash => icons::trash(painter, c, ink),
+        Icon::Minus => icons::minus(painter, c, ink),
+        Icon::Plus => icons::plus(painter, c, ink),
+        Icon::Order => icons::order(painter, c, ink),
+        Icon::Undo => icons::undo(painter, c, ink),
+        Icon::Sliders => icons::sliders(painter, c, ink),
+        Icon::Lock => icons::lock(painter, c, ink),
+        Icon::Unlock => icons::unlock(painter, c, ink),
+        Icon::Magnifier => icons::magnifier(painter, c, ink),
+        Icon::Tag => icons::tag(painter, c, ink),
+        Icon::Bolt => icons::bolt(painter, c, ink),
+        Icon::Image => icons::image(painter, c, ink),
+        Icon::Folder => icons::folder(painter, c, ink),
+        Icon::File => icons::file(painter, c, ink),
+        Icon::Pencil => icons::pencil(painter, c, ink),
+        Icon::Star => icons::star(painter, c, ink),
+        Icon::Download => icons::download(painter, c, ink),
+        Icon::Drive => icons::drive(painter, c, ink),
+        Icon::Crossfader => icons::crossfader(painter, c, ink),
+        Icon::OneUnit => icons::units(painter, c, ink, &[(0.0, 0.0)]),
+        Icon::TwoUnits => icons::units(painter, c, ink, &[(-3.5, 0.0), (3.5, 0.0)]),
+        Icon::FourUnits => icons::units(
+            painter,
+            c,
+            ink,
+            &[(-3.5, -3.5), (3.5, -3.5), (-3.5, 3.5), (3.5, 3.5)],
+        ),
+    }
+}
+
+/// A U opening upwards, its two tips squared off.
+fn paint_magnet(painter: &Painter, c: Pos2, ink: Color32) {
+    let r = 5.0;
+    let top = c.y - 6.0;
+    let bend = c.y + 1.0;
+    let arc: Vec<Pos2> = (0..=12)
+        .map(|n| {
+            let a = std::f32::consts::PI * f32::from(u8::try_from(n).unwrap_or(0)) / 12.0;
+            pos2(c.x + r * a.cos(), bend + r * a.sin())
+        })
+        .collect();
+    let stroke = Stroke::new(2.4, ink);
+    painter.add(Shape::line(arc, stroke));
+    for x in [c.x - r, c.x + r] {
+        painter.line_segment([pos2(x, top + 3.0), pos2(x, bend)], stroke);
+        painter.rect_filled(
+            Rect::from_center_size(pos2(x, top + 1.5), vec2(3.4, 3.0)),
+            0.0,
+            ink,
+        );
+    }
+}
+
+/// Three upright grid lines, a small block centred on the middle one.
+fn paint_quantize(painter: &Painter, c: Pos2, ink: Color32) {
+    for dx in [-6.0, 0.0, 6.0] {
+        painter.line_segment(
+            [pos2(c.x + dx, c.y - 7.0), pos2(c.x + dx, c.y + 7.0)],
+            Stroke::new(1.2, ink),
+        );
+    }
+    painter.rect_filled(
+        Rect::from_center_size(pos2(c.x, c.y + 1.0), vec2(5.0, 6.0)),
+        1.0,
+        ink,
+    );
+}
+
+/// A stick rising to the right, a four-pointed spark beyond its tip.
+fn paint_wand(painter: &Painter, c: Pos2, ink: Color32) {
+    painter.line_segment(
+        [pos2(c.x - 7.0, c.y + 7.0), pos2(c.x + 1.0, c.y - 1.0)],
+        Stroke::new(2.2, ink),
+    );
+    let spark = pos2(c.x + 4.0, c.y - 4.0);
+    for (dx, dy) in [(4.0, 0.0), (0.0, 4.0)] {
+        painter.line_segment(
+            [
+                pos2(spark.x - dx, spark.y - dy),
+                pos2(spark.x + dx, spark.y + dy),
+            ],
+            Stroke::new(1.3, ink),
+        );
+    }
+    painter.circle_filled(spark, 1.4, ink);
+}
+
+/// A line from the left that fans out into four, each ending in a dot.
+fn paint_stems(painter: &Painter, c: Pos2, ink: Color32) {
+    let root = pos2(c.x - 7.0, c.y);
+    let fork = pos2(c.x - 2.0, c.y);
+    painter.line_segment([root, fork], Stroke::new(1.6, ink));
+    for dy in [-6.0, -2.0, 2.0, 6.0] {
+        let end = pos2(c.x + 6.0, c.y + dy);
+        painter.line_segment([fork, end], Stroke::new(1.4, ink));
+        painter.circle_filled(end, 1.6, ink);
+    }
+}
+
+/// Two rounded links, 9 x 6 each, the second 5 right and 4 down.
+fn paint_link(painter: &Painter, c: Pos2, ink: Color32) {
+    let size = vec2(9.0, 6.0);
+    for offset in [vec2(-2.5, -2.0), vec2(2.5, 2.0)] {
+        painter.rect_stroke(
+            Rect::from_center_size(c + offset, size),
+            CornerRadius::same(3),
+            Stroke::new(1.6, ink),
+            eframe::egui::StrokeKind::Middle,
+        );
+    }
+}
+
+/// A headband over two ear cups, about 16 px wide.
+fn paint_sync(painter: &Painter, c: Pos2, ink: Color32) {
+    let r = 5.5;
+    let at = |deg: f32| {
+        let a = deg.to_radians();
+        pos2(c.x + r * a.cos(), c.y + r * a.sin())
+    };
+    // Two arcs, each ending in an arrow head pointing on round the circle.
+    for start in [200.0_f32, 20.0] {
+        let arc: Vec<Pos2> = (0..=10)
+            .map(|n| at(start + 13.0 * f32::from(u8::try_from(n).unwrap_or(0))))
+            .collect();
+        painter.add(Shape::line(arc, Stroke::new(1.6, ink)));
+        let end = start + 130.0;
+        let tip = at(end + 18.0);
+        let a = end.to_radians();
+        let (out, back) = (vec2(a.cos(), a.sin()) * 2.8, vec2(-a.sin(), a.cos()) * -1.0);
+        let base = at(end);
+        painter.add(Shape::convex_polygon(
+            vec![tip, base + out + back, base - out + back],
+            ink,
+            Stroke::NONE,
+        ));
+    }
+}
+
+fn paint_headphones(painter: &Painter, c: Pos2, ink: Color32) {
+    let r = 6.5;
+    let band: Vec<Pos2> = (0..=16)
+        .map(|n| {
+            let a = std::f32::consts::PI * (1.0 + f32::from(u8::try_from(n).unwrap_or(0)) / 16.0);
+            pos2(c.x + r * a.cos(), c.y + 1.0 + r * a.sin())
+        })
+        .collect();
+    painter.add(Shape::line(band, Stroke::new(1.6, ink)));
+    for dx in [-r, r] {
+        painter.rect_filled(
+            Rect::from_center_size(pos2(c.x + dx, c.y + 3.5), vec2(3.6, 6.5)),
+            CornerRadius::same(1),
+            ink,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lit_button_keeps_its_colour_and_darkens_under_the_pointer() {
+        let c = Color32::from_rgb(200, 100, 0);
+        assert_eq!(fill(Lit::On, c, false, false), c);
+        assert_eq!(fill(Lit::On, c, true, false), darker(c, 0.1));
+        assert_eq!(fill(Lit::On, c, true, true), darker(c, 0.25));
+    }
+
+    #[test]
+    fn half_lit_is_the_colour_dimmed() {
+        let c = Color32::from_rgb(200, 100, 0);
+        assert_eq!(fill(Lit::Half, c, false, false), darker(c, HALF));
+        assert_ne!(
+            fill(Lit::Half, c, false, false),
+            fill(Lit::On, c, false, false)
+        );
+    }
+
+    #[test]
+    fn an_unlit_button_uses_the_control_greys() {
+        let p = palette();
+        let c = Color32::RED;
+        assert_eq!(fill(Lit::Off, c, false, false), p.control);
+        assert_eq!(fill(Lit::Off, c, true, false), p.control_hover);
+        assert_eq!(fill(Lit::Off, c, true, true), p.control_press);
+        assert_eq!(Lit::from(true), Lit::On);
+    }
+}

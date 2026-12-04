@@ -1,5 +1,5 @@
-use backspn_engine::{EffectKind, FxRouting};
 use eframe::egui::{self, RichText, ScrollArea, Ui};
+use fades_engine::{EffectKind, FxRouting};
 
 use super::search;
 use super::{Prefs, Settings};
@@ -173,12 +173,16 @@ impl Prefs {
 
         search::heading(ui, "FX panel mode");
         unit_grid(ui, "fx-panel", s.fx_units, |ui, u| {
-            crate::fx_view::mode_select(ui, ("fx-panel", u), &mut s.fx_panel_mode[u], 110.0, 14.0);
+            let drum_machine = s.features.on(crate::features::Feature::DrumMachine);
+            let mode = &mut s.fx_panel_mode[u];
+            crate::fx_view::mode_select(ui, ("fx-panel", u), mode, (110.0, 14.0), drum_machine);
         });
         ui.add_space(10.0);
 
         search::heading(ui, "FX pre-selection");
         self.fx_preselection(ui, s);
+        ui.add_space(10.0);
+        super::pages::mixer_fx_slots(ui, s);
     }
 
     pub(super) fn fx_preselection(&mut self, ui: &mut Ui, s: &mut Settings) {

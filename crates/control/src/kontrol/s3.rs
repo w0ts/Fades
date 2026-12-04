@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use super::{analog, button, db_meter, encoder, jog, linear_meter, map};
+use super::{analog, button, db_meter, encoder, jog, level_meter, map};
 use crate::feedback::Feedback;
 use crate::s4mk3::{Analog, Button, Decoder, Encoder, Jog, Layout, Leds, Meters, Shifted, colour};
 use crate::{Action, Interaction, Mapping};
@@ -186,7 +186,7 @@ const MASTER_DB: [f32; 8] = [-15.0, -10.0, -7.0, -5.0, -3.0, -2.0, -1.0, 0.0];
 fn meters(feedback: &Feedback) -> Meters {
     let mut bytes = vec![0u8; METER_LEN];
     for (ch, &first) in CHANNEL_FIRST.iter().enumerate() {
-        linear_meter(
+        level_meter(
             &mut bytes,
             first,
             CHANNEL_SEGMENTS,

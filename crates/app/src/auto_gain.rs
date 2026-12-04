@@ -1,4 +1,4 @@
-use backspn_engine::MAX_AUTO_GAIN_DB;
+use fades_engine::MAX_AUTO_GAIN_DB;
 
 pub fn auto_gain_db(lufs: f64) -> f32 {
     ((-0.80 * lufs - 6.35) as f32).clamp(-MAX_AUTO_GAIN_DB, MAX_AUTO_GAIN_DB)

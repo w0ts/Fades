@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::cell::RefCell;
 use std::fmt::Display;
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
@@ -11,26 +12,40 @@ fn report_path() -> PathBuf {
     super::folder("Crashlogs").join("last-crash.txt")
 }
 
+thread_local! {
+    /// The report of the last panic on this thread, saved only if the panic
+    /// ends the app ([`tell_fatal`]): a frame or a background job that
+    /// panics is survived, so it is no crash to report at the next start.
+    static LAST: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn remember(text: String) {
+    LAST.with(|last| *last.borrow_mut() = Some(text));
+}
+
+fn remembered() -> Option<String> {
+    LAST.with(|last| last.borrow_mut().take())
+}
+
 pub fn install() {
-    let path = report_path();
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let text = panic_text(
-            &info.to_string(),
-            &std::backtrace::Backtrace::force_capture().to_string(),
-        );
+        // A backtrace takes long to gather: not while the audio waits for it.
+        let backtrace = if fades_engine::in_audio_render() {
+            "(not gathered on the audio thread)".to_owned()
+        } else {
+            std::backtrace::Backtrace::force_capture().to_string()
+        };
+        let text = panic_text(&info.to_string(), &backtrace);
         log::error!("{text}");
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).ok();
-        }
-        fs::write(&path, &text).ok();
+        remember(text);
         default(info);
     }));
 }
 
 fn panic_text(info: &str, backtrace: &str) -> String {
     format!(
-        "Backspn {} on {} crashed:\n{info}\n\nBacktrace:\n{backtrace}",
+        "Fades {} on {} crashed:\n{info}\n\nBacktrace:\n{backtrace}",
         super::version(),
         super::system()
     )
@@ -46,16 +61,54 @@ pub fn tell_fatal<E: Display>(run: impl FnOnce() -> Result<(), E>) -> Result<(),
             Err(e)
         }
         Err(payload) => {
+            save_report(remembered());
             show_fatal(panic_message(payload.as_ref()));
             panic::resume_unwind(payload)
         }
     }
 }
 
+/// Runs one frame and catches its panic, so that a bug in one frame does not
+/// close the app in the middle of a set: the audio plays on its own thread
+/// and the next frame runs as usual. The panic hook has already logged the
+/// panic; survived, it is no crash to report. Returns whether the frame
+/// finished.
+pub fn survive(frame: impl FnOnce()) -> bool {
+    let finished = panic::catch_unwind(AssertUnwindSafe(frame)).is_ok();
+    if !finished {
+        remembered();
+    }
+    finished
+}
+
+/// Runs one job of a background worker and turns its panic into the job's
+/// error: the worker goes on with the next job and the job is reported as
+/// failed, where a dead worker would leave its queue waiting forever.
+pub fn job<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|payload| {
+        Err(format!(
+            "{} {}",
+            tr("Failed because of an error:"),
+            panic_message(payload.as_ref())
+        ))
+    })
+}
+
+/// Keeps the report of the panic that ends the app for the next start.
+fn save_report(text: Option<String>) {
+    let (Some(text), path) = (text, report_path()) else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).ok();
+    }
+    fs::write(&path, text).ok();
+}
+
 fn show_fatal(error: &str) {
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
-        .set_title("Backspn")
+        .set_title("Fades")
         .set_description(fatal_text(error, &super::log::path()))
         .show();
 }
@@ -63,7 +116,7 @@ fn show_fatal(error: &str) {
 fn fatal_text(error: &str, log: &Path) -> String {
     format!(
         "{}\n\n{error}\n\n{} {}",
-        tr("Backspn has to close because of an error:"),
+        tr("Fades has to close because of an error:"),
         tr("Log file:"),
         log.display()
     )
@@ -112,10 +165,10 @@ impl Pending {
     pub fn body(&self) -> String {
         let intro = match &self.panic {
             Some(p) => format!(
-                "Backspn crashed.\n\n**What I was doing:**\n\n\n**Error:**\n```\n{}\n```",
+                "Fades crashed.\n\n**What I was doing:**\n\n\n**Error:**\n```\n{}\n```",
                 first_lines(p, 12)
             ),
-            None => "Backspn closed unexpectedly (no error was recorded).\n\n\
+            None => "Fades closed unexpectedly (no error was recorded).\n\n\
                      **What I was doing:**\n"
                 .to_owned(),
         };
@@ -139,10 +192,60 @@ mod tests {
     }
 
     #[test]
+    fn only_the_panic_of_the_thread_that_ends_the_app_is_kept_for_the_report() {
+        remember("main thread bug".into());
+        std::thread::spawn(|| remember("worker bug".into()))
+            .join()
+            .unwrap();
+        assert_eq!(remembered().as_deref(), Some("main thread bug"));
+        assert_eq!(remembered(), None, "taken once");
+        let worker = std::thread::spawn(|| {
+            remember("worker bug".into());
+            remembered()
+        });
+        assert_eq!(worker.join().unwrap().as_deref(), Some("worker bug"));
+        assert_eq!(remembered(), None, "a worker's panic stays on its thread");
+    }
+
+    #[test]
+    fn a_job_that_panics_becomes_its_error() {
+        assert_eq!(job(|| Ok::<_, String>(3)), Ok(3));
+        assert_eq!(
+            job(|| Err::<u8, _>("no file".to_owned())),
+            Err("no file".into())
+        );
+        let failed = job(|| -> Result<u8, String> { panic!("decoder bug") });
+        assert!(failed.unwrap_err().contains("decoder bug"));
+    }
+
+    #[test]
+    fn a_frame_that_panics_is_survived_and_the_next_frame_draws() {
+        use eframe::egui;
+        let ctx = egui::Context::default();
+        let mut finished = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            finished = Some(survive(|| {
+                ui.label("before");
+                egui::Window::new("dialog").show(ui.ctx(), |_| panic!("frame bug"));
+            }));
+        });
+        output.textures_delta.clear();
+        assert_eq!(finished, Some(false));
+        let mut drawn = false;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            drawn = survive(|| {
+                egui::Window::new("dialog").show(ui.ctx(), |ui| ui.label("fine"));
+            });
+        });
+        output.textures_delta.clear();
+        assert!(drawn);
+    }
+
+    #[test]
     fn the_fatal_message_names_the_error_and_the_log() {
-        let text = fatal_text("no OpenGL context", Path::new("/data/Backspn.log"));
+        let text = fatal_text("no OpenGL context", Path::new("/data/Fades.log"));
         assert!(text.contains("no OpenGL context"));
-        assert!(text.contains("/data/Backspn.log"));
+        assert!(text.contains("/data/Fades.log"));
     }
 
     #[test]

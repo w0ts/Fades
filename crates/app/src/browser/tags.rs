@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use backspn_formats::nml::KeyNotation;
+use fades_formats::nml::KeyNotation;
 
 use super::Browser;
 use super::files::is_inside_other_app_data;

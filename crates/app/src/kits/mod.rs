@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-pub use backspn_engine::fx_pattern::Steps;
-use backspn_engine::fx_pattern::{PATTERNS, Sound};
+pub use fades_engine::fx_pattern::Steps;
+use fades_engine::fx_pattern::{PATTERNS, Sound};
 use serde::{Deserialize, Serialize};
 
 use crate::recorder::wav::{Format, WavWriter};
@@ -17,7 +17,10 @@ pub const DEFAULT_KNOBS: [f32; 4] = [1.0, 0.5, 0.0, 0.5];
 
 const KIT_FILE: &str = "kit.json";
 
-pub const EXTENSION: &str = "bskit";
+pub const EXTENSION: &str = "fkit";
+
+/// The extension of kit files written under the app's earlier name.
+pub const EARLIER_EXTENSION: &str = "bskit";
 
 pub const OLD_EXTENSION: &str = "tkit";
 
@@ -292,10 +295,10 @@ impl KitLibrary {
             .collect()
     }
 
-    pub fn preview(&mut self, id: &str, file: &str) -> anyhow::Result<backspn_engine::Track> {
+    pub fn preview(&mut self, id: &str, file: &str) -> anyhow::Result<fades_engine::Track> {
         let (samples, rate) = self.decoded(id, file)?;
         let stereo = samples.iter().flat_map(|&x| [x, x]).collect();
-        Ok(backspn_engine::Track::from_stereo(rate as u32, stereo))
+        Ok(fades_engine::Track::from_stereo(rate as u32, stereo))
     }
 
     pub fn install_factory(&mut self, replace: bool) -> usize {
@@ -408,7 +411,7 @@ fn write_mono_wav(path: &Path, mono: &[f32]) -> std::io::Result<()> {
 }
 
 fn decode_mono(path: &Path) -> anyhow::Result<Decoded> {
-    let track = backspn_decode::decode_file(path)
+    let track = fades_decode::decode_file(path)
         .with_context(|| format!("cannot decode {}", path.display()))?;
     let mono: Arc<[f32]> = track
         .samples()
@@ -428,7 +431,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("backspn-kits-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-kits-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -487,6 +490,15 @@ mod tests {
         assert_ne!(copy, id);
         assert_eq!(lib.find(&copy).unwrap().kit, lib.find(&id).unwrap().kit);
         assert_eq!(lib.sounds(&copy).len(), 2);
+        let earlier = dir.join(format!("mine.{EARLIER_EXTENSION}"));
+        std::fs::copy(&bundle, &earlier).unwrap();
+        let from_earlier = lib.import(&earlier).unwrap();
+        assert_eq!(
+            lib.find(&from_earlier).unwrap().kit,
+            lib.find(&id).unwrap().kit,
+            "a kit file of the earlier name"
+        );
+        lib.delete(&from_earlier).unwrap();
 
         lib.remove_sound(&id, 0).unwrap();
         assert!(!dir.join("Kits").join(&id).join("kick.wav").exists());

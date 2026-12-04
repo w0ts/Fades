@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
-use backspn_library::clock::LocalTime;
 use eframe::egui::{self, RichText};
+use fades_library::clock::LocalTime;
 
 use crate::i18n::tr;
 use crate::theme::{self, WindowExt};

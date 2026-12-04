@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use backspn_formats::nml::KeyNotation;
-use backspn_library::TrackRow;
+use fades_formats::nml::KeyNotation;
+use fades_library::TrackRow;
 
 struct Job {
     path: PathBuf,
@@ -28,7 +28,7 @@ impl Default for TagWriter {
             .name("tag-writer".into())
             .spawn(move || {
                 for job in inbox {
-                    let result = backspn_library::tags::write(&job.path, &job.track, job.notation)
+                    let result = fades_library::tags::write(&job.path, &job.track, job.notation)
                         .map_err(|e| e.to_string());
                     if report.send((job.track.id, result)).is_err() {
                         break;

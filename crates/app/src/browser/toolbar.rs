@@ -1,14 +1,17 @@
-use backspn_library::{NodeKind, TrackRow};
-use eframe::egui::{self, Align, Layout, RichText, TextEdit, Ui};
+use eframe::egui::{self, RichText, TextEdit, Ui};
+use fades_library::{NodeKind, TrackRow};
 
 use crate::i18n::tr;
-use crate::track_filter::TrackFilter;
-use crate::{theme, widgets};
+use crate::theme;
 
 use super::{Browser, NodeDrag, SetDrag, Source, SourceDrag, TrackDrag};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FavoriteDrag(pub usize);
+
+/// A search dragged from the search box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SearchDrag(pub String);
 
 /// Like `dnd_release_payload`, but leaves a payload of another type for the
 /// widget it is meant for: egui drops it otherwise.
@@ -47,21 +50,22 @@ pub(super) const SEARCH_HELP: &str = "Words are looked for in every attribute; a
 pub(super) const SEARCH_HISTORY: usize = 10;
 
 impl Browser {
-    pub(super) fn toolbar(&mut self, ui: &mut Ui) {
+    /// The search box, at the top of the library's left pane. The handle
+    /// beside it drags the search onto a favorite.
+    pub(super) fn search_box(&mut self, ui: &mut Ui) {
         let t = theme::get(ui.ctx());
         ui.horizontal(|ui| {
-            let search = ui.add(
-                TextEdit::singleline(&mut self.search)
-                    .hint_text("🔍  Search (e.g. techno $BPM ~ 128)")
-                    .desired_width(280.0)
-                    .margin(egui::Margin::symmetric(8, 4)),
-            );
-            let search = search.on_hover_text(SEARCH_HELP);
-            if search.changed() {
-                self.recompute();
-            }
-            if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                self.remember_search();
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let handle = ui
+                .add(
+                    egui::Button::new("⠿")
+                        .small()
+                        .frame(false)
+                        .sense(egui::Sense::click_and_drag()),
+                )
+                .on_hover_text(tr("Drag this search onto a favorite to keep it"));
+            if !self.search.trim().is_empty() {
+                handle.dnd_set_drag_payload(SearchDrag(self.search.trim().to_owned()));
             }
             let history = ui
                 .add_enabled(
@@ -78,72 +82,58 @@ impl Browser {
                     }
                 }
             });
-            if let Some(e) = &self.search_error {
-                ui.colored_label(t.danger, format!("Search: {e}"))
-                    .on_hover_text(SEARCH_HELP);
+            let search = ui.add(
+                TextEdit::singleline(&mut self.search)
+                    .hint_text(tr("🔍  Search"))
+                    .desired_width(ui.available_width())
+                    .margin(egui::Margin::symmetric(6, 4)),
+            );
+            let search = search.on_hover_text(SEARCH_HELP);
+            if search.changed() {
+                self.recompute();
             }
+            if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.remember_search();
+            }
+        });
+        if let Some(e) = &self.search_error {
+            ui.colored_label(t.danger, format!("Search: {e}"))
+                .on_hover_text(SEARCH_HELP);
+        }
+    }
+
+    /// The line under the track list: what the list holds, the follow hint
+    /// and, outside macOS (where the menu bar has them), the import buttons.
+    pub(super) fn status_bar(&mut self, ui: &mut Ui) {
+        let t = theme::get(ui.ctx());
+        ui.horizontal(|ui| {
             let rows: Vec<&TrackRow> = self.view.iter().filter_map(|&id| self.row(id)).collect();
-            widgets::chip(ui, &list_statistics(&rows), t.text_dim).on_hover_text(tr(
+            ui.label(
+                RichText::new(list_statistics(&rows))
+                    .size(11.0)
+                    .color(t.text_dim),
+            )
+            .on_hover_text(tr(
                 "Tracks, total playing time and total size of the list shown",
             ));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                #[cfg(not(target_os = "macos"))]
-                {
-                    if ui.button(tr("Export Collection…")).clicked() {
-                        self.export_collection();
-                    }
-                    if ui.button(tr("Import Collection…")).clicked() {
-                        self.import_collection();
-                    }
-                    if ui.button(tr("Import NML…")).clicked() {
-                        self.import_nml();
-                    }
-                    if ui
-                        .button(tr("Import Library XML…"))
-                        .on_hover_text(tr(super::LIBRARY_XML_HINT))
-                        .clicked()
-                    {
-                        self.import_library_xml();
-                    }
+            self.master_hint(ui);
+            #[cfg(not(target_os = "macos"))]
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(tr("Export Collection…")).clicked() {
+                    self.export_collection();
                 }
-                if ui.button(tr("Add files…")).clicked() {
-                    self.dialog.open(
-                        || {
-                            rfd::FileDialog::new()
-                                .add_filter("Audio", crate::AUDIO_EXTENSIONS)
-                                .pick_files()
-                        },
-                        |b: &mut Self, files| {
-                            let ids = b.add_files(&files);
-                            b.analyse_imported(&ids);
-                        },
-                    );
+                if ui.button(tr("Import Collection…")).clicked() {
+                    self.import_collection();
                 }
-                let filter_label = if self.filter.active() {
-                    "Filter ●"
-                } else {
-                    "Filter"
-                };
-                if ui
-                    .add(egui::Button::selectable(self.filter.open, filter_label))
-                    .on_hover_text(tr("Narrow the list by BPM, key, rating and colour"))
-                    .clicked()
-                {
-                    self.filter.open = !self.filter.open;
-                    if !self.filter.open && self.filter.active() {
-                        self.filter = TrackFilter::default();
-                        self.recompute();
-                    }
+                if ui.button(tr("Import NML…")).clicked() {
+                    self.import_nml();
                 }
                 if ui
-                    .add(egui::Button::selectable(
-                        self.suggestions.open,
-                        "Suggest next",
-                    ))
-                    .on_hover_text(tr("Tracks that mix well after the one on the master deck"))
+                    .button(tr("Import Library XML…"))
+                    .on_hover_text(tr(super::LIBRARY_XML_HINT))
                     .clicked()
                 {
-                    self.suggestions.open = !self.suggestions.open;
+                    self.import_library_xml();
                 }
             });
         });
@@ -160,7 +150,7 @@ impl Browser {
             for slot in 0..SLOTS {
                 let target = self.favorite_source(&self.favorites[slot]);
                 let name = self.favorite_label(&self.favorites[slot]);
-                let selected = target.as_ref() == Some(&self.source);
+                let selected = self.favorite_shown(&self.favorites[slot]);
                 let text = if name.is_empty() {
                     "·".to_owned()
                 } else {
@@ -193,6 +183,7 @@ impl Browser {
                 let list = response.dnd_hover_payload::<NodeDrag>().is_some()
                     || response.dnd_hover_payload::<SetDrag>().is_some()
                     || response.dnd_hover_payload::<SourceDrag>().is_some()
+                    || response.dnd_hover_payload::<SearchDrag>().is_some()
                     || response
                         .dnd_hover_payload::<FavoriteDrag>()
                         .is_some_and(|from| from.0 != slot);
@@ -218,6 +209,9 @@ impl Browser {
                 };
                 if let Some(path) = dropped.and_then(|s| self.favorite_slot(&s)) {
                     self.favorites[slot] = path;
+                }
+                if let Some(drag) = released::<SearchDrag>(&response) {
+                    self.favorites[slot] = crate::favorites::search_slot(&drag.0);
                 }
                 if let Some(drag) = released::<TrackDrag>(&response) {
                     self.drop_on_favorite(slot, target.as_ref(), &drag.tracks);

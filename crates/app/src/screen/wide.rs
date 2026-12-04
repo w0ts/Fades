@@ -107,7 +107,7 @@ fn readouts(c: &mut Canvas, deck: &ScreenDeck, t: &Theme, top: i32, size: f32) {
     }
     x += 62.0;
     if let Some(grid) = s.grid.filter(|_| s.loaded) {
-        let pos = beat_pos(grid.beat_at(s.position_s));
+        let pos = beat_pos(grid.beat);
         let beat = format!("{}.{}", pos.bar, pos.beat);
         let caption = text(
             c,
@@ -234,7 +234,7 @@ fn render_deck(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> Canvas {
     let s = deck.state;
     draw_zoomed_in(
         &mut c,
-        s,
+        (s, deck.grid),
         deck.peaks,
         style,
         t,
@@ -255,7 +255,7 @@ fn render_waveform(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> Canvas {
     let s = deck.state;
     draw_zoomed_in(
         &mut c,
-        s,
+        (s, deck.grid),
         deck.peaks,
         style,
         t,
@@ -264,7 +264,7 @@ fn render_waveform(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> Canvas {
         (28, 178),
     );
     if let Some(grid) = s.grid.filter(|_| s.loaded) {
-        let pos = beat_pos(grid.beat_at(s.position_s));
+        let pos = beat_pos(grid.beat);
         let label = format!("{} / {}", pos.bar, super::booth::PHRASE_BARS);
         text(&mut c, &f.mono, 12.0, (6.0, 31.0), 80.0, t.text_dim, &label);
         for i in 0..4u8 {
@@ -277,7 +277,7 @@ fn render_waveform(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> Canvas {
         }
     }
     if let Some((n, at)) = super::booth::next_cue(s)
-        && let Some(beats) = super::booth::beats_to(s, at)
+        && let Some(beats) = super::booth::beats_to(deck.grid, s, at)
     {
         let label = format!("CUE {n} IN {}", bars_beats(beats));
         let ink = if beats < 8.0 { t.danger } else { t.text_dim };
@@ -296,7 +296,7 @@ fn render_mix(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> Canvas {
     let s = deck.state;
     draw_zoomed_in(
         &mut c,
-        s,
+        (s, deck.grid),
         deck.peaks,
         style,
         t,
@@ -322,7 +322,7 @@ fn render_mix(deck: &ScreenDeck, style: &WaveStyle, t: &Theme) -> Canvas {
     };
     draw_zoomed_in(
         &mut c,
-        p.state,
+        (p.state, p.grid),
         p.peaks,
         style,
         t,

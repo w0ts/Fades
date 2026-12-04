@@ -1,14 +1,17 @@
 mod bstem;
+mod progress;
+mod streams;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
+
+pub use progress::{Progress, Silent};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -71,13 +74,18 @@ impl Track {
 }
 
 pub fn decode_file(path: impl AsRef<Path>) -> Result<Track, Error> {
+    decode_file_with(path, &Silent)
+}
+
+/// `decode_file`, telling `progress` how far it got along the way.
+pub fn decode_file_with(path: impl AsRef<Path>, progress: &dyn Progress) -> Result<Track, Error> {
     let path = path.as_ref();
     let file = File::open(path).map_err(|source| Error::Open {
         path: path.to_owned(),
         source,
     })?;
     let extension = path.extension().and_then(|e| e.to_str());
-    decode_source(Box::new(file), extension)
+    decode_source_with(Box::new(file), extension, progress)
 }
 
 pub fn cover_art(path: impl AsRef<Path>) -> Option<Vec<u8>> {
@@ -117,19 +125,35 @@ pub fn decode_source(
     source: Box<dyn MediaSource>,
     extension: Option<&str>,
 ) -> Result<Track, Error> {
+    decode_source_with(source, extension, &Silent)
+}
+
+fn decode_source_with(
+    source: Box<dyn MediaSource>,
+    extension: Option<&str>,
+    progress: &dyn Progress,
+) -> Result<Track, Error> {
     let mut format = probe(source, extension).map_err(|e| Error::Unsupported(e.to_string()))?;
     let track = format
         .default_track(TrackType::Audio)
         .ok_or_else(|| Error::Unsupported("no audio track".into()))?
         .id;
-    let mut tracks = decode_tracks(format.as_mut(), &[track])?;
+    let mut tracks = streams::decode_tracks(format.as_mut(), &[track], progress)?;
     tracks.pop().ok_or(Error::Empty)
 }
 
 pub fn decode_stems(path: impl AsRef<Path>) -> Result<Vec<Track>, Error> {
+    decode_stems_with(path, &Silent)
+}
+
+/// `decode_stems`, telling `progress` how far each stem got along the way.
+pub fn decode_stems_with(
+    path: impl AsRef<Path>,
+    progress: &dyn Progress,
+) -> Result<Vec<Track>, Error> {
     let path = path.as_ref();
-    if backspn_formats::bstem::is_own_stem_file(path) {
-        return bstem::decode(path);
+    if fades_formats::bstem::is_own_stem_file(path) {
+        return bstem::decode(path, progress);
     }
     let file = File::open(path).map_err(|source| Error::Open {
         path: path.to_owned(),
@@ -147,89 +171,10 @@ pub fn decode_stems(path: impl AsRef<Path>) -> Result<Vec<Track>, Error> {
     if audio.len() < 2 {
         return Err(Error::Unsupported("not a stem file".into()));
     }
-    decode_tracks(format.as_mut(), &audio[1..])
+    streams::decode_tracks(format.as_mut(), &audio[1..], progress)
 }
 
-fn decode_tracks(
-    format: &mut dyn symphonia::core::formats::FormatReader,
-    ids: &[u32],
-) -> Result<Vec<Track>, Error> {
-    struct Stream {
-        id: u32,
-        params: symphonia::core::codecs::audio::AudioCodecParameters,
-        decoder: Box<dyn symphonia::core::codecs::audio::AudioDecoder>,
-        sample_rate: Option<u32>,
-        stereo: Vec<f32>,
-    }
-    let codecs = symphonia::default::get_codecs();
-    let options = AudioDecoderOptions::default();
-    let mut streams = Vec::with_capacity(ids.len());
-    for &id in ids {
-        let params = format
-            .tracks()
-            .iter()
-            .find(|t| t.id == id)
-            .and_then(|t| t.codec_params.as_ref())
-            .and_then(|p| p.audio())
-            .ok_or_else(|| Error::Unsupported("track has no audio codec parameters".into()))?
-            .clone();
-        let decoder = codecs
-            .make_audio_decoder(&params, &options)
-            .map_err(|e| Error::Unsupported(e.to_string()))?;
-        streams.push(Stream {
-            id,
-            sample_rate: params.sample_rate,
-            params,
-            decoder,
-            stereo: Vec::new(),
-        });
-    }
-    let mut packet_samples: Vec<f32> = Vec::new();
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(packet)) => packet,
-            Ok(None) => break,
-            Err(SymphoniaError::IoError(_)) if streams.iter().any(|s| !s.stereo.is_empty()) => {
-                break;
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let Some(stream) = streams.iter_mut().find(|s| s.id == packet.track_id) else {
-            continue;
-        };
-        let buffer = match stream.decoder.decode(&packet) {
-            Ok(buffer) => buffer,
-            Err(SymphoniaError::DecodeError(_)) => continue,
-            Err(SymphoniaError::ResetRequired) => {
-                stream.decoder = codecs
-                    .make_audio_decoder(&stream.params, &options)
-                    .map_err(|e| Error::Unsupported(e.to_string()))?;
-                continue;
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let spec = buffer.spec();
-        stream.sample_rate.get_or_insert(spec.rate());
-        let channels = spec.channels().count();
-        if channels == 0 {
-            continue;
-        }
-        buffer.copy_to_vec_interleaved(&mut packet_samples);
-        append_as_stereo(&mut stream.stereo, &packet_samples, channels);
-    }
-    streams
-        .into_iter()
-        .map(|s| {
-            let sample_rate = s.sample_rate.ok_or(Error::Empty)?;
-            if s.stereo.is_empty() || sample_rate == 0 {
-                return Err(Error::Empty);
-            }
-            Ok(Track::from_stereo(sample_rate, s.stereo))
-        })
-        .collect()
-}
-
-fn append_as_stereo(out: &mut Vec<f32>, interleaved: &[f32], channels: usize) {
+pub(crate) fn append_as_stereo(out: &mut Vec<f32>, interleaved: &[f32], channels: usize) {
     out.reserve(interleaved.len() / channels * 2);
     for frame in interleaved.chunks_exact(channels) {
         let (l, r) = if channels == 1 {
@@ -273,6 +218,60 @@ mod tests {
         decode_source(Box::new(Cursor::new(bytes)), Some("wav"))
     }
 
+    /// Everything a decode told its listener.
+    #[derive(Default)]
+    struct Heard {
+        starts: std::sync::Mutex<Vec<(usize, u32, Option<u64>)>>,
+        parts: std::sync::Mutex<Vec<(usize, Vec<f32>)>>,
+    }
+
+    impl Progress for Heard {
+        fn start(&self, stream: usize, rate: u32, frames: Option<u64>) {
+            self.starts.lock().unwrap().push((stream, rate, frames));
+        }
+
+        fn decoded(&self, stream: usize, stereo: &[f32]) {
+            self.parts.lock().unwrap().push((stream, stereo.to_vec()));
+        }
+    }
+
+    #[test]
+    fn progress_hears_growing_beginnings_of_the_finished_track() {
+        let samples: Vec<i16> = (0..40_000).map(|i| ((i * 7) % 3000) as i16).collect();
+        let heard = Heard::default();
+        let track = decode_source_with(
+            Box::new(Cursor::new(wav(44_100, 2, &samples))),
+            Some("wav"),
+            &heard,
+        )
+        .unwrap();
+        assert_eq!(*heard.starts.lock().unwrap(), [(0, 44_100, Some(20_000))]);
+        let parts = heard.parts.into_inner().unwrap();
+        assert!(parts.len() > 1, "heard along the way");
+        let mut len = 0;
+        for (stream, part) in &parts {
+            assert_eq!(*stream, 0);
+            assert!(part.len() > len, "only grows");
+            assert_eq!(part[..], track.samples()[..part.len()]);
+            len = part.len();
+        }
+        assert_eq!(len, track.samples().len(), "the last is the whole track");
+    }
+
+    #[test]
+    fn a_file_that_breaks_off_keeps_what_was_read() {
+        let samples: Vec<i16> = (0..20_000).map(|i| (i % 1000) as i16).collect();
+        let whole = wav(44_100, 2, &samples);
+        let full = decode_bytes(whole.clone()).unwrap();
+        let cut = decode_bytes(whole[..whole.len() / 2].to_vec()).unwrap();
+        assert!(cut.frames() > 0 && cut.frames() < full.frames());
+        assert_eq!(cut.samples(), &full.samples()[..cut.samples().len()]);
+        assert!(
+            decode_bytes(whole[..44].to_vec()).is_err(),
+            "nothing to keep"
+        );
+    }
+
     #[test]
     fn decodes_stereo_wav() {
         let track = decode_bytes(wav(44_100, 2, &[16_384, -16_384, 0, 8_192])).unwrap();
@@ -310,7 +309,7 @@ mod tests {
 
     #[test]
     fn decodes_the_four_stems_of_a_stem_file() {
-        let Some(dir) = std::env::var_os("BACKSPN_STEM_FILES") else {
+        let Some(dir) = fades_formats::env::var_os("FADES_STEM_FILES") else {
             return;
         };
         let dir = std::path::Path::new(&dir);
@@ -333,7 +332,7 @@ mod tests {
 
     #[test]
     fn a_plain_file_is_not_a_stem_file() {
-        let dir = std::env::temp_dir().join(format!("backspn-decode-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fades-decode-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.wav");
         std::fs::write(&path, wav(44_100, 2, &[0, 0, 1, 1])).unwrap();
@@ -377,7 +376,7 @@ mod tests {
             mp3_with_tag(1105, 1, FRAMES),
             mp3_with_tag(2257, 0, FRAMES),
         ] {
-            let start = backspn_formats::mpeg::stream_start(&bytes).unwrap();
+            let start = fades_formats::mpeg::stream_start(&bytes).unwrap();
             let decoded = decode_source(Box::new(Cursor::new(bytes.clone())), Some("mp3")).unwrap();
             let in_file = (bytes.len() / 417) * 1152;
             assert_eq!(

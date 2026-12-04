@@ -79,7 +79,7 @@ pub fn parse_clock(bytes: &[u8]) -> Option<(u8, u16)> {
 pub type ClockHandler = Box<dyn FnMut(u8, u16, u64) + Send>;
 
 pub fn input_ports() -> Vec<String> {
-    let Ok(midi) = MidiInput::new("Backspn") else {
+    let Ok(midi) = MidiInput::new("Fades") else {
         return Vec::new();
     };
     midi.ports()
@@ -108,7 +108,7 @@ impl Port {
         on_event: impl Fn() + Send + 'static,
         mut clock: Option<ClockHandler>,
     ) -> Result<Self, String> {
-        let midi = MidiInput::new("Backspn").map_err(|e| e.to_string())?;
+        let midi = MidiInput::new("Fades").map_err(|e| e.to_string())?;
         let port = midi
             .ports()
             .into_iter()
@@ -118,7 +118,7 @@ impl Port {
         let connection = midi
             .connect(
                 &port,
-                "backspn-in",
+                "fades-in",
                 move |stamp, bytes, ()| {
                     if let Some((status, spp)) = parse_clock(bytes) {
                         if let Some(clock) = &mut clock {
@@ -139,13 +139,36 @@ impl Port {
     }
 }
 
+/// The output ports, by name; a second port of the same name is "Name #2".
 pub fn output_ports() -> Vec<String> {
-    let Ok(midi) = MidiOutput::new("Backspn") else {
+    let Ok(midi) = MidiOutput::new("Fades") else {
         return Vec::new();
     };
+    port_keys(&output_names(&midi))
+}
+
+fn output_names(midi: &MidiOutput) -> Vec<String> {
     midi.ports()
         .iter()
-        .filter_map(|p| midi.port_name(p).ok())
+        .map(|p| midi.port_name(p).unwrap_or_default())
+        .collect()
+}
+
+/// Tells ports of the same name apart: the first keeps its name, the
+/// next ones get " #2", " #3"…, in the order the system lists them.
+pub fn port_keys(names: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
+    names
+        .iter()
+        .map(|name| {
+            let count = seen.entry(name).or_insert(0);
+            *count += 1;
+            if *count == 1 {
+                name.clone()
+            } else {
+                format!("{name} #{count}")
+            }
+        })
         .collect()
 }
 
@@ -163,15 +186,17 @@ impl std::fmt::Debug for Output {
 }
 
 impl Output {
+    /// Opens the port named `name`, as [`output_ports`] lists it.
     pub fn open(name: &str) -> Result<Self, String> {
-        let midi = MidiOutput::new("Backspn").map_err(|e| e.to_string())?;
-        let port = midi
-            .ports()
-            .into_iter()
-            .find(|p| midi.port_name(p).is_ok_and(|n| n == name))
+        let midi = MidiOutput::new("Fades").map_err(|e| e.to_string())?;
+        let keys = port_keys(&output_names(&midi));
+        let port = keys
+            .iter()
+            .position(|k| k == name)
+            .and_then(|at| midi.ports().into_iter().nth(at))
             .ok_or_else(|| format!("MIDI output {name:?} not found"))?;
         let connection = midi
-            .connect(&port, "backspn-out")
+            .connect(&port, "fades-out")
             .map_err(|e| e.to_string())?;
         Ok(Self {
             name: name.to_owned(),
@@ -187,6 +212,15 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ports_of_the_same_name_are_told_apart() {
+        let names = ["Jank", "Jank", "Jank-FB58", "Jank"].map(String::from);
+        assert_eq!(
+            port_keys(&names),
+            ["Jank", "Jank #2", "Jank-FB58", "Jank #3"]
+        );
+    }
 
     #[test]
     fn parses_notes_ccs_and_bends() {

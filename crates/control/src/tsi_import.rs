@@ -1,4 +1,4 @@
-use backspn_formats::tsi::{Device, Mapping as TsiMapping};
+use fades_formats::tsi::{Device, Mapping as TsiMapping};
 
 use crate::modifier::{self, Condition, Gate};
 use crate::output::{self, OutMapping};
@@ -15,9 +15,56 @@ pub struct Import {
     pub device: Option<crate::device::Device>,
 }
 
-fn device_entry(device: &Device) -> Option<crate::device::Device> {
+/// The native controller a mapping file was made for, if it is one.
+pub(crate) fn native(device: &Device) -> Option<&'static str> {
     let kind = device.name.to_ascii_lowercase();
-    if kind.contains("keyboard") || kind.contains("s4 mk3") {
+    if kind.contains("s4 mk3") {
+        Some(crate::s4mk3::NAME)
+    } else if kind.contains("s4mk2") || kind.contains("s4 mk2") {
+        Some(crate::kontrol::s4mk2::NAME)
+    } else {
+        None
+    }
+}
+
+/// A control of a four-deck MK2 mapping file under the name the driver
+/// gives it.
+fn mk2_control(name: &str) -> String {
+    if let Some(rest) = name.strip_prefix("Center.") {
+        let rest = rest.strip_suffix(" Button").unwrap_or(rest);
+        return match rest {
+            "Browse" => "Mixer.Browse.Turn".to_owned(),
+            "Browse Push" => "Mixer.Browse.Push".to_owned(),
+            // The button: "Mixer.Master" is the volume knob.
+            "Master" => "Mixer.Master Button".to_owned(),
+            _ => format!("Mixer.{rest}"),
+        };
+    }
+    if let Some((channel, _)) = name.split_once('.')
+        && matches!(channel, "A" | "B" | "C" | "D")
+    {
+        return format!("Mixer.{name}");
+    }
+    let Some((side, rest)) = name.split_once('.') else {
+        return name.to_owned();
+    };
+    if rest == "FX.Dry/Wet" {
+        return format!("{side}.FX.Knob 1");
+    }
+    if let Some(knob) = rest
+        .strip_prefix("FX.Knob ")
+        .and_then(|k| k.parse::<u8>().ok())
+    {
+        return format!("{side}.FX.Knob {}", knob + 1);
+    }
+    if let Some(slot) = rest.strip_prefix("Remix Slot. ") {
+        return format!("{side}.Remix.{}", slot.trim());
+    }
+    name.to_owned()
+}
+
+fn device_entry(device: &Device) -> Option<crate::device::Device> {
+    if device.name.to_ascii_lowercase().contains("keyboard") || native(device).is_some() {
         return None;
     }
     let mut d = crate::device::Device::midi(
@@ -103,12 +150,24 @@ fn action(m: &TsiMapping) -> Option<Action> {
     let value = m.value;
     Some(match m.command {
         100 => Action::PlayPause { deck: deck? },
+        // Played backwards while held, then on from where it would be.
+        874 => Action::Reverse { deck: deck? },
+        // Chosen per channel in the file; here every channel follows.
+        349 => Action::MixerFxSelect {
+            slot: usize::try_from(value).ok().filter(|&s| s <= 4)?,
+        },
         206 => Action::Cue { deck: deck? },
         204 => Action::Cup { deck: deck? },
         122 | 124 | 125 => sync_action(m.command, deck?)?,
         2293 => Action::Master { deck: deck? },
         400 | 405 => Action::Keylock { deck: deck? },
         402 => Action::KeyAdjust { deck: deck? },
+        // Turned: the key moves by the encoder's steps.
+        403 if m.interaction == 4 => Action::KeyAdjust { deck: deck? },
+        403 if matches!(m.interaction, 5 | 6) => Action::KeySemitone {
+            deck: deck?,
+            direction: if m.interaction == 6 { -1.0 } else { 1.0 },
+        },
         403 if value != 0 => Action::KeySemitone {
             deck: deck?,
             direction: if value >= 1 { 1.0 } else { -1.0 },
@@ -170,6 +229,10 @@ fn action(m: &TsiMapping) -> Option<Action> {
         },
         102 => Action::Volume { channel: deck? },
         117 => Action::Gain { channel: deck? },
+        304..=306 => Action::EqKill {
+            channel: deck?,
+            band: (m.command - 304) as usize,
+        },
         301..=303 | 316 => Action::Eq {
             channel: deck?,
             band: match m.command {
@@ -226,6 +289,11 @@ fn action(m: &TsiMapping) -> Option<Action> {
         4209 => Action::BrowserView,
         3328 => Action::BrowserTree,
         3456 if matches!(m.interaction, 4..=6) => Action::BrowserFavoriteStep,
+        3456 if m.interaction == 3 => Action::BrowserFavorite {
+            slot: usize::try_from(m.value)
+                .ok()
+                .filter(|&n| n < FAVORITE_SLOTS)?,
+        },
         3137 => Action::PreviewLoad,
         211 if matches!(m.interaction, 4..=6) => Action::PreviewSeek,
         8 => Action::CueVolume,
@@ -311,8 +379,13 @@ fn input(device: &Device, control: &str) -> Option<Input> {
     if name.contains("keyboard") {
         return (!control.is_empty()).then(|| Input::Key(control.to_owned()));
     }
-    if name.contains("s4 mk3") {
-        return (!control.is_empty()).then(|| Input::Hid(control.to_owned()));
+    if let Some(model) = native(device) {
+        let control = if model == crate::kontrol::s4mk2::NAME {
+            mk2_control(control)
+        } else {
+            control.to_owned()
+        };
+        return (!control.is_empty()).then_some(Input::Hid(control));
     }
     if let Some((a, b)) = control.split_once('+') {
         return Some(Input::MidiPair {
@@ -342,12 +415,16 @@ fn midi_input(control: &str) -> Option<Input> {
 
 fn port(device: &Device, name: &str) -> Option<String> {
     let kind = device.name.to_ascii_lowercase();
-    let midi = !kind.contains("keyboard") && !kind.contains("s4 mk3");
+    let midi = !kind.contains("keyboard") && native(device).is_none();
     (midi && !matches!(name, "" | "None" | "All Ports")).then(|| name.to_owned())
 }
 
-fn interaction(mode: u32, action: Action) -> (Interaction, bool) {
-    if mode == 7 {
+/// A button that sets a continuous control to a fixed spot (a gain or tempo
+/// knob pushed back to where it starts) becomes a reset: each control's
+/// value scale differs in those files, so its own resting position is the
+/// one that is meant.
+fn interaction(mode: u32, set_to_value: bool, action: Action) -> (Interaction, bool) {
+    if mode == 7 || (mode == 3 && set_to_value && action.is_continuous()) {
         return (Interaction::Reset, false);
     }
     if !action.is_continuous() {
@@ -491,7 +568,28 @@ pub fn current_command(command: u32) -> u32 {
     }
 }
 
+/// The favourites a mapping can pick directly.
+const FAVORITE_SLOTS: usize = 12;
+
 pub fn import(device: &Device) -> Import {
+    let mut out = import_file(device);
+    if native(device) == Some(crate::kontrol::s4mk2::NAME) {
+        let layout = &*crate::kontrol::s4mk2::LAYOUT;
+        let factory = (layout.default_mappings)();
+        let master = Input::Hid(crate::kontrol::s4mk2::MASTER.into());
+        let file = out
+            .mappings
+            .into_iter()
+            .filter(|m| m.input != master)
+            .collect();
+        out.mappings = crate::kontrol::s4mk2_import::complete(file, &factory);
+    }
+    out
+}
+
+/// The device's rows as the file has them, with nothing of the native
+/// controller's own added.
+pub(crate) fn import_file(device: &Device) -> Import {
     let mut out = Import {
         device: device_entry(device),
         ..Import::default()
@@ -527,7 +625,7 @@ pub fn import(device: &Device) -> Import {
             Some((action, input, gate)) => {
                 let (interaction, invert) = match action {
                     Action::Modifier { .. } => modifier_interaction(m.interaction),
-                    _ => interaction(m.interaction, action),
+                    _ => interaction(m.interaction, m.options.set_to_value, action),
                 };
                 let mut mapping = Mapping::new(input, action, interaction);
                 mapping.gate = gate;
@@ -620,6 +718,122 @@ pub fn separate_modifiers(imports: &mut [Import]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mk2_file_controls_land_on_the_driver_controls() {
+        let layout = &*crate::kontrol::s4mk2::LAYOUT;
+        let known = |n: &str| {
+            layout.buttons.iter().any(|b| b.name == n)
+                || layout.analogs.iter().any(|a| a.name == n)
+                || layout.encoders.iter().any(|e| e.name == n)
+        };
+        let mut file: Vec<String> = [
+            "Center.Browse",
+            "Center.Browse Push",
+            "Center.LoopRec.Record",
+            "Center.Quant",
+            "Center.Quant Button",
+            "Center.Snap",
+            "Center.Snap Button",
+        ]
+        .map(String::from)
+        .to_vec();
+        for side in ["Left", "Right"] {
+            for c in [
+                "Deck Select",
+                "FX.Dry/Wet",
+                "FX.Knob 1",
+                "FX.Knob 2",
+                "FX.Knob 3",
+                "Load",
+                "Loop.In",
+                "Remix Slot. 1",
+                "Remix Slot. 4",
+                "Shift",
+                "Sync",
+            ] {
+                file.push(format!("{side}.{c}"));
+            }
+        }
+        for ch in ["A", "B", "C", "D"] {
+            for c in ["Cue", "Gain", "Gain Push"] {
+                file.push(format!("{ch}.{c}"));
+            }
+        }
+        for name in &file {
+            assert!(known(&mk2_control(name)), "{name} -> {}", mk2_control(name));
+        }
+        assert_eq!(mk2_control("Left.FX.Dry/Wet"), "Left.FX.Knob 1");
+        assert_eq!(mk2_control("Right.FX.Knob 3"), "Right.FX.Knob 4");
+        assert_eq!(mk2_control("Center.Master"), "Mixer.Master Button");
+        assert!(known("Mixer.Master Button"), "read from the device");
+        for name in ["Size", "Play", "Delete"] {
+            assert!(known(&format!("Mixer.LoopRec.{name}")), "{name}");
+        }
+        assert_eq!(mk2_control("Center.LoopRec.Size"), "Mixer.LoopRec.Size");
+    }
+
+    #[test]
+    fn turned_key_reverse_and_mixer_effect_choice_import() {
+        assert_eq!(
+            action(&m("", 403, 4, 1, 0)),
+            Some(Action::KeyAdjust { deck: 1 })
+        );
+        assert_eq!(
+            action(&m("", 874, 2, 2, 0)),
+            Some(Action::Reverse { deck: 2 })
+        );
+        assert_eq!(
+            action(&m("", 349, 3, 0, 3)),
+            Some(Action::MixerFxSelect { slot: 3 })
+        );
+        assert_eq!(action(&m("", 349, 3, 0, 9)), None, "no such effect");
+    }
+
+    #[test]
+    fn a_gain_push_that_sets_a_value_resets_the_gain() {
+        let mut push = m("A.Gain Push", 117, 3, 0, 0.5f32.to_bits().cast_signed());
+        push.options.set_to_value = true;
+        let knob = m("A.Gain", 117, 3, 0, 0);
+        let r = import(&device("Kontrol S4MK2.Default", vec![push, knob]));
+        let rows = |name: &str| -> Vec<(Action, Interaction)> {
+            r.mappings
+                .iter()
+                .filter(|m| m.input == Input::Hid(name.into()))
+                .map(|m| (m.action, m.interaction))
+                .collect()
+        };
+        let gain = Action::Gain { channel: 0 };
+        assert_eq!(rows("Mixer.A.Gain Push"), [(gain, Interaction::Reset)]);
+        assert_eq!(rows("Mixer.A.Gain"), [(gain, Interaction::Direct)]);
+        assert_eq!(interaction(3, false, gain).0, Interaction::Direct);
+    }
+
+    #[test]
+    fn an_mk2_master_knob_is_left_out() {
+        let knob = m("Mixer.Master", 6, 3, 0, 0);
+        let r = import(&device("Kontrol S4MK2.Default", vec![knob]));
+        assert!(
+            !r.mappings
+                .iter()
+                .any(|m| m.input == Input::Hid("Mixer.Master".into())),
+            "the controller's own output level"
+        );
+    }
+
+    #[test]
+    fn an_mk2_file_imports_onto_the_native_driver() {
+        let device = Device {
+            name: "Kontrol S4MK2.Default".into(),
+            ..Device::default()
+        };
+        assert_eq!(native(&device), Some(crate::kontrol::s4mk2::NAME));
+        assert!(device_entry(&device).is_none());
+        assert_eq!(
+            input(&device, "A.Gain"),
+            Some(Input::Hid("Mixer.A.Gain".into()))
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -631,6 +845,15 @@ mod tests {
         assert_eq!(action(&focus), None, "no deck to focus");
         let toggle = m("Ch01.Note.C3", 2588, 0, 0, 0);
         assert_eq!(action(&toggle), Some(Action::FocusToggle));
+    }
+
+    #[test]
+    fn a_function_key_shows_one_favourite() {
+        let mut f3 = m("F3", 3456, 3, 0, 0);
+        f3.value = 2;
+        assert_eq!(action(&f3), Some(Action::BrowserFavorite { slot: 2 }));
+        f3.value = 12;
+        assert_eq!(action(&f3), None, "only twelve favourites");
     }
 
     #[test]
@@ -721,6 +944,45 @@ mod tests {
             value,
             ..TsiMapping::default()
         }
+    }
+
+    #[test]
+    fn key_semitone_steps_follow_the_increase_and_decrease_interactions() {
+        let up = action(&m("Shift+C", 403, 5, 0, 0));
+        let down = action(&m("Shift+Z", 403, 6, 1, 0));
+        assert_eq!(
+            up,
+            Some(Action::KeySemitone {
+                deck: 0,
+                direction: 1.0
+            })
+        );
+        assert_eq!(
+            down,
+            Some(Action::KeySemitone {
+                deck: 1,
+                direction: -1.0
+            })
+        );
+        assert_eq!(action(&m("", 403, 0, 0, 0)), None, "no value, no direction");
+    }
+
+    #[test]
+    fn eq_kills_follow_the_eq_bands() {
+        for (command, band) in [(304, 0), (305, 1), (306, 2)] {
+            assert_eq!(
+                action(&m("Z", command, 1, 1, 0)),
+                Some(Action::EqKill { channel: 1, band })
+            );
+        }
+        assert_eq!(
+            action(&m("", 301, 4, 1, 0)),
+            Some(Action::Eq {
+                channel: 1,
+                band: 0
+            }),
+            "the kills are in the order of the EQ bands"
+        );
     }
 
     #[test]
@@ -846,7 +1108,7 @@ mod tests {
 
     #[test]
     fn conditions_on_controls_import_with_their_channel() {
-        use backspn_formats::tsi::Condition as TsiCondition;
+        use fades_formats::tsi::Condition as TsiCondition;
         let mut pad = m("Ch01.Note.C3", 2328, 0, u32::MAX, 0);
         pad.options.conditions = [
             Some(TsiCondition {
@@ -885,7 +1147,7 @@ mod tests {
 
     #[test]
     fn a_shift_layer_from_modifiers() {
-        use backspn_formats::tsi::{Condition as TsiCondition, MappingOptions};
+        use fades_formats::tsi::{Condition as TsiCondition, MappingOptions};
         let options = |set_to_value, conditions| MappingOptions {
             set_to_value,
             conditions,
@@ -976,7 +1238,7 @@ mod tests {
 
     #[test]
     fn relative_options_import() {
-        use backspn_formats::tsi::{ControlDef, MappingOptions};
+        use fades_formats::tsi::{ControlDef, MappingOptions};
         let options = |controller, invert| MappingOptions {
             controller,
             invert,
@@ -1025,7 +1287,7 @@ mod tests {
         );
         assert!(!enc.on_release && !inc.on_release);
         assert_eq!(
-            interaction(7, Action::Volume { channel: 0 }).0,
+            interaction(7, false, Action::Volume { channel: 0 }).0,
             Interaction::Reset
         );
         assert_eq!(modifier_interaction(7).0, Interaction::Reset);
@@ -1034,7 +1296,7 @@ mod tests {
 
     #[test]
     fn led_outputs_import() {
-        use backspn_formats::tsi::{MappingOptions, Typed};
+        use fades_formats::tsi::{MappingOptions, Typed};
         let out = |control, command, assignment, value, options| TsiMapping {
             output: true,
             options,
@@ -1262,7 +1524,7 @@ mod tests {
     #[test]
     fn s4_mk3_mappings_become_hid_inputs() {
         let d = device(
-            backspn_formats::interop::TSI_S4_MK3,
+            fades_formats::interop::TSI_S4_MK3,
             vec![
                 m("Left.Play", 100, 1, 2, 0),
                 m("Mixer.B.Volume", 102, 3, 1, 0),
@@ -1284,7 +1546,7 @@ mod tests {
             "Generic MIDI",
             vec![m("Ch01.CC.039+Ch01.CC.007", 102, 3, 1, 0)],
         );
-        d.controls = vec![backspn_formats::tsi::ControlDef {
+        d.controls = vec![fades_formats::tsi::ControlDef {
             name: "Ch01.CC.039+Ch01.CC.007".into(),
             max: 1023.0,
             ..Default::default()

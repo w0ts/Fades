@@ -4,13 +4,23 @@ pub const DEFAULT_LEVEL_DB: i32 = -60;
 const STEPS_PER_S: u32 = 150;
 
 pub fn position(samples: &[f32], sample_rate: u32, level_db: i32) -> Option<f64> {
+    first_sound(samples, level_db).map(|hit| cue_at(hit, sample_rate))
+}
+
+/// The first frame of interleaved stereo `samples` at `level_db` or louder.
+pub fn first_sound(samples: &[f32], level_db: i32) -> Option<usize> {
     let threshold = 10f32.powf(level_db as f32 / 20.0);
     let (frames, _) = samples.as_chunks::<2>();
-    let hit = frames
+    frames
         .iter()
-        .position(|[l, r]| l.abs().max(r.abs()) >= threshold)?;
+        .position(|[l, r]| l.abs().max(r.abs()) >= threshold)
+}
+
+/// Where the cue goes for sound starting at frame `hit`: on the step
+/// before it, in seconds.
+pub fn cue_at(hit: usize, sample_rate: u32) -> f64 {
     let step = (sample_rate / STEPS_PER_S).max(1) as usize;
-    Some((hit - hit % step) as f64 / f64::from(sample_rate))
+    (hit - hit % step) as f64 / f64::from(sample_rate)
 }
 
 #[cfg(test)]

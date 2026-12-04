@@ -12,7 +12,7 @@ pub(crate) enum CrashAnswer {
 }
 
 const CRASH_TITLE: &str = "Crash Report";
-const CRASH_TEXT: &str = "Backspn did not close properly last time. Report it on GitHub? \
+const CRASH_TEXT: &str = "Fades did not close properly last time. Report it on GitHub? \
      The issue opens in your browser with the error and the log; nothing is sent until you \
      send it.";
 
@@ -25,14 +25,6 @@ fn crash_ask() -> Ask<CrashAnswer> {
 
 impl App {
     pub(crate) fn offer_crash_report(&mut self, pending: Pending) {
-        let crashed = pending.panic.is_some();
-        self.count(|u| {
-            if crashed {
-                u.crashes += 1;
-            } else {
-                u.unclean_exits += 1;
-            }
-        });
         self.crash = Some(pending);
         self.crash_ask = Some(crash_ask());
     }
@@ -69,7 +61,7 @@ impl App {
         if !update::shows(&release, self.settings.dismissed_version.as_deref()) {
             return;
         }
-        let text = tr("Backspn {v} is available").replace("{v}", release.version());
+        let text = tr("Fades {v} is available").replace("{v}", release.version());
         if ui
             .link(text)
             .on_hover_text(tr("Opens the release's page in your browser"))

@@ -1,10 +1,10 @@
-use backspn_control::midi;
-use backspn_control::profile::{Audio, Profile};
 use eframe::egui;
+use fades_control::midi;
+use fades_control::profile::{Audio, Profile};
 
 use super::Controls;
 
-fn output_for(profile: &Profile, input: &str, outputs: &[String]) -> String {
+pub(super) fn output_for(profile: &Profile, input: &str, outputs: &[String]) -> String {
     if outputs.iter().any(|o| o == input) {
         return input.to_owned();
     }
@@ -15,20 +15,6 @@ fn output_for(profile: &Profile, input: &str, outputs: &[String]) -> String {
         .or(profile.ports.first())
         .cloned()
         .unwrap_or_else(|| input.to_owned())
-}
-
-pub(super) fn input_for(
-    profile: &Profile,
-    inputs: &[String],
-    mapped: impl Fn(&str) -> bool,
-) -> String {
-    profile
-        .ports
-        .iter()
-        .find(|p| inputs.contains(p) && !mapped(p))
-        .or(profile.ports.first())
-        .cloned()
-        .unwrap_or_default()
 }
 
 fn unmapped_known(
@@ -49,8 +35,7 @@ fn unmapped_known(
 pub(super) fn user_dir() -> std::path::PathBuf {
     super::mappings_path()
         .parent()
-        .map(|d| d.join("Profiles"))
-        .unwrap_or_default()
+        .map_or_default(|d| d.join("Profiles"))
 }
 
 impl Controls {
@@ -98,7 +83,7 @@ impl Controls {
             let Some(mut audio) = d.audio() else {
                 continue;
             };
-            if let Some(card) = backspn_control::profile::card_named(&audio.device, cards) {
+            if let Some(card) = fades_control::profile::card_named(&audio.device, cards) {
                 audio.device = card;
                 self.cards_offered.push(d.name());
                 self.audio_offer = Some(audio);
@@ -107,51 +92,15 @@ impl Controls {
         }
     }
 
-    pub fn audio_offer(&self) -> Option<&Audio> {
-        self.audio_offer.as_ref()
-    }
-
     pub fn take_audio_offer(&mut self) -> Option<Audio> {
         self.audio_offer.take()
-    }
-
-    pub fn native_models(&self) -> Vec<(&'static str, bool)> {
-        backspn_control::controller::models()
-            .iter()
-            .map(|m| (m.name, self.native_connected(m.name)))
-            .collect()
-    }
-
-    pub fn midi_models(&self) -> Vec<(String, bool)> {
-        let inputs = midi::input_ports();
-        self.profiles
-            .iter()
-            .map(|p| (p.name(), inputs.iter().any(|i| p.owns(i))))
-            .collect()
-    }
-
-    pub fn has_model(&self, name: &str) -> bool {
-        self.set.devices.iter().any(|d| d.name == name)
-    }
-
-    pub fn use_model(&mut self, name: &str, ctx: &egui::Context) {
-        if self.has_model(name) {
-            return;
-        }
-        let Some(profile) = self.profiles.iter().find(|p| p.name() == name).cloned() else {
-            return;
-        };
-        let input = input_for(&profile, &midi::input_ports(), |port| {
-            self.set.has_port(port)
-        });
-        self.add_profile(&profile, &input, ctx);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use backspn_control::profile;
+    use fades_control::profile;
 
     fn flx4() -> Profile {
         profile::for_port("DDJ-FLX4").unwrap()
@@ -172,6 +121,5 @@ mod tests {
         let p = flx4();
         assert_eq!(output_for(&p, "DDJ-FLX4", &["DDJ-FLX4".into()]), "DDJ-FLX4");
         assert_eq!(output_for(&p, "DDJ-FLX4", &[]), "DDJ-FLX4", "opens later");
-        assert_eq!(input_for(&p, &[], |_| false), "DDJ-FLX4");
     }
 }

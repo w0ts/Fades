@@ -1,4 +1,4 @@
-use backspn_engine::DeckState;
+use fades_engine::DeckState;
 
 pub const DEFAULT_WARNING_S: f64 = 30.0;
 const OVERLAY_TOGGLE_S: f64 = 0.7;

@@ -6,6 +6,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 
-if [[ -n "${BACKSPN_NML:-}" || -n "${BACKSPN_TRANSIENTS:-}" ]]; then
+# The older BACKSPN_ names are read too (crates/formats/src/env.rs).
+if [[ -n "${FADES_NML:-}${BACKSPN_NML:-}${FADES_TRANSIENTS:-}${BACKSPN_TRANSIENTS:-}" ]]; then
     cargo test --workspace --release -- --ignored --nocapture
 fi
