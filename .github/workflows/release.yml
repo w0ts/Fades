@@ -211,6 +211,18 @@ jobs:
         if: runner.os == 'Linux'
         run: packaging/linux/onnxruntime.sh target/runtime
 
+      # The packager saves the AppImage launcher with mode 0764 and copies it
+      # into the AppDir as 0744, which appimagetool now refuses (others could
+      # not run it). Put it in the packager's cache readable by all first: the
+      # packager keeps a launcher it already has.
+      - name: AppImage launcher
+        if: runner.os == 'Linux'
+        run: |
+          dir="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 0755 "$dir/AppRun-x86_64"
+
       - name: Package
         working-directory: crates/app
         shell: bash
@@ -291,9 +303,9 @@ jobs:
             target/packages/*.AppImage*
           if-no-files-found: error
 
-  # The similarity model, built from its published weights and attached to
-  # every release; the app downloads it from the latest one and checks it
-  # against MODEL_SHA256 in crates/separate/src/embed.rs.
+  # The similarity model, built from its published weights to check it still
+  # matches MODEL_SHA256 in crates/separate/src/embed.rs; the app downloads
+  # it from the models release (MODELS_RELEASE).
   similarity-model:
     needs: version
     runs-on: macos-latest
@@ -320,9 +332,9 @@ jobs:
           if-no-files-found: error
 
   # The stem separation model: the network of the published htdemucs
-  # export, cut out and rewritten for graphics processors, attached to every
-  # release; the app downloads it from the latest one and checks it against
-  # MODEL_SHA256 in crates/separate/src/model.rs.
+  # export, cut out and rewritten for graphics processors, checked against
+  # MODEL_SHA256 in crates/separate/src/model.rs; the app downloads it from
+  # the models release (MODELS_RELEASE).
   stem-model:
     needs: version
     runs-on: macos-latest
@@ -349,7 +361,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [version, package, similarity-model, stem-model]
+    # The models live on their own release (MODELS_RELEASE in
+    # crates/app/src/support/mod.rs): publishing does not wait for them.
+    needs: [version, package]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:

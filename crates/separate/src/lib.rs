@@ -139,7 +139,7 @@ fn gpu_provider(model: &Path) -> Option<(&'static str, ExecutionProviderDispatch
     Some(("CoreML", coreml.build().error_on_failure()))
 }
 
-/// DirectML, when the runtime library shipped has it.
+/// `DirectML`, when the runtime library shipped has it.
 #[cfg(windows)]
 fn gpu_provider(_model: &Path) -> Option<(&'static str, ExecutionProviderDispatch)> {
     use ort::ep::ExecutionProvider;
