@@ -112,3 +112,72 @@ fn next_goes_back_to_the_top_of_its_list_when_its_matches_change() {
         "a tempo change keeps the list where it is"
     );
 }
+
+/// The texts of one frame with their angle and the rect they are clipped to.
+fn painted_clipped(h: &mut Harness) -> Vec<(String, egui::Pos2, f32, egui::Rect)> {
+    h.frame();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, h.screen)),
+        ..egui::RawInput::default()
+    };
+    let app = &mut h.app;
+    let mut output = h.ctx.run_ui(input, |ui| app.frame(ui));
+    output.textures_delta.clear();
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        let mut shapes = vec![&clipped.shape];
+        while let Some(shape) = shapes.pop() {
+            match shape {
+                egui::Shape::Text(t) => texts.push((
+                    t.galley.text().to_owned(),
+                    t.pos,
+                    t.angle,
+                    clipped.clip_rect,
+                )),
+                egui::Shape::Vec(inner) => shapes.extend(inner),
+                _ => {}
+            }
+        }
+    }
+    texts
+}
+
+#[test]
+fn the_correlation_map_fits_the_page_across_and_down() {
+    for screen in [egui::vec2(2340.0, 970.0), egui::vec2(1500.0, 900.0)] {
+        let mut h = Harness::new("correlation-fit");
+        h.screen = screen;
+        h.tracks(&["Alpha", "Beta"]);
+        // The browser over the whole window.
+        h.app.settings.micro_decks_with_browser = false;
+        h.app.show_browser_maximized(true);
+        h.app.browser.open_matching();
+        h.app.browser.suggestions.matching.toggle_stats();
+        let texts = painted_clipped(&mut h);
+        // The slanted column labels, one per cell, left to right, 6 points
+        // over the cells.
+        let mut columns: Vec<egui::Pos2> = texts
+            .iter()
+            .filter(|(_, _, angle, _)| *angle != 0.0)
+            .map(|(_, at, _, _)| *at)
+            .collect();
+        columns.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let count = fades_library::matching::stats::numeric_dims().len();
+        assert_eq!(columns.len(), count, "{screen:?}: a label per column");
+        let cell = columns[1].x - columns[0].x;
+        // The page the map is on: where the section's caption is clipped.
+        let (_, _, _, page) = texts
+            .iter()
+            .find(|(text, ..)| text.starts_with("CORRELATION"))
+            .expect("the map's caption");
+        let right = columns[count - 1].x + cell / 2.0;
+        let bottom = columns[0].y + 6.0 + cell * count as f32;
+
+        assert!(right <= page.right(), "{screen:?}: cell {cell} too wide");
+        assert!(
+            bottom <= page.bottom(),
+            "{screen:?}: cell {cell}, the map ends at {bottom}, under the page"
+        );
+        assert!(cell >= 10.0, "{screen:?}: cell {cell} under the minimum");
+    }
+}

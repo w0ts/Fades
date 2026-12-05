@@ -4,6 +4,7 @@
 
 mod cards;
 pub mod cells;
+mod map_fit;
 pub mod settings;
 mod stats_view;
 

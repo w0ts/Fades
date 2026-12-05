@@ -12,19 +12,13 @@ use fades_library::matching::{DIMS, Dim, Kind, Pool};
 
 use super::Matching;
 use super::cards::hsl;
+use super::map_fit::{self, MAP_LEFT, MAP_TOP, MapFit};
 use crate::i18n::tr;
 use crate::theme::{self, Theme};
 use crate::widgets;
 
 /// How long a pick's preview stays on the rows.
 const PREVIEW: Duration = Duration::from_millis(2500);
-/// The correlation map: room for the row labels, the slanted column
-/// labels, and the smallest cell.
-const MAP_LEFT: f32 = 78.0;
-const MAP_TOP: f32 = 64.0;
-const MIN_CELL: f32 = 14.0;
-/// A cell this wide shows its number.
-const NUMBER_CELL: f32 = 26.0;
 /// The rank list's width; the correlation map takes the rest.
 const RANK_WIDTH: f32 = 480.0;
 /// The rank list's rows.
@@ -104,7 +98,12 @@ impl Matching {
         let t = theme::get(ui.ctx());
         egui::ScrollArea::vertical()
             .auto_shrink(false)
-            .show(ui, |ui| self.stats_body(ui, &t));
+            .show_viewport(ui, |ui, viewport| {
+                // The bottom of the page as first shown: the correlation
+                // map fits above it.
+                let floor = ui.max_rect().top() + viewport.height();
+                self.stats_body(ui, &t, floor);
+            });
         if self
             .stats
             .preview
@@ -117,7 +116,7 @@ impl Matching {
         }
     }
 
-    fn stats_body(&mut self, ui: &mut Ui, t: &Theme) {
+    fn stats_body(&mut self, ui: &mut Ui, t: &Theme, floor: f32) {
         let Some(f) = self.stats.figures.take() else {
             return;
         };
@@ -127,7 +126,7 @@ impl Matching {
                 ui.vertical(|ui| self.rank_list(ui, &f, t));
             });
             ui.add_space(16.0);
-            ui.vertical(|ui| self.correlation_part(ui, &f, t));
+            ui.vertical(|ui| self.correlation_part(ui, &f, t, floor));
         });
         ui.add_space(10.0);
         widgets::caption(ui, "DISTRIBUTIONS");
@@ -202,7 +201,7 @@ impl Matching {
         }
     }
 
-    fn correlation_part(&mut self, ui: &mut Ui, f: &Figures, t: &Theme) {
+    fn correlation_part(&mut self, ui: &mut Ui, f: &Figures, t: &Theme, floor: f32) {
         widgets::caption(ui, "CORRELATION  ·  WARM = MOVE TOGETHER, BLUE = OPPOSITE");
         let keys: Vec<&'static str> = f.dims.iter().map(|d| d.key).collect();
         let spread = |k: &str| {
@@ -253,7 +252,22 @@ impl Matching {
                 f.dims[j].name()
             ));
         }
-        heatmap(ui, f, self.settings.related_at, &mut self.stats.scatter, t);
+        let room = vec2(ui.available_width(), floor - ui.cursor().top());
+        let fit = map_fit::fit(room, f.dims.len());
+        let threshold = self.settings.related_at;
+        let map = |ui: &mut Ui| heatmap(ui, f, fit, threshold, t);
+        let clicked = if fit.size(f.dims.len()).x > room.x {
+            // Even the smallest cells are too wide: the map scrolls.
+            egui::ScrollArea::horizontal()
+                .id_salt("correlation map")
+                .show(ui, map)
+                .inner
+        } else {
+            map(ui)
+        };
+        if clicked.is_some() {
+            self.stats.scatter = clicked;
+        }
         ui.label(
             RichText::new(tr(
                 "r runs from −1 to +1: how closely two dimensions rise and fall together across the collection. Near 0 they are independent; near ±1 they measure the same thing, so matching on both counts it twice: keep one. Click a cell to plot the pair. Ringed cells pass the threshold.",
@@ -404,26 +418,11 @@ fn fitted(
     ui.painter().layout_job(job)
 }
 
-fn heatmap(
-    ui: &mut Ui,
-    f: &Figures,
-    threshold: f64,
-    scatter: &mut Option<(usize, usize)>,
-    t: &Theme,
-) {
-    let count = f.dims.len();
-    if count == 0 {
-        return;
-    }
-    let cell = ((ui.available_width() - MAP_LEFT - 4.0) / count as f32).max(MIN_CELL);
-    let side = cell * count as f32;
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(MAP_LEFT + side + 4.0, MAP_TOP + side + 4.0),
-        Sense::hover(),
-    );
-    let painter = ui.painter_at(rect.expand(2.0));
-    let origin = rect.min + vec2(MAP_LEFT, MAP_TOP);
-    let font = egui::FontId::proportional(10.5);
+/// The map's row labels on the left and slanted column labels on top of
+/// the cells starting at `origin`.
+fn map_labels(ui: &Ui, painter: &egui::Painter, f: &Figures, fit: MapFit, origin: egui::Pos2) {
+    let font = egui::FontId::proportional(fit.label);
+    let cell = fit.cell;
     for (i, dim) in f.dims.iter().enumerate() {
         let colour = hsl(dim.hue, 0.55, 0.66, 1.0);
         let row = fitted(ui, dim.name(), &font, MAP_LEFT - 8.0, colour);
@@ -436,7 +435,62 @@ fn heatmap(
                 .with_angle(-std::f32::consts::FRAC_PI_4),
         );
     }
-    let number = egui::FontId::proportional(10.0);
+}
+
+/// One cell of the map: its colour, its number when `number`, and a ring
+/// when it passes `threshold`.
+fn paint_cell(
+    painter: &egui::Painter,
+    at: egui::Rect,
+    r: f64,
+    number: bool,
+    threshold: f64,
+    t: &Theme,
+) {
+    painter.rect_filled(at, 0.0, cell_colour(r as f32));
+    if number {
+        let ink = if r.abs() >= 0.45 {
+            t.text
+        } else {
+            t.text_faint
+        };
+        let text = format!("{r:+.1}").replace("+0.0", "0").replace("-0.0", "0");
+        painter.text(
+            at.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::proportional(10.0),
+            ink,
+        );
+    }
+    if r.abs() >= threshold {
+        let ring = if r >= 0.0 {
+            Color32::from_rgb(0xff, 0xd2, 0x4a)
+        } else {
+            Color32::from_rgb(0x6d, 0xb8, 0xff)
+        };
+        painter.circle_stroke(at.center(), at.width() / 2.0 - 1.0, (2.0, ring));
+    }
+}
+
+/// The correlation map at `fit`'s size; the pair clicked, if any.
+fn heatmap(
+    ui: &mut Ui,
+    f: &Figures,
+    fit: MapFit,
+    threshold: f64,
+    t: &Theme,
+) -> Option<(usize, usize)> {
+    let count = f.dims.len();
+    if count == 0 {
+        return None;
+    }
+    let cell = fit.cell;
+    let (rect, _) = ui.allocate_exact_size(fit.size(count), Sense::hover());
+    let painter = ui.painter_at(rect.expand(2.0));
+    let origin = rect.min + vec2(MAP_LEFT, MAP_TOP);
+    map_labels(ui, &painter, f, fit, origin);
+    let mut clicked = None;
     for row in 0..count {
         for col in 0..count {
             let at = egui::Rect::from_min_size(
@@ -449,34 +503,11 @@ fn heatmap(
                 continue;
             }
             let r = f.matrix[row][col];
-            painter.rect_filled(at, 0.0, cell_colour(r as f32));
-            if cell >= NUMBER_CELL {
-                let ink = if r.abs() >= 0.45 {
-                    t.text
-                } else {
-                    t.text_faint
-                };
-                let text = format!("{r:+.1}").replace("+0.0", "0").replace("-0.0", "0");
-                painter.text(
-                    at.center(),
-                    egui::Align2::CENTER_CENTER,
-                    text,
-                    number.clone(),
-                    ink,
-                );
-            }
-            if r.abs() >= threshold {
-                let ring = if r >= 0.0 {
-                    Color32::from_rgb(0xff, 0xd2, 0x4a)
-                } else {
-                    Color32::from_rgb(0x6d, 0xb8, 0xff)
-                };
-                painter.circle_stroke(at.center(), at.width() / 2.0 - 1.0, (2.0, ring));
-            }
+            paint_cell(&painter, at, r, fit.numbers, threshold, t);
             let id = ui.scope_id().with(("heat", row, col));
             let response = ui.interact(at, id, Sense::click());
             if response.clicked() {
-                *scatter = Some((row, col));
+                clicked = Some((row, col));
             }
             response.on_hover_text(format!(
                 "{} ↔ {}: {r:+.2}",
@@ -485,6 +516,7 @@ fn heatmap(
             ));
         }
     }
+    clicked
 }
 
 fn scatter(ui: &mut Ui, pool: Option<&Pool>, across: &Dim, up: &Dim, t: &Theme) {
