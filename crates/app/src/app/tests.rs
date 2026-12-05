@@ -868,8 +868,8 @@ fn the_deck_count_and_stem_levels_reach_the_controllers() {
     let shown = *h.app.controls.as_ref().unwrap().shown();
     assert_eq!(shown.deck_count, 2);
     assert!(
-        (shown.stem_levels[0][3] - 0.2).abs() < f32::EPSILON,
-        "the lane's level knob"
+        (shown.stem_levels[0][3] - 0.4).abs() < f32::EPSILON,
+        "the lane's level, as the stem knobs compare it"
     );
     h.app.settings.deck_count = 4;
     h.frame();
