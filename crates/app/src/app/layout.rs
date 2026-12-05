@@ -214,10 +214,7 @@ impl App {
 
     fn layout_selector(&mut self, ui: &mut Ui) {
         let active = self.active_layout();
-        let shown = active.map_or_else(
-            || tr("Unsaved layout").to_owned(),
-            |i| self.settings.layouts[i].name.clone(),
-        );
+        let shown = self.layout_name_shown();
         let mut picked = None;
         let mut manage = false;
         select("layout-selector", shown)
@@ -239,7 +236,7 @@ impl App {
             .response
             .on_hover_text(tr("Layout: decks, FX units and what the screen shows"));
         if let Some(i) = picked {
-            self.apply_layout(i);
+            self.switch_layout(i);
         }
         if manage {
             self.prefs.open_layouts();

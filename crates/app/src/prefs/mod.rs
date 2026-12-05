@@ -44,6 +44,7 @@ pub enum Section {
     ExternalSync,
     Transport,
     DecksLayout,
+    Layouts,
     Loading,
     SampleDecks,
     Mixer,
@@ -64,13 +65,14 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::AudioSetup,
         Self::OutputRouting,
         Self::InputRouting,
         Self::ExternalSync,
         Self::Transport,
         Self::DecksLayout,
+        Self::Layouts,
         Self::Loading,
         Self::SampleDecks,
         Self::Mixer,
@@ -106,6 +108,7 @@ impl Section {
             Self::ExternalSync => "External Sync",
             Self::Transport => "Transport",
             Self::DecksLayout => "Decks Layout",
+            Self::Layouts => "Layouts",
             Self::Loading => "Loading",
             Self::SampleDecks => "Sample Decks",
             Self::Mixer => "Mixer",
@@ -230,7 +233,7 @@ impl Prefs {
         if !self.open {
             self.toggle();
         }
-        self.page = Page::Decks;
+        self.page = Page::Layouts;
         self.layouts.scroll_to = true;
     }
 
@@ -458,9 +461,8 @@ impl Prefs {
                 // The decks' count, sizes, types and parts and the global
                 // sections are set from their right-click menus.
                 waveform_settings(ui, s);
-                ui.add_space(14.0);
-                load_layout = self.layouts.ui(ui, s, &self.deck_setup);
             }
+            Section::Layouts => load_layout = self.layouts.ui(ui, s, &self.deck_setup),
             Section::Loading => loading(ui, s),
             Section::SampleDecks => sample_decks(ui, s),
             Section::Mixer => {

@@ -3178,6 +3178,170 @@ fn tab_goes_to_the_next_layout() {
 }
 
 #[test]
+fn the_tab_key_goes_to_the_next_layout_every_time() {
+    use crate::layouts::{DeckSetup, ScreenLayout, add};
+    let mut h = Harness::new("tab-key-layout");
+    let setup = DeckSetup {
+        effects: h.app.fx.effects(),
+        ..DeckSetup::default()
+    };
+    let mut two = ScreenLayout::of(&h.app.settings);
+    two.deck_count = 2;
+    let mut four = two.clone();
+    four.deck_count = 4;
+    add(&mut h.app.settings.layouts, "2", two, setup.clone()).unwrap();
+    add(&mut h.app.settings.layouts, "4", four, setup).unwrap();
+    h.app.settings.deck_count = 2;
+    let set = fades_control::MappingSet {
+        mappings: fades_control::MappingSet::default_keyboard(),
+        ..fades_control::MappingSet::default()
+    };
+    h.app.controls = Some(crate::controls::Controls::detached_with(set));
+    h.frame();
+    // Enough presses for egui's own focus walk to reach the browser's
+    // search field, had it taken them.
+    for (n, name) in ["4", "2"].into_iter().cycle().take(40).enumerate() {
+        h.tap_key(egui::Key::Tab);
+        assert!(
+            !h.ctx.text_edit_focused(),
+            "Tab {n} put a text field in focus"
+        );
+        assert_eq!(h.app.layout_name_shown(), name, "after Tab {n}");
+    }
+}
+
+#[test]
+fn tab_cycles_the_saved_layouts_and_the_picker_names_each() {
+    use crate::layouts::{DeckSetup, ScreenLayout, add};
+    let mut h = Harness::new("tab-layout-names");
+    let setup = DeckSetup {
+        effects: h.app.fx.effects(),
+        ..DeckSetup::default()
+    };
+    let mut two = ScreenLayout::of(&h.app.settings);
+    two.deck_count = 2;
+    let four = ScreenLayout {
+        deck_count: 4,
+        ..two.clone()
+    };
+    add(&mut h.app.settings.layouts, "2", two, setup.clone()).unwrap();
+    add(&mut h.app.settings.layouts, "4", four, setup).unwrap();
+    h.app.settings.show_fx = !h.app.settings.show_fx;
+    h.frame();
+    assert_eq!(h.app.layout_name_shown(), "Unsaved layout");
+    for (n, name) in ["2", "4", "2"].into_iter().enumerate() {
+        h.press(Action::LayoutNext);
+        h.frame();
+        assert_eq!(h.app.layout_name_shown(), name, "after Tab {n}");
+    }
+    h.app.settings.show_fx = !h.app.settings.show_fx;
+    assert_eq!(h.app.layout_name_shown(), "Unsaved layout", "changed since");
+    h.press(Action::LayoutNext);
+    assert_eq!(h.app.layout_name_shown(), "4", "after the one loaded last");
+}
+
+/// A harness with the layouts "2" and "4" saved, the tick box `auto_save`.
+fn two_and_four_layouts(name: &str, auto_save: bool) -> Harness {
+    use crate::layouts::{DeckSetup, ScreenLayout, add};
+    let mut h = Harness::new(name);
+    let setup = DeckSetup {
+        effects: h.app.fx.effects(),
+        ..DeckSetup::default()
+    };
+    let mut two = ScreenLayout::of(&h.app.settings);
+    two.deck_count = 2;
+    let four = ScreenLayout {
+        deck_count: 4,
+        ..two.clone()
+    };
+    add(&mut h.app.settings.layouts, "2", two, setup.clone()).unwrap();
+    add(&mut h.app.settings.layouts, "4", four, setup).unwrap();
+    h.app.settings.auto_save_layouts = auto_save;
+    h.frame();
+    h
+}
+
+#[test]
+fn switching_layouts_saves_the_changes_into_the_one_left_when_ticked() {
+    use crate::deck_view::DeckSize;
+    for auto_save in [true, false] {
+        let mut h = two_and_four_layouts("layout-auto-save", auto_save);
+        h.app.switch_layout(0);
+        h.frame();
+        assert_eq!(h.app.layout_name_shown(), "2");
+        let before = h.app.settings.layouts[0].clone();
+        h.app.settings.deck_sizes = [DeckSize::Micro; fades_engine::DECKS];
+        h.app.restore_deck_layouts();
+        assert_eq!(h.app.layout_name_shown(), "Unsaved layout");
+        h.press(Action::LayoutNext);
+        h.frame();
+        assert_eq!(h.app.layout_name_shown(), "4", "ticked: {auto_save}");
+        let two = &h.app.settings.layouts[0];
+        if auto_save {
+            assert_eq!(
+                two.layout.deck_sizes,
+                [DeckSize::Micro; fades_engine::DECKS]
+            );
+            assert_eq!(two.layout.deck_count, 2);
+        } else {
+            assert_eq!(*two, before, "not ticked: \"2\" as it was");
+        }
+        assert_ne!(
+            h.app.settings.layouts[1].layout.deck_sizes,
+            [DeckSize::Micro; fades_engine::DECKS],
+            "\"4\" untouched"
+        );
+    }
+}
+
+#[test]
+fn an_unsaved_layout_is_saved_nowhere_on_switching() {
+    let mut h = two_and_four_layouts("layout-auto-save-unsaved", true);
+    let before = h.app.settings.layouts.clone();
+    h.app.settings.deck_count = 3;
+    assert_eq!(h.app.layout_name_shown(), "Unsaved layout");
+    h.press(Action::LayoutNext);
+    assert_eq!(h.app.settings.layouts, before);
+    h.app.settings.show_fx = !h.app.settings.show_fx;
+    h.app.switch_layout(0);
+    assert_eq!(
+        h.app.settings.layouts, before,
+        "loading the same layout again goes back to it"
+    );
+}
+
+#[test]
+fn the_waveforms_look_is_global_not_part_of_a_layout() {
+    use crate::waveform::{WaveMode, WavePalette};
+    let mut h = two_and_four_layouts("layout-wave-look", true);
+    h.app.switch_layout(0);
+    h.frame();
+    h.app.settings.wave_palette = WavePalette::Fire;
+    h.app.settings.wave_mode = WaveMode::Stems;
+    h.app.settings.wave_custom = [[1, 2, 3], [4, 5, 6], [7, 8, 9]];
+    h.frame();
+    assert_eq!(h.app.layout_name_shown(), "2", "still \"2\"");
+    h.app.switch_layout(1);
+    h.frame();
+    assert_eq!(h.app.layout_name_shown(), "4");
+    assert_eq!(h.app.settings.wave_palette, WavePalette::Fire);
+    assert_eq!(h.app.settings.wave_mode, WaveMode::Stems);
+    assert_eq!(
+        h.app.settings.wave_custom,
+        [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+    );
+    let saved = serde_json::to_string(&h.app.settings.layouts).unwrap();
+    for key in [
+        "wave_mode",
+        "overview_wave_mode",
+        "wave_palette",
+        "wave_custom",
+    ] {
+        assert!(!saved.contains(key), "{key} saved: {saved}");
+    }
+}
+
+#[test]
 fn space_toggles_the_browser_mode_on_and_off() {
     let set = fades_control::MappingSet {
         mappings: vec![fades_control::Mapping::new(

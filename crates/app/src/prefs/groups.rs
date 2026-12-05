@@ -11,6 +11,7 @@ pub enum Page {
     Features,
     Audio,
     Decks,
+    Layouts,
     Mixer,
     Effects,
     Library,
@@ -21,10 +22,11 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Features,
         Self::Audio,
         Self::Decks,
+        Self::Layouts,
         Self::Mixer,
         Self::Effects,
         Self::Library,
@@ -39,6 +41,7 @@ impl Page {
             Self::Features => "Features",
             Self::Audio => "Audio",
             Self::Decks => "Decks",
+            Self::Layouts => "Layouts",
             Self::Mixer => "Mixer",
             Self::Effects => "Effects",
             Self::Library => "Library",
@@ -59,6 +62,7 @@ impl Page {
                 Section::InputRouting,
             ],
             Self::Decks => &[Section::Transport, Section::Loading, Section::DecksLayout],
+            Self::Layouts => &[Section::Layouts],
             Self::Mixer => &[Section::Mixer, Section::SampleDecks, Section::DrumMachine],
             Self::Effects => &[Section::Effects],
             Self::Library => &[
@@ -142,6 +146,15 @@ mod tests {
         }
         assert_eq!(Page::of(Section::Mixer), Page::Mixer);
         assert_eq!(Page::of(Section::Effects), Page::Effects);
+        assert_eq!(Page::of(Section::Layouts), Page::Layouts);
+    }
+
+    #[test]
+    fn the_layouts_have_their_own_page_after_the_decks() {
+        let pages = Page::shown(None, &Features::default());
+        let decks = pages.iter().position(|&p| p == Page::Decks);
+        assert_eq!(decks.map(|d| pages[d + 1]), Some(Page::Layouts));
+        assert!(!Page::Decks.sections().contains(&Section::Layouts));
     }
 
     #[test]

@@ -79,7 +79,7 @@ impl App {
         );
     }
 
-    fn sync_fx_settings(&mut self) {
+    pub(crate) fn sync_fx_settings(&mut self) {
         self.settings.fx_panel_mode = self.fx.modes();
         self.settings.fx_pattern_kits = self.fx.kit_ids();
         if self.settings.fx_snapshots != self.fx.snapshots {
@@ -165,7 +165,7 @@ impl App {
             restart = changes.restart_audio;
             self.apply_deck_types(changes.deck_types);
             if let Some(i) = changes.load_layout {
-                self.apply_layout(i);
+                self.switch_layout(i);
             }
             match changes.global {
                 Some(crate::prefs::Global::ReportProblem) => Self::report_problem(),

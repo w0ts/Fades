@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use crate::deck_view::{DeckParts, DeckSize};
 use crate::prefs::Settings;
 use crate::status::DeckType;
-use crate::waveform::{WaveMode, WavePalette};
 
+/// What a layout keeps of the screen. The waveform's look is global, not
+/// part of a layout: fields for it in layouts saved by earlier versions are
+/// read past.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools)]
@@ -22,20 +24,6 @@ pub struct ScreenLayout {
     pub fx_modes: [FxMode; FX_UNITS],
     pub fx_routing: [FxRouting; FX_UNITS],
     pub fx_kits: [String; FX_UNITS],
-    pub wave_mode: WaveMode,
-    /// The track overviews' mode; none in layouts saved before they had
-    /// one of their own (see [`overview_mode`]).
-    #[serde(default)]
-    pub overview_wave_mode: Option<WaveMode>,
-    pub wave_palette: WavePalette,
-    pub wave_custom: [[u8; 3]; 3],
-}
-
-/// The overviews' mode a layout sets: its own, or for a layout saved
-/// before they had one, the big view's `wave_mode` as a whole track
-/// showed it.
-pub fn overview_mode(saved: Option<WaveMode>, wave_mode: WaveMode) -> WaveMode {
-    saved.unwrap_or_else(|| wave_mode.without_spectrogram())
 }
 
 impl Default for ScreenLayout {
@@ -59,10 +47,6 @@ impl ScreenLayout {
             fx_modes: s.fx_panel_mode,
             fx_routing: s.fx_routing,
             fx_kits: s.fx_pattern_kits.clone(),
-            wave_mode: s.wave_mode,
-            overview_wave_mode: Some(s.overview_wave_mode),
-            wave_palette: s.wave_palette,
-            wave_custom: s.wave_custom,
         }
     }
 
@@ -79,10 +63,6 @@ impl ScreenLayout {
         s.fx_panel_mode = self.fx_modes;
         s.fx_routing = self.fx_routing;
         s.fx_pattern_kits.clone_from(&self.fx_kits);
-        s.wave_mode = self.wave_mode;
-        s.overview_wave_mode = overview_mode(self.overview_wave_mode, self.wave_mode);
-        s.wave_palette = self.wave_palette;
-        s.wave_custom = self.wave_custom;
     }
 }
 
@@ -201,13 +181,85 @@ pub fn move_by(list: &mut [SavedLayout], index: usize, delta: isize) -> usize {
 
 /// The layout after `active` among `count` saved ones: the first when none
 /// is on screen, the first again after the last; none when nothing is saved.
-pub fn next(active: Option<usize>, count: usize) -> Option<usize> {
+fn next(active: Option<usize>, count: usize) -> Option<usize> {
     (count > 0).then(|| active.map_or(0, |i| (i + 1) % count))
 }
 
 pub fn active(list: &[SavedLayout], screen: &ScreenLayout, setup: &DeckSetup) -> Option<usize> {
     list.iter()
         .position(|l| l.layout == *screen && l.setup == *setup)
+}
+
+/// A saved layout as the screen showed it once loaded, which can differ a
+/// little from what was saved (a layout from an earlier version, a kit an
+/// FX unit keeps).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    pub name: String,
+    pub screen: ScreenLayout,
+    pub setup: DeckSetup,
+}
+
+fn position(list: &[SavedLayout], name: &str) -> Option<usize> {
+    list.iter().position(|l| l.name == name)
+}
+
+/// The saved layout the picker shows: the one on screen, else the one
+/// loaded last while nothing has changed since; none: an unsaved layout.
+pub fn shown(
+    list: &[SavedLayout],
+    screen: &ScreenLayout,
+    setup: &DeckSetup,
+    loaded: Option<&Loaded>,
+) -> Option<usize> {
+    active(list, screen, setup).or_else(|| {
+        loaded
+            .filter(|l| l.screen == *screen && l.setup == *setup)
+            .and_then(|l| position(list, &l.name))
+    })
+}
+
+/// The layout Tab loads, in the picker's order: the one after the layout
+/// shown, else after the one loaded last, else the first; the first again
+/// after the last; none when nothing is saved.
+pub fn next_layout(
+    list: &[SavedLayout],
+    shown: Option<usize>,
+    last: Option<&str>,
+) -> Option<usize> {
+    let current = shown.or_else(|| last.and_then(|name| position(list, name)));
+    next(current, list.len())
+}
+
+/// The saved layout to update with the screen before layout `to` loads:
+/// with auto save on, the one loaded last when the screen has changed
+/// since, unless it is `to` itself (loading it again goes back to it).
+/// None: nothing is saved, as for a screen never loaded from a layout.
+pub fn save_before_switch<'a>(
+    auto_save: bool,
+    loaded: Option<&'a Loaded>,
+    changed: bool,
+    to: &str,
+) -> Option<&'a str> {
+    loaded
+        .map(|l| l.name.as_str())
+        .filter(|&name| auto_save && changed && name != to)
+}
+
+/// Saves `screen` and `setup` into the layout named `name`, as its Update
+/// button does; false when no layout has that name any more.
+pub fn update(
+    list: &mut [SavedLayout],
+    name: &str,
+    screen: ScreenLayout,
+    setup: DeckSetup,
+) -> bool {
+    let Some(i) = position(list, name) else {
+        return false;
+    };
+    list[i].layout = screen;
+    list[i].setup = setup;
+    true
 }
 
 #[cfg(test)]
@@ -247,24 +299,80 @@ mod tests {
     }
 
     #[test]
-    fn layouts_saved_before_the_overviews_had_a_mode_keep_the_one_they_showed() {
-        let old: ScreenLayout =
-            serde_json::from_str(r#"{"wave_mode": "FullSpectrogram"}"#).unwrap();
-        assert_eq!(old.overview_wave_mode, None);
-        let mut s = Settings::default();
-        old.apply_to(&mut s);
-        assert_eq!(s.overview_wave_mode, WaveMode::Spectrum);
-        assert_eq!(overview_mode(None, WaveMode::Mono), WaveMode::Mono);
-        assert_eq!(
-            overview_mode(Some(WaveMode::Spectrogram), WaveMode::Mono),
-            WaveMode::Spectrogram
-        );
-        let own = ScreenLayout {
-            overview_wave_mode: Some(WaveMode::Stems),
-            ..ScreenLayout::default()
+    fn layouts_saved_with_the_waveforms_look_leave_it_alone() {
+        let old: ScreenLayout = serde_json::from_str(
+            r#"{"deck_count": 4, "wave_mode": "FullSpectrogram",
+                "overview_wave_mode": "Stems", "wave_palette": "Fire",
+                "wave_custom": [[1, 2, 3], [4, 5, 6], [7, 8, 9]]}"#,
+        )
+        .unwrap();
+        assert_eq!(old, four_decks());
+        let mut s = Settings {
+            wave_palette: crate::waveform::WavePalette::Ocean,
+            ..Settings::default()
         };
-        own.apply_to(&mut s);
-        assert_eq!(s.overview_wave_mode, WaveMode::Stems);
+        let before = s.clone();
+        old.apply_to(&mut s);
+        assert_eq!(s.deck_count, 4);
+        assert_eq!(
+            (
+                s.wave_mode,
+                s.overview_wave_mode,
+                s.wave_palette,
+                s.wave_custom
+            ),
+            (
+                before.wave_mode,
+                before.overview_wave_mode,
+                before.wave_palette,
+                before.wave_custom
+            ),
+            "the waveform's look is global"
+        );
+    }
+
+    #[test]
+    fn switching_saves_the_layout_left_only_when_asked_and_changed() {
+        let two = Loaded {
+            name: "2".into(),
+            screen: ScreenLayout::default(),
+            setup: DeckSetup::default(),
+        };
+        assert_eq!(save_before_switch(true, Some(&two), true, "4"), Some("2"));
+        assert_eq!(
+            save_before_switch(false, Some(&two), true, "4"),
+            None,
+            "off"
+        );
+        assert_eq!(
+            save_before_switch(true, Some(&two), false, "4"),
+            None,
+            "unchanged"
+        );
+        assert_eq!(
+            save_before_switch(true, None, true, "4"),
+            None,
+            "never loaded from a layout"
+        );
+        assert_eq!(
+            save_before_switch(true, Some(&two), true, "2"),
+            None,
+            "loading it again goes back to it"
+        );
+    }
+
+    #[test]
+    fn updating_goes_by_name() {
+        let mut list = two_and_four();
+        assert!(update(&mut list, "2", four_decks(), DeckSetup::default()));
+        assert_eq!(list[0].layout, four_decks());
+        assert!(!update(
+            &mut list,
+            "gone",
+            ScreenLayout::default(),
+            DeckSetup::default()
+        ));
+        assert_eq!(list[1].layout, four_decks(), "the others stay");
     }
 
     #[test]
@@ -338,6 +446,73 @@ mod tests {
         assert_eq!(move_by(&mut list, 2, 1), 2);
         let names: Vec<&str> = list.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["B", "A", "C"]);
+    }
+
+    fn two_and_four() -> Vec<SavedLayout> {
+        let mut list = Vec::new();
+        add(
+            &mut list,
+            "2",
+            ScreenLayout::default(),
+            DeckSetup::default(),
+        )
+        .unwrap();
+        add(&mut list, "4", four_decks(), DeckSetup::default()).unwrap();
+        list
+    }
+
+    #[test]
+    fn tab_goes_round_the_saved_layouts_in_order() {
+        let list = two_and_four();
+        assert_eq!(next_layout(&[], None, Some("2")), None, "nothing saved");
+        assert_eq!(
+            next_layout(&list, None, None),
+            Some(0),
+            "unsaved: the first"
+        );
+        assert_eq!(next_layout(&list, Some(0), None), Some(1));
+        assert_eq!(next_layout(&list, Some(1), Some("4")), Some(0));
+        assert_eq!(
+            next_layout(&list, None, Some("2")),
+            Some(1),
+            "unsaved: after the one loaded last"
+        );
+        assert_eq!(
+            next_layout(&list, None, Some("deleted")),
+            Some(0),
+            "the one loaded last is gone: the first"
+        );
+    }
+
+    #[test]
+    fn a_loaded_layout_stays_shown_until_the_screen_changes() {
+        let list = two_and_four();
+        let setup = DeckSetup::default();
+        // Loaded, it differs a little: an FX unit kept its kit.
+        let mut as_loaded = four_decks();
+        as_loaded.fx_kits[0] = "kept".into();
+        let loaded = Loaded {
+            name: "4".into(),
+            screen: as_loaded.clone(),
+            setup: setup.clone(),
+        };
+        assert_eq!(shown(&list, &as_loaded, &setup, None), None);
+        assert_eq!(shown(&list, &as_loaded, &setup, Some(&loaded)), Some(1));
+        let changed = ScreenLayout {
+            show_fx: false,
+            ..as_loaded
+        };
+        assert_eq!(shown(&list, &changed, &setup, Some(&loaded)), None);
+        assert_eq!(
+            shown(&list, &ScreenLayout::default(), &setup, Some(&loaded)),
+            Some(0),
+            "a layout on screen wins"
+        );
+        let renamed = Loaded {
+            name: "gone".into(),
+            ..loaded
+        };
+        assert_eq!(shown(&list, &renamed.screen, &setup, Some(&renamed)), None);
     }
 
     #[test]

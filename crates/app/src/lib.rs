@@ -281,6 +281,8 @@ struct App {
     browser_maximized: bool,
     /// The decks' own sizes while the maximized browser shows them as Micro.
     sizes_before_browser: Option<[deck_view::DeckSize; fades_engine::DECKS]>,
+    /// The saved layout loaded last, as it came on screen.
+    loaded_layout: Option<layouts::Loaded>,
     focus: fades_control::focus::Focus,
     browse_mode: app::BrowseMode,
     history: History,
@@ -455,6 +457,7 @@ impl App {
             play_clock: played::PlayClock::default(),
             browser_maximized: false,
             sizes_before_browser: None,
+            loaded_layout: None,
             focus: fades_control::focus::Focus::default(),
             browse_mode: app::BrowseMode::List,
             history: History::default(),

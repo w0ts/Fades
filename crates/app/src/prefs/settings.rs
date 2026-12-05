@@ -302,6 +302,8 @@ pub struct Settings {
     #[serde(default = "first_catalogue")]
     pub fx_catalogue: Vec<EffectKind>,
     pub layouts: Vec<crate::layouts::SavedLayout>,
+    /// Switching layouts first saves the changes into the one left.
+    pub auto_save_layouts: bool,
     pub browser_columns: ColumnLayout,
     /// The cards and rules of "Next".
     pub matching: crate::matching::MatchSettings,
@@ -476,6 +478,7 @@ impl Default for Settings {
             fx_selection: default_fx_selection(),
             fx_catalogue: default_fx_selection(),
             layouts: Vec::new(),
+            auto_save_layouts: false,
             browser_columns: ColumnLayout::default(),
             matching: crate::matching::MatchSettings::default(),
             snap: true,

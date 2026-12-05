@@ -30,19 +30,18 @@ impl LayoutEditor {
             layouts::remove(&mut s.layouts, &name);
             self.renaming = None;
         }
-        let heading = search::heading(ui, "Layouts");
-        if std::mem::take(&mut self.scroll_to) {
-            heading.scroll_to_me(Some(egui::Align::TOP));
-        }
-        ui.label(
+        let about = ui.label(
             RichText::new(tr(
                 "A layout keeps the whole set-up but the tracks and the mixer: the decks with their \
                  type, size and sample set, the FX units with their mode and effects, the \
-                 crossfader, the browser's parts and the waveform's look. Save it as it is now, \
-                 then switch layouts from the selector in the top bar.",
+                 crossfader and the browser's parts. Save it as it is now, then switch layouts \
+                 from the selector in the top bar.",
             ))
             .weak(),
         );
+        if std::mem::take(&mut self.scroll_to) {
+            about.scroll_to_me(Some(egui::Align::TOP));
+        }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             search::title(ui, "Save the screen as:");
@@ -66,6 +65,16 @@ impl LayoutEditor {
         if let Some(e) = self.new_error {
             ui.label(RichText::new(tr(e.message())).color(ui.visuals().error_fg_color));
         }
+        ui.add_space(4.0);
+        search::check(
+            ui,
+            &mut s.auto_save_layouts,
+            "Save changes to the current layout when switching",
+        )
+        .on_hover_text(tr(
+            "Before another layout loads, the one on screen takes the changes made since it was \
+             loaded, as its Update button does. A screen never loaded from a layout is not saved.",
+        ));
         ui.add_space(6.0);
         if s.layouts.is_empty() {
             ui.label(RichText::new(tr("No layout saved yet.")).weak());

@@ -17,11 +17,25 @@ impl App {
         }
     }
 
+    fn screen_layout(&self) -> ScreenLayout {
+        ScreenLayout::of(&self.with_real_deck_sizes(self.settings.clone()))
+    }
+
+    /// The saved layout the picker shows; none: an unsaved layout.
     pub(crate) fn active_layout(&self) -> Option<usize> {
-        crate::layouts::active(
+        crate::layouts::shown(
             &self.settings.layouts,
-            &ScreenLayout::of(&self.with_real_deck_sizes(self.settings.clone())),
+            &self.screen_layout(),
             &self.deck_setup(),
+            self.loaded_layout.as_ref(),
+        )
+    }
+
+    /// The name in the layout picker.
+    pub(crate) fn layout_name_shown(&self) -> String {
+        self.active_layout().map_or_else(
+            || crate::i18n::tr("Unsaved layout").to_owned(),
+            |i| self.settings.layouts[i].name.clone(),
         )
     }
 
@@ -58,12 +72,37 @@ impl App {
         s
     }
 
-    /// The next saved layout (the Layout Next action, Tab).
+    /// The next saved layout in the picker's order (the Layout Next
+    /// action, Tab).
     pub(crate) fn next_layout(&mut self) {
-        let count = self.settings.layouts.len();
-        if let Some(i) = crate::layouts::next(self.active_layout(), count) {
-            self.apply_layout(i);
+        let last = self.loaded_layout.as_ref().map(|l| l.name.as_str());
+        if let Some(i) =
+            crate::layouts::next_layout(&self.settings.layouts, self.active_layout(), last)
+        {
+            self.switch_layout(i);
         }
+    }
+
+    /// Loads saved layout `index` (the picker, Tab, the Load button); with
+    /// the setting, the layout left first takes the screen's changes.
+    pub(crate) fn switch_layout(&mut self, index: usize) {
+        let Some(to) = self.settings.layouts.get(index).map(|l| l.name.clone()) else {
+            return;
+        };
+        let (screen, setup) = (self.screen_layout(), self.deck_setup());
+        let changed = self
+            .loaded_layout
+            .as_ref()
+            .is_some_and(|l| l.screen != screen || l.setup != setup);
+        if let Some(left) = crate::layouts::save_before_switch(
+            self.settings.auto_save_layouts,
+            self.loaded_layout.as_ref(),
+            changed,
+            &to,
+        ) {
+            crate::layouts::update(&mut self.settings.layouts, left, screen, setup);
+        }
+        self.apply_layout(index);
     }
 
     pub(crate) fn apply_layout(&mut self, index: usize) {
@@ -96,5 +135,12 @@ impl App {
             }
         }
         self.settings.status = self.current_status(&state);
+        // The screen as the frames will compare it from now on.
+        self.sync_fx_settings();
+        self.loaded_layout = Some(crate::layouts::Loaded {
+            name: saved.name,
+            screen: self.screen_layout(),
+            setup: self.deck_setup(),
+        });
     }
 }
