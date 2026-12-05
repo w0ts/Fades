@@ -37,7 +37,7 @@ mod stem_row;
 pub(crate) mod strip;
 mod waveforms;
 
-pub use big_view::{BigView, StemPlace, one_big_view, size_picked};
+pub use big_view::{BigView, StemPlace, big_view_deck, one_big_view, position_toggled, split_all};
 pub use pad_panel::{PadLabel, PadModeView};
 use parts::Area;
 pub use parts::{DeckParts, LayoutEdit, by_row, row_lead};
@@ -163,6 +163,8 @@ struct Loaded {
     guest: Option<Box<LoadRequest>>,
 }
 
+/// The deck's size. Where its big view goes is a choice of its own, in the
+/// deck's parts (`DeckParts::position`): a size never moves it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum DeckSize {
     Micro,
@@ -170,6 +172,10 @@ pub enum DeckSize {
     #[default]
     Full,
     Advanced,
+    /// The parallel values joined a size and a position above the decks,
+    /// before the position was a choice of its own. They stay so saved
+    /// settings and layouts still read: `big_view::split` turns them into
+    /// a size and a position.
     ParallelSlim,
     ParallelFull,
     ParallelSlimAdvanced,
@@ -177,12 +183,9 @@ pub enum DeckSize {
 }
 
 impl DeckSize {
-    /// The sizes to pick from. The big waveform above the decks is a
-    /// choice on top of Full or Advanced (`with_wave`), not a size
-    /// of its own; the parallel values stay so saved settings still read.
-    /// Full and Advanced are one size to pick: Full, whose Move/Cue/Grid
-    /// panel the deck's tabs open and close (Advanced is Full with it
-    /// open, and stays so saved settings read).
+    /// The sizes to pick from. Full and Advanced are one size to pick:
+    /// Full, whose Move/Cue/Grid panel the deck's tabs open and close
+    /// (Advanced is Full with it open, and stays so saved settings read).
     pub const ALL: [Self; 3] = [Self::Micro, Self::Essential, Self::Full];
 
     /// The size as the lists show it: Advanced reads as Full.
@@ -204,7 +207,8 @@ impl DeckSize {
         }
     }
 
-    /// The size without the waveform above the decks.
+    /// The size alone, without the position an earlier parallel value
+    /// joined to it.
     pub fn base(self) -> Self {
         match self {
             Self::ParallelSlim | Self::ParallelFull => Self::Full,
@@ -213,26 +217,13 @@ impl DeckSize {
         }
     }
 
-    /// Where the big waveform is: in the deck, or above the decks small or
-    /// big.
-    pub fn wave_above(self) -> WaveAbove {
+    /// The position an earlier parallel value joined to its size (`None`
+    /// for a size alone).
+    pub fn saved_position(self) -> Option<WaveAbove> {
         match self {
-            Self::ParallelSlim | Self::ParallelSlimAdvanced => WaveAbove::Small,
-            Self::ParallelFull | Self::ParallelFullAdvanced => WaveAbove::Big,
-            _ => WaveAbove::Off,
-        }
-    }
-
-    /// The same size with the big waveform there. Micro and Essential have
-    /// no room for it in the deck either: above, they become Full.
-    pub fn with_wave(self, wave: WaveAbove) -> Self {
-        let advanced = self.base() == Self::Advanced;
-        match (wave, advanced) {
-            (WaveAbove::Off, _) => self.base(),
-            (WaveAbove::Small, false) => Self::ParallelSlim,
-            (WaveAbove::Small, true) => Self::ParallelSlimAdvanced,
-            (WaveAbove::Big, false) => Self::ParallelFull,
-            (WaveAbove::Big, true) => Self::ParallelFullAdvanced,
+            Self::ParallelSlim | Self::ParallelSlimAdvanced => Some(WaveAbove::Small),
+            Self::ParallelFull | Self::ParallelFullAdvanced => Some(WaveAbove::Big),
+            _ => None,
         }
     }
 
@@ -257,27 +248,17 @@ impl DeckSize {
         }
     }
 
-    pub fn parallel_wave(self) -> Option<f32> {
-        match self {
-            Self::ParallelSlim | Self::ParallelSlimAdvanced => Some(35.0),
-            Self::ParallelFull | Self::ParallelFullAdvanced => Some(91.0),
-            _ => None,
-        }
-    }
-
     /// Sizes that show the Move/Cue/Grid panel under the deck.
     pub fn advanced(self) -> bool {
-        matches!(
-            self,
-            Self::Advanced | Self::ParallelSlimAdvanced | Self::ParallelFullAdvanced
-        )
+        self.base() == Self::Advanced
     }
 }
 
-/// Where the deck's big view is: in the deck, or in a strip above the
-/// decks, small or big.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where the decks' big view is: in the deck, or in a strip above the
+/// decks, small or big. One choice for the four decks, whatever their size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum WaveAbove {
+    #[default]
     Off,
     Small,
     Big,
@@ -1353,7 +1334,13 @@ impl DeckView {
     }
 
     fn own_kind(&self) -> heights::Kind {
-        heights::Kind::of(self.size, self.sample_deck.is_some())
+        heights::Kind::of(self.size, self.parts.position, self.sample_deck.is_some())
+    }
+
+    /// Where the deck shows its big view: the decks' position, when its
+    /// size has a big view to place (`big_view::position_shown`).
+    fn own_position(&self) -> WaveAbove {
+        big_view::position_shown(self.size, self.parts.position)
     }
 
     /// The deck's shape from its own size alone.
@@ -1365,7 +1352,7 @@ impl DeckView {
                 && (self.loaded.as_ref().is_some_and(|l| l.stems.is_some())
                     || self.stems_coming
                     || (self.stems_always && !self.live)),
-            stem_place: self.parts.stem_place(self.size.wave_above()),
+            stem_place: self.parts.stem_place(self.own_position()),
             pad_modes: self.pad_modes.is_some(),
             panel: self.panel,
             confirm_autogrid: self.confirm_autogrid,
@@ -1654,9 +1641,9 @@ impl DeckView {
     /// to share (`strip::shared`): `Off` when its big view is hidden or it
     /// is a live input.
     pub fn strip_asked(&self) -> WaveAbove {
-        let own = strip::wave_height(self.size.wave_above());
+        let own = strip::wave_height(self.own_position());
         if strip::height(own, self.own_shape().big_above(), self.live).is_some() {
-            self.size.wave_above()
+            self.own_position()
         } else {
             WaveAbove::Off
         }
@@ -1750,8 +1737,10 @@ impl DeckView {
         }
     }
 
-    /// The size and parts the settings keep for this deck.
+    /// The size and parts the settings keep for this deck (an earlier
+    /// parallel size read as its size and position: `big_view::split`).
     pub fn set_layout(&mut self, size: DeckSize, parts: DeckParts) {
+        let (size, parts) = big_view::split(size, parts);
         self.set_size(size);
         self.set_parts(parts);
     }
@@ -1794,10 +1783,14 @@ impl DeckView {
         self.size
     }
 
+    /// The deck's size (an earlier parallel size read as its size and
+    /// position: `big_view::split`).
     pub fn set_size(&mut self, size: DeckSize) {
         if let Some(tab) = self.panel {
             self.parts.panel = tab;
         }
+        let (size, parts) = big_view::split(size, self.parts);
+        self.parts = parts;
         self.size = size;
         self.panel = size.advanced().then_some(self.parts.panel);
     }
@@ -2176,42 +2169,22 @@ mod tests {
     }
 
     #[test]
-    fn the_waveform_above_is_a_switch_on_full_or_advanced() {
+    fn the_position_is_not_a_size() {
         let mut deck = DeckView::new(0);
-        deck.set_size(DeckSize::Full.with_wave(WaveAbove::Big));
-        assert_eq!(deck.size(), DeckSize::ParallelFull);
-        assert_eq!(deck.panel, None);
-        deck.set_size(DeckSize::Advanced.with_wave(WaveAbove::Big));
-        assert_eq!(deck.size(), DeckSize::ParallelFullAdvanced, "still above");
-        assert_eq!(deck.size().base(), DeckSize::Advanced);
-        assert_eq!(deck.panel, Some(PanelTab::Cue));
-        assert_eq!(deck.size().with_wave(WaveAbove::Off), DeckSize::Advanced);
-        assert_eq!(
-            DeckSize::Micro.with_wave(WaveAbove::Big),
-            DeckSize::ParallelFull
-        );
-        assert_eq!(
-            DeckSize::ParallelSlimAdvanced.base(),
+        deck.set_layout(
             DeckSize::Advanced,
-            "older saved sizes still read"
+            DeckParts::default().with_position(WaveAbove::Big),
         );
-        assert!(DeckSize::ALL.iter().all(|s| s.parallel_wave().is_none()));
-    }
-
-    #[test]
-    fn the_waveform_above_comes_small_or_big() {
-        for base in [DeckSize::Full, DeckSize::Advanced] {
-            for wave in WaveAbove::ALL {
-                let size = base.with_wave(wave);
-                assert_eq!(size.wave_above(), wave, "{base:?} {wave:?}");
-                if wave != WaveAbove::Off {
-                    assert_eq!(size.advanced(), base.advanced(), "{base:?} {wave:?}");
-                }
-            }
-        }
-        let small = DeckSize::Advanced.with_wave(WaveAbove::Small);
-        assert_eq!(small, DeckSize::ParallelSlimAdvanced);
-        assert_eq!(small.parallel_wave(), Some(35.0));
+        assert_eq!(deck.size(), DeckSize::Advanced);
+        assert_eq!(deck.panel, Some(PanelTab::Cue));
+        assert_eq!(deck.own_position(), WaveAbove::Big);
+        deck.set_size(DeckSize::Micro);
+        assert_eq!(deck.parts().position, WaveAbove::Big, "kept");
+        assert_eq!(deck.own_position(), WaveAbove::Off, "Micro shows none");
+        // An earlier parallel size reads as its size and position.
+        deck.set_layout(DeckSize::ParallelSlimAdvanced, DeckParts::default());
+        assert_eq!(deck.size(), DeckSize::Advanced);
+        assert_eq!(deck.parts().position, WaveAbove::Small);
     }
 
     #[test]

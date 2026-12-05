@@ -642,6 +642,10 @@ impl App {
                 self.show_browser_maximized(!self.browser_maximized);
             }
             Action::LayoutNext if pressed => self.next_layout(),
+            Action::BigViewPosition if pressed => self.toggle_big_view_position(),
+            Action::FxRowToggle if pressed => {
+                crate::mixer_menu::Entry::FxRow.apply(&mut self.settings);
+            }
             Action::DeckFocus { deck: d } if pressed && d < DECKS => self.focus.select(d),
             Action::FocusToggle if pressed => self.focus.toggle(),
             Action::Snap if pressed => {

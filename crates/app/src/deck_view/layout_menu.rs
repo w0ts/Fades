@@ -155,15 +155,16 @@ impl DeckView {
         match entry {
             Entry::Readout(readout) => self.parts.readouts.shows(readout),
             Entry::BigView(view) => self.parts.big_view == view,
-            // A hidden big view is in none of the places.
+            // A hidden big view is in none of the places. The position is
+            // the decks' choice, lit on every size.
             Entry::Above(wave) => {
-                self.size.wave_above() == wave && self.parts.big_view != BigView::Off
+                self.parts.position == wave && self.parts.big_view != BigView::Off
             }
             // One look of the big view lit: a mode while it shows the
             // waveform, else the lanes (or none, hidden).
             Entry::WaveMode(mode) => self.parts.big_view == BigView::Waveform && looks.big == mode,
             Entry::Overview(mode) => looks.overview == mode,
-            Entry::StemPlace(place) => self.parts.stem_place(self.size.wave_above()) == place,
+            Entry::StemPlace(place) => self.parts.stem_place(self.own_position()) == place,
             Entry::Size(size) => self.size.picked() == size,
             Entry::DeckType(deck_type) => self.deck_type() == deck_type,
             Entry::DeckCount => self.deck_count == 4,
@@ -180,10 +181,10 @@ impl DeckView {
         match entry {
             Entry::Readout(readout) => self.parts = self.parts.with_readout(readout, !on),
             Entry::BigView(view) => self.parts = self.parts.with_big_view(view),
+            // A position never changes the size.
             Entry::Above(wave) => {
                 let view = self.parts.big_view.unhidden(self.show_stems);
-                self.parts = self.parts.with_big_view(view);
-                self.set_size(self.size.with_wave(wave));
+                self.parts = self.parts.with_big_view(view).with_position(wave);
             }
             Entry::WaveMode(mode) => {
                 self.parts = self.parts.with_big_view(BigView::Waveform);
@@ -191,15 +192,8 @@ impl DeckView {
             }
             Entry::Overview(mode) => self.layout(LayoutEdit::OverviewMode(mode)),
             Entry::StemPlace(place) => self.parts = self.parts.with_stem_place(place),
-            Entry::Size(size) => {
-                // Micro and Essential put the waveform back in the deck.
-                let above = if size == DeckSize::Full {
-                    self.size.wave_above()
-                } else {
-                    WaveAbove::Off
-                };
-                self.set_size(self.size.pick(size).with_wave(above));
-            }
+            // A size never moves the big view.
+            Entry::Size(size) => self.set_size(self.size.pick(size)),
             Entry::DeckType(deck_type) if deck_type != self.deck_type() => {
                 self.layout(LayoutEdit::DeckType {
                     deck: self.index,
@@ -209,6 +203,29 @@ impl DeckView {
             Entry::DeckType(_) => {}
             Entry::DeckCount => self.layout(LayoutEdit::DeckCount(if on { 2 } else { 4 })),
         }
+    }
+
+    /// The Big View position action: a click on the position it picks
+    /// (`position_toggled`), in the deck or above the decks in the strip
+    /// last picked.
+    pub(crate) fn toggle_big_view_position(&mut self) {
+        let hidden = self.parts.big_view == BigView::Off;
+        let p = self.parts;
+        let wave = super::position_toggled(p.position, hidden, p.above_size);
+        // A position is a choice: whether it was on changes nothing.
+        self.apply_entry(Entry::Above(wave), false);
+    }
+
+    /// A click on the size `size` in the panel.
+    #[cfg(test)]
+    pub(crate) fn pick_size(&mut self, size: DeckSize) {
+        self.apply_entry(Entry::Size(size), false);
+    }
+
+    /// A click on the position `wave` in the panel.
+    #[cfg(test)]
+    pub(crate) fn pick_position(&mut self, wave: WaveAbove) {
+        self.apply_entry(Entry::Above(wave), false);
     }
 
     fn deck_type(&self) -> DeckType {
@@ -412,14 +429,24 @@ mod tests {
             "hidden is the one position lit"
         );
         deck.apply_entry(Entry::Above(WaveAbove::Big), false);
-        assert_eq!(deck.size.wave_above(), WaveAbove::Big);
+        assert_eq!(deck.parts.position, WaveAbove::Big);
+        assert_eq!(deck.size, DeckSize::Full, "a position is not a size");
         assert_eq!(deck.parts.big_view, BigView::StemLanes, "shown again");
         assert!(deck.entry_on(Entry::Above(WaveAbove::Big), LOOKS));
         assert!(!deck.entry_on(hidden, LOOKS));
         deck.apply_entry(Entry::Size(DeckSize::Full), true);
-        assert_eq!(deck.size.wave_above(), WaveAbove::Big, "Full keeps it");
+        assert_eq!(deck.parts.position, WaveAbove::Big, "Full keeps it");
         deck.apply_entry(Entry::Size(DeckSize::Micro), false);
-        assert_eq!(deck.size, DeckSize::Micro, "back in the deck");
+        assert_eq!(deck.size, DeckSize::Micro);
+        assert_eq!(deck.parts.position, WaveAbove::Big, "Micro keeps it too");
+        assert!(
+            deck.entry_on(Entry::Above(WaveAbove::Big), LOOKS),
+            "still lit"
+        );
+        deck.apply_entry(Entry::Above(WaveAbove::Small), false);
+        assert_eq!(deck.size, DeckSize::Micro, "a position on Micro");
+        deck.apply_entry(Entry::Size(DeckSize::Full), false);
+        assert_eq!(deck.parts.position, WaveAbove::Small);
         assert!(deck.events.is_empty(), "the deck's own parts");
         deck.apply_entry(Entry::DeckType(DeckType::Track), true);
         assert!(deck.events.is_empty(), "already a track deck");

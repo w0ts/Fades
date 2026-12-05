@@ -21,6 +21,12 @@ pub struct DeckParts {
     /// Where the stems' controls go; none in parts saved before they had
     /// a place of their own ([`Self::stem_place`]).
     pub stem_controls: Option<StemPlace>,
+    /// Where the big view is, whatever the deck's size: in the deck, or
+    /// above the decks small or big (`big_view::position_shown`).
+    pub position: WaveAbove,
+    /// The strip above the decks last picked, small or big: where the Big
+    /// View position action takes the big view out of the deck.
+    pub above_size: WaveAbove,
     /// The panel the advanced sizes open under the deck.
     pub panel: PanelTab,
     /// The header's readouts.
@@ -32,6 +38,8 @@ impl Default for DeckParts {
         Self {
             big_view: BigView::default(),
             stem_controls: None,
+            position: WaveAbove::Off,
+            above_size: WaveAbove::Big,
             panel: PanelTab::Cue,
             readouts: Readouts::default(),
         }
@@ -53,12 +61,15 @@ pub fn by_row<T: Copy, const N: usize>(per_deck: [T; N]) -> [T; N] {
 
 /// The parts as saved, by this version or an earlier one (`close_up` and
 /// `stem_lanes` were two switches before `big_view`; `loop_controls`, now
-/// always shown, is read and left).
+/// always shown, is read and left). Parts saved before `position` had it
+/// in the size (`big_view::split` reads it from there).
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct SavedParts {
     big_view: Option<BigView>,
     stem_controls: Option<StemPlace>,
+    position: Option<WaveAbove>,
+    above_size: Option<WaveAbove>,
     close_up: Option<bool>,
     stem_lanes: Option<bool>,
     panel: Option<PanelTab>,
@@ -77,6 +88,11 @@ impl From<SavedParts> for DeckParts {
         Self {
             big_view: saved.big_view.or(earlier).unwrap_or(d.big_view),
             stem_controls: saved.stem_controls.or(d.stem_controls),
+            position: saved.position.unwrap_or(d.position),
+            above_size: saved
+                .above_size
+                .filter(|&w| w != WaveAbove::Off)
+                .unwrap_or(d.above_size),
             panel: saved.panel.unwrap_or(d.panel),
             readouts: saved.readouts.unwrap_or(d.readouts),
         }
@@ -88,6 +104,20 @@ impl DeckParts {
     #[must_use]
     pub fn with_big_view(self, big_view: BigView) -> Self {
         Self { big_view, ..self }
+    }
+
+    /// These parts with the big view at `position`; a strip above the
+    /// decks is also the one the Big View position action brings back.
+    #[must_use]
+    pub fn with_position(self, position: WaveAbove) -> Self {
+        Self {
+            position,
+            above_size: match position {
+                WaveAbove::Off => self.above_size,
+                above => above,
+            },
+            ..self
+        }
     }
 
     /// These parts with the stems' controls in another place.
@@ -119,17 +149,9 @@ impl DeckParts {
 /// The size that shows (or not) the panel under the deck, closest to
 /// `size`: the advanced sizes have it.
 pub fn with_panel(size: DeckSize, on: bool) -> DeckSize {
-    use DeckSize::{
-        Advanced, Essential, Full, Micro, ParallelFull, ParallelFullAdvanced, ParallelSlim,
-        ParallelSlimAdvanced,
-    };
-    match (size, on) {
-        (Micro | Essential | Full, true) => Advanced,
-        (ParallelSlim, true) => ParallelSlimAdvanced,
-        (ParallelFull, true) => ParallelFullAdvanced,
-        (Advanced, false) => Full,
-        (ParallelSlimAdvanced, false) => ParallelSlim,
-        (ParallelFullAdvanced, false) => ParallelFull,
+    match (size.base(), on) {
+        (DeckSize::Micro | DeckSize::Essential | DeckSize::Full, true) => DeckSize::Advanced,
+        (DeckSize::Advanced, false) => DeckSize::Full,
         (size, _) => size,
     }
 }
@@ -421,6 +443,8 @@ mod tests {
             DeckParts {
                 big_view: BigView::Waveform,
                 stem_controls: None,
+                position: WaveAbove::Off,
+                above_size: WaveAbove::Big,
                 panel: PanelTab::Grid,
                 readouts: Readouts::default(),
             }
@@ -477,14 +501,38 @@ mod tests {
             (Advanced, true, Advanced),
             (Advanced, false, Full),
             (Full, false, Full),
-            (ParallelSlim, true, ParallelSlimAdvanced),
-            (ParallelFull, true, ParallelFullAdvanced),
-            (ParallelSlimAdvanced, false, ParallelSlim),
-            (ParallelFullAdvanced, false, ParallelFull),
+            (Micro, false, Micro),
         ] {
             assert_eq!(with_panel(size, on), want, "{size:?} {on}");
             assert_eq!(with_panel(size, on).advanced(), on, "{size:?} {on}");
         }
+    }
+
+    #[test]
+    fn the_position_is_saved_with_the_parts_and_remembers_the_strip() {
+        let read = |json: &str| serde_json::from_str::<DeckParts>(json).unwrap();
+        let old = read("{}");
+        assert_eq!(
+            (old.position, old.above_size),
+            (WaveAbove::Off, WaveAbove::Big)
+        );
+        let small = DeckParts::default().with_position(WaveAbove::Small);
+        assert_eq!(
+            (small.position, small.above_size),
+            (WaveAbove::Small, WaveAbove::Small)
+        );
+        let back = small.with_position(WaveAbove::Off);
+        assert_eq!(
+            back.above_size,
+            WaveAbove::Small,
+            "in the deck keeps the strip"
+        );
+        assert_eq!(read(&serde_json::to_string(&back).unwrap()), back);
+        assert_eq!(
+            read(r#"{"above_size":"Off"}"#).above_size,
+            WaveAbove::Big,
+            "a strip is small or big"
+        );
     }
 
     #[test]

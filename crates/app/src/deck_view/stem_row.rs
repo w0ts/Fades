@@ -628,12 +628,9 @@ mod tests {
 
     #[test]
     fn the_controls_fit_the_strips_above_the_decks() {
-        let big = crate::deck_view::DeckSize::ParallelFull
-            .parallel_wave()
-            .unwrap();
-        let small = crate::deck_view::DeckSize::ParallelSlim
-            .parallel_wave()
-            .unwrap();
+        use crate::deck_view::{WaveAbove, strip::wave_height};
+        let big = wave_height(WaveAbove::Big).unwrap();
+        let small = wave_height(WaveAbove::Small).unwrap();
         // The big strip's lanes: a little taller than the deck's row of
         // controls, a little shorter than the deck's own lanes.
         let lane = lane_in(big);

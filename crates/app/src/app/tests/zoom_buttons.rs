@@ -28,7 +28,7 @@ fn the_zoom_buttons_zoom_in_every_place_of_the_big_view() {
             for place in StemPlace::ALL {
                 let a = &mut h.app.decks[0];
                 let parts = a.parts().with_big_view(view).with_stem_place(place);
-                a.set_layout(DeckSize::Full.with_wave(wave), parts);
+                a.set_layout(DeckSize::Full, parts.with_position(wave));
                 h.frame();
                 h.frame();
                 let texts = frame_with_texts(&mut h);

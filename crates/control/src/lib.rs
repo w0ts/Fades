@@ -387,6 +387,11 @@ pub enum Action {
     /// The next saved layout (after the one on screen, the first again
     /// after the last).
     LayoutNext,
+    /// The decks' shared big view in the deck or big above the decks (from
+    /// small above or hidden: big above).
+    BigViewPosition,
+    /// The FX row (the FX units above the decks) shown or hidden.
+    FxRowToggle,
     LoadSelected {
         deck: usize,
     },
@@ -1036,6 +1041,8 @@ impl Action {
             Self::WaveZoom { zoom_in: true } => "Waveform Zoom In".into(),
             Self::WaveZoom { zoom_in: false } => "Waveform Zoom Out".into(),
             Self::LayoutNext => "Layout Next".into(),
+            Self::BigViewPosition => "Big View: In Deck / Big".into(),
+            Self::FxRowToggle => "Show / Hide FX Units".into(),
             Self::LoadSelected { deck } => format!("Load Selected → {}", d(deck)),
             Self::LoadSelectedAs { deck, mode } => format!("{} → {}", mode.label(), d(deck)),
             Self::LoopRecorder { part } => format!("Loop Recorder {}", part.label()),
@@ -1360,6 +1367,8 @@ impl MappingSet {
             key("Shift+=", Action::WaveZoom { zoom_in: true }),
             key("+", Action::WaveZoom { zoom_in: true }),
             key("Tab", Action::LayoutNext),
+            key("M", Action::BigViewPosition),
+            key(",", Action::FxRowToggle),
         ]
     }
 

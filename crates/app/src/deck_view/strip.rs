@@ -5,7 +5,7 @@
 use eframe::egui::{Pos2, Rect, pos2};
 
 use super::heights::Kind;
-use super::{BigView, DeckSize, WaveAbove};
+use super::{BigView, WaveAbove};
 
 /// The larger of two strips: none, small, big.
 fn larger(a: WaveAbove, b: WaveAbove) -> WaveAbove {
@@ -43,9 +43,13 @@ pub fn kind(own: Kind, given: WaveAbove) -> Kind {
     }
 }
 
-/// The strip's height for `wave`, as in the parallel sizes.
+/// The strip's height for `wave`: none in the deck.
 pub fn wave_height(wave: WaveAbove) -> Option<f32> {
-    DeckSize::Full.with_wave(wave).parallel_wave()
+    match wave {
+        WaveAbove::Off => None,
+        WaveAbove::Small => Some(35.0),
+        WaveAbove::Big => Some(91.0),
+    }
 }
 
 /// The room between the deck's letter and the playhead.
@@ -76,6 +80,7 @@ pub fn letter_end(rect: Rect, playhead_x: f32) -> Pos2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deck_view::DeckSize;
     use WaveAbove::{Big, Off, Small};
 
     #[test]
@@ -106,30 +111,33 @@ mod tests {
     }
 
     #[test]
-    fn a_deck_given_a_strip_looks_as_in_the_parallel_size() {
-        let of = |size| Kind::of(size, false);
-        for (size, wave) in [
-            (DeckSize::Full, Big),
-            (DeckSize::Advanced, Big),
-            (DeckSize::Full, Small),
-            (DeckSize::ParallelSlim, Big),
+    fn a_deck_given_a_strip_looks_as_with_its_own_position_there() {
+        let of = |size, wave| Kind::of(size, wave, false);
+        for (size, own, wave) in [
+            (DeckSize::Full, Off, Big),
+            (DeckSize::Advanced, Off, Big),
+            (DeckSize::Full, Off, Small),
+            (DeckSize::Full, Small, Big),
         ] {
             assert_eq!(
-                kind(of(size), wave),
-                of(size.with_wave(wave)),
-                "{size:?} {wave:?}"
+                kind(of(size, own), wave),
+                of(size, wave),
+                "{size:?} {own:?} {wave:?}"
             );
         }
         // Its own bigger strip stays; nothing given changes nothing.
         assert_eq!(
-            kind(of(DeckSize::ParallelFull), Small),
-            of(DeckSize::ParallelFull)
+            kind(of(DeckSize::Full, Big), Small),
+            of(DeckSize::Full, Big)
         );
-        assert_eq!(kind(of(DeckSize::Advanced), Off), of(DeckSize::Advanced));
+        assert_eq!(
+            kind(of(DeckSize::Advanced, Off), Off),
+            of(DeckSize::Advanced, Off)
+        );
         // Essential keeps its small header; Micro and sample decks have
         // no big view to move.
         assert_eq!(
-            kind(of(DeckSize::Essential), Big),
+            kind(of(DeckSize::Essential, Off), Big),
             Kind::Standard {
                 small: true,
                 wave_above: Big

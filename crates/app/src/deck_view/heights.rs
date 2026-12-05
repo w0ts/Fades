@@ -79,15 +79,18 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn of(size: DeckSize, sample: bool) -> Self {
+    /// The kind of a deck of `size` with the decks' big view at
+    /// `position` (shown only by the sizes with a big view to place:
+    /// `big_view::position_shown`).
+    pub fn of(size: DeckSize, position: WaveAbove, sample: bool) -> Self {
         if sample {
             return Self::Sample;
         }
-        match size {
+        match size.base() {
             DeckSize::Micro => Self::Micro,
             size => Self::Standard {
                 small: size == DeckSize::Essential,
-                wave_above: size.wave_above(),
+                wave_above: super::big_view::position_shown(size, position),
             },
         }
     }
@@ -320,9 +323,22 @@ pub fn body_width(width: f32) -> f32 {
 mod tests {
     use super::*;
 
+    /// Every size with every position it can show (Micro and Essential
+    /// with a position above too: they show it in none).
+    const SHAPES: [(DeckSize, WaveAbove); 8] = [
+        (DeckSize::Micro, WaveAbove::Off),
+        (DeckSize::Essential, WaveAbove::Off),
+        (DeckSize::Full, WaveAbove::Off),
+        (DeckSize::Advanced, WaveAbove::Off),
+        (DeckSize::Full, WaveAbove::Small),
+        (DeckSize::Full, WaveAbove::Big),
+        (DeckSize::Micro, WaveAbove::Big),
+        (DeckSize::Essential, WaveAbove::Big),
+    ];
+
     fn full() -> DeckShape {
         DeckShape {
-            kind: Kind::of(DeckSize::Full, false),
+            kind: Kind::of(DeckSize::Full, WaveAbove::Off, false),
             big_view: BigView::Waveform,
             stems: false,
             stem_place: StemPlace::OnBigView,
@@ -406,18 +422,18 @@ mod tests {
         assert_eq!(no_stems.big_in_deck(), BigView::Waveform);
         assert!(lanes.stretches(), "the lanes take the waveform's place");
         let above = DeckShape {
-            kind: Kind::of(DeckSize::ParallelFull, false),
+            kind: Kind::of(DeckSize::Full, WaveAbove::Big, false),
             ..lanes
         };
         assert_eq!(above.big_in_deck(), BigView::Off);
         assert_eq!(above.big_above(), BigView::StemLanes);
         let small = DeckShape {
-            kind: Kind::of(DeckSize::ParallelSlim, false),
+            kind: Kind::of(DeckSize::Full, WaveAbove::Small, false),
             ..lanes
         };
         assert_eq!(small.big_above(), BigView::Waveform, "no room for lanes");
         assert!(
-            Kind::of(DeckSize::Micro, true) == Kind::Sample,
+            Kind::of(DeckSize::Micro, WaveAbove::Off, true) == Kind::Sample,
             "a sample deck is a sample deck at any size"
         );
     }
@@ -485,11 +501,11 @@ mod tests {
             lanes.stem_column() && !lanes.stem_controls(ONE_ROW),
             "the lanes"
         );
-        let at = |size| DeckShape {
-            kind: Kind::of(size, false),
+        let at = |wave| DeckShape {
+            kind: Kind::of(DeckSize::Full, wave, false),
             ..lanes
         };
-        let big_strip = at(DeckSize::ParallelFull);
+        let big_strip = at(WaveAbove::Big);
         assert!(big_strip.stem_on_strip(ONE_ROW) && big_strip.stem_on_strip(TWO_ROWS));
         assert!(!big_strip.stem_controls(TWO_ROWS) && !big_strip.stem_column());
         let waveform_strip = DeckShape {
@@ -500,7 +516,7 @@ mod tests {
             waveform_strip.stem_on_strip(ONE_ROW),
             "in front of the waveform"
         );
-        let small_strip = at(DeckSize::ParallelSlim);
+        let small_strip = at(WaveAbove::Small);
         assert!(
             small_strip.stem_on_strip(ONE_ROW),
             "a row over the waveform"
@@ -510,11 +526,11 @@ mod tests {
             "two rows do not fit the small strip: the deck keeps them"
         );
         let essential = DeckShape {
-            kind: Kind::of(DeckSize::Essential, false),
+            kind: Kind::of(DeckSize::Essential, WaveAbove::Off, false),
             ..stems
         };
         assert!(essential.stem_column(), "Essential has its waveform");
-        for hidden in [DeckSize::Full, DeckSize::ParallelFull] {
+        for hidden in [WaveAbove::Off, WaveAbove::Big] {
             let off = DeckShape {
                 big_view: BigView::Off,
                 ..at(hidden)
@@ -525,14 +541,10 @@ mod tests {
 
     #[test]
     fn in_the_deck_the_controls_take_a_row_wherever_the_big_view_is() {
-        for size in [
-            DeckSize::Full,
-            DeckSize::ParallelSlim,
-            DeckSize::ParallelFull,
-        ] {
+        for size in WaveAbove::ALL {
             for big_view in [BigView::Waveform, BigView::StemLanes] {
                 let deck = DeckShape {
-                    kind: Kind::of(size, false),
+                    kind: Kind::of(DeckSize::Full, size, false),
                     big_view,
                     stems: true,
                     stem_place: StemPlace::InDeck,
@@ -551,41 +563,30 @@ mod tests {
     #[test]
     fn the_stem_controls_room_in_the_deck_follows_their_place() {
         let with = |size, stem_place, stems| DeckShape {
-            kind: Kind::of(size, false),
+            kind: Kind::of(DeckSize::Full, size, false),
             big_view: BigView::StemLanes,
             stems,
             stem_place,
             ..full()
         };
         let row = GAP + stem_row::controls_height(false);
-        for size in [
-            DeckSize::Full,
-            DeckSize::ParallelFull,
-            DeckSize::ParallelSlim,
-        ] {
+        for size in [WaveAbove::Off, WaveAbove::Big, WaveAbove::Small] {
             let bare = with(size, StemPlace::InDeck, false).chrome(ONE_ROW);
             let in_deck = with(size, StemPlace::InDeck, true).chrome(ONE_ROW);
             assert_eq!(in_deck - bare, row, "{size:?}: the row");
             let on_view = with(size, StemPlace::OnBigView, true).chrome(ONE_ROW);
-            let want = if size == DeckSize::Full { row } else { 0.0 };
+            let want = if size == WaveAbove::Off { row } else { 0.0 };
             assert_eq!(on_view - bare, want, "{size:?}: in the big view");
         }
         // The big view in the deck: the column takes the row's room, so
         // both places make the deck as tall.
-        let full = |place| with(DeckSize::Full, place, true).chrome(TWO_ROWS);
+        let full = |place| with(WaveAbove::Off, place, true).chrome(TWO_ROWS);
         assert_eq!(full(StemPlace::InDeck), full(StemPlace::OnBigView));
     }
 
     #[test]
     fn the_stem_controls_have_one_place_in_every_size_and_view() {
-        let sizes = [
-            DeckSize::Micro,
-            DeckSize::Essential,
-            DeckSize::Full,
-            DeckSize::Advanced,
-            DeckSize::ParallelSlim,
-            DeckSize::ParallelFull,
-        ];
+        let sizes = SHAPES;
         for (size, big_view, stems, stem_place, split) in sizes.into_iter().flat_map(|size| {
             BigView::ALL.into_iter().flat_map(move |big_view| {
                 [false, true].into_iter().flat_map(move |stems| {
@@ -596,7 +597,7 @@ mod tests {
             })
         }) {
             let deck = DeckShape {
-                kind: Kind::of(size, false),
+                kind: Kind::of(size.0, size.1, false),
                 big_view,
                 stems,
                 stem_place,
@@ -622,14 +623,7 @@ mod tests {
         // Adding C and D only makes the stretching view shorter: the parts
         // around it, the stem lanes, the stem controls' row and the pad
         // modes stay.
-        let sizes = [
-            DeckSize::Micro,
-            DeckSize::Essential,
-            DeckSize::Full,
-            DeckSize::Advanced,
-            DeckSize::ParallelSlim,
-            DeckSize::ParallelFull,
-        ];
+        let sizes = SHAPES;
         let panels = [None, Some(PanelTab::Move), Some(PanelTab::Cue)];
         let cases = [false, true]
             .into_iter()
@@ -639,7 +633,7 @@ mod tests {
                 for (stems, panel) in cases.clone() {
                     for (split, pad_modes) in [(Split::default(), false), (split(300.0), true)] {
                         let deck = DeckShape {
-                            kind: Kind::of(size, false),
+                            kind: Kind::of(size.0, size.1, false),
                             big_view,
                             stems,
                             pad_modes,

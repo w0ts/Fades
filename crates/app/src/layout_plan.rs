@@ -199,7 +199,7 @@ fn plan_with(input: &Input, compact: &dyn Fn(usize) -> bool) -> Plan {
 mod tests {
     use super::*;
     use crate::arrangement::arrange;
-    use crate::deck_view::{BigView, DeckSize, PanelTab};
+    use crate::deck_view::{BigView, DeckSize, PanelTab, WaveAbove};
     use crate::mixer_layout::Layout;
 
     const FACTS: Facts = Facts {
@@ -208,8 +208,13 @@ mod tests {
     };
 
     fn shape(size: DeckSize) -> DeckShape {
+        shaped(size, WaveAbove::Off)
+    }
+
+    /// A deck of `size` with the decks' big view at `wave`.
+    fn shaped(size: DeckSize, wave: WaveAbove) -> DeckShape {
         DeckShape {
-            kind: Kind::of(size, false),
+            kind: Kind::of(size, wave, false),
             big_view: BigView::StemLanes,
             stems: false,
             stem_place: crate::deck_view::StemPlace::OnBigView,
@@ -321,11 +326,11 @@ mod tests {
         // their widths and their mixer its form; the row only gets shorter.
         use crate::mixer_layout::Levels;
         let sizes = [
-            DeckSize::Micro,
-            DeckSize::Essential,
-            DeckSize::Full,
-            DeckSize::ParallelSlim,
-            DeckSize::ParallelFull,
+            (DeckSize::Micro, WaveAbove::Off),
+            (DeckSize::Essential, WaveAbove::Off),
+            (DeckSize::Full, WaveAbove::Off),
+            (DeckSize::Full, WaveAbove::Small),
+            (DeckSize::Full, WaveAbove::Big),
         ];
         let panels = [None, Some(PanelTab::Move), Some(PanelTab::Cue)];
         let stem_knobs = Channel {
@@ -343,7 +348,7 @@ mod tests {
                                     stems,
                                     pad_modes,
                                     panel,
-                                    ..shape(size)
+                                    ..shaped(size.0, size.1)
                                 };
                                 let channel = if stems {
                                     stem_knobs
@@ -388,7 +393,7 @@ mod tests {
     #[test]
     fn the_strips_sit_above_one_row_and_between_two() {
         let arrangement = arrange(4, &[false; 4]);
-        let decks = [shape(DeckSize::ParallelFull); 4];
+        let decks = [shaped(DeckSize::Full, WaveAbove::Big); 4];
         let input = |arrangement| Input {
             width: 1500.0,
             arrangement,

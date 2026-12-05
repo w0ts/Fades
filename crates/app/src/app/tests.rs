@@ -9,6 +9,7 @@ use crate::App;
 
 mod auto_box;
 mod automix;
+mod big_view_key;
 mod cd_shape;
 mod centre;
 mod cues;
@@ -16,6 +17,7 @@ mod folders;
 mod fx_menu;
 mod fx_mode;
 mod fx_row;
+mod fx_row_key;
 mod guests;
 mod layout;
 mod live_input;
@@ -1559,10 +1561,15 @@ fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
     assert_eq!(h.app.decks[0].size(), DeckSize::Full);
     // The big view's look and position from D reach all four.
     let shown = parts.with_big_view(BigView::Waveform);
-    h.app.decks[3].set_layout(DeckSize::ParallelFull, shown);
+    let above = shown.with_position(crate::deck_view::WaveAbove::Big);
+    h.app.decks[3].set_layout(DeckSize::Full, above);
     h.frame();
-    for deck in &h.app.decks {
-        assert_eq!((deck.size(), deck.parts()), (DeckSize::ParallelFull, shown));
+    for (d, deck) in h.app.decks.iter().enumerate() {
+        assert_eq!(
+            (deck.size(), deck.parts()),
+            (DeckSize::Full, above),
+            "deck {d}"
+        );
     }
     assert_eq!(
         h.app.decks[2].parallel_strip(),
@@ -1657,15 +1664,17 @@ fn a_hidden_readout_is_saved_for_the_row_and_read_back() {
 
 #[test]
 fn stem_lanes_above_the_decks_fit_in_the_waveform_s_strip() {
-    use crate::deck_view::{BigView, DeckParts, DeckSize};
+    use crate::deck_view::{BigView, DeckParts, DeckSize, WaveAbove};
     let mut h = Harness::new("stems-above");
     let Some(file) = factory_stem_copy(&h.dir) else {
         return;
     };
-    h.app.decks[0].set_layout(
-        DeckSize::ParallelFull,
-        DeckParts::default().with_big_view(BigView::StemLanes),
-    );
+    let above = |wave| {
+        DeckParts::default()
+            .with_big_view(BigView::StemLanes)
+            .with_position(wave)
+    };
+    h.app.decks[0].set_layout(DeckSize::Full, above(WaveAbove::Big));
     let id = h.app.browser.add_files(&[file])[0];
     h.app.load_from_library(0, id);
     h.until_engine("deck A plays stems", |s| s.decks[0].stems);
@@ -1677,15 +1686,14 @@ fn stem_lanes_above_the_decks_fit_in_the_waveform_s_strip() {
         Some(91.0),
         "the lanes take the waveform's strip"
     );
-    h.app.decks[0].set_size(DeckSize::ParallelSlim);
+    h.app.decks[0].set_parts(above(WaveAbove::Small));
     h.frame();
     assert_eq!(
         h.app.decks[0].parallel_strip(),
         Some(35.0),
         "the small strip shows the waveform"
     );
-    h.app.decks[0].set_size(DeckSize::ParallelFull);
-    h.app.decks[0].set_parts(DeckParts::default().with_big_view(BigView::Waveform));
+    h.app.decks[0].set_parts(above(WaveAbove::Big).with_big_view(BigView::Waveform));
     h.frame();
     assert_eq!(h.app.decks[1].parallel_strip(), Some(91.0), "B follows A");
 }
@@ -1722,17 +1730,20 @@ fn the_deck_menu_changes_the_shared_layout_settings() {
 
 #[test]
 fn the_four_decks_share_one_big_view_and_the_overviews_their_mode() {
-    use crate::deck_view::{BigView, DeckEvent, DeckParts, DeckSize, LayoutEdit};
+    use crate::deck_view::{BigView, DeckEvent, DeckParts, DeckSize, LayoutEdit, WaveAbove};
     use crate::waveform::{WaveMode, WaveStyle};
     let mut h = Harness::new("one-big-view");
     h.frame();
     h.app.decks[2].set_layout(
-        DeckSize::ParallelSlim,
-        DeckParts::default().with_big_view(BigView::Off),
+        DeckSize::Full,
+        DeckParts::default()
+            .with_big_view(BigView::Off)
+            .with_position(WaveAbove::Small),
     );
     h.frame();
     for (d, deck) in h.app.decks.iter().enumerate() {
-        assert_eq!(deck.size(), DeckSize::ParallelSlim, "deck {d}");
+        assert_eq!(deck.size(), DeckSize::Full, "deck {d}");
+        assert_eq!(deck.parts().position, WaveAbove::Small, "deck {d}");
         assert_eq!(deck.parts().big_view, BigView::Off, "deck {d}");
     }
     assert!(

@@ -5,9 +5,8 @@
 use eframe::egui::{self, Pos2, Rect};
 use fades_control::{Action, Trigger};
 
-use super::layout::{set_row, themed};
+use super::layout::{set_row_at, themed};
 use super::{Harness, RATE, write_wav};
-use crate::deck_view::DeckSize;
 
 /// Frames of one audio callback, and callbacks per UI frame (about 60 Hz).
 const CALLBACK: usize = 256;
@@ -34,7 +33,7 @@ fn playing_stems(h: &mut Harness) {
     let other = h.tracks(&["other"])[0];
     h.app.load_from_library(1, other);
     h.until_engine("deck B loads", |s| s.decks[1].loaded);
-    set_row(h, 0, DeckSize::ParallelFull, None);
+    set_row_at(h, 0, crate::deck_view::WaveAbove::Big);
     let deck = &mut h.app.decks[0];
     deck.set_parts(
         deck.parts()

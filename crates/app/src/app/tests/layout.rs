@@ -5,7 +5,7 @@
 
 use super::Harness;
 use crate::deck_view::heights::{self, GAP};
-use crate::deck_view::{DeckParts, DeckSize, PanelTab};
+use crate::deck_view::{DeckParts, DeckSize, PanelTab, WaveAbove};
 use crate::mixer_layout::{self, MiniColumn};
 
 /// A harness with the app's fonts and spacing, as on screen.
@@ -34,6 +34,14 @@ pub(super) fn set_row(h: &mut Harness, row: usize, size: DeckSize, panel: Option
             ),
             None => deck.set_layout(size, deck.parts()),
         }
+    }
+}
+
+/// The decks of row `row` at Full, with the decks' big view at `wave`.
+pub(super) fn set_row_at(h: &mut Harness, row: usize, wave: WaveAbove) {
+    set_row(h, row, DeckSize::Full, None);
+    for deck in &mut h.app.decks[2 * row..2 * row + 2] {
+        deck.set_parts(deck.parts().with_position(wave));
     }
 }
 
@@ -381,7 +389,7 @@ fn one_row_with_its_strips_above_sits_right_under_the_fx_row() {
     h.until("both decks loaded", |app| {
         app.decks[0].parallel_strip().is_some() || app.decks[0].track_id().is_some()
     });
-    set_row(&mut h, 0, DeckSize::ParallelFull, None);
+    set_row_at(&mut h, 0, WaveAbove::Big);
     h.until("both strips above", |app| {
         app.decks[..2].iter().all(|d| d.parallel_strip().is_some())
     });
@@ -421,8 +429,8 @@ fn four_strips_above_keep_their_room_and_letters_with_one_track_loaded() {
     h.until("deck A loaded", |app| {
         app.decks[0].track_id().is_some() && !app.decks[0].is_busy()
     });
-    set_row(&mut h, 0, DeckSize::ParallelFull, None);
-    set_row(&mut h, 1, DeckSize::ParallelFull, None);
+    set_row_at(&mut h, 0, WaveAbove::Big);
+    set_row_at(&mut h, 1, WaveAbove::Big);
     h.frame();
     h.frame();
     let texts = frame_with_texts(&mut h);
@@ -461,7 +469,7 @@ fn every_deck_gets_a_strip_when_one_row_puts_the_big_view_above() {
     h.app.settings.deck_count = 4;
     set_row(&mut h, 1, DeckSize::Full, Some(PanelTab::Cue));
     h.frame();
-    set_row(&mut h, 0, DeckSize::ParallelFull, None);
+    set_row_at(&mut h, 0, WaveAbove::Big);
     h.frame();
     h.frame();
     let texts = frame_with_texts(&mut h);
@@ -513,8 +521,9 @@ fn every_deck_gets_a_strip_when_one_row_puts_the_big_view_above() {
     for d in [2, 3] {
         let deck = &h.app.decks[d];
         assert_eq!(deck.wave_drawn, None, "deck {d}: no big waveform inside");
-        assert_eq!(deck.size(), DeckSize::ParallelFullAdvanced, "deck {d}");
-        assert_eq!(h.app.settings.deck_sizes[d], DeckSize::ParallelFullAdvanced);
+        assert_eq!(deck.size(), DeckSize::Advanced, "deck {d}: its size kept");
+        assert_eq!(deck.parts().position, WaveAbove::Big, "deck {d}");
+        assert_eq!(h.app.settings.deck_sizes[d], DeckSize::Advanced);
     }
 }
 
@@ -691,7 +700,7 @@ fn the_stem_controls_go_where_picked_for_the_four_decks_and_come_back() {
     );
     // "In big waveform" with the big view above: on the strip's lanes.
     let on_view = h.app.decks[0].parts().with_stem_place(StemPlace::OnBigView);
-    h.app.decks[0].set_layout(DeckSize::ParallelFull, on_view);
+    h.app.decks[0].set_layout(DeckSize::Full, on_view.with_position(WaveAbove::Big));
     h.frame();
     h.frame();
     check_rows(&h, "controls above");
@@ -712,7 +721,8 @@ fn the_stem_controls_go_where_picked_for_the_four_decks_and_come_back() {
     h.app.restore_deck_layouts();
     for deck in &h.app.decks {
         assert_eq!(deck.parts().stem_controls, Some(StemPlace::OnBigView));
-        assert_eq!(deck.size(), DeckSize::ParallelFull);
+        assert_eq!(deck.size(), DeckSize::Full);
+        assert_eq!(deck.parts().position, WaveAbove::Big);
     }
 }
 
@@ -962,10 +972,10 @@ fn adding_c_and_d_keeps_the_stem_lanes_of_a_and_b() {
 /// strip above the decks.
 fn big_view_room(
     h: &mut Harness,
-    (size, view): (DeckSize, crate::deck_view::BigView),
+    (wave, view): (WaveAbove, crate::deck_view::BigView),
     what: &str,
 ) -> (f32, Vec<f32>, Option<f32>) {
-    set_row(h, 0, size, None);
+    set_row_at(h, 0, wave);
     let deck = &mut h.app.decks[0];
     deck.set_parts(deck.parts().with_big_view(view));
     h.frame();
@@ -976,7 +986,7 @@ fn big_view_room(
         .iter()
         .find_map(|&(d, rect, _)| rect.filter(|_| d == 0))
         .expect("deck A drawn");
-    let parts = if size == DeckSize::Full {
+    let parts = if wave == WaveAbove::Off {
         3
     } else {
         usize::MAX
@@ -1016,13 +1026,13 @@ fn the_waveform_and_the_stem_lanes_take_the_same_room() {
     h.until("the job ends without a model", |app| {
         app.browser.stem_jobs().live_growing(0).is_none()
     });
-    let sizes = [DeckSize::Full, DeckSize::ParallelFull];
+    let sizes = [WaveAbove::Off, WaveAbove::Big];
     let wave = sizes.map(|size| {
         let room = big_view_room(&mut h, (size, BigView::Waveform), "waveform");
         let shape = h.app.decks[0].shape();
         // In front of the waveform in the deck; under a strip, a row (no
         // place picked: where they always went).
-        let placed = if size == DeckSize::Full {
+        let placed = if size == WaveAbove::Off {
             shape.stem_column()
         } else {
             h.app.decks[0].stems_on_own_row()
@@ -1055,7 +1065,7 @@ fn the_waveform_and_the_stem_lanes_take_the_same_room() {
     assert_eq!(wave[1].2, Some(91.0), "the big strip keeps its height");
     big_view_room(
         &mut h,
-        (DeckSize::Full, BigView::Waveform),
+        (WaveAbove::Off, BigView::Waveform),
         "waveform again",
     );
     assert_eq!(

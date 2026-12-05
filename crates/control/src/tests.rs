@@ -87,6 +87,17 @@ fn hold_emits_press_and_release() {
 }
 
 #[test]
+fn comma_shows_and_hides_the_fx_row_on_the_press_only() {
+    let s = set(MappingSet::default_keyboard());
+    assert_eq!(
+        s.map(&key(",", true)),
+        [(Action::FxRowToggle, Trigger::Press)]
+    );
+    assert_eq!(s.map(&key(",", false)), []);
+    assert_eq!(Action::FxRowToggle.label(), "Show / Hide FX Units");
+}
+
+#[test]
 fn a_switch_sets_the_value_of_each_position() {
     let s = set(vec![Mapping {
         positions: vec![(0, 0.5), (1, 1.0), (2, 0.0)],

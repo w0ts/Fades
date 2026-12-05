@@ -31,6 +31,7 @@ fn profile() -> Settings {
         stem_controls: None,
         panel,
         readouts,
+        ..DeckParts::default()
     };
     let features = [
         Feature::SampleDecks,

@@ -5,7 +5,9 @@ use fades_engine::{
     SLOTS, SyncCommand,
 };
 
-use crate::deck_view::{DeckView, ZoomKind, by_row, one_big_view, row_lead, size_picked};
+use crate::deck_view::{
+    DeckView, ZoomKind, big_view_deck, by_row, one_big_view, row_lead, split_all,
+};
 #[cfg(target_os = "macos")]
 use crate::menu;
 use crate::prefs::Settings;
@@ -42,6 +44,16 @@ impl App {
         let s = &mut self.settings;
         s.wave_zoom_s = crate::deck_view::zoom_step(s.wave_zoom_s, factor);
         s.strip_zoom_s = crate::deck_view::zoom_step(s.strip_zoom_s, factor);
+    }
+
+    /// The Big View position action: the shared big view in the deck or
+    /// above the decks (in the strip last picked), as a click on the deck
+    /// whose big view the decks share, carried to the four decks at once.
+    /// The sizes stay.
+    pub(crate) fn toggle_big_view_position(&mut self) {
+        let sizes = self.decks.each_ref().map(DeckView::size);
+        self.decks[big_view_deck(&sizes)].toggle_big_view_position();
+        self.share_deck_layout();
     }
 
     fn sync_browser_settings(&mut self) {
@@ -414,9 +426,12 @@ impl App {
             by_row(self.settings.deck_sizes),
             by_row(self.settings.deck_parts),
         );
-        // One big view for the four decks (deck A's, for settings saved
-        // with one per deck).
-        (self.settings.deck_sizes, self.settings.deck_parts) = one_big_view(rows, 0, false);
+        // The sizes alone and the position in the parts (settings saved
+        // with it in the sizes read the picture they showed), then one big
+        // view for the four decks (deck A's, for settings saved with one
+        // per deck).
+        let (sizes, parts) = split_all(rows);
+        (self.settings.deck_sizes, self.settings.deck_parts) = (sizes, one_big_view(parts, 0));
         for (d, deck) in self.decks.iter_mut().enumerate() {
             deck.set_layout(self.settings.deck_sizes[d], self.settings.deck_parts[d]);
         }
@@ -425,7 +440,7 @@ impl App {
     /// The two decks of a row share one layout, and the four decks one big
     /// view: a deck whose size or parts changed (a click on it) sets them
     /// for its row, and its big view (look and position) for every deck,
-    /// in the settings and on the decks.
+    /// in the settings and on the decks. A size changes no position.
     pub(crate) fn share_deck_layout(&mut self) {
         let stored = (self.settings.deck_sizes, self.settings.deck_parts);
         let layouts: [_; DECKS] =
@@ -440,14 +455,11 @@ impl App {
             }
             rows_done.push(lead);
             let layout = layouts[d];
-            let before = self.settings.deck_sizes[d];
             for deck in [lead, lead + 1] {
                 self.settings.deck_sizes[deck] = layout.0;
                 self.settings.deck_parts[deck] = layout.1;
             }
-            let decks = (self.settings.deck_sizes, self.settings.deck_parts);
-            (self.settings.deck_sizes, self.settings.deck_parts) =
-                one_big_view(decks, d, size_picked(before, layout.0));
+            self.settings.deck_parts = one_big_view(self.settings.deck_parts, d);
         }
         if rows_done.is_empty() {
             return;

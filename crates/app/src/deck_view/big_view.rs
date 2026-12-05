@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::parts::{DeckParts, row_lead};
+use super::parts::DeckParts;
 use super::{DeckSize, WaveAbove};
 
 /// The deck's one big view, next to the small whole-track strip: in the
@@ -100,47 +100,82 @@ fn has_big_view(size: DeckSize) -> bool {
     matches!(size.base(), DeckSize::Full | DeckSize::Advanced)
 }
 
-/// Whether a deck going from `before` to `after` had its size picked
-/// rather than its big view placed: another size, the big view where it
-/// was.
-pub fn size_picked(before: DeckSize, after: DeckSize) -> bool {
-    before.base() != after.base() && before.wave_above() == after.wave_above()
+/// Where a deck of `size` shows its big view when the decks' position is
+/// `position`: there for the sizes that have one to place; Micro and
+/// Essential keep their own look (in the deck), the position staying the
+/// decks' choice for when they grow back.
+pub fn position_shown(size: DeckSize, position: WaveAbove) -> WaveAbove {
+    if has_big_view(size) {
+        position
+    } else {
+        WaveAbove::Off
+    }
 }
 
-/// The decks' sizes and parts with one big view for all of them: deck
-/// `from`'s look (or hidden) and stems' controls' place on every deck, and one position on every
-/// deck that has a big view. The position is `from`'s, or when its size
-/// was just picked (`size_picked`) the other decks' first, so a deck
-/// coming back to Full takes the one they share. Decks without a big view
-/// keep their size. Settings saved with a big view per deck read so too,
-/// from deck A.
-pub fn one_big_view<const N: usize>(
+/// Where the Big View position action puts the big view, now at
+/// `position` (`hidden` when hidden): above the decks goes back in the
+/// deck; in the deck or hidden goes above, in the strip last picked
+/// (`above_size`, small or big).
+pub fn position_toggled(position: WaveAbove, hidden: bool, above_size: WaveAbove) -> WaveAbove {
+    match (position, above_size) {
+        (WaveAbove::Small | WaveAbove::Big, _) if !hidden => WaveAbove::Off,
+        (_, WaveAbove::Off) => WaveAbove::Big,
+        (_, above) => above,
+    }
+}
+
+/// The deck whose big view the decks share: the first that has one
+/// (deck A when none has).
+pub fn big_view_deck(sizes: &[DeckSize]) -> usize {
+    sizes.iter().position(|&s| has_big_view(s)).unwrap_or(0)
+}
+
+/// A deck's size and parts as saved, the size alone and the position in
+/// the parts: an earlier parallel size joined both, and reads as its size
+/// with its position.
+pub fn split(size: DeckSize, parts: DeckParts) -> (DeckSize, DeckParts) {
+    match size.saved_position() {
+        Some(position) => (size.base(), parts.with_position(position)),
+        None => (size, parts),
+    }
+}
+
+/// The decks' sizes and parts as saved ([`split`]), with one position for
+/// all: settings saved with the position in the sizes read the first one
+/// a deck with a big view had (deck A's when none has), the picture they
+/// showed.
+pub fn split_all<const N: usize>(
     (sizes, parts): ([DeckSize; N], [DeckParts; N]),
-    from: usize,
-    size_picked: bool,
 ) -> ([DeckSize; N], [DeckParts; N]) {
-    let others = (0..N).filter(|&d| row_lead(d) != row_lead(from));
-    let order: Vec<usize> = if size_picked {
-        others.chain([from]).collect()
-    } else {
-        std::iter::once(from).chain(others).collect()
-    };
-    let place = order
-        .into_iter()
-        .map(|d| sizes[d])
-        .find(|&size| has_big_view(size))
-        .map(DeckSize::wave_above);
-    let sizes = sizes.map(|size| match place {
-        Some(wave) if has_big_view(size) => size.with_wave(wave),
-        _ => size,
-    });
+    if sizes.iter().all(|s| s.saved_position().is_none()) {
+        return (sizes, parts);
+    }
+    let split: [_; N] = std::array::from_fn(|d| split(sizes[d], parts[d]));
+    let shared = split[big_view_deck(&sizes)].1;
+    (
+        split.map(|(size, _)| size),
+        split.map(|(_, p)| DeckParts {
+            position: shared.position,
+            above_size: shared.above_size,
+            ..p
+        }),
+    )
+}
+
+/// The decks' parts with one big view for all of them: deck `from`'s look
+/// (or hidden), position and stems' controls' place on every deck. The
+/// sizes are not touched: a deck without a big view to place keeps the
+/// position for when it grows back (`position_shown`). Settings saved with
+/// a big view per deck read so too, from deck A.
+pub fn one_big_view<const N: usize>(parts: [DeckParts; N], from: usize) -> [DeckParts; N] {
     let from = parts[from];
-    let parts = parts.map(|p| DeckParts {
+    parts.map(|p| DeckParts {
         big_view: from.big_view,
         stem_controls: from.stem_controls,
+        position: from.position,
+        above_size: from.above_size,
         ..p
-    });
-    (sizes, parts)
+    })
 }
 
 #[cfg(test)]
@@ -165,8 +200,8 @@ mod tests {
         }
     }
 
-    fn layouts(sizes: [DeckSize; 4], views: [BigView; 4]) -> ([DeckSize; 4], [DeckParts; 4]) {
-        (sizes, views.map(|v| DeckParts::default().with_big_view(v)))
+    fn layouts(views: [BigView; 4]) -> [DeckParts; 4] {
+        views.map(|v| DeckParts::default().with_big_view(v))
     }
 
     fn views(parts: [DeckParts; 4]) -> [BigView; 4] {
@@ -176,38 +211,75 @@ mod tests {
     #[test]
     fn the_four_decks_share_one_big_view() {
         use BigView::{Off, StemLanes, Waveform};
+        // Deck C hides it and puts it above: all four.
+        let mut parts = layouts([StemLanes, StemLanes, Off, Waveform]);
+        parts[2] = parts[2].with_position(WaveAbove::Small);
+        let shared = one_big_view(parts, 2);
+        assert_eq!(views(shared), [Off; 4]);
+        assert!(shared.iter().all(|p| p.position == WaveAbove::Small));
+        assert!(shared.iter().all(|p| p.above_size == WaveAbove::Small));
+    }
+
+    #[test]
+    fn a_size_never_moves_the_big_view_and_a_position_never_resizes() {
+        use DeckSize::{Advanced, Essential, Full, Micro};
+        use WaveAbove::{Big, Off, Small};
+        for wave in WaveAbove::ALL {
+            assert_eq!(position_shown(Full, wave), wave);
+            assert_eq!(position_shown(Advanced, wave), wave);
+            assert_eq!(position_shown(Micro, wave), Off, "no big view to place");
+            assert_eq!(position_shown(Essential, wave), Off, "its own look");
+        }
+        // Full, Big, Essential, Full: the position stays Big.
+        let parts = DeckParts::default().with_position(Big);
+        for size in [Full, Essential, Full] {
+            assert_eq!(split(size, parts), (size, parts));
+        }
+        assert_eq!(position_shown(Full, parts.position), Big);
+        assert_eq!(position_shown(Micro, Small), Off);
+    }
+
+    #[test]
+    fn the_parallel_sizes_read_as_a_size_and_a_position() {
         use DeckSize::*;
-        let above = ParallelFull;
-        // Deck C hides it and puts it above: all four, but the Micro row's
-        // size.
-        let (sizes, parts) = one_big_view(
-            layouts(
-                [Full, Full, above, Micro],
-                [StemLanes, StemLanes, Off, Waveform],
-            ),
-            2,
-            false,
+        use WaveAbove::{Big, Off, Small};
+        let parts = DeckParts::default();
+        for (old, size, wave) in [
+            (ParallelSlim, Full, Small),
+            (ParallelFull, Full, Big),
+            (ParallelSlimAdvanced, Advanced, Small),
+            (ParallelFullAdvanced, Advanced, Big),
+            (Full, Full, Off),
+            (Advanced, Advanced, Off),
+            (Micro, Micro, Off),
+            (Essential, Essential, Off),
+        ] {
+            let (read, p) = split(old, parts);
+            assert_eq!((read, p.position), (size, wave), "{old:?}");
+            assert_eq!(read.advanced(), old.advanced(), "{old:?}: the panel");
+        }
+        assert_eq!(split(ParallelSlim, parts).1.above_size, Small, "remembered");
+        assert_eq!(split(Full, parts).1.above_size, Big, "the default strip");
+    }
+
+    #[test]
+    fn settings_with_the_position_in_the_sizes_read_the_picture_they_showed() {
+        use DeckSize::*;
+        use WaveAbove::{Off, Small};
+        let parts = [DeckParts::default(); 4];
+        let (sizes, read) = split_all(([Micro, Micro, ParallelSlim, ParallelSlim], parts));
+        assert_eq!(sizes, [Micro, Micro, Full, Full]);
+        assert!(
+            read.iter().all(|p| p.position == Small),
+            "the first position there is"
         );
-        assert_eq!(sizes, [above, above, above, Micro]);
-        assert_eq!(views(parts), [Off; 4]);
-        // Advanced keeps its panel, above too.
-        let (sizes, _) = one_big_view(
-            layouts(
-                [ParallelSlim, ParallelSlim, Advanced, Advanced],
-                [Waveform; 4],
-            ),
-            0,
-            false,
-        );
-        assert_eq!(
-            sizes,
-            [
-                ParallelSlim,
-                ParallelSlim,
-                ParallelSlimAdvanced,
-                ParallelSlimAdvanced
-            ]
-        );
+        let (sizes, read) = split_all(([Full, Full, ParallelSlim, ParallelSlim], parts));
+        assert_eq!(sizes, [Full; 4]);
+        assert!(read.iter().all(|p| p.position == Off), "deck A's");
+        // Settings saved with the position in the parts stay as they are.
+        let mut new = parts;
+        new[0] = new[0].with_position(Small);
+        assert_eq!(split_all(([Micro; 4], new)), ([Micro; 4], new));
     }
 
     #[test]
@@ -219,15 +291,15 @@ mod tests {
 
     #[test]
     fn the_stem_controls_place_is_shared_too() {
-        let mut decks = layouts([DeckSize::Full; 4], [BigView::StemLanes; 4]);
-        decks.1[2] = decks.1[2].with_stem_place(StemPlace::InDeck);
-        let (_, parts) = one_big_view(decks, 2, false);
+        let mut decks = layouts([BigView::StemLanes; 4]);
+        decks[2] = decks[2].with_stem_place(StemPlace::InDeck);
+        let parts = one_big_view(decks, 2);
         assert!(
             parts
                 .iter()
                 .all(|p| p.stem_controls == Some(StemPlace::InDeck))
         );
-        let (_, parts) = one_big_view(decks, 0, false);
+        let parts = one_big_view(decks, 0);
         assert!(
             parts.iter().all(|p| p.stem_controls.is_none()),
             "A's: none set"
@@ -235,48 +307,27 @@ mod tests {
     }
 
     #[test]
-    fn a_deck_picked_back_to_full_takes_the_shared_position() {
-        use BigView::Waveform;
+    fn the_shared_big_view_is_the_first_deck_s_that_has_one() {
         use DeckSize::*;
-        let picked = layouts([ParallelFull, ParallelFull, Full, Full], [Waveform; 4]);
-        let (sizes, _) = one_big_view(picked, 2, true);
-        assert_eq!(sizes, [ParallelFull; 4], "C and D take A's");
-        let (sizes, _) = one_big_view(picked, 2, false);
-        assert_eq!(sizes, [Full; 4], "a position picked on C goes to all");
-        // Picking Micro leaves the others where they are.
-        let micro = layouts([ParallelFull, ParallelFull, Micro, Micro], [Waveform; 4]);
-        let (sizes, _) = one_big_view(micro, 2, true);
-        assert_eq!(sizes, [ParallelFull, ParallelFull, Micro, Micro]);
-        // No deck has a big view to place: the sizes stay.
-        let none = layouts([Micro, Micro, Essential, Essential], [Waveform; 4]);
-        assert_eq!(one_big_view(none, 0, false).0, none.0);
+        assert_eq!(big_view_deck(&[Micro, Micro, Full, Full]), 2);
+        assert_eq!(big_view_deck(&[ParallelFull; 4]), 0);
+        assert_eq!(big_view_deck(&[Micro, Micro, Essential, Essential]), 0);
     }
 
     #[test]
-    fn a_size_is_picked_when_the_big_view_stays_where_it_was() {
-        use DeckSize::*;
-        assert!(size_picked(Micro, Full), "back to Full");
-        assert!(size_picked(Full, Advanced), "the panel opened");
-        assert!(size_picked(ParallelFull, ParallelFullAdvanced));
-        assert!(!size_picked(Micro, ParallelFull), "placed above from Micro");
-        assert!(!size_picked(Full, ParallelSlim), "placed above");
-        assert!(!size_picked(Full, Full));
-    }
-
-    #[test]
-    fn settings_with_a_big_view_per_deck_read_deck_a_s() {
-        use BigView::{Off, StemLanes, Waveform};
-        use DeckSize::*;
-        let saved = layouts(
-            [Micro, Micro, ParallelSlim, ParallelSlim],
-            [Waveform, Waveform, Off, StemLanes],
-        );
-        let (sizes, parts) = one_big_view(saved, 0, false);
-        assert_eq!(views(parts), [Waveform; 4], "deck A's look");
+    fn the_position_action_goes_in_and_out_and_remembers_the_strip() {
+        use WaveAbove::{Big, Off, Small};
+        for above in [Small, Big] {
+            assert_eq!(position_toggled(Off, false, above), above, "out: {above:?}");
+            assert_eq!(position_toggled(above, false, above), Off, "back in");
+            for wave in WaveAbove::ALL {
+                assert_eq!(position_toggled(wave, true, above), above, "hidden: out");
+            }
+        }
         assert_eq!(
-            sizes,
-            [Micro, Micro, ParallelSlim, ParallelSlim],
-            "the first position there is"
+            position_toggled(Off, false, Off),
+            Big,
+            "a strip is small or big"
         );
     }
 }
