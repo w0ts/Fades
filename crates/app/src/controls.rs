@@ -549,6 +549,12 @@ impl Controls {
                     }
                 }
             });
+            if !mapped.is_empty() {
+                // Nor does it walk the keyboard focus (Tab, the arrows):
+                // that would land on a text field, which then keeps every
+                // key from the mappings.
+                ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            }
             ctx.input_mut(|i| {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
                 // A key a mapping uses acts through the mapping only: the
