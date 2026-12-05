@@ -90,6 +90,17 @@ pub fn visible<T>(entries: &[Entry<T>], query: &str) -> Vec<usize> {
     shown
 }
 
+/// The text typed in `events`.
+fn typed(events: &[egui::Event]) -> String {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            egui::Event::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 const MAX_HEIGHT: f32 = 400.0;
 
 #[allow(clippy::cast_precision_loss)]
@@ -195,6 +206,12 @@ fn list<T: Clone>(
         let mut query = ui
             .data(|d| d.get_temp::<String>(query_id))
             .unwrap_or_default();
+        if opened && !ui.ctx().text_edit_focused() {
+            // The list's first frame is a sizing pass that the field cannot
+            // type in: letters typed with the click that opens it start the
+            // search.
+            query = ui.input(|i| typed(&i.events));
+        }
         let field = ui.add(
             egui::TextEdit::singleline(&mut query)
                 .hint_text(tr("Search"))
@@ -273,6 +290,59 @@ mod tests {
             Entry::Heading("Other".into()),
             Entry::item(3, "Generic MIDI", false),
         ]
+    }
+
+    #[test]
+    fn the_open_search_field_counts_as_typing() {
+        let ctx = egui::Context::default();
+        let entries = list();
+        let button = std::cell::Cell::new(egui::Rect::NOTHING);
+        let run = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let (r, _) = show(ui, "probe", "Pick", 130.0, &entries);
+                button.set(r.rect);
+            });
+            out.textures_delta.clear();
+        };
+        run(vec![]);
+        let at = button.get().center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(vec![egui::Event::PointerMoved(at), click(true)]);
+        run(vec![click(false)]);
+        run(vec![]);
+        run(vec![]);
+        assert!(ctx.text_edit_focused(), "the search field has the keys");
+    }
+
+    #[test]
+    fn only_text_events_count_as_typed() {
+        let key = egui::Event::Key {
+            key: Key::R,
+            physical_key: Some(Key::R),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let events = [
+            key,
+            egui::Event::Text("r".into()),
+            egui::Event::Text("a".into()),
+        ];
+        assert_eq!(typed(&events), "ra");
+        assert_eq!(typed(&[]), "");
     }
 
     #[test]

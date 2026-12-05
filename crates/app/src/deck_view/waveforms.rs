@@ -33,7 +33,46 @@ fn upload(
     slot.clone().expect("just set")
 }
 
+/// How soon a view in a spectrogram mode looks again for the spectrogram
+/// still being worked out.
+const SPECTROGRAM_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
 impl DeckView {
+    /// What the loaded track's spectrogram views draw from, when `mode` is
+    /// a spectrogram mode and the spectrogram is there; until it is, a
+    /// repaint is asked for to show it as soon as it is.
+    fn spectro_sources(
+        &self,
+        ctx: &egui::Context,
+        mode: waveform::WaveMode,
+    ) -> Option<waveform::spectro::Sources<'_>> {
+        let loaded = self.loaded.as_ref().filter(|_| mode.is_spectrogram())?;
+        let Some(spectrogram) = loaded.spectrogram.as_ref().and_then(|j| j.get()) else {
+            ctx.request_repaint_after(SPECTROGRAM_CHECK);
+            return None;
+        };
+        Some(waveform::spectro::Sources {
+            peaks: &loaded.peaks,
+            fine: loaded.audio.as_deref().map(|a| a as &dyn waveform::Fine),
+            spectrogram,
+        })
+    }
+
+    /// The loaded track's spectrogram is worked out.
+    #[cfg(test)]
+    pub fn has_spectrogram(&self) -> bool {
+        self.loaded
+            .as_ref()
+            .and_then(|l| l.spectrogram.as_ref())
+            .is_some_and(|j| j.get().is_some())
+    }
+
+    /// The id that keeps the spectrogram texture of the deck's `view`
+    /// ("deck", "strip" or "track").
+    pub(crate) fn spectro_id(&self, view: &str) -> egui::Id {
+        egui::Id::unique(("spectrogram", self.index, view))
+    }
+
     /// Paints the waveform of `window`: in the stems' colours when the
     /// style asks for them and the track has stems, else as the style says.
     fn paint_wave(
@@ -71,6 +110,16 @@ impl DeckView {
         let Some(loaded) = &self.loaded else {
             return false;
         };
+        if let Some(sources) = self.spectro_sources(painter.ctx(), style.mode) {
+            let id = self.spectro_id("track");
+            let shown = (window, position_s);
+            if waveform::spectro::paint(painter, rect, sources, shown, style, id) {
+                return true;
+            }
+        }
+        // Before its spectrogram is there, a spectrogram mode draws as
+        // Spectrum does.
+        let style = &style.without_spectrogram();
         let peaks = &loaded.peaks;
         match (
             stems.filter(|_| style.mode == waveform::WaveMode::Stems),
@@ -149,27 +198,38 @@ impl DeckView {
             .filter(|_| state.loaded)
             .map(|l| &l.peaks);
         if let Some(peaks) = peaks {
-            if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
-                waveform::loop_region(&painter, rect, window, (start, end), state.loop_active);
-            }
-            if let Some(start) = waveform::pending_loop_in(state.loop_start_s, state.loop_end_s) {
-                waveform::loop_in(&painter, rect, window, start);
-            }
             if let Some(freeze) = state.freeze {
                 for at in freeze.bounds_s {
                     let x = waveform::x_of(rect, window, at);
                     waveform::marker(&painter, rect, x, t.accent.gamma_multiply(0.8), 1.5);
                 }
             }
-            if style.mode == waveform::WaveMode::Spectrum {
-                let image = waveform::density_image(ui, rect, peaks, window, &style);
-                let texture = upload(ui, &mut zoom_texture, "zoom", image);
-                waveform::paint_texture(&painter, rect, &texture);
-                waveform::dim_played(&painter, rect, window, state.position_s);
-            } else {
-                self.paint_wave(&painter, rect, (peaks, window), state.position_s, &style);
+            let drawn = self
+                .spectro_sources(ui.ctx(), style.mode)
+                .is_some_and(|sources| {
+                    let id = self.spectro_id(if parallel { "strip" } else { "deck" });
+                    let shown = (window, state.position_s);
+                    waveform::spectro::paint(&painter, rect, sources, shown, &style, id)
+                });
+            if !drawn {
+                // A spectrogram mode draws as Spectrum until its
+                // spectrogram is there.
+                if style.mode.without_spectrogram() == waveform::WaveMode::Spectrum {
+                    let image = waveform::density_image(ui, rect, peaks, window, &style);
+                    let texture = upload(ui, &mut zoom_texture, "zoom", image);
+                    waveform::paint_texture(&painter, rect, &texture);
+                    waveform::dim_played(&painter, rect, window, state.position_s);
+                } else {
+                    self.paint_wave(&painter, rect, (peaks, window), state.position_s, &style);
+                }
             }
             // Over the waveform, which fills its row and would hide it.
+            if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
+                waveform::loop_region(&painter, rect, window, (start, end), state.loop_active);
+            }
+            if let Some(start) = waveform::pending_loop_in(state.loop_start_s, state.loop_end_s) {
+                waveform::loop_in(&painter, rect, window, start);
+            }
             self.paint_grid(&painter, (rect, window), state);
             Self::cue_marker(&painter, rect, window, state, &t);
             self.automatic_marks(ui, (rect, window), "zoom", out);
@@ -215,7 +275,7 @@ impl DeckView {
             out.push(self.deck(DeckCommand::Seek { seconds }));
         }
         if parallel {
-            self.drag_track(response, rect, window, state.loaded, out);
+            self.drag_track(response, rect, window, state, out);
         }
     }
 
@@ -246,10 +306,12 @@ impl DeckView {
         response: &egui::Response,
         rect: Rect,
         window: (f64, f64),
-        loaded: bool,
+        state: &DeckState,
         out: &mut Vec<Command>,
     ) {
+        let loaded = state.loaded;
         if loaded && response.drag_started() {
+            crate::deck_watch::gesture(self.index, "strip", "starts", state.position_s);
             out.push(self.deck(DeckCommand::ScratchStart));
         }
         if loaded && response.dragged() {
@@ -263,6 +325,7 @@ impl DeckView {
             response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
         if response.drag_stopped() {
+            crate::deck_watch::gesture(self.index, "strip", "ends", state.position_s);
             out.push(self.deck(DeckCommand::ScratchEnd));
         }
     }
@@ -277,7 +340,10 @@ impl DeckView {
     ) {
         let mut overview_texture = self.overview_texture.take();
         let t = theme::get(ui.ctx());
-        let style = waveform::WaveStyle::get(ui.ctx());
+        // The overviews' own mode; until the track's spectrogram is
+        // there, a spectrogram mode draws as Spectrum does.
+        let wanted = waveform::WaveStyle::overview(ui.ctx());
+        let style = wanted.without_spectrogram();
         let mut seek = None;
         let mut save = false;
         let marks = cue_look::marks(self.cues(), &state.hotcues);
@@ -331,14 +397,14 @@ impl DeckView {
             painter.rect_filled(rect, 0.0, t.well);
             if let Some(peaks) = peaks.filter(|_| state.duration_s > 0.0) {
                 let whole = (0.0, state.duration_s);
-                if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
-                    waveform::loop_region(&painter, rect, whole, (start, end), state.loop_active);
-                }
-                if let Some(start) = waveform::pending_loop_in(state.loop_start_s, state.loop_end_s)
-                {
-                    waveform::loop_in(&painter, rect, whole, start);
-                }
-                if style.mode == waveform::WaveMode::Spectrum {
+                let spectrogram =
+                    self.spectro_sources(ui.ctx(), wanted.mode)
+                        .is_some_and(|sources| {
+                            let shown = (whole, state.position_s);
+                            let id = self.spectro_id("overview");
+                            waveform::spectro::paint(&painter, rect, sources, shown, &wanted, id)
+                        });
+                if !spectrogram && style.mode == waveform::WaveMode::Spectrum {
                     let key = OverviewKey {
                         generation: state.generation,
                         width: rect.width().round() as u32,
@@ -359,7 +425,7 @@ impl DeckView {
                     };
                     waveform::paint_texture(&painter, rect, &texture);
                     waveform::dim_played(&painter, rect, whole, state.position_s);
-                } else {
+                } else if !spectrogram {
                     self.paint_wave(&painter, rect, (peaks, whole), state.position_s, &style);
                 }
                 if let Some(since) = self.end_warning_since
@@ -373,6 +439,14 @@ impl DeckView {
                         t.danger.gamma_multiply(0.35),
                     );
                 }
+                // Over the waveform, which would hide it.
+                if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
+                    waveform::loop_region(&painter, rect, whole, (start, end), state.loop_active);
+                }
+                if let Some(start) = waveform::pending_loop_in(state.loop_start_s, state.loop_end_s)
+                {
+                    waveform::loop_in(&painter, rect, whole, start);
+                }
                 Self::cue_marker(&painter, rect, whole, state, &t);
                 self.automatic_marks(ui, (rect, whole), "overview", out);
                 menu = self.cue_marks(ui, (rect, whole), (&marks, false), out);
@@ -384,9 +458,22 @@ impl DeckView {
                     t.danger,
                     1.5,
                 );
+                // A drag seeks where the pointer goes, and only when it
+                // moves: held still, the deck plays on from there instead
+                // of going back to the same place every frame.
+                let moved = response.drag_started()
+                    || (response.dragged() && response.drag_delta().x != 0.0);
+                for (now, what) in [
+                    (response.drag_started(), "starts"),
+                    (response.drag_stopped(), "ends"),
+                ] {
+                    if now {
+                        crate::deck_watch::gesture(self.index, "overview", what, state.position_s);
+                    }
+                }
                 if let Some(pos) = response
                     .interact_pointer_pos()
-                    .filter(|_| response.clicked() || response.dragged())
+                    .filter(|_| response.clicked() || moved)
                 {
                     seek = Some(waveform::time_at(rect, whole, pos));
                 }

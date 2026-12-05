@@ -44,7 +44,7 @@ impl Default for DeckStatus {
             slip: false,
             deck_kind: DeckKind::default(),
             live: false,
-            synced: false,
+            synced: true,
         }
     }
 }
@@ -118,7 +118,9 @@ impl App {
                 Command::Deck(d, DeckCommand::SetKeyAdjust(deck.key_adjust)),
                 Command::Deck(d, DeckCommand::SetTempo(deck.tempo)),
                 Command::Deck(d, DeckCommand::SetSlip(deck.slip)),
-                Command::Sync(SyncCommand::SetSync(d, deck.synced)),
+                // Every deck starts synced, whatever it was when the app
+                // closed.
+                Command::Sync(SyncCommand::SetSync(d, true)),
             ]);
             self.set_deck_kind(d, deck.deck_kind);
             if deck.live {
@@ -174,7 +176,7 @@ impl App {
     pub(crate) fn save_status(&mut self) {
         let state = self.engine_state();
         self.settings.status = self.current_status(&state);
-        if let Err(e) = self.settings.save() {
+        if let Err(e) = self.with_real_deck_sizes(self.settings.clone()).save() {
             crate::toast::error(format!("Cannot save the settings: {e}"));
         }
     }

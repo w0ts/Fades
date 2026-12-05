@@ -223,14 +223,18 @@ jobs:
           curl -fsSL -o "$dir/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
           chmod 0755 "$dir/AppRun-x86_64"
 
+      # The installers are built with the dist profile (link-time
+      # optimisation): the packager's before-packaging-command builds it and
+      # its binaries-dir points at target/dist (crates/app/Cargo.toml);
+      # universal.sh builds the Intel binary with it too.
       - name: Package
         working-directory: crates/app
         shell: bash
-        run: ${{ runner.os == 'macOS' && 'nice -n 19' || '' }} cargo packager --release --formats ${{ matrix.formats }}
+        run: ${{ runner.os == 'macOS' && 'nice -n 19' || '' }} cargo packager --profile dist --formats ${{ matrix.formats }}
 
       - name: Universal app
         if: runner.os == 'macOS'
-        run: nice -n 19 packaging/macos/universal.sh "target/packages/$PRODUCT.app"
+        run: BUILD_PROFILE=dist nice -n 19 packaging/macos/universal.sh "target/packages/$PRODUCT.app"
 
       - name: Signing keychain
         if: runner.os == 'macOS' && env.DEVELOPER_ID == 'true'

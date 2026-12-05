@@ -199,9 +199,10 @@ fn row_buttons(ui: &mut Ui, i: usize, last: usize) -> Option<RowAction> {
 }
 
 fn ask_delete(name: &str) -> Ask<String> {
-    Ask::yes_no(
+    Ask::destructive(
         "Delete layout",
         format!("{} “{name}”?", tr("Delete the layout")),
+        "Delete",
         name.to_owned(),
     )
 }

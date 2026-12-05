@@ -3,6 +3,7 @@ use fades_control::pad_modes::PADS;
 use fades_engine::DeckState;
 
 use crate::i18n::tr;
+use crate::section_cues;
 use crate::theme;
 use crate::toolkit::{self, palette};
 use crate::widgets;
@@ -82,7 +83,8 @@ impl DeckView {
                 let button = toolkit::Button::new(&text)
                     .lit(fill.is_some())
                     .color(fill.unwrap_or(palette().control))
-                    .size(vec2(width, 22.0));
+                    .size(vec2(width, 22.0))
+                    .italic(cue.is_some() && listed.is_some_and(|(_, c)| section_cues::is_auto(c)));
                 let response = ui
                     .add(button)
                     .on_hover_text(tr("What this pad does on the controller in this mode"));

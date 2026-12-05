@@ -456,11 +456,12 @@ fn four_strips_above_keep_their_room_and_letters_with_one_track_loaded() {
 }
 
 #[test]
-fn every_deck_on_display_gets_a_strip_when_one_row_has_them() {
+fn every_deck_gets_a_strip_when_one_row_puts_the_big_view_above() {
     let mut h = themed("layout-strips-for-all");
     h.app.settings.deck_count = 4;
-    set_row(&mut h, 0, DeckSize::ParallelFull, None);
     set_row(&mut h, 1, DeckSize::Full, Some(PanelTab::Cue));
+    h.frame();
+    set_row(&mut h, 0, DeckSize::ParallelFull, None);
     h.frame();
     h.frame();
     let texts = frame_with_texts(&mut h);
@@ -507,30 +508,14 @@ fn every_deck_on_display_gets_a_strip_when_one_row_has_them() {
     );
     assert!(strips[0].top() < strips[1].top() && strips[1].top() < strips[2].top());
     assert!(strips[2].top() < strips[3].top());
+    // The four decks share one big view: C and D take the position, their
+    // panel kept.
     for d in [2, 3] {
         let deck = &h.app.decks[d];
         assert_eq!(deck.wave_drawn, None, "deck {d}: no big waveform inside");
-        assert_eq!(deck.size(), DeckSize::Advanced, "deck {d}: its size kept");
-        assert_eq!(h.app.settings.deck_sizes[d], DeckSize::Advanced);
+        assert_eq!(deck.size(), DeckSize::ParallelFullAdvanced, "deck {d}");
+        assert_eq!(h.app.settings.deck_sizes[d], DeckSize::ParallelFullAdvanced);
     }
-    // C looks exactly as if set to the parallel size: same card, same parts.
-    let given = h.app.decks[2].card_rect().expect("C drawn");
-    let given_tops = last_tops(&h, 2, usize::MAX);
-    set_row(&mut h, 1, DeckSize::ParallelFullAdvanced, None);
-    h.frame();
-    h.frame();
-    let own = h.app.decks[2].card_rect().expect("C drawn");
-    assert!(
-        (own.height() - given.height()).abs() < NEAR,
-        "{own:?} {given:?}"
-    );
-    let shift = |tops: &[f32], card: eframe::egui::Rect| {
-        tops.iter().map(|t| t - card.top()).collect::<Vec<_>>()
-    };
-    assert_eq!(
-        shift(&given_tops, given),
-        shift(&last_tops(&h, 2, usize::MAX), own)
-    );
 }
 
 #[test]
@@ -664,6 +649,74 @@ fn live_c_and_d_join_the_first_row_and_their_row_goes() {
 }
 
 #[test]
+fn the_stem_controls_go_where_picked_for_the_four_decks_and_come_back() {
+    use crate::deck_view::{BigView, StemPlace};
+    let mut h = themed("layout-stem-place");
+    let ids = h.tracks(&["a", "b"]);
+    h.app.load_from_library(0, ids[0]);
+    h.app.load_from_library(1, ids[1]);
+    h.until("both decks loaded", |app| {
+        app.decks[..2].iter().all(|d| d.track_id().is_some())
+    });
+    let lanes = h.app.decks[0].parts().with_big_view(BigView::StemLanes);
+    h.app.decks[0].set_layout(DeckSize::Full, lanes);
+    for deck in &mut h.app.decks[..2] {
+        deck.give_stems();
+    }
+    h.frame();
+    h.frame();
+    assert!(
+        h.app.decks[0].shape().stem_column(),
+        "no place picked: as before"
+    );
+    // "In deck": a row under the lanes, on the four decks.
+    let in_deck = h.app.decks[0].parts().with_stem_place(StemPlace::InDeck);
+    h.app.decks[0].set_parts(in_deck);
+    h.frame();
+    h.frame();
+    check_rows(&h, "controls in the deck");
+    assert!(
+        h.app
+            .settings
+            .deck_parts
+            .iter()
+            .all(|p| p.stem_controls == Some(StemPlace::InDeck))
+    );
+    let a = &h.app.decks[0];
+    assert!(a.stems_on_own_row() && !a.shape().stem_column(), "a row");
+    assert_eq!(
+        a.shape().big_in_deck(),
+        BigView::StemLanes,
+        "the lanes stay"
+    );
+    // "In big waveform" with the big view above: on the strip's lanes.
+    let on_view = h.app.decks[0].parts().with_stem_place(StemPlace::OnBigView);
+    h.app.decks[0].set_layout(DeckSize::ParallelFull, on_view);
+    h.frame();
+    h.frame();
+    check_rows(&h, "controls above");
+    for d in [0, 1] {
+        let deck = &h.app.decks[d];
+        assert!(
+            deck.stems_on_strip() && !deck.stems_on_own_row(),
+            "deck {d}"
+        );
+        assert!(deck.strip_rect().is_some(), "deck {d}: its strip drawn");
+    }
+    // Saved, and read back after a restart.
+    let text = serde_json::to_string(&h.app.settings).unwrap();
+    let (saved, rejected) = crate::prefs::Settings::from_json(&text);
+    assert_eq!(rejected, Vec::<String>::new());
+    h.app.settings = saved;
+    h.app.decks = std::array::from_fn(crate::deck_view::DeckView::new);
+    h.app.restore_deck_layouts();
+    for deck in &h.app.decks {
+        assert_eq!(deck.parts().stem_controls, Some(StemPlace::OnBigView));
+        assert_eq!(deck.size(), DeckSize::ParallelFull);
+    }
+}
+
+#[test]
 fn a_track_with_stems_on_the_waveform_shows_its_stem_controls_in_front_of_it() {
     let mut h = themed("layout-stem-controls");
     let ids = h.tracks(&["a", "b"]);
@@ -685,7 +738,7 @@ fn a_track_with_stems_on_the_waveform_shows_its_stem_controls_in_front_of_it() {
     for deck in 0..2 {
         let shape = h.app.decks[deck].shape();
         assert!(
-            shape.stem_column() && !shape.stem_controls(),
+            shape.stem_column() && !h.app.decks[deck].stems_on_own_row(),
             "deck {deck} has its stem controls in front of the waveform"
         );
     }
@@ -893,7 +946,7 @@ fn adding_c_and_d_keeps_the_stem_lanes_of_a_and_b() {
                 crate::deck_view::BigView::StemLanes,
                 "{what}: deck {deck} shows its lanes"
             );
-            assert!(!view.shape().stem_controls(), "{what}: no row under them");
+            assert!(!view.stems_on_own_row(), "{what}: no row under them");
         }
         parts.push(h.app.decks[1].bands.len());
     }
@@ -967,11 +1020,12 @@ fn the_waveform_and_the_stem_lanes_take_the_same_room() {
     let wave = sizes.map(|size| {
         let room = big_view_room(&mut h, (size, BigView::Waveform), "waveform");
         let shape = h.app.decks[0].shape();
-        // In front of the waveform in the deck; under a strip, a row.
+        // In front of the waveform in the deck; under a strip, a row (no
+        // place picked: where they always went).
         let placed = if size == DeckSize::Full {
             shape.stem_column()
         } else {
-            shape.stem_controls()
+            h.app.decks[0].stems_on_own_row()
         };
         assert!(placed, "{size:?}");
         room
@@ -1226,7 +1280,7 @@ fn stem_column_of_b(h: &Harness, texts: &[(String, eframe::egui::Rect)], what: &
     let b = &h.app.decks[1];
     let shape = b.shape();
     assert!(
-        shape.stem_column() && !shape.stem_controls(),
+        shape.stem_column() && !b.stems_on_own_row(),
         "{what}: the controls in the big view"
     );
     assert_eq!(

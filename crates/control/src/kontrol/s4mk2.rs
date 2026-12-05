@@ -323,7 +323,7 @@ mod stem_knobs;
 mod stock;
 
 pub(super) use family::{rows as family_mappings, shifted as family_shifted};
-pub(crate) use stem_knobs::{StemPickup, stem_knob};
+pub(crate) use stem_knobs::{StemPickup, stem_knob, stem_parts};
 pub(crate) use stock::{PICKER, side_shifted};
 use stock::{default_mappings, shifted};
 

@@ -99,11 +99,12 @@ impl TrackEditor {
         painter.rect_filled(rect, 0.0, t.well);
         let whole = (0.0, deck.duration_s.max(1.0));
         let stems = self.stem_wave();
+        // The whole track has no spectrogram view: Spectrum instead.
         self.view.paint_track(
             &painter,
             (rect, whole),
             deck.position_s,
-            &facts.wave,
+            &facts.wave.without_spectrogram(),
             stems.as_ref(),
         );
         let (from, to) = self.shown.window();

@@ -3,7 +3,7 @@
 //! follows the widget state (including the inverted hover).
 
 use eframe::egui::{
-    AsIdSalt, ComboBox, InnerResponse, PopupCloseBehavior, Response, RichText, Ui, WidgetText,
+    AsIdSalt, Atom, ComboBox, InnerResponse, IntoAtoms, PopupCloseBehavior, Response, RichText, Ui,
 };
 
 /// Text size of the small selects on decks, FX units and recorders.
@@ -14,6 +14,8 @@ pub struct Select<'a> {
     combo: ComboBox<'a>,
     text: String,
     size: Option<f32>,
+    italic: bool,
+    content: Option<Atom<'a>>,
 }
 
 impl std::fmt::Debug for Select<'_> {
@@ -21,6 +23,8 @@ impl std::fmt::Debug for Select<'_> {
         f.debug_struct("Select")
             .field("text", &self.text)
             .field("size", &self.size)
+            .field("italic", &self.italic)
+            .field("content", &self.content.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -31,10 +35,12 @@ pub fn select<'a>(id_salt: impl AsIdSalt, text: impl Into<String>) -> Select<'a>
         combo: ComboBox::from_id_salt(id_salt),
         text: text.into(),
         size: None,
+        italic: false,
+        content: None,
     }
 }
 
-impl Select<'_> {
+impl<'a> Select<'a> {
     pub fn width(mut self, width: f32) -> Self {
         self.combo = self.combo.width(width);
         self
@@ -69,15 +75,34 @@ impl Select<'_> {
         self.text_size(COMPACT_TEXT)
     }
 
+    /// The shown text slanted: what was set for the user rather than by
+    /// them (an auto hotcue in a deck's cue list).
+    pub fn italic(mut self, italic: bool) -> Self {
+        self.italic = italic;
+        self
+    }
+
+    /// Shows `content` in the button instead of the text, e.g. a rating's
+    /// stars.
+    pub fn content(mut self, content: Atom<'a>) -> Self {
+        self.content = Some(content);
+        self
+    }
+
     /// Opens the list with its own contents.
     pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>> {
-        let text = shown(self.text, self.size);
-        self.combo.selected_text(text).show_ui(ui, add)
+        let combo = match self.content {
+            Some(content) => self.combo.selected_text(content),
+            None => self
+                .combo
+                .selected_text(shown(self.text, self.size, self.italic)),
+        };
+        combo.show_ui(ui, add)
     }
 
     /// Opens a list of `(value, label)` options that sets `value`. The
     /// response is marked changed when a different option is picked.
-    pub fn options<T: PartialEq, L: Into<WidgetText>>(
+    pub fn options<'b, T: PartialEq, L: IntoAtoms<'b>>(
         self,
         ui: &mut Ui,
         value: &mut T,
@@ -98,8 +123,9 @@ impl Select<'_> {
     }
 }
 
-fn shown(text: String, size: Option<f32>) -> RichText {
+fn shown(text: String, size: Option<f32>, italic: bool) -> RichText {
     let text = RichText::new(text);
+    let text = if italic { text.italics() } else { text };
     match size {
         Some(size) => text.size(size),
         None => text,

@@ -28,6 +28,7 @@ fn profile() -> Settings {
     readouts.beats_to_end = true;
     let parts = |panel| DeckParts {
         big_view: BigView::StemLanes,
+        stem_controls: None,
         panel,
         readouts,
     };

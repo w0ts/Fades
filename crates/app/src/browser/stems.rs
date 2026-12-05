@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 
 use crate::i18n::tr;
 use crate::stem_jobs::{Finished, Job};
 use crate::stems::StemDirs;
-use crate::theme::WindowExt;
+use crate::toolkit::popup::{self, Answer, Popup};
 
 use super::{Browser, file_hash};
 
@@ -296,33 +296,30 @@ impl Browser {
         let Some(track) = self.stem_model_ask else {
             return;
         };
-        let mut open = true;
-        let (mut yes, mut no) = (false, false);
-        egui::Window::new("Generate Stems")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show_closable(ctx, &mut open, |ui| {
-                ui.label(format!(
-                    "Generating stems needs the separation model (htdemucs, {} MB), \
-                     downloaded once from Hugging Face.",
-                    fades_separate::MODEL_SIZE / 1_000_000
-                ));
-                ui.label(
-                    RichText::new(model_note(self.stem_jobs.model()))
-                        .weak()
-                        .small(),
+        let note = model_note(self.stem_jobs.model());
+        let answer = Popup::new("stem-model", "Generate Stems")
+            .cancel("Cancel")
+            .primary("Download")
+            .show(ctx, |ui| {
+                popup::lead(
+                    ui,
+                    &format!(
+                        "Generating stems needs the separation model (htdemucs, {} MB), \
+                         downloaded once from the Fades releases on GitHub.",
+                        fades_separate::MODEL_SIZE / 1_000_000
+                    ),
                 );
-                ui.horizontal(|ui| {
-                    yes = ui.button(tr("Download")).clicked();
-                    no = ui.button(tr("Cancel")).clicked();
-                });
-            });
-        if yes {
-            self.stem_model_ask = None;
-            self.queue_stems(track, true);
-        } else if no || !open {
-            self.stem_model_ask = None;
+                ui.add_space(4.0);
+                popup::hint(ui, &note);
+            })
+            .answer;
+        match answer {
+            Some(Answer::Primary) => {
+                self.stem_model_ask = None;
+                self.queue_stems(track, true);
+            }
+            Some(_) => self.stem_model_ask = None,
+            None => {}
         }
     }
 }

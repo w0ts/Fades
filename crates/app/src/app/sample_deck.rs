@@ -6,6 +6,7 @@ use fades_engine::{
 
 use crate::App;
 use crate::sample_view::{self, DeckKind, LoopDrag, SampleEvent, SampleView};
+use crate::toolkit::popup::{self, Answer, Popup, Size};
 
 impl App {
     pub(crate) fn deck_kind(&self, deck: usize) -> DeckKind {
@@ -35,6 +36,9 @@ impl App {
                 view.initial_commands(sample_view::behaviour(&self.settings), &mut self.outbox);
                 view.library_sets = self.library_sets();
                 self.decks[deck].sample_deck = Some(view);
+                // Slots send all of themselves to the FX, as always.
+                self.decks[deck].stem_controls =
+                    [fades_engine::StemControls::default(); fades_engine::STEMS];
                 self.decks[deck].resend_stem_controls(&mut self.outbox);
             }
             DeckKind::Track => {
@@ -509,32 +513,33 @@ impl App {
             else {
                 continue;
             };
-            let mut answer: Option<Option<Option<i64>>> = None;
-            eframe::egui::Window::new("Sample Set Name")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(eframe::egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            // Enter saves under the new name; overwriting takes a click.
+            let popup = Popup::new(("sample-set-name", deck), "Sample Set Name")
+                .size(Size::Medium)
+                .extra_danger("Overwrite")
+                .cancel("Cancel")
+                .primary("Save as New");
+            let answer = popup
                 .show(ctx, |ui| {
-                    ui.label("Your collection already has a sample set with this name.");
-                    ui.label("Overwrite it, save this one under the name below, or cancel.");
+                    popup::lead(
+                        ui,
+                        "Your collection already has a sample set with this name.",
+                    );
+                    popup::hint(
+                        ui,
+                        "Overwrite it, save this one under the name below, or cancel.",
+                    );
                     if let Some(view) = &mut self.decks[deck].sample_deck {
-                        ui.text_edit_singleline(&mut view.set.title);
+                        popup::field(ui, "Name", |ui| {
+                            ui.text_edit_singleline(&mut view.set.title)
+                        });
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button("Overwrite").clicked() {
-                            answer = Some(Some(Some(other)));
-                        }
-                        if ui.button("Save as new").clicked() {
-                            answer = Some(Some(None));
-                        }
-                        if ui.button("Cancel").clicked() {
-                            answer = Some(None);
-                        }
-                    });
-                });
+                })
+                .answer;
             match answer {
-                Some(Some(target)) => self.store_sample_set(deck, target),
-                Some(None) => {
+                Some(Answer::Extra(_)) => self.store_sample_set(deck, Some(other)),
+                Some(Answer::Primary) => self.store_sample_set(deck, None),
+                Some(Answer::Cancel) => {
                     if let Some(view) = &mut self.decks[deck].sample_deck {
                         view.confirm_overwrite = None;
                     }

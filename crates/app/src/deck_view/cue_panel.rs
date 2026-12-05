@@ -4,7 +4,7 @@ use fades_engine::{CueKind, DeckState};
 use fades_library::CuePoint;
 
 use crate::i18n::tr;
-use crate::{cue_look, theme, toolkit, waveform};
+use crate::{cue_look, section_cues, theme, toolkit, waveform};
 
 use super::{DeckEvent, DeckView};
 use crate::select::select;
@@ -73,8 +73,10 @@ impl DeckView {
                 || "---".to_owned(),
                 |(_, _, c)| cue_look::label(&c.name, CueKind::from(c.kind)).into_owned(),
             );
+            let auto = selected.is_some_and(|(_, _, c)| section_cues::is_auto(c));
             let list = select(("cue list", deck), shown)
                 .width(110.0)
+                .italic(auto)
                 .show(ui, |ui| {
                     ui.set_min_width(ROW.x);
                     for (i, id, cue) in entries {
@@ -251,12 +253,12 @@ fn cue_row(ui: &mut Ui, cue: &CuePoint, selected: bool) -> Response {
             <= name_room
     };
     let name = cue_look::crop(&cue_look::label(&cue.name, kind), fits);
-    painter.text(
+    let italic = section_cues::is_auto(cue);
+    toolkit::button::paint_text(
+        &painter,
         pos2(tag.right() + 6.0, mid),
         egui::Align2::LEFT_CENTER,
-        name,
-        font,
-        ink,
+        (&name, font, ink, italic),
     );
     response
 }

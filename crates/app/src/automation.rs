@@ -1,5 +1,5 @@
-//! Automation for every track loaded: the AUTO modes, the two-phase
-//! `AutoMix` transition and Auto DJ's timing and pick.
+//! Automation for every track loaded: the AUTO modes, the `AutoMix`
+//! transition and Auto DJ's timing and pick.
 //!
 //! Everything here is a pure rule; `app/automation.rs` wires it to the
 //! decks and the mixer, `browser/auto_button.rs` draws the AUTO button.
@@ -8,12 +8,24 @@
 //! |---|---|
 //! | Off | nothing |
 //! | Play + Cue | channel fader down, headphone cue on that channel only, sync, play |
-//! | `AutoMix` | the same, the bass killed, then the two-phase ramp |
-//! | Auto DJ | `AutoMix`, and the next track loaded before the playing one ends |
+//! | `AutoMix` | the same, the bass killed, then the transition on the next phrase |
+//! | Auto DJ | `AutoMix` on the planned bar, and the next track loaded before it |
+//!
+//! The transition itself: [`shape`] reads a track's structure, [`plan`]
+//! places and shapes the transition, [`transition`] runs it bar by bar.
+
+pub mod plan;
+pub mod shape;
+pub mod transition;
+
+#[cfg(test)]
+mod plan_tests;
 
 use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+pub use plan::Style;
 
 /// The AUTO button's modes, in the order a click cycles them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -60,13 +72,16 @@ impl Mode {
                 "Silence channel fader before load",
                 "Switch headphone pre-listen to target deck",
                 "Start playback with beat-sync",
-                "Ramp volume to full over the transition length set in Preferences",
+                "Mixes in on the playing track's next phrase, the new track's first drop on a bar line",
+                "Length and style from both tracks' drops and breaks, or as set in Preferences",
             ],
             Self::AutoDj => &[
                 "Monitors remaining time on the active deck",
                 "Loads the next track automatically before the current one ends",
                 "Picks randomly from the top matches, skipping already-played tracks",
-                "Full AutoMix transition (volume ramp in, bass swap, fade out)",
+                "The new track's first drop lands where the playing one's bass ends (its last break, else the end of its music)",
+                "Bass swap on that bar, then the playing track fades out",
+                "Loading a track by hand stops Auto DJ",
                 "Right-click to cancel an in-progress transition",
             ],
         }
@@ -80,8 +95,16 @@ pub const RAMP_BARS: [u32; 5] = [2, 4, 8, 16, 32];
 #[serde(default)]
 pub struct AutomationSettings {
     pub mode: Mode,
-    /// Length of each `AutoMix` phase, in bars at the master tempo.
+    /// The transition's length, in bars, when it is not automatic (and for
+    /// tracks without drops or breaks: each phase of the fade).
     pub ramp_bars: u32,
+    /// The length from the tracks' structure (read as on from files saved
+    /// before it existed).
+    pub auto_length: bool,
+    /// A style forced for every transition; `None` picks one per transition.
+    /// A style this version does not know reads as `None`.
+    #[serde(deserialize_with = "known_style")]
+    pub style: Option<Style>,
 }
 
 impl Default for AutomationSettings {
@@ -89,20 +112,37 @@ impl Default for AutomationSettings {
         Self {
             mode: Mode::PlayCue,
             ramp_bars: 4,
+            auto_length: true,
+            style: None,
         }
     }
 }
 
+impl AutomationSettings {
+    /// What a plan follows; `filter_ok`: the outgoing channel's knob is the
+    /// plain filter.
+    pub fn setup(self, filter_ok: bool) -> plan::Setup {
+        plan::Setup {
+            auto_length: self.auto_length,
+            fixed_bars: self.ramp_bars.max(1),
+            style: self.style,
+            filter_ok,
+        }
+    }
+}
+
+fn known_style<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Style>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 /// Load → sync and play.
 pub const PLAY_DELAY_S: f64 = 0.6;
-/// Auto DJ loads the next track this long before its transition starts.
-pub const LOAD_LEAD_S: f64 = 3.0;
+/// Auto DJ loads the next track this long before its transition may start,
+/// time for its drops and breaks to be found.
+pub const LOAD_LEAD_S: f64 = 10.0;
 /// Auto DJ looks at the decks once a second.
 pub const TICK_S: f64 = 1.0;
-/// After an Auto DJ load, the next one waits for the transition and this.
-pub const UNLOCK_EXTRA_S: f64 = 8.0;
-/// One step of the `AutoMix` ramp (10 Hz).
-pub const RAMP_STEP_S: f64 = 0.1;
 pub const FALLBACK_BPM: f64 = 120.0;
 /// A deck counts as on air with its fader above this.
 pub const ON_AIR_FADER: f32 = 0.1;
@@ -143,11 +183,6 @@ pub fn bars_s(bpm: f64, bars: u32) -> f64 {
     60.0 / bpm * 4.0 * f64::from(bars.max(1))
 }
 
-/// The whole `AutoMix` transition: the ramp in, then the fade out.
-pub fn transition_s(bpm: f64, bars: u32) -> f64 {
-    bars_s(bpm, bars) * 2.0
-}
-
 /// The latest hotcue in seconds from (cue type, start) per hotcue; load
 /// markers and grid anchors are no mix points.
 pub fn last_hotcue_s(hotcues: impl IntoIterator<Item = (i32, f64)>) -> Option<f64> {
@@ -168,31 +203,20 @@ pub fn first_of(kind: i32, cues: impl IntoIterator<Item = (i32, f64)>) -> Option
         .reduce(f64::min)
 }
 
-/// Where the transition out of `deck` starts, and why: at its fade out
-/// point when it has one (early enough that the transition ends with the
-/// track), else as [`mix_start_s`] says.
-pub fn mix_start(deck: &DeckLook, transition_s: f64) -> (f64, &'static str) {
-    let at_end = (deck.length_s - transition_s).max(0.0);
-    if let Some(fade) = deck.fade_out_s.filter(|f| (0.0..deck.length_s).contains(f)) {
-        return (fade.min(at_end), "at its fade out");
+/// The user's mix-out point of a track of `length_s`, and why: its fade
+/// out cue when it has one, else its last hotcue when that lies in the
+/// second half (its outro). The transition starts there.
+pub fn mix_cue_s(
+    length_s: f64,
+    last_cue_s: Option<f64>,
+    fade_out_s: Option<f64>,
+) -> Option<(f64, &'static str)> {
+    if let Some(fade) = fade_out_s.filter(|f| (0.0..length_s).contains(f)) {
+        return Some((fade, "at its fade out"));
     }
-    let at = mix_start_s(deck.length_s, deck.last_cue_s, transition_s);
-    if deck.last_cue_s == Some(at) {
-        (at, "at its last hotcue")
-    } else {
-        (at, "to end with the track")
-    }
-}
-
-/// Where the transition into the next track starts: at the track's last
-/// hotcue (its outro) when that lies in the second half, else early enough
-/// that the transition ends with the track.
-pub fn mix_start_s(length_s: f64, last_cue_s: Option<f64>, transition_s: f64) -> f64 {
-    let at_end = (length_s - transition_s).max(0.0);
-    match last_cue_s {
-        Some(cue) if (MIN_OUTRO_SHARE * length_s..length_s).contains(&cue) => cue.min(at_end),
-        _ => at_end,
-    }
+    last_cue_s
+        .filter(|cue| (MIN_OUTRO_SHARE * length_s..length_s).contains(cue))
+        .map(|cue| (cue, "at its last hotcue"))
 }
 
 /// One deck as Auto DJ sees it.
@@ -204,9 +228,10 @@ pub struct DeckLook {
     pub fader: f32,
     pub length_s: f64,
     pub position_s: f64,
-    pub last_cue_s: Option<f64>,
-    /// The track's fade out point: where the mix out of it starts.
-    pub fade_out_s: Option<f64>,
+    /// Where the transition out of its track may start at the earliest.
+    pub mix_s: f64,
+    /// Why there ([`plan::mix_in_bar`]).
+    pub mix_why: &'static str,
 }
 
 impl DeckLook {
@@ -226,7 +251,7 @@ pub enum Tick {
 
 /// Auto DJ's look at the decks: exactly one on air, and the moment its
 /// transition is `LOAD_LEAD_S` away.
-pub fn tick(decks: &[DeckLook], bpm: f64, bars: u32) -> Tick {
+pub fn tick(decks: &[DeckLook]) -> Tick {
     let on_air: Vec<usize> = (0..decks.len()).filter(|&d| decks[d].on_air()).collect();
     let [active] = on_air[..] else {
         return Tick::Wait(format!(
@@ -239,10 +264,10 @@ pub fn tick(decks: &[DeckLook], bpm: f64, bars: u32) -> Tick {
     if deck.length_s <= 0.0 {
         return Tick::Wait(format!("deck {letter}: no track length known"));
     }
-    let (start_at, where_) = mix_start(&deck, transition_s(bpm, bars));
-    if deck.position_s < start_at - LOAD_LEAD_S {
+    if deck.position_s < deck.mix_s - LOAD_LEAD_S {
         return Tick::Wait(format!(
-            "deck {letter}: mixes at {start_at:.0} s ({where_})"
+            "deck {letter}: mixes from {:.0} s ({})",
+            deck.mix_s, deck.mix_why
         ));
     }
     match (0..decks.len()).find(|&d| decks[d].usable && !decks[d].on_air()) {
@@ -276,100 +301,6 @@ pub fn pick(ranked: &[i64], excluded: &HashSet<i64>, random: u64) -> Option<i64>
     Some(pool[i])
 }
 
-/// A change the `AutoMix` ramp makes to the mixer or a deck.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RampStep {
-    Fader(usize, f32),
-    BassEq(usize, f32),
-    Stop(usize),
-}
-
-/// The two-phase `AutoMix` transition onto deck `new`: its fader rises from
-/// 0 to full over the ramp; then the bass is swapped (killed on the decks
-/// still playing, back to 0 dB on the new one) and those decks fade out
-/// over the same time and stop.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Ramp {
-    new: usize,
-    steps: u32,
-    done: u32,
-    since_step_s: f64,
-    outgoing: Vec<(usize, f32)>,
-    phase: u8,
-}
-
-impl Ramp {
-    pub fn start(new: usize, bpm: f64, bars: u32) -> Self {
-        let steps = (bars_s(bpm, bars) / RAMP_STEP_S).round().max(1.0) as u32;
-        Self {
-            new,
-            steps,
-            done: 0,
-            since_step_s: 0.0,
-            outgoing: Vec::new(),
-            phase: 1,
-        }
-    }
-
-    pub fn finished(&self) -> bool {
-        self.phase == 0
-    }
-
-    /// Advances by `dt_s`; `playing` and `faders` are the decks now.
-    pub fn advance(&mut self, dt_s: f64, playing: &[bool], faders: &[f32]) -> Vec<RampStep> {
-        let mut out = Vec::new();
-        self.since_step_s += dt_s;
-        while self.since_step_s >= RAMP_STEP_S && !self.finished() {
-            self.since_step_s -= RAMP_STEP_S;
-            self.step(playing, faders, &mut out);
-        }
-        out
-    }
-
-    fn step(&mut self, playing: &[bool], faders: &[f32], out: &mut Vec<RampStep>) {
-        self.done += 1;
-        let t = (f64::from(self.done) / f64::from(self.steps)).min(1.0) as f32;
-        let finished = self.done >= self.steps;
-        if self.phase == 1 {
-            out.push(RampStep::Fader(self.new, t));
-            if finished {
-                self.swap_bass(playing, faders, out);
-            }
-            return;
-        }
-        for &(deck, level) in &self.outgoing {
-            out.push(RampStep::Fader(deck, level * (1.0 - t)));
-            if finished {
-                out.push(RampStep::Stop(deck));
-                out.push(RampStep::BassEq(deck, EQ_CENTRE));
-            }
-        }
-        if finished {
-            self.phase = 0;
-        }
-    }
-
-    fn swap_bass(&mut self, playing: &[bool], faders: &[f32], out: &mut Vec<RampStep>) {
-        out.push(RampStep::Fader(self.new, 1.0));
-        out.push(RampStep::BassEq(self.new, EQ_CENTRE));
-        self.outgoing = (0..playing.len())
-            .filter(|&d| d != self.new && playing[d])
-            .map(|d| (d, faders.get(d).copied().unwrap_or(0.0)))
-            .collect();
-        if self.outgoing.is_empty() {
-            self.phase = 0;
-            return;
-        }
-        out.extend(
-            self.outgoing
-                .iter()
-                .map(|&(d, _)| RampStep::BassEq(d, EQ_KILL)),
-        );
-        self.done = 0;
-        self.phase = 2;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,8 +322,33 @@ mod tests {
         let back: AutomationSettings =
             serde_json::from_str(r#"{"mode": "automix", "ramp_bars": 8}"#).unwrap();
         assert_eq!((back.mode, back.ramp_bars), (Mode::AutoMix, 8));
+        assert!(back.auto_length, "older files: the automatic length");
+        assert_eq!(back.style, None);
         let old: AutomationSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(old, AutomationSettings::default());
+    }
+
+    #[test]
+    fn the_style_is_saved_by_its_name_and_a_later_one_reads_as_automatic() {
+        let forced = AutomationSettings {
+            style: Some(Style::FilterOut),
+            auto_length: false,
+            ..AutomationSettings::default()
+        };
+        let text = serde_json::to_string(&forced).unwrap();
+        assert!(text.contains("\"filter_out\""), "{text}");
+        let back: AutomationSettings = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, forced);
+        let later: AutomationSettings =
+            serde_json::from_str(r#"{"mode": "auto", "style": "spin_back", "ramp_bars": 16}"#)
+                .unwrap();
+        assert_eq!(
+            (later.mode, later.style, later.ramp_bars),
+            (Mode::AutoDj, None, 16),
+            "the rest of the settings kept"
+        );
+        let setup = forced.setup(true);
+        assert_eq!((setup.auto_length, setup.fixed_bars), (false, 4));
     }
 
     #[test]
@@ -411,7 +367,7 @@ mod tests {
     fn bars_follow_the_tempo() {
         assert!((bars_s(120.0, 4) - 8.0).abs() < 1e-9);
         assert!((bars_s(0.0, 4) - 8.0).abs() < 1e-9);
-        assert!((transition_s(128.0, 2) - 7.5).abs() < 1e-9);
+        assert!((bars_s(128.0, 2) - 3.75).abs() < 1e-9);
     }
 
     #[test]
@@ -429,17 +385,6 @@ mod tests {
     }
 
     #[test]
-    fn the_mix_starts_at_the_outro_cue_or_ends_with_the_track() {
-        assert!((mix_start_s(300.0, None, 16.0) - 284.0).abs() < 1e-9);
-        assert!((mix_start_s(300.0, Some(240.0), 16.0) - 240.0).abs() < 1e-9);
-        // A cue in the first half is an intro or a drop.
-        assert!((mix_start_s(300.0, Some(100.0), 16.0) - 284.0).abs() < 1e-9);
-        // A cue too close to the end: still ends with the track.
-        assert!((mix_start_s(300.0, Some(295.0), 16.0) - 284.0).abs() < 1e-9);
-        assert!((mix_start_s(10.0, None, 16.0)).abs() < 1e-9);
-    }
-
-    #[test]
     fn fade_points_are_the_earliest_of_their_type() {
         use fades_library::CuePoint;
         let cues = [
@@ -454,22 +399,23 @@ mod tests {
     }
 
     #[test]
-    fn the_mix_starts_at_the_fade_out_point_before_any_other_rule() {
-        let mut deck = playing(0.0);
-        deck.last_cue_s = Some(240.0);
-        assert_eq!(mix_start(&deck, 16.0), (240.0, "at its last hotcue"));
-        deck.fade_out_s = Some(120.0);
+    fn the_mix_out_cue_is_the_fade_out_else_the_last_hotcue_of_the_second_half() {
         assert_eq!(
-            mix_start(&deck, 16.0),
-            (120.0, "at its fade out"),
+            mix_cue_s(300.0, Some(240.0), None),
+            Some((240.0, "at its last hotcue"))
+        );
+        assert_eq!(
+            mix_cue_s(300.0, Some(240.0), Some(120.0)),
+            Some((120.0, "at its fade out")),
             "even in the first half"
         );
-        deck.fade_out_s = Some(295.0);
-        assert_eq!(mix_start(&deck, 16.0).0, 284.0, "still ends with the track");
-        deck.fade_out_s = Some(400.0);
-        assert_eq!(mix_start(&deck, 16.0).0, 240.0, "past the end: ignored");
-        deck.last_cue_s = None;
-        assert_eq!(mix_start(&deck, 16.0), (284.0, "to end with the track"));
+        assert_eq!(
+            mix_cue_s(300.0, Some(240.0), Some(400.0)),
+            Some((240.0, "at its last hotcue")),
+            "a fade out past the end is ignored"
+        );
+        assert_eq!(mix_cue_s(300.0, Some(100.0), None), None, "an intro cue");
+        assert_eq!(mix_cue_s(300.0, None, None), None);
     }
 
     fn playing(position_s: f64) -> DeckLook {
@@ -479,8 +425,8 @@ mod tests {
             fader: 1.0,
             length_s: 300.0,
             position_s,
-            last_cue_s: None,
-            fade_out_s: None,
+            mix_s: 290.0,
+            mix_why: "before its landing point",
         }
     }
 
@@ -493,37 +439,29 @@ mod tests {
 
     #[test]
     fn auto_dj_waits_for_exactly_one_deck_on_air() {
-        assert!(matches!(tick(&[idle(), idle()], 120.0, 4), Tick::Wait(_)));
+        assert!(matches!(tick(&[idle(), idle()]), Tick::Wait(_)));
         let both = [playing(10.0), playing(10.0)];
-        assert!(matches!(tick(&both, 120.0, 4), Tick::Wait(_)));
+        assert!(matches!(tick(&both), Tick::Wait(_)));
         let mut quiet = playing(290.0);
         quiet.fader = 0.05;
-        assert!(matches!(tick(&[quiet, idle()], 120.0, 4), Tick::Wait(_)));
+        assert!(matches!(tick(&[quiet, idle()]), Tick::Wait(_)));
     }
 
     #[test]
-    fn auto_dj_loads_the_lead_time_before_the_transition() {
-        // 4 bars at 120 BPM: 8 s a phase, 16 s in all; mix at 284 s.
-        assert!(matches!(
-            tick(&[playing(280.0), idle()], 120.0, 4),
-            Tick::Wait(_)
-        ));
+    fn auto_dj_loads_the_lead_time_before_the_transition_may_start() {
+        // It may start at 290 s: the load at 280 s.
+        assert!(matches!(tick(&[playing(279.0), idle()]), Tick::Wait(_)));
         assert_eq!(
-            tick(&[playing(281.0), idle()], 120.0, 4),
+            tick(&[playing(280.0), idle()]),
             Tick::Load { from: 0, to: 1 }
         );
-        let mut outro = playing(237.5);
-        outro.last_cue_s = Some(240.0);
         assert_eq!(
-            tick(&[idle(), outro], 120.0, 4),
+            tick(&[idle(), playing(285.0)]),
             Tick::Load { from: 1, to: 0 }
         );
         let mut live = idle();
         live.usable = false;
-        assert!(matches!(
-            tick(&[playing(290.0), live], 120.0, 4),
-            Tick::Wait(_)
-        ));
+        assert!(matches!(tick(&[playing(290.0), live]), Tick::Wait(_)));
     }
 
     #[test]
@@ -541,36 +479,5 @@ mod tests {
         let excluded: HashSet<i64> = (1..=50).collect();
         assert!(pick(&ranked, &excluded, 3).is_some_and(|id| id <= 40));
         assert_eq!(pick(&[], &excluded, 3), None);
-    }
-
-    #[test]
-    fn the_ramp_raises_swaps_the_bass_then_fades_out() {
-        // 2 bars at 120 BPM: 4 s a phase, 40 steps.
-        let mut ramp = Ramp::start(1, 120.0, 2);
-        let playing = [true, true];
-        let faders = [0.8, 0.0];
-        let first = ramp.advance(0.1, &playing, &faders);
-        assert_eq!(first, [RampStep::Fader(1, 0.025)]);
-        let rest = ramp.advance(3.95, &playing, &faders);
-        assert!(rest.contains(&RampStep::Fader(1, 1.0)));
-        assert!(rest.contains(&RampStep::BassEq(1, EQ_CENTRE)));
-        assert!(rest.contains(&RampStep::BassEq(0, EQ_KILL)));
-        assert!(!ramp.finished());
-        let out = ramp.advance(4.05, &playing, &faders);
-        assert!(out.contains(&RampStep::Stop(0)));
-        assert!(out.contains(&RampStep::BassEq(0, EQ_CENTRE)));
-        assert!(ramp.finished());
-        let RampStep::Fader(0, last) = out[out.len() - 3] else {
-            panic!("{out:?}")
-        };
-        assert!(last.abs() < 1e-6);
-    }
-
-    #[test]
-    fn the_ramp_ends_after_the_rise_with_nothing_to_fade_out() {
-        let mut ramp = Ramp::start(0, 120.0, 2);
-        let out = ramp.advance(4.2, &[false, false], &[0.0, 0.0]);
-        assert!(out.contains(&RampStep::BassEq(0, EQ_CENTRE)));
-        assert!(ramp.finished());
     }
 }

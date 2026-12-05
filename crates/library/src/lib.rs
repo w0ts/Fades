@@ -24,6 +24,7 @@ mod sound;
 pub mod storage;
 pub mod suggest;
 pub mod tags;
+mod tempo_fold;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -813,8 +814,21 @@ impl Library {
     }
 
     pub fn store_scan(&mut self, id: i64, scan: &scan::FileScan) -> Result<()> {
+        self.store_scans(&[(id, scan)])
+    }
+
+    /// Stores several file reads in one transaction: all of them or none.
+    pub fn store_scans(&mut self, scans: &[(i64, &scan::FileScan)]) -> Result<()> {
         let tx = self.conn.transaction()?;
-        store_tags(&tx, id, &scan.tags)?;
+        for &(id, scan) in scans {
+            Self::write_scan(&tx, id, scan)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_scan(tx: &rusqlite::Transaction<'_>, id: i64, scan: &scan::FileScan) -> Result<()> {
+        store_tags(tx, id, &scan.tags)?;
         let modified = scan
             .mtime
             .and_then(|s| u64::try_from(s).ok())
@@ -836,7 +850,6 @@ impl Library {
                 scan.mtime,
             ],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -1017,6 +1030,25 @@ impl Library {
             params![id, hash.map(storage::hash_text)],
         )?;
         Ok(())
+    }
+
+    /// Each track's path and its stored stem hash, for the tracks that
+    /// have one. A stored hash is always the file's own
+    /// (`storage::track_hash(None, file)`): one taken from an imported
+    /// audio id is worked out when needed and never stored.
+    pub fn stem_hashes(&self) -> Result<Vec<(String, [u32; 4])>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, stem_hash FROM tracks WHERE stem_hash IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (path, text) = row?;
+            if let Some(hash) = storage::parse_hash(&text) {
+                out.push((path, hash));
+            }
+        }
+        Ok(out)
     }
 
     pub fn cues(&self, id: i64) -> Result<Vec<CuePoint>> {

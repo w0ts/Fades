@@ -1,6 +1,7 @@
 //! Measures tracks for matching in the background, one track at a time on
 //! one thread: the tracks the decks load first, then the rest of the
-//! collection. A track is measured once.
+//! collection. A track is measured once; a track analysed before the
+//! similarity model was there gets its sound vector here too.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -8,14 +9,31 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// A track, its file, and the tempo its bars are counted at.
-pub type Job = (i64, PathBuf, Option<f64>);
+/// A track, its file, the tempo its bars are counted at, and what it lacks.
+pub type Job = (i64, PathBuf, Option<f64>, Needs);
+
+/// What a track lacks for matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Needs {
+    pub measures: bool,
+    /// Its sound vector, from the similarity model.
+    pub sound: bool,
+}
+
+impl Needs {
+    fn any(self) -> bool {
+        self.measures || self.sound
+    }
+}
 
 /// A track's measures, or why there are none.
 #[derive(Debug)]
 pub struct Measured {
     pub track: i64,
+    /// Empty when the track had its measures.
     pub result: Result<Vec<(&'static str, f64)>, String>,
+    /// The sound vector, when the track lacked one and the model is there.
+    pub sound: Option<Result<Vec<f32>, String>>,
     /// Decoding and measuring together.
     pub took: Duration,
 }
@@ -32,10 +50,14 @@ pub struct MeasureQueue {
     shared: Arc<Mutex<Shared>>,
     done_tx: Sender<Measured>,
     done: Receiver<Measured>,
-    /// Tracks measured, being measured or waiting, so none is asked twice.
+    /// Tracks that have their measures.
     known: HashSet<i64>,
+    /// Tracks asked for, waiting or done, so none is asked twice.
+    asked: HashSet<i64>,
     /// Whether the tracks the library has measures of are known.
     pub library_read: bool,
+    /// The similarity model, shared with the analysis.
+    pub sound: crate::sound_model::Shared,
 }
 
 impl Default for MeasureQueue {
@@ -46,7 +68,9 @@ impl Default for MeasureQueue {
             done_tx,
             done,
             known: HashSet::new(),
+            asked: HashSet::new(),
             library_read: false,
+            sound: Arc::default(),
         }
     }
 }
@@ -73,25 +97,34 @@ impl MeasureQueue {
         self.known.extend(tracks);
     }
 
-    pub fn is_known(&self, track: i64) -> bool {
-        self.known.contains(&track)
+    /// `job` without the measures its track has; `None` when it lacks nothing.
+    fn still_needed(&self, mut job: Job) -> Option<Job> {
+        job.3.measures &= !self.known.contains(&job.0);
+        job.3.any().then_some(job)
     }
 
     /// Measures `job` before anything else waiting (a deck loads it).
     pub fn first(&mut self, job: Job, wake: &eframe::egui::Context) {
-        let waiting = self.known.contains(&job.0);
-        if waiting && !self.waiting(job.0) {
+        let Some(job) = self.still_needed(job) else {
+            return;
+        };
+        if self.asked.contains(&job.0) && !self.waiting(job.0) {
             return;
         }
-        self.known.insert(job.0);
+        self.asked.insert(job.0);
         self.push(vec![job], true, wake);
     }
 
-    /// Measures `jobs` after everything else, skipping the known ones.
+    /// Measures `jobs` after everything else, skipping the tracks that lack
+    /// nothing or were asked for already.
     pub fn later(&mut self, jobs: Vec<Job>, wake: &eframe::egui::Context) {
-        let fresh: Vec<Job> = jobs
+        let needed: Vec<Job> = jobs
             .into_iter()
-            .filter(|j| self.known.insert(j.0))
+            .filter_map(|j| self.still_needed(j))
+            .collect();
+        let fresh: Vec<Job> = needed
+            .into_iter()
+            .filter(|j| self.asked.insert(j.0))
             .collect();
         if !fresh.is_empty() {
             self.push(fresh, false, wake);
@@ -126,7 +159,11 @@ impl MeasureQueue {
     }
 
     fn spawn(&self, wake: eframe::egui::Context) {
-        let (shared, done) = (Arc::clone(&self.shared), self.done_tx.clone());
+        let (shared, done, model) = (
+            Arc::clone(&self.shared),
+            self.done_tx.clone(),
+            Arc::clone(&self.sound),
+        );
         let spawned = std::thread::Builder::new()
             .name("measures".into())
             .spawn(move || {
@@ -136,13 +173,23 @@ impl MeasureQueue {
                         s.running = job.is_some();
                         job
                     });
-                    let Some((track, path, tempo)) = job else {
+                    let Some((track, path, tempo, needs)) = job else {
                         break;
                     };
                     let started = Instant::now();
+                    let mut sound = None;
                     let result = crate::support::crash::job(|| {
                         fades_decode::decode_file(&path)
-                            .map(|t| fades_analysis::measures::measure_track(&t, tempo))
+                            .map(|t| {
+                                if needs.sound {
+                                    sound = model.lock().ok().and_then(|mut m| m.vector(&t));
+                                }
+                                if needs.measures {
+                                    fades_analysis::measures::measure_track(&t, tempo)
+                                } else {
+                                    Vec::new()
+                                }
+                            })
                             .map_err(|e| e.to_string())
                     });
                     let took = started.elapsed();
@@ -150,6 +197,7 @@ impl MeasureQueue {
                         .send(Measured {
                             track,
                             result,
+                            sound,
                             took,
                         })
                         .is_err()
@@ -176,8 +224,13 @@ impl MeasureQueue {
 mod tests {
     use super::*;
 
+    const MEASURES: Needs = Needs {
+        measures: true,
+        sound: false,
+    };
+
     fn job(id: i64) -> Job {
-        (id, PathBuf::from(format!("/m/{id}.mp3")), None)
+        (id, PathBuf::from(format!("/m/{id}.mp3")), None, MEASURES)
     }
 
     #[test]
@@ -203,5 +256,23 @@ mod tests {
         assert_eq!(q.waiting_count(), 0);
         q.first(job(2), &ctx);
         assert_eq!(q.waiting_count(), 0, "measured already");
+    }
+
+    #[test]
+    fn a_measured_track_is_still_asked_for_its_sound_vector() {
+        let mut q = MeasureQueue::default();
+        q.knows([1]);
+        let both = Needs {
+            measures: true,
+            sound: true,
+        };
+        let asked = q.still_needed((1, PathBuf::from("/m/1.mp3"), None, both));
+        let sound_only = Needs {
+            measures: false,
+            sound: true,
+        };
+        assert_eq!(asked.map(|j| j.3), Some(sound_only));
+        assert!(q.still_needed(job(1)).is_none(), "lacks nothing");
+        assert_eq!(q.still_needed(job(2)).map(|j| j.3), Some(MEASURES));
     }
 }

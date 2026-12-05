@@ -7,6 +7,8 @@ use fades_engine::{KeylockEngine, Renderer, SLOTS};
 
 use crate::App;
 
+mod auto_box;
+mod automix;
 mod cd_shape;
 mod centre;
 mod cues;
@@ -17,12 +19,20 @@ mod fx_row;
 mod guests;
 mod layout;
 mod live_input;
+mod live_key;
+mod load_resets;
+mod loop_marks;
 mod matching_stats;
 mod mixer_menu;
+mod popups;
 mod s4mk2;
+mod scrub;
+mod tagging_page;
+mod tempo_fold;
 mod title_bar;
 mod track_editor;
 mod undo;
+mod zoom_buttons;
 
 struct Harness {
     app: App,
@@ -69,6 +79,24 @@ impl Harness {
                 key,
                 physical_key: None,
                 pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..egui::RawInput::default()
+        };
+        let app = &mut self.app;
+        let mut output = self.ctx.run_ui(input, |ui| app.frame(ui));
+        output.textures_delta.clear();
+    }
+
+    /// A key pressed and let go, as a keyboard sends it.
+    fn tap_key(&mut self, key: egui::Key) {
+        self.press_key(key);
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: false,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
             }],
@@ -663,10 +691,16 @@ fn a_new_session_starts_as_the_last_one_ended() {
     next.frame();
     next.frame();
     let state = next.app.engine_state();
-    assert_eq!(next.app.current_status(&state), status);
+    let mut synced = status.clone();
+    for deck in &mut synced.decks {
+        deck.synced = true;
+    }
+    assert_eq!(next.app.current_status(&state), synced);
     assert!((state.mixer.channels[1].fader - 0.3).abs() < 1e-6);
-    assert!(state.sync.synced[1], "SYNC comes back as it was");
-    assert!(!state.sync.synced[0]);
+    assert!(
+        state.sync.synced[0] && state.sync.synced[1],
+        "every deck starts synced"
+    );
     for d in &state.decks {
         assert!(!d.loaded, "no track comes back");
     }
@@ -833,7 +867,10 @@ fn the_deck_count_and_stem_levels_reach_the_controllers() {
     h.frame();
     let shown = *h.app.controls.as_ref().unwrap().shown();
     assert_eq!(shown.deck_count, 2);
-    assert!((shown.stem_levels[0][3] - 0.4).abs() < f32::EPSILON);
+    assert!(
+        (shown.stem_levels[0][3] - 0.2).abs() < f32::EPSILON,
+        "the lane's level knob"
+    );
     h.app.settings.deck_count = 4;
     h.frame();
     assert_eq!(h.app.controls.as_ref().unwrap().shown().deck_count, 4);
@@ -1507,28 +1544,36 @@ fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
     );
     assert_eq!(h.app.decks[1].parts(), parts);
     assert_eq!(
-        h.app.settings.deck_parts[2],
-        DeckParts::default(),
-        "C and D keep theirs"
+        h.app.settings.deck_parts[2], parts,
+        "one big view for the four decks"
     );
     assert!(
         h.app.decks[0].min_height() < full,
         "without the big waveform the deck needs less room"
     );
 
-    // A change on D reaches C, not A or B.
-    h.app.decks[3].set_size(DeckSize::ParallelFull);
+    // A size picked on D reaches C, not A or B.
+    h.app.decks[3].set_size(DeckSize::Essential);
     h.frame();
-    assert_eq!(h.app.decks[2].size(), DeckSize::ParallelFull);
+    assert_eq!(h.app.decks[2].size(), DeckSize::Essential);
     assert_eq!(h.app.decks[0].size(), DeckSize::Full);
+    // The big view's look and position from D reach all four.
+    let shown = parts.with_big_view(BigView::Waveform);
+    h.app.decks[3].set_layout(DeckSize::ParallelFull, shown);
+    h.frame();
+    for deck in &h.app.decks {
+        assert_eq!((deck.size(), deck.parts()), (DeckSize::ParallelFull, shown));
+    }
     assert_eq!(
         h.app.decks[2].parallel_strip(),
         Some(91.0),
         "nothing loaded: the strip above keeps its room all the same"
     );
-    h.app.decks[2].set_parts(DeckParts::default().with_big_view(BigView::Off));
+    h.app.decks[2].set_parts(parts);
     h.frame();
-    assert_eq!(h.app.decks[3].parallel_strip(), None, "no strip above");
+    for deck in &h.app.decks {
+        assert_eq!(deck.parallel_strip(), None, "hidden: no strip above");
+    }
 
     // A restart takes the saved parts back, with the panel that was open.
     h.app.settings.deck_sizes[0] = DeckSize::Advanced;
@@ -1547,7 +1592,7 @@ fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
 #[test]
 fn deck_layouts_saved_one_per_deck_read_as_their_row_s_first_deck() {
     use crate::deck_view::{BigView, DeckSize};
-    use BigView::{Off, Waveform};
+    use BigView::Waveform;
     use DeckSize::{Advanced, Essential};
     let mut h = Harness::new("deck-rows-old");
     let text = r#"{
@@ -1573,9 +1618,15 @@ fn deck_layouts_saved_one_per_deck_read_as_their_row_s_first_deck() {
     assert_eq!(sizes, [Advanced, Advanced, Essential, Essential]);
     let views: Vec<BigView> = h.app.decks.iter().map(|d| d.parts().big_view).collect();
     assert_eq!(
-        views,
-        [Waveform, Waveform, Off, Off],
-        "the old switches map"
+        views, [Waveform; 4],
+        "the old switches map, deck A's for the four"
+    );
+    assert!(
+        h.app
+            .settings
+            .deck_parts
+            .iter()
+            .all(|p| p.big_view == Waveform)
     );
     assert_eq!(h.app.settings.deck_sizes, sizes[..]);
 }
@@ -1667,6 +1718,42 @@ fn the_deck_menu_changes_the_shared_layout_settings() {
     assert_eq!(h.app.settings.deck_count, 4);
     assert!(h.app.decks[1].sample_deck.is_some(), "deck B plays samples");
     assert!(h.app.decks.iter().all(|d| d.deck_count == 4));
+}
+
+#[test]
+fn the_four_decks_share_one_big_view_and_the_overviews_their_mode() {
+    use crate::deck_view::{BigView, DeckEvent, DeckParts, DeckSize, LayoutEdit};
+    use crate::waveform::{WaveMode, WaveStyle};
+    let mut h = Harness::new("one-big-view");
+    h.frame();
+    h.app.decks[2].set_layout(
+        DeckSize::ParallelSlim,
+        DeckParts::default().with_big_view(BigView::Off),
+    );
+    h.frame();
+    for (d, deck) in h.app.decks.iter().enumerate() {
+        assert_eq!(deck.size(), DeckSize::ParallelSlim, "deck {d}");
+        assert_eq!(deck.parts().big_view, BigView::Off, "deck {d}");
+    }
+    assert!(
+        h.app
+            .settings
+            .deck_parts
+            .iter()
+            .all(|p| p.big_view == BigView::Off),
+        "kept for all"
+    );
+    let edit = LayoutEdit::OverviewMode(WaveMode::FullSpectrogram);
+    h.app.handle_deck_events(vec![DeckEvent::Layout(edit)]);
+    h.frame();
+    h.frame();
+    assert_eq!(h.app.settings.overview_wave_mode, WaveMode::FullSpectrogram);
+    assert_eq!(
+        WaveStyle::overview(&h.ctx).mode,
+        WaveMode::FullSpectrogram,
+        "the overviews draw with it"
+    );
+    assert_ne!(WaveStyle::get(&h.ctx).mode, WaveMode::FullSpectrogram);
 }
 
 fn click_wav(dir: &Path, name: &str, bpm: u32, seconds: u32) -> PathBuf {
@@ -2675,6 +2762,8 @@ fn stored_hotcues(app: &App, id: i64) -> Vec<(u8, String, f64)> {
 #[test]
 fn empty_hotcue_slots_fill_with_section_cues_on_load() {
     let mut h = Harness::new("fill-hotcues");
+    // A chosen tempo range: the 480 BPM test grid is not halved at start.
+    h.app.settings.bpm_range_mode = 8;
     let ids = h.tracks(&["A", "B"]);
     for &id in &ids {
         track_with_sections(&mut h, id);
@@ -2901,7 +2990,8 @@ fn suggest_next_lists_the_matches_and_a_load_sets_the_key_shift() {
     let columns = h.app.browser.shown_columns(h.app.browser.columns.visible());
     assert!(!columns.contains(&BrowserColumn::Score));
 
-    // The same track from the plain list: the deck's key is left alone.
+    // The same track from the plain list: no key shift, the keylock left
+    // alone.
     let mut actions = vec![BrowserAction::Load {
         deck: 2,
         track: ids[2],
@@ -2910,10 +3000,16 @@ fn suggest_next_lists_the_matches_and_a_load_sets_the_key_shift() {
     h.app.outbox.clear();
     h.app.handle_browser_actions(actions);
     assert!(h.app.watch[2].is_some(), "the deck loads it");
-    assert!(!h.app.outbox.iter().any(|c| matches!(
+    assert!(h.app.outbox.iter().any(|c| matches!(
         c,
-        Command::Deck(2, DeckCommand::SetKeyAdjust(_) | DeckCommand::SetKeylock(_))
+        Command::Deck(2, DeckCommand::SetKeyAdjust(s)) if s.abs() < 1e-6
     )));
+    assert!(
+        !h.app
+            .outbox
+            .iter()
+            .any(|c| matches!(c, Command::Deck(2, DeckCommand::SetKeylock(_))))
+    );
 }
 
 #[test]
@@ -3004,4 +3100,98 @@ fn the_editor_deck_as_master_has_no_view_to_read() {
     app.settings.key_reference_focus = false;
     assert!(app.suggestion_master(&state).is_none());
     assert!(app.key_view(&state).reference.is_none());
+}
+
+#[test]
+fn the_waveform_zoom_keys_zoom_every_deck() {
+    let mut h = Harness::new("wave-zoom-keys");
+    let (deck, strip) = (h.app.settings.wave_zoom_s, h.app.settings.strip_zoom_s);
+    h.press(Action::WaveZoom { zoom_in: true });
+    assert!(h.app.settings.wave_zoom_s < deck && h.app.settings.strip_zoom_s < strip);
+    h.press(Action::WaveZoom { zoom_in: false });
+    assert!(
+        (h.app.settings.wave_zoom_s - deck).abs() < 1e-9,
+        "− undoes +"
+    );
+    let keys = fades_control::MappingSet::default_keyboard();
+    for (key, zoom_in) in [("-", false), ("=", true), ("Shift+=", true), ("+", true)] {
+        assert!(
+            keys.iter()
+                .any(|m| m.input == fades_control::Input::Key(key.into())
+                    && m.action == Action::WaveZoom { zoom_in }),
+            "{key} is mapped"
+        );
+    }
+}
+
+#[test]
+fn the_maximized_browser_keeps_micro_decks_and_gives_their_sizes_back() {
+    use crate::deck_view::DeckSize;
+    let mut h = Harness::new("browser-micro");
+    h.app.settings.deck_sizes = [DeckSize::Full; fades_engine::DECKS];
+    h.app.restore_deck_layouts();
+    h.press(Action::BrowserView);
+    assert!(!h.app.decks_hidden(), "the decks stay");
+    assert!(h.app.decks.iter().all(|d| d.size() == DeckSize::Micro));
+    let saved = h.app.with_real_deck_sizes(h.app.settings.clone());
+    assert_eq!(
+        saved.deck_sizes,
+        [DeckSize::Full; fades_engine::DECKS],
+        "saved: their own"
+    );
+    h.press(Action::BrowserView);
+    assert!(h.app.decks.iter().all(|d| d.size() == DeckSize::Full));
+    h.app.settings.micro_decks_with_browser = false;
+    h.press(Action::BrowserView);
+    assert!(
+        h.app.decks_hidden(),
+        "switched off: the browser fills the window"
+    );
+}
+
+#[test]
+fn tab_goes_to_the_next_layout() {
+    use crate::layouts::{DeckSetup, ScreenLayout, add};
+    let mut h = Harness::new("layout-next");
+    let setup = DeckSetup {
+        effects: h.app.fx.effects(),
+        ..DeckSetup::default()
+    };
+    let mut two = ScreenLayout::of(&h.app.settings);
+    two.deck_count = 2;
+    let mut four = two.clone();
+    four.deck_count = 4;
+    add(&mut h.app.settings.layouts, "2", two, setup.clone()).unwrap();
+    add(&mut h.app.settings.layouts, "4", four, setup).unwrap();
+    let keys = fades_control::MappingSet::default_keyboard();
+    assert!(
+        keys.iter()
+            .any(|m| m.input == fades_control::Input::Key("Tab".into())
+                && m.action == Action::LayoutNext)
+    );
+    h.app.settings.deck_count = 2;
+    assert_eq!(h.app.active_layout(), Some(0), "\"2\" is on screen");
+    h.press(Action::LayoutNext);
+    assert_eq!(h.app.settings.deck_count, 4);
+    h.press(Action::LayoutNext);
+    assert_eq!(h.app.settings.deck_count, 2, "after the last, the first");
+}
+
+#[test]
+fn space_toggles_the_browser_mode_on_and_off() {
+    let set = fades_control::MappingSet {
+        mappings: vec![fades_control::Mapping::new(
+            fades_control::Input::Key("Space".into()),
+            Action::BrowserView,
+            fades_control::Interaction::Trigger,
+        )],
+        ..fades_control::MappingSet::default()
+    };
+    let mut h = Harness::new("space-browser");
+    h.app.controls = Some(crate::controls::Controls::detached_with(set));
+    h.frame();
+    h.tap_key(egui::Key::Space);
+    assert!(h.app.browser_maximized, "first Space: on");
+    h.tap_key(egui::Key::Space);
+    assert!(!h.app.browser_maximized, "second Space: off");
 }

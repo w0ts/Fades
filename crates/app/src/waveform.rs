@@ -17,10 +17,24 @@ pub enum WaveMode {
     /// The four stems in their colours, where the track has stems; the
     /// three bands where it has none.
     Stems,
+    /// The waveform's outline, its frequencies stacked inside each column:
+    /// bass at the centre line, highs at the edges, as bright as they are
+    /// loud.
+    Spectrogram,
+    /// Time across, frequency up (bass at the bottom), the colour the
+    /// level: the whole height for the spectrum.
+    FullSpectrogram,
 }
 
 impl WaveMode {
-    pub const ALL: [Self; 4] = [Self::ThreeBand, Self::Spectrum, Self::Mono, Self::Stems];
+    pub const ALL: [Self; 6] = [
+        Self::ThreeBand,
+        Self::Spectrum,
+        Self::Mono,
+        Self::Stems,
+        Self::Spectrogram,
+        Self::FullSpectrogram,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -28,6 +42,25 @@ impl WaveMode {
             Self::Spectrum => "Spectrum",
             Self::Mono => "Mono",
             Self::Stems => "Stems",
+            Self::Spectrogram => "Spectrogram",
+            Self::FullSpectrogram => "Full spectrogram",
+        }
+    }
+
+    /// One of the two modes drawn from the track's spectrogram.
+    pub fn is_spectrogram(self) -> bool {
+        matches!(self, Self::Spectrogram | Self::FullSpectrogram)
+    }
+
+    /// The mode drawn where no spectrogram is (the whole-track overviews,
+    /// or before the track's is worked out): Spectrum for the two
+    /// spectrogram modes, the mode itself for the others.
+    #[must_use]
+    pub fn without_spectrogram(self) -> Self {
+        if self.is_spectrogram() {
+            Self::Spectrum
+        } else {
+            self
         }
     }
 }
@@ -147,6 +180,15 @@ pub struct WaveStyle {
 }
 
 impl WaveStyle {
+    /// The style with [`WaveMode::without_spectrogram`]'s mode.
+    #[must_use]
+    pub fn without_spectrogram(self) -> Self {
+        Self {
+            mode: self.mode.without_spectrogram(),
+            ..self
+        }
+    }
+
     pub fn get(ctx: &egui::Context) -> Self {
         ctx.data(|d| d.get_temp(style_id()))
             .unwrap_or_else(|| Self {
@@ -159,6 +201,27 @@ impl WaveStyle {
     pub fn set(self, ctx: &egui::Context) {
         ctx.data_mut(|d| d.insert_temp(style_id(), self));
     }
+
+    /// The decks' track overviews' style: the decks' colours in the
+    /// overviews' own mode ([`Self::set_overview_mode`]); without one set,
+    /// the decks' mode as a whole track shows it.
+    pub fn overview(ctx: &egui::Context) -> Self {
+        let style = Self::get(ctx);
+        let mode = ctx.data(|d| d.get_temp(overview_mode_id()));
+        Self {
+            mode: mode.unwrap_or_else(|| style.mode.without_spectrogram()),
+            ..style
+        }
+    }
+
+    /// Sets the mode of the decks' track overviews.
+    pub fn set_overview_mode(ctx: &egui::Context, mode: WaveMode) {
+        ctx.data_mut(|d| d.insert_temp(overview_mode_id(), mode));
+    }
+}
+
+fn overview_mode_id() -> egui::Id {
+    egui::Id::unique("fades-overview-mode")
 }
 
 /// A waveform's look of its own: its mode and its colours (the Track
@@ -182,6 +245,7 @@ impl WaveLook {
 }
 
 mod fine;
+pub mod spectro;
 pub use fine::{Fine, FineOutline};
 
 const LOW_HZ: f32 = 200.0;
@@ -417,7 +481,7 @@ fn layers(
                 .map(|(h, c)| (h, -h, c))
                 .collect()
         }
-        WaveMode::Spectrum | WaveMode::Mono => {
+        WaveMode::Spectrum | WaveMode::Mono | WaveMode::Spectrogram | WaveMode::FullSpectrogram => {
             if hi <= lo {
                 return Vec::new();
             }
@@ -463,11 +527,13 @@ fn refined(
     (lo, hi): (f32, f32),
 ) -> Vec<(f32, f32, Color32)> {
     match mode {
-        WaveMode::Spectrum | WaveMode::Mono => layers
-            .into_iter()
-            .filter(|_| hi > lo)
-            .map(|(_, _, c)| (hi, lo, c))
-            .collect(),
+        WaveMode::Spectrum | WaveMode::Mono | WaveMode::Spectrogram | WaveMode::FullSpectrogram => {
+            layers
+                .into_iter()
+                .filter(|_| hi > lo)
+                .map(|(_, _, c)| (hi, lo, c))
+                .collect()
+        }
         WaveMode::ThreeBand | WaveMode::Stems => {
             let coarse = coarse.1.max(-coarse.0);
             if coarse <= 0.0 {
@@ -715,7 +781,7 @@ fn overview_column(overview: &[u8], c: usize, style: &WaveStyle) -> Vec<(f32, f3
         return layers(style, peaks, peaks, (-amp, amp));
     }
     let means = [at(4), at(5), at(6)];
-    if style.mode != WaveMode::Spectrum {
+    if style.mode.without_spectrogram() != WaveMode::Spectrum {
         return layers(style, peaks, means, (-amp, amp));
     }
     if amp <= 0.0 {
@@ -787,6 +853,44 @@ pub fn marker(painter: &egui::Painter, rect: Rect, x: f32, color: Color32, width
     }
 }
 
+/// The tint over a loop that plays, and over one only set (alpha of the
+/// loop colour, laid over the waveform so it still shows through).
+const LOOP_TINT_ON: u8 = 72;
+const LOOP_TINT_SET: u8 = 30;
+/// The width of a loop's ends when it plays, and when it is only set.
+const LOOP_EDGE_ON: f32 = 2.0;
+const LOOP_EDGE_SET: f32 = 1.0;
+/// How much a set loop's ends fade from the loop colour.
+const LOOP_EDGE_SET_FADE: f32 = 0.6;
+/// How far the ticks of a loop's ends run in at the top and the bottom.
+const LOOP_BRACKET: f32 = 6.0;
+
+/// How a loop shows on a waveform: the tint over it and its ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoopLook {
+    pub fill: Color32,
+    pub edge: Stroke,
+}
+
+/// A loop that plays shows brighter than one only set.
+pub fn loop_look(active: bool) -> LoopLook {
+    let (alpha, width, edge) = if active {
+        (LOOP_TINT_ON, LOOP_EDGE_ON, LOOP_IN)
+    } else {
+        (
+            LOOP_TINT_SET,
+            LOOP_EDGE_SET,
+            LOOP_IN.gamma_multiply(LOOP_EDGE_SET_FADE),
+        )
+    };
+    LoopLook {
+        fill: Color32::from_rgba_unmultiplied(LOOP_IN.r(), LOOP_IN.g(), LOOP_IN.b(), alpha),
+        edge: Stroke::new(width, edge),
+    }
+}
+
+/// The loop over the waveform (paint it after the waveform): a tint over
+/// the seconds it covers and a bracket at each end that shows.
 pub fn loop_region(
     painter: &egui::Painter,
     rect: Rect,
@@ -794,13 +898,31 @@ pub fn loop_region(
     (start_s, end_s): (f64, f64),
     active: bool,
 ) {
-    if let Some(span) = loop_span(rect, window, (start_s, end_s)) {
-        let alpha = if active { 60 } else { 25 };
-        painter.rect_filled(
-            span,
-            0.0,
-            Color32::from_rgba_unmultiplied(LOOP_IN.r(), LOOP_IN.g(), LOOP_IN.b(), alpha),
-        );
+    let Some(span) = loop_span(rect, window, (start_s, end_s)) else {
+        return;
+    };
+    let look = loop_look(active);
+    painter.rect_filled(span, 0.0, look.fill);
+    let half = look.edge.width / 2.0;
+    let tick = LOOP_BRACKET.min(span.width() / 2.0);
+    for (at, inward) in [(start_s, 1.0), (end_s, -1.0)] {
+        let x = x_of(rect, window, at);
+        if x < rect.left() || x > rect.right() {
+            continue;
+        }
+        // Inside the loop, so an end at the edge of the view still shows.
+        let x = x + inward * half;
+        let tip = x + inward * tick;
+        let (top, bottom) = (rect.top() + half, rect.bottom() - half);
+        painter.add(egui::Shape::line(
+            vec![
+                pos2(tip, top),
+                pos2(x, top),
+                pos2(x, bottom),
+                pos2(tip, bottom),
+            ],
+            look.edge,
+        ));
     }
 }
 
@@ -1039,6 +1161,54 @@ mod tests {
             _ => false,
         });
         assert!(band, "the loop's band from the window's edge to its end");
+    }
+
+    #[test]
+    fn a_playing_loop_shows_brighter_than_one_only_set() {
+        let on = loop_look(true);
+        let set = loop_look(false);
+        assert!(on.fill.a() > set.fill.a(), "a stronger tint");
+        assert!(on.edge.width > set.edge.width, "wider ends");
+        assert!(on.edge.color.a() > set.edge.color.a(), "brighter ends");
+        assert_eq!(on.edge.color, crate::toolkit::LOOP, "the loop colour");
+    }
+
+    /// The fills and the brackets `loop_region` paints for a loop.
+    fn loop_shapes(window: (f64, f64), active: bool) -> (Vec<Rect>, Vec<Vec<Pos2>>) {
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 10.0));
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter_at(rect);
+            loop_region(&painter, rect, window, (2.0, 4.0), active);
+        });
+        output.textures_delta.clear();
+        let look = loop_look(active);
+        let mut fills = Vec::new();
+        let mut ends = Vec::new();
+        for s in output.shapes {
+            match s.shape {
+                egui::Shape::Rect(r) if r.fill == look.fill => fills.push(r.rect),
+                egui::Shape::Path(p) if (p.stroke.width - look.edge.width).abs() < 1e-6 => {
+                    ends.push(p.points);
+                }
+                _ => {}
+            }
+        }
+        (fills, ends)
+    }
+
+    #[test]
+    fn a_loop_tints_its_span_and_brackets_both_ends() {
+        let (fills, ends) = loop_shapes((0.0, 10.0), true);
+        assert_eq!(fills.len(), 1);
+        assert_eq!((fills[0].left(), fills[0].right()), (20.0, 40.0));
+        assert_eq!(ends.len(), 2, "a bracket at each end");
+        let xs: Vec<f32> = ends.iter().map(|p| p[1].x).collect();
+        assert_eq!(xs, vec![21.0, 39.0], "inside the loop by half the width");
+        assert!(ends[0][0].x > ends[0][1].x, "the start's ticks point in");
+        assert!(ends[1][0].x < ends[1][1].x, "the end's ticks point in");
+        let (_, cut) = loop_shapes((3.0, 13.0), false);
+        assert_eq!(cut.len(), 1, "only the end that shows");
     }
 
     #[test]

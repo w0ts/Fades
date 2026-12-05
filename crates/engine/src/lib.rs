@@ -146,6 +146,9 @@ pub enum Command {
     DeckTick(usize, bool),
     MasterTick(bool),
     RecordTap(Option<RecordTap>),
+    /// A second copy of the master as heard, for the live key readout (the
+    /// old one goes to be freed).
+    KeyTap(Option<RecordTap>),
     Stem(usize, StemCommand),
     LinkTimeline(Option<fades_link::Timeline>),
     LiveInput(usize, Option<(u16, u16)>),
@@ -307,6 +310,7 @@ pub struct Renderer {
     editor_clicks: BeatClicks,
     record: Option<RecordTap>,
     record_dropped: u32,
+    key_tap: Option<RecordTap>,
     stem_strips: [StemStrip; SLOTS],
     stem_masters: [Option<Box<StemMaster>>; SLOTS],
     /// Renders the channels' decks side by side.
@@ -401,6 +405,7 @@ pub fn channel_with_period(
         editor_clicks: BeatClicks::new(sample_rate),
         record: None,
         record_dropped: 0,
+        key_tap: None,
         stem_strips: std::array::from_fn(|_| StemStrip::new(f64::from(sample_rate))),
         stem_masters: std::array::from_fn(|_| None),
         channel_workers: ChannelWorkers::new(sample_rate, workers, period_frames),
@@ -609,6 +614,11 @@ impl Renderer {
                 Command::RecordTap(tap) => {
                     self.record_dropped = 0;
                     if let Some(old) = std::mem::replace(&mut self.record, tap) {
+                        drop(self.garbage.push(Garbage::RecordTap(old)));
+                    }
+                }
+                Command::KeyTap(tap) => {
+                    if let Some(old) = std::mem::replace(&mut self.key_tap, tap) {
                         drop(self.garbage.push(Garbage::RecordTap(old)));
                     }
                 }
@@ -1046,6 +1056,11 @@ impl Renderer {
             master.fill(0.0);
         } else {
             self.mixer.finish(master, &mut self.cue[..len]);
+        }
+        if let Some(tap) = &mut self.key_tap {
+            // A block that does not fit is left out: the readout only
+            // looks at seconds of music.
+            tap.push(master);
         }
         let recorded: &[f32] = match self.record_source {
             RecordSource::Master => master,
@@ -2133,6 +2148,29 @@ mod tests {
             peak > 0.1,
             "the kit on an empty deck reaches the master: {peak}"
         );
+    }
+
+    #[test]
+    fn the_key_tap_gets_the_master_beside_the_recorder() {
+        let (mut renderer, mut controller) = channel(RATE);
+        playing(&mut controller, 0);
+        let (tap, mut feed) = record_tap(RATE, 1.0);
+        let (record, mut recorded) = record_tap(RATE, 1.0);
+        controller.send(Command::KeyTap(Some(tap))).unwrap();
+        controller.send(Command::RecordTap(Some(record))).unwrap();
+        let mut out = vec![0.0; 2 * 512];
+        for _ in 0..4 {
+            renderer.render(&mut out, 2, None);
+        }
+        let (mut heard, mut kept) = (Vec::new(), Vec::new());
+        feed.drain(&mut heard);
+        recorded.drain(&mut kept);
+        assert_eq!(heard.len(), 4 * 1024, "every block");
+        assert_eq!(heard, kept, "the same master as the recorder");
+        controller.send(Command::KeyTap(None)).unwrap();
+        renderer.render(&mut out, 2, None);
+        feed.drain(&mut heard);
+        assert_eq!(heard.len(), 4 * 1024, "nothing once removed");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use fades_engine::{Command, CueKind, DeckCommand, DeckState, HOTCUES, SLICE_SIZE
 
 use crate::cue_look;
 use crate::i18n::tr;
+use crate::section_cues;
 use crate::theme;
 use crate::toolkit::{self, Icon, Lit, palette};
 
@@ -315,7 +316,8 @@ impl DeckView {
             .lit(fill.is_some())
             .color(fill.unwrap_or(palette().control))
             .size(vec2(width, 24.0))
-            .text_size(PAD_TEXT);
+            .text_size(PAD_TEXT)
+            .italic(set.is_some() && listed.is_some_and(|(_, c)| section_cues::is_auto(c)));
         let hint = if set.is_some() {
             tr("Click: jump · Right-click: name, type, pad or delete")
         } else {

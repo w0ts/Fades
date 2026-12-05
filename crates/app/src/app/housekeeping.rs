@@ -14,6 +14,9 @@ use crate::grid_fix::{self, GridFix, GridQueue, PhaseTracker};
 use crate::history_replay::{self, Outcome, ReplayRun};
 use crate::i18n::tr;
 use crate::library_check::{self, Checker};
+use crate::toolkit::popup::{self, Answer, Popup, Size};
+use crate::toolkit::tabs::{self, Tab};
+use crate::toolkit::{Button, Role, page};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Confirm {
@@ -21,9 +24,20 @@ enum Confirm {
     Grid { all: bool },
 }
 
+/// The Library Tools' tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ToolsTab {
+    #[default]
+    Hotcues,
+    GridFixes,
+    Checker,
+    Replay,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Housekeeping {
     open: bool,
+    tab: ToolsTab,
     confirm: Option<Confirm>,
     tracker: PhaseTracker,
     next_sample_s: f64,
@@ -78,6 +92,7 @@ impl App {
         self.housekeeping.replay.poll();
         if !self.housekeeping.dates_removed {
             self.remove_date_lists();
+            self.fold_fast_tempos();
         }
         if std::mem::take(&mut self.browser.tools.open_requested) {
             self.housekeeping.open = true;
@@ -100,33 +115,56 @@ impl App {
         }
     }
 
+    /// Halves, once, the stored tempos the automatic range now gives at
+    /// half (155 BPM or more), when the tempo range is the automatic one.
+    pub(crate) fn fold_fast_tempos(&mut self) {
+        use fades_analysis::BpmRange;
+        if BpmRange::from_mode(self.settings.bpm_range_mode) != BpmRange::AUTOMATIC {
+            return;
+        }
+        let Some(lib) = self.browser.library() else {
+            return;
+        };
+        match lib.fold_fast_tempos(BpmRange::AUTOMATIC_SHOWN.max) {
+            Ok(0) => {}
+            Ok(n) => {
+                log::info!("tempos: {n} tracks at 155 BPM or more now given at half");
+                self.browser.refresh();
+            }
+            Err(e) => log::warn!("tempos: cannot halve the fast tempos: {e}"),
+        }
+    }
+
     pub(crate) fn housekeeping_window(&mut self, ctx: &egui::Context, state: &EngineState) {
         if !self.housekeeping.open {
             return;
         }
-        let mut open = true;
-        egui::Window::new(tr("Library Tools"))
-            .collapsible(false)
-            .default_width(560.0)
+        // A question inside a tab answers Enter and Esc itself.
+        let asking = self.browser.tools.hotcues.confirm.is_some()
+            || self.housekeeping.confirm == Some(Confirm::Cleanup);
+        let strip = self.tools_tabs();
+        let answer = Popup::new("library-tools", "Library Tools")
+            .size(Size::Large {
+                default: egui::vec2(600.0, 520.0),
+                min: egui::vec2(480.0, 320.0),
+            })
+            .cancel("Close")
+            .escape(!asking)
             .show(ctx, |ui| {
-                ScrollArea::vertical().max_height(620.0).show(ui, |ui| {
-                    egui::CollapsingHeader::new(tr("HOTCUES"))
-                        .default_open(true)
-                        .show(ui, |ui| self.hotcues_section(ui));
-                    egui::CollapsingHeader::new(tr("BEAT GRID FIXES"))
-                        .default_open(true)
-                        .show(ui, |ui| self.grid_section(ui, state));
-                    egui::CollapsingHeader::new(tr("LIBRARY CHECKER"))
-                        .show(ui, |ui| self.checker_section(ui));
-                    egui::CollapsingHeader::new(tr("HISTORY REPLAY"))
-                        .show(ui, |ui| self.replay_section(ui));
-                });
-                ui.separator();
-                if ui.button(tr("Close")).clicked() {
-                    open = false;
-                }
-            });
-        if !open {
+                tabs::tabs(ui, &strip, &mut self.housekeeping.tab);
+                ui.add_space(8.0);
+                ScrollArea::vertical()
+                    .id_salt("library-tools")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match self.housekeeping.tab {
+                        ToolsTab::Hotcues => self.hotcues_section(ui),
+                        ToolsTab::GridFixes => self.grid_section(ui, state),
+                        ToolsTab::Checker => self.checker_section(ui),
+                        ToolsTab::Replay => self.replay_section(ui),
+                    });
+            })
+            .answer;
+        if answer == Some(Answer::Cancel) {
             self.housekeeping.open = false;
         }
         if self.browser.hotcues_busy()
@@ -137,35 +175,45 @@ impl App {
         }
     }
 
+    /// The tool tabs, each marked while its work runs.
+    fn tools_tabs(&self) -> Vec<Tab<ToolsTab>> {
+        let fixes = self.housekeeping.fixes.len();
+        let checker = &self.housekeeping.checker;
+        vec![
+            Tab::new(ToolsTab::Hotcues, "Hotcues").running(self.browser.hotcues_busy()),
+            Tab::new(ToolsTab::GridFixes, "Beat Grid Fixes").waiting(fixes),
+            Tab::new(ToolsTab::Checker, "Library Checker")
+                .errors(checker.failed.len())
+                .running(checker.running()),
+            Tab::new(ToolsTab::Replay, "History Replay")
+                .running(self.housekeeping.replay.running()),
+        ]
+    }
+
     fn hotcues_section(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new(tr(
-                "Detect drops and breaks and set them as hotcues. Only tracks without hotcues are processed; your own hotcues are never touched.",
-            ))
-            .weak(),
+        popup::hint(
+            ui,
+            "Detect drops and breaks and set them as hotcues. Only tracks without hotcues are processed; your own hotcues are never touched.",
         );
         let busy = self.browser.hotcues_busy();
         ui.horizontal(|ui| {
             let run = &mut self.browser.tools.hotcues;
             let mut force = run.include_existing;
             if ui
-                .add_enabled(!busy, egui::Button::new(tr("Detect Hotcues…")))
+                .add_enabled(!busy, Button::new("Detect Hotcues…"))
                 .clicked()
             {
                 self.browser.plan_hotcue_run(force);
             }
-            if ui.add_enabled(busy, egui::Button::new(tr("Stop"))).clicked() {
+            if ui.add_enabled(busy, Button::new("Stop")).clicked() {
                 self.browser.stop_hotcue_run();
             }
             let run = &mut self.browser.tools.hotcues;
-            if ui
-                .checkbox(&mut force, tr("Reprocess existing hotcues"))
-                .changed()
-            {
+            if crate::widgets::check(ui, &mut force, "Reprocess existing hotcues").changed() {
                 run.include_existing = force;
             }
             if ui
-                .add_enabled(!busy, egui::Button::new(tr("Cleanup Auto Hotcues")))
+                .add_enabled(!busy, Button::new("Cleanup Auto Hotcues").role(Role::Danger))
                 .on_hover_text(tr(
                     "Remove every hotcue set by the detection. Your own hotcues are left untouched.",
                 ))
@@ -177,7 +225,8 @@ impl App {
         self.hotcue_confirm(ui);
         let run = &self.browser.tools.hotcues;
         if run.total > 0 {
-            ui.add(egui::ProgressBar::new(run.done as f32 / run.total as f32).show_percentage());
+            ui.add_space(4.0);
+            page::progress(ui, Some(page::part(run.done, run.total)));
         }
         if !run.status.is_empty() {
             ui.label(RichText::new(&run.status).small());
@@ -199,12 +248,17 @@ impl App {
     }
 
     fn hotcue_confirm(&mut self, ui: &mut Ui) {
+        let key = crate::modal::key(ui.ctx());
+        let (enter, escape) = (
+            key == Some(crate::modal::Key::Confirm),
+            key == Some(crate::modal::Key::Cancel),
+        );
         if let Some(jobs) = &self.browser.tools.hotcues.confirm {
             if jobs.is_empty() {
                 ui.label(tr(
                     "No tracks found that need hotcues. Tracks must have been analysed (so their beat grid exists) and have no hotcues yet.",
                 ));
-                if ui.button(tr("OK")).clicked() {
+                if ui.add(Button::new("OK").role(Role::Primary)).clicked() || enter || escape {
                     self.browser.tools.hotcues.confirm = None;
                 }
                 return;
@@ -216,10 +270,13 @@ impl App {
             );
             ui.horizontal(|ui| {
                 ui.label(text);
-                if ui.button(tr("Continue")).clicked() {
+                if ui
+                    .add(Button::new("Continue").role(Role::Primary))
+                    .clicked()
+                    || enter
+                {
                     self.browser.start_hotcue_run();
-                }
-                if ui.button(tr("Cancel")).clicked() {
+                } else if ui.add(Button::new("Cancel")).clicked() || escape {
                     self.browser.tools.hotcues.confirm = None;
                 }
             });
@@ -227,7 +284,7 @@ impl App {
         if self.housekeeping.confirm == Some(Confirm::Cleanup) {
             ui.horizontal(|ui| {
                 ui.label(tr("Remove every hotcue set by the detection?"));
-                if ui.button(tr("Remove")).clicked() {
+                if ui.add(Button::new("Remove").role(Role::Danger)).clicked() || enter {
                     self.housekeeping.confirm = None;
                     let (tracks, cues, changed) = self.browser.cleanup_section_cues();
                     self.apply_section_cues(&changed);
@@ -237,7 +294,7 @@ impl App {
                         format!("Removed {cues} auto hotcue(s) from {tracks} track(s).")
                     };
                 }
-                if ui.button(tr("Cancel")).clicked() {
+                if ui.add(Button::new("Cancel")).clicked() || escape {
                     self.housekeeping.confirm = None;
                 }
             });
@@ -245,16 +302,14 @@ impl App {
     }
 
     fn grid_section(&mut self, ui: &mut Ui, state: &EngineState) {
-        ui.label(
-            RichText::new(tr(
-                "Offsets captured from the phase meter during a mix: with the tempos locked, nudge a track into place by ear, then capture its deck here. Applied later, when you say so.",
-            ))
-            .weak(),
+        popup::hint(
+            ui,
+            "Offsets captured from the phase meter during a mix: with the tempos locked, nudge a track into place by ear, then capture its deck here. Applied later, when you say so.",
         );
         self.capture_rows(ui, state);
-        ui.separator();
+        ui.add_space(6.0);
         if self.housekeeping.fixes.is_empty() {
-            ui.label(RichText::new(tr("Nothing captured.")).weak());
+            popup::hint(ui, "Nothing captured.");
         }
         ScrollArea::vertical()
             .id_salt("grid fixes")
@@ -278,7 +333,7 @@ impl App {
             .is_some_and(|i| i < self.housekeeping.fixes.len());
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(picked, egui::Button::new(tr("Apply this one…")))
+                .add_enabled(picked, Button::new("Apply this one…"))
                 .on_hover_text(tr(
                     "Apply just the selected fix. Double-clicking a row does the same.",
                 ))
@@ -287,14 +342,11 @@ impl App {
                 self.housekeeping.confirm = Some(Confirm::Grid { all: false });
             }
             let any = !self.housekeeping.fixes.is_empty();
-            if ui
-                .add_enabled(any, egui::Button::new(tr("Apply all…")))
-                .clicked()
-            {
+            if ui.add_enabled(any, Button::new("Apply all…")).clicked() {
                 self.housekeeping.confirm = Some(Confirm::Grid { all: true });
             }
             if ui
-                .add_enabled(picked, egui::Button::new(tr("Drop")))
+                .add_enabled(picked, Button::new("Drop"))
                 .on_hover_text(tr("Forget the selected capture."))
                 .clicked()
                 && let Some(i) = self.housekeeping.selected
@@ -327,7 +379,7 @@ impl App {
                     tr("beat")
                 ));
                 if ui
-                    .add_enabled(settled, egui::Button::new(tr("Capture")))
+                    .add_enabled(settled, Button::new("Capture"))
                     .on_hover_text(tr("Queue this offset as the track's grid fix."))
                     .clicked()
                 {
@@ -421,11 +473,11 @@ impl App {
         };
         ui.horizontal(|ui| {
             ui.label(what);
-            if ui.button(tr("Apply")).clicked() {
+            if ui.add(Button::new("Apply").role(Role::Primary)).clicked() {
                 self.housekeeping.confirm = None;
                 self.apply_grid_fixes(&fixes);
             }
-            if ui.button(tr("Cancel")).clicked() {
+            if ui.add(Button::new("Cancel")).clicked() {
                 self.housekeeping.confirm = None;
             }
         });
@@ -497,20 +549,15 @@ impl App {
     }
 
     fn checker_section(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new(tr(
-                "Checks that every track of the collection loads and plays: each file is decoded in the background.",
-            ))
-            .weak(),
+        popup::hint(
+            ui,
+            "Checks that every track of the collection loads and plays: each file is decoded in the background.",
         );
         let ctx = ui.ctx().clone();
         let checker = &mut self.housekeeping.checker;
         let running = checker.running();
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!running, egui::Button::new(tr("Start")))
-                .clicked()
-            {
+            if ui.add_enabled(!running, Button::new("Start")).clicked() {
                 let items = self.browser.collection_files();
                 if items.is_empty() {
                     crate::toast::warning(tr("Nothing to check: the collection is empty."));
@@ -523,37 +570,34 @@ impl App {
             } else {
                 tr("Pause")
             };
-            if ui.add_enabled(running, egui::Button::new(pause)).clicked() {
+            if ui.add_enabled(running, Button::new(pause)).clicked() {
                 checker.set_paused(!checker.paused());
             }
-            if ui
-                .add_enabled(running, egui::Button::new(tr("Stop")))
-                .clicked()
-            {
+            if ui.add_enabled(running, Button::new("Stop")).clicked() {
                 checker.stop();
             }
             let failed = !checker.failed.is_empty();
             if ui
-                .add_enabled(!running && failed, egui::Button::new(tr("Retest Failed")))
+                .add_enabled(!running && failed, Button::new("Retest Failed"))
                 .clicked()
             {
                 checker.retest(&ctx);
             }
             if ui
-                .add_enabled(failed, egui::Button::new(tr("Export Failed…")))
+                .add_enabled(failed, Button::new("Export Failed…"))
                 .clicked()
             {
                 export_failed(&checker.failed);
             }
         });
         if checker.total > 0 {
-            ui.add(egui::ProgressBar::new(
-                checker.done as f32 / checker.total as f32,
-            ));
+            ui.add_space(4.0);
+            page::progress(ui, Some(page::part(checker.done, checker.total)));
             ui.label(RichText::new(checker.status()).small());
         }
         if !checker.failed.is_empty() {
-            ui.label(RichText::new(tr("Failed tracks:")).strong());
+            ui.add_space(6.0);
+            crate::widgets::heading(ui, tr("Failed tracks"));
             ScrollArea::vertical()
                 .id_salt("failed tracks")
                 .max_height(140.0)
@@ -595,28 +639,20 @@ fn export_failed(failed: &[(std::path::PathBuf, String)]) {
 
 impl App {
     fn replay_section(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new(tr(
-                "For each pair of tracks in your history played one after the other, the library is ranked against the first: where did the second land? R@10 is how often it was in the top 10, MRR the mean of 1 / its rank. Every setup is scored on the same transitions. Read it as a sanity check, not a verdict: your history was made by browsing, so it rewards rankings that look like how you chose, not necessarily better transitions.",
-            ))
-            .weak(),
+        popup::hint(
+            ui,
+            "For each pair of tracks in your history played one after the other, the library is ranked against the first: where did the second land? R@10 is how often it was in the top 10, MRR the mean of 1 / its rank. Every setup is scored on the same transitions. Read it as a sanity check, not a verdict: your history was made by browsing, so it rewards rankings that look like how you chose, not necessarily better transitions.",
         );
         let running = self.housekeeping.replay.running();
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!running, egui::Button::new(tr("Replay")))
-                .clicked()
-            {
+            if ui.add_enabled(!running, Button::new("Replay")).clicked() {
                 self.start_replay(ui.ctx());
             }
-            if ui
-                .add_enabled(running, egui::Button::new(tr("Stop")))
-                .clicked()
-            {
+            if ui.add_enabled(running, Button::new("Stop")).clicked() {
                 self.housekeeping.replay.stop();
             }
             let mut on = self.housekeeping.replay_before.is_some();
-            if ui.checkbox(&mut on, tr("Only sets before")).changed() {
+            if crate::widgets::check(ui, &mut on, "Only sets before").changed() {
                 self.housekeeping.replay_before = on.then(|| {
                     let now = fades_library::clock::LocalTime::now();
                     format!("{:04}-{:02}-{:02}", now.year, now.month, now.day)
@@ -628,9 +664,8 @@ impl App {
         });
         let run = &self.housekeeping.replay;
         if run.configurations > 0 {
-            ui.add(egui::ProgressBar::new(
-                run.results.len() as f32 / run.configurations as f32,
-            ));
+            ui.add_space(4.0);
+            page::progress(ui, Some(page::part(run.results.len(), run.configurations)));
             ui.label(
                 RichText::new(format!(
                     "{} {}",

@@ -69,7 +69,15 @@ impl Deck {
     /// The deck is about to change how it plays (keylock to straight, to a
     /// scratch): what it plays now fades out under what it plays next.
     pub(crate) fn fade_switch(&mut self) {
-        if self.gain == 0.0 || self.tail_left > 0 || self.scratch.is_some() {
+        if self.scratch.is_none() {
+            self.render_switch_tail();
+        }
+    }
+
+    /// Plays ahead what the deck plays now into the tail, to fade out under
+    /// what it plays next (a jog touch asks for it before the scratch).
+    pub(crate) fn render_switch_tail(&mut self) {
+        if self.gain == 0.0 || self.tail_left > 0 {
             return;
         }
         if let Some(material) = self.track.clone() {

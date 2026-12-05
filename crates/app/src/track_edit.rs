@@ -2,10 +2,22 @@ use eframe::egui::{self, RichText};
 use fades_formats::nml::MusicalKey;
 use fades_library::{Library, TextField, TrackRow};
 
-use crate::columns::stars;
 use crate::i18n::tr;
 use crate::select::select;
-use crate::theme::WindowExt;
+use crate::star_rating;
+use crate::toolkit::popup::{Answer, Popup, Size};
+
+/// What the editor's footer buttons do, in the order they are added.
+fn footer_action(answer: Answer) -> Action {
+    match answer {
+        Answer::Extra(0) => Action::ImportTags,
+        Answer::Extra(1) => Action::ExportTags,
+        Answer::Extra(2) => Action::Restore,
+        Answer::Extra(_) => Action::Apply,
+        Answer::Primary => Action::Ok,
+        Answer::Cancel => Action::Cancel,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
@@ -156,75 +168,52 @@ impl TrackEdit {
 
     pub fn ui(&mut self, ctx: &egui::Context, heading: &str) -> Option<Action> {
         let mut action = None;
-        let mut open = true;
-        egui::Window::new("Edit")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show_closable(ctx, &mut open, |ui| {
+        let popup = Popup::new("track-edit", "Edit")
+            .size(Size::Large {
+                default: egui::vec2(600.0, 560.0),
+                min: egui::vec2(580.0, 320.0),
+            })
+            .extra("Import Tags")
+            .hint("Read the attributes from the music files into the collection")
+            .extra("Export Tags")
+            .hint("Write the attributes stored in the collection into the music files' tags")
+            .extra("Restore")
+            .hint("Drop the changes and show the collection's values")
+            .extra("Apply")
+            .hint("Save the changes and keep editing")
+            .cancel("Cancel")
+            .primary("Save");
+        let answer = popup
+            .show(ctx, |ui| {
                 ui.label(RichText::new(heading).strong());
                 if self.tracks.len() > 1 {
                     ui.horizontal(|ui| {
                         let all = crate::widgets::check(ui, &mut self.all, "Edit All")
-                            .on_hover_text(tr("Change the checked attributes of every selected track"));
+                            .on_hover_text(tr(
+                                "Change the checked attributes of every selected track",
+                            ));
                         if all.changed() {
                             action = Some(Action::Restore);
                         }
                         if !self.all {
-                            if ui.button(tr("◀ Previous")).clicked() {
+                            if ui.add(crate::toolkit::Button::new("◀ Previous")).clicked() {
                                 action = Some(Action::Step(-1));
                             }
                             ui.label(format!("{} / {}", self.current + 1, self.tracks.len()));
-                            if ui.button(tr("Next ▶")).clicked() {
+                            if ui.add(crate::toolkit::Button::new("Next ▶")).clicked() {
                                 action = Some(Action::Step(1));
                             }
                         }
                     });
                 }
-                ui.separator();
-                self.fields_ui(ui);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(tr("Import Tags"))
-                        .on_hover_text(
-                            tr("Read the attributes from the music files into the collection"),
-                        )
-                        .clicked()
-                    {
-                        action = Some(Action::ImportTags);
-                    }
-                    if ui
-                        .button(tr("Export Tags"))
-                        .on_hover_text(
-                            tr("Write the attributes stored in the collection into the music files' tags"),
-                        )
-                        .clicked()
-                    {
-                        action = Some(Action::ExportTags);
-                    }
-                    if ui
-                        .button(tr("Restore"))
-                        .on_hover_text(tr("Drop the changes and show the collection's values"))
-                        .clicked()
-                    {
-                        action = Some(Action::Restore);
-                    }
-                    if ui.button(tr("Apply")).clicked() {
-                        action = Some(Action::Apply);
-                    }
-                    if ui.button("OK").clicked() {
-                        action = Some(Action::Ok);
-                    }
-                    if ui.button(tr("Cancel")).clicked() {
-                        action = Some(Action::Cancel);
-                    }
-                });
-            });
-        if !open {
-            action = Some(Action::Cancel);
-        }
-        action
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("track-edit-fields")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.fields_ui(ui));
+            })
+            .answer;
+        action.or(answer.map(footer_action))
     }
 
     fn fields_ui(&mut self, ui: &mut egui::Ui) {
@@ -278,16 +267,21 @@ impl TrackEdit {
                 ui.end_row();
                 crate::widgets::check(ui, &mut self.rating.1, "");
                 ui.label(tr("Rating"));
-                select("edit-rating", stars(self.rating.0)).show(ui, |ui| {
-                    for n in 0..=5u8 {
-                        if ui
-                            .selectable_label(self.rating.0 == n * 51, stars(n * 51))
-                            .clicked()
-                        {
-                            self.rating = (n * 51, true);
+                select("edit-rating", "")
+                    .content(star_rating::atom(self.rating.0))
+                    .show(ui, |ui| {
+                        for n in 0..=5u8 {
+                            if ui
+                                .selectable_label(
+                                    self.rating.0 == n * 51,
+                                    star_rating::atom(n * 51),
+                                )
+                                .clicked()
+                            {
+                                self.rating = (n * 51, true);
+                            }
                         }
-                    }
-                });
+                    });
                 ui.end_row();
                 crate::widgets::check(ui, &mut self.track_number.1, "");
                 ui.label(tr("Track"));
@@ -329,6 +323,16 @@ fn overview_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_footer_buttons_give_their_actions() {
+        assert_eq!(footer_action(Answer::Extra(0)), Action::ImportTags);
+        assert_eq!(footer_action(Answer::Extra(1)), Action::ExportTags);
+        assert_eq!(footer_action(Answer::Extra(2)), Action::Restore);
+        assert_eq!(footer_action(Answer::Extra(3)), Action::Apply);
+        assert_eq!(footer_action(Answer::Primary), Action::Ok, "Save, or Enter");
+        assert_eq!(footer_action(Answer::Cancel), Action::Cancel);
+    }
 
     fn track(id: i64, artist: &str, title: &str) -> TrackRow {
         TrackRow {

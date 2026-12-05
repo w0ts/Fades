@@ -265,3 +265,23 @@ fn the_clock_and_midi_clock_follow_the_masters_local_tempo_exactly() {
         played - start
     );
 }
+
+#[test]
+fn a_seek_on_a_synced_deck_keeps_its_multiple() {
+    // 88 BPM against 120 then 128.57: the nearest multiple is 1, then 2.
+    assert_eq!(grid_multiple(88.0, 120.0), 1.0);
+    assert_eq!(grid_multiple(88.0, 128.57), 2.0);
+    let (mut sync, mut decks) = start(constant(88.0), step(120.0, 128.57, 32), 1.0, 1.0);
+    assert_eq!(sync.multiple[1], Some(1.0));
+    // A click into the faster stretch, as a drag on the overview sends.
+    let into = START_S + 32.0 * 60.0 / 120.0 + 8.0 * 60.0 / 128.57;
+    decks[1].handle(DeckCommand::Seek { seconds: into });
+    for _ in 0..40 {
+        block(&mut sync, &mut decks);
+    }
+    assert!(decks[1].position_s().unwrap() > into - 2.0, "it went there");
+    assert_eq!(sync.multiple[1], Some(1.0), "the multiple flipped");
+    let tempo = decks[1].state().tempo;
+    assert!((tempo - 88.0 / 128.57).abs() < 0.01, "tempo {tempo}");
+    assert!(error_ms(&sync, &decks, 1).abs() < 1.0);
+}

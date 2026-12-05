@@ -591,7 +591,10 @@ fn imported_tracks_keep_their_audio_id() {
     assert_eq!(lib.stem_hash(added).unwrap(), None);
     lib.set_stem_hash(added, Some([1, 2, 3, 4])).unwrap();
     assert_eq!(lib.stem_hash(added).unwrap(), Some([1, 2, 3, 4]));
+    let path = lib.track(added).unwrap().unwrap().path;
+    assert_eq!(lib.stem_hashes().unwrap(), vec![(path, [1, 2, 3, 4])]);
     lib.set_stem_hash(added, None).unwrap();
+    assert_eq!(lib.stem_hashes().unwrap(), Vec::new());
     assert_eq!(lib.stem_hash(added).unwrap(), None);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -705,6 +708,53 @@ fn a_track_without_a_tempo_takes_the_tags() {
     lib.store_scan(id, &scan::read(&path).unwrap()).unwrap();
     assert_eq!(lib.track(id).unwrap().unwrap().bpm, Some(137.0));
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_batch_of_reads_stores_the_same_rows_in_any_order() {
+    let paths: Vec<PathBuf> = (0..3)
+        .map(|i| tagged_wav(&format!("rescan-batch-{i}")))
+        .collect();
+    let scans: Vec<scan::FileScan> = (0i64..)
+        .zip(&paths)
+        .map(|(i, p)| scan::FileScan {
+            mtime: Some(100 + i),
+            ..scan::read(p).unwrap()
+        })
+        .collect();
+    let fresh = || {
+        let mut lib = Library::open_in_memory().unwrap();
+        let ids: Vec<i64> = paths.iter().map(|p| lib.add_file(p).unwrap()).collect();
+        (lib, ids)
+    };
+    let rows = |lib: &Library, ids: &[i64]| {
+        ids.iter()
+            .map(|&id| {
+                let row = lib.track(id).unwrap().unwrap();
+                let row = TrackRow {
+                    import_date: String::new(),
+                    ..row
+                };
+                (row, lib.scan_stamp(id).unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    let (mut lib, ids) = fresh();
+    for (&id, scan) in ids.iter().zip(&scans) {
+        lib.store_scan(id, scan).unwrap();
+    }
+    let one_by_one = rows(&lib, &ids);
+    assert_eq!(one_by_one[2].1, Some(102));
+    for order in [[0, 1, 2], [2, 0, 1]] {
+        let (mut lib, ids) = fresh();
+        let batch: Vec<(i64, &scan::FileScan)> =
+            order.iter().map(|&i| (ids[i], &scans[i])).collect();
+        lib.store_scans(&batch).unwrap();
+        assert_eq!(rows(&lib, &ids), one_by_one, "order {order:?}");
+    }
+    for p in &paths {
+        std::fs::remove_file(p).unwrap();
+    }
 }
 
 #[test]

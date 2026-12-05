@@ -1,10 +1,12 @@
 use std::collections::VecDeque;
 
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, RichText, vec2};
 use fades_library::clock::LocalTime;
 
 use crate::i18n::tr;
-use crate::theme::{self, WindowExt};
+use crate::theme;
+use crate::toolkit::Icon;
+use crate::toolkit::popup::{self, Answer, Popup, Size};
 
 const KEPT: usize = 500;
 
@@ -67,19 +69,19 @@ impl Activity {
             return;
         }
         let t = theme::get(ctx);
-        let mut open = true;
-        let mut clear = false;
-        egui::Window::new(tr("Activity"))
-            .default_size([520.0, 320.0])
-            .collapsible(false)
-            .show_closable(ctx, &mut open, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("Analysis and stems, newest at the bottom.")).weak());
-                    clear = ui.small_button(tr("Clear")).clicked();
-                });
-                ui.separator();
+        let popup = Popup::new("activity", "Activity")
+            .size(Size::Large {
+                default: vec2(520.0, 320.0),
+                min: vec2(360.0, 200.0),
+            })
+            .extra("Clear")
+            .enabled(!self.entries.is_empty())
+            .cancel("Close");
+        let answer = popup
+            .show(ctx, |ui| {
+                popup::hint(ui, "Analysis and stems, newest at the bottom.");
                 if self.entries.is_empty() {
-                    ui.label(RichText::new(tr("Nothing yet.")).weak());
+                    crate::toolkit::page::empty(ui, Icon::Clock, "Nothing yet.", None);
                     return;
                 }
                 let rows: Vec<&Entry> = self.entries().collect();
@@ -96,7 +98,11 @@ impl Activity {
                     .header(20.0, |mut header| {
                         for title in ["Time", "Status", "Job"] {
                             header.col(|ui| {
-                                ui.label(RichText::new(tr(title)).strong().small());
+                                crate::widgets::column_head(
+                                    ui,
+                                    tr(title),
+                                    crate::widgets::Sorted::No,
+                                );
                             });
                         }
                     })
@@ -120,11 +126,13 @@ impl Activity {
                             });
                         });
                     });
-            });
-        if clear {
-            self.clear();
+            })
+            .answer;
+        match answer {
+            Some(Answer::Extra(_)) => self.clear(),
+            Some(Answer::Cancel) => self.open = false,
+            Some(Answer::Primary) | None => {}
         }
-        self.open = open;
     }
 }
 

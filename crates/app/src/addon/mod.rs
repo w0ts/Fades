@@ -24,6 +24,15 @@ pub use fades_library as library;
 pub use fades_library::outside::guest::{GuestMarks, GuestRead, GuestReader};
 pub use fades_library::retag::client::{Request, Response, Transport};
 
+/// Where an edition's updates come from, and how GitHub answers a token.
+pub use crate::support::update::{Access, Answered, UpdateSource, Updates};
+
+/// How GitHub answers `source` now (one request for its releases): a
+/// token's test. Blocks: call it off the UI thread.
+pub fn update_access(source: &UpdateSource) -> Access {
+    crate::support::update::access(source)
+}
+
 /// The app's own painted icons, for a page's entry.
 pub use crate::toolkit::Icon;
 /// An add-on's own icon for a page's entry, given as pixels.
@@ -32,8 +41,29 @@ pub use crate::toolkit::Picture;
 /// The app's own controls and colours, for an add-on's pages and windows to look and
 /// behave like the rest of the app (`docs/design.md`).
 pub mod widgets {
-    pub use crate::modal::{Ask, show as ask};
+    pub use crate::modal::{
+        Ask, Key as PopupKey, cancelled as popup_cancelled, confirmed as popup_confirmed,
+        key as popup_key, show as ask,
+    };
     pub use crate::select::{Select, select};
+    /// The one popup: frame, close box, footer, Enter and Esc
+    /// (`docs/design.md`, Popups).
+    pub use crate::toolkit::popup::{
+        Answer as PopupAnswer, Popup, Shown as PopupShown, Size as PopupSize, error as popup_error,
+        field as popup_field, hint as popup_hint, lead as popup_lead,
+    };
+    /// Tabs across a page or a popup (`docs/design.md`, Tabs).
+    pub use crate::toolkit::tabs::{Count as TabCount, Tab, tabs};
+    /// The toolkit's button, with its roles (primary, danger) for footers.
+    pub use crate::toolkit::{Button, Lit, Role};
+    /// The pieces of a page: header, toolbar, progress line, empty state,
+    /// footer line (`docs/design.md`, Pages).
+    pub mod page {
+        pub use crate::toolkit::page::{
+            PROGRESS, content, empty, footer, header, part, progress, progress_line, run_switch,
+            settings_button, toolbar,
+        };
+    }
     /// The app's colours: it has one theme.
     pub use crate::theme::DARK as THEME;
     /// Windows closed by the app's own close button.
@@ -85,6 +115,14 @@ pub trait Addon {
     /// The app is quitting.
     fn quit(&mut self) {}
 
+    /// Where the app looks for its new versions: the app's own releases
+    /// unless the add-on's edition has its own. Asked when a check starts
+    /// (at start, and after [`Host::check_for_updates`]); never while
+    /// `FADES_NO_UPDATE_CHECK` is set.
+    fn updates(&self) -> Updates {
+        Updates::App
+    }
+
     /// Its readers of guest drives, asked once at start: on every drive
     /// that opens as a guest they are asked first, before the app's own
     /// readers. They run on threads of their own.
@@ -132,6 +170,12 @@ pub trait Host {
     /// The height of a row of the library's track list (a setting), for lists drawn the
     /// same way.
     fn row_height(&self) -> f32;
+    /// The text in the search box over the library's left pane, as typed: a page
+    /// that lists things of its own filters them by it, as the track list does.
+    fn search(&self) -> &str;
+    /// Looks for a new version again, asking [`Addon::updates`] (after its source
+    /// changed). Done at the next frame.
+    fn check_for_updates(&mut self);
 }
 
 /// The app's encrypted keys (Preferences ▸ Tagging keeps the same ones).
@@ -205,6 +249,17 @@ pub(crate) fn start(services: &Services, host: &mut dyn Host) {
 
 pub(crate) fn quit() {
     each(|r| r.addon.quit());
+}
+
+/// Where the app's updates come from: the first add-on with a source of its own.
+pub(crate) fn updates() -> Updates {
+    let mut updates = Updates::App;
+    each(|r| {
+        if matches!(updates, Updates::App) {
+            updates = r.addon.updates();
+        }
+    });
+    updates
 }
 
 /// Every add-on's guest readers, in order.
@@ -292,5 +347,47 @@ mod tests {
         app.start_addons();
         assert_eq!(started.get(), 1);
         unregister_all();
+    }
+
+    /// A page that keeps the search text it was given.
+    #[derive(Default)]
+    struct Searched {
+        seen: std::rc::Rc<RefCell<String>>,
+    }
+
+    impl Addon for Searched {
+        fn name(&self) -> String {
+            "searched".into()
+        }
+
+        fn pages(&self) -> Vec<Page> {
+            vec![Page {
+                id: "one".into(),
+                ..Page::default()
+            }]
+        }
+
+        fn page_ui(&mut self, _id: &str, _ui: &mut egui::Ui, host: &mut dyn Host) {
+            host.search().clone_into(&mut self.seen.borrow_mut());
+        }
+    }
+
+    #[test]
+    fn a_page_reads_the_left_panes_search_as_typed() {
+        let page = Searched::default();
+        let seen = page.seen.clone();
+        register(vec![Box::new(page)]);
+        let (mut app, _renderer) = crate::App::offline();
+        app.browser.search_shown("Deep  House");
+        let key = PageKey {
+            addon: "searched".into(),
+            page: "one".into(),
+        };
+        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            assert!(page_ui(&key, ui, &mut app));
+        });
+        output.textures_delta.clear();
+        unregister_all();
+        assert_eq!(*seen.borrow(), "Deep  House");
     }
 }

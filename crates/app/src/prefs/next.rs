@@ -1,12 +1,12 @@
 //! Preferences ▸ Library ▸ Next: how the matches are filtered and ranked,
-//! what a load from them does (AUTO's transition length), and the
+//! what a load from them does (AUTO's transition length and style), and the
 //! similarity model.
 
 use eframe::egui::{self, RichText, Ui};
 
 use super::search;
 use super::settings::Settings;
-use crate::automation::RAMP_BARS;
+use crate::automation::{AutomationSettings, RAMP_BARS, Style};
 use crate::i18n::tr;
 use crate::matching::settings::MAX_BPM_WINDOW;
 use crate::select::select;
@@ -74,23 +74,64 @@ fn matching(ui: &mut Ui, s: &mut Settings) {
 }
 
 fn automix(ui: &mut Ui, s: &mut Settings) {
-    ui.horizontal(|ui| {
-        search::title(ui, "Transition length:");
-        let bars = &mut s.automation.ramp_bars;
-        select("transition-length", format!("{bars} {}", tr("bars"))).options(
-            ui,
-            bars,
-            RAMP_BARS.map(|b| (b, format!("{b} {}", tr("bars")))),
-        );
-    })
-    .response
-    .on_hover_text(tr(
-        "Duration of the AutoMix volume ramp, measured in bars and timed to the current master tempo.",
-    ));
+    transition_length(ui, &mut s.automation);
+    note(
+        ui,
+        "Automatic: from the new track's intro and the playing track's outro (4 to 32 bars). Tracks without drops or breaks fade over the bars set here, twice: in, then out.",
+    );
+    transition_style(ui, &mut s.automation);
+    note(
+        ui,
+        "Automatic picks per transition: Long blend for long intros, Drop swap for short ones, Filter out when the playing track ends on a break, Fade when a track has no drops or breaks.",
+    );
     note(
         ui,
         "Select the AutoMix mode with the AUTO button over the Next list. It acts only on tracks loaded from there.",
     );
+}
+
+fn bars_label(bars: Option<u32>) -> String {
+    bars.map_or_else(
+        || tr("Automatic").to_owned(),
+        |b| format!("{b} {}", tr("bars")),
+    )
+}
+
+fn transition_length(ui: &mut Ui, a: &mut AutomationSettings) {
+    ui.horizontal(|ui| {
+        search::title(ui, "Transition length:");
+        let mut choice = (!a.auto_length).then_some(a.ramp_bars);
+        let options = std::iter::once(None)
+            .chain(RAMP_BARS.map(Some))
+            .map(|b| (b, bars_label(b)));
+        select("transition-length", bars_label(choice)).options(ui, &mut choice, options);
+        a.auto_length = choice.is_none();
+        if let Some(bars) = choice {
+            a.ramp_bars = bars;
+        }
+    })
+    .response
+    .on_hover_text(tr(
+        "How long the AutoMix transition lasts, in bars of the playing track.",
+    ));
+}
+
+fn style_label(style: Option<Style>) -> String {
+    style.map_or_else(|| tr("Automatic").to_owned(), |s| tr(s.name()).to_owned())
+}
+
+fn transition_style(ui: &mut Ui, a: &mut AutomationSettings) {
+    ui.horizontal(|ui| {
+        search::title(ui, "Transition style:");
+        let options = std::iter::once(None)
+            .chain(Style::ALL.map(Some))
+            .map(|st| (st, style_label(st)));
+        select("transition-style", style_label(a.style)).options(ui, &mut a.style, options);
+    })
+    .response
+    .on_hover_text(tr(
+        "How the AutoMix transition sounds: chosen for each pair of tracks, or always the same.",
+    ));
 }
 
 impl Model {

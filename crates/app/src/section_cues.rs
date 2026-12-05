@@ -47,12 +47,15 @@ pub fn name(kind: SectionKind) -> String {
     format!("{PREFIX}{}", word_and_type(kind).0)
 }
 
-fn is_ours(cue: &CuePoint) -> bool {
+/// Whether `cue` is an auto hotcue: on a pad, with the name the detection
+/// gave it ("auto: Drop"). Renamed by the user it is theirs, as is a cue
+/// taken off its pad.
+pub fn is_auto(cue: &CuePoint) -> bool {
     cue.hotcue.is_some() && cue.name.starts_with(PREFIX)
 }
 
 fn is_users_hotcue(cue: &CuePoint) -> bool {
-    cue.hotcue.is_some() && !cue.name.starts_with(PREFIX)
+    cue.hotcue.is_some() && !is_auto(cue)
 }
 
 /// Whether the track has hotcues the user set: section cues leave it alone.
@@ -95,7 +98,7 @@ fn slots(cues: &[CuePoint], which: impl Fn(&CuePoint) -> bool) -> Vec<u8> {
 /// that hold no section cue now (the user cleared them or set a cue of
 /// their own), and the ones holding a cue of the user's own.
 pub fn taken_back(existing: &[CuePoint], memory: &[FilledSlot]) -> Vec<FilledSlot> {
-    let ours = slots(existing, is_ours);
+    let ours = slots(existing, is_auto);
     let mut taken: Vec<FilledSlot> = memory
         .iter()
         .filter(|m| !ours.contains(&m.slot))
@@ -123,7 +126,7 @@ pub fn worth_filling(existing: &[CuePoint], memory: &[FilledSlot]) -> bool {
     let held = slots(existing, |_| true);
     let taken = taken_back(existing, memory);
     let open = (0..HOTCUES as u8).any(|s| !held.contains(&s) && !taken.iter().any(|t| t.slot == s));
-    open || existing.iter().any(is_ours)
+    open || existing.iter().any(is_auto)
 }
 
 /// The automatic filling: the track's empty hotcue slots get `found` as
@@ -160,7 +163,7 @@ pub fn fill(
 
 /// The section cues of `cues` as filled slots.
 fn filled(cues: &[CuePoint]) -> impl Iterator<Item = FilledSlot> + '_ {
-    cues.iter().filter(|c| is_ours(c)).filter_map(|c| {
+    cues.iter().filter(|c| is_auto(c)).filter_map(|c| {
         Some(FilledSlot {
             slot: c.hotcue?,
             start_s: Some(c.start_s),
@@ -187,7 +190,7 @@ fn place(
     bpm: f64,
     blocked: &[u8],
 ) -> Option<Vec<CuePoint>> {
-    let kept: Vec<CuePoint> = existing.iter().filter(|c| !is_ours(c)).cloned().collect();
+    let kept: Vec<CuePoint> = existing.iter().filter(|c| !is_auto(c)).cloned().collect();
     let taken: Vec<u8> = kept.iter().filter_map(|c| c.hotcue).collect();
     let free = (0..HOTCUES as u8).filter(|s| !taken.contains(s) && !blocked.contains(s));
     let beat_s = beat_s(bpm);
@@ -216,7 +219,7 @@ fn place(
 /// The track's cues without the section cues: `None` when it has none.
 /// Returns the cues kept and how many went.
 pub fn without_ours(existing: &[CuePoint]) -> Option<(Vec<CuePoint>, usize)> {
-    let kept: Vec<CuePoint> = existing.iter().filter(|c| !is_ours(c)).cloned().collect();
+    let kept: Vec<CuePoint> = existing.iter().filter(|c| !is_auto(c)).cloned().collect();
     let removed = existing.len() - kept.len();
     (removed > 0).then_some((kept, removed))
 }
@@ -283,7 +286,7 @@ pub fn count_skips(skips: impl IntoIterator<Item = Skip>) -> BTreeMap<Skip, usiz
 pub fn describe(cues: &[CuePoint]) -> String {
     let text: Vec<String> = cues
         .iter()
-        .filter(|c| is_ours(c))
+        .filter(|c| is_auto(c))
         .map(|c| {
             let s = c.start_s.max(0.0) as u64;
             let slot = c.hotcue.map_or(0, |h| u32::from(h) + 1);
@@ -462,6 +465,21 @@ mod tests {
         assert_eq!(plan(&existing, &[drop_at(30.0)], 120.0), None);
         assert!(has_own_hotcues(&existing));
         assert!(!has_own_hotcues(&[cue("auto: Drop", 1.0, Some(0))]));
+    }
+
+    #[test]
+    fn a_hotcue_is_auto_while_it_keeps_the_detection_s_name() {
+        let drop = name(SectionKind::Drop);
+        assert!(is_auto(&cue(&drop, 1.0, Some(0))));
+        assert!(is_auto(&cue(&name(SectionKind::Break), 1.0, Some(7))));
+        assert!(is_auto(&cue("auto: Riser", 1.0, Some(2))), "a later kind");
+        assert!(!is_auto(&cue("Drop", 1.0, Some(0))), "renamed by the user");
+        assert!(!is_auto(&cue("", 1.0, Some(0))), "set by hand");
+        assert!(!is_auto(&cue("Auto: Drop", 1.0, Some(0))));
+        assert!(!is_auto(&cue(&drop, 1.0, None)), "taken off its pad");
+        let mut moved = cue(&drop, 1.0, Some(0));
+        moved.start_s = 9.0;
+        assert!(is_auto(&moved), "moved, it keeps its name");
     }
 
     #[test]

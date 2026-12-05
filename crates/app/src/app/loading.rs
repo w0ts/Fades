@@ -9,6 +9,7 @@ use crate::browser::{AnalysedGrid, BrowserAction};
 use crate::deck_view::{DeckEvent, LayoutEdit, LoadRequest};
 use crate::features::Feature;
 use crate::grid_edit::{self, GridEdit};
+use crate::load_resets::{self, LoadSource};
 use crate::stems::{self, LoadAs};
 use crate::{App, tap_tempo, track_store};
 
@@ -38,6 +39,22 @@ impl App {
             let mut request = LoadRequest::file(path);
             request.analysis = self.settings.load_analysis();
             self.decks[deck].load(request);
+            self.reset_on_load(deck, LoadSource::Other);
+        }
+    }
+
+    /// Files a later start of Fades handed over go to the decks that are not
+    /// playing, in order; a playing deck is never loaded over.
+    pub(crate) fn open_handed_files(&mut self) {
+        let handed = self
+            .wakes
+            .as_ref()
+            .map_or_default(crate::single_instance::Wakes::take);
+        let free: Vec<usize> = (0..self.decks.len())
+            .filter(|&d| !self.playing[d])
+            .collect();
+        for (deck, path) in free.into_iter().zip(handed) {
+            self.open_file(deck, path);
         }
     }
 
@@ -47,13 +64,14 @@ impl App {
             .map_or(44_100, |e| e.info().sample_rate)
     }
 
-    /// Loads a track and nothing more: no AUTO step, no key shift.
+    /// Loads a track and nothing more: no AUTO step, no key shift (the
+    /// deck's goes back to none).
     pub(crate) fn load_from_library(&mut self, deck: usize, id: i64) {
-        self.load_track(deck, id, None, LoadAs::Primary);
+        self.load_track(deck, id, None, LoadAs::Primary, LoadSource::Other);
     }
 
     pub(crate) fn load_from_library_as(&mut self, deck: usize, id: i64, how: LoadAs) {
-        self.load_track(deck, id, None, how);
+        self.load_track(deck, id, None, how, LoadSource::Other);
     }
 
     /// Loads a track from the matches ("Next", Auto DJ): the AUTO mode
@@ -61,11 +79,10 @@ impl App {
     /// otherwise, so the deck never keeps an old one).
     pub(crate) fn load_match(&mut self, deck: usize, id: i64, how: LoadAs) {
         let semitones = self.browser.match_shift(id);
-        let Some(generation) = self.load_track(deck, id, None, how) else {
+        let source = LoadSource::Next { shift: semitones };
+        let Some(generation) = self.load_track(deck, id, None, how, source) else {
             return;
         };
-        let shift = DeckCommand::SetKeyAdjust(semitones as f32);
-        self.outbox.push(Command::Deck(deck, shift));
         if semitones != 0 {
             self.outbox
                 .push(Command::Deck(deck, DeckCommand::SetKeylock(true)));
@@ -79,7 +96,7 @@ impl App {
         if self.browser.matching() {
             self.load_match(deck, id, how);
         } else {
-            self.load_track(deck, id, None, how);
+            self.load_track(deck, id, None, how, LoadSource::Other);
         }
     }
 
@@ -93,27 +110,65 @@ impl App {
             LoadAs::Track
         };
         if let Some(id) = self.decks[from].track_id() {
-            self.load_track(deck, id, Some(from), how);
+            self.load_track(deck, id, Some(from), how, LoadSource::Other);
         } else {
             self.duplicate_guest(deck, from, how);
         }
     }
 
-    /// Loads `id` on `deck`; the deck's generation before the load when it
-    /// starts.
+    /// Loads `id` on `deck`, from `source`; the deck's generation before
+    /// the load when it starts.
     fn load_track(
         &mut self,
         deck: usize,
         id: i64,
         duplicate_of: Option<usize>,
         how: LoadAs,
+        source: LoadSource,
     ) -> Option<u64> {
         if !self.may_load(deck) {
             return None;
         }
-        if let Some(guest) = self.browser.guest_load(id) {
-            return Some(self.load_guest(deck, guest, duplicate_of, how));
+        let generation = if let Some(guest) = self.browser.guest_load(id) {
+            self.load_guest(deck, guest, duplicate_of, how)
+        } else {
+            self.load_library_track(deck, id, duplicate_of, how)?
+        };
+        self.reset_on_load(deck, source);
+        Some(generation)
+    }
+
+    /// What a load sets back on `deck` (`load_resets`): its key shift (the
+    /// matches' from Next, none otherwise), its stems' controls, and its
+    /// channel's EQ unless a controller is connected.
+    pub(crate) fn reset_on_load(&mut self, deck: usize, source: LoadSource) {
+        let shift = load_resets::key_on_load(source);
+        self.outbox
+            .push(Command::Deck(deck, DeckCommand::SetKeyAdjust(shift)));
+        let connected = self
+            .controls
+            .as_ref()
+            .is_some_and(crate::controls::Controls::controller_connected);
+        let resets = load_resets::reset_mixer_on_load(connected);
+        if resets.stems {
+            // Sent with the stems when they reach the deck.
+            self.decks[deck].stem_controls =
+                [fades_engine::StemControls::default(); fades_engine::STEMS];
         }
+        if resets.eq {
+            self.mixer.reset_eq(deck, &mut self.outbox);
+        }
+    }
+
+    /// Loads library track `id` on `deck`; the deck's generation before the
+    /// load when it starts.
+    fn load_library_track(
+        &mut self,
+        deck: usize,
+        id: i64,
+        duplicate_of: Option<usize>,
+        how: LoadAs,
+    ) -> Option<u64> {
         let (id, mut request) = self.library_request(id)?;
         request.duplicate_of = duplicate_of;
         if duplicate_of.is_none() && self.settings.duplicate_same_track {
@@ -257,6 +312,10 @@ impl App {
                             .push(Command::Deck(deck, DeckCommand::SetKeylock(source.keylock)));
                         self.outbox.push(Command::Deck(
                             deck,
+                            DeckCommand::SetKeyAdjust(source.key_adjust),
+                        ));
+                        self.outbox.push(Command::Deck(
+                            deck,
                             DeckCommand::Seek {
                                 seconds: source.position_s,
                             },
@@ -392,9 +451,11 @@ impl App {
         self.fx
             .set_drum_machine(features.on(Feature::DrumMachine), &mut self.outbox);
         let coming: [bool; DECKS] = std::array::from_fn(|d| self.stems_coming(d));
+        let always = self.stems_always();
         for (d, (view, deck)) in self.decks.iter_mut().zip(&state.decks).enumerate() {
             view.show_stems = features.on(Feature::Stems);
             view.stems_coming = coming[d];
+            view.stems_always = always;
             view.sample_decks = features.on(Feature::SampleDecks);
             view.deck_count = self.settings.deck_count;
             view.end_warning_s = self.settings.end_warning_s;

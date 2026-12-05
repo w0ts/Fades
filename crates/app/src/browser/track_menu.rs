@@ -383,7 +383,6 @@ impl Entry {
                 let names = fades_library::smart::COLOR_NAMES;
                 return names.get(usize::from(value)).map(|&n| n.to_owned());
             }
-            Self::Rate(rating) => return Some(crate::columns::stars(rating)),
             Self::Preview => "Preview (headphones)",
             Self::GenerateStems => "Generate Stems",
             Self::DeleteStems => "Delete Associated Stems",
@@ -407,7 +406,10 @@ impl Entry {
             Self::TrackEditor => {
                 "Open the Track Editor with this track: its beatgrid, helpers and cue points"
             }
-            Self::DeleteRecordings | Self::Edit | Self::ShowInFinder => return None,
+            // A rating's stars are drawn under the pointer instead.
+            Self::Rate(_) | Self::DeleteRecordings | Self::Edit | Self::ShowInFinder => {
+                return None;
+            }
         };
         Some(text.to_owned())
     }

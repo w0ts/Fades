@@ -1,9 +1,8 @@
-use eframe::egui::{Context, Ui};
+use eframe::egui::Context;
 
 use crate::App;
-use crate::i18n::tr;
 use crate::modal::{self, Ask};
-use crate::support::{crash::Pending, github, log, update};
+use crate::support::{crash::Pending, github, log};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CrashAnswer {
@@ -51,31 +50,6 @@ impl App {
             &log::this_session(),
         );
         github::open(&github::issue_url("", &body));
-    }
-
-    pub(crate) fn update_notice(&mut self, ui: &mut Ui) {
-        self.update.poll();
-        let Some(release) = self.update.release.clone() else {
-            return;
-        };
-        if !update::shows(&release, self.settings.dismissed_version.as_deref()) {
-            return;
-        }
-        let text = tr("Fades {v} is available").replace("{v}", release.version());
-        if ui
-            .link(text)
-            .on_hover_text(tr("Opens the release's page in your browser"))
-            .clicked()
-        {
-            github::open(&release.url());
-        }
-        if ui
-            .small_button("×")
-            .on_hover_text(tr("Hide until the next version"))
-            .clicked()
-        {
-            self.settings.dismissed_version = Some(release.version().to_owned());
-        }
     }
 
     pub(crate) fn show_log_file() {

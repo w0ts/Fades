@@ -37,7 +37,7 @@ pub const SCOPE_S: f32 = 0.02;
 /// How far back the scope looks for its trigger: one period of 20 Hz.
 pub const TRIGGER_S: f32 = 0.05;
 /// Below this the input counts as silent.
-pub const SILENT_DB: f32 = -70.0;
+pub const SILENT_DB: f32 = -45.0;
 
 pub fn to_db(level: f32) -> f32 {
     20.0 * level.max(1e-9).log10()

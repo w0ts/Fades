@@ -1,6 +1,7 @@
 pub mod embedding;
 pub mod key;
 mod key_model;
+pub mod live_key;
 pub mod loudness;
 pub mod measures;
 pub mod onset;
@@ -8,6 +9,7 @@ mod peaks;
 pub mod refit;
 pub mod sections;
 pub mod signal;
+pub mod spectrogram;
 pub mod stft;
 pub mod tap;
 pub mod tempo;
@@ -49,7 +51,8 @@ pub struct Analysis {
 pub fn analyze(track: &Track, options: &Options) -> Analysis {
     let mono = signal::mono_at_analysis_rate(track);
     let envelopes = onset::envelopes(&mono);
-    let beatgrid = tempo::estimate(&envelopes, options.bpm_range);
+    let beatgrid = tempo::estimate(&envelopes, options.bpm_range)
+        .map(|grid| grid.folded(options.bpm_range.shown()));
     Analysis {
         beatgrid,
         // Held off until `refit::tempo_changes` stops flagging steady music.

@@ -23,8 +23,19 @@ pub struct ScreenLayout {
     pub fx_routing: [FxRouting; FX_UNITS],
     pub fx_kits: [String; FX_UNITS],
     pub wave_mode: WaveMode,
+    /// The track overviews' mode; none in layouts saved before they had
+    /// one of their own (see [`overview_mode`]).
+    #[serde(default)]
+    pub overview_wave_mode: Option<WaveMode>,
     pub wave_palette: WavePalette,
     pub wave_custom: [[u8; 3]; 3],
+}
+
+/// The overviews' mode a layout sets: its own, or for a layout saved
+/// before they had one, the big view's `wave_mode` as a whole track
+/// showed it.
+pub fn overview_mode(saved: Option<WaveMode>, wave_mode: WaveMode) -> WaveMode {
+    saved.unwrap_or_else(|| wave_mode.without_spectrogram())
 }
 
 impl Default for ScreenLayout {
@@ -49,6 +60,7 @@ impl ScreenLayout {
             fx_routing: s.fx_routing,
             fx_kits: s.fx_pattern_kits.clone(),
             wave_mode: s.wave_mode,
+            overview_wave_mode: Some(s.overview_wave_mode),
             wave_palette: s.wave_palette,
             wave_custom: s.wave_custom,
         }
@@ -68,6 +80,7 @@ impl ScreenLayout {
         s.fx_routing = self.fx_routing;
         s.fx_pattern_kits.clone_from(&self.fx_kits);
         s.wave_mode = self.wave_mode;
+        s.overview_wave_mode = overview_mode(self.overview_wave_mode, self.wave_mode);
         s.wave_palette = self.wave_palette;
         s.wave_custom = self.wave_custom;
     }
@@ -186,6 +199,12 @@ pub fn move_by(list: &mut [SavedLayout], index: usize, delta: isize) -> usize {
     to
 }
 
+/// The layout after `active` among `count` saved ones: the first when none
+/// is on screen, the first again after the last; none when nothing is saved.
+pub fn next(active: Option<usize>, count: usize) -> Option<usize> {
+    (count > 0).then(|| active.map_or(0, |i| (i + 1) % count))
+}
+
 pub fn active(list: &[SavedLayout], screen: &ScreenLayout, setup: &DeckSetup) -> Option<usize> {
     list.iter()
         .position(|l| l.layout == *screen && l.setup == *setup)
@@ -193,6 +212,18 @@ pub fn active(list: &[SavedLayout], screen: &ScreenLayout, setup: &DeckSetup) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_next_layout_goes_round() {
+        assert_eq!(super::next(None, 0), None, "nothing saved");
+        assert_eq!(super::next(None, 2), Some(0), "none on screen: the first");
+        assert_eq!(super::next(Some(0), 2), Some(1));
+        assert_eq!(
+            super::next(Some(1), 2),
+            Some(0),
+            "after the last, the first"
+        );
+    }
+
     use super::*;
 
     fn four_decks() -> ScreenLayout {
@@ -213,6 +244,27 @@ mod tests {
         layout.apply_to(&mut s);
         assert_eq!(ScreenLayout::of(&s), layout);
         assert!((s.headroom_db - Settings::default().headroom_db).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn layouts_saved_before_the_overviews_had_a_mode_keep_the_one_they_showed() {
+        let old: ScreenLayout =
+            serde_json::from_str(r#"{"wave_mode": "FullSpectrogram"}"#).unwrap();
+        assert_eq!(old.overview_wave_mode, None);
+        let mut s = Settings::default();
+        old.apply_to(&mut s);
+        assert_eq!(s.overview_wave_mode, WaveMode::Spectrum);
+        assert_eq!(overview_mode(None, WaveMode::Mono), WaveMode::Mono);
+        assert_eq!(
+            overview_mode(Some(WaveMode::Spectrogram), WaveMode::Mono),
+            WaveMode::Spectrogram
+        );
+        let own = ScreenLayout {
+            overview_wave_mode: Some(WaveMode::Stems),
+            ..ScreenLayout::default()
+        };
+        own.apply_to(&mut s);
+        assert_eq!(s.overview_wave_mode, WaveMode::Stems);
     }
 
     #[test]

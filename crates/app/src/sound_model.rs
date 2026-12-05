@@ -46,6 +46,11 @@ impl SoundModel {
         }
     }
 
+    /// Whether a model is there and has not failed to load.
+    pub fn ready(&self) -> bool {
+        !self.failed && self.path.as_ref().is_some_and(|p| p.exists())
+    }
+
     /// The vector of `track`: `None` without a model; the error of a model
     /// that cannot load is given once.
     pub fn vector(&mut self, track: &Track) -> Option<Result<Vec<f32>, String>> {

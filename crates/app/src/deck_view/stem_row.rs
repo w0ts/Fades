@@ -261,21 +261,22 @@ impl DeckView {
     }
 
     /// The stems as lanes `lane` tall: each its own waveform over the
-    /// seconds of that zoom `kind`; in the deck with its controls in front
-    /// of it (a click on the name mutes the stem), above the decks over the
-    /// whole width (the deck's row has the controls). The lanes are the
-    /// big view: the top one carries the zoom's − / +. With the waveform
-    /// as the big view (`lanes` false), and until the first stems are there
-    /// (`lanes_ready`), the place of the lanes' waveforms shows the track's
-    /// one zoomed waveform; the controls stay in front of it.
+    /// seconds of that zoom `kind`, with its controls in front of it when
+    /// they are asked there (`controls`; a click on the name mutes the
+    /// stem), else over the whole width (the deck's row has the controls).
+    /// The lanes are the big view: the top one carries the zoom's − / +.
+    /// With the waveform as the big view (`lanes` false), and until the
+    /// first stems are there (`lanes_ready`), the place of the lanes'
+    /// waveforms shows the track's one zoomed waveform; the controls stay
+    /// in front of it. Returns where the lanes' waveforms are.
     pub(super) fn stem_row(
         &mut self,
         ui: &mut Ui,
         state: &DeckState,
         (lane, kind): (f32, ZoomKind),
-        lanes: bool,
+        (lanes, controls): (bool, bool),
         out: &mut Vec<Command>,
-    ) {
+    ) -> Option<egui::Rect> {
         let (info, there) = self.stem_info();
         let state = &self.scrolled(state);
         let window = self.zoom_window(state, kind);
@@ -296,9 +297,9 @@ impl DeckView {
             let row = vec2(ui.available_width(), lane);
             ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                // Above the decks the lanes are whole-width waveforms, as
-                // the strips under one another: the deck has the controls.
-                if kind == ZoomKind::Deck {
+                // Without their controls the lanes are whole-width
+                // waveforms: the deck's row has the controls.
+                if controls {
                     // Taller lanes keep their controls at their largest;
                     // shorter ones shrink them in the same width.
                     let controls = (lane.min(CONTROLS_MAX), CONTROLS_MAX);
@@ -330,6 +331,7 @@ impl DeckView {
             let response = ui.interact(shown, id, super::waveforms::zoom_sense(kind));
             self.zoom_wave(ui, (shown, &response), (window, kind), state, out);
         }
+        waves
     }
 
     /// The stems' controls on a row of their own, where the big view would
@@ -430,11 +432,6 @@ impl DeckView {
         let painter = ui.painter_at(rect);
         let t = theme::get(ui.ctx());
         painter.rect_filled(rect, 2.0, t.well);
-        // The loop, as on the main waveform; the grid goes over the lanes
-        // together (`stem_row`).
-        if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
-            waveform::loop_region(&painter, rect, window, (start, end), state.loop_active);
-        }
         let growing = self.loaded.as_ref().and_then(|l| l.growing.as_deref());
         // While the stems are separated, only what is there draws; the rest
         // of the lane stays grey and fills in as separation moves ahead.
@@ -454,6 +451,11 @@ impl DeckView {
                 let seconds = (at(x0), at(x1));
                 waveform::paint(&painter, part, peaks, seconds, position_s, &style);
             }
+        }
+        // The loop over the lane, as on the main waveform; the grid goes
+        // over the lanes together (`stem_row`).
+        if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
+            waveform::loop_region(&painter, rect, window, (start, end), state.loop_active);
         }
         if let Some(growing) = growing {
             let spans = across_lane(rect, window, &growing.spans_s(false));
@@ -517,6 +519,12 @@ pub(super) fn controls_height(two_rows: bool) -> f32 {
     } else {
         LANE
     }
+}
+
+/// The waveform's height in a strip `height` tall under a row of the
+/// stems' controls (the small strip, the controls on its big view).
+pub(super) fn under_controls(height: f32) -> f32 {
+    (height - controls_height(false) - LANE_GAP).max(0.0)
 }
 
 /// The deck body's width the four stems' controls need side by side.
@@ -617,6 +625,33 @@ fn name_box(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_controls_fit_the_strips_above_the_decks() {
+        let big = crate::deck_view::DeckSize::ParallelFull
+            .parallel_wave()
+            .unwrap();
+        let small = crate::deck_view::DeckSize::ParallelSlim
+            .parallel_wave()
+            .unwrap();
+        // The big strip's lanes: a little taller than the deck's row of
+        // controls, a little shorter than the deck's own lanes.
+        let lane = lane_in(big);
+        assert!((lane - 22.0).abs() < 1e-3, "{lane}");
+        assert!(lane > LANE && lane < CONTROLS_MAX);
+        assert!((knob_diameter(lane) - 18.0).abs() < 1e-3);
+        assert!(
+            lane - 4.0 >= crate::widgets::DOT,
+            "the name and the dots fit"
+        );
+        assert!(
+            knob_side(lane, CONTROLS_MAX) > 0.0,
+            "the deck's lanes' width"
+        );
+        // The small strip: a row of the deck's controls over the waveform.
+        assert!((under_controls(small) - 14.0).abs() < 1e-3);
+        assert!(under_controls(10.0).abs() < f32::EPSILON, "none left");
+    }
 
     #[test]
     fn the_lanes_show_from_the_first_separated_block() {

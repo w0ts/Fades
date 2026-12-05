@@ -344,9 +344,13 @@ pub struct Settings {
     /// The line under the track list (count, time, size).
     pub show_status_bar: bool,
     pub show_preview_player: bool,
+    /// The maximized browser keeps the decks above it, as Micro decks.
+    pub micro_decks_with_browser: bool,
     pub show_tooltips: bool,
     pub dismissed_version: Option<String>,
     pub wave_mode: WaveMode,
+    /// The mode of the decks' track overviews, apart from the big view's.
+    pub overview_wave_mode: WaveMode,
     pub wave_palette: WavePalette,
     pub wave_custom: [[u8; 3]; 3],
     /// The Track Editor's waveform mode and colours, its own: the decks'
@@ -409,7 +413,7 @@ impl Default for Settings {
             auto_master: true,
             link_lead: false,
             clock_source_link: true,
-            on_air_master: false,
+            on_air_master: true,
             sample_decks_master: true,
             own_tempo_start: true,
             auto_gain: true,
@@ -466,7 +470,7 @@ impl Default for Settings {
             realtime_stems_keep: crate::realtime_stems::Keep::default(),
             stem_cache_gb: crate::realtime_stems::DEFAULT_CACHE_GB,
             features: crate::features::Features::default(),
-            foreign_stems_dir: Some(crate::stems::default_foreign_dir()),
+            foreign_stems_dir: None,
             fx_restore_params: false,
             fx_snapshots: std::collections::HashMap::new(),
             fx_selection: default_fx_selection(),
@@ -506,9 +510,11 @@ impl Default for Settings {
             show_favorites: true,
             show_status_bar: true,
             show_preview_player: true,
+            micro_decks_with_browser: true,
             show_tooltips: true,
             dismissed_version: None,
             wave_mode: WaveMode::default(),
+            overview_wave_mode: WaveMode::default(),
             wave_palette: WavePalette::default(),
             wave_custom: [[0x2D, 0x6C, 0xFF], [0xFF, 0x9A, 0x2E], [0xF4, 0xF4, 0xF4]],
             track_editor_wave: crate::waveform::WaveLook::default(),
@@ -613,6 +619,27 @@ impl Settings {
         if !text.contains("\"strip_zoom_s\"") {
             settings.strip_zoom_s = settings.wave_zoom_s;
         }
+        // Files from before the overviews had a mode of their own: they
+        // keep the one they showed.
+        if !text.contains("\"overview_wave_mode\"") {
+            settings.overview_wave_mode = settings.wave_mode.without_spectrogram();
+        }
+        // No longer settings: who can lead the tempo is fixed.
+        settings.on_air_master = true;
+        settings.sample_decks_master = true;
+        settings.own_tempo_start = true;
+        // Nor how a track loads.
+        settings.load_only_stopped = true;
+        settings.duplicate_same_track = true;
+        settings.cue_to_marker = true;
+        settings.auto_cue = [true; DECKS];
+        settings.auto_cue_level_db = crate::auto_cue::DEFAULT_LEVEL_DB;
+        // Nor importing and analysing, or where else stems and music come from.
+        settings.import_folders_at_startup = true;
+        settings.auto_analyze_import = true;
+        settings.auto_analyze_on_load = true;
+        settings.foreign_stems_dir = None;
+        settings.music_use_xml = false;
         (settings, rejected)
     }
 
@@ -698,6 +725,41 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn who_can_lead_the_tempo_is_fixed_whatever_was_saved() {
+        let (s, _) = Settings::from_json(
+            r#"{"on_air_master": false, "sample_decks_master": false, "own_tempo_start": false}"#,
+        );
+        assert!(s.on_air_master && s.sample_decks_master && s.own_tempo_start);
+        let d = Settings::default();
+        assert!(d.on_air_master && d.sample_decks_master && d.own_tempo_start);
+    }
+
+    #[test]
+    fn how_a_track_loads_is_fixed_whatever_was_saved() {
+        let (s, _) = Settings::from_json(
+            r#"{"load_only_stopped": false, "duplicate_same_track": false, "cue_to_marker": false,
+                "auto_cue": [false, false, false, false], "auto_cue_level_db": -30}"#,
+        );
+        let d = Settings::default();
+        for s in [&s, &d] {
+            assert!(s.load_only_stopped && s.duplicate_same_track && s.cue_to_marker);
+            assert_eq!(s.auto_cue, [true; DECKS]);
+            assert_eq!(s.auto_cue_level_db, crate::auto_cue::DEFAULT_LEVEL_DB);
+        }
+    }
+
+    #[test]
+    fn importing_analysing_and_outside_sources_are_fixed_whatever_was_saved() {
+        let (s, _) = Settings::from_json(
+            r#"{"import_folders_at_startup": false, "auto_analyze_import": false,
+                "auto_analyze_on_load": false, "foreign_stems_dir": "/x", "music_use_xml": true}"#,
+        );
+        assert!(s.import_folders_at_startup && s.auto_analyze_import && s.auto_analyze_on_load);
+        assert_eq!(s.foreign_stems_dir, None);
+        assert!(!s.music_use_xml);
+    }
 
     #[test]
     fn each_mixing_mode_keeps_its_headroom_and_auto_gain() {
@@ -881,6 +943,34 @@ mod tests {
         let (bad, rejected) = Settings::from_json(r#"{"folder_scans": {"/m": "today"}}"#);
         assert_eq!(rejected, ["folder_scans"]);
         assert!(bad.folder_scans.is_empty());
+    }
+
+    #[test]
+    fn the_overviews_keep_the_mode_they_showed_before_they_had_their_own() {
+        use crate::waveform::WaveMode;
+        let mode = |json: &str| Settings::from_json(json).0.overview_wave_mode;
+        assert_eq!(mode(r#"{"wave_mode": "Mono"}"#), WaveMode::Mono);
+        assert_eq!(
+            mode(r#"{"wave_mode": "FullSpectrogram"}"#),
+            WaveMode::Spectrum,
+            "the whole track showed no spectrogram"
+        );
+        assert_eq!(mode("{}"), WaveMode::default());
+        assert_eq!(
+            mode(r#"{"wave_mode": "Mono", "overview_wave_mode": "Spectrogram"}"#),
+            WaveMode::Spectrogram
+        );
+        let s = Settings {
+            wave_mode: WaveMode::Stems,
+            overview_wave_mode: WaveMode::FullSpectrogram,
+            ..Settings::default()
+        };
+        let (round, rejected) = Settings::from_json(&serde_json::to_string(&s).unwrap());
+        assert_eq!(rejected, Vec::<String>::new());
+        assert_eq!(
+            (round.wave_mode, round.overview_wave_mode),
+            (WaveMode::Stems, WaveMode::FullSpectrogram)
+        );
     }
 
     #[test]

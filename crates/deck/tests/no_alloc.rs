@@ -230,6 +230,53 @@ fn fine_stems_load_and_jump_without_allocating_at_any_block_size() {
     }
 }
 
+#[test]
+fn jog_touches_and_let_goes_on_fine_stems_do_not_allocate() {
+    let rate = 44_100;
+    let samples: Vec<f32> = (0..rate * 20)
+        .flat_map(|i| [(i as f32 * 0.013).sin(), 0.4])
+        .collect();
+    let stem = || Track::from_stereo(rate as u32, samples.clone());
+    let mut deck = Deck::with_stems(rate as u32);
+    let mut layers = [[0.0f32; 2 * 256]; 4];
+    deck.handle(Command::LoadStems(Arc::new(Stems([
+        stem(),
+        stem(),
+        stem(),
+        stem(),
+    ]))));
+    deck.set_keylock_engine(Keylock::Fine(deck.fine_keylock()));
+    deck.handle(Command::SetKeylock(true));
+    deck.handle(Command::SetTempo(1.04));
+    deck.handle(Command::Play);
+    // A touch, a let-go, both in one callback, and a let-go touched again.
+    let callbacks: [&[Command]; 6] = [
+        &[Command::ScratchStart, Command::ScratchMove(0.05)],
+        &[Command::ScratchEnd],
+        &[Command::ScratchStart, Command::ScratchEnd],
+        &[Command::ScratchStart, Command::ScratchMove(-0.05)],
+        &[Command::ScratchEnd, Command::ScratchStart],
+        &[Command::ScratchEnd],
+    ];
+    let mut render = |deck: &mut Deck| {
+        let [a, b, c, d] = &mut layers;
+        deck.process_layers(&mut [a, b, c, d]);
+    };
+    for _ in 0..40 {
+        render(&mut deck);
+    }
+    let before = allocations();
+    for commands in callbacks {
+        for command in commands {
+            deck.handle(command.clone());
+        }
+        for _ in 0..20 {
+            render(&mut deck);
+        }
+    }
+    assert_eq!(allocations() - before, 0, "the deck allocated");
+}
+
 /// A tempo that rises a little at every beat: a pin a beat.
 fn ramp_map(from_bpm: f64, beats: i64) -> TempoMap {
     let mut t = 0.03;

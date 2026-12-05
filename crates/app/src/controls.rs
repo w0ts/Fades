@@ -636,6 +636,12 @@ impl Controls {
         out
     }
 
+    /// Whether a controller is plugged in: a native one, or a MIDI one
+    /// with its port open (the keyboard does not count).
+    pub fn controller_connected(&self) -> bool {
+        !self.ports.is_empty() || self.devices.iter().any(|d| d.connected())
+    }
+
     pub fn native_connected(&self, name: &str) -> bool {
         self.devices
             .iter()

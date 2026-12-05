@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use eframe::egui::{self, RichText, Ui};
 
 use super::search;
-use super::settings::Settings;
 use crate::i18n::tr;
 use crate::music_folders::{FolderAction, FolderRow, FolderState, scanned_text};
 
@@ -24,17 +23,8 @@ pub struct FolderList {
 }
 
 /// The "Folders to scan" section.
-pub(super) fn folders(ui: &mut Ui, s: &mut Settings, list: &mut FolderList) {
+pub(super) fn folders(ui: &mut Ui, list: &mut FolderList) {
     search::heading(ui, "Folders to scan");
-    search::check(
-        ui,
-        &mut s.import_folders_at_startup,
-        "Import music folders at startup",
-    )
-    .on_hover_text(tr(
-        "New tracks in the music folders join the collection when the app starts, \
-         and when the drive of a folder is connected again",
-    ));
     if list.rows.is_empty() {
         ui.label(RichText::new(tr("None yet: add a folder to scan its music.")).weak());
     }

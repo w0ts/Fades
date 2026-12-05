@@ -1,0 +1,93 @@
+//! The waveform zoom through the hand's paths: the − / + at the top right
+//! of a deck's big view (in the deck or in the strip above the decks),
+//! clicked, and the keyboard's − / = / + with the stock keyboard mapping.
+
+use eframe::egui;
+
+use super::Harness;
+use super::cues::click;
+use super::layout::{frame_with_texts, themed};
+use crate::deck_view::{BigView, DeckSize, StemPlace, WaveAbove, ZoomKind};
+
+fn zooms(h: &Harness) -> (f64, f64) {
+    (h.app.settings.wave_zoom_s, h.app.settings.strip_zoom_s)
+}
+
+#[test]
+fn the_zoom_buttons_zoom_in_every_place_of_the_big_view() {
+    let mut h = themed("zoom-buttons");
+    let ids = h.tracks(&["a"]);
+    h.app.load_from_library(0, ids[0]);
+    h.until("A loaded", |app| {
+        app.decks[0].track_id().is_some() && !app.decks[0].is_busy()
+    });
+    h.until_engine("the engine has A", |s| s.decks[0].loaded);
+    let mut problems = Vec::new();
+    for wave in WaveAbove::ALL {
+        for view in [BigView::Waveform, BigView::StemLanes] {
+            for place in StemPlace::ALL {
+                let a = &mut h.app.decks[0];
+                let parts = a.parts().with_big_view(view).with_stem_place(place);
+                a.set_layout(DeckSize::Full.with_wave(wave), parts);
+                h.frame();
+                h.frame();
+                let texts = frame_with_texts(&mut h);
+                let a = &h.app.decks[0];
+                let area = match wave {
+                    WaveAbove::Off => a.wave_drawn,
+                    _ => a.strip_rect(),
+                };
+                let what = format!("{wave:?}, {view:?}, controls {place:?}");
+                let Some(area) = area else {
+                    problems.push(format!("{what}: no big view drawn"));
+                    continue;
+                };
+                for (label, zoom_in) in [("−", false), ("+", true)] {
+                    let Some(button) = texts
+                        .iter()
+                        .find(|(t, r)| t == label && area.contains(r.center()))
+                        .map(|&(_, r)| r)
+                    else {
+                        problems.push(format!("{what}: {label} not drawn"));
+                        continue;
+                    };
+                    let before = zooms(&h);
+                    click(&mut h, button.center(), egui::PointerButton::Primary);
+                    h.frame();
+                    let after = zooms(&h);
+                    // The deck's close-up, or the strips' zoom.
+                    let (was, now) = if wave == WaveAbove::Off {
+                        (before.0, after.0)
+                    } else {
+                        (before.1, after.1)
+                    };
+                    if (now < was) != zoom_in || (now - was).abs() < 1e-9 {
+                        problems.push(format!("{what}: {label} took {was} to {now}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn the_zoom_keys_zoom_through_the_keyboard() {
+    let mut h = Harness::new("zoom-keys");
+    h.frame();
+    let start = zooms(&h);
+    h.tap_key(egui::Key::Equals);
+    h.frame();
+    let zoomed_in = zooms(&h);
+    assert!(zoomed_in.0 < start.0 && zoomed_in.1 < start.1, "= zooms in");
+    h.tap_key(egui::Key::Minus);
+    h.frame();
+    assert_eq!(zooms(&h), start, "- zooms back out");
+    h.tap_key(egui::Key::Plus);
+    h.frame();
+    assert_eq!(zooms(&h), zoomed_in, "+ zooms in");
+    for deck in &h.app.decks {
+        let shown = deck.zoom_of(ZoomKind::Deck);
+        assert!((shown - zoomed_in.0).abs() < 1e-9, "every deck shows it");
+    }
+}

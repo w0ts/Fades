@@ -308,18 +308,20 @@ fn file_label(path: &Path) -> String {
 }
 
 fn ask_restore() -> Ask<()> {
-    Ask::yes_no(
+    Ask::destructive(
         "Restore factory kits",
         "Restore the kits that come with Fades? Your edits to them will be lost.",
+        "Restore",
         (),
     )
 }
 
 fn ask_delete(kits: &KitLibrary, id: &str) -> Ask<String> {
     let name = kits.find(id).map_or(id, |k| k.kit.name.as_str());
-    Ask::yes_no(
+    Ask::destructive(
         "Delete kit",
         format!("Delete the kit “{name}” and its sound files?"),
+        "Delete",
         id.to_owned(),
     )
 }

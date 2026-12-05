@@ -139,7 +139,8 @@ impl App {
             if self.master_in_bar() {
                 self.centred_master_row(ui, state, &t);
             }
-            self.update_notice(ui);
+            let after_row = ui.cursor().left();
+            self.update_notice(ui, state);
             if cfg!(not(target_os = "macos"))
                 && widgets::toggle(ui, "⚙", self.prefs.open, t.accent)
                     .on_hover_text(tr("Preferences (Ctrl+,)"))
@@ -147,7 +148,8 @@ impl App {
             {
                 self.prefs.toggle();
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let between = ui.cursor().left() - after_row;
+            let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.fullscreen_button(ui, t.accent);
                 self.layout_selector(ui);
                 if widgets::toggle(ui, "?", self.settings.show_tooltips, t.accent)
@@ -162,7 +164,9 @@ impl App {
                 if self.master_in_bar() && self.settings.features.on(Feature::MixRecorder) {
                     self.rec_button(ui, &t);
                 }
+                ui.min_rect().width()
             });
+            self.bar_others_width = between + right.inner;
         });
     }
 
@@ -175,7 +179,23 @@ impl App {
         ui.add_space(gap);
         let from = ui.cursor().left();
         self.master_row(ui, state, t);
-        let width = (ui.cursor().left() - from - ui.spacing().item_spacing.x).max(0.0);
+        // The live key readout after the meter, only when the bar has room
+        // for it before its right side (measured at the last frame).
+        let spacing = ui.spacing().item_spacing.x;
+        let row = (ui.cursor().left() - from - spacing).max(0.0);
+        if self.settings.features.on(Feature::LiveKey) {
+            let fits = super::live_key::readout_fits(
+                (bar.left(), bar.right()),
+                at,
+                (row, Self::live_key_width(ui)),
+                spacing,
+                self.bar_others_width,
+            );
+            if fits {
+                self.live_key_readout(ui, TEMPO_SCREEN.y);
+            }
+        }
+        let width = (ui.cursor().left() - from - spacing).max(0.0);
         if (width - self.master_row_width).abs() > 0.5 {
             self.master_row_width = width;
             ui.ctx().request_repaint();

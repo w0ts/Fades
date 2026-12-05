@@ -208,8 +208,11 @@ fn discogs_phase(run: &Run, todo: Vec<(i64, Query)>, outcome: &mut Outcome) -> (
         }
         drop(tx);
         let mut errors_in_a_row = 0;
+        let mut gave_up = false;
         for (id, query, found) in rx {
-            let Some(found) = found else {
+            // After giving up, answers already on their way are dropped, not
+            // saved: those tracks are tried again by the next run.
+            let Some(found) = found.filter(|_| !gave_up) else {
                 continue; // stopped while waiting its turn
             };
             done += 1;
@@ -235,6 +238,7 @@ fn discogs_phase(run: &Run, todo: Vec<(i64, Query)>, outcome: &mut Outcome) -> (
                     found.error
                 )));
                 run.stop.store(true, Ordering::Relaxed);
+                gave_up = true;
             }
         }
     });

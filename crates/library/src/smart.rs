@@ -242,6 +242,8 @@ pub struct Choice {
     pub op: Op,
     pub label: &'static str,
     pub relative: bool,
+    /// Asks whether the field is blank: the rule takes no value.
+    pub blank: bool,
 }
 
 const fn choice(op: Op, label: &'static str) -> Choice {
@@ -249,17 +251,29 @@ const fn choice(op: Op, label: &'static str) -> Choice {
         op,
         label,
         relative: false,
+        blank: false,
+    }
+}
+
+const fn blank_choice(op: Op, label: &'static str) -> Choice {
+    Choice {
+        op,
+        label,
+        relative: false,
+        blank: true,
     }
 }
 
 pub fn choices(kind: Kind) -> &'static [Choice] {
-    const TEXT: [Choice; 6] = [
+    const TEXT: [Choice; 8] = [
         choice(Op::Contains, "contains"),
         choice(Op::NotContains, "does not contain"),
         choice(Op::Eq, "is equal to"),
         choice(Op::Ne, "is not equal to"),
         choice(Op::StartsWith, "starts with"),
         choice(Op::EndsWith, "ends with"),
+        blank_choice(Op::Eq, "is empty"),
+        blank_choice(Op::Ne, "is not empty"),
     ];
     const NUMBER: [Choice; 6] = [
         choice(Op::Eq, "is equal to"),
@@ -288,11 +302,13 @@ pub fn choices(kind: Kind) -> &'static [Choice] {
             op: Op::Ge,
             label: "is in the last",
             relative: true,
+            blank: false,
         },
         Choice {
             op: Op::Lt,
             label: "is not in the last",
             relative: true,
+            blank: false,
         },
         choice(Op::Eq, "is equal to"),
         choice(Op::Ne, "is not equal to"),
@@ -572,6 +588,10 @@ impl Term {
     }
 
     fn text_matches(&self, text: &str) -> bool {
+        // "is empty" / "is not empty": a field of spaces only is blank too.
+        if self.value.is_empty() && matches!(self.op, Op::Eq | Op::Ne) {
+            return text.trim().is_empty() == (self.op == Op::Eq);
+        }
         let a = text.to_lowercase();
         let b = self.value.to_lowercase();
         match self.op {
@@ -822,6 +842,30 @@ mod tests {
         let q = Query::parse(r#"$COMMENT STARTS_WITH "2""#).unwrap();
         assert!(q.matches(&track("2 warm", "", 0.0)));
         assert!(!q.matches(&track("12", "", 0.0)));
+    }
+
+    #[test]
+    fn blank_fields_are_empty() {
+        let empty = Query::parse(r#"$COMMENT == """#).unwrap();
+        assert!(empty.matches(&track("", "", 0.0)));
+        assert!(
+            empty.matches(&track("  ", "", 0.0)),
+            "spaces only are blank"
+        );
+        assert!(!empty.matches(&track("warm", "", 0.0)));
+        let filled = Query::parse(r#"$COMMENT <> """#).unwrap();
+        assert!(filled.matches(&track("warm", "", 0.0)));
+        assert!(!filled.matches(&track(" ", "", 0.0)));
+        assert_eq!(empty.to_string(), r#"$COMMENT == """#);
+        let text = choices(Kind::Text);
+        assert!(
+            text.iter()
+                .any(|c| c.blank && c.op == Op::Eq && c.label == "is empty")
+        );
+        assert!(
+            text.iter()
+                .any(|c| c.blank && c.op == Op::Ne && c.label == "is not empty")
+        );
     }
 
     #[test]

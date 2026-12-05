@@ -77,7 +77,7 @@ impl App {
         self.reset_ask = Some(
             Ask::new(RESET, reset_text())
                 .cancel("Cancel")
-                .button("Delete and Restart", ()),
+                .danger("Delete and Restart", ()),
         );
     }
 

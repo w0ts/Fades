@@ -3,6 +3,10 @@
 //! the playhead plays straight, resampled at the deck's tempo (the same
 //! place at the same time), then cross-fades into the stretched sound: no
 //! drop-out, and no hard start when the stretched sound comes in.
+//!
+//! Fine let go of after a scratch starts its layers a few steps per call
+//! (`start_waiting`) rather than the first at once: the bridge is held
+//! until the last has started, then cross-fades the same way.
 
 use crate::seam::blend;
 use crate::{Deck, Layers};
@@ -15,6 +19,8 @@ pub(crate) struct Bridge {
     /// Frames before the stretched sound comes (its output latency).
     latency: usize,
     active: bool,
+    /// Held: the stretched sound waits until `release`.
+    held: bool,
 }
 
 impl Bridge {
@@ -23,11 +29,35 @@ impl Bridge {
             done: 0,
             latency,
             active: true,
+            held: false,
         };
+    }
+
+    /// Plays straight until `release`.
+    pub(crate) fn hold(&mut self) {
+        *self = Self {
+            done: 0,
+            latency: usize::MAX,
+            active: true,
+            held: true,
+        };
+    }
+
+    pub(crate) fn held(&self) -> bool {
+        self.active && self.held
+    }
+
+    /// The stretched sound comes in from the next frame.
+    pub(crate) fn release(&mut self) {
+        if self.held {
+            self.held = false;
+            self.latency = self.done;
+        }
     }
 
     pub(crate) fn stop(&mut self) {
         self.active = false;
+        self.held = false;
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -58,7 +88,8 @@ pub(crate) fn stretched_share(done: usize, latency: usize, gain_step: f32) -> f3
 impl Deck {
     /// Blends the straight playhead into `segment` of `out` (the stretched
     /// sound) while the bridge lasts. `advance` is how far the playhead
-    /// moves over the segment, from `self.position`.
+    /// moves over the segment, from `self.position`. Going round a loop
+    /// fades as playing without keylock does.
     pub(crate) fn bridge_keylock(
         &mut self,
         layers: Layers<'_>,
@@ -71,14 +102,24 @@ impl Deck {
         let mut pos = self.position;
         for i in segment {
             if !self.bridge.active() {
-                return;
+                break;
             }
             let share = self.bridge.next(self.gain_step);
+            let seam = self.seam.next();
             for (l, o) in out[..layers.len()].iter_mut().enumerate() {
-                let straight = self.kernel.sample(|k| layers.frame(l, k), pos, step);
+                let sample = |at| self.kernel.sample(|k| layers.frame(l, k), at, step);
+                let new = sample(pos);
+                let straight = match seam {
+                    Some((seam_share, ahead)) => blend(new, sample(pos + ahead), seam_share),
+                    None => new,
+                };
                 o[i] = blend(o[i], straight, share);
             }
-            pos = looping.wrap(pos, pos + step);
+            pos = self.seam.advance(looping, pos, step);
+        }
+        if !self.bridge.active() {
+            // The straight sound is gone: a fade still running goes with it.
+            self.seam.stop();
         }
     }
 }

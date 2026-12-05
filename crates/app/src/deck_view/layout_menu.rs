@@ -12,11 +12,9 @@ use crate::toolkit::{self, Icon};
 use crate::waveform::{WaveMode, WaveStyle};
 use crate::widgets;
 
-use super::parts::{
-    Area, BigView, Column, Entry, Item, LayoutEdit, focus_column, offers, panel_anchor,
-};
+use super::parts::{Area, Column, Entry, Item, LayoutEdit, focus_column, offers, panel_anchor};
 use super::readouts::Readout;
-use super::{DeckEvent, DeckSize, DeckView, WaveAbove};
+use super::{BigView, DeckEvent, DeckSize, DeckView, StemPlace, WaveAbove};
 
 /// The text size of the panel's buttons (the cue and mixer menus' too).
 pub(crate) const TEXT: f32 = 11.5;
@@ -28,6 +26,14 @@ pub(crate) const MIN_COLUMN: f32 = 96.0;
 pub(crate) const ROW_GAP: f32 = 2.0;
 /// The room above a group's caption, after the group before it.
 pub(crate) const GROUP_GAP: f32 = 6.0;
+
+/// The waveform modes the decks show: the big view's and the track
+/// overview's.
+#[derive(Debug, Clone, Copy)]
+struct Looks {
+    big: WaveMode,
+    overview: WaveMode,
+}
 
 impl DeckView {
     /// The panel on a right-click of `response`, over `area`: opened with
@@ -84,7 +90,10 @@ impl DeckView {
     /// switch leaves it open; any other choice closes it. Returns where
     /// `area`'s own column is, left to right.
     pub(super) fn layout_menu(&mut self, ui: &mut Ui, area: Area) -> Option<Rangef> {
-        let wave_mode = WaveStyle::get(ui.ctx()).mode;
+        let looks = Looks {
+            big: WaveStyle::get(ui.ctx()).mode,
+            overview: WaveStyle::overview(ui.ctx()).mode,
+        };
         let focus = focus_column(area);
         let mut span = None;
         ui.horizontal_top(|ui| {
@@ -92,7 +101,7 @@ impl DeckView {
                 if n > 0 {
                     ui.separator();
                 }
-                let shown = ui.vertical(|ui| self.menu_column(ui, column, wave_mode));
+                let shown = ui.vertical(|ui| self.menu_column(ui, column, looks));
                 if focus == Some(column) {
                     span = Some(shown.response.rect.x_range());
                 }
@@ -101,9 +110,9 @@ impl DeckView {
         span
     }
 
-    fn menu_column(&mut self, ui: &mut Ui, column: Column, wave_mode: WaveMode) {
+    fn menu_column(&mut self, ui: &mut Ui, column: Column, looks: Looks) {
         ui.spacing_mut().item_spacing.y = ROW_GAP;
-        let width = column_width(ui, column);
+        let width = items_width(ui, column.items());
         ui.set_width(width);
         for (n, &item) in column.items().iter().enumerate() {
             if n > 0 {
@@ -111,7 +120,7 @@ impl DeckView {
             }
             widgets::caption(ui, tr(item.caption()));
             for entry in self.menu_entries(item) {
-                self.menu_button(ui, entry, width, wave_mode);
+                self.menu_button(ui, entry, width, looks);
             }
         }
     }
@@ -128,8 +137,8 @@ impl DeckView {
             .collect()
     }
 
-    fn menu_button(&mut self, ui: &mut Ui, entry: Entry, width: f32, wave_mode: WaveMode) {
-        let on = self.entry_on(entry, wave_mode);
+    fn menu_button(&mut self, ui: &mut Ui, entry: Entry, width: f32, looks: Looks) {
+        let on = self.entry_on(entry, looks);
         let button = panel_button(entry_icon(entry), tr(entry.label()), on, width);
         let response = ui.add_enabled(self.entry_enabled(entry), button);
         let response = with_hint(response, entry);
@@ -142,12 +151,19 @@ impl DeckView {
     }
 
     /// Whether `entry` is on (a switch) or the one picked (a choice).
-    fn entry_on(&self, entry: Entry, wave_mode: WaveMode) -> bool {
+    fn entry_on(&self, entry: Entry, looks: Looks) -> bool {
         match entry {
             Entry::Readout(readout) => self.parts.readouts.shows(readout),
             Entry::BigView(view) => self.parts.big_view == view,
-            Entry::Above(wave) => self.size.wave_above() == wave,
-            Entry::WaveMode(mode) => wave_mode == mode,
+            // A hidden big view is in none of the places.
+            Entry::Above(wave) => {
+                self.size.wave_above() == wave && self.parts.big_view != BigView::Off
+            }
+            // One look of the big view lit: a mode while it shows the
+            // waveform, else the lanes (or none, hidden).
+            Entry::WaveMode(mode) => self.parts.big_view == BigView::Waveform && looks.big == mode,
+            Entry::Overview(mode) => looks.overview == mode,
+            Entry::StemPlace(place) => self.parts.stem_place(self.size.wave_above()) == place,
             Entry::Size(size) => self.size.picked() == size,
             Entry::DeckType(deck_type) => self.deck_type() == deck_type,
             Entry::DeckCount => self.deck_count == 4,
@@ -164,8 +180,17 @@ impl DeckView {
         match entry {
             Entry::Readout(readout) => self.parts = self.parts.with_readout(readout, !on),
             Entry::BigView(view) => self.parts = self.parts.with_big_view(view),
-            Entry::Above(wave) => self.set_size(self.size.with_wave(wave)),
-            Entry::WaveMode(mode) => self.layout(LayoutEdit::WaveMode(mode)),
+            Entry::Above(wave) => {
+                let view = self.parts.big_view.unhidden(self.show_stems);
+                self.parts = self.parts.with_big_view(view);
+                self.set_size(self.size.with_wave(wave));
+            }
+            Entry::WaveMode(mode) => {
+                self.parts = self.parts.with_big_view(BigView::Waveform);
+                self.layout(LayoutEdit::WaveMode(mode));
+            }
+            Entry::Overview(mode) => self.layout(LayoutEdit::OverviewMode(mode)),
+            Entry::StemPlace(place) => self.parts = self.parts.with_stem_place(place),
             Entry::Size(size) => {
                 // Micro and Essential put the waveform back in the deck.
                 let above = if size == DeckSize::Full {
@@ -229,13 +254,12 @@ pub(crate) fn wave_mode_group(ui: &mut Ui, current: WaveMode, width: f32) -> Opt
 
 /// The width of the waveform group's column.
 pub(crate) fn wave_mode_width(ui: &Ui) -> f32 {
-    column_width(ui, Column::Waveform)
+    items_width(ui, &[Item::Waveform])
 }
 
-/// The width of `column`: its widest button or caption.
-fn column_width(ui: &Ui, column: Column) -> f32 {
-    column
-        .items()
+/// The width of a column of `items`: its widest button or caption.
+fn items_width(ui: &Ui, items: &[Item]) -> f32 {
+    items
         .iter()
         .flat_map(|item| {
             let caption = widgets::hud_job(
@@ -267,6 +291,12 @@ fn with_hint(response: Response, entry: Entry) -> Response {
             "The small strip above the decks shows the waveform, without the stem lanes.",
         )),
         Entry::Above(wave) => response.on_hover_text(tr(wave.name())),
+        Entry::StemPlace(StemPlace::OnBigView) => response.on_hover_text(tr(
+            "The stems' controls in front of the big view's lanes, in the deck or above it.",
+        )),
+        Entry::StemPlace(StemPlace::InDeck) => {
+            response.on_hover_text(tr("The stems' controls on a row of the deck."))
+        }
         _ => response,
     }
 }
@@ -276,15 +306,13 @@ fn entry_icon(entry: Entry) -> Icon {
     match entry {
         Entry::Readout(readout) => readout_icon(readout),
         Entry::BigView(BigView::Waveform) => Icon::Wave,
-        Entry::BigView(BigView::StemLanes) => Icon::Lanes,
+        Entry::BigView(BigView::StemLanes) | Entry::StemPlace(StemPlace::OnBigView) => Icon::Lanes,
         Entry::BigView(BigView::Off) => Icon::Off,
         Entry::Above(WaveAbove::Off) => Icon::WaveInDeck,
         Entry::Above(WaveAbove::Small) => Icon::WaveAboveSmall,
         Entry::Above(WaveAbove::Big) => Icon::WaveAboveBig,
-        Entry::WaveMode(WaveMode::ThreeBand) => Icon::Bands,
-        Entry::WaveMode(WaveMode::Spectrum) => Icon::Spectrum,
-        Entry::WaveMode(WaveMode::Mono) => Icon::Mono,
-        Entry::WaveMode(WaveMode::Stems) => Icon::Stems,
+        Entry::StemPlace(StemPlace::InDeck) => Icon::Sliders,
+        Entry::WaveMode(mode) | Entry::Overview(mode) => mode_icon(mode),
         Entry::Size(DeckSize::Micro) => Icon::BoxSmall,
         Entry::Size(DeckSize::Essential) => Icon::BoxMedium,
         Entry::Size(_) => Icon::BoxLarge,
@@ -292,6 +320,18 @@ fn entry_icon(entry: Entry) -> Icon {
         Entry::DeckType(DeckType::Sample) => Icon::Pads,
         Entry::DeckType(DeckType::LiveInput) => Icon::Mic,
         Entry::DeckCount => Icon::FourDecks,
+    }
+}
+
+/// A waveform mode's icon, the same for the big view and the overview.
+fn mode_icon(mode: WaveMode) -> Icon {
+    match mode {
+        WaveMode::ThreeBand => Icon::Bands,
+        WaveMode::Spectrum => Icon::Spectrum,
+        WaveMode::Mono => Icon::Mono,
+        WaveMode::Stems => Icon::Stems,
+        WaveMode::Spectrogram => Icon::Spectrogram,
+        WaveMode::FullSpectrogram => Icon::FullSpectrogram,
     }
 }
 
@@ -324,24 +364,58 @@ mod tests {
             .collect()
     }
 
+    /// The modes the menu tests show: 3 bands for both views.
+    const LOOKS: Looks = Looks {
+        big: WaveMode::ThreeBand,
+        overview: WaveMode::ThreeBand,
+    };
+
     #[test]
-    fn every_entry_has_an_icon_of_its_own() {
+    fn every_entry_of_a_group_has_an_icon_of_its_own_and_a_look_the_same_in_both() {
         let entries = all_entries();
+        for item in Column::ALL.iter().flat_map(|c| c.items()) {
+            let icons: HashSet<Icon> = item.entries().into_iter().map(entry_icon).collect();
+            assert_eq!(icons.len(), item.entries().len(), "{item:?}");
+        }
         let icons: HashSet<Icon> = entries.iter().map(|&e| entry_icon(e)).collect();
-        assert_eq!(icons.len(), entries.len());
+        assert_eq!(
+            icons.len(),
+            entries.len() - WaveMode::ALL.len() - 1,
+            "the overview's looks are the big view's, and the controls on the \
+             big view show the lanes"
+        );
+        assert_eq!(
+            entry_icon(Entry::StemPlace(StemPlace::OnBigView)),
+            entry_icon(Entry::BigView(BigView::StemLanes))
+        );
+        for mode in WaveMode::ALL {
+            assert_eq!(
+                entry_icon(Entry::Overview(mode)),
+                entry_icon(Entry::WaveMode(mode))
+            );
+        }
     }
 
     #[test]
     fn readouts_switch_and_choices_apply_at_once() {
         let mut deck = DeckView::new(0);
         let tempo = Entry::Readout(Readout::Tempo);
-        let was = deck.entry_on(tempo, WaveMode::ThreeBand);
+        let was = deck.entry_on(tempo, LOOKS);
         deck.apply_entry(tempo, was);
-        assert_eq!(deck.entry_on(tempo, WaveMode::ThreeBand), !was);
+        assert_eq!(deck.entry_on(tempo, LOOKS), !was);
         deck.apply_entry(Entry::BigView(BigView::Off), false);
         assert_eq!(deck.parts.big_view, BigView::Off);
+        let hidden = Entry::BigView(BigView::Off);
+        assert!(deck.entry_on(hidden, LOOKS));
+        assert!(
+            !deck.entry_on(Entry::Above(WaveAbove::Off), LOOKS),
+            "hidden is the one position lit"
+        );
         deck.apply_entry(Entry::Above(WaveAbove::Big), false);
         assert_eq!(deck.size.wave_above(), WaveAbove::Big);
+        assert_eq!(deck.parts.big_view, BigView::StemLanes, "shown again");
+        assert!(deck.entry_on(Entry::Above(WaveAbove::Big), LOOKS));
+        assert!(!deck.entry_on(hidden, LOOKS));
         deck.apply_entry(Entry::Size(DeckSize::Full), true);
         assert_eq!(deck.size.wave_above(), WaveAbove::Big, "Full keeps it");
         deck.apply_entry(Entry::Size(DeckSize::Micro), false);
@@ -351,6 +425,7 @@ mod tests {
         assert!(deck.events.is_empty(), "already a track deck");
         deck.apply_entry(Entry::DeckType(DeckType::Sample), false);
         deck.apply_entry(Entry::WaveMode(WaveMode::Mono), false);
+        deck.apply_entry(Entry::Overview(WaveMode::Spectrogram), false);
         deck.apply_entry(Entry::DeckCount, false);
         let edits: Vec<LayoutEdit> = deck
             .events
@@ -368,9 +443,30 @@ mod tests {
                     deck_type: DeckType::Sample
                 },
                 LayoutEdit::WaveMode(WaveMode::Mono),
+                LayoutEdit::OverviewMode(WaveMode::Spectrogram),
                 LayoutEdit::DeckCount(4),
             ]
         );
+    }
+
+    #[test]
+    fn the_big_view_lights_one_look_and_a_mode_shows_the_waveform() {
+        let mut deck = DeckView::new(0);
+        let lanes = Entry::BigView(BigView::StemLanes);
+        let bands = Entry::WaveMode(WaveMode::ThreeBand);
+        assert_eq!(deck.parts.big_view, BigView::StemLanes);
+        assert!(deck.entry_on(lanes, LOOKS));
+        assert!(!deck.entry_on(bands, LOOKS), "the lanes, not the mode");
+        assert!(deck.entry_on(Entry::Overview(WaveMode::ThreeBand), LOOKS));
+        deck.apply_entry(bands, false);
+        assert_eq!(deck.parts.big_view, BigView::Waveform);
+        assert!(deck.entry_on(bands, LOOKS) && !deck.entry_on(lanes, LOOKS));
+        deck.apply_entry(Entry::BigView(BigView::Off), false);
+        assert!(!deck.entry_on(bands, LOOKS), "hidden: no look lit");
+        deck.apply_entry(Entry::WaveMode(WaveMode::Mono), false);
+        assert_eq!(deck.parts.big_view, BigView::Waveform, "a look shows it");
+        deck.apply_entry(Entry::Overview(WaveMode::Mono), false);
+        assert_eq!(deck.parts.big_view, BigView::Waveform, "not the big view's");
     }
 
     #[test]
@@ -492,7 +588,7 @@ mod tests {
         let big = click(&ctx, &mut deck, Area::BigView, POINTER, right).expect("opens");
         assert_eq!(big.size(), header.size(), "one layout");
         assert!(big.min.x > header.min.x, "the big view's column first");
-        // Waveform: the big view's first choice, under the pointer.
+        // 3 bands: the big view's first look, under the pointer.
         assert_ne!(deck.parts.big_view, BigView::Waveform);
         let waveform = egui::pos2(POINTER.x, big.min.y + FIRST_ROW);
         let left = egui::PointerButton::Primary;

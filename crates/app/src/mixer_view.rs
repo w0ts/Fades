@@ -1711,6 +1711,28 @@ impl MixerView {
         true
     }
 
+    /// Channel `channel`'s EQ back to neutral: every band at its middle,
+    /// no cut. The gain and the filter stay; a locked EQ stays too.
+    pub fn reset_eq(&mut self, channel: usize, out: &mut Vec<Command>) {
+        let Some(c) = self
+            .channels
+            .get_mut(channel)
+            .filter(|_| !self.lock.eq_gain)
+        else {
+            return;
+        };
+        let neutral = ChannelControls::default();
+        c.eq = neutral.eq;
+        c.kill = neutral.kill;
+        for (n, band) in BANDS.into_iter().enumerate() {
+            out.push(Command::Mixer(MixerCommand::Eq(
+                channel,
+                band,
+                c.eq_sent(n),
+            )));
+        }
+    }
+
     pub fn apply(&mut self, action: Action, trigger: Trigger, out: &mut Vec<Command>) -> bool {
         let action = if action == Action::HardwareMasterVolume {
             if let Some(v) = level(self.hardware_main.level, trigger) {
@@ -2314,6 +2336,51 @@ mod tests {
             }
             .locks(kill)
         );
+    }
+
+    #[test]
+    fn an_eq_reset_centres_the_bands_and_lifts_the_cuts_only() {
+        let mut m = MixerView::new();
+        let mut out = Vec::new();
+        let eq = |band| Action::Eq { channel: 1, band };
+        m.apply(eq(0), Trigger::Set(0.1), &mut out);
+        m.apply(eq(2), Trigger::Set(0.9), &mut out);
+        let kill = Action::EqKill {
+            channel: 1,
+            band: 1,
+        };
+        m.apply(kill, Trigger::Press, &mut out);
+        m.apply(Action::Gain { channel: 1 }, Trigger::Set(0.8), &mut out);
+        out.clear();
+        m.reset_eq(1, &mut out);
+        assert_eq!(
+            mixer(&out),
+            [
+                MixerCommand::Eq(1, Band::Low, 0.5),
+                MixerCommand::Eq(1, Band::Mid, 0.5),
+                MixerCommand::Eq(1, Band::High, 0.5),
+                MixerCommand::Eq(1, Band::MidLow, 0.5),
+            ]
+        );
+        let knobs = m.knobs();
+        assert_eq!(knobs.eq[1], [0.5; 4]);
+        assert_eq!(knobs.kill[1], [false; 4]);
+        assert!(
+            (m.channels[1].gain - 0.8).abs() < f32::EPSILON,
+            "gain stays"
+        );
+
+        m.apply(eq(0), Trigger::Set(0.2), &mut out);
+        m.set_lock(
+            MixerLock {
+                eq_gain: true,
+                ..MixerLock::default()
+            },
+            &mut out,
+        );
+        out.clear();
+        m.reset_eq(1, &mut out);
+        assert!(out.is_empty(), "a locked EQ stays");
     }
 
     #[test]

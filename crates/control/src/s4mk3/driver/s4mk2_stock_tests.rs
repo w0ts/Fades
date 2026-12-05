@@ -458,23 +458,34 @@ fn knob(name: &str, position: f32) -> InputEvent {
 fn with_two_decks_channels_c_and_d_set_the_stems_of_a_and_b() {
     let (mut st, set) = stock();
     show_decks(&mut st, 2, [true, true], [1.0; 4]);
-    let volume = |deck, stem, v| {
-        let part = StemPart::Volume;
-        (Action::Stem { deck, stem, part }, Trigger::Set(v))
+    let parts = |deck, stem, (volume, send)| {
+        let set = |part, v| (Action::Stem { deck, stem, part }, Trigger::Set(v));
+        [set(StemPart::Volume, volume), set(StemPart::FxAmount, send)]
     };
+    // From the centre (where the knob takes the stem at normal), the table:
+    // the level up to the centre, the FX send after it.
+    let sweep = [
+        (0.5, (1.0, 0.0)),
+        (0.0, (0.0, 0.0)),
+        (0.25, (0.5, 0.0)),
+        (0.5, (1.0, 0.0)),
+        (0.75, (1.0, 0.5)),
+        (1.0, (1.0, 1.0)),
+    ];
+    for (channel, deck) in [("C", 0), ("D", 1)] {
+        let name = format!("Mixer.{channel}.EQ.High");
+        for (position, expected) in sweep {
+            assert_eq!(
+                translate(&mut st, &set, &knob(&name, position)),
+                parts(deck, 3, expected),
+                "{name} at {position}: the top lane's level, then its FX send"
+            );
+        }
+    }
     assert_eq!(
-        translate(&mut st, &set, &knob("Mixer.C.EQ.High", 0.5)),
-        [volume(0, 3, 1.0)],
-        "the top knob, the top lane, at normal from the centre"
-    );
-    assert_eq!(
-        translate(&mut st, &set, &knob("Mixer.C.EQ.High", 0.25)),
-        [volume(0, 3, 0.5)]
-    );
-    assert_eq!(
-        translate(&mut st, &set, &knob("Mixer.D.Mixer FX.Amount", 0.9)),
-        [volume(1, 0, 1.0)],
-        "the bottom knob, the bottom lane, normal on the right"
+        translate(&mut st, &set, &knob("Mixer.D.Mixer FX.Amount", 1.0)),
+        parts(1, 0, (1.0, 1.0)),
+        "the bottom knob, the bottom lane"
     );
     let a = knob("Mixer.A.EQ.High", 0.3);
     let mixer = set.map(&a);
@@ -494,7 +505,7 @@ fn a_stem_knob_waits_for_the_stem_s_level_and_a_deck_without_stems_ignores_it() 
     assert_eq!(translate(&mut st, &set, &knob("Mixer.C.EQ.Mid", 0.6)), []);
     assert_eq!(
         translate(&mut st, &set, &knob("Mixer.C.EQ.Mid", 0.2)).len(),
-        1
+        2
     );
     assert_eq!(translate(&mut st, &set, &knob("Mixer.D.EQ.Mid", 0.5)), []);
 }

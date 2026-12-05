@@ -36,6 +36,7 @@ impl App {
         }
         request.duplicate_of = Some(from);
         self.start_guest(deck, request, how);
+        self.reset_on_load(deck, crate::load_resets::LoadSource::Other);
     }
 
     fn start_guest(&mut self, deck: usize, mut request: LoadRequest, how: LoadAs) -> u64 {

@@ -28,19 +28,20 @@
 
   <section id="decks">
     <h2>Decks and mixer</h2>
-    <p>Two or four decks. Sync locks every deck to the master clock, half and double time included, and keylock keeps the pitch while the tempo moves, in a Light or a Fine quality (Fine keeps the pitch exact and the stereo image truer, for more processor time). Each deck has eight hotcues, loops and beat jumps from 1/32 to 64 beats, slip and reverse.</p>
-    <p>The four-channel mixer has an isolator EQ, a filter (standard or a resonant club filter), a crossfader, headphone cue on a second output and a limiter on the master.</p>
+    <p>Two or four decks. Sync locks every deck to the master clock, half and double time included, and keylock keeps the pitch while the tempo moves, in a Light or a Fine quality (Fine keeps the pitch exact and the stereo image truer, for about five times the processor time). Each deck has eight hotcues, loops and beat jumps from 1/32 to 64 beats, slip and reverse. A deck can be a Track, Sample or Live Input deck: a live input plays an audio input through its channel, with a level meter, a spectrum and a scope in place of the waveform.</p>
+    <p>The four-channel mixer has a choice of seven EQs in <b>Preferences ▸ Mixer</b> (two isolators, a classic three-band, a four-band and others), a channel filter (Standard, Ladder, or a resonant Club filter with its own resonance), a crossfader with Smooth, Additive and Sharp cut curves, headphone cue on a second output and a limiter on the master. The same channel knob can drive one of four mixer FX instead of the filter, picked from 19 one-knob effects.</p>
   </section>
 
   <section id="stems">
     <h2>Stems</h2>
-    <p>Split any track into drums, bass, other and vocals on your own computer. No graphics card is needed, and once the separation model is downloaded, no connection either. Load a track as a stem deck and each part gets its own volume, filter and effect send. Results are saved, so the next load is instant. <code>.stem.mp4</code> files load as stems too.</p>
+    <p>Split any track into drums, bass, other and vocals on your own computer. No graphics card is needed (on macOS the graphics processor helps when it can), and once the separation model is downloaded, no connection either. The first time you choose <b>Generate Stems</b> on a track, Fades asks before downloading the model (about 85 MB) and checks it. From then on, a track without stems starts separating as it loads, ahead of the playhead, and plays as it is until its stems are there (<b>Separate on load</b> in <b>Preferences ▸ Library</b>). Each part gets its own volume, filter and effect send.</p>
+    <p>Stems made while playing go to the stem cache (5 GB by default; the ones used longest ago go first), or are saved as stem files like those of <b>Generate Stems</b>, so the next load is instant. <code>.stem.mp4</code> files load as stems too. <b>Load as Stem</b> and <b>Load as Track</b> choose either way for one load. Generating stems needs macOS 13.4 or later.</p>
     <figure class="pic half"><img src="img/stems.webp" alt="A stem deck with separate Drums, Bass, Other and Vocals lanes, each with volume, filter and effect send" width="1125" height="725" loading="lazy"><figcaption>A stem deck: each of the four parts with its volume, filter and effect send.</figcaption></figure>
   </section>
 
   <section id="effects">
     <h2>Effects</h2>
-    <p>74 effects timed to the beat of their deck. There are two or four effect units, each in group mode (three effects) or single mode (one effect with all its parameters), with insert, post-fader or send routing.</p>
+    <p>74 effects timed to the beat of their deck. There are two or four effect units, each in Group mode (three effects) or Single mode (one effect with all its parameters), routed as Insert, Post Fader or Send.</p>
     <figure class="pic half"><img src="img/effects.webp" alt="Two effect units: the first in group mode with Delay, Reverb and Filter, the second in single mode with a Flanger and its three parameters" width="1118" height="632" loading="lazy"><figcaption>Unit 1 in group mode, unit 2 in single mode.</figcaption></figure>
     <div class="table-wrap"><table>
       <thead><tr><th>Kind</th><th>Effects</th></tr></thead>
@@ -62,13 +63,13 @@
     <h2>Drum machine</h2>
     <p>Any effect unit can turn into a step sequencer that plays in time with the master clock. Pick a kit and a sound, switch between the kit's eight patterns, change pitch and decay from the knobs, and turn on duck so each hit dips the deck.</p>
     <figure class="pic"><img src="img/drum-machine.webp" alt="An effect unit in drum machine mode with a kit, the sound selector, pattern, pitch and decay knobs and a row of 16 steps" width="1026" height="295" loading="lazy"><figcaption>An effect unit in drum machine mode.</figcaption></figure>
-    <p>Three kits come with the app, <b>Analog Kit</b>, <b>Club Kit</b> and <b>Remix Kit</b>, each with eight patterns. Their sounds are synthesized by Fades itself, so they are as free as the rest of the code. Build more in <b>Preferences ▸ Drum Machine</b>:</p>
+    <p>Three kits come with the app, <b>Analog Kit</b>, <b>Club Kit</b> and <b>Remix Kit</b>, each with eight patterns. Their sounds are synthesized by Fades itself, so they are as free as the rest of the code. Build more under <b>Drum Machine</b> in <b>Preferences ▸ Mixer</b>:</p>
     <ul>
       <li><b>New</b>, <b>Duplicate</b> and <b>Delete</b> kits, and give each one a name and an author.</li>
       <li><b>Add sounds…</b> loads your own samples in any supported audio format. Rename each sound, set its level, preview it in the headphones or remove it.</li>
       <li>Write your own <b>patterns</b>: eight per kit (P1 to P8), with a step row for every sound. Each row has its own step size: 1/4, 1/8 or down to <b>1/16 of a beat</b>, so a straight kick can run under fast hat rolls in the same pattern.</li>
       <li>Choose the decay, pitch, pattern and volume a kit starts with when it is picked.</li>
-      <li><b>Export…</b> a kit as one <code>.fkit</code> file with its sounds inside, and <b>Import…</b> kits other people share.</li>
+      <li><b>Export…</b> a kit as one <code>.fkit</code> file with its sounds inside, and <b>Import…</b> kits other people share. <b>Restore factory kits</b> brings back the three kits as they came.</li>
     </ul>
     <figure class="pic"><img src="img/drum-machine-patterns.webp" alt="The pattern grid: kick in 1/4-beat steps, snare in 1/8, hats and percussion in 1/16 with rolls, with the step-size menu open showing 1/4, 1/8 and 1/16" width="1580" height="528" loading="lazy"><figcaption>One pattern, three step sizes: kick in 1/4 of a beat, snare in 1/8, hats and percussion in 1/16.</figcaption></figure>
   </section>
@@ -81,7 +82,7 @@
 
   <section id="loop-recorder">
     <h2>Loop recorder</h2>
-    <p>Record a loop of 4, 8, 16 or 32 beats from the main mix, the cue, or an external or aux input. It plays back in time with the clock, and you can overdub layers and undo them. Save the loop to the Loops list in the browser, or drag it straight onto a sample deck cell.</p>
+    <p>Record a loop of 4, 8, 16 or 32 beats from the main mix (MAIN), the cue (CUE), or an external or aux input (EXT, AUX). It plays back in time with the clock, and you can overdub layers and undo them. Save the loop to the Loops list in the browser, or drag it straight onto a sample deck cell.</p>
     <figure class="pic half"><img src="img/loop-recorder.webp" alt="The loop recorder playing back a recorded loop above a deck" width="1220" height="1156" loading="lazy"><figcaption>The loop recorder playing back a loop of four beats.</figcaption></figure>
     <p><b>Loops from a deck.</b> Any active loop on a track deck can become a sample too. Right-click the loop on the waveform and choose <b>Save as Loop</b>: it goes to the Loops list in the browser, named after the track and the time. You can also drag the loop straight onto a sample deck cell, or onto Loops.</p>
     <figure class="pic half"><img src="img/save-as-loop.webp" alt="A deck with an active four-beat loop shaded on the waveform and the right-click menu showing Save as Loop" width="1220" height="544" loading="lazy"><figcaption>Save as Loop, from the waveform's right-click menu.</figcaption></figure>
@@ -96,28 +97,30 @@
   <section id="library">
     <h2>Library</h2>
     <p>Every track is analysed when it loads: tempo, beatgrid, key and loudness (EBU R128). The library has search with filters (such as <code>techno $BPM ~ 128</code>), playlists, smart playlists that can follow the playing deck, ratings, history, configurable columns and keyboard navigation. It plays MP3, AAC/M4A, ALAC, FLAC, WAV, AIFF and Ogg Vorbis.</p>
-    <p>Empty genre, style, label and year fields can be filled from online release databases, with your own access key. Collections, history and keyboard and controller mappings from other DJ software can be imported, and the libraries of several other DJ apps can be browsed. Fades only reads those files: everything it writes is in its own open formats (<a href="help.html#formats">Help, Formats</a>).</p>
+    <p><b>Tagging</b> looks your tracks up on Discogs (genre, style, label, catalog number, release date) and, with your own Spotify key, on Spotify (album, release date, label). Sure matches are kept and doubtful ones wait for your review; <b>Fill Tags…</b> then fills the empty fields, showing what will change first. A Discogs token, set in <b>Preferences ▸ Library ▸ Tagging</b>, raises the lookups from 25 to 60 a minute.</p>
+    <p>The <b>Track Editor</b> opens one track on a deck of its own to edit its beatgrid and cue points. Collections, history and keyboard and controller mappings from other DJ software can be imported, and the libraries of several other DJ apps can be browsed. Fades only reads those files: everything it writes is in its own open formats (<a href="help.html#formats">Help, Formats</a>).</p>
   </section>
 
   <section id="next">
     <h2>What to play next</h2>
-    <p>The <b>Next</b> list ranks the collection against the playing track on tempo, harmonic key, genre, label, energy, mood and, with the optional similarity model, how alike the tracks sound. Each of these is a card with its own weight: weigh them as you like, or hold one at a value. An automatic mode blends into the next track, and can keep the mix going on its own.</p>
+    <p><b>Next</b>, in the browser, ranks the collection against the track on the master deck. Each measure is a card with its own weight: weigh them as you like, or aim one at a value. From the tags: tempo (half and double count too), harmonic key (Key-T also takes tracks that land in key once the deck's key is shifted), rating, genre, label, release year and import date. Measured from the sound: how melodic or percussive a track is, its brightness and its bass. With the optional similarity model (about 117 MB, <b>Download the Similarity Model</b> in <b>Preferences ▸ Library ▸ Next</b>; macOS 13.4 or later): how alike the tracks sound, their style, energy, mood and vocals.</p>
+    <p>The <b>AUTO</b> button over the list cycles through Off, Play + Cue (the loaded track starts synced with its fader down and the headphones on it), AutoMix (the same, then a timed blend) and Auto DJ (AutoMix, with the next track picked from the top matches and loaded before the playing one ends).</p>
   </section>
 
   <section id="sections">
     <h2>Drops and breaks</h2>
-    <p>The analysis finds where each drop and break begins and marks it on the deck. Jump to a marker, or set hotcues on them in one go without touching the cues you placed yourself.</p>
+    <p>The analysis finds where each drop and break begins and marks it on the waveform, apart from your hotcues. Click a marker to jump to it, or right-click it to make it a hotcue. With <b>Fill empty hotcues 1–8 with section cues</b> (in <b>Preferences ▸ Decks</b>, on at first), the hotcue slots you have not set get the drops and breaks after each analysis and on load; your own hotcues are never changed, and a slot you clear stays empty.</p>
   </section>
 
   <section id="sync">
     <h2>Sync with other gear</h2>
-    <p>Share tempo and beat phase with other music apps and devices on your network, follow an incoming MIDI clock, or send MIDI clock (24 ticks a beat at the master tempo) to drum machines and synths.</p>
+    <p>Share tempo and beat phase with other music apps and devices on your network (Link), follow an incoming MIDI clock, or send MIDI clock (24 ticks a beat at the master tempo) to drum machines and synths. The settings are in <b>Preferences ▸ Sync</b>.</p>
   </section>
 
   <section id="layouts">
     <h2>Layouts</h2>
-    <p>Each deck can be Micro, Essential, Full or Advanced, or show its waveform in a parallel lane with the other decks. Hide the browser or the effect units when you need room. Save your setups as layouts and switch between them from the top bar.</p>
-    <p>Parts you never use (sample decks, drum machine, loop and mix recorders, stems, external sync, controller screens) can be switched off in Preferences: they leave the main window and Preferences, their controller actions do nothing, and their settings are kept.</p>
+    <p>Each deck can be Micro, Essential, Full or Advanced, or show its waveform in a parallel lane with the other decks (Parallel Slim, Parallel Full and their Advanced forms). Hide the browser or the effect units when you need room. Save your setups as layouts and switch between them from the top bar.</p>
+    <p>Parts you never use (sample decks, drum machine, loop and mix recorders, stems, external sync, controller screens) can be switched off in <b>Preferences ▸ Features</b>: they leave the main window and Preferences, their controller actions do nothing, and their settings are kept.</p>
   </section>
 
 </main>

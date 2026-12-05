@@ -1,5 +1,7 @@
 use super::*;
 
+mod loop_resize;
+mod scratch_switch;
 mod variable_grid;
 
 const RATE: u32 = 1_000;

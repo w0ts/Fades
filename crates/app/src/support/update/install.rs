@@ -1,0 +1,282 @@
+//! After the user's click: this system's installer and its checksum are
+//! downloaded, checked, readied by the system's own steps ([`super::mac`],
+//! [`super::windows`]), and run once the app has quit ([`finish`]). Nothing
+//! is downloaded before the click.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+
+use super::asset::{self, Platform};
+use super::net::{self, Http, Network};
+use super::source::UpdateSource;
+use super::{Release, mac, windows};
+use crate::i18n::tr;
+
+/// Whether this copy installs its updates itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Installs {
+    Yes,
+    /// It could, but not this copy: why (to translate).
+    No(&'static str),
+    /// Not on this system: the notice links to the release.
+    Link,
+}
+
+/// Whether the running copy can install its updates.
+pub fn installs() -> Installs {
+    let result = match Platform::current() {
+        Some(Platform::Mac) => mac::eligibility().map(drop),
+        Some(Platform::Windows) => windows::eligibility(),
+        _ => return Installs::Link,
+    };
+    result.map_or_else(Installs::No, |()| Installs::Yes)
+}
+
+/// Where an update is downloaded and readied.
+pub fn work_dir() -> PathBuf {
+    super::super::folder("Updates")
+}
+
+/// Removes what an earlier update left (its download, the old copy kept
+/// when the Trash could not take it); once per run.
+pub fn clean() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let dir = work_dir();
+    match std::fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            log::info!("update: cannot remove {}: {e}", dir.display());
+        }
+        _ => {}
+    }
+}
+
+/// What runs once the app has quit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    Mac(mac::Swap),
+    Windows(windows::Run),
+}
+
+/// Where an install stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Bytes downloaded of the installer's size.
+    Downloading { done: u64, total: u64 },
+    /// Downloaded and checked; readied for after the quit.
+    Preparing,
+}
+
+#[derive(Debug, Default)]
+struct Shared {
+    done: AtomicU64,
+    total: AtomicU64,
+    preparing: AtomicBool,
+    cancel: AtomicBool,
+}
+
+/// An install under way.
+#[derive(Debug)]
+pub struct Install {
+    shared: Arc<Shared>,
+    answer: Receiver<Result<Plan, String>>,
+}
+
+impl Install {
+    /// Downloads, checks and readies `release` from `source`, in the
+    /// background.
+    pub fn start(release: &Release, source: &UpdateSource) -> Self {
+        let shared = Arc::new(Shared::default());
+        let (tx, rx) = mpsc::channel();
+        let (release, source, work) = (release.clone(), source.clone(), shared.clone());
+        std::thread::spawn(move || {
+            let dir = work_dir();
+            let result = ready(&release, &source, &dir, &work);
+            if let Err(e) = &result {
+                log::warn!("update: {e}");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            tx.send(result).ok();
+        });
+        Self { shared, answer: rx }
+    }
+
+    pub fn stage(&self) -> Stage {
+        if self.shared.preparing.load(Ordering::Relaxed) {
+            Stage::Preparing
+        } else {
+            Stage::Downloading {
+                done: self.shared.done.load(Ordering::Relaxed),
+                total: self.shared.total.load(Ordering::Relaxed),
+            }
+        }
+    }
+
+    /// The outcome, once there is one.
+    pub fn poll(&self) -> Option<Result<Plan, String>> {
+        match self.answer.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(tr("The update stopped.").to_owned())),
+        }
+    }
+
+    /// Stops the download (what is downloaded is removed).
+    pub fn cancel(&self) {
+        self.shared.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+fn ready(
+    release: &Release,
+    source: &UpdateSource,
+    dir: &Path,
+    shared: &Shared,
+) -> Result<Plan, String> {
+    let platform = Platform::current()
+        .filter(|p| p.installs())
+        .ok_or_else(|| tr("Updates install themselves on macOS and Windows only.").to_owned())?;
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = fetch_checked(&Network::default(), source, release, platform, dir, shared)?;
+    shared.preparing.store(true, Ordering::Relaxed);
+    match platform {
+        Platform::Mac => mac::prepare(&file, dir).map(Plan::Mac),
+        Platform::Windows => windows::prepare(&file).map(Plan::Windows),
+        Platform::Linux => {
+            Err(tr("Updates install themselves on macOS and Windows only.").to_owned())
+        }
+    }
+}
+
+/// Downloads `release`'s installer for `platform` into `dir` and checks it
+/// against the SHA-256 published next to it; its path.
+fn fetch_checked(
+    http: &dyn Http,
+    source: &UpdateSource,
+    release: &Release,
+    platform: Platform,
+    dir: &Path,
+    shared: &Shared,
+) -> Result<PathBuf, String> {
+    let name = asset::installer_name(&source.asset_prefix, release.version(), platform);
+    let (installer, sums) = asset::pick(&release.assets, &name)
+        .ok_or_else(|| tr("This release has no installer for this system yet.").to_owned())?;
+    let expected = asset::parse_sha256(&net::fetch_text(http, source, sums)?, &name)?;
+    shared.total.store(installer.size, Ordering::Relaxed);
+    let file = dir.join(&name);
+    let done = |n| shared.done.store(n, Ordering::Relaxed);
+    let got = net::download(http, source, installer, &file, &shared.cancel, &done);
+    let got = got.inspect_err(|_| {
+        let _ = std::fs::remove_file(&file);
+    })?;
+    if got != expected {
+        let _ = std::fs::remove_file(&file);
+        return Err(tr(
+            "The download does not match its published checksum: nothing was installed.",
+        )
+        .to_owned());
+    }
+    Ok(file)
+}
+
+/// The plan to run once the app has quit.
+static ARMED: Mutex<Option<Plan>> = Mutex::new(None);
+
+/// Runs `plan` when the app has quit ([`finish`]).
+pub fn arm(plan: Plan) {
+    if let Ok(mut armed) = ARMED.lock() {
+        *armed = Some(plan);
+    }
+}
+
+/// The app has quit: starts the armed plan, if any, which waits for this
+/// process to end.
+pub fn finish() {
+    let Some(plan) = ARMED.lock().ok().and_then(|mut a| a.take()) else {
+        return;
+    };
+    let started = match &plan {
+        Plan::Mac(swap) => mac::spawn(swap),
+        Plan::Windows(run) => windows::spawn(run),
+    };
+    match started {
+        Ok(()) => log::info!("update: installs after the quit ({plan:?})"),
+        Err(e) => log::warn!("update: cannot start the install: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write;
+
+    use sha2::{Digest, Sha256};
+
+    use super::super::Asset;
+    use super::super::net::tests::Fake;
+    use super::*;
+
+    fn release(size: u64) -> Release {
+        let asset = |id, name: &str, size| Asset {
+            id,
+            name: name.into(),
+            size,
+        };
+        Release {
+            tag: "v0.0.2".into(),
+            page: String::new(),
+            assets: vec![
+                asset(1, "R_0.0.2_apple_universal.dmg", size),
+                asset(2, "R_0.0.2_apple_universal.dmg.sha256", 100),
+            ],
+        }
+    }
+
+    fn sums(of: &[u8]) -> Vec<u8> {
+        let hex = Sha256::digest(of).iter().fold(String::new(), |mut hex, b| {
+            write!(hex, "{b:02x}").unwrap();
+            hex
+        });
+        format!("{hex}  R_0.0.2_apple_universal.dmg\n").into_bytes()
+    }
+
+    #[test]
+    fn only_a_download_matching_its_checksum_is_kept() {
+        let source = UpdateSource::new("o/r", "R", "R").with_token("t");
+        let dir = std::env::temp_dir().join(format!("fades-update-fetch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = |body: &[u8], listed: &[u8]| {
+            Fake::default()
+                .answer(&source.asset_url(1), 200, body)
+                .answer(&source.asset_url(2), 200, &sums(listed))
+        };
+        let shared = Shared::default();
+        let good = fake(b"image", b"image");
+        let file =
+            fetch_checked(&good, &source, &release(5), Platform::Mac, &dir, &shared).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"image");
+        assert_eq!(shared.total.load(Ordering::Relaxed), 5);
+        assert_eq!(shared.done.load(Ordering::Relaxed), 5);
+        std::fs::remove_file(&file).unwrap();
+
+        let bad = fake(b"imagf", b"image");
+        let refused = fetch_checked(&bad, &source, &release(5), Platform::Mac, &dir, &shared);
+        assert!(refused.unwrap_err().contains("checksum"));
+        assert!(!file.exists(), "a download that does not match is removed");
+
+        let none = fetch_checked(
+            &good,
+            &source,
+            &release(5),
+            Platform::Windows,
+            &dir,
+            &shared,
+        );
+        assert!(none.is_err(), "no installer for that system");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

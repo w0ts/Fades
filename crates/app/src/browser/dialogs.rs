@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
-use eframe::egui::{self, RichText, ScrollArea};
+use eframe::egui::{self, RichText};
 use fades_library::{Library, TrackRow};
 
 use crate::i18n::tr;
 use crate::modal::{self, Ask};
-use crate::theme::WindowExt;
+use crate::toolkit::popup::{self, Answer, Popup, Size};
 use crate::track_edit::{self, TrackEdit};
 use crate::undo::{Change, Note, Step};
 
@@ -104,15 +104,14 @@ impl Browser {
         let Some((track, lists)) = self.found_in.clone() else {
             return;
         };
-        let mut open = true;
         let mut chosen = None;
-        egui::Window::new("Search in Playlists")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show_closable(ctx, &mut open, |ui| {
+        let answer = Popup::new("found-in", "Search in Playlists")
+            .cancel("Close")
+            .show(ctx, |ui| {
                 if lists.is_empty() {
-                    ui.label(RichText::new(tr("The track is in no playlist.")).weak());
+                    popup::hint(ui, "The track is in no playlist.");
+                } else {
+                    popup::hint(ui, "Click a playlist to show the track in it.");
                 }
                 for id in &lists {
                     let path = crate::favorites::node_path(&self.nodes, *id).map_or_default(|p| {
@@ -122,12 +121,13 @@ impl Browser {
                         chosen = Some(*id);
                     }
                 }
-            });
+            })
+            .answer;
         if let Some(id) = chosen {
             self.found_in = None;
             self.show(Source::Node(id));
             self.select_track(track);
-        } else if !open {
+        } else if answer.is_some() {
             self.found_in = None;
         }
     }
@@ -264,40 +264,38 @@ impl Browser {
         let Some((tracks, mut from_disk)) = self.deleting.clone() else {
             return;
         };
-        let mut open = true;
-        let (mut delete, mut cancel) = (false, false);
-        egui::Window::new("Delete")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show_closable(ctx, &mut open, |ui| {
-                ui.label(tr("Delete the selected tracks from the collection?"));
+        let answer = Popup::new("delete", "Delete")
+            .cancel("Cancel")
+            .danger("Delete")
+            .show(ctx, |ui| {
+                popup::lead(ui, "Delete the selected tracks from the collection?");
+                ui.add_space(4.0);
                 crate::widgets::check(ui, &mut from_disk, "Also delete their files from the disk")
                     .on_hover_text(tr("The files are deleted for good, not moved to the Trash"));
-                ui.horizontal(|ui| {
-                    delete = ui.button(tr("Delete")).clicked();
-                    cancel = ui.button(tr("Cancel")).clicked();
-                });
-            });
-        if delete {
-            self.deleting = None;
-            if from_disk {
-                let count = tracks.len();
-                self.ask = Some(Ask::yes_no(
-                    "Delete from hard drive",
-                    format!(
-                        "Really delete {count} track file(s) from the hard drive? \
-                         This cannot be undone."
-                    ),
-                    BrowserAsk::DeleteFromDisk(tracks),
-                ));
-                return;
+            })
+            .answer;
+        match answer {
+            Some(Answer::Primary) => {
+                self.deleting = None;
+                if from_disk {
+                    let count = tracks.len();
+                    self.ask = Some(
+                        Ask::new(
+                            "Delete from hard drive",
+                            format!(
+                                "Really delete {count} track file(s) from the hard drive? \
+                                 This cannot be undone."
+                            ),
+                        )
+                        .cancel("Cancel")
+                        .danger("Delete Files", BrowserAsk::DeleteFromDisk(tracks)),
+                    );
+                    return;
+                }
+                self.delete_tracks(&tracks, false);
             }
-            self.delete_tracks(&tracks, false);
-        } else if open && !cancel {
-            self.deleting = Some((tracks, from_disk));
-        } else {
-            self.deleting = None;
+            Some(Answer::Cancel) => self.deleting = None,
+            Some(Answer::Extra(_)) | None => self.deleting = Some((tracks, from_disk)),
         }
     }
 
@@ -323,12 +321,19 @@ impl Browser {
         let Some(report) = self.consistency.clone() else {
             return;
         };
-        let mut open = true;
-        let mut action = None;
-        egui::Window::new("Consistency Check Report")
-            .collapsible(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show_closable(ctx, &mut open, |ui| {
+        let missing = !report.missing.is_empty();
+        let answer = Popup::new("consistency", "Consistency Check Report")
+            .size(Size::Large {
+                default: egui::vec2(640.0, 420.0),
+                min: egui::vec2(420.0, 220.0),
+            })
+            .extra("Relocate…")
+            .enabled(missing)
+            .hint("Look for the missing files in a folder")
+            .extra_danger("Remove Missing")
+            .enabled(missing)
+            .cancel("Close")
+            .show(ctx, |ui| {
                 egui::Grid::new("consistency")
                     .num_columns(2)
                     .show(ui, |ui| {
@@ -338,70 +343,87 @@ impl Browser {
                             ("Tracks on Drives Not Connected", report.away.len()),
                             ("Tracks Not Analyzed", report.not_analyzed.len()),
                         ] {
-                            ui.label(label);
+                            ui.label(tr(label));
                             ui.label(RichText::new(n.to_string()).monospace());
                             ui.end_row();
                         }
                     });
-                if !report.missing.is_empty() {
-                    ui.separator();
-                    ui.label(RichText::new(tr("Missing Tracks")).strong());
-                    ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                        egui::Grid::new("missing")
-                            .striped(true)
-                            .num_columns(3)
-                            .show(ui, |ui| {
-                                for h in ["Artist", "Track", "File"] {
-                                    ui.label(RichText::new(h).weak());
-                                }
-                                ui.end_row();
-                                for id in &report.missing {
-                                    if let Some(t) = self.row(*id) {
-                                        ui.label(&t.artist);
-                                        ui.label(&t.title);
-                                        ui.label(RichText::new(&t.path).size(11.0));
-                                        ui.end_row();
-                                    }
-                                }
-                            });
-                    });
+                if missing {
+                    ui.add_space(8.0);
+                    crate::widgets::heading(ui, tr("Missing Tracks"));
+                    self.missing_table(ui, &report.missing);
                 }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    let missing = !report.missing.is_empty();
-                    if ui
-                        .add_enabled(missing, egui::Button::new(tr("Relocate…")))
-                        .on_hover_text(tr("Look for the missing files in a folder"))
-                        .clicked()
-                    {
-                        action = Some(true);
-                    }
-                    if ui
-                        .add_enabled(missing, egui::Button::new(tr("Remove Missing")))
-                        .clicked()
-                    {
-                        action = Some(false);
-                    }
-                });
-            });
-        match action {
-            Some(true) => {
+            })
+            .answer;
+        match answer {
+            Some(Answer::Extra(0)) => {
                 let missing = report.missing.clone();
                 self.dialog.open(
                     || rfd::FileDialog::new().pick_folder(),
                     move |b: &mut Self, root| b.relocate_missing(&missing, &root),
                 );
             }
-            Some(false) => {
-                self.ask = Some(Ask::yes_no(
-                    "Remove Missing",
-                    "Really remove missing track(s) from collection?",
-                    BrowserAsk::RemoveMissing(report.missing.clone()),
-                ));
+            Some(Answer::Extra(_)) => {
+                self.ask = Some(
+                    Ask::new(
+                        "Remove Missing",
+                        "Really remove missing track(s) from collection?",
+                    )
+                    .cancel("Cancel")
+                    .danger(
+                        "Remove Missing",
+                        BrowserAsk::RemoveMissing(report.missing.clone()),
+                    ),
+                );
             }
-            None if !open => self.consistency = None,
+            Some(Answer::Cancel | Answer::Primary) => self.consistency = None,
             None => {}
         }
+    }
+
+    /// The missing tracks of the consistency report, as a table.
+    fn missing_table(&self, ui: &mut egui::Ui, missing: &[i64]) {
+        let rows: Vec<&TrackRow> = missing.iter().filter_map(|id| self.row(*id)).collect();
+        let t = crate::theme::get(ui.ctx());
+        egui_extras::TableBuilder::new(ui)
+            .id_salt("consistency-missing")
+            .striped(true)
+            .resizable(true)
+            .auto_shrink([false, false])
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(
+                egui_extras::Column::initial(140.0)
+                    .at_least(60.0)
+                    .clip(true),
+            )
+            .column(
+                egui_extras::Column::initial(160.0)
+                    .at_least(60.0)
+                    .clip(true),
+            )
+            .column(egui_extras::Column::remainder().at_least(120.0).clip(true))
+            .header(20.0, |mut header| {
+                for h in ["Artist", "Track", "File"] {
+                    header.col(|ui| {
+                        crate::widgets::column_head(ui, tr(h), crate::widgets::Sorted::No);
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(20.0, rows.len(), |mut row| {
+                    let track = rows[row.index()];
+                    row.col(|ui| {
+                        ui.label(&track.artist);
+                    });
+                    row.col(|ui| {
+                        ui.label(&track.title);
+                    });
+                    row.col(|ui| {
+                        ui.label(RichText::new(&track.path).small().color(t.text_dim))
+                            .on_hover_text(&track.path);
+                    });
+                });
+            });
     }
 }
 

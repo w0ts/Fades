@@ -390,6 +390,14 @@ fn categories() -> Vec<Category> {
             actions: vec![Action::RecordStop, Action::RecordCut, Action::RecordGain],
         },
         Category {
+            name: "View",
+            actions: vec![
+                Action::WaveZoom { zoom_in: true },
+                Action::WaveZoom { zoom_in: false },
+                Action::LayoutNext,
+            ],
+        },
+        Category {
             name: "Browser",
             actions: [
                 Action::BrowserUpDown,

@@ -5,7 +5,7 @@ use fades_engine::{
     SLOTS, SyncCommand,
 };
 
-use crate::deck_view::{DeckView, ZoomKind, by_row, row_lead};
+use crate::deck_view::{DeckView, ZoomKind, by_row, one_big_view, row_lead, size_picked};
 #[cfg(target_os = "macos")]
 use crate::menu;
 use crate::prefs::Settings;
@@ -33,6 +33,15 @@ impl App {
             deck.set_strip_zoom(self.settings.strip_zoom_s);
         }
         changed
+    }
+
+    /// Every deck's close-up and strip, a − / + step out or in (the
+    /// Waveform Zoom action); `share_zooms` shows it on the decks.
+    pub(crate) fn zoom_waveforms(&mut self, zoom_in: bool) {
+        let factor = crate::deck_view::zoom_factor(zoom_in);
+        let s = &mut self.settings;
+        s.wave_zoom_s = crate::deck_view::zoom_step(s.wave_zoom_s, factor);
+        s.strip_zoom_s = crate::deck_view::zoom_step(s.strip_zoom_s, factor);
     }
 
     fn sync_browser_settings(&mut self) {
@@ -238,6 +247,7 @@ impl App {
         if restart {
             self.change_audio();
         }
+        let s = self.with_real_deck_sizes(s);
         if self.persist && s != self.saved_settings() {
             if let Err(e) = s.save() {
                 crate::toast::error(format!("Cannot save the settings: {e}"));
@@ -315,6 +325,7 @@ impl App {
 
     fn restart_audio(&mut self) {
         self.finish_recording();
+        self.live_key.forget();
         self.engine = Err("restarting".into());
         (self.engine, self.audio_missing) = start_engine(&self.settings.audio_config());
         self.decks = std::array::from_fn(DeckView::new);
@@ -399,27 +410,52 @@ impl App {
     /// Every deck takes the size and parts the settings keep for its row
     /// (its row's first deck's, for settings saved with one per deck).
     pub(crate) fn restore_deck_layouts(&mut self) {
-        self.settings.deck_sizes = by_row(self.settings.deck_sizes);
-        self.settings.deck_parts = by_row(self.settings.deck_parts);
+        let rows = (
+            by_row(self.settings.deck_sizes),
+            by_row(self.settings.deck_parts),
+        );
+        // One big view for the four decks (deck A's, for settings saved
+        // with one per deck).
+        (self.settings.deck_sizes, self.settings.deck_parts) = one_big_view(rows, 0, false);
         for (d, deck) in self.decks.iter_mut().enumerate() {
             deck.set_layout(self.settings.deck_sizes[d], self.settings.deck_parts[d]);
         }
     }
 
-    /// The two decks of a row share one layout: a deck whose size or parts
-    /// changed (a click on it) sets them for its row, in the settings and
-    /// on the other deck.
+    /// The two decks of a row share one layout, and the four decks one big
+    /// view: a deck whose size or parts changed (a click on it) sets them
+    /// for its row, and its big view (look and position) for every deck,
+    /// in the settings and on the decks.
     pub(crate) fn share_deck_layout(&mut self) {
-        for d in 0..DECKS {
-            let layout = (self.decks[d].size(), self.decks[d].parts());
-            if layout == (self.settings.deck_sizes[d], self.settings.deck_parts[d]) {
+        let stored = (self.settings.deck_sizes, self.settings.deck_parts);
+        let layouts: [_; DECKS] =
+            std::array::from_fn(|d| (self.decks[d].size(), self.decks[d].parts()));
+        let changed = (0..DECKS).filter(|&d| layouts[d] != (stored.0[d], stored.1[d]));
+        let mut rows_done = Vec::new();
+        for d in changed {
+            // A row's change once: its first deck's when both changed.
+            let lead = row_lead(d);
+            if rows_done.contains(&lead) {
                 continue;
             }
-            let lead = row_lead(d);
+            rows_done.push(lead);
+            let layout = layouts[d];
+            let before = self.settings.deck_sizes[d];
             for deck in [lead, lead + 1] {
                 self.settings.deck_sizes[deck] = layout.0;
                 self.settings.deck_parts[deck] = layout.1;
-                self.decks[deck].set_layout(layout.0, layout.1);
+            }
+            let decks = (self.settings.deck_sizes, self.settings.deck_parts);
+            (self.settings.deck_sizes, self.settings.deck_parts) =
+                one_big_view(decks, d, size_picked(before, layout.0));
+        }
+        if rows_done.is_empty() {
+            return;
+        }
+        for (d, deck) in self.decks.iter_mut().enumerate() {
+            let shared = (self.settings.deck_sizes[d], self.settings.deck_parts[d]);
+            if layouts[d] != shared {
+                deck.set_layout(shared.0, shared.1);
             }
         }
     }

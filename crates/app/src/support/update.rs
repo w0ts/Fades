@@ -1,6 +1,20 @@
+//! New versions: at start the app asks its repository's releases (or an
+//! edition's, [`Updates`]) and shows the newest in its bar; on the user's
+//! click it installs it ([`install`]). Only these requests to GitHub are
+//! made; nothing else is sent.
+
+mod asset;
+pub mod install;
+mod mac;
+mod net;
+pub mod source;
+mod windows;
+
 use std::cmp::Ordering;
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+
+pub use install::Installs;
+pub use source::{Access, Answered, UpdateSource, Updates};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
@@ -56,9 +70,20 @@ fn split_number(suffix: &str) -> (&str, Option<u64>) {
     (text, number.parse().ok())
 }
 
+/// A file of a release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    pub id: u64,
+    pub name: String,
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub tag: String,
+    /// Its page on GitHub, with its notes.
+    pub page: String,
+    pub assets: Vec<Asset>,
 }
 
 impl Release {
@@ -66,98 +91,101 @@ impl Release {
         self.tag.strip_prefix('v').unwrap_or(&self.tag)
     }
 
-    pub fn url(&self) -> String {
-        format!(
-            "https://github.com/{}/releases/tag/{}",
-            super::REPO,
-            self.tag
-        )
+    pub fn url(&self) -> &str {
+        &self.page
     }
 }
 
-pub fn newest(tags: &[String], current: &str) -> Option<Release> {
+/// The tag of the newest version in `tags` above `current`: pre-releases
+/// only for a pre-release.
+pub fn newest(tags: &[String], current: &str) -> Option<String> {
     let current = Version::parse(current)?;
     tags.iter()
         .filter_map(|tag| Some((Version::parse(tag)?, tag)))
         .filter(|(v, _)| current.is_pre_release() || !v.is_pre_release())
         .max_by(|a, b| a.0.cmp(&b.0))
         .filter(|(v, _)| *v > current)
-        .map(|(_, tag)| Release { tag: tag.clone() })
+        .map(|(_, tag)| tag.clone())
+}
+
+/// The newest of `releases` above `current` ([`newest`]).
+pub fn newest_release(releases: Vec<Release>, current: &str) -> Option<Release> {
+    let tags: Vec<String> = releases.iter().map(|r| r.tag.clone()).collect();
+    let tag = newest(&tags, current)?;
+    releases.into_iter().find(|r| r.tag == tag)
 }
 
 pub fn shows(release: &Release, dismissed: Option<&str>) -> bool {
     dismissed != Some(release.version())
 }
 
+/// A newer release, where it comes from, and whether this copy installs it.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub release: Release,
+    pub source: UpdateSource,
+    pub installs: Installs,
+}
+
+#[derive(Debug)]
 pub struct Check {
-    answer: Option<Receiver<Option<Release>>>,
-    pub release: Option<Release>,
+    answer: Option<Receiver<Option<Found>>>,
+    pub found: Option<Found>,
 }
 
 impl Check {
     /// Looks for a newer release in the background, unless
-    /// `FADES_NO_UPDATE_CHECK` is set (local development builds).
-    pub fn start() -> Self {
+    /// `FADES_NO_UPDATE_CHECK` is set (local development builds: `updates`
+    /// is then not even asked) or the edition has no source now.
+    pub fn start(updates: impl FnOnce() -> Updates) -> Self {
         if fades_formats::env::var_os("FADES_NO_UPDATE_CHECK").is_some() {
-            return Self {
-                answer: None,
-                release: None,
-            };
+            return Self::none();
         }
+        let source = match updates() {
+            Updates::App => UpdateSource::app(),
+            Updates::From(source) => source,
+            Updates::Off => return Self::none(),
+        };
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let release = fetch_tags()
+            install::clean();
+            let found = net::releases(&net::Network::default(), &source)
                 .inspect_err(|e| log::info!("new-version check: {e}"))
                 .ok()
-                .and_then(|tags| newest(&tags, super::version()));
-            tx.send(release).ok();
+                .and_then(|list| newest_release(list, super::version()))
+                .map(|release| Found {
+                    release,
+                    source,
+                    installs: install::installs(),
+                });
+            tx.send(found).ok();
         });
         Self {
             answer: Some(rx),
-            release: None,
+            found: None,
         }
     }
 
     pub fn none() -> Self {
         Self {
             answer: None,
-            release: None,
+            found: None,
         }
     }
 
     pub fn poll(&mut self) {
         if let Some(rx) = &self.answer
-            && let Ok(release) = rx.try_recv()
+            && let Ok(found) = rx.try_recv()
         {
-            self.release = release;
+            self.found = found;
             self.answer = None;
         }
     }
 }
 
-fn fetch_tags() -> Result<Vec<String>, String> {
-    #[derive(serde::Deserialize)]
-    struct Tag {
-        name: String,
-    }
-    let url = format!(
-        "https://api.github.com/repos/{}/tags?per_page=100",
-        super::REPO
-    );
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(5)))
-        .build()
-        .new_agent();
-    let text = agent
-        .get(&url)
-        .header("Accept", "application/vnd.github.v3+json")
-        .call()
-        .map_err(|e| e.to_string())?
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| e.to_string())?;
-    let tags: Vec<Tag> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(tags.into_iter().map(|t| t.name).collect())
+/// How GitHub answers `source` now: a token's test (one request).
+pub fn access(source: &UpdateSource) -> Access {
+    net::probe(&net::Network::default(), source)
 }
 
 #[cfg(test)]
@@ -189,18 +217,38 @@ mod tests {
     #[test]
     fn betas_hear_of_betas_and_releases_only_of_releases() {
         let all = tags(&["v0.1.0-beta2", "v0.1.0-beta3", "v0.0.9", "nightly"]);
-        assert_eq!(newest(&all, "0.1.0-beta2").unwrap().tag, "v0.1.0-beta3");
+        assert_eq!(newest(&all, "0.1.0-beta2").unwrap(), "v0.1.0-beta3");
         assert_eq!(newest(&all, "0.1.0-beta3"), None);
-        assert_eq!(newest(&all, "0.0.8").unwrap().tag, "v0.0.9");
+        assert_eq!(newest(&all, "0.0.8").unwrap(), "v0.0.9");
         assert_eq!(newest(&all, "0.0.9"), None);
         let with_release = tags(&["v0.1.0-beta3", "v0.1.0"]);
-        assert_eq!(newest(&with_release, "0.1.0-beta2").unwrap().tag, "v0.1.0");
+        assert_eq!(newest(&with_release, "0.1.0-beta2").unwrap(), "v0.1.0");
+    }
+
+    #[test]
+    fn the_newest_release_keeps_its_files() {
+        let release = |tag: &str| Release {
+            tag: tag.into(),
+            page: format!("p/{tag}"),
+            assets: vec![Asset {
+                id: 1,
+                name: tag.into(),
+                size: 1,
+            }],
+        };
+        let list = vec![release("v0.0.2"), release("v0.0.3"), release("mod-0.0.1")];
+        let newest = newest_release(list.clone(), "0.0.1").unwrap();
+        assert_eq!(newest.page, "p/v0.0.3");
+        assert_eq!(newest.assets[0].name, "v0.0.3");
+        assert_eq!(newest_release(list, "0.0.3"), None);
     }
 
     #[test]
     fn a_dismissed_version_stays_quiet_until_the_next() {
         let r = Release {
             tag: "v0.1.0-beta3".into(),
+            page: "https://github.com/w0ts/Fades/releases/tag/v0.1.0-beta3".into(),
+            assets: Vec::new(),
         };
         assert_eq!(r.version(), "0.1.0-beta3");
         assert_eq!(

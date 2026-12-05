@@ -104,6 +104,32 @@ fn text_from(shapes: &[ClippedShape], start: &str, inside: Rect) -> Vec<Rect> {
         .collect()
 }
 
+/// Whether each text starting with `start` inside `inside` is drawn
+/// slanted.
+fn slants(shapes: &[ClippedShape], start: &str, inside: Rect) -> Vec<bool> {
+    fn walk(shape: &Shape, out: &mut Vec<(String, Rect, bool)>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            Shape::Text(t) => {
+                let rect = t.galley.rect.translate(t.pos.to_vec2());
+                let job = &t.galley.job;
+                let italic =
+                    !job.sections.is_empty() && job.sections.iter().all(|s| s.format.italics);
+                out.push((t.galley.text().to_owned(), rect, italic));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for s in shapes {
+        walk(&s.shape, &mut out);
+    }
+    out.into_iter()
+        .filter(|(t, r, _)| t.starts_with(start) && inside.contains(r.center()))
+        .map(|(_, _, italic)| italic)
+        .collect()
+}
+
 pub(super) fn click(h: &mut Harness, at: Pos2, button: egui::PointerButton) {
     let press = |pressed| egui::Event::PointerButton {
         pos: at,
@@ -275,4 +301,41 @@ fn a_pad_shows_the_cue_s_name_and_a_loop_cue_its_band() {
         _ => false,
     };
     assert!(shapes.iter().any(band), "the loop's band over its length");
+}
+
+#[test]
+fn an_auto_hotcue_s_pad_reads_slanted_until_the_user_renames_it() {
+    let mut h = Harness::new("cues-auto-slant");
+    h.app.settings.fill_hotcues = false;
+    let track = loaded(&mut h);
+    let found = [fades_analysis::sections::Section {
+        time_s: 1.0,
+        kind: fades_analysis::sections::SectionKind::Drop,
+    }];
+    let cues = crate::section_cues::plan(&[], &found, 120.0).expect("a new cue");
+    h.app.apply_section_cues(&[(track, cues)]);
+    engine_follows(&mut h);
+    h.press(Action::Hotcue { deck: 0, slot: 1 });
+    h.until("the user's hotcue is in the deck's list", |app| {
+        app.decks[0].cues().is_some_and(|c| c.on_slot(1).is_some())
+    });
+    engine_follows(&mut h);
+    let shapes = frame_with(&mut h, Vec::new());
+    let auto = slants(&shapes, "1 D", card(&h));
+    assert!(!auto.is_empty() && auto.iter().all(|&s| s), "{auto:?}");
+    let own = slants(&shapes, "2 C", card(&h));
+    assert!(
+        !own.is_empty() && own.iter().all(|&s| !s),
+        "set by hand: {own:?}"
+    );
+
+    let id = h.app.decks[0].cues().unwrap().on_slot(0).unwrap().0;
+    h.app.edit_cue(0, id, &CueEdit::Rename("Drop".into()));
+    h.frame();
+    let shapes = frame_with(&mut h, Vec::new());
+    let renamed = slants(&shapes, "1 D", card(&h));
+    assert!(
+        !renamed.is_empty() && renamed.iter().all(|&s| !s),
+        "renamed, it is the user's: {renamed:?}"
+    );
 }

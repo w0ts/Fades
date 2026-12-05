@@ -1,13 +1,23 @@
-use eframe::egui::{self, RichText};
+//! The shared question: a title, a text and its answers, drawn as a small
+//! [`Popup`]. The first answer that is not a cancel is the primary (Enter
+//! gives it); the other answers sit on the footer's left.
 
-use crate::i18n::tr;
-use crate::theme::{self, WindowExt};
+use eframe::egui;
+
+use crate::toolkit::popup::{self, Answer, Popup};
 
 #[derive(Debug, Clone)]
 pub struct Ask<T> {
     title: String,
     text: String,
-    buttons: Vec<(String, Option<T>)>,
+    buttons: Vec<Button<T>>,
+}
+
+#[derive(Debug, Clone)]
+struct Button<T> {
+    label: String,
+    answer: Option<T>,
+    danger: bool,
 }
 
 impl<T> Ask<T> {
@@ -23,60 +33,127 @@ impl<T> Ask<T> {
         Self::new(title, text).cancel("No").button("Yes", yes)
     }
 
-    #[must_use]
-    pub fn button(mut self, label: &str, answer: T) -> Self {
-        self.buttons.push((label.to_owned(), Some(answer)));
+    /// A question whose answer deletes, overwrites or discards something:
+    /// Cancel, then `label` in red.
+    pub fn destructive(title: &str, text: impl Into<String>, label: &str, answer: T) -> Self {
+        Self::new(title, text)
+            .cancel("Cancel")
+            .danger(label, answer)
+    }
+
+    fn push(mut self, label: &str, answer: Option<T>, danger: bool) -> Self {
+        self.buttons.push(Button {
+            label: label.to_owned(),
+            answer,
+            danger,
+        });
         self
     }
 
     #[must_use]
-    pub fn cancel(mut self, label: &str) -> Self {
-        self.buttons.push((label.to_owned(), None));
-        self
+    pub fn button(self, label: &str, answer: T) -> Self {
+        self.push(label, Some(answer), false)
+    }
+
+    /// An answer that deletes, overwrites or discards something: drawn
+    /// red. Enter still gives it when it is the first answer.
+    #[must_use]
+    pub fn danger(self, label: &str, answer: T) -> Self {
+        self.push(label, Some(answer), true)
+    }
+
+    #[must_use]
+    pub fn cancel(self, label: &str) -> Self {
+        self.push(label, None, false)
     }
 
     fn answer(self, i: usize) -> Option<T> {
-        self.buttons.into_iter().nth(i).and_then(|(_, a)| a)
+        self.buttons.into_iter().nth(i).and_then(|b| b.answer)
     }
+
+    /// The button Enter presses: the first that is not a cancel.
+    fn primary(&self) -> Option<usize> {
+        self.buttons.iter().position(|b| b.answer.is_some())
+    }
+
+    /// The popup, and which button each of its extras is.
+    fn popup(&self) -> (Popup, Vec<usize>) {
+        let primary = self.primary();
+        let mut popup = Popup::new("ask", &self.title);
+        let mut extras = Vec::new();
+        let mut cancelled = false;
+        for (i, b) in self.buttons.iter().enumerate() {
+            popup = match (Some(i) == primary, b.answer.is_none(), b.danger) {
+                (true, _, true) => popup.danger(&b.label),
+                (true, _, false) => popup.primary(&b.label),
+                (false, true, _) if !cancelled => {
+                    cancelled = true;
+                    popup.cancel(&b.label)
+                }
+                (false, _, danger) => {
+                    extras.push(i);
+                    if danger {
+                        popup.extra_danger(&b.label)
+                    } else {
+                        popup.extra(&b.label)
+                    }
+                }
+            };
+        }
+        (popup, extras)
+    }
+
+    /// The button behind a popup's answer; `None` for a cancel.
+    fn button_of(&self, answer: Answer, extras: &[usize]) -> Option<usize> {
+        match answer {
+            Answer::Primary => self.primary(),
+            Answer::Extra(n) => extras.get(n).copied(),
+            Answer::Cancel => None,
+        }
+    }
+}
+
+/// What a popup's keys ask for: Enter confirms, Esc cancels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Confirm,
+    Cancel,
+}
+
+/// The Enter (without a modifier) or Esc pressed this frame: every popup
+/// answers them as its confirm and cancel buttons.
+pub fn key(ctx: &egui::Context) -> Option<Key> {
+    ctx.input(|i| {
+        if i.key_pressed(egui::Key::Escape) {
+            Some(Key::Cancel)
+        } else if i.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+                if modifiers.is_none())
+        }) {
+            Some(Key::Confirm)
+        } else {
+            None
+        }
+    })
+}
+
+/// Enter was pressed this frame (the popup's confirm).
+pub fn confirmed(ctx: &egui::Context) -> bool {
+    key(ctx) == Some(Key::Confirm)
+}
+
+/// Esc was pressed this frame (the popup's cancel).
+pub fn cancelled(ctx: &egui::Context) -> bool {
+    key(ctx) == Some(Key::Cancel)
 }
 
 pub fn show<T>(ctx: &egui::Context, slot: &mut Option<Ask<T>>) -> Option<T> {
     let ask = slot.as_ref()?;
-    let t = theme::get(ctx);
-    let mut clicked = None;
-    let mut open = true;
-    egui::Window::new(tr(&ask.title).to_owned())
-        .id(egui::Id::unique("fades-modal"))
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .show_closable(ctx, &mut open, |ui| {
-            ui.set_min_width(280.0);
-            ui.set_max_width(420.0);
-            ui.label(tr(&ask.text));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let first = ask.buttons.iter().position(|(_, a)| a.is_some());
-                for (i, (label, _)) in ask.buttons.iter().enumerate() {
-                    let text = RichText::new(tr(label));
-                    let text = if Some(i) == first {
-                        text.color(t.accent_ink)
-                    } else {
-                        text
-                    };
-                    if ui.button(text).clicked() {
-                        clicked = Some(i);
-                    }
-                }
-            });
-        });
-    if let Some(i) = clicked {
-        return slot.take()?.answer(i);
-    }
-    if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        *slot = None;
-    }
-    None
+    let (popup, extras) = ask.popup();
+    let text = ask.text.clone();
+    let answer = popup.show(ctx, |ui| popup::lead(ui, &text)).answer?;
+    let button = ask.button_of(answer, &extras);
+    slot.take()?.answer(button?)
 }
 
 #[cfg(test)]
@@ -96,6 +173,23 @@ mod tests {
         assert_eq!(ask().answer(2), None);
         assert_eq!(Ask::yes_no("Delete", "Sure?", ()).answer(0), None);
         assert_eq!(Ask::yes_no("Delete", "Sure?", ()).answer(1), Some(()));
+    }
+
+    #[test]
+    fn the_first_answer_is_the_primary_and_the_others_go_left() {
+        let ask = Ask::new("Crash", "Report it?")
+            .cancel("Not Now")
+            .button("Report", 1)
+            .danger("Delete Log", 2);
+        let (_, extras) = ask.popup();
+        assert_eq!(extras, [2]);
+        assert_eq!(ask.button_of(Answer::Primary, &extras), Some(1));
+        assert_eq!(ask.button_of(Answer::Extra(0), &extras), Some(2));
+        assert_eq!(ask.button_of(Answer::Cancel, &extras), None);
+        let delete = Ask::new("Delete", "Sure?")
+            .cancel("Cancel")
+            .danger("Delete", ());
+        assert_eq!(delete.primary(), Some(1), "a red answer is still Enter's");
     }
 
     fn frame(
@@ -129,6 +223,30 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         assert_eq!(frame(&ctx, vec![escape], &mut slot), None);
+        assert!(slot.is_none());
+    }
+
+    #[test]
+    fn enter_gives_the_highlighted_answer() {
+        let ctx = egui::Context::default();
+        let mut slot = None;
+        assert_eq!(frame(&ctx, vec![], &mut slot), None);
+        slot = Some(Ask::yes_no("Delete", "Sure?", ()));
+        assert_eq!(frame(&ctx, vec![], &mut slot), None);
+        let enter = |modifiers| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let shift = egui::Modifiers::SHIFT;
+        assert_eq!(frame(&ctx, vec![enter(shift)], &mut slot), None);
+        assert!(slot.is_some(), "Shift+Enter is not Enter");
+        assert_eq!(
+            frame(&ctx, vec![enter(egui::Modifiers::NONE)], &mut slot),
+            Some(())
+        );
         assert!(slot.is_none());
     }
 }

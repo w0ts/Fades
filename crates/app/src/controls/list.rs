@@ -418,11 +418,12 @@ impl Controls {
             Some(Selected::Native(name)) => (name.to_owned(), Confirm::RemoveNative(name)),
             None => return,
         };
-        self.manager.ask = Some(modal::Ask::yes_no(
+        self.manager.ask = Some(modal::Ask::destructive(
             tr("Remove controller"),
             format!(
                 "Remove {name} and its mappings? A known model plugged in later is added again with its stock mapping."
             ),
+            "Remove",
             confirm,
         ));
     }

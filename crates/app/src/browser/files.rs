@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use fades_library::{FileFacts, Node, TrackRow};
@@ -120,36 +120,13 @@ pub(super) const FOLDER_IMPORT_BATCH: usize = 200;
 
 const IMPORT_REFRESH: Duration = Duration::from_secs(1);
 
-const IMPORT_READERS: usize = 4;
+mod reading;
 
 pub(super) struct FolderImport {
     files: Receiver<(PathBuf, FileFacts)>,
     /// The folders the scan reads: those that are there.
     scanned: Receiver<Vec<PathBuf>>,
     refreshed: Instant,
-}
-
-fn read_in_parallel(files: Vec<PathBuf>, tx: &Sender<(PathBuf, FileFacts)>) {
-    let queue = std::sync::Arc::new(std::sync::Mutex::new(files));
-    let readers: Vec<_> = (0..IMPORT_READERS)
-        .map(|_| {
-            let queue = std::sync::Arc::clone(&queue);
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                loop {
-                    let next = queue.lock().ok().and_then(|mut q| q.pop());
-                    let Some(path) = next else { break };
-                    let facts = FileFacts::read(&path);
-                    if tx.send((path, facts)).is_err() {
-                        break;
-                    }
-                }
-            })
-        })
-        .collect();
-    for r in readers {
-        drop(r.join());
-    }
 }
 
 pub fn library_path() -> PathBuf {
@@ -611,7 +588,12 @@ impl Browser {
                         .filter(|p| !known.contains(p.to_string_lossy().as_ref())),
                 );
             }
-            read_in_parallel(found, &tx);
+            reading::read_in_order(
+                &found,
+                reading::readers(),
+                &FileFacts::read,
+                |file, facts| tx.send((file.to_path_buf(), facts)).is_ok(),
+            );
         });
         self.scan.import = Some(FolderImport {
             files: rx,
@@ -766,10 +748,11 @@ impl Browser {
 
     pub(super) fn purge_recordings(&mut self) {
         if self.selection.len() > 0 {
-            self.ask = Some(Ask::yes_no(
+            self.ask = Some(Ask::destructive(
                 "Delete",
                 "Attention: The selected file will be PURGED! Do you really want to delete the \
                  selected tracks?",
+                "Delete",
                 BrowserAsk::PurgeRecordings,
             ));
         }

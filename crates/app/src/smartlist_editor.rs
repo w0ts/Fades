@@ -1,11 +1,12 @@
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 use fades_formats::nml::MusicalKey;
 use fades_library::smart::{self, Attribute, Kind, Op, Query, Term};
 
 use crate::i18n::tr;
+use crate::search_combo;
 use crate::select::select;
-use crate::theme::WindowExt;
-use crate::{search_combo, theme};
+use crate::toolkit::popup::{self, Answer, Popup, Size};
+use crate::toolkit::{Button, Icon};
 
 const OFFERED: [Attribute; 28] = [
     Attribute::All,
@@ -79,9 +80,14 @@ impl Row {
         let kind = term.attribute.kind();
         let mut row = Self::new(term.attribute);
         let relative = kind == Kind::Date && term.value.contains('(');
+        let blank = kind == Kind::Text && term.value.is_empty();
         row.choice = smart::choices(kind)
             .iter()
-            .position(|c| c.op == term.op && c.relative == relative)
+            .position(|c| c.op == term.op && c.relative == relative && c.blank == blank)
+            .or_else(|| {
+                // Another kind of rule on an empty value (`contains ""`).
+                smart::choices(kind).iter().position(|c| c.op == term.op)
+            })
             .unwrap_or(0);
         row.value = match kind {
             Kind::Date if relative => {
@@ -103,6 +109,7 @@ impl Row {
         let kind = self.attribute.kind();
         let v = self.value.trim();
         let value = match kind {
+            Kind::Text if choice.blank => String::new(),
             Kind::Text => {
                 let needs_value = matches!(
                     choice.op,
@@ -238,77 +245,80 @@ impl SmartlistEditor {
         open: &mut bool,
         preview: impl Fn(&str) -> usize,
     ) -> Option<Outcome> {
-        let mut outcome = None;
-        let mut window_open = true;
         let title = if self.node.is_some() {
             "Edit Smartlist"
         } else {
             "New Smartlist"
         };
-        egui::Window::new(tr(title))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show_closable(ctx, &mut window_open, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tr("Name"));
-                    ui.text_edit_singleline(&mut self.name);
-                });
+        let query = self.query();
+        let error = match (&query, &self.error) {
+            (Err(e), _) | (Ok(_), Some(e)) => tr(e).to_owned(),
+            (Ok(_), None) => String::new(),
+        };
+        // Enter in the query field is a new line, not Save.
+        let raw_id = egui::Id::unique("smartlist-raw-query");
+        let typing_query = self.raw.is_some() && ctx.memory(|m| m.has_focus(raw_id));
+        let popup = Popup::new("smartlist", title)
+            .size(Size::Large {
+                default: egui::vec2(640.0, 340.0),
+                min: egui::vec2(560.0, 220.0),
+            })
+            .cancel("Cancel")
+            .primary("Save")
+            .enabled(query.is_ok())
+            .enter(!typing_query)
+            .error(error);
+        let answer = popup
+            .show(ctx, |ui| {
+                popup::field(ui, "Name", |ui| ui.text_edit_singleline(&mut self.name));
                 ui.add_space(4.0);
                 if let Some(raw) = &mut self.raw {
-                    ui.label(tr("Query"));
+                    crate::widgets::caption(ui, tr("Query"));
                     ui.add(
                         egui::TextEdit::multiline(raw)
-                            .desired_width(520.0)
+                            .id(raw_id)
+                            .desired_width(f32::INFINITY)
                             .code_editor(),
                     );
                 } else {
                     crate::widgets::check(ui, &mut self.all, "Match all conditions");
-                    self.rows_ui(ui);
+                    egui::ScrollArea::vertical()
+                        .id_salt("smartlist-rows")
+                        .max_height((ui.available_height() - 30.0).max(60.0))
+                        .show(ui, |ui| self.rows_ui(ui));
                 }
-                ui.separator();
-                let query = self.query();
-                match &query {
-                    Ok(q) => {
-                        let n = preview(q);
-                        ui.label(RichText::new(format!("{n} {}", tr("matching tracks"))).weak());
-                    }
-                    Err(e) => {
-                        ui.colored_label(theme::get(ui.ctx()).danger, tr(e));
-                    }
+                if let Ok(q) = &query {
+                    let n = preview(q);
+                    ui.add_space(4.0);
+                    popup::hint(ui, &format!("{n} {}", tr("matching tracks")));
                 }
-                if let Some(e) = &self.error {
-                    ui.colored_label(theme::get(ui.ctx()).danger, tr(e));
-                }
-                ui.horizontal(|ui| {
-                    let ok = ui
-                        .add_enabled(query.is_ok(), egui::Button::new(tr("OK")))
-                        .clicked();
-                    if ui.button(tr("Cancel")).clicked() {
-                        *open = false;
-                    }
-                    if ok && let Ok(query) = query {
-                        if fades_library::playlists::valid_name(&self.name) {
-                            outcome = Some(Outcome::Save {
-                                node: self.node,
-                                parent: self.parent,
-                                name: self.name.clone(),
-                                query,
-                            });
-                        } else {
-                            self.error = Some(
-                                "Please enter a valid name! The name should not start with an '_' \
-                                 or contain '$' and '\\'."
-                                    .to_owned(),
-                            );
-                        }
-                    }
-                });
-            });
-        if !window_open {
-            *open = false;
+            })
+            .answer;
+        match answer {
+            Some(Answer::Cancel) => *open = false,
+            Some(Answer::Primary) => return self.save(query),
+            Some(Answer::Extra(_)) | None => {}
         }
-        outcome
+        None
+    }
+
+    /// Save pressed: the smartlist to save, or the error on a bad name.
+    fn save(&mut self, query: Result<String, String>) -> Option<Outcome> {
+        let query = query.ok()?;
+        if fades_library::playlists::valid_name(&self.name) {
+            return Some(Outcome::Save {
+                node: self.node,
+                parent: self.parent,
+                name: self.name.clone(),
+                query,
+            });
+        }
+        self.error = Some(
+            "Please enter a valid name! The name should not start with an '_' \
+             or contain '$' and '\\'."
+                .to_owned(),
+        );
+        None
     }
 
     fn rows_ui(&mut self, ui: &mut Ui) {
@@ -336,16 +346,16 @@ impl SmartlistEditor {
                         choices.iter().enumerate().map(|(n, c)| (n, c.label)),
                     );
                 value_ui(ui, i, row);
+                let small = egui::vec2(22.0, 22.0);
                 if ui
-                    .small_button("−")
+                    .add_enabled(rows > 1, Button::icon(Icon::Minus).size(small))
                     .on_hover_text(tr("Remove condition"))
                     .clicked()
-                    && rows > 1
                 {
                     remove = Some(i);
                 }
                 if ui
-                    .small_button("+")
+                    .add(Button::icon(Icon::Plus).size(small))
                     .on_hover_text(tr("Add condition"))
                     .clicked()
                 {
@@ -384,12 +394,15 @@ fn value_ui(ui: &mut Ui, i: usize, row: &mut Row) {
             );
         }
         Kind::Rating => {
-            let shown = crate::columns::stars(row.value.parse::<u8>().unwrap_or(0) * 51);
-            select(("smart-rating", i), shown).options(
-                ui,
-                &mut row.value,
-                (0..=5u8).map(|n| (n.to_string(), crate::columns::stars(n * 51))),
-            );
+            use crate::star_rating::{STARS, atom, rating};
+            let shown = rating(row.value.parse().unwrap_or(0));
+            select(("smart-rating", i), "")
+                .content(atom(shown))
+                .options(
+                    ui,
+                    &mut row.value,
+                    (0..=STARS).map(|n| (n.to_string(), atom(rating(n)))),
+                );
         }
         Kind::Key => {
             let key = row
@@ -444,6 +457,7 @@ fn value_ui(ui: &mut Ui, i: usize, row: &mut Row) {
                     .map(|name| ((*name).to_owned(), *name)),
             );
         }
+        Kind::Text if row.choice().blank => {}
         Kind::Date => text(ui, &mut row.value, "YYYY/MM/DD"),
         Kind::Duration => text(ui, &mut row.value, "mm:ss"),
         _ => text(ui, &mut row.value, ""),
@@ -453,6 +467,38 @@ fn value_ui(ui: &mut Ui, i: usize, row: &mut Row) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_empty_takes_no_value_and_reopens_as_itself() {
+        let blank = |label: &str| {
+            smart::choices(Kind::Text)
+                .iter()
+                .position(|c| c.label == label)
+                .unwrap()
+        };
+        let row = Row {
+            choice: blank("is empty"),
+            value: "left over".into(),
+            ..Row::new(Attribute::Genre)
+        };
+        let term = row.term().unwrap();
+        assert_eq!((term.op, term.value.as_str()), (Op::Eq, ""));
+        assert_eq!(Row::from_term(&term).choice, blank("is empty"));
+        let not = Row {
+            choice: blank("is not empty"),
+            ..Row::new(Attribute::Genre)
+        };
+        assert_eq!(
+            Row::from_term(&not.term().unwrap()).choice,
+            blank("is not empty")
+        );
+        let equal = Term {
+            attribute: Attribute::Genre,
+            op: Op::Eq,
+            value: "House".into(),
+        };
+        assert_eq!(Row::from_term(&equal).choice().label, "is equal to");
+    }
 
     #[test]
     fn rows_make_the_query_syntax() {

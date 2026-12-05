@@ -212,6 +212,7 @@ mod tests {
             kind: Kind::of(size, false),
             big_view: BigView::StemLanes,
             stems: false,
+            stem_place: crate::deck_view::StemPlace::OnBigView,
             pad_modes: false,
             panel: None,
             confirm_autogrid: false,

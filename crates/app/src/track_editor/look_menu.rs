@@ -117,8 +117,8 @@ mod tests {
         frame(&ctx, vec![press(false)], false);
         let rect = frame(&ctx, Vec::new(), false).expect("opens");
         let rect = frame(&ctx, Vec::new(), false).unwrap_or(rect);
-        // A caption and four buttons, one column: no palettes.
-        assert!(rect.height() > 80.0 && rect.height() < 160.0, "{rect:?}");
+        // A caption and six buttons, one column: no palettes.
+        assert!(rect.height() > 120.0 && rect.height() < 200.0, "{rect:?}");
         assert!(rect.width() < 200.0, "one column: {rect:?}");
         assert!(
             rect.x_range().contains(at.x) || (rect.left() - at.x).abs() < 30.0,
@@ -132,7 +132,7 @@ mod tests {
         let after = frame(&ctx, Vec::new(), false).expect("still open");
         let after = frame(&ctx, Vec::new(), false).unwrap_or(after);
         assert!(
-            after.height() < 160.0,
+            after.height() < 200.0,
             "a size too tall does not stick: {after:?}"
         );
     }

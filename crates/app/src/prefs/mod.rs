@@ -549,15 +549,15 @@ impl Prefs {
                 let buffer = info.buffer_frames.unwrap_or(0);
                 let [processing, output, overall] =
                     latency_readout(buffer, self.output_latency, info.sample_rate);
-                for (title, ms) in [
-                    ("Processing", processing),
-                    ("Output", output),
-                    ("Overall", overall),
-                ] {
-                    search::title(ui, title);
-                    ui.monospace(format!("{ms:5.1} ms"));
-                    ui.end_row();
-                }
+                search::title(ui, "Latency");
+                let tr = crate::i18n::tr;
+                ui.monospace(format!(
+                    "{} {processing:.1} ms · {} {output:.1} ms · {} {overall:.1} ms",
+                    tr("Processing"),
+                    tr("Output"),
+                    tr("Overall"),
+                ));
+                ui.end_row();
 
                 search::title(ui, "Outputs");
                 ui.label(format!("{} channels on {}", info.channels, info.device));

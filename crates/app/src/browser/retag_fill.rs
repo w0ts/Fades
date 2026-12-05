@@ -4,7 +4,8 @@
 
 use std::collections::HashSet;
 
-use eframe::egui::{self, RichText, ScrollArea};
+use eframe::egui::{self, RichText};
+use egui_extras::{Column, TableBuilder};
 use fades_library::TrackRow;
 use fades_library::retag::sources::merged;
 use fades_library::retag::store;
@@ -13,8 +14,62 @@ use super::Browser;
 use crate::i18n::tr;
 use crate::retag::fill::{self, TrackFill};
 use crate::retag::settings::field_name;
-use crate::toolkit;
+use crate::toolkit::{self, page};
 use crate::track_edit::Edit;
+use crate::widgets::{self, Sorted};
+
+/// The fill plan as a table: a row per track (ticked to be written), then a
+/// row per field it fills.
+fn plan_table(ui: &mut egui::Ui, plan: &mut [TrackFill]) {
+    let t = crate::theme::get(ui.ctx());
+    let row = 20.0;
+    TableBuilder::new(ui)
+        .id_salt("fill-plan")
+        .striped(true)
+        .resizable(true)
+        .auto_shrink([false, false])
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .column(Column::initial(260.0).at_least(120.0).clip(true))
+        .column(Column::initial(180.0).at_least(60.0).clip(true))
+        .column(Column::initial(180.0).at_least(60.0).clip(true))
+        .column(Column::remainder().at_least(60.0).clip(true))
+        .header(row, |mut header| {
+            for title in ["Track / field", "Now", "New", "From"] {
+                header.col(|ui| {
+                    widgets::column_head(ui, tr(title), Sorted::No);
+                });
+            }
+        })
+        .body(|mut body| {
+            for f in plan.iter_mut() {
+                body.row(row, |mut r| {
+                    r.col(|ui| {
+                        widgets::check(ui, &mut f.ticked, f.name.as_str());
+                    });
+                    for _ in 0..3 {
+                        r.col(|_| {});
+                    }
+                });
+                for c in &f.changes {
+                    body.row(row, |mut r| {
+                        r.col(|ui| {
+                            ui.add_space(22.0);
+                            ui.label(RichText::new(tr(field_name(c.field))).color(t.text_dim));
+                        });
+                        r.col(|ui| {
+                            ui.label(if c.old.is_empty() { "—" } else { &c.old });
+                        });
+                        r.col(|ui| {
+                            ui.label(&c.new);
+                        });
+                        r.col(|ui| {
+                            ui.label(RichText::new(c.provider.name()).color(t.text_dim));
+                        });
+                    });
+                }
+            }
+        });
+}
 
 impl Browser {
     /// The fill plan of `only` (every track when `None`).
@@ -49,6 +104,7 @@ impl Browser {
             return;
         }
         self.retag.fill = Some(plan);
+        self.retag.tab = super::retag_page::TaggingTab::Fill;
         self.open_tagging_page();
     }
 
@@ -77,44 +133,36 @@ impl Browser {
         };
         let (mut write, mut cancel) = (false, false);
         let fields: usize = plan.iter().map(|f| f.changes.len()).sum();
-        ui.horizontal(|ui| {
-            write = ui
-                .add(toolkit::Button::new("Write to the Library"))
-                .clicked();
-            cancel = ui.add(toolkit::Button::new("Cancel")).clicked();
-            ui.label(
-                RichText::new(format!(
-                    "{} {}, {fields} {}",
-                    plan.len(),
-                    tr("tracks"),
-                    tr("empty fields to fill. Untick a track to leave it as it is."),
-                ))
-                .weak(),
-            );
-        });
-        ui.add_space(4.0);
-        ScrollArea::vertical()
-            .id_salt("fill-plan")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Grid::new("fill-plan").striped(true).show(ui, |ui| {
-                    for title in ["Track / field", "Now", "New", "From"] {
-                        ui.label(RichText::new(tr(title)).strong());
-                    }
-                    ui.end_row();
-                    for f in plan.iter_mut() {
-                        crate::widgets::check(ui, &mut f.ticked, f.name.as_str());
-                        ui.end_row();
-                        for c in &f.changes {
-                            ui.label(format!("    {}", tr(field_name(c.field))));
-                            ui.label(if c.old.is_empty() { "—" } else { &c.old });
-                            ui.label(&c.new);
-                            ui.label(c.provider.name());
-                            ui.end_row();
-                        }
-                    }
+        let summary = format!(
+            "{} {}, {fields} {}",
+            plan.len(),
+            tr("tracks"),
+            tr("empty fields to fill. Untick a track to leave it as it is."),
+        );
+        let (write_text, discard_text) = ("Write to the Library", "Discard");
+        page::toolbar(
+            ui,
+            |ui| {
+                let buttons = toolkit::button::width(ui, write_text, 11.5)
+                    + toolkit::button::width(ui, discard_text, 11.5)
+                    + 8.0
+                    + 3.0 * ui.spacing().item_spacing.x;
+                ui.scope(|ui| {
+                    ui.set_max_width((ui.available_width() - buttons).max(0.0));
+                    ui.add(egui::Label::new(RichText::new(summary).weak()).truncate());
                 });
-            });
+                ui.add_space(8.0);
+                cancel = ui
+                    .add(toolkit::Button::new(discard_text))
+                    .on_hover_text(tr("Drop this plan: nothing is written."))
+                    .clicked();
+                write = ui
+                    .add(toolkit::Button::new(write_text).role(toolkit::Role::Primary))
+                    .clicked();
+            },
+            |_| {},
+        );
+        plan_table(ui, plan);
         if write {
             let plan = self.retag.fill.take().unwrap_or_default();
             let changed = self.apply_fill(&plan);

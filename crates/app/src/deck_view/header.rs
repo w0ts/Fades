@@ -457,6 +457,14 @@ impl DeckView {
             let width = (ui.available_width() - bends).max(40.0);
             let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::drag());
             phase_meter(ui, rect, phase, &t);
+            for (now, what) in [
+                (response.drag_started(), "starts"),
+                (response.drag_stopped(), "ends"),
+            ] {
+                if now {
+                    crate::deck_watch::gesture(self.index, "phase meter", what, state.position_s);
+                }
+            }
             let dragged = response.drag_delta().x;
             if dragged != 0.0
                 && let Some(grid) = self.grid(state).filter(|_| state.loaded)

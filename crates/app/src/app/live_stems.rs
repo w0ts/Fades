@@ -80,6 +80,16 @@ impl App {
             .map(|(job, _, _)| job)
     }
 
+    /// Whether every track a deck loads gets stems: live separation can run
+    /// and tracks load as stems. The decks then keep the stems' room.
+    pub(crate) fn stems_always(&self) -> bool {
+        self.settings.realtime_stems
+            && self.settings.features.on(Feature::Stems)
+            && self.settings.stems_default_load == crate::stems::DefaultLoad::Stems
+            && self.browser.stem_jobs().has_model()
+            && fades_separate::supported()
+    }
+
     /// Whether stems will come for the track deck `deck` loads or plays
     /// (`realtime_stems::stems_coming`): the same rule as the start of a
     /// separation, without waiting for the deck to play the whole track.

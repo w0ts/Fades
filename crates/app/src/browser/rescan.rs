@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use eframe::egui::{self, Ui};
+use fades_library::scan::FileScan;
 
 use crate::activity::Level;
 use crate::i18n::tr;
@@ -52,14 +53,13 @@ impl Browser {
             .collect()
     }
 
+    /// Stores what the readers finished since the last frame, in one
+    /// transaction: the library keeps a single writer.
     pub(super) fn collect_rescan(&mut self) {
+        let mut read = Vec::new();
         for (track, outcome) in self.rescan.poll() {
             match outcome {
-                Outcome::Read(scan) => {
-                    let result = self.with_lib(|lib| lib.store_scan(track, &scan));
-                    Self::report(result);
-                    self.refresh_track(track);
-                }
+                Outcome::Read(scan) => read.push((track, scan)),
                 Outcome::Unchanged => {}
                 Outcome::Failed => {
                     let name = self.track_label(track);
@@ -68,6 +68,13 @@ impl Browser {
                         format!("{} {name}", tr("Cannot read the tags of")),
                     );
                 }
+            }
+        }
+        if !read.is_empty() {
+            let batch: Vec<(i64, &FileScan)> = read.iter().map(|(t, s)| (*t, &**s)).collect();
+            Self::report(self.with_lib(|lib| lib.store_scans(&batch)));
+            for (track, _) in &read {
+                self.refresh_track(*track);
             }
         }
         if let Some(tally) = self.rescan.take_summary() {

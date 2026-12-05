@@ -10,7 +10,7 @@ use eframe::egui::Ui;
 use super::{Browser, BrowserAction};
 use crate::columns::BrowserColumn;
 use crate::matching::{DeckFacts, cells};
-use crate::measure_queue::Job;
+use crate::measure_queue::{Job, Needs};
 
 /// The match columns, in the order they are put first in the list.
 const MATCH_COLUMNS: [BrowserColumn; 3] = [
@@ -188,23 +188,36 @@ impl Browser {
             return None;
         }
         let file: PathBuf = fades_library::paths::local_file(&row.path)?;
-        Some((id, file, row.bpm))
+        Some((id, file, row.bpm, self.needs(id, self.sound_ready())))
     }
 
-    /// A deck loads `track`: its measures come first when it has none.
+    /// What `track` may lack: its measures (the queue knows whether it has
+    /// them), and its sound vector when the similarity model can run.
+    fn needs(&self, track: i64, sound_ready: bool) -> Needs {
+        Needs {
+            measures: true,
+            sound: sound_ready && !self.sounds.contains_key(&track),
+        }
+    }
+
+    /// Whether the similarity model is there and has not failed.
+    fn sound_ready(&self) -> bool {
+        self.analysis.sound.lock().is_ok_and(|m| m.ready())
+    }
+
+    /// A deck loads `track`: what it lacks for matching comes first.
     pub(crate) fn measure_loaded(&mut self, track: i64) {
         self.start_measures();
-        if self.measures.is_known(track) {
-            return;
-        }
         let (Some(ctx), Some(job)) = (self.ctx.clone(), self.measure_job(track)) else {
             return;
         };
         self.measures.first(job, &ctx);
     }
 
-    /// The tracks without measures are measured in the background, once
-    /// the collection is read, and again when tracks are added.
+    /// The tracks without measures, or without a sound vector while the
+    /// similarity model can run, are done in the background, once the
+    /// collection is read, and again when tracks are added. Their grid,
+    /// key and cues are left as they are.
     fn start_measures(&mut self) {
         // Until the drives were looked at once, nobody knows which tracks
         // can be read.
@@ -221,14 +234,14 @@ impl Browser {
             self.measures.library_read = true;
         }
         let Some(ctx) = self.ctx.clone() else { return };
+        let sound_ready = self.sound_ready();
         let jobs: Vec<Job> = self
             .rows
             .iter()
-            .filter(|r| !self.measures.is_known(r.id))
             .filter(|r| self.drive_away(&r.path).is_none())
             .filter_map(|r| {
                 let file = fades_library::paths::local_file(&r.path)?;
-                Some((r.id, file, r.bpm))
+                Some((r.id, file, r.bpm, self.needs(r.id, sound_ready)))
             })
             .collect();
         self.measures.later(jobs, &ctx);
@@ -242,6 +255,9 @@ impl Browser {
             self.start_measures();
         }
         for done in self.measures.poll() {
+            if let Some(sound) = done.sound {
+                self.store_sound(done.track, sound);
+            }
             match done.result {
                 Ok(measures) => {
                     log::debug!(

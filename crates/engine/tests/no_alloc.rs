@@ -66,6 +66,7 @@ fn audio_callback_does_not_allocate() {
         }; fx_pattern::PATTERNS],
     };
     let (tap, _feed) = fades_engine::record_tap(rate, 2.0);
+    let (key_tap, _key_feed) = fades_engine::record_tap(rate, 2.0);
     let build = |with_loads: bool| {
         let mut commands = Vec::new();
         for deck in 0..2 {
@@ -213,6 +214,7 @@ fn audio_callback_does_not_allocate() {
 
     let before = allocations();
     controller.send(Command::RecordTap(Some(tap))).unwrap();
+    controller.send(Command::KeyTap(Some(key_tap))).unwrap();
     for command in commands {
         controller.send(command).unwrap();
         for _ in 0..20 {

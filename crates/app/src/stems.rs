@@ -210,10 +210,6 @@ pub fn default_dir() -> PathBuf {
     crate::dirs::music().join("Stems")
 }
 
-pub fn default_foreign_dir() -> PathBuf {
-    crate::dirs::home().join(fades_formats::interop::STEMS_DIR)
-}
-
 pub fn mastering(meta: &StemMetadata) -> StemMasterSettings {
     let c = &meta.mastering_dsp.compressor;
     let l = &meta.mastering_dsp.limiter;

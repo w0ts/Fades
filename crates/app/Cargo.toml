@@ -76,10 +76,11 @@ description = "DJ software"
 category = "Music"
 copyright = "Copyright (C) 2026 w0ts"
 license-file = "../../LICENSE"
-before-packaging-command = "cargo build --release -p fades-app"
+# The installers use the workspace's dist profile (link-time optimisation).
+before-packaging-command = "cargo build --profile dist -p fades-app"
 binaries = [{ path = "Fades", main = true }]
 out-dir = "../../target/packages"
-binaries-dir = "../../target/release"
+binaries-dir = "../../target/dist"
 icons = ["icon/fades-app.png", "icon/fades.icns", "icon/fades.ico"]
 formats = ["app", "dmg", "nsis", "deb", "appimage"]
 # Filled on Windows by packaging/windows/runtime.sh and on Linux by

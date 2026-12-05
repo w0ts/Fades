@@ -380,6 +380,13 @@ pub enum Action {
         unit: usize,
     },
     BrowserUpDown,
+    /// The waveforms of every deck and strip, zoomed in or out a step.
+    WaveZoom {
+        zoom_in: bool,
+    },
+    /// The next saved layout (after the one on screen, the first again
+    /// after the last).
+    LayoutNext,
     LoadSelected {
         deck: usize,
     },
@@ -1026,6 +1033,9 @@ impl Action {
             Self::PatternKit { unit } => format!("FX{} Drum Machine Kit", unit + 1),
             Self::PatternRoll { unit } => format!("FX{} Drum Machine Roll", unit + 1),
             Self::BrowserUpDown => "Browser Up/Down".into(),
+            Self::WaveZoom { zoom_in: true } => "Waveform Zoom In".into(),
+            Self::WaveZoom { zoom_in: false } => "Waveform Zoom Out".into(),
+            Self::LayoutNext => "Layout Next".into(),
             Self::LoadSelected { deck } => format!("Load Selected → {}", d(deck)),
             Self::LoadSelectedAs { deck, mode } => format!("{} → {}", mode.label(), d(deck)),
             Self::LoopRecorder { part } => format!("Loop Recorder {}", part.label()),
@@ -1345,6 +1355,11 @@ impl MappingSet {
             key("W", Action::PlayPause { deck: 0 }),
             key("O", Action::Cue { deck: 1 }),
             key("P", Action::PlayPause { deck: 1 }),
+            key("-", Action::WaveZoom { zoom_in: false }),
+            key("=", Action::WaveZoom { zoom_in: true }),
+            key("Shift+=", Action::WaveZoom { zoom_in: true }),
+            key("+", Action::WaveZoom { zoom_in: true }),
+            key("Tab", Action::LayoutNext),
         ]
     }
 

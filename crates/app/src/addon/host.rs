@@ -65,6 +65,14 @@ impl Host for App {
     fn row_height(&self) -> f32 {
         self.browser.row_height
     }
+
+    fn search(&self) -> &str {
+        self.browser.search_text()
+    }
+
+    fn check_for_updates(&mut self) {
+        self.recheck_updates();
+    }
 }
 
 impl App {

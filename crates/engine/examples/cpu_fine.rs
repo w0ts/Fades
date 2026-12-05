@@ -3,13 +3,18 @@
 //!
 //! `cargo run --release -p fades-engine --example cpu_fine -- [block]
 //! [seconds] [decks=4] [workers=N] [light] [jumps] [together] [loads] [realtime]
-//! [verbose] [trace]`: `workers` sets the channel worker threads (default:
+//! [verbose] [trace] [scrub]`: `workers` sets the channel worker threads (default:
 //! as the engine starts them), `light` uses the Light keylock, `jumps`
 //! seeks a deck every second (`together`: two decks in the same block),
 //! `loads` loads a new track (stems) on a deck
 //! every second, `realtime` renders at real-time priority and at the pace
 //! of an audio device's thread (the run then lasts as long as the audio),
-//! `trace` prints the blocks around the third jump or load.
+//! `trace` prints the blocks around the third jump or load, `scrub` holds
+//! deck A on its jog from the second second on and moves it back and forth
+//! (up to twice its speed; `scrub=N`: up to N times), `growing` plays stems
+//! still being separated (the mix and its stems' blocks) instead of stems,
+//! `touch` lets go of the jog and touches it again every half second while
+//! scrubbing (each counts as an event).
 //!
 //! The dropout check before a gig: `-- 192 30 realtime jumps loads`; the
 //! worst block after a jump or a load should stay well under its budget.
@@ -18,8 +23,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fades_engine::{
-    Band, Command, Controller, DeckCommand, EffectKind, FxCommand, Grid, KeylockEngine,
-    MixerCommand, Stems, SyncCommand, Track, channel, channel_with_period, create_effect,
+    Band, Command, Controller, DeckCommand, EffectKind, FxCommand, Grid, GrowingStems,
+    KeylockEngine, Material, MixerCommand, StemBlock, Stems, SyncCommand, Track, channel,
+    channel_with_period, create_effect,
 };
 
 /// Blocks after a jump or a load that count as its cost.
@@ -53,47 +59,51 @@ fn main() {
         audio_thread_priority::promote_current_thread_to_real_time(block as u32, rate)
             .expect("real-time priority")
     });
-    let stems = test_stems(rate);
-    for deck in 0..decks {
-        for command in deck_commands(deck, Arc::clone(&stems)) {
-            controller.send(command).unwrap();
-        }
-        for command in [
-            Command::Mixer(MixerCommand::Eq(deck, Band::Low, 0.3)),
-            Command::Mixer(MixerCommand::Filter(deck, -0.4)),
-        ] {
-            controller.send(command).unwrap();
-        }
-    }
-    set_keylock(&mut controller, decks, engine);
-    add_effects(&mut controller, rate);
+    let stems = material(flag("growing"), rate);
+    set_up(&mut controller, decks, &stems, engine, rate);
     let mut out = vec![0.0f32; 4 * block];
     let blocks = rate as usize * seconds / block;
     let budget = block as f64 / f64::from(rate);
+    let every = rate as usize / block;
+    // `scrub` alone scrubs at up to twice the speed; `scrub=N` at up to N.
+    let hand = option("scrub")
+        .map(|n| n as f64)
+        .or_else(|| flag("scrub").then_some(2.0))
+        .map(|peak| Hand {
+            every,
+            budget,
+            peak,
+            lifts: flag("touch"),
+        });
     let started = Instant::now();
     let mut times = Vec::with_capacity(blocks);
+    // Deck A's scrubbing speed asked for in each block (0 when not held).
+    let mut speeds = vec![0.0f64; blocks];
     let mut events = Vec::new();
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    let every = rate as usize / block;
     for b in 0..blocks {
         let second = b / every;
         if flag("jumps") && b % every == every / 2 {
             let jumping = if flag("together") { 2.min(decks) } else { 1 };
-            for k in 0..jumping {
-                let deck = (second + k) % decks;
-                let seconds = 5.0 + (second + k) as f64 * 0.37;
-                controller
-                    .send(Command::Deck(deck, DeckCommand::Seek { seconds }))
-                    .unwrap();
-            }
+            jump(&mut controller, second, jumping, decks);
             events.push(b);
         }
         if flag("loads") && b % every == every / 4 && second > 0 {
             let deck = (second + decks / 2) % decks;
-            for command in deck_commands(deck, Arc::clone(&stems)) {
+            for command in deck_commands(deck, &stems) {
                 controller.send(command).unwrap();
             }
             events.push(b);
+        }
+        if let Some(hand) = &hand {
+            let (commands, speed, touched) = hand.at(b);
+            speeds[b] = speed;
+            if touched {
+                events.push(b);
+            }
+            for command in commands {
+                controller.send(Command::Deck(0, command)).unwrap();
+            }
         }
         let t = Instant::now();
         renderer.render(&mut out, 4, Some((2, 3)));
@@ -120,10 +130,54 @@ fn main() {
         elapsed,
         budget,
         times: &times,
+        speeds: &speeds,
         events: &events,
         trace: flag("trace"),
         verbose: flag("verbose"),
     });
+}
+
+/// A hand on deck A's jog from the second second on, moving it back and
+/// forth up to `peak` times its speed each way. With `lifts` it lets go
+/// for a tenth of a second every half second.
+struct Hand {
+    /// Blocks in a second.
+    every: usize,
+    /// A block's length, in seconds.
+    budget: f64,
+    peak: f64,
+    lifts: bool,
+}
+
+impl Hand {
+    /// The commands for deck A before block `b`, the speed asked for (0
+    /// when not held), and whether the jog is touched or let go there.
+    fn at(&self, b: usize) -> (Vec<DeckCommand>, f64, bool) {
+        if b < self.every {
+            return (Vec::new(), 0.0, false);
+        }
+        let half = self.every / 2;
+        let (touch, lift) = if self.lifts {
+            (b.is_multiple_of(half), b % half == half * 4 / 5)
+        } else {
+            (b == self.every, false)
+        };
+        if lift {
+            return (vec![DeckCommand::ScratchEnd], 0.0, true);
+        }
+        let held = !self.lifts || b % half < half * 4 / 5;
+        if !held {
+            return (Vec::new(), 0.0, false);
+        }
+        let phase = b as f64 * self.budget * std::f64::consts::TAU * 1.5;
+        let moved = phase.sin() * self.peak * self.budget;
+        let mut commands = Vec::new();
+        if touch {
+            commands.push(DeckCommand::ScratchStart);
+        }
+        commands.push(DeckCommand::ScratchMove(moved));
+        (commands, moved / self.budget, touch && self.lifts)
+    }
 }
 
 /// What a run measured.
@@ -135,6 +189,8 @@ struct Run<'a> {
     budget: f64,
     /// Each block's time, as a share of its budget.
     times: &'a [f64],
+    /// Deck A's scrubbing speed asked for in each block.
+    speeds: &'a [f64],
     /// Blocks where a jump or a load was sent.
     events: &'a [usize],
     trace: bool,
@@ -197,6 +253,9 @@ fn report(run: &Run<'_>) {
             println!("blocks from the one before event 3 (block {e}), %: {around:?}");
         }
     }
+    if run.speeds.iter().any(|&s| s != 0.0) {
+        report_scrub(run);
+    }
     if run.verbose {
         let firsts: Vec<(usize, u32)> = over
             .iter()
@@ -204,6 +263,72 @@ fn report(run: &Run<'_>) {
             .map(|&b| (b, (100.0 * times[b]) as u32))
             .collect();
         println!("over budget (block, %): {firsts:?}");
+    }
+}
+
+/// Block times by deck A's scrubbing speed, and the speed at the slowest
+/// blocks.
+fn report_scrub(run: &Run<'_>) {
+    let bounds = [0.0, 0.5, 1.0, 2.0, 4.0, 8.0, f64::INFINITY];
+    for edge in bounds.windows(2) {
+        let within = |b: &usize| {
+            let speed = run.speeds[*b];
+            speed != 0.0 && (edge[0]..edge[1]).contains(&speed.abs())
+        };
+        let held: Vec<f64> = (1..run.times.len())
+            .filter(within)
+            .map(|b| run.times[b])
+            .collect();
+        if held.is_empty() {
+            continue;
+        }
+        println!(
+            "scrub speed {}-{}x: {} blocks, average {:.1} %, worst {:.1} %",
+            edge[0],
+            edge[1],
+            held.len(),
+            100.0 * held.iter().sum::<f64>() / held.len() as f64,
+            100.0 * held.iter().copied().fold(0.0, f64::max)
+        );
+    }
+    let mut slowest: Vec<usize> = (1..run.times.len()).collect();
+    slowest.sort_by(|&a, &b| run.times[b].total_cmp(&run.times[a]));
+    let at: Vec<(usize, u32, f64)> = slowest
+        .iter()
+        .take(8)
+        .map(|&b| {
+            (
+                b,
+                (100.0 * run.times[b]) as u32,
+                (run.speeds[b] * 100.0).round() / 100.0,
+            )
+        })
+        .collect();
+    println!("slowest blocks (block, %, speed): {at:?}");
+    // Touches scrub at once; a block let go of asks for no speed.
+    for (name, touch) in [("touch", true), ("let go", false)] {
+        let starts: Vec<usize> = run
+            .events
+            .iter()
+            .copied()
+            .filter(|&e| (run.speeds[e] != 0.0) == touch)
+            .collect();
+        let medians: Vec<u32> = (0..6)
+            .map(|k| {
+                let mut at: Vec<f64> = starts
+                    .iter()
+                    .filter_map(|&e| run.times.get(e + k).copied())
+                    .collect();
+                at.sort_by(f64::total_cmp);
+                at.get(at.len() / 2).map_or(0, |t| (100.0 * t) as u32)
+            })
+            .collect();
+        if !starts.is_empty() {
+            println!(
+                "{name}: {} times, median % of the blocks from it: {medians:?}",
+                starts.len()
+            );
+        }
     }
 }
 
@@ -220,18 +345,90 @@ fn test_stems(rate: u32) -> Arc<Stems> {
     Arc::new(Stems(std::array::from_fn(|_| track.clone())))
 }
 
-/// Loads `stems` on `deck`, synced and playing.
-fn deck_commands(deck: usize, stems: Arc<Stems>) -> [Command; 5] {
-    [
-        Command::Deck(deck, DeckCommand::LoadStems(stems)),
-        Command::Deck(
+/// The stems the decks play: ready, or (`growing`) still being separated.
+fn material(growing: bool, rate: u32) -> Material {
+    if growing {
+        Material::Growing(growing_stems(rate))
+    } else {
+        Material::Stems(test_stems(rate))
+    }
+}
+
+/// Stems still being separated, as on a deck where separation runs: the
+/// mix and every block of its stems already there.
+fn growing_stems(rate: u32) -> Arc<GrowingStems> {
+    let stems = test_stems(rate);
+    let growing = GrowingStems::new(Arc::new(stems.0[0].clone()));
+    for b in 0..growing.blocks() {
+        let frames = growing.block_frames(b);
+        let block = StemBlock(std::array::from_fn(|s| {
+            let samples = &stems.0[s].samples()[2 * frames.start..2 * frames.end];
+            samples.to_vec().into_boxed_slice()
+        }));
+        assert!(growing.publish(b, Arc::new(block)));
+    }
+    Arc::new(growing)
+}
+
+/// Loads `material` on `deck`, synced and playing.
+fn deck_commands(deck: usize, material: &Material) -> Vec<Command> {
+    let load = match material {
+        Material::Growing(growing) => vec![
+            Command::Deck(deck, DeckCommand::Load(Arc::clone(growing.mix_arc()))),
+            Command::Deck(deck, DeckCommand::Grow(Arc::clone(growing))),
+        ],
+        Material::Stems(stems) => vec![Command::Deck(
             deck,
-            DeckCommand::SetGrid(Some(Grid::new(130.0 + 3.0 * deck as f64, 0.0))),
-        ),
-        Command::Deck(deck, DeckCommand::SetKeylock(true)),
-        Command::Deck(deck, DeckCommand::Play),
-        Command::Sync(SyncCommand::SetSync(deck, deck > 0)),
-    ]
+            DeckCommand::LoadStems(Arc::clone(stems)),
+        )],
+        _ => unreachable!("the example loads stems"),
+    };
+    load.into_iter()
+        .chain([
+            Command::Deck(
+                deck,
+                DeckCommand::SetGrid(Some(Grid::new(130.0 + 3.0 * deck as f64, 0.0))),
+            ),
+            Command::Deck(deck, DeckCommand::SetKeylock(true)),
+            Command::Deck(deck, DeckCommand::Play),
+            Command::Sync(SyncCommand::SetSync(deck, deck > 0)),
+        ])
+        .collect()
+}
+
+/// Seeks `jumping` decks from the one `second` picks.
+fn jump(controller: &mut Controller, second: usize, jumping: usize, decks: usize) {
+    for k in 0..jumping {
+        let deck = (second + k) % decks;
+        let seconds = 5.0 + (second + k) as f64 * 0.37;
+        controller
+            .send(Command::Deck(deck, DeckCommand::Seek { seconds }))
+            .unwrap();
+    }
+}
+
+/// Loads `stems` on the first `decks` decks with their EQ and filter, the
+/// keylock `engine` and the effects.
+fn set_up(
+    controller: &mut Controller,
+    decks: usize,
+    stems: &Material,
+    engine: KeylockEngine,
+    rate: u32,
+) {
+    for deck in 0..decks {
+        for command in deck_commands(deck, stems) {
+            controller.send(command).unwrap();
+        }
+        for command in [
+            Command::Mixer(MixerCommand::Eq(deck, Band::Low, 0.3)),
+            Command::Mixer(MixerCommand::Filter(deck, -0.4)),
+        ] {
+            controller.send(command).unwrap();
+        }
+    }
+    set_keylock(controller, decks, engine);
+    add_effects(controller, rate);
 }
 
 fn set_keylock(controller: &mut Controller, decks: usize, engine: KeylockEngine) {

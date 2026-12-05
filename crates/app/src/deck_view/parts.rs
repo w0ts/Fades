@@ -4,55 +4,12 @@
 use eframe::egui::{Pos2, Rangef, Rect, pos2};
 use serde::{Deserialize, Serialize};
 
+use super::big_view::{BigView, StemPlace};
 use super::readouts::{Readout, Readouts};
 use super::{DeckSize, PanelTab, WaveAbove};
 use crate::prefs::Settings;
 use crate::status::DeckType;
 use crate::waveform::WaveMode;
-
-/// The deck's one big view, next to the small whole-track strip: in the
-/// deck, or above the decks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum BigView {
-    /// The zoomed waveform.
-    Waveform,
-    /// One lane per stem, with its controls; the waveform for a track
-    /// without stems.
-    #[default]
-    StemLanes,
-    Off,
-}
-
-impl BigView {
-    pub const ALL: [Self; 3] = [Self::Waveform, Self::StemLanes, Self::Off];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Waveform => "Waveform",
-            Self::StemLanes => "Stem lanes",
-            Self::Off => "Hidden",
-        }
-    }
-
-    /// What shows: the lanes need a track with stems (and room, `lanes`);
-    /// without them the waveform shows.
-    pub fn shown(self, lanes: bool) -> Self {
-        match self {
-            Self::StemLanes if !lanes => Self::Waveform,
-            view => view,
-        }
-    }
-
-    /// The view of parts saved before there was one: they had a switch for
-    /// the waveform and one for the lanes, the lanes over the waveform.
-    fn of_switches(waveform: bool, lanes: bool) -> Self {
-        match (waveform, lanes) {
-            (_, true) => Self::StemLanes,
-            (true, false) => Self::Waveform,
-            (false, false) => Self::Off,
-        }
-    }
-}
 
 /// The parts the decks show, the same on every deck. A missing field
 /// keeps its default, and parts saved with the earlier switches read as
@@ -61,6 +18,9 @@ impl BigView {
 #[serde(from = "SavedParts")]
 pub struct DeckParts {
     pub big_view: BigView,
+    /// Where the stems' controls go; none in parts saved before they had
+    /// a place of their own ([`Self::stem_place`]).
+    pub stem_controls: Option<StemPlace>,
     /// The panel the advanced sizes open under the deck.
     pub panel: PanelTab,
     /// The header's readouts.
@@ -71,6 +31,7 @@ impl Default for DeckParts {
     fn default() -> Self {
         Self {
             big_view: BigView::default(),
+            stem_controls: None,
             panel: PanelTab::Cue,
             readouts: Readouts::default(),
         }
@@ -97,6 +58,7 @@ pub fn by_row<T: Copy, const N: usize>(per_deck: [T; N]) -> [T; N] {
 #[serde(default)]
 struct SavedParts {
     big_view: Option<BigView>,
+    stem_controls: Option<StemPlace>,
     close_up: Option<bool>,
     stem_lanes: Option<bool>,
     panel: Option<PanelTab>,
@@ -114,6 +76,7 @@ impl From<SavedParts> for DeckParts {
         });
         Self {
             big_view: saved.big_view.or(earlier).unwrap_or(d.big_view),
+            stem_controls: saved.stem_controls.or(d.stem_controls),
             panel: saved.panel.unwrap_or(d.panel),
             readouts: saved.readouts.unwrap_or(d.readouts),
         }
@@ -125,6 +88,22 @@ impl DeckParts {
     #[must_use]
     pub fn with_big_view(self, big_view: BigView) -> Self {
         Self { big_view, ..self }
+    }
+
+    /// These parts with the stems' controls in another place.
+    #[must_use]
+    pub fn with_stem_place(self, place: StemPlace) -> Self {
+        Self {
+            stem_controls: Some(place),
+            ..self
+        }
+    }
+
+    /// Where the stems' controls go for a deck whose big view is at
+    /// `wave`: the place picked, or where they went before there was one.
+    pub fn stem_place(self, wave: WaveAbove) -> StemPlace {
+        self.stem_controls
+            .unwrap_or_else(|| StemPlace::of_position(wave))
     }
 
     /// These parts with a readout of the header shown or hidden.
@@ -175,9 +154,15 @@ pub enum Area {
 pub enum Item {
     /// The header's readouts, each switched on or off.
     Readouts,
+    /// The big view's look: each waveform mode, or the stem lanes.
     BigView,
-    /// The big view above the decks, or in the deck.
+    /// The big view above the decks, in the deck, or hidden.
     Above,
+    /// Where the stems' controls go.
+    StemControls,
+    /// The track overview's own waveform mode.
+    Overview,
+    /// The waveform modes alone, for the Track Editor's look panel.
     Waveform,
     Size,
     DeckType,
@@ -191,6 +176,8 @@ impl Item {
             Self::Readouts => "Readouts",
             Self::BigView => "Big view",
             Self::Above => "Position",
+            Self::StemControls => "Stem controls",
+            Self::Overview => "Overview",
             Self::Waveform => "Waveform colours",
             Self::Size => "Deck size",
             Self::DeckType => "Deck type",
@@ -202,8 +189,20 @@ impl Item {
     pub fn entries(self) -> Vec<Entry> {
         match self {
             Self::Readouts => Readout::ALL.map(Entry::Readout).to_vec(),
-            Self::BigView => BigView::ALL.map(Entry::BigView).to_vec(),
-            Self::Above => WaveAbove::ALL.map(Entry::Above).to_vec(),
+            // One list of looks, the lanes one of them; hiding the big
+            // view is a position, with the others.
+            Self::BigView => WaveMode::ALL
+                .map(Entry::WaveMode)
+                .into_iter()
+                .chain([Entry::BigView(BigView::StemLanes)])
+                .collect(),
+            Self::Above => WaveAbove::ALL
+                .map(Entry::Above)
+                .into_iter()
+                .chain([Entry::BigView(BigView::Off)])
+                .collect(),
+            Self::StemControls => StemPlace::ALL.map(Entry::StemPlace).to_vec(),
+            Self::Overview => WaveMode::ALL.map(Entry::Overview).to_vec(),
             Self::Waveform => WaveMode::ALL.map(Entry::WaveMode).to_vec(),
             Self::Size => DeckSize::ALL.map(Entry::Size).to_vec(),
             Self::DeckType => DeckType::ALL.map(Entry::DeckType).to_vec(),
@@ -217,9 +216,14 @@ impl Item {
 pub enum Entry {
     /// Shows or hides a readout of the header.
     Readout(Readout),
+    /// The stem lanes as the big view's look, or the big view hidden.
     BigView(BigView),
     Above(WaveAbove),
+    StemPlace(StemPlace),
+    /// The big view's waveform in this mode.
     WaveMode(WaveMode),
+    /// The track overview in this mode.
+    Overview(WaveMode),
     Size(DeckSize),
     DeckType(DeckType),
     /// Shows or hides decks C and D.
@@ -244,7 +248,8 @@ impl Entry {
             Self::Above(WaveAbove::Off) => "In deck",
             Self::Above(WaveAbove::Small) => "Small",
             Self::Above(WaveAbove::Big) => "Big",
-            Self::WaveMode(mode) => mode.name(),
+            Self::StemPlace(place) => place.name(),
+            Self::WaveMode(mode) | Self::Overview(mode) => mode.name(),
             Self::Size(size) => size.name(),
             Self::DeckType(deck_type) => deck_type.label(),
             Self::DeckCount => "Decks C and D",
@@ -268,9 +273,10 @@ pub fn offers(deck_type: DeckType, current: DeckType, sample_decks: bool) -> boo
 /// A column of the deck's layout panel: its groups, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
-    /// The big view and where it is.
+    /// The big view's look and where it is.
     BigView,
-    Waveform,
+    /// The overview's look, and where the stems' controls go.
+    Overview,
     /// The deck's size and type, and how many decks show.
     Deck,
     Readouts,
@@ -278,12 +284,12 @@ pub enum Column {
 
 impl Column {
     /// The columns in their usual order, left to right.
-    pub const ALL: [Self; 4] = [Self::BigView, Self::Waveform, Self::Deck, Self::Readouts];
+    pub const ALL: [Self; 4] = [Self::BigView, Self::Overview, Self::Deck, Self::Readouts];
 
     pub fn items(self) -> &'static [Item] {
         match self {
             Self::BigView => &[Item::BigView, Item::Above],
-            Self::Waveform => &[Item::Waveform],
+            Self::Overview => &[Item::Overview, Item::StemControls],
             Self::Deck => &[Item::Size, Item::DeckType, Item::DeckCount],
             Self::Readouts => &[Item::Readouts],
         }
@@ -298,7 +304,7 @@ pub fn focus_column(area: Area) -> Option<Column> {
         Area::Deck | Area::Transport => None,
         Area::Header => Some(Column::Readouts),
         Area::BigView => Some(Column::BigView),
-        Area::Overview => Some(Column::Waveform),
+        Area::Overview => Some(Column::Overview),
     }
 }
 
@@ -320,6 +326,7 @@ pub fn panel_anchor(pointer: Pos2, column: Rangef, width: f32, window: Rect) -> 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LayoutEdit {
     WaveMode(WaveMode),
+    OverviewMode(WaveMode),
     DeckCount(usize),
     DeckType { deck: usize, deck_type: DeckType },
 }
@@ -330,6 +337,7 @@ impl LayoutEdit {
     pub fn apply_to(self, s: &mut Settings) -> bool {
         match self {
             Self::WaveMode(mode) => s.wave_mode = mode,
+            Self::OverviewMode(mode) => s.overview_wave_mode = mode,
             Self::DeckCount(count @ (2 | 4)) => s.deck_count = count,
             Self::DeckCount(_) | Self::DeckType { .. } => return false,
         }
@@ -355,11 +363,24 @@ mod tests {
     }
 
     #[test]
-    fn the_lanes_need_stems_and_show_the_waveform_without() {
-        assert_eq!(BigView::StemLanes.shown(true), BigView::StemLanes);
-        assert_eq!(BigView::StemLanes.shown(false), BigView::Waveform);
-        assert_eq!(BigView::Waveform.shown(true), BigView::Waveform);
-        assert_eq!(BigView::Off.shown(true), BigView::Off);
+    fn the_big_view_s_looks_are_one_list_and_hidden_is_a_position() {
+        let mut looks: Vec<Entry> = WaveMode::ALL.map(Entry::WaveMode).to_vec();
+        looks.push(Entry::BigView(BigView::StemLanes));
+        assert_eq!(Item::BigView.entries(), looks, "the lanes one of the looks");
+        assert_eq!(
+            Item::Overview.entries(),
+            WaveMode::ALL.map(Entry::Overview),
+            "every look but the lanes"
+        );
+        assert_eq!(
+            Item::Above.entries(),
+            [
+                Entry::Above(WaveAbove::Off),
+                Entry::Above(WaveAbove::Small),
+                Entry::Above(WaveAbove::Big),
+                Entry::BigView(BigView::Off),
+            ]
+        );
     }
 
     #[test]
@@ -399,12 +420,41 @@ mod tests {
             old,
             DeckParts {
                 big_view: BigView::Waveform,
+                stem_controls: None,
                 panel: PanelTab::Grid,
                 readouts: Readouts::default(),
             }
         );
         let round: DeckParts = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
         assert_eq!(round, old);
+    }
+
+    #[test]
+    fn the_stem_controls_go_where_they_went_until_a_place_is_picked() {
+        let read = |json: &str| serde_json::from_str::<DeckParts>(json).unwrap();
+        let old = read("{}");
+        assert_eq!(old.stem_controls, None);
+        assert_eq!(old.stem_place(WaveAbove::Off), StemPlace::OnBigView);
+        assert_eq!(old.stem_place(WaveAbove::Big), StemPlace::InDeck);
+        let picked = read(r#"{"stem_controls": "OnBigView"}"#);
+        assert_eq!(picked.stem_place(WaveAbove::Big), StemPlace::OnBigView);
+        let parts = DeckParts::default().with_stem_place(StemPlace::InDeck);
+        assert_eq!(parts.stem_place(WaveAbove::Off), StemPlace::InDeck);
+        let round: DeckParts =
+            serde_json::from_str(&serde_json::to_string(&parts).unwrap()).unwrap();
+        assert_eq!(round, parts);
+        assert_eq!(
+            Item::StemControls.entries(),
+            [
+                Entry::StemPlace(StemPlace::OnBigView),
+                Entry::StemPlace(StemPlace::InDeck)
+            ]
+        );
+        assert_eq!(
+            Column::Overview.items(),
+            [Item::Overview, Item::StemControls],
+            "under the overview's looks, for room"
+        );
     }
 
     #[test]
@@ -448,16 +498,18 @@ mod tests {
             Item::Readouts,
             Item::BigView,
             Item::Above,
-            Item::Waveform,
+            Item::StemControls,
+            Item::Overview,
             Item::Size,
             Item::DeckType,
             Item::DeckCount,
         ] {
             assert_eq!(items.iter().filter(|&&i| i == item).count(), 1, "{item:?}");
         }
+        assert!(!items.contains(&Item::Waveform), "the Track Editor's");
         assert_eq!(focus_column(Area::Header), Some(Column::Readouts));
         assert_eq!(focus_column(Area::BigView), Some(Column::BigView));
-        assert_eq!(focus_column(Area::Overview), Some(Column::Waveform));
+        assert_eq!(focus_column(Area::Overview), Some(Column::Overview));
         assert_eq!(focus_column(Area::Deck), None);
         assert_eq!(
             focus_column(Area::Transport),
@@ -515,9 +567,10 @@ mod tests {
         assert_eq!(
             entries.len(),
             Readout::ALL.len()
-                + BigView::ALL.len()
-                + WaveAbove::ALL.len()
-                + WaveMode::ALL.len()
+                + WaveMode::ALL.len() + 1 // the big view's looks, the lanes too
+                + WaveAbove::ALL.len() + 1 // the positions, hidden too
+                + StemPlace::ALL.len()
+                + WaveMode::ALL.len() // the overview's looks
                 + DeckSize::ALL.len()
                 + DeckType::ALL.len()
                 + 1
@@ -534,10 +587,13 @@ mod tests {
                 "{entry:?}"
             );
         }
-        let mut labels: Vec<&str> = entries.iter().map(|e| e.label()).collect();
-        labels.sort_unstable();
-        labels.dedup();
-        assert_eq!(labels.len(), entries.len(), "every label tells its entry");
+        for item in Column::ALL.iter().flat_map(|c| c.items()) {
+            let entries = item.entries();
+            let mut labels: Vec<&str> = entries.iter().map(|e| e.label()).collect();
+            labels.sort_unstable();
+            labels.dedup();
+            assert_eq!(labels.len(), entries.len(), "{item:?}: each label its own");
+        }
     }
 
     #[test]
@@ -555,6 +611,12 @@ mod tests {
         let mut s = Settings::default();
         assert!(LayoutEdit::WaveMode(WaveMode::Stems).apply_to(&mut s));
         assert_eq!(s.wave_mode, WaveMode::Stems);
+        assert!(LayoutEdit::OverviewMode(WaveMode::Spectrogram).apply_to(&mut s));
+        assert_eq!(
+            (s.wave_mode, s.overview_wave_mode),
+            (WaveMode::Stems, WaveMode::Spectrogram),
+            "each its own"
+        );
         assert!(LayoutEdit::DeckCount(4).apply_to(&mut s));
         assert_eq!(s.deck_count, 4);
         assert!(!LayoutEdit::DeckCount(3).apply_to(&mut s), "2 or 4 decks");

@@ -20,6 +20,8 @@ const TEXT: f32 = 11.5;
 const ROW: f32 = 22.0;
 /// The width of a small button: a deck letter, a swatch, a star.
 const SMALL: f32 = 22.0;
+/// The narrowest a small button gets to keep its row on one line: its icon.
+const NARROW: f32 = 2.0 * toolkit::button::ICON_HALF;
 /// The narrowest column.
 const MIN_COLUMN: f32 = 110.0;
 /// The widest the playlists' column grows for long names.
@@ -115,9 +117,10 @@ fn show_column(ui: &mut Ui, column: &[Part], panel: &Panel, out: &mut Out) {
                         }
                     }
                     Flow::Across => {
+                        let small = small_width(width, entries.len());
                         ui.horizontal_wrapped(|ui| {
                             for &entry in entries {
-                                entry_button(ui, entry, vec2(SMALL, ROW), panel, out);
+                                entry_button(ui, entry, vec2(small, ROW), panel, out);
                             }
                         });
                     }
@@ -125,6 +128,20 @@ fn show_column(ui: &mut Ui, column: &[Part], panel: &Panel, out: &mut Out) {
             }
             Part::Playlists => playlists(ui, width, panel, out),
         }
+    }
+}
+
+/// The width of each of `count` small buttons side by side in a column
+/// `width` wide: `SMALL`, or narrower down to `NARROW` when that keeps them
+/// on one line (the rating's none and five stars); else they wrap at
+/// `SMALL` (the swatches).
+fn small_width(width: f32, count: usize) -> f32 {
+    let gaps = GAP * count.saturating_sub(1) as f32;
+    let shared = ((width - gaps) / count.max(1) as f32).floor();
+    if shared >= NARROW {
+        shared.min(SMALL)
+    } else {
+        SMALL
     }
 }
 
@@ -185,6 +202,11 @@ fn entry_button(ui: &mut Ui, entry: Entry, size: egui::Vec2, panel: &Panel, out:
     let mut response = ui.add(button.text_size(TEXT).size(size));
     if let Some(hint) = entry.hint(count) {
         response = response.on_hover_text(tr(&hint));
+    }
+    if let Entry::Rate(rating) = entry {
+        response = response.on_hover_ui(|ui| {
+            crate::star_rating::show(ui, rating);
+        });
     }
     if response.clicked() {
         match entry.effect(panel.facts.id) {
@@ -298,6 +320,86 @@ mod tests {
                     assert_eq!(icon(entry).is_none(), bare, "{entry:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn small_buttons_narrow_only_to_stay_on_one_line() {
+        assert_eq!(small_width(200.0, 6), SMALL, "room enough: full size");
+        let rating = small_width(MIN_COLUMN, 6);
+        assert!((NARROW..SMALL).contains(&rating), "{rating}");
+        assert!(6.0 * rating + 5.0 * GAP <= MIN_COLUMN, "one line");
+        assert_eq!(small_width(MIN_COLUMN, 8), SMALL, "swatches wrap");
+        assert_eq!(small_width(MIN_COLUMN, 0), SMALL);
+    }
+
+    /// The button rectangles of the column holding `caption`, in the order
+    /// they are drawn, and the column's rectangle.
+    fn column_buttons(caption: &str) -> (Vec<egui::Rect>, egui::Rect) {
+        let facts = Facts {
+            id: 5,
+            count: 1,
+            deck_count: 4,
+            ..Facts::default()
+        };
+        let column = columns(facts)
+            .into_iter()
+            .find(|c| {
+                c.iter()
+                    .any(|p| matches!(p, Part::Group { caption: c, .. } if *c == caption))
+            })
+            .expect("a column with the caption");
+        let panel = Panel {
+            facts,
+            path: "/nowhere/track.wav",
+            rating: 3 * super::super::track_menu::STAR,
+            color: 2,
+            playlists: &[],
+        };
+        let (mut pending, mut actions) = (Vec::new(), Vec::new());
+        let mut out = Out {
+            pending: &mut pending,
+            actions: &mut actions,
+        };
+        let ctx = egui::Context::default();
+        let mut rect = egui::Rect::NOTHING;
+        let mut frame = || {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let shown = egui::Area::new(egui::Id::unique("track column"))
+                    .fixed_pos(egui::Pos2::ZERO)
+                    .show(ui.ctx(), |ui| {
+                        ui.vertical(|ui| show_column(ui, &column, &panel, &mut out));
+                    });
+                rect = shown.response.rect;
+            })
+        };
+        // The first frame only measures the area; the second draws it.
+        frame().textures_delta.clear();
+        let mut output = frame();
+        output.textures_delta.clear();
+        let buttons = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if (r.rect.height() - ROW).abs() < 0.5 => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        (buttons, rect)
+    }
+
+    #[test]
+    fn the_rating_s_six_buttons_fit_on_one_line_of_the_column() {
+        let (buttons, column) = column_buttons("Rating");
+        let rating = &buttons[buttons.len() - 6..];
+        let top = rating[0].top();
+        for button in rating {
+            assert!((button.top() - top).abs() < 0.5, "one line: {rating:?}");
+            assert!(
+                button.right() <= column.right() + 0.5,
+                "{button:?} in {column:?}"
+            );
+            assert!(button.width() >= NARROW, "{button:?}");
         }
     }
 

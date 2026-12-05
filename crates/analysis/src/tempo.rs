@@ -29,6 +29,25 @@ impl BpmRange {
         Self { min, max }
     }
 
+    /// Where the tempo of a grid found over `self` is given: an automatic
+    /// search runs over 110-220 BPM, where it finds the beat best, and its
+    /// tempo is then given within 78-155 BPM (a 210 BPM find is 105); any
+    /// other range is given as it is.
+    #[must_use]
+    pub fn shown(self) -> Self {
+        if self == Self::AUTOMATIC {
+            Self::AUTOMATIC_SHOWN
+        } else {
+            self
+        }
+    }
+
+    /// Where [`AUTOMATIC`](Self::AUTOMATIC) tempos are given.
+    pub const AUTOMATIC_SHOWN: Self = Self {
+        min: 78.0,
+        max: 155.0,
+    };
+
     pub fn fold(self, mut bpm: f64) -> f64 {
         if bpm <= 0.0 || !bpm.is_finite() {
             return bpm;
@@ -50,6 +69,16 @@ pub struct Beatgrid {
 }
 
 impl Beatgrid {
+    /// The same grid with its tempo folded into `range`: halving or
+    /// doubling keeps every beat at the anchor on a beat.
+    #[must_use]
+    pub fn folded(self, range: BpmRange) -> Self {
+        Self {
+            bpm: range.fold(self.bpm),
+            ..self
+        }
+    }
+
     pub fn period_s(&self) -> f64 {
         60.0 / self.bpm
     }
@@ -308,6 +337,22 @@ mod tests {
             }
         );
         assert_eq!(BpmRange::from_mode(9), BpmRange::AUTOMATIC);
+    }
+
+    #[test]
+    fn an_automatic_tempo_is_given_between_78_and_155() {
+        let shown = BpmRange::AUTOMATIC.shown();
+        let grid = |bpm| Beatgrid {
+            bpm,
+            anchor_s: 0.25,
+        };
+        assert_eq!(grid(210.0).folded(shown), grid(105.0));
+        assert_eq!(grid(174.0).folded(shown), grid(87.0));
+        assert_eq!(grid(128.0).folded(shown), grid(128.0));
+        assert_eq!(grid(154.9).folded(shown), grid(154.9));
+        let other = BpmRange::from_mode(8);
+        assert_eq!(other.shown(), other, "a chosen range is given as it is");
+        assert_eq!(grid(210.0).folded(other.shown()), grid(210.0));
     }
 
     #[test]

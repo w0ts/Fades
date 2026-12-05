@@ -25,7 +25,7 @@ mod drives;
 mod external;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use external::LIBRARY_XML_HINT;
-pub use external::{Outside, default_music_xml, music_source};
+pub use external::{Outside, music_source};
 mod editor_page;
 mod file_hash;
 mod files;
@@ -311,6 +311,9 @@ impl Browser {
         if let Ok(mut m) = browser.analysis.sound.lock() {
             m.set_path(Some(crate::sound_model::path()));
         }
+        // The background measures fill in the vectors of tracks analysed
+        // before the model was there, with the same model.
+        browser.measures.sound = std::sync::Arc::clone(&browser.analysis.sound);
         browser
     }
 
@@ -1016,6 +1019,11 @@ impl Browser {
     /// Back to the track list from an add-on page.
     pub fn close_addon_page(&mut self) {
         self.addon_page = None;
+    }
+
+    /// The text in the search box over the left pane, as typed.
+    pub fn search_text(&self) -> &str {
+        &self.search
     }
 
     /// What the library pane shows, for the log.

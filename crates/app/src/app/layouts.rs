@@ -20,15 +20,58 @@ impl App {
     pub(crate) fn active_layout(&self) -> Option<usize> {
         crate::layouts::active(
             &self.settings.layouts,
-            &ScreenLayout::of(&self.settings),
+            &ScreenLayout::of(&self.with_real_deck_sizes(self.settings.clone())),
             &self.deck_setup(),
         )
+    }
+
+    /// The browser over the whole window (`on`) or back under the decks.
+    /// With the setting, the decks stay as Micro decks above it, and get
+    /// their own sizes back after.
+    pub(crate) fn show_browser_maximized(&mut self, on: bool) {
+        self.browser_maximized = on;
+        if let Some(sizes) = self.sizes_before_browser.take() {
+            self.settings.deck_sizes = sizes;
+            self.restore_deck_layouts();
+        }
+        if on && self.settings.micro_decks_with_browser {
+            self.sizes_before_browser = Some(self.settings.deck_sizes);
+            self.settings.deck_sizes = [crate::deck_view::DeckSize::Micro; DECKS];
+            self.restore_deck_layouts();
+        }
+    }
+
+    /// Whether the decks are hidden behind the maximized browser.
+    pub(crate) fn decks_hidden(&self) -> bool {
+        self.browser_maximized && self.sizes_before_browser.is_none()
+    }
+
+    /// `s` with the decks' own sizes, not the Micro ones shown while the
+    /// browser is maximized: what is saved and compared with the layouts.
+    pub(crate) fn with_real_deck_sizes(
+        &self,
+        mut s: crate::prefs::Settings,
+    ) -> crate::prefs::Settings {
+        if let Some(sizes) = self.sizes_before_browser {
+            s.deck_sizes = sizes;
+        }
+        s
+    }
+
+    /// The next saved layout (the Layout Next action, Tab).
+    pub(crate) fn next_layout(&mut self) {
+        let count = self.settings.layouts.len();
+        if let Some(i) = crate::layouts::next(self.active_layout(), count) {
+            self.apply_layout(i);
+        }
     }
 
     pub(crate) fn apply_layout(&mut self, index: usize) {
         let Some(saved) = self.settings.layouts.get(index).cloned() else {
             return;
         };
+        // A layout shows its own decks: the browser leaves the full window.
+        self.show_browser_maximized(false);
         saved.layout.apply_to(&mut self.settings);
         self.restore_deck_layouts();
         let mut out = Vec::new();

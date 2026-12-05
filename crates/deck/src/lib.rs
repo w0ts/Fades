@@ -390,6 +390,11 @@ pub struct Deck {
     /// Where (position and tempo, as bits) the stretchers were primed, until
     /// they play: a second priming there would only cost time.
     primed: Option<(u64, u64)>,
+    /// A jog touch's fade-out tail and a let-go's priming, asked for between
+    /// `process` calls: the next call does them, on the deck's own render
+    /// thread rather than while the engine handles commands.
+    switch_due: bool,
+    prime_due: bool,
     /// Where each layer's stretcher reads next.
     reads: [f64; MAX_LAYERS],
     carry: f64,
@@ -495,6 +500,8 @@ impl Deck {
             behind: [(0, 0.0); MAX_LAYERS],
             entry_gain: [1.0; MAX_LAYERS],
             primed: None,
+            switch_due: false,
+            prime_due: false,
             reads: [0.0; MAX_LAYERS],
             carry: 0.0,
             stretch_in: (0..layers)
@@ -703,6 +710,7 @@ impl Deck {
     pub fn process(&mut self, out: &mut [f32]) {
         let (frames, _) = out.as_chunks_mut::<2>();
         self.open_starts(frames.len());
+        self.finish_scratch_commands();
         for chunk in frames.chunks_mut(SUB_BLOCK) {
             let layers = self.render_chunk(chunk.len());
             for (i, frame) in chunk.iter_mut().enumerate() {
@@ -718,6 +726,7 @@ impl Deck {
     pub fn process_layers(&mut self, outs: &mut [&mut [f32]]) -> usize {
         let frames = outs.first().map_or(0, |o| o.len() / 2);
         self.open_starts(frames);
+        self.finish_scratch_commands();
         let mut played = 0;
         let mut done = 0;
         while done < frames {
@@ -1282,6 +1291,7 @@ impl Deck {
         for l in 0..layers.len() {
             self.play_layer(layers, l, &mut out[l][segment.clone()], speed, advance);
         }
+        self.release_bridge(layers.len());
     }
 
     fn keylock_transpose(&self, frames: usize) -> Option<f32> {
@@ -1493,6 +1503,8 @@ impl Deck {
         self.hotcues = [None; HOTCUES];
         self.looping = None;
         self.primed = None;
+        self.switch_due = false;
+        self.prime_due = false;
         for stretcher in &mut self.stretchers {
             stretcher.reset();
         }
@@ -1655,7 +1667,12 @@ impl Deck {
     }
 
     fn fold_into_loop(&mut self, old: Loop, start: f64, end: f64) {
-        let pos = self.position;
+        // A jump not taken yet (an earlier resize in the same block) is
+        // where the playhead goes: fold that place.
+        let pos = self
+            .pending
+            .and_then(|p| p.jump_to)
+            .unwrap_or(self.position);
         if old.active
             && old
                 .end
@@ -1721,8 +1738,14 @@ impl Deck {
     fn scratch_command(&mut self, command: &Command) {
         match *command {
             Command::ScratchStart => {
-                if self.stretching {
-                    self.fade_switch();
+                if self.stretching && self.scratch.is_none() {
+                    if self.pending.is_some() {
+                        // The jump applied below moves the playhead: the
+                        // tail starts from where the deck is now.
+                        self.fade_switch();
+                    } else {
+                        self.switch_due = true;
+                    }
                 }
                 self.apply_pending();
                 self.scratch = Some(self.position);
@@ -1737,10 +1760,23 @@ impl Deck {
             Command::ScratchEnd => {
                 let ended = self.scratch.take().is_some();
                 if ended && self.keylock {
-                    self.prime_keylock(self.position);
+                    self.prime_due = true;
                 }
             }
             _ => {}
+        }
+    }
+
+    /// At the start of a `process` call: the tail a touch asked for, then
+    /// the priming a let-go asked for, unless the jog was touched again.
+    fn finish_scratch_commands(&mut self) {
+        if std::mem::take(&mut self.switch_due) {
+            self.render_switch_tail();
+        }
+        if std::mem::take(&mut self.prime_due) && self.scratch.is_none() {
+            let budget = self.start_budget;
+            self.prime_keylock(self.position);
+            self.start_bridged(budget);
         }
     }
 

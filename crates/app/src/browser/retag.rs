@@ -22,6 +22,7 @@ use crate::retag::fill::TrackFill;
 use crate::retag::http::{Http, user_agent};
 use crate::retag::jobs::Job;
 use crate::retag::secrets::{DISCOGS_TOKEN, Secrets};
+use crate::toolkit::popup::{self, Answer as PopupAnswer, Popup};
 
 /// What a single track's lookup found, for its own little window.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +46,8 @@ pub(crate) struct Retag {
     pub(super) queued: Vec<(i64, Query)>,
     /// The Tagging page shows in place of the track list.
     pub(super) page: bool,
+    /// The page's tab, kept while the page is left.
+    pub(super) tab: super::retag_page::TaggingTab,
     /// Preferences ▸ Tagging was asked for from the page.
     prefs_asked: bool,
     pub(super) again: bool,
@@ -80,6 +83,7 @@ impl Default for Retag {
             running: Vec::new(),
             queued: Vec::new(),
             page: false,
+            tab: super::retag_page::TaggingTab::default(),
             prefs_asked: false,
             again: false,
             status: String::new(),
@@ -156,15 +160,6 @@ pub(super) fn summary(counts: &HashMap<Answer, usize>, review: usize) -> String 
         tr("No track looked up yet.").to_owned()
     } else {
         parts.join(" · ")
-    }
-}
-
-/// The Review button's words: the count says what waits.
-pub(super) fn review_label(waiting: usize) -> String {
-    match waiting {
-        0 => tr("No matches to review").to_owned(),
-        1 => tr("Review 1 match").to_owned(),
-        n => format!("{} {n} {}", tr("Review"), tr("matches")),
     }
 }
 
@@ -503,26 +498,17 @@ impl Browser {
         let Some(report) = self.retag.report.clone() else {
             return;
         };
-        let (mut ok, mut review) = (false, false);
-        egui::Window::new(tr(report.title))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.label(&report.body);
-                ui.horizontal(|ui| {
-                    if report.review {
-                        review = ui.button(tr("Review")).clicked();
-                        ok = ui.button(tr("Cancel")).clicked();
-                    } else {
-                        ok = ui.button("OK").clicked();
-                    }
-                });
-            });
-        if ok || review {
-            self.retag.report = None;
-        }
-        if review {
+        let popup = Popup::new("retag-report", report.title);
+        let popup = if report.review {
+            popup.cancel("Cancel").primary("Review")
+        } else {
+            popup.primary("Close")
+        };
+        let Some(answer) = popup.show(ctx, |ui| popup::lead(ui, &report.body)).answer else {
+            return;
+        };
+        self.retag.report = None;
+        if report.review && answer == PopupAnswer::Primary {
             self.open_review();
         }
     }
@@ -609,13 +595,6 @@ mod tests {
         assert_eq!(queued.len(), 1, "the queue given is left as it was");
         assert_eq!(waiting(&[1, 2], &next), [1, 2, 3, 4], "the run first");
         assert_eq!(waiting(&[], &[]), Vec::<i64>::new());
-    }
-
-    #[test]
-    fn the_review_button_counts_what_waits() {
-        assert_eq!(review_label(0), "No matches to review");
-        assert_eq!(review_label(1), "Review 1 match");
-        assert_eq!(review_label(4), "Review 4 matches");
     }
 
     #[test]

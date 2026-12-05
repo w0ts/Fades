@@ -19,6 +19,7 @@ use crate::theme;
 use crate::waveform::{self, Peaks};
 
 mod automatic_cues;
+mod big_view;
 mod bottom;
 mod cue_menu;
 mod cue_panel;
@@ -36,9 +37,10 @@ mod stem_row;
 pub(crate) mod strip;
 mod waveforms;
 
+pub use big_view::{BigView, StemPlace, one_big_view, size_picked};
 pub use pad_panel::{PadLabel, PadModeView};
 use parts::Area;
-pub use parts::{BigView, DeckParts, LayoutEdit, by_row, row_lead};
+pub use parts::{DeckParts, LayoutEdit, by_row, row_lead};
 #[cfg(test)]
 pub use readouts::Readout;
 
@@ -71,6 +73,11 @@ pub enum ZoomKind {
     Strip,
 }
 
+/// The factor of one − (`zoom_in` false) or + step.
+pub fn zoom_factor(zoom_in: bool) -> f64 {
+    if zoom_in { 1.0 / ZOOM_STEP } else { ZOOM_STEP }
+}
+
 /// The half window (seconds) after a − / + step, kept within the limits.
 pub fn zoom_step(half_window_s: f64, factor: f64) -> f64 {
     let zoomed = half_window_s * factor;
@@ -95,6 +102,10 @@ pub(crate) const SIZES: [(f64, &str); 12] = [
     (64.0, "64"),
 ];
 const TEMPO_LOCK_EPSILON: f64 = 0.0005;
+/// A tempo this close to 1 is the track's own (set on purpose, exactly).
+const OWN_TEMPO_EPSILON: f64 = 1e-9;
+/// How close (on -1..1) a fader counts as at the on-screen position.
+const FADER_AT_ZERO: f32 = 0.02;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct TempoLock {
@@ -145,6 +156,8 @@ struct Loaded {
     growing: Option<Box<stem_row::GrowingLanes>>,
     /// The whole decoded track (`None` while it still decodes).
     audio: Option<Arc<fades_decode::Track>>,
+    /// The spectrogram, worked out once the track is decoded.
+    spectrogram: Option<waveform::spectro::SpectroJob>,
     path: PathBuf,
     /// A guest's track: how it was loaded, for a copy on another deck.
     guest: Option<Box<LoadRequest>>,
@@ -438,6 +451,12 @@ pub struct DeckView {
     tempo_fader: f32,
     /// Where the controller's tempo fader last was (0..1).
     hardware_fader: Option<f32>,
+    /// The deck went back to its own tempo without the controller's fader
+    /// (started alone, reset): in absolute mode the fader takes the tempo
+    /// again only once it passes the on-screen position.
+    fader_detached: bool,
+    /// The deck's tempo on the last frame, to see it change.
+    seen_tempo: f64,
     tempo_lock: Option<TempoLock>,
     tempo_range: f32,
     key_notation: KeyNotation,
@@ -536,6 +555,10 @@ pub struct DeckView {
     /// (`realtime_stems::stems_coming`, from the app): their controls have
     /// their place before the stems are there.
     pub stems_coming: bool,
+    /// Every track this deck loads gets stems (live separation on, tracks
+    /// load as stems): it keeps the room for them, loaded or not, so a
+    /// load never changes its height.
+    pub stems_always: bool,
     size: DeckSize,
     pub pending_open: Option<PathBuf>,
     pub pending_track: Option<i64>,
@@ -565,12 +588,15 @@ impl DeckView {
             cup_button: Hold::default(),
             tempo_fader: 0.0,
             hardware_fader: None,
+            fader_detached: false,
+            seen_tempo: 1.0,
             tempo_lock: None,
             tempo_range: 0.08,
             key_notation: KeyNotation::default(),
             compact: false,
             show_stems: true,
             stems_coming: false,
+            stems_always: false,
             size: DeckSize::Full,
             rev_button: Hold::default(),
             bend: [Hold::default(), Hold::default()],
@@ -766,6 +792,16 @@ impl DeckView {
         relative: bool,
         out: &mut Vec<Command>,
     ) {
+        if let fades_control::Trigger::Set(v) = trigger
+            && !relative
+            && self.fader_detached
+        {
+            let before = self.hardware_fader.replace(v);
+            if !takes_over(before, v, self.tempo_fader) {
+                return;
+            }
+            self.fader_detached = false;
+        }
         let Some(trigger) = fader_trigger(&mut self.hardware_fader, trigger, relative) else {
             return;
         };
@@ -823,6 +859,20 @@ impl DeckView {
             self.tempo_lock = Some(TempoLock::default());
             self.tempo_fader = 0.0;
             out.push(self.deck(DeckCommand::SetTempo(1.0)));
+        }
+    }
+
+    /// Each frame, with the deck's tempo: when it went back to its own
+    /// tempo while the fader stood elsewhere (the deck started alone at its
+    /// own tempo, or was reset), the fader shows 0 % and the controller's
+    /// fader is detached until it passes there.
+    pub fn watch_own_tempo(&mut self, tempo: f64) {
+        let before = std::mem::replace(&mut self.seen_tempo, tempo);
+        let changed = (before - tempo).abs() > OWN_TEMPO_EPSILON;
+        let own = (tempo - 1.0).abs() <= OWN_TEMPO_EPSILON;
+        if changed && own && self.tempo_fader.abs() > FADER_AT_ZERO {
+            self.tempo_fader = 0.0;
+            self.fader_detached = true;
         }
     }
 
@@ -1106,6 +1156,7 @@ impl DeckView {
             stem_peaks: None,
             growing: None,
             audio: None,
+            spectrogram: None,
             path: request.path,
             guest,
         });
@@ -1124,6 +1175,9 @@ impl DeckView {
             return;
         };
         loaded.audio = Some(Arc::clone(&whole.track));
+        loaded.spectrogram = Some(waveform::spectro::SpectroJob::start(Arc::clone(
+            &whole.track,
+        )));
         let Some((id, layers)) = growing else {
             return;
         };
@@ -1308,7 +1362,10 @@ impl DeckView {
             kind: self.own_kind(),
             big_view: self.parts.big_view,
             stems: self.show_stems
-                && (self.loaded.as_ref().is_some_and(|l| l.stems.is_some()) || self.stems_coming),
+                && (self.loaded.as_ref().is_some_and(|l| l.stems.is_some())
+                    || self.stems_coming
+                    || (self.stems_always && !self.live)),
+            stem_place: self.parts.stem_place(self.size.wave_above()),
             pad_modes: self.pad_modes.is_some(),
             panel: self.panel,
             confirm_autogrid: self.confirm_autogrid,
@@ -1467,6 +1524,19 @@ impl DeckView {
                 let lanes = view == BigView::StemLanes;
                 self.band(ui, height, |this, ui| {
                     this.area(ui, Area::BigView, |this, ui| {
+                        let lanes = (lanes, true);
+                        this.stem_row(ui, state, (lane, ZoomKind::Deck), lanes, out);
+                    });
+                });
+            }
+            // The lanes without their controls: these have their row
+            // under them.
+            BigView::StemLanes if !self.live => {
+                let zoom = self.zoom_height;
+                self.band(ui, zoom + UNDER_ZOOM, |this, ui| {
+                    this.area(ui, Area::BigView, |this, ui| {
+                        let lane = stem_row::lane_in(zoom);
+                        let lanes = (true, false);
                         this.stem_row(ui, state, (lane, ZoomKind::Deck), lanes, out);
                     });
                 });
@@ -1483,8 +1553,9 @@ impl DeckView {
             }
         }
         // The stems' controls where the big view would be, when the deck
-        // shows none of its own: the parts under it stay where they are.
-        if shape.stem_controls() {
+        // shows none of its own (the parts under it stay where they are),
+        // or under it when they are asked in the deck.
+        if shape.stem_controls(self.split) {
             let two_rows = self.split.stems;
             self.band(ui, stem_row::controls_height(two_rows), |this, ui| {
                 this.stem_controls_row(ui, two_rows, out);
@@ -1609,12 +1680,16 @@ impl DeckView {
         let view = egui::UiBuilder::new()
             .max_rect(whole)
             .layout(Layout::top_down(Align::Min));
-        ui.scope_builder(view, |ui| self.strip_view(ui, state, height, out));
-        // Over the waveform, no background: just left of the playhead.
+        let waves = ui
+            .scope_builder(view, |ui| self.strip_view(ui, state, height, out))
+            .inner
+            .unwrap_or(whole);
+        // Over the waveform, no background: just left of the playhead (of
+        // the lanes', after the stems' controls in front of them).
         let t = theme::get(ui.ctx());
-        let playhead = crate::waveform::x_of(whole, (0.0, 1.0), PLAYHEAD_AT);
+        let playhead = crate::waveform::x_of(waves, (0.0, 1.0), PLAYHEAD_AT);
         ui.painter().text(
-            strip::letter_end(whole, playhead),
+            strip::letter_end(waves, playhead),
             egui::Align2::RIGHT_CENTER,
             self.letter(),
             egui::FontId::proportional(strip::letter_size(height)),
@@ -1622,16 +1697,41 @@ impl DeckView {
         );
     }
 
-    /// The big view in the strip above the decks.
-    fn strip_view(&mut self, ui: &mut Ui, state: &DeckState, height: f32, out: &mut Vec<Command>) {
-        if self.big_shown(true) == BigView::StemLanes {
+    /// The big view in the strip above the decks, with the stems' controls
+    /// when they are asked there; where its waveforms are, when the
+    /// controls or the lanes take part of it.
+    fn strip_view(
+        &mut self,
+        ui: &mut Ui,
+        state: &DeckState,
+        height: f32,
+        out: &mut Vec<Command>,
+    ) -> Option<Rect> {
+        let shape = self.shape();
+        let controls = shape.stem_on_strip(self.split);
+        let lanes = shape.big_above() == BigView::StemLanes;
+        if controls && self.strip_wave() == WaveAbove::Small {
+            // Too short for lanes: the controls on a row over the waveform.
+            let row = vec2(ui.available_width(), stem_row::controls_height(false));
+            ui.allocate_ui_with_layout(row, Layout::top_down(Align::Min), |ui| {
+                self.stem_controls_row(ui, false, out);
+            });
+            let rest = stem_row::under_controls(height);
+            let wave = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), rest));
+            self.zoom_view(ui, state, rest, out);
+            Some(wave)
+        } else if lanes || controls {
+            let mut waves = None;
             self.area(ui, Area::BigView, |this, ui| {
                 ui.set_min_size(vec2(ui.available_width(), height));
                 let lane = stem_row::lane_in(height);
-                this.stem_row(ui, state, (lane, ZoomKind::Strip), true, out);
+                let kind = (lane, ZoomKind::Strip);
+                waves = this.stem_row(ui, state, kind, (lanes, controls), out);
             });
+            waves
         } else {
             self.zoom_view(ui, state, height, out);
+            None
         }
     }
 
@@ -1654,6 +1754,18 @@ impl DeckView {
     pub fn set_layout(&mut self, size: DeckSize, parts: DeckParts) {
         self.set_size(size);
         self.set_parts(parts);
+    }
+
+    /// Whether the stems' controls are on a row of the deck's own.
+    #[cfg(test)]
+    pub fn stems_on_own_row(&self) -> bool {
+        self.shape().stem_controls(self.split)
+    }
+
+    /// Whether the stems' controls are on the big view above the decks.
+    #[cfg(test)]
+    pub fn stems_on_strip(&self) -> bool {
+        self.shape().stem_on_strip(self.split)
     }
 
     /// The deck's least height, card included, where it is placed now.
@@ -1773,6 +1885,16 @@ fn fader_trigger(
     }
 }
 
+/// Whether a detached controller fader (0..1), moved from `before` to `now`,
+/// reaches the on-screen fader `at` (-1..1) and takes the tempo again.
+fn takes_over(before: Option<f32>, now: f32, at: f32) -> bool {
+    let now = now * 2.0 - 1.0;
+    if (now - at).abs() <= FADER_AT_ZERO {
+        return true;
+    }
+    before.is_some_and(|b| ((b * 2.0 - 1.0) - at).signum() != (now - at).signum())
+}
+
 fn relative_tempo_fader(fader: f32, steps: f32, range: f32) -> f32 {
     let lowest = ((fades_engine::MIN_TEMPO - 1.0) as f32) / range;
     let highest = ((fades_engine::MAX_TEMPO - 1.0) as f32) / range;
@@ -1858,6 +1980,37 @@ mod tests {
         v.watch_tempo_lock(1.0);
         v.watch_tempo_lock(1.05);
         assert!(!v.tempo_locked());
+    }
+
+    #[test]
+    fn with_stems_for_every_track_an_empty_deck_keeps_their_room() {
+        let mut v = DeckView::new(0);
+        assert!(!v.shape().stems, "nothing loaded, no stems coming");
+        v.stems_always = true;
+        assert!(v.shape().stems, "the room is kept before any load");
+        v.live = true;
+        assert!(!v.shape().stems, "a live input has no stems");
+        v.live = false;
+        v.show_stems = false;
+        assert!(!v.shape().stems, "the stems feature is off");
+    }
+
+    #[test]
+    fn a_deck_back_at_its_own_tempo_waits_for_the_absolute_fader_to_pass_zero() {
+        use fades_control::Trigger;
+        let mut v = DeckView::new(0);
+        let mut out = Vec::new();
+        v.apply_tempo(Trigger::Set(0.99), false, &mut out);
+        v.watch_own_tempo(1.0 + f64::from(v.tempo_fader * v.tempo_range));
+        v.watch_own_tempo(1.0);
+        assert_eq!(v.tempo_fader_position(), 0.0, "started alone: 0 %");
+        out.clear();
+        v.apply_tempo(Trigger::Set(0.995), false, &mut out);
+        v.apply_tempo(Trigger::Set(0.7), false, &mut out);
+        assert!(out.is_empty(), "the fader has not passed 0 %");
+        v.apply_tempo(Trigger::Set(0.45), false, &mut out);
+        assert_eq!(out.len(), 1, "passed 0 %: it takes the tempo again");
+        assert!((v.tempo_fader_position() + 0.1).abs() < 1e-5);
     }
 
     #[test]

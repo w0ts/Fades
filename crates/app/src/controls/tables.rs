@@ -237,12 +237,13 @@ impl Controls {
             self.manager.focus_table_name = true;
         }
         if delete && let Some(i) = active {
-            self.manager.ask = Some(modal::Ask::yes_no(
+            self.manager.ask = Some(modal::Ask::destructive(
                 "Delete mapping",
                 format!(
                     "Do you really want to delete the mapping: {}?",
                     self.set.tables[i].name
                 ),
+                "Delete",
                 Confirm::DeleteTable(i),
             ));
         }

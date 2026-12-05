@@ -10,6 +10,15 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/w0ts/Fades"
 publish = false
 
+# The installers' build (release workflow): fat link-time optimisation and
+# one code generation unit. About 2-3 % less audio CPU and a binary a quarter
+# smaller, for a clean build about twice as long, so everyday builds keep the
+# release profile.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
 [workspace.dependencies]
 quick-xml = "0.42.0"
 thiserror = "2.0.21"

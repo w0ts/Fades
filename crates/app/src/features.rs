@@ -19,10 +19,12 @@ pub enum Feature {
     Stems,
     ExternalSync,
     ControllerScreens,
+    /// The key of what plays, followed live, in the app's bar.
+    LiveKey,
 }
 
 impl Feature {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::SampleDecks,
         Self::DrumMachine,
         Self::LoopRecorder,
@@ -31,7 +33,14 @@ impl Feature {
         Self::Stems,
         Self::ExternalSync,
         Self::ControllerScreens,
+        Self::LiveKey,
     ];
+
+    /// Whether the Features page offers it; the others are always on
+    /// (controller screens), whatever was saved.
+    pub fn switchable(self) -> bool {
+        self != Self::ControllerScreens
+    }
 
     /// The feature's name, as the Features page shows it (through `tr`).
     pub fn label(self) -> &'static str {
@@ -44,6 +53,7 @@ impl Feature {
             Self::Stems => "Stems",
             Self::ExternalSync => "External Sync (MIDI Clock, Link)",
             Self::ControllerScreens => "Controller Screens",
+            Self::LiveKey => "Live Key of the Main Output",
         }
     }
 
@@ -56,7 +66,7 @@ impl Feature {
             Self::MixRecorder => &[Section::MixRecorder],
             Self::Broadcasting => &[Section::Streaming, Section::Broadcasting],
             Self::ExternalSync => &[Section::ExternalSync],
-            Self::Stems | Self::ControllerScreens => &[],
+            Self::Stems | Self::ControllerScreens | Self::LiveKey => &[],
         }
     }
 
@@ -111,7 +121,7 @@ impl<'de> Deserialize<'de> for Features {
 
 impl Features {
     pub fn on(&self, feature: Feature) -> bool {
-        !self.off.contains(&feature)
+        !feature.switchable() || !self.off.contains(&feature)
     }
 
     /// A copy with `feature` switched on or off.
@@ -155,6 +165,13 @@ impl Features {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn controller_screens_stay_on_whatever_was_saved() {
+        let off = super::Features::default().with(super::Feature::ControllerScreens, false);
+        assert!(off.on(super::Feature::ControllerScreens));
+        assert!(!super::Feature::ControllerScreens.switchable());
+    }
+
     use super::*;
 
     #[test]

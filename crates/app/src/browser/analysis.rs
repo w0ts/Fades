@@ -1,12 +1,11 @@
 use std::path::PathBuf;
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 
 use crate::activity::Level;
 use crate::analysis_queue::Parts;
 use crate::i18n::tr;
-use crate::theme;
-use crate::theme::WindowExt;
+use crate::toolkit::popup::{self, Answer, Popup};
 
 use super::Browser;
 
@@ -164,7 +163,7 @@ impl Browser {
         self.suggestions.matching.measures_arrived();
     }
 
-    fn store_sound(&mut self, track: i64, sound: Result<Vec<f32>, String>) {
+    pub(super) fn store_sound(&mut self, track: i64, sound: Result<Vec<f32>, String>) {
         match sound {
             Ok(vector) => {
                 let model = fades_separate::embed::MODEL;
@@ -253,36 +252,30 @@ impl Browser {
         let Some((tracks, mut parts)) = self.analysis_dialog.take() else {
             return;
         };
-        let mut open = true;
-        let mut start = false;
-        let mut cancel = false;
-        egui::Window::new("Analysis Options")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show_closable(ctx, &mut open, |ui| {
-                ui.label(format!("{} track(s)", tracks.len()));
+        let warning = if parts.parallel {
+            tr("This uses a lot of CPU: avoid it while playing live.")
+        } else {
+            ""
+        };
+        let answer = Popup::new("analysis-options", "Analysis Options")
+            .cancel("Cancel")
+            .primary("Analyse")
+            .error(warning)
+            .show(ctx, |ui| {
+                popup::lead(ui, &format!("{} {}", tracks.len(), tr("track(s)")));
+                ui.add_space(4.0);
                 crate::widgets::check(ui, &mut parts.grid, "Set Beatgrid");
                 crate::widgets::check(ui, &mut parts.bpm, "BPM");
                 crate::widgets::check(ui, &mut parts.key, "Key");
                 crate::widgets::check(ui, &mut parts.gain, "Gain");
                 crate::widgets::check(ui, &mut parts.replace_locked, "Replace Locked Values");
                 crate::widgets::check(ui, &mut parts.parallel, "Parallel Processing");
-                if parts.parallel {
-                    ui.label(
-                        RichText::new(tr("This uses a lot of CPU: avoid it while playing live."))
-                            .color(theme::get(ctx).danger),
-                    );
-                }
-                ui.horizontal(|ui| {
-                    start = ui.button("OK").clicked();
-                    cancel = ui.button(tr("Cancel")).clicked();
-                });
-            });
-        if start {
-            self.analyse(&tracks, parts);
-        } else if open && !cancel {
-            self.analysis_dialog = Some((tracks, parts));
+            })
+            .answer;
+        match answer {
+            Some(Answer::Primary) => self.analyse(&tracks, parts),
+            Some(Answer::Cancel) => {}
+            Some(Answer::Extra(_)) | None => self.analysis_dialog = Some((tracks, parts)),
         }
     }
 

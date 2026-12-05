@@ -17,13 +17,13 @@
 
   <section>
     <h2>Download</h2>
-    <p>Every build is on the <a href="https://github.com/w0ts/Fades/releases">releases page</a>. The first ones are coming soon; until then Fades builds from source (<a href="https://github.com/w0ts/Fades#building">Building</a>, in the repository).</p>
+    <p>Fades 0.0.1 is the first release. Every build is on the <a href="https://github.com/w0ts/Fades/releases">releases page</a>, the newest under <a href="https://github.com/w0ts/Fades/releases/latest">Latest release</a>; each file comes with a <code>.sha256</code> file to check it against. Fades also builds from source (<a href="https://github.com/w0ts/Fades#building">Building</a>, in the repository).</p>
     <div class="table-wrap"><table>
       <thead><tr><th>System</th><th>File</th><th>Needs</th></tr></thead>
       <tbody>
-        <tr><td>macOS</td><td><code>.dmg</code>, one disk image for Apple Silicon and Intel</td><td>macOS 12 or later; generating stems needs macOS 13.4 or later</td></tr>
-        <tr><td>Windows</td><td><code>.exe</code> installer</td><td>64-bit Windows on an x86-64 processor</td></tr>
-        <tr><td>Linux</td><td><code>.deb</code> package or AppImage</td><td>x86-64; ALSA for audio</td></tr>
+        <tr><td>macOS</td><td><a href="https://github.com/w0ts/Fades/releases/download/v0.0.1/Fades_0.0.1_apple_universal.dmg"><code>Fades_0.0.1_apple_universal.dmg</code></a>, one disk image for Apple Silicon and Intel</td><td>macOS 12 or later; stems and the similarity model need macOS 13.4 or later</td></tr>
+        <tr><td>Windows</td><td><a href="https://github.com/w0ts/Fades/releases/download/v0.0.1/Fades_0.0.1_windows_x86_64.exe"><code>Fades_0.0.1_windows_x86_64.exe</code></a>, an installer</td><td>64-bit Windows on an x86-64 processor</td></tr>
+        <tr><td>Linux</td><td><a href="https://github.com/w0ts/Fades/releases/download/v0.0.1/Fades_0.0.1_linux_x86_64.deb"><code>Fades_0.0.1_linux_x86_64.deb</code></a> or <a href="https://github.com/w0ts/Fades/releases/download/v0.0.1/Fades_0.0.1_linux_x86_64.AppImage"><code>Fades_0.0.1_linux_x86_64.AppImage</code></a></td><td>x86-64 and ALSA for audio; the builds are made on Ubuntu 24.04</td></tr>
       </tbody>
     </table></div>
     <ul class="toc"><li><a href="#macos">macOS</a></li><li><a href="#windows">Windows</a></li><li><a href="#linux">Linux</a></li><li><a href="#first-start">First start</a></li><li><a href="#updates">Updates</a></li></ul>
@@ -35,11 +35,11 @@
       <li>Open the <code>.dmg</code> and drag Fades to Applications.</li>
       <li>Open Fades from Applications.</li>
     </ol>
-    <p>The release builds are signed and notarised by Apple, so macOS opens them like any other app. If macOS still says it could not verify Fades (a build made somewhere else, for example), it blocks it the first time:</p>
+    <p>The release builds are signed with a Developer ID and notarized by Apple, so macOS opens them like any other app. A build that is not (one made from source on another Mac, for example) is blocked the first time:</p>
     <ol class="steps">
-      <li>In the dialog that says Fades was not opened, press <b>Done</b> (not <i>Move to Bin</i>).</li>
+      <li>In the dialog that says Fades was not opened, press <b>Done</b> (not <i>Move to Trash</i>).</li>
       <li>Open <b>System Settings ▸ Privacy &amp; Security</b>, scroll down to <i>Security</i> and press <b>Open Anyway</b> next to the line saying Fades was blocked. Confirm with your password or Touch ID.</li>
-      <li>Open Fades again and choose <b>Open</b>. This is needed once per version.</li>
+      <li>Open Fades again and confirm. This is needed once per version.</li>
     </ol>
   </section>
 
@@ -55,7 +55,7 @@
   <section id="linux">
     <h2>Linux</h2>
     <ul>
-      <li><b>.deb</b> (Debian, Ubuntu and their relatives): <code>sudo apt install ./Fades_&lt;version&gt;_linux_x86_64.deb</code> (the name of the file you downloaded). The package also installs the rules that let Fades reach HID controllers and controller screens without <code>sudo</code>.</li>
+      <li><b>.deb</b> (Debian, Ubuntu and their relatives): <code>sudo apt install ./Fades_0.0.1_linux_x86_64.deb</code> (the name of the file you downloaded). The package also installs the rules that let Fades reach HID controllers and controller screens without <code>sudo</code>.</li>
       <li><b>AppImage</b>: make it executable (<code>chmod +x Fades_*.AppImage</code>) and run it. For HID controllers and controller screens, install the rules by hand: <a href="controllers.html#linux">Controllers, Linux</a>.</li>
     </ul>
   </section>
@@ -63,17 +63,17 @@
   <section id="first-start">
     <h2>First start</h2>
     <ul>
-      <li><b>Sound</b>: pick the audio device in <b>Preferences ▸ Audio Setup</b>, and where the main mix and the headphone cue go in <b>Output Routing</b>.</li>
+      <li><b>Sound</b>: in <b>Preferences ▸ Audio</b>, pick the audio device under <b>Audio Setup</b>, and where the main mix and the headphone cue go under <b>Output Routing</b>.</li>
       <li><b>Music</b>: drop a folder onto the window to add it to the library's Folders, or drop a track onto a deck to play it. Every track is analysed when it loads: tempo, beatgrid, key and loudness. Collections from other DJ software can be imported (<a href="features.html#library">Library</a>).</li>
-      <li><b>Stems</b> need the separation model. Fades downloads it the first time stems are made, checks it, and works offline from then on.</li>
-      <li><b>The parts you do not use</b> (sample decks, drum machine, loop and mix recorders, stems, external sync, controller screens) can be switched off in Preferences: they leave the screen and Preferences, and their settings are kept.</li>
+      <li><b>Stems</b> need the separation model (about 85 MB). The first time you choose <b>Generate Stems</b> on a track, Fades asks before downloading it from this project's releases on GitHub, checks it against its SHA-256 checksum, and works offline from then on. After that, a track without stems starts separating as it loads.</li>
+      <li><b>The parts you do not use</b> (sample decks, drum machine, loop and mix recorders, stems, external sync, controller screens) can be switched off in <b>Preferences ▸ Features</b>: they leave the screen and Preferences, and their settings are kept.</li>
     </ul>
     <p>Where Fades keeps its settings, library and files: <a href="help.html#files">Help, Files and folders</a>.</p>
   </section>
 
   <section id="updates">
     <h2>Updates</h2>
-    <p>At start, Fades looks on GitHub for a newer release. When there is one, a link in the window says so and opens its page; nothing is downloaded by itself. Install the new build over the old one: settings, library and mappings stay where they are.</p>
+    <p>At start, Fades looks on GitHub for a newer release. When there is one, a link in the window says <i>Fades X.Y.Z is available</i> and opens its page; <b>×</b> hides it until the next version. Nothing is downloaded by itself. Install the new build over the old one: settings, library and mappings stay where they are.</p>
   </section>
 
 </main>

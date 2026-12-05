@@ -221,6 +221,29 @@ fn without_stems_the_editor_offers_them_and_shows_the_lanes_once_separated() {
     h.until("the lanes come once separated", four_lanes);
 }
 
+/// Once its track is decoded, the editor works out its spectrogram, and
+/// its big waveform in a spectrogram mode draws from it.
+#[test]
+fn the_editor_s_waveform_draws_from_the_track_s_spectrogram() {
+    use crate::waveform::{WaveLook, WaveMode, spectro};
+    let mut h = Harness::new("editor-spectrogram");
+    let id = track_with_grid(&mut h, "A");
+    open_in_editor(&mut h, id);
+    let view = h.app.editor.view.spectro_id("track");
+    h.frame();
+    assert!(!spectro::drawn(&h.ctx, view), "not in the editor's mode");
+    let look = WaveLook {
+        mode: WaveMode::FullSpectrogram,
+        ..h.app.settings.track_editor_wave
+    };
+    h.app.editor_act(Act::Look(look));
+    h.until("the spectrogram is there", |app| {
+        app.editor.view.has_spectrogram()
+    });
+    h.frame();
+    assert!(spectro::drawn(&h.ctx, view), "drawn from it");
+}
+
 #[test]
 fn the_editor_s_waveform_look_is_its_own() {
     use crate::deck_view::{DeckEvent, LayoutEdit};
@@ -268,8 +291,8 @@ fn a_right_click_on_the_editor_s_waveform_opens_its_look_panel_at_the_pointer() 
     h.frame();
     h.frame();
     let panel = h.app.editor.look_drawn.1.expect("the panel opens");
-    // The four waveform modes, no palettes.
-    assert!(panel.height() < 160.0, "as tall as its buttons: {panel:?}");
+    // The six waveform modes, no palettes.
+    assert!(panel.height() < 200.0, "as tall as its buttons: {panel:?}");
     let near = |a: f32, b: f32| (a - b).abs() < 40.0;
     assert!(
         panel.x_range().contains(at.x) || near(panel.left(), at.x) || near(panel.right(), at.x),

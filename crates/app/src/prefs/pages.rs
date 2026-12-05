@@ -8,7 +8,6 @@ use crate::i18n::tr;
 use crate::waveform::{WaveMode, WavePalette};
 
 use super::search;
-use super::settings::settings_path;
 use super::{FolderList, Monitor, Prefs, RecordingSource, Settings};
 use crate::select::select;
 
@@ -200,10 +199,6 @@ pub(super) fn output_routing(ui: &mut Ui, s: &mut Settings, audio: Option<&Strea
         external_outputs(ui, s, channels);
         return false;
     }
-    search::title(ui, "Output master: channels 1/2.");
-    crate::widgets::check(ui, &mut s.master_mono, "Master in mono");
-    crate::widgets::check(ui, &mut s.monitor_mono, "Monitor (headphones) in mono");
-    ui.add_space(6.0);
     ui.horizontal(|ui| {
         search::title(ui, "Output monitor (headphones):");
         restart |= monitor_combo(ui, s, channels);
@@ -229,21 +224,6 @@ pub(super) fn bpm_range_name(mode: u8) -> String {
 }
 
 pub(super) fn analyze_options(ui: &mut Ui, s: &mut Settings) {
-    search::check(
-        ui,
-        &mut s.auto_analyze_import,
-        "Analyze new imported tracks",
-    )
-    .on_hover_text(tr(
-        "Tracks added to the collection are analysed in the background",
-    ));
-    search::check(
-        ui,
-        &mut s.auto_analyze_on_load,
-        "Analyze new tracks when loading into deck",
-    )
-    .on_hover_text(tr("A track loaded without tempo, key or gain gets them"));
-    ui.add_space(8.0);
     ui.horizontal(|ui| {
         search::title(ui, "BPM range");
         select("bpm-range", bpm_range_name(s.bpm_range_mode)).options(
@@ -313,94 +293,19 @@ pub(super) fn transport(ui: &mut Ui, s: &mut Settings, s4: bool) {
                 "Play then resumes where the track would be (slip pause)",
             ));
             ui.end_row();
-            search::title(ui, "Auto Master Mode");
-            crate::widgets::check(
-                ui,
-                &mut s.auto_master,
-                "When the tempo master stops, a playing deck takes over",
-            )
-            .on_hover_text(tr(
-                "The deck closest in tempo to the master clock, then in phase (the AUTO button)",
-            ));
-            ui.end_row();
-            search::title(ui, "Tempo master");
-            crate::widgets::check(
-                ui,
-                &mut s.on_air_master,
-                "Only on air decks can be tempo master",
-            )
-            .on_hover_text(tr(
-                "Decks whose channel fader or the crossfader shuts them cannot lead",
-            ));
-            ui.end_row();
-            ui.label("");
-            crate::widgets::check(
-                ui,
-                &mut s.sample_decks_master,
-                "Sample decks can be tempo master",
-            )
-            .on_hover_text(tr(
-                "A playing sample deck with samples loaded can lead the clock",
-            ));
-            ui.end_row();
-            ui.label("");
-            crate::widgets::check(
-                ui,
-                &mut s.own_tempo_start,
-                "Start at the track's own tempo when nothing plays",
-            )
-            .on_hover_text(tr(
-                "With Auto Master: a deck started alone plays at its track's tempo and sets the master tempo",
-            ));
-            ui.end_row();
-            search::title(ui, "Progressive tempo bend");
-            crate::widgets::check(ui, &mut s.bend_progressive, "Bend grows while held");
-            ui.end_row();
-            jog_rows(ui, s, s4);
+            if s4 {
+                jog_tension_row(ui, s);
+            }
         });
-    ui.add_space(4.0);
-    ui.label(RichText::new(tr("1.8 s per turn is a 33⅓ rpm record.")).weak());
 }
 
-/// The fine jog settings and the played-state delay: advanced rows of the
-/// transport grid.
-fn jog_rows(ui: &mut Ui, s: &mut Settings, s4: bool) {
-    search::title(ui, "Scratch: audio per jog turn");
-    ui.add(egui::Slider::new(&mut s.jog_seconds_per_turn, 0.5..=4.0).suffix(" s"));
-    ui.end_row();
-    search::title(ui, "Jog nudge sensitivity");
-    ui.add(
-        egui::Slider::new(&mut s.jog_nudge_sensitivity, 0.0..=1.0)
-            .custom_formatter(|v, _| format!("×{:.2}", crate::jog::bend_factor(v))),
-    )
-    .on_hover_text(crate::i18n::tr(
-        "How far the track moves for each turn when nudging a playing deck \
-                 (turning the ring, or the platter in jog mode)",
-    ));
-    ui.end_row();
-    search::title(ui, "Jog spin sensitivity");
-    ui.add(
-        egui::Slider::new(&mut s.jog_sensitivity, 0.0..=1.0)
-            .custom_formatter(|v, _| format!("×{:.2}", crate::jog::bend_factor(v))),
-    )
-    .on_hover_text(crate::i18n::tr(
-        "How far the track moves for each turn of a jog wheel let go while \
-                 turning (×1.00 follows the wheel)",
-    ));
-    ui.end_row();
-    if s4 {
-        search::title(ui, "Jogwheel tension (S4 MK3)");
-        ui.add(egui::Slider::new(&mut s.jog_tension, 0..=255))
-            .on_hover_text(crate::i18n::tr(
-                "Turning resistance the jog wheel motors give in jog mode; \
-                         low values let a spun wheel run on longer",
-            ));
-        ui.end_row();
-    }
-    search::title(ui, "Played-state delay");
-    ui.add(egui::Slider::new(&mut s.played_state_delay, 0.0..=120.0).suffix(" s"))
-        .on_hover_text(tr(
-            "How long a track must be heard (playing, channel fader up) to count as played",
+/// The S4 MK3 jog wheel tension: a row of the transport grid.
+fn jog_tension_row(ui: &mut Ui, s: &mut Settings) {
+    search::title(ui, "Jogwheel tension (S4 MK3)");
+    ui.add(egui::Slider::new(&mut s.jog_tension, 0..=255))
+        .on_hover_text(crate::i18n::tr(
+            "Turning resistance the jog wheel motors give in jog mode; \
+                     low values let a spun wheel run on longer",
         ));
     ui.end_row();
 }
@@ -659,6 +564,13 @@ pub(super) fn waveform_settings(ui: &mut Ui, s: &mut Settings) {
                 }
             });
             ui.end_row();
+            search::title(ui, "Overview colours");
+            ui.horizontal(|ui| {
+                for mode in WaveMode::ALL {
+                    search::radio(ui, &mut s.overview_wave_mode, mode, mode.name());
+                }
+            });
+            ui.end_row();
             search::title(ui, "Palette");
             palette_select(ui, s);
             ui.end_row();
@@ -783,42 +695,6 @@ pub(super) fn paint_swatch(
 }
 
 pub(super) fn loading(ui: &mut Ui, s: &mut Settings) {
-    search::check(
-        ui,
-        &mut s.load_only_stopped,
-        "Loading only into stopped deck",
-    );
-    ui.label(
-        RichText::new(crate::i18n::tr(
-            "Prevents loading a track into a playing deck (browser, drag and drop, \
-                 controllers and files).",
-        ))
-        .weak(),
-    );
-    ui.add_space(6.0);
-    search::check(
-        ui,
-        &mut s.duplicate_same_track,
-        "Duplicate deck when loading same track",
-    );
-    ui.label(
-        RichText::new(crate::i18n::tr(
-            "Loading the track another deck has continues from its position, \
-                 tempo and play state.",
-        ))
-        .weak(),
-    );
-    ui.add_space(6.0);
-    search::check(ui, &mut s.cue_to_marker, "Cue to load marker");
-    ui.label(
-        RichText::new(tr(
-            "Starts at the stored cue point instead of the track start.",
-        ))
-        .weak(),
-    );
-    ui.add_space(6.0);
-    auto_cue(ui, s);
-    ui.add_space(6.0);
     search::title(ui, "Stem Loading");
     ui.horizontal(|ui| {
         for mode in crate::stems::DefaultLoad::ALL {
@@ -972,22 +848,6 @@ pub fn tags_serialization(ui: &mut Ui, s: &mut Settings) {
     });
 }
 
-pub(super) fn file_management(ui: &mut Ui) {
-    let library = fades_formats::env::var_os("FADES_LIBRARY")
-        .map_or_else(|| crate::dirs::data().join("library.sqlite"), PathBuf::from);
-    egui::Grid::new("files")
-        .num_columns(2)
-        .spacing([12.0, 8.0])
-        .show(ui, |ui| {
-            search::title(ui, "Library");
-            ui.label(RichText::new(library.display().to_string()).monospace());
-            ui.end_row();
-            search::title(ui, "Settings");
-            ui.label(RichText::new(settings_path().display().to_string()).monospace());
-            ui.end_row();
-        });
-}
-
 impl Prefs {
     fn library_nodes(ui: &mut Ui, s: &mut Settings) {
         search::heading(ui, "Library nodes");
@@ -1060,6 +920,10 @@ impl Prefs {
                 search::title(ui, "Show Preview Player");
                 search::check(ui, &mut s.show_preview_player, "");
                 ui.end_row();
+                search::title(ui, "Micro decks over the maximized browser");
+                search::check(ui, &mut s.micro_decks_with_browser, "")
+                    .on_hover_text(tr("Off: the maximized browser fills the window"));
+                ui.end_row();
                 search::title(ui, "Key reference");
                 ui.horizontal(|ui| {
                     search::radio(ui, &mut s.key_reference_focus, false, "Master Deck");
@@ -1073,8 +937,7 @@ impl Prefs {
 }
 
 pub(super) fn file_management_page(ui: &mut Ui, s: &mut Settings, list: &mut FolderList) {
-    file_management(ui);
-    super::folders::folders(ui, s, list);
+    super::folders::folders(ui, list);
     ui.add_space(8.0);
     tags_serialization(ui, s);
     ui.add_space(8.0);
@@ -1084,36 +947,6 @@ pub(super) fn file_management_page(ui: &mut Ui, s: &mut Settings, list: &mut Fol
         realtime_stems(ui, s);
         ui.add_space(8.0);
     }
-    music_library(ui, s);
-}
-
-fn music_library(ui: &mut Ui, s: &mut Settings) {
-    search::heading(ui, "Music library");
-    if cfg!(target_os = "macos") {
-        search::check(ui, &mut s.music_use_xml, "Use legacy XML music library").on_hover_text(tr(
-            "Reads the XML file the music player exports instead of its library",
-        ));
-    }
-    let current = s
-        .music_xml
-        .clone()
-        .unwrap_or_else(crate::browser::default_music_xml);
-    ui.horizontal(|ui| {
-        search::title(ui, "Library XML");
-        let choose = ui.button(tr("Choose…"));
-        let folder = current.parent().unwrap_or(&current).to_path_buf();
-        if let Some(file) = crate::dialog::ask(choose.id, choose.clicked(), move || {
-            rfd::FileDialog::new()
-                .add_filter("XML", &["xml"])
-                .set_directory(folder)
-                .pick_file()
-        }) {
-            s.music_xml = Some(file);
-        }
-        ui.label(RichText::new(current.display().to_string()).monospace());
-    })
-    .response
-    .on_hover_text(tr("The music player's exported library file"));
 }
 
 /// A "Choose…" button that replaces `dir` with the folder picked.
@@ -1180,24 +1013,11 @@ fn stem_folders(ui: &mut Ui, s: &mut Settings) {
                 ),
             );
             ui.end_row();
-            search::title(ui, "Also read stems from");
-            ui.horizontal(|ui| {
-                let mut on = s.foreign_stems_dir.is_some();
-                if crate::widgets::check(ui, &mut on, "").changed() {
-                    s.foreign_stems_dir = on.then(crate::stems::default_foreign_dir);
-                }
-                if let Some(dir) = &mut s.foreign_stems_dir {
-                    ui.label(RichText::new(dir.display().to_string()).monospace());
-                    choose_folder(ui, dir);
-                }
-            });
-            ui.end_row();
         });
     ui.label(
         RichText::new(crate::i18n::tr(
-            "Generate Stems writes each track's stems in the first folder. The second \
-             holds stems made by another DJ application: they load like yours, but are \
-             never changed or deleted.",
+            "Generate Stems writes each track's stems in this folder, or beside the \
+             track when Save Next to the Track is on and that folder can be written.",
         ))
         .weak(),
     );
@@ -1213,7 +1033,10 @@ pub(super) fn features_page(ui: &mut Ui, s: &mut Settings) {
         .weak(),
     );
     ui.add_space(8.0);
-    for feature in crate::features::Feature::ALL {
+    for feature in crate::features::Feature::ALL
+        .into_iter()
+        .filter(|f| f.switchable())
+    {
         let mut on = s.features.on(feature);
         if search::check(ui, &mut on, feature.label()).changed() {
             s.features = s.features.with(feature, on);
@@ -1419,28 +1242,4 @@ fn clock_outputs(ui: &mut Ui, outputs: &mut Vec<String>) {
             *outputs = super::settings::switched(outputs, &port, on);
         }
     }
-}
-
-fn auto_cue(ui: &mut Ui, s: &mut Settings) {
-    ui.horizontal(|ui| {
-        search::title(ui, "Auto Cue:");
-        for (d, on) in s.auto_cue.iter_mut().enumerate() {
-            crate::widgets::check(ui, on, fades_control::deck_letter(d).to_string());
-        }
-    });
-    ui.horizontal(|ui| {
-        search::title(ui, "Auto Cue level:");
-        select("auto-cue-level", format!("{} dB", s.auto_cue_level_db)).options(
-            ui,
-            &mut s.auto_cue_level_db,
-            crate::auto_cue::LEVELS_DB.map(|db| (db, format!("{db} dB"))),
-        );
-    });
-    ui.label(
-        RichText::new(tr(
-            "A loaded track is cued where its sound starts, skipping the silence before it. \
-             A stored load marker comes first. Lower levels count quieter sound as the start.",
-        ))
-        .weak(),
-    );
 }

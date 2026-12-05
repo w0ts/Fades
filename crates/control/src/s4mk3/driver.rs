@@ -768,8 +768,8 @@ impl S4State {
         }));
     }
 
-    /// A mixer knob that sets a stem level now: the level to set, if the
-    /// knob holds the stem; nothing for a deck without stems.
+    /// A mixer knob that sets a stem level now: the level and FX send to
+    /// set, if the knob holds the stem; nothing for a deck without stems.
     fn stem_knob(&mut self, name: &str, position: f32) -> Option<Vec<(Action, Trigger)>> {
         if !self.two_decks {
             return None;
@@ -779,16 +779,15 @@ impl S4State {
             return Some(Vec::new());
         }
         let current = self.shown.stem_levels[deck][stem];
-        let level = self.stem_pickup.turn(deck, stem, position, current);
-        Some(
-            level
-                .map(|v| {
-                    let part = StemPart::Volume;
-                    (Action::Stem { deck, stem, part }, Trigger::Set(v))
-                })
-                .into_iter()
-                .collect(),
-        )
+        let Some(level) = self.stem_pickup.turn(deck, stem, position, current) else {
+            return Some(Vec::new());
+        };
+        let (_, send) = crate::kontrol::s4mk2::stem_parts(position);
+        let set = |part, v| (Action::Stem { deck, stem, part }, Trigger::Set(v));
+        Some(vec![
+            set(StemPart::Volume, level),
+            set(StemPart::FxAmount, send),
+        ])
     }
 
     fn pads_mode(&self, deck: usize) -> PadsMode {

@@ -20,6 +20,7 @@ mod cue_list;
 mod cue_look;
 mod deck_informer;
 mod deck_view;
+mod deck_watch;
 mod density;
 mod device_scan;
 mod dialog;
@@ -45,6 +46,8 @@ mod layout_plan;
 mod layouts;
 mod library_check;
 mod live_input;
+mod live_key;
+mod load_resets;
 mod matching;
 mod measure_queue;
 #[cfg(target_os = "macos")]
@@ -79,6 +82,7 @@ mod section_cues;
 mod select;
 mod selection;
 mod set_folder;
+mod single_instance;
 mod slip_roll;
 mod smartlist_editor;
 mod snapshot;
@@ -133,6 +137,16 @@ pub const AUDIO_EXTENSIONS: &[&str] = &[
 pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
     addon::register(addons);
     let carried = dirs::carry_over_earlier();
+    let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    // Before the log opens: a second start must leave the running copy's log alone.
+    let lock = if fades_formats::env::var_os("FADES_SNAPSHOT").is_some() {
+        None
+    } else {
+        match single_instance::claim(&browser::library_path(), &files) {
+            single_instance::Start::Running => return Ok(()),
+            single_instance::Start::First(lock) => Some(lock),
+        }
+    };
     let previous = support::log::init();
     match (&carried, carried.report()) {
         (carry_over::CarryOver::Failed { .. }, Some(line)) => log::warn!("{line}"),
@@ -141,7 +155,6 @@ pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
     }
     support::crash::install();
     let crash = support::crash::take_pending(&previous);
-    let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Fades")
         .with_inner_size([1500.0, 860.0])
@@ -175,7 +188,9 @@ pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
             Box::new(move |cc| {
                 let mut app = App::new();
                 app.start_addons();
+                app.start_update_check();
                 app.stop = stop_signal::StopSignal::listen(cc.egui_ctx.clone());
+                app.wakes = lock.map(|lock| lock.watch(cc.egui_ctx.clone()));
                 if let Some(pending) = crash {
                     app.offer_crash_report(pending);
                 }
@@ -196,6 +211,8 @@ pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
             }),
         )
     });
+    // Before the log closes, so the log tells whether the update started.
+    support::update::install::finish();
     support::log::close();
     support::reset::finish();
     result
@@ -212,6 +229,9 @@ struct App {
     beat_taps: [tap_tempo::BeatTapIn; DECKS],
     epoch: Instant,
     outbox: Vec<Command>,
+    /// The decks' tempo, key, sync and scratching as the screen sees them,
+    /// for the log (`deck_watch`).
+    deck_watch: deck_watch::DeckWatch,
     browser: Browser,
     set_import: Option<app::SetImport>,
     fx: FxView,
@@ -259,6 +279,8 @@ struct App {
     sync_width: f32,
     play_clock: played::PlayClock,
     browser_maximized: bool,
+    /// The decks' own sizes while the maximized browser shows them as Micro.
+    sizes_before_browser: Option<[deck_view::DeckSize; fades_engine::DECKS]>,
     focus: fades_control::focus::Focus,
     browse_mode: app::BrowseMode,
     history: History,
@@ -272,6 +294,8 @@ struct App {
     persist: bool,
     snapshot: Option<snapshot::Snapshot>,
     stop: stop_signal::StopSignal,
+    /// Files handed over by later starts of Fades (none in tests).
+    wakes: Option<single_instance::Wakes>,
     quit: app::Quit,
     quit_ask: Option<modal::Ask<()>>,
     reset_ask: Option<modal::Ask<()>>,
@@ -279,12 +303,19 @@ struct App {
     crash: Option<support::crash::Pending>,
     crash_ask: Option<modal::Ask<app::CrashAnswer>>,
     update: support::update::Check,
+    update_install: app::UpdateInstall,
     dialog: dialog::Then<App>,
     gallery: Option<toolkit::Gallery>,
     full_screen: app::FullScreen,
     /// The master section's width in the app's bar at the last frame, to
     /// centre it.
     master_row_width: f32,
+    /// Follows the main output's key for the readout in the app's bar.
+    live_key: live_key::Follower,
+    /// How wide the app's bar was right of the master section at the last
+    /// frame (the update notice and the right side), to know whether the
+    /// live key readout fits.
+    bar_others_width: f32,
 }
 
 impl App {
@@ -310,7 +341,6 @@ impl App {
         browser.set_guest_stems(Some(guest_stems));
         let mut app = Self::build(settings, engine, kits, browser, true);
         app.audio_missing = audio_missing;
-        app.update = support::update::Check::start();
         app.gallery = toolkit::Gallery::from_env();
         if first_run && let Err(e) = app.settings.save() {
             toast::error(format!("Cannot save the settings: {e}"));
@@ -366,6 +396,7 @@ impl App {
             }),
             editor: track_editor::TrackEditor::default(),
             outbox,
+            deck_watch: deck_watch::DeckWatch::default(),
             set_import: None,
             mixer,
             clock_bpm: fades_engine::DEFAULT_CLOCK_BPM,
@@ -423,6 +454,7 @@ impl App {
             sync_width: 0.0,
             play_clock: played::PlayClock::default(),
             browser_maximized: false,
+            sizes_before_browser: None,
             focus: fades_control::focus::Focus::default(),
             browse_mode: app::BrowseMode::List,
             history: History::default(),
@@ -446,6 +478,7 @@ impl App {
             persist,
             snapshot: snapshot::Snapshot::from_env(),
             stop: stop_signal::StopSignal::default(),
+            wakes: None,
             quit: app::Quit::Free,
             quit_ask: None,
             reset_ask: None,
@@ -453,9 +486,12 @@ impl App {
             crash: None,
             crash_ask: None,
             update: support::update::Check::none(),
+            update_install: app::UpdateInstall::default(),
             gallery: None,
             full_screen: app::FullScreen::default(),
             master_row_width: 0.0,
+            live_key: live_key::Follower::default(),
+            bar_others_width: 0.0,
             dialog: dialog::Then::new("app"),
         };
         for (deck, &range) in app.decks.iter_mut().zip(&app.settings.deck_tempo_ranges) {
@@ -486,6 +522,7 @@ impl App {
             self.outbox.clear();
             return;
         };
+        self.deck_watch.note(&self.outbox, Instant::now());
         for command in self.outbox.drain(..) {
             if engine.controller().send(command).is_err() {
                 log::warn!("command queue full, command dropped");
@@ -561,6 +598,7 @@ impl App {
             snapshot.tick(&ctx);
         }
         self.settings.wave_style(&theme::get(&ctx)).set(&ctx);
+        waveform::WaveStyle::set_overview_mode(&ctx, self.settings.overview_wave_mode);
         let mut events = Vec::new();
         for deck in 0..DECKS {
             events.extend(self.decks[deck].poll(&mut self.outbox));
@@ -593,6 +631,9 @@ impl App {
         }
         let state = self.engine_state();
         self.watchdog_audio(&state);
+        for line in self.deck_watch.observe(&state, Instant::now()) {
+            log::info!("{line}");
+        }
         self.watchdog_phase(watchdog::Phase::Controls);
         self.playing = std::array::from_fn(|d| state.decks[d].playing);
         for (deck, playing) in self.decks.iter_mut().zip(self.playing) {
@@ -614,12 +655,14 @@ impl App {
             self.quit = app::Quit::Confirmed;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        self.open_handed_files();
         self.guard_quit(&ctx, &state);
         self.offer_audio(&ctx);
         self.sample_save_dialogs(&ctx);
         self.housekeeping_window(&ctx, &state);
         self.set_import_dialog(&ctx);
         self.poll_recorder();
+        self.follow_live_key();
         dialog::set_repaint(&ctx);
         dialog::Then::finish(self, |app| &mut app.dialog);
         self.browser.finish_dialog();
@@ -658,7 +701,7 @@ impl App {
         self.watchdog_phase(watchdog::Phase::Browser);
         {
             let playing = std::array::from_fn(|d| state.decks[d].playing);
-            let browser = if self.browser_maximized {
+            let browser = if self.decks_hidden() {
                 room.height()
             } else {
                 (room.bottom() - self.decks_bottom - GAP).max(BROWSER_MIN)
@@ -702,7 +745,7 @@ impl App {
             self.handle_browser_actions(browser_panel.inner);
         }
         self.watchdog_phase(watchdog::Phase::Centre);
-        let maximized = self.browser_maximized;
+        let maximized = self.decks_hidden();
         CentralPanel::default()
             .frame(egui::Frame::new())
             .show(ui, |ui| {
@@ -731,6 +774,7 @@ impl App {
         self.addon_frame(&ctx);
         self.crash_prompt(&ctx);
         self.reset_prompt(&ctx);
+        self.update_prompts(&ctx);
         if let Some(gallery) = &mut self.gallery {
             gallery.show(&ctx);
         }

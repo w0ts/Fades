@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use eframe::egui::{self, RichText, ScrollArea};
+use eframe::egui::{self, ScrollArea};
 use fades_library::retag::client::DiscogsClient;
 use fades_library::retag::discogs::{Candidate, tracklist};
 use fades_library::retag::limiter::Limiter;
@@ -21,7 +21,11 @@ use crate::i18n::tr;
 use crate::retag::http::user_agent;
 use crate::retag::jobs::Fetch;
 use crate::retag::secrets::DISCOGS_TOKEN;
-use crate::toolkit;
+use crate::toolkit::{self, page, popup};
+use crate::widgets;
+
+/// The width of the list of tracks to review, beside its releases.
+const LIST_WIDTH: f32 = 300.0;
 
 /// One track waiting for the user's word.
 #[derive(Debug, Clone)]
@@ -176,11 +180,11 @@ impl Browser {
 
     /// Shows the review on the Tagging page; says so when nothing waits.
     pub(super) fn open_review(&mut self) {
-        self.retag.fill = None;
         if !self.load_review() {
             crate::toast::info(tr("Nothing is waiting for a review."));
             return;
         }
+        self.retag.tab = super::retag_page::TaggingTab::Review;
         self.open_tagging_page();
     }
 
@@ -352,44 +356,45 @@ impl Browser {
     /// The review on the Tagging page: the buttons that decide the track
     /// chosen, then the tracks, its releases and the tracklist.
     pub(super) fn review_section(&mut self, ui: &mut egui::Ui) {
-        let (mut use_it, mut none, mut close) = (false, false, false);
+        let (mut use_it, mut none) = (false, false);
         let Some(review) = &mut self.retag.review else {
             return;
         };
-        ui.horizontal(|ui| {
-            let busy = review.accepting.is_some();
-            let text = match (busy, review.chosen) {
-                (true, _) => "Fetching…",
-                (false, Some(Choice::Guess)) => "Use Spotify's Track",
-                _ => "Use This Release",
-            };
-            use_it = ui
-                .add_enabled(!busy && review.chosen.is_some(), toolkit::Button::new(text))
-                .clicked();
-            none = ui
-                .add_enabled(
-                    !busy && review.item().is_some(),
-                    toolkit::Button::new("None of These"),
-                )
-                .clicked();
-            close = ui
-                .add(toolkit::Button::new("Close Review"))
-                .on_hover_text(tr(
-                    "What is left waits here until you open the review again.",
-                ))
-                .clicked();
-        });
-        ui.add_space(4.0);
+        let busy = review.accepting.is_some();
+        page::toolbar(
+            ui,
+            |ui| {
+                widgets::caption(
+                    ui,
+                    &format!("{} {}", review.items.len(), tr("tracks to review")),
+                );
+                ui.add_space(8.0);
+                none = ui
+                    .add_enabled(
+                        !busy && review.item().is_some(),
+                        toolkit::Button::new("None of These"),
+                    )
+                    .clicked();
+                let text = match (busy, review.chosen) {
+                    (true, _) => "Fetching…",
+                    (false, Some(Choice::Guess)) => "Use Spotify's Track",
+                    _ => "Use This Release",
+                };
+                use_it = ui
+                    .add_enabled(
+                        !busy && review.chosen.is_some(),
+                        toolkit::Button::new(text).role(toolkit::Role::Primary),
+                    )
+                    .clicked();
+            },
+            |_| {},
+        );
         review_contents(ui, review);
         if use_it {
             self.use_choice();
         }
         if none {
             self.none_of_these();
-        }
-        if close {
-            self.retag.review = None;
-            self.retag_changed();
         }
     }
 }
@@ -401,7 +406,8 @@ fn review_contents(ui: &mut egui::Ui, review: &mut Review) {
         note.push(' ');
         note.push_str(tr("Where Spotify found a track but was not sure of it, its guess is listed too: use it only if it is the same recording."));
     }
-    ui.label(RichText::new(note).weak());
+    popup::hint(ui, &note);
+    ui.add_space(4.0);
     if review.items.is_empty() {
         ui.label(tr("All reviewed."));
         return;
@@ -409,7 +415,7 @@ fn review_contents(ui: &mut egui::Ui, review: &mut Review) {
     let height = (ui.available_height() - 8.0).max(120.0);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            ui.set_width(300.0);
+            ui.set_width(LIST_WIDTH);
             ScrollArea::vertical()
                 .id_salt("review-tracks")
                 .max_height(height)
@@ -429,14 +435,14 @@ fn review_contents(ui: &mut egui::Ui, review: &mut Review) {
                     }
                 });
         });
-        ui.separator();
+        widgets::divider(ui, height);
         ui.vertical(|ui| {
             ScrollArea::vertical()
                 .id_salt("review-candidates")
                 .max_height(height)
                 .show(ui, |ui| {
                     candidates(ui, review);
-                    ui.separator();
+                    ui.add_space(8.0);
                     details(ui, review);
                 });
         });
@@ -475,7 +481,7 @@ fn details(ui: &mut egui::Ui, review: &Review) {
     );
     match review.releases.get(&c.release_id) {
         None => {
-            ui.label(RichText::new(tr("Fetching the tracklist…")).weak());
+            popup::hint(ui, "Fetching the tracklist…");
         }
         Some(Err(e)) => {
             ui.label(format!("{} {e}", tr("Could not fetch the tracklist:")));

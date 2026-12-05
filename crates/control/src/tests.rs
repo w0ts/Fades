@@ -200,7 +200,7 @@ fn persistence_round_trip() {
     ));
     assert_eq!(
         s.mappings.len(),
-        4,
+        MappingSet::default_keyboard().len(),
         "upsert replaces the same input + action"
     );
     s.save(&path).unwrap();

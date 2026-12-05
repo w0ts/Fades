@@ -14,11 +14,12 @@
 //! steps per `process` call (`START_STEP_FRAMES`): first their first
 //! output, then the output they missed (unheard, a piece at a time), so
 //! each plays exactly what it would have played had it started with the
-//! first, and fades in. Layers primed apart would not sound the same: a
-//! stretch keeps the input's timing, not the phase of its steady tones, so
-//! stems started at different moments would no longer add up. While the
-//! deck is stopped, waiting layers work out their first output ahead
-//! instead, so that playing starts them all together.
+//! first, and fades in. After a jog let-go the first waits too, while the
+//! playhead plays straight (`bridge`). Layers primed apart would not sound
+//! the same: a stretch keeps the input's timing, not the phase of its
+//! steady tones, so stems started at different moments would no longer add
+//! up. While the deck is stopped, waiting layers work out their first
+//! output ahead instead, so that playing starts them all together.
 
 use fades_stretch::Fine;
 
@@ -190,6 +191,9 @@ impl Deck {
     /// playhead). On Fine with several layers, those this call cannot start
     /// wait (`play_layer`, `start_waiting`).
     pub(crate) fn prime_layers(&mut self, layers: Layers<'_>, target: f64) {
+        if self.bridge.held() {
+            self.bridge.stop();
+        }
         let staggered = self.engine == KeylockEngine::Fine && layers.len() > 1;
         // Light primed while it runs would play on from the old place for
         // its output latency, and bring the new place in with a click: it
@@ -212,6 +216,38 @@ impl Deck {
             self.waiting[l] = waits;
             self.behind[l] = (0, 0.0);
             self.entry_gain[l] = if waits { 0.0 } else { 1.0 };
+        }
+    }
+
+    /// Fine, just primed after a jog let-go: every layer waits and starts a
+    /// few steps per call, the first too, while the playhead plays straight
+    /// (the bridge, held until the last layer has started). Starting the
+    /// first layer at once would take several blocks' work in one block.
+    /// `budget`: this call's start steps.
+    pub(crate) fn start_bridged(&mut self, budget: usize) {
+        let primed = self.primed == Some(self.prime_key());
+        let Some(layers) = self.track.as_ref().map(|t| t.layers().len()) else {
+            return;
+        };
+        if self.engine != KeylockEngine::Fine || !primed {
+            return;
+        }
+        for l in 0..layers {
+            if !self.waiting[l] {
+                self.waiting[l] = true;
+                self.behind[l] = (0, 0.0);
+            }
+        }
+        self.bridge.hold();
+        // Priming a layer costs about a start step: this call's steps go
+        // to the priming first.
+        self.start_budget = budget.saturating_sub(layers);
+    }
+
+    /// Releases a held bridge once no layer waits.
+    pub(crate) fn release_bridge(&mut self, layers: usize) {
+        if self.bridge.held() && !self.waiting[..layers].contains(&true) {
+            self.bridge.release();
         }
     }
 
@@ -264,7 +300,7 @@ impl Deck {
         if self.start_budget == 0 || scratch.is_empty() {
             return false;
         }
-        let first = self.waiting[..layers.len()].iter().all(|&w| w);
+        let first = !self.bridge.held() && self.waiting[..layers.len()].iter().all(|&w| w);
         let started = if first {
             self.start_budget = 0;
             self.start_whole(layers, l, scratch);
@@ -279,8 +315,9 @@ impl Deck {
         };
         if started {
             self.waiting[l] = false;
-            if self.gain == 0.0 {
-                // Silent anyway: the deck's own fade-in will do.
+            if self.gain == 0.0 || self.bridge.held() {
+                // Silent anyway: the deck's own fade-in (or the bridge's
+                // cross-fade) will do.
                 self.entry_gain[l] = 1.0;
             }
         }

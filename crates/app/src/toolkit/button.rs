@@ -2,13 +2,16 @@
 //! (dimmed colour) for a state that is on but not settled.
 
 use eframe::egui::{
-    Align2, Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2,
-    Widget, pos2, vec2,
+    Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
+    Vec2, Widget, pos2, text::LayoutJob, vec2,
 };
 
 use super::{darker, ink_on, palette, sans};
 
 mod icons;
+mod role;
+
+pub use role::Role;
 
 const RADIUS: u8 = 2;
 /// The room between a button's edge and its icon or text.
@@ -89,6 +92,12 @@ pub enum Icon {
     Spectrum,
     /// A solid six-sided lens: a waveform in one colour.
     Mono,
+    /// Five bars across, centred, the middle one longest and each further
+    /// out shorter: frequencies stacked inside a waveform.
+    Spectrogram,
+    /// A 4 x 3 grid of small squares, some solid, some outlined: a
+    /// picture of time against frequency.
+    FullSpectrogram,
     /// A short outlined box on the baseline: a small deck.
     BoxSmall,
     /// An outlined box half the icon's height on the baseline.
@@ -159,6 +168,8 @@ pub(crate) const ICON_HALF: f32 = 8.0;
 /// The room between an icon and its text.
 pub(crate) const ICON_GAP: f32 = 3.0;
 
+#[derive(Debug)]
+#[must_use]
 pub struct Button<'a> {
     text: &'a str,
     icon: Option<Icon>,
@@ -167,6 +178,8 @@ pub struct Button<'a> {
     size: Option<Vec2>,
     text_size: f32,
     sense: Sense,
+    role: Role,
+    italic: bool,
 }
 
 impl<'a> Button<'a> {
@@ -179,6 +192,8 @@ impl<'a> Button<'a> {
             size: None,
             text_size: 11.5,
             sense: Sense::click(),
+            role: Role::Plain,
+            italic: false,
         }
     }
 
@@ -224,6 +239,20 @@ impl<'a> Button<'a> {
 
     pub fn text_size(mut self, size: f32) -> Self {
         self.text_size = size;
+        self
+    }
+
+    /// A popup's or a page's primary action, or one that destroys
+    /// something: an outline and text in the role's colour while unlit.
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// Its text slanted: what was set for the user rather than by them
+    /// (an auto hotcue's pad).
+    pub fn italic(mut self, italic: bool) -> Self {
+        self.italic = italic;
         self
     }
 
@@ -294,23 +323,55 @@ impl Widget for Button<'_> {
             Lit::Off if response.hovered() => p.text,
             Lit::Off => p.text_dim,
         };
+        let (outline, ink) = match self.lit {
+            Lit::Off => role::look(self.role, enabled, ink),
+            Lit::On | Lit::Half => (None, ink),
+        };
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
+        if let Some(outline) = outline {
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(RADIUS),
+                Stroke::new(1.0, outline),
+                eframe::egui::StrokeKind::Inside,
+            );
+        }
         match self.icon {
             // An icon with a text: the icon on the left, the text after it.
             Some(icon) if !text.is_empty() => {
                 let at = pos2(rect.left() + PADDING + ICON_HALF, rect.center().y);
                 paint_icon(&painter, at, icon, ink);
                 let after = pos2(at.x + ICON_HALF + ICON_GAP, rect.center().y);
-                painter.text(after, Align2::LEFT_CENTER, text, font, ink);
+                let label = (text, font, ink, self.italic);
+                paint_text(&painter, after, Align2::LEFT_CENTER, label);
             }
             Some(icon) => paint_icon(&painter, rect.center(), icon, ink),
             None => {
-                painter.text(rect.center(), Align2::CENTER_CENTER, text, font, ink);
+                let label = (text, font, ink, self.italic);
+                paint_text(&painter, rect.center(), Align2::CENTER_CENTER, label);
             }
         }
         response
     }
+}
+
+/// Draws `text` anchored at `at`, slanted when `italic`. egui slants the
+/// glyphs of any font, so the app's own faces need no italic cut.
+pub fn paint_text(
+    painter: &Painter,
+    at: Pos2,
+    anchor: Align2,
+    (text, font, ink, italic): (&str, FontId, Color32, bool),
+) {
+    // As `Painter::text` lays it out, with the slant on top.
+    let mut job = LayoutJob::simple(text.to_owned(), font, ink, f32::INFINITY);
+    for section in &mut job.sections {
+        section.format.italics = italic;
+    }
+    let galley = painter.layout_job(job);
+    let rect = anchor.anchor_size(at, galley.size());
+    painter.galley(rect.min, galley, ink);
 }
 
 /// Draws an icon centred on `c`.
@@ -368,6 +429,8 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::Bands => icons::bands(painter, c, ink),
         Icon::Spectrum => icons::spectrum(painter, c, ink),
         Icon::Mono => icons::mono(painter, c, ink),
+        Icon::Spectrogram => icons::spectrogram(painter, c, ink),
+        Icon::FullSpectrogram => icons::full_spectrogram(painter, c, ink),
         Icon::BoxSmall => icons::deck_box(painter, c, ink, 4.0),
         Icon::BoxMedium => icons::deck_box(painter, c, ink, 8.0),
         Icon::BoxLarge => icons::deck_box(painter, c, ink, 13.0),

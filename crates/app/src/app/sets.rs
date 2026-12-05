@@ -7,6 +7,7 @@ use fades_library::clock::LocalTime;
 use crate::App;
 use crate::i18n::tr;
 use crate::set_folder;
+use crate::toolkit::popup::{self, Answer, Popup, Size};
 
 pub(crate) struct SetImport {
     folder: PathBuf,
@@ -116,42 +117,45 @@ impl App {
         let Some(import) = &mut self.set_import else {
             return;
         };
-        let mut answer = None;
-        egui::Window::new(tr("Sample Set Name"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        let title = import.title.trim().to_owned();
+        let taken = !title.is_empty() && self.browser.library_set_by_title(&title).is_some();
+        let error = if taken {
+            tr("Your collection already has a sample set with this name.")
+        } else {
+            ""
+        };
+        let popup = Popup::new("sample-set-import", "Sample Set Name")
+            .size(Size::Medium)
+            .cancel("Cancel")
+            .primary("Import")
+            .enabled(!title.is_empty() && !taken)
+            .error(error);
+        let Some(import) = &mut self.set_import else {
+            return;
+        };
+        let answer = popup
             .show(ctx, |ui| {
-                ui.label(tr(
+                popup::lead(
+                    ui,
                     "The folder you are trying to import contains a Sample Set that already \
                      exists in your Collection.",
-                ));
-                ui.label(tr(
+                );
+                popup::hint(
+                    ui,
                     "Please provide a new name for the imported Sample Set to continue \
                      importing or click Cancel to abort the import.",
-                ));
-                ui.text_edit_singleline(&mut import.title);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("OK")).clicked() {
-                        answer = Some(true);
-                    }
-                    if ui.button(tr("Cancel")).clicked() {
-                        answer = Some(false);
-                    }
-                });
-            });
+                );
+                popup::field(ui, "Name", |ui| ui.text_edit_singleline(&mut import.title));
+            })
+            .answer;
         match answer {
-            Some(true) => {
-                let title = import.title.trim().to_owned();
-                if title.is_empty() || self.browser.library_set_by_title(&title).is_some() {
-                    return;
-                }
+            Some(Answer::Primary) => {
                 if let Some(import) = self.set_import.take() {
                     self.finish_import(&import.folder, import.set, &title);
                 }
             }
-            Some(false) => self.set_import = None,
-            None => {}
+            Some(Answer::Cancel) => self.set_import = None,
+            Some(Answer::Extra(_)) | None => {}
         }
     }
 }

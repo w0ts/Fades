@@ -1,5 +1,6 @@
 //! With two decks in use, the knobs of mixer channels C and D set the stem
-//! levels of the decks beside them: C those of deck A, D those of deck B.
+//! levels and FX sends of the decks beside them: C those of deck A, D
+//! those of deck B.
 
 use crate::feedback::STEMS;
 
@@ -24,10 +25,13 @@ pub(crate) fn stem_knob(name: &str) -> Option<(usize, usize)> {
     Some((deck, STEMS - 1 - k))
 }
 
-/// The stem level a knob position gives: silent at the far left, rising to
-/// the normal level at the centre and staying there to the far right.
-pub(crate) fn stem_level(position: f32) -> f32 {
-    (position * 2.0).clamp(0.0, 1.0)
+/// The stem level and FX send a knob position gives: the level rises from
+/// silent at the far left to normal at the centre and stays there; the send
+/// stays at none up to the centre and rises to all at the far right.
+pub(crate) fn stem_parts(position: f32) -> (f32, f32) {
+    let level = (position * 2.0).clamp(0.0, 1.0);
+    let send = ((position - 0.5) * 2.0).clamp(0.0, 1.0);
+    (level, send)
 }
 
 /// Which knob holds which stem. A knob takes a stem once its level reaches
@@ -51,7 +55,7 @@ impl StemPickup {
         position: f32,
         current: f32,
     ) -> Option<f32> {
-        let new = stem_level(position);
+        let (new, _) = stem_parts(position);
         let old = self.at[deck][stem].replace(new).unwrap_or(new);
         let holds = self.held[deck][stem].is_some()
             || crate::relative::takes_over(current, old, new)
@@ -97,12 +101,12 @@ mod tests {
     }
 
     #[test]
-    fn the_left_half_fades_the_stem_in_and_the_right_half_keeps_it_normal() {
-        assert!(stem_level(0.0).abs() < f32::EPSILON);
-        assert!((stem_level(0.25) - 0.5).abs() < f32::EPSILON);
-        assert!((stem_level(0.5) - 1.0).abs() < f32::EPSILON);
-        assert!((stem_level(0.8) - 1.0).abs() < f32::EPSILON);
-        assert!((stem_level(1.0) - 1.0).abs() < f32::EPSILON);
+    fn the_left_half_fades_the_stem_in_and_the_right_half_sends_it() {
+        assert_eq!(stem_parts(0.0), (0.0, 0.0));
+        assert_eq!(stem_parts(0.25), (0.5, 0.0));
+        assert_eq!(stem_parts(0.5), (1.0, 0.0));
+        assert_eq!(stem_parts(0.75), (1.0, 0.5));
+        assert_eq!(stem_parts(1.0), (1.0, 1.0));
     }
 
     #[test]

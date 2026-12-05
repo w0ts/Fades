@@ -206,6 +206,39 @@ pub fn mono(painter: &Painter, c: Pos2, ink: Color32) {
     painter.add(Shape::convex_polygon(lens, ink, Stroke::NONE));
 }
 
+pub fn spectrogram(painter: &Painter, c: Pos2, ink: Color32) {
+    for (dy, half) in [(-5.6, 2.5), (-2.8, 5.0), (0.0, 7.0), (2.8, 5.0), (5.6, 2.5)] {
+        painter.rect_filled(
+            Rect::from_center_size(pos2(c.x, c.y + dy), vec2(2.0 * half, 1.6)),
+            0.0,
+            ink,
+        );
+    }
+}
+
+pub fn full_spectrogram(painter: &Painter, c: Pos2, ink: Color32) {
+    // Solid where loud: low notes along the bottom row, a burst rising.
+    let solid = [
+        [false, true, false, false],
+        [false, true, true, false],
+        [true, true, true, true],
+    ];
+    for (row, cells) in solid.iter().enumerate() {
+        for (column, &on) in cells.iter().enumerate() {
+            let centre = pos2(
+                c.x - 5.25 + 3.5 * column as f32,
+                c.y - 4.0 + 4.0 * row as f32,
+            );
+            let cell = Rect::from_center_size(centre, vec2(2.8, 3.2));
+            if on {
+                painter.rect_filled(cell, 0.0, ink);
+            } else {
+                painter.rect_stroke(cell, 0.0, Stroke::new(0.8, ink), StrokeKind::Inside);
+            }
+        }
+    }
+}
+
 /// An outlined box `height` tall standing on the baseline.
 pub fn deck_box(painter: &Painter, c: Pos2, ink: Color32, height: f32) {
     outline(painter, across(c, BASELINE - height, BASELINE), ink);

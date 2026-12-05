@@ -158,6 +158,7 @@ impl App {
                 self.midi_clock.set_send(on, out);
             }
             Action::ClockResync if pressed => crate::midi_clock::MidiClock::resync(out),
+            Action::WaveZoom { zoom_in } if pressed => self.zoom_waveforms(zoom_in),
             Action::ClockExternal if pressed => {
                 out.push(Command::Sync(SyncCommand::SetExternal(
                     !state.sync.external,
@@ -638,8 +639,9 @@ impl App {
             Action::PrepListToggle if pressed => self.browser.toggle_preparation(),
             Action::PrepListJump if pressed => self.browser.show_preparation(),
             Action::BrowserView if pressed => {
-                self.browser_maximized = !self.browser_maximized;
+                self.show_browser_maximized(!self.browser_maximized);
             }
+            Action::LayoutNext if pressed => self.next_layout(),
             Action::DeckFocus { deck: d } if pressed && d < DECKS => self.focus.select(d),
             Action::FocusToggle if pressed => self.focus.toggle(),
             Action::Snap if pressed => {
@@ -800,6 +802,7 @@ impl App {
         });
         for (view, deck) in self.decks.iter_mut().zip(&state.decks) {
             view.watch_tempo_lock(deck.tempo);
+            view.watch_own_tempo(deck.tempo);
         }
         let (audio_overloaded, audio_dropouts) = self.audio_health();
         if let Some(controls) = &mut self.controls {

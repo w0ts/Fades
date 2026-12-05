@@ -729,6 +729,26 @@ fn with_own_tempo_start_a_deck_started_alone_plays_its_tempo_and_leads() {
 }
 
 #[test]
+fn with_link_on_a_deck_started_alone_still_plays_its_own_tempo() {
+    let mut decks = [deck(143.0, 0.0), deck(128.0, 0.0)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetOwnTempoStart(true));
+    sync.handle(Command::SetLink(true));
+    sync.handle(Command::SetSessionBpm(160.0));
+    decks[0].handle(DeckCommand::SetTempo(160.0 / 143.0));
+    decks[0].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 4);
+    assert!(
+        (decks[0].state().tempo - 1.0).abs() < 1e-9,
+        "its own 143 BPM"
+    );
+    assert!(
+        (sync.state().clock_bpm - 143.0).abs() < 1e-6,
+        "the clock takes it"
+    );
+}
+
+#[test]
 fn without_own_tempo_start_a_synced_deck_keeps_the_clock_tempo() {
     let mut decks = [deck(120.0, 0.0), deck(128.0, 0.0)];
     let mut sync = Sync::default();

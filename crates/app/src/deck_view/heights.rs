@@ -2,7 +2,7 @@
 //! the deck draws in a band of its own height (`DeckView::band`), so the
 //! sum here is the deck's height on the first frame after any change.
 
-use super::{BigView, DeckSize, PanelTab, WaveAbove, stem_row};
+use super::{BigView, DeckSize, PanelTab, StemPlace, WaveAbove, stem_row};
 
 /// The card's margins and border, top and bottom.
 pub const CARD: f32 = crate::theme::CARD_CHROME;
@@ -58,6 +58,8 @@ pub struct DeckShape {
     /// The loaded track has stems, or they will come for it, and the stems
     /// feature is on.
     pub stems: bool,
+    /// Where the stems' controls are asked to go.
+    pub stem_place: StemPlace,
     /// A controller shows its pad modes on this deck.
     pub pad_modes: bool,
     pub panel: Option<PanelTab>,
@@ -145,31 +147,58 @@ impl DeckShape {
         }
     }
 
+    /// The track has stems in a deck that shows them, and their controls
+    /// are asked on the big view.
+    fn stems_on_big_view(self) -> bool {
+        matches!(self.kind, Kind::Standard { .. })
+            && self.stems
+            && self.stem_place == StemPlace::OnBigView
+    }
+
     /// Whether the stems' controls stand in a column at the left of the big
-    /// view in the deck, in front of the lanes or of the waveform: the
-    /// track has stems and the deck shows a big view of its own, with one
-    /// row of decks and two alike.
+    /// view in the deck, in front of the lanes or of the waveform: asked on
+    /// the big view, and the deck shows one of its own, with one row of
+    /// decks and two alike.
     pub fn stem_column(self) -> bool {
-        matches!(self.kind, Kind::Standard { .. })
-            && self.stems
-            && self.big_in_deck() != BigView::Off
+        self.stems_on_big_view() && self.big_in_deck() != BigView::Off
     }
 
-    /// Whether the stems' controls get a row of their own, where the big
-    /// view would be: the track has stems and the deck shows no big view of
-    /// its own (it is hidden, or in the strip above the decks). Under a
-    /// strip the row stays, whatever the strip shows, so the deck's parts
-    /// never move.
-    pub fn stem_controls(self) -> bool {
-        matches!(self.kind, Kind::Standard { .. })
-            && self.stems
-            && self.big_in_deck() == BigView::Off
+    /// Whether the stems' controls stand on the big view in the strip
+    /// above the decks: asked on the big view, and it is there. In the big
+    /// strip, each in front of its lane (or of the waveform); in the small
+    /// one, on a row over the waveform, when they fit on one row (`split`:
+    /// a narrow deck keeps them on its own two rows).
+    pub fn stem_on_strip(self, split: Split) -> bool {
+        let fits = match self.kind {
+            Kind::Standard {
+                wave_above: WaveAbove::Big,
+                ..
+            } => true,
+            Kind::Standard {
+                wave_above: WaveAbove::Small,
+                ..
+            } => !split.stems,
+            _ => false,
+        };
+        fits && self.stems_on_big_view() && self.big_above() != BigView::Off
     }
 
-    /// The room for the stems' controls: their row, or in the deck's big
-    /// view, the part of it that stands for that row.
+    /// Whether the stems' controls get a row of their own in the deck,
+    /// where the big view would be, or under it: the track has stems and
+    /// they are on neither the deck's big view nor the strip's (asked in
+    /// the deck, or the big view hidden).
+    pub fn stem_controls(self, split: Split) -> bool {
+        matches!(self.kind, Kind::Standard { .. })
+            && self.stems
+            && !self.stem_column()
+            && !self.stem_on_strip(split)
+    }
+
+    /// The room in the deck for the stems' controls: their row, or in the
+    /// deck's big view, the part of it that stands for that row; none when
+    /// they are on the strip's big view.
     fn stem_room(self, split: Split) -> f32 {
-        if matches!(self.kind, Kind::Standard { .. }) && self.stems {
+        if matches!(self.kind, Kind::Standard { .. }) && self.stems && !self.stem_on_strip(split) {
             GAP + stem_row::controls_height(split.stems)
         } else {
             0.0
@@ -296,6 +325,7 @@ mod tests {
             kind: Kind::of(DeckSize::Full, false),
             big_view: BigView::Waveform,
             stems: false,
+            stem_place: StemPlace::OnBigView,
             pad_modes: false,
             panel: None,
             confirm_autogrid: false,
@@ -425,56 +455,125 @@ mod tests {
         assert_eq!(split(2000.0), Split::default());
     }
 
+    const ONE_ROW: Split = Split {
+        grid: false,
+        cue: false,
+        stems: false,
+    };
+    const TWO_ROWS: Split = Split {
+        stems: true,
+        ..ONE_ROW
+    };
+
     #[test]
-    fn the_stem_controls_go_in_the_big_view_whenever_the_deck_has_one() {
+    fn in_the_big_waveform_the_controls_go_wherever_it_is() {
         let stems = DeckShape {
             stems: true,
             ..full()
         };
         assert!(stems.stem_column(), "in front of the waveform");
-        assert!(!stems.stem_controls(), "no row under the waveform");
-        assert!(!full().stem_column() && !full().stem_controls(), "no stems");
+        assert!(!stems.stem_controls(ONE_ROW), "no row under the waveform");
+        assert!(
+            !full().stem_column() && !full().stem_controls(ONE_ROW),
+            "no stems"
+        );
         let lanes = DeckShape {
             big_view: BigView::StemLanes,
             ..stems
         };
-        assert!(lanes.stem_column() && !lanes.stem_controls(), "the lanes");
-        let small_strip = DeckShape {
-            kind: Kind::of(DeckSize::ParallelSlim, false),
+        assert!(
+            lanes.stem_column() && !lanes.stem_controls(ONE_ROW),
+            "the lanes"
+        );
+        let at = |size| DeckShape {
+            kind: Kind::of(size, false),
             ..lanes
         };
-        assert!(small_strip.stem_controls(), "the small strip has no lanes");
-        let big_strip = DeckShape {
-            kind: Kind::of(DeckSize::ParallelFull, false),
-            ..lanes
+        let big_strip = at(DeckSize::ParallelFull);
+        assert!(big_strip.stem_on_strip(ONE_ROW) && big_strip.stem_on_strip(TWO_ROWS));
+        assert!(!big_strip.stem_controls(TWO_ROWS) && !big_strip.stem_column());
+        let waveform_strip = DeckShape {
+            big_view: BigView::Waveform,
+            ..big_strip
         };
         assert!(
-            big_strip.stem_controls() && !big_strip.stem_column(),
-            "the deck keeps them under the big strip's lanes"
+            waveform_strip.stem_on_strip(ONE_ROW),
+            "in front of the waveform"
+        );
+        let small_strip = at(DeckSize::ParallelSlim);
+        assert!(
+            small_strip.stem_on_strip(ONE_ROW),
+            "a row over the waveform"
+        );
+        assert!(
+            small_strip.stem_controls(TWO_ROWS) && !small_strip.stem_on_strip(TWO_ROWS),
+            "two rows do not fit the small strip: the deck keeps them"
         );
         let essential = DeckShape {
             kind: Kind::of(DeckSize::Essential, false),
             ..stems
         };
         assert!(essential.stem_column(), "Essential has its waveform");
-        let off = DeckShape {
-            big_view: BigView::Off,
-            ..stems
+        for hidden in [DeckSize::Full, DeckSize::ParallelFull] {
+            let off = DeckShape {
+                big_view: BigView::Off,
+                ..at(hidden)
+            };
+            assert!(off.stem_controls(ONE_ROW), "{hidden:?} hidden: in the deck");
+        }
+    }
+
+    #[test]
+    fn in_the_deck_the_controls_take_a_row_wherever_the_big_view_is() {
+        for size in [
+            DeckSize::Full,
+            DeckSize::ParallelSlim,
+            DeckSize::ParallelFull,
+        ] {
+            for big_view in [BigView::Waveform, BigView::StemLanes] {
+                let deck = DeckShape {
+                    kind: Kind::of(size, false),
+                    big_view,
+                    stems: true,
+                    stem_place: StemPlace::InDeck,
+                    ..full()
+                };
+                let what = format!("{size:?} {big_view:?}");
+                assert!(deck.stem_controls(ONE_ROW), "{what}");
+                assert!(
+                    !deck.stem_column() && !deck.stem_on_strip(ONE_ROW),
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_stem_controls_room_in_the_deck_follows_their_place() {
+        let with = |size, stem_place, stems| DeckShape {
+            kind: Kind::of(size, false),
+            big_view: BigView::StemLanes,
+            stems,
+            stem_place,
+            ..full()
         };
-        assert!(off.stem_controls(), "with the big view hidden");
-        let two = Split {
-            stems: true,
-            ..Split::default()
-        };
-        assert_eq!(
-            off.chrome(two)
-                - DeckShape {
-                    stems: false,
-                    ..off
-                }
-                .chrome(two),
-            GAP + stem_row::controls_height(true)
-        );
+        let row = GAP + stem_row::controls_height(false);
+        for size in [
+            DeckSize::Full,
+            DeckSize::ParallelFull,
+            DeckSize::ParallelSlim,
+        ] {
+            let bare = with(size, StemPlace::InDeck, false).chrome(ONE_ROW);
+            let in_deck = with(size, StemPlace::InDeck, true).chrome(ONE_ROW);
+            assert_eq!(in_deck - bare, row, "{size:?}: the row");
+            let on_view = with(size, StemPlace::OnBigView, true).chrome(ONE_ROW);
+            let want = if size == DeckSize::Full { row } else { 0.0 };
+            assert_eq!(on_view - bare, want, "{size:?}: in the big view");
+        }
+        // The big view in the deck: the column takes the row's room, so
+        // both places make the deck as tall.
+        let full = |place| with(DeckSize::Full, place, true).chrome(TWO_ROWS);
+        assert_eq!(full(StemPlace::InDeck), full(StemPlace::OnBigView));
     }
 
     #[test]
@@ -487,32 +586,33 @@ mod tests {
             DeckSize::ParallelSlim,
             DeckSize::ParallelFull,
         ];
-        for size in sizes {
-            for big_view in BigView::ALL {
-                for stems in [false, true] {
-                    let deck = DeckShape {
-                        kind: Kind::of(size, false),
-                        big_view,
-                        stems,
-                        ..full()
-                    };
-                    let what = format!("{size:?} {big_view:?} stems {stems}");
-                    let standard = matches!(deck.kind, Kind::Standard { .. });
-                    let own_view = deck.big_in_deck() != BigView::Off;
-                    assert_eq!(
-                        deck.stem_column(),
-                        standard && stems && own_view,
-                        "{what}: in the big view whenever the deck has one"
-                    );
-                    assert_eq!(
-                        deck.stem_controls(),
-                        standard && stems && !own_view,
-                        "{what}: a row only without a big view in the deck"
-                    );
-                    // One place, never both; the shape knows nothing of the
-                    // rows of decks, so the same with one row and two.
-                    assert!(!(deck.stem_column() && deck.stem_controls()), "{what}");
-                }
+        for (size, big_view, stems, stem_place, split) in sizes.into_iter().flat_map(|size| {
+            BigView::ALL.into_iter().flat_map(move |big_view| {
+                [false, true].into_iter().flat_map(move |stems| {
+                    StemPlace::ALL.into_iter().flat_map(move |place| {
+                        [ONE_ROW, TWO_ROWS].map(|split| (size, big_view, stems, place, split))
+                    })
+                })
+            })
+        }) {
+            let deck = DeckShape {
+                kind: Kind::of(size, false),
+                big_view,
+                stems,
+                stem_place,
+                ..full()
+            };
+            let what = format!("{size:?} {big_view:?} stems {stems} {stem_place:?} {split:?}");
+            let standard = matches!(deck.kind, Kind::Standard { .. });
+            let places = [
+                deck.stem_column(),
+                deck.stem_on_strip(split),
+                deck.stem_controls(split),
+            ];
+            let count = places.iter().filter(|&&p| p).count();
+            assert_eq!(count, usize::from(standard && stems), "{what}: one place");
+            if stem_place == StemPlace::InDeck || big_view == BigView::Off {
+                assert_eq!(deck.stem_controls(split), standard && stems, "{what}");
             }
         }
     }

@@ -22,41 +22,44 @@
       <dt>What does it cost?</dt>
       <dd>Nothing. Fades is free software under the GPL-3.0 or later: free to use, to read and to change.</dd>
       <dt>Which systems does it run on?</dt>
-      <dd>macOS 12 or later (generating stems needs macOS 13.4), 64-bit Windows and Linux. Sound goes out through CoreAudio, WASAPI or ALSA. The files and steps for each: <a href="install.html">Install</a>.</dd>
+      <dd>macOS 12 or later (stems and the similarity model need macOS 13.4 or later), and 64-bit Windows and Linux on x86-64. Sound goes out through CoreAudio, WASAPI or ALSA. The files and steps for each: <a href="install.html">Install</a>.</dd>
       <dt>Do stems need a graphics card or a connection?</dt>
-      <dd>No graphics card. The separation model downloads the first time stems are made; after that it works offline, and each result is saved for the next time.</dd>
+      <dd>No graphics card. The first time you choose <b>Generate Stems</b>, Fades asks before downloading the separation model (about 85 MB) from this project's releases on GitHub and checks it; after that it works offline, and each result is kept for the next time.</dd>
       <dt>Can I bring my library from other DJ software?</dt>
       <dd>Yes. Fades imports collections, history and keyboard and controller mappings from other DJ software, and browses the libraries of several other DJ apps. It only reads them: it never saves into another DJ app's data folder.</dd>
       <dt>Which controllers work?</dt>
       <dd>Fifteen controllers have built-in drivers, 36 more have MIDI profiles, and any MIDI device can be mapped with MIDI learn: <a href="controllers.html">Controllers</a>.</dd>
       <dt>Does Fades send anything about me?</dt>
-      <dd>No usage statistics, ever. It goes online only to look for a newer release at start, to download a model when one is needed, and to ask online release databases about your tracks' tags when you tell it to (with your own key). Reports of problems open in your browser, and nothing is sent until you send them.</dd>
+      <dd>No usage statistics, ever. It goes online only to look for a newer release on GitHub at start, to download a model once you agree to it, and to look your tracks up on Discogs (and Spotify, with your own key) when you ask it to. Sharing the tempo with other apps stays on your own network. Reports of problems open in your browser, and nothing is sent until you send them.</dd>
     </dl>
   </section>
 
   <section id="files">
     <h2>Files and folders</h2>
-    <p><b>Data folder</b>: <code>~/Library/Application Support/Fades</code> on macOS, <code>%APPDATA%\Fades</code> on Windows, <code>~/.local/share/Fades</code> on Linux.</p>
+    <p><b>Data folder</b>: <code>~/Library/Application Support/Fades</code> on macOS, <code>%APPDATA%\Fades</code> on Windows, <code>~/.local/share/Fades</code> on Linux (or <code>$XDG_DATA_HOME/Fades</code> when that is set).</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Path</th><th>Contents</th></tr></thead>
       <tbody>
         <tr><td><code>settings.json</code></td><td>Preferences and the session state (decks, mixer, effect units)</td></tr>
         <tr><td><code>ui-state.ron</code></td><td>Window size and panel state</td></tr>
         <tr><td><code>mappings.json</code></td><td>Controller and keyboard mappings</td></tr>
+        <tr><td><code>settings.json.bak</code>, <code>mappings.json.bak</code></td><td>A copy kept when part of the file could not be read, before it is written again</td></tr>
         <tr><td><code>library.sqlite</code></td><td>The library: tracks, analysis, cues, playlists, history and sample sets</td></tr>
+        <tr><td><code>secrets.json</code>, <code>secrets.key</code></td><td>Your Discogs token and Spotify key, encrypted with a key made for this install</td></tr>
         <tr><td><code>Kits/&lt;kit&gt;/</code></td><td>Drum machine kits: a <code>kit.json</code> and the kit's sounds</td></tr>
-        <tr><td><code>Covers/</code></td><td>Imported cover art</td></tr>
-        <tr><td><code>models/</code></td><td>The stem separation model, downloaded on first use (on macOS also its copy compiled for the graphics processor)</td></tr>
-        <tr><td><code>Backup/</code></td><td>Library backups, and copies made before settings are rewritten</td></tr>
+        <tr><td><code>Covers/</code></td><td>Pictures you chose as a track's cover</td></tr>
+        <tr><td><code>models/</code></td><td>The stem separation model and the similarity model, once downloaded (on macOS also the copy compiled for the graphics processor)</td></tr>
+        <tr><td><code>stem-cache/</code></td><td>Stems made while playing, up to the size set in Preferences; the ones used longest ago go first</td></tr>
+        <tr><td><code>Backup/</code></td><td>Library backups</td></tr>
         <tr><td><code>Logs/Fades.log</code></td><td>The session log</td></tr>
         <tr><td><code>Crashlogs/last-crash.txt</code></td><td>The report of the last unclean exit</td></tr>
       </tbody>
     </table></div>
-    <p><b>Music folder</b>: <code>~/Music/Fades/</code>. Each of its folders can be moved in Preferences.</p>
+    <p><b>Music folder</b>: <code>~/Music/Fades/</code>. Each of its folders can be moved in Preferences (the stem folders under <b>File Management</b> in <b>Preferences ▸ Library</b>).</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Folder</th><th>Contents</th></tr></thead>
       <tbody>
-        <tr><td><code>Stems/</code></td><td>Generated stems (<code>.fstem</code>, Opus audio)</td></tr>
+        <tr><td><code>Stems/</code></td><td>Stems made with <b>Generate Stems</b>, or saved while playing (<code>.fstem</code>, Opus audio); they can also go beside each track</td></tr>
         <tr><td><code>Samples/</code></td><td>Captured samples and loops</td></tr>
         <tr><td><code>Sample Sets/</code></td><td>Exported sample sets, one folder with a <code>set.json</code> each</td></tr>
         <tr><td><code>Recordings/</code></td><td>Mix recordings (WAV)</td></tr>
@@ -86,15 +89,15 @@
   <section id="problems">
     <h2>Something went wrong</h2>
     <ul>
-      <li><b>Report a Problem…</b> in the app opens a new report on GitHub in your browser, with the session's log; you see it all before you send it.</li>
-      <li>After a crash, Fades offers the same at the next start, with the error, or shows you the log file.</li>
+      <li><b>Report a Problem…</b> (in the Help menu on macOS, in <b>Preferences ▸ Interface</b> on Windows and Linux) opens a new GitHub issue in your browser with the version, the system and the session's log; you see it all before you send it.</li>
+      <li>After an unclean exit, Fades offers the same at the next start (<b>Report on GitHub…</b>, with the error), or <b>Show Log File</b>.</li>
       <li>Or open an issue yourself: <a href="https://github.com/w0ts/Fades/issues">github.com/w0ts/Fades/issues</a>. Testers with a controller are especially welcome.</li>
     </ul>
   </section>
 
   <section id="earlier-name">
     <h2>The earlier name</h2>
-    <p>Fades was called Backspn before. The first time Fades starts and finds no <code>Fades</code> data folder but a <code>Backspn</code> one beside it, it copies that folder whole, once, and leaves the earlier one as it was (the log says so). Music folders chosen before stay in use, and files saved under the earlier name (<code>.backspn</code>, <code>.bsmap</code>, <code>.bsctl</code>, <code>.bskit</code>, <code>.bstem</code>) still open.</p>
+    <p>Fades was called Backspn before. The first time Fades starts and finds no <code>Fades</code> data folder but a <code>Backspn</code> one beside it, it copies that folder whole, once, and leaves the earlier one as it was (the log says so). If the copy fails, that run uses the earlier folder where it is and the next start tries again. Music folders chosen before stay in use, and files saved under the earlier name (<code>.backspn</code>, <code>.bsmap</code>, <code>.bsctl</code>, <code>.bskit</code>, <code>.bstem</code>) still open.</p>
   </section>
 
 </main>

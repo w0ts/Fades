@@ -11,12 +11,15 @@ mod fader;
 mod gallery;
 pub mod knob;
 pub mod level;
+pub mod page;
 mod panel;
 mod picture;
+pub mod popup;
 mod readout;
+pub mod tabs;
 pub mod value;
 
-pub use button::{Button, Icon, Lit};
+pub use button::{Button, Icon, Lit, Role};
 pub use cue_strip::cue_strip;
 pub use fader::{Fader, WIDTH as FADER_WIDTH};
 pub use gallery::Gallery;

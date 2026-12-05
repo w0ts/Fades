@@ -11,7 +11,7 @@ pub const DELETED: &[&str] = &[
     "Controller and MIDI mappings",
     "Downloaded stem separation model",
     "Logs and crash reports",
-    "Anonymous usage counts and the install's random ID",
+    "Usage counts left by earlier versions",
 ];
 
 pub const KEPT: &[&str] = &[

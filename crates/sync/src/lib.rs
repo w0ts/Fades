@@ -363,8 +363,9 @@ impl Sync {
     /// (it then leads, and the clock takes its tempo). Returns whether
     /// nothing plays now, when synced decks wait at their own tempo.
     fn start_at_own_tempo(&mut self, decks: &mut [Deck], leads: &[Option<Lead>], n: usize) -> bool {
-        if !self.rules.own_tempo_start || !self.state.auto || self.state.external || self.state.link
-        {
+        // With Link too: nothing plays here, so the deck leads and the
+        // session takes its tempo.
+        if !self.rules.own_tempo_start || !self.state.auto || self.state.external {
             return false;
         }
         let nothing_played = !self.was_playing[..n].iter().any(|&p| p);
@@ -548,7 +549,10 @@ impl Sync {
         let clock_bpm = self.state.clock_bpm;
         let just_started = !self.was_playing[i];
         let engaging = just_started || self.needs_alignment[i];
-        if engaging {
+        // A start picks the multiple again; a seek only lines the deck up
+        // again and keeps it (a new track or sync turned on have already
+        // let it go).
+        if just_started {
             self.multiple[i] = None;
         }
         let multiple = held_multiple(self.multiple[i], clock_bpm, bpm);

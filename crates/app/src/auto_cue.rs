@@ -1,4 +1,3 @@
-pub const LEVELS_DB: [i32; 8] = [-36, -42, -48, -54, -60, -66, -72, -78];
 pub const DEFAULT_LEVEL_DB: i32 = -60;
 
 const STEPS_PER_S: u32 = 150;

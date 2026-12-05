@@ -6,7 +6,7 @@ use fades_library::{Node, NodeKind};
 use crate::i18n::tr;
 use crate::modal::Ask;
 use crate::smartlist_editor::{self, SmartlistEditor};
-use crate::theme::WindowExt;
+use crate::toolkit::popup::{self, Answer as PopupAnswer, Popup};
 use crate::{theme, widgets};
 
 use super::dialogs::BrowserAsk;
@@ -249,13 +249,17 @@ impl Browser {
                             self.new_playlist(None, NodeKind::Playlist, "New Playlist");
                             ui.close();
                         }
+                        if ui.button(tr("New folder")).clicked() {
+                            self.new_playlist(None, NodeKind::Folder, "New Folder");
+                            ui.close();
+                        }
                         if ui.button(tr("New smartlist")).clicked() {
                             self.new_smartlist(None);
                             ui.close();
                         }
                     })
                     .0
-                    .on_hover_text(tr("New playlist or smartlist"));
+                    .on_hover_text(tr("New playlist, folder or smartlist"));
             });
         });
         if playlists {
@@ -393,9 +397,10 @@ impl Browser {
         }
         if ui.button(tr("Delete")).clicked() {
             ui.close();
-            self.ask = Some(Ask::yes_no(
+            self.ask = Some(Ask::destructive(
                 "Delete",
                 "Delete the selected sample sets?",
+                "Delete",
                 BrowserAsk::DeleteSets(vec![id]),
             ));
         }
@@ -770,9 +775,10 @@ impl Browser {
         if node.is_none() && ui.button(tr("Clear collection…")).clicked() {
             ui.close();
             if self.loaded.is_empty() {
-                self.ask = Some(Ask::yes_no(
+                self.ask = Some(Ask::destructive(
                     "Clear collection",
                     "Do you really want to clear your entire collection? The files stay on disk.",
+                    "Clear",
                     BrowserAsk::ClearCollection,
                 ));
             } else {
@@ -859,9 +865,10 @@ impl Browser {
                     NodeKind::Playlist => "playlist",
                     NodeKind::Smartlist => "smartlist",
                 };
-                self.ask = Some(Ask::yes_no(
+                self.ask = Some(Ask::destructive(
                     "Delete",
                     format!("Do you really want to delete the selected {what}?"),
+                    "Delete",
                     BrowserAsk::DeleteNode(node.id),
                 ));
             }
@@ -881,6 +888,12 @@ impl Browser {
         self.refresh();
     }
 
+    /// Opens the editor of a new smartlist at the top (tests).
+    #[cfg(test)]
+    pub(crate) fn open_new_smartlist(&mut self) {
+        self.new_smartlist(None);
+    }
+
     fn new_smartlist(&mut self, parent: Option<i64>) {
         let name = self
             .lib
@@ -897,7 +910,7 @@ impl Browser {
         };
         match name_window(
             ctx,
-            "Rename",
+            ("Rename", "Rename"),
             "Please enter the new name.",
             &mut name,
             error.as_deref(),
@@ -917,7 +930,7 @@ impl Browser {
         };
         match name_window(
             ctx,
-            "Import Folder as Playlist",
+            ("Import Folder as Playlist", "Create Playlist"),
             "Name of the new playlist:",
             &mut name,
             error.as_deref(),
@@ -1007,35 +1020,27 @@ enum NameAnswer {
     Cancel,
 }
 
+/// Asks for a name: `primary` names what the popup does with it.
 fn name_window(
     ctx: &egui::Context,
-    title: &str,
+    (title, primary): (&str, &str),
     prompt: &str,
     name: &mut String,
     error: Option<&str>,
 ) -> NameAnswer {
-    let mut open = true;
-    let mut answer = NameAnswer::Open;
-    egui::Window::new(title)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show_closable(ctx, &mut open, |ui| {
-            ui.label(prompt);
-            let edit = ui.text_edit_singleline(name);
-            edit.request_focus();
-            if let Some(e) = error {
-                ui.colored_label(theme::get(ctx).danger, e);
-            }
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() || enter {
-                    answer = NameAnswer::Ok;
-                }
-                if ui.button(tr("Cancel")).clicked() {
-                    answer = NameAnswer::Cancel;
-                }
-            });
-        });
-    if open { answer } else { NameAnswer::Cancel }
+    let answer = Popup::new(("name", title), title)
+        .cancel("Cancel")
+        .primary(primary)
+        .error(error.map_or_else(String::new, |e| tr(e).to_owned()))
+        .show(ctx, |ui| {
+            popup::lead(ui, prompt);
+            ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY))
+                .request_focus();
+        })
+        .answer;
+    match answer {
+        Some(PopupAnswer::Primary) => NameAnswer::Ok,
+        Some(PopupAnswer::Cancel) => NameAnswer::Cancel,
+        Some(PopupAnswer::Extra(_)) | None => NameAnswer::Open,
+    }
 }

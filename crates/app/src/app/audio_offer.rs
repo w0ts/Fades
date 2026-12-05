@@ -1,12 +1,12 @@
 use fades_control::profile::Audio;
 
 use crate::mixer_cards::MixerCard;
-use eframe::egui::{self, Align2, Context, RichText, Vec2};
+use eframe::egui::Context;
 
 use crate::i18n::tr;
 use crate::prefs::Monitor;
-use crate::theme::WindowExt;
-use crate::{App, Settings, theme};
+use crate::toolkit::popup::{self, Answer, Popup};
+use crate::{App, Settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Decision {
@@ -138,31 +138,19 @@ impl App {
         let Some(audio) = self.audio_offer.asking.clone() else {
             return;
         };
-        let t = theme::get(ctx);
-        let (mut yes, mut no) = (false, false);
-        let mut open = true;
         let mut dont_ask = self.audio_offer.dont_ask;
-        egui::Window::new("Audio Device")
-            .id(egui::Id::unique("fades-audio-offer"))
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show_closable(ctx, &mut open, |ui| {
-                ui.set_width(280.0);
-                ui.label(format!("Switch audio to {}.", audio.name()));
+        let answer = Popup::new("audio-offer", "Audio Device")
+            .cancel("Cancel")
+            .primary("Activate Device")
+            .show(ctx, |ui| {
+                popup::lead(ui, &format!("{} {}.", tr("Switch audio to"), audio.name()));
                 ui.add_space(6.0);
                 crate::widgets::check(ui, &mut dont_ask, "Do not ask again.");
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    no = ui.button(tr("Cancel")).clicked();
-                    yes = ui
-                        .button(RichText::new(tr("Activate Device")).color(t.accent_ink))
-                        .clicked();
-                });
-            });
+            })
+            .answer;
         self.audio_offer.dont_ask = dont_ask;
-        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        if yes || no || !open || escape {
+        if let Some(answer) = answer {
+            let yes = answer == Answer::Primary;
             if dont_ask {
                 self.settings
                     .audio_switch
@@ -193,36 +181,24 @@ impl App {
             return false;
         }
         let error = self.engine.as_ref().err().cloned().unwrap_or_default();
-        let t = theme::get(ctx);
-        let (mut changed, mut retry, mut close) = (false, false, false);
-        let mut open = true;
-        egui::Window::new(tr("Audio Unavailable"))
-            .id(egui::Id::unique("fades-audio-failure"))
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show_closable(ctx, &mut open, |ui| {
-                ui.set_width(360.0);
-                ui.label(tr("The audio engine could not start:"));
-                ui.colored_label(t.danger, &error);
-                ui.add_space(8.0);
-                ui.label(tr("Choose another output device."));
+        let mut changed = false;
+        let answer = Popup::new("audio-failure", "Audio Unavailable")
+            .cancel("Close")
+            .primary("Try Again")
+            .error(error.clone())
+            .show(ctx, |ui| {
+                popup::lead(ui, "The audio engine could not start.");
+                ui.add_space(6.0);
+                popup::hint(ui, "Choose another output device.");
                 changed =
                     crate::prefs::device_combo(ui, &mut self.settings, &self.audio_offer.devices);
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    close = ui.button(tr("Close")).clicked();
-                    retry = ui
-                        .button(RichText::new(tr("Try Again")).color(t.accent_ink))
-                        .clicked();
-                });
-            });
-        if changed || retry {
-            self.change_audio();
-        }
-        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        if close || !open || escape {
-            self.audio_offer.closed_failure = Some(error);
+            })
+            .answer;
+        match answer {
+            _ if changed => self.change_audio(),
+            Some(Answer::Primary) => self.change_audio(),
+            Some(Answer::Cancel) => self.audio_offer.closed_failure = Some(error),
+            Some(Answer::Extra(_)) | None => {}
         }
         true
     }
