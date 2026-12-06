@@ -2,10 +2,10 @@
   "site": {"name": "Fades", "prefix": "Fades", "repo": "https://github.com/w0ts/Fades"},
   "nav": [
     {"href": "", "label": "About"},
-    {"href": "install.html", "label": "Install"},
+    {"href": "install.html", "label": "Installer"},
+    {"href": "help.html", "label": "Manual"},
     {"href": "features.html", "label": "Features"},
-    {"href": "controllers.html", "label": "Controllers"},
-    {"href": "help.html", "label": "Help"}
+    {"href": "controllers.html", "label": "Controllers"}
   ],
   "build": [
     {"copy": "web/", "why": "the user pages, one per tab (the README is for developers; site/ is a separate Astro site, not published here); the w0ts header and the tabs go into <!--w0ts:header-->"},
