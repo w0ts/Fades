@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Wraps a built iOS binary as an .app with its Info.plist (the two Files-app
+# keys included: the app's Documents folder shows in the Files app).
+#
+#   scripts/ios-bundle.sh <binary> <App.app> <bundle id> <version>
+set -euo pipefail
+
+binary="${1:?binary}"
+app="${2:?app}"
+bundle_id="${3:?bundle id}"
+version="${4:?version}"
+
+rm -rf "$app"
+mkdir -p "$app"
+cp "$binary" "$app/Fades"
+
+# The ONNX Runtime stem separation loads (crates/separate/src/runtime.rs looks
+# in Fades.app/Frameworks). Built once, kept in target/ios/onnxruntime. It is
+# the device (arm64) library, so the simulator build (target ...-ios-sim) gets
+# none and its stems report the missing library.
+if [[ "$binary" != *-ios-sim/* ]]; then
+    runtime="$(dirname "$0")/../target/ios/onnxruntime"
+    if [[ ! -f "$runtime/libonnxruntime.dylib" ]]; then
+        "$(dirname "$0")/../packaging/ios/onnxruntime.sh" "$runtime"
+    fi
+    mkdir -p "$app/Frameworks"
+    cp "$runtime/libonnxruntime.dylib" "$app/Frameworks/"
+fi
+
+# The home-screen icon, from the app's own icon: iOS wants opaque full-bleed
+# squares in the sizes below, so ios-icon.swift cuts off the artwork's
+# transparent margin and fills its rounded corners (iOS rounds them itself).
+icon="$(dirname "$0")/../crates/app/icon/fades-app.png"
+flat="$(mktemp -t fades-icon).png"
+swift "$(dirname "$0")/ios-icon.swift" "$icon" "$flat"
+for size in "60x60@2x:120" "60x60@3x:180" "76x76@2x:152" "83.5x83.5@2x:167"; do
+    sips -s format png -z "${size##*:}" "${size##*:}" "$flat" --out "$app/AppIcon${size%%:*}.png" >/dev/null
+done
+rm -f "$flat"
+
+cat > "$app/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>$bundle_id</string>
+  <key>CFBundleExecutable</key><string>Fades</string>
+  <key>CFBundleName</key><string>Fades</string>
+  <key>CFBundleDisplayName</key><string>Fades</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>MinimumOSVersion</key><string>14.0</string>
+  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+  <key>UILaunchScreen</key><dict/>
+  <key>UIRequiresFullScreen</key><true/>
+  <key>UISupportedInterfaceOrientations</key>
+  <array>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+    <string>UIInterfaceOrientationPortrait</string>
+  </array>
+  <key>CFBundleIcons</key>
+  <dict><key>CFBundlePrimaryIcon</key>
+    <dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array></dict></dict>
+  <key>CFBundleIcons~ipad</key>
+  <dict><key>CFBundlePrimaryIcon</key>
+    <dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string><string>AppIcon83.5x83.5</string></array></dict></dict>
+  <key>UISupportedExternalAccessoryProtocols</key>
+  <array><string>com.native-instruments.traktordj.kontrols4mk2</string></array>
+  <key>NSMicrophoneUsageDescription</key><string>Fades plays the audio inputs of a connected interface, such as a controller's line inputs, through its mixer.</string>
+  <key>UIFileSharingEnabled</key><true/>
+  <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+</dict>
+</plist>
+PLIST

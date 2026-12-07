@@ -20,7 +20,8 @@ const LED_REPORT: u8 = 0x80;
 pub const LED_REPORT_LEN: usize = 94;
 const METER_REPORT: u8 = 0x81;
 pub const METER_REPORT_LEN: usize = 78;
-const ANALOG_DEADBAND: u16 = 6;
+/// How far a still knob or fader's reading wanders, in counts of 4096.
+pub(crate) const ANALOG_NOISE: u16 = 6;
 
 #[derive(Debug)]
 pub struct Button {
@@ -593,6 +594,44 @@ pub struct Decoder {
     potis: Vec<Option<crate::poti::Poti>>,
     fingers: Vec<[Finger; STRIP_FINGERS]>,
     erp_rest: Vec<i32>,
+    /// Each analog control's last reading sent, and the way it last moved.
+    analogs: Vec<Option<AnalogAt>>,
+}
+
+/// Where an analog control was last sent from, and which way it moved to
+/// get there (-1 down, 1 up, 0 not yet moved).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AnalogAt {
+    raw: u16,
+    direction: i8,
+}
+
+/// The highest reading of a 12-bit analog control.
+const ANALOG_TOP: u16 = 4095;
+
+/// Whether an analog control's reading `now` goes out after it was last
+/// sent from `last`: on along the way it last moved, every count does;
+/// a first move, or a turn back, only once it passes the wander of a
+/// still control ([`ANALOG_NOISE`]). The two ends always go out.
+fn analog_moved(now: u16, last: Option<AnalogAt>) -> Option<AnalogAt> {
+    let Some(last) = last else {
+        return Some(AnalogAt {
+            raw: now,
+            direction: 0,
+        });
+    };
+    if now == last.raw {
+        return None;
+    }
+    let direction = if now > last.raw { 1 } else { -1 };
+    let goes = direction == last.direction
+        || now.abs_diff(last.raw) >= ANALOG_NOISE
+        || now == 0
+        || now == ANALOG_TOP;
+    goes.then_some(AnalogAt {
+        raw: now,
+        direction,
+    })
 }
 
 impl Default for Decoder {
@@ -609,6 +648,7 @@ impl Decoder {
             potis: vec![None; layout.analogs.len()],
             fingers: vec![[Finger::Off; STRIP_FINGERS]; layout.touch_strips.len()],
             erp_rest: vec![0; layout.erps.len()],
+            analogs: vec![None; layout.analogs.len()],
         };
         if let Some(stored) = layout.stored_calibration {
             decoder.set_potis(&stored.defaults());
@@ -687,7 +727,7 @@ impl Decoder {
             if let Some(prev) = previous.as_deref() {
                 self.decode_erps(report, prev, &mut out);
             }
-            self.decode_analogs(id, report, previous.as_deref(), &mut out);
+            self.decode_analogs(report, &mut out);
         }
         if id == self.layout.jog_report
             && let Some(prev) = previous.as_deref()
@@ -841,40 +881,20 @@ impl Decoder {
         }
     }
 
-    fn decode_analogs(
-        &mut self,
-        id: u8,
-        report: &[u8],
-        previous: Option<&[u8]>,
-        out: &mut Vec<InputEvent>,
-    ) {
-        for (analog, poti) in self.layout.analogs.iter().zip(&self.potis) {
-            let read = |r: &[u8]| {
-                r.get(analog.byte..analog.byte + 2)
-                    .map(|v| u16::from_le_bytes([v[0], v[1]]) & 0x0FFF)
+    fn decode_analogs(&mut self, report: &[u8], out: &mut Vec<InputEvent>) {
+        let analogs = self.layout.analogs.iter().zip(&self.potis);
+        for ((analog, poti), at) in analogs.zip(&mut self.analogs) {
+            let Some(now) = report
+                .get(analog.byte..analog.byte + 2)
+                .map(|v| u16::from_le_bytes([v[0], v[1]]) & ANALOG_TOP)
+            else {
+                continue;
             };
-            let Some(now) = read(report) else { continue };
-            let changed = previous.and_then(read).is_none_or(|before| {
-                now.abs_diff(before) >= ANALOG_DEADBAND || now == 0 || now == 4095
-            });
-            let unchanged = previous.and_then(read) == Some(now);
-            if changed && !unchanged {
-                let value = poti.map_or(f32::from(now) / 4095.0, |p| p.value(now));
+            if let Some(moved) = analog_moved(now, *at) {
+                *at = Some(moved);
+                let value = poti.map_or(f32::from(now) / f32::from(ANALOG_TOP), |p| p.value(now));
                 out.push(event(analog.name, value, (now >> 5) as u8, None));
             }
-        }
-        if let Some(prev) = previous {
-            let mut kept = report.to_vec();
-            for analog in self.layout.analogs {
-                let r = analog.byte..analog.byte + 2;
-                let reported = out
-                    .iter()
-                    .any(|e| e.input == Input::Hid(analog.name.to_owned()));
-                if !reported && prev.len() >= r.end && kept.len() >= r.end {
-                    kept[r.clone()].copy_from_slice(&prev[r]);
-                }
-            }
-            self.previous.insert(id, kept);
         }
     }
 
@@ -1371,6 +1391,7 @@ pub(crate) const RETRY: Duration = Duration::from_secs(2);
 /// opens it and breaks once that thread ends, so the context is created on
 /// a thread that never ends; the lock keeps controllers from scanning at the
 /// same time.
+#[cfg(not(target_os = "ios"))]
 fn hid() -> Option<&'static std::sync::Mutex<hidapi::HidApi>> {
     static HID: std::sync::OnceLock<Option<std::sync::Mutex<hidapi::HidApi>>> =
         std::sync::OnceLock::new();
@@ -1390,6 +1411,106 @@ fn hid() -> Option<&'static std::sync::Mutex<hidapi::HidApi>> {
     .as_ref()
 }
 
+/// On iOS there is no HID to open: a controller with an accessory link is
+/// read and lit through it, the others never connect.
+#[cfg(target_os = "ios")]
+fn supervise(
+    layout: &'static Layout,
+    events: &Sender<(String, InputEvent)>,
+    outputs: &Outputs,
+    running: &AtomicBool,
+    status: &LinkStatus,
+    wake: &dyn Fn(),
+) {
+    use crate::kontrol::accessory;
+    let Some(link) = accessory::link(layout) else {
+        log::info!("{} is not available on iOS yet", layout.name);
+        return;
+    };
+    let connected = &status.connected;
+    let mut last = Sent::default();
+    while running.load(Ordering::Relaxed) {
+        if let Some(session) = accessory::session::open(link.protocol) {
+            log::info!("{} connected as an accessory", layout.name);
+            connected.store(true, Ordering::Relaxed);
+            wake();
+            read_accessory(
+                layout, &link, &session, events, outputs, &mut last, running, wake,
+            );
+            connected.store(false, Ordering::Relaxed);
+            wake();
+        }
+        let until = std::time::Instant::now() + RETRY;
+        while running.load(Ordering::Relaxed) && std::time::Instant::now() < until {
+            outputs.keep_latest(&mut last);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// Decodes the accessory's frames until it goes away or the app lets go.
+#[cfg(target_os = "ios")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the same hand-over as the HID `run`, plus the link"
+)]
+fn read_accessory(
+    layout: &'static Layout,
+    link: &crate::kontrol::accessory::Link,
+    session: &crate::kontrol::accessory::session::Session,
+    events: &Sender<(String, InputEvent)>,
+    outputs: &Outputs,
+    last: &mut Sent,
+    running: &AtomicBool,
+    wake: &dyn Fn(),
+) {
+    use crate::kontrol::accessory;
+    let source = layout.source;
+    let mut decoder = Decoder::new(layout);
+    let mut pending: Vec<u8> = Vec::new();
+    let mut leds_dirty = last.leds.is_some();
+    while running.load(Ordering::Relaxed) {
+        if let Some(latest) = outputs.leds.try_iter().last() {
+            last.leds = Some(latest);
+            leds_dirty = true;
+        }
+        outputs.keep_latest(last);
+        if leds_dirty && let Some(leds) = &last.leds {
+            session.write(&accessory::lights(link, layout, &leds.0));
+            leds_dirty = false;
+        }
+        let Ok(bytes) = session.read(Duration::from_millis(10)) else {
+            break;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        pending.extend_from_slice(&bytes);
+        let (bodies, used) = accessory::split(&pending);
+        let decoded: Vec<InputEvent> = bodies
+            .into_iter()
+            .filter_map(|body| accessory::reports(body, link))
+            .flatten()
+            .flat_map(|report| decoder.decode(report))
+            .collect();
+        pending = pending.split_off(used);
+        if !decoded.is_empty() {
+            for event in decoded {
+                drop(events.send((source.into(), event)));
+            }
+            wake();
+        }
+    }
+    // The link dropped or the app let go: release what was held, and leave
+    // the controller dark.
+    session.write(&accessory::lights(link, layout, &[]));
+    for event in decoder.release_all() {
+        drop(events.send((source.into(), event)));
+    }
+    wake();
+}
+
+#[cfg(not(target_os = "ios"))]
 fn supervise(
     layout: &'static Layout,
     events: &Sender<(String, InputEvent)>,
@@ -1430,6 +1551,7 @@ fn supervise(
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 #[allow(clippy::too_many_lines)]
 fn run(
     layout: &'static Layout,
@@ -1585,6 +1707,7 @@ fn dark_reports(layout: &Layout) -> Vec<Vec<u8>> {
         .collect()
 }
 
+#[cfg(not(target_os = "ios"))]
 fn read_calibration(
     device: &hidapi::HidDevice,
     stored: &crate::poti::StoredCalibration,
@@ -1664,11 +1787,6 @@ pub fn default_mappings() -> Vec<Mapping> {
                 Interaction::Hold,
             );
         }
-        map(
-            &format!("{side}.Transport Mode.Flux"),
-            Action::Slip { deck },
-            Interaction::Toggle,
-        );
         map(
             &format!("{side}.Transport Mode.Reverse"),
             Action::Reverse { deck },
@@ -1929,6 +2047,7 @@ pub(crate) mod tests {
         assert_eq!(last.leds, Some(Leds(vec![199])), "nothing new: kept");
     }
 
+    #[cfg(not(target_os = "ios"))]
     #[test]
     fn hid_outlives_the_thread_that_first_used_it() {
         let scan = || {
@@ -2048,6 +2167,33 @@ pub(crate) mod tests {
         assert!(d.decode(&r).iter().any(
             |e| e.input == Input::Hid("Mixer.A.Volume".into()) && (e.value - 1.0).abs() < 1e-6
         ));
+    }
+
+    #[test]
+    fn an_analog_follows_every_count_on_its_way_and_turns_back_past_the_noise() {
+        let at = |raw, direction| Some(AnalogAt { raw, direction });
+        assert_eq!(analog_moved(100, None), at(100, 0), "first reading");
+        assert_eq!(analog_moved(100, at(100, 0)), None, "unchanged");
+        assert_eq!(analog_moved(102, at(100, 0)), None, "wander at rest");
+        assert_eq!(analog_moved(106, at(100, 0)), at(106, 1), "a first move");
+        assert_eq!(
+            analog_moved(107, at(106, 1)),
+            at(107, 1),
+            "on up: each count"
+        );
+        assert_eq!(
+            analog_moved(104, at(107, 1)),
+            None,
+            "a turn back in the noise"
+        );
+        assert_eq!(
+            analog_moved(101, at(107, 1)),
+            at(101, -1),
+            "a turn back past it"
+        );
+        assert_eq!(analog_moved(100, at(101, -1)), at(100, -1), "on down");
+        assert_eq!(analog_moved(0, at(2, 1)), at(0, -1), "the bottom end");
+        assert_eq!(analog_moved(4095, at(4093, -1)), at(4095, 1), "the top end");
     }
 
     #[test]

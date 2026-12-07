@@ -8,15 +8,35 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
+midir = "0.11.1"
+# Mapping scripts (MIT OR Apache-2.0). No module loading (no files), no
+# custom syntax, no clock of its own: a script reaches only what the host
+# registers. `unchecked` stays off, so the operation, depth and size
+# limits hold. Only the interface thread runs it: the engine does not
+# depend on this crate.
+rhai = { version = "1.27.0", default-features = false, features = ["std", "no_module", "no_custom_syntax", "no_time"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+log = "0.4.34"
+fades-formats = { path = "../formats" }
+
+# Not on iOS: it has no HID manager for apps and hidapi does not build there,
+# and the USB path for the Kontrol family is still to be chosen. Until then
+# those controllers are left out on iOS (`s4mk3::supervise`).
+[target.'cfg(not(target_os = "ios"))'.dependencies]
 # On Linux, the backend that reads sysfs itself: the default one walks the
 # device database through libudev, which libusb's hotplug thread also uses,
 # and libudev aborts when two threads use it at once.
 hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
-midir = "0.11.1"
 rusb = { version = "0.9.4", features = ["vendored"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-fades-formats = { path = "../formats" }
+
+# On iOS a controller that announces an accessory protocol is read through
+# the system's ExternalAccessory sessions (`kontrol/accessory`).
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-external-accessory = "0.3.2"
+dispatch2 = "0.3.1"
 
 [lints]
 workspace = true
