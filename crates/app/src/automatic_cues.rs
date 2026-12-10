@@ -17,6 +17,7 @@ use fades_engine::{CueKind, HOTCUES, HotcuePoint};
 use fades_formats::tempo::{Beats, TempoMap};
 use fades_library::automatic_cues::{self as stored, AutomaticCue, AutomaticCues};
 
+use crate::automation::span::MixMark;
 use crate::i18n::tr;
 use crate::track_store::HotcueSet;
 
@@ -153,8 +154,6 @@ pub fn hotcue_point(cue: &AutomaticCue) -> HotcuePoint {
 pub enum Request {
     /// Copy cue `n` of the deck's list into the first free hotcue slot.
     MakeHotcue(usize),
-    /// Show (or hide) the automatic cues on every deck.
-    Show(bool),
 }
 
 /// The automatic cues a deck shows.
@@ -163,8 +162,8 @@ pub struct Marks {
     /// The track `cues` were read for; `None` until they are read.
     pub read_for: Option<i64>,
     pub cues: Vec<AutomaticCue>,
-    /// "Automatic cues: show on waveforms".
-    pub show: bool,
+    /// Where the automatic transition in flight shows on this deck.
+    pub mix: Option<MixMark>,
     /// Asked while drawing (which only borrows the deck), done by the app.
     requests: RefCell<Vec<Request>>,
 }

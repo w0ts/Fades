@@ -21,7 +21,7 @@ impl App {
             return;
         }
         self.dialog.open(
-            || rfd::FileDialog::new().pick_folder(),
+            || crate::native_dialog::FileDialog::new().pick_folder(),
             move |app: &mut Self, parent| app.export_set_to(id, &parent),
         );
     }
@@ -35,7 +35,7 @@ impl App {
             .iter()
             .map(|t| {
                 let path = self.browser.library_track((*t)?)?.path;
-                Some(PathBuf::from(path.split('#').next().unwrap_or(&path)))
+                Some(PathBuf::from(fades_library::drives::file_part(&path)))
             })
             .collect();
         match set_folder::export(&row.set, &files, parent, LocalTime::now()) {
@@ -46,7 +46,7 @@ impl App {
 
     pub(crate) fn import_set(&mut self) {
         self.dialog.open(
-            || rfd::FileDialog::new().pick_folder(),
+            || crate::native_dialog::FileDialog::new().pick_folder(),
             |app: &mut Self, folder| app.import_set_from(folder),
         );
     }

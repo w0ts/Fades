@@ -9,13 +9,14 @@
 //! | Off | nothing |
 //! | Play + Cue | channel fader down, headphone cue on that channel only, sync, play |
 //! | `AutoMix` | the same, the bass killed, then the transition on the next phrase |
-//! | Auto DJ | `AutoMix` on the planned bar, and the next track loaded before it |
+//! | Auto DJ | `AutoMix` on the planned bar; the next track is loaded as soon as a deck is free |
 //!
 //! The transition itself: [`shape`] reads a track's structure, [`plan`]
 //! places and shapes the transition, [`transition`] runs it bar by bar.
 
 pub mod plan;
 pub mod shape;
+pub mod span;
 pub mod transition;
 
 #[cfg(test)]
@@ -62,27 +63,25 @@ impl Mode {
     /// What the mode does, one step per line.
     pub fn steps(self) -> &'static [&'static str] {
         match self {
-            Self::Off => &["Tracks load without touching the mixer or transport."],
+            Self::Off => &["Mixer and transport untouched"],
             Self::PlayCue => &[
-                "Silence channel fader before load",
-                "Switch headphone pre-listen to target deck",
-                "Start playback with beat-sync",
+                "Fader down before load",
+                "Headphone cue on target deck",
+                "Beat-synced start",
             ],
             Self::AutoMix => &[
-                "Silence channel fader before load",
-                "Switch headphone pre-listen to target deck",
-                "Start playback with beat-sync",
-                "Mixes in on the playing track's next phrase, the new track's first drop on a bar line",
-                "Length and style from both tracks' drops and breaks, or as set in Preferences",
+                "As Play + Cue",
+                "Mixes in at the next phrase, drop on a bar line",
+                "Length and style from drops and breaks, or Preferences",
             ],
             Self::AutoDj => &[
-                "Monitors remaining time on the active deck",
-                "Loads the next track automatically before the current one ends",
-                "Picks randomly from the top matches, skipping already-played tracks",
-                "The new track's first drop lands where the playing one's bass ends (its last break, else the end of its music)",
-                "Bass swap on that bar, then the playing track fades out",
-                "Loading a track by hand stops Auto DJ",
-                "Right-click to cancel an in-progress transition",
+                "Loads the next track at once",
+                "Random top match, never played",
+                "Drop lands where the bass ends",
+                "Bass swap, then fade out",
+                "A track you load there is mixed in",
+                "A load onto a playing deck stops it",
+                "Right-click cancels a transition",
             ],
         }
     }
@@ -138,9 +137,9 @@ fn known_style<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Style>, D::Erro
 
 /// Load → sync and play.
 pub const PLAY_DELAY_S: f64 = 0.6;
-/// Auto DJ loads the next track this long before its transition may start,
-/// time for its drops and breaks to be found.
-pub const LOAD_LEAD_S: f64 = 10.0;
+/// The AUTO button shows a transition (and offers to cancel it) from this
+/// long before it starts.
+pub const SOON_S: f64 = 10.0;
 /// Auto DJ looks at the decks once a second.
 pub const TICK_S: f64 = 1.0;
 pub const FALLBACK_BPM: f64 = 120.0;
@@ -227,11 +226,20 @@ pub struct DeckLook {
     pub playing: bool,
     pub fader: f32,
     pub length_s: f64,
-    pub position_s: f64,
-    /// Where the transition out of its track may start at the earliest.
-    pub mix_s: f64,
-    /// Why there ([`plan::mix_in_bar`]).
-    pub mix_why: &'static str,
+    /// What it has for the next transition.
+    pub next: Next,
+}
+
+/// What a deck has for the next transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Next {
+    /// Nothing: empty, or its track has had its turn.
+    #[default]
+    Nothing,
+    /// A track on its way.
+    Loading,
+    /// A track not yet on air: the next one.
+    Ready,
 }
 
 impl DeckLook {
@@ -245,12 +253,14 @@ impl DeckLook {
 pub enum Tick {
     /// Nothing yet, and why (logged once per change).
     Wait(String),
-    /// Time to load the next track on `to`, mixing out of `from`.
+    /// Load the next track on `to`, to mix out of `from`.
     Load { from: usize, to: usize },
+    /// `to` already holds a track not yet on air: plan onto it.
+    Plan { from: usize, to: usize },
 }
 
-/// Auto DJ's look at the decks: exactly one on air, and the moment its
-/// transition is `LOAD_LEAD_S` away.
+/// Auto DJ's look at the decks: with exactly one on air, the first stopped
+/// deck gets the next track at once. A playing deck is never loaded.
 pub fn tick(decks: &[DeckLook]) -> Tick {
     let on_air: Vec<usize> = (0..decks.len()).filter(|&d| decks[d].on_air()).collect();
     let [active] = on_air[..] else {
@@ -259,19 +269,17 @@ pub fn tick(decks: &[DeckLook]) -> Tick {
             on_air.len()
         ));
     };
-    let deck = decks[active];
-    let letter = fades_control::deck_letter(active);
-    if deck.length_s <= 0.0 {
+    if decks[active].length_s <= 0.0 {
+        let letter = fades_control::deck_letter(active);
         return Tick::Wait(format!("deck {letter}: no track length known"));
     }
-    if deck.position_s < deck.mix_s - LOAD_LEAD_S {
-        return Tick::Wait(format!(
-            "deck {letter}: mixes from {:.0} s ({})",
-            deck.mix_s, deck.mix_why
-        ));
-    }
-    match (0..decks.len()).find(|&d| decks[d].usable && !decks[d].on_air()) {
-        Some(to) => Tick::Load { from: active, to },
+    let free = |d: &usize| decks[*d].usable && !decks[*d].playing;
+    match (0..decks.len()).find(free) {
+        Some(to) => match decks[to].next {
+            Next::Nothing => Tick::Load { from: active, to },
+            Next::Loading => Tick::Wait("a deck is loading".into()),
+            Next::Ready => Tick::Plan { from: active, to },
+        },
         None => Tick::Wait("no free deck to load".into()),
     }
 }
@@ -418,15 +426,13 @@ mod tests {
         assert_eq!(mix_cue_s(300.0, None, None), None);
     }
 
-    fn playing(position_s: f64) -> DeckLook {
+    fn playing() -> DeckLook {
         DeckLook {
             usable: true,
             playing: true,
             fader: 1.0,
             length_s: 300.0,
-            position_s,
-            mix_s: 290.0,
-            mix_why: "before its landing point",
+            ..DeckLook::default()
         }
     }
 
@@ -440,28 +446,33 @@ mod tests {
     #[test]
     fn auto_dj_waits_for_exactly_one_deck_on_air() {
         assert!(matches!(tick(&[idle(), idle()]), Tick::Wait(_)));
-        let both = [playing(10.0), playing(10.0)];
+        let both = [playing(), playing()];
         assert!(matches!(tick(&both), Tick::Wait(_)));
-        let mut quiet = playing(290.0);
+        let mut quiet = playing();
         quiet.fader = 0.05;
         assert!(matches!(tick(&[quiet, idle()]), Tick::Wait(_)));
     }
 
     #[test]
-    fn auto_dj_loads_the_lead_time_before_the_transition_may_start() {
-        // It may start at 290 s: the load at 280 s.
-        assert!(matches!(tick(&[playing(279.0), idle()]), Tick::Wait(_)));
-        assert_eq!(
-            tick(&[playing(280.0), idle()]),
-            Tick::Load { from: 0, to: 1 }
-        );
-        assert_eq!(
-            tick(&[idle(), playing(285.0)]),
-            Tick::Load { from: 1, to: 0 }
-        );
+    fn auto_dj_loads_a_free_deck_at_once() {
+        assert_eq!(tick(&[playing(), idle()]), Tick::Load { from: 0, to: 1 });
+        assert_eq!(tick(&[idle(), playing()]), Tick::Load { from: 1, to: 0 });
         let mut live = idle();
         live.usable = false;
-        assert!(matches!(tick(&[playing(290.0), live]), Tick::Wait(_)));
+        assert!(matches!(tick(&[playing(), live]), Tick::Wait(_)));
+    }
+
+    #[test]
+    fn auto_dj_never_loads_over_a_playing_a_loading_or_a_prepared_deck() {
+        let mut quiet = playing();
+        quiet.fader = 0.0;
+        assert!(matches!(tick(&[playing(), quiet]), Tick::Wait(_)));
+        let mut busy = idle();
+        busy.next = Next::Loading;
+        assert!(matches!(tick(&[playing(), busy]), Tick::Wait(_)));
+        let mut prepared = idle();
+        prepared.next = Next::Ready;
+        assert_eq!(tick(&[playing(), prepared]), Tick::Plan { from: 0, to: 1 });
     }
 
     #[test]

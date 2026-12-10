@@ -11,19 +11,19 @@ publish.workspace = true
 ab_glyph = "0.2.32"
 anyhow = "1.0.104"
 base64 = "0.22"
-eframe = { version = "0.37.0", features = ["persistence"] }
 egui_extras = "0.37.0"
 env_logger = "0.11.11"
 getrandom = "0.4"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 log = "0.4.34"
-rfd = "0.17.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10"
+zip = { version = "0.6", default-features = false, features = ["deflate"] }
 ureq = "3"
 uuid = { version = "1.28.0", features = ["v4"] }
 fades-analysis = { path = "../analysis" }
+fades-capability = { path = "../capability" }
 fades-control = { path = "../control" }
 fades-decode = { path = "../decode" }
 fades-dsp = { path = "../dsp" }
@@ -31,11 +31,42 @@ fades-encode = { path = "../encode" }
 fades-engine = { path = "../engine" }
 fades-formats = { path = "../formats" }
 fades-library = { path = "../library" }
+fades-mp3 = { path = "../mp3" }
 fades-link = { path = "../link" }
 fades-separate = { path = "../separate" }
+fades-wifisync = { path = "../wifisync" }
+fades-bep = { path = "../bep" }
+fades-syncdata = { path = "../syncdata" }
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+rfd = "0.17.2"
+eframe = { version = "0.37.0", features = ["persistence"] }
+
+# On iOS without eframe's `clipboard` feature: its `arboard` has no iOS
+# backend and falls back to the Linux Wayland and X11 ones, which do not
+# build there. The device ID's copy and paste go through UIPasteboard
+# (`native_dialog/ios/pasteboard`).
+[target.'cfg(target_os = "ios")'.dependencies]
+# The window eframe runs on: orientation and gesture edges (`ios_window`).
+winit = { version = "0.30.13", default-features = false }
+eframe = { version = "0.37.0", default-features = false, features = ["persistence", "default_fonts", "wgpu"] }
+# The Files app's picker (`native_dialog/ios`): UIKit through the same
+# objc2 the Mac build uses, and the main queue.
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-ui-kit = "0.3.2"
+dispatch2 = "0.3.1"
+# The audio session's category (`ios_audio`): without play-and-record the
+# iPad lists no audio input, a USB interface's included.
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionRoute", "AVAudioSessionTypes"] }
+block2 = "0.6.1"
+# The camera's QR code scanner for a device ID (`native_dialog/ios/scanner`),
+# and the frames of its screen.
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "block2", "dispatch2", "objc2-quartz-core", "AVAnimation", "AVCaptureDevice", "AVCaptureInput", "AVCaptureMetadataOutput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoPreviewLayer", "AVMediaFormat", "AVMetadataObject"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = "0.21.2"
@@ -53,6 +84,8 @@ winresource = { version = "0.1.34", default-features = false }
 rtrb = "0.4.0"
 # Writes a guest drive's one-library database (`app/tests/guests.rs`).
 rusqlite = { version = "0.40.2", features = ["bundled"] }
+# Folders of the Fades Sync host tests (`sync_host/tests.rs`).
+tempfile = "3"
 
 [lints]
 workspace = true

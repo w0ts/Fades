@@ -65,9 +65,13 @@ impl Transition {
         }
     }
 
-    #[cfg(test)]
     pub fn plan(&self) -> &MixPlan {
         &self.plan
+    }
+
+    /// The outgoing track's bar as last seen.
+    pub fn clock(&self) -> f64 {
+        self.clock
     }
 
     pub fn incoming(&self) -> usize {
@@ -92,6 +96,14 @@ impl Transition {
     pub fn replan(&mut self, plan: MixPlan) {
         if self.waiting() {
             self.plan = plan;
+        }
+    }
+
+    /// The outgoing track was moved to bar `now` while the incoming one
+    /// waits: the bars are counted from there.
+    pub fn reclock(&mut self, now: f64) {
+        if self.waiting() {
+            self.clock = now;
         }
     }
 

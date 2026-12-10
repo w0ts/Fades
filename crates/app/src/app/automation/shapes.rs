@@ -9,12 +9,12 @@ use fades_library::automatic_cues as stored;
 use crate::App;
 use crate::automation::shape::{Found, Shape};
 use crate::automation::transition::Channel;
-use crate::automation::{self as auto, DeckLook, ON_AIR_FADER, plan};
+use crate::automation::{self as auto, DeckLook, Next, ON_AIR_FADER};
 
 impl App {
     /// Deck `d`'s grid: the one the deck plays on, else a steady one at
     /// the master tempo.
-    fn deck_grid(&self, d: usize, state: &EngineState) -> Grid {
+    pub(super) fn deck_grid(&self, d: usize, state: &EngineState) -> Grid {
         self.decks[d]
             .grid(&state.decks[d])
             .cloned()
@@ -134,37 +134,24 @@ impl App {
     /// The decks as Auto DJ's tick sees them.
     pub(super) fn deck_looks(&self, state: &EngineState) -> Vec<DeckLook> {
         let faders = self.mixer.status().fader;
-        let setup = self.settings.automation.setup(true);
         (0..self.settings.deck_count.min(DECKS))
             .map(|d| {
                 let view = &self.decks[d];
                 let s = &state.decks[d];
-                let (mix_s, mix_why) = if s.playing {
-                    self.mix_in_s(d, setup, state)
-                } else {
-                    (0.0, "")
-                };
                 DeckLook {
                     usable: !view.live && view.sample_deck.is_none(),
                     playing: s.playing,
                     fader: faders[d],
                     length_s: if s.loaded { s.duration_s } else { 0.0 },
-                    position_s: s.position_s,
-                    mix_s,
-                    mix_why,
+                    next: if view.is_busy() {
+                        Next::Loading
+                    } else if s.loaded && !self.deck_used(d, s.generation) {
+                        Next::Ready
+                    } else {
+                        Next::Nothing
+                    },
                 }
             })
             .collect()
-    }
-
-    /// Where the transition out of deck `d` may start at the earliest, in
-    /// seconds.
-    fn mix_in_s(&self, d: usize, setup: plan::Setup, state: &EngineState) -> (f64, &'static str) {
-        let Some((shape, grid)) = self.deck_shape(d, state) else {
-            return (0.0, "no track");
-        };
-        let cue = self.mix_cue_bar(d, &grid, state);
-        let (bar, why) = plan::mix_in_bar(&shape, cue, setup);
-        (grid.time_of(bar * 4.0), why)
     }
 }

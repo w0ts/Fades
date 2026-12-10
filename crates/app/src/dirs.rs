@@ -10,7 +10,32 @@ const APP: &str = "Fades";
 /// start under the current name.
 const EARLIER_APP: &str = "Backspn";
 
+/// Where an iPad app's files live changes now and then (the container's
+/// name is new after a reinstall that keeps the data), while paths saved
+/// earlier still name the old one. `text` with every path that starts in
+/// some app container turned to start in `home`.
+pub fn rebase_container(text: &str, home: &str) -> String {
+    const MARKER: &str = "/Containers/Data/Application/";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(MARKER) {
+        let from = rest[..at].rfind(['"', '\n']).map_or(0, |q| q + 1);
+        let after = at + MARKER.len();
+        let name_end = rest[after..].find('/').map_or(rest.len(), |n| after + n);
+        out.push_str(&rest[..from]);
+        out.push_str(home);
+        rest = &rest[name_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn home() -> PathBuf {
+    // On iOS the app's own container: `HOME` is not always set there, and
+    // the working directory is read-only.
+    #[cfg(target_os = "ios")]
+    return PathBuf::from(objc2_foundation::NSHomeDirectory().to_string());
+    #[cfg(not(target_os = "ios"))]
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -57,7 +82,27 @@ pub fn user_music() -> PathBuf {
 /// The default folder for recordings, samples and stems. Folders chosen
 /// before (saved in the settings) stay where they are.
 pub fn music() -> PathBuf {
-    user_music().join(APP)
+    // On iOS the app may not create folders in its container's top level
+    // (a `Music` folder there is refused: "Operation not permitted"), so
+    // its own folders live in the data folder.
+    if cfg!(target_os = "ios") {
+        data().join("Music")
+    } else {
+        user_music().join(APP)
+    }
+}
+
+/// The default folder for recordings. On iOS the only one: it is inside the
+/// app's folder, which the Files app shows.
+pub fn recordings() -> PathBuf {
+    music().join("Recordings")
+}
+
+/// `text` (saved settings) with the folders an earlier iOS build chose in
+/// the container's top level (`<home>/Music/Fades`, which the system does not
+/// let the app write to) turned to start in `music`.
+pub fn move_music_folders(text: &str, home: &str, music: &str) -> String {
+    text.replace(&format!("{home}/Music/{APP}"), music)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +114,8 @@ enum System {
 
 impl System {
     fn current() -> Self {
-        if cfg!(target_os = "macos") {
+        // iOS keeps an app's data in the same `Library/Application Support`.
+        if cfg!(any(target_os = "macos", target_os = "ios")) {
             Self::Mac
         } else if cfg!(windows) {
             Self::Windows
@@ -126,6 +172,26 @@ mod tests {
         assert_eq!(
             data_base(System::Other, &home, &set).join(APP),
             xdg.join("Fades")
+        );
+    }
+
+    #[test]
+    fn paths_saved_under_an_old_container_move_to_the_new_one() {
+        let text = r#"{"a": "/var/mobile/Containers/Data/Application/OLD-1/Documents/x.mp3", "b": "/m/keep"}"#;
+        let moved = rebase_container(text, "/var/mobile/Containers/Data/Application/NEW-2");
+        assert_eq!(
+            moved,
+            r#"{"a": "/var/mobile/Containers/Data/Application/NEW-2/Documents/x.mp3", "b": "/m/keep"}"#
+        );
+        assert_eq!(rebase_container("/m/none", "/h"), "/m/none");
+    }
+
+    #[test]
+    fn folders_chosen_in_the_container_top_level_move_to_the_data_folder() {
+        let text = r#"{"stems_dir":"/h/Music/Fades/Stems","x":"/other/Music/Fades"}"#;
+        assert_eq!(
+            move_music_folders(text, "/h", "/h/Library/Application Support/Fades/Music"),
+            r#"{"stems_dir":"/h/Library/Application Support/Fades/Music/Stems","x":"/other/Music/Fades"}"#
         );
     }
 

@@ -10,7 +10,7 @@ use crate::automation::Mode;
 use crate::browser::auto_button::SHOW_S;
 use crate::i18n::tr;
 
-const TITLE: &str = "Automation for the tracks loaded from Next";
+const TITLE: &str = "Tracks loaded from Next";
 
 fn screen(h: &Harness) -> Rect {
     Rect::from_min_size(Pos2::ZERO, h.screen)
@@ -92,4 +92,65 @@ fn a_click_elsewhere_or_its_time_running_out_closes_the_box() {
         h.frame();
     }
     assert!(!h.app.browser.auto_button.box_open(), "its time ran out");
+}
+
+#[test]
+fn on_a_touch_screen_the_box_waits_for_a_tap_on_a_mode() {
+    let mut h = Harness::new("auto-box-touch");
+    h.tracks(&["Alpha", "Beta"]);
+    h.app.browser.open_matching();
+    h.frame();
+    h.frame();
+    // A touch tells egui this is a touch screen: no hover, no timer.
+    let touch = egui::Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(0),
+        phase: egui::TouchPhase::Cancel,
+        pos: Pos2::ZERO,
+        force: None,
+    };
+    frame_with(&mut h, vec![touch]);
+    click_auto(&mut h);
+    for _ in 0..120 {
+        h.frame();
+    }
+    assert!(
+        h.app.browser.auto_button.box_open(),
+        "no timer for a finger"
+    );
+    let shapes = frame_with(&mut h, Vec::new());
+    let auto_dj = text_at(&shapes, tr(Mode::AutoDj.name()), screen(&h));
+    let at = auto_dj.first().expect("Auto DJ in the box").center();
+    click(&mut h, at, egui::PointerButton::Primary);
+    h.frame();
+    assert_eq!(h.app.settings.automation.mode, Mode::AutoDj);
+    assert!(!h.app.browser.auto_button.box_open());
+}
+
+/// A track let go on a deck's wave (the way a finger loads one) while the
+/// list shows Next gets the mode; with another list shown it does not.
+#[test]
+fn a_track_dropped_on_a_deck_from_next_gets_the_mode() {
+    let mut h = Harness::new("auto-box-drop");
+    let ids = h.tracks(&["Alpha", "Beta"]);
+    h.app.settings.automation.mode = Mode::PlayCue;
+    h.app.browser.open_matching();
+    h.frame();
+    h.frame();
+    assert!((h.app.mixer.status().fader[1] - 1.0).abs() < 1e-6);
+    h.app.decks[1].pending_track = Some(ids[0]);
+    h.frame();
+    assert!(
+        h.app.mixer.status().fader[1].abs() < 1e-6,
+        "the mode silenced the channel before the load"
+    );
+
+    h.app.browser.toggle_matching();
+    h.frame();
+    h.app.decks[0].pending_track = Some(ids[1]);
+    h.frame();
+    assert!(
+        (h.app.mixer.status().fader[0] - 1.0).abs() < 1e-6,
+        "from another list the mode stays out"
+    );
 }

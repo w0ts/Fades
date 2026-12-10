@@ -8,9 +8,28 @@ use fades_engine::{Command, DeckCommand, EngineState};
 
 use super::master_bpm;
 use crate::App;
-use crate::automation::plan::{self, MixPlan, Timing};
+use crate::automation::plan::{self, MixPlan, Setup, Timing};
 use crate::automation::shape::Shape;
 use crate::automation::transition::{Step, Transition};
+
+/// A move of the outgoing track by more than this between two frames is a
+/// seek: the transition is planned again from there.
+const JUMP_BARS: f64 = 2.0;
+/// A deck this close to its end has run out rather than been paused.
+const END_S: f64 = 0.1;
+
+/// What a plan was made from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Inputs {
+    /// How many drops and breaks each deck had.
+    known: (usize, usize),
+    /// The outgoing track's mix-out cue, in its bars.
+    cue: Option<f64>,
+    setup: Setup,
+    /// Each deck's grid (its bar at the start and at the end) and whether
+    /// its levels are there: incoming, then outgoing.
+    tracks: [Option<(f64, f64, bool)>; 2],
+}
 
 /// A transition in flight.
 #[derive(Debug)]
@@ -19,8 +38,9 @@ pub(super) struct Mixing {
     timing: Timing,
     /// Where the incoming deck was sent, in its bars.
     cued: Option<f64>,
-    /// How many drops and breaks each deck had when it was planned.
-    known: (usize, usize),
+    inputs: Inputs,
+    /// The outgoing track's bar at the last frame.
+    seen: Option<f64>,
 }
 
 impl Mixing {
@@ -28,9 +48,14 @@ impl Mixing {
         self.transition.cancel()
     }
 
-    #[cfg(test)]
-    pub(super) fn plan(&self) -> &MixPlan {
-        self.transition.plan()
+    pub(super) fn transition(&self) -> &Transition {
+        &self.transition
+    }
+
+    /// Auto DJ's own: planned on the structure, not a load by hand in
+    /// `AutoMix`.
+    pub(super) fn planned(&self) -> bool {
+        self.timing == Timing::Planned
     }
 }
 
@@ -62,7 +87,8 @@ impl App {
             transition,
             timing,
             cued: plan.cue_bar,
-            known: self.known_sections(deck, out),
+            inputs: self.inputs(deck, out, state),
+            seen: out.and_then(|out| self.bar_now(out, state)),
         });
     }
 
@@ -83,15 +109,33 @@ impl App {
             now: grid.beat_at(state.decks[out].position_s) / 4.0,
             cue: self.mix_cue_bar(out, &grid, state),
         };
-        let filter_ok = self.mixer.mixer_fx()[out].0 == 0;
-        let setup = self.settings.automation.setup(filter_ok);
-        Some(plan::plan(&outgoing, &incoming, setup, timing))
+        Some(plan::plan(&outgoing, &incoming, self.setup(out), timing))
     }
 
-    /// How many drops and breaks the two decks know now.
-    fn known_sections(&self, deck: usize, out: Option<usize>) -> (usize, usize) {
+    /// The plan settings with `out` mixed out.
+    fn setup(&self, out: usize) -> Setup {
+        let filter_ok = self.mixer.mixer_fx()[out].0 == 0;
+        self.settings.automation.setup(filter_ok)
+    }
+
+    /// What a plan onto `deck` out of `out` is made from, now.
+    fn inputs(&self, deck: usize, out: Option<usize>, state: &EngineState) -> Inputs {
         let count = |d: usize| self.decks[d].automatic.cues.len();
-        (count(deck), out.map_or(0, count))
+        let track = |d: usize| {
+            let s = &state.decks[d];
+            let grid = self.decks[d].grid(s)?;
+            let levels = self.decks[d].screen_info().is_some();
+            Some((grid.beat_at(0.0), grid.beat_at(s.duration_s), levels))
+        };
+        Inputs {
+            known: (count(deck), out.map_or(0, count)),
+            cue: out.and_then(|out| {
+                let grid = self.decks[out].grid(&state.decks[out])?;
+                self.mix_cue_bar(out, grid, state)
+            }),
+            setup: self.setup(out.unwrap_or(deck)),
+            tracks: [track(deck), out.and_then(track)],
+        }
     }
 
     /// The incoming deck at its plan's start bar, else at its fade in
@@ -110,7 +154,7 @@ impl App {
     }
 
     pub(super) fn advance_mixing(&mut self, dt: f64, state: &EngineState) {
-        self.replan_if_known(state);
+        self.replan_if_changed(state);
         let Some(mixing) = &self.automation.mixing else {
             return;
         };
@@ -132,6 +176,14 @@ impl App {
         let Some(mixing) = &mut self.automation.mixing else {
             return;
         };
+        // Auto DJ waits for a paused track: its bars are not counted on.
+        let paused = mixing.planned()
+            && mixing.transition.waiting()
+            && mixing.transition.lead().is_some_and(|d| {
+                let s = &state.decks[d];
+                !s.playing && s.position_s < s.duration_s - END_S
+            });
+        let dt = if paused { 0.0 } else { dt };
         let steps = mixing.transition.advance(seen, dt, master_bpm(state));
         if mixing.transition.finished() {
             self.automation.mixing = None;
@@ -142,30 +194,48 @@ impl App {
     }
 
     /// Plans again while the incoming track waits, once either deck's
-    /// drops and breaks have changed (found in the background).
-    fn replan_if_known(&mut self, state: &EngineState) {
+    /// drops and breaks have changed (found in the background); for Auto
+    /// DJ, whose plan waits for long, also when anything else the plan was
+    /// made from has, or the outgoing track was moved.
+    fn replan_if_changed(&mut self, state: &EngineState) {
         let Some(mixing) = &self.automation.mixing else {
             return;
         };
         let (deck, out) = (mixing.transition.incoming(), mixing.transition.lead());
-        let known = self.known_sections(deck, out);
-        if !mixing.transition.waiting() || known == mixing.known {
+        if !mixing.transition.waiting() {
             return;
         }
+        let inputs = self.inputs(deck, out, state);
+        let now = out.and_then(|out| self.bar_now(out, state));
+        let moved_to = now.filter(|now| {
+            mixing.planned() && mixing.seen.is_some_and(|was| (now - was).abs() > JUMP_BARS)
+        });
+        let changed = if mixing.planned() {
+            inputs != mixing.inputs || moved_to.is_some()
+        } else {
+            inputs.known != mixing.inputs.known
+        };
         let timing = mixing.timing;
-        let plan = out.and_then(|out| self.plan_mix(deck, out, timing, state));
+        let plan = out
+            .filter(|_| changed)
+            .and_then(|out| self.plan_mix(deck, out, timing, state));
         let Some(mixing) = &mut self.automation.mixing else {
             return;
         };
-        mixing.known = known;
-        let Some(plan) = plan else {
+        mixing.seen = now;
+        mixing.inputs = inputs;
+        if let Some(now) = moved_to {
+            mixing.transition.reclock(now);
+        }
+        let Some(plan) = plan.filter(|plan| plan != mixing.transition.plan()) else {
             return;
         };
         mixing.transition.replan(plan);
-        let moved = mixing.cued != plan.cue_bar;
+        let recue = mixing.cued != plan.cue_bar;
         mixing.cued = plan.cue_bar;
         log_plan(deck, &plan);
-        if moved {
+        // Not while the user listens to it.
+        if recue && !state.decks[deck].playing {
             self.cue_incoming(deck, plan.cue_bar, state);
         }
     }
@@ -191,7 +261,10 @@ impl App {
     /// The style of the transition in flight.
     #[cfg(test)]
     pub(crate) fn automix_plan(&self) -> Option<MixPlan> {
-        self.automation.mixing.as_ref().map(|m| *m.plan())
+        self.automation
+            .mixing
+            .as_ref()
+            .map(|m| *m.transition().plan())
     }
 }
 

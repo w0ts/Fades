@@ -4,12 +4,15 @@
 
 use std::time::{Duration, Instant};
 
+use fades_control::{Action, Trigger};
 use fades_engine::{Command, DeckCommand, SyncCommand};
 use fades_library::automatic_cues::{AutomaticCue, AutomaticCues};
 
 use super::{Harness, RATE, write_wav};
+use crate::automation::span::MixMark;
 use crate::automation::{Mode, Style};
 use crate::browser::auto_button::AutoRequest;
+use crate::collections::CollectionAction;
 
 /// 40 s of steady sound: 20 bars at 120 BPM.
 const LENGTH_S: u32 = 40;
@@ -117,7 +120,7 @@ fn auto_dj_starts_the_transition_on_the_planned_bar() {
             "B is late: A at bar {}",
             bar_of_a(&mut h)
         );
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out");
+        assert!(start.elapsed() < super::WAIT, "timed out");
         h.frame();
     }
     let at = bar_of_a(&mut h);
@@ -125,15 +128,55 @@ fn auto_dj_starts_the_transition_on_the_planned_bar() {
     assert!(h.app.engine_state().sync.synced[1], "in sync");
 }
 
-#[test]
-fn a_track_loaded_by_hand_stops_auto_dj_and_puts_the_mixer_back() {
-    let (mut h, ids) = auto_dj_waiting("automix-hand-load");
-    let other = if h.app.decks[1].track_id() == Some(ids[1]) {
+/// The one of B and C that Auto DJ did not pick.
+fn other_than_picked(h: &Harness, ids: &[i64]) -> i64 {
+    if h.app.decks[1].track_id() == Some(ids[1]) {
         ids[2]
     } else {
         ids[1]
-    };
+    }
+}
+
+/// Frames for a few of Auto DJ's ticks.
+fn some_ticks(h: &mut Harness) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1500) {
+        h.frame();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Auto DJ has deck `d` waiting with `track`.
+fn waits_with(h: &mut Harness, d: usize, track: i64) {
+    h.until("Auto DJ plans onto it", move |app| {
+        app.decks[d].track_id() == Some(track) && app.automix_plan().is_some()
+    });
+}
+
+#[test]
+fn a_track_loaded_by_hand_on_the_waiting_deck_is_the_next_one() {
+    let (mut h, ids) = auto_dj_waiting("automix-hand-next");
+    let other = other_than_picked(&h, &ids);
     h.app.load_from_library(1, other);
+    waits_with(&mut h, 1, other);
+    some_ticks(&mut h);
+    assert_eq!(h.app.settings.automation.mode, Mode::AutoDj);
+    assert_eq!(h.app.decks[1].track_id(), Some(other), "not loaded over");
+    assert!(h.app.automix_plan().is_some());
+    assert!(h.app.mixer.status().fader[1].abs() < 1e-6, "not on air yet");
+    // The same with a load from Next.
+    let third = if other == ids[1] { ids[2] } else { ids[1] };
+    h.app.load_match(1, third, crate::stems::LoadAs::Primary);
+    waits_with(&mut h, 1, third);
+    assert_eq!(h.app.settings.automation.mode, Mode::AutoDj);
+}
+
+#[test]
+fn a_track_loaded_by_hand_on_the_playing_deck_stops_auto_dj_and_puts_the_mixer_back() {
+    let (mut h, ids) = auto_dj_waiting("automix-hand-load");
+    h.app.settings.load_only_stopped = false;
+    let other = other_than_picked(&h, &ids);
+    h.app.load_from_library(0, other);
     h.frame();
     assert_eq!(h.app.settings.automation.mode, Mode::PlayCue);
     assert!(h.app.automix_plan().is_none(), "the transition is off");
@@ -141,6 +184,146 @@ fn a_track_loaded_by_hand_stops_auto_dj_and_puts_the_mixer_back() {
     assert!((mixer.eq[1][0] - 0.5).abs() < 1e-6, "B's bass back");
     assert!(mixer.fader[1].abs() < 1e-6, "B not on air");
     assert!((mixer.fader[0] - 1.0).abs() < 1e-6, "A as it was");
+    h.frame();
+    assert!(h.app.decks.iter().all(|d| d.automatic.mix.is_none()));
+}
+
+#[test]
+fn a_track_waiting_on_a_deck_before_auto_dj_is_not_loaded_over() {
+    let mut h = Harness::new("automix-prepared");
+    let ids = tracks(&mut h, &[("A", &[]), ("B", &[]), ("C", &[])]);
+    play_on_a(&mut h, ids[0], 2.0);
+    h.app.load_from_library(1, ids[2]);
+    h.until_engine("deck B has it", |s| s.decks[1].loaded);
+    h.app.automation_request(AutoRequest::Choose(Mode::AutoDj));
+    waits_with(&mut h, 1, ids[2]);
+    some_ticks(&mut h);
+    assert_eq!(h.app.decks[1].track_id(), Some(ids[2]));
+}
+
+#[test]
+fn the_transition_shows_on_both_decks_from_the_start_of_the_track() {
+    let mut h = Harness::new("automix-marks");
+    let ids = tracks(&mut h, &[("A", &[]), ("B", &[])]);
+    // 20 bars: the 4 bar fade starts at bar 12.
+    play_on_a(&mut h, ids[0], 0.0);
+    h.app.automation_request(AutoRequest::Choose(Mode::AutoDj));
+    h.until("both marks show", |app| {
+        app.decks[0].automatic.mix.is_some() && app.decks[1].automatic.mix.is_some()
+    });
+    assert!(bar_of_a(&mut h) < 7.0, "loaded at once");
+    let plan = h.app.automix_plan().unwrap();
+    let Some(MixMark::Out(span)) = h.app.decks[0].automatic.mix else {
+        panic!("{:?}", h.app.decks[0].automatic.mix);
+    };
+    assert!((span.start - 2.0 * plan.start).abs() < 1e-6, "{span:?}");
+    assert!((span.swap - 2.0 * plan.swap).abs() < 1e-6, "{span:?}");
+    assert!(
+        (span.end - 2.0 * (plan.swap + plan.tail)).abs() < 1e-6,
+        "{span:?}"
+    );
+    assert!(matches!(h.app.decks[1].automatic.mix, Some(MixMark::In(_))));
+    // Running: the span stays, the mark of where it comes in goes.
+    h.app
+        .outbox
+        .push(Command::Deck(0, DeckCommand::Seek { seconds: 22.0 }));
+    h.app.flush();
+    h.until_engine("B comes in", |s| s.decks[1].playing);
+    h.frame();
+    assert!(matches!(
+        h.app.decks[0].automatic.mix,
+        Some(MixMark::Out(_))
+    ));
+    assert!(h.app.decks[1].automatic.mix.is_none());
+    // Over: the freed deck is loaded again at once, B the one mixed out.
+    h.until("the next transition shows on B", |app| {
+        matches!(app.decks[1].automatic.mix, Some(MixMark::Out(_)))
+    });
+    assert!(matches!(h.app.decks[0].automatic.mix, Some(MixMark::In(_))));
+    h.app.automation_request(AutoRequest::Choose(Mode::Off));
+    h.frame();
+    assert!(h.app.decks.iter().all(|d| d.automatic.mix.is_none()), "off");
+}
+
+#[test]
+fn moving_the_playing_track_past_the_start_plans_again_from_there() {
+    let (mut h, _) = auto_dj_waiting("automix-seek");
+    let was = h.app.automix_plan().unwrap();
+    h.app
+        .outbox
+        .push(Command::Deck(0, DeckCommand::Seek { seconds: 25.0 }));
+    h.app.flush();
+    h.until("planned again", move |app| {
+        app.automix_plan().is_some_and(|p| p.start > was.start)
+    });
+    let plan = h.app.automix_plan().unwrap();
+    assert!(plan.start >= bar_of_a(&mut h), "{plan:?}");
+    assert!(!h.app.engine_state().decks[1].playing, "not at once");
+}
+
+#[test]
+fn a_cancelled_pick_gives_way_to_another() {
+    let (mut h, ids) = auto_dj_waiting("automix-cancel");
+    let other = other_than_picked(&h, &ids);
+    h.app.automation_request(AutoRequest::CancelTransition);
+    h.frame();
+    waits_with(&mut h, 1, other);
+}
+
+#[test]
+fn the_next_track_brought_in_by_hand_is_left_to_the_user() {
+    let (mut h, _) = auto_dj_waiting("automix-by-hand");
+    h.app.mixer.apply(
+        Action::Volume { channel: 1 },
+        Trigger::Set(0.7),
+        &mut h.app.outbox,
+    );
+    h.app.outbox.push(Command::Deck(1, DeckCommand::Play));
+    h.app.flush();
+    h.until("the transition is dropped", |app| {
+        app.automix_plan().is_none()
+    });
+    some_ticks(&mut h);
+    assert!((h.app.mixer.status().fader[1] - 0.7).abs() < 1e-6);
+    assert!(h.app.decks.iter().all(|d| d.automatic.mix.is_none()));
+}
+
+#[test]
+fn a_pick_that_leaves_the_active_collections_is_replaced() {
+    let mut h = Harness::new("automix-collection");
+    let ids = tracks(&mut h, &[("A", &[]), ("B", &[])]);
+    // C in a collection of its own; A and B in the first.
+    let gig = h.dir.join("Gig");
+    std::fs::create_dir_all(&gig).unwrap();
+    let samples = vec![6000i16; 2 * (RATE * LENGTH_S) as usize];
+    let c = h.app.browser.add_files(&[write_wav(&gig, "C", &samples)])[0];
+    h.app
+        .apply_collection_action(CollectionAction::Create("Gig".into()));
+    h.app
+        .apply_collection_action(CollectionAction::AddFolder(1, gig));
+    play_on_a(&mut h, ids[0], 0.0);
+    h.app.automation_request(AutoRequest::Choose(Mode::AutoDj));
+    h.until("Auto DJ plans", |app| app.automix_plan().is_some());
+    let picked = h.app.decks[1].track_id().unwrap();
+    // The pick's collection goes off.
+    let (off, other) = if picked == c { (1, ids[1]) } else { (0, c) };
+    h.app.apply_collection_action(CollectionAction::Toggle(off));
+    waits_with(&mut h, 1, other);
+}
+
+#[test]
+fn auto_dj_does_not_mix_into_a_paused_track() {
+    let (mut h, _) = auto_dj_waiting("automix-paused");
+    h.app.outbox.push(Command::Deck(0, DeckCommand::Pause));
+    h.app.flush();
+    h.until_engine("A pauses", |s| !s.decks[0].playing);
+    // Longer than the 3 bars that were left before the start.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(7) {
+        h.frame();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!h.app.engine_state().decks[1].playing);
 }
 
 #[test]

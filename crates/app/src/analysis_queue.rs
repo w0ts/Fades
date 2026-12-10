@@ -55,6 +55,8 @@ pub struct AnalysisQueue {
     done: Receiver<Done>,
     cancel: Arc<AtomicBool>,
     running: Arc<Mutex<usize>>,
+    /// Workers wait here, before their next track, while the app sleeps.
+    pub(crate) hold: crate::idle_sleep::Hold,
     pub sound: crate::sound_model::Shared,
     pub total: usize,
     pub finished: usize,
@@ -78,6 +80,7 @@ impl Default for AnalysisQueue {
             done,
             cancel: Arc::default(),
             running: Arc::default(),
+            hold: crate::idle_sleep::Hold::default(),
             sound: Arc::default(),
             total: 0,
             finished: 0,
@@ -87,8 +90,8 @@ impl Default for AnalysisQueue {
 
 /// How many tracks are analysed at once: half the processor's threads, so
 /// playback and the interface keep the other half; at least two.
-fn workers() -> usize {
-    std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(2))
+fn workers(threads: usize) -> usize {
+    (threads / 2).max(2)
 }
 
 impl AnalysisQueue {
@@ -100,6 +103,10 @@ impl AnalysisQueue {
         parts: Parts,
         wake: &eframe::egui::Context,
     ) {
+        if crate::memory::flags().no_analysis {
+            log::info!("memory: no_analysis, {} tracks not queued", tracks.len());
+            return;
+        }
         if self.is_idle() {
             self.total = 0;
             self.finished = 0;
@@ -114,20 +121,43 @@ impl AnalysisQueue {
                     .map(|(id, path, tempo)| (id, path, parts, tempo)),
             );
         }
-        let workers = if parts.parallel { workers() } else { 1 };
+        let threads = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+        let workers = if parts.parallel {
+            Self::worker_count(threads)
+        } else {
+            1
+        };
         let running = self.running.lock().map_or(0, |r| *r);
         for _ in running..workers {
             self.spawn(wake.clone());
         }
     }
 
+    /// How many workers: see `memory::analysis_workers`; the switch
+    /// `old_workers` brings back half the threads for a measurement.
+    fn worker_count(threads: usize) -> usize {
+        if crate::memory::flags().old_workers {
+            workers(threads)
+        } else {
+            crate::memory::analysis_workers(threads, crate::memory::physical())
+        }
+    }
+
+    /// The workers running and the tracks waiting (for the memory log).
+    pub fn load(&self) -> (usize, usize) {
+        let running = self.running.lock().map_or(0, |r| *r);
+        let waiting = self.jobs.lock().map_or(0, |j| j.len());
+        (running, waiting)
+    }
+
     fn spawn(&self, wake: eframe::egui::Context) {
-        let (jobs, done, cancel, running, model) = (
+        let (jobs, done, cancel, running, model, hold) = (
             Arc::clone(&self.jobs),
             self.done_tx.clone(),
             Arc::clone(&self.cancel),
             Arc::clone(&self.running),
             Arc::clone(&self.sound),
+            self.hold.clone(),
         );
         if let Ok(mut r) = running.lock() {
             *r += 1;
@@ -136,39 +166,48 @@ impl AnalysisQueue {
             .name("analysis".into())
             .spawn(move || {
                 loop {
+                    hold.wait();
                     if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if !crate::memory::wait_for_room(|| cancel.load(Ordering::Relaxed)) {
                         break;
                     }
                     let job = jobs.lock().ok().and_then(|mut j| j.pop());
                     let Some((track, path, parts, tempo)) = job else {
                         break;
                     };
+                    let _span = crate::spikes::span("analysis job");
                     let mut overview = Vec::new();
                     let mut sound = None;
                     let mut measures = Vec::new();
                     let mut automatic = None;
-                    let result = crate::support::crash::job(|| {
-                        fades_decode::decode_file(&path)
-                            .map(|t| {
-                                let options = Options {
-                                    bpm_range: parts.range,
-                                    ..Options::default()
-                                };
-                                overview = crate::waveform::Peaks::compute(&t)
-                                    .overview(crate::waveform::OVERVIEW_COLUMNS);
-                                sound = model.lock().ok().and_then(|mut m| m.vector(&t));
-                                let (analysis, measured) =
-                                    fades_analysis::analyze_and_measure(&t, &options, tempo);
-                                measures = measured;
-                                automatic = crate::automatic_cues::find(
-                                    &t,
-                                    analysis.beatgrid,
-                                    analysis.tempo_map.as_ref(),
-                                );
-                                analysis
-                            })
-                            .map_err(|e| e.to_string())
-                    });
+                    let result = if let Some(why) = crate::memory::skip_reason(&path) {
+                        Err(why)
+                    } else {
+                        crate::support::crash::job(|| {
+                            fades_decode::decode_file(&path)
+                                .map(|t| {
+                                    let options = Options {
+                                        bpm_range: parts.range,
+                                        ..Options::default()
+                                    };
+                                    overview = crate::waveform::Peaks::compute(&t)
+                                        .overview(crate::waveform::OVERVIEW_COLUMNS);
+                                    sound = crate::sound_model::vector(&model, &t);
+                                    let (analysis, measured) =
+                                        fades_analysis::analyze_and_measure(&t, &options, tempo);
+                                    measures = measured;
+                                    automatic = crate::automatic_cues::find(
+                                        &t,
+                                        analysis.beatgrid,
+                                        analysis.tempo_map.as_ref(),
+                                    );
+                                    analysis
+                                })
+                                .map_err(|e| e.to_string())
+                        })
+                    };
                     if done
                         .send(Done {
                             track,
@@ -263,6 +302,14 @@ mod tests {
     }
 
     #[test]
+    fn half_the_threads_analyse_and_never_fewer_than_two() {
+        assert_eq!(
+            [1, 2, 4, 8, 10, 16, 24].map(workers),
+            [2, 2, 2, 4, 5, 8, 12]
+        );
+    }
+
+    #[test]
     fn queued_tracks_come_back_analysed_or_failed() {
         let ctx = eframe::egui::Context::default();
         let wav = click_wav("ok");
@@ -288,6 +335,22 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(queue.is_idle());
+        std::fs::remove_file(wav).unwrap();
+    }
+
+    #[test]
+    fn a_held_queue_takes_no_track_until_it_is_released() {
+        let ctx = eframe::egui::Context::default();
+        let wav = click_wav("held");
+        let mut queue = AnalysisQueue::default();
+        queue.hold.set(true);
+        queue.add(vec![(1, wav.clone(), None)], Parts::default(), &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(queue.poll().is_empty(), "asleep: nothing started");
+        assert_eq!(queue.load().1, 1, "the track waits in the queue");
+        queue.hold.set(false);
+        let done = wait(&mut queue, 1);
+        assert_eq!(done.len(), 1, "awake: it goes on");
         std::fs::remove_file(wav).unwrap();
     }
 

@@ -135,29 +135,6 @@ pub fn style(bars: u32, intro_bars: f64, bassless_outro: bool) -> Style {
     }
 }
 
-/// The earliest bar of the outgoing track the transition may start on,
-/// and why: Auto DJ loads the next track before it.
-pub fn mix_in_bar(out: &Shape, cue: Option<f64>, setup: Setup) -> (f64, &'static str) {
-    if let Some(cue) = cue {
-        return (cue, "at its mix-out cue");
-    }
-    let longest = if setup.auto_length {
-        f64::from(LENGTHS[LENGTHS.len() - 1])
-    } else {
-        f64::from(setup.fixed_bars)
-    };
-    match out.landing() {
-        Some(l) => (
-            (l.bar - longest).max(l.room_from),
-            "before its landing point",
-        ),
-        None => (
-            out.music_end - 2.0 * f64::from(setup.fixed_bars),
-            "to end with its music",
-        ),
-    }
-}
-
 /// The transition with nothing to mix out of: the track comes up at once
 /// over `bars`.
 pub fn solo(bars: u32) -> MixPlan {

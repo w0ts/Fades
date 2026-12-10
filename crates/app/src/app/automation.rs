@@ -4,6 +4,7 @@
 
 mod mixing;
 mod shapes;
+mod waiting;
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -42,8 +43,14 @@ pub(crate) struct Automation {
     why: String,
     /// Auto DJ is loading its own pick, to mix out of this deck.
     own_load: Option<usize>,
-    /// Each deck's load as last seen: loading, and the track coming.
-    loads: [(bool, Option<i64>); DECKS],
+    /// Each deck's load as last seen: loading, the track coming, and the
+    /// engine's generation.
+    loads: [(bool, Option<i64>, u64); DECKS],
+    /// The generation of each deck's track once it has been on air (or
+    /// Auto DJ's pick given up): the deck is free for the next one.
+    used: [Option<u64>; DECKS],
+    /// The track Auto DJ picked for each deck.
+    picked: [Option<i64>; DECKS],
     /// Tracks whose drops and breaks were asked for this session.
     asked: HashSet<i64>,
 }
@@ -73,15 +80,44 @@ impl App {
         if !self.automation.armed || deck >= DECKS {
             return;
         }
-        let from = self.automation.own_load;
-        if from.is_none() && self.mode() == Mode::AutoDj {
-            self.stop_auto_mix(deck);
-        } else if from.is_none() {
-            self.cancel_mixing();
+        let mut from = self.automation.own_load;
+        if from.is_none() {
+            // A load by hand on the deck waiting its turn is the next track.
+            let state = self.engine_state();
+            from = self.next_by_hand(deck, &state);
+            if from.is_none() && self.mode() == Mode::AutoDj {
+                self.stop_auto_mix(deck);
+            } else {
+                self.automation.loading_until = None;
+                self.cancel_mixing();
+            }
         }
         // Seen: the watch for loads by hand passes over it.
         let view = &self.decks[deck];
-        self.automation.loads[deck] = (view.is_busy(), view.coming_track());
+        self.automation.loads[deck] = (view.is_busy(), view.coming_track(), generation);
+        self.await_load(deck, generation, from);
+    }
+
+    /// Sets `deck`'s channel as the mode wants a load, then waits for the
+    /// track of the generation after `generation`.
+    fn await_load(&mut self, deck: usize, generation: u64, from: Option<usize>) {
+        let plan = auto::load_plan(self.mode());
+        self.ready_channel(deck);
+        self.automation.pending[deck] = plan.play.then_some(Pending {
+            generation,
+            asked: Instant::now(),
+            automix: plan.automix,
+            from,
+        });
+        log::info!(
+            "automation: {} on deck {}",
+            self.mode().name(),
+            fades_control::deck_letter(deck)
+        );
+    }
+
+    /// Fader down, bass killed and headphone cue, as the mode says.
+    fn ready_channel(&mut self, deck: usize) {
         let plan = auto::load_plan(self.mode());
         if plan.mute {
             self.mix(Action::Volume { channel: deck }, 0.0);
@@ -99,17 +135,6 @@ impl App {
                 self.mix(Action::MonitorCue { channel }, on);
             }
         }
-        self.automation.pending[deck] = plan.play.then_some(Pending {
-            generation,
-            asked: Instant::now(),
-            automix: plan.automix,
-            from,
-        });
-        log::info!(
-            "automation: {} on deck {}",
-            self.mode().name(),
-            fades_control::deck_letter(deck)
-        );
     }
 
     pub(crate) fn update_automation(&mut self, ctx: &eframe::egui::Context, state: &EngineState) {
@@ -123,9 +148,11 @@ impl App {
         for request in self.browser.auto_button.take_requests() {
             self.automation_request(request);
         }
-        self.watch_hand_loads(was_armed);
+        self.watch_hand_loads(was_armed, state);
         self.find_missing_sections();
+        self.note_used(state);
         self.start_loaded(now, state);
+        self.drop_outdated(state);
         self.advance_mixing(dt, state);
         if self.mode() == Mode::AutoDj && self.automation.next_tick.is_none_or(|t| now >= t) {
             self.automation.next_tick = Some(now + Duration::from_secs_f64(auto::TICK_S));
@@ -137,9 +164,10 @@ impl App {
         if busy {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
+        self.feed_mix_marks(state);
         self.browser.auto_button.view = AutoView {
             mode: self.mode(),
-            in_flight: self.mode() == Mode::AutoDj && self.auto_in_flight(now),
+            in_flight: self.mode() == Mode::AutoDj && self.mixing_soon(state),
         };
     }
 
@@ -159,8 +187,7 @@ impl App {
             }
             AutoRequest::CancelTransition => {
                 if self.auto_in_flight(Instant::now()) {
-                    self.automation.loading_until = None;
-                    self.cancel_mixing();
+                    self.call_off_transition();
                 }
             }
         }
@@ -191,7 +218,7 @@ impl App {
         if self.mode() == Mode::AutoDj {
             self.settings.automation.mode = Mode::PlayCue;
             self.apply_auto_mode();
-            crate::toast::info(tr("Auto DJ stopped: a track was loaded by hand."));
+            crate::toast::info(tr("Auto DJ stopped: manual load"));
         }
         log::info!(
             "automation: a load by hand on deck {} stops the automatic mix",
@@ -201,19 +228,30 @@ impl App {
 
     /// Spots the loads the automation did not ask for (a drag, the
     /// library, a controller): they stop the automatic mix while it runs.
-    fn watch_hand_loads(&mut self, armed: bool) {
+    fn watch_hand_loads(&mut self, armed: bool, state: &EngineState) {
         for deck in 0..DECKS {
             let view = &self.decks[deck];
-            let seen = (view.is_busy(), view.coming_track());
+            let seen = (
+                view.is_busy(),
+                view.coming_track(),
+                state.decks[deck].generation,
+            );
             let was = std::mem::replace(&mut self.automation.loads[deck], seen);
-            let started = seen.0 && seen != was;
+            let started = seen.0 && (seen.0, seen.1) != (was.0, was.1);
             if !started || !armed {
                 continue;
             }
             let running = self.mode() == Mode::AutoDj
                 || self.automation.mixing.is_some()
                 || self.automation.pending.iter().any(Option::is_some);
-            if running {
+            if !running {
+                continue;
+            }
+            if let Some(from) = self.next_by_hand(deck, state) {
+                self.automation.loading_until = None;
+                self.cancel_mixing();
+                self.await_load(deck, was.2, Some(from));
+            } else {
                 self.stop_auto_mix(deck);
             }
         }
@@ -276,6 +314,10 @@ impl App {
         let (from, to) = match tick {
             Tick::Wait(why) => return self.auto_why(why),
             Tick::Load { from, to } => (from, to),
+            Tick::Plan { from, to } => {
+                self.ready_channel(to);
+                return self.begin_mixing(to, Some(from), state);
+            }
         };
         let Some(track_id) = self.decks[from].track_id() else {
             return self.auto_why("the playing deck holds no library track".into());
@@ -296,6 +338,7 @@ impl App {
             return self.auto_why("no result to load (the suggestions are empty)".into());
         };
         self.automation.loading_until = Some(now + LOAD_GIVE_UP);
+        self.automation.picked[to] = Some(next);
         log::info!(
             "Auto DJ: {:.0} s remaining, loading track {next} on deck {}",
             state.decks[from].duration_s - state.decks[from].position_s,

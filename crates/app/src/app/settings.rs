@@ -5,6 +5,7 @@ use fades_engine::{
     SLOTS, SyncCommand,
 };
 
+use crate::audio_watch::{Done, Origin, Started};
 use crate::deck_view::{
     DeckView, ZoomKind, big_view_deck, by_row, one_big_view, row_lead, split_all,
 };
@@ -67,13 +68,18 @@ impl App {
         if self.settings.favorites != self.browser.favorites {
             self.settings.favorites.clone_from(&self.browser.favorites);
         }
+        if self.settings.browser_left_width.to_bits() != self.browser.kept_left_width().to_bits() {
+            self.settings.browser_left_width = self.browser.kept_left_width();
+        }
+        if self.settings.browser_sources_hidden != self.browser.kept_sources_hidden() {
+            self.settings.browser_sources_hidden = self.browser.kept_sources_hidden();
+        }
         if self.settings.browser_columns != self.browser.columns {
             self.settings
                 .browser_columns
                 .clone_from(&self.browser.columns);
         }
         self.browser.panes.favorites = self.settings.show_favorites;
-        self.browser.panes.status_bar = self.settings.show_status_bar;
         self.browser.set_hidden_nodes(
             &self
                 .settings
@@ -91,6 +97,9 @@ impl App {
         );
     }
 
+    /// The FX units' state the settings keep, as the User last set it: each
+    /// change (a unit's right-click panel, a mapped control) is saved with
+    /// the settings in the same frame.
     pub(crate) fn sync_fx_settings(&mut self) {
         self.settings.fx_panel_mode = self.fx.modes();
         self.settings.fx_pattern_kits = self.fx.kit_ids();
@@ -158,36 +167,48 @@ impl App {
         }
         if self.prefs.open {
             self.prefs.deck_setup = self.deck_setup();
-            self.show_folder_rows();
         }
         if self.prefs.open
             && let Some(controls) = &mut self.controls
         {
             let info = self.engine.as_ref().ok().map(|e| e.info().clone());
             if let Ok(engine) = &mut self.engine {
-                self.prefs.output_latency = engine.controller().stats().output_latency;
+                let stats = engine.controller().stats();
+                self.prefs.output_latency = stats.output_latency;
+                self.prefs.meters.set_audio_load(Some(stats.load_permille));
+            } else {
+                self.prefs.meters.set_audio_load(None);
             }
-            let changes = self.prefs.window(
+            let args = (
                 ctx,
                 &mut self.settings,
                 info.as_ref(),
                 controls,
                 &mut self.fx.kits,
             );
+            let changes = if cfg!(target_os = "ios") || args.1.compact_hub {
+                let changes = self.prefs.screen(args.0, args.1, args.2, args.3, args.4);
+                if self.back_requested(ctx, false) {
+                    self.prefs.open = false;
+                }
+                changes
+            } else {
+                self.prefs.window(args.0, args.1, args.2, args.3, args.4)
+            };
             restart = changes.restart_audio;
             self.apply_deck_types(changes.deck_types);
             if let Some(i) = changes.load_layout {
                 self.switch_layout(i);
             }
             match changes.global {
-                Some(crate::prefs::Global::ReportProblem) => Self::report_problem(),
                 Some(crate::prefs::Global::ShowLogFile) => Self::show_log_file(),
                 Some(crate::prefs::Global::ResetSettings) => self.ask_reset(),
                 None => {}
             }
             self.apply_kit_edits();
-            self.apply_folder_actions();
         }
+        self.apply_wifi_things();
+        self.apply_fades_sync();
         let s = self.settings.clone();
         if (s.music_use_xml, &s.music_xml) != (before.music_use_xml, &before.music_xml) {
             self.browser.set_music_source(crate::browser::music_source(
@@ -200,11 +221,8 @@ impl App {
         }
         self.mixer
             .set_mixer_fx_slots(s.mixer_fx_slots, &mut self.outbox);
-        self.mixer
-            .set_mixer_fx_fade(s.mixer_fx_fade(), &mut self.outbox);
         for u in 0..FX_UNITS {
             self.fx.set_routing(u, s.fx_routing[u], &mut self.outbox);
-            self.fx.set_mode(u, s.fx_panel_mode[u], &mut self.outbox);
         }
         if s.browser_columns != before.browser_columns {
             self.browser.columns.clone_from(&s.browser_columns);
@@ -228,7 +246,6 @@ impl App {
             self.send_loop_recorder_settings();
         }
         if s.input_routing != before.input_routing
-            || s.recording_source != before.recording_source
             || (s.microphone_gain - before.microphone_gain).abs() > f32::EPSILON
         {
             self.send_inputs();
@@ -242,8 +259,13 @@ impl App {
         if midi_clock_changed(&before, &s) {
             self.apply_midi_clock(false);
         }
-        if s.music_folders != before.music_folders {
-            self.browser.set_folders(s.music_folders.clone());
+        if s.collections != before.collections {
+            self.browser.set_collections(s.collections.clone());
+        }
+        let listed: Vec<&str> = s.fades_sync.devices.iter().map(|d| d.id.as_str()).collect();
+        self.browser.set_sync_devices(&listed);
+        if s.folder_scans != before.folder_scans {
+            self.browser.set_folder_scans(s.folder_scans.clone());
         }
         if s.recording_gain.to_bits() != before.recording_gain.to_bits() {
             self.recorder.set_gain(s.recording_gain);
@@ -285,62 +307,250 @@ impl App {
         self.last_saved.clone().unwrap_or_else(Settings::load)
     }
 
+    /// On the iPad: reads the audio route now and then; a plugged or
+    /// unplugged interface moves the audio to it (the inputs are opened
+    /// with the channel count the route had when the audio started).
+    #[cfg(target_os = "ios")]
+    pub(crate) fn watch_route(&mut self, ctx: &eframe::egui::Context) {
+        ctx.request_repaint_after(crate::route_watch::CHECK);
+        if !self.route_watch.due() {
+            return;
+        }
+        let now = crate::ios_audio::route();
+        if !self.route_watch.changed(&now) {
+            return;
+        }
+        log::info!("audio route changed: {now}");
+        crate::ios_audio::prefer_usb_input();
+        self.change_audio();
+    }
+
+    /// Every frame: takes what the audio device's worker brought back, and
+    /// while the audio is lost asks it, every `AUDIO_CHECK`, whether the
+    /// device is back. Nothing here waits on the device: every call that can
+    /// goes to the worker, and the audio shows as lost until it answers.
     pub(crate) fn watch_audio(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(done) = self.audio_device.worker.poll() {
+            self.audio_answer(done);
+        }
+        self.send_kept_later();
+        self.wake_audio();
+        self.run_waiting_audio();
+        if self.audio_device.worker.busy() {
+            ctx.request_repaint_after(AUDIO_POLL);
+        }
         let waiting = match &self.engine {
             Ok(engine) => engine.lost(),
             Err(_) => self.audio_missing,
         };
+        // Said once per loss; the decks stay as they are meanwhile.
+        if waiting && !self.audio_device.told_lost {
+            crate::toast::warning(crate::i18n::tr(
+                "Audio device lost: the decks stay loaded, paused where they were.",
+            ));
+        }
+        self.audio_device.told_lost = waiting;
         if !waiting {
             return;
         }
         ctx.request_repaint_after(AUDIO_CHECK);
-        if self.audio_checked.elapsed() < AUDIO_CHECK {
+        if !self.audio_device.check_due(AUDIO_CHECK) {
             return;
         }
-        self.audio_checked = std::time::Instant::now();
+        self.audio_device.checked = std::time::Instant::now();
+        let wanted = self.settings.audio_config().device;
+        let list = self.audio_device.list;
+        self.audio_device
+            .worker
+            .submit("listing the audio devices", move || {
+                Done::Present(fades_engine::device_present(wanted.as_deref(), &list()))
+            });
+    }
+
+    /// A few frames after the decks were handed to the new engine: what had
+    /// to wait for the load to settle.
+    fn send_kept_later(&mut self) {
+        let kept = &mut self.audio_device.kept;
+        if kept.later.is_empty() {
+            return;
+        }
+        kept.wait_frames = kept.wait_frames.saturating_sub(1);
+        if kept.wait_frames == 0 {
+            self.outbox.append(&mut kept.later);
+        }
+    }
+
+    pub(crate) fn audio_answer(&mut self, done: Done) {
+        match done {
+            // The device is there: reopen the stream (or start again).
+            Done::Present(true) => self.reopen_audio(Origin::Watch),
+            // After a close (the app sleeps) nothing follows: the wake asks
+            // for the reopen (`wake_audio`).
+            Done::Present(false) | Done::Slept => {}
+            Done::Reopened(result) => self.audio_reopened(result),
+            Done::Started(started) => self.finish_restart(*started),
+        }
+    }
+
+    /// Opens the stream again on the worker; a start that failed starts again.
+    pub(crate) fn reopen_audio(&mut self, origin: Origin) {
         let config = self.settings.audio_config();
-        if !fades_engine::device_present(config.device.as_deref(), &fades_engine::output_devices())
-        {
+        let Ok(engine) = &mut self.engine else {
+            self.restart_audio(origin);
+            return;
+        };
+        if self.audio_device.worker.busy() {
             return;
         }
-        if let Ok(engine) = &mut self.engine {
-            match engine.reopen(&config) {
-                Ok(()) => return,
-                // Most likely still waking up: tried again at the next check,
-                // without unloading the decks.
-                Err(e) if !e.needs_restart() => {
-                    log::warn!("audio device back, cannot reopen it yet: {e}");
-                    return;
+        match engine.begin_reopen(&config) {
+            Ok(None) => {}
+            Ok(Some(job)) => {
+                self.audio_device.origin = origin;
+                let sent = self
+                    .audio_device
+                    .worker
+                    .submit("reopening the audio stream", move || {
+                        Done::Reopened(job.run())
+                    });
+                if !sent {
+                    log::error!("cannot hand the reopen to the audio device's thread");
                 }
-                Err(e) => log::warn!("audio device back, restarting the audio: {e}"),
+            }
+            Err(e) => self.reopen_failed(&e, origin),
+        }
+    }
+
+    fn audio_reopened(&mut self, result: Result<fades_engine::Reopened, fades_engine::Error>) {
+        let origin = self.audio_device.origin;
+        let Ok(engine) = &mut self.engine else {
+            return;
+        };
+        match engine.finish_reopen(result) {
+            Ok(()) => self.audio_device.failures = 0,
+            Err(e) => self.reopen_failed(&e, origin),
+        }
+    }
+
+    fn reopen_failed(&mut self, e: &fades_engine::Error, origin: Origin) {
+        match origin {
+            // Most likely still waking up: tried again at the next check,
+            // without unloading the decks.
+            Origin::Watch if !e.needs_restart() => {
+                log::warn!("audio device back, cannot reopen it yet: {e}");
+                self.audio_device.failures = self.audio_device.failures.saturating_add(1);
+            }
+            Origin::Watch => {
+                log::warn!("audio device back, restarting the audio: {e}");
+                self.restart_audio(origin);
+            }
+            // The engine is only given up (and its decks handed to a new
+            // one) when no reopen can do; a device that is still changing
+            // is looked at again later, with a longer wait each time.
+            Origin::Change if !e.needs_restart() => {
+                log::warn!("cannot move the audio to the new device yet: {e}");
+                self.audio_device.failures = self.audio_device.failures.saturating_add(1);
+            }
+            Origin::Change => {
+                log::warn!("cannot move the audio to the new device: {e}");
+                self.restart_audio(origin);
             }
         }
-        self.restart_audio();
-        // The device is there: a start that failed is tried again too.
-        self.audio_missing |= self.engine.is_err();
+    }
+
+    /// What was asked while a call was out, now that the worker is free.
+    fn run_waiting_audio(&mut self) {
+        if self.audio_device.worker.busy() {
+            return;
+        }
+        if let Some(origin) = self.audio_device.restart_waits.take() {
+            self.restart_audio(origin);
+        } else if std::mem::take(&mut self.audio_device.change_waits) {
+            self.change_audio();
+        }
     }
 
     pub(crate) fn change_audio(&mut self) {
         let config = self.settings.audio_config();
-        if let Ok(engine) = &mut self.engine
+        if let Ok(engine) = &self.engine
             && config
                 .sample_rate
                 .is_none_or(|r| r == engine.info().sample_rate)
         {
-            match engine.reopen(&config) {
-                Ok(()) => return,
-                Err(e) => log::warn!("cannot move the audio to the new device: {e}"),
+            if self.audio_device.worker.busy() {
+                self.audio_device.change_waits = true;
+            } else {
+                self.reopen_audio(Origin::Change);
             }
+            return;
         }
-        self.restart_audio();
+        self.restart_audio(Origin::Change);
     }
 
-    fn restart_audio(&mut self) {
+    /// Starts the audio again on the worker, which also lets go of the old
+    /// engine. The audio is "restarting" (lost) until it answers.
+    pub(crate) fn restart_audio(&mut self, origin: Origin) {
+        if self.audio_device.worker.busy() {
+            self.audio_device.restart_waits = Some(origin);
+            return;
+        }
         self.finish_recording();
         self.live_key.forget();
-        self.engine = Err("restarting".into());
-        (self.engine, self.audio_missing) = start_engine(&self.settings.audio_config());
-        self.decks = std::array::from_fn(DeckView::new);
+        self.timecode.forget();
+        self.keep_deck_states();
+        let old = std::mem::replace(&mut self.engine, Err(RESTARTING.into()));
+        let config = self.settings.audio_config();
+        let start = self.audio_device.start;
+        self.audio_device.origin = origin;
+        let with = config.clone();
+        let sent = self
+            .audio_device
+            .worker
+            .submit("restarting the audio", move || {
+                drop(old);
+                Done::Started(Box::new(start(&with)))
+            });
+        if !sent {
+            log::error!("cannot hand the restart to the audio device's thread");
+            self.finish_restart(start(&config));
+        }
+    }
+
+    /// Remembers what the decks hold on the engine about to be given up, for
+    /// the next one. An engine that is already gone has nothing newer: what
+    /// was kept before stays.
+    fn keep_deck_states(&mut self) {
+        let Ok(engine) = &mut self.engine else {
+            return;
+        };
+        let states = engine.controller().state().decks;
+        if self
+            .decks
+            .iter()
+            .any(|d| d.track_id().is_some() || d.is_busy())
+        {
+            crate::toast::warning(crate::i18n::tr(
+                "Audio device lost: the decks stay loaded, paused where they were.",
+            ));
+            self.audio_device.told_lost = true;
+        }
+        self.audio_device.kept.states = Some(states);
+    }
+
+    /// The rest of a restart, once the new engine (or its failure) is there.
+    fn finish_restart(&mut self, started: Started) {
+        (self.engine, self.audio_missing) = started;
+        // The device is there: a start that failed is tried again too.
+        if self.audio_device.origin == Origin::Watch {
+            self.audio_missing |= self.engine.is_err();
+        }
+        if self.engine.is_err() {
+            // No engine to give the decks to: they stay as they are, with
+            // what they held (`kept`), for the engine that comes.
+            self.audio_device.failures = self.audio_device.failures.saturating_add(1);
+            return;
+        }
+        self.audio_device.failures = 0;
+        let old = std::mem::replace(&mut self.decks, std::array::from_fn(DeckView::new));
         for deck in &mut self.decks {
             deck.set_zoom(self.settings.wave_zoom_s);
         }
@@ -351,7 +561,6 @@ impl App {
         self.watch = std::array::from_fn(|_| None);
         self.bend_base = [None; DECKS];
         self.bend_held = [None; DECKS];
-        self.auto_gain_sent = [None; DECKS];
         self.external_sent = None;
         self.pad_fx = Default::default();
         self.outbox = self.mixer.all_commands();
@@ -361,6 +570,36 @@ impl App {
         self.apply_midi_clock(true);
         self.send_inputs();
         self.send_loop_recorder_settings();
+        self.hand_decks_over(old);
+    }
+
+    /// Loads the tracks the old decks held on the new engine, each paused
+    /// where it was; what cannot be handed over stays unloaded, said in a
+    /// toast.
+    fn hand_decks_over(&mut self, mut old: [DeckView; DECKS]) {
+        let (Some(states), rate) = (self.audio_device.kept.states.take(), self.output_rate())
+        else {
+            return;
+        };
+        let mut lost = 0;
+        for (d, (old, state)) in old.iter_mut().zip(&states).enumerate() {
+            if !old.has_track() && !old.is_busy() {
+                continue;
+            }
+            match old.keep(state) {
+                Some(kept) => {
+                    let later = &mut self.audio_device.kept.later;
+                    self.decks[d].adopt(kept, rate, &mut self.outbox, later);
+                }
+                None => lost += 1,
+            }
+        }
+        self.audio_device.kept.wait_frames = 3;
+        if lost > 0 {
+            crate::toast::warning(crate::i18n::tr(
+                "A deck could not keep its track while the audio restarted.",
+            ));
+        }
     }
 
     pub(crate) fn apply_midi_clock(&mut self, fresh: bool) {
@@ -368,7 +607,7 @@ impl App {
         self.midi_clock.configure(
             (s.midi_clock_send, s.midi_clock_all_ports),
             &s.midi_clock_outputs,
-            s.midi_clock_offset_ms,
+            crate::midi_clock::Offsets::of(s),
             fresh,
             &mut self.outbox,
         );
@@ -376,8 +615,7 @@ impl App {
 
     pub(crate) fn send_mixer_settings(&mut self) {
         self.mixer.four_band = self.settings.eq_model == fades_engine::EqModel::FourBand;
-        let (headroom_db, on_meters) = self.settings.headroom();
-        self.mixer.meter_gain = crate::mixer_view::channel_meter_gain(headroom_db, on_meters);
+        let headroom_db = self.settings.headroom_db();
         let external = self.settings.external_mixer;
         self.mixer.set_lock(external.lock(), &mut self.outbox);
         self.outbox.push(Command::Outputs(external.outputs()));
@@ -485,6 +723,24 @@ impl App {
         }
     }
 
+    /// The keylock engine in force on every deck: the person's choice, else
+    /// the test's pick, else Light. Sent again whenever it changes.
+    pub(crate) fn send_keylock(&mut self) {
+        let tested = self.device_test.tested.as_ref().map(|(_, l)| l);
+        let effective = crate::device_test::apply::effective(&self.settings, tested);
+        let quality = fades_capability::effective_keylock(effective);
+        self.device_test.keylock_sent = quality;
+        let engine = match quality {
+            fades_capability::KeylockQuality::Fine => KeylockEngine::Fine,
+            fades_capability::KeylockQuality::Light => KeylockEngine::Light,
+        };
+        if let Ok(audio) = &mut self.engine {
+            let controller = audio.controller();
+            self.outbox
+                .extend((0..SLOTS).filter_map(|deck| controller.keylock_command(deck, engine)));
+        }
+    }
+
     pub(crate) fn send_deck_settings(&mut self) {
         self.outbox.extend([
             Command::Sync(SyncCommand::SetAutoMaster(self.settings.auto_master)),
@@ -500,16 +756,7 @@ impl App {
         } else {
             KeylockRange::Normal
         };
-        let engine = if self.settings.keylock_fine {
-            KeylockEngine::Fine
-        } else {
-            KeylockEngine::Light
-        };
-        if let Ok(audio) = &mut self.engine {
-            let controller = audio.controller();
-            self.outbox
-                .extend((0..SLOTS).filter_map(|deck| controller.keylock_command(deck, engine)));
-        }
+        self.send_keylock();
         for deck in 0..SLOTS {
             self.outbox
                 .push(Command::Deck(deck, DeckCommand::SetSnap(snap)));
@@ -517,10 +764,6 @@ impl App {
                 .push(Command::Deck(deck, DeckCommand::SetQuantize(quantize)));
             self.outbox
                 .push(Command::Deck(deck, DeckCommand::SetKeylockRange(range)));
-            self.outbox.push(Command::Deck(
-                deck,
-                DeckCommand::SetSlipPause(self.settings.slip_pause),
-            ));
         }
     }
 }
@@ -535,8 +778,6 @@ fn deck_settings_changed(before: &Settings, now: &Settings) -> bool {
     now.snap != before.snap
         || now.quantize != before.quantize
         || now.keylock_scratch_range != before.keylock_scratch_range
-        || now.keylock_fine != before.keylock_fine
-        || now.slip_pause != before.slip_pause
         || now.auto_master != before.auto_master
         || now.on_air_master != before.on_air_master
         || now.sample_decks_master != before.sample_decks_master
@@ -546,6 +787,8 @@ fn deck_settings_changed(before: &Settings, now: &Settings) -> bool {
 fn midi_clock_changed(before: &Settings, now: &Settings) -> bool {
     now.midi_clock_send != before.midi_clock_send
         || now.midi_clock_outputs != before.midi_clock_outputs
+        || now.midi_clock_offset_ms != before.midi_clock_offset_ms
+        || now.midi_clock_offsets != before.midi_clock_offsets
 }
 
 fn mixer_settings_changed(before: &Settings, s: &Settings) -> bool {
@@ -553,18 +796,33 @@ fn mixer_settings_changed(before: &Settings, s: &Settings) -> bool {
         || (s.filter_resonance - before.filter_resonance).abs() > f32::EPSILON
         || s.master_mono != before.master_mono
         || s.monitor_mono != before.monitor_mono
-        || (s.headroom_db - before.headroom_db).abs() > f32::EPSILON
-        || s.headroom_on_meters != before.headroom_on_meters
         || s.external_mixer != before.external_mixer
         || s.eq_model != before.eq_model
         || s.limiter_model != before.limiter_model
 }
 
 const AUDIO_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often the UI looks for the worker's answer while a call is out.
+const AUDIO_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// The engine's "error" while the worker starts the audio again.
+pub(crate) const RESTARTING: &str = "restarting";
 
 pub(crate) fn start_engine(config: &fades_engine::Config) -> (Result<Engine, String>, bool) {
     match Engine::start(config) {
-        Ok(engine) => (Ok(engine), false),
+        Ok(mut engine) => {
+            let (rate, period) = (
+                engine.info().sample_rate,
+                crate::device_test::period_of(engine.info().buffer_frames),
+            );
+            let controller = engine.controller();
+            crate::audio_bench::maybe_start(
+                controller.command_sender(),
+                controller.stats_reader(),
+                rate,
+                period,
+            );
+            (Ok(engine), false)
+        }
         Err(e) => {
             log::error!("audio engine failed to start: {e}");
             (Err(e.to_string()), e.device_missing())

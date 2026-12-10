@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 /// A listing slower than this is logged.
 pub(crate) const SLOW_SCAN: Duration = Duration::from_millis(50);
 
-/// Runs `list`, and logs how long it took when that was slow.
-pub(crate) fn timed<T>(what: &str, list: impl FnOnce() -> T) -> T {
+/// Runs `list`, and logs how long it took when that was slow. The watchdog
+/// can name it if it never ends.
+pub(crate) fn timed<T>(what: &'static str, list: impl FnOnce() -> T) -> T {
+    crate::audio_watch::note(what);
     let started = Instant::now();
     let listed = list();
     let took = started.elapsed();

@@ -25,6 +25,27 @@ impl fades_control::controller::Controller for Plugged {
     }
 }
 
+/// A controller whose channel A is latched to stem knobs.
+struct Latched;
+
+impl fades_control::controller::Controller for Latched {
+    fn name(&self) -> &'static str {
+        "Latched test controller"
+    }
+    fn source(&self) -> &'static str {
+        "test"
+    }
+    fn connected(&self) -> bool {
+        true
+    }
+    fn default_mappings(&self) -> Vec<fades_control::Mapping> {
+        Vec::new()
+    }
+    fn stem_knobs(&self, deck: usize) -> bool {
+        deck == 0
+    }
+}
+
 /// Deck A's channel EQ and stems moved away from neutral.
 fn move_eq_and_stems(h: &mut Harness) {
     let mut out = Vec::new();
@@ -40,9 +61,8 @@ fn move_eq_and_stems(h: &mut Harness) {
     let stems = &mut h.app.decks[0].stem_controls;
     stems[0].volume = 0.2;
     stems[1].mute = true;
-    stems[2].filter_on = true;
     stems[2].filter = 0.8;
-    stems[3].fx_on = false;
+    stems[3].fx_send = 0.6;
     h.app.outbox.clear();
 }
 
@@ -122,4 +142,75 @@ fn with_a_controller_a_load_leaves_the_eq_and_sets_the_stems_back() {
             .any(|c| matches!(c, Command::Mixer(fades_engine::MixerCommand::Eq(..))))
     );
     assert!(default_stems(&h), "the stems go back with a controller too");
+}
+
+/// Deck A's filter turned away from its centre.
+fn move_filter(h: &mut Harness) {
+    let mut out = Vec::new();
+    h.app
+        .mixer
+        .apply(Action::Filter { channel: 0 }, Trigger::Set(0.9), &mut out);
+    h.app.outbox.clear();
+}
+
+fn filter_centred(h: &Harness) -> bool {
+    (h.app.mixer.knobs().filter[0] - 0.5).abs() < 1e-6
+}
+
+#[test]
+fn on_stem_knobs_a_load_sets_the_eq_and_the_filter_back_even_with_a_controller() {
+    let mut h = Harness::new("load-stem-knobs-reset");
+    let id = h.tracks(&["A"])[0];
+    let mut controls = Controls::detached();
+    controls.plug(Box::new(Plugged));
+    h.app.controls = Some(controls);
+    h.app.mixer.show_stem_levels(0, false);
+    move_eq_and_stems(&mut h);
+    move_filter(&mut h);
+    assert!(!neutral_eq(&h) && !filter_centred(&h));
+    h.app.load_from_library(0, id);
+    assert!(neutral_eq(&h), "{:?}", h.app.mixer.knobs());
+    assert!(filter_centred(&h));
+    assert!(default_stems(&h));
+}
+
+#[test]
+fn off_stem_knobs_a_load_leaves_the_filter_alone() {
+    let mut h = Harness::new("load-no-stem-knobs-filter");
+    let id = h.tracks(&["A"])[0];
+    move_filter(&mut h);
+    h.app.load_from_library(0, id);
+    assert!(!filter_centred(&h), "the filter keeps its place");
+    let mut h = Harness::new("load-stem-faders-filter");
+    let id = h.tracks(&["A"])[0];
+    h.app.mixer.show_stem_levels(0, true);
+    move_filter(&mut h);
+    h.app.load_from_library(0, id);
+    assert!(!filter_centred(&h), "faders are not knob mode");
+}
+
+#[test]
+fn a_channel_latched_to_stem_knobs_on_the_controller_resets_on_a_load() {
+    let mut h = Harness::new("load-latched-reset");
+    let id = h.tracks(&["A"])[0];
+    let mut controls = Controls::detached();
+    controls.plug(Box::new(Latched));
+    h.app.controls = Some(controls);
+    move_eq_and_stems(&mut h);
+    move_filter(&mut h);
+    h.app.load_from_library(0, id);
+    assert!(neutral_eq(&h) && filter_centred(&h));
+}
+
+#[test]
+fn an_unlatched_channel_keeps_its_eq_and_filter_with_a_controller() {
+    let mut h = Harness::new("load-unlatched-keeps");
+    let id = h.tracks(&["A"])[0];
+    let mut controls = Controls::detached();
+    controls.plug(Box::new(Plugged));
+    h.app.controls = Some(controls);
+    move_eq_and_stems(&mut h);
+    move_filter(&mut h);
+    h.app.load_from_library(0, id);
+    assert!(!neutral_eq(&h) && !filter_centred(&h));
 }

@@ -1,3 +1,4 @@
+use crate::toolkit::Type;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -141,7 +142,7 @@ impl Preview {
             ui.set_height(HEIGHT);
             let label = if state.playing { "⏸" } else { "▶" };
             if ui
-                .add(egui::Button::new(RichText::new(label).size(14.0)))
+                .add(egui::Button::new(RichText::new(label).size(Type::BODY)))
                 .on_hover_text(tr("Play/pause the preview (headphones)"))
                 .clicked()
             {
@@ -200,7 +201,7 @@ impl Preview {
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     "Loading…",
-                    egui::FontId::proportional(11.0),
+                    egui::FontId::proportional(Type::CAPTION),
                     t.text_dim,
                 );
             }

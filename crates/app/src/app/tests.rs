@@ -7,33 +7,76 @@ use fades_engine::{KeylockEngine, Renderer, SLOTS};
 
 use crate::App;
 
+mod audio_device;
 mod auto_box;
 mod automix;
+mod backup;
 mod big_view_key;
+mod busy_model;
 mod cd_shape;
 mod centre;
+mod clock_gate;
+mod collections;
+mod contrast;
 mod cues;
+mod deck_drag;
+mod direct;
+mod drop_on_deck;
+mod dvs_deck;
+mod dvs_meter;
+mod dvs_popup;
+mod dvs_tempo;
+mod dvs_transport;
+mod external_mixer;
+mod fades_sync;
+mod fluid;
 mod folders;
 mod fx_menu;
 mod fx_mode;
 mod fx_row;
 mod fx_row_key;
+mod fx_setup;
 mod guests;
+mod hub;
+mod idle_sleep;
+mod keep_awake;
 mod layout;
+mod learn_mode;
+mod learn_script;
+mod learn_tags;
+mod library_tabs;
 mod live_input;
 mod live_key;
+mod live_stems_note;
 mod load_resets;
 mod loop_marks;
 mod matching_stats;
 mod mixer_menu;
+mod pad_mode;
+mod phone_steady;
+mod playlist_notes;
 mod popups;
+mod rec_confirm;
+mod remote_lists;
+mod removed_preferences;
+mod row_edges;
 mod s4mk2;
 mod scrub;
+mod start_synced;
+mod status_row;
+mod stem_square;
+mod stem_wash;
+mod stream_decks;
 mod tagging_page;
 mod tempo_fold;
+mod timecode;
 mod title_bar;
 mod track_editor;
+mod tree_rows;
 mod undo;
+mod wake_up;
+mod wifi_send;
+mod wifi_share;
 mod zoom_buttons;
 
 struct Harness {
@@ -112,10 +155,7 @@ impl Harness {
     fn until(&mut self, what: &str, done: impl Fn(&App) -> bool) {
         let start = Instant::now();
         while !done(&self.app) {
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "timed out: {what}"
-            );
+            assert!(start.elapsed() < WAIT, "timed out: {what}");
             self.frame();
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -124,10 +164,7 @@ impl Harness {
     fn until_engine(&mut self, what: &str, done: impl Fn(&fades_engine::EngineState) -> bool) {
         let start = Instant::now();
         while !done(&self.app.engine_state()) {
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "timed out: {what}"
-            );
+            assert!(start.elapsed() < WAIT, "timed out: {what}");
             self.frame();
         }
     }
@@ -142,10 +179,7 @@ impl Harness {
             if view.grid_applied(&state) && view.grid(&state).is_some_and(&done) {
                 return;
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "timed out: {what}"
-            );
+            assert!(start.elapsed() < WAIT, "timed out: {what}");
             self.frame();
         }
     }
@@ -188,9 +222,15 @@ fn wav_from(dir: &Path, name: &str, sound: Option<u32>) -> PathBuf {
 
 const RATE: u32 = 44_100;
 
+/// How long a test waits for what happens on other threads (a load, an
+/// analysis). Generous: the tests run unoptimised, many at once, on shared
+/// CI runners with few cores (one stem load there took over 30 s), and a
+/// test that waits for nothing only fails once this has passed.
+const WAIT: Duration = Duration::from_secs(300);
+
 /// Writes interleaved stereo 16-bit samples at `RATE`.
 fn write_wav(dir: &Path, name: &str, samples: &[i16]) -> PathBuf {
-    use crate::recorder::wav::{Format, header};
+    use crate::recorder::wav::{Pcm as Format, header};
     let path = dir.join(format!("{name}.wav"));
     let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
     let mut wav = header(Format::Pcm16, RATE, u32::try_from(data.len()).unwrap());
@@ -275,13 +315,13 @@ fn a_switched_off_feature_ignores_its_controller_action() {
         .app
         .settings
         .features
-        .with(crate::features::Feature::MixRecorder, false);
-    h.press(Action::RecordStop);
-    assert!(!h.app.recorder.recording(), "the recorder stays off");
+        .with(crate::features::Feature::ExternalSync, false);
+    h.press(Action::ClockSend);
+    assert!(!h.app.midi_clock.send, "the clock stays off");
     h.app.settings.features = crate::features::Features::default();
-    h.press(Action::RecordStop);
-    assert!(h.app.recorder.recording(), "switched on, it records");
-    h.press(Action::RecordStop);
+    h.press(Action::ClockSend);
+    assert!(h.app.midi_clock.send, "switched on, the clock is sent");
+    h.press(Action::ClockSend);
 }
 
 #[test]
@@ -674,7 +714,6 @@ fn a_new_session_starts_as_the_last_one_ended() {
     h.app.execute(Action::Crossfader, Trigger::Set(0.8), &state);
     h.app.outbox.extend([
         Command::Deck(0, DeckCommand::SetTempo(1.05)),
-        Command::Deck(1, DeckCommand::SetSlip(true)),
         Command::Sync(SyncCommand::SetSync(1, true)),
         Command::Sync(SyncCommand::SetClockBpm(128.0)),
     ]);
@@ -683,7 +722,6 @@ fn a_new_session_starts_as_the_last_one_ended() {
     let state = h.app.engine_state();
     let status = h.app.current_status(&state);
     assert!((status.decks[0].tempo - 1.05).abs() < 1e-9);
-    assert!(status.decks[1].slip);
     assert!(status.decks[1].synced);
     assert!((status.clock_bpm - 128.0).abs() < 1e-9);
 
@@ -729,11 +767,21 @@ fn the_keylock_quality_setting_reaches_the_decks() {
         [KeylockEngine::Light; SLOTS],
         "Light by default"
     );
-    h.app.settings.keylock_fine = true;
-    h.app.send_deck_settings();
+    // The Performance page and the Preferences row set the one choice; the
+    // decks follow on the next frames, with no other call.
+    h.app.settings.limits.keylock =
+        fades_capability::Choice::Manual(fades_capability::KeylockQuality::Fine);
     h.frame();
     h.frame();
     assert_eq!(engines(&mut h), [KeylockEngine::Fine; SLOTS]);
+    h.app.settings.limits.keylock = fades_capability::Choice::Auto;
+    h.frame();
+    h.frame();
+    assert_eq!(
+        engines(&mut h),
+        [KeylockEngine::Light; SLOTS],
+        "Auto, never tested: Light"
+    );
 }
 
 #[test]
@@ -876,6 +924,24 @@ fn the_deck_count_and_stem_levels_reach_the_controllers() {
     h.app.settings.deck_count = 4;
     h.frame();
     assert_eq!(h.app.controls.as_ref().unwrap().shown().deck_count, 4);
+}
+
+#[test]
+fn a_strip_switched_to_stem_reaches_the_controllers() {
+    let mut h = Harness::new("stem-switch");
+    h.app.controls = Some(crate::controls::Controls::detached());
+    h.frame();
+    assert_eq!(
+        h.app.controls.as_ref().unwrap().shown().stem_switch,
+        [false; 4]
+    );
+    h.app.mixer.show_stem_levels(1, false);
+    h.frame();
+    assert_eq!(
+        h.app.controls.as_ref().unwrap().shown().stem_switch,
+        [false, true, false, false],
+        "the knobs of channel B set stems"
+    );
 }
 
 #[test]
@@ -1232,7 +1298,7 @@ fn cell_modes_and_an_engaged_filter_reach_the_sample_deck() {
     );
     h.app.flush();
     let c = h.app.decks[1].stem_controls[2];
-    assert!(c.filter_on && (c.filter - 0.9).abs() < 1e-6);
+    assert!(c.filter_active() && (c.filter - 0.9).abs() < 1e-6);
 }
 
 #[test]
@@ -1301,15 +1367,26 @@ fn mapped_sample_actions_reach_the_deck() {
     });
 }
 
+/// Picks `routing` in live deck `deck`'s panel (what its input list
+/// does on a click) and applies it as the frame does after the decks.
+fn pick_live_input(h: &mut Harness, deck: usize, routing: Option<(u16, u16)>) {
+    h.app.feed_live_views();
+    h.app.outbox.clear();
+    h.app.decks[deck]
+        .live_view
+        .as_mut()
+        .expect("the live deck's panel")
+        .pick(routing);
+    h.app.apply_picked_input();
+}
+
 #[test]
-fn an_input_picked_in_a_live_strip_feeds_that_channel() {
+fn an_input_picked_in_a_live_deck_s_panel_feeds_that_deck() {
     use fades_engine::Command;
-    let mut h = Harness::new("live strip");
+    let mut h = Harness::new("live panel input");
     let state = h.app.engine_state();
     h.app.set_live(3, true, &state);
-    h.app.outbox.clear();
-    h.app.mixer.picked_input = Some((3, Some((2, 3))));
-    h.app.apply_picked_input();
+    pick_live_input(&mut h, 3, Some((2, 3)));
     assert_eq!(h.app.settings.input_routing.decks[3], Some((2, 3)));
     assert!(
         h.app
@@ -1317,7 +1394,29 @@ fn an_input_picked_in_a_live_strip_feeds_that_channel() {
             .iter()
             .any(|c| matches!(c, Command::LiveInput(3, Some((2, 3)))))
     );
-    assert_eq!(h.app.mixer.picked_input, None, "applied once");
+    h.app.outbox.clear();
+    h.app.apply_picked_input();
+    assert!(h.app.outbox.is_empty(), "applied once");
+}
+
+#[test]
+fn a_single_input_picked_in_a_live_deck_s_panel_plays_on_both_sides_and_is_kept() {
+    use fades_engine::Command;
+    let mut h = Harness::new("live panel mono");
+    let state = h.app.engine_state();
+    h.app.set_live(0, true, &state);
+    pick_live_input(&mut h, 0, Some((2, 2)));
+    assert_eq!(h.app.settings.input_routing.decks[0], Some((2, 2)));
+    assert!(
+        h.app
+            .outbox
+            .iter()
+            .any(|c| matches!(c, Command::LiveInput(0, Some((2, 2)))))
+    );
+    h.app.feed_live_views();
+    let view = h.app.decks[0].live_view.as_ref().expect("the panel");
+    assert_eq!(view.input.routing, Some((2, 2)), "the panel shows it");
+    assert!(view.input.peaks.is_empty(), "offline: no inputs");
 }
 
 #[test]
@@ -1341,27 +1440,6 @@ fn live_input_needs_a_stopped_deck_and_sends_its_channels() {
     );
     h.app.toggle_live_input(1, &state);
     assert!(!h.app.decks[1].live);
-}
-
-#[test]
-fn the_mix_recorder_source_reaches_the_engine_with_its_input_channels() {
-    use crate::prefs::RecordingSource;
-    use fades_engine::{Command, RecordSource};
-    let mut h = Harness::new("record_source");
-    h.app.settings.input_routing.decks[2] = Some((4, 5));
-    let sent = |h: &mut Harness| {
-        h.app.outbox.clear();
-        h.app.send_inputs();
-        h.app.outbox.iter().find_map(|c| match c {
-            Command::RecordSource(s) => Some(*s),
-            _ => None,
-        })
-    };
-    assert_eq!(sent(&mut h), Some(RecordSource::Master));
-    h.app.settings.recording_source = RecordingSource::Deck(2);
-    assert_eq!(sent(&mut h), Some(RecordSource::Input(Some((4, 5)))));
-    h.app.settings.recording_source = RecordingSource::Send;
-    assert_eq!(sent(&mut h), Some(RecordSource::Input(None)), "unassigned");
 }
 
 #[test]
@@ -1403,15 +1481,12 @@ fn a_saved_layout_comes_back_with_decks_and_fx() {
         show_fx: false,
         ..ScreenLayout::default()
     };
-    club.fx_modes[1] = FxMode::Single;
-    club.fx_routing[0] = FxRouting::Send;
+    club.fx_routing.as_mut().unwrap()[0] = FxRouting::Send;
     let mut setup = DeckSetup {
-        effects: h.app.fx.effects(),
+        effects: Some(h.app.fx.effects()),
         ..DeckSetup::default()
     };
-    setup.deck_types[2] = DeckType::Sample;
-    setup.deck_types[3] = DeckType::LiveInput;
-    setup.effects[1][0] = EffectKind::Reverb;
+    setup.effects.as_mut().unwrap()[1][0] = EffectKind::Reverb;
     add(
         &mut h.app.settings.layouts,
         "Club",
@@ -1420,18 +1495,98 @@ fn a_saved_layout_comes_back_with_decks_and_fx() {
     )
     .unwrap();
     assert_eq!(h.app.active_layout(), None);
+    let state = h.app.engine_state();
+    h.app.set_deck_type(2, DeckType::Sample, &state);
+    h.app.set_deck_type(3, DeckType::LiveInput, &state);
     h.app.apply_layout(0);
     h.frame();
     h.frame();
     assert!(h.app.decks.iter().all(|d| d.size() == DeckSize::Micro));
-    assert!(h.app.decks[2].sample_deck.is_some());
-    assert!(h.app.decks[3].live);
-    assert_eq!(h.app.fx.modes()[1], FxMode::Single);
+    assert!(
+        h.app.decks[2].sample_deck.is_some() && h.app.decks[3].live,
+        "a layout leaves the decks' types"
+    );
+    assert_eq!(
+        h.app.fx.modes()[1],
+        FxMode::Group,
+        "a layout leaves the modes"
+    );
     assert_eq!(h.app.fx.effects()[1][0], EffectKind::Reverb);
     assert_eq!(h.app.settings.fx_routing[0], FxRouting::Send);
     assert_eq!(ScreenLayout::of(&h.app.settings), club);
     assert_eq!(h.app.deck_setup(), setup);
     assert_eq!(h.app.active_layout(), Some(0));
+}
+
+#[test]
+fn the_rebuilt_effects_are_chosen_and_kept_with_the_session_and_in_layouts() {
+    use crate::layouts::DeckSetup;
+    use fades_engine::{Command, EffectKind, FxCommand};
+    const FRESH: [EffectKind; 4] = [
+        EffectKind::Delay,
+        EffectKind::Chorus,
+        EffectKind::Reverb,
+        EffectKind::SmoothGater,
+    ];
+    let mut h = Harness::new("fresh-fx");
+    h.frame();
+    for kind in FRESH {
+        assert!(
+            h.app.settings.fx_selection.contains(&kind),
+            "{kind:?} offered"
+        );
+    }
+    h.app.settings.fx_selection = FRESH.to_vec();
+    h.app.fx.selection = FRESH.to_vec();
+    let state = h.app.engine_state();
+    h.app.outbox.clear();
+    // A mapped selector steps from no effect to the one `steps` along.
+    for (unit, slot, steps) in [(2, 0, 1.0), (2, 1, 2.0), (2, 2, 3.0), (3, 0, 4.0)] {
+        h.app.execute(
+            Action::FxSelect { unit, slot },
+            Trigger::Delta(steps),
+            &state,
+        );
+    }
+    let sent: Vec<(usize, usize, EffectKind)> = h
+        .app
+        .outbox
+        .iter()
+        .filter_map(|c| match c {
+            Command::Fx(FxCommand::SetEffect {
+                unit,
+                slot,
+                effects,
+            }) => Some((*unit, *slot, effects[0].kind())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (2, 0, FRESH[0]),
+            (2, 1, FRESH[1]),
+            (2, 2, FRESH[2]),
+            (3, 0, FRESH[3])
+        ]
+    );
+    let effects = h.app.fx.effects();
+    assert_eq!(effects[2], [FRESH[0], FRESH[1], FRESH[2]]);
+    assert_eq!(effects[3][0], FRESH[3]);
+    // The session, written and read back.
+    let status = h.app.current_status(&state);
+    let text = serde_json::to_string(&status).unwrap();
+    let mut next = Harness::new("fresh-fx-next");
+    next.app.settings.status = serde_json::from_str(&text).unwrap();
+    next.app.restore_status();
+    assert_eq!(next.app.fx.effects(), effects);
+    // A layout, written and read back.
+    let setup = DeckSetup {
+        effects: Some(effects),
+        ..DeckSetup::default()
+    };
+    let text = serde_json::to_string(&setup).unwrap();
+    assert_eq!(serde_json::from_str::<DeckSetup>(&text).unwrap(), setup);
 }
 
 #[test]
@@ -1924,37 +2079,6 @@ fn an_unanalysed_track_frees_the_deck_when_analysis_on_load_is_off() {
     assert_eq!(h.app.engine_state().decks[0].grid, None);
 }
 
-#[test]
-fn the_mixer_fx_fade_setting_reaches_the_engine() {
-    use fades_engine::{Command, FxCommand};
-    let mut h = Harness::new("mixerfxfade");
-    let fades = |app: &App| -> Vec<f32> {
-        app.outbox
-            .iter()
-            .filter_map(|c| match c {
-                Command::Fx(FxCommand::MixerFxFade(s)) => Some(*s),
-                _ => None,
-            })
-            .collect()
-    };
-    h.app.outbox.clear();
-    h.app.settings.mixer_fx_fade = true;
-    h.app.settings.mixer_fx_fade_s = 2.0;
-    let ctx = h.ctx.clone();
-    let prefs = |app: &mut App| {
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.preferences(ui.ctx()));
-        output.textures_delta.clear();
-    };
-    prefs(&mut h.app);
-    assert_eq!(fades(&h.app), vec![2.0]);
-    h.app.outbox.clear();
-    prefs(&mut h.app);
-    assert!(fades(&h.app).is_empty(), "sent once");
-    h.app.settings.mixer_fx_fade = false;
-    prefs(&mut h.app);
-    assert_eq!(fades(&h.app), vec![0.0], "off: cut");
-}
-
 /// A track with its analysis done at this tempo, so loading it does not analyse.
 fn tempo_track(h: &mut Harness, name: &str, bpm: f64) -> i64 {
     let file = click_wav(&h.dir, name, 120, 2);
@@ -2096,7 +2220,7 @@ fn the_stem_lanes_fill_in_as_the_stems_are_separated() {
     let mut seen: Vec<Vec<(egui::Rect, f32)>> = Vec::new();
     for b in 0..growing.blocks() {
         let samples = 2 * growing.block_frames(b).len();
-        let block = StemBlock(std::array::from_fn::<_, STEMS, _>(|_| {
+        let block = StemBlock::new(std::array::from_fn::<_, STEMS, _>(|_| {
             vec![0.25; samples].into_boxed_slice()
         }));
         assert!(growing.publish(b, Arc::new(block)));
@@ -2194,6 +2318,73 @@ fn a_lookup_keeps_its_answer_and_fills_only_empty_fields() {
         h.app.browser.fill_plan(None).is_empty(),
         "nothing left to fill"
     );
+}
+
+/// An add-on whose catalogue has no keys yet: it says what it needs.
+struct Unkeyed;
+
+impl crate::addon::TrackCatalogue for Unkeyed {
+    fn name(&self) -> String {
+        "Elsewhere".into()
+    }
+    fn ready(&self) -> bool {
+        false
+    }
+    fn not_ready_note(&self) -> Option<String> {
+        Some("Elsewhere needs its key.".into())
+    }
+    fn per_run(&self) -> usize {
+        1
+    }
+    fn session(&self, _: crate::addon::RunContext) -> Box<dyn crate::addon::CatalogueSession> {
+        unreachable!("never ready")
+    }
+}
+
+struct BringsUnkeyed;
+
+impl crate::addon::Addon for BringsUnkeyed {
+    fn name(&self) -> String {
+        "brings-unkeyed".into()
+    }
+    fn track_catalogue(&self) -> Option<std::sync::Arc<dyn crate::addon::TrackCatalogue>> {
+        Some(std::sync::Arc::new(Unkeyed))
+    }
+}
+
+#[test]
+fn a_lookup_says_what_an_add_ons_catalogue_still_needs_and_runs_without_it() {
+    let (mut h, [a, _]) = retag_harness("retag-unkeyed", std::sync::Arc::new(OneRelease));
+    crate::addon::register(vec![Box::new(BringsUnkeyed)]);
+    h.app.browser.look_up(&[a]);
+    h.until("the lookup ends", |app| !app.browser.retag_running());
+    crate::addon::unregister_all();
+    assert!(
+        h.app
+            .browser
+            .activity
+            .entries()
+            .any(|e| e.text == "Elsewhere needs its key."),
+        "the note is said"
+    );
+    assert_eq!(h.app.browser.retag_report(), Some("Found on Discogs"));
+}
+
+#[test]
+fn without_an_add_on_a_lookup_names_no_catalogue() {
+    let (mut h, [a, _]) = retag_harness("retag-alone", std::sync::Arc::new(OneRelease));
+    crate::addon::unregister_all();
+    h.app.browser.look_up(&[a]);
+    h.until("the lookup ends", |app| !app.browser.retag_running());
+    assert!(
+        !h.app
+            .browser
+            .activity
+            .entries()
+            .any(|e| e.text.contains("needs")),
+        "nothing to say"
+    );
+    assert_eq!(h.app.browser.retag_report(), Some("Found on Discogs"));
 }
 
 /// Two tracks with an artist and a title, looked up through `transport`.
@@ -2428,45 +2619,6 @@ fn auto_dj_loads_the_next_track_on_a_free_deck() {
 }
 
 #[test]
-fn grid_fixes_move_the_stored_grid_and_leave_the_queue() {
-    let mut h = Harness::new("grid-fix");
-    let id = h.tracks(&["A"])[0];
-    let lib = h.app.browser.library().unwrap();
-    lib.save_analysis(
-        id,
-        &fades_library::AnalysisUpdate {
-            bpm: Some(120.0),
-            grid_anchor_s: Some(1.0),
-            ..fades_library::AnalysisUpdate::default()
-        },
-    )
-    .unwrap();
-    let fix = crate::grid_fix::GridFix {
-        track: id,
-        deck: "B".into(),
-        phase: 0.25,
-        bpm: 120.0,
-        title: "A".into(),
-        artist: String::new(),
-        captured_at: String::new(),
-        at_s: None,
-    };
-    let gone = crate::grid_fix::GridFix {
-        track: 999_999,
-        ..fix.clone()
-    };
-    h.app.apply_grid_fixes(&[fix, gone]);
-    let anchor = h
-        .app
-        .browser
-        .library_track(id)
-        .unwrap()
-        .grid_anchor_s
-        .unwrap();
-    assert!((anchor - 1.125).abs() < 1e-9);
-}
-
-#[test]
 fn the_first_grid_edit_stores_the_map_and_takes_the_marker_cues_in() {
     use fades_library::CuePoint;
     let mut h = Harness::new("tempo-map");
@@ -2589,21 +2741,6 @@ fn the_date_lists_of_earlier_versions_go_at_start_and_none_are_made() {
     );
 }
 
-#[test]
-fn the_collection_hotcue_run_skips_tracks_without_a_grid() {
-    let mut h = Harness::new("hotcue-run");
-    h.tracks(&["A", "B"]);
-    h.frame();
-    h.app.browser.plan_hotcue_run(false);
-    let run = &h.app.browser.tools.hotcues;
-    assert_eq!(run.confirm.as_ref().map(Vec::len), Some(0));
-    assert_eq!(
-        run.skipped.values().sum::<usize>(),
-        2,
-        "no BPM or grid on silent tracks"
-    );
-}
-
 /// Ten automatic cues (more than the hotcue slots) on a 120 BPM grid,
 /// stored for `id` as found on that grid.
 fn store_automatic_cues(h: &mut Harness, id: i64) -> Vec<f64> {
@@ -2655,7 +2792,6 @@ fn automatic_cues_show_on_the_deck_and_one_becomes_a_hotcue() {
     h.until("the deck has the automatic cues", |app| {
         app.decks[0].automatic.cues.len() == 10
     });
-    assert!(h.app.decks[0].automatic.show, "shown by default");
     assert!(
         h.app
             .browser
@@ -2689,36 +2825,6 @@ fn automatic_cues_show_on_the_deck_and_one_becomes_a_hotcue() {
     });
     let kept = h.app.browser.automatic_cues(id);
     assert_eq!(kept.len(), 10, "the automatic cues stay as they are");
-    h.app.settings.show_automatic_cues = false;
-    h.frame();
-    assert!(!h.app.decks[0].automatic.show);
-}
-
-#[test]
-fn the_collection_hotcue_run_takes_the_stored_automatic_cues() {
-    let mut h = Harness::new("hotcue-run-stored");
-    let id = h.tracks(&["A"])[0];
-    // The file lasts a second: only the stored cues can give hotcues.
-    let starts = store_automatic_cues(&mut h, id);
-    h.frame();
-    h.app.browser.plan_hotcue_run(false);
-    assert_eq!(
-        h.app.browser.tools.hotcues.confirm.as_ref().map(Vec::len),
-        Some(1)
-    );
-    h.app.browser.start_hotcue_run();
-    h.until("the run is done", |app| !app.browser.hotcues_busy());
-    let hotcues: Vec<f64> = h
-        .app
-        .browser
-        .library_cues(id)
-        .iter()
-        .filter(|c| c.hotcue.is_some())
-        .map(|c| c.start_s)
-        .collect();
-    assert_eq!(hotcues.len(), fades_engine::HOTCUES);
-    assert!(hotcues.iter().all(|s| starts.contains(s)));
-    assert_eq!(h.app.browser.tools.hotcues.written, 1);
 }
 
 /// A 480 BPM grid (a beat is an eighth of a second), a break, a drop and a
@@ -3072,10 +3178,7 @@ fn a_track_without_measures_is_measured_when_a_deck_loads_it() {
         if measured {
             break;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "timed out: its measures are stored"
-        );
+        assert!(start.elapsed() < WAIT, "timed out: its measures are stored");
         h.frame();
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -3100,6 +3203,23 @@ fn every_frame_is_watched_and_reads_the_dropout_counters() {
     h.app.watchdog_begin();
     h.app.watchdog_end(&ctx, true);
     assert!(h.app.watchdog.gap.waiting(), "a frame asking for the next");
+}
+
+#[test]
+fn the_diagnose_switch_reaches_the_recorder_and_the_offline_app_records_nothing() {
+    let mut h = Harness::new("diagnose");
+    h.frame();
+    assert!(!h.app.spikes.is_on(), "off by default");
+    h.app.settings.diagnose = true;
+    h.frame();
+    assert!(h.app.spikes.is_on(), "the switch reaches the recorder");
+    assert!(
+        !fades_engine::callback_ring::enabled(),
+        "the tests' app turns no recording on"
+    );
+    h.app.settings.diagnose = false;
+    h.frame();
+    assert!(!h.app.spikes.is_on());
 }
 
 #[test]
@@ -3165,7 +3285,7 @@ fn tab_goes_to_the_next_layout() {
     use crate::layouts::{DeckSetup, ScreenLayout, add};
     let mut h = Harness::new("layout-next");
     let setup = DeckSetup {
-        effects: h.app.fx.effects(),
+        effects: Some(h.app.fx.effects()),
         ..DeckSetup::default()
     };
     let mut two = ScreenLayout::of(&h.app.settings);
@@ -3193,7 +3313,7 @@ fn the_tab_key_goes_to_the_next_layout_every_time() {
     use crate::layouts::{DeckSetup, ScreenLayout, add};
     let mut h = Harness::new("tab-key-layout");
     let setup = DeckSetup {
-        effects: h.app.fx.effects(),
+        effects: Some(h.app.fx.effects()),
         ..DeckSetup::default()
     };
     let mut two = ScreenLayout::of(&h.app.settings);
@@ -3226,7 +3346,7 @@ fn tab_cycles_the_saved_layouts_and_the_picker_names_each() {
     use crate::layouts::{DeckSetup, ScreenLayout, add};
     let mut h = Harness::new("tab-layout-names");
     let setup = DeckSetup {
-        effects: h.app.fx.effects(),
+        effects: Some(h.app.fx.effects()),
         ..DeckSetup::default()
     };
     let mut two = ScreenLayout::of(&h.app.settings);
@@ -3256,7 +3376,7 @@ fn two_and_four_layouts(name: &str, auto_save: bool) -> Harness {
     use crate::layouts::{DeckSetup, ScreenLayout, add};
     let mut h = Harness::new(name);
     let setup = DeckSetup {
-        effects: h.app.fx.effects(),
+        effects: Some(h.app.fx.effects()),
         ..DeckSetup::default()
     };
     let mut two = ScreenLayout::of(&h.app.settings);
@@ -3270,6 +3390,28 @@ fn two_and_four_layouts(name: &str, auto_save: bool) -> Harness {
     h.app.settings.auto_save_layouts = auto_save;
     h.frame();
     h
+}
+
+#[test]
+fn a_layout_takes_a_change_as_soon_as_it_is_made_when_ticked() {
+    use crate::deck_view::DeckSize;
+    for auto_save in [true, false] {
+        let mut h = two_and_four_layouts("layout-auto-save-now", auto_save);
+        h.app.switch_layout(0);
+        h.frame();
+        h.app.settings.deck_sizes = [DeckSize::Micro; fades_engine::DECKS];
+        h.app.restore_deck_layouts();
+        h.frame();
+        let saved = h.app.settings.layouts[0].layout.deck_sizes;
+        assert_eq!(
+            saved == [DeckSize::Micro; fades_engine::DECKS],
+            auto_save,
+            "ticked: {auto_save}"
+        );
+        if auto_save {
+            assert_eq!(h.app.layout_name_shown(), "2", "still the same layout");
+        }
+    }
 }
 
 #[test]

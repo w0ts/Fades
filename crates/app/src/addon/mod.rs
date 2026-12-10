@@ -3,8 +3,10 @@
 //! The app names no add-on and no add-on feature. An edition of the app that carries one
 //! hands it to [`crate::run`], which registers it before the window opens; the app then asks
 //! the registry here where it shows or uses such things: an entry per page in the library's
-//! left pane, the page drawn in the right pane in place of the track list, rows at the
-//! bottom of Preferences ▸ Tagging, a call every frame, at start and at quit. Without an add-on every list is empty and the app works on its own.
+//! left pane, the page drawn in the right pane in place of the track list, a Preferences
+//! page of its own and rows under its page's Updates, a second source for the Tagging page's lookups
+//! ([`TrackCatalogue`]), a call every frame, at start and at quit. Without an add-on every
+//! list is empty and the app works on its own.
 //!
 //! An add-on gets the app through [`Host`] (the library, the selection, the tracks on the
 //! decks) and keeps what it needs from [`Services`] (the encrypted keys, the network, the
@@ -12,6 +14,7 @@
 
 mod host;
 
+use crate::toolkit::Space;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +25,10 @@ pub use egui_extras;
 pub use fades_engine as engine;
 pub use fades_library as library;
 pub use fades_library::outside::guest::{GuestMarks, GuestRead, GuestReader};
+/// A second source for the lookups, asked about what the release database could not settle.
+pub use fades_library::retag::catalogue::{
+    CatalogueError, CatalogueSession, RunContext, TrackCatalogue, TrackDetails,
+};
 pub use fades_library::retag::client::{Request, Response, Transport};
 
 /// Where an edition's updates come from, and how GitHub answers a token.
@@ -46,6 +53,9 @@ pub mod widgets {
         key as popup_key, show as ask,
     };
     pub use crate::select::{Select, select};
+    /// The one text style: ink colours that read on every ground
+    /// (`docs/design.md`, Text).
+    pub use crate::toolkit::ink::{self, Ink};
     /// The one popup: frame, close box, footer, Enter and Esc
     /// (`docs/design.md`, Popups).
     pub use crate::toolkit::popup::{
@@ -69,9 +79,10 @@ pub mod widgets {
     /// Windows closed by the app's own close button.
     pub use crate::theme::WindowExt;
     pub use crate::theme::accent_hover;
+    pub use crate::toolkit::text::{heading, section_title};
     pub use crate::widgets::{
-        Sorted, check, column_head, heading, hud_label, icon_toggle, rail_slider, section_title,
-        toggle, tree_item_lit, tree_pane,
+        Sorted, check, column_head, hud_label, icon_toggle, rail_slider, toggle, tree_item_lit,
+        tree_pane,
     };
 
     /// Rows of Preferences that its search finds, for an add-on's settings.
@@ -85,6 +96,12 @@ pub trait Addon {
     /// Its name, as the user sees it.
     fn name(&self) -> String;
 
+    /// The title of its Preferences page: its name unless it has a shorter one.
+    /// (`name` stays the key saved pages are found by.)
+    fn settings_title(&self) -> String {
+        self.name()
+    }
+
     /// Its pages, in the order their entries show in the library's left pane. Asked every
     /// frame: an add-on that hides itself returns none.
     fn pages(&self) -> Vec<Page> {
@@ -96,9 +113,15 @@ pub trait Addon {
         let _ = (id, ui, host);
     }
 
-    /// Its rows at the bottom of Preferences ▸ Tagging: its own settings, and whether it
+    /// Its own page of Preferences, named after the add-on: its settings, and whether it
     /// shows at all.
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        let _ = ui;
+    }
+
+    /// Its rows under Preferences ▸ its page ▸ Updates: how its edition gets its new
+    /// versions.
+    fn updates_ui(&mut self, ui: &mut egui::Ui) {
         let _ = ui;
     }
 
@@ -128,6 +151,13 @@ pub trait Addon {
     /// readers. They run on threads of their own.
     fn guest_readers(&self) -> Vec<Arc<dyn GuestReader>> {
         Vec::new()
+    }
+
+    /// Its catalogue for the Tagging page's lookups: asked about the tracks the release
+    /// database could not settle. Asked whenever the page needs it: an add-on that hides
+    /// itself returns none.
+    fn track_catalogue(&self) -> Option<Arc<dyn TrackCatalogue>> {
+        None
     }
 }
 
@@ -178,13 +208,11 @@ pub trait Host {
     fn check_for_updates(&mut self);
 }
 
-/// The app's encrypted keys (Preferences ▸ Tagging keeps the same ones).
+/// The app's encrypted keys (Preferences ▸ Library ▸ Tagging keeps the same ones).
 pub trait Secrets: Send + Sync {
     /// The secret called `name`; empty when there is none.
     fn get(&self, name: &str) -> String;
     fn set(&self, name: &str, value: &str) -> Result<(), String>;
-    /// The streaming catalogue's developer app: (client id, secret), when both are set.
-    fn spotify_key(&self) -> Option<(String, String)>;
 }
 
 /// What the app hands an add-on once, at start.
@@ -197,7 +225,7 @@ pub struct Services {
     pub user_agent: String,
     /// The folder beside the settings, where the app keeps its own files.
     pub data_dir: PathBuf,
-    /// The music folders set in Preferences.
+    /// The music folders of the collection in use at start.
     pub music_folders: Vec<PathBuf>,
 }
 
@@ -262,6 +290,17 @@ pub(crate) fn updates() -> Updates {
     updates
 }
 
+/// The first add-on's catalogue for the lookups; `None` without one.
+pub(crate) fn track_catalogue() -> Option<Arc<dyn TrackCatalogue>> {
+    let mut found = None;
+    each(|r| {
+        if found.is_none() {
+            found = r.addon.track_catalogue();
+        }
+    });
+    found
+}
+
 /// Every add-on's guest readers, in order.
 pub(crate) fn guest_readers() -> Vec<Arc<dyn GuestReader>> {
     let mut all = Vec::new();
@@ -269,11 +308,38 @@ pub(crate) fn guest_readers() -> Vec<Arc<dyn GuestReader>> {
     all
 }
 
-/// The add-ons' rows at the bottom of Preferences ▸ Tagging.
+/// Whether an add-on is plugged in: the public build has none.
+pub(crate) fn present() -> bool {
+    ADDONS.with_borrow(|all| !all.is_empty())
+}
+
+/// The title of the add-ons' Preferences page: the add-on's name, or a
+/// generic one for several; `None` without an add-on.
+pub(crate) fn settings_title() -> Option<String> {
+    let mut names = Vec::new();
+    each(|r| names.push(r.addon.settings_title()));
+    match names.len() {
+        0 => None,
+        1 => names.pop(),
+        _ => Some(crate::i18n::tr("Add-ons").to_owned()),
+    }
+}
+
+/// The add-ons' own Preferences page, one under the other.
 pub(crate) fn settings_rows(ui: &mut egui::Ui) {
+    let mut first = true;
     each(|r| {
-        ui.add_space(12.0);
+        if !std::mem::take(&mut first) {
+            ui.add_space(Space::XL);
+        }
         ui.push_id(r.addon.name(), |ui| r.addon.settings_ui(ui));
+    });
+}
+
+/// The add-ons' rows under Preferences ▸ its page ▸ Updates.
+pub(crate) fn update_rows(ui: &mut egui::Ui) {
+    each(|r| {
+        ui.push_id(r.addon.name(), |ui| r.addon.updates_ui(ui));
     });
 }
 
@@ -336,6 +402,84 @@ mod tests {
         fn start(&mut self, _services: Services, _host: &mut dyn Host) {
             self.started.set(self.started.get() + 1);
         }
+    }
+
+    struct Elsewhere;
+
+    impl TrackCatalogue for Elsewhere {
+        fn name(&self) -> String {
+            "Elsewhere".into()
+        }
+        fn ready(&self) -> bool {
+            false
+        }
+        fn per_run(&self) -> usize {
+            1
+        }
+        fn session(&self, _: RunContext) -> Box<dyn CatalogueSession> {
+            unreachable!("never ready")
+        }
+    }
+
+    struct Brings;
+
+    impl Addon for Brings {
+        fn name(&self) -> String {
+            "brings".into()
+        }
+
+        fn track_catalogue(&self) -> Option<Arc<dyn TrackCatalogue>> {
+            Some(Arc::new(Elsewhere))
+        }
+    }
+
+    #[test]
+    fn the_app_alone_brings_no_catalogue_and_an_addon_may() {
+        unregister_all();
+        assert!(track_catalogue().is_none(), "the public build has none");
+        register(vec![Box::new(Probe::default()), Box::new(Brings)]);
+        let found = track_catalogue().map(|c| c.name());
+        unregister_all();
+        assert_eq!(found.as_deref(), Some("Elsewhere"));
+    }
+
+    /// The public app names no outside catalogue: the one it once carried lives in an
+    /// add-on now. Only the readers of what earlier versions stored may spell its name.
+    #[test]
+    fn the_public_sources_name_no_outside_catalogue() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let word = ["spot", "ify"].concat();
+        let readers = [
+            "library/src/retag/store.rs",
+            "library/src/retag/store_tests.rs",
+            "library/src/retag/sources.rs",
+            "library/src/retag/sources_tests.rs",
+            "library/src/retag/catalogue.rs",
+            "app/src/retag/settings.rs",
+        ];
+        let mut found = Vec::new();
+        let mut folders = vec![crates.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let name = path
+                    .strip_prefix(&crates)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                if text.to_lowercase().contains(&word) && !readers.contains(&name.as_str()) {
+                    found.push(name);
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

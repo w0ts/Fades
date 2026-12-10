@@ -18,10 +18,6 @@ impl Secrets for Keys {
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
         Keys::set(self, name, value)
     }
-
-    fn spotify_key(&self) -> Option<(String, String)> {
-        Keys::spotify_key(self)
-    }
 }
 
 impl Host for App {
@@ -85,7 +81,7 @@ impl App {
             data_dir: settings
                 .parent()
                 .map_or_else(crate::dirs::data, Path::to_path_buf),
-            music_folders: self.settings.music_folders.clone(),
+            music_folders: self.settings.collections.folders(),
         }
     }
 

@@ -21,10 +21,21 @@ const TAP_SECONDS: f64 = 2.0;
 const READ_EVERY: Duration = Duration::from_millis(100);
 
 /// Starts and stops the worker; holds the last reading.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Follower {
     reading: Arc<AtomicU8>,
     running: Option<Running>,
+}
+
+impl Default for Follower {
+    /// Nothing is read yet: byte 0 would decode as C major, which the
+    /// readout showed at start and in silence.
+    fn default() -> Self {
+        Self {
+            reading: Arc::new(AtomicU8::new(Reading::default().encode())),
+            running: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -208,6 +219,13 @@ mod tests {
         );
         assert!(tooltip(reading(0, Scale::Major, false)).ends_with("C major (not sure yet)"));
         assert!(tooltip(Reading::default()).ends_with("nothing tonal is playing"));
+    }
+
+    #[test]
+    fn a_new_follower_reads_nothing_not_c_major() {
+        let f = Follower::default();
+        assert_eq!(f.reading().tonality, None);
+        assert_eq!(label(f.reading()), "\u{2014}");
     }
 
     #[test]

@@ -14,13 +14,24 @@ use crate::stems::{self, LoadAs};
 use crate::{App, tap_tempo, track_store};
 
 impl App {
+    /// Whether a load onto `deck` over a playing track is refused now.
+    fn load_locked(&self, deck: usize) -> bool {
+        self.settings.load_only_stopped && self.playing.get(deck) == Some(&true)
+    }
+
+    /// Whether the app refuses a load onto `deck` now: a live input deck,
+    /// or a playing one with loads only on stopped decks.
+    pub(super) fn load_refused(&self, deck: usize) -> bool {
+        self.decks.get(deck).is_some_and(|d| d.live) || self.load_locked(deck)
+    }
+
     pub(super) fn may_load(&mut self, deck: usize) -> bool {
         use crate::deck_informer::{Key, Notice};
         if self.decks.get(deck).is_some_and(|d| d.live) {
             self.decks[deck].notify_for(Notice::deck_type(), Key::DeckType);
             return false;
         }
-        let blocked = self.settings.load_only_stopped && self.playing.get(deck) == Some(&true);
+        let blocked = self.load_locked(deck);
         if blocked {
             let notice = Notice::deck_locked();
             crate::toast::warning(crate::deck_informer::toast_text(deck, &notice));
@@ -38,21 +49,49 @@ impl App {
         } else {
             let mut request = LoadRequest::file(path);
             request.analysis = self.settings.load_analysis();
+            request.stream = self.stream_setup(deck);
             self.decks[deck].load(request);
             self.reset_on_load(deck, LoadSource::Other);
         }
     }
 
-    /// Files a later start of Fades handed over go to the decks that are not
-    /// playing, in order; a playing deck is never loaded over.
+    /// A file dropped on a deck: it loads there and stays out of the
+    /// collection. A file the library already holds loads as its track.
+    pub(crate) fn load_dropped_file(&mut self, deck: usize, path: PathBuf) {
+        if !self.may_load(deck) {
+            return;
+        }
+        let known = self
+            .browser
+            .with_lib_value(|lib| lib.track_by_path(&path.to_string_lossy()))
+            .ok()
+            .flatten();
+        if let Some(track) = known {
+            self.load_from_library(deck, track.id);
+        } else {
+            let mut request = LoadRequest::file(path);
+            request.analysis = self.settings.load_analysis();
+            request.stream = self.stream_setup(deck);
+            self.decks[deck].load(request);
+            self.reset_on_load(deck, LoadSource::Other);
+        }
+    }
+
+    /// Files a later start of Fades handed over go to the shown decks that
+    /// are not playing, in order; a playing deck is never loaded over.
     pub(crate) fn open_handed_files(&mut self) {
-        let handed = self
-            .wakes
-            .as_ref()
-            .map_or_default(crate::single_instance::Wakes::take);
-        let free: Vec<usize> = (0..self.decks.len())
+        let mut handed = self.idle.take_handed();
+        handed.extend(
+            self.wakes
+                .as_ref()
+                .map_or_default(crate::single_instance::Wakes::take),
+        );
+        let free: Vec<usize> = (0..self.settings.deck_count.min(self.decks.len()))
             .filter(|&d| !self.playing[d])
             .collect();
+        for path in handed.iter().skip(free.len()) {
+            log::info!("no free deck for {}", path.display());
+        }
         for (deck, path) in free.into_iter().zip(handed) {
             self.open_file(deck, path);
         }
@@ -100,6 +139,19 @@ impl App {
         }
     }
 
+    /// Deck `from`'s header dropped on `deck`: its track loads there. A
+    /// file outside the library loads as a dropped file does.
+    pub(crate) fn load_from_deck(&mut self, deck: usize, from: usize) {
+        if deck == from || from >= DECKS {
+            return;
+        }
+        if let Some(path) = self.decks[from].plain_file() {
+            self.load_dropped_file(deck, path);
+        } else {
+            self.duplicate_deck(deck, from);
+        }
+    }
+
     pub(crate) fn duplicate_deck(&mut self, deck: usize, from: usize) {
         if deck == from || from >= DECKS {
             return;
@@ -132,6 +184,7 @@ impl App {
         let generation = if let Some(guest) = self.browser.guest_load(id) {
             self.load_guest(deck, guest, duplicate_of, how)
         } else {
+            self.ask_for_stem_model(id);
             self.load_library_track(deck, id, duplicate_of, how)?
         };
         self.reset_on_load(deck, source);
@@ -140,7 +193,8 @@ impl App {
 
     /// What a load sets back on `deck` (`load_resets`): its key shift (the
     /// matches' from Next, none otherwise), its stems' controls, and its
-    /// channel's EQ unless a controller is connected.
+    /// channel's EQ unless a controller is connected; on STEM knobs also
+    /// its EQ and filter.
     pub(crate) fn reset_on_load(&mut self, deck: usize, source: LoadSource) {
         let shift = load_resets::key_on_load(source);
         self.outbox
@@ -149,7 +203,9 @@ impl App {
             .controls
             .as_ref()
             .is_some_and(crate::controls::Controls::controller_connected);
-        let resets = load_resets::reset_mixer_on_load(connected);
+        let stem_knobs = self.mixer.stem_knobs(deck)
+            || self.controls.as_ref().is_some_and(|c| c.stem_knobs(deck));
+        let resets = load_resets::reset_mixer_on_load(connected, stem_knobs);
         if resets.stems {
             // Sent with the stems when they reach the deck.
             self.decks[deck].stem_controls =
@@ -157,6 +213,9 @@ impl App {
         }
         if resets.eq {
             self.mixer.reset_eq(deck, &mut self.outbox);
+        }
+        if resets.filter {
+            self.mixer.reset_filter(deck, &mut self.outbox);
         }
     }
 
@@ -194,10 +253,12 @@ impl App {
             .clone()
             .filter(|f| generated.as_ref() == Some(f));
         request.output_rate = self.output_rate();
+        request.stream = self.stream_setup(deck);
         let generation = self.engine_state().decks[deck].generation;
         self.watch[deck] = Some(track_store::Watch::new(id, generation));
         self.decks[deck].load(request);
         if let Some(file) = loads_generated {
+            log::info!("realtime stems: deck {deck} loads the stems made earlier for track {id}");
             self.refresh_stems(id, &file);
         }
         if self.settings.fill_hotcues {
@@ -214,13 +275,30 @@ impl App {
     /// How library track `id` loads (its id resolved), unless it cannot:
     /// unknown, or on a drive that is away (said in a toast).
     pub(crate) fn library_request(&mut self, id: i64) -> Option<(i64, LoadRequest)> {
-        let id = self.browser.resolve(id)?;
+        // A row of a computer's library (Wi-Fi sync) loads the local file of
+        // the same audio, with the computer's cues when the local one has
+        // none; without the audio here it cannot load.
+        let (id, remote_cues) = match self.browser.load_target(id) {
+            crate::browser::LoadOf::Elsewhere => (self.browser.resolve(id)?, Vec::new()),
+            crate::browser::LoadOf::Here { local, cues } => (local, cues),
+            crate::browser::LoadOf::NotHere => {
+                crate::toast::warning(crate::i18n::tr(
+                    "The audio of this track is not on this device.",
+                ));
+                return None;
+            }
+        };
         let lib = self.browser.library()?;
-        let (Ok(Some(track)), Ok(cues)) = (lib.track(id), lib.cues(id)) else {
+        let (Ok(Some(track)), Ok(mut cues)) = (lib.track(id), lib.cues(id)) else {
             return None;
         };
-        if let Some(name) = self.browser.drive_away(&track.path) {
-            crate::toast::warning(crate::browser::Browser::away_text(&name));
+        if !remote_cues.is_empty() {
+            // The local beat grid stays; the computer's cues are added to it.
+            cues.retain(fades_library::CuePoint::is_beatgrid);
+            cues.extend(remote_cues);
+        }
+        if let Some(why) = self.browser.unavailable(&track.path) {
+            crate::toast::warning(why);
             return None;
         }
         let request = track_store::load_request(&track, &cues, self.settings.cue_to_marker);
@@ -230,14 +308,19 @@ impl App {
     pub(crate) fn handle_browser_actions(&mut self, actions: Vec<BrowserAction>) {
         for action in actions {
             match action {
-                BrowserAction::Load { deck, track } => self.load_from_library(deck, track),
+                BrowserAction::Load { deck, track } => {
+                    self.load_from_library(deck, track);
+                    self.show_deck_after_load(deck);
+                }
                 BrowserAction::LoadAs { deck, track, mode } => {
                     self.load_from_library_as(deck, track, mode.into());
+                    self.show_deck_after_load(deck);
                 }
                 BrowserAction::LoadSet { deck, set } => self.load_sample_set(deck, set),
                 BrowserAction::ExportSet(set) => self.export_set(set),
                 BrowserAction::ImportSet => self.import_set(),
-                BrowserAction::FoldersChanged(folders) => self.set_music_folders(folders),
+                BrowserAction::FoldersChanged(folders) => self.set_music_folders(&folders),
+                BrowserAction::Collection(action) => self.apply_collection_action(action),
                 BrowserAction::FoldersScanned(folders) => self.folders_scanned(&folders),
                 BrowserAction::LibraryXmlChanged(path) => self.settings.library_xml = path,
                 BrowserAction::Preview(commands) => {
@@ -245,13 +328,24 @@ impl App {
                         .extend(commands.into_iter().map(Command::Preview));
                 }
                 BrowserAction::SaveLoop(from) => self.save_loop_from(from),
+                BrowserAction::ToggleBars => self.settings.toggle_library_bars(),
                 BrowserAction::LoadMatch { deck, track, mode } => {
                     let how = mode.map_or(LoadAs::Primary, Into::into);
                     self.load_match(deck, track, how);
+                    self.show_deck_after_load(deck);
                 }
                 BrowserAction::GuestDrive { name, guest } => self.switch_guest_drive(&name, guest),
                 BrowserAction::EditInTrackEditor(track) => self.edit_in_track_editor(track),
                 BrowserAction::EditDeckInTrackEditor(deck) => self.edit_deck_in_track_editor(deck),
+                BrowserAction::AddDeckToPlaylist { deck, playlist } => {
+                    if let Some(track) = self
+                        .decks
+                        .get(deck)
+                        .and_then(crate::deck_view::DeckView::track_id)
+                    {
+                        self.browser.add_tracks_to_playlist(playlist, &[track]);
+                    }
+                }
             }
         }
     }
@@ -270,6 +364,9 @@ impl App {
                     }
                 }
                 DeckEvent::ShowInBrowser(track) => self.browser.jump_to_track(track),
+                DeckEvent::OpenDeck(deck) => self.hub_slide = Some(crate::hub::Slide::Deck(deck)),
+                DeckEvent::OpenLibrary(deck) => self.open_library_for(deck),
+                DeckEvent::LoadFrom { deck, from } => self.load_from_deck(deck, from),
                 DeckEvent::Overview { track_id, overview } => {
                     self.browser.store_overview(track_id, &overview);
                 }
@@ -303,6 +400,7 @@ impl App {
                 DeckEvent::CuePick { deck, index } => self.pick_cue(deck, index),
                 DeckEvent::CueRename { deck, name } => self.rename_cue(deck, &name),
                 DeckEvent::Layout(edit) => self.apply_layout_edit(edit),
+                DeckEvent::Dvs { deck, setup } => self.apply_dvs_setup(deck, *setup),
                 DeckEvent::Duplicate { deck, from } => {
                     let source = self.engine_state().decks[from];
                     if source.loaded {
@@ -331,6 +429,9 @@ impl App {
 
     /// A change asked for from a deck's right-click menu.
     fn apply_layout_edit(&mut self, edit: LayoutEdit) {
+        if edit == LayoutEdit::Palette(crate::waveform::WavePalette::Custom) {
+            self.palette_editor.open = true;
+        }
         if edit.apply_to(&mut self.settings) {
             return;
         }
@@ -427,19 +528,32 @@ impl App {
         }
         self.persist_hotcues(state);
         self.watch_audio(ctx);
+        #[cfg(target_os = "ios")]
+        self.watch_route(ctx);
         self.midi_clock.watch(
             (
                 self.settings.midi_clock_send,
                 self.settings.midi_clock_all_ports,
             ),
             &self.settings.midi_clock_outputs,
+            crate::midi_clock::Offsets::of(&self.settings),
+            &mut self.outbox,
+        );
+        // The four decks as the app counts them playing: a timecode deck
+        // whose record stands still does not start the clock, nor does the
+        // Track Editor's deck.
+        self.midi_clock.follow_decks(
+            (
+                self.settings.midi_clock_send,
+                self.playing.contains(&true),
+                state.silent_start.count,
+            ),
+            std::time::Duration::from_secs(u64::from(self.settings.midi_clock_stop_after_s)),
             &mut self.outbox,
         );
         self.update_bends(state);
         self.update_key_resets();
-        self.update_auto_gain();
         self.sync_status(state);
-        self.update_auto_fade(ctx, self.last_frame.elapsed().as_secs_f64());
         self.update_automation(ctx, state);
         self.update_housekeeping(state);
         self.update_drives(ctx);
@@ -452,11 +566,17 @@ impl App {
             .set_drum_machine(features.on(Feature::DrumMachine), &mut self.outbox);
         let coming: [bool; DECKS] = std::array::from_fn(|d| self.stems_coming(d));
         let always = self.stems_always();
+        let master_dvs = state
+            .sync
+            .master
+            .is_some_and(|m| m < DECKS && self.deck_type(m) == crate::status::DeckType::Timecode);
         for (d, (view, deck)) in self.decks.iter_mut().zip(&state.decks).enumerate() {
+            view.master_dvs = master_dvs;
             view.show_stems = features.on(Feature::Stems);
             view.stems_coming = coming[d];
             view.stems_always = always;
             view.sample_decks = features.on(Feature::SampleDecks);
+            view.timecode_feature = features.on(Feature::Timecode);
             view.deck_count = self.settings.deck_count;
             view.end_warning_s = self.settings.end_warning_s;
             view.auto_cue_db = self.settings.auto_cue[d].then_some(self.settings.auto_cue_level_db);

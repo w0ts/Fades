@@ -58,6 +58,8 @@ pub struct MeasureQueue {
     pub library_read: bool,
     /// The similarity model, shared with the analysis.
     pub sound: crate::sound_model::Shared,
+    /// The worker waits here, before its next track, while the app sleeps.
+    pub(crate) hold: crate::idle_sleep::Hold,
 }
 
 impl Default for MeasureQueue {
@@ -71,6 +73,7 @@ impl Default for MeasureQueue {
             asked: HashSet::new(),
             library_read: false,
             sound: Arc::default(),
+            hold: crate::idle_sleep::Hold::default(),
         }
     }
 }
@@ -105,6 +108,9 @@ impl MeasureQueue {
 
     /// Measures `job` before anything else waiting (a deck loads it).
     pub fn first(&mut self, job: Job, wake: &eframe::egui::Context) {
+        if crate::memory::flags().no_measures {
+            return;
+        }
         let Some(job) = self.still_needed(job) else {
             return;
         };
@@ -118,6 +124,9 @@ impl MeasureQueue {
     /// Measures `jobs` after everything else, skipping the tracks that lack
     /// nothing or were asked for already.
     pub fn later(&mut self, jobs: Vec<Job>, wake: &eframe::egui::Context) {
+        if crate::memory::flags().no_measures {
+            return;
+        }
         let needed: Vec<Job> = jobs
             .into_iter()
             .filter_map(|j| self.still_needed(j))
@@ -132,8 +141,7 @@ impl MeasureQueue {
     }
 
     /// How many tracks wait.
-    #[cfg(test)]
-    fn waiting_count(&self) -> usize {
+    pub fn waiting_count(&self) -> usize {
         self.shared.lock().map_or(0, |s| s.jobs.len())
     }
 
@@ -146,8 +154,15 @@ impl MeasureQueue {
     fn push(&mut self, jobs: Vec<Job>, first: bool, wake: &eframe::egui::Context) {
         let start = match self.shared.lock() {
             Ok(mut shared) => {
-                for job in jobs {
-                    place(&mut shared.jobs, job, first);
+                if first {
+                    for job in jobs {
+                        place(&mut shared.jobs, job, true);
+                    }
+                } else {
+                    // Asked for the first time (`later`), so none waits
+                    // already: no need to look for it in the queue (a scan
+                    // of the queue per track, thousands of times).
+                    shared.jobs.extend(jobs);
                 }
                 !std::mem::replace(&mut shared.running, true)
             }
@@ -159,15 +174,21 @@ impl MeasureQueue {
     }
 
     fn spawn(&self, wake: eframe::egui::Context) {
-        let (shared, done, model) = (
+        let (shared, done, model, hold) = (
             Arc::clone(&self.shared),
             self.done_tx.clone(),
             Arc::clone(&self.sound),
+            self.hold.clone(),
         );
         let spawned = std::thread::Builder::new()
             .name("measures".into())
             .spawn(move || {
                 loop {
+                    hold.wait();
+                    // One track at a time already: wait while the system is
+                    // short, and while a deck loads (its decode and its
+                    // analysis come first).
+                    crate::memory::wait_for_quiet(|| false);
                     let job = shared.lock().ok().and_then(|mut s| {
                         let job = s.jobs.pop_front();
                         s.running = job.is_some();
@@ -178,20 +199,23 @@ impl MeasureQueue {
                     };
                     let started = Instant::now();
                     let mut sound = None;
-                    let result = crate::support::crash::job(|| {
-                        fades_decode::decode_file(&path)
-                            .map(|t| {
-                                if needs.sound {
-                                    sound = model.lock().ok().and_then(|mut m| m.vector(&t));
-                                }
-                                if needs.measures {
-                                    fades_analysis::measures::measure_track(&t, tempo)
-                                } else {
-                                    Vec::new()
-                                }
-                            })
-                            .map_err(|e| e.to_string())
-                    });
+                    let result = if let Some(why) = crate::memory::skip_reason(&path) {
+                        Err(why)
+                    } else {
+                        // The track goes by in pieces: never held whole.
+                        crate::support::crash::job(|| {
+                            crate::measure_stream::measure(
+                                &path,
+                                &model,
+                                tempo,
+                                (needs.measures, needs.sound),
+                            )
+                        })
+                        .map(|(measured, vector)| {
+                            sound = vector;
+                            measured
+                        })
+                    };
                     let took = started.elapsed();
                     if done
                         .send(Measured {

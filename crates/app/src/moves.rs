@@ -28,6 +28,22 @@ pub fn command(mode: MoveMode, size: MoveSize, steps: i32, loop_beats: f64) -> O
     })
 }
 
+/// A pad of the move pad mode, `beats` long (back below zero): the loop
+/// playing moves by that much, else the playhead does.
+pub fn pad_move(beats: f64, looping: bool) -> Option<DeckCommand> {
+    if beats == 0.0 || !beats.is_finite() {
+        return None;
+    }
+    let size = MoveSize::of_loop(beats.abs());
+    let steps = if beats < 0.0 { -1 } else { 1 };
+    let mode = if looping {
+        MoveMode::Loop
+    } else {
+        MoveMode::BeatJump
+    };
+    command(mode, size, steps, beats.abs())
+}
+
 pub fn is_fine_jump(beats: f64) -> bool {
     MoveSize::FINE
         .beats()
@@ -46,6 +62,30 @@ mod tests {
             } => Some((beats, stay_in_loop)),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_move_pad_moves_the_playhead_or_the_loop_playing_by_its_step() {
+        assert_eq!(jump(pad_move(-0.25, false)), Some((-0.25, false)));
+        assert_eq!(
+            jump(pad_move(1.0 / 32.0, false)),
+            Some((1.0 / 32.0, true)),
+            "the finest step stays in a loop"
+        );
+        let moved = |c| match c {
+            Some(DeckCommand::MoveLoop {
+                edge: LoopEdge::Both,
+                beats,
+                steps,
+            }) => Some((beats, steps)),
+            _ => None,
+        };
+        assert_eq!(
+            moved(pad_move(1.0 / 16.0, true)),
+            Some((Some(1.0 / 16.0), 1))
+        );
+        assert_eq!(moved(pad_move(-0.125, true)), Some((Some(0.125), -1)));
+        assert!(pad_move(0.0, true).is_none());
     }
 
     #[test]

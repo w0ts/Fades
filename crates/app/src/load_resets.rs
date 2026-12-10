@@ -1,6 +1,6 @@
 //! What a deck sets back when a track loads on it: its key shift, its
 //! stems' controls, and its channel's EQ when no controller holds the
-//! knobs.
+//! knobs; with the channel's strip on STEM knobs, its EQ and filter too.
 
 /// Where a load comes from, as far as the key shift goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,16 +28,21 @@ pub fn key_on_load(source: LoadSource) -> f32 {
 pub struct MixerResets {
     /// The channel's EQ bands (and their cuts).
     pub eq: bool,
+    /// The channel's filter / FX knob, back to its centre.
+    pub filter: bool,
     /// The deck's stem controls.
     pub stems: bool,
 }
 
-/// What a load sets back: the stems always; the EQ only when no controller
-/// is connected, since a controller's knobs own the EQ (and pick it up
-/// where they stand).
-pub fn reset_mixer_on_load(controller_connected: bool) -> MixerResets {
+/// What a load sets back: the stems always; the EQ when no controller is
+/// connected (its knobs own the EQ and pick it up where they stand) or when
+/// the channel's strip is on STEM knobs (the EQ is hidden there, so the
+/// next track starts flat whatever the controller shows); the filter only
+/// on STEM knobs.
+pub fn reset_mixer_on_load(controller_connected: bool, stem_knobs: bool) -> MixerResets {
     MixerResets {
-        eq: !controller_connected,
+        eq: !controller_connected || stem_knobs,
+        filter: stem_knobs,
         stems: true,
     }
 }
@@ -55,19 +60,23 @@ mod tests {
 
     #[test]
     fn the_eq_resets_only_without_a_controller_the_stems_always() {
-        assert_eq!(
-            reset_mixer_on_load(false),
-            MixerResets {
-                eq: true,
-                stems: true
-            }
-        );
-        assert_eq!(
-            reset_mixer_on_load(true),
-            MixerResets {
-                eq: false,
-                stems: true
-            }
-        );
+        let resets = |eq, filter| MixerResets {
+            eq,
+            filter,
+            stems: true,
+        };
+        assert_eq!(reset_mixer_on_load(false, false), resets(true, false));
+        assert_eq!(reset_mixer_on_load(true, false), resets(false, false));
+    }
+
+    #[test]
+    fn on_stem_knobs_the_eq_and_the_filter_reset_with_or_without_a_controller() {
+        let both = MixerResets {
+            eq: true,
+            filter: true,
+            stems: true,
+        };
+        assert_eq!(reset_mixer_on_load(false, true), both);
+        assert_eq!(reset_mixer_on_load(true, true), both);
     }
 }

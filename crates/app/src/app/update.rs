@@ -3,6 +3,7 @@
 //! popup with the download's progress, then the app quits and the update
 //! starts it again ([`crate::support::update::install`]).
 
+use crate::toolkit::Space;
 use eframe::egui::{Context, Ui, ViewportCommand};
 use fades_engine::EngineState;
 
@@ -200,9 +201,9 @@ impl App {
                     .replace("{v}", found.release.version());
                 popup::lead(ui, &lead);
                 if let Some(stage) = stage {
-                    ui.add_space(8.0);
+                    ui.add_space(Space::L);
                     page::progress(ui, part(stage));
-                    ui.add_space(4.0);
+                    ui.add_space(Space::S);
                     popup::hint(ui, &progress_text(stage));
                 }
             });

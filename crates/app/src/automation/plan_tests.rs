@@ -1,4 +1,4 @@
-use super::plan::{MixPlan, Outgoing, Setup, Style, Timing, length, mix_in_bar, plan, style};
+use super::plan::{MixPlan, Outgoing, Setup, Style, Timing, length, plan, style};
 use super::shape::{Found, Shape};
 
 fn shape(at: &[(f64, bool)], levels: &[f32], end: f64) -> Shape {
@@ -223,19 +223,4 @@ fn a_forced_style_and_a_fixed_length_are_followed() {
     let p = mix(&ends_on_break(), 50.0, &drop_at(16.0), no_filter);
     assert_eq!(p.style, Style::FilterOut);
     assert!(!p.filter, "another effect on the knob: no sweep");
-}
-
-#[test]
-fn auto_dj_loads_before_the_longest_transition_could_start() {
-    let setup = auto();
-    assert_eq!(
-        mix_in_bar(&ends_on_break(), None, setup),
-        (80.0, "before its landing point")
-    );
-    assert_eq!(
-        mix_in_bar(&ends_on_break(), Some(90.0), setup),
-        (90.0, "at its mix-out cue")
-    );
-    let plain = shape(&[], &flat(128), 128.0);
-    assert_eq!(mix_in_bar(&plain, None, setup).0, 120.0);
 }

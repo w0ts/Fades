@@ -1,4 +1,8 @@
-use fades_engine::MAX_AUTO_GAIN_DB;
+//! A sample's gain from its loudness, for the sample decks' "Set Auto-Gain
+//! When Loading Samples".
+
+/// The most a sample's auto-gain turns it up or down.
+pub const MAX_AUTO_GAIN_DB: f32 = 12.0;
 
 pub fn auto_gain_db(lufs: f64) -> f32 {
     ((-0.80 * lufs - 6.35) as f32).clamp(-MAX_AUTO_GAIN_DB, MAX_AUTO_GAIN_DB)

@@ -11,10 +11,7 @@
 //! detection runs on a worker thread ([`SectionJobs`]) and keeps what it
 //! finds as the track's automatic cues.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 
 use fades_analysis::sections::{self, Candidate, Section, SectionKind};
@@ -66,20 +63,8 @@ pub fn has_own_hotcues(existing: &[CuePoint]) -> bool {
 /// The track's cues with `found` set as section cues, or `None` when the
 /// track has hotcues of the user's own (they are never touched) or nothing
 /// would change.
-#[cfg(test)]
 pub fn plan(existing: &[CuePoint], found: &[Section], bpm: f64) -> Option<Vec<CuePoint>> {
-    plan_with(existing, found, bpm, false)
-}
-
-/// As [`plan`]; `force` (reprocess) also fills the free slots of a track
-/// with hotcues of the user's own, which stay as they are.
-pub fn plan_with(
-    existing: &[CuePoint],
-    found: &[Section],
-    bpm: f64,
-    force: bool,
-) -> Option<Vec<CuePoint>> {
-    if !force && has_own_hotcues(existing) {
+    if has_own_hotcues(existing) {
         return None;
     }
     place(existing, found, bpm, &[])
@@ -216,105 +201,14 @@ fn place(
     (cues.as_slice() != existing).then_some(cues)
 }
 
-/// The track's cues without the section cues: `None` when it has none.
-/// Returns the cues kept and how many went.
-pub fn without_ours(existing: &[CuePoint]) -> Option<(Vec<CuePoint>, usize)> {
-    let kept: Vec<CuePoint> = existing.iter().filter(|c| !is_auto(c)).cloned().collect();
-    let removed = existing.len() - kept.len();
-    (removed > 0).then_some((kept, removed))
-}
-
-/// Why a track of the collection is left out of a detection run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Skip {
-    NoBpm,
-    NoGrid,
-    HasHotcues,
-    FileMissing,
-}
-
-impl Skip {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::NoBpm => "no BPM",
-            Self::NoGrid => "no beat grid",
-            Self::HasHotcues => "already has hotcues",
-            Self::FileMissing => "file missing",
-        }
-    }
-}
-
-/// What the run needs to know of a track to decide whether to look at it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Look {
-    pub bpm: Option<f64>,
-    pub grid_anchor_s: Option<f64>,
-    pub hotcues: usize,
-    pub file_exists: bool,
-}
-
-/// Whether a collection run looks at a track: it needs a BPM and a beat
-/// grid, and, unless `include_existing`, no hotcues at all yet (section
-/// cues of an earlier run included: re-running them is what
-/// `include_existing` is for).
-pub fn eligible(track: Look, include_existing: bool) -> Result<(), Skip> {
-    if track.bpm.is_none_or(|b| b <= 0.0) {
-        return Err(Skip::NoBpm);
-    }
-    if track.grid_anchor_s.is_none() {
-        return Err(Skip::NoGrid);
-    }
-    if !include_existing && track.hotcues > 0 {
-        return Err(Skip::HasHotcues);
-    }
-    if !track.file_exists {
-        return Err(Skip::FileMissing);
-    }
-    Ok(())
-}
-
-/// The skip reasons counted, for the run's summary.
-pub fn count_skips(skips: impl IntoIterator<Item = Skip>) -> BTreeMap<Skip, usize> {
-    let mut out = BTreeMap::new();
-    for s in skips {
-        *out.entry(s).or_insert(0) += 1;
-    }
-    out
-}
-
-/// A track's new section cues for the user: "slot m:ss Name", slots from 1.
-pub fn describe(cues: &[CuePoint]) -> String {
-    let text: Vec<String> = cues
-        .iter()
-        .filter(|c| is_auto(c))
-        .map(|c| {
-            let s = c.start_s.max(0.0) as u64;
-            let slot = c.hotcue.map_or(0, |h| u32::from(h) + 1);
-            let name = c.name.strip_prefix(PREFIX).unwrap_or(&c.name);
-            format!("{slot} {}:{:02} {name}", s / 60, s % 60)
-        })
-        .collect();
-    text.join(", ")
-}
-
-/// Why a track gave no sections, coarse so tracks share a reason.
-pub fn no_sections_reason(duration_s: f64) -> &'static str {
-    if duration_s < 20.0 {
-        "decoded under 20 s"
-    } else {
-        "no drop or break found"
-    }
-}
-
 /// One track to look at: its id, file and stored grid.
 pub type Job = (i64, PathBuf, TempoMap);
 
 /// What a detection is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
-    /// Set section cues; `force` (reprocess) also fills the free slots of
-    /// tracks with hotcues of their own.
-    Hotcues { force: bool },
+    /// Set section cues on the tracks without hotcues of their own.
+    Hotcues,
     /// Only keep the track's automatic cues.
     Store,
     /// Keep them and fill the track's empty hotcue slots ([`fill`]).
@@ -328,8 +222,6 @@ pub struct Found {
     pub grid: TempoMap,
     /// Every change found, scored: more than the hotcue slots hold.
     pub sections: Result<Vec<Candidate>, String>,
-    /// Why there are none, when there are none.
-    pub why: &'static str,
     pub purpose: Purpose,
     /// Read from the library's automatic cues instead of the audio.
     pub from_store: bool,
@@ -343,7 +235,6 @@ pub struct SectionJobs {
     /// Results already known (the library's automatic cues), for the next
     /// [`Self::poll`].
     ready: Vec<Found>,
-    stop: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for SectionJobs {
@@ -355,48 +246,27 @@ impl std::fmt::Debug for SectionJobs {
 }
 
 impl SectionJobs {
-    /// Whether a batch is still running.
-    pub fn busy(&self) -> bool {
-        !self.done.is_empty() || !self.ready.is_empty()
-    }
-
     /// A result known without looking at the audio, given back by the next
     /// [`Self::poll`].
     pub fn ready(&mut self, found: Found) {
         self.ready.push(found);
     }
 
-    /// Asks every running batch to stop after its current track.
-    pub fn stop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-
     pub fn add(&mut self, jobs: Vec<Job>, purpose: Purpose, wake: &eframe::egui::Context) {
         let (tx, rx) = mpsc::channel();
         let wake = wake.clone();
-        if self.done.is_empty() {
-            self.stop = Arc::new(AtomicBool::new(false));
-        }
-        let stop = Arc::clone(&self.stop);
         let spawned = std::thread::Builder::new()
             .name("section cues".into())
             .spawn(move || {
                 for (track, path, grid) in jobs {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let (sections, why) = match fades_decode::decode_file(&path) {
-                        Ok(t) => {
-                            let found = sections::find_all(&t, &grid);
-                            (Ok(found), no_sections_reason(t.duration_s()))
-                        }
-                        Err(e) => (Err(e.to_string()), ""),
+                    let sections = match fades_decode::decode_file(&path) {
+                        Ok(t) => Ok(sections::find_all(&t, &grid)),
+                        Err(e) => Err(e.to_string()),
                     };
                     let found = Found {
                         track,
                         grid,
                         sections,
-                        why,
                         purpose,
                         from_store: false,
                     };
@@ -523,63 +393,6 @@ mod tests {
     fn the_same_cues_again_change_nothing() {
         let first = plan(&[], &[drop_at(64.0)], 120.0).unwrap();
         assert_eq!(plan(&first, &[drop_at(64.0)], 120.0), None);
-    }
-
-    #[test]
-    fn reprocess_fills_the_free_slots_beside_the_users_hotcues() {
-        let existing = [cue("Intro", 1.0, Some(0)), cue("auto: Drop", 10.0, Some(1))];
-        let cues = plan_with(&existing, &[drop_at(64.0)], 120.0, true).unwrap();
-        let got: Vec<(Option<u8>, &str)> =
-            cues.iter().map(|c| (c.hotcue, c.name.as_str())).collect();
-        assert_eq!(got, [(Some(0), "Intro"), (Some(1), "auto: Drop")]);
-        assert!((cues[1].start_s - 64.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn cleanup_removes_only_section_cues() {
-        let existing = [
-            cue("Intro", 1.0, Some(0)),
-            cue("auto: Drop", 10.0, Some(1)),
-            cue("auto: Break", 20.0, Some(2)),
-        ];
-        let (kept, removed) = without_ours(&existing).unwrap();
-        assert_eq!((kept.len(), removed), (1, 2));
-        assert_eq!(without_ours(&kept), None);
-    }
-
-    #[test]
-    fn the_collection_run_needs_a_grid_and_no_hotcues() {
-        let ok = Look {
-            bpm: Some(124.0),
-            grid_anchor_s: Some(0.1),
-            hotcues: 0,
-            file_exists: true,
-        };
-        assert_eq!(eligible(ok, false), Ok(()));
-        let no_bpm = Look { bpm: None, ..ok };
-        assert_eq!(eligible(no_bpm, true), Err(Skip::NoBpm));
-        let no_grid = Look {
-            grid_anchor_s: None,
-            ..ok
-        };
-        assert_eq!(eligible(no_grid, false), Err(Skip::NoGrid));
-        let cued = Look { hotcues: 2, ..ok };
-        assert_eq!(eligible(cued, false), Err(Skip::HasHotcues));
-        assert_eq!(eligible(cued, true), Ok(()));
-        let gone = Look {
-            file_exists: false,
-            ..ok
-        };
-        assert_eq!(eligible(gone, false), Err(Skip::FileMissing));
-        let counted = count_skips([Skip::NoBpm, Skip::NoGrid, Skip::NoBpm]);
-        assert_eq!(counted.get(&Skip::NoBpm), Some(&2));
-    }
-
-    #[test]
-    fn new_cues_are_described_by_slot_and_time() {
-        let cues = plan(&[], &[break_at(95.0), drop_at(130.0)], 120.0).unwrap();
-        assert_eq!(describe(&cues), "1 1:35 Break, 2 2:10 Drop");
-        assert_eq!(no_sections_reason(12.0), "decoded under 20 s");
     }
 
     fn hotcues(cues: &[CuePoint]) -> Vec<(Option<u8>, &str, f64)> {

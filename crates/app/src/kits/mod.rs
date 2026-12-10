@@ -1,5 +1,6 @@
-mod bundle;
+pub(crate) mod bundle;
 mod factory;
+pub(crate) mod sync;
 mod synth;
 
 use std::collections::HashMap;
@@ -11,7 +12,7 @@ pub use fades_engine::fx_pattern::Steps;
 use fades_engine::fx_pattern::{PATTERNS, Sound};
 use serde::{Deserialize, Serialize};
 
-use crate::recorder::wav::{Format, WavWriter};
+use crate::recorder::wav::{Pcm as Format, WavWriter};
 
 pub const DEFAULT_KNOBS: [f32; 4] = [1.0, 0.5, 0.0, 0.5];
 

@@ -3,57 +3,85 @@
 
 mod activity;
 pub mod addon;
+#[cfg(test)]
+mod alloc_count;
 mod analysis_queue;
 mod app;
 mod arrangement;
+mod audio_bench;
+mod audio_watch;
 mod auto_cue;
-mod auto_fade;
 mod auto_gain;
 mod automatic_cues;
 mod automation;
+mod bounded;
 mod browser;
+#[cfg(any(target_os = "ios", test))]
+mod camera_scan;
 mod carry_over;
+mod clip_meter;
+mod clipboard;
+mod collections;
 mod columns;
+mod command_backlog;
+#[cfg(test)]
+mod contrast_audit;
 mod controls;
+#[cfg(target_os = "ios")]
+mod coreml_probe;
 mod covers;
 mod cue_list;
 mod cue_look;
 mod deck_informer;
+mod deck_pad_mode;
 mod deck_view;
 mod deck_watch;
 mod density;
 mod device_scan;
+mod device_test;
 mod dialog;
 mod dirs;
 mod drive_watch;
+mod escape;
 mod favorites;
 mod features;
 mod frame_gap;
 mod fx_menu;
 mod fx_view;
+mod gpu;
 mod grid_edit;
 mod grid_fix;
 mod guests;
-mod history_replay;
+mod hub;
 mod i18n;
 mod icon;
+mod idle_sleep;
+#[cfg(target_os = "ios")]
+mod ios_audio;
+#[cfg(target_os = "ios")]
+mod ios_window;
 mod jog;
+mod keep_awake;
 mod key_shift;
 mod key_view;
 mod keys;
 mod kits;
 mod layout_plan;
 mod layouts;
-mod library_check;
+mod learn_mode;
 mod live_input;
 mod live_key;
 mod load_resets;
 mod matching;
 mod measure_queue;
+mod measure_stream;
+mod memory;
 #[cfg(target_os = "macos")]
 mod menu;
 mod menu_columns;
+mod meters;
 mod midi_clock;
+mod midi_clock_gate;
 mod mixer_cards;
 mod mixer_layout;
 mod mixer_menu;
@@ -63,9 +91,13 @@ mod moves;
 #[cfg(target_os = "macos")]
 mod music_api;
 mod music_folders;
+mod native_dialog;
 mod next_cue;
+mod palette_editor;
+mod phone;
 mod platter;
 mod played;
+mod power_source;
 mod prefs;
 mod preview;
 mod realtime_stems;
@@ -73,6 +105,8 @@ mod recorder;
 mod repeat;
 mod rescan_queue;
 mod retag;
+#[cfg(any(target_os = "ios", test))]
+mod route_watch;
 mod sample_capture;
 mod sample_view;
 mod screen;
@@ -87,28 +121,39 @@ mod slip_roll;
 mod smartlist_editor;
 mod snapshot;
 mod sound_model;
+pub mod spikes;
 mod star_rating;
 mod status;
+mod status_bar;
 mod stem_jobs;
 mod stems;
 mod stop_signal;
+mod storage;
+mod streaming;
 mod suggest_panel;
 mod support;
+mod sync_host;
 mod tag_writer;
 mod tap_tempo;
 mod tempo_bend;
 mod theme;
+mod timecode;
 mod toast;
 mod toolkit;
+/// The app's one text style (`Ink`), for add-ons that draw with the same theme.
+pub use toolkit::ink;
 mod track_edit;
 mod track_editor;
 mod track_end;
 mod track_store;
+#[cfg(test)]
+mod ui_scan;
 mod undo;
 mod watchdog;
 mod waveform;
 mod wheel;
 mod widgets;
+mod wifi_sync;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -127,6 +172,7 @@ use prefs::{Prefs, Settings};
 
 /// The app's encrypted keys file, for an edition's own tools that run while the app does
 /// not (an add-on gets the same keys through [`addon::Services`]).
+pub use drive_watch::{DriveKind, kind_of as drive_kind};
 pub use retag::secrets;
 
 pub const AUDIO_EXTENSIONS: &[&str] = &[
@@ -135,8 +181,15 @@ pub const AUDIO_EXTENSIONS: &[&str] = &[
 
 /// Runs the app until its window closes, with `addons` plugged in (none in the plain build).
 pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
+    // `Fades --device-test`: the device test in a terminal, no window.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--device-test") {
+        std::process::exit(device_test::cli::run(&args[1..]));
+    }
     addon::register(addons);
     let carried = dirs::carry_over_earlier();
+    // The folders picked in earlier runs, readable again.
+    native_dialog::restore_access();
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     // Before the log opens: a second start must leave the running copy's log alone.
     let lock = if fades_formats::env::var_os("FADES_SNAPSHOT").is_some() {
@@ -148,6 +201,20 @@ pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
         }
     };
     let previous = support::log::init();
+    // After the log opens, so its lines are kept; before the engine starts.
+    #[cfg(target_os = "ios")]
+    ios_audio::prepare();
+    // The switches of a memory measurement, then the footprint in the log.
+    #[cfg(target_os = "ios")]
+    {
+        memory::read_flags();
+        memory::start_log();
+    }
+    // Only when `Documents/coreml-probe.txt` exists: a memory diagnostic.
+    #[cfg(target_os = "ios")]
+    coreml_probe::start();
+    #[cfg(target_os = "ios")]
+    coreml_probe::request_stems();
     match (&carried, carried.report()) {
         (carry_over::CarryOver::Failed { .. }, Some(line)) => log::warn!("{line}"),
         (_, Some(line)) => log::info!("{line}"),
@@ -179,6 +246,7 @@ pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport,
         persistence_path: Some(prefs::ui_state_path()),
+        wgpu_options: gpu::configuration(),
         ..Default::default()
     };
     let result = support::crash::tell_fatal(|| {
@@ -196,6 +264,12 @@ pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
                 }
                 cc.egui_ctx.set_fonts(theme::fonts());
                 theme::apply(&cc.egui_ctx);
+                cc.egui_ctx.set_zoom_factor(theme::TOUCH_ZOOM);
+                if cfg!(target_os = "ios") {
+                    // A finger slides a little while it taps: that is still a tap.
+                    cc.egui_ctx
+                        .options_mut(|o| o.input_options.max_click_dist = 16.0);
+                }
                 theme::set_tooltips(&cc.egui_ctx, app.settings.show_tooltips);
                 #[cfg(target_os = "macos")]
                 match menu::AppMenu::install(&cc.egui_ctx) {
@@ -228,7 +302,13 @@ struct App {
     tap: tap_tempo::TapTempo,
     beat_taps: [tap_tempo::BeatTapIn; DECKS],
     epoch: Instant,
+    /// Where the phone hub's clock and battery come from (fixed in the tests).
+    status_source: status_bar::Source,
     outbox: Vec<Command>,
+    /// Commands the engine's queue had no room for, sent first at the next
+    /// flush (`command_backlog`), and the log of the burst of refusals.
+    backlog: Vec<Command>,
+    queue_burst: command_backlog::Burst,
     /// The decks' tempo, key, sync and scratching as the screen sees them,
     /// for the log (`deck_watch`).
     deck_watch: deck_watch::DeckWatch,
@@ -243,11 +323,13 @@ struct App {
     prefs: Prefs,
     /// Logs dropouts, slow frames and a UI thread that hangs.
     watchdog: watchdog::Watch,
+    /// The Diagnose recorder (`spikes`): follows its switch and the engine.
+    spikes: spikes::Recorder,
     bend_base: [Option<f64>; DECKS],
-    auto_fade: Option<f32>,
+    /// The custom waveform palette's window.
+    palette_editor: palette_editor::PaletteEditor,
     automation: app::Automation,
     housekeeping: app::Housekeeping,
-    auto_gain_sent: [Option<f32>; DECKS],
     external_sent: Option<bool>,
     key_reset_held: [Option<Instant>; DECKS],
     bend_held: [Option<(f64, Instant, f64)>; DECKS],
@@ -257,6 +339,8 @@ struct App {
     platters: [platter::Platter; DECKS],
     link: fades_link::Link,
     link_tempo: f64,
+    /// The engine's last start after silence Link has seen.
+    link_start: u32,
     link_peers: usize,
     link_join: app::LinkJoin,
     pad_pages: [app::PadPages; DECKS],
@@ -266,6 +350,40 @@ struct App {
     playing: [bool; DECKS],
     watch: [Option<track_store::Watch>; DECKS],
     decks_bottom: f32,
+    /// The compact hub's open panel (`hub`).
+    hub_slide: Option<hub::Slide>,
+    /// The screen the library was opened from (`None`: the mixer or the main
+    /// screen): the Library button goes back to it.
+    hub_before_library: Option<hub::Slide>,
+    /// How the hub drew last frame (`phone::on`).
+    hub_form: app::HubForm,
+    /// The screen an FX control of the hardware came from, and when the FX
+    /// page it showed goes back to it.
+    fx_back: Option<(Option<hub::Slide>, std::time::Instant)>,
+    /// The controller's deck layers last seen: the phone follows a change.
+    layers_seen: Option<[usize; 2]>,
+    /// How much of the deck screen's height the deck spilled over the
+    /// screen's foot (its touch-sized parts are taller than their plan):
+    /// the waveform gives it back.
+    hub_trim: f32,
+    /// A phone's main screen: a pair, or all the decks without waves or
+    /// stem controls (its A/B/C/D button). Kept for the session only: an
+    /// iPad's saved `main_four` neither starts nor stops it.
+    phone_shows: app::PhoneShows,
+    /// What the main screen's decks and waves overflowed (or left over) the
+    /// last frame, taken off (or given to) the waves.
+    main_trim: f32,
+    /// The FX row open over the mixer on the hub's main screen, and how tall
+    /// it was drawn (the mixer takes the rest); none when it is closed.
+    hub_fx_row: Option<f32>,
+    /// The FX strip on the main screen: open, and as tall as it needed last frame.
+    main_fx: Option<f32>,
+    /// Where the hub's preferences icon was drawn last frame.
+    hub_gear: egui::Rect,
+    /// Where the hub's back button was drawn last frame.
+    hub_back: egui::Rect,
+    /// A touch that began at the screen's left edge: where, and where it is now.
+    hub_swipe: Option<(egui::Pos2, egui::Pos2)>,
     /// Where the decks' block started last frame (under the FX row).
     decks_top: f32,
     /// The height the decks' block may take and leave the browser its
@@ -281,16 +399,20 @@ struct App {
     browser_maximized: bool,
     /// The decks' own sizes while the maximized browser shows them as Micro.
     sizes_before_browser: Option<[deck_view::DeckSize; fades_engine::DECKS]>,
-    /// The saved layout loaded last, as it came on screen.
-    loaded_layout: Option<layouts::Loaded>,
     focus: fades_control::focus::Focus,
     browse_mode: app::BrowseMode,
+    /// When a browser control (the encoder) was last used, and the last
+    /// value each FX control sent: what shows the FX page and what does not.
+    fx_page_guard: app::FxPageGuard,
     history: History,
     undo: app::Undo,
     last_frame: Instant,
     status_synced: Instant,
     audio_missing: bool,
-    audio_checked: Instant,
+    /// Reads, reopens and restarts the audio device off the UI thread.
+    audio_device: audio_watch::AudioDevice,
+    #[cfg(target_os = "ios")]
+    route_watch: route_watch::RouteWatch,
     recorder: recorder::Recorder,
     midi_clock: midi_clock::MidiClock,
     persist: bool,
@@ -301,7 +423,11 @@ struct App {
     quit: app::Quit,
     quit_ask: Option<modal::Ask<()>>,
     reset_ask: Option<modal::Ask<()>>,
+    /// The question REC asks, and whether it is about stopping.
+    rec_ask: Option<(modal::Ask<()>, bool)>,
     audio_offer: app::AudioOffer,
+    /// The device test, its result and the limits it gives.
+    device_test: app::DeviceTestState,
     crash: Option<support::crash::Pending>,
     crash_ask: Option<modal::Ask<app::CrashAnswer>>,
     update: support::update::Check,
@@ -314,10 +440,29 @@ struct App {
     master_row_width: f32,
     /// Follows the main output's key for the readout in the app's bar.
     live_key: live_key::Follower,
-    /// How wide the app's bar was right of the master section at the last
-    /// frame (the update notice and the right side), to know whether the
-    /// live key readout fits.
-    bar_others_width: f32,
+    /// The timecode decks at run time.
+    timecode: timecode::Runtime,
+    /// How wide the app's bar's groups were at the last frame (the right
+    /// side: to know whether the live key readout fits), to know whether
+    /// the bar takes one row or two.
+    bar_widths: app::bar_rows::Widths,
+    /// The app's bar's rows this frame.
+    bar_rows: usize,
+    /// Learn mode's overlay: the mapping panel open.
+    learn_view: learn_mode::overlay::View,
+    /// Holds the screen on while a deck plays.
+    keep_awake: keep_awake::KeepAwake,
+    /// Idle sleep on battery (`idle_sleep`).
+    idle: app::Idle,
+    /// Wi-Fi sync: the library to the iPad (this computer) or from a computer
+    /// (this device), shared with Preferences.
+    wifi: wifi_sync::Handle,
+    /// Fades Sync between this person's own devices, shared with Preferences.
+    sync: sync_host::Handle,
+    /// Where decks' raw files go and whether streaming is forced
+    /// (`streaming`); `None`: decks never stream (the tests that do not
+    /// ask for it).
+    streaming: Option<streaming::Setup>,
 }
 
 impl App {
@@ -331,7 +476,7 @@ impl App {
             .max(u8::from(settings.factory_kits_installed));
         settings.factory_kits = kits.install_new_factory(seen);
         settings.factory_kits_installed = true;
-        let mut browser = Browser::open(settings.music_folders.clone());
+        let mut browser = Browser::open(settings.collections.folders());
         browser.find_programs();
         browser.open_matching();
         if settings.import_folders_at_startup {
@@ -342,6 +487,7 @@ impl App {
         guests::stems::remove(&guest_stems);
         browser.set_guest_stems(Some(guest_stems));
         let mut app = Self::build(settings, engine, kits, browser, true);
+        app.streaming = Some(streaming::start());
         app.audio_missing = audio_missing;
         app.gallery = toolkit::Gallery::from_env();
         if first_run && let Err(e) = app.settings.save() {
@@ -361,6 +507,9 @@ impl App {
             false,
         );
         app.controls = Some(Controls::detached());
+        app.status_source = status_bar::fixed;
+        // A test machine on battery must not put the wiring tests to sleep.
+        app.idle.power = power_source::mains;
         // Loads in the wiring tests stay plain; the automation tests pick a mode.
         app.settings.automation.mode = automation::Mode::Off;
         (app, renderer)
@@ -378,7 +527,6 @@ impl App {
         let mut outbox = mixer.initial_commands();
         mixer.set_curve(settings.xfader_curve, &mut outbox);
         mixer.set_mixer_fx_slots(settings.mixer_fx_slots, &mut outbox);
-        mixer.set_mixer_fx_fade(settings.mixer_fx_fade(), &mut outbox);
         let sample_rate = engine.as_ref().map_or(44_100, |e| e.info().sample_rate);
         let mut fx = FxView::new(sample_rate, kits);
         fx.selection.clone_from(&settings.fx_selection);
@@ -398,6 +546,8 @@ impl App {
             }),
             editor: track_editor::TrackEditor::default(),
             outbox,
+            backlog: Vec::new(),
+            queue_burst: command_backlog::Burst::default(),
             deck_watch: deck_watch::DeckWatch::default(),
             set_import: None,
             mixer,
@@ -405,17 +555,29 @@ impl App {
             tap: tap_tempo::TapTempo::default(),
             beat_taps: std::array::from_fn(|_| tap_tempo::BeatTapIn::default()),
             epoch: Instant::now(),
+            status_source: status_bar::system,
             browser: {
                 browser.columns.clone_from(&settings.browser_columns);
+                browser.set_left_width(settings.browser_left_width);
+                browser.set_sources_hidden(settings.browser_sources_hidden);
                 browser.favorites.clone_from(&settings.favorites);
                 browser.panes.favorites = settings.show_favorites;
-                browser.panes.status_bar = settings.show_status_bar;
                 browser
                     .set_hidden_nodes(&settings.features.tree_nodes(&settings.hidden_tree_nodes));
                 browser.features.clone_from(&settings.features);
                 browser.panes.preview_player = settings.show_preview_player;
                 browser.row_height = settings.row_height;
                 browser.inplace_edit = settings.list_inplace_edit;
+                browser.set_collections(settings.collections.clone());
+                browser.set_sync_devices(
+                    &settings
+                        .fades_sync
+                        .devices
+                        .iter()
+                        .map(|d| d.id.as_str())
+                        .collect::<Vec<_>>(),
+                );
+                browser.set_folder_scans(settings.folder_scans.clone());
                 browser.suggestions.matching.settings = settings.matching.clone();
                 browser.set_library_xml(settings.library_xml.clone());
                 browser.set_music_source(browser::music_source(
@@ -427,19 +589,19 @@ impl App {
             fx,
             controls: None,
             bend_base: [None; DECKS],
+            palette_editor: palette_editor::PaletteEditor::default(),
             bend_held: [None; DECKS],
             slip_rolls: [slip_roll::SlipRoll::default(); DECKS],
             key_reset_held: [None; DECKS],
-            auto_gain_sent: [None; DECKS],
             external_sent: None,
-            auto_fade: None,
             automation: app::Automation::default(),
-            housekeeping: app::Housekeeping::new(persist),
+            housekeeping: app::Housekeeping::default(),
             next_screen: Instant::now(),
             jog: [Jog::new(settings.jog_turntable); DECKS],
             platters: [platter::Platter::default(); DECKS],
             link: fades_link::Link::new(fades_engine::DEFAULT_CLOCK_BPM),
             link_tempo: 0.0,
+            link_start: 0,
             link_peers: 0,
             link_join: app::LinkJoin::Shared,
             pad_pages: [app::PadPages::default(); DECKS],
@@ -449,6 +611,19 @@ impl App {
             playing: [false; DECKS],
             watch: std::array::from_fn(|_| None),
             decks_bottom: 0.0,
+            hub_slide: None,
+            hub_before_library: None,
+            hub_form: app::HubForm::Desktop,
+            fx_back: None,
+            layers_seen: None,
+            hub_trim: 0.0,
+            phone_shows: app::PhoneShows::Pair,
+            main_trim: 0.0,
+            hub_fx_row: None,
+            main_fx: None,
+            hub_gear: egui::Rect::NOTHING,
+            hub_back: egui::Rect::NOTHING,
+            hub_swipe: None,
             decks_top: 0.0,
             decks_room: f32::INFINITY,
             browser_top: 0.0,
@@ -457,15 +632,18 @@ impl App {
             play_clock: played::PlayClock::default(),
             browser_maximized: false,
             sizes_before_browser: None,
-            loaded_layout: None,
             focus: fades_control::focus::Focus::default(),
             browse_mode: app::BrowseMode::List,
+            fx_page_guard: app::FxPageGuard::default(),
             history: History::default(),
             undo: app::Undo::default(),
             last_frame: Instant::now(),
             status_synced: Instant::now(),
             audio_missing: false,
-            audio_checked: Instant::now(),
+            audio_device: audio_watch::AudioDevice::default(),
+            idle: app::Idle::new(power_source::on_battery),
+            #[cfg(target_os = "ios")]
+            route_watch: route_watch::RouteWatch::new(),
             #[cfg(target_os = "macos")]
             menu: None,
             last_saved: Some(settings.clone()),
@@ -478,6 +656,7 @@ impl App {
             settings,
             prefs: Prefs::new(),
             watchdog: watchdog::Watch::new(persist),
+            spikes: spikes::Recorder::new(persist),
             persist,
             snapshot: snapshot::Snapshot::from_env(),
             stop: stop_signal::StopSignal::default(),
@@ -485,18 +664,47 @@ impl App {
             quit: app::Quit::Free,
             quit_ask: None,
             reset_ask: None,
+            rec_ask: None,
             audio_offer: app::AudioOffer::default(),
+            device_test: app::DeviceTestState::new(persist),
             crash: None,
             crash_ask: None,
             update: support::update::Check::none(),
             update_install: app::UpdateInstall::default(),
             gallery: None,
+            streaming: None,
             full_screen: app::FullScreen::default(),
             master_row_width: 0.0,
             live_key: live_key::Follower::default(),
-            bar_others_width: 0.0,
+            timecode: timecode::Runtime::new(),
+            bar_widths: app::bar_rows::Widths::default(),
+            bar_rows: 1,
+            learn_view: learn_mode::overlay::View::default(),
             dialog: dialog::Then::new("app"),
+            // Tests never hold the screen of the machine they run on.
+            keep_awake: if persist {
+                keep_awake::KeepAwake::system()
+            } else {
+                keep_awake::KeepAwake::none()
+            },
+            // Tests never reach the machine's own library or network.
+            wifi: std::rc::Rc::new(std::cell::RefCell::new(wifi_sync::WifiSync::new(
+                if persist {
+                    wifi_sync::Config::system()
+                } else {
+                    wifi_sync::Config::offline()
+                },
+            ))),
+            sync: std::rc::Rc::new(std::cell::RefCell::new(sync_host::SyncHost::new(
+                if persist {
+                    sync_host::Config::system()
+                } else {
+                    sync_host::Config::offline()
+                },
+            ))),
         };
+        app.prefs.wifi = Some(std::rc::Rc::clone(&app.wifi));
+        app.prefs.sync = Some(std::rc::Rc::clone(&app.sync));
         for (deck, &range) in app.decks.iter_mut().zip(&app.settings.deck_tempo_ranges) {
             deck.set_tempo_range(range);
         }
@@ -523,13 +731,40 @@ impl App {
     fn flush(&mut self) {
         let Ok(engine) = &mut self.engine else {
             self.outbox.clear();
+            self.backlog.clear();
             return;
         };
         self.deck_watch.note(&self.outbox, Instant::now());
-        for command in self.outbox.drain(..) {
-            if engine.controller().send(command).is_err() {
-                log::warn!("command queue full, command dropped");
+        let mut pending = std::mem::take(&mut self.backlog);
+        pending.append(&mut self.outbox);
+        let mut pending = pending.into_iter();
+        let mut stuck = Vec::new();
+        for command in pending.by_ref() {
+            if let Err(command) = engine.controller().send(command) {
+                // The queue is full: this one and all behind it wait, so
+                // their order holds.
+                stuck.push(command);
+                break;
             }
+        }
+        stuck.extend(pending);
+        let (kept, dropped) = command_backlog::trim(stuck, command_backlog::CAP);
+        let load = kept.iter().any(command_backlog::is_load);
+        let report = self.queue_burst.note(kept.len(), load, dropped);
+        self.backlog = kept;
+        match report {
+            Some(command_backlog::Report::Started { waiting, load }) => {
+                log::warn!("command queue full, {waiting} commands wait for room");
+                if load {
+                    toast::warning(i18n::tr(
+                        "The audio engine is not taking commands: the track loads when it answers.",
+                    ));
+                }
+            }
+            Some(command_backlog::Report::Ended { dropped }) => {
+                log::info!("command queue takes commands again, {dropped} dropped meanwhile");
+            }
+            None => {}
         }
     }
 
@@ -543,14 +778,26 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        let quit = Instant::now();
+        let step = |name: &str, since: &mut Instant| {
+            log::info!("quit: {name} {} ms", since.elapsed().as_millis());
+            *since = Instant::now();
+        };
+        let mut t = Instant::now();
         addon::quit();
+        step("addons", &mut t);
         self.leave_screens();
+        step("screens", &mut t);
         self.finish_recording();
+        step("recording", &mut t);
         self.close_history();
+        step("history", &mut t);
         self.browser.clear_guest_stems();
+        step("guest stems", &mut t);
         if self.persist {
             self.save_status();
-            self.browser.backup();
+            step("status", &mut t);
+            log::info!("quit: app drop {} ms", quit.elapsed().as_millis());
             // Quitting from the macOS Dock ends the process right after this
             // drop, so `main` never gets to close the log.
             support::log::close();
@@ -560,6 +807,14 @@ impl Drop for App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if cfg!(target_os = "ios") {
+            self.publish_memory_counters();
+        }
+        #[cfg(target_os = "ios")]
+        ios_window::configure(
+            frame,
+            phone::is_phone(ui.ctx().viewport_rect().size() * ui.ctx().zoom_factor()),
+        );
         // A bug in one frame must not close the app mid-set: the audio plays
         // on and the next frame runs.
         if !support::crash::survive(|| self.frame(ui)) {
@@ -574,34 +829,112 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let line = ctx.options(|o| o.input_options.line_scroll_speed);
         raw_input.events = wheel::unsmoothed(std::mem::take(&mut raw_input.events), line);
+        // The press that woke a sleeping app reaches the screen built for it.
+        let replay = self.idle.take_replay();
+        raw_input.events.splice(0..0, replay);
     }
 }
 
 impl App {
+    /// What the log's memory line says about the decks and the background work.
+    fn publish_memory_counters(&self) {
+        let mut counters = self.browser.work_counters();
+        for deck in &self.decks {
+            counters.decks_loading += usize::from(deck.is_busy());
+            if let Some((track, _)) = deck.audio() {
+                counters.decks_loaded += 1;
+                counters.deck_audio_bytes += std::mem::size_of_val(track.samples()) as u64;
+            } else if let Some(bytes) = deck.streamed_bytes() {
+                counters.decks_loaded += 1;
+                counters.deck_audio_bytes += bytes as u64;
+            }
+        }
+        memory::publish(counters);
+    }
+
     fn browser_preferences(&mut self) {
         self.browser.set_analysis_defaults(
             self.settings.analysis_options().bpm_range,
             self.settings.auto_analyze_import,
         );
         self.browser.set_fill_hotcues(self.settings.fill_hotcues);
+        // The model the Performance page's limit gives (the person's choice,
+        // else the test's, else the memory rule): the one quality every
+        // separation uses.
+        let effective = self.device_test.effective();
+        fades_separate::set_preference(device_test::apply::stems_preference(effective));
+        self.browser
+            .stem_jobs_mut()
+            .follow_quality(device_test::apply::effective_quality(effective));
         self.browser.set_stem_dirs(crate::stems::StemDirs {
-            own: self.settings.stems_dir.clone(),
+            // iOS keeps stems in the cache only, which is then also where
+            // new ones go.
+            own: if stems::KEEPS_FILES {
+                self.settings.stems_dir.clone()
+            } else {
+                crate::realtime_stems::cache_dir()
+            },
             theirs: self.settings.foreign_stems_dir.clone(),
-            beside_track: self.settings.stems_beside_track,
+            beside_track: self.settings.stems_beside_track && stems::KEEPS_FILES,
             cache: Some(crate::realtime_stems::cache_dir()),
         });
     }
 
+    /// What the browser is told each frame, whether it is drawn under the
+    /// decks or in the compact hub's panel: the decks' tracks and facts, the
+    /// key display and the preferences. Returns which decks play and the
+    /// master deck's track.
+    fn prepare_browser(
+        &mut self,
+        state: &EngineState,
+    ) -> ([bool; DECKS], Option<suggest_panel::Master>) {
+        let playing = std::array::from_fn(|d| state.decks[d].playing);
+        let master = self.suggestion_master(state);
+        self.browser
+            .set_loaded(self.decks.iter().filter_map(DeckView::track_id).collect());
+        let tracks = std::array::from_fn(|d| self.decks.get(d).and_then(DeckView::track_id));
+        self.browser.set_decks(
+            crate::matching::deck_facts(state, tracks),
+            self.settings.deck_count,
+        );
+        self.browser.set_sample_decks(std::array::from_fn(|d| {
+            self.decks.get(d).is_some_and(|v| v.sample_deck.is_some())
+        }));
+        let keys = self.key_view(state);
+        for deck in &mut self.decks {
+            deck.set_key_notation(keys.notation);
+        }
+        self.browser.set_key_view(keys);
+        self.browser.set_preview_state(&state.preview);
+        self.browser_preferences();
+        (playing, master)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn frame(&mut self, ui: &mut Ui) {
+        // On battery and idle for long, the app sleeps (`idle_sleep`): the
+        // frame is then a quiet screen and ends here.
+        if self.idle_gate(ui) {
+            return;
+        }
         let ctx = ui.ctx().clone();
+        phone::sync(&ctx, self.compact_hub());
         self.watchdog_begin();
         self.undo.begin_frame(&ctx);
+        let learning = self.controls.as_ref().is_some_and(Controls::learning);
+        learn_mode::begin_frame(&ctx, learning);
+        // Where this frame's Esc goes: one layer, the topmost (`escape`).
+        escape::begin(&ctx, learning, false);
         if let Some(snapshot) = &mut self.snapshot {
             snapshot.tick(&ctx);
         }
         self.settings.wave_style(&theme::get(&ctx)).set(&ctx);
         waveform::WaveStyle::set_overview_mode(&ctx, self.settings.overview_wave_mode);
+        waveform::PaletteChoice {
+            palette: self.settings.wave_palette,
+            custom: self.settings.wave_custom,
+        }
+        .set(&ctx);
         let mut events = Vec::new();
         for deck in 0..DECKS {
             events.extend(self.decks[deck].poll(&mut self.outbox));
@@ -609,7 +942,8 @@ impl App {
                 self.open_file(deck, path);
             }
             if let Some(track) = self.decks[deck].pending_track.take() {
-                self.load_from_library(deck, track);
+                // A drop from the list: from Next while it shows, as a click.
+                self.load_selected(deck, track, crate::stems::LoadAs::Primary);
             }
             if std::mem::take(&mut self.decks[deck].pending_save_loop) {
                 self.save_loop_from(sample_view::LoopDrag::Deck(deck));
@@ -626,6 +960,7 @@ impl App {
         self.flush();
         let mut loop_copy = None;
         if let Ok(engine) = &mut self.engine {
+            engine.serve_while_lost();
             engine.controller().collect_garbage();
             loop_copy = engine.controller().take_loop_copy();
         }
@@ -638,19 +973,42 @@ impl App {
             log::info!("{line}");
         }
         self.watchdog_phase(watchdog::Phase::Controls);
-        self.playing = std::array::from_fn(|d| state.decks[d].playing);
+        self.playing = std::array::from_fn(|d| {
+            timecode::counts_as_playing(state.decks[d].playing, state.timecode[d].as_ref())
+        });
+        // A sync that is running keeps the screen on too: the iPad suspends
+        // its network when it sleeps.
+        let syncing = self.wifi.borrow().pulling();
+        self.keep_awake.update(
+            self.settings.keep_screen_awake || syncing,
+            self.playing.contains(&true) || syncing,
+        );
+        self.tick_wifi_sync(&ctx);
         for (deck, playing) in self.decks.iter_mut().zip(self.playing) {
             if !playing {
                 deck.clear_notice(deck_informer::Key::DeckLocked);
             }
         }
         let now = std::time::Instant::now();
+        let master_tempo = state
+            .sync
+            .master
+            .and_then(|m| state.decks.get(m))
+            .map(|d| d.tempo);
+        let mut scaling = false;
         for (deck, deck_state) in self.decks.iter_mut().zip(&state.decks) {
             deck.follow_playhead(deck_state, now);
+            scaling |= deck.follow_master(deck_state, master_tempo, now);
+        }
+        if scaling {
+            ctx.request_repaint();
         }
         self.follow_hardware_main();
         self.handle_controls(&ctx, &state);
+        // The controllers' commands go now, not after the frame's drawing.
+        self.flush_with_controls();
         self.update_undo(&ctx);
+        self.sync_pad_modes(&state);
         self.show_pad_modes();
         self.watchdog_phase(watchdog::Phase::Dialogs);
         if self.stop.received() && self.quit != app::Quit::Confirmed {
@@ -661,11 +1019,12 @@ impl App {
         self.open_handed_files();
         self.guard_quit(&ctx, &state);
         self.offer_audio(&ctx);
+        self.update_device_test(&ctx, &state);
         self.sample_save_dialogs(&ctx);
-        self.housekeeping_window(&ctx, &state);
         self.set_import_dialog(&ctx);
         self.poll_recorder();
         self.follow_live_key();
+        self.poll_timecode(&state);
         dialog::set_repaint(&ctx);
         dialog::Then::finish(self, |app| &mut app.dialog);
         self.browser.finish_dialog();
@@ -678,15 +1037,26 @@ impl App {
         let bar = egui::Frame::new()
             .fill(t.surface)
             .inner_margin(egui::Margin::symmetric(12, 6));
-        Panel::top("top")
-            .frame(bar)
-            .show(ui, |ui| self.top_bar(ui, &state));
-        let status_height = Panel::bottom("status")
-            .frame(bar.inner_margin(egui::Margin::symmetric(12, 3)))
-            .show(ui, |ui| self.status_row(ui))
-            .response
-            .rect
-            .height();
+        // The compact hub runs every screen to the foot of the window (its
+        // controls stay above the home indicator: `hub_foot`).
+        let full_foot = !self.compact_hub();
+        self.keep_out_of_safe_area(ui, &state, full_foot);
+        if !self.compact_hub() {
+            Panel::top("top")
+                .frame(bar)
+                .show(ui, |ui| self.top_bar(ui, &state));
+        }
+        // The compact hub has no status row: its text would not fit a touch screen.
+        let status_height = if self.compact_hub() {
+            0.0
+        } else {
+            Panel::bottom("status")
+                .frame(bar.inner_margin(egui::Margin::symmetric(12, 3)))
+                .show(ui, |ui| self.status_row(ui))
+                .response
+                .rect
+                .height()
+        };
         let room = ui.available_rect_before_wrap();
         let browser_height;
         // The decks' block ends where the plan puts it this frame: a deck
@@ -700,75 +1070,65 @@ impl App {
             self.decks_room = room.bottom() - self.decks_top - GAP - BROWSER_MIN;
             self.decks_bottom = self.decks_top + self.layout_plan(room.width()).height;
         }
-        // The browser always shows.
-        self.watchdog_phase(watchdog::Phase::Browser);
-        {
-            let playing = std::array::from_fn(|d| state.decks[d].playing);
-            let browser = if self.decks_hidden() {
-                room.height()
-            } else {
-                (room.bottom() - self.decks_bottom - GAP).max(BROWSER_MIN)
-            };
-            browser_height = browser;
-            let master = self.suggestion_master(&state);
-            self.browser
-                .set_loaded(self.decks.iter().filter_map(DeckView::track_id).collect());
-            let tracks = std::array::from_fn(|d| self.decks.get(d).and_then(DeckView::track_id));
-            self.browser.set_decks(
-                crate::matching::deck_facts(&state, tracks),
-                self.settings.deck_count,
-            );
-            self.browser.set_sample_decks(std::array::from_fn(|d| {
-                self.decks.get(d).is_some_and(|v| v.sample_deck.is_some())
-            }));
-            let keys = self.key_view(&state);
-            for deck in &mut self.decks {
-                deck.set_key_notation(keys.notation);
+        // The browser always shows (in the compact hub, its panel opens beside the mixer).
+        if self.compact_hub() {
+            self.hub_frame(ui, &state);
+        } else {
+            self.hub_decks_end();
+            self.watchdog_phase(watchdog::Phase::Browser);
+            {
+                let browser = if self.decks_hidden() {
+                    room.height()
+                } else {
+                    (room.bottom() - self.decks_bottom - GAP).max(BROWSER_MIN)
+                };
+                browser_height = browser;
+                let (playing, master) = self.prepare_browser(&state);
+                self.browser
+                    .set_matches_bar(self.settings.cards_shown(false));
+                let browser_panel = Panel::bottom("browser")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(t.surface)
+                            .inner_margin(egui::Margin::symmetric(10, 8)),
+                    )
+                    .resizable(false)
+                    .exact_size(browser)
+                    .show(ui, |ui| {
+                        let actions =
+                            self.browser
+                                .ui(ui, (self.settings.deck_count, playing), master);
+                        self.addon_page(ui);
+                        self.track_editor_page(ui, &state);
+                        actions
+                    });
+                self.browser_top = browser_panel.response.rect.top();
+                self.handle_browser_actions(browser_panel.inner);
             }
-            self.browser.set_key_view(keys);
-            self.browser.set_preview_state(&state.preview);
-            self.browser_preferences();
-            let browser_panel = Panel::bottom("browser")
-                .frame(
-                    egui::Frame::new()
-                        .fill(t.surface)
-                        .inner_margin(egui::Margin::symmetric(10, 8)),
-                )
-                .resizable(false)
-                .exact_size(browser)
+            self.watchdog_phase(watchdog::Phase::Centre);
+            let maximized = self.decks_hidden();
+            CentralPanel::default()
+                .frame(egui::Frame::new())
                 .show(ui, |ui| {
-                    let actions = self
-                        .browser
-                        .ui(ui, (self.settings.deck_count, playing), master);
-                    self.addon_page(ui);
-                    self.track_editor_page(ui, &state);
-                    actions
-                });
-            self.browser_top = browser_panel.response.rect.top();
-            self.handle_browser_actions(browser_panel.inner);
-        }
-        self.watchdog_phase(watchdog::Phase::Centre);
-        let maximized = self.decks_hidden();
-        CentralPanel::default()
-            .frame(egui::Frame::new())
-            .show(ui, |ui| {
-                if maximized {
-                    return;
-                }
-                let visible = (room.bottom() - browser_height - GAP - ui.cursor().top()).max(80.0);
-                let clip = egui::Rect::from_min_size(
-                    ui.cursor().min,
-                    egui::vec2(ui.available_width(), visible),
-                );
-                ui.scope(|ui| {
-                    ui.set_clip_rect(clip.intersect(ui.clip_rect()));
-                    if self.settings.show_fx {
-                        self.global_row(ui, &state);
-                        app::seam(ui);
+                    if maximized {
+                        return;
                     }
-                    self.decks_and_mixer(ui, &state);
+                    let visible =
+                        (room.bottom() - browser_height - GAP - ui.cursor().top()).max(80.0);
+                    let clip = egui::Rect::from_min_size(
+                        ui.cursor().min,
+                        egui::vec2(ui.available_width(), visible),
+                    );
+                    ui.scope(|ui| {
+                        ui.set_clip_rect(clip.intersect(ui.clip_rect()));
+                        if self.settings.show_fx {
+                            self.global_row(ui, &state);
+                            app::seam(ui);
+                        }
+                        self.decks_and_mixer(ui, &state);
+                    });
                 });
-            });
+        }
         self.watchdog_phase(watchdog::Phase::Background);
         self.background_work(ui.ctx(), &state);
         self.track_played_state(&state);
@@ -777,7 +1137,9 @@ impl App {
         self.addon_frame(&ctx);
         self.crash_prompt(&ctx);
         self.reset_prompt(&ctx);
+        self.recording_prompt(&ctx);
         self.update_prompts(&ctx);
+        self.palette_editor.window(&ctx, &mut self.settings);
         if let Some(gallery) = &mut self.gallery {
             gallery.show(&ctx);
         }
@@ -785,8 +1147,13 @@ impl App {
             toast::info(message);
         }
         toast::show(&ctx, status_height);
-        self.flush();
-        self.flush();
+        // Last: learn mode greys everything drawn before it, toasts too.
+        if let Some(controls) = &mut self.controls {
+            let targets = learn_mode::take_targets(&ctx);
+            learn_mode::overlay::show(&ctx, controls, &mut self.learn_view, &targets);
+        }
+        self.flush_with_controls();
+        escape::end(&ctx);
 
         let busy =
             state.decks.iter().any(|d| d.playing) || self.decks.iter().any(DeckView::is_busy);
