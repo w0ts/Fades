@@ -1,12 +1,13 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fades_control::midi::{ClockHandler, Output};
 use fades_engine::{
-    ClockInput, Command, MidiClockCommand, MidiClockFeed, MidiClockSink, midi_clock_input,
-    midi_clock_tap,
+    ClockInput, ClockMessage, Command, MidiClockCommand, MidiClockFeed, MidiClockSink,
+    midi_clock_input, midi_clock_tap,
 };
 
 pub type ClockHandlers = Arc<dyn Fn() -> ClockHandler + Send + Sync>;
@@ -29,15 +30,100 @@ fn stamp_time(anchor: &mut Option<(u64, Instant)>, stamp: u64, now: Instant) -> 
 
 const POLL: Duration = Duration::from_micros(500);
 
-fn send_due(feed: &mut MidiClockFeed, now: Instant, mut send: impl FnMut(u8)) -> Option<Instant> {
+fn send_due(
+    feed: &mut MidiClockFeed,
+    now: Instant,
+    mut send: impl FnMut(ClockMessage),
+) -> Option<Instant> {
     while let Some(m) = feed.peek() {
         if m.at > now {
             return Some(m.at);
         }
         feed.pop();
-        send(m.byte);
+        send(m);
     }
     None
+}
+
+/// The MIDI clock offsets: each output's own (by its name), else the one
+/// offset of earlier versions. Positive sends earlier.
+#[derive(Debug, Clone, Copy)]
+pub struct Offsets<'a> {
+    pub own: &'a BTreeMap<String, i32>,
+    pub default: i32,
+}
+
+impl<'a> Offsets<'a> {
+    pub fn of(settings: &'a crate::prefs::Settings) -> Self {
+        Self {
+            own: &settings.midi_clock_offsets,
+            default: settings.midi_clock_offset_ms,
+        }
+    }
+
+    /// The offset of the output `port`.
+    pub fn of_port(&self, port: &str) -> i32 {
+        self.own.get(port).copied().unwrap_or(self.default)
+    }
+}
+
+/// How early the engine sends the clock (the earliest output's offset),
+/// and how long each output then waits before it sends: outputs with
+/// `offsets` each go out their own offset early.
+pub fn lead_and_waits(offsets: &[i32]) -> (i32, Vec<i32>) {
+    let lead = offsets.iter().copied().max().unwrap_or(0);
+    (lead, offsets.iter().map(|o| lead - o).collect())
+}
+
+/// What each output has still to send, each message at the engine's time
+/// plus the output's wait.
+struct Waiting {
+    queues: Vec<VecDeque<(Instant, u8)>>,
+}
+
+impl Waiting {
+    fn new(outputs: usize) -> Self {
+        Self {
+            queues: (0..outputs).map(|_| VecDeque::with_capacity(64)).collect(),
+        }
+    }
+
+    /// Queues `m` for every output, `waits` (ms) after its time.
+    fn push(&mut self, m: ClockMessage, waits: &[AtomicI32]) {
+        for (queue, wait) in self.queues.iter_mut().zip(waits) {
+            let ms = u64::try_from(wait.load(Ordering::Relaxed)).unwrap_or(0);
+            queue.push_back((m.at + Duration::from_millis(ms), m.byte));
+        }
+    }
+
+    /// Sends what is due by `now` to its output; the time the next one is
+    /// due.
+    fn send_due(&mut self, now: Instant, mut send: impl FnMut(usize, u8)) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        for (output, queue) in self.queues.iter_mut().enumerate() {
+            while let Some(&(at, byte)) = queue.front() {
+                if at > now {
+                    next = Some(next.map_or(at, |n| n.min(at)));
+                    break;
+                }
+                queue.pop_front();
+                send(output, byte);
+            }
+        }
+        next
+    }
+}
+
+/// How long a closing sender waits for the engine to take its end back.
+const SETTLE: Duration = Duration::from_millis(100);
+/// The longest a closing sender goes on.
+const FINISH_MAX: Duration = Duration::from_secs(3);
+
+/// Whether a sender closing for `closing` is done: the engine has had time
+/// to stop queueing and what it queued (for when its audio is heard, so
+/// ahead of now) has gone, or it has taken too long.
+fn finished(closing: Duration, empty: bool) -> bool {
+    closing >= FINISH_MAX || (empty && closing >= SETTLE)
 }
 
 const PORT_CHECK: Duration = Duration::from_secs(2);
@@ -45,7 +131,7 @@ const PORT_CHECK: Duration = Duration::from_secs(2);
 /// The wanted outputs that are plugged in, in the wanted order.
 /// The outputs the clock goes to: every MIDI output present with `all`,
 /// else the chosen ones.
-fn wanted(all: bool, chosen: &[String], present: &[String]) -> Vec<String> {
+pub fn wanted(all: bool, chosen: &[String], present: &[String]) -> Vec<String> {
     if all {
         present.to_vec()
     } else {
@@ -64,7 +150,11 @@ fn reachable(wanted: &[String], present: &[String]) -> Vec<String> {
 /// Sends the engine's clock to every open output, on its own thread.
 struct Sender {
     ports: Vec<String>,
+    /// How long each output waits after the engine's time, in ms.
+    waits: Arc<[AtomicI32]>,
     stop: Arc<AtomicBool>,
+    /// Send what is queued, then end.
+    finish: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -84,21 +174,39 @@ impl Sender {
             return (None, errors);
         }
         let opened = outputs.iter().map(|o| o.name.clone()).collect();
+        let waits: Arc<[AtomicI32]> = outputs.iter().map(|_| AtomicI32::new(0)).collect();
         let (tap, mut feed) = midi_clock_tap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
+        let finish = Arc::new(AtomicBool::new(false));
+        let finishing = Arc::clone(&finish);
+        let waiting_for = Arc::clone(&waits);
         let spawned = std::thread::Builder::new()
             .name("midi-clock".into())
             .spawn(move || {
+                let mut waiting = Waiting::new(outputs.len());
+                let mut closing = None;
                 while !stopping.load(Ordering::Relaxed) {
                     let now = Instant::now();
-                    let next = send_due(&mut feed, now, |byte| {
-                        for output in &mut outputs {
-                            if let Err(e) = output.send(&[byte]) {
-                                log::warn!("MIDI clock to {}: {e}", output.name);
-                            }
+                    let feed_next = send_due(&mut feed, now, |m| waiting.push(m, &waiting_for));
+                    let queued_next = waiting.send_due(now, |i, byte| {
+                        let output = &mut outputs[i];
+                        if let Err(e) = output.send(&[byte]) {
+                            log::warn!("MIDI clock to {}: {e}", output.name);
                         }
                     });
+                    let next = match (feed_next, queued_next) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                    if finishing.load(Ordering::Relaxed)
+                        && finished(
+                            now.saturating_duration_since(*closing.get_or_insert(now)),
+                            next.is_none(),
+                        )
+                    {
+                        break;
+                    }
                     let wait = next.map_or(POLL, |t| t.saturating_duration_since(now));
                     std::thread::sleep(wait.min(POLL));
                 }
@@ -107,7 +215,9 @@ impl Sender {
             Ok(thread) => {
                 let sender = Self {
                     ports: opened,
+                    waits,
                     stop,
+                    finish,
                     thread: Some(thread),
                 };
                 let tap = Command::MidiClock(MidiClockCommand::Tap(Some(tap)));
@@ -117,6 +227,20 @@ impl Sender {
                 errors.push(e.to_string());
                 (None, errors)
             }
+        }
+    }
+}
+
+impl Sender {
+    /// Closes once the queued messages (a stop among them) have gone. Not on
+    /// Windows, where the port cannot be opened again until it is closed.
+    fn finish(mut self) {
+        if cfg!(windows) {
+            return;
+        }
+        self.finish.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            drop(thread.join());
         }
     }
 }
@@ -132,11 +256,18 @@ impl Drop for Sender {
 
 pub struct MidiClock {
     sender: Option<Sender>,
+    /// How early the engine sends the clock, in ms (see [`lead_and_waits`]).
+    lead: i32,
     pub send: bool,
+    gate: crate::midi_clock_gate::ClockGate,
+    /// The engine's last start after silence seen.
+    started: u32,
     pub error: Option<String>,
     input: Arc<Mutex<Option<MidiClockSink>>>,
     handlers: ClockHandlers,
     checked: Instant,
+    /// Lists the output ports off the UI thread: that can wait on `CoreMIDI`.
+    scan: crate::audio_watch::Worker<Vec<String>>,
 }
 
 impl Default for MidiClock {
@@ -157,11 +288,15 @@ impl Default for MidiClock {
         });
         Self {
             sender: None,
+            lead: 0,
             send: false,
+            gate: crate::midi_clock_gate::ClockGate::default(),
+            started: 0,
             error: None,
             input,
             handlers,
             checked: Instant::now(),
+            scan: crate::audio_watch::Worker::new("midi-ports"),
         }
     }
 }
@@ -185,7 +320,7 @@ impl MidiClock {
         &mut self,
         (enabled, all): (bool, bool),
         ports: &[String],
-        offset_ms: i32,
+        offsets: Offsets<'_>,
         fresh: bool,
         out: &mut Vec<Command>,
     ) {
@@ -196,17 +331,18 @@ impl MidiClock {
             self.set_send(false, out);
         }
         let present = if all {
-            fades_control::midi::output_ports()
+            crate::device_scan::timed("the MIDI outputs", fades_control::midi::output_ports)
         } else {
             Vec::new()
         };
         let chosen = wanted(all, ports, &present);
         let ports: &[String] = if enabled { &chosen } else { &[] };
         if self.open_ports() == ports && !fresh {
+            self.apply_offsets(offsets, false, out);
             return;
         }
-        Self::set_offset_ms(offset_ms, out);
         let errors = self.reopen(ports, out);
+        self.apply_offsets(offsets, fresh, out);
         for e in &errors {
             crate::toast::error(format!("Cannot open the MIDI clock output: {e}"));
         }
@@ -216,13 +352,41 @@ impl MidiClock {
         }
     }
 
+    /// Gives each open output its own offset: the engine sends the clock
+    /// as early as the earliest of them, and the others wait. The engine
+    /// hears of it when that changes, or always when `fresh`.
+    fn apply_offsets(&mut self, offsets: Offsets<'_>, fresh: bool, out: &mut Vec<Command>) {
+        let own: Vec<i32> = self
+            .open_ports()
+            .iter()
+            .map(|p| offsets.of_port(p))
+            .collect();
+        let (lead, waits) = lead_and_waits(&own);
+        if let Some(sender) = &self.sender {
+            for (slot, wait) in sender.waits.iter().zip(waits) {
+                slot.store(wait, Ordering::Relaxed);
+            }
+        }
+        if fresh || self.lead != lead {
+            self.lead = lead;
+            Self::set_offset_ms(lead, out);
+        }
+    }
+
     fn open_ports(&self) -> &[String] {
         self.sender.as_ref().map_or(&[], |s| s.ports.as_slice())
     }
 
     /// Closes the outputs and opens `ports`; gives the errors.
     fn reopen(&mut self, ports: &[String], out: &mut Vec<Command>) -> Vec<String> {
-        self.sender = None;
+        // Stopping the old sender waits for its thread, which can wait on
+        // the port: it ends on a thread of its own.
+        if let Some(old) = self.sender.take() {
+            crate::audio_watch::note("closing the MIDI clock output");
+            let _ = std::thread::Builder::new()
+                .name("midi-clock-close".into())
+                .spawn(move || old.finish());
+        }
         out.push(Command::MidiClock(MidiClockCommand::Tap(None)));
         if ports.is_empty() {
             return Vec::new();
@@ -241,13 +405,22 @@ impl MidiClock {
         &mut self,
         (enabled, all): (bool, bool),
         ports: &[String],
+        offsets: Offsets<'_>,
         out: &mut Vec<Command>,
     ) {
-        if !enabled || (!all && ports.is_empty()) || self.checked.elapsed() < PORT_CHECK {
+        if !enabled || (!all && ports.is_empty()) {
             return;
         }
-        self.checked = Instant::now();
-        let present = fades_control::midi::output_ports();
+        let Some(present) = self.scan.poll() else {
+            if !self.scan.busy() && self.checked.elapsed() >= PORT_CHECK {
+                self.checked = Instant::now();
+                self.scan.submit(
+                    "listing the MIDI outputs",
+                    fades_control::midi::output_ports,
+                );
+            }
+            return;
+        };
         let ports = wanted(all, ports, &present);
         let reach = reachable(&ports, &present);
         if reach.as_slice() == self.open_ports() {
@@ -255,6 +428,7 @@ impl MidiClock {
         }
         log::info!("MIDI clock outputs now: {reach:?}");
         let mut errors = self.reopen(&reach, out);
+        self.apply_offsets(offsets, false, out);
         errors.extend(
             ports
                 .iter()
@@ -262,6 +436,36 @@ impl MidiClock {
                 .map(|p| format!("{p} unplugged, waiting for it")),
         );
         self.error = (!errors.is_empty()).then(|| errors.join("; "));
+    }
+
+    /// The clock follows the decks: it starts with the first one playing
+    /// and stops `stop_after` after the last one stopped. `starts` is the
+    /// engine's count of starts after silence: the engine has switched the
+    /// clock on for one, even if the deck stopped again before this look,
+    /// so the wait to stop it runs from here.
+    pub fn follow_decks(
+        &mut self,
+        (enabled, any_playing, starts): (bool, bool, u32),
+        stop_after: Duration,
+        out: &mut Vec<Command>,
+    ) {
+        use crate::midi_clock_gate::Step;
+        if !enabled {
+            return;
+        }
+        let started = starts != std::mem::replace(&mut self.started, starts) && starts != 0;
+        if started {
+            self.send = false;
+            self.set_send(true, out);
+        }
+        match self
+            .gate
+            .step(any_playing || started, Instant::now(), stop_after)
+        {
+            Step::Start => self.set_send(true, out),
+            Step::Stop => self.set_send(false, out),
+            Step::Keep => {}
+        }
     }
 
     pub fn set_send(&mut self, on: bool, out: &mut Vec<Command>) {
@@ -305,10 +509,87 @@ mod tests {
             assert!(tap.push(ClockMessage { at, byte }));
         }
         let mut sent = Vec::new();
-        assert_eq!(send_due(&mut feed, now, |b| sent.push(b)), Some(later));
+        assert_eq!(send_due(&mut feed, now, |m| sent.push(m.byte)), Some(later));
         assert_eq!(sent, [0xFA, 0xF8]);
-        assert_eq!(send_due(&mut feed, later, |b| sent.push(b)), None);
+        assert_eq!(send_due(&mut feed, later, |m| sent.push(m.byte)), None);
         assert_eq!(sent, [0xFA, 0xF8, 0xF8]);
+    }
+
+    #[test]
+    fn an_output_without_its_own_offset_takes_the_old_single_one() {
+        let (old, rejected) = crate::prefs::Settings::from_json(r#"{"midi_clock_offset_ms": 7}"#);
+        assert!(rejected.is_empty(), "{rejected:?}");
+        assert_eq!(Offsets::of(&old).of_port("Jank"), 7);
+        let own = BTreeMap::from([("Synth".to_owned(), 3)]);
+        let offsets = Offsets {
+            own: &own,
+            default: 7,
+        };
+        assert_eq!(offsets.of_port("Synth"), 3);
+        assert_eq!(offsets.of_port("Jank"), 7);
+    }
+
+    #[test]
+    fn each_outputs_offset_is_kept_by_its_name_while_it_is_away() {
+        let own = [("Jank".to_owned(), 12), ("Synth".to_owned(), -5)];
+        let s = crate::prefs::Settings {
+            midi_clock_offsets: BTreeMap::from(own),
+            ..crate::prefs::Settings::default()
+        };
+        let (back, rejected) = crate::prefs::Settings::from_json(&s.to_json().unwrap());
+        assert!(rejected.is_empty(), "{rejected:?}");
+        // Synth unplugged: only Jank is listed, Synth keeps its value.
+        let present = ["Jank".to_owned()];
+        assert_eq!(wanted(true, &[], &present), ["Jank"]);
+        let (back, _) = crate::prefs::Settings::from_json(&back.to_json().unwrap());
+        // Plugged back in: both have their own again.
+        let present = ["Jank".to_owned(), "Synth".to_owned()];
+        let offsets = Offsets::of(&back);
+        let listed: Vec<_> = wanted(true, &[], &present)
+            .iter()
+            .map(|p| (p.clone(), offsets.of_port(p)))
+            .collect();
+        assert_eq!(listed, [("Jank".to_owned(), 12), ("Synth".to_owned(), -5)]);
+    }
+
+    #[test]
+    fn a_closing_sender_sends_what_is_queued_but_not_for_ever() {
+        let ms = Duration::from_millis;
+        assert!(!finished(ms(0), true), "the stop may still be coming");
+        assert!(finished(ms(100), true));
+        assert!(!finished(ms(500), false), "still queued");
+        assert!(finished(ms(3_000), false));
+    }
+
+    #[test]
+    fn the_engine_leads_by_the_earliest_offset_and_the_others_wait() {
+        assert_eq!(lead_and_waits(&[10, 0, -5]), (10, vec![0, 10, 15]));
+        assert_eq!(lead_and_waits(&[-3]), (-3, vec![0]));
+        assert_eq!(lead_and_waits(&[]), (0, vec![]));
+    }
+
+    #[test]
+    fn two_outputs_with_different_offsets_send_at_different_times() {
+        // Jank 10 ms early, Synth on time: the engine leads by 10 ms and
+        // Synth waits 10 ms.
+        let (_, waits) = lead_and_waits(&[10, 0]);
+        let waits: Vec<AtomicI32> = waits.into_iter().map(AtomicI32::new).collect();
+        let mut waiting = Waiting::new(2);
+        let now = Instant::now();
+        waiting.push(
+            ClockMessage {
+                at: now,
+                byte: 0xF8,
+            },
+            &waits,
+        );
+        let mut sent = Vec::new();
+        let next = waiting.send_due(now, |output, byte| sent.push((output, byte)));
+        assert_eq!(sent, [(0, 0xF8)], "Jank at once");
+        assert_eq!(next, Some(now + Duration::from_millis(10)));
+        let later = now + Duration::from_millis(10);
+        assert_eq!(waiting.send_due(later, |o, b| sent.push((o, b))), None);
+        assert_eq!(sent, [(0, 0xF8), (1, 0xF8)], "Synth 10 ms later");
     }
 
     #[test]
@@ -325,7 +606,18 @@ mod tests {
         let mut out = Vec::new();
         clock.set_send(true, &mut out);
         out.clear();
-        clock.configure((false, false), &["any".to_owned()], 0, false, &mut out);
+        let own = BTreeMap::new();
+        let offsets = Offsets {
+            own: &own,
+            default: 0,
+        };
+        clock.configure(
+            (false, false),
+            &["any".to_owned()],
+            offsets,
+            false,
+            &mut out,
+        );
         assert!(!clock.send);
         let names: Vec<String> = out.iter().map(|c| format!("{c:?}")).collect();
         assert_eq!(names, ["MidiClock(Send(false))"]);
@@ -363,10 +655,14 @@ mod tests {
     fn a_missing_port_is_reported() {
         let mut clock = MidiClock::default();
         let mut out = Vec::new();
+        let own = BTreeMap::new();
         clock.configure(
             (true, false),
             &["no such port".to_owned()],
-            0,
+            Offsets {
+                own: &own,
+                default: 0,
+            },
             false,
             &mut out,
         );

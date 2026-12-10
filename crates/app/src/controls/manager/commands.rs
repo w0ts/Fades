@@ -18,7 +18,6 @@ fn deck_common(d: usize) -> Vec<Action> {
         Action::PhaseSync { deck: d },
         Action::Master { deck: d },
         Action::Keylock { deck: d },
-        Action::Slip { deck: d },
         Action::Reverse { deck: d },
         Action::Tempo { deck: d },
         Action::TempoFaderMove { deck: d },
@@ -39,6 +38,8 @@ fn deck_common(d: usize) -> Vec<Action> {
         Action::DeckFocus { deck: d },
         Action::DeckType { deck: d },
         Action::DeckLoaded { deck: d },
+        Action::TimecodeOn { deck: d },
+        Action::TimecodeMode { deck: d },
         Action::JogTouch { deck: d },
         Action::JogTurn { deck: d },
         Action::Seek { deck: d },
@@ -143,6 +144,12 @@ fn cue_loops(d: usize) -> Vec<Action> {
     v.extend((0..8).map(|slot| Action::DeleteHotcue { deck: d, slot }));
     v.push(Action::Freeze { deck: d });
     v.extend((0..fades_engine::SLICES).map(|slot| Action::Slice { deck: d, slot }));
+    v.extend(
+        (0..fades_control::pad_modes::PadMode::ALL.len())
+            .map(|mode| Action::PadMode { deck: d, mode }),
+    );
+    v.extend(fades_control::pad_modes::MOVE_BEATS.map(|beats| Action::PadMove { deck: d, beats }));
+    v.extend((0..3).map(|panel| Action::DeckPanel { deck: d, panel }));
     v.extend((0..8).map(|pad| Action::BeatJumpPad { deck: d, pad }));
     for direction in [-1.0, 1.0] {
         for far in [false, true] {
@@ -189,7 +196,7 @@ fn track_deck(d: usize) -> Vec<Action> {
 fn stem_deck(d: usize) -> Vec<Action> {
     (0..fades_engine::STEMS)
         .flat_map(|stem| {
-            StemPart::ALL.map(|part| Action::Stem {
+            StemPart::ASSIGNABLE.map(|part| Action::Stem {
                 deck: d,
                 stem,
                 part,
@@ -275,8 +282,6 @@ fn mixer(c: usize) -> Vec<Action> {
     v.extend([
         Action::Crossfader,
         Action::XfaderCurve,
-        Action::AutoFade { direction: -1.0 },
-        Action::AutoFade { direction: 1.0 },
         Action::MasterVolume,
         Action::MasterBalance,
         Action::CueVolume,

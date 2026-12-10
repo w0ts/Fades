@@ -1,3 +1,4 @@
+use crate::toolkit::Width;
 use eframe::egui::{self, Ui};
 use fades_control::controller::Controller;
 use fades_control::device::{self, Kind};
@@ -130,7 +131,7 @@ impl Controls {
         }
     }
 
-    fn tables_changed(&mut self) {
+    pub(super) fn tables_changed(&mut self) {
         self.manager.row = None;
         self.manager.pending = None;
         self.manager.table_draft = None;
@@ -172,6 +173,8 @@ impl Controls {
         let mut want_stock = false;
         let mut duplicate = false;
         let mut delete = false;
+        let mut send = false;
+        let sendable = active.and_then(|i| self.sync_key_of(i));
         ui.horizontal(|ui| {
             ui.label(tr("Mapping"));
             let title = active.map_or_else(|| "—".to_owned(), |i| self.set.tables[i].name.clone());
@@ -216,7 +219,11 @@ impl Controls {
                 .add_enabled(deletable, egui::Button::new(tr("Delete")))
                 .on_disabled_hover_text(tr("The stock mapping and a device's only mapping stay"))
                 .clicked();
+            send = send_button(ui, sendable.is_some());
         });
+        if send && let Some(key) = &sendable {
+            crate::wifi_sync::request::send_mapping(key);
+        }
         if let Some(i) = active {
             self.table_name_row(ui, i);
         }
@@ -283,7 +290,7 @@ impl Controls {
             let Some((_, draft)) = &mut self.manager.table_draft else {
                 return;
             };
-            let field = ui.add(egui::TextEdit::singleline(draft).desired_width(260.0));
+            let field = ui.add(egui::TextEdit::singleline(draft).desired_width(Width::LONG));
             if std::mem::take(&mut self.manager.focus_table_name) {
                 field.request_focus();
             }
@@ -353,6 +360,16 @@ fn for_name(target: &For) -> String {
         For::Midi => "MIDI".to_owned(),
         For::Native(name) => name.clone(),
     }
+}
+
+/// "Share…": offers the table in use to another person on this network.
+fn send_button(ui: &mut Ui, enabled: bool) -> bool {
+    ui.add_enabled(enabled, egui::Button::new(tr("Share…")))
+        .on_hover_text(tr(
+            "Offers this mapping to another person on this network. They choose whether to take it",
+        ))
+        .on_disabled_hover_text(tr("The stock mapping is not sent: it comes with the app"))
+        .clicked()
 }
 
 #[cfg(test)]

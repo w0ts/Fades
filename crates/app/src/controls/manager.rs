@@ -1,3 +1,5 @@
+use crate::toolkit::text;
+use crate::toolkit::{Space, Type, Width};
 use eframe::egui::{self, Button, RichText, Ui};
 use fades_control::device::{self, Device, Kind};
 use fades_control::modifier::Gate;
@@ -352,15 +354,15 @@ impl Controls {
         self.sync_tables();
         self.fix_selection();
         self.controller_list(ui, ctx);
-        ui.add_space(8.0);
+        ui.add_space(Space::L);
         ui.separator();
         if self.manager.selected.is_some() {
             self.editor(ui, ctx, native);
         } else {
-            ui.label(RichText::new(tr("Choose a controller in the list, or add one.")).weak());
+            text::note(ui, tr("Choose a controller in the list, or add one."));
         }
         if let Some(message) = &self.message {
-            ui.label(RichText::new(message.as_str()).weak());
+            text::note(ui, message.as_str());
         }
         match modal::show(ctx, &mut self.manager.ask) {
             Some(Confirm::RemoveDevice(i)) => self.remove_device(i),
@@ -385,11 +387,11 @@ impl Controls {
             return;
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&row.name).size(16.0).strong());
-            crate::widgets::caption(ui, &row.kind.label().to_uppercase());
+            ui.label(RichText::new(&row.name).size(Type::TITLE).strong());
+            crate::toolkit::text::caption(ui, &row.kind.label().to_uppercase());
         });
-        ui.add_space(4.0);
-        heading(ui, "Settings");
+        ui.add_space(Space::S);
+        text::heading(ui, &tr("Settings").to_uppercase());
         match self.manager.selected {
             Some(Selected::Native(name)) => native(ui, self, name),
             Some(Selected::Device(i)) => {
@@ -397,25 +399,25 @@ impl Controls {
                 self.comment_row(ui, i);
                 self.target_row(ui, i);
                 if self.set.devices[i].kind == Kind::Midi {
-                    ui.add_space(6.0);
-                    heading(ui, "Ports");
+                    ui.add_space(Space::M);
+                    text::heading(ui, &tr("Ports").to_uppercase());
                     self.port_row(ui, i, ctx);
                 }
             }
             None => {}
         }
-        ui.add_space(6.0);
-        heading(ui, "Mapping");
+        ui.add_space(Space::M);
+        text::heading(ui, &tr("Mapping").to_uppercase());
         self.mapping_row(ui);
         self.modifier_state(ui);
-        ui.add_space(4.0);
+        ui.add_space(Space::S);
         self.assignment_table(ui);
-        ui.add_space(4.0);
+        ui.add_space(Space::S);
         self.device_mapping(ui);
-        ui.add_space(4.0);
+        ui.add_space(Space::S);
         self.mapping_details(ui);
-        ui.add_space(6.0);
-        heading(ui, "Configuration");
+        ui.add_space(Space::M);
+        text::heading(ui, &tr("Configuration").to_uppercase());
         ui.horizontal(|ui| {
             if ui
                 .button(tr("Import…"))
@@ -463,7 +465,7 @@ impl Controls {
             let Some((_, draft)) = &mut self.manager.name_draft else {
                 return;
             };
-            let field = ui.add(egui::TextEdit::singleline(draft).desired_width(260.0));
+            let field = ui.add(egui::TextEdit::singleline(draft).desired_width(Width::LONG));
             if std::mem::take(&mut self.manager.focus_name) {
                 field.request_focus();
             }
@@ -495,7 +497,7 @@ impl Controls {
             ui.label(tr("Comment"));
             let comment = &mut self.set.devices[i].comment;
             let field = ui
-                .add(egui::TextEdit::singleline(comment).desired_width(260.0))
+                .add(egui::TextEdit::singleline(comment).desired_width(Width::LONG))
                 .on_hover_text(tr("Shown after the name, to tell two units apart"));
             if field.lost_focus() {
                 self.save();
@@ -641,14 +643,14 @@ impl Controls {
                     }
                 }
                 None => {
-                    ui.label(RichText::new("—").weak());
+                    text::note(ui, "—");
                 }
             }
         });
     }
 
     fn assignment_table(&mut self, ui: &mut Ui) {
-        heading(ui, "Assignment Table");
+        text::heading(ui, &tr("Assignment Table").to_uppercase());
         let rows = self.rows();
         let mut clicked = None;
         let height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
@@ -792,9 +794,9 @@ impl Controls {
     }
 
     fn device_mapping(&mut self, ui: &mut Ui) {
-        heading(ui, "Device Mapping");
+        text::heading(ui, &tr("Device Mapping").to_uppercase());
         let Some((action, output)) = self.row_action() else {
-            ui.label(RichText::new(tr("Select a row, or add a command.")).weak());
+            text::note(ui, tr("Select a row, or add a command."));
             return;
         };
         let mut chosen = None;
@@ -986,7 +988,7 @@ impl Controls {
     }
 
     fn mapping_details(&mut self, ui: &mut Ui) {
-        heading(ui, "Mapping Details");
+        text::heading(ui, &tr("Mapping Details").to_uppercase());
         let changed = match self.manager.row {
             Some(Row::In(i)) if i < self.set.mappings.len() => {
                 editors::in_details(ui, &mut self.set.mappings[i])
@@ -1010,17 +1012,6 @@ impl Controls {
             self.save();
         }
     }
-}
-
-/// A part's title under the controller chosen: a label in the mode blue.
-fn heading(ui: &mut Ui, text: &str) {
-    let t = crate::theme::get(ui.ctx());
-    crate::widgets::hud_label(
-        ui,
-        &tr(text).to_uppercase(),
-        11.0,
-        t.accent.gamma_multiply(0.8),
-    );
 }
 
 #[derive(Clone)]

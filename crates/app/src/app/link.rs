@@ -1,12 +1,14 @@
 use eframe::egui::{self, Color32, Ui, vec2};
 use fades_engine::{Command, EngineState, MAX_CLOCK_BPM, MIN_CLOCK_BPM, SyncCommand};
 
-use crate::{App, widgets};
+use crate::App;
 
 const TEMPO_EPSILON: f64 = 1e-4;
 /// How far (in beats) the session may drift from a leading master deck before
 /// Fades moves the session's beat grid back onto the deck.
 const PHASE_PUSH_BEATS: f64 = 0.01;
+/// The bar shared with the session, in beats.
+const LINK_QUANTUM: f64 = 4.0;
 
 pub(crate) fn label(peers: usize) -> String {
     match peers {
@@ -14,6 +16,14 @@ pub(crate) fn label(peers: usize) -> String {
         1 => "1 LINK".into(),
         n => format!("{n} LINKS"),
     }
+}
+
+/// Where Link sends its discovery to: each connected device's LAN address
+/// at Link's unicast port.
+pub(crate) fn link_addresses(ips: &[std::net::IpAddr]) -> Vec<std::net::SocketAddr> {
+    ips.iter()
+        .map(|ip| std::net::SocketAddr::new(*ip, fades_link::net::UNICAST_PORT))
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,6 +80,11 @@ pub(crate) fn tempo_move(
 
 impl App {
     pub(crate) fn set_link(&mut self, on: bool) {
+        log::info!(
+            "link: {} (lead {})",
+            if on { "switched on" } else { "switched off" },
+            self.settings.link_lead
+        );
         self.link.enable(on);
         self.link_tempo = 0.0;
         self.link_join = if on && self.settings.link_lead {
@@ -87,13 +102,20 @@ impl App {
     }
 
     pub(super) fn tick_link(&mut self, ctx: &egui::Context, state: &EngineState) {
+        let starts = state.silent_start.count;
+        let started = starts != std::mem::replace(&mut self.link_start, starts) && starts != 0;
         if !self.link.enabled() {
             self.link_peers = 0;
             return;
         }
+        self.link
+            .set_peers(link_addresses(&self.sync.borrow().link_peers()));
         let session = self.link.tempo();
         let peers = self.link.num_peers();
         // The LINK button shows the count; no notice.
+        if self.link_peers != peers {
+            log::info!("link: {peers} peer(s) in the session, tempo {session:.2}");
+        }
         self.link_peers = peers;
         let clock = state.sync.clock_bpm;
         let mv = if self.link_join == Join::Claiming {
@@ -106,6 +128,7 @@ impl App {
         };
         match mv {
             Some(TempoMove::ToClock(bpm)) => {
+                log::info!("link: adopted the session's tempo {bpm:.2} (clock was {clock:.2})");
                 self.clock_bpm = bpm;
                 self.outbox
                     .push(Command::Sync(SyncCommand::SetSessionBpm(bpm)));
@@ -115,11 +138,27 @@ impl App {
             }
             None => {}
         }
-        self.lead_link_phase(state);
+        if !(started && self.lead_link_bar(state)) {
+            self.lead_link_phase(state);
+        }
         self.link_tempo = self.link.tempo();
         self.outbox
             .push(Command::LinkTimeline(Some(self.link.capture().0)));
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+
+    /// Playback started here after silence, with Fades leading Link (M) and
+    /// a master deck playing: the session's bar moves onto the track's, and
+    /// the peers with it. Says whether it did.
+    pub(super) fn lead_link_bar(&self, state: &EngineState) -> bool {
+        let lead = self.settings.link_lead && state.sync.leading;
+        let Some(time) = state.link_clock_us.filter(|_| lead) else {
+            return false;
+        };
+        let beat = state.sync.clock_beat + state.silent_start.bar_shift;
+        log::info!("link: the session's bar moves onto the starting track's");
+        self.link.force_beat_at_time(beat, time, LINK_QUANTUM);
+        true
     }
 
     /// A playing master deck sets the session's beat: when the session drifts
@@ -138,39 +177,42 @@ impl App {
     /// lead / follow switch on its right.
     pub(super) fn link_toggles(&mut self, ui: &mut Ui, accent: Color32) {
         let on = self.link.enabled();
+        let lead = self.settings.link_lead;
         let peers = if on { self.link.num_peers() } else { 0 };
-        let count = if peers > 0 {
-            peers.min(99).to_string()
-        } else {
-            String::new()
-        };
-        let link = crate::toolkit::Button::icon_text(crate::toolkit::Icon::Link, &count)
+        // Three states in one button: off, lead (M), follow (F), then the
+        // peers there are.
+        let mut text = String::new();
+        if on {
+            text.push(if lead { 'M' } else { 'F' });
+        }
+        if peers > 0 {
+            text.push_str(&peers.min(99).to_string());
+        }
+        let link = crate::toolkit::Button::icon_text(crate::toolkit::Icon::Link, &text)
             .lit(on)
             .color(accent)
             .size(vec2(LINK_WIDTH, 22.0));
         let hint = format!(
             "{} · {}",
             label(peers),
-            crate::i18n::tr(
-                "Sync the master clock with Link: shares tempo and beat phase with other apps \
-                 on the network. Shows the phase and the connected peers.",
-            )
-        );
-        if ui.add(link).on_hover_text(hint).clicked() {
-            self.set_link(!on);
-        }
-        let lead = self.settings.link_lead;
-        let switch = widgets::toggle(ui, if lead { "M" } else { "F" }, lead, accent).on_hover_text(
-            crate::i18n::tr(if lead {
-                "Link lead: when Link starts, Fades keeps its tempo and sets it on the session. \
-                 Click: follow"
+            crate::i18n::tr(if !on {
+                "Link: shares tempo and beat phase with other apps on the network. Click: \
+                 start it as the lead"
+            } else if lead {
+                "Link lead (M): Fades keeps its tempo and sets it on the session. Click: follow"
             } else {
-                "Link follow: when Link starts, Fades takes the session's tempo. \
-                 Click: lead"
+                "Link follow (F): Fades takes the session's tempo. Click: switch Link off"
             }),
         );
-        if switch.clicked() {
-            self.settings.link_lead = !lead;
+        if ui.add(link).on_hover_text(hint).clicked() {
+            match (on, lead) {
+                (false, _) => {
+                    self.settings.link_lead = true;
+                    self.set_link(true);
+                }
+                (true, true) => self.settings.link_lead = false,
+                (true, false) => self.set_link(false),
+            }
         }
     }
 
@@ -179,7 +221,10 @@ impl App {
         if !self.link.enabled() {
             return;
         }
-        let phase = self.link.phase_at_time(fades_link::host_micros(), 4.0) / 4.0;
+        let phase = self
+            .link
+            .phase_at_time(fades_link::host_micros(), LINK_QUANTUM)
+            / LINK_QUANTUM;
         let (rect, _) = ui.allocate_exact_size(vec2(LINK_WIDTH, 3.0), egui::Sense::hover());
         let t = crate::theme::get(ui.ctx());
         ui.painter().rect_filled(rect, 1.0, t.well);
@@ -189,12 +234,23 @@ impl App {
     }
 }
 
-/// LINK's width: the chain and two digits of peers.
-const LINK_WIDTH: f32 = 46.0;
+/// LINK's width: the chain, M or F and two digits of peers.
+const LINK_WIDTH: f32 = 58.0;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peers_are_sent_to_at_links_unicast_port() {
+        let ips = ["192.168.1.9".parse().unwrap(), "fe80::7".parse().unwrap()];
+        let shown: Vec<String> = link_addresses(&ips)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(shown, ["192.168.1.9:20809", "[fe80::7]:20809"]);
+        assert_eq!(link_addresses(&[]), []);
+    }
 
     #[test]
     fn labels_count_the_peers() {

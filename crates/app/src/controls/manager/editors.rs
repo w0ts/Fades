@@ -1,4 +1,5 @@
-use eframe::egui::{self, RichText, Ui};
+use crate::toolkit::text;
+use eframe::egui::{self, Ui};
 use fades_control::modifier::{COUNT, Condition, Gate, MAX};
 use fades_control::output::OutMapping;
 use fades_control::relative::Encoder;
@@ -247,7 +248,7 @@ pub(super) fn in_details(ui: &mut Ui, m: &mut Mapping) -> bool {
 
 fn button_options(ui: &mut Ui, m: &mut Mapping) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(tr("Button Options")).weak());
+        text::note(ui, tr("Button Options"));
         crate::widgets::check(ui, &mut m.invert, "Invert")
             .on_hover_text(tr("Press and release swap; steps go the other way"));
         if matches!(Mode::of(m), Mode::Increment | Mode::Decrement) {
@@ -267,7 +268,7 @@ fn encoder_options(ui: &mut Ui, m: &mut Mapping) {
         Encoder::Absolute | Encoder::Button => "—",
     };
     ui.horizontal(|ui| {
-        ui.label(RichText::new(tr("Rotary Encoder")).weak());
+        text::note(ui, tr("Rotary Encoder"));
         ui.label(tr("Enc.-Mode"));
         select("cm-encoder", label(m.encoder))
             .options(
@@ -297,7 +298,7 @@ fn encoder_options(ui: &mut Ui, m: &mut Mapping) {
 
 fn fader_options(ui: &mut Ui, m: &mut Mapping) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(tr("Fader / Knob")).weak());
+        text::note(ui, tr("Fader / Knob"));
         crate::widgets::check(ui, &mut m.invert, "Invert");
         if m.interaction == Interaction::Direct {
             crate::widgets::check(ui, &mut m.soft_takeover, "Soft Takeover")
@@ -325,7 +326,7 @@ pub(super) fn out_details(ui: &mut Ui, o: &mut OutMapping) -> bool {
     });
     assignment(ui, &mut o.action, &mut o.focus);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(tr("LED Options")).weak());
+        text::note(ui, tr("LED Options"));
         ui.label(tr("Controller Range"));
         let mut own = o.range.is_none();
         if crate::widgets::check(ui, &mut own, "Own")
@@ -398,10 +399,7 @@ pub(super) fn gate_editor(ui: &mut Ui, gate: &mut Gate, modifier: bool) -> bool 
             gate.states.remove(n);
         }
         if gate.conditions.len() + gate.states.len() < 2
-            && ui
-                .small_button("+ M")
-                .on_hover_text(tr("Only when a modifier has a value"))
-                .clicked()
+            && crate::toolkit::add_button(ui, "Only when a modifier has a value").clicked()
         {
             gate.conditions.push(Condition {
                 modifier: 0,
@@ -409,9 +407,7 @@ pub(super) fn gate_editor(ui: &mut Ui, gate: &mut Gate, modifier: bool) -> bool 
             });
         }
         if gate.conditions.len() + gate.states.len() < 2
-            && ui
-                .small_button("+ C")
-                .on_hover_text(tr("Only when a control of the app has a value"))
+            && crate::toolkit::add_button(ui, "Only when a control of the app has a value")
                 .clicked()
         {
             gate.states.push(StateCondition {

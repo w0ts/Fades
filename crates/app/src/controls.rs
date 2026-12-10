@@ -1,7 +1,8 @@
+use crate::toolkit::text;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 use fades_control::controller::{self, Controller};
 use fades_control::display::Frame;
 use fades_control::feedback::{
@@ -15,17 +16,58 @@ use crate::keys;
 
 mod calibrate;
 mod config;
+pub(crate) mod direct;
 mod leds;
 mod list;
 mod manager;
 mod profiles;
+mod screen;
+mod scripts;
+pub(crate) mod sync;
 mod tables;
 
 pub(crate) fn mappings_path() -> PathBuf {
     if let Some(path) = fades_formats::env::var_os("FADES_MAPPINGS") {
         return PathBuf::from(path);
     }
-    crate::dirs::data().join("mappings.json")
+    let path = crate::dirs::data().join("mappings.json");
+    #[cfg(target_os = "ios")]
+    seed_defaults(&path);
+    path
+}
+
+/// The mappings the iOS app starts with (the author's keyboard and Kontrol
+/// S4 MK2 mappings): written once, when the mappings file is missing or has
+/// no mappings in it, never over the user's own.
+#[cfg(target_os = "ios")]
+const DEFAULT_MAPPINGS: &str = include_str!("../assets/default-mappings.json");
+
+#[cfg(target_os = "ios")]
+fn seed_defaults(path: &std::path::Path) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let has_mappings = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|json| {
+                json.get("mappings")
+                    .and_then(|m| m.as_array().map(|a| !a.is_empty()))
+            })
+            .unwrap_or(false);
+        if has_mappings {
+            return;
+        }
+        if let Some(dir) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            log::warn!("default mappings: cannot make {}: {e}", dir.display());
+            return;
+        }
+        match std::fs::write(path, DEFAULT_MAPPINGS) {
+            Ok(()) => log::warn!("default mappings: written to {}", path.display()),
+            Err(e) => log::warn!("default mappings: cannot write {}: {e}", path.display()),
+        }
+    });
 }
 
 pub struct Controls {
@@ -34,9 +76,20 @@ pub struct Controls {
     ports: Vec<midi::Port>,
     devices: Vec<Box<dyn Controller>>,
     merged: Vec<bool>,
+    /// Where the controllers' threads send their events: the direct
+    /// path's router, or (detached, in tests) straight to `raw`.
     tx: Sender<(String, InputEvent)>,
-    rx: Receiver<(String, InputEvent)>,
+    /// The controllers' events when no router runs (tests).
+    raw: Option<Receiver<(String, InputEvent)>>,
+    /// The events the router passed on, with what it did with each.
+    #[cfg(test)]
+    routed: Sender<(String, InputEvent, direct::Routed)>,
+    rx: Receiver<(String, InputEvent, direct::Routed)>,
+    /// The controllers' direct path to the engine.
+    pub(crate) direct: direct::Direct,
     pub learn: Option<Learn>,
+    /// Learn mode: a learn started from the controls on screen.
+    screen_learn: Option<fades_control::screen_learn::Session>,
     message: Option<String>,
     manager: manager::Manager,
     clock: Option<crate::midi_clock::ClockHandlers>,
@@ -61,6 +114,19 @@ pub struct Controls {
     plugged: Vec<bool>,
     /// Whether the system's MIDI ports are used (not in tests).
     system_midi: bool,
+    /// The mapping scripts: compiled, with their state and timers.
+    scripts: fades_control::script::Host,
+    /// When the controls started: the scripts' clock.
+    script_clock: std::time::Instant,
+    /// Where each script last ran: its source, and whether that is a
+    /// native controller (for its timers).
+    script_sources: std::collections::HashMap<fades_control::script::ScriptKey, (String, bool)>,
+    /// The MIDI messages scripts sent, by port, for the tests.
+    #[cfg(test)]
+    pub script_midi_sent: Vec<(String, Vec<u8>)>,
+    /// Time added to the scripts' clock, for the tests' timers.
+    #[cfg(test)]
+    script_skew_ms: u64,
 }
 
 impl Controls {
@@ -86,7 +152,15 @@ impl Controls {
                 }
             }
         };
-        let (tx, rx) = mpsc::channel();
+        let (tx, raw) = mpsc::channel();
+        let (routed, rx) = mpsc::channel();
+        let direct = direct::Direct::default();
+        let wake = ctx.clone();
+        #[cfg(test)]
+        let kept = routed.clone();
+        direct
+            .router
+            .spawn(raw, routed, Box::new(move || wake.request_repaint()));
         let mut controls = Self {
             set,
             path,
@@ -94,8 +168,13 @@ impl Controls {
             devices: Vec::new(),
             merged: Vec::new(),
             tx,
+            raw: None,
+            #[cfg(test)]
+            routed: kept,
             rx,
+            direct,
             learn: None,
+            screen_learn: None,
             message: None,
             manager: manager::Manager::default(),
             clock: Some(clock),
@@ -118,6 +197,13 @@ impl Controls {
             dialog: crate::dialog::Then::new("controls"),
             plugged: Vec::new(),
             system_midi: true,
+            scripts: fades_control::script::Host::default(),
+            script_clock: std::time::Instant::now(),
+            script_sources: std::collections::HashMap::new(),
+            #[cfg(test)]
+            script_midi_sent: Vec::new(),
+            #[cfg(test)]
+            script_skew_ms: 0,
         };
         controls.list_old_natives();
         let (user, errors) = fades_control::profile::read_dir(&profiles::user_dir());
@@ -156,7 +242,8 @@ impl Controls {
     /// Controls on a saved setup, without ports, drivers or files.
     #[cfg(test)]
     pub fn detached_with(set: MappingSet) -> Self {
-        let (tx, rx) = mpsc::channel();
+        let (tx, raw) = mpsc::channel();
+        let (routed, rx) = mpsc::channel();
         let mut controls = Self {
             set,
             path: PathBuf::new(),
@@ -164,8 +251,12 @@ impl Controls {
             devices: Vec::new(),
             merged: Vec::new(),
             tx,
+            raw: Some(raw),
+            routed,
             rx,
+            direct: direct::Direct::default(),
             learn: None,
+            screen_learn: None,
             message: None,
             manager: manager::Manager::default(),
             clock: None,
@@ -188,6 +279,11 @@ impl Controls {
             dialog: crate::dialog::Then::new("controls"),
             plugged: Vec::new(),
             system_midi: false,
+            scripts: fades_control::script::Host::default(),
+            script_clock: std::time::Instant::now(),
+            script_sources: std::collections::HashMap::new(),
+            script_midi_sent: Vec::new(),
+            script_skew_ms: 0,
         };
         controls.list_old_natives();
         controls
@@ -266,6 +362,15 @@ impl Controls {
             .iter()
             .find(|d| d.screens().is_some())
             .map(AsRef::as_ref)
+    }
+
+    /// The pair of decks a connected controller's layer buttons point its
+    /// two sides at (the S4's Deck A/C and B/D buttons).
+    pub fn layer_pair(&self) -> Option<[usize; 2]> {
+        self.devices
+            .iter()
+            .filter(|d| d.connected())
+            .find_map(|d| d.deck_layers())
     }
 
     pub fn held_stem(&self, deck: usize) -> Option<usize> {
@@ -379,6 +484,24 @@ impl Controls {
         })
     }
 
+    /// Whether a controller has `deck`'s mixer knobs set to its stems.
+    pub fn stem_knobs(&self, deck: usize) -> bool {
+        self.devices.iter().any(|d| d.stem_knobs(deck))
+    }
+
+    /// Per deck, the pad mode of a controller with pad modes of its own.
+    pub fn pad_mode(&self, deck: usize) -> Option<fades_control::pad_modes::PadMode> {
+        self.devices.iter().find_map(|device| device.pad_mode(deck))
+    }
+
+    /// Puts the pads of every controller with pad modes of its own in
+    /// `mode` on `deck`.
+    pub fn set_pad_mode(&mut self, deck: usize, mode: fades_control::pad_modes::PadMode) {
+        for device in &mut self.devices {
+            device.set_pad_mode(deck, mode);
+        }
+    }
+
     pub fn send_screens(&self, frames: Vec<Frame>) {
         if let Some(screens) = self.screen_device().and_then(|d| d.screens()) {
             screens.send(frames);
@@ -421,14 +544,16 @@ impl Controls {
             deck.platter = platter;
             deck.end_warning = warning;
         }
-        for ((deck, locked), live) in feedback
+        for (((deck, locked), live), refused) in feedback
             .decks
             .iter_mut()
             .zip(app.tempo_locked)
             .zip(app.live)
+            .zip(app.load_refused)
         {
             deck.tempo_locked = locked;
             deck.live = live;
+            deck.load_refused = refused;
         }
         feedback.microphone = app.microphone;
         feedback.snap = snap;
@@ -436,6 +561,7 @@ impl Controls {
         feedback.fx_units = app.fx_units;
         feedback.deck_count = app.deck_count;
         feedback.stem_levels = app.stem_levels;
+        feedback.stem_switch = app.stem_switch;
         feedback.audio_dropout = self
             .dropouts
             .update(app.audio_dropouts, std::time::Instant::now());
@@ -467,6 +593,14 @@ impl Controls {
         self.set_since.clear();
     }
 
+    /// Puts a whole mapping set in place of this one and saves it (a restore
+    /// from a backup, which keeps the old file first).
+    pub(crate) fn replace_set(&mut self, set: MappingSet) {
+        self.set = set;
+        self.set_since.clear();
+        self.save();
+    }
+
     fn save(&mut self) {
         if self.path.as_os_str().is_empty() {
             return;
@@ -490,6 +624,9 @@ impl Controls {
     }
 
     fn watch_ports(&mut self, ctx: &egui::Context) {
+        if crate::memory::flags().no_midi_scan {
+            return;
+        }
         ctx.request_repaint_after(PORT_CHECK);
         if self.ports_checked.elapsed() < PORT_CHECK {
             return;
@@ -513,7 +650,7 @@ impl Controls {
         self.watch_outputs();
     }
 
-    pub fn events(&mut self, ctx: &egui::Context) -> Vec<(String, InputEvent)> {
+    pub fn events(&mut self, ctx: &egui::Context) -> Vec<(String, InputEvent, direct::Routed)> {
         self.watch_ports(ctx);
         let mut events = Vec::new();
         if !ctx.text_edit_focused() {
@@ -545,6 +682,7 @@ impl Controls {
                                 raw: 0,
                                 pressed: Some(*pressed),
                             },
+                            direct::Routed::Ui(direct::Held::Nothing),
                         ));
                     }
                 }
@@ -564,10 +702,64 @@ impl Controls {
                 }
             });
         }
+        events.extend(self.take_device_events());
+        events
+    }
+
+    /// What the connected controllers sent since the last call, without
+    /// the keyboard (the sleeping app looks for these to wake on).
+    pub fn take_device_events(&mut self) -> Vec<(String, InputEvent, direct::Routed)> {
+        let mut events = Vec::new();
+        if let Some(raw) = &self.raw {
+            while let Ok((source, event)) = raw.try_recv() {
+                events.push((source, event, direct::Routed::Ui(direct::Held::Nothing)));
+            }
+        }
         while let Ok(event) = self.rx.try_recv() {
             events.push(event);
         }
         events
+    }
+
+    /// An event as the router passes it on: sent straight to the engine
+    /// when it has a route (tests; the app's router runs on its thread).
+    #[cfg(test)]
+    pub fn route(&self, source: &str, event: InputEvent) -> direct::Routed {
+        let routed = self.direct.router.route(source, &event);
+        self.routed
+            .send((source.to_owned(), event, routed.clone()))
+            .expect("the controls listen");
+        routed
+    }
+
+    /// Whether the controls take every event as it comes, for learning:
+    /// the direct path stays off meanwhile.
+    pub fn direct_allowed(&self) -> bool {
+        self.learn.is_none() && self.screen_learn.is_none()
+    }
+
+    /// What `event` from `source` maps to now, on a copy of its
+    /// controller's state (the direct path's check).
+    pub fn peek(&self, source: &str, event: &InputEvent) -> Vec<(Action, Trigger)> {
+        if let Some(device) = self.devices.iter().find(|d| d.source() == source) {
+            let listed = self
+                .set
+                .natives
+                .as_ref()
+                .is_some_and(|n| n.iter().any(|name| name == device.name()));
+            return if listed {
+                device.peek(&self.set, event)
+            } else {
+                Vec::new()
+            };
+        }
+        let mut state = self
+            .sources
+            .get(source)
+            .cloned()
+            .unwrap_or_else(|| fades_control::relative::Source::for_port(source));
+        self.set
+            .map_source(event, &mut state, &self.shown, &|_| None)
     }
 
     pub fn map(&mut self, source: &str, event: &InputEvent) -> Vec<(Action, Trigger)> {
@@ -581,7 +773,9 @@ impl Controls {
             if !listed {
                 return Vec::new();
             }
-            return device.translate(&self.set, event);
+            let mut triggers = device.translate(&self.set, event);
+            triggers.extend(self.native_scripts(source, event));
+            return triggers;
         }
         let state = self
             .sources
@@ -599,11 +793,19 @@ impl Controls {
                 .map(|&(_, v)| v)
                 .or_else(|| fades_control::output::position(action, shown))
         };
-        let triggers = self.set.map_source(event, state, shown, &current);
+        let mut triggers = self.set.map_source(event, state, shown, &current);
+        let calls = state
+            .take_scripted()
+            .into_iter()
+            .map(|(at, e)| (at, fades_control::script::Cause::Input(e)))
+            .collect::<Vec<_>>();
         for &(action, t) in &triggers {
             if let Trigger::Set(v) = t {
                 self.set_since.push((action, v));
             }
+        }
+        if !calls.is_empty() {
+            triggers.extend(self.run_scripts(source, false, calls));
         }
         triggers
     }
@@ -626,6 +828,7 @@ impl Controls {
                 ctx.request_repaint_after(step);
             }
         }
+        out.extend(self.script_timers(ctx));
         while self.repeat_at <= now {
             self.repeat_at += REPEAT_PERIOD;
             for source in self.sources.values_mut() {
@@ -656,26 +859,26 @@ impl Controls {
 
     pub fn device_section(&mut self, ui: &mut Ui, name: &str) {
         let Some(device) = self.devices.iter().find(|d| d.name() == name) else {
-            ui.label(RichText::new(tr("Not available on this system.")).weak());
+            text::note(ui, tr("Not available on this system."));
             return;
         };
         if device.connected() {
             ui.label(tr("Connected."));
         } else {
-            ui.label(RichText::new(tr("Not found (plug it in any time).")).weak());
+            text::note(ui, tr("Not found (plug it in any time)."));
         }
         for line in device.status() {
-            ui.label(RichText::new(line).weak());
+            text::note(ui, line);
         }
         screen_driver_setup(ui, device.as_ref());
-        ui.label(RichText::new(tr("Device Target: each side's deck.")).weak());
+        text::note(ui, tr("Device Target: each side's deck."));
     }
 
     fn import_tsi(&mut self, _ctx: &egui::Context) {
         let documents = crate::dirs::home().join(fades_formats::interop::DATA_DIR);
         self.dialog.open(
             move || {
-                rfd::FileDialog::new()
+                crate::native_dialog::FileDialog::new()
                     .add_filter("Settings / mappings", &["tsi"])
                     .set_directory(&documents)
                     .pick_file()
@@ -789,6 +992,8 @@ pub struct AppFeedback {
     pub deck_count: u8,
     /// Each deck's stem levels, in slot order.
     pub stem_levels: [[f32; STEMS]; DECKS],
+    /// The channels whose strip is switched to STEM.
+    pub stem_switch: [bool; DECKS],
     /// The engine's dropout count so far.
     pub audio_dropouts: u64,
     pub pattern_steps: [(u16, u8); fades_control::feedback::FX_UNITS],
@@ -800,6 +1005,8 @@ pub struct AppFeedback {
     pub pad_fx: [[u16; 2]; DECKS],
     pub tempo_fader_relative: bool,
     pub s4: fades_control::s4_options::S4Options,
+    /// Per deck, whether the app refuses a load onto it now.
+    pub load_refused: [bool; DECKS],
 }
 
 const PORT_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
@@ -892,7 +1099,6 @@ fn feedback(state: &EngineState, quantize: bool, turntable: [bool; DECKS]) -> Fe
         d.tempo = s.tempo;
         d.synced = state.sync.synced[deck];
         d.master = state.sync.master == Some(deck);
-        d.slip = s.slip;
         d.reverse = s.reverse;
         d.keylock = s.keylock;
         d.loop_active = s.loop_active;
@@ -909,6 +1115,7 @@ fn feedback(state: &EngineState, quantize: bool, turntable: [bool; DECKS]) -> Fe
         d.hotcue_colours = s
             .hotcues
             .map(|h| h.map_or([0; 3], |h| crate::theme::cue_type_rgb(h.kind)));
+        d.freeze_held = s.freeze.map_or(0, |f| f.held);
     }
     for (ch, c) in f.channels.iter_mut().enumerate().take(DECKS) {
         c.cue = state.mixer.channels[ch].cue;
@@ -971,7 +1178,7 @@ fn screen_driver_setup(ui: &mut Ui, device: &dyn Controller) {
         Setup::Failed(Failure::Other) => Some(tr("The screens could not be set up.")),
     };
     if let Some(note) = note {
-        ui.label(RichText::new(note).weak());
+        text::note(ui, note);
     }
     let running = state == Setup::Running;
     if ui

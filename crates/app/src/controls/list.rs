@@ -1,6 +1,8 @@
 //! The list of controllers on the Controllers page: what is set up,
 //! whether it is plugged in, and adding or removing one.
 
+use crate::toolkit::Space;
+use crate::toolkit::text;
 use eframe::egui::{self, Color32, Ui};
 use fades_control::device::{self, Device, Kind};
 use fades_control::midi;
@@ -201,12 +203,12 @@ impl Controls {
             }
         }
         if rows.is_empty() {
-            ui.label(egui::RichText::new(tr("No controller set up: add one.")).weak());
+            text::note(ui, tr("No controller set up: add one."));
         }
         if let Some(pick) = picked {
             self.select(pick);
         }
-        ui.add_space(4.0);
+        ui.add_space(Space::S);
         let mut add = None;
         let mut remove = false;
         let mut duplicate = false;
@@ -224,6 +226,7 @@ impl Controls {
                     "Another one of the controller chosen with the same mappings, for a second unit: give it its own In-Port",
                 ))
                 .clicked();
+            self.learn_toggle(ui);
             if ui
                 .button(tr("Import .tsi…"))
                 .on_hover_text(tr(
@@ -242,6 +245,21 @@ impl Controls {
         }
         if duplicate && let Some(Selected::Device(i)) = self.manager.selected {
             self.duplicate_device(i);
+        }
+    }
+
+    /// Learn mode on and off: map a control on screen to one on the
+    /// controller (`learn_mode`).
+    fn learn_toggle(&mut self, ui: &mut Ui) {
+        let on = self.learning();
+        let accent = crate::theme::get(ui.ctx()).accent;
+        if crate::widgets::toggle(ui, tr("LEARN"), on, accent)
+            .on_hover_text(tr(
+                "MIDI learn: click a control on screen, then move one on the controller (Esc leaves)",
+            ))
+            .clicked()
+        {
+            self.set_learning(!on);
         }
     }
 
@@ -489,14 +507,14 @@ fn list_row(ui: &mut Ui, row: &Row, chosen: bool) -> egui::Response {
         rect.left_center() + egui::vec2(26.0, 0.0),
         egui::Align2::LEFT_CENTER,
         &row.name,
-        crate::toolkit::sans(13.0),
+        crate::toolkit::sans(crate::toolkit::Type::BODY),
         ink,
     );
     painter.text(
         rect.right_center() - egui::vec2(10.0, 0.0),
         egui::Align2::RIGHT_CENTER,
         row.kind.label().to_uppercase(),
-        crate::toolkit::digits(10.0),
+        crate::toolkit::digits(crate::toolkit::Type::SMALL),
         if chosen { ink } else { p.text_dim },
     );
     let state = if row.connected {

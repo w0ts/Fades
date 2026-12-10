@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use fades_control::{Action, MoveMode, Trigger};
-use fades_engine::{Command, DECKS, DeckCommand, EngineState, Grid, MixerCommand, SyncCommand};
+use fades_engine::{Command, DECKS, DeckCommand, EngineState, Grid, SyncCommand};
 
 use crate::browser::BrowserAction;
 use crate::controls::Controls;
@@ -15,6 +15,59 @@ const SCREEN_PERIOD: Duration = Duration::from_millis(33);
 const SEARCH_SECONDS_PER_TURN: f64 = 80.0;
 const GRID_SECONDS_PER_TURN: f64 = 0.1;
 const PREVIEW_BLINK: Duration = Duration::from_millis(300);
+
+/// Which FX controls of the hardware show the FX page: a press, a turn or a
+/// knob that really moved; not a release, a re-sync, a knob's jitter, nor
+/// whatever comes with a browser control (the encoder's push).
+#[derive(Debug, Default)]
+pub(crate) struct FxPageGuard {
+    browser_at: Option<Instant>,
+    knobs: Vec<(Action, f32)>,
+}
+
+/// How soon after a browser control the FX controls are left alone, and how
+/// far a knob must move to count.
+const FX_AFTER_BROWSER: Duration = Duration::from_millis(600);
+const FX_KNOB_MOVE: f32 = 0.03;
+
+impl FxPageGuard {
+    pub(crate) fn deliberate(&mut self, action: Action, trigger: Trigger, now: Instant) -> bool {
+        if matches!(
+            action,
+            Action::BrowserTree
+                | Action::BrowserExpand
+                | Action::BrowserUpDown
+                | Action::LoadSelected { .. }
+        ) {
+            self.browser_at = Some(now);
+        }
+        if !action.touches_fx() {
+            return false;
+        }
+        if self
+            .browser_at
+            .is_some_and(|at| now.saturating_duration_since(at) < FX_AFTER_BROWSER)
+        {
+            return false;
+        }
+        match trigger {
+            Trigger::Press | Trigger::Delta(_) => true,
+            Trigger::Set(value) => {
+                if let Some((_, last)) = self.knobs.iter_mut().find(|(a, _)| *a == action) {
+                    let moved = (value - *last).abs() >= FX_KNOB_MOVE;
+                    if moved {
+                        *last = value;
+                    }
+                    moved
+                } else {
+                    self.knobs.push((action, value));
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BrowseMode {
@@ -59,23 +112,31 @@ impl App {
             dropped.into_iter().partition(|p| p.is_dir());
         for folder in folders {
             if let Some(BrowserAction::FoldersChanged(list)) = self.browser.add_folder(folder) {
-                self.set_music_folders(list);
+                self.set_music_folders(&list);
             }
         }
         if let Some(path) = files.into_iter().find(|p| is_audio(p)) {
-            let target = hover
-                .and_then(|pos| {
-                    self.decks[..self.settings.deck_count]
-                        .iter()
-                        .position(|d| d.contains(pos))
-                })
-                .unwrap_or(0);
-            self.open_file(target, path);
+            let on_deck = hover.and_then(|pos| {
+                self.decks[..self.settings.deck_count]
+                    .iter()
+                    .position(|d| d.contains(pos))
+            });
+            match on_deck {
+                Some(deck) => self.load_dropped_file(deck, path),
+                None => self.open_file(0, path),
+            }
         }
     }
 
     #[allow(clippy::too_many_lines)]
     pub(crate) fn execute(&mut self, action: Action, trigger: Trigger, state: &EngineState) {
+        let now = Instant::now();
+        if matches!(action, Action::BrowserTree | Action::BrowserExpand) {
+            self.browser.peek_sources();
+        }
+        if self.fx_page_guard.deliberate(action, trigger, now) {
+            self.show_fx_page();
+        }
         if trigger == Trigger::Press
             && let Some(controls) = &mut self.controls
         {
@@ -90,6 +151,26 @@ impl App {
             return;
         };
         if !self.settings.features.allows(&action) {
+            return;
+        }
+        // While the library is up, a deck's CUE button loads the selected track there.
+        let action = match action {
+            Action::Cue { deck } if self.browsing() => {
+                if trigger != Trigger::Press {
+                    return;
+                }
+                Action::LoadSelected { deck }
+            }
+            other => other,
+        };
+        // A DVS deck has no PLAY, CUE or CUP on screen: the record plays
+        // it, so a controller's or the keyboard's buttons for them do
+        // nothing.
+        if let Action::PlayPause { deck: d } | Action::Cue { deck: d } | Action::Cup { deck: d } =
+            action
+            && d < DECKS
+            && self.deck_type(d) == crate::status::DeckType::Timecode
+        {
             return;
         }
         if self.mixer.apply(action, trigger, &mut self.outbox)
@@ -138,6 +219,7 @@ impl App {
             {
                 if let Some(track) = self.browser.selected() {
                     self.load_selected(d, track, mode.into());
+                    self.show_deck_after_load(d);
                 }
             }
             Action::Stem {
@@ -170,6 +252,15 @@ impl App {
             Action::ClockLink if pressed => self.set_link(!self.link.enabled()),
             Action::ClockMaster if pressed => self.clock_master(state),
             Action::LiveInput { deck: d } if pressed => self.toggle_live_input(d, state),
+            Action::TimecodeOn { deck: d } if pressed && d < DECKS => {
+                let on = !self.settings.timecode.decks[d].on;
+                self.set_timecode(d, on, state);
+            }
+            Action::TimecodeMode { deck: d } => match trigger {
+                Trigger::Press => self.set_timecode_mode(d, None),
+                Trigger::Set(v) => self.set_timecode_mode(d, Some(v)),
+                _ => {}
+            },
             Action::LinkDownbeat if pressed && self.link.enabled() => {
                 self.link
                     .force_beat_at_time(0.0, fades_link::host_micros(), 4.0);
@@ -214,13 +305,8 @@ impl App {
             Action::Keylock { deck: d } if pressed && d < DECKS => {
                 out.push(deck(d, DeckCommand::SetKeylock(!state.decks[d].keylock)));
             }
-            Action::Hotcue { deck: d, slot } => match trigger {
-                Trigger::Press => out.push(deck(d, DeckCommand::Hotcue(slot))),
-                Trigger::Release => out.push(deck(d, DeckCommand::HotcueRelease(slot))),
-                _ => {}
-            },
-            Action::Slip { deck: d } if pressed && d < DECKS => {
-                out.push(deck(d, DeckCommand::SetSlip(!state.decks[d].slip)));
+            Action::Hotcue { deck: d, slot } if pressed => {
+                out.push(deck(d, DeckCommand::Hotcue(slot)));
             }
             Action::Reverse { deck: d } => match trigger {
                 Trigger::Press => out.push(deck(d, DeckCommand::Reverse(true))),
@@ -232,22 +318,49 @@ impl App {
                 self.decks[d].set_size(next);
             }
             Action::Freeze { deck: d } if pressed && d < DECKS => {
-                out.push(deck(
-                    d,
-                    DeckCommand::SetFreeze {
-                        on: state.decks[d].freeze.is_none(),
-                        loop_beats: self.decks[d].loop_beats(),
-                    },
-                ));
+                // Freeze is a pad mode: the switch enters it or goes back.
+                let mode = self.decks[d].pad_mode.freeze_toggled();
+                self.pick_pad_mode(d, mode);
+            }
+            Action::PadMode { deck: d, mode } if pressed && d < DECKS => {
+                if let Some(mode) = fades_control::pad_modes::PadMode::from_index(mode) {
+                    self.pick_pad_mode(d, mode);
+                }
+            }
+            Action::PadMove { deck: d, beats } if pressed && d < DECKS => {
+                let looping = state.decks[d].loop_active;
+                out.extend(crate::moves::pad_move(beats, looping).map(|c| deck(d, c)));
+            }
+            Action::DeckPanel { deck: d, panel } if pressed && d < DECKS => {
+                if let Some(&tab) = crate::deck_view::PanelTab::ALL.get(panel) {
+                    self.decks[d].toggle_panel(tab);
+                }
             }
             Action::Slice { deck: d, slot } => match trigger {
-                Trigger::Press => out.push(deck(
-                    d,
-                    DeckCommand::FreezeSlice {
-                        slice: slot,
-                        pressed: true,
-                    },
-                )),
+                Trigger::Press => {
+                    // In Freeze with the deck no longer frozen (it could not
+                    // freeze then: no track), a slice freezes it first.
+                    if d < DECKS
+                        && state.decks[d].freeze.is_none()
+                        && self.decks[d].pad_mode.mode()
+                            == fades_control::pad_modes::PadMode::Freeze
+                    {
+                        out.push(deck(
+                            d,
+                            DeckCommand::SetFreeze {
+                                on: true,
+                                loop_beats: self.decks[d].loop_beats(),
+                            },
+                        ));
+                    }
+                    out.push(deck(
+                        d,
+                        DeckCommand::FreezeSlice {
+                            slice: slot,
+                            pressed: true,
+                        },
+                    ));
+                }
                 Trigger::Release => out.push(deck(
                     d,
                     DeckCommand::FreezeSlice {
@@ -304,13 +417,9 @@ impl App {
             Action::BeatJump { deck: d, beats } => {
                 let stay_in_loop = crate::moves::is_fine_jump(beats);
                 let beats = match trigger {
-                    Trigger::Press => {
-                        out.push(deck(d, DeckCommand::SlipJump(true)));
-                        beats
-                    }
+                    Trigger::Press => beats,
                     Trigger::Delta(steps) => beats.abs() * f64::from(steps),
-                    Trigger::Release => return out.push(deck(d, DeckCommand::SlipJump(false))),
-                    Trigger::Set(_) | Trigger::Reset => return,
+                    Trigger::Release | Trigger::Set(_) | Trigger::Reset => return,
                 };
                 out.push(deck(
                     d,
@@ -319,12 +428,6 @@ impl App {
                         stay_in_loop,
                     },
                 ));
-            }
-            Action::AutoFade { direction } if pressed => {
-                self.auto_fade = match self.auto_fade {
-                    Some(_) => None,
-                    None => Some(if direction < 0.0 { 0.0 } else { 1.0 }),
-                };
             }
             Action::DuplicateDeck { deck: d, from } if pressed && d < DECKS => {
                 self.duplicate_deck(d, from);
@@ -343,14 +446,14 @@ impl App {
                 let view = &self.decks[d];
                 let steps = match trigger {
                     Trigger::Press => {
-                        if view.move_mode() == MoveMode::BeatJump {
-                            out.push(deck(d, DeckCommand::SlipJump(true)));
+                        if direction < 0.0 {
+                            -1
+                        } else {
+                            1
                         }
-                        if direction < 0.0 { -1 } else { 1 }
                     }
                     Trigger::Delta(steps) => steps.round() as i32,
-                    Trigger::Release => return out.push(deck(d, DeckCommand::SlipJump(false))),
-                    Trigger::Set(_) | Trigger::Reset => return,
+                    Trigger::Release | Trigger::Set(_) | Trigger::Reset => return,
                 };
                 out.extend(view.move_command(steps).map(|c| deck(d, c)));
             }
@@ -434,6 +537,7 @@ impl App {
             {
                 if let Some(track) = self.browser.selected() {
                     self.load_selected(d, track, LoadAs::Primary);
+                    self.show_deck_after_load(d);
                 }
             }
             Action::JogMode { deck: d, turntable } if pressed && d < DECKS => {
@@ -551,7 +655,10 @@ impl App {
                     return;
                 };
                 let old = self.decks[d].loop_beats();
-                let new = (old * 2f64.powf(f64::from(steps).round())).clamp(1.0 / 32.0, 32.0);
+                let new = (old * 2f64.powf(f64::from(steps).round())).clamp(
+                    crate::deck_view::SIZES[0].0,
+                    crate::deck_view::SIZES[crate::deck_view::SIZES.len() - 1].0,
+                );
                 self.decks[d].set_loop_beats(new);
                 if state.decks[d].loop_active && (new - old).abs() > f64::EPSILON {
                     out.push(deck(d, DeckCommand::LoopScale(new / old)));
@@ -638,6 +745,8 @@ impl App {
             }
             Action::PrepListToggle if pressed => self.browser.toggle_preparation(),
             Action::PrepListJump if pressed => self.browser.show_preparation(),
+            // The compact hub's browser is its library page.
+            Action::BrowserView if pressed && self.compact_hub() => self.toggle_library(),
             Action::BrowserView if pressed => {
                 self.show_browser_maximized(!self.browser_maximized);
             }
@@ -696,39 +805,6 @@ impl App {
         self.outbox.extend(command.map(|c| Command::Deck(d, c)));
     }
 
-    pub(crate) fn update_auto_fade(&mut self, ctx: &egui::Context, dt_s: f64) {
-        let Some(target) = self.auto_fade else {
-            return;
-        };
-        let (position, done) = crate::auto_fade::step(
-            self.mixer.crossfader(),
-            target,
-            self.settings.auto_fade_s,
-            dt_s,
-        );
-        self.mixer
-            .apply(Action::Crossfader, Trigger::Set(position), &mut self.outbox);
-        if done {
-            self.auto_fade = None;
-        } else {
-            ctx.request_repaint();
-        }
-    }
-
-    pub(crate) fn update_auto_gain(&mut self) {
-        for d in 0..DECKS {
-            let db = self.decks[d]
-                .lufs()
-                .filter(|_| self.settings.auto_gain_on())
-                .map_or(0.0, crate::auto_gain::auto_gain_db);
-            if self.auto_gain_sent[d] != Some(db) {
-                self.auto_gain_sent[d] = Some(db);
-                self.outbox
-                    .push(Command::Mixer(MixerCommand::AutoGain(d, db)));
-            }
-        }
-    }
-
     pub(crate) fn update_key_resets(&mut self) {
         for d in 0..DECKS {
             if self.key_reset_held[d]
@@ -766,20 +842,30 @@ impl App {
         })
     }
 
-    pub(crate) fn handle_controls(&mut self, ctx: &egui::Context, state: &EngineState) {
+    /// What the controllers and the keyboard sent: first what arrived while
+    /// the app slept.
+    fn controller_events(&mut self, ctx: &egui::Context) -> crate::app::ControllerEvents {
         let clock = self.midi_clock.handlers();
+        let mut events = self.idle.take_stashed();
         let controls = self
             .controls
             .get_or_insert_with(|| Controls::open(ctx, clock));
-        let events = controls.events(ctx);
-        let mut triggers = Vec::new();
-        for (source, event) in &events {
-            if !controls.learn_from(source, event) {
-                let mapped = controls.map(source, event);
-                triggers.extend(mapped);
-            }
+        events.extend(controls.events(ctx));
+        if !events.is_empty() {
+            self.idle.touch();
         }
-        triggers.extend(controls.repeats(ctx));
+        events
+    }
+
+    pub(crate) fn handle_controls(&mut self, ctx: &egui::Context, state: &EngineState) {
+        let events = self.controller_events(ctx);
+        for (source, event, routed) in &events {
+            self.carry_out(source, event, routed, state);
+        }
+        let Some(controls) = &mut self.controls else {
+            return;
+        };
+        let triggers = controls.repeats(ctx);
         self.motor_decks = controls.motor_decks();
         for (action, trigger) in triggers {
             self.execute(action, trigger, state);
@@ -809,6 +895,8 @@ impl App {
             view.watch_own_tempo(deck.tempo);
         }
         let (audio_overloaded, audio_dropouts) = self.audio_health();
+        let load_refused: [bool; DECKS] = std::array::from_fn(|d| self.load_refused(d));
+        let browsing = self.browsing();
         if let Some(controls) = &mut self.controls {
             controls.show(
                 state,
@@ -818,7 +906,7 @@ impl App {
                     jog_tension: self.settings.jog_tension,
                     mixer_fx: self.mixer.mixer_fx(),
                     browser: fades_control::feedback::BrowserFeedback {
-                        maximized: self.browser_maximized,
+                        maximized: browsing,
                         favorites: self.browse_mode == BrowseMode::Favorites,
                         preview: self.browse_mode.preview_lit(now),
                     },
@@ -833,6 +921,7 @@ impl App {
                     stem_levels: std::array::from_fn(|d| {
                         self.decks[d].stem_controls.map(|c| c.volume)
                     }),
+                    stem_switch: self.mixer.stem_switch(),
                     audio_dropouts,
                     pattern_steps: std::array::from_fn(|u| self.fx.mapped_steps(u)),
                     loop_sizes: std::array::from_fn(|d| {
@@ -854,6 +943,7 @@ impl App {
                     pad_fx: std::array::from_fn(|d| self.pad_fx[d].lit()),
                     tempo_fader_relative: self.settings.tempo_fader_relative,
                     s4: self.settings.s4,
+                    load_refused,
                 },
             );
             if let Some(due) = controls.output_due() {
@@ -950,7 +1040,8 @@ impl App {
         }
         self.next_screen = now + SCREEN_PERIOD;
         let style = waveform::WaveStyle::get(ctx);
-        let theme = crate::theme::get(ctx);
+        // The controllers' displays keep the dark look in every theme.
+        let theme = crate::theme::DARK;
         let frames: Vec<_> = decks
             .iter()
             .map(|&d| {

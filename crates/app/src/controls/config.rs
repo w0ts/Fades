@@ -133,7 +133,7 @@ impl Controls {
         let file = file_name(&name);
         self.dialog.open(
             move || {
-                rfd::FileDialog::new()
+                crate::native_dialog::FileDialog::new()
                     .add_filter("Controller", &[EXTENSION])
                     .set_file_name(file)
                     .save_file()
@@ -153,7 +153,7 @@ impl Controls {
         };
         self.dialog.open(
             || {
-                rfd::FileDialog::new()
+                crate::native_dialog::FileDialog::new()
                     .add_filter(
                         "Controller or mapping",
                         &[

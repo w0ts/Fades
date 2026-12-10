@@ -1,3 +1,4 @@
+use crate::toolkit::text;
 use eframe::egui::{RichText, Ui};
 use fades_control::calibration::Step;
 
@@ -85,7 +86,7 @@ impl Controls {
             if self.calibration.take().is_some() {
                 self.calibration_outcome = Some(Outcome::NotConnected);
             }
-            ui.label(RichText::new(tr("Plug in the controller to calibrate its knobs.")).weak());
+            text::note(ui, tr("Plug in the controller to calibrate its knobs."));
             return;
         };
         match self.calibration {
@@ -124,7 +125,7 @@ impl Controls {
                     ))
                     .strong(),
                 );
-                ui.label(RichText::new(tr("then press OK.")).weak());
+                text::note(ui, tr("then press OK."));
                 ui.horizontal(|ui| {
                     if ui.button(tr("OK")).clicked() {
                         let (steps, next) = c.ok();
@@ -150,7 +151,7 @@ impl Controls {
                 Outcome::Cancelled => tr("Cancelled: the knobs keep their values before."),
                 Outcome::NotConnected => tr("The controller is not connected: nothing was sent."),
             };
-            ui.label(RichText::new(text).weak());
+            text::note(ui, text);
         }
     }
 }
