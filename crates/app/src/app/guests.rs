@@ -49,6 +49,7 @@ impl App {
             .filter(|f| f.is_file());
         request.stems = stems::stems_to_play(&request.path, separated.as_deref(), preference, how);
         request.output_rate = self.output_rate();
+        request.stream = self.stream_setup(deck);
         let generation = self.engine_state().decks[deck].generation;
         self.watch[deck] = Some(track_store::Watch::new(
             track_store::GUEST_TRACK,

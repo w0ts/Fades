@@ -10,12 +10,39 @@ struct Job {
     notation: KeyNotation,
 }
 
-pub type Done = (i64, Result<(), String>);
+/// A file whose tags could not be written: its path and the full message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub path: String,
+    pub message: String,
+}
+
+pub type Done = (i64, Result<(), Failure>);
+
+/// What to tell the user once a batch of writes is over: nothing when all
+/// went through, the message itself for one file, and one line for many
+/// (their count and the first file) instead of one pop-up per file.
+pub fn summary(failed: &[Failure]) -> Option<String> {
+    match failed {
+        [] => None,
+        [one] => Some(one.message.clone()),
+        [first, ..] => Some(format!(
+            "{} {} {}",
+            failed.len(),
+            crate::i18n::tr(
+                "files could not be tagged: they are not taggable, missing or write protected. The first:"
+            ),
+            first.path
+        )),
+    }
+}
 
 pub struct TagWriter {
     jobs: Sender<Job>,
     done: Receiver<Done>,
     pending: usize,
+    /// The failures of the batch running, told in one message at its end.
+    failed: Vec<Failure>,
     pub after_changes: bool,
     pub notation: KeyNotation,
 }
@@ -29,7 +56,10 @@ impl Default for TagWriter {
             .spawn(move || {
                 for job in inbox {
                     let result = fades_library::tags::write(&job.path, &job.track, job.notation)
-                        .map_err(|e| e.to_string());
+                        .map_err(|e| Failure {
+                            message: e.to_string(),
+                            path: e.path,
+                        });
                     if report.send((job.track.id, result)).is_err() {
                         break;
                     }
@@ -40,6 +70,7 @@ impl Default for TagWriter {
             jobs,
             done,
             pending: 0,
+            failed: Vec::new(),
             after_changes: false,
             notation: KeyNotation::OpenKey,
         }
@@ -56,7 +87,7 @@ impl std::fmt::Debug for TagWriter {
 
 impl TagWriter {
     pub fn schedule(&mut self, track: &TrackRow) {
-        let path = PathBuf::from(track.path.split('#').next().unwrap_or(&track.path));
+        let path = PathBuf::from(fades_library::drives::file_part(&track.path));
         let job = Job {
             path,
             track: track.clone(),
@@ -75,6 +106,19 @@ impl TagWriter {
 
     pub fn busy(&self) -> bool {
         self.pending > 0
+    }
+
+    /// Keeps a failure for the batch's one message.
+    pub fn failed(&mut self, failure: Failure) {
+        self.failed.push(failure);
+    }
+
+    /// The batch's one message, once no write is left (see [`summary`]).
+    pub fn report(&mut self) -> Option<String> {
+        if self.busy() {
+            return None;
+        }
+        summary(&std::mem::take(&mut self.failed))
     }
 }
 
@@ -102,5 +146,40 @@ mod tests {
         }
         assert!(matches!(done.as_slice(), [(7, Err(_))]), "{done:?}");
         assert!(!w.busy());
+    }
+
+    fn failure(path: &str) -> Failure {
+        Failure {
+            path: path.into(),
+            message: format!("Could not write the tags of {path}"),
+        }
+    }
+
+    #[test]
+    fn a_batch_of_failures_is_told_once_with_its_count_and_first_file() {
+        assert_eq!(summary(&[]), None);
+        assert_eq!(
+            summary(&[failure("/a.mp3")]).as_deref(),
+            Some("Could not write the tags of /a.mp3"),
+            "one file: its own message"
+        );
+        let many = summary(&[failure("/a.mp3"), failure("/b.mp3"), failure("/c.mp3")]).unwrap();
+        assert!(many.starts_with("3 files could not be tagged"), "{many}");
+        assert!(
+            many.ends_with("/a.mp3") && !many.contains("/b.mp3"),
+            "{many}"
+        );
+    }
+
+    #[test]
+    fn the_message_waits_for_the_batch_to_end_and_is_given_once() {
+        let mut w = TagWriter::default();
+        w.failed(failure("/a.mp3"));
+        w.failed(failure("/b.mp3"));
+        w.pending = 1;
+        assert_eq!(w.report(), None, "a write is still running");
+        w.pending = 0;
+        assert!(w.report().unwrap().starts_with("2 files"));
+        assert_eq!(w.report(), None, "told once");
     }
 }

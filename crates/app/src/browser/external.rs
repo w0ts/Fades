@@ -1,7 +1,10 @@
+use crate::toolkit::Space;
+use crate::toolkit::text;
+use crate::widgets::StyledMenu;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 use fades_library::TrackRow;
 use fades_library::external::{ExternalLibrary, ExternalNode, ExternalTrack};
 use fades_library::outside::Program;
@@ -166,7 +169,7 @@ impl OutsideLibrary {
 
     fn label(&self) -> String {
         match (self.kind, &self.path) {
-            (Outside::Music, _) => tr("Music").to_owned(),
+            (Outside::Music, _) => tr("Apple Music").to_owned(),
             (Outside::Xml, Some(path)) => path.file_stem().map_or_else(
                 || path.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
@@ -355,7 +358,7 @@ impl Browser {
     pub(crate) fn import_library_xml(&mut self) {
         self.dialog.open(
             || {
-                rfd::FileDialog::new()
+                crate::native_dialog::FileDialog::new()
                     .add_filter("Library XML", &["xml"])
                     .pick_file()
             },
@@ -421,7 +424,7 @@ impl Browser {
 
     /// Ids start over for each list: a row now of another file than in
     /// `before` loses the cover it had.
-    fn forget_covers(&self, before: &[TrackRow]) {
+    pub(super) fn forget_covers(&self, before: &[TrackRow]) {
         let changed: Vec<i64> = (0..before.len())
             .filter(|&i| {
                 self.external
@@ -612,24 +615,18 @@ impl Browser {
     }
 
     pub(super) fn programs_tree(&mut self, ui: &mut Ui) {
-        ui.add_space(8.0);
+        if self.programs.is_empty() {
+            return;
+        }
+        ui.add_space(Space::L);
         let faint = crate::theme::get(ui.ctx()).text_faint;
         let caption = widgets::hud_label(ui, "DJ SOFTWARE", 10.0, faint);
-        caption.context_menu(|ui| {
-            if ui.button(tr("Look for Libraries Again")).clicked() {
+        caption.styled_menu(|ui| {
+            if crate::widgets::menu_item(ui, tr("Look for Libraries Again")).clicked() {
                 self.find_programs();
                 ui.close();
             }
         });
-        if self.programs.is_empty() {
-            ui.label(
-                RichText::new(tr(
-                    "No Serato, VirtualDJ, Engine DJ or OneLibrary library found.",
-                ))
-                .weak()
-                .size(11.0),
-            );
-        }
         for i in 0..self.programs.len() {
             self.outside_tree(ui, Outside::Program(i));
         }
@@ -637,8 +634,8 @@ impl Browser {
 
     pub(super) fn library_xml_tree(&mut self, ui: &mut Ui) {
         if self.library_xml.is_some() {
-            ui.add_space(8.0);
-            widgets::caption(ui, "LIBRARY XML");
+            ui.add_space(Space::L);
+            crate::toolkit::text::caption(ui, "LIBRARY XML");
             self.outside_tree(ui, Outside::Xml);
         }
     }
@@ -660,7 +657,7 @@ impl Browser {
         } else {
             "🗂"
         };
-        let selected = self.source == Source::External(kind, Vec::new());
+        let selected = self.lit_source() == Some(&Source::External(kind, Vec::new()));
         let mut response = ui
             .selectable_label(selected, format!("{icon}  {label}"))
             .interact(egui::Sense::drag());
@@ -672,14 +669,14 @@ impl Browser {
             response = response.on_hover_text(path.display().to_string());
         }
         let mut remove = false;
-        response.context_menu(|ui| {
+        response.styled_menu(|ui| {
             self.outside_menu(ui, kind, &[]);
             let refresh = if kind == Outside::Music {
                 "Refresh Playlists"
             } else {
                 "Refresh"
             };
-            if ui.button(tr(refresh)).clicked() {
+            if crate::widgets::menu_item(ui, tr(refresh)).clicked() {
                 if let Some(lib) = self.outside_mut(kind) {
                     lib.load();
                 }
@@ -701,13 +698,13 @@ impl Browser {
                     );
                     ui.close();
                 }
-            } else if kind == Outside::Xml && ui.button(tr("Remove from list")).clicked() {
+            } else if kind == Outside::Xml && crate::widgets::menu_item(ui, tr("Remove from list")).clicked() {
                 remove = true;
                 ui.close();
             }
         });
         if let Some(status) = status {
-            ui.label(RichText::new(status).weak().size(11.0));
+            text::hint(ui, status);
         }
         ui.push_id(kind, |ui| {
             ui.indent("outside", |ui| {
@@ -733,7 +730,7 @@ impl Browser {
         node: &ExternalNode,
         at: &[usize],
     ) {
-        let selected = self.source == Source::External(kind, at.to_vec());
+        let selected = self.lit_source() == Some(&Source::External(kind, at.to_vec()));
         let response = match node {
             ExternalNode::Playlist { name, .. } => {
                 ui.selectable_label(selected, format!("≡  {name}"))
@@ -770,7 +767,7 @@ impl Browser {
         if response.clicked() {
             self.open_outside(kind, at.to_vec());
         }
-        response.context_menu(|ui| self.outside_menu(ui, kind, at));
+        response.styled_menu(|ui| self.outside_menu(ui, kind, at));
     }
 
     fn outside_menu(&mut self, ui: &mut Ui, kind: Outside, at: &[usize]) {

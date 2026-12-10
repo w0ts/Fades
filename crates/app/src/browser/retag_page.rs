@@ -5,6 +5,7 @@
 //! lookups would write before anything is written. The status line sits at
 //! the bottom.
 
+use crate::toolkit::Space;
 use eframe::egui::{self, ScrollArea, Ui};
 
 use super::Browser;
@@ -109,7 +110,7 @@ impl Browser {
                 let hint = if running {
                     "Stop after the current track. The tracks waiting are not asked about."
                 } else {
-                    "Ask Discogs (and Spotify, when its key is set) about every track Discogs has no answer for yet."
+                    "Ask Discogs about every track Discogs has no answer for yet."
                 };
                 run = ui
                     .add_enabled(
@@ -120,7 +121,7 @@ impl Browser {
                     .clicked();
                 keys = ui
                     .add(Button::icon_text(Icon::Sliders, "Keys and Fields…"))
-                    .on_hover_text(tr("Preferences ▸ Library ▸ Tagging: the Discogs token, the Spotify key, and which value fills which field."))
+                    .on_hover_text(tr("Preferences ▸ Library ▸ Tagging: the Discogs token, and which value fills which field."))
                     .clicked();
             },
             |_| {},
@@ -149,25 +150,25 @@ impl Browser {
     }
 
     fn lookups_tab(&mut self, ui: &mut Ui, counts: &Counts) {
-        ui.add_space(6.0);
+        ui.add_space(Space::M);
         popup::hint(
             ui,
-            "Look your tracks up on Discogs (genre, style, label, catalog number, release date) and on Spotify (album, release date, label; only with your Spotify key). Sure matches are kept; doubtful ones wait for a review. Fill then fills the empty fields of your tracks.",
+            "Look your tracks up on Discogs (genre, style, label, catalog number, release date). Sure matches are kept; doubtful ones wait for a review. Fill then fills the empty fields of your tracks.",
         );
         popup::hint(
             ui,
-            "Fades uses the Discogs API but is not affiliated with, sponsored or endorsed by Discogs.",
+            "This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. 'Discogs' is a trademark of Zink Media, LLC.",
         );
-        ui.add_space(4.0);
-        widgets::caption(ui, &counts.line);
-        ui.add_space(8.0);
+        ui.add_space(Space::S);
+        crate::toolkit::text::caption(ui, &counts.line);
+        ui.add_space(Space::L);
         self.waiting_list(ui);
     }
 
     /// The tracks waiting for a lookup, in the order they will be asked.
     fn waiting_list(&self, ui: &mut Ui) {
         let waiting = self.retag_waiting();
-        widgets::heading(ui, &format!("{}  {}", tr("WAITING"), waiting.len()));
+        crate::toolkit::text::heading(ui, &format!("{}  {}", tr("WAITING"), waiting.len()));
         if waiting.is_empty() {
             page::empty(
                 ui,
@@ -250,7 +251,7 @@ mod tests {
                 .find(|(t, _)| t == text)
                 .map_or_else(|| panic!("no {text} in {drawn:?}"), |(_, r)| r.top())
         };
-        assert!(y("PLAYLISTS") < y("Tagging"), "near the end of the pane");
+        assert!(y("📋 PLAYLISTS") < y("Tagging"), "near the end of the pane");
         assert!(y("TITLE") > 0.0, "the track list");
         click_text(&mut b, &ctx, "Tagging");
         assert!(b.tagging_page_shown());

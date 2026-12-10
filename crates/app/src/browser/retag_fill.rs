@@ -2,11 +2,13 @@
 //! per track and field, then the ticked tracks are written to the library (and
 //! to the files when the tags are written after changes).
 
+use crate::toolkit::Space;
 use std::collections::HashSet;
 
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use fades_library::TrackRow;
+use fades_library::retag::fields::Provider;
 use fades_library::retag::sources::merged;
 use fades_library::retag::store;
 
@@ -20,7 +22,16 @@ use crate::widgets::{self, Sorted};
 
 /// The fill plan as a table: a row per track (ticked to be written), then a
 /// row per field it fills.
-fn plan_table(ui: &mut egui::Ui, plan: &mut [TrackFill]) {
+/// Where a value came from, as the plan shows it: `catalogue` names the add-on's
+/// catalogue.
+fn provider_name(provider: Provider, catalogue: &str) -> String {
+    match provider {
+        Provider::Discogs => provider.name().to_owned(),
+        Provider::Catalogue => catalogue.to_owned(),
+    }
+}
+
+fn plan_table(ui: &mut egui::Ui, plan: &mut [TrackFill], catalogue: &str) {
     let t = crate::theme::get(ui.ctx());
     let row = 20.0;
     TableBuilder::new(ui)
@@ -46,14 +57,25 @@ fn plan_table(ui: &mut egui::Ui, plan: &mut [TrackFill]) {
                     r.col(|ui| {
                         widgets::check(ui, &mut f.ticked, f.name.as_str());
                     });
-                    for _ in 0..3 {
+                    for _ in 0..2 {
                         r.col(|_| {});
                     }
+                    r.col(|ui| {
+                        let from_discogs =
+                            f.changes.iter().any(|c| c.provider == Provider::Discogs);
+                        if from_discogs && f.release_id > 0 {
+                            ui.hyperlink_to(
+                                tr("Data provided by Discogs."),
+                                format!("https://www.discogs.com/release/{}", f.release_id),
+                            )
+                            .on_hover_text(tr("Opens this release on discogs.com"));
+                        }
+                    });
                 });
                 for c in &f.changes {
                     body.row(row, |mut r| {
                         r.col(|ui| {
-                            ui.add_space(22.0);
+                            ui.add_space(Space::PAGE);
                             ui.label(RichText::new(tr(field_name(c.field))).color(t.text_dim));
                         });
                         r.col(|ui| {
@@ -63,7 +85,10 @@ fn plan_table(ui: &mut egui::Ui, plan: &mut [TrackFill]) {
                             ui.label(&c.new);
                         });
                         r.col(|ui| {
-                            ui.label(RichText::new(c.provider.name()).color(t.text_dim));
+                            ui.label(
+                                RichText::new(provider_name(c.provider, catalogue))
+                                    .color(t.text_dim),
+                            );
                         });
                     });
                 }
@@ -76,12 +101,12 @@ impl Browser {
     pub(crate) fn fill_plan(&mut self, only: Option<&HashSet<i64>>) -> Vec<TrackFill> {
         let lookups = self.with_lib_value(|lib| lib.lookups()).unwrap_or_default();
         let rows = self
-            .with_lib_value(|lib| lib.spotify_rows())
+            .with_lib_value(|lib| lib.catalogue_rows())
             .unwrap_or_default();
         let settings = &self.retag.settings;
         let records = merged(
             &store::matched_records(&lookups),
-            &store::spotify_infos(&rows),
+            &store::catalogue_infos(&rows),
             settings.genre_order(),
         );
         let tracks: Vec<TrackRow> = fill::covered(&self.rows, only).cloned().collect();
@@ -128,6 +153,7 @@ impl Browser {
     /// The fill plan on the Tagging page: every change, per track and
     /// field, and the buttons that write the ticked tracks or drop the plan.
     pub(super) fn fill_section(&mut self, ui: &mut egui::Ui) {
+        let catalogue = Self::catalogue_name();
         let Some(plan) = &mut self.retag.fill else {
             return;
         };
@@ -151,7 +177,7 @@ impl Browser {
                     ui.set_max_width((ui.available_width() - buttons).max(0.0));
                     ui.add(egui::Label::new(RichText::new(summary).weak()).truncate());
                 });
-                ui.add_space(8.0);
+                ui.add_space(Space::L);
                 cancel = ui
                     .add(toolkit::Button::new(discard_text))
                     .on_hover_text(tr("Drop this plan: nothing is written."))
@@ -162,7 +188,7 @@ impl Browser {
             },
             |_| {},
         );
-        plan_table(ui, plan);
+        plan_table(ui, plan, &catalogue);
         if write {
             let plan = self.retag.fill.take().unwrap_or_default();
             let changed = self.apply_fill(&plan);

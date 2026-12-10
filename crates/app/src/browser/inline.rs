@@ -11,6 +11,8 @@ use super::Browser;
 pub(super) struct InlineEdit {
     pub id: i64,
     pub column: BrowserColumn,
+    /// The playlist entry (its index in the playlist) of a playlist comment.
+    pub entry: Option<usize>,
     pub text: String,
     pub focused: bool,
 }
@@ -99,6 +101,7 @@ impl Browser {
         self.inline = Some(InlineEdit {
             id,
             column,
+            entry: None,
             text,
             focused: false,
         });
@@ -123,6 +126,14 @@ impl Browser {
     }
 
     pub(super) fn commit_edit(&mut self, edit: &InlineEdit) {
+        if let Some(entry) = edit.entry {
+            if let Some(text) =
+                super::playlist_notes::comment_commit(&edit.text, self.comment_at(entry))
+            {
+                self.write_entry_comment(entry, &text);
+            }
+            return;
+        }
         let Some(track) = self.row(edit.id) else {
             return;
         };

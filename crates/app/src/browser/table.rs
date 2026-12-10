@@ -1,3 +1,4 @@
+use crate::toolkit::text;
 use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, RichText, Ui};
@@ -12,6 +13,7 @@ use crate::widgets::Sorted;
 
 use super::track_menu_view;
 use super::{Browser, BrowserAction, Source, TrackDrag};
+use crate::sample_view::DeckDrag;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ColumnDrag(BrowserColumn);
@@ -19,6 +21,8 @@ struct ColumnDrag(BrowserColumn);
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Pending {
     Click(usize, bool, bool),
+    /// A tap on a track of a touch screen: its card opens.
+    OpenCard(i64),
     SelectAll,
     AddTo(i64),
     RemoveFrom(i64),
@@ -34,9 +38,15 @@ pub(super) enum Pending {
     OpenRating(usize, egui::Pos2),
     Color(u8),
     ResetPlayed,
+    /// "Share…" on the selected tracks.
+    SendTracks,
     Rescan(bool),
     Edit,
     StartEdit(i64, BrowserColumn),
+    /// Edits the playlist comment of a row's entry in its cell.
+    StartCommentEdit(i64, usize),
+    /// "Comment…" on the one selected track of a playlist.
+    EditComment,
     SearchInPlaylists(i64),
     Preview(i64),
     PreviewFrom(i64, f32),
@@ -50,6 +60,9 @@ pub(super) enum Pending {
 }
 
 /// How much of a track on a drive that is not connected shows.
+/// The column header's height.
+pub(super) const HEADER_HEIGHT: f32 = 24.0;
+
 const AWAY_OPACITY: f32 = 0.4;
 
 pub(super) fn drop_line(row: &egui::Response, colour: egui::Color32) {
@@ -61,8 +74,11 @@ pub(super) fn drop_line(row: &egui::Response, colour: egui::Color32) {
 }
 
 pub(super) fn drag_preview(ctx: &egui::Context, list: Option<DraggedList>) {
-    let text = match egui::DragAndDrop::payload::<TrackDrag>(ctx) {
-        Some(drag) => format!("♫  {}", drag.title),
+    let track = egui::DragAndDrop::payload::<TrackDrag>(ctx)
+        .map(|drag| drag.title.clone())
+        .or_else(|| egui::DragAndDrop::payload::<DeckDrag>(ctx).map(|drag| drag.1.clone()));
+    let text = match track {
+        Some(title) => format!("♫  {title}"),
         None => match list {
             Some(list) => {
                 if list_ghost(ctx, &list) {
@@ -214,7 +230,7 @@ impl Browser {
             }
             if let (true, Some(drag), Some(pos)) = (
                 movable,
-                zone.dnd_release_payload::<ColumnDrag>(),
+                crate::widgets::released::<ColumnDrag>(&zone),
                 ui.ctx().pointer_interact_pos(),
             ) {
                 this.columns.move_column(drag.0, column, after(pos));
@@ -276,9 +292,14 @@ impl Browser {
         builder
             .striped(true)
             .resizable(true)
-            .sense(egui::Sense::click_and_drag())
+            .sense(if self.touch.card.enabled {
+                // A finger dragging the list scrolls it: rows only take taps.
+                egui::Sense::click()
+            } else {
+                egui::Sense::click_and_drag()
+            })
             .cell_layout(Layout::left_to_right(Align::Center))
-            .header(24.0, |mut row| {
+            .header(HEADER_HEIGHT, |mut row| {
                 for &column in &columns {
                     row.col(|ui| header(ui, self, column));
                 }
@@ -322,14 +343,18 @@ impl Browser {
                                 ui.multiply_opacity(AWAY_OPACITY);
                             }
                             cells.push((column, ui.max_rect().x_range()));
-                            if let Some(edit) =
-                                inline.as_mut().filter(|e| e.id == id && e.column == column)
-                            {
+                            if let Some(edit) = inline.as_mut().filter(|e| {
+                                e.id == id
+                                    && e.column == column
+                                    && e.entry.is_none_or(|x| x == self.view_source[n])
+                            }) {
                                 inline_shown = true;
                                 if let Some(end) = super::inline::edit_box(ui, edit) {
                                     inline_end = Some(end);
                                 }
-                            } else if self.match_cell(ui, column, id) {
+                            } else if self.match_cell(ui, column, id)
+                                || self.comment_cell(ui, column, n)
+                            {
                             } else if let Some(rect) = column.cell(ui, n, track, &cx, &t) {
                                 wave = Some(rect);
                             }
@@ -367,7 +392,7 @@ impl Browser {
                     {
                         drop_line(&response, t.accent);
                     }
-                    if let Some(drag) = response.dnd_release_payload::<TrackDrag>()
+                    if let Some(drag) = crate::widgets::released::<TrackDrag>(&response)
                         && let Some((node, entries)) = &drag.entries
                         && Some(*node) == reorderable
                     {
@@ -415,9 +440,14 @@ impl Browser {
                                 && let Some(&(column, _)) =
                                     cells.iter().find(|(_, x)| x.contains(pos.x))
                             {
-                                pending.push(Pending::StartEdit(id, column));
+                                pending.push(if column == BrowserColumn::PlaylistComment {
+                                    Pending::StartCommentEdit(id, self.view_source[n])
+                                } else {
+                                    Pending::StartEdit(id, column)
+                                });
                             }
                             pending.push(Pending::Click(n, m.shift, m.command));
+                            pending.push(Pending::OpenCard(id));
                         }
                     }
                     if response.secondary_clicked() && !self.selection.contains(n) {
@@ -463,6 +493,7 @@ impl Browser {
             .show(ctx, |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| self.columns_menu(ui));
             });
+        crate::escape::menu_shown(ctx);
         if clicked_outside(ctx, area.response.rect, opened)
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
@@ -476,7 +507,7 @@ impl Browser {
         let size_id = egui::Id::unique("browser-columns-menu-size");
         let full: Option<egui::Vec2> = ui.data(|d| d.get_temp(size_id));
         self.move_buttons(ui);
-        ui.label(RichText::new(tr("Columns")).weak());
+        text::note(ui, tr("Columns"));
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.columns_query)
                 .hint_text(tr("Search"))
@@ -489,6 +520,7 @@ impl Browser {
         let shown: Vec<BrowserColumn> = BrowserColumn::ALL
             .iter()
             .copied()
+            .filter(|&c| self.column_offered(c))
             .filter(|c| c.name().to_lowercase().contains(&query))
             .collect();
         if field.lost_focus()
@@ -504,7 +536,7 @@ impl Browser {
                 ui.set_max_width(size.x);
             }
             if shown.is_empty() {
-                ui.label(RichText::new(tr("No matches")).weak());
+                text::note(ui, tr("No matches"));
                 return;
             }
             let per_column = BrowserColumn::ALL.len().div_ceil(PICKER_COLUMNS);
@@ -546,7 +578,7 @@ impl Browser {
             .into_iter()
             .filter(|&c| super::matches::movable(c))
             .collect();
-        ui.label(RichText::new(column.name()).weak());
+        text::note(ui, column.name());
         ui.horizontal(|ui| {
             for (label, right) in [("Move left", false), ("Move right", true)] {
                 let to = crate::columns::neighbour(&drawn, column, right);
@@ -609,12 +641,15 @@ impl Browser {
                 return;
             }
             Pending::StartEdit(id, column) => return self.start_edit(id, column),
+            Pending::StartCommentEdit(id, entry) => return self.start_comment_edit(id, entry),
+            Pending::EditComment => return self.open_comment_dialog(),
             Pending::OpenRating(row, at) => return self.open_rating(row, at),
             Pending::ResetPlayed => {
                 let tracks: Vec<i64> = self.selected_rows().into_iter().map(|(_, id)| id).collect();
                 self.reset_played(&tracks);
                 return;
             }
+            Pending::SendTracks => return self.send_selection(),
             Pending::AddTo(node) => {
                 let tracks = self.resolve_selection();
                 self.with_lib(|lib| lib.add_to_playlist(node, &tracks))
@@ -643,13 +678,18 @@ impl Browser {
             Pending::Analyse(special) => {
                 let tracks = self.resolve_selection();
                 if special {
-                    self.analysis_dialog = Some((tracks, self.default_parts()));
+                    self.analysis_dialog = Some((
+                        tracks,
+                        self.default_parts(),
+                        super::analysis_scope::Scope::Outdated,
+                    ));
                 } else {
-                    self.ask_analyse(tracks);
+                    self.ask_analyse(&tracks);
                 }
                 return;
             }
             Pending::SectionCues => return self.section_cues_on_selection(),
+            Pending::OpenCard(id) => return self.open_card(id),
             Pending::Preview(id) => {
                 if let Some(action) = self.preview(id, None) {
                     self.tree_actions.push(action);
@@ -685,18 +725,20 @@ impl Browser {
             Pending::DeleteFromCollection => return self.delete_selection(),
             Pending::PurgeRecordings => return self.purge_recordings(),
             Pending::Cover(import) => return self.change_cover(import),
-            Pending::RemoveFromHistory(session) => {
-                let positions: Vec<i64> = self
-                    .selected_entries()
-                    .into_iter()
-                    .filter_map(|i| self.history_positions.get(i).map(|&(_, p)| p))
-                    .collect();
-                self.selection.clear();
-                self.with_lib(|lib| lib.remove_history_entries(session, &positions))
-            }
+            Pending::RemoveFromHistory(session) => self.remove_selected_from_history(session),
         };
         Self::report(result);
         self.recompute();
+    }
+
+    fn remove_selected_from_history(&mut self, session: i64) -> fades_library::Result<()> {
+        let positions: Vec<i64> = self
+            .selected_entries()
+            .into_iter()
+            .filter_map(|i| self.history_positions.get(i).map(|&(_, p)| p))
+            .collect();
+        self.selection.clear();
+        self.with_lib(|lib| lib.remove_history_entries(session, &positions))
     }
 
     /// Rates, colours or locks the selected tracks (or the tracks of a
@@ -724,12 +766,16 @@ impl Browser {
     }
 
     pub(super) fn preview(&mut self, id: i64, from: Option<f32>) -> Option<BrowserAction> {
-        if let Some(name) = self.track_away(id) {
-            crate::toast::warning(Self::away_text(&name));
+        if let Some(why) = self.remote_away(id) {
+            crate::toast::warning(why);
+            return None;
+        }
+        if let Some(why) = self.track_unavailable(id) {
+            crate::toast::warning(why);
             return None;
         }
         let track = self.row(id)?;
-        let path = PathBuf::from(track.path.split('#').next().unwrap_or(&track.path));
+        let path = PathBuf::from(fades_library::drives::file_part(&track.path));
         let title = if track.artist.is_empty() {
             track.title.clone()
         } else {
@@ -743,7 +789,7 @@ impl Browser {
     pub(super) fn relocate_one(&mut self, id: i64) {
         self.dialog.open(
             || {
-                rfd::FileDialog::new()
+                crate::native_dialog::FileDialog::new()
                     .add_filter("Audio", crate::AUDIO_EXTENSIONS)
                     .pick_file()
             },

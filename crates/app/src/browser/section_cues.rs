@@ -53,7 +53,7 @@ impl Browser {
                     super::analysis::count(jobs.len())
                 ),
             );
-            self.queue_sections(jobs, Purpose::Hotcues { force: false });
+            self.queue_sections(jobs, Purpose::Hotcues);
         }
     }
 
@@ -66,7 +66,7 @@ impl Browser {
             let all = match found.sections {
                 Ok(s) => s,
                 Err(e) => {
-                    if !matches!(found.purpose, Purpose::Hotcues { .. }) {
+                    if !matches!(found.purpose, Purpose::Hotcues) {
                         log::warn!("automatic cues of {name}: {e}");
                         continue;
                     }
@@ -74,7 +74,6 @@ impl Browser {
                         Level::Error,
                         format!("{} {name}: {e}", tr("Section cues failed:")),
                     );
-                    self.note_hotcue(&name, Err(""));
                     continue;
                 }
             };
@@ -82,8 +81,8 @@ impl Browser {
                 let kept = automatic_cues::from_found(&found.grid, &all);
                 self.store_automatic_cues(found.track, &kept);
             }
-            let force = match found.purpose {
-                Purpose::Hotcues { force } => force,
+            match found.purpose {
+                Purpose::Hotcues => {}
                 Purpose::Store => continue,
                 Purpose::Fill => {
                     let sections = automatic_cues::for_hotcues(&all, &found.grid);
@@ -92,11 +91,8 @@ impl Browser {
                     }
                     continue;
                 }
-            };
-            let sections = automatic_cues::for_hotcues(&all, &found.grid);
-            if sections.is_empty() {
-                self.note_hotcue(&name, Err(found.why));
             }
+            let sections = automatic_cues::for_hotcues(&all, &found.grid);
             let bpm = self
                 .row_or_library(found.track)
                 .and_then(|r| r.bpm)
@@ -109,10 +105,7 @@ impl Browser {
                 }
                 Err(_) => continue,
             };
-            let Some(cues) = section_cues::plan_with(&existing, &sections, bpm, force) else {
-                if !sections.is_empty() {
-                    self.note_hotcue(&name, Ok(None));
-                }
+            let Some(cues) = section_cues::plan(&existing, &sections, bpm) else {
                 let why = if section_cues::has_own_hotcues(&existing) {
                     tr("Section cues: kept the track's own hotcues on")
                 } else {
@@ -126,9 +119,6 @@ impl Browser {
                 self.remember_asked_for(found.track, &cues);
                 self.activity
                     .push(Level::Done, format!("{} {name}", tr("Section cues set on")));
-                if !sections.is_empty() {
-                    self.note_hotcue(&name, Ok(Some(section_cues::describe(&cues))));
-                }
                 self.refresh_track(found.track);
                 changed.push((found.track, cues));
             }

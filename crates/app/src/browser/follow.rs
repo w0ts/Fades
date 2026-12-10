@@ -1,6 +1,7 @@
+use crate::toolkit::text;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{RichText, Ui};
+use eframe::egui::Ui;
 use fades_library::{NodeKind, smart};
 
 use super::Browser;
@@ -55,7 +56,7 @@ impl Browser {
     /// A note when the list shown follows the master deck and there is none.
     pub(super) fn master_hint(&self, ui: &mut Ui) {
         if self.follows_master && self.master.is_none() {
-            ui.label(RichText::new(tr(NO_MASTER)).weak());
+            text::note(ui, tr(NO_MASTER));
         }
     }
 

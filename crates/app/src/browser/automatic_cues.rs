@@ -72,11 +72,6 @@ impl Browser {
                     self.section_jobs.ready(Found {
                         track,
                         grid,
-                        why: if sections.is_empty() {
-                            crate::section_cues::no_sections_reason(f64::INFINITY)
-                        } else {
-                            ""
-                        },
                         sections: Ok(sections),
                         purpose,
                         from_store: true,

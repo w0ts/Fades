@@ -2,6 +2,8 @@
 //! as their threads read them, their rows (read only: never imported,
 //! edited or added to a playlist) and the GUESTS section of the tree.
 
+use crate::toolkit::Space;
+use crate::widgets::StyledMenu;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -337,11 +339,14 @@ impl Browser {
             .count()
     }
 
-    /// Whether the tree encoder's last row belongs to the guest `id` (tests).
+    /// Whether the tree encoder's last row before the pages at the foot of
+    /// the pane belongs to the guest `id` (tests).
     #[cfg(test)]
     pub fn guest_walked_last(&self, id: u64) -> bool {
         matches!(
-            self.stops().last(),
+            self.stops()
+                .iter()
+                .rfind(|s| !matches!(s, super::walk::Stop::Page(_))),
             Some(super::walk::Stop::Source(Source::External(Outside::Guest(g), _))) if *g == id
         )
     }
@@ -404,7 +409,7 @@ impl Browser {
         id < 0
             && matches!(
                 self.source,
-                Source::External(Outside::Guest(_), _) | Source::History(_)
+                Source::External(Outside::Guest(_), _) | Source::History(_) | Source::Remote(..)
             )
     }
 
@@ -471,12 +476,16 @@ impl Browser {
     }
 
     /// Why the row `id` shows greyed: a guest's track that is not on its
-    /// drive, or a track on a drive that is not connected.
+    /// drive, a track on a drive that is not connected, or one whose audio
+    /// is only on another device.
     pub(super) fn row_away(&self, id: i64, path: &str) -> Option<String> {
+        if id < 0 && matches!(self.source, Source::Remote(..)) {
+            return self.remote_away(id);
+        }
         if path.is_empty() && matches!(self.source, Source::External(Outside::Guest(_), _)) {
             return (id < 0).then(|| tr("Not on this key").to_owned());
         }
-        self.drive_away(path).map(|name| Self::away_text(&name))
+        self.unavailable(path)
     }
 
     /// Reads the guest `id` as files, or as what it holds again.
@@ -533,9 +542,9 @@ impl Browser {
         if self.scan.guests.list.is_empty() && off.is_empty() {
             return;
         }
-        ui.add_space(8.0);
+        ui.add_space(Space::L);
         let open = ui
-            .horizontal(|ui| widgets::fold_caption(ui, "guests", "GUESTS").0)
+            .horizontal(|ui| self.caption_row(ui, "guests", "GUESTS").0)
             .inner;
         if !open {
             return;
@@ -553,7 +562,7 @@ impl Browser {
         }
         for name in off {
             let entry = widgets::tree_item(ui, false, RichText::new(format!("⏏  {name}")).weak());
-            entry.context_menu(|ui| {
+            entry.styled_menu(|ui| {
                 let mut guest_drive = false;
                 if ui.checkbox(&mut guest_drive, tr("Guest drive")).changed() {
                     self.tree_actions.push(BrowserAction::GuestDrive {
@@ -579,7 +588,7 @@ impl Browser {
         // The drive's kind and count only on hover, not as a line of its own.
         let hover = format!("{root}\n{status}");
         let top: Vec<ExternalNode> = guest.library.playlists.clone();
-        let selected = self.source == Source::External(kind, Vec::new());
+        let selected = self.lit_source() == Some(&Source::External(kind, Vec::new()));
         let fold_id = ui.make_persistent_id(("guest-drive", key));
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
@@ -601,7 +610,7 @@ impl Browser {
         if response.clicked() {
             self.open_outside(kind, Vec::new());
         }
-        response.context_menu(|ui| self.guest_menu(ui, id));
+        response.styled_menu(|ui| self.guest_menu(ui, id));
         state.show_body_indented(&header.response, ui, |ui| {
             ui.push_id(kind, |ui| {
                 for (i, node) in top.iter().enumerate() {

@@ -4,6 +4,9 @@ use fades_library::Node;
 
 pub const SLOTS: usize = 12;
 
+/// The favorite that opens the suggestions (Next).
+pub const NEXT_SLOT: &str = "$NEXT";
+
 pub fn defaults() -> Vec<String> {
     let mut slots = vec![
         "$PLAYLIST/tPreparation".to_owned(),
@@ -30,6 +33,8 @@ pub enum Target {
     History,
     Recordings,
     Loops,
+    /// The suggestions beside the list.
+    Next,
     Node(i64),
     Archive(i64),
     Set(i64),
@@ -72,6 +77,7 @@ pub fn encode(nodes: &[Node], target: &Target) -> Option<String> {
         Target::History => "$HISTORY".to_owned(),
         Target::Recordings => "$RECORDER".to_owned(),
         Target::Loops => "$LOOPS".to_owned(),
+        Target::Next => NEXT_SLOT.to_owned(),
         Target::Node(id) => node_path(nodes, *id)?,
         Target::Archive(id) => format!("$ARCHIVE/{id}"),
         Target::Set(id) => format!("$SET/{id}"),
@@ -95,6 +101,7 @@ pub fn resolve(nodes: &[Node], slot: &str) -> Option<Target> {
         "$HISTORY" => return Some(Target::History),
         "$RECORDER" => return Some(Target::Recordings),
         "$LOOPS" => return Some(Target::Loops),
+        NEXT_SLOT => return Some(Target::Next),
         _ => {}
     }
     if let Some(id) = slot.strip_prefix("$ARCHIVE/") {

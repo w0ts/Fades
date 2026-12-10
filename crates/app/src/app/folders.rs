@@ -1,11 +1,11 @@
-//! The music folders and the drives they live on: the Preferences list's
-//! requests, scan times, and a scan when a drive comes back.
+//! The music folders and the drives they live on: the collections the
+//! FOLDERS section edits, scan times, and a scan when a drive comes back.
 
 use std::path::PathBuf;
 
 use crate::App;
-use crate::browser::Browser;
-use crate::music_folders::{self, FolderAction, FolderState};
+use crate::collections::{CollectionAction, Collections};
+use crate::music_folders;
 
 impl App {
     /// Takes what the drive watch found; a music folder whose drive came
@@ -25,68 +25,72 @@ impl App {
         }
     }
 
-    /// The list of music folders, the one source of truth, and the scan
-    /// times of the folders still in it.
-    pub(crate) fn set_music_folders(&mut self, folders: Vec<PathBuf>) {
-        self.settings.folder_scans = music_folders::scans_of(&self.settings.folder_scans, &folders);
-        self.settings.music_folders = folders;
+    /// The active collections' music folders as one list (the FOLDERS
+    /// section edits it so): a folder gone leaves every
+    /// active collection, a new one joins the first active collection.
+    /// The settings are the one source of truth; the scan times of every
+    /// collection's folders are kept.
+    pub(crate) fn set_music_folders(&mut self, folders: &[PathBuf]) {
+        let collections = self.settings.collections.with_active_folders(folders);
+        self.set_collections(collections);
+    }
+
+    /// The collections as they are now, for the settings and the browser.
+    fn set_collections(&mut self, collections: Collections) {
+        self.settings.folder_scans =
+            music_folders::scans_of(&self.settings.folder_scans, &collections.all_folders());
+        self.browser.set_collections(collections.clone());
+        self.browser
+            .set_folder_scans(self.settings.folder_scans.clone());
+        self.settings.collections = collections;
+    }
+
+    /// Does what the Collection menu asked. Folders that come into use
+    /// (a collection switched on, a folder added to one on) are scanned
+    /// for new files, as at start.
+    pub(crate) fn apply_collection_action(&mut self, action: CollectionAction) {
+        let current = &self.settings.collections;
+        let synced = self.browser.synced_collection_names();
+        let next = match action {
+            CollectionAction::Toggle(index) => current.toggled(index),
+            CollectionAction::ToggleSynced(name) => current.synced_toggled(&name, &synced),
+            CollectionAction::Create(name) => Self::named(current.created(&name)),
+            CollectionAction::Rename(index, name) => Self::named(current.renamed(index, &name)),
+            CollectionAction::Delete(index) => current.deleted(index, &synced),
+            CollectionAction::AddFolder(index, folder) => current.with_folder(index, folder),
+            CollectionAction::RemoveFolder(index, folder) => current.without_folder(index, &folder),
+            CollectionAction::MoveFolder(folder, to) => current.moved_folder(&folder, to),
+        };
+        let Some(next) = next else { return };
+        let before = current.folders();
+        let new: Vec<PathBuf> = next
+            .folders()
+            .into_iter()
+            .filter(|f| !before.contains(f))
+            .collect();
+        self.set_collections(next);
+        if !new.is_empty() && self.settings.import_folders_at_startup {
+            self.browser.import_folders(new);
+        }
+    }
+
+    /// The collections after a rename or a new one; a refused name is
+    /// said in a toast (the name dialog checks it first).
+    fn named(result: Result<Collections, crate::collections::NameError>) -> Option<Collections> {
+        result
+            .map_err(|e| crate::toast::warning(crate::i18n::tr(e.text())))
+            .ok()
     }
 
     /// Remembers when `folders` were scanned: now.
     pub(crate) fn folders_scanned(&mut self, folders: &[PathBuf]) {
         let now = music_folders::now();
         for folder in folders {
-            if self.settings.music_folders.contains(folder) {
+            if self.settings.collections.all_folders().contains(folder) {
                 self.settings.folder_scans.insert(folder.clone(), now);
             }
         }
-    }
-
-    /// Hands the Preferences list the folders as they are now.
-    pub(crate) fn show_folder_rows(&mut self) {
-        self.prefs.folders.rows = self.browser.folder_rows(&self.settings.folder_scans);
-        self.prefs.folders.now = music_folders::now();
-    }
-
-    /// Does what the Preferences list asked.
-    pub(crate) fn apply_folder_actions(&mut self) {
-        for action in std::mem::take(&mut self.prefs.folders.actions) {
-            self.apply_folder_action(action);
-        }
-    }
-
-    fn apply_folder_action(&mut self, action: FolderAction) {
-        match action {
-            FolderAction::Add(folder) => {
-                if let Some(folders) = self.browser.add_music_folder(folder.clone()) {
-                    self.set_music_folders(folders);
-                    self.browser.import_folders(vec![folder]);
-                }
-            }
-            FolderAction::Rescan(folder) => match self.browser.folder_state(&folder) {
-                FolderState::Present => self.browser.import_folders(vec![folder]),
-                FolderState::DriveAway(name) => crate::toast::warning(Browser::away_text(&name)),
-                FolderState::Missing => crate::toast::warning(format!(
-                    "{} {}",
-                    crate::i18n::tr("Folder not found:"),
-                    folder.display()
-                )),
-            },
-            FolderAction::RescanAll => {
-                let present = self
-                    .settings
-                    .music_folders
-                    .iter()
-                    .filter(|f| self.browser.folder_state(f) == FolderState::Present)
-                    .cloned()
-                    .collect();
-                self.browser.import_folders(present);
-            }
-            FolderAction::Show(folder) => Browser::show_folder(&folder),
-            FolderAction::Remove { folder, tracks } => {
-                let folders = self.browser.remove_folder(&folder, tracks);
-                self.set_music_folders(folders);
-            }
-        }
+        self.browser
+            .set_folder_scans(self.settings.folder_scans.clone());
     }
 }

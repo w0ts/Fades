@@ -1,3 +1,4 @@
+use crate::toolkit::Width;
 use std::path::Path;
 
 use eframe::egui::{self, Ui};
@@ -93,7 +94,7 @@ impl Browser {
         }
         let bar = ui.add(
             egui::ProgressBar::new(n as f32 / total as f32)
-                .desired_width(140.0)
+                .desired_width(Width::FIELD)
                 .text(format!("{} {n}/{total}", tr("Scanning"))),
         );
         self.activity_toggle(&bar);

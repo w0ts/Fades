@@ -1,10 +1,10 @@
 //! API keys the user gives the app, in a file of their own, encrypted.
 //!
-//! The release database's token and the streaming catalogue's client secret are
-//! kept in `secrets.json` beside the settings, encrypted with a key made for this
+//! The release database's token, and the keys an add-on keeps here, are kept in
+//! `secrets.json` beside the settings, encrypted with a key made for this
 //! install (`secrets.key`, readable by the user alone); the settings file never
 //! holds them. Anyone who can read the user's own files can read these too; nobody
-//! else. The developer app's client id is not a secret: it is in `spotify.json`.
+//! else.
 //!
 //! The cipher: an `HMAC-SHA256` keystream (counter mode, a fresh 16-byte nonce per
 //! value) mixed into the text by XOR, then an HMAC tag over nonce and ciphertext, checked
@@ -18,11 +18,9 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 
 pub const DISCOGS_TOKEN: &str = "discogs-token";
-pub const SPOTIFY_SECRET: &str = "spotify-client-secret";
 
 const STORE_NAME: &str = "secrets.json";
 const KEY_NAME: &str = "secrets.key";
-const SPOTIFY_NAME: &str = "spotify.json";
 const NONCE_BYTES: usize = 16;
 const TAG_BYTES: usize = 32;
 const KEY_BYTES: usize = 32;
@@ -202,28 +200,21 @@ impl Secrets {
         saved.map_err(|e| format!("could not save it: {e}"))
     }
 
-    /// The developer app's client id; "" when none is set or it cannot be read.
-    pub fn spotify_client_id(&self) -> String {
-        let Ok(text) = std::fs::read_to_string(self.folder.join(SPOTIFY_NAME)) else {
-            return String::new();
-        };
-        serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v.get("client_id")?.as_str().map(|s| s.trim().to_owned()))
-            .unwrap_or_default()
+    /// The folder the keys are kept in.
+    pub fn folder(&self) -> &Path {
+        &self.folder
     }
 
-    pub fn set_spotify_client_id(&self, value: &str) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(&serde_json::json!({"client_id": value.trim()}))
-            .map_err(|e| e.to_string())?;
-        private_write(&self.folder.join(SPOTIFY_NAME), text.as_bytes())
+    /// A plain file of this folder (an add-on's own, not a secret); `None` when it
+    /// cannot be read.
+    pub fn read_file(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.folder.join(name)).ok()
+    }
+
+    /// Writes a plain file of this folder, readable by the user alone.
+    pub fn write_file(&self, name: &str, text: &str) -> Result<(), String> {
+        private_write(&self.folder.join(name), text.as_bytes())
             .map_err(|e| format!("could not save it: {e}"))
-    }
-
-    /// The developer app's id and secret, when both are set.
-    pub fn spotify_key(&self) -> Option<(String, String)> {
-        let (id, secret) = (self.spotify_client_id(), self.get(SPOTIFY_SECRET));
-        (!id.is_empty() && !secret.is_empty()).then_some((id, secret))
     }
 }
 
@@ -300,14 +291,17 @@ mod tests {
     }
 
     #[test]
-    fn the_spotify_key_needs_both_halves() {
-        let dir = folder("spotify");
+    fn keys_an_add_on_kept_here_do_not_disturb_the_apps_own() {
+        let dir = folder("addon-keys");
         let secrets = Secrets::in_folder(dir.clone());
-        secrets.set_spotify_client_id(" id ").unwrap();
-        assert_eq!(secrets.spotify_client_id(), "id");
-        assert_eq!(secrets.spotify_key(), None);
-        secrets.set(SPOTIFY_SECRET, "s").unwrap();
-        assert_eq!(secrets.spotify_key(), Some(("id".into(), "s".into())));
+        secrets.set(DISCOGS_TOKEN, "t").unwrap();
+        secrets.set("an-add-ons-key", "s").unwrap();
+        secrets.write_file("addon.json", "{}").unwrap();
+        let again = Secrets::in_folder(dir.clone());
+        assert_eq!(again.get(DISCOGS_TOKEN), "t");
+        assert_eq!(again.get("an-add-ons-key"), "s");
+        assert_eq!(again.read_file("addon.json").as_deref(), Some("{}"));
+        assert_eq!(again.folder(), dir.as_path());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,4 +1,5 @@
-use eframe::egui::{self, AsIdSalt, Key, Response, RichText, Ui};
+use crate::toolkit::text;
+use eframe::egui::{self, AsIdSalt, Key, Response, Ui};
 
 use crate::i18n::tr;
 use crate::select::select;
@@ -238,7 +239,7 @@ fn list<T: Clone>(
                 for &i in &shown {
                     match &entries[i] {
                         Entry::Heading(text) => {
-                            ui.label(RichText::new(text).weak());
+                            text::note(ui, text);
                         }
                         Entry::Separator => {
                             ui.separator();
@@ -262,7 +263,7 @@ fn list<T: Clone>(
                     }
                 }
                 if !any {
-                    ui.label(RichText::new(tr("No matches")).weak());
+                    text::note(ui, tr("No matches"));
                 }
             });
         ui.data_mut(|d| d.insert_temp(query_id, query));

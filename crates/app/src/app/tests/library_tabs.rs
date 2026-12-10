@@ -1,0 +1,188 @@
+//! The buttons on the border between the library's left pane and its list:
+//! they cover neither side, fold the pane, and show or hide the cards and the
+//! favorites, as the settings then keep it.
+
+use eframe::egui::{self, Rect};
+
+use super::Harness;
+use super::cues::click;
+use super::layout::{frame_with_texts, themed};
+
+const SIZES: [egui::Vec2; 2] = [egui::vec2(1440.0, 900.0), egui::vec2(2576.0, 1400.0)];
+
+fn library(name: &str, screen: egui::Vec2) -> Harness {
+    let mut h = themed(name);
+    h.screen = screen;
+    h.tracks(&["One", "Two"]);
+    h.app.browser.open_matching();
+    settle(&mut h);
+    h
+}
+
+fn settle(h: &mut Harness) {
+    for _ in 0..4 {
+        h.frame();
+    }
+}
+
+fn tabs(h: &Harness) -> [Rect; 2] {
+    h.app.browser.drawn.tabs.expect("the border tabs are drawn")
+}
+
+fn press(h: &mut Harness, tab: usize) {
+    let at = tabs(h)[tab].center();
+    click(h, at, egui::PointerButton::Primary);
+    settle(h);
+}
+
+fn shows(h: &mut Harness, label: &str) -> bool {
+    frame_with_texts(h).iter().any(|(text, _)| text == label)
+}
+
+fn clear_of_both_panes(h: &Harness) {
+    let drawn = h.app.browser.drawn;
+    for tab in tabs(h) {
+        for content in [drawn.search, drawn.list] {
+            let covered = tab.intersect(content).is_positive();
+            assert!(!covered, "{tab:?} on {content:?}");
+        }
+    }
+}
+
+#[test]
+fn the_two_tabs_stand_apart() {
+    for screen in SIZES {
+        let h = library("tabs-gap", screen);
+        let [fold, cards] = tabs(&h);
+        let gap = cards.top() - fold.bottom();
+        assert!(
+            (gap - crate::toolkit::button::TAB_GAP).abs() < 0.5,
+            "{screen:?}: {gap}"
+        );
+    }
+}
+
+#[test]
+fn the_first_tab_folds_the_left_pane_and_brings_it_back() {
+    for screen in SIZES {
+        let mut h = library("tabs-fold", screen);
+        clear_of_both_panes(&h);
+        let (open, list) = (tabs(&h), h.app.browser.drawn.list);
+        assert!(open[0].center().x > h.app.browser.drawn.search.right());
+        assert!(shows(&mut h, "LIBRARY"));
+
+        press(&mut h, 0);
+        assert!(h.app.browser.sources_hidden(), "{screen:?}: folded");
+        assert!(h.app.settings.browser_sources_hidden, "and kept");
+        assert!(!shows(&mut h, "LIBRARY"));
+        clear_of_both_panes(&h);
+        let folded = h.app.browser.drawn.list;
+        assert!(folded.width() > list.width() + 100.0, "the list widens");
+        let tab = tabs(&h)[0];
+        assert!((tab.top() - open[0].top()).abs() < 0.5, "the same height");
+        assert!(tab.left() < 20.0, "at the left edge: {tab:?}");
+
+        press(&mut h, 0);
+        assert!(!h.app.browser.sources_hidden(), "{screen:?}: back");
+        assert!(!h.app.settings.browser_sources_hidden);
+        assert!(shows(&mut h, "LIBRARY"));
+        assert_eq!(tabs(&h), open);
+    }
+}
+
+#[test]
+fn the_second_tab_hides_and_shows_the_cards_and_the_favorites() {
+    for screen in SIZES {
+        let mut h = library("tabs-bars", screen);
+        assert!(shows(&mut h, "Stats"), "{screen:?}");
+        let rows = h.app.browser.drawn.list;
+        let favorites = |h: &mut Harness| {
+            let texts = frame_with_texts(h);
+            texts
+                .iter()
+                .filter(|(t, r)| t == "·" && rows.x_range().contains(r.center().x))
+                .count()
+        };
+        let before = favorites(&mut h);
+        assert!(before > 0, "the favorites show");
+
+        press(&mut h, 1);
+        assert_eq!(h.app.settings.match_cards, Some(false));
+        assert!(!h.app.settings.show_favorites);
+        assert!(!shows(&mut h, "Stats"), "no cards bar");
+        assert!(favorites(&mut h) < before, "no favorites");
+        clear_of_both_panes(&h);
+
+        let saved = h.app.settings.to_json().expect("settings write");
+        let (back, rejected) = crate::prefs::Settings::from_json(&saved);
+        assert!(rejected.is_empty(), "{rejected:?}");
+        assert_eq!(back.match_cards, Some(false));
+        assert!(!back.show_favorites);
+        let mut next = library("tabs-bars-next", screen);
+        next.app.settings = back;
+        settle(&mut next);
+        assert!(!shows(&mut next, "Stats"), "as left");
+
+        press(&mut h, 1);
+        assert_eq!(h.app.settings.match_cards, Some(true));
+        assert!(h.app.settings.show_favorites);
+        assert!(shows(&mut h, "Stats"));
+        assert_eq!(favorites(&mut h), before);
+    }
+}
+
+#[test]
+fn the_border_still_drags_below_the_tabs() {
+    let mut h = library("tabs-drag", SIZES[0]);
+    let [_, bars] = tabs(&h);
+    let from = egui::pos2(bars.center().x, bars.bottom() + 40.0);
+    let to = from + egui::vec2(60.0, 0.0);
+    let width = h.app.browser.kept_left_width();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [
+        vec![egui::Event::PointerMoved(from)],
+        vec![button(from, true)],
+        vec![egui::Event::PointerMoved(to)],
+        vec![button(to, false)],
+    ] {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, h.screen)),
+            events,
+            ..egui::RawInput::default()
+        };
+        let app = &mut h.app;
+        let mut output = h.ctx.run_ui(input, |ui| app.frame(ui));
+        output.textures_delta.clear();
+    }
+    settle(&mut h);
+    assert!(h.app.browser.kept_left_width() > width + 30.0);
+    assert!(!h.app.browser.sources_hidden());
+}
+
+#[test]
+fn a_tree_encoder_opens_the_folded_pane_without_forgetting_the_fold() {
+    let mut h = library("tabs-peek", SIZES[0]);
+    press(&mut h, 0);
+    h.app.browser.peek_sources();
+    settle(&mut h);
+    assert!(shows(&mut h, "LIBRARY"), "open for the encoder");
+    assert!(h.app.settings.browser_sources_hidden, "still kept folded");
+}
+
+#[test]
+fn with_either_bar_showing_the_tab_hides_both() {
+    let mut s = crate::prefs::Settings {
+        match_cards: Some(false),
+        show_favorites: true,
+        ..crate::prefs::Settings::default()
+    };
+    s.toggle_library_bars();
+    assert_eq!((s.match_cards, s.show_favorites), (Some(false), false));
+    s.toggle_library_bars();
+    assert_eq!((s.match_cards, s.show_favorites), (Some(true), true));
+}

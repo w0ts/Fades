@@ -4,12 +4,15 @@
 
 use std::path::{Path, PathBuf};
 
+use eframe::egui::{self, Pos2, Rect};
 use fades_control::Action;
 use fades_library::drives::Availability;
 
+use super::cues::{click, frame_with, text_at, texts};
+use super::layout::themed;
 use super::{Harness, silent_wav};
 use crate::drive_watch::Mounts;
-use crate::music_folders::{FolderAction, FolderState};
+use crate::music_folders::FolderState;
 
 struct Drive {
     /// Where the drive is mounted.
@@ -67,7 +70,7 @@ fn a_drive_away_keeps_its_tracks_and_a_drive_back_is_scanned_once() {
     let mut h = Harness::new("drive-away");
     let drive = Drive::new(&mut h);
     let first = silent_wav(&drive.folder, "First");
-    h.app.set_music_folders(vec![drive.folder.clone()]);
+    h.app.set_music_folders(std::slice::from_ref(&drive.folder));
     h.app.browser.set_folders(vec![drive.folder.clone()]);
     let id = h.app.browser.add_files(std::slice::from_ref(&first))[0];
     h.app.browser.library().unwrap().set_rating(id, 4).unwrap();
@@ -144,15 +147,15 @@ fn a_playing_deck_keeps_playing_when_its_drive_goes() {
 }
 
 #[test]
-fn the_folder_list_adds_scans_and_removes_folders() {
+fn the_folders_section_adds_scans_and_removes_folders() {
     let mut h = Harness::new("folder-list");
     let drive = Drive::new(&mut h);
     let file = silent_wav(&drive.folder, "Track");
     h.look_at_drives();
-    h.app.prefs.folders.actions = vec![FolderAction::Add(drive.folder.clone())];
-    h.app.apply_folder_actions();
+    h.app.browser.add_music_folders(vec![drive.folder.clone()]);
+    h.frame();
     assert_eq!(
-        h.app.settings.music_folders,
+        h.app.settings.collections.folders(),
         std::slice::from_ref(&drive.folder)
     );
     h.until("the new folder is scanned", |app| {
@@ -160,33 +163,28 @@ fn the_folder_list_adds_scans_and_removes_folders() {
     });
     let id = h.in_collection(&file).expect("its track joined");
     h.frame();
-    h.app.show_folder_rows();
-    let row = &h.app.prefs.folders.rows[0];
-    assert_eq!(
-        (row.tracks, &row.state, row.scanned.is_some()),
-        (1, &FolderState::Present, true)
-    );
+    let now = crate::music_folders::now();
+    let summary = h.app.browser.folder_summary(&drive.folder, now);
+    for part in ["Connected", "1 track", "Scanned Just now"] {
+        assert!(summary.contains(part), "{part} in {summary}");
+    }
+    drive.unplug(&mut h);
+    let summary = h.app.browser.folder_summary(&drive.folder, now);
+    assert!(summary.contains("Drive not connected: USB"), "{summary}");
+    drive.plug_in(&mut h);
 
-    h.app.prefs.folders.actions = vec![FolderAction::Remove {
-        folder: drive.folder.clone(),
-        tracks: false,
-    }];
-    h.app.apply_folder_actions();
-    assert_eq!(h.app.settings.music_folders, Vec::<PathBuf>::new());
+    h.app.browser.remove_music_folder(&drive.folder, false);
+    h.frame();
+    assert_eq!(h.app.settings.collections.folders(), Vec::<PathBuf>::new());
     assert!(
         h.app.settings.folder_scans.is_empty(),
         "its scan time goes too"
     );
-    h.frame();
-    assert!(h.in_collection(&file).is_some(), "kept by default");
+    assert!(h.in_collection(&file).is_some(), "kept when asked");
 
-    h.app.set_music_folders(vec![drive.folder.clone()]);
-    h.app.browser.set_folders(vec![drive.folder.clone()]);
-    h.app.prefs.folders.actions = vec![FolderAction::Remove {
-        folder: drive.folder.clone(),
-        tracks: true,
-    }];
-    h.app.apply_folder_actions();
+    h.app.set_music_folders(std::slice::from_ref(&drive.folder));
+    h.app.browser.remove_music_folder(&drive.folder, true);
+    h.frame();
     h.until("its tracks leave the collection", |app| {
         app.browser.running_tasks().is_empty()
     });
@@ -201,4 +199,112 @@ fn the_folder_list_adds_scans_and_removes_folders() {
             .unwrap()
             .is_none()
     );
+}
+
+/// Clicks the answer `label` of the question on screen.
+fn answer(h: &mut Harness, label: &str) {
+    h.frame();
+    let shapes = frame_with(h, Vec::new());
+    let whole = Rect::from_min_size(Pos2::ZERO, h.screen);
+    let at = text_at(&shapes, label, whole);
+    assert_eq!(at.len(), 1, "one {label} on screen");
+    click(h, at[0].center(), egui::PointerButton::Primary);
+    h.frame();
+}
+
+fn asked(h: &mut Harness) -> Vec<String> {
+    h.frame();
+    texts(&frame_with(h, Vec::new()))
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect()
+}
+
+/// A scanned music folder with one track.
+fn music_folder(h: &mut Harness) -> (PathBuf, PathBuf) {
+    let folder = h.dir.join("Sam Music");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = silent_wav(&folder, "Track");
+    h.app.browser.add_music_folders(vec![folder.clone()]);
+    h.frame();
+    h.until("the folder is scanned", |app| {
+        app.settings.folder_scans.contains_key(&folder)
+    });
+    h.frame();
+    (folder, file)
+}
+
+#[test]
+fn removing_a_folder_asks_and_does_what_the_answer_says() {
+    let mut h = themed("folder-remove-ask");
+    let (folder, file) = music_folder(&mut h);
+
+    h.app.browser.ask_remove_folder(&folder);
+    let said = asked(&mut h);
+    assert!(
+        said.iter().any(|t| t.contains("Tracks in it: 1")),
+        "{said:?}"
+    );
+    // Escape is the question's Cancel.
+    h.press_key(egui::Key::Escape);
+    h.frame();
+    assert_eq!(
+        h.app.settings.collections.folders(),
+        std::slice::from_ref(&folder)
+    );
+    assert!(h.in_collection(&file).is_some());
+
+    h.app.browser.ask_remove_folder(&folder);
+    answer(&mut h, "Keep Its Tracks");
+    assert_eq!(h.app.settings.collections.folders(), Vec::<PathBuf>::new());
+    assert!(h.in_collection(&file).is_some(), "the track stays");
+
+    h.app.set_music_folders(std::slice::from_ref(&folder));
+    h.app.browser.ask_remove_folder(&folder);
+    answer(&mut h, "Remove Its Tracks Too");
+    h.until("its tracks leave", |app| {
+        app.browser.running_tasks().is_empty()
+    });
+    h.frame();
+    assert_eq!(h.in_collection(&file), None);
+    assert!(file.exists(), "never the file");
+}
+
+#[test]
+fn a_folder_without_tracks_offers_no_track_removal() {
+    let mut h = themed("folder-remove-empty");
+    let folder = h.dir.join("Empty");
+    std::fs::create_dir_all(&folder).unwrap();
+    h.app.set_music_folders(std::slice::from_ref(&folder));
+    h.app.browser.ask_remove_folder(&folder);
+    let said = asked(&mut h);
+    assert!(said.iter().any(|t| t == "Keep Its Tracks"), "{said:?}");
+    assert!(!said.iter().any(|t| t == "Remove Its Tracks Too"));
+}
+
+#[test]
+fn the_collection_picker_adds_only_folders_and_only_on_add() {
+    let mut h = themed("folder-picker");
+    let file = silent_wav(&h.dir, "NotAFolder");
+    let nowhere = h.dir.join("Nowhere");
+    h.app
+        .apply_collection_action(crate::collections::CollectionAction::Create("Club".into()));
+    h.app.browser.add_music_folders(vec![file, nowhere]);
+    assert_eq!(h.app.browser.folders_adding(), None, "nothing to ask about");
+
+    let folder = h.dir.join("Late");
+    std::fs::create_dir_all(&folder).unwrap();
+    h.app.browser.add_music_folders(vec![folder.clone()]);
+    answer(&mut h, "Cancel");
+    assert_eq!(h.app.browser.folders_adding(), None);
+    assert_eq!(
+        h.app.settings.collections.all_folders(),
+        Vec::<PathBuf>::new()
+    );
+
+    h.app.browser.add_music_folders(vec![folder.clone()]);
+    let to = h.app.browser.folders_adding().expect("the picker").to;
+    answer(&mut h, "Add");
+    assert_eq!(h.app.browser.folders_adding(), None);
+    assert_eq!(h.app.settings.collections.list()[to].folders, [folder]);
 }

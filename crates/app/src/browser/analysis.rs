@@ -1,3 +1,4 @@
+use crate::toolkit::{Space, Width};
 use std::path::PathBuf;
 
 use eframe::egui::{self, Ui};
@@ -8,6 +9,7 @@ use crate::i18n::tr;
 use crate::toolkit::popup::{self, Answer, Popup};
 
 use super::Browser;
+use super::analysis_scope::{self, Scope};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnalysedGrid {
@@ -54,6 +56,31 @@ impl Browser {
             );
             self.analysis.add(jobs, parts, &ctx);
         }
+    }
+
+    /// The background work now, for the memory log.
+    pub(crate) fn work_counters(&self) -> crate::memory::Counters {
+        let (analysis_workers, analysis_queued) = self.analysis.load();
+        let own = self
+            .covers
+            .borrow()
+            .as_ref()
+            .map_or(0, crate::covers::CoverCache::kept);
+        let card = self.card_covers_kept();
+        crate::memory::Counters {
+            analysis_workers,
+            analysis_queued,
+            measures_queued: self.measures.waiting_count(),
+            stem_jobs: self.stem_jobs().waiting(),
+            covers: own + card,
+            ..crate::memory::Counters::default()
+        }
+    }
+
+    /// The similarity model the analysis and the measures share (tests).
+    #[cfg(test)]
+    pub(crate) fn sound_model(&self) -> crate::sound_model::Shared {
+        std::sync::Arc::clone(&self.analysis.sound)
     }
 
     pub(super) fn default_parts(&self) -> Parts {
@@ -198,7 +225,7 @@ impl Browser {
         }
         let bar = ui.add(
             egui::ProgressBar::new(n as f32 / total as f32)
-                .desired_width(140.0)
+                .desired_width(Width::WIDE)
                 .text(format!("Analyzing {n}/{total}")),
         );
         self.activity_toggle(&bar);
@@ -211,7 +238,7 @@ impl Browser {
         let (n, total) = (deletion.done, deletion.total.max(1));
         let bar = ui.add(
             egui::ProgressBar::new(n as f32 / total as f32)
-                .desired_width(140.0)
+                .desired_width(Width::FIELD)
                 .text(format!("{} {n}/{total}", tr("Deleting"))),
         );
         self.activity_toggle(&bar);
@@ -240,7 +267,7 @@ impl Browser {
             return format!("#{id}");
         };
         match (row.artist.is_empty(), row.title.is_empty()) {
-            (_, true) => std::path::Path::new(row.path.split('#').next().unwrap_or(&row.path))
+            (_, true) => std::path::Path::new(fades_library::drives::file_part(&row.path))
                 .file_name()
                 .map_or_else(|| row.path.clone(), |n| n.to_string_lossy().into_owned()),
             (true, false) => row.title.clone(),
@@ -249,7 +276,7 @@ impl Browser {
     }
 
     pub(super) fn analysis_options_dialog(&mut self, ctx: &egui::Context) {
-        let Some((tracks, mut parts)) = self.analysis_dialog.take() else {
+        let Some((tracks, mut parts, mut scope)) = self.analysis_dialog.take() else {
             return;
         };
         let warning = if parts.parallel {
@@ -257,13 +284,27 @@ impl Browser {
         } else {
             ""
         };
+        let states = self.analysis_states(&tracks);
+        let counts = analysis_scope::counts(&states.iter().map(|&(_, s)| s).collect::<Vec<_>>());
         let answer = Popup::new("analysis-options", "Analysis Options")
             .cancel("Cancel")
             .primary("Analyse")
             .error(warning)
             .show(ctx, |ui| {
                 popup::lead(ui, &format!("{} {}", tracks.len(), tr("track(s)")));
-                ui.add_space(4.0);
+                ui.add_space(Space::S);
+                for (choice, label) in [
+                    (
+                        Scope::Outdated,
+                        "Skip tracks already analysed and up to date",
+                    ),
+                    (Scope::Missing, "Only tracks never analysed"),
+                    (Scope::All, "All of them again (force)"),
+                ] {
+                    let text = format!("{} ({})", tr(label), counts.of(choice));
+                    ui.radio_value(&mut scope, choice, text);
+                }
+                ui.add_space(Space::S);
                 crate::widgets::check(ui, &mut parts.grid, "Set Beatgrid");
                 crate::widgets::check(ui, &mut parts.bpm, "BPM");
                 crate::widgets::check(ui, &mut parts.key, "Key");
@@ -273,9 +314,13 @@ impl Browser {
             })
             .answer;
         match answer {
-            Some(Answer::Primary) => self.analyse(&tracks, parts),
+            Some(Answer::Primary) => {
+                let chosen =
+                    analysis_scope::select(&states, scope, fades_library::ANALYSIS_VERSION);
+                self.analyse(&chosen, parts);
+            }
             Some(Answer::Cancel) => {}
-            Some(Answer::Extra(_)) | None => self.analysis_dialog = Some((tracks, parts)),
+            Some(Answer::Extra(_)) | None => self.analysis_dialog = Some((tracks, parts, scope)),
         }
     }
 

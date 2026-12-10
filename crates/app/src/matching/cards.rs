@@ -1,6 +1,7 @@
 //! The bar over the matched list: which deck to match, what it is matched
 //! on, and one card per dimension with its target and weight.
 
+use crate::toolkit::Type;
 use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, Sense, Ui, pos2, vec2};
@@ -136,8 +137,8 @@ impl Matching {
         self.stats.open = !self.stats.open;
     }
 
-    /// The cards, as many per line as fit at their narrowest, stretched to
-    /// fill the line.
+    /// The cards, on as few lines as fit them at their narrowest, shared out
+    /// evenly between the lines and stretched to fill each line.
     fn cards_row(&mut self, ui: &mut Ui, t: &Theme) {
         let shown: Vec<&'static Dim> = DIMS
             .iter()
@@ -148,8 +149,11 @@ impl Matching {
         }
         let full = ui.available_width();
         let per_line = (((full + GAP) / (CARD_MIN_W + GAP)).floor() as usize).clamp(1, shown.len());
-        let width = (full - GAP * (per_line - 1) as f32) / per_line as f32;
-        for line in shown.chunks(per_line) {
+        let mut rest = shown.as_slice();
+        for count in line_lengths(shown.len(), per_line) {
+            let (line, after) = rest.split_at(count);
+            rest = after;
+            let width = (full - GAP * (count - 1) as f32) / count as f32;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
                 for dim in line {
@@ -273,8 +277,8 @@ impl Matching {
             painter.text(
                 sync_at.center(),
                 egui::Align2::CENTER_CENTER,
-                "⟲",
-                egui::FontId::proportional(14.0),
+                crate::theme::RESET,
+                egui::FontId::proportional(Type::BODY),
                 colour,
             );
             if r.clicked() {
@@ -421,7 +425,7 @@ impl Matching {
     /// One group's column of the cards panel: its caption and a switch per
     /// dimension.
     fn cards_group(&mut self, ui: &mut Ui, group: Group) {
-        crate::widgets::caption(ui, &tr(group.title()).to_uppercase());
+        crate::toolkit::text::caption(ui, &tr(group.title()).to_uppercase());
         for dim in DIMS.iter().filter(|d| d.group == group) {
             let mut shown = self.settings.card(dim.key).shown;
             let label = if dim.starred() {
@@ -439,6 +443,16 @@ impl Matching {
 
 /// A card's title in its width: spaced out when it fits, else tighter, then
 /// smaller; cut only when even the smallest does not fit.
+/// How many cards each line holds when a line takes `most` at the narrowest:
+/// the fewest lines, their lengths no more than one card apart, the longer
+/// ones first.
+fn line_lengths(count: usize, most: usize) -> Vec<usize> {
+    let lines = count.div_ceil(most.max(1));
+    (0..lines)
+        .map(|line| count / lines + usize::from(line < count % lines))
+        .collect()
+}
+
 fn fitted_title(
     painter: &egui::Painter,
     name: &str,
@@ -473,6 +487,15 @@ fn about(dim: &Dim) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_are_shared_out_evenly_between_the_fewest_lines() {
+        assert_eq!(line_lengths(10, 10), [10]);
+        assert_eq!(line_lengths(10, 8), [5, 5], "not eight and two");
+        assert_eq!(line_lengths(11, 8), [6, 5]);
+        assert_eq!(line_lengths(10, 3), [3, 3, 2, 2]);
+        assert_eq!(line_lengths(3, 0), [1, 1, 1]);
+    }
 
     #[test]
     fn hues_turn_into_colours() {

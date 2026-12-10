@@ -131,6 +131,54 @@ fn settings_without_an_order_or_with_a_removed_column_still_load() {
 }
 
 #[test]
+fn the_left_pane_width_is_kept_in_the_settings_and_old_files_take_the_first_width() {
+    let (old, rejected) = Settings::from_json("{}");
+    assert!(rejected.is_empty(), "{rejected:?}");
+    assert_eq!(old.browser_left_width, LEFT_PANE_WIDTH);
+    let (bad, rejected) =
+        Settings::from_json(r#"{"browser_left_width":"wide","browser_columns":["Title"]}"#);
+    assert_eq!(
+        rejected,
+        ["browser_left_width"],
+        "only that field is refused"
+    );
+    assert_eq!(bad.browser_left_width, LEFT_PANE_WIDTH);
+    assert_eq!(bad.browser_columns.visible(), [Title]);
+
+    let (saved, _) = Settings::from_json(r#"{"browser_left_width":320.0}"#);
+    let mut b = browser();
+    b.set_left_width(saved.browser_left_width);
+    assert_eq!(b.kept_left_width(), 320.0);
+    b.set_left_width(9000.0);
+    assert_eq!(b.kept_left_width(), 500.0, "inside the drag range");
+    b.set_left_width(f32::NAN);
+    assert_eq!(b.kept_left_width(), LEFT_PANE_WIDTH);
+}
+
+#[test]
+fn the_left_pane_width_is_kept_once_the_drag_is_over() {
+    let ctx = context();
+    let mut b = browser();
+    let at = Pos2::new(900.0, 650.0);
+    frame(&mut b, &ctx, vec![Event::PointerMoved(at)]);
+    frame(&mut b, &ctx, vec![button(at, PointerButton::Primary, true)]);
+    b.left_width = 300.0;
+    frame(&mut b, &ctx, Vec::new());
+    assert_eq!(
+        b.kept_left_width(),
+        LEFT_PANE_WIDTH,
+        "not while the button is down"
+    );
+    frame(
+        &mut b,
+        &ctx,
+        vec![button(at, PointerButton::Primary, false)],
+    );
+    frame(&mut b, &ctx, Vec::new());
+    assert_eq!(b.kept_left_width(), 300.0);
+}
+
+#[test]
 fn dragging_a_header_moves_the_column_and_does_not_sort() {
     let ctx = context();
     let mut b = browser();

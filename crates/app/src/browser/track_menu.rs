@@ -62,10 +62,14 @@ pub(super) enum Entry {
     DeleteStems,
     RemoveFromPlaylist(i64),
     Consolidate(i64),
+    /// Opens the comment of the one track, for this playlist only.
+    Comment,
     RemoveFromLoops(i64),
     DeleteRecordings,
     DeleteFromHistory(i64),
     ResetPlayed,
+    /// Offers the tracks to another person nearby.
+    SendTo,
     /// Analyses the tracks; `special` asks what to analyse first.
     Analyse {
         special: bool,
@@ -162,10 +166,15 @@ pub(super) fn columns(f: Facts) -> Vec<Vec<Part>> {
         vec![
             down(
                 "Track",
-                [Some(Entry::Edit), editor(f), Some(Entry::ResetPlayed)]
-                    .into_iter()
-                    .flatten()
-                    .collect(),
+                [
+                    Some(Entry::Edit),
+                    editor(f),
+                    Some(Entry::ResetPlayed),
+                    f.saved().then_some(Entry::SendTo),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             ),
             across("Color", (0..=COLORS).map(Entry::Color).collect()),
             across("Rating", (0..=5).map(|n| Entry::Rate(n * STAR)).collect()),
@@ -212,7 +221,14 @@ fn lists_group(f: Facts) -> Part {
     match f.list {
         List::Playlist(node) => down(
             "This playlist",
-            vec![Entry::RemoveFromPlaylist(node), Entry::Consolidate(node)],
+            [
+                Some(Entry::RemoveFromPlaylist(node)),
+                Some(Entry::Consolidate(node)),
+                (f.count == 1).then_some(Entry::Comment),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         ),
         List::Loops(list) => down("Loops", vec![Entry::RemoveFromLoops(list)]),
         List::Recordings => down("Recordings", vec![Entry::DeleteRecordings]),
@@ -294,9 +310,11 @@ impl Entry {
                 Pending::RemoveFrom(list)
             }
             Self::Consolidate(node) => Pending::Consolidate(node),
+            Self::Comment => Pending::EditComment,
             Self::DeleteRecordings => Pending::PurgeRecordings,
             Self::DeleteFromHistory(session) => Pending::RemoveFromHistory(session),
             Self::ResetPlayed => Pending::ResetPlayed,
+            Self::SendTo => Pending::SendTracks,
             Self::Analyse { special } => Pending::Analyse(special),
             Self::SectionCues => Pending::SectionCues,
             Self::Lock(on) => Pending::Lock(on),
@@ -330,7 +348,9 @@ impl Entry {
             Self::GenerateStems => "Generate",
             Self::DeleteStems => "Delete stems",
             Self::Consolidate(_) => "Consolidate",
+            Self::Comment => "Comment…",
             Self::ResetPlayed => "Reset played",
+            Self::SendTo => "Share…",
             Self::Analyse { special: false } => "Analyze",
             Self::Analyse { special: true } => "Special…",
             Self::SectionCues => "Section cues",
@@ -387,7 +407,9 @@ impl Entry {
             Self::GenerateStems => "Generate Stems",
             Self::DeleteStems => "Delete Associated Stems",
             Self::Consolidate(_) => "Make the order shown the playlist's order",
+            Self::Comment => "A comment on this track in this playlist only",
             Self::ResetPlayed => "Reset Played-State",
+            Self::SendTo => "Share the tracks with another person nearby",
             Self::Analyse { special: false } => "Analyze: All",
             Self::Analyse { special: true } => "Analyze: Special…",
             Self::SectionCues => {
@@ -483,6 +505,7 @@ mod tests {
             },
             Entry::Preview,
             Entry::ResetPlayed,
+            Entry::SendTo,
             Entry::Analyse { special: false },
             Entry::Analyse { special: true },
             Entry::SectionCues,
@@ -650,6 +673,7 @@ mod tests {
             (Entry::DeleteRecordings, Pending::PurgeRecordings),
             (Entry::DeleteFromHistory(2), Pending::RemoveFromHistory(2)),
             (Entry::ResetPlayed, Pending::ResetPlayed),
+            (Entry::SendTo, Pending::SendTracks),
             (Entry::Analyse { special: true }, Pending::Analyse(true)),
             (Entry::SectionCues, Pending::SectionCues),
             (Entry::Lock(false), Pending::Lock(false)),

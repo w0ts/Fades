@@ -2,8 +2,7 @@ use std::path::Path;
 
 use super::files::{is_inside_other_app_data, remove_files, subfolders};
 use super::table::Pending;
-use super::toolbar::list_statistics;
-use super::walk::{Fold, Group, Stop};
+use super::walk::{Fold, Group, Page, Stop};
 use super::*;
 
 fn browser(files: &[&str]) -> Browser {
@@ -28,7 +27,7 @@ fn sources(b: &Browser) -> Vec<Source> {
         .into_iter()
         .filter_map(|s| match s {
             Stop::Source(source) => Some(source),
-            Stop::Group(_) => None,
+            Stop::Group(_) | Stop::Next | Stop::Page(_) => None,
         })
         .collect()
 }
@@ -63,16 +62,28 @@ fn tree_encoder_steps_through_the_tree_from_top_to_bottom() {
     assert_eq!(
         b.stops(),
         [
+            Stop::Next,
             Stop::Source(Source::Collection),
+            Stop::Group(Group::Caption("collections")),
             Stop::Group(Group::SampleSets),
             Stop::Source(Source::Recordings),
             Stop::Source(Source::Loops),
             Stop::Source(Source::History(7)),
+            Stop::Group(Group::Caption("playlists")),
             Stop::Group(Group::Playlists(folder)),
             Stop::Source(Source::Node(inner)),
             Stop::Source(Source::Node(top)),
+            Stop::Group(Group::Caption("folders")),
             Stop::Source(Source::Folder(PathBuf::from("/m"))),
+            Stop::Page(Page::Tagging),
+            Stop::Page(Page::Editor),
         ]
+    );
+    b.move_source(1);
+    assert_eq!(
+        b.tree_cursor,
+        Some(Group::Caption("collections")),
+        "the Collections category sits right below the Collection row"
     );
     b.move_source(1);
     assert_eq!(
@@ -81,16 +92,25 @@ fn tree_encoder_steps_through_the_tree_from_top_to_bottom() {
         "on the group header"
     );
     assert_eq!(b.source, Source::Collection, "the list shown stays");
-    b.move_source(5);
+    b.move_source(6);
     assert_eq!(b.source, Source::Node(inner));
     assert_eq!(b.tree_cursor, None);
-    b.move_source(9);
+    b.move_source(3);
     assert_eq!(
         b.source,
         Source::Folder(PathBuf::from("/m")),
-        "clamped at the end"
+        "the folders come before the pages"
     );
-    b.move_source(-9);
+    b.move_source(9);
+    assert!(b.editor_page.open, "clamped on the last page, the editor");
+    b.move_source(-1);
+    assert!(b.retag.page && !b.editor_page.open, "one page at a time");
+    b.move_source(-1);
+    assert!(!b.retag.page, "a source closes the page");
+    b.move_source(-12);
+    assert!(b.suggestions.open, "the top stop is the Next row");
+    b.move_source(1);
+    assert!(!b.suggestions.open);
     assert_eq!(b.source, Source::Collection);
 }
 
@@ -118,7 +138,7 @@ fn encoder_push_opens_and_closes_the_group_it_is_on() {
         sources(&b).contains(&Source::Node(inner)),
         "folders start open"
     );
-    b.move_source(1);
+    b.move_source(3);
     assert_eq!(b.tree_cursor, Some(Group::Playlists(folder)));
     b.toggle_tree_open();
     assert_eq!(sources(&b), [Source::Collection, Source::Node(after)]);
@@ -521,18 +541,6 @@ fn each_list_remembers_its_sorting() {
 }
 
 #[test]
-fn statistics_count_time_and_size() {
-    let t = |d: f64, k: u64| TrackRow {
-        duration_s: Some(d),
-        filesize_kib: Some(k),
-        ..TrackRow::default()
-    };
-    let (a, b) = (t(3000.0, 10_240), t(700.0, 20_480));
-    assert_eq!(list_statistics(&[&a, &b]), "2 tracks · 1:01:40 · 30.0 MB");
-    assert_eq!(list_statistics(&[]), "0 tracks · 0:00 · 0.0 MB");
-}
-
-#[test]
 fn missing_library_is_harmless() {
     let mut b = Browser::with_library(Err("gone".into()));
     b.move_selection(1);
@@ -878,10 +886,29 @@ fn analyze_and_scan_ask_before_they_start() {
     b.ask = None;
     b.answer(dialogs::BrowserAsk::Rescan(vec![id], true));
     assert_eq!(b.rescan.total, 1, "Yes queues it");
-    b.ask_analyse(vec![id]);
+    b.ask_analyse(&[id]);
     assert!(b.ask.is_some(), "the analysis asks first");
     b.ask = None;
-    b.ask_analyse(Vec::new());
+    let before = b.analysis.total;
+    let result = b.with_lib(|lib| lib.save_analysis(id, &fades_library::AnalysisUpdate::default()));
+    assert!(result.is_ok());
+    b.refresh();
+    b.answer(dialogs::BrowserAsk::Analyse(
+        vec![id],
+        analysis_scope::Scope::Outdated,
+    ));
+    assert_eq!(b.analysis.total, before, "an up to date track is skipped");
+    b.answer(dialogs::BrowserAsk::Analyse(
+        vec![id],
+        analysis_scope::Scope::Missing,
+    ));
+    assert_eq!(b.analysis.total, before, "an analysed track is not missing");
+    b.answer(dialogs::BrowserAsk::Analyse(
+        vec![id],
+        analysis_scope::Scope::All,
+    ));
+    assert_eq!(b.analysis.total, before + 1, "All redoes it");
+    b.ask_analyse(&[]);
     b.ask_rescan(vec![-1], false);
     assert!(b.ask.is_none());
     finish_rescan(&mut b);
@@ -952,6 +979,21 @@ fn a_kept_search_shows_the_collection_searched() {
 }
 
 #[test]
+fn next_can_be_kept_as_a_favorite_and_opens_the_suggestions() {
+    let mut b = browser(&["/m/Alpha.mp3"]);
+    b.favorites[6] = crate::favorites::NEXT_SLOT.to_owned();
+    assert_eq!(b.favorite_label("$NEXT"), "✨ Next");
+    assert!(!b.favorite_shown("$NEXT"));
+    b.show_favorite_slot(6);
+    assert!(b.suggestions.open, "the suggestions open");
+    assert!(b.favorite_shown("$NEXT"));
+    b.show_favorite_slot(6);
+    assert!(b.suggestions.open, "a second click keeps them open");
+    b.show(Source::Collection);
+    assert!(!b.favorite_shown("$NEXT"), "another list closes them");
+}
+
+#[test]
 fn picking_a_list_leaves_an_addon_page() {
     let mut b = browser(&[]);
     b.addon_page = Some(crate::addon::PageKey {
@@ -999,7 +1041,7 @@ fn addon_entries_come_last_in_the_left_pane_after_their_icon() {
             .map_or_else(|| panic!("no {name} in {texts:?}"), |&(_, pos)| pos)
     };
     let page = at("Probe page");
-    let playlists = at("PLAYLISTS");
+    let playlists = at("📋 PLAYLISTS");
     assert!(playlists.y < page.y, "{texts:?}");
     let editor = at("Track Editor");
     assert!(page.y < editor.y, "the Track Editor comes last: {texts:?}");
@@ -1010,7 +1052,7 @@ fn addon_entries_come_last_in_the_left_pane_after_their_icon() {
         "the page's entry is last but for the Track Editor: {texts:?}"
     );
     assert!(
-        page.x > at("Collection").x + 10.0,
+        page.x > at("Loops").x + 10.0,
         "the icon stands before the title"
     );
 }
@@ -1068,4 +1110,352 @@ fn next_opens_once_and_stays_open() {
     assert!(b.matching(), "opening again keeps it open");
     b.toggle_matching();
     assert!(!b.matching());
+}
+
+#[test]
+fn the_next_entry_can_be_dragged_to_a_favorite() {
+    let mut b = browser(&[]);
+    let ctx = egui::Context::default();
+    b.set_context(&ctx);
+    let frame = |b: &mut Browser, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            b.tree(ui);
+            b.favorites_bar(ui, crate::favorites::SLOTS);
+        });
+        output.textures_delta.clear();
+        output
+    };
+    let output = frame(&mut b, Vec::new());
+    let slot = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "·" => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .expect("an empty favorite is drawn");
+    let at = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("Next") => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .expect("the Next entry is drawn");
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut b, vec![egui::Event::PointerMoved(at)]);
+    frame(&mut b, vec![button(true)]);
+    for step in 1..=3 {
+        let to = at + egui::vec2(12.0 * step as f32, 0.0);
+        frame(&mut b, vec![egui::Event::PointerMoved(to)]);
+    }
+    assert!(
+        egui::DragAndDrop::has_payload_of_type::<NextDrag>(&ctx),
+        "dragging Next carries it"
+    );
+    frame(&mut b, vec![egui::Event::PointerMoved(slot)]);
+    let release = egui::Event::PointerButton {
+        pos: slot,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut b, vec![release]);
+    frame(&mut b, Vec::new());
+    assert!(
+        b.favorites.iter().any(|f| f == crate::favorites::NEXT_SLOT),
+        "dropped on a favorite, Next stays there: {:?}",
+        b.favorites
+    );
+}
+
+#[test]
+fn the_x_in_the_search_field_clears_the_search_and_restores_the_list() {
+    let mut b = browser(&["/m/A.mp3", "/m/B.mp3"]);
+    let ctx = egui::Context::default();
+    b.set_context(&ctx);
+    let frame = |b: &mut Browser, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 300.0),
+            )),
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| b.search_box(ui));
+        output.textures_delta.clear();
+        output
+    };
+    let x_at = |output: &egui::FullOutput| {
+        output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "✕" => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+    };
+    assert!(
+        x_at(&frame(&mut b, Vec::new())).is_none(),
+        "no x while empty"
+    );
+    b.search = "a".into();
+    b.recompute();
+    assert_eq!(b.view.len(), 1);
+    let at = x_at(&frame(&mut b, Vec::new())).expect("the x shows while there is text");
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut b, vec![egui::Event::PointerMoved(at)]);
+    frame(&mut b, vec![button(true)]);
+    frame(&mut b, vec![button(false)]);
+    assert!(b.search.is_empty(), "a click on the x empties the search");
+    assert_eq!(b.view.len(), 2, "and the full list is back");
+    assert!(
+        x_at(&frame(&mut b, Vec::new())).is_none(),
+        "the x goes away"
+    );
+}
+
+#[test]
+fn an_ipads_favorites_bar_has_the_fold_first_and_cards_in_the_last_place() {
+    let mut b = browser(&[]);
+    let ctx = egui::Context::default();
+    b.set_context(&ctx);
+    b.set_ipad_bar(true);
+    let texts = |b: &mut Browser, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| b.favorites_bar(ui, 8));
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.visual_bounding_rect().center(),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let shown = texts(&mut b, Vec::new());
+    let find = |label: &str| shown.iter().find(|(t, _)| t == label).map(|(_, c)| *c);
+    let (fold, cards) = (find("<").expect("the fold"), find("Cards").expect("Cards"));
+    assert!(
+        shown
+            .iter()
+            .filter(|(t, c)| t == "·" && c.x < fold.x)
+            .count()
+            == 0,
+        "the fold stands before the first favorite"
+    );
+    assert!(cards.x > fold.x);
+    let press = |pressed| egui::Event::PointerButton {
+        pos: cards,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    texts(&mut b, vec![egui::Event::PointerMoved(cards)]);
+    texts(&mut b, vec![press(true)]);
+    texts(&mut b, vec![press(false)]);
+    assert!(b.take_cards_click());
+    assert!(!b.take_cards_click());
+}
+
+#[test]
+fn the_tree_encoder_opens_a_folded_sources_pane_and_it_folds_again() {
+    let mut b = browser(&[]);
+    b.set_phone(true);
+    b.touch.sources_hidden = true;
+    b.peek_sources();
+    assert!(!b.touch.sources_hidden, "opened for the encoder");
+    assert!(b.touch.peek_until.is_some());
+    b.touch.peek_until = Some(std::time::Instant::now());
+    b.touch.last_source = None;
+    b.fold_sources_when_chosen();
+    assert!(
+        !b.touch.sources_hidden,
+        "a source chosen by the encoder keeps it open"
+    );
+    b.toggle_sources();
+    assert!(b.touch.peek_until.is_none(), "a tap takes over");
+}
+
+#[test]
+fn the_sources_pane_is_kept_as_the_user_left_it() {
+    let mut b = browser(&[]);
+    b.set_phone(true);
+    b.set_sources_hidden(true);
+    b.fold_sources_when_chosen();
+    assert!(b.sources_hidden(), "the first frame keeps the saved state");
+    assert!(b.kept_sources_hidden());
+    b.peek_sources();
+    assert!(
+        !b.sources_hidden() && b.kept_sources_hidden(),
+        "a peek is not kept"
+    );
+}
+
+#[test]
+fn a_finger_dragging_sideways_in_the_list_scrolls_its_columns() {
+    let mut b = browser(&[]);
+    b.set_phone(true);
+    b.touch.across.rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+    b.touch.across.most = 500.0;
+    b.touch.across.offset = 100.0;
+    let ctx = egui::Context::default();
+    let frame = |events: Vec<egui::Event>| egui::RawInput {
+        events,
+        ..egui::RawInput::default()
+    };
+    let at = |x: f32| egui::pos2(x, 100.0);
+    let press = egui::Event::PointerButton {
+        pos: at(300.0),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut first = ctx.run_ui(
+        frame(vec![egui::Event::PointerMoved(at(300.0)), press]),
+        |_| {},
+    );
+    first.textures_delta.clear();
+    let mut second = ctx.run_ui(frame(vec![egui::Event::PointerMoved(at(250.0))]), |ui| {
+        b.touch_scroll_across(ui.ctx());
+    });
+    second.textures_delta.clear();
+    assert!(
+        b.touch.across.offset > 100.0,
+        "dragged left: the columns move right"
+    );
+    // A drag that starts on the header is the header's: it resizes or moves a column.
+    b.touch.across.offset = 100.0;
+    let header = |x: f32| egui::pos2(x, 10.0);
+    let mut third = ctx.run_ui(
+        frame(vec![
+            egui::Event::PointerButton {
+                pos: header(250.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerMoved(header(250.0)),
+            egui::Event::PointerButton {
+                pos: header(250.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]),
+        |_| {},
+    );
+    third.textures_delta.clear();
+    let mut fourth = ctx.run_ui(
+        frame(vec![egui::Event::PointerMoved(header(200.0))]),
+        |ui| {
+            b.touch_scroll_across(ui.ctx());
+        },
+    );
+    fourth.textures_delta.clear();
+    assert!(
+        (b.touch.across.offset - 100.0).abs() < f32::EPSILON,
+        "the header is left alone"
+    );
+}
+
+#[test]
+fn only_one_entry_of_the_pane_is_lit_and_a_source_row_closes_next() {
+    use super::lit::Lit;
+    let mut b = browser(&["/m/A.mp3"]);
+    b.show(Source::Recordings);
+    assert_eq!(b.lit_source(), Some(&Source::Recordings));
+    b.toggle_matching();
+    assert_eq!(b.lit(), Lit::Next);
+    assert_eq!(b.lit_source(), None, "with Next open no source row is lit");
+    b.show(Source::Loops);
+    assert_eq!(b.lit(), Lit::Source, "a source row closes Next");
+    assert_eq!(b.lit_source(), Some(&Source::Loops));
+    b.retag.page = true;
+    assert_eq!(b.lit(), Lit::Tagging);
+    assert_eq!(b.lit_source(), None, "a page lights its own entry only");
+}
+
+#[test]
+fn the_archive_groups_thirty_sessions_by_month_and_year_newest_open() {
+    use super::archive_groups::Key;
+    use fades_library::clock::LocalTime;
+    let mut b = browser(&["/m/A.mp3"]);
+    let year = LocalTime::now().year;
+    let at = |year, month, day| LocalTime {
+        year,
+        month,
+        day,
+        seconds: 3600,
+    };
+    let lib = b.library().unwrap();
+    // 14 in December (split into weeks), 10 in November, 6 in March a year ago.
+    let mut ids = Vec::new();
+    for (y, m, count) in [(year - 1, 3, 6), (year, 11, 10), (year, 12, 14)] {
+        for d in 1..=count {
+            ids.push(lib.start_history_session(at(y, m, d)).unwrap());
+        }
+    }
+    let current = lib.start_history_session(at(year, 12, 28)).unwrap();
+    b.history_changed(current);
+    let tree = b.archive_branches();
+    let keys: Vec<Key> = tree.iter().map(|g| g.key).collect();
+    assert_eq!(
+        keys,
+        [
+            Key::Month(year, 12),
+            Key::Month(year, 11),
+            Key::Year(year - 1)
+        ]
+    );
+    assert!(tree[0].groups.len() >= 2, "a month of 14 splits into weeks");
+    assert_eq!(tree[0].count(), 14);
+    assert_eq!(tree[1].items.len(), 10);
+    assert_eq!(tree[2].count(), 6);
+    let newest = tree[0].groups[0].items[0];
+    assert_eq!(newest, ids[ids.len() - 1], "newest first");
+    // Closed archive: nothing below it; opened: the newest group is open and the
+    // older ones are closed.
+    assert!(
+        !b.stops()
+            .contains(&Stop::Group(Group::ArchiveBranch(keys[0])))
+    );
+    b.folds.insert(Fold::Group(Group::Archive), true);
+    let stops = b.stops();
+    assert!(stops.contains(&Stop::Group(Group::ArchiveBranch(keys[1]))));
+    assert!(
+        stops.contains(&Stop::Source(Source::History(newest))),
+        "the newest group is open"
+    );
+    assert!(
+        !stops.contains(&Stop::Source(Source::History(tree[1].items[0]))),
+        "an older one is closed"
+    );
+    b.show(Source::History(tree[1].items[0]));
+    assert_eq!(b.source, Source::History(tree[1].items[0]));
 }

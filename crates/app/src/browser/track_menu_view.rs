@@ -109,7 +109,7 @@ fn show_column(ui: &mut Ui, column: &[Part], panel: &Panel, out: &mut Out) {
                 flow,
                 entries,
             } => {
-                widgets::caption(ui, tr(caption));
+                crate::toolkit::text::caption(ui, tr(caption));
                 match flow {
                     Flow::Down => {
                         for &entry in entries {
@@ -234,9 +234,9 @@ const PLAYLISTS: &str = "Add to playlist";
 /// The playlists to add the tracks to: a list that scrolls, with a search
 /// field when it is long.
 fn playlists(ui: &mut Ui, width: f32, panel: &Panel, out: &mut Out) {
-    widgets::caption(ui, tr(PLAYLISTS));
+    crate::toolkit::text::caption(ui, tr(PLAYLISTS));
     if panel.playlists.is_empty() {
-        widgets::caption(ui, tr("No playlists"));
+        crate::toolkit::text::caption(ui, tr("No playlists"));
         return;
     }
     let search = egui::Id::unique("track-panel-playlist-search");
@@ -282,6 +282,7 @@ fn icon(entry: Entry) -> Option<Icon> {
         Entry::RemoveFromPlaylist(_) | Entry::RemoveFromLoops(_) => Icon::Minus,
         Entry::Consolidate(_) => Icon::Order,
         Entry::ResetPlayed => Icon::Undo,
+        Entry::SendTo => Icon::Share,
         Entry::Analyse { special: false } => Icon::Wave,
         Entry::Analyse { special: true } => Icon::Sliders,
         Entry::SectionCues => Icon::Flag,
@@ -296,7 +297,7 @@ fn icon(entry: Entry) -> Option<Icon> {
         Entry::Cover(true) => Icon::Image,
         Entry::Relocate => Icon::File,
         Entry::ShowInFinder => Icon::Folder,
-        Entry::Edit => Icon::Pencil,
+        Entry::Edit | Entry::Comment => Icon::Pencil,
     })
 }
 

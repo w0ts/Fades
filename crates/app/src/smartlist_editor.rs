@@ -1,3 +1,4 @@
+use crate::toolkit::{Space, Width};
 use eframe::egui::{self, Ui};
 use fades_formats::nml::MusicalKey;
 use fades_library::smart::{self, Attribute, Kind, Op, Query, Term};
@@ -8,7 +9,7 @@ use crate::select::select;
 use crate::toolkit::popup::{self, Answer, Popup, Size};
 use crate::toolkit::{Button, Icon};
 
-const OFFERED: [Attribute; 28] = [
+const OFFERED: [Attribute; 29] = [
     Attribute::All,
     Attribute::Color,
     Attribute::Artist,
@@ -37,6 +38,7 @@ const OFFERED: [Attribute; 28] = [
     Attribute::Played,
     Attribute::Analyzed,
     Attribute::AnalysisLocked,
+    Attribute::Collection,
 ];
 
 const UNITS: [(&str, &str); 4] = [
@@ -58,6 +60,7 @@ impl Row {
     fn new(attribute: Attribute) -> Self {
         let value = match attribute.kind() {
             Kind::Bool => "TRUE",
+            Kind::Choice if attribute == Attribute::Collection => "",
             Kind::Choice => "Red",
             Kind::Rating => "5",
             Kind::Key => "0",
@@ -155,6 +158,9 @@ impl Row {
                 let key = v.parse::<u8>().ok().and_then(MusicalKey::from_value);
                 key.ok_or("Please select a key!")?.open_key()
             }
+            Kind::Choice if self.attribute == Attribute::Collection && v.is_empty() => {
+                return Err("Please choose a collection!");
+            }
             Kind::Bool | Kind::Choice => v.to_owned(),
         };
         Ok(Term {
@@ -243,6 +249,7 @@ impl SmartlistEditor {
         &mut self,
         ctx: &egui::Context,
         open: &mut bool,
+        collections: &[String],
         preview: impl Fn(&str) -> usize,
     ) -> Option<Outcome> {
         let title = if self.node.is_some() {
@@ -271,9 +278,9 @@ impl SmartlistEditor {
         let answer = popup
             .show(ctx, |ui| {
                 popup::field(ui, "Name", |ui| ui.text_edit_singleline(&mut self.name));
-                ui.add_space(4.0);
+                ui.add_space(Space::S);
                 if let Some(raw) = &mut self.raw {
-                    crate::widgets::caption(ui, tr("Query"));
+                    crate::toolkit::text::caption(ui, tr("Query"));
                     ui.add(
                         egui::TextEdit::multiline(raw)
                             .id(raw_id)
@@ -285,11 +292,11 @@ impl SmartlistEditor {
                     egui::ScrollArea::vertical()
                         .id_salt("smartlist-rows")
                         .max_height((ui.available_height() - 30.0).max(60.0))
-                        .show(ui, |ui| self.rows_ui(ui));
+                        .show(ui, |ui| self.rows_ui(ui, collections));
                 }
                 if let Ok(q) = &query {
                     let n = preview(q);
-                    ui.add_space(4.0);
+                    ui.add_space(Space::S);
                     popup::hint(ui, &format!("{n} {}", tr("matching tracks")));
                 }
             })
@@ -321,7 +328,7 @@ impl SmartlistEditor {
         None
     }
 
-    fn rows_ui(&mut self, ui: &mut Ui) {
+    fn rows_ui(&mut self, ui: &mut Ui, collections: &[String]) {
         let mut remove = None;
         let mut add = None;
         let rows = self.rows.len();
@@ -336,6 +343,9 @@ impl SmartlistEditor {
                     && row.attribute != a
                 {
                     *row = Row::new(a);
+                    if a == Attribute::Collection {
+                        row.value = collections.first().cloned().unwrap_or_default();
+                    }
                 }
                 let choices = smart::choices(row.attribute.kind());
                 select(("smart-op", i), row.choice().label)
@@ -345,7 +355,7 @@ impl SmartlistEditor {
                         &mut row.choice,
                         choices.iter().enumerate().map(|(n, c)| (n, c.label)),
                     );
-                value_ui(ui, i, row);
+                value_ui(ui, i, row, collections);
                 let small = egui::vec2(22.0, 22.0);
                 if ui
                     .add_enabled(rows > 1, Button::icon(Icon::Minus).size(small))
@@ -354,11 +364,7 @@ impl SmartlistEditor {
                 {
                     remove = Some(i);
                 }
-                if ui
-                    .add(Button::icon(Icon::Plus).size(small))
-                    .on_hover_text(tr("Add condition"))
-                    .clicked()
-                {
+                if crate::toolkit::add_button(ui, "Add condition").clicked() {
                     add = Some(i + 1);
                 }
             });
@@ -372,12 +378,12 @@ impl SmartlistEditor {
     }
 }
 
-fn value_ui(ui: &mut Ui, i: usize, row: &mut Row) {
+fn value_ui(ui: &mut Ui, i: usize, row: &mut Row, collections: &[String]) {
     let text = |ui: &mut Ui, value: &mut String, hint: &str| {
         ui.add(
             egui::TextEdit::singleline(value)
                 .hint_text(hint)
-                .desired_width(160.0),
+                .desired_width(Width::FIELD),
         );
     };
     match row.attribute.kind() {
@@ -439,7 +445,7 @@ fn value_ui(ui: &mut Ui, i: usize, row: &mut Row) {
             }
         }
         Kind::Date if row.choice().relative => {
-            ui.add(egui::TextEdit::singleline(&mut row.value).desired_width(50.0));
+            ui.add(egui::TextEdit::singleline(&mut row.value).desired_width(Width::NUMBER));
             select(("smart-unit", i), UNITS[row.unit].0)
                 .width(80.0)
                 .options(
@@ -447,6 +453,16 @@ fn value_ui(ui: &mut Ui, i: usize, row: &mut Row) {
                     &mut row.unit,
                     UNITS.iter().enumerate().map(|(n, (name, _))| (n, *name)),
                 );
+        }
+        Kind::Choice if row.attribute == Attribute::Collection => {
+            let shown = collection_choices(&row.value, collections);
+            let label = shown
+                .iter()
+                .find(|(name, _)| *name == row.value)
+                .map_or_else(String::new, |(_, label)| label.clone());
+            select(("smart-collection", i), label)
+                .width(160.0)
+                .options(ui, &mut row.value, shown);
         }
         Kind::Choice => {
             select(("smart-color", i), row.value.clone()).options(
@@ -462,6 +478,23 @@ fn value_ui(ui: &mut Ui, i: usize, row: &mut Row) {
         Kind::Duration => text(ui, &mut row.value, "mm:ss"),
         _ => text(ui, &mut row.value, ""),
     }
+}
+
+/// The collections to choose from, each as (name, label). A collection the
+/// rule names that no longer exists is listed last, marked, so it shows
+/// and can be changed.
+fn collection_choices(wanted: &str, collections: &[String]) -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = collections
+        .iter()
+        .map(|name| (name.clone(), name.clone()))
+        .collect();
+    let known = collections
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(wanted.trim()));
+    if !known && !wanted.trim().is_empty() {
+        all.push((wanted.to_owned(), format!("{wanted} ({})", tr("missing"))));
+    }
+    all
 }
 
 #[cfg(test)]
@@ -580,5 +613,33 @@ mod tests {
             "$BPM > 1 & $BPM < 2 | $BPM > 3",
             "kept as text"
         );
+    }
+
+    #[test]
+    fn collection_rules_round_trip_and_list_the_collections() {
+        let text = r#"$COLLECTION <> "Gig night""#;
+        let e = SmartlistEditor::edit(3, "Mine".into(), text);
+        assert_eq!(e.rows.len(), 1);
+        assert_eq!(e.rows[0].attribute, Attribute::Collection);
+        assert_eq!(e.rows[0].choice().label, "is not");
+        assert_eq!(e.rows[0].value, "Gig night");
+        assert_eq!(e.query().unwrap(), text);
+
+        let mut new = SmartlistEditor::create(None, "x".into());
+        new.rows = vec![Row::new(Attribute::Collection)];
+        assert_eq!(new.query().unwrap_err(), "Please choose a collection!");
+        new.rows[0].value = "Home".into();
+        assert_eq!(new.query().unwrap(), r#"$COLLECTION == "Home""#);
+
+        let names = vec!["Home".to_owned(), "Gig night".to_owned()];
+        let labels = |wanted: &str| -> Vec<String> {
+            collection_choices(wanted, &names)
+                .into_iter()
+                .map(|(_, l)| l)
+                .collect()
+        };
+        assert_eq!(labels("Gig night"), ["Home", "Gig night"]);
+        assert_eq!(labels("Old"), ["Home", "Gig night", "Old (missing)"]);
+        assert!(OFFERED.contains(&Attribute::Collection));
     }
 }

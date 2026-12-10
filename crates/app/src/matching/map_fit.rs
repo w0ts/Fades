@@ -11,7 +11,7 @@ pub const MAP_TOP: f32 = 64.0;
 /// Room left around the cells.
 pub const MAP_PAD: f32 = 4.0;
 /// The smallest cell: below this the map scrolls instead.
-pub const MIN_CELL: f32 = 10.0;
+pub const MIN_CELL: f32 = 16.0;
 /// The largest cell, for a map of only a few dimensions.
 pub const MAX_CELL: f32 = 40.0;
 /// A cell this wide shows its number; smaller ones only their colour.
@@ -60,12 +60,12 @@ mod tests {
 
     #[test]
     fn the_map_fits_the_tighter_of_width_and_height() {
-        let wide = fit(vec2(1800.0, 600.0), 35);
-        assert!(wide.size(35).y <= 600.0, "the height decides");
-        assert_eq!(wide.cell, 15.0);
-        let tall = fit(vec2(600.0, 1800.0), 35);
-        assert!(tall.size(35).x <= 600.0, "the width decides");
-        assert_eq!(tall.cell, 14.0);
+        let wide = fit(vec2(1800.0, 700.0), 35);
+        assert!(wide.size(35).y <= 700.0, "the height decides");
+        assert_eq!(wide.cell, 18.0);
+        let tall = fit(vec2(700.0, 1800.0), 35);
+        assert!(tall.size(35).x <= 700.0, "the width decides");
+        assert_eq!(tall.cell, 17.0);
     }
 
     #[test]
@@ -81,7 +81,7 @@ mod tests {
         assert_eq!(f.cell, MIN_CELL);
         assert!(f.size(35).x > 300.0, "past the room: the map scrolls");
         assert!(!f.numbers, "colour only");
-        assert_eq!(f.label, SMALL_LABEL_SIZE);
+        assert_eq!(f.label, 12.0_f32.clamp(SMALL_LABEL_SIZE, LABEL_SIZE));
     }
 
     #[test]

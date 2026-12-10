@@ -9,6 +9,9 @@
 //! [`SHOW_S`] after the last click on AUTO, but not while the pointer is on
 //! it; Escape or a click elsewhere closes it at once.
 
+use crate::toolkit::text;
+use crate::toolkit::{Space, Type};
+use crate::widgets::StyledMenu;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -46,6 +49,9 @@ const BOX_W: f32 = 360.0;
 const BOX_GAP: f32 = 2.0;
 /// A mode's line in the box, and where its tick, icon and name sit.
 const ROW_H: f32 = 24.0;
+/// The button's height and a mode's line on a touch screen (a finger's size).
+const TOUCH_H: f32 = 36.0;
+const TOUCH_ROW_H: f32 = 40.0;
 const TICK_X: f32 = 10.0;
 const ICON_X: f32 = 30.0;
 /// Also the indent of the line under it.
@@ -91,7 +97,8 @@ impl AutoButton {
     /// transition in flight).
     pub fn ui(&mut self, ui: &mut Ui) {
         let view = self.view;
-        let size = egui::vec2(ui.available_width(), 20.0);
+        let touch = ui.input(egui::InputState::has_touch_screen);
+        let size = egui::vec2(ui.available_width(), if touch { TOUCH_H } else { 20.0 });
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
         #[cfg(test)]
         {
@@ -115,7 +122,7 @@ impl AutoButton {
         if response.secondary_clicked() {
             self.mode_box = None;
         }
-        response.context_menu(|ui| self.menu(ui));
+        response.styled_menu(|ui| self.menu(ui));
         self.show_box(ui.ctx(), rect, now);
     }
 
@@ -135,6 +142,7 @@ impl AutoButton {
             .show(ctx, |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| pick = box_body(ui, current));
             });
+        crate::escape::menu_shown(ctx);
         let inside = area.response.rect;
         let over = ctx.pointer_hover_pos().is_some_and(|p| inside.contains(p));
         let touched = if over { now } else { mode_box.touched };
@@ -149,6 +157,10 @@ impl AutoButton {
             self.mode_box = None;
         } else if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.mode_box = None;
+        } else if ctx.input(egui::InputState::has_touch_screen) {
+            // A finger does not hover: the box waits for a tap on a mode (or
+            // one elsewhere), not for a timer that runs out before it lands.
+            self.mode_box = Some(ModeBox { touched: now });
         } else if let Some(left) = time_left(touched, now) {
             self.mode_box = Some(ModeBox { touched });
             ctx.request_repaint_after(Duration::from_secs_f64(left));
@@ -160,13 +172,13 @@ impl AutoButton {
     fn menu(&mut self, ui: &mut Ui) {
         let view = self.view;
         if view.mode == Mode::AutoDj && view.in_flight {
-            if ui.button(tr("Cancel transition")).clicked() {
+            if crate::widgets::menu_item(ui, tr("Cancel transition")).clicked() {
                 self.requests.push(AutoRequest::CancelTransition);
                 ui.close();
             }
             ui.separator();
         }
-        ui.label(RichText::new(tr("Automation for the tracks loaded from Next")).weak());
+        text::note(ui, tr("Tracks loaded from Next"));
         for mode in Mode::ALL {
             let tick = if mode == view.mode { "✓" } else { "   " };
             let picked = ui
@@ -227,10 +239,14 @@ fn time_left(touched: f64, now: f64) -> Option<f64> {
     (left > 0.0).then_some(left)
 }
 
-/// What a mode does, on one line, for the box.
+/// What a mode does, a bullet per step, for the box.
 fn summary(mode: Mode) -> String {
-    let steps: Vec<&str> = mode.steps().iter().map(|s| tr(s)).collect();
-    steps.join(" · ")
+    let steps: Vec<String> = mode
+        .steps()
+        .iter()
+        .map(|s| format!("• {}", tr(s)))
+        .collect();
+    steps.join("\n")
 }
 
 /// The box's content: a line per mode, `current` ticked; the mode clicked,
@@ -239,9 +255,9 @@ fn box_body(ui: &mut Ui, current: Mode) -> Option<Mode> {
     let t = theme::get(ui.ctx());
     ui.set_width(BOX_W);
     ui.spacing_mut().item_spacing.y = 0.0;
-    let title = tr("Automation for the tracks loaded from Next");
-    ui.label(RichText::new(title).size(12.0).color(t.text_dim));
-    ui.add_space(4.0);
+    let title = tr("Tracks loaded from Next");
+    ui.label(RichText::new(title).size(Type::CAPTION).color(t.text_dim));
+    ui.add_space(Space::S);
     let mut pick = None;
     for mode in Mode::ALL {
         if mode_row(ui, mode, mode == current, &t) {
@@ -254,7 +270,9 @@ fn box_body(ui: &mut Ui, current: Mode) -> Option<Mode> {
             bottom: 6,
         };
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
-            let text = RichText::new(summary(mode)).size(12.0).color(t.text_dim);
+            let text = RichText::new(summary(mode))
+                .size(Type::CAPTION)
+                .color(t.text_dim);
             ui.add(egui::Label::new(text).wrap());
         });
     }
@@ -264,17 +282,26 @@ fn box_body(ui: &mut Ui, current: Mode) -> Option<Mode> {
 /// A mode's name in the box, with its tick and icon; whether it was
 /// clicked.
 fn mode_row(ui: &mut Ui, mode: Mode, current: bool, t: &theme::Theme) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(BOX_W, ROW_H), egui::Sense::click());
+    let row = if ui.input(egui::InputState::has_touch_screen) {
+        TOUCH_ROW_H
+    } else {
+        ROW_H
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(BOX_W, row), egui::Sense::click());
     let painter = ui.painter();
     if response.hovered() {
         painter.rect_filled(rect, 0.0, t.control);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let y = rect.center().y;
-    let ink = if current { t.accent } else { t.text };
+    let ink = if current {
+        crate::toolkit::ink::Ink::Accent.color()
+    } else {
+        crate::toolkit::ink::Ink::Text.color()
+    };
     if current {
         let at = egui::pos2(rect.left() + TICK_X, y);
-        let font = egui::FontId::proportional(13.5);
+        let font = egui::FontId::proportional(Type::BODY);
         painter.text(at, egui::Align2::LEFT_CENTER, "✓", font, ink);
     }
     let view = AutoView {
@@ -284,23 +311,13 @@ fn mode_row(ui: &mut Ui, mode: Mode, current: bool, t: &theme::Theme) -> bool {
     let (icon, icon_ink) = look(view, t);
     button::paint_icon(painter, egui::pos2(rect.left() + ICON_X, y), icon, icon_ink);
     let at = egui::pos2(rect.left() + f32::from(NAME_X), y);
-    let font = egui::FontId::proportional(13.5);
+    let font = egui::FontId::proportional(Type::BODY);
     painter.text(at, egui::Align2::LEFT_CENTER, tr(mode.name()), font, ink);
     response.clicked()
 }
 
 fn tooltip(mode: Mode) -> String {
-    let steps: Vec<String> = mode
-        .steps()
-        .iter()
-        .map(|s| format!("• {}", tr(s)))
-        .collect();
-    format!(
-        "{}: {}\n{}",
-        tr("Automation"),
-        tr(mode.name()),
-        steps.join("\n")
-    )
+    summary(mode)
 }
 
 impl Browser {
@@ -385,18 +402,16 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_s_summary_joins_its_steps_on_one_line() {
+    fn a_mode_s_summary_is_a_bullet_per_step() {
         let text = summary(Mode::PlayCue);
-        assert!(!text.contains('\n'));
-        assert!(text.starts_with("Silence channel fader before load · "));
-        assert!(text.ends_with("Start playback with beat-sync"));
-        assert_eq!(summary(Mode::Off), Mode::Off.steps()[0]);
+        assert!(text.starts_with("• Fader down before load\n"));
+        assert!(text.ends_with("• Beat-synced start"));
+        assert_eq!(summary(Mode::Off), format!("• {}", Mode::Off.steps()[0]));
     }
 
     #[test]
     fn the_tooltip_lists_the_steps() {
         let text = tooltip(Mode::PlayCue);
-        assert!(text.contains("Play + Cue"));
-        assert!(text.contains("Start playback with beat-sync"));
+        assert!(text.contains("• Beat-synced start"));
     }
 }

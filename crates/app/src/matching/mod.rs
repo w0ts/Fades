@@ -7,8 +7,9 @@ pub mod cells;
 mod map_fit;
 pub mod settings;
 mod stats_view;
+mod tempo_anchor;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use fades_analysis::measures::words;
@@ -19,6 +20,7 @@ use fades_library::measures::Measures;
 use fades_library::{Library, TrackRow};
 
 pub use settings::{KeyMode, MatchSettings};
+use tempo_anchor::TempoAnchor;
 
 /// The family of the measures read from the signal.
 pub const SIGNAL: &str = "signal";
@@ -106,6 +108,7 @@ struct Inputs {
     rows: u64,
     sounds: usize,
     searching: bool,
+    scope: u64,
 }
 
 /// What the list shows.
@@ -127,10 +130,28 @@ pub struct Matching {
     pub deck_count: usize,
     data: Option<Data>,
     shown: Option<(Inputs, Shown)>,
+    /// The tempo the list is ranked at, held through small tempo moves.
+    anchor: TempoAnchor,
     seed: u64,
+    /// The tracks the random draw may pick from: the active collections'
+    /// members that were not played yet, and a number that changes with it.
+    scope: Scope,
     pub stats: stats_view::StatsView,
     /// Measures came in since then and are not read yet.
     stale_since: Option<std::time::Instant>,
+}
+
+#[derive(Debug, Default)]
+struct Scope {
+    members: Option<HashSet<i64>>,
+    played: HashSet<i64>,
+    version: u64,
+}
+
+impl Scope {
+    fn allows(&self, id: i64) -> bool {
+        !self.played.contains(&id) && self.members.as_ref().is_none_or(|m| m.contains(&id))
+    }
 }
 
 impl std::fmt::Debug for Matching {
@@ -190,11 +211,12 @@ impl Matching {
         });
         let lookups = lib.lookups().unwrap_or_default();
         let matched = fades_library::retag::store::matched_records(&lookups);
-        let streamed = lib.spotify_rows().unwrap_or_default();
-        let streamed: HashMap<i64, String> = fades_library::retag::store::spotify_infos(&streamed)
-            .into_iter()
-            .map(|(id, info)| (id, info.release_date))
-            .collect();
+        let streamed = lib.catalogue_rows().unwrap_or_default();
+        let streamed: HashMap<i64, String> =
+            fades_library::retag::store::catalogue_infos(&streamed)
+                .into_iter()
+                .map(|(id, info)| (id, info.release_date))
+                .collect();
         let pool = Pool::build(
             rows,
             &measures,
@@ -225,13 +247,19 @@ impl Matching {
         sounds: &HashMap<i64, Vec<f32>>,
         searching: bool,
     ) -> bool {
-        self.refresh_data(lib, rows, sounds);
-        let Some(data) = &self.data else { return false };
         let source = self
             .deck
             .and_then(|d| self.decks.get(d))
             .and_then(|d| d.track);
-        let tempo = self.deck.and_then(|d| self.decks[d].bpm);
+        // No deck to follow any more: a new draw of random tracks.
+        if source.is_none() && self.shown.as_ref().is_some_and(|(i, _)| i.source.is_some()) {
+            self.reseed();
+        }
+        self.refresh_data(lib, rows, sounds);
+        let Some(data) = &self.data else { return false };
+        let tempo = self
+            .anchor
+            .next(source, self.deck.and_then(|d| self.decks[d].bpm));
         let inputs = Inputs {
             source,
             tempo: tempo.map(|t| (t * 100.0).round() as i64),
@@ -239,6 +267,7 @@ impl Matching {
             rows: data.rows,
             sounds: sounds.len(),
             searching,
+            scope: self.scope.version,
         };
         if self.shown.as_ref().is_some_and(|(i, _)| *i == inputs) {
             return false;
@@ -246,6 +275,29 @@ impl Matching {
         let shown = self.ranked(&data.pool, source, tempo, sounds, searching);
         self.shown = Some((inputs, shown));
         true
+    }
+
+    /// The tracks the random draw may pick from (so the 200 it shows are all
+    /// in the list, not drawn from everything and then cut down). A new
+    /// scope makes a new draw.
+    pub fn set_scope(&mut self, members: Option<&HashSet<i64>>, played: &HashSet<i64>) {
+        let same = self.scope.played.len() == played.len()
+            && self.scope.members.as_ref().map(HashSet::len) == members.map(HashSet::len);
+        if same {
+            return;
+        }
+        self.scope = Scope {
+            members: members.cloned(),
+            played: played.clone(),
+            version: self.scope.version + 1,
+        };
+    }
+
+    /// A new draw of the random tracks shown while no deck is followed (the
+    /// next update makes it).
+    pub fn reseed(&mut self) {
+        self.seed = 0;
+        self.shown = None;
     }
 
     /// The tracks that follow `track` best (at `tempo`), best first, ranked
@@ -347,6 +399,11 @@ impl Matching {
                 true,
             )
         };
+        // Only what the list may show is drawn from.
+        let list: Vec<i64> = list
+            .into_iter()
+            .filter(|&id| self.scope.allows(id))
+            .collect();
         Shown {
             list: if searching {
                 list
@@ -492,5 +549,74 @@ mod tests {
         assert!(m["mood_party"].contains_key(&id) && m["valence"].contains_key(&id));
         assert_eq!(m.keys().filter(|k| k.starts_with(STYLE_PREFIX)).count(), 3);
         assert_eq!(lib.measured(HEARD).unwrap().len(), 1);
+    }
+
+    /// Deck 1 plays the first of `rows` at `bpm`; whether Next ranked
+    /// again.
+    fn ranked_at(m: &mut Matching, lib: &mut Library, rows: &[TrackRow], bpm: f64) -> bool {
+        let mut decks = [DeckFacts::default(); 4];
+        decks[0] = DeckFacts {
+            track: Some(rows[0].id),
+            playing: true,
+            on_air: true,
+            bpm: Some(bpm),
+        };
+        m.set_decks(decks, 2);
+        m.update(lib, rows, &HashMap::new(), false)
+    }
+
+    #[test]
+    fn next_ranks_again_only_when_the_tempo_moves_beyond_the_band() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let files = ["/m/a.mp3", "/m/b.mp3", "/m/c.mp3", "/m/d.mp3"]
+            .map(|p| (p.into(), fades_library::FileFacts::default()));
+        lib.add_read_files(files.to_vec()).unwrap();
+        let mut rows = lib.tracks().unwrap();
+        for (row, bpm) in rows.iter_mut().zip([120.0, 118.0, 123.5, 140.0]) {
+            row.bpm = Some(bpm);
+        }
+        let mut m = Matching::default();
+        assert!(ranked_at(&mut m, &mut lib, &rows, 120.0));
+        let list = m.list();
+        let tempo = |m: &Matching| m.shown().and_then(|s| s.source).and_then(|s| s.1);
+        assert_eq!(tempo(&m), Some(120.0));
+
+        assert!(
+            !ranked_at(&mut m, &mut lib, &rows, 121.5),
+            "a 1.5 BPM nudge"
+        );
+        assert_eq!(m.list(), list, "the list stays put");
+        assert_eq!(tempo(&m), Some(120.0), "ranked at the tempo held");
+        assert!(!ranked_at(&mut m, &mut lib, &rows, 122.0), "2 BPM exactly");
+
+        assert!(ranked_at(&mut m, &mut lib, &rows, 123.0), "a 3 BPM change");
+        assert_eq!(tempo(&m), Some(123.0));
+        assert!(!ranked_at(&mut m, &mut lib, &rows, 121.5), "near 123 now");
+    }
+
+    #[test]
+    fn the_random_draw_is_made_from_the_tracks_the_list_may_show() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let files: Vec<_> = (0..400)
+            .map(|n| {
+                (
+                    format!("/m/{n}.mp3").into(),
+                    fades_library::FileFacts::default(),
+                )
+            })
+            .collect();
+        lib.add_read_files(files).unwrap();
+        let rows = lib.tracks().unwrap();
+        let members: HashSet<i64> = rows[..250].iter().map(|r| r.id).collect();
+        let mut m = Matching::default();
+        m.set_scope(Some(&members), &HashSet::new());
+        m.update(&mut lib, &rows, &HashMap::new(), false);
+        let list = m.list();
+        assert_eq!(
+            list.len(),
+            SAMPLE,
+            "200 of the 250 in scope, not 200 of 400 cut down"
+        );
+        assert!(list.iter().all(|id| members.contains(id)));
     }
 }

@@ -1,3 +1,4 @@
+use crate::toolkit::{Space, Width};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Ui};
@@ -12,6 +13,15 @@ use super::{Browser, file_hash};
 const FAILED: &str = "Could not generate the stems of: ";
 const LOADED: &str = "Unload the track from its deck before removing its stems.";
 const UNSUPPORTED: &str = "Generating stems needs at least macOS";
+
+/// The question about downloading the stem model.
+#[derive(Default)]
+pub(super) struct ModelAsk {
+    /// The track the question is for, while it waits for an answer.
+    pub track: Option<i64>,
+    /// Declined this session: not asked again.
+    pub declined: bool,
+}
 
 impl Browser {
     pub fn set_stem_dirs(&mut self, dirs: StemDirs) {
@@ -117,6 +127,19 @@ impl Browser {
             .or_else(|| self.generated_stems(id))
     }
 
+    /// Whether the memory left lets a background separation start after a
+    /// refusal for memory (`memory::separation_may_retry`).
+    pub(crate) fn memory_allows_stems(&self, available: Option<u64>) -> bool {
+        crate::memory::separation_may_retry(self.stem_memory_refused, available)
+    }
+
+    /// As if the question about the stem model had been declined: for the
+    /// tests that look at what is under it.
+    #[cfg(test)]
+    pub(crate) fn decline_stem_model(&mut self) {
+        self.stem_model_ask.declined = true;
+    }
+
     pub(crate) fn can_generate_stems(&self, id: i64) -> bool {
         self.features.on(crate::features::Feature::Stems)
             && self
@@ -143,7 +166,16 @@ impl Browser {
         if self.stem_jobs.has_model() {
             self.queue_stems(id, false);
         } else {
-            self.stem_model_ask = Some(id);
+            self.stem_model_ask.track = Some(id);
+        }
+    }
+
+    /// A track loaded while realtime stems are on and the model is not there:
+    /// asks once (per session) to download it, or the stems never come and
+    /// nothing says why.
+    pub(crate) fn ask_stem_model(&mut self, id: i64) {
+        if self.stem_model_ask.track.is_none() && !self.stem_model_ask.declined {
+            self.stem_model_ask.track = Some(id);
         }
     }
 
@@ -157,7 +189,7 @@ impl Browser {
         };
         let targets = self.stem_dirs.targets(hash, &file);
         log::info!("stems: {} -> {}", file.display(), targets[0].display());
-        let model = self.stem_jobs.model().to_path_buf();
+        let model = self.stem_jobs.model();
         let jobs = download
             .then_some(Job::Download(model))
             .into_iter()
@@ -245,6 +277,20 @@ impl Browser {
                 } => {
                     self.generated.borrow_mut().remove(&track);
                     let name = self.track_label(track);
+                    // A memory refusal is told once, however often the wait
+                    // ends and the system refuses again.
+                    let refused = result
+                        .as_ref()
+                        .err()
+                        .is_some_and(|e| crate::memory::is_memory_refusal(e));
+                    let told = std::mem::replace(
+                        &mut self.stem_memory_refused,
+                        refused.then(|| crate::memory::available().unwrap_or(0)),
+                    )
+                    .is_some();
+                    if refused && told {
+                        continue;
+                    }
                     match &result {
                         Ok(_) => {
                             let done = if refresh {
@@ -277,6 +323,23 @@ impl Browser {
         }
     }
 
+    /// The separation's progress over the foot of the screen, for the layouts
+    /// with no status row (the compact hub): what is separating, how far it
+    /// is, and a way to cancel.
+    pub(crate) fn stems_overlay(&mut self, ctx: &egui::Context) {
+        if self.stem_jobs.progress().is_none() {
+            return;
+        }
+        egui::Area::new(egui::Id::unique("stems overlay"))
+            .order(egui::Order::Tooltip)
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -28.0))
+            .show(ctx, |ui| {
+                crate::theme::card(&crate::theme::get(ctx)).show(ui, |ui| {
+                    ui.horizontal(|ui| self.stems_status(ui));
+                });
+            });
+    }
+
     pub(super) fn stems_status(&mut self, ui: &mut Ui) {
         let Some(p) = self.stem_jobs.progress() else {
             return;
@@ -286,17 +349,17 @@ impl Browser {
         }
         let bar = ui.add(
             egui::ProgressBar::new(p.done)
-                .desired_width(160.0)
+                .desired_width(Width::FIELD)
                 .text(format!("{} {:.0}%", p.label, 100.0 * p.done)),
         );
         self.activity_toggle(&bar);
     }
 
-    pub(super) fn stem_model_dialog(&mut self, ctx: &egui::Context) {
-        let Some(track) = self.stem_model_ask else {
+    pub(crate) fn stem_model_dialog(&mut self, ctx: &egui::Context) {
+        let Some(track) = self.stem_model_ask.track else {
             return;
         };
-        let note = model_note(self.stem_jobs.model());
+        let note = model_note(&self.stem_jobs.model());
         let answer = Popup::new("stem-model", "Generate Stems")
             .cancel("Cancel")
             .primary("Download")
@@ -306,19 +369,22 @@ impl Browser {
                     &format!(
                         "Generating stems needs the separation model (htdemucs, {} MB), \
                          downloaded once from the Fades releases on GitHub.",
-                        fades_separate::MODEL_SIZE / 1_000_000
+                        fades_separate::model_size() / 1_000_000
                     ),
                 );
-                ui.add_space(4.0);
+                ui.add_space(Space::S);
                 popup::hint(ui, &note);
             })
             .answer;
         match answer {
             Some(Answer::Primary) => {
-                self.stem_model_ask = None;
+                self.stem_model_ask.track = None;
                 self.queue_stems(track, true);
             }
-            Some(_) => self.stem_model_ask = None,
+            Some(_) => {
+                self.stem_model_ask.track = None;
+                self.stem_model_ask.declined = true;
+            }
             None => {}
         }
     }
@@ -351,6 +417,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_memory_refusal_holds_the_background_separations_and_is_told_once() {
+        let dir = scratch("refused");
+        let (mut b, id, _file) = browser_with_track(&dir);
+        let refuse = |b: &mut Browser| {
+            b.stem_jobs().finished(Finished::Separated {
+                track: id,
+                result: Err(fades_separate::Error::MemoryLow(300 << 20).to_string()),
+                refresh: false,
+            });
+            b.collect_stems();
+        };
+        let mib = |n: u64| Some(n << 20);
+        assert!(b.memory_allows_stems(mib(100)), "nothing refused yet");
+        refuse(&mut b);
+        assert_eq!(b.activity.entries().count(), 1, "told once");
+        assert!(!b.memory_allows_stems(b.stem_memory_refused));
+        refuse(&mut b);
+        refuse(&mut b);
+        assert_eq!(
+            b.activity.entries().count(),
+            1,
+            "the later refusals are quiet"
+        );
+        let held = b.stem_memory_refused;
+        assert!(b.memory_allows_stems(held.map(|h| h + (512 << 20))));
+        b.stem_jobs().finished(Finished::Separated {
+            track: id,
+            result: Ok(dir.join("x.fstem")),
+            refresh: false,
+        });
+        b.collect_stems();
+        assert_eq!(b.stem_memory_refused, None, "a success clears the wait");
     }
 
     #[test]
@@ -476,7 +577,20 @@ mod tests {
         let (mut b, id, _) = browser_with_track(&dir);
         b.stem_jobs = crate::stem_jobs::StemJobs::new(dir.join("missing.onnx"));
         b.generate_stems(id);
-        assert_eq!(b.stem_model_ask, Some(id));
+        assert_eq!(b.stem_model_ask.track, Some(id));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_model_question_is_not_asked_again_once_declined() {
+        let mut b = Browser::in_memory();
+        b.ask_stem_model(1);
+        assert_eq!(b.stem_model_ask.track, Some(1));
+        b.ask_stem_model(2);
+        assert_eq!(b.stem_model_ask.track, Some(1), "one question at a time");
+        b.stem_model_ask.track = None;
+        b.stem_model_ask.declined = true;
+        b.ask_stem_model(3);
+        assert_eq!(b.stem_model_ask.track, None);
     }
 }

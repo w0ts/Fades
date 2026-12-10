@@ -1,3 +1,4 @@
+use crate::toolkit::{Space, Width};
 use eframe::egui::{self, RichText};
 use fades_formats::nml::MusicalKey;
 use fades_library::{Library, TextField, TrackRow};
@@ -206,7 +207,7 @@ impl TrackEdit {
                         }
                     });
                 }
-                ui.add_space(4.0);
+                ui.add_space(Space::S);
                 egui::ScrollArea::vertical()
                     .id_salt("track-edit-fields")
                     .auto_shrink([false, false])
@@ -219,7 +220,7 @@ impl TrackEdit {
     fn fields_ui(&mut self, ui: &mut egui::Ui) {
         egui::Grid::new("track-edit")
             .num_columns(4)
-            .spacing([8.0, 4.0])
+            .spacing(Space::DENSE)
             .show(ui, |ui| {
                 for ((field, (value, checked)), values) in TextField::ALL
                     .into_iter()
@@ -230,7 +231,7 @@ impl TrackEdit {
                         .on_hover_text(tr("Tick to change this field in every track"));
                     ui.label(field.name());
                     if ui
-                        .add(egui::TextEdit::singleline(value).desired_width(280.0))
+                        .add(egui::TextEdit::singleline(value).desired_width(Width::LONG))
                         .changed()
                     {
                         *checked = true;
@@ -286,7 +287,10 @@ impl TrackEdit {
                 crate::widgets::check(ui, &mut self.track_number.1, "");
                 ui.label(tr("Track"));
                 if ui
-                    .add(egui::TextEdit::singleline(&mut self.track_number.0).desired_width(60.0))
+                    .add(
+                        egui::TextEdit::singleline(&mut self.track_number.0)
+                            .desired_width(Width::NUMBER),
+                    )
                     .changed()
                 {
                     self.track_number.1 = true;

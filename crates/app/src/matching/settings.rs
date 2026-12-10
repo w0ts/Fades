@@ -170,7 +170,7 @@ impl MatchSettings {
 
     /// The semitones Key-T may shift, held to the allowed range.
     pub fn shift_limit(&self) -> u8 {
-        self.shift_range.clamp(1, MAX_SHIFT_RANGE)
+        self.shift_range.clamp(0, MAX_SHIFT_RANGE)
     }
 
     /// The axes to rank on: the cards that count, the key as its mode says,
@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(s.key_mode, KeyMode::Strict);
         assert_eq!(s.axes(|_| None)[1].shift_limit, 0);
         let old: MatchSettings = serde_json::from_str(r#"{"shift_range": 9}"#).unwrap();
-        assert_eq!(old.shift_limit(), 6);
+        assert_eq!(old.shift_limit(), 5);
         assert_eq!(old.bpm_window, 10, "missing fields take their defaults");
         let restricted = MatchSettings {
             bpm_restrict: true,

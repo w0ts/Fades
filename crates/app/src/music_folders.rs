@@ -1,8 +1,9 @@
-//! The music folders the app scans: their state, their rows in
-//! Preferences, and which of them to scan when a drive comes back.
+//! The music folders the app scans: their state, when they were last
+//! scanned in words, and which of them to scan when a drive comes back.
 //!
-//! The list itself lives in `Settings::music_folders` (with the time each
-//! folder was last scanned in `Settings::folder_scans`).
+//! The list itself lives in `Settings::collections` (with the time each
+//! folder was last scanned in `Settings::folder_scans`); the browser's
+//! FOLDERS section shows and edits it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -105,33 +106,6 @@ pub fn scans_of(scans: &BTreeMap<PathBuf, u64>, folders: &[PathBuf]) -> BTreeMap
         .filter(|(f, _)| folders.contains(f))
         .map(|(f, t)| (f.clone(), *t))
         .collect()
-}
-
-/// One row of the "Folders to scan" list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FolderRow {
-    pub path: PathBuf,
-    pub state: FolderState,
-    /// Tracks of the collection inside the folder.
-    pub tracks: usize,
-    pub scanned: Option<u64>,
-}
-
-/// What the "Folders to scan" list asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FolderAction {
-    /// Adds the folder and scans it.
-    Add(PathBuf),
-    Rescan(PathBuf),
-    RescanAll,
-    /// Shows the folder in the file manager.
-    Show(PathBuf),
-    /// Takes the folder off the list; `tracks` removes its tracks from
-    /// the collection too.
-    Remove {
-        folder: PathBuf,
-        tracks: bool,
-    },
 }
 
 #[cfg(test)]

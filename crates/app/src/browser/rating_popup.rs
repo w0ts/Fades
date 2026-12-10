@@ -87,6 +87,7 @@ impl Browser {
             .show(ctx, |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| pick = rating_body(ui, popup));
             });
+        crate::escape::menu_shown(ctx);
         if let Some(rating) = pick {
             let tracks = popup.tracks.clone();
             self.rating_popup = None;

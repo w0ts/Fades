@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::drive_watch::{Back, Watched};
 use crate::i18n::tr;
-use crate::music_folders::{self, FolderRow};
+use crate::music_folders::{self, FolderState};
 
 use super::Browser;
 
@@ -28,6 +28,8 @@ pub(super) struct FolderScan {
     pub(super) counts: std::cell::RefCell<FolderCounts>,
     /// The guest drives plugged in.
     pub(super) guests: super::guests::GuestDrives,
+    /// When each music folder was last scanned (the settings' copy).
+    pub(super) scans: BTreeMap<PathBuf, u64>,
 }
 
 impl Default for FolderScan {
@@ -41,6 +43,7 @@ impl Default for FolderScan {
             generation: 0,
             counts: std::cell::RefCell::default(),
             guests: super::guests::GuestDrives::default(),
+            scans: BTreeMap::new(),
         }
     }
 }
@@ -51,7 +54,8 @@ impl Browser {
         self.scan.drives.away(path)
     }
 
-    /// `drive_away` for a track of the list.
+    /// `drive_away` for a track of the list (tests).
+    #[cfg(test)]
     pub fn track_away(&self, id: i64) -> Option<String> {
         self.drive_away(&self.row(id)?.path)
     }
@@ -59,6 +63,21 @@ impl Browser {
     /// "Drive not connected: <name>", for a track or a folder on it.
     pub fn away_text(name: &str) -> String {
         format!("{} {name}", tr("Drive not connected:"))
+    }
+
+    /// Why the audio at `path` cannot be played here, if it cannot: a track
+    /// another device synced whose file is not on this one, or a track on a
+    /// drive that is not connected.
+    pub fn unavailable(&self, path: &str) -> Option<String> {
+        if fades_syncdata::is_placeholder(path) {
+            return Some(tr("No audio on this device").to_owned());
+        }
+        self.drive_away(path).map(|name| Self::away_text(&name))
+    }
+
+    /// `unavailable` for a track of the list.
+    pub fn track_unavailable(&self, id: i64) -> Option<String> {
+        self.unavailable(&self.row(id)?.path)
     }
 
     /// Watches the drives of the collection's tracks and of the music
@@ -97,24 +116,40 @@ impl Browser {
         music_folders::to_rescan(&self.folders, back, self.scan.drives.mounts())
     }
 
-    /// The rows of the "Folders to scan" list.
-    pub fn folder_rows(&self, scans: &BTreeMap<PathBuf, u64>) -> Vec<FolderRow> {
-        let counts = self.folder_counts();
-        let (absent, mounts) = (self.scan.drives.absent(), self.scan.drives.mounts());
-        self.folders
+    /// When each music folder was last scanned, as the settings have it.
+    pub fn set_folder_scans(&mut self, scans: BTreeMap<PathBuf, u64>) {
+        self.scan.scans = scans;
+    }
+
+    /// A music folder's hover text in the FOLDERS section: its path,
+    /// whether it is there, its tracks and its last scan (`now` in seconds
+    /// since 1970).
+    pub fn folder_summary(&self, folder: &Path, now: u64) -> String {
+        let state = match self.folder_state(folder) {
+            FolderState::Present => tr("Connected").to_owned(),
+            FolderState::DriveAway(name) => Self::away_text(&name),
+            FolderState::Missing => tr("Folder not found").to_owned(),
+        };
+        let tracks = self
+            .folders
             .iter()
-            .zip(counts)
-            .map(|(folder, tracks)| FolderRow {
-                path: folder.clone(),
-                state: music_folders::state(folder, absent, mounts),
-                tracks,
-                scanned: scans.get(folder).copied(),
-            })
-            .collect()
+            .zip(self.folder_counts())
+            .find(|(f, _)| f.as_path() == folder)
+            .map_or(0, |(_, n)| n);
+        let scanned = music_folders::scanned_text(now, self.scan.scans.get(folder).copied());
+        format!(
+            "{}
+{state}
+{}
+{} {scanned}",
+            folder.display(),
+            super::analysis::count(tracks),
+            tr("Scanned")
+        )
     }
 
     /// The music folders' state from what the drive watch found.
-    pub fn folder_state(&self, folder: &Path) -> music_folders::FolderState {
+    pub fn folder_state(&self, folder: &Path) -> FolderState {
         music_folders::state(folder, self.scan.drives.absent(), self.scan.drives.mounts())
     }
 
@@ -143,32 +178,19 @@ impl Browser {
             .collect()
     }
 
-    /// Takes `folder` off the list and, with `tracks`, its tracks out of
-    /// the collection (but not those loaded on a deck). Returns the new
-    /// list.
-    pub fn remove_folder(&mut self, folder: &Path, tracks: bool) -> Vec<PathBuf> {
-        if tracks {
-            let (loaded, ids): (Vec<i64>, Vec<i64>) = self
-                .tracks_under(folder)
-                .into_iter()
-                .partition(|id| self.loaded.contains(id));
-            if !loaded.is_empty() {
-                crate::toast::warning(format!(
-                    "{} {}",
-                    loaded.len(),
-                    tr("track(s) loaded on a deck stay in the collection.")
-                ));
-            }
-            self.delete_tracks(&ids, false);
+    /// Removes `tracks` from the library, but not those loaded on a deck
+    /// (said in a toast). Never a file.
+    pub(super) fn remove_unloaded(&mut self, tracks: Vec<i64>) {
+        let (loaded, ids): (Vec<i64>, Vec<i64>) =
+            tracks.into_iter().partition(|id| self.loaded.contains(id));
+        if !loaded.is_empty() {
+            crate::toast::warning(format!(
+                "{} {}",
+                loaded.len(),
+                tr("track(s) loaded on a deck stay in the collection.")
+            ));
         }
-        let folders = self
-            .folders
-            .iter()
-            .filter(|f| f.as_path() != folder)
-            .cloned()
-            .collect();
-        self.set_folders(folders);
-        self.folders.clone()
+        self.delete_tracks(&ids, false);
     }
 
     /// Opens `folder` in the system's file manager.
@@ -176,18 +198,19 @@ impl Browser {
         super::files::open_file(folder);
     }
 
-    /// Leaves out of `tracks` those on a drive that is not connected, and
-    /// says how many were left out.
+    /// Leaves out of `tracks` those whose audio is not here (on a drive that
+    /// is not connected, or only on another device), and says how many were
+    /// left out.
     pub(super) fn without_away(&mut self, tracks: &[i64]) -> Vec<i64> {
         let (away, kept): (Vec<i64>, Vec<i64>) = tracks
             .iter()
-            .partition(|&&id| self.track_away(id).is_some());
+            .partition(|&&id| self.track_unavailable(id).is_some());
         if !away.is_empty() {
             self.activity.push(
                 crate::activity::Level::Info,
                 format!(
                     "{} {}",
-                    tr("Left out, drive not connected:"),
+                    tr("Left out, audio not here:"),
                     super::analysis::count(away.len())
                 ),
             );

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use fades_library::{FileFacts, Node, TrackRow};
+use fades_library::{FileFacts, Node, NodeKind, TrackRow};
 
 use super::dialogs::BrowserAsk;
 use super::{Browser, Source};
@@ -44,7 +44,19 @@ pub(super) fn is_hidden(path: &Path) -> bool {
 }
 
 pub(crate) fn reveal(path: &str) {
-    let file = path.split('#').next().unwrap_or(path);
+    let file = fades_library::drives::file_part(path);
+    // iOS has no file manager to select a file in: the share sheet offers it.
+    #[cfg(target_os = "ios")]
+    {
+        crate::native_dialog::share_file(Path::new(file));
+        return;
+    }
+    #[cfg(not(target_os = "ios"))]
+    reveal_on_desktop(file);
+}
+
+#[cfg(not(target_os = "ios"))]
+fn reveal_on_desktop(file: &str) {
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open")
         .args(["-R", file])
@@ -141,7 +153,7 @@ impl Browser {
         let documents = crate::dirs::home().join(fades_formats::interop::DATA_DIR);
         self.dialog.open(
             move || {
-                rfd::FileDialog::new()
+                crate::native_dialog::FileDialog::new()
                     .add_filter("NML collection", &["nml"])
                     .set_directory(&documents)
                     .pick_file()
@@ -236,7 +248,7 @@ impl Browser {
     pub(crate) fn import_collection(&mut self) {
         self.dialog.open(
             || {
-                rfd::FileDialog::new()
+                crate::native_dialog::FileDialog::new()
                     .add_filter("Fades library", &LIBRARY_FILES)
                     .pick_file()
             },
@@ -267,7 +279,7 @@ impl Browser {
     ) {
         self.dialog.open(
             move || {
-                let mut dialog = rfd::FileDialog::new().set_file_name(file_name);
+                let mut dialog = crate::native_dialog::FileDialog::new().set_file_name(file_name);
                 for (name, extensions) in filters {
                     dialog = dialog.add_filter(*name, extensions);
                 }
@@ -285,28 +297,35 @@ impl Browser {
         );
     }
 
+    /// Exports a list's tracks: the active collections' for Collection
+    /// and a smartlist, a playlist's own.
     pub(super) fn export_list(&mut self, node: Option<&Node>) {
-        let name = node.map_or("Collection", |n| n.name.as_str()).to_owned();
-        let id = node.map(|n| n.id);
+        let name = node.map_or_else(|| self.collection_title(), |n| n.name.clone());
+        let tracks = self.list_tracks(node);
+        let playlist = node.filter(|n| n.kind == NodeKind::Playlist).map(|n| n.id);
         self.save_path(
             format!("{name}.{LIBRARY_FILE}"),
             &[
                 ("Fades playlist", &[LIBRARY_FILE]),
                 ("M3U playlist", &["m3u", "m3u8"]),
             ],
-            move |b, path| b.export_list_to(id, &name, &path),
+            move |b, path| b.export_list_to(&tracks, playlist, &name, &path),
         );
     }
 
-    fn export_list_to(&mut self, id: Option<i64>, name: &str, path: &Path) {
+    /// Writes the list; a regular playlist (`playlist`) in our own file keeps its
+    /// note and the comments of its entries.
+    fn export_list_to(&mut self, tracks: &[i64], playlist: Option<i64>, name: &str, path: &Path) {
         let m3u = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"));
         let text = self.with_lib_value(|lib| {
             if m3u {
-                lib.export_list_m3u(id)
+                Ok(lib.export_tracks_m3u(tracks))
+            } else if let Some(node) = playlist {
+                lib.export_playlist(node, name)
             } else {
-                lib.export_list(id, name)
+                lib.export_tracks(tracks, name)
             }
         });
         self.exported(path, text.map(|t| std::fs::write(path, t)));
@@ -327,7 +346,7 @@ impl Browser {
                 .iter()
                 .find(|n| n.id == *id)
                 .map_or_else(String::new, |n| n.name.clone()),
-            _ => "Collection".to_owned(),
+            _ => self.collection_title(),
         };
         self.save_path(
             format!("{title}.html"),
@@ -337,9 +356,18 @@ impl Browser {
     }
 
     fn print_list_to(&mut self, title: &str, path: &Path) {
-        let columns = self.columns.visible();
         let rows: Vec<&TrackRow> = self.view.iter().filter_map(|&id| self.row(id)).collect();
-        let html = crate::columns::html_list(title, &columns, &rows, self.keys);
+        let (note, comments) = self.printed_notes();
+        let columns = super::playlist_notes::print_columns(
+            self.columns.visible(),
+            self.comment_column_available(),
+            comments.iter().any(|c| !c.is_empty()),
+        );
+        let extras = crate::columns::PlaylistExtras {
+            note: &note,
+            comments: &comments,
+        };
+        let html = crate::columns::html_list(title, &columns, &rows, self.keys, extras);
         match std::fs::write(path, html) {
             Ok(()) => {
                 self.message = Some(format!("Printed to {}", path.display()));
@@ -352,7 +380,7 @@ impl Browser {
     pub(super) fn import_list(&mut self, parent: Option<i64>) {
         self.dialog.open(
             || {
-                rfd::FileDialog::new()
+                crate::native_dialog::FileDialog::new()
                     .add_filter(
                         "Playlist",
                         &[LIBRARY_FILES[0], LIBRARY_FILES[1], "nml", "m3u", "m3u8"],
@@ -407,7 +435,7 @@ impl Browser {
     pub(super) fn import_histories(&mut self) {
         self.dialog.open(
             || {
-                rfd::FileDialog::new()
+                crate::native_dialog::FileDialog::new()
                     .add_filter("History", &[LIBRARY_FILES[0], LIBRARY_FILES[1], "nml"])
                     .pick_files()
             },
@@ -465,7 +493,7 @@ impl Browser {
                 let file = self
                     .row(id)
                     .filter(|_| from_disk)
-                    .map(|t| PathBuf::from(t.path.split('#').next().unwrap_or(&t.path)));
+                    .map(|t| PathBuf::from(fades_library::drives::file_part(&t.path)));
                 (id, file)
             })
             .collect();
@@ -536,13 +564,45 @@ impl Browser {
         .collect()
     }
 
-    pub fn backup(&self) {
-        let Ok(lib) = &self.lib else { return };
-        let dir = library_path().with_file_name("Backup");
-        match lib.backup_to(&dir, fades_library::clock::LocalTime::now()) {
-            Ok(Some(path)) => log::info!("library backed up to {}", path.display()),
-            Ok(None) => {}
-            Err(e) => log::warn!("cannot back the library up: {e}"),
+    /// Backs the library up when the newest backup is old (a day), in a
+    /// thread of its own with its own connection, a while after start. It
+    /// never runs on quit: a process that ends midway leaves only a
+    /// `.partial` file, which the next backup removes.
+    pub fn start_backup_when_due(&self) {
+        if self.lib.is_err() {
+            return;
+        }
+        let path = library_path();
+        let dir = path.with_file_name("Backup");
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs())
+        };
+        if !fades_library::maintenance::backup_due(
+            fades_library::maintenance::newest_backup_unix(&dir),
+            now(),
+        ) {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("library-backup".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(45));
+                let started = Instant::now();
+                let result = fades_library::Library::open(&path)
+                    .and_then(|lib| lib.backup_to(&dir, fades_library::clock::LocalTime::now()));
+                let ms = started.elapsed().as_millis();
+                match result {
+                    Ok(Some(done)) => {
+                        log::info!("library backed up to {} ({ms} ms)", done.display());
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("cannot back the library up: {e}"),
+                }
+            });
+        if let Err(e) = spawned {
+            log::warn!("cannot start the library backup: {e}");
         }
     }
 
@@ -788,7 +848,7 @@ impl Browser {
         }
         self.dialog.open(
             || {
-                rfd::FileDialog::new()
+                crate::native_dialog::FileDialog::new()
                     .add_filter("Picture", &["jpg", "jpeg", "png"])
                     .pick_file()
             },

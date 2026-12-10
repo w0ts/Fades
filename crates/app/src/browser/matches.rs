@@ -3,6 +3,7 @@
 //! AUTO modes act on), and the measures matching reads, taken in the
 //! background.
 
+use crate::toolkit::Type;
 use std::path::PathBuf;
 
 use eframe::egui::Ui;
@@ -42,6 +43,10 @@ impl Browser {
     /// Shows the matches, best first, or the source again.
     pub(crate) fn toggle_matching(&mut self) {
         self.suggestions.open = !self.suggestions.open;
+        if self.suggestions.open {
+            // Opened with no deck followed: a new draw each time.
+            self.suggestions.matching.reseed();
+        }
         self.sort.clear();
         self.recompute();
     }
@@ -62,6 +67,9 @@ impl Browser {
             return;
         }
         let searching = !self.search.trim().is_empty();
+        self.suggestions
+            .matching
+            .set_scope(self.collections.members.as_ref(), &self.played);
         let Ok(lib) = &mut self.lib else { return };
         let before = self.suggestions.matching.shown_source();
         if self
@@ -78,15 +86,23 @@ impl Browser {
         }
     }
 
-    /// The tracks that follow `track` (playing at `tempo`) best, ranked
-    /// with the cards, for Auto DJ.
+    /// The tracks of the active collection that follow `track` (playing
+    /// at `tempo`) best, ranked with the cards, for Auto DJ.
     pub(crate) fn ranking_after(&mut self, track: i64, tempo: Option<f64>) -> Vec<i64> {
         let Ok(lib) = &mut self.lib else {
             return Vec::new();
         };
-        self.suggestions
-            .matching
-            .ranking_after(lib, &self.rows, &self.sounds, (track, tempo))
+        let ranked =
+            self.suggestions
+                .matching
+                .ranking_after(lib, &self.rows, &self.sounds, (track, tempo));
+        self.collection_only(ranked)
+    }
+
+    /// Whether Auto DJ could still pick `track`: in the library and in an
+    /// active collection.
+    pub(crate) fn still_offered(&self, track: i64) -> bool {
+        self.row(track).is_some() && !self.collection_only(vec![track]).is_empty()
     }
 
     /// The bar over the matched list.
@@ -99,11 +115,18 @@ impl Browser {
     /// The columns to show: the match columns first while matching, and
     /// never otherwise.
     pub(crate) fn shown_columns(&self, columns: Vec<BrowserColumn>) -> Vec<BrowserColumn> {
-        let rest = columns.into_iter().filter(|c| !MATCH_COLUMNS.contains(c));
-        if !self.matching() {
-            return rest.collect();
-        }
+        let offered = self.comment_column_available();
+        let rest = columns.into_iter().filter(|c| {
+            !MATCH_COLUMNS.contains(c) && (offered || *c != BrowserColumn::PlaylistComment)
+        });
         let mut rest: Vec<BrowserColumn> = rest.collect();
+        if rest.is_empty() && !self.matching() {
+            // The only column picked is one this list does not offer.
+            rest.push(BrowserColumn::Title);
+        }
+        if !self.matching() {
+            return rest;
+        }
         let at = usize::from(rest.first() == Some(&BrowserColumn::Number));
         rest.splice(at..at, MATCH_COLUMNS);
         rest
@@ -124,7 +147,7 @@ impl Browser {
         let mono = |text: String, colour| {
             eframe::egui::RichText::new(text)
                 .monospace()
-                .size(12.0)
+                .size(Type::CAPTION)
                 .color(colour)
         };
         let t = crate::theme::get(ui.ctx());
@@ -184,7 +207,7 @@ impl Browser {
 
     fn measure_job(&self, id: i64) -> Option<Job> {
         let row = self.row_or_library(id)?;
-        if self.drive_away(&row.path).is_some() {
+        if self.unavailable(&row.path).is_some() {
             return None;
         }
         let file: PathBuf = fades_library::paths::local_file(&row.path)?;
@@ -202,7 +225,7 @@ impl Browser {
 
     /// Whether the similarity model is there and has not failed.
     fn sound_ready(&self) -> bool {
-        self.analysis.sound.lock().is_ok_and(|m| m.ready())
+        crate::sound_model::ready(&self.analysis.sound)
     }
 
     /// A deck loads `track`: what it lacks for matching comes first.
@@ -238,7 +261,7 @@ impl Browser {
         let jobs: Vec<Job> = self
             .rows
             .iter()
-            .filter(|r| self.drive_away(&r.path).is_none())
+            .filter(|r| self.unavailable(&r.path).is_none())
             .filter_map(|r| {
                 let file = fades_library::paths::local_file(&r.path)?;
                 Some((r.id, file, r.bpm, self.needs(r.id, sound_ready)))

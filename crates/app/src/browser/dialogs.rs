@@ -1,3 +1,4 @@
+use crate::toolkit::Space;
 use std::path::PathBuf;
 
 use eframe::egui::{self, RichText};
@@ -9,7 +10,8 @@ use crate::toolkit::popup::{self, Answer, Popup, Size};
 use crate::track_edit::{self, TrackEdit};
 use crate::undo::{Change, Note, Step};
 
-use super::{Browser, Source};
+use super::analysis_scope::{self, Scope, State};
+use super::{Browser, BrowserAction, Source};
 
 #[derive(Debug, Clone)]
 pub(super) enum BrowserAsk {
@@ -17,6 +19,10 @@ pub(super) enum BrowserAsk {
     DeleteFromDisk(Vec<i64>),
     RemoveMissing(Vec<i64>),
     ClearCollection,
+    /// Deletes a collection: the grouping, never a track.
+    DeleteCollection(usize),
+    /// Removes the tracks only that collection holds from the library.
+    ClearCollectionOf(usize),
     DeleteNode(i64),
     DeleteSets(Vec<i64>),
     NmlReplace(PathBuf, bool),
@@ -25,8 +31,10 @@ pub(super) enum BrowserAsk {
         replace: bool,
         file_tags: bool,
     },
-    Analyse(Vec<i64>),
+    Analyse(Vec<i64>, Scope),
     Rescan(Vec<i64>, bool),
+    /// Takes a music folder off the list; `true` removes its tracks too.
+    RemoveFolder(PathBuf, bool),
     SyncSongInfo,
 }
 
@@ -55,6 +63,10 @@ impl Browser {
                 Self::report(result);
                 self.refresh();
             }
+            BrowserAsk::DeleteCollection(index) => self.tree_actions.push(
+                BrowserAction::Collection(crate::collections::CollectionAction::Delete(index)),
+            ),
+            BrowserAsk::ClearCollectionOf(index) => self.clear_collection_of(index),
             BrowserAsk::DeleteNode(id) => {
                 let result = self.with_lib_value(|lib| lib.delete_node(id));
                 Self::report(result);
@@ -73,21 +85,52 @@ impl Browser {
                 replace,
                 file_tags,
             } => self.import_nml_file(&path, replace, file_tags),
-            BrowserAsk::Analyse(tracks) => {
+            BrowserAsk::Analyse(tracks, scope) => {
+                let chosen = analysis_scope::select(
+                    &self.analysis_states(&tracks),
+                    scope,
+                    fades_library::ANALYSIS_VERSION,
+                );
                 let parts = self.default_parts();
-                self.analyse(&tracks, parts);
+                self.analyse(&chosen, parts);
             }
             BrowserAsk::Rescan(tracks, quick) => self.rescan(&tracks, quick),
+            BrowserAsk::RemoveFolder(folder, tracks) => self.remove_music_folder(&folder, tracks),
         }
     }
 
-    pub(super) fn ask_analyse(&mut self, tracks: Vec<i64>) {
+    /// Per track: whether it was analysed and by which version.
+    pub(super) fn analysis_states(&self, tracks: &[i64]) -> Vec<(i64, State)> {
+        tracks
+            .iter()
+            .map(|&id| {
+                let state = self.row_or_library(id).map_or(
+                    State {
+                        analyzed: false,
+                        version: None,
+                    },
+                    |t| State {
+                        analyzed: t.analyzed,
+                        version: t.analysis_version,
+                    },
+                );
+                (id, state)
+            })
+            .collect()
+    }
+
+    /// Asks which of the tracks to analyse: all again, the ones never
+    /// analysed, or those never analysed or analysed by an older version.
+    pub(super) fn ask_analyse(&mut self, tracks: &[i64]) {
         if tracks.is_empty() {
             return;
         }
-        let text = tr("Analyze {n}? Tempo, beatgrid, key and gain are calculated again.")
-            .replace("{n}", &super::analysis::count(tracks.len()));
-        self.ask = Some(Ask::yes_no("Analyze", text, BrowserAsk::Analyse(tracks)));
+        let states: Vec<State> = self
+            .analysis_states(tracks)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        self.ask = Some(analyse_question(tracks, analysis_scope::counts(&states)));
     }
 
     pub(super) fn ask_rescan(&mut self, tracks: Vec<i64>, quick: bool) {
@@ -260,6 +303,96 @@ impl Browser {
         }
     }
 
+    /// Asks how old the imported tracks to clean up are.
+    pub(super) fn clean_up_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut months) = self.touch.cleaning else {
+            return;
+        };
+        let answer = Popup::new("clean-up", "Clean Up")
+            .cancel("Cancel")
+            .primary(if months == 0 {
+                "Delete everything"
+            } else {
+                "Review"
+            })
+            .show(ctx, |ui| {
+                popup::lead(ui, "Delete the imported tracks older than:");
+                for (n, label) in [
+                    (0, "Everything imported, now"),
+                    (1, "1 month"),
+                    (3, "3 months"),
+                    (6, "6 months"),
+                    (12, "12 months"),
+                ] {
+                    crate::widgets::radio(ui, &mut months, n, label.to_owned());
+                }
+            })
+            .answer;
+        match answer {
+            Some(Answer::Primary) => {
+                self.touch.cleaning = None;
+                if months == 0 {
+                    self.delete_all_imports();
+                } else {
+                    self.offer_old_imports(months);
+                }
+            }
+            Some(Answer::Cancel) => self.touch.cleaning = None,
+            Some(Answer::Extra(_)) | None => self.touch.cleaning = Some(months),
+        }
+    }
+
+    /// Deletes everything in the imports folder, and its tracks from the
+    /// library (also the files a half finished copy left, which no track
+    /// knows). Not while a deck plays one of them.
+    fn delete_all_imports(&mut self) {
+        let root = crate::storage::imports_dir();
+        let ids = self.tracks_under(&root);
+        if ids.iter().any(|id| self.loaded.contains(id)) {
+            crate::toast::warning("Eject the imported tracks from the decks first.");
+            return;
+        }
+        self.remove_unloaded(ids);
+        match crate::storage::empty_imports(&root) {
+            Ok(freed) => crate::toast::info(format!("Deleted the imported files ({freed} items).")),
+            Err(e) => crate::toast::error(format!("Cannot delete the imported files: {e}")),
+        }
+    }
+
+    /// Offers to delete, files included, the imported tracks last written
+    /// more than `months` months ago (the delete dialog asks again).
+    fn offer_old_imports(&mut self, months: u32) {
+        let root = crate::storage::imports_dir();
+        let mut found = Vec::new();
+        for id in self.tracks_under(&root) {
+            let Some(row) = self.row(id) else { continue };
+            let path = std::path::PathBuf::from(fades_library::drives::file_part(&row.path));
+            if let Ok(written) = std::fs::metadata(&path).and_then(|m| m.modified()) {
+                found.push((id, path, written));
+            }
+        }
+        let old = crate::storage::older_than(
+            found
+                .iter()
+                .map(|(_, path, written)| (path.clone(), *written)),
+            std::time::SystemTime::now(),
+            months,
+        );
+        let ids: Vec<i64> = found
+            .iter()
+            .filter(|(_, path, _)| old.contains(path))
+            .map(|(id, ..)| *id)
+            .filter(|id| !self.loaded.contains(id))
+            .collect();
+        if ids.is_empty() {
+            crate::toast::info(format!(
+                "No imported track is older than {months} month(s)."
+            ));
+            return;
+        }
+        self.deleting = Some((ids, true));
+    }
+
     pub(super) fn delete_dialog(&mut self, ctx: &egui::Context) {
         let Some((tracks, mut from_disk)) = self.deleting.clone() else {
             return;
@@ -269,7 +402,7 @@ impl Browser {
             .danger("Delete")
             .show(ctx, |ui| {
                 popup::lead(ui, "Delete the selected tracks from the collection?");
-                ui.add_space(4.0);
+                ui.add_space(Space::S);
                 crate::widgets::check(ui, &mut from_disk, "Also delete their files from the disk")
                     .on_hover_text(tr("The files are deleted for good, not moved to the Trash"));
             })
@@ -349,8 +482,8 @@ impl Browser {
                         }
                     });
                 if missing {
-                    ui.add_space(8.0);
-                    crate::widgets::heading(ui, tr("Missing Tracks"));
+                    ui.add_space(Space::L);
+                    crate::toolkit::text::heading(ui, tr("Missing Tracks"));
                     self.missing_table(ui, &report.missing);
                 }
             })
@@ -359,7 +492,7 @@ impl Browser {
             Some(Answer::Extra(0)) => {
                 let missing = report.missing.clone();
                 self.dialog.open(
-                    || rfd::FileDialog::new().pick_folder(),
+                    || crate::native_dialog::FileDialog::new().pick_folder(),
                     move |b: &mut Self, root| b.relocate_missing(&missing, &root),
                 );
             }
@@ -440,4 +573,29 @@ fn rescan_question(quick: bool) -> (&'static str, &'static str) {
             "Read again the tags of {n}? The collection takes what the files say.",
         )
     }
+}
+
+/// The analysis question: a button for every choice that has tracks to do.
+fn analyse_question(tracks: &[i64], counts: analysis_scope::Counts) -> Ask<BrowserAsk> {
+    let line = |label: &str, n: usize| format!("\n{} ({})", tr(label), super::analysis::count(n));
+    let mut text = tr("Analyze {n}? Tempo, beatgrid, key and gain are calculated.")
+        .replace("{n}", &super::analysis::count(tracks.len()));
+    text.push_str(&line("Not analyzed or outdated", counts.outdated));
+    text.push_str(&line("Not analyzed only", counts.missing));
+    text.push_str(&line("All (redo)", counts.all));
+    if counts.outdated == 0 {
+        text.push('\n');
+        text.push_str(tr("Everything is analysed and up to date."));
+    }
+    let mut ask = Ask::new("Analyze", text).cancel("Cancel");
+    for (scope, label) in [
+        (Scope::Outdated, "Not analyzed or outdated"),
+        (Scope::Missing, "Not analyzed only"),
+        (Scope::All, "All (redo)"),
+    ] {
+        if counts.of(scope) > 0 {
+            ask = ask.button(label, BrowserAsk::Analyse(tracks.to_owned(), scope));
+        }
+    }
+    ask
 }

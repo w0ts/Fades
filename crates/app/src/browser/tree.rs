@@ -1,9 +1,16 @@
+use crate::toolkit::Space;
+use crate::toolkit::button::TAB;
+use crate::toolkit::text;
+use crate::widgets::StyledMenu;
 use std::path::Path;
 
 use eframe::egui::{self, RichText, Ui};
 use fades_library::{Node, NodeKind};
 
 use crate::i18n::tr;
+
+/// How long the sources pane the tree encoder opened stays after its last turn.
+const SOURCES_PEEK: std::time::Duration = std::time::Duration::from_secs(3);
 use crate::modal::Ask;
 use crate::smartlist_editor::{self, SmartlistEditor};
 use crate::toolkit::popup::{self, Answer as PopupAnswer, Popup};
@@ -12,7 +19,7 @@ use crate::{theme, widgets};
 use super::dialogs::BrowserAsk;
 use super::files::subfolders;
 use super::walk::{Fold, Group};
-use super::{Browser, BrowserAction, NodeDrag, SetDrag, Source, SourceDrag, TrackDrag};
+use super::{Browser, BrowserAction, NextDrag, NodeDrag, SetDrag, Source, SourceDrag, TrackDrag};
 
 const DECK_NAMES: [&str; 4] = ["A", "B", "C", "D"];
 
@@ -57,7 +64,7 @@ impl TreeNode {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Music => "Music",
+            Self::Music => "Apple Music",
             Self::SampleSets => "All Sample Sets",
             Self::Recordings => "Audio Recordings",
             Self::Loops => "Loops",
@@ -85,7 +92,10 @@ impl TreeNode {
 }
 
 /// Outlines the group header the tree encoder is on.
-fn mark_cursor(ui: &Ui, rect: egui::Rect) {
+pub(super) fn mark_cursor(ui: &Ui, rect: egui::Rect) {
+    if crate::widgets::tree_following(ui.ctx()) {
+        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+    }
     let t = theme::get(ui.ctx());
     ui.painter().rect_stroke(
         rect,
@@ -144,8 +154,8 @@ impl Browser {
 
     /// The collection is the one item selected only while the suggestions
     /// list is closed.
-    fn collection_selected(&self) -> bool {
-        self.source == Source::Collection && !self.suggestions.open
+    pub(super) fn collection_selected(&self) -> bool {
+        self.lit_source() == Some(&Source::Collection)
     }
 
     /// The Tagging page's entry, at the head of the pages near the end of
@@ -158,10 +168,16 @@ impl Browser {
             tr("Tagging").to_owned()
         };
         let mark = Some(crate::widgets::Mark::Icon(crate::toolkit::Icon::Tag));
-        let entry = crate::widgets::tree_item_mark(ui, self.retag.page, mark, running, label)
-            .on_hover_text(tr(
-                "Look tracks up on Discogs and Spotify, review the doubtful matches and fill the empty fields",
-            ));
+        let entry = crate::widgets::tree_item_mark(
+            ui,
+            self.lit() == super::lit::Lit::Tagging,
+            mark,
+            running,
+            label,
+        )
+        .on_hover_text(tr(
+            "Look tracks up on Discogs, review the doubtful matches and fill the empty fields",
+        ));
         if entry.clicked() {
             self.open_tagging_page();
         }
@@ -174,7 +190,7 @@ impl Browser {
         let tagging = self.shown(TreeNode::Tagging);
         let pages = crate::addon::pages();
         if tagging || !pages.is_empty() || self.shown(TreeNode::TrackEditor) {
-            ui.add_space(8.0);
+            ui.add_space(Space::L);
         }
         if tagging {
             self.tagging_entry(ui);
@@ -196,7 +212,8 @@ impl Browser {
             } else {
                 page.title.clone()
             };
-            let open = self.addon_page.as_ref() == Some(&key);
+            let open =
+                self.lit() == super::lit::Lit::Addon && self.addon_page.as_ref() == Some(&key);
             let mark = match &page.picture {
                 Some(picture) => Some(crate::widgets::Mark::Picture(picture)),
                 None => page.icon.map(crate::widgets::Mark::Icon),
@@ -212,65 +229,74 @@ impl Browser {
         }
     }
 
-    /// The whole collection, right under Next.
-    fn collection_entry(&mut self, ui: &mut Ui) {
-        let collection =
-            crate::widgets::tree_item(ui, self.collection_selected(), tr("◉  Collection"))
-                .interact(egui::Sense::drag());
-        collection.dnd_set_drag_payload(SourceDrag(Source::Collection));
-        if collection.clicked() {
-            self.show(Source::Collection);
+    /// A section caption that folds its section, which the tree encoder may
+    /// stand on and open or close.
+    pub(super) fn caption_row(
+        &mut self,
+        ui: &mut Ui,
+        key: &'static str,
+        text: &str,
+    ) -> (bool, egui::Response) {
+        let group = super::walk::Group::Caption(key);
+        let fold = super::walk::Fold::Group(group);
+        let forced = self.forced_open(&fold);
+        let (open, response) = widgets::fold_caption_forced(ui, key, text, forced);
+        self.folds.insert(fold, open);
+        if self.tree_cursor_on(group) {
+            mark_cursor(ui, response.rect);
         }
-        collection.context_menu(|ui| self.node_menu(ui, None));
+        (open, response)
     }
 
     pub(super) fn tree(&mut self, ui: &mut Ui) {
+        crate::widgets::tree_follow(ui.ctx(), std::mem::take(&mut self.tree_follow));
         // Marks the pane's span for the entries' bars.
         crate::widgets::tree_pane(
             ui,
             self.addon_page.is_none() && !self.retag.page && !self.editor_page_open(),
         );
+        // The guide lines of the folders (egui draws them in the quiet
+        // border) must read on the pane: the stronger border.
+        let guide = crate::theme::get(ui.ctx()).border_strong;
+        ui.visuals_mut().widgets.noninteractive.bg_stroke.color = guide;
         self.suggest_node(ui);
-        self.collection_entry(ui);
+        if self.collection_node(ui) {
+            self.collection_rows(ui);
+        }
         self.fixed_nodes(ui);
-        ui.add_space(8.0);
-        let mut playlists = true;
-        ui.horizontal(|ui| {
-            let (open, root) = widgets::fold_caption(ui, "playlists", "PLAYLISTS");
-            playlists = open;
-            if let Some(drag) = root.dnd_release_payload::<NodeDrag>() {
-                self.move_node(drag.0, None);
-            }
-            theme::accent_hover(ui, |ui| {
-                let plus = egui::Button::new("+").frame(false);
-                egui::containers::menu::MenuButton::from_button(plus)
-                    .ui(ui, |ui| {
-                        if ui.button(tr("New playlist")).clicked() {
-                            self.new_playlist(None, NodeKind::Playlist, "New Playlist");
-                            ui.close();
-                        }
-                        if ui.button(tr("New folder")).clicked() {
-                            self.new_playlist(None, NodeKind::Folder, "New Folder");
-                            ui.close();
-                        }
-                        if ui.button(tr("New smartlist")).clicked() {
-                            self.new_smartlist(None);
-                            ui.close();
-                        }
-                    })
-                    .0
-                    .on_hover_text(tr("New playlist, folder or smartlist"));
+        let ((playlists, root), plus) =
+            crate::widgets::plus_row(ui, Some("New playlist, folder or smartlist"), |ui| {
+                self.caption_row(ui, "playlists", tr("📋 PLAYLISTS"))
             });
-        });
+        if let Some(drag) = crate::widgets::released::<NodeDrag>(&root) {
+            self.move_node(drag.0, None);
+        }
+        if let Some(plus) = plus {
+            egui::Popup::menu(&plus).show(|ui| {
+                if ui.button(tr("New playlist")).clicked() {
+                    self.new_playlist(None, NodeKind::Playlist, "New Playlist");
+                    ui.close();
+                }
+                if ui.button(tr("New folder")).clicked() {
+                    self.new_playlist(None, NodeKind::Folder, "New Folder");
+                    ui.close();
+                }
+                if ui.button(tr("New smartlist")).clicked() {
+                    self.new_smartlist(None);
+                    ui.close();
+                }
+            });
+        }
         if playlists {
-            self.subtree(ui, None);
+            one_step_in(ui, |ui| self.subtree(ui, None));
         }
         if self.shown(TreeNode::Folders) {
-            ui.add_space(8.0);
             self.folders_section(ui);
         }
         self.guests_tree(ui);
-        if self.shown(TreeNode::DjSoftware) {
+        self.remote_tree(ui);
+        // (Other DJ programs have no place on a touch device.)
+        if self.shown(TreeNode::DjSoftware) && !self.touch_sources() {
             self.programs_tree(ui);
         }
         self.library_xml_tree(ui);
@@ -280,72 +306,252 @@ impl Browser {
     /// FOLDERS: the folders of the computer added to the pane, folding
     /// like PLAYLISTS.
     fn folders_section(&mut self, ui: &mut Ui) {
-        let mut folders = true;
-        ui.horizontal(|ui| {
-            let (open, _) = widgets::fold_caption(ui, "folders", "FOLDERS");
-            folders = open;
-            let add = theme::accent_hover(ui, |ui| {
-                ui.add(egui::Button::new("+").frame(false))
-                    .on_hover_text(tr("Add a folder of your computer"))
-            });
-            if add.clicked() {
-                self.dialog.open(
-                    || rfd::FileDialog::new().pick_folders(),
-                    |b: &mut Self, dirs| {
-                        for dir in dirs {
-                            if let Some(action) = b.add_folder(dir) {
-                                b.tree_actions.push(action);
-                            }
-                        }
-                    },
-                );
-            }
+        let hint = (!cfg!(target_os = "ios")).then_some("Add a folder of your computer");
+        let ((folders, _), add) = crate::widgets::plus_row(ui, hint, |ui| {
+            self.caption_row(ui, "folders", tr("📁 FOLDERS"))
         });
+        if add.is_some_and(|add| add.clicked()) {
+            self.pick_music_folders();
+        }
         if !folders {
             return;
         }
+        if cfg!(target_os = "ios") {
+            self.touch_import_buttons(ui);
+        }
         if self.folders.is_empty() {
-            ui.label(
-                RichText::new(tr("Add a folder to browse its files."))
-                    .weak()
-                    .size(11.0),
-            );
+            text::hint(ui, tr("Add a folder to browse its files."));
         }
-        let mut remove = None;
-        for root in self.folders.clone() {
-            let name = root.file_name().map_or_else(
-                || root.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            let response = self.folder_node(ui, &root, &name);
-            response.context_menu(|ui| {
-                self.folder_menu(ui, &root);
-                ui.menu_button(tr("Scan"), |ui| {
-                    for (label, quick) in [("Full Rescan", false), ("Quick Scan", true)] {
-                        if ui.button(tr(label)).clicked() {
-                            self.subdirs.clear();
-                            self.recompute();
-                            let tracks = self.folder_tracks(&root);
-                            self.ask_rescan(tracks, quick);
-                            ui.close();
-                        }
-                    }
-                });
-                if ui.button(tr("Remove from list")).clicked() {
-                    remove = Some(root.clone());
-                    ui.close();
+        // The music folders are the first level under FOLDERS: one step in,
+        // as the folders under a folder are one step in from it.
+        one_step_in(ui, |ui| {
+            for root in self.folders.clone() {
+                let name = root.file_name().map_or_else(
+                    || root.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                let response = self.folder_node(ui, &root, &name);
+                response.styled_menu(|ui| self.music_folder_menu(ui, &root));
+                if response.hovered() {
+                    response.on_hover_text(self.folder_summary(&root, crate::music_folders::now()));
                 }
-            });
-            response.on_hover_text(root.display().to_string());
-        }
-        if let Some(root) = remove {
-            self.folders.retain(|f| *f != root);
-            if matches!(&self.source, Source::Folder(f) if f.starts_with(&root)) {
-                self.show(Source::Collection);
             }
-            self.tree_actions
-                .push(BrowserAction::FoldersChanged(self.folders.clone()));
+        });
+    }
+
+    /// On a phone, choosing a source folds the sources pane away: the list
+    /// gets the room. An iPad has room for both, and its bar's button folds
+    /// the pane when the person wants it.
+    pub(super) fn fold_sources_when_chosen(&mut self) {
+        if self.touch_sources() && self.touch.last_source.as_ref() != Some(&self.source) {
+            let first = self.touch.last_source.is_none();
+            self.touch.last_source = Some(self.source.clone());
+            // (The encoder walking the tree changes the source; the pane
+            // stays open for it.)
+            // (The first source of a run keeps the pane as it was left.)
+            if self.touch.peek_until.is_none() && !first && !self.touch.ipad.on {
+                self.touch.sources_hidden = true;
+            }
         }
+    }
+
+    /// The left pane and the handle that resizes it, unless folded away.
+    /// Returns where across the border tabs stand: on the handle's line,
+    /// or, folded, against the left edge, in room kept for them.
+    pub(super) fn sources_side(&mut self, ui: &mut Ui) -> f32 {
+        #[cfg(test)]
+        {
+            self.drawn.search = egui::Rect::NOTHING;
+        }
+        if let Some(until) = self.touch.peek_until {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                self.touch.peek_until = None;
+                self.touch.sources_hidden = true;
+            } else {
+                ui.ctx().request_repaint_after(left);
+            }
+        }
+        if self.touch.sources_hidden {
+            let left = ui.cursor().min.x;
+            if !self.touch_sources() {
+                ui.add_space(TAB.x);
+            }
+            return left + TAB.x / 2.0;
+        }
+        self.left_pane(ui);
+        let line = ui.cursor().min.x + widgets::DIVIDER_WIDTH / 2.0;
+        self.left_width = widgets::resize_handle(ui, self.left_width, super::LEFT_PANE_RANGE);
+        line
+    }
+
+    /// On a touch device a finger dragging sideways in the list scrolls its
+    /// columns (the rows' own vertical scroll takes the drag otherwise).
+    pub(super) fn touch_scroll_across(&mut self, ctx: &egui::Context) {
+        if !self.touch_sources() {
+            return;
+        }
+        let (origin, down, delta) = ctx.input(|i| {
+            (
+                i.pointer.press_origin(),
+                i.pointer.primary_down(),
+                i.pointer.delta(),
+            )
+        });
+        let across = &mut self.touch.across;
+        // (The header keeps its own drags: resizing and moving the columns.)
+        let body = egui::Rect::from_min_max(
+            egui::pos2(
+                across.rect.left(),
+                across.rect.top() + super::table::HEADER_HEIGHT,
+            ),
+            across.rect.max,
+        );
+        if down && origin.is_some_and(|o| body.contains(o)) && delta.x.abs() > delta.y.abs() {
+            across.offset = (across.offset - delta.x).clamp(0.0, across.most);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Whether the sources pane folds away: on a touch device.
+    pub(super) fn touch_sources(&self) -> bool {
+        cfg!(target_os = "ios") || self.touch.phone
+    }
+
+    /// A phone: the sources button is not in the library (see `sources_hidden`).
+    pub fn set_phone(&mut self, on: bool) {
+        self.touch.phone = on;
+    }
+
+    /// An iPad's favorites bar carries the sources fold and Cards.
+    pub fn set_ipad_bar(&mut self, on: bool) {
+        self.touch.ipad.on = on;
+    }
+
+    /// Whether the bar's Cards button was tapped since the last call.
+    pub fn take_cards_click(&mut self) -> bool {
+        std::mem::take(&mut self.touch.ipad.cards_clicked)
+    }
+
+    /// Whether the sources pane is folded away.
+    pub fn sources_hidden(&self) -> bool {
+        self.touch.sources_hidden
+    }
+
+    /// The tree encoder is walking the tree: a folded pane opens for it and
+    /// folds again a few seconds after the last turn.
+    pub fn peek_sources(&mut self) {
+        if self.touch.sources_hidden || self.touch.peek_until.is_some() {
+            self.touch.peek_until = Some(std::time::Instant::now() + SOURCES_PEEK);
+        }
+        self.touch.sources_hidden = false;
+    }
+
+    /// Whether the pane is folded as the user left it (an encoder's peek
+    /// does not count): what the settings keep.
+    pub fn kept_sources_hidden(&self) -> bool {
+        self.touch.sources_hidden || self.touch.peek_until.is_some()
+    }
+
+    /// The pane as it was left last run.
+    pub fn set_sources_hidden(&mut self, hidden: bool) {
+        self.touch.sources_hidden = hidden;
+    }
+
+    /// Folds the sources pane away, or shows it.
+    pub fn toggle_sources(&mut self) {
+        self.touch.peek_until = None;
+        self.touch.sources_hidden = !self.touch.sources_hidden;
+    }
+
+    /// On a touch device: big buttons to import from a USB key or the Files
+    /// app, and (apart from it, so one tap cannot hit the other) to clean up.
+    /// While a copy runs, its progress and a Cancel button take their place.
+    fn touch_import_buttons(&mut self, ui: &mut Ui) {
+        let wide = egui::vec2(ui.available_width(), 44.0);
+        if self.touch.running.as_ref().is_some_and(|p| p.finished()) {
+            self.touch.running = None;
+        }
+        if let Some(progress) = self.touch.running.clone() {
+            Self::import_progress(ui, &progress, wide);
+            return;
+        }
+        let import = egui::Button::new(RichText::new(tr("Import from USB or Files…")).strong());
+        if ui.add_sized(wide, import).clicked() {
+            self.pick_music_folders();
+        }
+        if !self.folders.is_empty() {
+            ui.add_space(Space::XXL);
+            let clean = egui::Button::new(tr("Clean up imported tracks…"));
+            if ui.add_sized(wide, clean).clicked() {
+                self.touch.cleaning = Some(3);
+            }
+        }
+        ui.add_space(Space::L);
+    }
+
+    /// The copy of an import: files done of all, the file it is on, Cancel.
+    fn import_progress(ui: &mut Ui, progress: &crate::storage::Progress, wide: egui::Vec2) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+        if !progress.started() {
+            ui.label(tr("Waiting for the Files app…"));
+            return;
+        }
+        let seen = progress.snapshot();
+        ui.label(
+            RichText::new(format!(
+                "{} {} / {}",
+                tr("Copying files"),
+                seen.copied + seen.failed,
+                seen.total
+            ))
+            .strong(),
+        );
+        ui.add(egui::ProgressBar::new(seen.fraction()).desired_width(wide.x));
+        text::hint(ui, seen.current);
+        if seen.failed > 0 {
+            ui.label(format!("{} {}", seen.failed, tr("files failed")));
+        }
+        let label = if progress.cancelled() {
+            tr("Cancelling…")
+        } else {
+            tr("Cancel")
+        };
+        if ui.add_sized(wide, egui::Button::new(label)).clicked() {
+            progress.cancel();
+        }
+        ui.add_space(Space::L);
+    }
+
+    /// Asks for folders of the computer and adds them to the collection
+    /// the picker asks for (the only one, when there is one), scanned at
+    /// once.
+    pub(super) fn pick_music_folders(&mut self) {
+        let progress = std::sync::Arc::new(crate::storage::Progress::default());
+        self.touch.running = Some(progress.clone());
+        self.dialog.open(
+            move || crate::storage::pick_music_folders(&progress),
+            |b: &mut Self, dirs| {
+                b.add_music_folders(dirs);
+            },
+        );
+    }
+
+    /// Takes `root` off the active collections' folders; with `tracks`
+    /// its tracks leave the library too (never a file, nor a track loaded
+    /// on a deck).
+    pub(crate) fn remove_music_folder(&mut self, root: &Path, tracks: bool) {
+        if tracks {
+            let under = self.tracks_under(root);
+            self.remove_unloaded(under);
+        }
+        self.folders.retain(|f| f != root);
+        if matches!(&self.source, Source::Folder(f) if f.starts_with(root)) {
+            self.show(Source::Collection);
+        }
+        self.tree_actions
+            .push(BrowserAction::FoldersChanged(self.folders.clone()));
     }
 
     fn sets_node(&mut self, ui: &mut Ui) {
@@ -357,19 +563,20 @@ impl Browser {
         let title = tr("All Sample Sets");
         let header = self.group(ui, title, "sample-sets", Group::SampleSets, |b, ui| {
             if rows.is_empty() {
-                ui.label(RichText::new(tr("No Sample Sets in the collection")).weak());
+                text::note(ui, tr("No Sample Sets in the collection"));
             }
             for (id, label) in rows {
-                let response = crate::widgets::tree_item(ui, b.source == Source::Set(id), &label)
-                    .interact(egui::Sense::drag());
+                let response =
+                    crate::widgets::tree_item(ui, b.lit_source() == Some(&Source::Set(id)), &label)
+                        .interact(egui::Sense::drag());
                 response.dnd_set_drag_payload(SetDrag(id));
                 if response.clicked() {
                     b.open_set(id);
                 }
-                response.context_menu(|ui| b.set_menu(ui, id));
+                response.styled_menu(|ui| b.set_menu(ui, id));
             }
         });
-        header.context_menu(|ui| {
+        header.styled_menu(|ui| {
             if ui.button(tr("Import Sample Set…")).clicked() {
                 self.tree_actions.push(BrowserAction::ImportSet);
                 ui.close();
@@ -391,11 +598,11 @@ impl Browser {
                 ui.close();
             }
         }
-        if ui.button(tr("Export Sample Set…")).clicked() {
+        if crate::widgets::menu_item(ui, tr("Export Sample Set…")).clicked() {
             self.tree_actions.push(BrowserAction::ExportSet(id));
             ui.close();
         }
-        if ui.button(tr("Delete")).clicked() {
+        if crate::widgets::menu_item(ui, tr("Delete")).clicked() {
             ui.close();
             self.ask = Some(Ask::destructive(
                 "Delete",
@@ -409,7 +616,7 @@ impl Browser {
     fn recordings_node(&mut self, ui: &mut Ui) {
         let response = crate::widgets::tree_item(
             ui,
-            self.source == Source::Recordings,
+            self.lit_source() == Some(&Source::Recordings),
             tr("⏺ Audio Recordings"),
         )
         .interact(egui::Sense::drag());
@@ -417,10 +624,10 @@ impl Browser {
         if response.clicked() {
             self.show(Source::Recordings);
         }
-        response.context_menu(|ui| {
-            if ui.button(tr("Analyze")).clicked() {
+        response.styled_menu(|ui| {
+            if crate::widgets::menu_item(ui, tr("Analyze")).clicked() {
                 let tracks = self.recorded_tracks();
-                self.ask_analyse(tracks);
+                self.ask_analyse(&tracks);
                 ui.close();
             }
         });
@@ -428,8 +635,12 @@ impl Browser {
 
     /// Opens or closes the suggestions beside the list.
     fn suggest_node(&mut self, ui: &mut Ui) {
-        let suggest = crate::widgets::tree_item(ui, self.suggestions.open, tr("✨  Next"))
-            .on_hover_text(tr("Tracks that mix well after the one on the master deck"));
+        // Dragging needs its own sense: the entry alone only senses clicks.
+        let suggest =
+            crate::widgets::tree_item(ui, self.lit() == super::lit::Lit::Next, tr("✨  Next"))
+                .interact(egui::Sense::drag())
+                .on_hover_text(tr("Tracks that mix well after the one on the master deck"));
+        suggest.dnd_set_drag_payload(NextDrag);
         if suggest.clicked() {
             self.retag.page = false;
             self.close_editor_page();
@@ -438,13 +649,17 @@ impl Browser {
     }
 
     fn loops_node(&mut self, ui: &mut Ui) {
-        let response = crate::widgets::tree_item(ui, self.source == Source::Loops, tr("🔁 Loops"))
-            .interact(egui::Sense::drag());
+        let response = crate::widgets::tree_item(
+            ui,
+            self.lit_source() == Some(&Source::Loops),
+            tr("🔁 Loops"),
+        )
+        .interact(egui::Sense::drag());
         response.dnd_set_drag_payload(SourceDrag(Source::Loops));
         if response.clicked() {
             self.show(Source::Loops);
         }
-        if let Some(from) = response.dnd_release_payload::<crate::sample_view::LoopDrag>() {
+        if let Some(from) = crate::widgets::released::<crate::sample_view::LoopDrag>(&response) {
             self.tree_actions.push(BrowserAction::SaveLoop(*from));
         }
         if response
@@ -459,10 +674,10 @@ impl Browser {
                 egui::StrokeKind::Inside,
             );
         }
-        response.context_menu(|ui| {
-            if ui.button(tr("Analyze")).clicked() {
+        response.styled_menu(|ui| {
+            if crate::widgets::menu_item(ui, tr("Analyze")).clicked() {
                 let tracks = self.loop_tracks();
-                self.ask_analyse(tracks);
+                self.ask_analyse(&tracks);
                 ui.close();
             }
         });
@@ -484,7 +699,7 @@ impl Browser {
         let current = self.current_history;
         let label = crate::widgets::tree_item(
             ui,
-            current.is_some_and(|c| self.source == Source::History(c)),
+            current.is_some_and(|c| self.lit_source() == Some(&Source::History(c))),
             "🕘 History",
         )
         .interact(egui::Sense::drag());
@@ -500,9 +715,9 @@ impl Browser {
                 None => self.message = Some("Nothing played yet in this session.".to_owned()),
             }
         }
-        label.context_menu(|ui| {
+        label.styled_menu(|ui| {
             if let Some(c) = current
-                && ui.button(tr("Export history…")).clicked()
+                && crate::widgets::menu_item(ui, tr("Export history…")).clicked()
             {
                 ui.close();
                 let name = self
@@ -533,40 +748,78 @@ impl Browser {
         if archived.is_empty() || !self.shown(TreeNode::Archive) {
             return;
         }
-        let title = tr("Archive");
+        let names: std::collections::HashMap<i64, String> =
+            archived.iter().map(|h| (h.id, h.name.clone())).collect();
+        let branches = super::archive_groups::build(&archived, archive_year());
+        let title = tr("📦 Archive");
         self.group(ui, title, "history-archive", Group::Archive, |b, ui| {
-            for h in archived {
-                let response = crate::widgets::tree_item(
-                    ui,
-                    b.source == Source::History(h.id),
-                    format!("🕘 {}", h.name),
-                )
-                .interact(egui::Sense::drag());
-                response.dnd_set_drag_payload(SourceDrag(Source::History(h.id)));
-                if response.clicked() {
-                    b.show(Source::History(h.id));
-                }
-                response.context_menu(|ui| {
-                    if ui.button(tr("Export history…")).clicked() {
-                        ui.close();
-                        b.export_history(h.id, &h.name);
-                    }
-                    if ui.button(tr("Delete archive")).clicked() {
-                        let result = b
-                            .library()
-                            .map_or(Ok(()), |lib| lib.delete_history_session(h.id));
-                        Self::report(result);
-                        b.refresh();
-                        ui.close();
-                    }
-                });
+            for branch in branches {
+                b.archive_branch(ui, branch, &names);
             }
         });
     }
 
-    /// A group header of the tree. It follows the tree encoder's push,
-    /// keeps its state for the encoder and is outlined while the encoder is
-    /// on it.
+    /// One group of the archive (or, at its end, its sessions): a fold like a
+    /// playlist folder's, newest first.
+    fn archive_branch(
+        &mut self,
+        ui: &mut Ui,
+        branch: super::archive_groups::Branch,
+        names: &std::collections::HashMap<i64, String>,
+    ) {
+        let group = Group::ArchiveBranch(branch.key);
+        self.group(
+            ui,
+            &branch.title,
+            ("history-archive", branch.key),
+            group,
+            |b, ui| {
+                for sub in branch.groups {
+                    b.archive_branch(ui, sub, names);
+                }
+                for id in branch.items {
+                    let name = names.get(&id).map_or("", String::as_str);
+                    b.archive_item(ui, id, name);
+                }
+            },
+        );
+    }
+
+    /// A session of the archive: named by its date when it has an automatic
+    /// name, with its stored name and full date on hover.
+    fn archive_item(&mut self, ui: &mut Ui, id: i64, name: &str) {
+        let shown = super::archive_groups::display_name(name, archive_year());
+        let response = crate::widgets::tree_item(
+            ui,
+            self.lit_source() == Some(&Source::History(id)),
+            format!("🕘 {shown}"),
+        )
+        .interact(egui::Sense::drag())
+        .on_hover_text(super::archive_groups::tooltip(name));
+        response.dnd_set_drag_payload(SourceDrag(Source::History(id)));
+        if response.clicked() {
+            self.show(Source::History(id));
+        }
+        response.styled_menu(|ui| {
+            if crate::widgets::menu_item(ui, tr("Export history…")).clicked() {
+                ui.close();
+                self.export_history(id, name);
+            }
+            if crate::widgets::menu_item(ui, tr("Delete archive")).clicked() {
+                let result = self
+                    .library()
+                    .map_or(Ok(()), |lib| lib.delete_history_session(id));
+                Self::report(result);
+                self.refresh();
+                ui.close();
+            }
+        });
+    }
+
+    /// A group header of the tree: an arrow, then its title as an entry
+    /// like the others (a click on either opens or closes it). It follows
+    /// the tree encoder's push, keeps its state for the encoder and is
+    /// outlined while the encoder is on it. Returns the whole row.
     fn group(
         &mut self,
         ui: &mut Ui,
@@ -576,13 +829,29 @@ impl Browser {
         body: impl FnOnce(&mut Self, &mut Ui),
     ) -> egui::Response {
         let fold = Fold::Group(group);
-        let header = egui::CollapsingHeader::new(title)
-            .id_salt(salt)
-            .default_open(matches!(group, Group::Playlists(_)))
-            .open(self.forced_open(&fold));
         let id = ui.make_persistent_id(salt);
-        let response = crate::theme::collapsing(ui, header, |ui| body(self, ui)).header_response;
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            id,
+            matches!(group, Group::Playlists(_))
+                || matches!(group, Group::ArchiveBranch(_)) && self.default_open(&fold),
+        );
+        if let Some(open) = self.forced_open(&fold) {
+            state.set_open(open);
+        }
+        let mut label = None;
+        let mut shown = state.show_header(ui, |ui| {
+            label = Some(crate::widgets::tree_head_item(ui, false, title));
+        });
+        let label = label.expect("header shown");
+        if label.clicked() {
+            let open = shown.is_open();
+            shown.set_open(!open);
+        }
+        let (_, header, _) = shown.body(|ui| body(self, ui));
+        let row = header.response;
         self.remember_fold(ui.ctx(), id, fold);
+        let response = row.union(label);
         if self.tree_cursor_on(group) {
             mark_cursor(ui, response.rect);
         }
@@ -595,8 +864,12 @@ impl Browser {
             .entry(dir.to_path_buf())
             .or_insert_with(|| subfolders(dir))
             .clone();
-        let selected = matches!(&self.source, Source::Folder(f) if f == dir);
+        let selected = matches!(self.lit_source(), Some(Source::Folder(f)) if f == dir);
         let label = RichText::new(format!("📁  {name}"));
+        // A music folder that cannot be reached now shows dimmed.
+        let away = self.folders.iter().any(|f| f == dir)
+            && self.folder_state(dir) != crate::music_folders::FolderState::Present;
+        let label = if away { label.weak() } else { label };
         let response = if children.is_empty() {
             crate::widgets::tree_item(ui, selected, label)
         } else {
@@ -611,9 +884,12 @@ impl Browser {
                 state.set_open(open);
             }
             let mut response = None;
+            let open = state.is_open();
             state
                 .show_header(ui, |ui| {
-                    response = Some(crate::widgets::tree_item(ui, selected, label));
+                    let row = crate::widgets::tree_head_item(ui, selected, label);
+                    crate::widgets::arrow_over_selected_bar(ui, &row, open, selected);
+                    response = Some(row);
                 })
                 .body(|ui| {
                     for child in &children {
@@ -632,13 +908,13 @@ impl Browser {
             self.show(Source::Folder(dir.to_path_buf()));
         }
         if !self.folders.iter().any(|f| f == dir) {
-            response.context_menu(|ui| self.folder_menu(ui, dir));
+            response.styled_menu(|ui| self.folder_menu(ui, dir));
         }
         response
     }
 
-    fn folder_menu(&mut self, ui: &mut Ui, dir: &Path) {
-        if ui.button(tr("Import Folder as Playlist")).clicked() {
+    pub(super) fn folder_menu(&mut self, ui: &mut Ui, dir: &Path) {
+        if crate::widgets::menu_item(ui, tr("Import Folder as Playlist")).clicked() {
             let name = dir
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -658,15 +934,16 @@ impl Browser {
             match node.kind {
                 NodeKind::Folder => {
                     let group = Group::Playlists(node.id);
-                    let header = self.group(ui, &node.name, ("node", node.id), group, |b, ui| {
+                    let title = format!("📁 {}", node.name);
+                    let header = self.group(ui, &title, ("node", node.id), group, |b, ui| {
                         b.subtree(ui, Some(node.id));
                     });
                     let response = header.interact(egui::Sense::drag());
                     response.dnd_set_drag_payload(NodeDrag(node.id));
-                    if let Some(drag) = response.dnd_release_payload::<NodeDrag>() {
+                    if let Some(drag) = crate::widgets::released::<NodeDrag>(&response) {
                         self.move_node(drag.0, Some(node.id));
                     }
-                    response.context_menu(|ui| self.node_menu(ui, Some(&node)));
+                    response.styled_menu(|ui| self.node_menu(ui, Some(&node)));
                 }
                 NodeKind::Playlist | NodeKind::Smartlist => {
                     let icon = if node.kind == NodeKind::Playlist {
@@ -674,18 +951,31 @@ impl Browser {
                     } else {
                         "⚙"
                     };
+                    let note = self.note_preview(node.id);
+                    let mark = if note.is_some() {
+                        super::playlist_notes::NOTE_MARK
+                    } else {
+                        ""
+                    };
                     let response = crate::widgets::tree_item(
                         ui,
-                        self.source == Source::Node(node.id),
-                        format!("{icon} {}", node.name),
+                        self.lit_source() == Some(&Source::Node(node.id)),
+                        format!("{icon} {}{mark}", node.name),
                     );
                     let response = response.interact(egui::Sense::drag());
+                    let response = match note {
+                        Some(preview) => response.on_hover_text(preview),
+                        None => response,
+                    };
                     response.dnd_set_drag_payload(NodeDrag(node.id));
                     if response.clicked() {
                         self.show(Source::Node(node.id));
                     }
                     if node.kind == NodeKind::Playlist
-                        && response.dnd_hover_payload::<TrackDrag>().is_some()
+                        && (response.dnd_hover_payload::<TrackDrag>().is_some()
+                            || response
+                                .dnd_hover_payload::<crate::sample_view::DeckDrag>()
+                                .is_some())
                     {
                         let t = theme::get(ui.ctx());
                         ui.painter().rect_stroke(
@@ -696,22 +986,32 @@ impl Browser {
                         );
                     }
                     if node.kind == NodeKind::Playlist
-                        && let Some(drag) = response.dnd_release_payload::<TrackDrag>()
+                        && let Some(drag) = crate::widgets::released::<TrackDrag>(&response)
                     {
-                        let tracks: Vec<i64> = drag
-                            .tracks
-                            .iter()
-                            .filter_map(|&id| self.resolve(id))
-                            .collect();
-                        let result = self.with_lib(|lib| lib.add_to_playlist(node.id, &tracks));
-                        Self::report(result);
-                        if self.source == Source::Node(node.id) {
-                            self.recompute();
-                        }
+                        self.add_tracks_to_playlist(node.id, &drag.tracks);
                     }
-                    response.context_menu(|ui| self.node_menu(ui, Some(&node)));
+                    if node.kind == NodeKind::Playlist
+                        && let Some(deck) =
+                            crate::widgets::released::<crate::sample_view::DeckDrag>(&response)
+                    {
+                        self.tree_actions.push(BrowserAction::AddDeckToPlaylist {
+                            deck: deck.0,
+                            playlist: node.id,
+                        });
+                    }
+                    response.styled_menu(|ui| self.node_menu(ui, Some(&node)));
                 }
             }
+        }
+    }
+
+    /// Adds `tracks` (ids as a drag carries them) to playlist `node`.
+    pub(crate) fn add_tracks_to_playlist(&mut self, node: i64, tracks: &[i64]) {
+        let tracks: Vec<i64> = tracks.iter().filter_map(|&id| self.resolve(id)).collect();
+        let result = self.with_lib(|lib| lib.add_to_playlist(node, &tracks));
+        Self::report(result);
+        if self.source == Source::Node(node) {
+            self.recompute();
         }
     }
 
@@ -728,22 +1028,32 @@ impl Browser {
         }
     }
 
+    /// The tracks a list's menu works on: the active collections' for
+    /// Collection and for a smartlist, a playlist's own.
     pub(super) fn list_tracks(&self, node: Option<&Node>) -> Vec<i64> {
         match node {
-            None => self.rows.iter().map(|r| r.id).collect(),
-            Some(n) => self
-                .lib
-                .as_ref()
-                .map_or_default(|lib| lib.node_tracks(n.id).unwrap_or_default()),
+            None => self.collection_tracks(),
+            Some(n) => {
+                let scopes = self.collection_scopes();
+                let cx = fades_library::smart::Context {
+                    collections: Some(&scopes),
+                    ..fades_library::smart::Context::default()
+                };
+                let tracks = self
+                    .lib
+                    .as_ref()
+                    .map_or_default(|lib| lib.node_tracks_in(n.id, &cx).unwrap_or_default());
+                self.smartlist_tracks(n.id, tracks)
+            }
         }
     }
 
     pub(super) fn list_menu(&mut self, ui: &mut Ui, node: Option<&Node>) {
-        let folder = node.is_none_or(|n| n.kind == NodeKind::Folder);
+        let folder = node.is_some_and(|n| n.kind == NodeKind::Folder);
         let parent = node.map(|n| n.id);
-        if ui.button(tr("Analyze")).clicked() {
+        if crate::widgets::menu_item(ui, tr("Analyze")).clicked() {
             let tracks = self.list_tracks(node);
-            self.ask_analyse(tracks);
+            self.ask_analyse(&tracks);
             ui.close();
         }
         if folder
@@ -772,28 +1082,11 @@ impl Browser {
             self.print_list();
             ui.close();
         }
-        if node.is_none() && ui.button(tr("Clear collection…")).clicked() {
-            ui.close();
-            if self.loaded.is_empty() {
-                self.ask = Some(Ask::destructive(
-                    "Clear collection",
-                    "Do you really want to clear your entire collection? The files stay on disk.",
-                    "Clear",
-                    BrowserAsk::ClearCollection,
-                ));
-            } else {
-                crate::toast::warning("Unload the decks before clearing the collection.");
-            }
-        }
-        if node.is_none() && ui.button(tr("Check consistency…")).clicked() {
+        if node.is_none() && crate::widgets::menu_item(ui, tr("Check consistency…")).clicked() {
             self.check_consistency();
             ui.close();
         }
-        if node.is_none() && ui.button(tr("Library Tools…")).clicked() {
-            self.tools.open_requested = true;
-            ui.close();
-        }
-        if ui.button(tr("Reset Played-State")).clicked() {
+        if crate::widgets::menu_item(ui, tr("Reset Played-State")).clicked() {
             let tracks = self.list_tracks(node);
             self.reset_played(&tracks);
             ui.close();
@@ -801,7 +1094,7 @@ impl Browser {
     }
 
     pub(super) fn node_menu(&mut self, ui: &mut Ui, node: Option<&Node>) {
-        let folder = node.is_none_or(|n| n.kind == NodeKind::Folder);
+        let folder = node.is_some_and(|n| n.kind == NodeKind::Folder);
         let parent = node.map(|n| n.id);
         let mut result: Option<fades_library::Result<i64>> = None;
         if folder {
@@ -809,12 +1102,12 @@ impl Browser {
                 ("New playlist", NodeKind::Playlist, "New Playlist"),
                 ("New folder", NodeKind::Folder, "New Folder"),
             ] {
-                if ui.button(tr(label)).clicked() {
+                if crate::widgets::menu_item(ui, tr(label)).clicked() {
                     self.new_playlist(parent, kind, base);
                     ui.close();
                 }
             }
-            if ui.button(tr("New smartlist")).clicked() {
+            if crate::widgets::menu_item(ui, tr("New smartlist")).clicked() {
                 self.new_smartlist(parent);
                 ui.close();
             }
@@ -823,16 +1116,24 @@ impl Browser {
         self.list_menu(ui, node);
         if let Some(node) = node {
             ui.separator();
-            if ui.button(tr("Rename…")).clicked() {
+            if crate::widgets::menu_item(ui, tr("Rename…")).clicked() {
                 self.renaming = Some((node.id, node.name.clone(), None));
                 ui.close();
             }
-            if node.kind == NodeKind::Playlist && ui.button(tr("Duplicate playlist")).clicked() {
+            if node.kind == NodeKind::Playlist
+                && crate::widgets::menu_item(ui, tr("Notes…")).clicked()
+            {
+                self.open_notes(node.id);
+                ui.close();
+            }
+            if node.kind == NodeKind::Playlist
+                && crate::widgets::menu_item(ui, tr("Duplicate playlist")).clicked()
+            {
                 result = Some(self.with_lib_value(|lib| lib.duplicate_list(node.id)));
                 ui.close();
             }
             if node.kind == NodeKind::Playlist
-                && ui.button(tr("Remove Duplicates from Playlist")).clicked()
+                && crate::widgets::menu_item(ui, tr("Remove Duplicates from Playlist")).clicked()
             {
                 result =
                     Some(self.with_lib_value(|lib| {
@@ -840,8 +1141,15 @@ impl Browser {
                     }));
                 ui.close();
             }
+            if node.kind == NodeKind::Playlist
+                && !fades_library::playlists::is_hidden(&node.name)
+                && crate::widgets::menu_item(ui, tr("Share…")).clicked()
+            {
+                crate::wifi_sync::request::send_playlist(node.id);
+                ui.close();
+            }
             if node.kind == NodeKind::Smartlist {
-                if ui.button(tr("Edit smartlist…")).clicked() {
+                if crate::widgets::menu_item(ui, tr("Edit smartlist…")).clicked() {
                     self.smart_editor = Some(SmartlistEditor::edit(
                         node.id,
                         node.name.clone(),
@@ -849,16 +1157,16 @@ impl Browser {
                     ));
                     ui.close();
                 }
-                if ui.button(tr("Duplicate smartlist")).clicked() {
+                if crate::widgets::menu_item(ui, tr("Duplicate smartlist")).clicked() {
                     result = Some(self.with_lib_value(|lib| lib.duplicate_list(node.id)));
                     ui.close();
                 }
-                if ui.button(tr("Save as playlist")).clicked() {
+                if crate::widgets::menu_item(ui, tr("Save as playlist")).clicked() {
                     result = Some(self.with_lib_value(|lib| lib.smartlist_to_playlist(node.id)));
                     ui.close();
                 }
             }
-            if ui.button(tr("Delete")).clicked() {
+            if crate::widgets::menu_item(ui, tr("Delete")).clicked() {
                 ui.close();
                 let what = match node.kind {
                     NodeKind::Folder => "folder and everything in it",
@@ -876,6 +1184,32 @@ impl Browser {
         if let Some(result) = result {
             Self::report(result.map(drop));
             self.refresh();
+        }
+    }
+
+    /// "Share…" on the selected tracks.
+    pub(super) fn send_selection(&mut self) {
+        let tracks = self.resolve_selection();
+        self.send_tracks(&tracks);
+    }
+
+    /// "Share…" on tracks: they travel as a playlist of their own, made
+    /// now, which the other person receives like any playlist.
+    pub(super) fn send_tracks(&mut self, tracks: &[i64]) {
+        if tracks.is_empty() {
+            return;
+        }
+        let made = self.with_lib_value(|lib| {
+            let node = lib.create_playlist_named(None, "Sent tracks")?;
+            lib.add_to_playlist(node, tracks)?;
+            Ok(node)
+        });
+        match made {
+            Ok(node) => {
+                self.refresh();
+                crate::wifi_sync::request::send_tracks(node);
+            }
+            Err(e) => Self::report(Err(e)),
         }
     }
 
@@ -969,15 +1303,24 @@ impl Browser {
             return;
         };
         let mut open = true;
+        let scopes = self.collection_scopes();
         let cx = fades_library::smart::Context {
             played: Some(&self.played),
             master: self.master,
+            collections: Some(&scopes),
             ..fades_library::smart::Context::default()
         };
-        let rows = &self.rows;
-        let outcome = editor.ui(ctx, &mut open, |query| {
-            fades_library::Query::parse(query)
-                .map_or(0, |q| rows.iter().filter(|t| q.matches_in(t, &cx)).count())
+        let (rows, members) = (&self.rows, self.collections.members.as_ref());
+        let names = scopes.names();
+        let outcome = editor.ui(ctx, &mut open, &names, |query| {
+            fades_library::Query::parse(query).map_or(0, |q| {
+                // As the list shows: a rule naming a collection sets its own scope.
+                let members = members.filter(|_| !q.picks_collection());
+                rows.iter()
+                    .filter(|t| members.is_none_or(|m| m.contains(&t.id)))
+                    .filter(|t| q.matches_in(t, &cx))
+                    .count()
+            })
         });
         match outcome {
             Some(smartlist_editor::Outcome::Save {
@@ -1014,14 +1357,14 @@ impl Browser {
     }
 }
 
-enum NameAnswer {
+pub(super) enum NameAnswer {
     Open,
     Ok,
     Cancel,
 }
 
 /// Asks for a name: `primary` names what the popup does with it.
-fn name_window(
+pub(super) fn name_window(
     ctx: &egui::Context,
     (title, primary): (&str, &str),
     prompt: &str,
@@ -1043,4 +1386,19 @@ fn name_window(
         Some(PopupAnswer::Cancel) => NameAnswer::Cancel,
         Some(PopupAnswer::Extra(_)) | None => NameAnswer::Open,
     }
+}
+
+/// The year the archive counts as this one: the local clock's.
+pub(super) fn archive_year() -> i32 {
+    fades_library::clock::LocalTime::now().year
+}
+
+/// The rows of a section sit one step in from its caption, as the rows of a
+/// folder sit one step in from the folder.
+fn one_step_in(ui: &mut Ui, rows: impl FnOnce(&mut Ui)) {
+    let step = crate::widgets::tree_arrow_width(ui);
+    ui.horizontal_top(|ui| {
+        ui.add_space(step);
+        ui.vertical(rows);
+    });
 }

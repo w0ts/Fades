@@ -28,7 +28,8 @@ fn painted(h: &mut Harness) -> Vec<(String, egui::Pos2)> {
         ..egui::RawInput::default()
     };
     let app = &mut h.app;
-    let output = h.ctx.run_ui(input, |ui| app.frame(ui));
+    let mut output = h.ctx.run_ui(input, |ui| app.frame(ui));
+    output.textures_delta.clear();
     let mut texts = Vec::new();
     for clipped in &output.shapes {
         texts_of(&clipped.shape, &mut texts);
@@ -79,6 +80,46 @@ fn the_stats_button_shows_the_stats_under_the_card_in_place_of_the_list() {
     assert!(find(&back, "Alpha").is_some(), "the button again: the list");
     assert!(find(&back, "Auto-pick").is_none());
     assert!(h.app.browser.matching(), "Next stays");
+}
+
+#[test]
+fn next_leaves_out_the_tracks_played_since_the_start() {
+    let mut h = Harness::new("next-played");
+    h.tracks(&["Alpha", "Beta"]);
+    h.app.browser.open_matching();
+    let list = painted(&mut h);
+    assert!(find(&list, "Alpha").is_some() && find(&list, "Beta").is_some());
+    let alpha = h.app.browser.library().unwrap().tracks().unwrap()[0].id;
+    let name = h.app.browser.library().unwrap().tracks().unwrap()[0]
+        .title
+        .clone();
+
+    h.app.browser.mark_played(alpha);
+    let list = painted(&mut h);
+    assert!(find(&list, &name).is_none(), "{name} was played");
+    assert!(h.app.browser.matching(), "Next stays");
+}
+
+#[test]
+fn next_with_no_deck_followed_draws_200_random_tracks_anew_each_time_it_opens() {
+    let mut h = Harness::new("next-random");
+    let names: Vec<String> = (0..230).map(|n| format!("T{n:03}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    h.tracks(&names);
+    h.app.browser.open_matching();
+    h.frame();
+    h.app.browser.update_matches();
+    let first = h.app.browser.view_ids().to_vec();
+    assert_eq!(first.len(), 200, "200 tracks of 230");
+    h.app.browser.update_matches();
+    assert_eq!(h.app.browser.view_ids(), first, "kept while it stays open");
+
+    h.app.browser.toggle_matching();
+    h.app.browser.toggle_matching();
+    h.app.browser.update_matches();
+    let second = h.app.browser.view_ids().to_vec();
+    assert_eq!(second.len(), 200);
+    assert_ne!(second, first, "a new draw at each opening");
 }
 
 #[test]

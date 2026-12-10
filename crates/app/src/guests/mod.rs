@@ -1,6 +1,8 @@
-//! Guest drives: any drive mounted that is not one the collection or the
-//! music folders live on shows its music in the browser as a guest
-//! library. It is read where it is, played without joining the collection,
+//! Guest drives: any external drive or removable media mounted (a USB key,
+//! an external SSD or disk, an SD card; never a partition of the
+//! computer's own disk, a disk image or a network share, see
+//! `drive_watch::DriveKind`) that is not one the collection or the music
+//! folders live on shows its music in the browser as a guest library. It is read where it is, played without joining the collection,
 //! and nothing of it stays once it is unplugged (only the history notes
 //! what was played). The rules, without drawing or threads.
 
@@ -34,7 +36,7 @@ pub fn volume_name(root: &str) -> String {
 }
 
 /// The drives that open as guests: every drive mounted (`mounted`, the
-/// system's own already left out) but the drives the collection and the
+/// system's own and those not external already left out) but the drives the collection and the
 /// music folders live on (`own`) and those switched "Not a guest drive"
 /// (`not_guest`, by volume name).
 pub fn candidates(

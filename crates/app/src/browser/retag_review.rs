@@ -1,18 +1,21 @@
 //! The review, on the Tagging page: tracks with no sure match, surest first.
 //! The user picks the release the track is on (its tracklist shows where the
-//! track would be), takes Spotify's guess, or says it is none of them.
+//! track would be), takes the add-on's catalogue's guess, or says it is none of
+//! them.
 
+use crate::toolkit::Space;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use eframe::egui::{self, ScrollArea};
+use fades_library::retag::catalogue::TrackDetails;
 use fades_library::retag::client::DiscogsClient;
 use fades_library::retag::discogs::{Candidate, tracklist};
 use fades_library::retag::limiter::Limiter;
 use fades_library::retag::lookup::Catalog;
 use fades_library::retag::lookup::{Lookup, accept};
 use fades_library::retag::release::{Query, score_release};
-use fades_library::retag::spotify::TrackDetails;
 use fades_library::retag::store::{self, Answer, Stored};
 use serde_json::Value;
 
@@ -97,7 +100,7 @@ impl Review {
 }
 
 /// The tracks to review, surest first: the database's doubtful matches, and the
-/// tracks Spotify found but was not sure of (unless the database matched them).
+/// tracks the catalogue found but was not sure of (unless the database matched them).
 pub(crate) fn items(
     lookups: &HashMap<i64, Stored>,
     guesses: &HashMap<i64, TrackDetails>,
@@ -155,9 +158,9 @@ fn candidate_line(c: &Candidate) -> String {
     .join(" · ")
 }
 
-fn guess_line(g: &TrackDetails) -> String {
+fn guess_line(g: &TrackDetails, catalogue: &str) -> String {
     format!(
-        "Spotify: {} — {} ({}, {})",
+        "{catalogue}: {} — {} ({}, {})",
         g.artist, g.title, g.album, g.release_date
     )
 }
@@ -192,7 +195,7 @@ impl Browser {
     pub(super) fn load_review(&mut self) -> bool {
         let lookups = self.with_lib_value(|lib| lib.lookups()).unwrap_or_default();
         let rows = self
-            .with_lib_value(|lib| lib.spotify_rows())
+            .with_lib_value(|lib| lib.catalogue_rows())
             .unwrap_or_default();
         let guesses: HashMap<i64, TrackDetails> = rows
             .iter()
@@ -308,7 +311,7 @@ impl Browser {
                 let skip = item.in_review && !item.candidates.is_empty();
                 review.done_with_current();
                 let saved = self.with_lib(|lib| {
-                    lib.accept_spotify_guess(id)?;
+                    lib.accept_catalogue_guess(id)?;
                     if skip {
                         lib.skip_lookup(id)?;
                     }
@@ -342,7 +345,7 @@ impl Browser {
         review.done_with_current();
         let saved = self.with_lib(|lib| {
             if item.guess.is_some() {
-                lib.reject_spotify_guess(item.track_id)?;
+                lib.reject_catalogue_guess(item.track_id)?;
             }
             if !item.candidates.is_empty() {
                 lib.skip_lookup(item.track_id)?;
@@ -360,15 +363,16 @@ impl Browser {
         let Some(review) = &mut self.retag.review else {
             return;
         };
+        let catalogue = super::retag::catalogue_name(crate::addon::track_catalogue().as_deref());
         let busy = review.accepting.is_some();
         page::toolbar(
             ui,
             |ui| {
-                widgets::caption(
+                crate::toolkit::text::caption(
                     ui,
                     &format!("{} {}", review.items.len(), tr("tracks to review")),
                 );
-                ui.add_space(8.0);
+                ui.add_space(Space::L);
                 none = ui
                     .add_enabled(
                         !busy && review.item().is_some(),
@@ -376,20 +380,22 @@ impl Browser {
                     )
                     .clicked();
                 let text = match (busy, review.chosen) {
-                    (true, _) => "Fetching…",
-                    (false, Some(Choice::Guess)) => "Use Spotify's Track",
-                    _ => "Use This Release",
+                    (true, _) => tr("Fetching…").to_owned(),
+                    (false, Some(Choice::Guess)) => {
+                        format!("{} {catalogue}{}", tr("Use"), tr("'s Track"))
+                    }
+                    _ => tr("Use This Release").to_owned(),
                 };
                 use_it = ui
                     .add_enabled(
                         !busy && review.chosen.is_some(),
-                        toolkit::Button::new(text).role(toolkit::Role::Primary),
+                        toolkit::Button::new(&text).role(toolkit::Role::Primary),
                     )
                     .clicked();
             },
             |_| {},
         );
-        review_contents(ui, review);
+        review_contents(ui, review, &catalogue);
         if use_it {
             self.use_choice();
         }
@@ -399,15 +405,22 @@ impl Browser {
     }
 }
 
-fn review_contents(ui: &mut egui::Ui, review: &mut Review) {
+fn review_contents(ui: &mut egui::Ui, review: &mut Review, catalogue: &str) {
     let guesses = review.items.iter().any(|i| i.guess.is_some());
     let mut note = tr("These tracks have no sure match. Pick the release the track is on, or say it is none of them. The tracklist below shows where the track would be on the selected release.").to_owned();
     if guesses {
         note.push(' ');
-        note.push_str(tr("Where Spotify found a track but was not sure of it, its guess is listed too: use it only if it is the same recording."));
+        let _ = write!(
+            note,
+            "{} {catalogue} {}",
+            tr("Where"),
+            tr(
+                "found a track but was not sure of it, its guess is listed too: use it only if it is the same recording."
+            ),
+        );
     }
     popup::hint(ui, &note);
-    ui.add_space(4.0);
+    ui.add_space(Space::S);
     if review.items.is_empty() {
         ui.label(tr("All reviewed."));
         return;
@@ -441,15 +454,15 @@ fn review_contents(ui: &mut egui::Ui, review: &mut Review) {
                 .id_salt("review-candidates")
                 .max_height(height)
                 .show(ui, |ui| {
-                    candidates(ui, review);
-                    ui.add_space(8.0);
+                    candidates(ui, review, catalogue);
+                    ui.add_space(Space::L);
                     details(ui, review);
                 });
         });
     });
 }
 
-fn candidates(ui: &mut egui::Ui, review: &mut Review) {
+fn candidates(ui: &mut egui::Ui, review: &mut Review, catalogue: &str) {
     let Some(item) = review.item().cloned() else {
         return;
     };
@@ -464,7 +477,10 @@ fn candidates(ui: &mut egui::Ui, review: &mut Review) {
     }
     if let Some(guess) = &item.guess
         && ui
-            .selectable_label(review.chosen == Some(Choice::Guess), guess_line(guess))
+            .selectable_label(
+                review.chosen == Some(Choice::Guess),
+                guess_line(guess, catalogue),
+            )
             .clicked()
     {
         review.chosen = Some(Choice::Guess);
@@ -476,9 +492,10 @@ fn details(ui: &mut egui::Ui, review: &Review) {
         return;
     };
     ui.hyperlink_to(
-        tr("Open on Discogs"),
+        tr("Data provided by Discogs."),
         format!("https://www.discogs.com/release/{}", c.release_id),
-    );
+    )
+    .on_hover_text(tr("Opens this release on discogs.com"));
     match review.releases.get(&c.release_id) {
         None => {
             popup::hint(ui, "Fetching the tracklist…");

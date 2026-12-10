@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hovered_select_shows_its_text_in_the_inverted_colour() {
+    fn a_hovered_select_keeps_its_text_colour() {
         {
             let t = theme::DARK;
             let ctx = egui::Context::default();
@@ -184,7 +184,7 @@ mod tests {
             let (rect, _) = frame(&ctx, None);
             frame(&ctx, Some(rect.center()));
             let (_, shapes) = frame(&ctx, Some(rect.center()));
-            assert_eq!(text_colour(&shapes, "Ride"), Some(t.invert_fg));
+            assert_eq!(text_colour(&shapes, "Ride"), Some(t.text));
         }
     }
 }

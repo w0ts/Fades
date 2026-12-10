@@ -1,0 +1,581 @@
+//! Collections: named sets of music folders over the one library.
+//!
+//! A track belongs to a collection when its file lies inside one of the
+//! collection's folders. Tracks inside no folder of any collection belong
+//! to the first collection, so a single collection holds every track, and
+//! no track ever leaves every collection.
+//!
+//! Any number of collections are active at a time, none included; the
+//! lists show the tracks of all of them, and with none active no track.
+//! The list lives in `Settings::collections`; the
+//! browser keeps a copy.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::music_folders::is_under;
+
+mod lookup;
+
+pub use lookup::CollectionScopes;
+
+/// The name of the collection every earlier setup becomes.
+pub const FIRST: &str = "Collection";
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Collection {
+    pub name: String,
+    pub folders: Vec<PathBuf>,
+}
+
+/// The collections and those in use. Always at least one collection (or
+/// synced ones beside none of this device); any of them, all included, may
+/// be off. The active indices are sorted, each once, and point at
+/// collections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Saved")]
+pub struct Collections {
+    list: Vec<Collection>,
+    active: Vec<usize>,
+    /// Names of the collections other devices sent that are switched off
+    /// (a new one is on); read only, never sent back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    synced_off: Vec<String>,
+    /// No collection of this device is left, only synced ones (written so
+    /// that an empty list is told from a missing one).
+    bare: bool,
+}
+
+/// `Collections` as read, before it is made whole.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Saved {
+    list: Vec<Collection>,
+    /// `None` when the file has no such key (an earlier version): the
+    /// first collection is on. A saved empty list means none is on.
+    active: Option<Active>,
+    synced_off: Vec<String>,
+    bare: bool,
+}
+
+/// The active collections as saved: a list, or one index (the first
+/// version kept a single active collection).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Active {
+    Many(Vec<usize>),
+    One(usize),
+}
+
+impl From<Saved> for Collections {
+    fn from(saved: Saved) -> Self {
+        let active = saved.active.map(|active| match active {
+            Active::Many(all) => all,
+            Active::One(one) => vec![one],
+        });
+        let mut whole = Self::whole(saved.list, active.as_deref(), saved.bare);
+        whole.synced_off = saved.synced_off;
+        whole
+    }
+}
+
+impl Default for Collections {
+    fn default() -> Self {
+        Self::from_folders(Vec::new())
+    }
+}
+
+/// Why a name cannot be taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameError {
+    Empty,
+    Taken,
+}
+
+impl NameError {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Empty => "Please enter a name.",
+            Self::Taken => "A collection with this name exists already.",
+        }
+    }
+}
+
+/// What the browser asks of the collections, by index; the app applies
+/// it to the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CollectionAction {
+    /// Switches a collection on or off (all may be off: no tracks).
+    Toggle(usize),
+    /// A new, empty collection, switched on beside the others.
+    Create(String),
+    Rename(usize, String),
+    /// Deletes the grouping, never a track.
+    Delete(usize),
+    /// Switches a collection other devices sent on or off (by name).
+    ToggleSynced(String),
+    AddFolder(usize, PathBuf),
+    RemoveFolder(usize, PathBuf),
+    /// Moves a folder from the collections holding it to collection
+    /// `usize`; its tracks follow it.
+    MoveFolder(PathBuf, usize),
+}
+
+impl Collections {
+    /// One collection, "Collection", holding `folders`: what earlier
+    /// settings become.
+    pub fn from_folders(folders: Vec<PathBuf>) -> Self {
+        Self::assemble(
+            vec![Collection {
+                name: FIRST.to_owned(),
+                folders,
+            }],
+            vec![0],
+            Vec::new(),
+        )
+    }
+
+    /// The parts, with `bare` told from them.
+    fn assemble(list: Vec<Collection>, active: Vec<usize>, synced_off: Vec<String>) -> Self {
+        Self {
+            bare: list.is_empty(),
+            list,
+            active,
+            synced_off,
+        }
+    }
+
+    /// `list` made whole: at least one collection, names trimmed, never
+    /// empty and unique, the active indices inside the list. `active` is
+    /// `None` when the file did not say (the first collection is on); a
+    /// saved empty list stays empty, but one with no valid index is as
+    /// good as none said.
+    fn whole(list: Vec<Collection>, active: Option<&[usize]>, bare: bool) -> Self {
+        let mut kept: Vec<Collection> = Vec::with_capacity(list.len());
+        for (n, c) in list.into_iter().enumerate() {
+            let base = match c.name.trim() {
+                "" if n == 0 => FIRST.to_owned(),
+                "" => format!("{FIRST} {}", n + 1),
+                name => name.to_owned(),
+            };
+            let taken: Vec<&str> = kept.iter().map(|k| k.name.as_str()).collect();
+            let name = unique(&base, &taken);
+            kept.push(Collection { name, ..c });
+        }
+        if kept.is_empty() {
+            return if bare {
+                Self::assemble(Vec::new(), Vec::new(), Vec::new())
+            } else {
+                Self::default()
+            };
+        }
+        let active = match active {
+            Some(saved) => {
+                let valid = active_set(saved.iter().copied(), kept.len());
+                if valid.is_empty() && !saved.is_empty() {
+                    vec![0]
+                } else {
+                    valid
+                }
+            }
+            None => vec![0],
+        };
+        Self::assemble(kept, active, Vec::new())
+    }
+
+    pub fn list(&self) -> &[Collection] {
+        &self.list
+    }
+
+    /// The active collections' indices, sorted (tests).
+    #[cfg(test)]
+    pub fn active(&self) -> &[usize] {
+        &self.active
+    }
+
+    pub fn is_active(&self, index: usize) -> bool {
+        self.active.contains(&index)
+    }
+
+    /// The active collections' names.
+    pub fn active_names(&self) -> Vec<&str> {
+        self.active
+            .iter()
+            .map(|&i| self.list[i].name.as_str())
+            .collect()
+    }
+
+    /// The active collections' folders, each once: the folders scanned.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        folders_of(self.active.iter().map(|&i| &self.list[i]))
+    }
+
+    /// Every collection's folders, each once.
+    pub fn all_folders(&self) -> Vec<PathBuf> {
+        folders_of(self.list.iter())
+    }
+
+    /// The collection a folder added without naming one joins (a folder
+    /// dropped on the window), and the one the FOLDERS picker starts on:
+    /// the first active one, or the first collection when none is on (it
+    /// stays off).
+    pub fn target(&self) -> usize {
+        self.active.first().copied().unwrap_or(0)
+    }
+
+    /// The collections after the active ones' folders became `folders`
+    /// (as the FOLDERS section edits them): a folder gone
+    /// leaves every active collection, a new one joins `target`.
+    #[must_use]
+    pub fn with_active_folders(&self, folders: &[PathBuf]) -> Self {
+        let before = self.folders();
+        let mut next = self.clone();
+        if next.list.is_empty() {
+            // Folders back after the last collection was deleted: the
+            // first collection is made again.
+            next = Self::assemble(
+                vec![Collection {
+                    name: FIRST.to_owned(),
+                    folders: Vec::new(),
+                }],
+                vec![0],
+                self.synced_off.clone(),
+            );
+        }
+        for &i in &self.active {
+            next.list[i].folders.retain(|f| folders.contains(f));
+        }
+        let target = next.target();
+        for folder in folders.iter().filter(|f| !before.contains(f)) {
+            if !next.list[target].folders.contains(folder) {
+                next.list[target].folders.push(folder.clone());
+            }
+        }
+        next
+    }
+
+    /// `folder` added to collection `index` (once).
+    pub fn with_folder(&self, index: usize, folder: PathBuf) -> Option<Self> {
+        let mut next = self.clone();
+        let folders = &mut next.list.get_mut(index)?.folders;
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+        Some(next)
+    }
+
+    /// `folder` taken off collection `index`.
+    pub fn without_folder(&self, index: usize, folder: &std::path::Path) -> Option<Self> {
+        let mut next = self.clone();
+        next.list.get_mut(index)?.folders.retain(|f| f != folder);
+        Some(next)
+    }
+
+    /// The collections holding `folder`.
+    pub fn holding(&self, folder: &std::path::Path) -> Vec<usize> {
+        (0..self.list.len())
+            .filter(|&i| self.list[i].folders.iter().any(|f| f == folder))
+            .collect()
+    }
+
+    /// `folder` moved to collection `to`: it leaves every other
+    /// collection and is in `to` once. Its tracks follow, as a track
+    /// belongs to the collection of its folder. `None` when there is no
+    /// collection `to` or no collection holds `folder` (a folder is never
+    /// left in no collection).
+    pub fn moved_folder(&self, folder: &std::path::Path, to: usize) -> Option<Self> {
+        if to >= self.list.len() || self.holding(folder).is_empty() {
+            return None;
+        }
+        let mut next = self.clone();
+        for (i, c) in next.list.iter_mut().enumerate() {
+            if i != to {
+                c.folders.retain(|f| f != folder);
+            }
+        }
+        next.with_folder(to, folder.to_path_buf())
+    }
+
+    /// Collection `index` switched on or off (the last one on too: then
+    /// no track shows); `None` when there is no such collection.
+    pub fn toggled(&self, index: usize) -> Option<Self> {
+        if index >= self.list.len() {
+            return None;
+        }
+        let active = if self.is_active(index) {
+            self.active
+                .iter()
+                .copied()
+                .filter(|&i| i != index)
+                .collect()
+        } else {
+            active_set(self.active.iter().copied().chain([index]), self.list.len())
+        };
+        Some(Self::assemble(
+            self.list.clone(),
+            active,
+            self.synced_off.clone(),
+        ))
+    }
+
+    /// Whether the collection other devices sent called `name` is on.
+    pub fn synced_on(&self, name: &str) -> bool {
+        !self.synced_off.iter().any(|n| n == name)
+    }
+
+    /// The names of `synced` that are on.
+    pub fn synced_active<'a>(&self, synced: &'a [String]) -> Vec<&'a str> {
+        synced
+            .iter()
+            .map(String::as_str)
+            .filter(|n| self.synced_on(n))
+            .collect()
+    }
+
+    /// The synced collection `name` switched on or off; `None` when no
+    /// device sent it.
+    pub fn synced_toggled(&self, name: &str, synced: &[String]) -> Option<Self> {
+        if !synced.iter().any(|n| n == name) {
+            return None;
+        }
+        let mut off = self.synced_off.clone();
+        if self.synced_on(name) {
+            off.push(name.to_owned());
+        } else {
+            off.retain(|n| n != name);
+        }
+        Some(Self::assemble(self.list.clone(), self.active.clone(), off))
+    }
+
+    /// Whether `name` can name a collection; `except` is the collection
+    /// being renamed.
+    pub fn check_name(&self, name: &str, except: Option<usize>) -> Result<String, NameError> {
+        let names: Vec<String> = self.list.iter().map(|c| c.name.clone()).collect();
+        check_name(&names, name, except)
+    }
+
+    /// A new, empty collection named `name`, switched on beside the
+    /// collections on already.
+    pub fn created(&self, name: &str) -> Result<Self, NameError> {
+        let name = self.check_name(name, None)?;
+        let mut list = self.list.clone();
+        list.push(Collection {
+            name,
+            folders: Vec::new(),
+        });
+        let active = active_set(
+            self.active.iter().copied().chain([list.len() - 1]),
+            list.len(),
+        );
+        Ok(Self::assemble(list, active, self.synced_off.clone()))
+    }
+
+    /// Collection `index` renamed.
+    pub fn renamed(&self, index: usize, name: &str) -> Result<Self, NameError> {
+        let name = self.check_name(name, Some(index))?;
+        let mut next = self.clone();
+        if let Some(c) = next.list.get_mut(index) {
+            c.name = name;
+        }
+        Ok(next)
+    }
+
+    /// Whether a collection can be deleted: while another one stays, of
+    /// this device or one other devices sent (`synced`: their names).
+    pub fn can_delete(&self, synced: &[String]) -> bool {
+        self.list.len() + synced.len() > 1
+    }
+
+    /// The collections without `index`; when it was the only one on, the
+    /// first left is on (a deletion never leaves the lists empty by itself;
+    /// when none was on, none is). `None` when nothing else would stay. The last
+    /// collection of this device goes only beside synced ones, which are
+    /// then all on.
+    pub fn deleted(&self, index: usize, synced: &[String]) -> Option<Self> {
+        if !self.can_delete(synced) || index >= self.list.len() {
+            return None;
+        }
+        let mut list = self.list.clone();
+        list.remove(index);
+        let shifted = self
+            .active
+            .iter()
+            .filter(|&&i| i != index)
+            .map(|&i| if i > index { i - 1 } else { i });
+        let off = if list.is_empty() && self.synced_active(synced).is_empty() {
+            Vec::new()
+        } else {
+            self.synced_off.clone()
+        };
+        let mut active = active_set(shifted, list.len());
+        if active.is_empty() && !self.active.is_empty() && !list.is_empty() {
+            active.push(0);
+        }
+        Some(Self::assemble(list, active, off))
+    }
+
+    /// The membership of the collections `set` together: their folders,
+    /// and what the others claim.
+    pub fn scope_for(&self, set: &[usize]) -> (Vec<PathBuf>, Scope) {
+        let (inside, outside): (Vec<_>, Vec<_>) = self
+            .list
+            .iter()
+            .enumerate()
+            .partition(|(i, _)| set.contains(i));
+        let folders = folders_of(inside.into_iter().map(|(_, c)| c));
+        let scope = Scope {
+            home: set.contains(&0),
+            others: folders_of(outside.into_iter().map(|(_, c)| c)),
+        };
+        (folders, scope)
+    }
+
+    /// The membership of the active collections together.
+    pub fn scope(&self) -> (Vec<PathBuf>, Scope) {
+        self.scope_for(&self.active)
+    }
+
+    /// The ids of `tracks` (id, path) that collection `index` holds and
+    /// no other does: what clearing it removes, never taking a track away
+    /// from another collection.
+    pub fn only_in<'a>(
+        &self,
+        index: usize,
+        tracks: impl Iterator<Item = (i64, &'a str)>,
+    ) -> Vec<i64> {
+        let (folders, scope) = self.scope_for(&[index]);
+        let others: Vec<(Vec<PathBuf>, Scope)> = (0..self.list.len())
+            .filter(|&j| j != index)
+            .map(|j| self.scope_for(&[j]))
+            .collect();
+        tracks
+            .filter(|(_, path)| scope.holds(path, &folders))
+            .filter(|(_, path)| !others.iter().any(|(f, s)| s.holds(path, f)))
+            .map(|(id, _)| id)
+            .collect()
+    }
+}
+
+/// `indices` below `len`, sorted, each once.
+fn active_set(indices: impl Iterator<Item = usize>, len: usize) -> Vec<usize> {
+    let mut set: Vec<usize> = indices.filter(|&i| i < len).collect();
+    set.sort_unstable();
+    set.dedup();
+    set
+}
+
+/// The folders of `collections`, each once, in order.
+fn folders_of<'a>(collections: impl Iterator<Item = &'a Collection>) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = Vec::new();
+    for folder in collections.flat_map(|c| &c.folders) {
+        if !all.contains(folder) {
+            all.push(folder.clone());
+        }
+    }
+    all
+}
+
+/// `name` trimmed, when it can name a collection beside `names`;
+/// `except` is the collection being renamed.
+pub fn check_name(
+    names: &[String],
+    name: &str,
+    except: Option<usize>,
+) -> Result<String, NameError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(NameError::Empty);
+    }
+    let taken = names
+        .iter()
+        .enumerate()
+        .any(|(i, n)| Some(i) != except && n.to_lowercase() == name.to_lowercase());
+    if taken {
+        return Err(NameError::Taken);
+    }
+    Ok(name.to_owned())
+}
+
+/// `base`, or `base 2`, `base 3`… when `taken` has it (ignoring case).
+fn unique(base: &str, taken: &[&str]) -> String {
+    let free = |name: &str| {
+        !taken
+            .iter()
+            .any(|t| t.to_lowercase() == name.to_lowercase())
+    };
+    if free(base) {
+        return base.to_owned();
+    }
+    // One of the first `taken.len() + 1` numbers is always free.
+    (2..=taken.len() + 2)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| free(name))
+        .unwrap_or_else(|| base.to_owned())
+}
+
+/// What the collections outside a set claim, for the set's membership.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scope {
+    /// The set holds the first collection: it also holds the tracks in no
+    /// collection's folder.
+    pub home: bool,
+    /// The other collections' folders.
+    pub others: Vec<PathBuf>,
+}
+
+impl Default for Scope {
+    fn default() -> Self {
+        Self {
+            home: true,
+            others: Vec::new(),
+        }
+    }
+}
+
+impl Scope {
+    /// Whether the track at `path` belongs to the set whose folders are
+    /// `folders`.
+    pub fn holds(&self, path: &str, folders: &[PathBuf]) -> bool {
+        self.holds_unclaimed(path, folders, false)
+    }
+
+    /// As `holds`; `claimed`: a collection other devices sent holds the
+    /// track, so the first collection does not take it in as a loose one.
+    pub fn holds_unclaimed(&self, path: &str, folders: &[PathBuf], claimed: bool) -> bool {
+        folders.iter().any(|f| is_under(path, f))
+            || (self.home && !claimed && !self.others.iter().any(|f| is_under(path, f)))
+    }
+
+    /// The ids of `tracks` (id, path) the set holds; `None` when it holds
+    /// every track whatever its path (the first collection on, and the
+    /// collections off have no folder).
+    pub fn members<'a>(
+        &self,
+        tracks: impl Iterator<Item = (i64, &'a str)>,
+        folders: &[PathBuf],
+    ) -> Option<HashSet<i64>> {
+        if self.home && self.others.is_empty() {
+            return None;
+        }
+        Some(
+            tracks
+                .filter(|(_, path)| self.holds(path, folders))
+                .map(|(id, _)| id)
+                .collect(),
+        )
+    }
+}
+
+/// `ids` without the tracks outside `members` (`None` keeps all).
+pub fn keep_members(ids: Vec<i64>, members: Option<&HashSet<i64>>) -> Vec<i64> {
+    match members {
+        None => ids,
+        Some(m) => ids.into_iter().filter(|id| m.contains(id)).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

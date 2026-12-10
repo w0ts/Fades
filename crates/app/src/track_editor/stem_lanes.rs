@@ -3,6 +3,7 @@
 //! across it, and the same pointer as the big waveform; without stems, the
 //! offer to separate them, or how far that is.
 
+use crate::toolkit::{Type, Width};
 use eframe::egui::{self, Align, Layout, Rect, Ui, pos2, vec2};
 use fades_engine::STEMS;
 
@@ -166,7 +167,7 @@ impl TrackEditor {
                 pos2(rect.left() + 4.0, rect.top() + 2.0),
                 egui::Align2::LEFT_TOP,
                 lanes.names[stem].to_uppercase(),
-                toolkit::sans(9.5),
+                toolkit::sans(Type::MICRO),
                 colour,
             );
             drawn.push(rect);
@@ -181,7 +182,7 @@ fn note(ui: &mut Ui, rect: Rect, text: &str) {
         rect.left_center() + vec2(4.0, 0.0),
         egui::Align2::LEFT_CENTER,
         text,
-        toolkit::sans(11.0),
+        toolkit::sans(Type::CAPTION),
         dim,
     );
 }
@@ -191,7 +192,7 @@ fn progress(ui: &mut Ui, rect: Rect, done: f32) {
     in_row(ui, rect, |ui| {
         ui.add(
             egui::ProgressBar::new(done)
-                .desired_width(160.0)
+                .desired_width(Width::FIELD)
                 .text(format!(
                     "{} {:.0}%",
                     tr("Separating the stems"),

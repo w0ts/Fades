@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use eframe::egui;
+use fades_library::retag::catalogue::TrackCatalogue;
 use fades_library::retag::client::{DiscogsClient, Transport};
 use fades_library::retag::credits::known_artists;
 use fades_library::retag::limiter::{Clock, SystemClock};
@@ -27,7 +28,7 @@ use crate::toolkit::popup::{self, Answer as PopupAnswer, Popup};
 /// What a single track's lookup found, for its own little window.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Report {
-    pub title: &'static str,
+    pub title: String,
     pub body: String,
     /// Not sure which release: offer the review.
     pub review: bool,
@@ -120,9 +121,7 @@ fn menu_choice() -> egui::Id {
 /// What a Tagging entry of the track list does, in full.
 pub(super) fn hint(menu: Menu) -> &'static str {
     match menu {
-        Menu::LookUp => {
-            "Look Up on Discogs: ask Discogs (and Spotify, when its key is set) about these tracks again"
-        }
+        Menu::LookUp => "Look Up on Discogs: ask Discogs about these tracks again",
         Menu::Fill => {
             "Fill the empty fields of these tracks from what the lookups found. Shows what will change first"
         }
@@ -136,15 +135,22 @@ pub(super) fn choose(ctx: &egui::Context, menu: Menu) {
     ctx.data_mut(|d| d.insert_temp(menu_choice(), menu));
 }
 
-/// The summary of the stored answers.
-pub(super) fn summary(counts: &HashMap<Answer, usize>, review: usize) -> String {
+/// The add-on's catalogue as the Tagging page names it: its name, or a plain
+/// word for answers it gave when it is no longer there.
+pub(super) fn catalogue_name(catalogue: Option<&dyn TrackCatalogue>) -> String {
+    catalogue.map_or_else(|| tr("another catalogue").to_owned(), TrackCatalogue::name)
+}
+
+/// The summary of the stored answers; `catalogue` names the add-on's catalogue.
+pub(super) fn summary(counts: &HashMap<Answer, usize>, review: usize, catalogue: &str) -> String {
+    let found_in = format!("{} {catalogue}", tr("found on"));
     let parts: Vec<String> = [
-        (Answer::Matched, "matched"),
-        (Answer::Review, "to review"),
-        (Answer::Spotify, "found on Spotify"),
-        (Answer::NotFound, "not on Discogs"),
-        (Answer::Skipped, "skipped"),
-        (Answer::Error, "failed (retried next time)"),
+        (Answer::Matched, tr("matched")),
+        (Answer::Review, tr("to review")),
+        (Answer::Catalogue, found_in.as_str()),
+        (Answer::NotFound, tr("not on Discogs")),
+        (Answer::Skipped, tr("skipped")),
+        (Answer::Error, tr("failed (retried next time)")),
     ]
     .into_iter()
     .filter_map(|(answer, label)| {
@@ -153,7 +159,7 @@ pub(super) fn summary(counts: &HashMap<Answer, usize>, review: usize) -> String 
         } else {
             counts.get(&answer).copied().unwrap_or(0)
         };
-        (n > 0).then(|| format!("{n} {}", tr(label)))
+        (n > 0).then(|| format!("{n} {label}"))
     })
     .collect();
     if parts.is_empty() {
@@ -190,17 +196,24 @@ pub(super) fn waiting(running: &[i64], queued: &[(i64, Query)]) -> Vec<i64> {
 }
 
 /// What one track's answer says, for its report.
-pub(super) fn report(name: &str, stored: &Stored) -> Report {
-    let say = |title, body: String, review| Report {
-        title,
+pub(super) fn report(name: &str, stored: &Stored, catalogue: &str) -> Report {
+    let say = |title: &str, body: String, review| Report {
+        title: title.to_owned(),
         body: format!("{name}\n\n{body}"),
         review,
     };
     match (stored.answer, &stored.found) {
         (Answer::Matched, Some(found)) => {
             let r = &found.record;
-            let styles = if r.styles.is_empty() { &r.genres } else { &r.styles };
-            let year = r.original_year.or(r.year).map_or_else(String::new, |y| y.to_string());
+            let styles = if r.styles.is_empty() {
+                &r.genres
+            } else {
+                &r.styles
+            };
+            let year = r
+                .original_year
+                .or(r.year)
+                .map_or_else(String::new, |y| y.to_string());
             say(
                 "Found on Discogs",
                 format!(
@@ -219,9 +232,15 @@ pub(super) fn report(name: &str, stored: &Stored) -> Report {
             tr("Discogs has releases for it, but none is a sure match. Pick one now?").to_owned(),
             true,
         ),
-        (Answer::Spotify, _) => say(
-            "Found on Spotify",
-            tr("Discogs was not sure of a release, but Spotify knows the track: its label and release date fill the tags from Tagging ▸ Fill Tags.").to_owned(),
+        (Answer::Catalogue, _) => say(
+            &format!("{} {catalogue}", tr("Found on")),
+            format!(
+                "{} {catalogue} {}",
+                tr("Discogs was not sure of a release, but"),
+                tr(
+                    "knows the track: its label and release date fill the tags from Tagging ▸ Fill Tags."
+                ),
+            ),
             false,
         ),
         (Answer::NotFound, _) => say(
@@ -260,6 +279,16 @@ impl Browser {
         }
     }
 
+    /// The add-on's catalogue, when there is one (asked each time: an add-on may hide).
+    pub(super) fn catalogue() -> Option<std::sync::Arc<dyn TrackCatalogue>> {
+        crate::addon::track_catalogue()
+    }
+
+    /// The add-on's catalogue's name, as the page shows it.
+    pub(super) fn catalogue_name() -> String {
+        catalogue_name(Self::catalogue().as_deref())
+    }
+
     /// The tracks waiting for a lookup, as the page lists them.
     pub(crate) fn retag_waiting(&self) -> Vec<i64> {
         waiting(&self.retag.running, &self.retag.queued)
@@ -284,7 +313,9 @@ impl Browser {
             .filter_map(|&id| Some((id, store::query_of(&*self.row_or_library(id)?)?)))
             .collect();
         if todo.is_empty() {
-            crate::toast::info(tr("Discogs needs the tracks' artist and title."));
+            crate::toast::info(tr(
+                "Discogs needs the tracks' artist and title, from the tags or an \"Artist - Title\" file name.",
+            ));
             return;
         }
         if self.retag.job.is_some() {
@@ -304,10 +335,10 @@ impl Browser {
     /// again").
     pub(super) fn look_up_pending(&mut self) {
         let again = self.retag.again;
-        let spotify = self.retag.secrets.spotify_key().is_some();
+        let ready = Self::catalogue().is_some_and(|c| c.ready());
         let lookups = self.with_lib_value(|lib| lib.lookups()).unwrap_or_default();
-        let rows = spotify.then(|| {
-            self.with_lib_value(|lib| lib.spotify_rows())
+        let rows = ready.then(|| {
+            self.with_lib_value(|lib| lib.catalogue_rows())
                 .unwrap_or_default()
         });
         let todo = store::pending(&self.rows, &lookups, rows.as_ref(), again);
@@ -325,16 +356,17 @@ impl Browser {
     }
 
     fn start_lookup(&mut self, todo: Vec<(i64, Query)>, again: bool) {
+        self.say_why_the_catalogue_waits();
         let token = self.retag.secrets.get(DISCOGS_TOKEN);
         let setup = Setup {
             exact: self.retag.settings.exact_dates,
             region: self.retag.settings.region(),
-            spotify_key: self.retag.secrets.spotify_key(),
-            spotify_again: again,
+            catalogue: Self::catalogue().filter(|c| c.ready()),
+            catalogue_again: again,
             user_agent: user_agent(),
             known: known_artists(self.rows.iter().map(|r| r.artist.as_str())),
-            spotify_rows: self
-                .with_lib_value(|lib| lib.spotify_rows())
+            catalogue_rows: self
+                .with_lib_value(|lib| lib.catalogue_rows())
                 .unwrap_or_default(),
             transport: Arc::clone(&self.retag.transport),
             clock: Arc::clone(&self.retag.clock),
@@ -355,6 +387,18 @@ impl Browser {
         self.activity.push(Level::Info, self.retag.status.clone());
         self.retag.running = todo.iter().map(|(id, _)| *id).collect();
         self.retag.job = Some(Job::start(todo, setup, self.ctx.clone()));
+    }
+
+    /// The add-on's catalogue is there but not ready: says what it needs, as the lookup
+    /// starts without it.
+    fn say_why_the_catalogue_waits(&mut self) {
+        let note = Self::catalogue()
+            .filter(|c| !c.ready())
+            .and_then(|c| c.not_ready_note());
+        if let Some(note) = note {
+            self.activity.push(Level::Info, note.clone());
+            crate::toast::info(note);
+        }
     }
 
     /// Stops the running lookup after its current track; the queue goes too.
@@ -389,7 +433,8 @@ impl Browser {
             if let Some(id) = single
                 && let Ok(Some(stored)) = self.with_lib_value(|lib| lib.lookup_of(id))
             {
-                self.retag.report = Some(report(&self.track_label(id), &stored));
+                let name = Self::catalogue_name();
+                self.retag.report = Some(report(&self.track_label(id), &stored, &name));
             }
             let next = std::mem::take(&mut self.retag.queued);
             if !next.is_empty() {
@@ -405,13 +450,13 @@ impl Browser {
                 self.retag.running.retain(|&id| id != stored.track_id);
                 self.with_lib(|lib| lib.save_lookup(&stored))
             }
-            Event::Spotify { track_id, details } => self.with_lib(|lib| match details {
-                Some(d) => lib.save_spotify_search(track_id, &d),
-                None => lib.note_spotify_tried(track_id, Tried::NoMatch),
+            Event::Catalogue { track_id, details } => self.with_lib(|lib| match details {
+                Some(d) => lib.save_catalogue_search(track_id, &d),
+                None => lib.note_catalogue_tried(track_id, Tried::NoMatch),
             }),
             Event::Settled(id) => self.with_lib(|lib| match lib.lookup_of(id)? {
                 Some(s) if s.answer == Answer::Review => {
-                    lib.save_lookup(&s.with_answer(Answer::Spotify))
+                    lib.save_lookup(&s.with_answer(Answer::Catalogue))
                 }
                 _ => Ok(()),
             }),
@@ -435,11 +480,13 @@ impl Browser {
     }
 
     fn finished(&mut self, outcome: &Outcome) {
-        self.retag.status = if outcome.spotify_left > 0 {
+        let name = Self::catalogue_name();
+        self.retag.status = if outcome.catalogue_left > 0 {
             format!(
-                "{} {} {}",
-                tr("Done. Spotify was asked about its share for this run;"),
-                outcome.spotify_left,
+                "{} {name} {} {} {}",
+                tr("Done."),
+                tr("was asked about its share for this run;"),
+                outcome.catalogue_left,
                 tr(
                     "more track(s) wait. Press Look up again later (tomorrow is safest) to ask about them."
                 ),
@@ -450,6 +497,7 @@ impl Browser {
         let line = summary(
             &outcome.answers,
             outcome.answers.get(&Answer::Review).copied().unwrap_or(0),
+            &name,
         );
         self.activity
             .push(Level::Info, format!("{} {line}", tr("Discogs lookup:")));
@@ -463,16 +511,16 @@ impl Browser {
         }
         let lookups = self.with_lib_value(|lib| lib.lookups()).unwrap_or_default();
         let rows = self
-            .with_lib_value(|lib| lib.spotify_rows())
+            .with_lib_value(|lib| lib.catalogue_rows())
             .unwrap_or_default();
         let review = store::review_ids(&lookups, &rows).len();
         let counted = Counts {
-            line: summary(&store::counts(&lookups), review),
+            line: summary(&store::counts(&lookups), review, &Self::catalogue_name()),
             review,
             unanswered: store::pending(
                 &self.rows,
                 &lookups,
-                None::<&HashMap<i64, store::SpotifyRow>>,
+                None::<&HashMap<i64, store::CatalogueRow>>,
                 false,
             )
             .len(),
@@ -498,7 +546,7 @@ impl Browser {
         let Some(report) = self.retag.report.clone() else {
             return;
         };
-        let popup = Popup::new("retag-report", report.title);
+        let popup = Popup::new("retag-report", &report.title);
         let popup = if report.review {
             popup.cancel("Cancel").primary("Review")
         } else {
@@ -534,8 +582,8 @@ impl Browser {
         self.retag.job.is_some()
     }
 
-    pub(crate) fn retag_report(&self) -> Option<&'static str> {
-        self.retag.report.as_ref().map(|r| r.title)
+    pub(crate) fn retag_report(&self) -> Option<&str> {
+        self.retag.report.as_ref().map(|r| r.title.as_str())
     }
 
     pub(crate) fn tagging_page_shown(&self) -> bool {
@@ -575,10 +623,15 @@ mod tests {
     fn the_summary_names_only_what_there_is() {
         let counts: HashMap<Answer, usize> = [(Answer::Matched, 3), (Answer::Error, 1)].into();
         assert_eq!(
-            summary(&counts, 2),
+            summary(&counts, 2, "Elsewhere"),
             "3 matched · 2 to review · 1 failed (retried next time)"
         );
-        assert_eq!(summary(&HashMap::new(), 0), "No track looked up yet.");
+        assert_eq!(
+            summary(&HashMap::new(), 0, "Elsewhere"),
+            "No track looked up yet."
+        );
+        let found: HashMap<Answer, usize> = [(Answer::Catalogue, 2)].into();
+        assert_eq!(summary(&found, 0, "Elsewhere"), "2 found on Elsewhere");
     }
 
     #[test]
@@ -608,9 +661,19 @@ mod tests {
             error: String::new(),
             looked_up_at: 0.0,
         };
-        let r = report("A - B", &stored);
+        let r = report("A - B", &stored, "Elsewhere");
         assert!(r.review && r.body.starts_with("A - B"));
-        let failed = report("A - B", &stored.clone().with_answer(Answer::Error));
+        let found = report(
+            "A - B",
+            &stored.clone().with_answer(Answer::Catalogue),
+            "Elsewhere",
+        );
+        assert_eq!(found.title, "Found on Elsewhere");
+        let failed = report(
+            "A - B",
+            &stored.clone().with_answer(Answer::Error),
+            "Elsewhere",
+        );
         assert_eq!(failed.title, "Discogs lookup failed");
     }
 }

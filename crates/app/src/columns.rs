@@ -1,3 +1,4 @@
+use crate::toolkit::Type;
 use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -88,10 +89,12 @@ pub enum BrowserColumn {
     BpmMatch,
     /// The key against the matched track's.
     KeyMatch,
+    /// The comment of the playlist entry, only in a regular playlist.
+    PlaylistComment,
 }
 
 impl BrowserColumn {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::Number,
         Self::Score,
         Self::BpmMatch,
@@ -112,6 +115,7 @@ impl BrowserColumn {
         Self::Label,
         Self::Comment,
         Self::Comment2,
+        Self::PlaylistComment,
         Self::Bpm,
         Self::Key,
         Self::Time,
@@ -182,6 +186,7 @@ impl BrowserColumn {
             Self::Score => "Score",
             Self::BpmMatch => "BPM Match",
             Self::KeyMatch => "Key Match",
+            Self::PlaylistComment => "Playlist comment",
         }
     }
 
@@ -208,16 +213,18 @@ impl BrowserColumn {
             Self::Title => Column::initial(260.0).clip(true),
             Self::Artist | Self::FileName => Column::initial(180.0).clip(true),
             Self::Album | Self::Label | Self::Genre => Column::initial(150.0).clip(true),
-            Self::Comment | Self::Comment2 | Self::Location | Self::Stems => {
-                Column::initial(200.0).clip(true)
-            }
+            Self::Comment
+            | Self::Comment2
+            | Self::PlaylistComment
+            | Self::Location
+            | Self::Stems => Column::initial(200.0).clip(true),
         }
     }
 
     pub fn sortable(self) -> bool {
         !matches!(
             self,
-            Self::Number | Self::Preview | Self::Cover | Self::Stems
+            Self::Number | Self::Preview | Self::Cover | Self::Stems | Self::PlaylistComment
         )
     }
 
@@ -266,7 +273,8 @@ impl BrowserColumn {
             | Self::Stems
             | Self::Score
             | Self::BpmMatch
-            | Self::KeyMatch => Ordering::Equal,
+            | Self::KeyMatch
+            | Self::PlaylistComment => Ordering::Equal,
             Self::Color => a.color.cmp(&b.color),
             Self::Title => text(&a.title, &b.title),
             Self::Artist => text(&a.artist, &b.artist),
@@ -328,7 +336,7 @@ impl BrowserColumn {
             Self::Analyzed => check(track.analyzed),
             Self::Locked => check(track.locked),
             Self::FileName => file_name(&track.path).to_owned(),
-            Self::Location => folder(&track.path).to_owned(),
+            Self::Location => short_folder(&track.path),
             Self::Remixer => track.remixer.clone(),
             Self::Producer => track.producer.clone(),
             Self::Mix => track.mix.clone(),
@@ -350,7 +358,8 @@ impl BrowserColumn {
             | Self::Stems
             | Self::Score
             | Self::BpmMatch
-            | Self::KeyMatch => String::new(),
+            | Self::KeyMatch
+            | Self::PlaylistComment => String::new(),
             Self::Color => fades_library::smart::COLOR_NAMES[usize::from(track.color.min(7))]
                 .replace("None", ""),
         }
@@ -399,24 +408,26 @@ impl BrowserColumn {
         let text = self.text(n, track, keys);
         let rich = match self {
             Self::Number if played => RichText::new(format!("✓ {text}"))
-                .color(t.accent)
-                .size(11.0),
-            Self::Number => RichText::new(text).color(t.text_dim).size(11.0),
-            Self::Title => RichText::new(text).color(t.text),
-            Self::Artist | Self::Location => RichText::new(text).color(t.text_dim),
+                .color(crate::toolkit::ink::Ink::Accent.color())
+                .size(Type::CAPTION),
+            Self::Number => RichText::new(text).color(t.text_dim).size(Type::CAPTION),
+            Self::Title | Self::Artist => RichText::new(text).color(t.text),
+            Self::Location => RichText::new(text).color(t.text_dim),
             Self::Key => RichText::new(text)
                 .monospace()
-                .size(12.0)
+                .size(Type::CAPTION)
                 .color(keys.colour(track).unwrap_or(t.text_dim)),
-            Self::Analyzed | Self::Locked => RichText::new(text).color(t.accent),
+            Self::Analyzed | Self::Locked => {
+                RichText::new(text).color(crate::toolkit::ink::Ink::Accent.color())
+            }
             Self::Bpm
             | Self::Plays
             | Self::Loudness
             | Self::Bitrate
             | Self::TrackNo
-            | Self::FileSize => RichText::new(text).monospace().size(12.0),
+            | Self::FileSize => RichText::new(text).monospace().size(Type::CAPTION),
             Self::ImportDate | Self::ReleaseDate | Self::LastPlayed | Self::Modified => {
-                RichText::new(text).size(12.0)
+                RichText::new(text).size(Type::CAPTION)
             }
             _ => RichText::new(text),
         };
@@ -540,11 +551,21 @@ pub fn preview_fraction(rect: egui::Rect, pos: egui::Pos2) -> Option<f32> {
         .then(|| ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0))
 }
 
+/// What a regular playlist adds to a printed list: its note, shown under the
+/// title, and the comment of each printed row.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlaylistExtras<'a> {
+    pub note: &'a str,
+    /// One per row, in the order printed (empty: no comments).
+    pub comments: &'a [String],
+}
+
 pub fn html_list(
     title: &str,
     columns: &[BrowserColumn],
     rows: &[&TrackRow],
     keys: KeyView,
+    extras: PlaylistExtras<'_>,
 ) -> String {
     fn escape(s: &str) -> String {
         s.replace('&', "&amp;")
@@ -556,9 +577,17 @@ pub fn html_list(
         "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>{t}</title>\n\
          <style>body{{font-family:sans-serif}}table{{border-collapse:collapse}}\
          td,th{{padding:2px 8px;border-bottom:1px solid #ccc;text-align:left}}</style>\n\
-         </head><body><h1>{t}</h1>\n<table>\n<tr>",
+         </head><body><h1>{t}</h1>\n",
         t = escape(title)
     );
+    if !extras.note.is_empty() {
+        let _ = writeln!(
+            html,
+            "<p style=\"white-space:pre-wrap\">{}</p>",
+            escape(extras.note)
+        );
+    }
+    html.push_str("<table>\n<tr>");
     for c in columns {
         let _ = write!(html, "<th>{}</th>", escape(c.name()));
     }
@@ -566,7 +595,12 @@ pub fn html_list(
     for (n, track) in rows.iter().enumerate() {
         html.push_str("<tr>");
         for c in columns {
-            let _ = write!(html, "<td>{}</td>", escape(&c.text(n, track, keys)));
+            let text = if *c == BrowserColumn::PlaylistComment {
+                extras.comments.get(n).cloned().unwrap_or_default()
+            } else {
+                c.text(n, track, keys)
+            };
+            let _ = write!(html, "<td>{}</td>", escape(&text));
         }
         html.push_str("</tr>\n");
     }
@@ -717,6 +751,19 @@ fn file_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// The last two folders of a file's place ("Tracks/2024-11 - Electronic
+/// week"), not the whole path.
+fn short_folder(path: &str) -> String {
+    let parts: Vec<_> = Path::new(folder(path))
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    parts[parts.len().saturating_sub(2)..].join("/")
+}
+
 fn folder(path: &str) -> &str {
     Path::new(path)
         .parent()
@@ -736,6 +783,18 @@ fn date_key(date: &str) -> (u32, u32, u32) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_location_is_the_last_two_folders() {
+        assert_eq!(
+            super::short_folder(
+                "/Users/someone/Music/Tracks/2024-11 - Electronic week (sam)/a.mp3"
+            ),
+            "Tracks/2024-11 - Electronic week (sam)"
+        );
+        assert_eq!(super::short_folder("/Music/a.mp3"), "Music");
+        assert_eq!(super::short_folder("a.mp3"), "");
+    }
+
+    #[test]
     fn printed_lists_escape_and_follow_the_columns() {
         let t = TrackRow {
             title: "A & <B>".into(),
@@ -747,9 +806,35 @@ mod tests {
             &[BrowserColumn::Title, BrowserColumn::Bpm],
             &[&t],
             KeyView::default(),
+            PlaylistExtras::default(),
         );
         assert!(html.contains("<th>Title</th><th>BPM</th>"));
         assert!(html.contains("<td>A &amp; &lt;B&gt;</td><td>128.00</td>"));
+        assert!(!html.contains("<p "), "no note, no paragraph");
+    }
+
+    #[test]
+    fn a_printed_playlist_has_its_note_and_comments() {
+        let t = TrackRow {
+            title: "A".into(),
+            ..TrackRow::default()
+        };
+        let comments = vec!["drop <here>".to_owned()];
+        let html = html_list(
+            "Set",
+            &[BrowserColumn::Title, BrowserColumn::PlaylistComment],
+            &[&t],
+            KeyView::default(),
+            PlaylistExtras {
+                note: "Plan\n& more",
+                comments: &comments,
+            },
+        );
+        assert!(
+            html.contains("<h1>Set</h1>\n<p style=\"white-space:pre-wrap\">Plan\n&amp; more</p>")
+        );
+        assert!(html.contains("<th>Playlist comment</th>"));
+        assert!(html.contains("<td>A</td><td>drop &lt;here&gt;</td>"));
     }
 
     use super::*;

@@ -1,6 +1,8 @@
 //! The Track Editor's page: its header, tool row and transport around the
 //! lanes (`lanes`), and the drop of a deck's cover anywhere on it.
 
+use crate::toolkit::Type;
+use crate::toolkit::text;
 use eframe::egui::{self, Color32, Rect, RichText, Sense, Ui, vec2};
 use fades_analysis::refit::Mode;
 use fades_engine::{ClickSound, Command, DeckCommand, EDITOR, MixerCommand, SyncCommand};
@@ -60,7 +62,12 @@ impl TrackEditor {
             page.allocate_ui(lanes, |ui| self.lanes(ui, facts, &mut acts));
             self.transport(&mut page, facts, &mut acts);
         } else {
-            empty(&mut page);
+            crate::toolkit::page::empty(
+                &mut page,
+                crate::toolkit::Icon::Note,
+                "Drop a deck's cover here, or right-click a track in a list and choose Edit in Track Editor.",
+                None,
+            );
         }
         *dropped = deck_dropped(ui, rect);
         acts
@@ -102,11 +109,7 @@ impl TrackEditor {
                 );
             }
             if facts.guest {
-                ui.label(
-                    RichText::new(tr("Guest track: the edits are not kept."))
-                        .weak()
-                        .size(11.0),
-                );
+                text::hint(ui, tr("Guest track: the edits are not kept."));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
@@ -159,7 +162,7 @@ fn status(ui: &mut Ui, facts: &Facts<'_>, acts: &mut Vec<Act>) {
             tr("drift")
         ))
         .monospace()
-        .size(11.0),
+        .size(Type::CAPTION),
     )
     .on_hover_text(tr(
         "Pins of the grid, and how far its beats stray at most from one tempo",
@@ -172,7 +175,7 @@ impl TrackEditor {
         let editable = facts.map.is_some() && !facts.locked;
         ui.horizontal(|ui| {
             ui.add_enabled_ui(editable, |ui| {
-                ui.label(RichText::new(tr("Helper")).size(11.0));
+                ui.label(RichText::new(tr("Helper")).size(Type::CAPTION));
                 let mut helper = self.helper;
                 crate::select::select("track editor helper", tr(helper.name()))
                     .width(90.0)
@@ -379,19 +382,6 @@ fn undo_button(
     {
         acts.push(act);
     }
-}
-
-/// The page without a track: how to bring one.
-fn empty(ui: &mut Ui) {
-    ui.add_space(24.0);
-    ui.vertical_centered(|ui| {
-        ui.label(
-            RichText::new(tr(
-                "Drop a deck's cover here, or right-click a track in a list and choose Edit in Track Editor.",
-            ))
-            .weak(),
-        );
-    });
 }
 
 /// The deck whose cover was dropped on `rect` this frame; outlines the

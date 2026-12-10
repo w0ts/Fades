@@ -2,6 +2,7 @@
 //! across the collection (a toggle each), the correlation map with its
 //! threshold and Auto-pick, and the distributions, Key first.
 
+use crate::toolkit::{Space, Type};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText, Sense, Ui, pos2, vec2};
@@ -15,7 +16,6 @@ use super::cards::hsl;
 use super::map_fit::{self, MAP_LEFT, MAP_TOP, MapFit};
 use crate::i18n::tr;
 use crate::theme::{self, Theme};
-use crate::widgets;
 
 /// How long a pick's preview stays on the rows.
 const PREVIEW: Duration = Duration::from_millis(2500);
@@ -125,11 +125,11 @@ impl Matching {
                 ui.set_width(RANK_WIDTH);
                 ui.vertical(|ui| self.rank_list(ui, &f, t));
             });
-            ui.add_space(16.0);
+            ui.add_space(Space::XXL);
             ui.vertical(|ui| self.correlation_part(ui, &f, t, floor));
         });
-        ui.add_space(10.0);
-        widgets::caption(ui, "DISTRIBUTIONS");
+        ui.add_space(Space::L);
+        crate::toolkit::text::caption(ui, "DISTRIBUTIONS");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
             key_card(ui, &f.keys, t);
@@ -143,7 +143,7 @@ impl Matching {
     }
 
     fn rank_list(&mut self, ui: &mut Ui, f: &Figures, t: &Theme) {
-        widgets::caption(
+        crate::toolkit::text::caption(
             ui,
             "MATCHING METRICS  ·  CLICK TO USE / DROP  ·  BAR = SPREAD",
         );
@@ -202,7 +202,7 @@ impl Matching {
     }
 
     fn correlation_part(&mut self, ui: &mut Ui, f: &Figures, t: &Theme, floor: f32) {
-        widgets::caption(ui, "CORRELATION  ·  WARM = MOVE TOGETHER, BLUE = OPPOSITE");
+        crate::toolkit::text::caption(ui, "CORRELATION  ·  WARM = MOVE TOGETHER, BLUE = OPPOSITE");
         let keys: Vec<&'static str> = f.dims.iter().map(|d| d.key).collect();
         let spread = |k: &str| {
             keys.iter()
@@ -256,9 +256,10 @@ impl Matching {
         let fit = map_fit::fit(room, f.dims.len());
         let threshold = self.settings.related_at;
         let map = |ui: &mut Ui| heatmap(ui, f, fit, threshold, t);
-        let clicked = if fit.size(f.dims.len()).x > room.x {
-            // Even the smallest cells are too wide: the map scrolls.
-            egui::ScrollArea::horizontal()
+        let size = fit.size(f.dims.len());
+        let clicked = if size.x > room.x || size.y > room.y {
+            // Even the smallest cells do not fit: the map scrolls.
+            egui::ScrollArea::both()
                 .id_salt("correlation map")
                 .show(ui, map)
                 .inner
@@ -295,14 +296,14 @@ fn histogram(ui: &mut Ui, dim: &Dim, spread: &Spread, t: &Theme) {
         rect.left_top() + vec2(8.0, 6.0),
         egui::Align2::LEFT_TOP,
         dim.name(),
-        egui::FontId::proportional(12.0),
+        egui::FontId::proportional(Type::CAPTION),
         hsl(dim.hue, 0.55, 0.66, 1.0),
     );
     painter.text(
         rect.right_top() + vec2(-8.0, 6.0),
         egui::Align2::RIGHT_TOP,
         format!("{} {:.0}", tr("spread"), spread.score),
-        egui::FontId::proportional(10.5),
+        egui::FontId::proportional(Type::SMALL),
         t.text_dim,
     );
     let top = spread.counts.iter().copied().max().unwrap_or(1).max(1) as f32;
@@ -317,7 +318,7 @@ fn histogram(ui: &mut Ui, dim: &Dim, spread: &Spread, t: &Theme) {
         );
         painter.rect_filled(bar, 0.0, hsl(dim.hue, 0.55, 0.5, 0.9));
     }
-    let foot = egui::FontId::proportional(10.0);
+    let foot = egui::FontId::proportional(Type::SMALL);
     painter.text(
         pos2(plot.left(), rect.bottom() - 4.0),
         egui::Align2::LEFT_BOTTOM,
@@ -356,14 +357,14 @@ fn key_card(ui: &mut Ui, counts: &[usize; 24], t: &Theme) {
         rect.left_top() + vec2(8.0, 6.0),
         egui::Align2::LEFT_TOP,
         tr("Key"),
-        egui::FontId::proportional(12.0),
+        egui::FontId::proportional(Type::CAPTION),
         hsl(150, 0.55, 0.66, 1.0),
     );
     painter.text(
         rect.right_top() + vec2(-8.0, 6.0),
         egui::Align2::RIGHT_TOP,
         format!("{} {:.0}", tr("spread"), key_spread(counts)),
-        egui::FontId::proportional(10.5),
+        egui::FontId::proportional(Type::SMALL),
         t.text_dim,
     );
     let plot = egui::Rect::from_min_max(rect.min + vec2(8.0, 26.0), rect.max - vec2(8.0, 18.0));
@@ -387,7 +388,7 @@ fn key_card(ui: &mut Ui, counts: &[usize; 24], t: &Theme) {
                 pos2(left, rect.bottom() - 4.0),
                 egui::Align2::LEFT_BOTTOM,
                 format!("{}{}", place % 12 + 1, if place < 12 { "m" } else { "M" }),
-                egui::FontId::proportional(10.0),
+                egui::FontId::proportional(Type::SMALL),
                 t.text_faint,
             );
         }
@@ -459,7 +460,7 @@ fn paint_cell(
             at.center(),
             egui::Align2::CENTER_CENTER,
             text,
-            egui::FontId::proportional(10.0),
+            egui::FontId::proportional(Type::SMALL),
             ink,
         );
     }

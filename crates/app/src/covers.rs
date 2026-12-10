@@ -30,7 +30,7 @@ pub fn store_dir() -> PathBuf {
 pub fn source(track: &TrackRow, store: &Path) -> Source {
     match track.cover.as_deref() {
         None => {
-            let file = track.path.split('#').next().unwrap_or(&track.path);
+            let file = fades_library::drives::file_part(&track.path);
             Source::File(PathBuf::from(file))
         }
         Some("") => Source::None,
@@ -71,6 +71,27 @@ pub fn thumbnail(bytes: &[u8], side: f32) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied(size, small.as_raw()))
 }
 
+/// The picture filling `rect`, cropped at the sides it is too long on.
+pub fn paint_filled(painter: &egui::Painter, rect: Rect, texture: &egui::TextureHandle) {
+    let size = texture.size_vec2();
+    let (have, want) = (
+        size.x / size.y.max(1.0),
+        rect.width() / rect.height().max(1.0),
+    );
+    let (u, v) = if have > want {
+        let keep = want / have;
+        ((1.0 - keep) / 2.0, 0.0)
+    } else {
+        (0.0, (1.0 - have / want) / 2.0)
+    };
+    painter.image(
+        texture.id(),
+        rect,
+        Rect::from_min_max(egui::pos2(u, v), egui::pos2(1.0 - u, 1.0 - v)),
+        Color32::WHITE,
+    );
+}
+
 pub fn paint(
     painter: &egui::Painter,
     rect: Rect,
@@ -86,18 +107,30 @@ pub fn paint(
         );
     } else {
         let radius = (rect.width() * 0.1).min(6.0);
-        painter.rect_filled(rect, radius, colour.gamma_multiply(0.18));
+        let wash = colour.gamma_multiply(0.18);
+        painter.rect_filled(rect, radius, wash);
+        let glyph = crate::toolkit::ink::readable_on(colour.gamma_multiply(0.7), wash);
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             "♪",
-            egui::FontId::proportional(rect.height() * 0.42),
-            colour.gamma_multiply(0.7),
+            egui::FontId::proportional(rect.width().min(rect.height()) * 0.42),
+            glyph,
         );
     }
 }
 
 const CAPACITY: usize = 400;
+/// The most pictures kept on iOS, where every 100 MB counts.
+const CAPACITY_IOS: usize = 120;
+
+fn capacity() -> usize {
+    if cfg!(target_os = "ios") {
+        CAPACITY_IOS
+    } else {
+        CAPACITY
+    }
+}
 
 pub struct CoverCache {
     requests: Sender<(i64, Source)>,
@@ -142,7 +175,15 @@ impl CoverCache {
         }
     }
 
+    /// The pictures kept now (for the memory log).
+    pub fn kept(&self) -> usize {
+        self.textures.len()
+    }
+
     pub fn get(&mut self, ctx: &egui::Context, track: &TrackRow) -> Option<&TextureHandle> {
+        if crate::memory::flags().no_covers {
+            return None;
+        }
         let id = track.id;
         while let Ok((done, image)) = self.results.try_recv() {
             self.pending.remove(&done);
@@ -152,7 +193,7 @@ impl CoverCache {
             self.textures.insert(done, texture);
         }
         if !self.textures.contains_key(&id) && self.pending.insert(id) {
-            if self.textures.len() >= CAPACITY {
+            if self.textures.len() >= capacity() {
                 self.textures.clear();
             }
             drop(self.requests.send((id, source(track, &store_dir()))));

@@ -15,6 +15,8 @@ pub struct TrackFill {
     pub name: String,
     pub changes: Vec<Change>,
     pub ticked: bool,
+    /// The release the values come from, on discogs.com.
+    pub release_id: i64,
 }
 
 pub fn text_field(field: Field) -> TextField {
@@ -36,21 +38,22 @@ pub fn plan<S: BuildHasher>(
     mapping: Mapping,
     replace_placeholder_dates: bool,
 ) -> Vec<TrackFill> {
-    let mut plan: Vec<(&TrackRow, Vec<Change>)> = tracks
+    let mut plan: Vec<(&TrackRow, Vec<Change>, i64)> = tracks
         .iter()
         .filter_map(|t| {
             let record = records.get(&t.id)?;
             let changes = planned_for_row(record, t, &mapping, replace_placeholder_dates);
-            (!changes.is_empty()).then_some((t, changes))
+            (!changes.is_empty()).then_some((t, changes, record.release_id))
         })
         .collect();
-    plan.sort_by_cached_key(|(t, _)| (t.artist.to_lowercase(), t.title.to_lowercase()));
+    plan.sort_by_cached_key(|(t, ..)| (t.artist.to_lowercase(), t.title.to_lowercase()));
     plan.into_iter()
-        .map(|(t, changes)| TrackFill {
+        .map(|(t, changes, release_id)| TrackFill {
             track_id: t.id,
             name: format!("{} — {}", t.artist, t.title),
             changes,
             ticked: true,
+            release_id,
         })
         .collect()
 }
@@ -96,6 +99,7 @@ mod tests {
         Record {
             label: "Warp".into(),
             catno: "WAP 1".into(),
+            release_id: 42,
             styles: vec!["Techno".into()],
             ..Record::default()
         }
@@ -114,6 +118,10 @@ mod tests {
             "the label is the user's"
         );
         assert!(plan.iter().all(|f| f.ticked));
+        assert!(
+            plan.iter().all(|f| f.release_id == 42),
+            "each track links to its release"
+        );
     }
 
     #[test]

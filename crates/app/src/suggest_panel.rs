@@ -8,7 +8,7 @@ pub struct Master {
 }
 
 /// "Next": the track list ranked against a deck's track (see
-/// [`Matching`]). Its settings are in Preferences ▸ Library ▸ Next.
+/// [`Matching`]). Its settings are in Preferences ▸ Next.
 #[derive(Debug, Default)]
 pub struct SuggestPanel {
     /// Whether the list shows the matches.

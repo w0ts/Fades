@@ -8,7 +8,7 @@ use fades_library::{AnalysisUpdate, CuePoint, TrackRow, Transient};
 use crate::deck_view::LoadRequest;
 
 pub fn load_request(track: &TrackRow, cues: &[CuePoint], cue_to_marker: bool) -> LoadRequest {
-    let path = track.path.split('#').next().unwrap_or(&track.path);
+    let path = fades_library::drives::file_part(&track.path);
     let mut request = LoadRequest::file(path.into());
     if !track.title.is_empty() {
         request.name = if track.artist.is_empty() {

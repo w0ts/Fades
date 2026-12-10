@@ -2,6 +2,7 @@
 //! shown, the bar ruler, the marks (helpers, pins, cue points), the big
 //! waveform, the stems (`stem_lanes`) and the tempo curve.
 
+use crate::toolkit::Type;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use fades_engine::{Command, DeckCommand, EDITOR};
 use fades_formats::tempo::{Beats, Helper, TempoMap};
@@ -255,7 +256,7 @@ impl TrackEditor {
                             pos2(x + 7.0, y),
                             egui::Align2::LEFT_CENTER,
                             rules::helper_label(h.kind),
-                            egui::FontId::proportional(9.5),
+                            egui::FontId::proportional(Type::MICRO),
                             HELPER,
                         );
                     }
@@ -452,7 +453,7 @@ impl TrackEditor {
                     pos2(x0 + 4.0, y - 2.0),
                     egui::Align2::LEFT_BOTTOM,
                     format!("{bpm:.2}"),
-                    egui::FontId::monospace(9.5),
+                    egui::FontId::monospace(Type::MICRO),
                     t.text_dim,
                 );
             }
@@ -535,7 +536,7 @@ fn ruler_lane(ui: &Ui, lane: &Lane<'_>) {
             pos2(x + 2.0, lane.rect.center().y),
             egui::Align2::LEFT_CENTER,
             number.to_string(),
-            egui::FontId::monospace(9.5),
+            egui::FontId::monospace(Type::MICRO),
             t.text_dim,
         );
     }

@@ -37,11 +37,15 @@ impl Browser {
                     Self::report(result);
                     self.refresh_track(id);
                 }
-                Err(e) => {
-                    log::warn!("{e}");
-                    crate::toast::error(e);
+                Err(failure) => {
+                    log::warn!("{}", failure.message);
+                    self.tag_writer.failed(failure);
                 }
             }
+        }
+        // One message for the whole batch, not one pop-up per file.
+        if let Some(text) = self.tag_writer.report() {
+            crate::toast::error(text);
         }
         if self.tag_writer.busy()
             && let Some(ctx) = &self.ctx

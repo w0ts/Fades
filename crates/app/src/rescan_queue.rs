@@ -51,6 +51,8 @@ struct Shared {
     cancel: AtomicBool,
     active: AtomicUsize,
     limit: usize,
+    /// Readers wait here, before their next file, while the app sleeps.
+    hold: crate::idle_sleep::Hold,
 }
 
 impl Shared {
@@ -60,6 +62,7 @@ impl Shared {
             cancel: AtomicBool::new(false),
             active: AtomicUsize::new(0),
             limit: limit.max(1),
+            hold: crate::idle_sleep::Hold::default(),
         }
     }
 
@@ -103,7 +106,11 @@ impl Shared {
 /// so files added while it was leaving are never left behind.
 fn read_files(shared: &Shared, tx: &Sender<Finished>, wake: &eframe::egui::Context) {
     loop {
-        while let Some((job, quick)) = shared.next() {
+        // Waiting before taking a file: a file taken is read.
+        while let Some((job, quick)) = {
+            shared.hold.wait();
+            shared.next()
+        } {
             let outcome =
                 crate::support::crash::job(|| Ok(process(&job, quick))).unwrap_or(Outcome::Failed);
             if tx.send((job.track, outcome)).is_err() {
@@ -147,6 +154,10 @@ impl RescanQueue {
     }
 
     pub fn add(&mut self, jobs: Vec<Job>, quick: bool, wake: &eframe::egui::Context) {
+        if crate::memory::flags().no_rescan {
+            log::info!("memory: no_rescan, {} files not read", jobs.len());
+            return;
+        }
         self.total += jobs.len();
         let count = jobs.len();
         if let Ok(mut queued) = self.shared.jobs.lock() {
@@ -163,6 +174,11 @@ impl RescanQueue {
                 self.shared.release();
             }
         }
+    }
+
+    /// Readers wait before their next file while `held`.
+    pub(crate) fn hold(&self, held: bool) {
+        self.shared.hold.set(held);
     }
 
     pub fn poll(&mut self) -> Vec<(i64, Outcome)> {

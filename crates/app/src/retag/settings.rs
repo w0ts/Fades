@@ -8,6 +8,12 @@ use fades_library::retag::regions::Region;
 use fades_library::retag::sources::GenreOrder;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
+
+/// The key file an earlier version may have left in the data folder: a
+/// secret still, which a backup must not take.
+pub(crate) const EARLIER_KEY_FILE: &str = "spotify.json";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RetagSettings {
@@ -97,12 +103,17 @@ pub fn region_name(region: Region) -> &'static str {
     }
 }
 
-pub fn genre_order_name(order: GenreOrder) -> &'static str {
-    match order {
-        GenreOrder::DiscogsThenSpotify => "Discogs, then Spotify",
-        GenreOrder::SpotifyThenDiscogs => "Spotify, then Discogs",
-        GenreOrder::DiscogsOnly => "Discogs only",
-        GenreOrder::SpotifyOnly => "Spotify only",
+/// `order` as the settings name it, `catalogue` the add-on's catalogue's name.
+pub fn genre_order_name(order: GenreOrder, catalogue: &str) -> String {
+    let (first, then) = match order {
+        GenreOrder::DiscogsThenCatalogue => ("Discogs", Some(catalogue)),
+        GenreOrder::CatalogueThenDiscogs => (catalogue, Some("Discogs")),
+        GenreOrder::DiscogsOnly => ("Discogs", None),
+        GenreOrder::CatalogueOnly => (catalogue, None),
+    };
+    match then {
+        Some(then) => format!("{first}{}{then}", tr(", then ")),
+        None => format!("{first}{}", tr(" only")),
     }
 }
 
@@ -115,7 +126,26 @@ mod tests {
         let s = RetagSettings::default();
         assert_eq!(s.mapping(), Mapping::default());
         assert_eq!(s.region(), Region::Europe);
-        assert_eq!(s.genre_order(), GenreOrder::DiscogsThenSpotify);
+        assert_eq!(s.genre_order(), GenreOrder::DiscogsThenCatalogue);
+    }
+
+    #[test]
+    fn genre_orders_kept_by_earlier_versions_still_read() {
+        for (kept, order) in [
+            ("discogs,spotify", GenreOrder::DiscogsThenCatalogue),
+            ("spotify,discogs", GenreOrder::CatalogueThenDiscogs),
+            ("spotify", GenreOrder::CatalogueOnly),
+            ("discogs", GenreOrder::DiscogsOnly),
+            ("someone-else", GenreOrder::DiscogsThenCatalogue),
+        ] {
+            let s: RetagSettings =
+                serde_json::from_str(&format!(r#"{{"genre_sources": "{kept}"}}"#)).unwrap();
+            assert_eq!(s.genre_order(), order, "{kept}");
+        }
+        assert_eq!(
+            genre_order_name(GenreOrder::CatalogueThenDiscogs, "Elsewhere"),
+            "Elsewhere, then Discogs"
+        );
     }
 
     #[test]
@@ -135,6 +165,6 @@ mod tests {
         let s: RetagSettings = serde_json::from_str(r#"{"region": "mars"}"#).unwrap();
         assert_eq!(s.region(), Region::Any);
         assert!(!s.exact_dates);
-        assert_eq!(s.genre_order(), GenreOrder::DiscogsThenSpotify);
+        assert_eq!(s.genre_order(), GenreOrder::DiscogsThenCatalogue);
     }
 }

@@ -60,14 +60,14 @@ impl Browser {
         };
         let mark = Some(crate::widgets::Mark::Icon(crate::toolkit::Icon::Beats));
         let entry =
-            crate::widgets::tree_item_mark(ui, self.editor_page.open, mark, playing, label)
+            crate::widgets::tree_item_mark(ui, self.lit() == super::lit::Lit::Editor, mark, playing, label)
                 .on_hover_text(tr(
                     "Edit a track's beatgrid, helpers and cue points on a deck of its own. Drop a deck's cover here to edit its track.",
                 ));
         if entry.clicked() {
             self.open_editor_page();
         }
-        if let Some(drag) = entry.dnd_release_payload::<DeckDrag>() {
+        if let Some(drag) = crate::widgets::released::<DeckDrag>(&entry) {
             self.open_editor_page();
             self.tree_actions
                 .push(BrowserAction::EditDeckInTrackEditor(drag.0));

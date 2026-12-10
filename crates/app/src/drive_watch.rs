@@ -11,12 +11,33 @@ use std::time::Duration;
 
 use fades_library::drives::{self, Availability, DriveRoot};
 
+pub use kind::DriveKind;
+use kind::KindCache;
+
+mod kind;
+
+/// What the drive mounted at `mount` is, asked of the system once per mount
+/// (and again when another disk takes the place). Blocks on the first ask of
+/// a mount: call it from a thread, or rarely.
+pub fn kind_of(mount: &Path) -> DriveKind {
+    static CACHE: Mutex<Option<KindCache>> = Mutex::new(None);
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache
+        .get_or_insert_with(KindCache::default)
+        .kinds(&[mount.to_path_buf()], kind::probe)
+        .pop()
+        .unwrap_or(DriveKind::Unknown)
+}
+
 /// How often the drives are looked at.
 const INTERVAL: Duration = Duration::from_secs(3);
 
 type RootOf = Arc<dyn Fn(&str) -> Option<DriveRoot> + Send + Sync>;
 type Probe = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 type Lister = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
+type Classifier = Arc<dyn Fn(&[PathBuf]) -> Vec<DriveKind> + Send + Sync>;
 
 /// Which drive a path is on, and whether a drive is connected.
 #[derive(Clone)]
@@ -25,6 +46,8 @@ pub struct Mounts {
     root_present: Probe,
     /// The drives mounted now, but the system's own. Reads the disk.
     list: Lister,
+    /// What each of the drives listed is. Asks the system once per mount.
+    kinds: Classifier,
 }
 
 impl std::fmt::Debug for Mounts {
@@ -40,21 +63,37 @@ impl Mounts {
             root_of: Arc::new(drives::drive_root),
             root_present: Arc::new(drives::root_present),
             list: Arc::new(system_mounts),
+            kinds: {
+                let cache = Arc::new(Mutex::new(KindCache::default()));
+                Arc::new(move |mounts| {
+                    cache.lock().map_or_else(
+                        |_| vec![DriveKind::Unknown; mounts.len()],
+                        |mut cache| cache.kinds(mounts, kind::probe),
+                    )
+                })
+            },
         }
     }
 
     /// Every folder inside `base` counts as a drive (for tests: a drive is
-    /// a temporary folder that comes and goes).
+    /// a temporary folder that comes and goes), of a kind not known.
     #[cfg(test)]
     pub fn under(base: &Path) -> Self {
-        let prefix = format!("{}/", base.display());
         let parent = base.to_path_buf();
+        let under = parent.clone();
         Self {
+            // Whole path components, so that `\` on Windows counts as the
+            // separator it is there.
             root_of: Arc::new(move |path| {
-                let name = path.strip_prefix(&prefix)?.split('/').next()?;
-                (!name.is_empty()).then(|| DriveRoot {
-                    path: format!("{prefix}{name}"),
-                    name: name.to_owned(),
+                let first = Path::new(path)
+                    .strip_prefix(&under)
+                    .ok()?
+                    .components()
+                    .next()?;
+                let name = first.as_os_str().to_string_lossy().into_owned();
+                Some(DriveRoot {
+                    path: under.join(&name).display().to_string(),
+                    name,
                 })
             }),
             root_present: Arc::new(drives::root_present),
@@ -67,6 +106,16 @@ impl Mounts {
                         .collect()
                 })
             }),
+            kinds: Arc::new(|mounts| vec![DriveKind::Unknown; mounts.len()]),
+        }
+    }
+
+    /// The same drives, each of the kind `kind_of` says (tests).
+    #[cfg(test)]
+    pub fn of_kinds(self, kind_of: impl Fn(&Path) -> DriveKind + Send + Sync + 'static) -> Self {
+        Self {
+            kinds: Arc::new(move |mounts| mounts.iter().map(|m| kind_of(m)).collect()),
+            ..self
         }
     }
 
@@ -79,12 +128,17 @@ impl Mounts {
         (self.root_present)(Path::new(root))
     }
 
-    /// The roots of the drives mounted now, but the system's own. Reads the
-    /// disk.
+    /// The roots of the drives mounted now that may open as guests: not the
+    /// system's own, and external or removable (or of a kind the system
+    /// cannot tell). Reads the disk; asks the system about new mounts.
     pub fn mounted(&self) -> BTreeSet<String> {
-        (self.list)()
+        let mounts = (self.list)();
+        let kinds = (self.kinds)(&mounts);
+        mounts
             .iter()
-            .map(|p| p.display().to_string())
+            .zip(kinds)
+            .filter(|(_, kind)| kind.may_be_guest())
+            .map(|(p, _)| p.display().to_string())
             .collect()
     }
 
@@ -111,7 +165,8 @@ pub struct Watched {
 pub struct Absent {
     pub roots: BTreeSet<String>,
     pub folders: BTreeSet<PathBuf>,
-    /// The roots of every drive mounted, but the system's own.
+    /// The roots of every drive mounted that may open as a guest
+    /// (`Mounts::mounted`).
     pub mounted: BTreeSet<String>,
 }
 

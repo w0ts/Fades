@@ -1,10 +1,12 @@
+use crate::toolkit::Type;
+use crate::widgets::StyledMenu;
 use eframe::egui::{self, RichText, TextEdit, Ui};
-use fades_library::{NodeKind, TrackRow};
+use fades_library::NodeKind;
 
 use crate::i18n::tr;
 use crate::theme;
 
-use super::{Browser, NodeDrag, SetDrag, Source, SourceDrag, TrackDrag};
+use super::{Browser, NextDrag, NodeDrag, SetDrag, Source, SourceDrag, TrackDrag};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FavoriteDrag(pub usize);
@@ -12,33 +14,6 @@ pub(super) struct FavoriteDrag(pub usize);
 /// A search dragged from the search box.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SearchDrag(pub String);
-
-/// Like `dnd_release_payload`, but leaves a payload of another type for the
-/// widget it is meant for: egui drops it otherwise.
-fn released<T: std::any::Any + Send + Sync>(
-    response: &egui::Response,
-) -> Option<std::sync::Arc<T>> {
-    egui::DragAndDrop::has_payload_of_type::<T>(&response.ctx)
-        .then(|| response.dnd_release_payload::<T>())
-        .flatten()
-}
-
-pub(super) fn list_statistics(rows: &[&TrackRow]) -> String {
-    let seconds: f64 = rows.iter().filter_map(|t| t.duration_s).sum();
-    let kib: u64 = rows.iter().filter_map(|t| t.filesize_kib).sum();
-    let s = seconds.round() as u64;
-    let time = if s >= 3600 {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{}:{:02}", s / 60, s % 60)
-    };
-    let size = if kib >= 1024 * 1024 {
-        format!("{:.1} GB", kib as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.1} MB", kib as f64 / 1024.0)
-    };
-    format!("{} tracks · {time} · {size}", rows.len())
-}
 
 pub(super) const SEARCH_HELP: &str = "Words are looked for in every attribute; a space means AND.\n\
     [ATTRIBUTE OPERATOR] VALUE, joined with & (and) or | (or).\n\
@@ -48,6 +23,11 @@ pub(super) const SEARCH_HELP: &str = "Words are looked for in every attribute; a
     Quote values with several words: $ARTIST == \"Sonic Mayhem\"";
 
 pub(super) const SEARCH_HISTORY: usize = 10;
+
+/// Side of the clear button's square: a fingertip on iOS, at least 36 pt.
+fn clear_button_size() -> f32 {
+    if cfg!(target_os = "ios") { 36.0 } else { 20.0 }
+}
 
 impl Browser {
     /// The search box, at the top of the library's left pane. The handle
@@ -82,12 +62,31 @@ impl Browser {
                     }
                 }
             });
+            let clear = if self.search.is_empty() {
+                0.0
+            } else {
+                clear_button_size()
+            };
             let search = ui.add(
                 TextEdit::singleline(&mut self.search)
                     .hint_text(tr("🔍  Search"))
                     .desired_width(ui.available_width())
-                    .margin(egui::Margin::symmetric(6, 4)),
+                    .margin(egui::Margin {
+                        left: 6,
+                        right: 6 + clear as i8,
+                        top: 4,
+                        bottom: 4,
+                    }),
             );
+            if clear > 0.0 && Self::clear_button(ui, &search, clear) {
+                self.search.clear();
+                self.recompute();
+                search.request_focus();
+            }
+            #[cfg(test)]
+            {
+                self.drawn.search = search.rect;
+            }
             let search = search.on_hover_text(SEARCH_HELP);
             if search.changed() {
                 self.recompute();
@@ -102,53 +101,136 @@ impl Browser {
         }
     }
 
-    /// The line under the track list: what the list holds, the follow hint
-    /// and, outside macOS (where the menu bar has them), the import buttons.
-    pub(super) fn status_bar(&mut self, ui: &mut Ui) {
-        let t = theme::get(ui.ctx());
-        ui.horizontal(|ui| {
-            let rows: Vec<&TrackRow> = self.view.iter().filter_map(|&id| self.row(id)).collect();
-            ui.label(
-                RichText::new(list_statistics(&rows))
-                    .size(11.0)
-                    .color(t.text_dim),
+    /// The x at the right end of the search field, shown while it has text.
+    /// True when it was clicked.
+    fn clear_button(ui: &mut Ui, field: &egui::Response, size: f32) -> bool {
+        let at = egui::Rect::from_min_size(
+            egui::pos2(
+                field.rect.right() - size,
+                field.rect.center().y - size / 2.0,
+            ),
+            egui::vec2(size, size),
+        );
+        ui.put(
+            at,
+            egui::Button::new(
+                RichText::new("✕")
+                    .size(Type::CAPTION)
+                    .color(theme::get(ui.ctx()).text_dim),
             )
-            .on_hover_text(tr(
-                "Tracks, total playing time and total size of the list shown",
-            ));
-            self.master_hint(ui);
-            #[cfg(not(target_os = "macos"))]
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(tr("Export Collection…")).clicked() {
-                    self.export_collection();
-                }
-                if ui.button(tr("Import Collection…")).clicked() {
-                    self.import_collection();
-                }
-                if ui.button(tr("Import NML…")).clicked() {
-                    self.import_nml();
-                }
-                if ui
-                    .button(tr("Import Library XML…"))
-                    .on_hover_text(tr(super::LIBRARY_XML_HINT))
-                    .clicked()
-                {
-                    self.import_library_xml();
-                }
-            });
-        });
+            .frame(false),
+        )
+        .on_hover_text(tr("Clear the search"))
+        .clicked()
     }
 
-    pub(super) fn favorites_bar(&mut self, ui: &mut Ui) {
+    /// The follow hint, in the main status bar (the list's track count,
+    /// playing time and size are not shown there).
+    pub(crate) fn list_status(&mut self, ui: &mut Ui) {
+        self.master_hint(ui);
+    }
+
+    /// Outside macOS (where the menu bar has them), the import buttons, in
+    /// the main status bar's right part (drawn right to left).
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn import_buttons(&mut self, ui: &mut Ui) {
+        if crate::widgets::menu_item(ui, tr("Export Collection…")).clicked() {
+            self.export_collection();
+        }
+        if crate::widgets::menu_item(ui, tr("Import Collection…")).clicked() {
+            self.import_collection();
+        }
+        if crate::widgets::menu_item(ui, tr("Import NML…")).clicked() {
+            self.import_nml();
+        }
+        if ui
+            .button(tr("Import Library XML…"))
+            .on_hover_text(tr(super::LIBRARY_XML_HINT))
+            .clicked()
+        {
+            self.import_library_xml();
+        }
+    }
+
+    /// What was dropped on favorite `slot` (`target`: its list, `next`: it
+    /// is the Next entry): a favorite swaps places, a list is kept there,
+    /// tracks are added to a list that takes them.
+    fn favorite_drops(
+        &mut self,
+        slot: usize,
+        response: &egui::Response,
+        target: Option<&Source>,
+        next: bool,
+    ) {
+        if let Some(from) = crate::widgets::released::<FavoriteDrag>(response) {
+            self.favorites.swap(from.0, slot);
+        }
+        self.drop_list_on_favorite(slot, response);
+        if let Some(drag) = crate::widgets::released::<TrackDrag>(response)
+            && !next
+        {
+            self.drop_on_favorite(slot, target, &drag.tracks);
+        }
+    }
+
+    /// An iPad's bar: the button that folds the sources pane away.
+    fn ipad_fold(&mut self, ui: &mut Ui, size: egui::Vec2) {
+        let (label, hint) = if self.touch.sources_hidden {
+            (">", "Show sources")
+        } else {
+            ("<", "Hide sources")
+        };
+        if ui
+            .add_sized(size, egui::Button::new(label))
+            .on_hover_text(tr(hint))
+            .clicked()
+        {
+            self.touch.peek_until = None;
+            self.touch.sources_hidden = !self.touch.sources_hidden;
+        }
+    }
+
+    /// An iPad's bar: Cards, in the place of the last favorite.
+    fn ipad_cards(&mut self, ui: &mut Ui, size: egui::Vec2) {
+        let cards = egui::Button::new(tr("Cards"))
+            .selected(!self.touch.bar_hidden)
+            .truncate();
+        let response = ui.add_sized(size, cards).on_hover_text(tr(
+            "Show or hide the matching cards and the buttons over the list",
+        ));
+        self.touch.ipad.cards_clicked |= response.clicked();
+    }
+
+    /// The favorites in a row: the first `shown` of them (a touch screen
+    /// shows fewer, as tall as a finger needs).
+    pub(super) fn favorites_bar(&mut self, ui: &mut Ui, shown: usize) {
         use crate::favorites::SLOTS;
         self.favorites.resize(SLOTS, String::new());
         let t = theme::get(ui.ctx());
-        let width = ((ui.available_width() - 4.0 * (SLOTS as f32 - 1.0)) / SLOTS as f32).max(40.0);
+        let count = shown.clamp(1, SLOTS);
+        let height = if count < SLOTS { 30.0 } else { 20.0 };
+        // An iPad's bar: the fold first, Cards in place of the last favorite.
+        let ipad = self.touch.ipad.on;
+        let fold = if ipad { 34.0 } else { 0.0 };
+        let cells = count as f32;
+        let width = ((ui.available_width() - fold - 4.0 * cells + if ipad { 0.0 } else { 4.0 })
+            / cells)
+            .max(40.0);
         let mut show = None;
-        ui.horizontal(|ui| {
+        // A row of one fixed height, so the fold, the favorites and Cards share a line.
+        let row = egui::vec2(ui.available_width(), height);
+        ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for slot in 0..SLOTS {
+            if ipad {
+                self.ipad_fold(ui, egui::vec2(fold, height));
+            }
+            for slot in 0..count {
+                if ipad && slot + 1 == count {
+                    self.ipad_cards(ui, egui::vec2(width, height));
+                    continue;
+                }
                 let target = self.favorite_source(&self.favorites[slot]);
+                let next = self.favorite_is_next(&self.favorites[slot]);
                 let name = self.favorite_label(&self.favorites[slot]);
                 let selected = self.favorite_shown(&self.favorites[slot]);
                 let text = if name.is_empty() {
@@ -157,15 +239,15 @@ impl Browser {
                     name
                 };
                 // Filled slots take the theme's text colour, so hovering inverts it.
-                let text = RichText::new(text).size(11.0);
-                let text = if target.is_some() {
+                let text = RichText::new(text).size(Type::CAPTION);
+                let text = if target.is_some() || next {
                     text
                 } else {
                     text.color(t.text_dim)
                 };
                 let response = ui
                     .add_sized(
-                        egui::vec2(width, 20.0),
+                        egui::vec2(width, height),
                         egui::Button::new(text)
                             .selected(selected)
                             .truncate(),
@@ -174,13 +256,16 @@ impl Browser {
                     .on_hover_text(tr(
                         "Drop a list of the sidebar here, or tracks to add them. Drag a favorite onto another to swap them",
                     ));
+                let favorite = fades_control::Action::BrowserFavorite { slot };
+                crate::learn_mode::tag(ui, response.rect, favorite);
                 if !self.favorites[slot].is_empty() {
                     response.dnd_set_drag_payload(FavoriteDrag(slot));
                 }
-                if response.clicked() && target.is_some() {
+                if response.clicked() && (target.is_some() || next) {
                     show = Some(slot);
                 }
                 let list = response.dnd_hover_payload::<NodeDrag>().is_some()
+                    || response.dnd_hover_payload::<NextDrag>().is_some()
                     || response.dnd_hover_payload::<SetDrag>().is_some()
                     || response.dnd_hover_payload::<SourceDrag>().is_some()
                     || response.dnd_hover_payload::<SearchDrag>().is_some()
@@ -188,6 +273,7 @@ impl Browser {
                         .dnd_hover_payload::<FavoriteDrag>()
                         .is_some_and(|from| from.0 != slot);
                 let tracks = response.dnd_hover_payload::<TrackDrag>().is_some()
+                    && !next
                     && self.takes_tracks(target.as_ref());
                 if list || tracks {
                     ui.painter().rect_stroke(
@@ -197,26 +283,8 @@ impl Browser {
                         egui::StrokeKind::Inside,
                     );
                 }
-                if let Some(from) = released::<FavoriteDrag>(&response) {
-                    self.favorites.swap(from.0, slot);
-                }
-                let dropped = if let Some(drag) = released::<NodeDrag>(&response) {
-                    Some(Source::Node(drag.0))
-                } else if let Some(drag) = released::<SetDrag>(&response) {
-                    Some(Source::Set(drag.0))
-                } else {
-                    released::<SourceDrag>(&response).map(|drag| drag.0.clone())
-                };
-                if let Some(path) = dropped.and_then(|s| self.favorite_slot(&s)) {
-                    self.favorites[slot] = path;
-                }
-                if let Some(drag) = released::<SearchDrag>(&response) {
-                    self.favorites[slot] = crate::favorites::search_slot(&drag.0);
-                }
-                if let Some(drag) = released::<TrackDrag>(&response) {
-                    self.drop_on_favorite(slot, target.as_ref(), &drag.tracks);
-                }
-                response.context_menu(|ui| {
+                self.favorite_drops(slot, &response, target.as_ref(), next);
+                response.styled_menu(|ui| {
                     let shown = self.favorite_slot(&self.source);
                     if ui
                         .add_enabled(shown.is_some(), egui::Button::new(tr("Use the list shown")))
@@ -240,9 +308,35 @@ impl Browser {
         }
     }
 
+    /// A list, a search or the Next entry dropped on a favorite keeps it there.
+    fn drop_list_on_favorite(&mut self, slot: usize, response: &egui::Response) {
+        if crate::widgets::released::<NextDrag>(response).is_some() {
+            crate::favorites::NEXT_SLOT.clone_into(&mut self.favorites[slot]);
+        }
+        let dropped = if let Some(drag) = crate::widgets::released::<NodeDrag>(response) {
+            Some(Source::Node(drag.0))
+        } else if let Some(drag) = crate::widgets::released::<SetDrag>(response) {
+            Some(Source::Set(drag.0))
+        } else {
+            crate::widgets::released::<SourceDrag>(response).map(|drag| drag.0.clone())
+        };
+        if let Some(path) = dropped.and_then(|s| self.favorite_slot(&s)) {
+            self.favorites[slot] = path;
+        }
+        if let Some(drag) = crate::widgets::released::<SearchDrag>(response) {
+            self.favorites[slot] = crate::favorites::search_slot(&drag.0);
+        }
+    }
+
     /// Name and icon of a list being dragged, for the drag preview.
     pub(super) fn dragged_list(&self, ctx: &egui::Context) -> Option<super::table::DraggedList> {
         use egui::DragAndDrop;
+        if DragAndDrop::has_payload_of_type::<NextDrag>(ctx) {
+            return Some(super::table::DraggedList {
+                text: self.favorite_label(crate::favorites::NEXT_SLOT),
+                favorite: false,
+            });
+        }
         let (source, slot) = if let Some(d) = DragAndDrop::payload::<NodeDrag>(ctx) {
             (Some(Source::Node(d.0)), None)
         } else if let Some(d) = DragAndDrop::payload::<SetDrag>(ctx) {

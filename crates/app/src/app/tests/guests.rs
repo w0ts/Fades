@@ -10,7 +10,7 @@ use fades_library::external::{ExternalLibrary, ExternalTrack};
 use super::{Harness, silent_wav};
 use crate::addon::{self, Addon, GuestRead, GuestReader};
 use crate::browser::BrowserAction;
-use crate::drive_watch::Mounts;
+use crate::drive_watch::{DriveKind, Mounts};
 use crate::guests::loader::Update;
 use crate::stem_jobs::Finished;
 use fades_library::outside::guest::GuestKind;
@@ -178,7 +178,7 @@ fn the_users_own_drives_and_those_switched_off_open_no_guest() {
     let music = Drive::new(&mut h, "MUSIC");
     let folder = music.root.join("Music");
     std::fs::create_dir_all(&folder).unwrap();
-    h.app.set_music_folders(vec![folder.clone()]);
+    h.app.set_music_folders(std::slice::from_ref(&folder));
     h.app.browser.set_folders(vec![folder]);
     let key = Drive::new(&mut h, "KEY");
     silent_wav(&key.root, "Track");
@@ -207,6 +207,37 @@ fn the_users_own_drives_and_those_switched_off_open_no_guest() {
             guest: true,
         }]);
     assert_eq!(names(&mut h), ["KEY"]);
+}
+
+#[test]
+fn only_external_drives_and_those_of_a_kind_not_known_open_as_guests() {
+    let mut h = Harness::new("guest-kinds");
+    let base = h.dir.join("Drives");
+    for name in ["KEY", "Partition", "Image", "Share", "Other"] {
+        let drive = Drive::new(&mut h, name);
+        silent_wav(&drive.root, "Track");
+    }
+    let kind_of = |root: &Path| match root.file_name().and_then(|n| n.to_str()) {
+        Some("KEY") => DriveKind::External,
+        Some("Partition") => DriveKind::Internal,
+        Some("Image") => DriveKind::DiskImage,
+        Some("Share") => DriveKind::NotADisk,
+        _ => DriveKind::Unknown,
+    };
+    h.app
+        .browser
+        .set_mounts(Mounts::under(&base).of_kinds(kind_of));
+    let mut names: Vec<String> = h
+        .guests_read()
+        .into_iter()
+        .map(|(_, name, _)| name)
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["KEY", "Other"],
+        "a partition of the computer's disk, a disk image and a share are no guests"
+    );
 }
 
 /// An add-on that reads drives holding `OWN`: the user's own key, whose
@@ -507,12 +538,12 @@ fn the_guests_come_below_the_playlists_and_folders() {
         found[0].top()
     };
     let guests = top("GUESTS");
-    assert!(top("PLAYLISTS") < guests, "the playlists first");
+    assert!(top("📋 PLAYLISTS") < guests, "the playlists first");
     if let [folders] = super::cues::text_at(&shapes, "FOLDERS", whole)[..] {
         assert!(folders.top() < guests, "the folders first");
     }
     assert!(
         h.app.browser.guest_walked_last(id),
-        "the encoder reaches the guest last"
+        "the encoder reaches the guest last, before the pages at the foot"
     );
 }
