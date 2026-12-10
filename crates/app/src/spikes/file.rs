@@ -10,14 +10,16 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use fades_engine::callback_ring::CallbackRecord;
+use fades_engine::callback_ring::{CallbackRecord, ChannelRecord};
 use serde::{Deserialize, Serialize};
 
 use super::events::{Edge, Event};
 use super::trigger::{AFTER_NS, BEFORE_NS};
 
-/// The version written.
-pub const FORMAT: u32 = 1;
+/// The version written. 2: the device test's engine, rendered inside the
+/// callback, is recorded (`nested`, its channels marked `test`); before, its
+/// time was in what the channels leave.
+pub const FORMAT: u32 = 2;
 /// The files' extension.
 pub const EXTENSION: &str = "json";
 
@@ -56,7 +58,8 @@ pub struct Callback {
     pub t: i64,
     pub took: u32,
     pub frames: u32,
-    /// The channels' part (the rest: effects, mixer, master).
+    /// The channels' part (the rest: the test's engine, then the effects,
+    /// the mixer and the master).
     pub channels: u32,
     /// The audio thread's wait for the workers.
     pub wait: u32,
@@ -65,8 +68,13 @@ pub struct Callback {
     /// The device's dropouts and the streamed decks' misses so far.
     pub xruns: u32,
     pub misses: u32,
-    /// The channels that rendered something or hold a deck.
+    /// The channels that rendered something or hold a deck, this engine's
+    /// then the test engine's.
     pub ch: Vec<Channel>,
+    /// The device test's engine, rendered inside this callback: its whole
+    /// time (part of `took`) and its channels' part of that (0: none ran).
+    pub nested: u32,
+    pub nested_channels: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +89,9 @@ pub struct Channel {
     pub by: u8,
     /// The deck's state bits (`fades_engine::activity`, `callback_ring`).
     pub state: u16,
+    /// A channel of the device test's engine, not of the one playing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +132,23 @@ fn us(ns: u32) -> u32 {
     ns / 1000
 }
 
+/// The channels of `records` that rendered something or hold a deck;
+/// `test`: the test engine's.
+fn channels(records: &[ChannelRecord], test: bool) -> impl Iterator<Item = Channel> + '_ {
+    records
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.run_ns > 0 || c.activity != 0)
+        .map(move |(n, c)| Channel {
+            n: n as u8,
+            run: us(c.run_ns),
+            wake: us(c.wake_ns),
+            by: c.ran_by,
+            state: c.activity,
+            test,
+        })
+}
+
 /// A record as the file has it.
 fn callback(r: &CallbackRecord, spike_ns: u64) -> Callback {
     Callback {
@@ -132,19 +160,11 @@ fn callback(r: &CallbackRecord, spike_ns: u64) -> Callback {
         side: r.side_by_side,
         xruns: r.xruns,
         misses: r.misses,
-        ch: r
-            .channels
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.run_ns > 0 || c.activity != 0)
-            .map(|(n, c)| Channel {
-                n: n as u8,
-                run: us(c.run_ns),
-                wake: us(c.wake_ns),
-                by: c.ran_by,
-                state: c.activity,
-            })
+        ch: channels(&r.channels, false)
+            .chain(channels(&r.nested, true))
             .collect(),
+        nested: us(r.nested_ns),
+        nested_channels: us(r.nested_channels_ns),
     }
 }
 
@@ -278,8 +298,6 @@ pub fn file_name(when: &str, n: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use fades_engine::callback_ring::ChannelRecord;
-
     use super::*;
 
     const MS: u64 = 1_000_000;
@@ -344,6 +362,14 @@ mod tests {
             ran_by: 1,
             activity: 3,
         };
+        records[31].nested_ns = 3_000_000;
+        records[31].nested_channels_ns = 2_500_000;
+        records[31].nested[2] = ChannelRecord {
+            run_ns: 2_400_000,
+            ran_by: 2,
+            activity: 1,
+            ..ChannelRecord::default()
+        };
         let mut file = SpikeFile {
             format: FORMAT,
             when: "2026-12-10 18:51:29".into(),
@@ -365,8 +391,21 @@ mod tests {
         assert_eq!(busy.t, 0);
         assert_eq!(busy.ch.len(), 1, "idle channels are left out");
         assert_eq!(
-            (busy.ch[0].n, busy.ch[0].run, busy.ch[0].wake),
-            (1, 4351, 2197)
+            (
+                busy.ch[0].n,
+                busy.ch[0].run,
+                busy.ch[0].wake,
+                busy.ch[0].test
+            ),
+            (1, 4351, 2197, false)
+        );
+        let tested = &file.callbacks[21];
+        assert_eq!((tested.nested, tested.nested_channels), (3000, 2500));
+        assert_eq!(tested.ch.len(), 1);
+        assert_eq!(
+            (tested.ch[0].n, tested.ch[0].run, tested.ch[0].test),
+            (2, 2400, true),
+            "the test engine's channel, marked"
         );
         let text = to_text(&file).unwrap();
         assert!(text.lines().count() > 31, "a callback a line");

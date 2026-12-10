@@ -361,6 +361,16 @@ impl Driver {
         }
     }
 
+    /// What the phase counted so far, while it goes on.
+    fn so_far(&self) -> PhaseStats {
+        match self {
+            Self::Live { stats, began, .. } => {
+                audio::between(began, &Self::snapshot(stats), Duration::ZERO)
+            }
+            Self::Offline { count, .. } => count.stats(),
+        }
+    }
+
     /// What the phase came to.
     fn end(&mut self) -> PhaseStats {
         match self {
@@ -533,7 +543,7 @@ mod tests {
         };
         let s = fades_capability::cost_order()[0];
         for i in 0..50 {
-            n.send(Update::Progress(s, i as f32 / 50.0));
+            n.send(Update::Progress(s, i as f32 / 50.0, None));
         }
         n.send(Update::Retrying(s));
         let got: Vec<_> = rx.try_iter().collect();

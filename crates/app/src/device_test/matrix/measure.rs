@@ -2,7 +2,7 @@
 //! crate's [`Measured`]: the aggregation of the callback histogram, the
 //! footprint and the live windows. Pure.
 
-use fades_capability::model::mean_load_pct;
+use fades_capability::model::{load_pct, mean_load_pct};
 use fades_capability::{Measured, Scenario, StemMode};
 
 use crate::device_test::audio::PhaseStats;
@@ -28,6 +28,28 @@ pub struct Observed {
     pub min_stem_buffer_s: Option<f32>,
     /// The callback's period in milliseconds.
     pub period_ms: f32,
+}
+
+/// A run's counted numbers so far, while it plays: what its row shows until
+/// the result comes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoFar {
+    pub dropouts: u32,
+    /// The mean load and the 99th slowest callback's, in percent of the
+    /// callback's time, as the result has them.
+    pub avg_load_pct: f32,
+    pub p99_load_pct: f32,
+}
+
+/// The numbers so far of a run whose counted callbacks so far are `stats`
+/// (their histogram and dropouts), read as [`measured`] reads them at the
+/// end; none before a callback is counted.
+pub fn so_far(stats: &PhaseStats) -> Option<SoFar> {
+    stats.headroom_pct().map(|headroom| SoFar {
+        dropouts: stats.dropouts,
+        avg_load_pct: stats.mean_permille.map_or(0.0, mean_load_pct),
+        p99_load_pct: load_pct(headroom),
+    })
 }
 
 /// The callback's period in milliseconds.
@@ -165,6 +187,41 @@ mod tests {
         assert_eq!(ceiling_mib(false, Some(gib), Some(gib)), None);
         assert_eq!(ceiling_mib(true, None, Some(gib)), None);
         assert_eq!(ceiling_mib(true, Some(gib), None), None);
+    }
+
+    #[test]
+    fn the_numbers_so_far_read_the_histogram_as_the_result_will() {
+        use crate::device_test::audio::{Snap, between};
+        use fades_capability::model::load_pct;
+        use fades_engine::load_hist::LoadHistogram;
+        use std::time::Duration;
+
+        let before = Snap::default();
+        assert_eq!(so_far(&between(&before, &before, Duration::ZERO)), None);
+        let mut hist = LoadHistogram::default();
+        for load in [300, 400, 500, 650, 1200] {
+            hist.record(load);
+        }
+        let mut after = Snap {
+            hist,
+            ..Snap::default()
+        };
+        after.stats.overruns = 1;
+        after.stats.xruns = 2;
+        let stats = between(&before, &after, Duration::ZERO);
+        let now = so_far(&stats).expect("callbacks counted");
+        let at_the_end = measured(
+            scenario(StemMode::None),
+            &Observed {
+                stats,
+                ..Observed::default()
+            },
+        );
+        assert_eq!(now.dropouts, 3, "overruns and stream errors");
+        assert_eq!(now.dropouts, at_the_end.dropouts);
+        assert!((now.avg_load_pct - at_the_end.avg_load_pct).abs() < f32::EPSILON);
+        assert!((now.p99_load_pct - load_pct(at_the_end.headroom_p99_pct)).abs() < f32::EPSILON);
+        assert!(now.p99_load_pct > now.avg_load_pct && now.avg_load_pct > 50.0);
     }
 
     #[test]

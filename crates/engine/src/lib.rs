@@ -430,11 +430,14 @@ pub struct Renderer {
     /// The output channels of the main mix (`set_main_channels`).
     main_pair: (usize, usize),
     /// The Diagnose recorder's ring (`callback_ring`), shared with the
-    /// controller; whether this callback is recorded (the switch is on and
-    /// this is not a shadow), and its channels' part, in ns.
+    /// controller; whether the switch is on, and this callback's channels'
+    /// part, in ns. A shadow writes no record of its own: it times its
+    /// channels, and the engine it renders in records them as its nested
+    /// part, with the time the shadow took in that callback (`nested_ns`).
     ring: Arc<callback_ring::CallbackRing>,
     diagnosing: bool,
     channels_ns: u32,
+    nested_ns: u32,
 }
 
 /// The writing end of the engine's one command queue, shared: the
@@ -611,6 +614,7 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
         ring: Arc::clone(&ring),
         diagnosing: false,
         channels_ns: 0,
+        nested_ns: 0,
     };
     let controller = Controller {
         commands: CommandSender(Arc::new(Mutex::new(cmd_tx))),
@@ -637,7 +641,8 @@ impl Renderer {
     pub fn render(&mut self, out: &mut [f32], channels: usize, monitor: Option<(usize, usize)>) {
         let started = Instant::now();
         // The one load the Diagnose switch costs when it is off.
-        self.diagnosing = !self.is_shadow && callback_ring::enabled();
+        self.diagnosing = callback_ring::enabled();
+        self.nested_ns = 0;
         self.drain_commands(false);
         if channels == 0 {
             return;
@@ -687,7 +692,7 @@ impl Renderer {
         self.note_stall(started, out.len() / channels);
         let took = started.elapsed();
         self.record_timing(took, out.len() / channels);
-        if self.diagnosing {
+        if self.diagnosing && !self.is_shadow {
             self.record_callback(&callback_ring::Callback {
                 started,
                 took,
@@ -700,7 +705,12 @@ impl Renderer {
     fn render_shadow(&mut self, frames: usize) {
         if let Some(shadow) = self.shadow.as_deref_mut() {
             shadow.is_shadow = true;
+            let started = self.diagnosing.then(Instant::now);
             shadow.render(&mut self.shadow_out[..2 * frames], 2, None);
+            if let Some(started) = started {
+                let took = callback_ring::ns32(started.elapsed());
+                self.nested_ns = self.nested_ns.saturating_add(took);
+            }
         }
     }
 
@@ -1489,16 +1499,29 @@ impl Renderer {
             record.channels_ns = self.channels_ns;
             record.xruns = self.stats.xruns.load(Ordering::Relaxed) as u32;
             record.misses = fades_deck::streamed::misses() as u32;
-            for (ch, channel) in record.channels.iter_mut().enumerate() {
-                channel.activity = if self.live[ch].is_some() {
-                    callback_ring::LIVE_INPUT
-                } else if self.sample_deck[ch].is_some() {
-                    callback_ring::SAMPLE_DECK
-                } else {
-                    self.decks[ch].activity()
-                };
+            self.channel_activity(&mut record.channels);
+            if let Some(shadow) = self.shadow.as_deref()
+                && self.nested_ns > 0
+            {
+                record.nested_ns = self.nested_ns;
+                record.nested_channels_ns = shadow.channels_ns;
+                shadow.channel_workers.last_channels(&mut record.nested);
+                shadow.channel_activity(&mut record.nested);
             }
         });
+    }
+
+    /// Each channel's state word, for the Diagnose recorder.
+    fn channel_activity(&self, channels: &mut [callback_ring::ChannelRecord; SLOTS]) {
+        for (ch, channel) in channels.iter_mut().enumerate() {
+            channel.activity = if self.live[ch].is_some() {
+                callback_ring::LIVE_INPUT
+            } else if self.sample_deck[ch].is_some() {
+                callback_ring::SAMPLE_DECK
+            } else {
+                self.decks[ch].activity()
+            };
+        }
     }
 
     fn record_timing(&self, elapsed: Duration, frames: usize) {

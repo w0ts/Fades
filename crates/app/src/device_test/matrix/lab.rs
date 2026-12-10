@@ -16,7 +16,7 @@ use super::buffer::BufferWatch;
 use super::live::Jobs;
 use super::measure::{self, Observed};
 use super::timing::Timing;
-use super::{BenchOutcome, Executed, Lab, Update};
+use super::{BenchOutcome, Executed, Lab, SoFar, Update};
 use crate::device_test::audio::{self, Material, PhaseStats};
 use crate::device_test::memory::{self, Sampler};
 use crate::device_test::stems::{CLIP_SECONDS, Real, Windows};
@@ -72,13 +72,14 @@ impl<'a> Watch<'a> {
     }
 
     /// Waits `time`, watching; `each` runs every turn (it tells a live worker
-    /// where the decks are), and `progress` is told how far the wait is.
+    /// where the decks are), and `progress` is told how far the wait is, with
+    /// the driver to read what it counted.
     fn wait(
         &mut self,
         driver: &mut Driver,
         time: Duration,
         each: &mut dyn FnMut(&mut Driver),
-        progress: &mut dyn FnMut(f32),
+        progress: &mut dyn FnMut(f32, &Driver),
     ) -> Result<(), Abort> {
         let started = Instant::now();
         loop {
@@ -87,11 +88,30 @@ impl<'a> Watch<'a> {
             if elapsed >= time {
                 return Ok(());
             }
-            progress(elapsed.as_secs_f32() / time.as_secs_f32());
+            progress(elapsed.as_secs_f32() / time.as_secs_f32(), driver);
             each(driver);
             driver.step();
         }
     }
+}
+
+/// Settles for `settle`, then counts the callbacks for `count`; `each` runs
+/// every turn. `progress` is told how far the run is over both, with the
+/// numbers counted so far once the count has begun.
+fn settle_and_count(
+    watch: &mut Watch<'_>,
+    driver: &mut Driver,
+    (settle, count): (Duration, Duration),
+    each: &mut dyn FnMut(&mut Driver),
+    progress: &mut dyn FnMut(f32, Option<SoFar>),
+) -> Result<PhaseStats, Abort> {
+    let part = settle.as_secs_f32() / (settle + count).as_secs_f32();
+    watch.wait(driver, settle, each, &mut |f, _| progress(f * part, None))?;
+    driver.begin();
+    watch.wait(driver, count, each, &mut |f, d| {
+        progress(part + f * (1.0 - part), measure::so_far(&d.so_far()));
+    })?;
+    Ok(driver.end())
 }
 
 /// The windows of a model, held back by the memory a device that stops an app
@@ -177,7 +197,7 @@ impl<'a> RealLab<'a> {
         &mut self,
         driver: &mut Driver,
         s: Scenario,
-        progress: &mut dyn FnMut(f32),
+        progress: &mut dyn FnMut(f32, Option<SoFar>),
     ) -> Result<Observed, Abort> {
         let material = if s.stems == StemMode::Offline {
             Material::Stems
@@ -206,20 +226,12 @@ impl<'a> RealLab<'a> {
         driver: &mut Driver,
         s: Scenario,
         each: &mut dyn FnMut(&mut Driver),
-        progress: &mut dyn FnMut(f32),
+        progress: &mut dyn FnMut(f32, Option<SoFar>),
     ) -> Result<PhaseStats, Abort> {
         let timing = self.config.timing;
         let hop = self.hop();
         let (settle, count) = (timing.settle_for(s.stems), timing.count_for(s.stems, hop));
-        let total = (settle + count).as_secs_f32();
-        let part = settle.as_secs_f32() / total;
-        self.watch
-            .wait(driver, settle, each, &mut |f| progress(f * part))?;
-        driver.begin();
-        self.watch.wait(driver, count, each, &mut |f| {
-            progress(part + f * (1.0 - part));
-        })?;
-        Ok(driver.end())
+        settle_and_count(&mut self.watch, driver, (settle, count), each, progress)
     }
 
     /// Plays plain tracks whose stems are separated live, one track a deck,
@@ -228,7 +240,7 @@ impl<'a> RealLab<'a> {
         &mut self,
         driver: &mut Driver,
         s: Scenario,
-        progress: &mut dyn FnMut(f32),
+        progress: &mut dyn FnMut(f32, Option<SoFar>),
     ) -> Result<Observed, Abort> {
         let decks = usize::from(s.decks);
         let secs = self.config.timing.live_material_s(self.hop());
@@ -260,16 +272,8 @@ impl<'a> RealLab<'a> {
                     buffer.read(now, &jobs.buffers(&state));
                 }
             };
-            let (settle, count) = (timing.settle_for(s.stems), timing.count_for(s.stems, hop));
-            let part = settle.as_secs_f32() / (settle + count).as_secs_f32();
-            let counted: Result<PhaseStats, Abort> = (|| {
-                watch.wait(driver, settle, &mut each, &mut |f| progress(f * part))?;
-                driver.begin();
-                watch.wait(driver, count, &mut each, &mut |f| {
-                    progress(part + f * (1.0 - part));
-                })?;
-                Ok(driver.end())
-            })();
+            let times = (timing.settle_for(s.stems), timing.count_for(s.stems, hop));
+            let counted = settle_and_count(watch, driver, times, &mut each, progress);
             stop.store(true, Ordering::Relaxed);
             counted
         })?;
@@ -322,7 +326,11 @@ impl Lab for RealLab<'_> {
         })
     }
 
-    fn run(&mut self, s: Scenario, progress: &mut dyn FnMut(f32)) -> Result<Measured, Abort> {
+    fn run(
+        &mut self,
+        s: Scenario,
+        progress: &mut dyn FnMut(f32, Option<SoFar>),
+    ) -> Result<Measured, Abort> {
         self.watch.tick()?;
         if self.seconds == 0 {
             self.seconds = self.config.timing.material_s.unwrap_or_else(|| {

@@ -11,6 +11,7 @@ use fades_capability::{BenchBackend, Capability, Fail, Skipped, StemModel, realt
 use super::flow::{
     BenchState, Fetch, Flow, Group, Model, ModelRow, ScenarioRow, State, label, rows_of,
 };
+use crate::device_test::matrix::SoFar;
 use crate::device_test::matrix::bench::BenchRow;
 use crate::device_test::ui::{BAR_W, Bar, Fill, LABEL_W, PAIR_VALUE_W, VALUE_W, times, zone};
 use crate::i18n::tr;
@@ -35,7 +36,7 @@ const REAL_TIME: f32 = 1.0;
 const MIN_SPEED_SCALE: f32 = 2.0;
 /// A scenario row's number column: the two loads, then the stem buffer or the
 /// broken rule after them.
-const ROW_VALUE_W: f32 = PAIR_VALUE_W + 72.0;
+const ROW_VALUE_W: f32 = PAIR_VALUE_W + 84.0;
 
 /// The bar's width for what is left of the line.
 fn bar_width(ui: &Ui, label_w: f32, extra: f32) -> f32 {
@@ -212,13 +213,34 @@ fn fail_word(fail: Fail) -> String {
     }
 }
 
-/// "avg 18% p99 32%": the mean and the 99th slowest callback's load, in
-/// percent of the callback's time; just the 99th when there is no mean.
+/// "avg: 18% p99: 32%": the mean and the 99th slowest callback's load, in
+/// percent of the callback's time; just the 99th when there is no mean. The
+/// running rows and the finished ones read the same.
 fn load_pair(avg: Option<f32>, p99: f32) -> String {
     match avg {
-        Some(a) => format!("avg {a:.0}% p99 {p99:.0}%"),
-        None => format!("{p99:.0} %"),
+        Some(a) => format!("avg: {a:.0}% p99: {p99:.0}%"),
+        None => format!("p99: {p99:.0}%"),
     }
+}
+
+/// "3 drops", after the loads; nothing when none dropped.
+fn drops_text(dropouts: u32) -> String {
+    if dropouts > 0 {
+        format!("{dropouts} drops")
+    } else {
+        String::new()
+    }
+}
+
+/// A running row's number and danger word: what its run counted so far,
+/// read as a finished row reads; nothing before the count begins.
+fn running_texts(so_far: Option<SoFar>) -> (String, String) {
+    so_far.map_or_else(Default::default, |n| {
+        (
+            load_pair(Some(n.avg_load_pct), n.p99_load_pct),
+            drops_text(n.dropouts),
+        )
+    })
 }
 
 /// "buffer 3.2 s": the least stems ready ahead of a playhead.
@@ -235,8 +257,7 @@ fn finished_texts(row: &ScenarioRow, load: f32) -> (String, String, String) {
     let alert = match row.fail {
         Some(Fail::StemsStarved(low)) if failed => buffer_text(low),
         Some(fail) if failed => fail_word(fail),
-        _ if row.dropouts > 0 => format!("{} drops", row.dropouts),
-        _ => String::new(),
+        _ => drops_text(row.dropouts),
     };
     let note = if alert.is_empty() {
         buffer.unwrap_or_default()
@@ -262,15 +283,18 @@ pub(crate) fn row_cell(row: &ScenarioRow) -> RowCell {
     };
     match row.state {
         State::Pending => blank(Fill::Waiting, ""),
-        State::Running(f) => RowCell {
-            fill: Fill::Running(f),
-            colour: p.lit,
-            text: String::new(),
-            alert: String::new(),
-            note: String::new(),
-            mean: None,
-            current: true,
-        },
+        State::Running(f) => {
+            let (text, alert) = running_texts(row.so_far);
+            RowCell {
+                fill: Fill::Running(f),
+                colour: p.lit,
+                text,
+                alert,
+                note: String::new(),
+                mean: None,
+                current: true,
+            }
+        }
         State::Pass | State::Fail => {
             let load = row.load_pct.unwrap_or(0.0);
             let passed = row.state == State::Pass;
@@ -495,8 +519,8 @@ mod tests {
     use eframe::egui::{Context, vec2};
     use fades_capability::{KeylockQuality, Scenario, ScenarioResult, StemBench, StemMode};
 
-    /// The longest line of text the page may show.
-    const MAX_CHARS: usize = 17;
+    /// The longest line of text the page may show ("avg: 100% p99: 100%").
+    const MAX_CHARS: usize = 19;
 
     fn rows(fetches: [Fetch; 3]) -> Vec<ModelRow> {
         Model::ALL
@@ -754,7 +778,7 @@ mod tests {
         let two = scenario(2, StemMode::Offline, KeylockQuality::Light);
         f.apply(&Update::BenchDone(both_done(bench_done())));
         f.apply(&Update::Started(top));
-        f.apply(&Update::Progress(top, 0.5));
+        f.apply(&Update::Progress(top, 0.5, None));
         f.apply(&done(two, true, 66.0, 0, None));
         for size in [phone(), ipad()] {
             let p = paint_in(&f, size, None);
@@ -770,7 +794,7 @@ mod tests {
                 "Live stems",
                 "4 decks \u{b7} Fine",
                 "2 decks \u{b7} Fast",
-                "34 %",
+                "p99: 34%",
                 "Cancel",
             ] {
                 assert!(p.texts.iter().any(|t| t == want), "{want} in {:?}", p.texts);
@@ -809,7 +833,7 @@ mod tests {
             ..bench_done()
         })));
         let p = paint_in(&f, ipad(), None);
-        for want in ["80 %", "5 drops", "30 %", "0.6\u{d7}"] {
+        for want in ["p99: 80%", "5 drops", "p99: 30%", "0.6\u{d7}"] {
             assert!(p.texts.iter().any(|t| t == want), "{want} in {:?}", p.texts);
         }
         let danger = toolkit::palette().danger;
@@ -852,10 +876,10 @@ mod tests {
         for size in [phone(), ipad()] {
             let p = paint_in(&f, size, None);
             for want in [
-                "avg 18% p99 32%",
+                "avg: 18% p99: 32%",
                 "buffer 3.2 s",
                 "buffer 0.4 s",
-                "avg 100% p99 100%",
+                "avg: 100% p99: 100%",
             ] {
                 assert!(p.texts.iter().any(|t| t == want), "{want} in {:?}", p.texts);
             }
@@ -868,6 +892,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_running_row_shows_what_its_run_counted_so_far_as_a_finished_one_reads() {
+        let mut f = started();
+        let top = scenario(4, StemMode::Offline, KeylockQuality::Fine);
+        f.apply(&Update::Started(top));
+        f.apply(&Update::Progress(top, 0.3, None));
+        let settling = paint_in(&f, ipad(), None);
+        assert!(
+            !settling.texts.iter().any(|t| t.starts_with("avg:")),
+            "nothing counted yet: {:?}",
+            settling.texts
+        );
+        let so_far = SoFar {
+            dropouts: 42,
+            avg_load_pct: 61.4,
+            p99_load_pct: 99.6,
+        };
+        f.apply(&Update::Progress(top, 0.6, Some(so_far)));
+        for size in [phone(), ipad()] {
+            let p = paint_in(&f, size, None);
+            for want in ["avg: 61% p99: 100%", "42 drops"] {
+                assert!(p.texts.iter().any(|t| t == want), "{want} in {:?}", p.texts);
+            }
+        }
+        let cell = row_cell(f.rows().iter().find(|r| r.scenario == top).unwrap());
+        assert!(cell.current && matches!(cell.fill, Fill::Running(_)));
+        assert_eq!(cell.colour, toolkit::palette().lit, "marked as running");
+        f.apply(&Update::Retrying(top));
+        let again = row_cell(f.rows().iter().find(|r| r.scenario == top).unwrap());
+        assert_eq!((again.text.as_str(), again.alert.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn the_loads_read_avg_then_p99_with_colons() {
+        assert_eq!(load_pair(Some(70.2), 99.0), "avg: 70% p99: 99%");
+        assert_eq!(load_pair(None, 40.0), "p99: 40%");
+        assert_eq!(drops_text(92), "92 drops");
+        assert_eq!(drops_text(0), "");
+    }
+
     fn row(state: State) -> Row {
         Row {
             scenario: scenario(2, StemMode::None, KeylockQuality::Light),
@@ -878,6 +942,7 @@ mod tests {
             min_buffer_s: None,
             retried: false,
             fail: None,
+            so_far: None,
         }
     }
 
@@ -896,14 +961,14 @@ mod tests {
         assert_eq!((again.fill, again.text.as_str()), (Fill::Running(0.5), ""));
         let pass = row_cell(&row(State::Pass));
         assert_eq!((pass.fill, pass.colour), (Fill::Value(Some(40.0)), PLAY));
-        assert_eq!(pass.text, "40 %", "no mean recorded: just the 99th");
+        assert_eq!(pass.text, "p99: 40%", "no mean recorded: just the 99th");
         assert_eq!((pass.note.as_str(), pass.mean), ("", None));
         let both = row_cell(&Row {
             avg_load_pct: Some(18.0),
             min_buffer_s: Some(3.24),
             ..row(State::Pass)
         });
-        assert_eq!(both.text, "avg 18% p99 40%");
+        assert_eq!(both.text, "avg: 18% p99: 40%");
         assert_eq!(
             (both.note.as_str(), both.mean),
             ("buffer 3.2 s", Some(18.0))

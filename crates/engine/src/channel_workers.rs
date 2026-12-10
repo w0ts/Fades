@@ -579,14 +579,22 @@ impl ChannelWorkers {
     /// rendering time, wake and thread, the channels sent to workers and the
     /// audio thread's wait for them.
     pub(crate) fn last_block(&self, record: &mut crate::callback_ring::CallbackRecord) {
-        for (channel, work) in record.channels.iter_mut().zip(&self.work) {
+        self.last_channels(&mut record.channels);
+        record.side_by_side = self.last_sent;
+        record.wait_ns = self.last_wait_ns;
+    }
+
+    /// Each channel's rendering time, wake and thread in the last block.
+    pub(crate) fn last_channels(
+        &self,
+        channels: &mut [crate::callback_ring::ChannelRecord; SLOTS],
+    ) {
+        for (channel, work) in channels.iter_mut().zip(&self.work) {
             if let Some(work) = work {
                 (channel.run_ns, channel.wake_ns, channel.ran_by) =
                     (work.run_ns, work.wake_ns, work.ran_by);
             }
         }
-        record.side_by_side = self.last_sent;
-        record.wait_ns = self.last_wait_ns;
     }
 
     /// Channel `i`'s sound as last rendered, and its stems' share that skips

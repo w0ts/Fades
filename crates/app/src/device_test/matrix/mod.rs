@@ -29,6 +29,7 @@ use fades_capability::{
 
 use super::Abort;
 use bench::BenchReport;
+pub use measure::SoFar;
 
 /// What the runner says while it works: the page's rows follow it.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,8 +41,9 @@ pub enum Update {
     /// The bench could not run: no live stems on this device.
     BenchSkipped(Skipped),
     Started(Scenario),
-    /// How far the running scenario is, 0 to 1.
-    Progress(Scenario, f32),
+    /// How far the running scenario is, 0 to 1, and its counted numbers so
+    /// far (none while it settles).
+    Progress(Scenario, f32, Option<SoFar>),
     /// The first run failed: it runs once more.
     Retrying(Scenario),
     /// The scenario has its result; `fail` is the first rule it broke.
@@ -70,8 +72,13 @@ pub enum BenchOutcome {
 pub trait Lab {
     /// The stem bench (the live scenarios then separate with its model).
     fn bench(&mut self) -> Result<BenchOutcome, Abort>;
-    /// Plays one scenario and measures it; `progress` is told 0 to 1.
-    fn run(&mut self, s: Scenario, progress: &mut dyn FnMut(f32)) -> Result<Measured, Abort>;
+    /// Plays one scenario and measures it; `progress` is told 0 to 1 and the
+    /// numbers counted so far.
+    fn run(
+        &mut self,
+        s: Scenario,
+        progress: &mut dyn FnMut(f32, Option<SoFar>),
+    ) -> Result<Measured, Abort>;
 }
 
 /// What a whole schedule gave.
@@ -146,7 +153,7 @@ fn settle_one(
     env: Env,
     sink: &mut dyn FnMut(Update),
 ) -> Result<(ScenarioResult, Option<Fail>), Abort> {
-    let mut progress = |f: f32| sink(Update::Progress(s, f));
+    let mut progress = |f: f32, n: Option<SoFar>| sink(Update::Progress(s, f, n));
     let first_m = lab.run(s, &mut progress)?;
     let first = scenario_passes(&first_m, &env);
     note_run(s, &first_m, &first);
@@ -154,7 +161,7 @@ fn settle_one(
         return Ok((result_of(s, &first_m, true, false), None));
     }
     sink(Update::Retrying(s));
-    let mut progress = |f: f32| sink(Update::Progress(s, f));
+    let mut progress = |f: f32, n: Option<SoFar>| sink(Update::Progress(s, f, n));
     let second_m = lab.run(s, &mut progress)?;
     let second = scenario_passes(&second_m, &env);
     note_run(s, &second_m, &second);

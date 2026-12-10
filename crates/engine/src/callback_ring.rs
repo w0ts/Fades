@@ -6,7 +6,10 @@
 //! ([`now_ns`], which the app's own events use too), how long it took, and
 //! for each channel how long its rendering took, how late a worker started
 //! it and which thread ran it, with the deck's state word
-//! (`fades_deck::activity`). Off, the callback pays one relaxed load.
+//! (`fades_deck::activity`). While the device test's engine renders inside
+//! it (`Command::Shadow`), that engine's time and its channels are recorded
+//! too, beside this engine's own (`nested`). Off, the callback pays one
+//! relaxed load.
 //!
 //! One writer (the engine's callback), any number of readers. Every slot is
 //! a small sequence lock made of atomics: the writer marks the slot, writes
@@ -30,8 +33,11 @@ pub const SAMPLE_DECK: u16 = 1 << 14;
 /// The channel plays a live input.
 pub const LIVE_INPUT: u16 = 1 << 15;
 
-/// Words of a record: the callback's five, then two per channel.
-const WORDS: usize = 5 + 2 * SLOTS;
+/// Words of a record: the callback's six, then two per channel of this
+/// engine and two per channel of the nested one.
+const WORDS: usize = 6 + 4 * SLOTS;
+/// Where the nested engine's channels start in a record's words.
+const NESTED_AT: usize = 6 + 2 * SLOTS;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -103,7 +109,8 @@ pub struct CallbackRecord {
     pub frames: u32,
     /// The channels' part: sending them to workers, the audio thread's own
     /// share and its wait for the rest. The remainder of `took_ns` is the
-    /// effects, the mixer and the master.
+    /// nested engine (`nested_ns`), then the effects, the mixer and the
+    /// master.
     pub channels_ns: u32,
     /// The audio thread's wait for the workers.
     pub wait_ns: u32,
@@ -114,6 +121,13 @@ pub struct CallbackRecord {
     pub xruns: u32,
     pub misses: u32,
     pub channels: [ChannelRecord; SLOTS],
+    /// The device test's engine rendered inside this callback
+    /// (`Command::Shadow`): its whole time, part of `took_ns`, and its
+    /// channels' part of that, in ns (0: none rendered).
+    pub nested_ns: u32,
+    pub nested_channels_ns: u32,
+    /// The nested engine's channels, as `channels`.
+    pub nested: [ChannelRecord; SLOTS],
 }
 
 impl CallbackRecord {
@@ -136,6 +150,27 @@ fn halves(word: u64) -> (u32, u32) {
     (word as u32, (word >> 32) as u32)
 }
 
+/// Writes `channels` two words each from `words[at]` on.
+fn encode_channels(channels: &[ChannelRecord; SLOTS], words: &mut [u64; WORDS], at: usize) {
+    for (i, c) in channels.iter().enumerate() {
+        words[at + 2 * i] = pair(c.run_ns, c.wake_ns);
+        words[at + 1 + 2 * i] = u64::from(c.ran_by) | (u64::from(c.activity) << 8);
+    }
+}
+
+fn decode_channels(words: &[u64; WORDS], at: usize) -> [ChannelRecord; SLOTS] {
+    std::array::from_fn(|i| {
+        let (run_ns, wake_ns) = halves(words[at + 2 * i]);
+        let tail = words[at + 1 + 2 * i];
+        ChannelRecord {
+            run_ns,
+            wake_ns,
+            ran_by: tail as u8,
+            activity: (tail >> 8) as u16,
+        }
+    })
+}
+
 fn encode(r: &CallbackRecord) -> [u64; WORDS] {
     let mut words = [0u64; WORDS];
     words[0] = r.start_ns;
@@ -143,10 +178,9 @@ fn encode(r: &CallbackRecord) -> [u64; WORDS] {
     words[2] = pair(r.channels_ns, r.wait_ns);
     words[3] = pair(r.xruns, r.misses);
     words[4] = u64::from(r.side_by_side);
-    for (i, c) in r.channels.iter().enumerate() {
-        words[5 + 2 * i] = pair(c.run_ns, c.wake_ns);
-        words[6 + 2 * i] = u64::from(c.ran_by) | (u64::from(c.activity) << 8);
-    }
+    words[5] = pair(r.nested_ns, r.nested_channels_ns);
+    encode_channels(&r.channels, &mut words, 6);
+    encode_channels(&r.nested, &mut words, NESTED_AT);
     words
 }
 
@@ -154,6 +188,7 @@ fn decode(words: &[u64; WORDS]) -> CallbackRecord {
     let (took_ns, frames) = halves(words[1]);
     let (channels_ns, wait_ns) = halves(words[2]);
     let (xruns, misses) = halves(words[3]);
+    let (nested_ns, nested_channels_ns) = halves(words[5]);
     CallbackRecord {
         start_ns: words[0],
         took_ns,
@@ -163,16 +198,10 @@ fn decode(words: &[u64; WORDS]) -> CallbackRecord {
         side_by_side: words[4] as u8,
         xruns,
         misses,
-        channels: std::array::from_fn(|i| {
-            let (run_ns, wake_ns) = halves(words[5 + 2 * i]);
-            let tail = words[6 + 2 * i];
-            ChannelRecord {
-                run_ns,
-                wake_ns,
-                ran_by: tail as u8,
-                activity: (tail >> 8) as u16,
-            }
-        }),
+        channels: decode_channels(words, 6),
+        nested_ns,
+        nested_channels_ns,
+        nested: decode_channels(words, NESTED_AT),
     }
 }
 
@@ -308,6 +337,14 @@ mod tests {
             wake_ns: 719_000,
             ran_by: 1,
             activity: 0xBEEF,
+        };
+        r.nested_ns = 1_900_000;
+        r.nested_channels_ns = 1_500_000;
+        r.nested[3] = ChannelRecord {
+            run_ns: 1_400_000,
+            wake_ns: 33_000,
+            ran_by: 2,
+            activity: 0x0F0F,
         };
         r
     }

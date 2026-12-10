@@ -9,8 +9,8 @@ use fades_capability::grid::status;
 use fades_capability::model::load_pct;
 use fades_capability::{Capability, Fail, KeylockQuality, Scenario, Skipped, StemMode, cost_order};
 
-use crate::device_test::matrix::Update;
 use crate::device_test::matrix::bench::BenchRow;
+use crate::device_test::matrix::{SoFar, Update};
 
 /// A model the page knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -147,6 +147,8 @@ pub struct ScenarioRow {
     pub retried: bool,
     /// The first rule a failed scenario broke.
     pub fail: Option<Fail>,
+    /// While it runs: the numbers counted so far in this run.
+    pub so_far: Option<SoFar>,
 }
 
 impl ScenarioRow {
@@ -160,6 +162,7 @@ impl ScenarioRow {
             min_buffer_s: None,
             retried: false,
             fail: None,
+            so_far: None,
         }
     }
 }
@@ -375,20 +378,23 @@ impl Flow {
             Update::Started(s) => {
                 if let Some(r) = self.row_mut(*s) {
                     r.state = State::Running(0.0);
+                    r.so_far = None;
                 }
             }
-            Update::Progress(s, f) => {
+            Update::Progress(s, f, so_far) => {
                 if let Some(r) = self.row_mut(*s) {
                     // A run is half of the bar: a failed one gets a second
                     // run, and the bar goes on from the middle.
                     let half = f.clamp(0.0, 1.0) / 2.0;
                     r.state = State::Running(if r.retried { 0.5 + half } else { half });
+                    r.so_far = *so_far;
                 }
             }
             Update::Retrying(s) => {
                 if let Some(r) = self.row_mut(*s) {
                     r.state = State::Running(0.5);
                     r.retried = true;
+                    r.so_far = None;
                 }
             }
             Update::Done { result, fail } => {
@@ -404,6 +410,7 @@ impl Flow {
                     r.min_buffer_s = result.min_stem_buffer_s;
                     r.retried = result.retried;
                     r.fail = *fail;
+                    r.so_far = None;
                 }
             }
             Update::Skipped(s, known) => {
@@ -525,7 +532,7 @@ mod tests {
         assert_eq!(f.bench(), &BenchState::Running);
         f.apply(&Update::Started(top));
         assert_eq!(state_of(&f, top), State::Running(0.0));
-        f.apply(&Update::Progress(top, 0.4));
+        f.apply(&Update::Progress(top, 0.4, None));
         assert_eq!(
             state_of(&f, top),
             State::Running(0.2),
@@ -534,7 +541,7 @@ mod tests {
         f.apply(&Update::Retrying(top));
         let r = *f.rows().iter().find(|r| r.scenario == top).unwrap();
         assert!(r.retried && r.state == State::Running(0.5));
-        f.apply(&Update::Progress(top, 0.4));
+        f.apply(&Update::Progress(top, 0.4, None));
         assert!(
             matches!(state_of(&f, top), State::Running(v) if (v - 0.7).abs() < 1e-6),
             "the retry fills the rest"

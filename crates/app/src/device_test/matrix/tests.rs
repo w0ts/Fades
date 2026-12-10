@@ -90,10 +90,14 @@ impl Lab for Script {
         Ok(self.bench.clone())
     }
 
-    fn run(&mut self, s: Scenario, progress: &mut dyn FnMut(f32)) -> Result<Measured, Abort> {
+    fn run(
+        &mut self,
+        s: Scenario,
+        progress: &mut dyn FnMut(f32, Option<SoFar>),
+    ) -> Result<Measured, Abort> {
         let attempt = self.runs_of(s);
         self.ran.borrow_mut().push(s);
-        progress(0.5);
+        progress(0.5, None);
         (self.plays)(s, attempt)
     }
 }

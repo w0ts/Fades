@@ -23,12 +23,17 @@ pub fn worst(file: &SpikeFile) -> Option<&Callback> {
     file.callbacks.iter().max_by_key(|c| c.took)
 }
 
-/// "deck B" or "Track Editor".
-fn channel_name(n: u8) -> String {
-    if usize::from(n) == EDITOR {
+/// "deck B" or "Track Editor"; "test deck B" for the device test's engine.
+fn channel_name(ch: &Channel) -> String {
+    let name = if usize::from(ch.n) == EDITOR {
         "Track Editor".to_owned()
     } else {
-        format!("deck {}", fades_control::deck_letter(usize::from(n)))
+        format!("deck {}", fades_control::deck_letter(usize::from(ch.n)))
+    };
+    if ch.test {
+        format!("test {name}")
+    } else {
+        name
     }
 }
 
@@ -40,37 +45,61 @@ fn thread_name(by: u8) -> String {
     }
 }
 
-/// The slowest channel of a callback, unless what comes after the
-/// channels (effects, mixer, master) took longer.
-fn slowest_channel(c: &Callback) -> Option<&Channel> {
-    let rest = c.took.saturating_sub(c.channels);
+/// Whether a file breaks the device test's engine out of what the channels
+/// leave (before format 2, that engine's time was in it, unseen).
+fn split(file: &SpikeFile) -> bool {
+    file.format >= 2
+}
+
+/// The slowest part of a callback outside the channels, named, and its time:
+/// this engine's own rest, or the test engine's outside its channels. In a
+/// file that does not split them, the rest holds both.
+fn slowest_outside(c: &Callback, split: bool) -> (&'static str, u32) {
+    let own = c.took.saturating_sub(c.channels).saturating_sub(c.nested);
+    if !split {
+        return (
+            "outside the decks (effects, mixer, master, test engine)",
+            own,
+        );
+    }
+    let test = c.nested.saturating_sub(c.nested_channels);
+    if test > own {
+        ("test engine outside its decks", test)
+    } else {
+        ("outside the decks (effects, mixer, master)", own)
+    }
+}
+
+/// The slowest channel of a callback, unless a part outside the channels
+/// took longer.
+fn slowest_channel(c: &Callback, split: bool) -> Option<&Channel> {
+    let (_, rest) = slowest_outside(c, split);
     c.ch.iter()
         .max_by_key(|ch| ch.run)
         .filter(|ch| ch.run >= rest)
 }
 
 /// The slowest part of a callback, with its times.
-pub fn slowest_part(c: &Callback) -> String {
-    match slowest_channel(c) {
-        Some(ch) => format!(
+pub fn slowest_part(c: &Callback, split: bool) -> String {
+    if let Some(ch) = slowest_channel(c, split) {
+        format!(
             "{} {} us on the {} (woken {} us late)",
-            channel_name(ch.n),
+            channel_name(ch),
             ch.run,
             thread_name(ch.by),
             ch.wake
-        ),
-        None => format!(
-            "effects, mixer and master {} us",
-            c.took.saturating_sub(c.channels)
-        ),
+        )
+    } else {
+        let (name, us) = slowest_outside(c, split);
+        format!("{name} {us} us")
     }
 }
 
 /// The slowest part of a callback, without its times (to count them).
-fn slowest_kind(c: &Callback) -> String {
-    slowest_channel(c).map_or_else(
-        || "effects, mixer and master".to_owned(),
-        |ch| format!("{} on the {}", channel_name(ch.n), thread_name(ch.by)),
+fn slowest_kind(c: &Callback, split: bool) -> String {
+    slowest_channel(c, split).map_or_else(
+        || slowest_outside(c, split).0.to_owned(),
+        |ch| format!("{} on the {}", channel_name(ch), thread_name(ch.by)),
     )
 }
 
@@ -166,7 +195,7 @@ pub fn line(name: &str, file: &SpikeFile) -> String {
         w.t as f64 / 1e6,
         file.callbacks.len(),
         file.threshold_permille / 10,
-        slowest_part(w),
+        slowest_part(w, split(file)),
         file.callbacks.iter().map(|c| c.wait).max().unwrap_or(0),
         if during.is_empty() {
             "nothing recorded".to_owned()
@@ -199,7 +228,7 @@ pub fn report(name: &str, file: &SpikeFile) -> String {
     if let Some(w) = worst(file) {
         let states: Vec<String> =
             w.ch.iter()
-                .map(|ch| format!("{}: {}", channel_name(ch.n), describe_state(ch.state)))
+                .map(|ch| format!("{}: {}", channel_name(ch), describe_state(ch.state)))
                 .collect();
         let _ = writeln!(text, "decks at the worst: {}", states.join("; "));
     }
@@ -241,16 +270,24 @@ pub fn report(name: &str, file: &SpikeFile) -> String {
                 .map(|ch| {
                     format!(
                         "{} {} us ({}, wake {})",
-                        channel_name(ch.n),
+                        channel_name(ch),
                         ch.run,
                         thread_name(ch.by),
                         ch.wake
                     )
                 })
                 .collect();
+        let nested = if c.nested > 0 {
+            format!(
+                ", test engine {} us (its channels {} us)",
+                c.nested, c.nested_channels
+            )
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             text,
-            "  over at {:+.4} s: {} us, channels {} us, wait {} us: {}",
+            "  over at {:+.4} s: {} us, channels {} us{nested}, wait {} us: {}",
             c.t as f64 / 1e6,
             c.took,
             c.channels,
@@ -276,10 +313,10 @@ pub fn across(files: &[(String, SpikeFile)]) -> String {
             *spans.entry(name).or_default() += 1;
         }
         for ch in &spike.ch {
-            let state = format!("{}: {}", channel_name(ch.n), describe_state(ch.state));
+            let state = format!("{}: {}", channel_name(ch), describe_state(ch.state));
             *states.entry(state).or_default() += 1;
         }
-        *parts.entry(slowest_kind(spike)).or_default() += 1;
+        *parts.entry(slowest_kind(spike, split(file))).or_default() += 1;
     }
     let mut text = format!("== across {} spike files\n", files.len());
     for (title, counts) in [
@@ -333,11 +370,13 @@ mod tests {
                     wake: 2_197,
                     by: 1,
                     state: activity::PLAYING | activity::STEMS | activity::GROWING,
+                    test: false,
                 },
             ],
             ..Callback::default()
         };
         SpikeFile {
+            format: crate::spikes::file::FORMAT,
             when: "2026-12-10 18:51:29".into(),
             reason: "a callback took 116 % of its budget (threshold 80 %)".into(),
             sample_rate: 48_000,
@@ -401,7 +440,45 @@ mod tests {
             }],
             ..Callback::default()
         };
-        assert_eq!(slowest_part(&c), "effects, mixer and master 4000 us");
+        assert_eq!(
+            slowest_part(&c, true),
+            "outside the decks (effects, mixer, master) 4000 us"
+        );
+        assert_eq!(
+            slowest_part(&c, false),
+            "outside the decks (effects, mixer, master, test engine) 4000 us",
+            "a file from before the test engine was recorded says what the rest may hold"
+        );
+    }
+
+    #[test]
+    fn the_test_engines_channels_and_its_rest_are_named_as_the_tests() {
+        let test_deck = Channel {
+            n: 1,
+            run: 2_000,
+            by: 2,
+            test: true,
+            ..Channel::default()
+        };
+        let mut c = Callback {
+            took: 5_000,
+            channels: 50,
+            nested: 4_800,
+            nested_channels: 2_100,
+            ch: vec![test_deck],
+            ..Callback::default()
+        };
+        assert_eq!(
+            slowest_part(&c, true),
+            "test engine outside its decks 2700 us"
+        );
+        c.nested_channels = 4_500;
+        c.ch[0].run = 4_400;
+        assert_eq!(
+            slowest_part(&c, true),
+            "test deck B 4400 us on the worker 1 (woken 0 us late)"
+        );
+        assert_eq!(slowest_kind(&c, true), "test deck B on the worker 1");
     }
 
     #[test]
