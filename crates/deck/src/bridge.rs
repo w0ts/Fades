@@ -107,6 +107,9 @@ impl Deck {
             let share = self.bridge.next(self.gain_step);
             let seam = self.seam.next();
             for (l, o) in out[..layers.len()].iter_mut().enumerate() {
+                if self.parked[l] {
+                    continue;
+                }
                 let sample = |at| self.kernel.sample(|k| layers.frame(l, k), at, step);
                 let new = sample(pos);
                 let straight = match seam {

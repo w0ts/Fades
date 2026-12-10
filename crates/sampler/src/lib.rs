@@ -503,8 +503,11 @@ impl SampleDeck {
             .any(|s| s.cells.iter().any(Option::is_some))
     }
 
-    pub fn set_bend(&mut self, bend: f64) {
+    /// The tempo master: its own tempo, bent. When it follows the clock
+    /// again it lines up with it, as when sync comes on.
+    pub fn lead(&mut self, bend: f64) {
         self.bend = bend;
+        self.synced = false;
     }
 
     #[allow(clippy::too_many_lines)]

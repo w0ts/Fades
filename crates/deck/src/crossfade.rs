@@ -48,6 +48,7 @@ impl Deck {
             done += len;
         }
         self.tail = tail;
+        self.fill_parked_mix_tail(layers, position);
         (self.position, self.nudge, self.carry) = (position, nudge, carry);
         (self.seam, self.read_seams, self.bridge) = (seam, read_seams, bridge);
         self.start_budget = budget;
@@ -58,12 +59,48 @@ impl Deck {
     /// tail, then jumps.
     pub(crate) fn start_crossfade(&mut self, layers: Layers<'_>) {
         let frames = self.render_tail(layers);
+        self.land_under_tail();
+        self.tail_left = frames;
+    }
+
+    /// Applies the pending jump while the tail plays the place left.
+    fn land_under_tail(&mut self) {
         // The place left still sounds: the stems' share moves on from where
         // it is rather than snapping to the new place.
         let share = self.stem_share;
         self.apply_pending();
         self.stem_share = share;
-        self.tail_left = frames;
+    }
+
+    /// Reverse went on or off since the last call: what the deck played in
+    /// the old direction fades out under the new one, so the turn neither
+    /// clicks nor drops out. Letting go of reverse returns where the track
+    /// would be (slip) under that same fade: one fade, from the backwards
+    /// sound straight to the place returned to. Keylock on stems comes back
+    /// as after a jog let-go: the playhead plays straight until every
+    /// layer's stretched sound is there (`start_bridged`), so no stem drops
+    /// out while the later ones start.
+    pub(crate) fn finish_reverse(&mut self) {
+        if !std::mem::take(&mut self.reverse_due) {
+            return;
+        }
+        self.reverse = !self.reverse;
+        self.fade_switch();
+        self.reverse = !self.reverse;
+        if self.tail_left == 0 {
+            return;
+        }
+        let budget = self.start_budget;
+        if self.crossfades() {
+            self.land_under_tail();
+        }
+        let layers = self.track.as_ref().map_or(0, |t| t.layers().len());
+        if self.keylock && !self.reverse && self.pending.is_none() && layers > 1 {
+            if self.primed != Some(self.prime_key()) {
+                self.prime_keylock(self.position);
+            }
+            self.start_bridged(budget);
+        }
     }
 
     /// The deck is about to change how it plays (keylock to straight, to a

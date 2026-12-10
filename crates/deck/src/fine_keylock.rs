@@ -204,6 +204,9 @@ impl Deck {
             self.bridge.start(self.stretchers[0].output_latency());
         }
         for l in 0..layers.len() {
+            if self.parked[l] {
+                continue;
+            }
             if light || !self.stretching {
                 self.stretchers[l].reset();
             }
@@ -246,7 +249,8 @@ impl Deck {
 
     /// Releases a held bridge once no layer waits.
     pub(crate) fn release_bridge(&mut self, layers: usize) {
-        if self.bridge.held() && !self.waiting[..layers].contains(&true) {
+        let waits = (0..layers).any(|l| self.waiting[l] && !self.parked[l]);
+        if self.bridge.held() && !waits {
             self.bridge.release();
         }
     }
@@ -273,6 +277,10 @@ impl Deck {
         speed: f64,
         advance: f64,
     ) {
+        if self.parked[l] {
+            out.fill([0.0; 2]);
+            return;
+        }
         if self.waiting[l] && !self.start_waiting(layers, l, out) {
             let (frames, input) = self.behind[l];
             self.behind[l] = (frames + out.len(), input + advance);
@@ -297,10 +305,18 @@ impl Deck {
         if !self.waiting[l] {
             return true;
         }
+        if self.parked[l] {
+            return false;
+        }
         if self.start_budget == 0 || scratch.is_empty() {
             return false;
         }
-        let first = !self.bridge.held() && self.waiting[..layers.len()].iter().all(|&w| w);
+        // A layer brought back (`parking`) that has missed nothing starts
+        // whole, like the first of a deck's layers: the stem is heard again
+        // in the block that asks for it.
+        let alone = self.resumed[l] && self.behind[l].0 == 0;
+        let others_wait = (0..layers.len()).all(|i| self.waiting[i] || self.parked[i]);
+        let first = alone || (!self.bridge.held() && others_wait);
         let started = if first {
             self.start_budget = 0;
             self.start_whole(layers, l, scratch);
@@ -315,6 +331,7 @@ impl Deck {
         };
         if started {
             self.waiting[l] = false;
+            self.resumed[l] = false;
             if self.gain == 0.0 || self.bridge.held() {
                 // Silent anyway: the deck's own fade-in (or the bridge's
                 // cross-fade) will do.
@@ -413,7 +430,7 @@ impl Deck {
     }
 
     /// Primes layer `l` so its next output frame is `target`.
-    fn prime_layer(&mut self, layers: Layers<'_>, l: usize, target: f64) {
+    pub(crate) fn prime_layer(&mut self, layers: Layers<'_>, l: usize, target: f64) {
         let step = self.rate_ratio();
         let stretcher = &self.stretchers[l];
         let mut pos = target + stretcher.prime_lead(self.tempo) * step;

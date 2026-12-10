@@ -353,3 +353,103 @@ fn a_variable_grid_plays_and_changes_without_allocating_or_freeing() {
     assert_eq!(retired.len(), 3, "the maps come back to be freed");
     assert!(retired.iter().all(|g| g.map().is_some()));
 }
+
+#[test]
+fn parking_and_bringing_back_stems_does_not_allocate() {
+    let rate = 48_000;
+    let samples: Vec<f32> = (0..rate * 12)
+        .flat_map(|i| [(i as f32 * 0.013).sin(), 0.4])
+        .collect();
+    let stem = || Track::from_stereo(rate as u32, samples.clone());
+    for engine in [KeylockEngine::Light, KeylockEngine::Fine] {
+        let mut deck = Deck::with_stems(rate as u32);
+        deck.handle(Command::LoadStems(Arc::new(Stems([
+            stem(),
+            stem(),
+            stem(),
+            stem(),
+        ]))));
+        if engine == KeylockEngine::Fine {
+            deck.set_keylock_engine(Keylock::Fine(deck.fine_keylock()));
+        }
+        deck.handle(Command::SetKeylock(true));
+        deck.handle(Command::SetTempo(1.03));
+        deck.handle(Command::Play);
+        let mut layers = [[0.0f32; 2 * 256]; 4];
+        let mut round = |deck: &mut Deck| {
+            for b in 0..60 {
+                let silent = [b % 20 < 10, b % 30 < 7, false, b > 40];
+                deck.set_silent_stems(silent);
+                let [a, b, c, d] = &mut layers;
+                deck.process_layers(&mut [a, b, c, d]);
+            }
+        };
+        // A first round grows what grows once.
+        round(&mut deck);
+        let before = allocations();
+        round(&mut deck);
+        deck.handle(Command::Seek { seconds: 4.0 });
+        round(&mut deck);
+        assert_eq!(allocations() - before, 0, "{engine:?} allocated");
+    }
+}
+
+/// A deck playing stems from a raw file, its reader filling the pool on
+/// its own thread: rendering, jumps (some to places not read yet, which
+/// wait or hold) and loops allocate nothing on the audio path.
+#[test]
+fn streamed_stems_play_and_jump_without_allocating() {
+    use fades_deck::streamed::{Form, Layout, RawFile, SLOTS, Streamed, watch};
+    let rate = 48_000_usize;
+    let frames = rate * 40;
+    let layout = Layout {
+        rate: rate as u32,
+        frames,
+        layers: 4,
+        form: Form::F32,
+    };
+    let path = std::env::temp_dir().join(format!("fades-no-alloc-{}.raw", std::process::id()));
+    let raw = RawFile::create(path, layout).expect("a temporary file");
+    let samples: Vec<f32> = (0..2 * fades_deck::streamed::BLOCK)
+        .map(|i| (i as f32 * 0.013).sin())
+        .collect();
+    for b in 0..layout.blocks() {
+        let n = layout.block_frames(b).len();
+        let part = &samples[..2 * n];
+        raw.write_block(b, &[part, part, part, part]).unwrap();
+    }
+    let pool = Arc::new(Streamed::new(Arc::new(raw), 0..4, SLOTS));
+    watch(&pool);
+    let mut deck = Deck::with_stems(rate as u32);
+    deck.handle(Command::LoadStreamed(Arc::clone(&pool)));
+    deck.handle(Command::SetGrid(Some(Grid::new(124.0, 0.1))));
+    deck.handle(Command::SetKeylock(true));
+    deck.handle(Command::Play);
+    let mut layers = [[0.0f32; 2 * 256]; 4];
+    let mut round = |deck: &mut Deck| {
+        for _ in 0..40 {
+            let [a, b, c, d] = &mut layers;
+            deck.process_layers(&mut [a, b, c, d]);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    round(&mut deck);
+    let before = allocations();
+    for command in [
+        Command::Seek { seconds: 30.0 },
+        Command::AutoLoop { beats: 4.0 },
+        Command::LoopToggle,
+        Command::BeatJump {
+            beats: -32.0,
+            stay_in_loop: false,
+        },
+        Command::Reverse(true),
+        Command::Reverse(false),
+        Command::Seek { seconds: 2.0 },
+        Command::Pause,
+    ] {
+        deck.handle(command);
+        round(&mut deck);
+    }
+    assert_eq!(allocations() - before, 0, "a streamed deck allocated");
+}

@@ -309,6 +309,24 @@ fn sync_matches_the_clock_tempo_and_phase() {
 }
 
 #[test]
+fn a_deck_that_led_lines_up_with_the_clock_when_it_follows_again() {
+    let mut d = deck();
+    d.handle(Command::SetBaseBpm(100.0));
+    d.handle(Command::Play(true));
+    d.follow_clock(true, 128.0, 0.0, 1.0);
+    run(&mut d, 1, 0);
+    // The tempo master for a while: its own beat.
+    d.lead(1.0);
+    run(&mut d, 3, 0);
+    // Another deck leads now, its clock elsewhere: sync lines it up.
+    d.follow_clock(true, 128.0, 7.25, 1.0);
+    run(&mut d, 1, 0);
+    let s = d.state();
+    let phase = wrap_phase(s.beat - (7.25 + 128.0 * 0.1 / 60.0));
+    assert!(phase.abs() < 1e-9, "phase {phase}");
+}
+
+#[test]
 fn unloading_the_played_cell_empties_the_player() {
     let mut d = deck();
     d.handle(Command::SetQuantize {

@@ -1,7 +1,10 @@
 use super::*;
 
+mod growing_parking;
 mod loop_resize;
+mod reverse_switch;
 mod scratch_switch;
+mod streamed_play;
 mod variable_grid;
 
 const RATE: u32 = 1_000;
@@ -587,6 +590,45 @@ fn shrinking_the_loop_folds_the_playhead_into_it() {
 }
 
 #[test]
+fn resizing_an_active_loop_never_leaves_the_playhead_outside_it() {
+    // The playhead was already outside the loop (a seek past its end), then
+    // the loop is resized or moved: it comes into the new loop, at the
+    // same place in the bar, instead of running away.
+    let mut deck = with_grid(120.0, 0.0);
+    deck.handle(Command::Seek { seconds: 4.0 });
+    deck.handle(Command::AutoLoop { beats: 4.0 });
+    deck.handle(Command::Seek { seconds: 8.25 });
+    deck.handle(Command::LoopScale(0.5));
+    let s = deck.state();
+    assert_eq!((s.loop_start_s, s.loop_end_s), (Some(4.0), Some(5.0)));
+    assert_near(s.position_s, 4.25);
+    // Before the loop, and moved by its edges.
+    deck.handle(Command::Seek { seconds: 1.0 });
+    deck.handle(Command::LoopScale(2.0));
+    let s = deck.state();
+    assert_eq!((s.loop_start_s, s.loop_end_s), (Some(4.0), Some(6.0)));
+    assert_near(s.position_s, 5.0);
+    deck.handle(Command::Seek { seconds: 9.5 });
+    deck.handle(Command::MoveLoop {
+        edge: LoopEdge::Both,
+        beats: Some(1.0),
+        steps: 1,
+    });
+    let s = deck.state();
+    let (start, end) = (s.loop_start_s.unwrap(), s.loop_end_s.unwrap());
+    assert!(
+        (start..=end).contains(&s.position_s),
+        "{start} {end} {}",
+        s.position_s
+    );
+    // An inactive loop leaves the playhead alone.
+    deck.handle(Command::LoopToggle);
+    deck.handle(Command::Seek { seconds: 10.0 });
+    deck.handle(Command::LoopScale(0.5));
+    assert_near(deck.state().position_s, 10.0);
+}
+
+#[test]
 fn shift_beats_aligns_phase() {
     let mut deck = with_grid(120.0, 0.0);
     deck.handle(Command::Seek { seconds: 2.0 });
@@ -841,44 +883,6 @@ fn reverse_needs_a_playing_deck() {
     assert_near(deck.state().position_s, 3.0);
 }
 
-#[test]
-fn slip_hotcue_returns_when_released() {
-    let mut deck = with_grid(120.0, 0.0);
-    deck.handle(Command::Seek { seconds: 1.0 });
-    deck.handle(Command::Hotcue(0));
-    deck.handle(Command::Seek { seconds: 5.0 });
-    deck.handle(Command::Play);
-    run(&mut deck, 100);
-    deck.handle(Command::SetSlip(true));
-    let start = deck.state().position_s;
-    deck.handle(Command::Hotcue(0));
-    run(&mut deck, 1_000);
-    assert!(deck.state().position_s < 2.5, "playing from the hotcue");
-    deck.handle(Command::HotcueRelease(0));
-    run(&mut deck, 100);
-    assert_near(deck.state().position_s, start + 1.1);
-}
-
-#[test]
-fn slip_beat_jump_returns_when_released() {
-    let mut deck = with_grid(120.0, 0.0);
-    deck.handle(Command::Seek { seconds: 5.0 });
-    deck.handle(Command::Play);
-    run(&mut deck, 100);
-    deck.handle(Command::SetSlip(true));
-    let start = deck.state().position_s;
-    deck.handle(Command::SlipJump(true));
-    deck.handle(Command::BeatJump {
-        beats: -4.0,
-        stay_in_loop: false,
-    });
-    run(&mut deck, 1_000);
-    assert!(deck.state().position_s < start, "playing from the jump");
-    deck.handle(Command::SlipJump(false));
-    run(&mut deck, 100);
-    assert_near(deck.state().position_s, start + 1.1);
-}
-
 fn gridded() -> Deck {
     let mut deck = loaded();
     deck.handle(Command::SetGrid(Some(Grid::new(120.0, 0.0))));
@@ -905,9 +909,8 @@ fn freeze_starts_at_the_nearest_beat_and_slices_by_size() {
 }
 
 #[test]
-fn a_slice_jumps_there_and_slip_returns_on_release() {
+fn a_slice_jumps_there_and_plays_on_from_there() {
     let mut deck = gridded();
-    deck.handle(Command::SetSlip(true));
     deck.handle(Command::Seek { seconds: 2.0 });
     deck.handle(Command::Play);
     deck.handle(Command::SetFreeze {
@@ -921,7 +924,7 @@ fn a_slice_jumps_there_and_slip_returns_on_release() {
     run(&mut deck, 400);
     slice(&mut deck, 4, false);
     run(&mut deck, 10);
-    assert_near(deck.state().position_s, 2.61);
+    assert_near(deck.state().position_s, 4.51);
 }
 
 #[test]
@@ -973,23 +976,7 @@ fn a_beatjump_out_of_the_region_ends_freeze() {
 }
 
 #[test]
-fn slip_pause_resumes_where_the_track_would_be() {
-    let mut deck = loaded();
-    deck.handle(Command::SetSlip(true));
-    deck.handle(Command::SetSlipPause(true));
-    deck.handle(Command::Play);
-    run(&mut deck, 1_000);
-    deck.handle(Command::Pause);
-    run(&mut deck, 2_000);
-    assert!(!deck.state().playing);
-    assert_near(deck.state().slip_position_s.unwrap(), 3.0);
-    deck.handle(Command::Play);
-    run(&mut deck, 10);
-    assert_near(deck.state().position_s, 3.01);
-}
-
-#[test]
-fn without_slip_pause_play_resumes_where_it_stopped() {
+fn play_resumes_where_it_stopped() {
     let mut deck = loaded();
     deck.handle(Command::SetSlip(true));
     deck.handle(Command::Play);
@@ -1323,7 +1310,7 @@ fn growing_mix(blocks: usize) -> Arc<GrowingStems> {
 
 fn fill(g: &GrowingStems, b: usize) {
     let len = g.block_frames(b).len();
-    let block = StemBlock(std::array::from_fn(|s| {
+    let block = StemBlock::new(std::array::from_fn(|s| {
         (0..len)
             .flat_map(|_| [0.0, 0.1 * (s + 1) as f32])
             .collect::<Vec<_>>()
@@ -1574,4 +1561,20 @@ fn a_partial_track_holds_where_it_is_not_decoded_yet() {
     assert!(out[1].abs() < 0.5, "fades back in");
     assert!((out[2 * 999 + 1] - 1.0).abs() < 1e-6);
     assert_near(deck.state().position_s, held + 1.0);
+}
+
+#[test]
+fn ungrow_goes_back_to_the_plain_mix_unless_the_deck_plays() {
+    let g = growing_mix(2);
+    let mut deck = growing_deck(&g);
+    deck.handle(Command::Play);
+    assert!(deck.handle(Command::Ungrow).is_none() && deck.is_growing());
+    deck.handle(Command::Pause);
+    run(&mut deck, 10);
+    let old = deck.handle(Command::Ungrow);
+    assert!(matches!(old, Some(Material::Growing(_))));
+    assert!(!deck.is_growing() && !deck.has_stems());
+    assert!(deck.handle(Command::Ungrow).is_none(), "nothing to let go");
+    assert!(deck.handle(Command::Grow(Arc::clone(&g))).is_some());
+    assert!(deck.is_growing(), "it can grow again");
 }

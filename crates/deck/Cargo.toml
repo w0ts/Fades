@@ -13,6 +13,8 @@ workspace = true
 fades-decode = { path = "../decode" }
 fades-formats = { path = "../formats" }
 fades-stretch = { path = "../stretch" }
+log = "0.4.34"
 
 [dev-dependencies]
 fades-dsp = { path = "../dsp" }
+fades-mixer = { path = "../mixer" }

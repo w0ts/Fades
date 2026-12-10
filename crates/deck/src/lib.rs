@@ -1,3 +1,4 @@
+pub mod activity;
 mod bridge;
 mod crossfade;
 mod deck_grid;
@@ -7,20 +8,27 @@ mod grid;
 pub mod growing;
 mod keylock;
 mod loop_move;
+mod parking;
 mod resample;
+#[cfg(target_arch = "aarch64")]
+mod resample_neon;
 mod seam;
+pub mod streamed;
+mod streamed_deck;
 
 use std::sync::Arc;
 
 pub use fades_decode::Track;
 pub use fades_formats::nml::CueKind;
 pub use fades_stretch::Engine as KeylockEngine;
+pub use fades_stretch::StaggerGroup;
 use fades_stretch::Stretcher;
 pub use fine_keylock::{FineKeylock, Keylock};
 pub use grid::{Grid, GridSummary, wrap_phase};
 pub use growing::{GrowingStems, GrowingTrack, StemBlock};
 pub use keylock::KeylockRange;
 pub use loop_move::LoopEdge;
+pub use streamed::Streamed;
 
 use bridge::Bridge;
 use freeze::{Freeze, PadChange, SLICES, round_beat};
@@ -60,6 +68,9 @@ pub enum Material {
     Growing(Arc<GrowingStems>),
     /// A track or its stems still being decoded.
     Partial(Arc<GrowingTrack>),
+    /// A track or its stems played from a raw file on flash (`streamed`):
+    /// the same layers as `Track` or `Stems`, the same bits.
+    Streamed(Arc<Streamed>),
 }
 
 impl Material {
@@ -69,11 +80,22 @@ impl Material {
             Self::Stems(s) => s.0[0].sample_rate(),
             Self::Growing(g) => g.mix().sample_rate(),
             Self::Partial(p) => p.sample_rate(),
+            Self::Streamed(s) => s.sample_rate(),
         }
     }
 
     pub fn frames(&self) -> usize {
         self.layers().frames()
+    }
+
+    /// The raw file this material plays from, when it does (a streamed
+    /// track, or stems separating to flash).
+    pub fn streams(&self) -> Option<&Arc<Streamed>> {
+        match self {
+            Self::Streamed(s) => Some(s),
+            Self::Growing(g) => g.streams(),
+            _ => None,
+        }
     }
 
     fn layers(&self) -> Layers<'_> {
@@ -82,6 +104,7 @@ impl Material {
             Self::Stems(s) => Layers::Tracks(&s.0),
             Self::Growing(g) => Layers::Growing(g),
             Self::Partial(p) => Layers::Partial(p),
+            Self::Streamed(s) => Layers::Streamed(s),
         }
     }
 }
@@ -92,6 +115,7 @@ enum Layers<'a> {
     Tracks(&'a [Track]),
     Growing(&'a GrowingStems),
     Partial(&'a GrowingTrack),
+    Streamed(&'a Streamed),
 }
 
 impl Layers<'_> {
@@ -100,6 +124,7 @@ impl Layers<'_> {
             Self::Tracks(t) => t.len(),
             Self::Growing(_) => STEMS + 1,
             Self::Partial(p) => p.layers(),
+            Self::Streamed(s) => s.layers(),
         }
     }
 
@@ -108,6 +133,7 @@ impl Layers<'_> {
             Self::Tracks(t) => t[0].frames(),
             Self::Growing(g) => g.mix().frames(),
             Self::Partial(p) => p.frames(),
+            Self::Streamed(s) => s.frames(),
         }
     }
 
@@ -118,6 +144,7 @@ impl Layers<'_> {
             Self::Growing(g) if layer == 0 => g.mix().frame(index),
             Self::Growing(g) => g.stem_frame(layer - 1, index),
             Self::Partial(p) => p.frame(layer, index),
+            Self::Streamed(s) => s.frame(layer, index),
         }
     }
 }
@@ -131,9 +158,17 @@ pub enum Command {
     /// and plays its stems where they are ready. Ignored (and handed back)
     /// unless the loaded track is this mix.
     Grow(Arc<GrowingStems>),
+    /// The stems still being separated are let go and the deck goes back
+    /// to the plain mix it plays under them (their memory is handed back).
+    /// Ignored while the deck plays or when it has no growing stems.
+    Ungrow,
     /// Loads a track (or its stems) that is still being decoded: it plays
     /// where it is decoded, and holds where it is not yet.
     LoadPartial(Arc<GrowingTrack>),
+    /// Loads a track (or its stems) played from a raw file on flash: it
+    /// plays where its blocks are in the pool, and a jump to a place not
+    /// read yet holds still, silent, until it is.
+    LoadStreamed(Arc<Streamed>),
     /// The track decoded with id `id` (`GrowingTrack::id`) is whole: the
     /// deck plays on from the same place. Handed back unless that track is
     /// loaded.
@@ -194,10 +229,9 @@ pub enum Command {
         cue_s: Option<f64>,
         hotcues: [Option<HotcuePoint>; HOTCUES],
     },
-    HotcueRelease(usize),
-    SlipJump(bool),
+    /// While on, a loop or a scratch is an excursion: when it ends, the
+    /// track goes on where it would have been (the loop rolls).
     SetSlip(bool),
-    SetSlipPause(bool),
     Reverse(bool),
     SetFreeze {
         on: bool,
@@ -332,6 +366,8 @@ pub struct Deck {
     hotcue_sets: u64,
     seeks: u64,
     jumps: u64,
+    /// Counts the jumps asked for, landed or not (`jump_requests`).
+    jump_requests: u64,
     /// A seek is on its way: counted in `seeks` when it lands.
     seek_landing: bool,
     position: f64,
@@ -358,11 +394,6 @@ pub struct Deck {
     nudge: f64,
     slip: bool,
     reverse: bool,
-    slip_hotcue: Option<usize>,
-    slip_jump: bool,
-    freeze_jump: bool,
-    slip_pause: bool,
-    slip_paused: bool,
     freeze: Freeze,
     shadow: Option<f64>,
     keylock: bool,
@@ -387,6 +418,16 @@ pub struct Deck {
     waiting: [bool; MAX_LAYERS],
     behind: [(usize, f64); MAX_LAYERS],
     entry_gain: [f32; MAX_LAYERS],
+    /// Stems nobody hears (`set_silent_stems`), and the layers parked for
+    /// it: not rendered, their stretchers not kept running (`parking`).
+    silent: [bool; STEMS],
+    parked: [bool; MAX_LAYERS],
+    /// Parked layers brought back and not yet started again.
+    resumed: [bool; MAX_LAYERS],
+    /// Whether this call may bring back a parked stem of a growing deck
+    /// (`set_warm_turn`): the engine gives the decks turns so their
+    /// warm-ups fall in different blocks.
+    warm_turn: bool,
     /// Where (position and tempo, as bits) the stretchers were primed, until
     /// they play: a second priming there would only cost time.
     primed: Option<(u64, u64)>,
@@ -395,12 +436,17 @@ pub struct Deck {
     /// thread rather than while the engine handles commands.
     switch_due: bool,
     prime_due: bool,
+    /// Reverse went on or off since the last `process` call: the next call
+    /// fades the old direction out under the new one.
+    reverse_due: bool,
     /// Where each layer's stretcher reads next.
     reads: [f64; MAX_LAYERS],
     carry: f64,
     kernel: Kernel,
     stretch_in: Vec<Box<[f32]>>,
     prime_buf: Vec<Box<[f32]>>,
+    /// The stagger group of the engine (Light keylock), if any.
+    keylock_group: Option<Arc<StaggerGroup>>,
     layer_out: Vec<Box<[[f32; 2]]>>,
     /// How much of a growing material plays as stems (1) rather than as the
     /// mix (0), moved by `gain_step` a frame.
@@ -442,6 +488,26 @@ impl Deck {
         Self::with_layers(output_rate, STEMS + 1)
     }
 
+    /// Light keylock: stretchers primed from now on shift the phase of
+    /// their once-per-interval work so it falls where that of the other
+    /// stretchers of `group` (one per engine) does not. The worst block is
+    /// what the audio thread must fit. The sound and the latency stay, the
+    /// bits do not (the grid of spectra moves). `None` switches it off.
+    pub fn stagger_keylock(&mut self, group: Option<&Arc<StaggerGroup>>) {
+        self.keylock_group = group.cloned();
+        for stretcher in &mut self.stretchers {
+            stretcher.set_stagger(group.cloned());
+        }
+    }
+
+    /// Adds the frames of the block about to be rendered to the stagger
+    /// group's clock; call it once per block on one deck.
+    pub fn advance_keylock_clock(&self, frames: usize) {
+        if let Some(group) = &self.keylock_group {
+            group.advance(frames as u64);
+        }
+    }
+
     fn with_layers(output_rate: u32, layers: usize) -> Self {
         assert!(output_rate > 0, "output rate must be positive");
         assert!(layers <= MAX_LAYERS, "at most {MAX_LAYERS} layers");
@@ -457,6 +523,7 @@ impl Deck {
             hotcue_sets: 0,
             seeks: 0,
             jumps: 0,
+            jump_requests: 0,
             seek_landing: false,
             position: 0.0,
             cue: 0.0,
@@ -478,11 +545,6 @@ impl Deck {
             nudge: 0.0,
             slip: false,
             reverse: false,
-            slip_hotcue: None,
-            slip_jump: false,
-            freeze_jump: false,
-            slip_pause: false,
-            slip_paused: false,
             freeze: Freeze::default(),
             shadow: None,
             keylock: false,
@@ -499,15 +561,21 @@ impl Deck {
             waiting: [false; MAX_LAYERS],
             behind: [(0, 0.0); MAX_LAYERS],
             entry_gain: [1.0; MAX_LAYERS],
+            silent: [false; STEMS],
+            parked: [false; MAX_LAYERS],
+            resumed: [false; MAX_LAYERS],
+            warm_turn: true,
             primed: None,
             switch_due: false,
             prime_due: false,
+            reverse_due: false,
             reads: [0.0; MAX_LAYERS],
             carry: 0.0,
             stretch_in: (0..layers)
                 .map(|_| buffer(2 * (SUB_BLOCK * MAX_TEMPO.ceil() as usize + 2)))
                 .collect(),
             prime_buf: (0..layers).map(|_| buffer(2 * prime_frames)).collect(),
+            keylock_group: None,
             layer_out: (0..layers)
                 .map(|_| vec![[0.0; 2]; SUB_BLOCK].into_boxed_slice())
                 .collect(),
@@ -529,6 +597,8 @@ impl Deck {
             return Some(material);
         }
         self.reset_for_track();
+        self.parked = [false; MAX_LAYERS];
+        self.resumed = [false; MAX_LAYERS];
         self.track.replace(material)
     }
 
@@ -549,6 +619,18 @@ impl Deck {
         }
     }
 
+    fn ungrow(&mut self) -> Option<Material> {
+        if self.is_playing() {
+            return None;
+        }
+        let Some(Material::Growing(growing)) = &self.track else {
+            return None;
+        };
+        let mix = Arc::clone(growing.mix_arc());
+        self.stem_share = 0.0;
+        self.track.replace(Material::Track(mix))
+    }
+
     fn complete(&mut self, id: u64, material: Material) -> Option<Material> {
         match &self.track {
             Some(Material::Partial(p)) if p.id() == id && p.layers() == material.layers().len() => {
@@ -563,6 +645,7 @@ impl Deck {
         match &self.track {
             Some(Material::Stems(_) | Material::Growing(_)) => true,
             Some(Material::Partial(p)) => p.layers() > 1,
+            Some(Material::Streamed(s)) => s.layers() > 1,
             _ => false,
         }
     }
@@ -577,9 +660,11 @@ impl Deck {
     }
 
     pub fn handle(&mut self, command: Command) -> Option<Material> {
+        let reading = self.open_reading();
         let before = self.in_excursion();
         let replaced = self.apply(command);
         self.update_slip(before);
+        self.close_reading(reading);
         replaced
     }
 
@@ -589,7 +674,9 @@ impl Deck {
             Command::Load(track) => return self.load(Material::Track(track)),
             Command::LoadStems(stems) => return self.load(Material::Stems(stems)),
             Command::Grow(growing) => return self.grow(growing),
+            Command::Ungrow => return self.ungrow(),
             Command::LoadPartial(partial) => return self.load(Material::Partial(partial)),
+            Command::LoadStreamed(s) => return self.load(Material::Streamed(s)),
             Command::Complete { id, material } => return self.complete(id, material),
             Command::Unload => {
                 self.reset_for_track();
@@ -606,32 +693,25 @@ impl Deck {
             }
             Command::SetSnap(on) => self.snap = on,
             Command::SetQuantize(on) => self.quantize = on,
-            Command::SetSlip(on) => self.set_slip(on),
-            Command::SetSlipPause(on) => self.slip_pause = on,
+            Command::SetSlip(on) => self.slip = on,
             _ if self.track.is_none() => {}
-            Command::HotcueRelease(slot) => {
-                if self.slip_hotcue == Some(slot) {
-                    self.slip_hotcue = None;
-                }
-            }
-            Command::SlipJump(held) => self.slip_jump = held && self.slip && self.is_playing(),
             Command::Reverse(on) => {
                 let reverse = on && self.is_playing();
-                // Keylock does not play backwards: the deck changes how it
-                // plays, so what played fades out under it.
-                if reverse != self.reverse && self.keylock {
-                    self.fade_switch();
+                if reverse != self.reverse {
+                    // What played fades out under the other direction in
+                    // the next `process` call (`finish_reverse`).
+                    self.reverse_due = !self.reverse_due;
+                    self.reverse = reverse;
                 }
-                self.reverse = reverse;
             }
             Command::SetFreeze { .. } | Command::FreezeSlice { .. } | Command::SetSliceSize(_) => {
                 self.freeze_command(&command);
             }
-            Command::Play | Command::CupUp => self.resume(),
-            Command::Pause => self.pause(),
+            Command::Play | Command::CupUp => self.play(),
+            Command::Pause => self.stop_at(None),
             Command::TogglePlay => match self.target_transport() {
-                Transport::Stopped | Transport::CuePreview => self.resume(),
-                Transport::Playing => self.pause(),
+                Transport::Stopped | Transport::CuePreview => self.play(),
+                Transport::Playing => self.stop_at(None),
             },
             Command::Seek { seconds } => {
                 self.seek_landing = true;
@@ -646,7 +726,7 @@ impl Deck {
             }
             Command::CupDown => self.stop_at(Some(self.cue)),
             Command::Hotcue(slot) => {
-                self.press_hotcue(slot);
+                self.hotcue(slot);
                 self.leave_freeze_if_outside();
             }
             Command::DeleteHotcue(slot) => {
@@ -708,6 +788,7 @@ impl Deck {
     }
 
     pub fn process(&mut self, out: &mut [f32]) {
+        let reading = self.open_reading();
         let (frames, _) = out.as_chunks_mut::<2>();
         self.open_starts(frames.len());
         self.finish_scratch_commands();
@@ -721,9 +802,11 @@ impl Deck {
         }
         self.close_starts();
         self.follow_grid();
+        self.close_reading(reading);
     }
 
     pub fn process_layers(&mut self, outs: &mut [&mut [f32]]) -> usize {
+        let reading = self.open_reading();
         let frames = outs.first().map_or(0, |o| o.len() / 2);
         self.open_starts(frames);
         self.finish_scratch_commands();
@@ -746,6 +829,7 @@ impl Deck {
         }
         self.close_starts();
         self.follow_grid();
+        self.close_reading(reading);
         played
     }
 
@@ -793,12 +877,7 @@ impl Deck {
 
     fn in_excursion(&self) -> bool {
         self.reverse
-            || (self.slip
-                && (self.looping.is_some_and(|l| l.active)
-                    || self.scratch.is_some()
-                    || self.slip_hotcue.is_some()
-                    || self.slip_jump
-                    || self.freeze_jump))
+            || (self.slip && (self.looping.is_some_and(|l| l.active) || self.scratch.is_some()))
     }
 
     fn update_slip(&mut self, before: bool) {
@@ -807,31 +886,11 @@ impl Deck {
             self.shadow = Some(self.position);
         } else if before
             && !now
-            && !self.slip_paused
             && let Some(shadow) = self.shadow.take()
             && self.is_playing()
         {
             self.jump(shadow, self.target_transport());
         }
-    }
-
-    fn set_slip(&mut self, on: bool) {
-        self.slip = on;
-        if !on {
-            self.slip_hotcue = None;
-            self.slip_jump = false;
-            self.freeze_jump = false;
-            if std::mem::take(&mut self.slip_paused) {
-                self.shadow = None;
-            }
-        }
-    }
-
-    fn press_hotcue(&mut self, slot: usize) {
-        if self.slip && self.is_playing() && self.hotcues.get(slot).is_some_and(Option::is_some) {
-            self.slip_hotcue = Some(slot);
-        }
-        self.hotcue(slot);
     }
 
     pub fn beat_position(&self) -> Option<f64> {
@@ -848,6 +907,13 @@ impl Deck {
 
     pub fn is_playing(&self) -> bool {
         self.target_transport() != Transport::Stopped
+    }
+
+    /// Counts every jump asked for, as soon as it is asked (it lands after
+    /// its fade): a caller compares it around a command to tell whether
+    /// that command moved the deck.
+    pub fn jump_requests(&self) -> u64 {
+        self.jump_requests
     }
 
     /// Whether the deck makes a sound now (playing, fading, scratching):
@@ -907,6 +973,12 @@ impl Deck {
         {
             return self.hold(p.layers(), n);
         }
+        if let Material::Streamed(s) = &material
+            && self.holds_for_block(s, n)
+        {
+            return self.hold(s.layers(), n);
+        }
+        let deferred = self.defer_jump(&material, n);
         let layers = material.layers();
         let mut out = std::mem::take(&mut self.layer_out);
         let growing = match &material {
@@ -914,7 +986,10 @@ impl Deck {
             _ => None,
         };
         let ready = growing.is_some_and(|g| self.stems_ready_here(g, n));
+        // Still there after this chunk: the margin of a chunk twice as long.
+        let stays_ready = ready && growing.is_some_and(|g| self.stems_ready_here(g, 2 * n));
         self.share_snapped = false;
+        self.sync_parking(&material, ready, stays_ready);
         self.render_layers(layers, &mut out, n);
         if let Some(g) = growing {
             // After a jump only the new place counts: the old one faded out.
@@ -922,6 +997,7 @@ impl Deck {
             let ready = before && self.stems_ready_here(g, n);
             self.blend_growing(ready, &mut out, n);
         }
+        self.restore_jump(deferred);
         self.layer_out = out;
         layers.len()
     }
@@ -929,7 +1005,7 @@ impl Deck {
     /// Frames around the playhead whose stems must be ready before the
     /// stems play: what the next blocks read (at any speed, and the
     /// stretchers' look-ahead) plus the cross-fade.
-    fn share_margin(&self, n: usize) -> f64 {
+    pub(crate) fn share_margin(&self, n: usize) -> f64 {
         let speed = (self.tempo * self.rate_ratio()).abs().max(1.0) * MAX_SCRATCH_SPEED;
         let lookahead = self.stretchers[0].read_ahead() as f64 * self.tempo.abs().max(1.0);
         speed * (n + SHARE_FADE_BLOCKS * SUB_BLOCK) as f64 + lookahead + 4.0
@@ -985,7 +1061,7 @@ impl Deck {
         } else {
             self.share_hold_frames()
         };
-        let target = if ready && self.share_hold == 0 {
+        let target = if ready && self.share_hold == 0 && self.stems_running() {
             1.0
         } else {
             0.0
@@ -1020,13 +1096,16 @@ impl Deck {
         self.stem_share = if ready { 1.0 } else { 0.0 };
         self.share_hold = if ready { 0 } else { self.share_hold_frames() };
         self.share_snapped = true;
+        // Every layer is primed at the new place, as before parking: the
+        // next chunk parks again what is not heard there (`parking`).
+        self.parked = [false; MAX_LAYERS];
     }
 
     fn render_layers(&mut self, layers: Layers<'_>, out: &mut [Box<[[f32; 2]]>], n: usize) {
         let frames = layers.frames();
         let step = n as f64 * self.rate_ratio() * self.tempo;
         if let Some(shadow) = &mut self.shadow
-            && (self.transport != Transport::Stopped || self.slip_paused)
+            && self.transport != Transport::Stopped
         {
             *shadow = (*shadow + step).min(frames as f64);
         }
@@ -1162,6 +1241,10 @@ impl Deck {
                 (self.gain - self.gain_step).max(loud)
             };
             for (layer, o) in out[..layers.len()].iter_mut().enumerate() {
+                if self.parked[layer] {
+                    o[i] = [0.0; 2];
+                    continue;
+                }
                 let [l, r] = self.kernel.sample(
                     |k| layers.frame(layer, k),
                     self.position,
@@ -1212,6 +1295,10 @@ impl Deck {
         for i in segment {
             let seam = self.seam.next();
             for (layer, o) in out[..layers.len()].iter_mut().enumerate() {
+                if self.parked[layer] {
+                    o[i] = [0.0; 2];
+                    continue;
+                }
                 let sample = |at| self.kernel.sample(|k| layers.frame(layer, k), at, step);
                 let new = sample(self.position);
                 o[i] = match seam {
@@ -1264,6 +1351,10 @@ impl Deck {
         let step = self.rate_ratio();
         let looping = self.looping.unwrap_or_default();
         for l in 0..layers.len() {
+            if self.parked[l] {
+                out[l][segment.clone()].fill([0.0; 2]);
+                continue;
+            }
             let read = self.read_seams[l].enter(looping, self.position, self.reads[l]);
             let (input, _) = self.stretch_in[l].as_chunks_mut::<2>();
             let kernel = &self.kernel;
@@ -1271,6 +1362,7 @@ impl Deck {
             self.reads[l] =
                 self.read_seams[l].read(sample, looping, read, step, &mut input[..n_in]);
             let out = &mut out[l][segment.clone()];
+            self.stretchers[l].set_block_offset(segment.start);
             self.stretchers[l].process(&self.stretch_in[l][..2 * n_in], out.as_flattened_mut());
             self.fade_in_layer(l, out);
         }
@@ -1366,24 +1458,6 @@ impl Deck {
         }
     }
 
-    fn pause(&mut self) {
-        if self.slip && self.slip_pause && self.is_playing() {
-            self.shadow.get_or_insert(self.position);
-            self.slip_paused = true;
-        }
-        self.stop_at(None);
-    }
-
-    fn resume(&mut self) {
-        if std::mem::take(&mut self.slip_paused)
-            && let Some(shadow) = self.shadow.take()
-        {
-            self.jump(self.clamp(shadow), Transport::Playing);
-            return;
-        }
-        self.play();
-    }
-
     fn cue_down(&mut self) {
         match self.target_transport() {
             Transport::Playing => self.stop_at(Some(self.cue)),
@@ -1419,6 +1493,7 @@ impl Deck {
     }
 
     fn jump(&mut self, target: f64, then: Transport) {
+        self.jump_requests = self.jump_requests.wrapping_add(1);
         let keylock = self.pending.and_then(|p| p.keylock);
         self.pending = Some(Pending {
             jump_to: Some(target),
@@ -1484,10 +1559,6 @@ impl Deck {
         self.scratch = None;
         self.nudge = 0.0;
         self.reverse = false;
-        self.slip_hotcue = None;
-        self.slip_jump = false;
-        self.freeze_jump = false;
-        self.slip_paused = false;
         self.freeze = Freeze {
             size_index: self.freeze.size_index,
             ..Freeze::default()
@@ -1505,6 +1576,7 @@ impl Deck {
         self.primed = None;
         self.switch_due = false;
         self.prime_due = false;
+        self.reverse_due = false;
         for stretcher in &mut self.stretchers {
             stretcher.reset();
         }
@@ -1673,12 +1745,9 @@ impl Deck {
             .pending
             .and_then(|p| p.jump_to)
             .unwrap_or(self.position);
-        if old.active
-            && old
-                .end
-                .is_some_and(|old_end| (old.start..=old_end).contains(&pos))
-            && !(start..=end).contains(&pos)
-        {
+        // Wherever the playhead was (inside the old loop or not), an active
+        // loop that is resized or moved takes it in: it never runs away.
+        if old.active && !(start..=end).contains(&pos) {
             let folded = start + (pos - start).rem_euclid(end - start);
             self.jump(folded, self.target_transport());
         }
@@ -1767,9 +1836,11 @@ impl Deck {
         }
     }
 
-    /// At the start of a `process` call: the tail a touch asked for, then
-    /// the priming a let-go asked for, unless the jog was touched again.
+    /// At the start of a `process` call: the fade a change of direction
+    /// asked for, the tail a touch asked for, then the priming a let-go
+    /// asked for, unless the jog was touched again.
     fn finish_scratch_commands(&mut self) {
+        self.finish_reverse();
         if std::mem::take(&mut self.switch_due) {
             self.render_switch_tail();
         }
@@ -1852,7 +1923,6 @@ impl Deck {
                 if self.quantize && self.grid.is_some() {
                     jump = round_beat(jump);
                 }
-                self.freeze_jump = self.slip && self.is_playing();
                 self.beat_jump(jump, false);
                 self.freeze.last_slice = Some(newest);
             }
@@ -1865,7 +1935,7 @@ impl Deck {
                     active: true,
                 });
             }
-            (None, _) => self.freeze_jump = false,
+            (None, _) => {}
         }
     }
 
@@ -1939,7 +2009,8 @@ impl Deck {
         frames.min(end)
     }
 
-    fn at_end(&self) -> bool {
+    /// The playhead is at the track's end.
+    pub fn at_end(&self) -> bool {
         self.track
             .as_ref()
             .is_some_and(|t| self.position >= t.frames() as f64)
