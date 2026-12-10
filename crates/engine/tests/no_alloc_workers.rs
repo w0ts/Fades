@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fades_engine::{
-    Command, DeckCommand, Grid, KeylockEngine, Stems, SyncCommand, Track, channel_with_workers,
+    ChannelThreads, Command, DeckCommand, Grid, KeylockEngine, Stems, SyncCommand, Track,
+    channel_with_workers,
 };
 
 /// Counts allocations on every thread: the workers' count too.
@@ -64,6 +65,19 @@ fn channels_rendered_side_by_side_do_not_allocate() {
             controller.send(command).unwrap();
         }
     }
+    // The workers render only once they are ready: wait for them.
+    for _ in 0..500 {
+        if renderer.channel_threads() != ChannelThreads::Starting {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        renderer.channel_threads() == ChannelThreads::Workers(3),
+        cfg!(target_os = "macos"),
+        "workers at real-time priority: {:?}",
+        renderer.channel_threads()
+    );
     let mut out = vec![0.0f32; 2 * 256];
     // Takes the commands in and starts every layer.
     for _ in 0..20 {

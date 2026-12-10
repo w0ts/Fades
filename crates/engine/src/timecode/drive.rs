@@ -1,0 +1,250 @@
+//! The renderer's side: each timecode deck reads its input pair, decodes
+//! and moves its deck, before sync runs (allocation-free).
+
+use fades_deck::{Command as DeckCommand, Deck};
+use fades_sync::Command as SyncCommand;
+
+use super::TimecodeDeck;
+use super::policy::{Correction, DeckView, Drive, Motion};
+use crate::{Command, DECKS, Garbage, Renderer};
+
+/// Under this speed a platter counts as stopped when its deck is let go.
+const STOPPED: f64 = 0.1;
+
+impl Renderer {
+    /// What a deck plays from its input: a live input pair or a timecode
+    /// record, one or the other.
+    pub(crate) fn deck_input_command(&mut self, command: Command) {
+        match command {
+            Command::LiveInput(ch, routing) => {
+                if let Some(live) = self.live.get_mut(ch) {
+                    *live = routing;
+                }
+                if routing.is_some() {
+                    self.set_timecode(ch, None);
+                }
+            }
+            Command::Timecode(ch, deck) => {
+                if deck.is_some()
+                    && let Some(live) = self.live.get_mut(ch)
+                {
+                    *live = None;
+                }
+                self.set_timecode(ch, deck);
+            }
+            Command::TimecodeSettings(ch, settings) => {
+                if let Some(Some(deck)) = self.timecode.get_mut(ch) {
+                    deck.set_settings(settings);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A deck command from the app moved deck `ch`: an absolute deck keeps
+    /// the User's jump (it turns relative). Sync's moves and the record's
+    /// own seeks do not come this way.
+    pub(crate) fn user_jumped(&mut self, ch: usize) {
+        if let Some(Some(tc)) = self.timecode.get_mut(ch) {
+            tc.set_user_jumped();
+        }
+    }
+
+    /// Installs or removes deck `ch`'s timecode control; the old one goes
+    /// to be freed, its scratch let go and its sync bend undone.
+    pub(crate) fn set_timecode(&mut self, ch: usize, deck: Option<Box<TimecodeDeck>>) {
+        if ch >= DECKS {
+            return;
+        }
+        let was = self.timecode[ch].is_some();
+        let now = deck.is_some();
+        let old = std::mem::replace(&mut self.timecode[ch], deck);
+        if let Some(on) = sync_on_change(was, now) {
+            self.sync.handle(SyncCommand::SetSync(ch, on));
+        }
+        if let Some(old) = old {
+            let target = &mut self.decks[ch];
+            if old.scratching() {
+                drop(target.handle(DeckCommand::ScratchEnd));
+                if old.speed().abs() < STOPPED {
+                    drop(target.handle(DeckCommand::Pause));
+                }
+            }
+            if old.bent() {
+                self.sync.handle(SyncCommand::Bend(ch, 1.0));
+            }
+            drop(self.garbage.push(Garbage::Timecode(old)));
+        }
+    }
+
+    /// Runs every timecode deck on the block the input feed delivered.
+    pub(crate) fn drive_timecode(&mut self, frames: usize) {
+        let dt = frames as f64 / f64::from(self.sample_rate);
+        let sync = self.sync.state();
+        for ch in 0..DECKS {
+            let Some(tc) = self.timecode[ch].as_deref_mut() else {
+                continue;
+            };
+            tc.read_input(self.input.as_ref(), frames);
+            let deck = &mut self.decks[ch];
+            let state = deck.state();
+            let view = DeckView {
+                position_s: deck.position_s(),
+                end_s: state.loaded.then_some(state.duration_s),
+                track: state.generation,
+                user_jumped: false,
+                synced: sync.synced[ch] && sync.master != Some(ch),
+            };
+            // A jog that holds the deck (a scratch this deck did not
+            // start) has it until it lets go.
+            let jog = state.scratching && !tc.scratching();
+            let drive = tc.step(frames, &view, dt);
+            if !jog {
+                apply(tc, deck, &mut self.sync, ch, drive, state.scratching);
+            }
+            self.live_taps.process(ch, tc.stereo_mut(frames));
+        }
+    }
+}
+
+/// Applies a drive to the deck (and to sync, for a synced deck).
+fn apply(
+    tc: &mut TimecodeDeck,
+    deck: &mut Deck,
+    sync: &mut fades_sync::Sync,
+    ch: usize,
+    drive: Drive,
+    deck_scratching: bool,
+) {
+    let mut scratching = tc.scratching() && deck_scratching;
+    match drive.correction {
+        Correction::Seek(seconds) => {
+            if scratching {
+                drop(deck.handle(DeckCommand::ScratchEnd));
+            }
+            drop(deck.handle(DeckCommand::Seek { seconds }));
+            if scratching {
+                drop(deck.handle(DeckCommand::ScratchStart));
+            }
+            // Decision 6: a needle drop on a synced deck lands on the
+            // clock's phase, whatever a hand's move had released before:
+            // on the nearest beat in phase, as close to the needle as the
+            // phase allows (not on the master's beat one).
+            if sync.state().synced[ch] {
+                sync.handle(SyncCommand::SetSync(ch, true));
+                sync.handle(SyncCommand::AlignBeat(ch));
+            }
+            // The needle put down on a turning record is not a hand's
+            // nudge: the let-go that follows keeps the clock's phase.
+            tc.set_nudging(false);
+        }
+        Correction::Nudge(seconds) => drop(deck.handle(DeckCommand::Nudge(seconds))),
+        Correction::None => {}
+    }
+    if matches!(drive.motion, Motion::Handle { .. }) && stood_still(tc.speed()) {
+        // The platter stopped under the hand: what follows is a start.
+        tc.set_nudging(false);
+    }
+    let nudging = tc.nudging();
+    let let_go = |deck: &mut Deck, sync: &mut fades_sync::Sync, scratching: &mut bool| {
+        if std::mem::take(scratching) {
+            drop(deck.handle(DeckCommand::ScratchEnd));
+            if let Some(command) = let_go_sync(ch, nudging, sync.state().synced[ch]) {
+                sync.handle(command);
+            }
+        }
+    };
+    match drive.motion {
+        Motion::Roll { speed } => {
+            let_go(deck, sync, &mut scratching);
+            deck.set_tempo(speed);
+            start(deck);
+            if tc.bent() {
+                sync.handle(SyncCommand::Bend(ch, 1.0));
+                tc.set_bent(false);
+            }
+        }
+        Motion::Synced { bend } => {
+            let_go(deck, sync, &mut scratching);
+            start(deck);
+            let bent = (bend - 1.0).abs() > f64::EPSILON;
+            if bent || tc.bent() {
+                sync.handle(SyncCommand::Bend(ch, bend));
+            }
+            if bent && !tc.bent() {
+                sync.handle(SyncCommand::ReleasePhase(ch));
+            }
+            tc.set_bent(bent);
+        }
+        Motion::Handle { delta_s } => {
+            if !scratching {
+                tc.set_nudging(deck.is_playing());
+                drop(deck.handle(DeckCommand::ScratchStart));
+                scratching = true;
+            }
+            drop(deck.handle(DeckCommand::ScratchMove(delta_s)));
+        }
+        Motion::Free => let_go(deck, sync, &mut scratching),
+    }
+    tc.set_scratching(scratching);
+}
+
+/// The rolling record plays the deck. Not at the track's end: play there
+/// starts the track again from its cue, a jump nobody asked for; the deck
+/// waits at its end until the record or the User moves it.
+fn start(deck: &mut Deck) {
+    if !deck.is_playing() && !deck.at_end() {
+        drop(deck.handle(DeckCommand::Play));
+    }
+}
+
+/// A record sets its deck's speed, so a deck takes SYNC off when a record
+/// takes it over (the User may switch it on again to sync a record), and
+/// goes back to the default, on, when the record is taken off. Replacing
+/// one record by another leaves SYNC as the User has it.
+fn sync_on_change(was: bool, now: bool) -> Option<bool> {
+    (was != now).then_some(!now)
+}
+
+/// The policy holds the speed at zero once the platter has stood still
+/// past the grace time.
+fn stood_still(speed: f64) -> bool {
+    speed.abs() < f64::EPSILON
+}
+
+/// What sync hears when the hand lets the record go. Decision 5: the
+/// hand's move on a playing record is kept, like a jog nudge. A start from
+/// standstill is not one: a synced deck starts on the clock's phase, like
+/// a press of play, even when it was held still while playing.
+fn let_go_sync(ch: usize, nudging: bool, synced: bool) -> Option<SyncCommand> {
+    if nudging {
+        Some(SyncCommand::ReleasePhase(ch))
+    } else if synced {
+        Some(SyncCommand::SetSync(ch, true))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nudge_keeps_its_phase_and_a_start_takes_the_clock() {
+        assert_eq!(
+            let_go_sync(2, true, true),
+            Some(SyncCommand::ReleasePhase(2))
+        );
+        assert_eq!(
+            let_go_sync(2, false, true),
+            Some(SyncCommand::SetSync(2, true))
+        );
+        assert_eq!(let_go_sync(2, false, false), None, "sync off stays off");
+        assert_eq!(sync_on_change(false, true), Some(false));
+        assert_eq!(sync_on_change(true, false), Some(true));
+        assert_eq!(sync_on_change(true, true), None, "a new record keeps SYNC");
+        assert_eq!(sync_on_change(false, false), None);
+        assert!(stood_still(0.0) && !stood_still(0.02));
+    }
+}

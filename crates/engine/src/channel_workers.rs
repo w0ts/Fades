@@ -15,11 +15,17 @@
 //! Idle workers sleep and are woken when there is work; the audio thread
 //! waits by spinning. If a worker is slow to wake, the audio thread renders
 //! its channel itself.
+//!
+//! The workers are started, put at real-time priority and counted ready
+//! before the audio thread uses any of them: until then (and for good when
+//! one of them cannot get real-time priority) the audio thread renders every channel itself.
+//! A worker at normal priority would be the worst case, the audio thread
+//! waiting on it.
 
 use std::any::Any;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
 use crossbeam_queue::ArrayQueue;
@@ -28,6 +34,8 @@ use fades_mixer::FilterModel;
 use fades_mixer::stem_strip::StemStrip;
 use fades_sampler::SampleDeck;
 
+use crate::channel_schedule::{blend, dispatch_order, warm_turn};
+use crate::worker_times::{self, Times};
 use crate::{DECKS, MAX_BLOCK_FRAMES, SLOTS};
 
 /// Spins of the waiting audio thread before it starts yielding its core.
@@ -40,6 +48,59 @@ pub(crate) enum Source {
     None,
     Deck,
     Sample,
+}
+
+/// Why the audio thread renders every channel by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneThread {
+    /// No core to spare for a worker.
+    FewCores,
+    /// A worker could not get real-time priority.
+    NoRealTime,
+    /// The caller asked for no workers.
+    Requested,
+}
+
+impl OneThread {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::FewCores => "no performance core to spare",
+            Self::NoRealTime => "a worker cannot get real-time priority",
+            Self::Requested => "no workers asked for",
+        }
+    }
+}
+
+/// How the channels are rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Threading {
+    /// On the audio thread alone.
+    One(OneThread),
+    /// On the audio thread and this many workers.
+    Workers(usize),
+}
+
+/// How the channels are rendered, from what is known at start (`workers`:
+/// the workers the cores allow) and, once the workers have tried, whether
+/// one of them could not get real-time priority.
+pub(crate) fn threading(workers: usize, real_time_failed: bool) -> Threading {
+    if workers == 0 {
+        Threading::One(OneThread::FewCores)
+    } else if real_time_failed {
+        Threading::One(OneThread::NoRealTime)
+    } else {
+        Threading::Workers(workers)
+    }
+}
+
+/// What the workers are doing, for the app and the tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelThreads {
+    /// Workers still starting: the audio thread renders alone meanwhile.
+    Starting,
+    /// This many workers render beside the audio thread.
+    Workers(usize),
+    One(OneThread),
 }
 
 /// The parts of the renderer a channel's rendering works on.
@@ -62,6 +123,19 @@ struct ChannelWork {
     bypass: Box<[f32]>,
     len: usize,
     filter: (FilterModel, f32),
+    /// Whether this block is the channel's turn to warm up a stem coming
+    /// back (`channel_schedule::warm_turn`).
+    warm_turn: bool,
+    /// What rendering this channel has cost lately, in nanoseconds (0:
+    /// never measured), and which thread rendered it last (0: the audio
+    /// thread, n: worker n - 1). Only the order of the queue depends on it.
+    cost_ns: u64,
+    ran_by: u8,
+    /// This block's rendering, and how late a worker started it after the
+    /// block was sent (0 on the audio thread), in ns: for the Diagnose
+    /// recorder (`callback_ring`). 0 when the channel rendered nothing.
+    run_ns: u32,
+    wake_ns: u32,
     /// Why the rendering failed on a worker, to fail on the audio thread.
     panic: Option<Box<dyn Any + Send>>,
 }
@@ -80,6 +154,11 @@ impl ChannelWork {
             bypass: buffer(),
             len: 0,
             filter: (FilterModel::default(), 0.0),
+            warm_turn: true,
+            cost_ns: 0,
+            ran_by: 0,
+            run_ns: 0,
+            wake_ns: 0,
             panic: None,
         }
     }
@@ -112,14 +191,27 @@ impl ChannelWork {
                 bypass: &mut self.bypass,
             },
             self.len,
-            self.filter,
+            (self.filter, self.warm_turn),
         );
     }
 
     /// `run`, keeping a panic in `panic` (raised again on the audio thread
     /// once every box is back): whichever thread renders it.
-    fn run_caught(&mut self) {
+    fn run_caught(&mut self, times: &Times, by: u8) {
+        let started = times.now();
         self.panic = std::panic::catch_unwind(AssertUnwindSafe(|| self.run())).err();
+        self.ran(times, started, by);
+    }
+
+    /// Notes what rendering the channel, from `started` until now, cost.
+    fn ran(&mut self, times: &Times, started: u64, by: u8) {
+        let took = times.now().saturating_sub(started);
+        self.cost_ns = blend(self.cost_ns, took);
+        self.ran_by = by;
+        self.run_ns = u32::try_from(took).unwrap_or(u32::MAX);
+        if by == 0 {
+            self.wake_ns = 0;
+        }
     }
 }
 
@@ -130,7 +222,8 @@ struct Buffers<'a> {
 }
 
 /// Renders `len` samples of a channel's source into `buffers.out` (and the
-/// stems' bypass share into `buffers.bypass`).
+/// stems' bypass share into `buffers.bypass`), with the strip's `filter`
+/// and whether it is the deck's `warm_turn`.
 fn render(
     source: Source,
     deck: &mut Deck,
@@ -138,7 +231,7 @@ fn render(
     strip: &mut StemStrip,
     buffers: &mut Buffers<'_>,
     len: usize,
-    filter: (FilterModel, f32),
+    (filter, warm_turn): ((FilterModel, f32), bool),
 ) {
     let [a, b, c, d, mix] = &mut *buffers.layers;
     let mut stems = [&mut a[..len], &mut b[..len], &mut c[..len], &mut d[..len]];
@@ -154,6 +247,9 @@ fn render(
         Source::Deck if deck.has_stems() => {
             let [a, b, c, d] = stems;
             let mut layers = [a, b, c, d, &mut mix[..len]];
+            // A stem nobody hears is parked: no reading, no stretching.
+            deck.set_silent_stems(strip.silent_stems());
+            deck.set_warm_turn(warm_turn);
             deck.process_layers(&mut layers);
             let [a, b, c, d, mix] = layers;
             strip.process(&mut [a, b, c, d], out, bypass, filter);
@@ -173,13 +269,32 @@ struct Shared {
     todo: ArrayQueue<Box<ChannelWork>>,
     done: ArrayQueue<Box<ChannelWork>>,
     stop: AtomicBool,
+    /// Workers that have real-time priority and wait for work.
+    ready: AtomicUsize,
+    /// A worker could not get real-time priority.
+    no_real_time: AtomicBool,
+    /// How long the workers take to wake and to render, and the audio
+    /// thread's wait for them (`worker_times`).
+    times: Arc<Times>,
 }
 
 /// The worker threads and every channel's rendering box.
 pub(crate) struct ChannelWorkers {
     shared: Arc<Shared>,
     threads: Box<[Thread]>,
+    /// Workers started (`threads`), and why there are none, if so planned.
+    expected: usize,
+    one_thread: Option<OneThread>,
+    /// The old queue order (the slots', not the dearest first): only the
+    /// tests that compare the two set it.
+    pub(crate) slot_order: bool,
     work: [Option<Box<ChannelWork>>; SLOTS],
+    /// Blocks rendered: whose turn it is to warm up a stem.
+    block: u64,
+    /// The last block's channels sent to workers (bit n: channel n) and the
+    /// audio thread's wait for them, in ns (`last_block`).
+    last_sent: u8,
+    last_wait_ns: u32,
 }
 
 impl std::fmt::Debug for ChannelWorkers {
@@ -194,19 +309,43 @@ impl ChannelWorkers {
     /// Starts `threads` workers (none: the audio thread renders every
     /// channel), at real-time priority for a device calling back every
     /// `period_frames` frames. Allocates and spawns: never on the audio
-    /// thread.
+    /// thread. The workers are used once they are all ready (see
+    /// `threads_now`).
     pub(crate) fn new(sample_rate: u32, threads: usize, period_frames: u32) -> Self {
+        let plan = match threads {
+            0 => Threading::One(OneThread::Requested),
+            n => Threading::Workers(n),
+        };
+        Self::planned(sample_rate, plan, period_frames)
+    }
+
+    /// `new` for a `plan` from `plan_for`.
+    pub(crate) fn planned(sample_rate: u32, plan: Threading, period_frames: u32) -> Self {
+        let wanted = match plan {
+            Threading::Workers(n) => n,
+            Threading::One(why) => {
+                log::info!(
+                    "channels rendered on the audio thread alone: {}",
+                    why.describe()
+                );
+                0
+            }
+        };
         let shared = Arc::new(Shared {
             todo: ArrayQueue::new(SLOTS),
             done: ArrayQueue::new(SLOTS),
             stop: AtomicBool::new(false),
+            ready: AtomicUsize::new(0),
+            no_real_time: AtomicBool::new(false),
+            times: Arc::new(Times::new(sample_rate, period_frames)),
         });
-        let threads = (0..threads)
+        worker_times::register(&shared.times);
+        let threads: Box<[Thread]> = (0..wanted)
             .filter_map(|i| {
                 let shared = Arc::clone(&shared);
                 std::thread::Builder::new()
                     .name(format!("fades-channel-{i}"))
-                    .spawn(move || work(&shared, sample_rate, period_frames))
+                    .spawn(move || work(&shared, i, sample_rate, period_frames, wanted))
                     .inspect_err(|e| log::error!("could not start channel worker {i}: {e}"))
                     .ok()
                     .map(|handle| handle.thread().clone())
@@ -214,15 +353,47 @@ impl ChannelWorkers {
             .collect();
         Self {
             shared,
+            expected: threads.len(),
+            one_thread: match plan {
+                Threading::One(why) => Some(why),
+                Threading::Workers(_) => None,
+            },
             threads,
+            slot_order: false,
             work: std::array::from_fn(|i| Some(Box::new(ChannelWork::new(i, sample_rate)))),
+            block: 0,
+            last_sent: 0,
+            last_wait_ns: 0,
         }
     }
 
-    /// The workers to start by default (`worker_count`) on this machine.
-    pub(crate) fn default_threads() -> usize {
+    /// How to render on this machine: the cores say.
+    pub(crate) fn plan_for() -> Threading {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        worker_count(cores, performance_cores())
+        threading(worker_count(cores, performance_cores(), reserve()), false)
+    }
+
+    /// What renders the channels now: safe to ask from any thread.
+    pub(crate) fn threads_now(&self) -> ChannelThreads {
+        if let Some(why) = self.one_thread {
+            ChannelThreads::One(why)
+        } else if self.shared.no_real_time.load(Ordering::Acquire) {
+            ChannelThreads::One(OneThread::NoRealTime)
+        } else if self.expected == 0 {
+            ChannelThreads::One(OneThread::FewCores)
+        } else if self.shared.ready.load(Ordering::Acquire) < self.expected {
+            ChannelThreads::Starting
+        } else {
+            ChannelThreads::Workers(self.expected)
+        }
+    }
+
+    /// Whether the workers may be sent channels: every one has real-time
+    /// priority and waits for work. Two atomic loads, nothing more.
+    fn usable(&self) -> bool {
+        self.expected > 0
+            && !self.shared.no_real_time.load(Ordering::Relaxed)
+            && self.shared.ready.load(Ordering::Acquire) >= self.expected
     }
 
     /// Renders `frames` frames of every channel's `sources`, side by side
@@ -241,62 +412,118 @@ impl ChannelWorkers {
             Source::Deck => channels.decks[i].state().loaded,
             Source::Sample => true,
         });
-        let side_by_side = !self.threads.is_empty() && busy.iter().filter(|&&b| b).count() > 1;
+        let side_by_side = self.usable() && busy.iter().filter(|&&b| b).count() > 1;
+        let began = side_by_side.then(|| self.shared.times.now());
+        let mut costs = [0u64; SLOTS];
+        let block = self.block;
+        self.block = self.block.wrapping_add(1);
+        for (i, cost) in costs.iter_mut().enumerate() {
+            if let Some(work) = &mut self.work[i] {
+                (work.source, work.len, work.filter) = (sources[i], len, filter);
+                work.warm_turn = warm_turn(block, i);
+                *cost = work.cost_ns;
+                (work.run_ns, work.wake_ns) = (0, 0);
+            }
+        }
+        self.last_sent = 0;
+        let (order, count) = if side_by_side {
+            self.queue_order(&costs, busy)
+        } else {
+            ([0; SLOTS], 0)
+        };
         let mut sent = 0usize;
-        for i in 0..SLOTS {
-            let Some(work) = &mut self.work[i] else {
-                continue;
-            };
-            (work.source, work.len, work.filter) = (sources[i], len, filter);
-            if sources[i] == Source::None {
-                continue;
-            }
-            if !(side_by_side && busy[i]) {
-                // In place: silence costs nothing, and one channel alone
-                // gains nothing from a worker.
-                render(
-                    sources[i],
-                    &mut channels.decks[i],
-                    channels.samples[i].as_deref_mut(),
-                    &mut channels.strips[i],
-                    &mut Buffers {
-                        layers: &mut work.layers,
-                        out: &mut work.out,
-                        bypass: &mut work.bypass,
-                    },
-                    len,
-                    filter,
-                );
-                continue;
-            }
+        for &i in &order[..count] {
             let Some(mut work) = self.work[i].take() else {
                 continue;
             };
             work.swap(channels);
+            if sent == 0 {
+                self.shared.times.mark_sent();
+            }
             match self.shared.todo.push(work) {
-                Ok(()) => sent += 1,
+                Ok(()) => {
+                    sent += 1;
+                    self.last_sent |= 1 << i;
+                }
                 // Cannot happen (the queue holds every channel): render here.
                 Err(mut work) => {
-                    work.run_caught();
+                    work.run_caught(&self.shared.times, 0);
                     self.finish(channels, work);
                 }
             }
         }
         // The audio thread renders one channel itself.
+        let unparking = self.shared.times.now();
         for thread in self.threads.iter().take(sent.saturating_sub(1)) {
             thread.unpark();
+        }
+        self.shared.times.unparked(unparking);
+        // In place: silence costs nothing, and one channel alone gains
+        // nothing from a worker.
+        for i in 0..SLOTS {
+            if sources[i] != Source::None && !(side_by_side && busy[i]) {
+                self.render_in_place(channels, i, filter);
+            }
         }
         while let Some(mut work) = self.shared.todo.pop() {
             sent -= 1;
             // Caught like on a worker: the box goes back, the panic is raised after.
-            work.run_caught();
+            work.run_caught(&self.shared.times, 0);
             self.finish(channels, work);
         }
+        let waiting = self.shared.times.now();
         self.wait(channels, sent);
+        self.last_wait_ns = 0;
+        if let Some(began) = began {
+            let waited = self.shared.times.waited(waiting);
+            self.last_wait_ns = u32::try_from(waited).unwrap_or(u32::MAX);
+            self.shared.times.rendered(began, frames);
+        }
         if let Some(panic) = self.work.iter_mut().flatten().find_map(|w| w.panic.take()) {
             // A channel failed on a worker: fail here, as it would have.
             std::panic::resume_unwind(panic);
         }
+    }
+
+    /// The busy channels in the order they are queued: the dearest first.
+    fn queue_order(&self, costs: &[u64; SLOTS], busy: [bool; SLOTS]) -> ([usize; SLOTS], usize) {
+        if self.slot_order {
+            let mut order = [0usize; SLOTS];
+            let mut count = 0;
+            for i in (0..SLOTS).filter(|&i| busy[i]) {
+                order[count] = i;
+                count += 1;
+            }
+            return (order, count);
+        }
+        dispatch_order(costs, busy)
+    }
+
+    /// Renders channel `i` on the audio thread, where it is.
+    fn render_in_place(
+        &mut self,
+        channels: &mut Channels<'_>,
+        i: usize,
+        filter: (FilterModel, f32),
+    ) {
+        let Some(work) = &mut self.work[i] else {
+            return;
+        };
+        let started = self.shared.times.now();
+        render(
+            work.source,
+            &mut channels.decks[i],
+            channels.samples[i].as_deref_mut(),
+            &mut channels.strips[i],
+            &mut Buffers {
+                layers: &mut work.layers,
+                out: &mut work.out,
+                bypass: &mut work.bypass,
+            },
+            work.len,
+            (filter, work.warm_turn),
+        );
+        work.ran(&self.shared.times, started, 0);
     }
 
     /// Waits for the `sent` channels the workers render.
@@ -310,6 +537,10 @@ impl ChannelWorkers {
                 spins += 1;
                 std::hint::spin_loop();
             } else {
+                if spins == SPINS_BEFORE_YIELD {
+                    spins += 1;
+                    self.shared.times.yielded();
+                }
                 std::thread::yield_now();
             }
         }
@@ -320,6 +551,42 @@ impl ChannelWorkers {
         work.swap(channels);
         let i = work.index;
         self.work[i] = Some(work);
+    }
+
+    /// The timing counters since the last call.
+    #[cfg(test)]
+    pub(crate) fn timing(&self) -> crate::worker_times::Window {
+        self.shared.times.take()
+    }
+
+    /// Which thread rendered channel `i` last (0: the audio thread, n:
+    /// worker n - 1).
+    #[cfg(test)]
+    pub(crate) fn ran_by(&self, i: usize) -> u8 {
+        self.work[i].as_ref().map_or(0, |w| w.ran_by)
+    }
+
+    /// Which thread rendered channel `i` last, and how long it took
+    /// (smoothed, in nanoseconds).
+    #[cfg(test)]
+    pub(crate) fn last_run(&self, i: usize) -> (u8, u64) {
+        self.work[i]
+            .as_ref()
+            .map_or((0, 0), |w| (w.ran_by, w.cost_ns))
+    }
+
+    /// The last block, for the Diagnose recorder: fills each channel's
+    /// rendering time, wake and thread, the channels sent to workers and the
+    /// audio thread's wait for them.
+    pub(crate) fn last_block(&self, record: &mut crate::callback_ring::CallbackRecord) {
+        for (channel, work) in record.channels.iter_mut().zip(&self.work) {
+            if let Some(work) = work {
+                (channel.run_ns, channel.wake_ns, channel.ran_by) =
+                    (work.run_ns, work.wake_ns, work.ran_by);
+            }
+        }
+        record.side_by_side = self.last_sent;
+        record.wait_ns = self.last_wait_ns;
     }
 
     /// Channel `i`'s sound as last rendered, and its stems' share that skips
@@ -343,47 +610,90 @@ impl Drop for ChannelWorkers {
 /// Workers to start: one per channel beyond the audio thread's, but only
 /// as many as there are fast cores to spare. With `performance` cores known
 /// (Apple silicon has fast and slow ones), the audio thread and the rest of
-/// the app keep two of them: a worker that lands on a slow core takes about
-/// three times as long and holds the whole block back. Otherwise, every
-/// core but the audio thread's.
-pub(crate) fn worker_count(cores: usize, performance: Option<usize>) -> usize {
+/// the app keep `reserve` of them (two on a computer, one on an iPhone or
+/// iPad, which has two in all): a worker that lands on a slow core takes
+/// about three times as long and holds the whole block back. Otherwise,
+/// every core but the audio thread's.
+pub(crate) fn worker_count(cores: usize, performance: Option<usize>, reserve: usize) -> usize {
     let spare = match performance {
-        Some(fast) => fast.saturating_sub(2).max(1),
+        Some(fast) => fast.saturating_sub(reserve).max(1),
         None => cores.saturating_sub(1),
     };
     (DECKS - 1).min(spare)
 }
 
-/// The machine's performance cores, where it has two kinds (macOS on Apple
-/// silicon: `hw.perflevel0.physicalcpu`); `None` when unknown.
+/// The fast cores an iPhone or iPad has, when the system does not say: the
+/// known layout of the Apple chips by core count (2 fast cores up to 6
+/// cores, A11 to A18; 4 above, the M-series iPads). The same rule as
+/// `fades_separate::threads::ios_performance_cores`, which the engine cannot
+/// call (it does not depend on that crate).
+pub(crate) fn fast_cores_by_count(cores: usize) -> usize {
+    if cores <= 6 { 2.min(cores) } else { 4 }
+}
+
+/// Fast cores to leave to the audio thread and the app: two on a computer,
+/// one where the chip has only two (iPhone, iPad).
+fn reserve() -> usize {
+    if cfg!(target_os = "ios") { 1 } else { 2 }
+}
+
+/// The machine's performance cores, where it has two kinds (Apple silicon:
+/// `hw.perflevel0.physicalcpu`; an iPhone or iPad without that name: by the
+/// core count); `None` when unknown. Asked once: the count cannot change
+/// while the app runs.
 fn performance_cores() -> Option<usize> {
-    if !cfg!(target_os = "macos") {
-        return None;
+    static CORES: OnceLock<Option<usize>> = OnceLock::new();
+    *CORES.get_or_init(|| {
+        if !cfg!(target_vendor = "apple") {
+            return None;
+        }
+        let asked = crate::sched_ffi::sysctl_count(c"hw.perflevel0.physicalcpu");
+        let cores = asked.or_else(|| {
+            cfg!(target_os = "ios").then(|| {
+                fast_cores_by_count(std::thread::available_parallelism().map_or(1, usize::from))
+            })
+        });
+        log::info!("performance cores: {cores:?} (system said {asked:?})");
+        cores
+    })
+}
+
+fn work(shared: &Shared, index: usize, sample_rate: u32, period_frames: u32, total: usize) {
+    // The user-interactive class first: the real-time policy below must come
+    // after, or the class would replace it.
+    if !crate::sched_ffi::set_user_interactive() {
+        log::warn!("channel worker {index}: the user-interactive class was refused");
     }
-    let out = std::process::Command::new("/usr/sbin/sysctl")
-        .args(["-n", "hw.perflevel0.physicalcpu"])
-        .output()
-        .ok()?;
-    let cores = parse_count(&String::from_utf8_lossy(&out.stdout));
-    log::info!("performance cores: {cores:?}");
-    cores
-}
-
-fn parse_count(text: &str) -> Option<usize> {
-    text.trim().parse().ok().filter(|&n| n > 0)
-}
-
-fn work(shared: &Shared, sample_rate: u32, period_frames: u32) {
     // Real-time priority like the audio thread's, so that other programs do
-    // not hold a channel back.
-    let _real_time =
-        audio_thread_priority::promote_current_thread_to_real_time(period_frames, sample_rate)
-            .inspect_err(|e| log::warn!("channel worker without real-time priority: {e}"));
+    // not hold a channel back. Without it a worker is worse than none (the
+    // audio thread waits on it): say so once and leave the channels to the
+    // audio thread for good.
+    let _real_time = match audio_thread_priority::promote_current_thread_to_real_time(
+        period_frames,
+        sample_rate,
+    ) {
+        Ok(handle) => handle,
+        Err(e) => {
+            if !shared.no_real_time.swap(true, Ordering::AcqRel) {
+                log::warn!(
+                    "channel worker without real-time priority ({e}): \
+                         the channels are rendered on the audio thread alone"
+                );
+            }
+            return;
+        }
+    };
     // This thread only renders: a panic here keeps the hook's work short.
     crate::stream_guard::mark_audio_render();
+    if shared.ready.fetch_add(1, Ordering::AcqRel) + 1 == total {
+        log::info!("{total} channel workers ready, at real-time priority");
+    }
     loop {
         while let Some(mut work) = shared.todo.pop() {
-            work.run_caught();
+            let (started, wake) = shared.times.worker_started(index);
+            work.wake_ns = u32::try_from(wake).unwrap_or(u32::MAX);
+            work.run_caught(&shared.times, u8::try_from(index + 1).unwrap_or(u8::MAX));
+            shared.times.worker_finished(index, started);
             // Cannot fail: the queue holds every channel.
             let returned = shared.done.push(work);
             debug_assert!(returned.is_ok(), "the done queue holds every channel");
@@ -399,6 +709,9 @@ fn work(shared: &Shared, sample_rate: u32, period_frames: u32) {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use super::{ChannelThreads, ChannelWorkers, OneThread, Threading, threading};
 
     use fades_sampler::{CellAudio, CellParams, Command as SampleCommand};
 
@@ -497,21 +810,61 @@ mod tests {
         (renderer, controller)
     }
 
+    /// An engine rendering as `plan` says.
+    fn engine_planned(plan: Threading) -> (Renderer, Controller) {
+        let (renderer, mut controller) =
+            crate::build(RATE, ChannelWorkers::planned(RATE, plan, 256));
+        set_up(&mut controller);
+        (renderer, controller)
+    }
+
+    /// Waits until the workers have started (or given up).
+    fn started(renderer: &Renderer) -> ChannelThreads {
+        for _ in 0..500 {
+            match renderer.channel_threads() {
+                ChannelThreads::Starting => std::thread::sleep(Duration::from_millis(10)),
+                now => return now,
+            }
+        }
+        panic!("the workers never started");
+    }
+
+    /// Workers that are ready render side by side; where the machine gives
+    /// no real-time priority (not macOS) the fallback is what is checked.
+    fn assert_side_by_side(now: ChannelThreads, workers: usize) {
+        match now {
+            ChannelThreads::Workers(n) => assert_eq!(n, workers),
+            ChannelThreads::One(OneThread::NoRealTime) if !cfg!(target_os = "macos") => {}
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
     #[test]
-    fn workers_fit_the_fast_cores_and_leave_two_of_them() {
-        use super::{parse_count, worker_count};
+    fn workers_fit_the_fast_cores_and_leave_some_of_them() {
+        use super::{fast_cores_by_count, worker_count};
         // A large Apple chip (12 fast cores), a small one (4 fast, 6 slow).
-        assert_eq!(worker_count(16, Some(12)), 3);
-        assert_eq!(worker_count(10, Some(4)), 2);
-        assert_eq!(worker_count(8, Some(2)), 1);
-        assert_eq!(worker_count(8, Some(3)), 1);
+        assert_eq!(worker_count(16, Some(12), 2), 3);
+        assert_eq!(worker_count(10, Some(4), 2), 2);
+        assert_eq!(worker_count(8, Some(2), 2), 1);
+        assert_eq!(worker_count(8, Some(3), 2), 1);
+        // An iPhone or iPad keeps one of its fast cores for the audio thread:
+        // 2 fast cores give 1 worker, the M-series' 4 give 3.
+        assert_eq!(worker_count(6, Some(2), 1), 1);
+        assert_eq!(worker_count(8, Some(4), 1), 3);
+        assert_eq!(
+            worker_count(6, Some(1), 1),
+            1,
+            "never none from the fast cores"
+        );
         // One kind of core: every core but the audio thread's.
-        assert_eq!(worker_count(16, None), 3);
-        assert_eq!(worker_count(2, None), 1);
-        assert_eq!(worker_count(1, None), 0);
-        assert_eq!(parse_count("4\n"), Some(4));
-        assert_eq!(parse_count(""), None);
-        assert_eq!(parse_count("0"), None);
+        assert_eq!(worker_count(16, None, 2), 3);
+        assert_eq!(worker_count(2, None, 2), 1);
+        assert_eq!(worker_count(1, None, 2), 0);
+        // The known layout of the chips, when the system does not say.
+        assert_eq!(fast_cores_by_count(6), 2);
+        assert_eq!(fast_cores_by_count(2), 2);
+        assert_eq!(fast_cores_by_count(1), 1);
+        assert_eq!(fast_cores_by_count(8), 4);
     }
 
     #[test]
@@ -519,6 +872,7 @@ mod tests {
         // Blocks of a size no other test renders: only these fail.
         const ODD: usize = 77;
         let (mut renderer, mut controller) = engine(1);
+        assert_side_by_side(started(&renderer), 1);
         let mut out = [0.0f32; 4 * ODD];
         renderer.render(&mut out, 4, Some((2, 3)));
         FAIL.store(2 * ODD, Ordering::Relaxed);
@@ -541,13 +895,29 @@ mod tests {
         assert!(controller.state().decks[0].playing);
     }
 
+    const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+    /// FNV-1a over the bit patterns of `block`, continuing from `hash`.
+    fn fnv(hash: u64, block: &[f32]) -> u64 {
+        block.iter().fold(hash, |h, x| {
+            x.to_bits()
+                .to_le_bytes()
+                .iter()
+                .fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+        })
+    }
+
     #[test]
     fn channels_rendered_side_by_side_sound_the_same_as_one_by_one() {
         let (mut serial, mut serial_control) = engine(0);
         let mut parallel: Vec<_> = [1, 3].into_iter().map(engine).collect();
+        // The audio thread alone, as a caller can ask for it.
+        parallel.push(engine_planned(Threading::One(OneThread::Requested)));
         let mut expected = [0.0f32; 4 * BLOCK];
         let mut got = [0.0f32; 4 * BLOCK];
         let mut heard = 0.0f32;
+        // A hash of every sample of every block, per engine: serial first.
+        let mut hashes = vec![FNV_START; 1 + parallel.len()];
         for b in 0..240 {
             for control in
                 std::iter::once(&mut serial_control).chain(parallel.iter_mut().map(|(_, c)| c))
@@ -556,10 +926,21 @@ mod tests {
                     control.send(command).unwrap();
                 }
             }
+            if b == 20 {
+                // The first blocks played while the workers were starting.
+                assert_side_by_side(started(&parallel[0].0), 1);
+                assert_side_by_side(started(&parallel[1].0), 3);
+                assert_eq!(
+                    started(&parallel[2].0),
+                    ChannelThreads::One(OneThread::Requested)
+                );
+            }
             serial.render(&mut expected, 4, Some((2, 3)));
             heard = expected.iter().fold(heard, |m, x| m.max(x.abs()));
-            for (renderer, _) in &mut parallel {
+            hashes[0] = fnv(hashes[0], &expected);
+            for (n, (renderer, _)) in parallel.iter_mut().enumerate() {
                 renderer.render(&mut got, 4, Some((2, 3)));
+                hashes[1 + n] = fnv(hashes[1 + n], &got);
                 let same = expected
                     .iter()
                     .zip(&got)
@@ -568,8 +949,73 @@ mod tests {
             }
         }
         assert!(heard > 0.1, "the decks are heard: {heard}");
+        eprintln!(
+            "output hash: audio thread alone {:016x}, 1 worker {:016x}, 3 workers {:016x}, preference {:016x}",
+            hashes[0], hashes[1], hashes[2], hashes[3]
+        );
+        assert!(
+            hashes.iter().all(|h| *h == hashes[0]),
+            "the hashes are equal"
+        );
         let state = serial_control.state();
         assert_eq!(state.decks[0].keylock_engine, KeylockEngine::Fine);
         assert!(state.sample_deck[3].is_some());
+    }
+
+    #[test]
+    fn the_way_to_one_thread_is_decided_from_what_is_known() {
+        // (workers the cores allow, real-time failed)
+        let one = Threading::One;
+        assert_eq!(threading(3, false), Threading::Workers(3));
+        assert_eq!(threading(0, false), one(OneThread::FewCores));
+        assert_eq!(threading(3, true), one(OneThread::NoRealTime));
+        assert_eq!(threading(0, true), one(OneThread::FewCores));
+    }
+
+    #[test]
+    fn workers_that_cannot_get_real_time_priority_are_never_used() {
+        let (mut renderer, _control) = engine(3);
+        let (mut serial, _serial_control) = engine(0);
+        started(&renderer);
+        // What a worker does when its promotion fails.
+        renderer
+            .channel_workers
+            .shared
+            .no_real_time
+            .store(true, Ordering::Release);
+        assert_eq!(
+            renderer.channel_threads(),
+            ChannelThreads::One(OneThread::NoRealTime)
+        );
+        assert!(!renderer.channel_workers.usable());
+        let (mut expected, mut got) = ([0.0f32; 4 * BLOCK], [0.0f32; 4 * BLOCK]);
+        for b in 0..30 {
+            serial.render(&mut expected, 4, Some((2, 3)));
+            renderer.render(&mut got, 4, Some((2, 3)));
+            let same = expected
+                .iter()
+                .zip(&got)
+                .all(|(a, b)| a.to_bits() == b.to_bits());
+            assert!(same, "block {b} differs");
+        }
+        assert!(
+            renderer.channel_workers.shared.todo.is_empty(),
+            "nothing was sent to a worker"
+        );
+    }
+
+    #[test]
+    fn restarting_the_workers_starts_them_before_they_are_used() {
+        let (mut renderer, _control) = engine(3);
+        started(&renderer);
+        // As many as this machine allows: they start before they are used.
+        renderer.restart_workers(128);
+        let mut out = [0.0f32; 4 * BLOCK];
+        renderer.render(&mut out, 4, Some((2, 3)));
+        assert_ne!(
+            started(&renderer),
+            ChannelThreads::Starting,
+            "the workers settle"
+        );
     }
 }

@@ -14,7 +14,9 @@
 //! (up to twice its speed; `scrub=N`: up to N times), `growing` plays stems
 //! still being separated (the mix and its stems' blocks) instead of stems,
 //! `touch` lets go of the jog and touches it again every half second while
-//! scrubbing (each counts as an event).
+//! scrubbing (each counts as an event), `diagnose` records every callback
+//! as the Diagnose switch does, with a reader copying them every 50 ms (the
+//! recorder's own cost: compare with and without).
 //!
 //! The dropout check before a gig: `-- 192 30 realtime jumps loads`; the
 //! worst block after a jump or a load should stay well under its budget.
@@ -30,6 +32,27 @@ use fades_engine::{
 
 /// Blocks after a jump or a load that count as its cost.
 const AFTER_EVENT: usize = 8;
+
+/// Turns the Diagnose recording on, and copies the callbacks every 50 ms on
+/// a thread of its own, as the app's spike watcher does.
+fn read_callbacks(ring: Arc<fades_engine::callback_ring::CallbackRing>) {
+    fades_engine::callback_ring::set_enabled(true);
+    std::thread::spawn(move || {
+        let (mut seen, mut records) = (0, Vec::new());
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            records.clear();
+            seen = ring.read_after(seen, &mut records);
+        }
+    });
+}
+
+/// The running hash of the output (FNV-1a over the samples' bits).
+fn fold(hash: u64, out: &[f32]) -> u64 {
+    out.iter().fold(hash, |hash, x| {
+        (hash ^ u64::from(x.to_bits())).wrapping_mul(0x0100_0000_01b3)
+    })
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,6 +84,9 @@ fn main() {
     });
     let stems = material(flag("growing"), rate);
     set_up(&mut controller, decks, &stems, engine, rate);
+    if flag("diagnose") {
+        read_callbacks(controller.callback_ring());
+    }
     let mut out = vec![0.0f32; 4 * block];
     let blocks = rate as usize * seconds / block;
     let budget = block as f64 / f64::from(rate);
@@ -115,9 +141,7 @@ fn main() {
             let next = started + std::time::Duration::from_secs_f64((b + 1) as f64 * budget);
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
-        for x in &out {
-            hash = (hash ^ u64::from(x.to_bits())).wrapping_mul(0x0100_0000_01b3);
-        }
+        hash = fold(hash, &out);
     }
     let elapsed = started.elapsed().as_secs_f64();
     let state = controller.state();
@@ -361,7 +385,7 @@ fn growing_stems(rate: u32) -> Arc<GrowingStems> {
     let growing = GrowingStems::new(Arc::new(stems.0[0].clone()));
     for b in 0..growing.blocks() {
         let frames = growing.block_frames(b);
-        let block = StemBlock(std::array::from_fn(|s| {
+        let block = StemBlock::new(std::array::from_fn(|s| {
             let samples = &stems.0[s].samples()[2 * frames.start..2 * frames.end];
             samples.to_vec().into_boxed_slice()
         }));
@@ -442,11 +466,7 @@ fn set_keylock(controller: &mut Controller, decks: usize, engine: KeylockEngine)
 fn add_effects(controller: &mut Controller, rate: u32) {
     for (unit, kinds) in [
         [EffectKind::Delay, EffectKind::Reverb, EffectKind::Flanger],
-        [
-            EffectKind::Phaser,
-            EffectKind::Gater,
-            EffectKind::BeatChopper,
-        ],
+        [EffectKind::Phaser, EffectKind::Gater, EffectKind::LoFi],
     ]
     .into_iter()
     .enumerate()

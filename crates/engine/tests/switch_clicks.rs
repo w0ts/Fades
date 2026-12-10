@@ -578,7 +578,6 @@ fn stem_switches_do_not_click() {
             stems,
             move |_| {
                 let filtered = StemControls {
-                    filter_on: true,
                     filter: 0.15,
                     ..StemControls::default()
                 };
@@ -591,7 +590,7 @@ fn stem_switches_do_not_click() {
             stems,
             move |_| {
                 let dry = StemControls {
-                    fx_on: false,
+                    fx_send: 0.0,
                     ..StemControls::default()
                 };
                 (vec![], stem_toggle(s, dry, 80.0))

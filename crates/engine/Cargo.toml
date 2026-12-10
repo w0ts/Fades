@@ -18,9 +18,11 @@ fades-link = { path = "../link" }
 fades-mixer = { path = "../mixer" }
 fades-sampler = { path = "../sampler" }
 fades-sync = { path = "../sync" }
+fades-timecode = { path = "../timecode" }
 triple_buffer = "9.0.0"
 crossbeam-queue = "0.3.14"
 audio_thread_priority = { version = "0.38", default-features = false }
+libc = "0.2.190"
 
 [lints]
 workspace = true

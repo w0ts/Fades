@@ -116,3 +116,37 @@ mod tests {
         assert_eq!(n, CAPACITY);
     }
 }
+
+/// The beat the MIDI clock is sent at for a block: the clock's own while it
+/// moves on by about the block's length (`step` beats), else the beat sent
+/// last plus `step`. `last` is the clock's beat and the sent beat of the
+/// block before.
+pub fn continuing_beat(last: Option<(f64, f64)>, clock_beat: f64, step: f64) -> f64 {
+    match last {
+        Some((last_clock, sent)) if (clock_beat - last_clock - step).abs() > 0.5 * step => {
+            sent + step
+        }
+        _ => clock_beat,
+    }
+}
+
+#[cfg(test)]
+mod beat_tests {
+    use super::continuing_beat;
+
+    #[test]
+    fn a_moving_clock_is_followed_and_a_standing_one_is_carried_on() {
+        let step = 0.01;
+        assert_eq!(continuing_beat(None, 3.0, step), 3.0, "first block");
+        assert_eq!(continuing_beat(Some((3.0, 3.0)), 3.01, step), 3.01, "moves");
+        assert!(
+            (continuing_beat(Some((3.0, 7.0)), 3.0, step) - 7.01).abs() < 1e-12,
+            "stands still"
+        );
+        assert_eq!(
+            continuing_beat(Some((3.0, 7.0)), 3.01, step),
+            3.01,
+            "moves again: back on the clock"
+        );
+    }
+}

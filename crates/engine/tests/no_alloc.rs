@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use fades_engine::{
     Assign, Band, ClickSound, Command, DeckCommand, DrumMachine, EDITOR, EffectKind, FxCommand,
-    FxMode, Grid, MixerCommand, StemCommand, StemControls, StemMaster, StemMasterSettings, Stems,
-    SyncCommand, Track, channel, create_effect, fx_pattern,
+    FxMode, Grid, MixerCommand, MixerFx, StemCommand, StemControls, StemMaster, StemMasterSettings,
+    Stems, SyncCommand, Track, channel, create_effect, fx_pattern,
 };
 
 struct Counting;
@@ -98,13 +98,9 @@ fn audio_callback_does_not_allocate() {
             ),
             Command::Mixer(MixerCommand::Filter(1, 0.7)),
         ]);
-        for (slot, kind) in [
-            EffectKind::Delay,
-            EffectKind::Reverb,
-            EffectKind::BeatChopper,
-        ]
-        .into_iter()
-        .enumerate()
+        for (slot, kind) in [EffectKind::Delay, EffectKind::Reverb, EffectKind::LoFi]
+            .into_iter()
+            .enumerate()
         {
             commands.push(Command::Fx(FxCommand::SetEffect {
                 unit: 0,
@@ -139,6 +135,14 @@ fn audio_callback_does_not_allocate() {
                 on: true,
             }),
             Command::Fx(FxCommand::SetParam(1, 2, 0.3)),
+            // The rebuilt gater as unit 2's single effect, its buttons on.
+            Command::Fx(FxCommand::SetEffect {
+                unit: 1,
+                slot: 0,
+                effects: std::array::from_fn(|_| create_effect(EffectKind::SmoothGater, rate)),
+            }),
+            Command::Fx(FxCommand::SetButton(1, 0, true)),
+            Command::Fx(FxCommand::SetButton(1, 1, true)),
             Command::Fx(FxCommand::SetMode(2, FxMode::DrumMachine)),
             Command::Fx(FxCommand::SetKit {
                 unit: 2,
@@ -157,6 +161,31 @@ fn audio_callback_does_not_allocate() {
             Command::Fx(FxCommand::PatternKnob(2, 2, 0.5)),
             Command::Fx(FxCommand::PatternReset(2)),
             Command::Fx(FxCommand::PatternRoll(2, true)),
+        ]);
+        // The chorus, the reverse delay and the flanger in unit 4's slots.
+        for (slot, kind) in [
+            EffectKind::Chorus,
+            EffectKind::ReverseDelay,
+            EffectKind::Flanger,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            commands.push(Command::Fx(FxCommand::SetEffect {
+                unit: 3,
+                slot,
+                effects: std::array::from_fn(|_| create_effect(kind, rate)),
+            }));
+            commands.push(Command::Fx(FxCommand::SetAmount(3, slot, 0.8)));
+            commands.push(Command::Fx(FxCommand::SetSlotOn(3, slot, true)));
+        }
+        commands.extend([
+            Command::Fx(FxCommand::SetOn(3, true)),
+            Command::Fx(FxCommand::Assign {
+                channel: 1,
+                unit: 3,
+                on: true,
+            }),
         ]);
         if with_loads {
             commands.push(Command::Deck(2, DeckCommand::LoadStems(Arc::clone(&stems))));
@@ -180,15 +209,19 @@ fn audio_callback_does_not_allocate() {
                 StemCommand::Controls(
                     1,
                     StemControls {
-                        fx_on: true,
                         fx_send: 0.5,
-                        filter_on: true,
                         filter: 0.8,
                         ..StemControls::default()
                     },
                 ),
             ),
             Command::Deck(2, DeckCommand::SetKeylock(true)),
+            // The noise mixer FX on channel B, its knob moved: its level
+            // glides.
+            Command::Fx(FxCommand::MixerFxSelect(1, Some(MixerFx::Noise))),
+            Command::Fx(FxCommand::MixerFxOn(1, true)),
+            Command::Fx(FxCommand::MixerFxKnob(1, 0.4)),
+            Command::Fx(FxCommand::MixerFxKnob(1, 0.9)),
         ]);
         // The Track Editor's deck, its click on and synced.
         if with_loads {
@@ -222,4 +255,163 @@ fn audio_callback_does_not_allocate() {
         }
     }
     assert_eq!(allocations() - before, 0, "the audio callback allocated");
+}
+
+#[test]
+fn measuring_the_device_inputs_does_not_allocate() {
+    let meters = fades_engine::input_meter::InputMeters::new(8, 48_000);
+    let block: Vec<f32> = (0..8 * 512).map(|i| (i as f32 * 0.01).sin()).collect();
+    let before = allocations();
+    for _ in 0..100 {
+        meters.measure(&block);
+    }
+    assert_eq!(allocations() - before, 0, "the input meters allocated");
+    assert!(meters.peak(7) > 0.5);
+}
+
+/// The timecode record's signal on inputs 2 and 3 of four: `seconds` of the
+/// needle moving at `pitch(t)` cycles per second from `cycle`.
+fn timecode_input(seconds: f64, rate: u32, pitch: impl Fn(f64) -> f64) -> Vec<f32> {
+    use fades_engine::timecode::Format;
+    let generator = fades_timecode::Generator::new(Format::TraktorA, 0, 300_000);
+    let mut cycle = 100_000.0;
+    (0..(seconds * f64::from(rate)) as usize)
+        .flat_map(|n| {
+            let (l, r) = generator.frame(cycle);
+            cycle += pitch(n as f64 / f64::from(rate)) * 2000.0 / f64::from(rate);
+            [0.0, 0.0, l, r]
+        })
+        .collect()
+}
+
+#[test]
+fn timecode_decks_do_not_allocate() {
+    use fades_engine::timecode::{DeckTimecode, Format, Mode, Table, TimecodeDeck, decoder_config};
+    let rate = 44_100u32;
+    let block = 256usize;
+    let (mut renderer, mut controller) = channel(rate);
+    let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(block * 4 * 16);
+    renderer.set_input(Some(fades_engine::input::InputFeed::new(consumer, 4, 4096)));
+    let table = Arc::new(Table::build(Format::TraktorA));
+    let config = decoder_config(Format::TraktorA, rate, false, false);
+    let mut upsampled = config;
+    upsampled.upsample = fades_timecode::Upsample::Four;
+    let samples: Vec<f32> = (0..rate * 30)
+        .flat_map(|i| [(i as f32 * 0.02).sin(), (i as f32 * 0.03).sin()])
+        .collect();
+    let track = Arc::new(Track::from_stereo(rate, samples));
+    let deck = |config, mode| {
+        let settings = DeckTimecode {
+            mode,
+            ..DeckTimecode::default()
+        };
+        TimecodeDeck::for_engine(Arc::clone(&table), config, (2, 3), settings)
+    };
+    for ch in 0..3 {
+        controller
+            .send(Command::Deck(ch, DeckCommand::Load(Arc::clone(&track))))
+            .unwrap();
+        controller
+            .send(Command::Deck(ch, DeckCommand::SetKeylock(ch == 1)))
+            .unwrap();
+    }
+    controller
+        .send(Command::Timecode(0, Some(deck(config, Mode::Relative))))
+        .unwrap();
+    controller
+        .send(Command::Timecode(1, Some(deck(config, Mode::Absolute))))
+        .unwrap();
+    controller
+        .send(Command::Timecode(2, Some(deck(upsampled, Mode::Relative))))
+        .unwrap();
+    controller
+        .send(Command::Sync(SyncCommand::SetSync(2, true)))
+        .unwrap();
+    // Play, back, stop, a lifted needle, a needle drop.
+    let input = timecode_input(6.0, rate, |t| match t {
+        t if t < 2.0 => 1.0,
+        t if t < 2.5 => -1.0,
+        t if t < 3.0 => 0.0,
+        _ => 1.08,
+    });
+    let mut out = vec![0.0f32; 2 * block];
+    let mut render = |producer: &mut rtrb::Producer<f32>, frames: &[f32]| {
+        for chunk in frames.chunks(4 * block) {
+            for &v in chunk {
+                if producer.push(v).is_err() {
+                    break;
+                }
+            }
+            renderer.render(&mut out, 2, None);
+        }
+    };
+    let (warm, rest) = input.split_at(4 * rate as usize);
+    render(&mut producer, warm);
+    controller.collect_garbage();
+    let replacement = deck(config, Mode::Relative);
+    let silence = vec![0.0f32; 4 * rate as usize / 2];
+    let before = allocations();
+    controller
+        .send(Command::Timecode(0, Some(replacement)))
+        .unwrap();
+    controller
+        .send(Command::TimecodeSettings(1, DeckTimecode::default()))
+        .unwrap();
+    render(&mut producer, rest);
+    render(&mut producer, &silence);
+    render(&mut producer, rest);
+    controller.send(Command::Timecode(1, None)).unwrap();
+    render(&mut producer, rest);
+    assert_eq!(allocations() - before, 0, "a timecode deck allocated");
+    assert!(controller.state().timecode[0].is_some());
+}
+
+/// The controllers' direct path: another thread pushes mixer and mixer FX
+/// values into the same queue while the audio thread renders; the audio
+/// thread takes them without allocating or locking, the latest one wins.
+#[test]
+fn values_from_the_direct_path_do_not_allocate() {
+    let rate = 44_100u32;
+    let (mut renderer, controller) = channel(rate);
+    let sender = controller.command_sender();
+    let mut out = vec![0.0f32; 2 * 256];
+    renderer.render(&mut out, 2, None);
+    let writer = std::thread::spawn(move || {
+        for step in 0..=200u16 {
+            let v = f32::from(step) / 200.0;
+            let commands = [
+                Command::Mixer(MixerCommand::Fader(0, v)),
+                Command::Mixer(MixerCommand::Filter(1, 0.0)),
+                Command::Fx(FxCommand::MixerFxSelect(1, Some(MixerFx::Noise))),
+                Command::Fx(FxCommand::MixerFxOn(1, true)),
+                Command::Fx(FxCommand::MixerFxKnob(1, v * 2.0 - 1.0)),
+            ];
+            while !sender.send_all(commands.iter().map(clone_command).collect()) {
+                std::thread::yield_now();
+            }
+        }
+    });
+    let before = allocations();
+    while !writer.is_finished() {
+        renderer.render(&mut out, 2, None);
+    }
+    for _ in 0..4 {
+        renderer.render(&mut out, 2, None);
+    }
+    assert_eq!(allocations() - before, 0, "the audio callback allocated");
+    writer.join().expect("the writer ends");
+    let mut controller = controller;
+    assert!((controller.state().mixer.channels[0].fader - 1.0).abs() < 1e-6);
+}
+
+fn clone_command(c: &Command) -> Command {
+    match c {
+        Command::Mixer(m) => Command::Mixer(*m),
+        Command::Fx(FxCommand::MixerFxSelect(i, fx)) => {
+            Command::Fx(FxCommand::MixerFxSelect(*i, *fx))
+        }
+        Command::Fx(FxCommand::MixerFxOn(i, on)) => Command::Fx(FxCommand::MixerFxOn(*i, *on)),
+        Command::Fx(FxCommand::MixerFxKnob(i, v)) => Command::Fx(FxCommand::MixerFxKnob(*i, *v)),
+        other => panic!("not a direct command: {other:?}"),
+    }
 }

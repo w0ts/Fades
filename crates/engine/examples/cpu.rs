@@ -36,11 +36,7 @@ fn main() {
     }
     for (unit, kinds) in [
         [EffectKind::Delay, EffectKind::Reverb, EffectKind::Flanger],
-        [
-            EffectKind::Phaser,
-            EffectKind::Gater,
-            EffectKind::BeatChopper,
-        ],
+        [EffectKind::Phaser, EffectKind::Gater, EffectKind::LoFi],
     ]
     .into_iter()
     .enumerate()

@@ -1,5 +1,8 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
+use std::sync::Arc;
+
+use crate::input_meter::InputMeters;
 
 #[derive(Debug)]
 pub struct InputFeed {
@@ -51,6 +54,15 @@ impl InputFeed {
             .unwrap_or(0.0)
     }
 
+    /// The pair `(l, r)` of the block into two slices (as many frames as
+    /// they hold).
+    pub fn planar(&self, (l, r): (u16, u16), left: &mut [f32], right: &mut [f32]) {
+        for (i, (a, b)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+            *a = self.sample(i, l);
+            *b = self.sample(i, r);
+        }
+    }
+
     pub fn stereo(&self, (l, r): (u16, u16), out: &mut [f32]) {
         for (i, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             frame[0] = self.sample(i, l);
@@ -59,17 +71,40 @@ impl InputFeed {
     }
 }
 
-pub fn open(name: &str, rate: u32, max_frames: usize) -> Option<(cpal::Stream, InputFeed, u16)> {
+/// An open input stream: the stream, the renderer's feed, the channel
+/// count and each channel's level meter.
+pub struct Opened {
+    pub stream: cpal::Stream,
+    pub feed: InputFeed,
+    pub channels: u16,
+    pub meters: Arc<InputMeters>,
+}
+
+impl std::fmt::Debug for Opened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Opened")
+            .field("channels", &self.channels)
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn open(name: &str, rate: u32, max_frames: usize) -> Option<Opened> {
     let host = cpal::default_host();
     let device = host
         .input_devices()
         .ok()?
         .find(|d| d.description().is_ok_and(|desc| desc.name() == name))?;
-    let supported = device
+    let offered: Vec<_> = device
         .supported_input_configs()
-        .ok()?
+        .map_or_default(Iterator::collect);
+    let Some(supported) = offered
+        .iter()
         .filter(|c| c.sample_format() == SampleFormat::F32)
-        .find_map(|c| c.try_with_sample_rate(rate))?;
+        .find_map(|c| c.try_with_sample_rate(rate))
+    else {
+        log::info!("audio input: {name} has none at {rate} Hz (offers {offered:?})");
+        return None;
+    };
     let channels = supported.channels();
     let config = StreamConfig {
         channels,
@@ -78,10 +113,13 @@ pub fn open(name: &str, rate: u32, max_frames: usize) -> Option<(cpal::Stream, I
     };
     let capacity = max_frames * usize::from(channels) * MAX_WAITING_BLOCKS * 4;
     let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(capacity);
+    let meters = Arc::new(InputMeters::new(usize::from(channels), rate));
+    let measured = Arc::clone(&meters);
     let stream = device
         .build_input_stream::<f32, _, _>(
             config,
             move |data, _| {
+                measured.measure(data);
                 let n = data.len().min(producer.slots());
                 if let Ok(mut chunk) = producer.write_chunk(n) {
                     let (a, b) = chunk.as_mut_slices();
@@ -93,13 +131,18 @@ pub fn open(name: &str, rate: u32, max_frames: usize) -> Option<(cpal::Stream, I
             |err| log::warn!("audio input: {err}"),
             None,
         )
+        .inspect_err(|e| log::warn!("audio input: cannot open {name}: {e}"))
         .ok()?;
-    stream.play().ok()?;
-    Some((
+    stream
+        .play()
+        .inspect_err(|e| log::warn!("audio input: cannot start {name}: {e}"))
+        .ok()?;
+    Some(Opened {
         stream,
-        InputFeed::new(consumer, usize::from(channels), max_frames),
+        feed: InputFeed::new(consumer, usize::from(channels), max_frames),
         channels,
-    ))
+        meters,
+    })
 }
 
 #[cfg(test)]
@@ -120,6 +163,9 @@ mod tests {
         let mut out = [0.0; 6];
         feed.stereo((2, 3), &mut out);
         assert_eq!(out[..4], [3.0, 4.0, 7.0, 8.0]);
+        let (mut left, mut right) = ([9.0; 3], [9.0; 3]);
+        feed.planar((2, 3), &mut left, &mut right);
+        assert_eq!((left, right), ([3.0, 7.0, 0.0], [4.0, 8.0, 0.0]));
     }
 
     #[test]
