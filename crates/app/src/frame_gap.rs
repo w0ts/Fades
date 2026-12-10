@@ -84,6 +84,13 @@ impl GapWatch {
         self.last = wants_next.then(|| (start, now.saturating_duration_since(start)));
     }
 
+    /// The app sleeps (`idle_sleep`): the time until the next frame is not
+    /// a hitch.
+    pub(crate) fn rest(&mut self) {
+        self.started = None;
+        self.last = None;
+    }
+
     /// Whether the last frame waits for the next one at once.
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> bool {

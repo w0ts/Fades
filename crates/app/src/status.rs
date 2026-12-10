@@ -15,7 +15,6 @@ const SYNC_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct DeckStatus {
     pub loop_beats: f64,
     pub move_mode: MoveMode,
@@ -23,8 +22,6 @@ pub struct DeckStatus {
     pub keylock: bool,
     pub key_adjust: f32,
     pub tempo: f64,
-    #[serde(alias = "flux")]
-    pub slip: bool,
     #[serde(alias = "flavor")]
     pub deck_kind: DeckKind,
     pub live: bool,
@@ -41,7 +38,6 @@ impl Default for DeckStatus {
             keylock: true,
             key_adjust: 0.0,
             tempo: 1.0,
-            slip: false,
             deck_kind: DeckKind::default(),
             live: false,
             synced: true,
@@ -54,10 +50,22 @@ pub enum DeckType {
     Track,
     Sample,
     LiveInput,
+    /// A track deck played from a timecode record on a turntable.
+    Timecode,
 }
 
 impl DeckType {
-    pub const ALL: [Self; 3] = [Self::Track, Self::Sample, Self::LiveInput];
+    pub const ALL: [Self; 4] = [Self::Track, Self::Timecode, Self::Sample, Self::LiveInput];
+
+    /// The type of a deck whose timecode is `on`: a track deck turns DVS.
+    #[must_use]
+    pub fn with_timecode(self, on: bool) -> Self {
+        if on && self == Self::Track {
+            Self::Timecode
+        } else {
+            self
+        }
+    }
 
     pub fn of(deck_kind: DeckKind, live: bool) -> Self {
         if live {
@@ -74,6 +82,7 @@ impl DeckType {
             Self::Track => "Track",
             Self::Sample => "Sample",
             Self::LiveInput => "Live Input",
+            Self::Timecode => "DVS",
         }
     }
 }
@@ -117,7 +126,6 @@ impl App {
                 Command::Deck(d, DeckCommand::SetKeylock(deck.keylock)),
                 Command::Deck(d, DeckCommand::SetKeyAdjust(deck.key_adjust)),
                 Command::Deck(d, DeckCommand::SetTempo(deck.tempo)),
-                Command::Deck(d, DeckCommand::SetSlip(deck.slip)),
                 // Every deck starts synced, whatever it was when the app
                 // closed.
                 Command::Sync(SyncCommand::SetSync(d, true)),
@@ -139,6 +147,10 @@ impl App {
         if let Some(fx) = &status.fx {
             let mut out = Vec::new();
             self.fx.restore(fx, &mut out);
+            // The modes are the settings', not the session's.
+            for (u, &mode) in self.settings.fx_panel_mode.iter().enumerate() {
+                self.fx.set_mode(u, mode, &mut out);
+            }
             self.outbox.extend(out);
             self.outbox.extend(self.fx.all_commands());
         }
@@ -153,7 +165,6 @@ impl App {
                 keylock: state.decks[d].keylock,
                 key_adjust: state.decks[d].key_adjust,
                 tempo: state.decks[d].tempo,
-                slip: state.decks[d].slip,
                 deck_kind: self.deck_kind(d),
                 live: self.decks[d].live,
                 synced: state.sync.synced[d],
@@ -205,6 +216,25 @@ mod tests {
         assert_eq!(
             DeckType::of(DeckKind::SampleDeck, true),
             DeckType::LiveInput
+        );
+    }
+
+    #[test]
+    fn a_track_deck_with_its_timecode_on_is_a_dvs_deck() {
+        assert_eq!(DeckType::Track.with_timecode(true), DeckType::Timecode);
+        assert_eq!(DeckType::Track.with_timecode(false), DeckType::Track);
+        assert_eq!(DeckType::LiveInput.with_timecode(true), DeckType::LiveInput);
+        assert_eq!(DeckType::Sample.with_timecode(true), DeckType::Sample);
+        let old: Vec<DeckType> =
+            serde_json::from_str(r#"["Track","Sample","LiveInput"]"#).expect("old names read");
+        assert_eq!(
+            old,
+            [DeckType::Track, DeckType::Sample, DeckType::LiveInput]
+        );
+        let text = serde_json::to_string(&DeckType::Timecode).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DeckType>(&text).unwrap(),
+            DeckType::Timecode
         );
     }
 }
