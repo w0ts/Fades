@@ -1,0 +1,33 @@
+[package]
+name = "fades-bep"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Block Exchange Protocol client: back up a directory to a compatible sync device and restore it (dial out, listen, discovery and relays optional)"
+
+[dependencies]
+base64 = "0.22"
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+prost = "0.14"
+rand = "0.8"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.10"
+thiserror.workspace = true
+unicode-normalization = "0.1"
+webpki-roots = "1"
+serde_json = "1.0.154"
+socket2 = { version = "0.5.10", features = ["all"] }
+
+# iOS gives raw multicast only with an entitlement: there the app brings its
+# own Bonjour transport (see `mdns.rs`).
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+mdns-sd = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
