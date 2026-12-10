@@ -9,9 +9,13 @@ use fades_engine::{DECKS, EngineState};
 use crate::App;
 use crate::watchdog::{Phase, dropout_line};
 
+/// The UI frame's name in the Diagnose recorder's events.
+const UI_FRAME: &str = "ui frame";
+
 impl App {
     /// A frame starts: a long gap since the last one is logged.
     pub(crate) fn watchdog_begin(&mut self) {
+        crate::spikes::events::begin(UI_FRAME);
         let now = Instant::now();
         self.watchdog.frame.begin(now);
         if let Some(gap) = self.watchdog.gap.begin(now) {
@@ -29,6 +33,11 @@ impl App {
         let Ok(engine) = &mut self.engine else {
             return;
         };
+        let ring = self
+            .settings
+            .diagnose
+            .then(|| engine.controller().callback_ring());
+        self.spikes.follow(self.settings.diagnose, ring);
         let stats = engine.controller().stats();
         if let Some(line) =
             self.watchdog
@@ -37,6 +46,15 @@ impl App {
         {
             log::warn!("{line}");
         }
+        let hist = engine.controller().stats_reader().histogram();
+        let load_permille = self.watchdog.load.observe(Instant::now(), &hist);
+        self.browser.stem_jobs().set_audio(crate::stem_jobs::Audio {
+            playing: state.decks.iter().any(|d| d.playing),
+            decks_playing: state.decks.iter().filter(|d| d.playing).count(),
+            keylock: state.decks.iter().any(|d| d.playing && d.keylock),
+            dropouts: stats.xruns + stats.overruns,
+            load_permille,
+        });
         let Some(dropouts) =
             self.watchdog
                 .audio
@@ -53,6 +71,7 @@ impl App {
     /// `wants_next`: the frame asked for the next at once (decks playing),
     /// so a long wait for it is a hitch, unless the window is hidden.
     pub(crate) fn watchdog_end(&mut self, ctx: &egui::Context, wants_next: bool) {
+        crate::spikes::events::end(UI_FRAME);
         let now = Instant::now();
         let shown = ctx.input(|i| {
             let viewport = i.viewport();

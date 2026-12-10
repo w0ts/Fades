@@ -5,7 +5,7 @@
 //! watchdog's own thread, never on the audio thread.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,9 @@ const STALL: Duration = Duration::from_secs(1);
 const LINE_GAP: Duration = Duration::from_secs(1);
 /// How often the watchdog thread looks.
 const WATCH_EVERY: Duration = Duration::from_millis(250);
+/// How often it looks while the app sleeps (`idle_sleep`): no frame runs
+/// then, and the one that wakes it is looked at in time.
+const WATCH_SLEEPING: Duration = Duration::from_secs(30);
 
 /// The parts of a frame, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +215,8 @@ pub(crate) struct Heartbeat {
     entered: AtomicU64,
     phase: AtomicU8,
     frames: AtomicU64,
+    /// The app sleeps: the watchdog thread looks rarely.
+    asleep: AtomicBool,
 }
 
 /// The heartbeat read at one moment.
@@ -231,6 +236,21 @@ impl Heartbeat {
             entered: AtomicU64::new(0),
             phase: AtomicU8::new(Phase::Idle as u8),
             frames: AtomicU64::new(0),
+            asleep: AtomicBool::new(false),
+        }
+    }
+
+    /// The app sleeps, or wakes.
+    pub(crate) fn set_asleep(&self, asleep: bool) {
+        self.asleep.store(asleep, Ordering::Relaxed);
+    }
+
+    /// How long the watchdog thread waits before it looks again.
+    fn look_after(&self) -> Duration {
+        if self.asleep.load(Ordering::Relaxed) {
+            WATCH_SLEEPING
+        } else {
+            WATCH_EVERY
         }
     }
 
@@ -333,6 +353,15 @@ impl FrameWatch {
         self.beat.set_phase(phase);
     }
 
+    /// What the last frame spent in each phase, by label (the measures).
+    #[cfg(test)]
+    pub(crate) fn spent(&self) -> Vec<(&'static str, Duration)> {
+        PHASES
+            .iter()
+            .map(|&p| (p.label(), self.spent[p.index()]))
+            .collect()
+    }
+
     /// The frame ends; a slow one comes back to be logged (rate limited).
     pub(crate) fn end(&mut self, now: Instant) -> Option<SlowFrame> {
         self.enter(Phase::Idle, now);
@@ -391,6 +420,18 @@ impl StallWatch {
     }
 }
 
+/// A frame stuck this long also names the last device calls.
+const NAME_CALLS_AFTER: Duration = Duration::from_secs(10);
+
+/// ", last device calls: ..." for a frame stuck long enough that a device
+/// call is the likely cause; nothing before.
+fn device_calls(stuck: Duration, now: Instant) -> String {
+    if stuck < NAME_CALLS_AFTER {
+        return String::new();
+    }
+    format!(", last device calls: {}", crate::audio_watch::recent(now))
+}
+
 /// Starts the thread that logs a UI frame that does not end. It stops once
 /// the heartbeat is gone.
 pub(crate) fn spawn_watchdog(beat: &Arc<Heartbeat>) {
@@ -400,17 +441,21 @@ pub(crate) fn spawn_watchdog(beat: &Arc<Heartbeat>) {
         .spawn(move || {
             let mut stalls = StallWatch::default();
             loop {
-                std::thread::sleep(WATCH_EVERY);
+                let Some(wait) = beat.upgrade().map(|beat| beat.look_after()) else {
+                    return;
+                };
+                std::thread::sleep(wait);
                 let Some(beat) = beat.upgrade() else {
                     return;
                 };
                 let pulse = beat.pulse(Instant::now());
                 if let Some(stuck) = stalls.check(pulse) {
                     log::warn!(
-                        "UI thread stuck: frame {} has run {:.1} s so far, in {}",
+                        "UI thread stuck: frame {} has run {:.1} s so far, in {}{}",
                         pulse.frame,
                         stuck.as_secs_f64(),
-                        pulse.phase.label()
+                        pulse.phase.label(),
+                        device_calls(stuck, Instant::now())
                     );
                 }
             }
@@ -427,6 +472,8 @@ pub(crate) struct Watch {
     pub gap: crate::frame_gap::GapWatch,
     pub stalls: crate::frame_gap::StallWatch,
     pub audio: XrunWatch,
+    /// The audio's recent load, for the separation's governor.
+    pub load: crate::stem_jobs::LoadWatch,
 }
 
 impl Watch {
@@ -609,6 +656,15 @@ mod tests {
         assert!(running >= ms(1400) && running <= ms(1600), "{running:?}");
         watch.end(t + ms(1600));
         assert_eq!(watch.heartbeat().pulse(t + ms(1700)).running, None);
+    }
+
+    #[test]
+    fn a_long_stall_names_the_last_device_calls() {
+        let now = Instant::now();
+        assert_eq!(device_calls(Duration::from_secs(4), now), "");
+        crate::audio_watch::note("listing the audio devices");
+        let said = device_calls(Duration::from_secs(16), now);
+        assert!(said.starts_with(", last device calls: "), "{said}");
     }
 
     #[test]
