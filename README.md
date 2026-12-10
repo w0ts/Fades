@@ -4,7 +4,8 @@
 > **What Fades is, how to install and use it, the controllers it supports: on the site.**
 > This README is for developers.
 
-Fades is a DJ app for macOS, Windows and Linux, written in Rust (egui/eframe), GPL-3.0-or-later.
+Fades is a DJ app for macOS, Windows and Linux, written in Rust (egui/eframe), GPL-3.0
+(Fades' own code GPL-3.0-or-later; includes a GPL-3.0-only timecode decoder).
 
 The app was called Backspn before. It still reads what that name left behind: on the first start that finds no `Fades`
 data folder but a `Backspn` one beside it, it copies that folder once and leaves the old one as it was; files with the
@@ -120,8 +121,12 @@ Fades is free software: you can redistribute it and/or modify it under the terms
 published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version
 (`GPL-3.0-or-later`). It is distributed without any warranty. Full text in [`LICENSE`](LICENSE).
 
+The timecode decoder (`crates/timecode`) is under the GPL-3.0 only (version 3, without the "or later" option),
+with its own copyright notices kept (see [`NOTICE`](NOTICE)). A build of Fades that contains it is therefore distributed
+under the GPL-3.0 (`GPL-3.0-only`).
+
 The Fades name and logo (`crates/app/icon/`) identify this project and are not covered by the code licence.
-Third-party components keep their own licences: the Inter and Geist Mono fonts are under the SIL Open Font License 1.1
+Third-party components keep their own licences: the Inter, Geist Mono, Noto Sans Symbols 2 and Noto Emoji fonts are under the SIL Open Font License 1.1
 (`crates/app/fonts/OFL-*.txt`), and every Rust dependency is under a licence compatible with the GPL-3.0 (MIT,
 Apache-2.0, MPL-2.0, BSD, ISC, Zlib, Unicode-3.0…). Controller names are trademarks of their owners, used only to
 identify the hardware.

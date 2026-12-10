@@ -1,0 +1,16 @@
+Fades
+
+Fades' own code is licensed under the GNU General Public License,
+version 3 or (at your option) any later version (GPL-3.0-or-later).
+
+Fades includes a timecode decoder (crates/timecode) derived from xwax:
+
+  xwax 1.10, https://xwax.org/
+  Copyright (C) 2026 Mark Hills <mark@xwax.org>
+  Licensed under the GNU General Public License, version 3
+  (GPL-3.0-only).
+
+That crate, our changes to it included, is distributed under the
+GPL-3.0-only, and so a build of Fades that contains it is distributed
+under the GNU General Public License, version 3 (GPL-3.0). The full text
+of the licence is in LICENSE.

@@ -31,7 +31,17 @@ ONNX model, downloaded with permission and verified by SHA-256) and `link`
   truth, tolerant persistence (read field by field, accept earlier
   versions), wiring tested with `App::offline()` in
   `crates/app/src/app/tests.rs`.
-- Interface: visual rules in `docs/design.md`.
+- Interface: visual rules in `docs/design.md`. Guarded by `ui_scan` (counts
+  in `crates/app/src/ui_scan_baseline.txt` may only shrink):
+  - New controls go through `toolkit`: no new `egui::Button`, `ui.button`,
+    `small_button`, `ui.checkbox`, `ComboBox`, `Slider::new`, `DragValue`,
+    `selectable_label` as a radio.
+  - No literal sizes or colours in views: spacing, font sizes and fills come
+    from the toolkit and `Theme`; text colour only via `toolkit::ink`.
+  - One palette: a colour role is added once, in `Theme`; `toolkit::Palette`
+    derives from it.
+  - Dialogs use `toolkit::Popup`; no new `egui::Window`/`Area`, no new
+    `cfg!(target_os = "ios")` size forks, no new `.weak()` notes.
 - Write everything in the repo (docs, agent files, UI text, identifiers) in
   English.
 
@@ -53,7 +63,9 @@ ONNX model, downloaded with permission and verified by SHA-256) and `link`
 - No names of other DJ applications, their manufacturers or their branded
   features in the UI, identifiers, docs or text. Use our own, generic
   names. Exceptions (nominative use): controller and mixer names for
-  picking the device, and the import/interop modules that already contain
+  picking the device, the timecode record names (maker and product, for
+  example "Traktor MK1 vinyl") for picking the record a deck is controlled
+  with (the User, 2026-12-06), and the import/interop modules that already contain
   them (`crates/formats/src/interop.rs`, `crates/library/src/outside/`,
   `crates/app/src/browser/external.rs`, `crates/control/profiles/`).
 - **Write only our own formats**: other apps' files are read to import
@@ -64,6 +76,21 @@ ONNX model, downloaded with permission and verified by SHA-256) and `link`
   where a piece of logic comes from or how it was worked out.
 - Do not copy code, tables, assets, skins, fonts, icons or samples from
   other applications.
+- **The one exception (the User, 2026-12-06): the timecode decoder from
+  xwax** (GPL-3.0-only), for the timecode vinyl and CD support. It lives in
+  its own crate (`crates/timecode`), with xwax's copyright and licence
+  headers kept intact. Our own additions to it are GPL-3.0-only as well. The
+  crate says so in its `Cargo.toml` (`license = "GPL-3.0-only"`), and because
+  the app contains it, the app's own licence statement (README, `LICENSE`
+  notes, site) must read GPL-3.0 for any build that includes it, not "or
+  later": update those when the crate lands. The credit (name, copyright,
+  link) goes only in that crate's headers and in `NOTICE`; the licence
+  requires it, and so the no-names and no-origin rules above do not apply to
+  those two places. The UI and all other docs stay generic ("timecode
+  record"). Records xwax does not cover (Traktor MK2 is not in xwax itself)
+  are recovered from the User's own recordings and written by us, not taken
+  from other projects; anything else copied from another project needs the
+  User's say first.
 
 ## User data
 

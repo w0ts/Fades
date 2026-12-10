@@ -1,0 +1,15 @@
+[package]
+name = "fades-timecode"
+description = "Timecode record and CD decoder: pitch, direction and absolute position from a stereo timecode signal"
+version.workspace = true
+edition.workspace = true
+# The one crate under GPL-3.0-only (AGENTS.md, "Names, trademarks and
+# formats"): it is derived from a GPL-3.0-only decoder, see NOTICE.
+license = "GPL-3.0-only"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
