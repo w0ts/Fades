@@ -1,3 +1,4 @@
+use crate::toolkit::Type;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -23,18 +24,30 @@ mod big_view;
 mod bottom;
 mod cue_menu;
 mod cue_panel;
+mod dvs;
+mod dvs_meter;
+mod dvs_rows;
 mod feed;
 mod grid_panel;
 mod header;
 pub mod heights;
+mod held_popup;
+mod keep;
 pub(crate) mod layout_menu;
+#[cfg(test)]
+mod load_footprint;
+mod mix_marks;
 mod move_panel;
 mod pad_panel;
 mod parts;
 mod prepare;
 mod readouts;
+mod scrub;
 mod stem_row;
+pub(crate) mod stream_load;
 pub(crate) mod strip;
+mod tempo_smooth;
+mod wave_scale;
 mod waveforms;
 
 pub use big_view::{BigView, StemPlace, big_view_deck, one_big_view, position_toggled, split_all};
@@ -44,6 +57,15 @@ pub use parts::{DeckParts, LayoutEdit, by_row, row_lead};
 #[cfg(test)]
 pub use readouts::Readout;
 
+#[cfg(test)]
+pub(crate) use bottom::{PAD_HEIGHT, PAD_MODE_WIDTH, SLICE_SIZE_WIDTH};
+pub(crate) use dvs::DvsSetup;
+#[cfg(test)]
+pub(crate) use dvs::{
+    PANEL_SCOPE as DVS_PANEL_SCOPE, PANEL_WIDTH as DVS_PANEL_WIDTH, setup_panel as dvs_setup_panel,
+};
+#[cfg(test)]
+pub(crate) use dvs_rows::COLUMN_GAP as DVS_COLUMN_GAP;
 pub(crate) use header::clock;
 pub(crate) use stem_row::{stem_colour, stem_name};
 use waveforms::OverviewKey;
@@ -135,6 +157,26 @@ struct Loading {
 /// One waveform per stem, for the stem lanes.
 type StemPeaks = [Peaks; fades_engine::STEMS];
 
+impl Loaded {
+    /// The name of the track's file, without its extension.
+    fn file_name(&self) -> String {
+        self.path
+            .file_stem()
+            .map_or_else(|| self.name.clone(), |s| s.to_string_lossy().into_owned())
+    }
+
+    /// The cover's texture, made from the decoded picture the first time.
+    fn cover_handle(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        if self.cover_texture.is_none()
+            && let Some(image) = self.cover.take()
+        {
+            self.cover_texture =
+                Some(ctx.load_texture("cover", image, egui::TextureOptions::LINEAR));
+        }
+        self.cover_texture.clone()
+    }
+}
+
 struct Loaded {
     name: String,
     title: String,
@@ -161,6 +203,40 @@ struct Loaded {
     path: PathBuf,
     /// A guest's track: how it was loaded, for a copy on another deck.
     guest: Option<Box<LoadRequest>>,
+    /// The decoded stems and what masters them, kept so that an audio
+    /// restart can hand them to the new engine (`keep`).
+    stem_audio: Option<Arc<fades_engine::Stems>>,
+    stem_settings: Option<fades_engine::StemMasterSettings>,
+    /// The deck plays from flash: what it plays and its mix. The whole
+    /// track (`audio`) and stems (`stem_audio`) are then not kept.
+    streamed: Option<stream_load::StreamedAudio>,
+}
+
+/// A phone's performance deck: the height of its finger-sized row
+/// (`phone::Metrics::row`), and whether its stem controls are left out
+/// (the four decks of a phone's main screen).
+#[derive(Clone, Copy)]
+struct PhoneRow {
+    height: f32,
+    stems_hidden: bool,
+}
+
+impl PhoneRow {
+    const FINGER: Self = Self {
+        height: 44.0,
+        stems_hidden: false,
+    };
+}
+
+/// How a deck draws on the hub's main screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Perform {
+    /// Not a performance deck.
+    Off,
+    /// The one-line header: four decks on the screen.
+    Compact,
+    /// The full header: two decks on the screen.
+    Full,
 }
 
 /// The deck's size. Where its big view goes is a choice of its own, in the
@@ -285,6 +361,14 @@ pub enum PanelTab {
 }
 
 impl PanelTab {
+    /// In the order of their tabs (and of `Action::DeckPanel`'s panel).
+    pub const ALL: [Self; 3] = [Self::Move, Self::Cue, Self::Grid];
+
+    /// Its place in [`Self::ALL`].
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&t| t == self).unwrap_or(0)
+    }
+
     /// The panel's name in the deck's layout menu.
     pub fn name(self) -> &'static str {
         match self {
@@ -320,6 +404,9 @@ pub struct LoadRequest {
     pub output_rate: u32,
     /// A guest's track (`track_id` is then `None`).
     pub guest: Option<crate::guests::GuestTrack>,
+    /// What decides whether the load plays from flash (`streaming`); `None`
+    /// (the default): it does not.
+    pub stream: Option<crate::streaming::Setup>,
 }
 
 impl LoadRequest {
@@ -348,6 +435,7 @@ impl LoadRequest {
             stems: None,
             output_rate: 44_100,
             guest: None,
+            stream: None,
         }
     }
 }
@@ -363,6 +451,15 @@ pub enum DeckEvent {
         overview: Vec<u8>,
     },
     ShowInBrowser(i64),
+    /// The cover was tapped on the compact hub: the library opens.
+    OpenLibrary(usize),
+    /// Another deck's header was dropped on `deck`: its track loads there.
+    LoadFrom {
+        deck: usize,
+        from: usize,
+    },
+    /// The deck's letter was tapped on the compact hub: its full screen opens.
+    OpenDeck(usize),
     Duplicate {
         deck: usize,
         from: usize,
@@ -395,6 +492,12 @@ pub enum DeckEvent {
     },
     /// A layout change from the deck's right-click menu.
     Layout(LayoutEdit),
+    /// A DVS deck's setup changed in its own panel: its timecode settings
+    /// and input pair.
+    Dvs {
+        deck: usize,
+        setup: Box<(crate::timecode::DeckTimecode, Option<(u16, u16)>)>,
+    },
 }
 
 #[derive(Default)]
@@ -454,6 +557,8 @@ pub struct DeckView {
     pub deck_count: usize,
     /// Whether sample decks are on (the layout menu offers the type).
     pub sample_decks: bool,
+    /// Whether the DVS feature is on (the layout menu offers the type).
+    pub timecode_feature: bool,
     /// The pads of the controller playing this deck, while it has pad modes.
     pub pad_modes: Option<PadModeView>,
     /// The pad mode picked on screen, shown instead of the controller's.
@@ -461,8 +566,11 @@ pub struct DeckView {
     /// The controller's pad mode when last seen.
     pub pad_mode_seen: Option<usize>,
     /// What the pads of a controller with pad modes of its own show on this
-    /// deck (the S4 MK2: hot cues 1–4 or 5–8, beat jump, loops).
+    /// deck (the S4 MK2: hot cues 1–4 or 5–8, beat jump, loops, freeze,
+    /// move).
     pub controller_pads: Option<fades_control::pad_modes::ControllerPads>,
+    /// The deck's pad mode: what its pad row (and the S4 MK2's pads) play.
+    pub pad_mode: crate::deck_pad_mode::DeckPadMode,
     pub panel: Option<PanelTab>,
     cue_map: bool,
     cue_name: Option<String>,
@@ -494,6 +602,9 @@ pub struct DeckView {
     /// The playhead the scrolling waveforms are drawn at, moved on every
     /// frame between the engine's reports.
     scroll: crate::scroll_clock::ScrollClock,
+    /// How much of its track the zoomed waveforms show, against the
+    /// master's (see `wave_scale`).
+    wave_scale: wave_scale::WaveScale,
     overview_texture: Option<(egui::TextureHandle, OverviewKey)>,
     rect: Option<Rect>,
     wave_rect: Option<Rect>,
@@ -509,18 +620,34 @@ pub struct DeckView {
     pub(crate) overflow: f32,
     /// Where the last frame drew the card's bands, top to bottom (tests).
     pub(crate) bands: Vec<Rect>,
-    /// A Micro deck's play button and whole-track strip as drawn.
+    /// A Micro deck's play button and whole-track strip as drawn (a phone's
+    /// main-screen deck: its play button, no strip).
     pub(crate) micro_drawn: (Option<Rect>, Option<Rect>),
     /// The body's right edge as given and the tempo column as drawn, in a
     /// deck with a body (tests).
     pub(crate) sides: Option<(f32, Rect)>,
     /// The transport row and the hotcue row as drawn (tests).
     pub(crate) rows_drawn: (Option<Rect>, Option<Rect>),
+    /// The pad row's pad mode picker and slice size list as drawn (tests).
+    pub(crate) pickers_drawn: (Option<Rect>, Option<Rect>),
     /// The zoomed waveform in the deck as drawn (tests).
     pub(crate) wave_drawn: Option<Rect>,
     /// The stem lanes in the deck as drawn, top to bottom, each with the x
     /// ranges its stem's waveform is drawn over (tests).
     pub(crate) lanes_drawn: Vec<(Rect, Vec<(f32, f32)>)>,
+    /// The block of the stems' controls in the strip above the decks, on
+    /// the deck's colour, as drawn (tests).
+    pub(crate) stem_block: Option<Rect>,
+    /// The tempo a DVS deck shows (see `tempo_smooth`).
+    shown_tempo: Option<f64>,
+    /// The tempo the fader shows while a record drives it, or the DVS
+    /// master it follows does (see `tempo_smooth`).
+    shown_fader_tempo: Option<f64>,
+    /// The sync master is a DVS deck (`App::update`): its tempo wobbles
+    /// with the record.
+    pub(crate) master_dvs: bool,
+    /// The track held by a drag on a big waveform (`scrub`).
+    scrubbing: bool,
     pub zoom_s: f64,
     /// The strips' zoom, shown here; the value lives in the settings.
     strip_zoom_s: f64,
@@ -546,10 +673,34 @@ pub struct DeckView {
     pub pending_save_loop: bool,
     pub sample_deck: Option<Box<crate::sample_view::SampleView>>,
     pub sample_state: Option<fades_engine::SampleState>,
+    /// Drawn as a performance deck (`heights::PERFORM`) on the hub's main screen.
+    perform: Perform,
+    /// A tap on the cover opens the library (the compact hub), instead of
+    /// asking for a file.
+    touch_hub: bool,
+    /// The card's bottom margin when the screen sets it (the last deck of
+    /// a phone's main screen, so its controls come near the screen's edge).
+    bottom_margin: Option<i8>,
+    /// A phone's performance deck: its strip row is a finger tall and has
+    /// the PLAY button (`set_phone_main`).
+    phone_main: bool,
+    /// What a phone's performance deck is drawn with.
+    phone_row: PhoneRow,
+    /// The height asked for the strip above the deck (the hub's main screen
+    /// stretches it to fill the screen); none: the size's own.
+    strip_height: Option<f32>,
+    /// How tall the card drew last as a performance deck, and as which.
+    perform_drawn: Option<(Perform, f32)>,
+    /// The card takes a wash of the deck colour (a preference).
+    pub tint: bool,
     pub live: bool,
     /// The live input's meter, trim, spectrum and scope, while `live`
     /// (`App::feed_live_views`).
     pub(crate) live_view: Option<Box<crate::live_input::LiveView>>,
+    /// The deck's timecode, while a record drives it (`App::poll_timecode`).
+    pub(crate) timecode: Option<crate::timecode::HeaderTimecode>,
+    /// The deck's DVS setup, while it is a DVS deck (`App::feed_dvs_views`).
+    pub(crate) dvs: Option<Box<DvsSetup>>,
     /// Whether the last load asked for stems ("Load as Track" does not):
     /// realtime separation starts only when it did.
     pub stems_wanted: bool,
@@ -589,10 +740,12 @@ impl DeckView {
             parts: DeckParts::default(),
             deck_count: 2,
             sample_decks: true,
+            timecode_feature: true,
             pad_modes: None,
             pad_mode_pick: None,
             controller_pads: None,
             pad_mode_seen: None,
+            pad_mode: crate::deck_pad_mode::DeckPadMode::default(),
             panel: None,
             cue_map: false,
             cue_name: None,
@@ -611,6 +764,7 @@ impl DeckView {
             move_held: None,
             zoom_texture: None,
             scroll: crate::scroll_clock::ScrollClock::default(),
+            wave_scale: wave_scale::WaveScale::default(),
             overview_texture: None,
             rect: None,
             wave_rect: None,
@@ -622,8 +776,14 @@ impl DeckView {
             micro_drawn: (None, None),
             sides: None,
             rows_drawn: (None, None),
+            pickers_drawn: (None, None),
             wave_drawn: None,
             lanes_drawn: Vec::new(),
+            stem_block: None,
+            shown_tempo: None,
+            shown_fader_tempo: None,
+            master_dvs: false,
+            scrubbing: false,
             zoom_s: DEFAULT_ZOOM_S,
             strip_zoom_s: DEFAULT_ZOOM_S,
             zoom_click: None,
@@ -636,8 +796,18 @@ impl DeckView {
             sample_deck: None,
             live: false,
             live_view: None,
+            timecode: None,
+            dvs: None,
             stems_wanted: true,
             sample_state: None,
+            perform: Perform::Off,
+            touch_hub: false,
+            bottom_margin: None,
+            phone_main: false,
+            phone_row: PhoneRow::FINGER,
+            strip_height: None,
+            perform_drawn: None,
+            tint: true,
             automatic: crate::automatic_cues::Marks::default(),
         }
     }
@@ -696,6 +866,18 @@ impl DeckView {
         crate::moves::command(self.move_mode, self.move_size, steps, self.loop_beats)
     }
 
+    /// What to call the loaded track: its title, or its file name when it has
+    /// none; empty with nothing loaded.
+    pub fn track_label(&self) -> &str {
+        self.loaded.as_ref().map_or("", |l| {
+            if l.title.is_empty() {
+                &l.name
+            } else {
+                &l.title
+            }
+        })
+    }
+
     pub fn letter(&self) -> char {
         fades_control::deck_letter(self.index)
     }
@@ -739,13 +921,16 @@ impl DeckView {
             auto_cue_db: self
                 .auto_cue_db
                 .filter(|_| request.cue_s.is_none() && request.duplicate_of.is_none()),
+            stream: request.stream.clone(),
         };
         std::thread::spawn(move || {
             let sent = |step| tx.send(LoadEvent::Step(step)).is_ok();
             match prepare::prepare(&sources, &sent) {
                 Ok(Some(track)) => {
                     if let Some(options) = options {
+                        let phase = crate::memory::phase();
                         let analysis = fades_analysis::analyze(&track, &options);
+                        phase.end("load: analyze");
                         drop(tx.send(LoadEvent::Analyzed(Box::new(analysis))));
                     }
                 }
@@ -955,10 +1140,6 @@ impl DeckView {
         }
     }
 
-    pub fn lufs(&self) -> Option<f64> {
-        self.loaded.as_ref().and_then(|l| l.lufs)
-    }
-
     pub fn locked(&self) -> bool {
         self.loaded.as_ref().is_some_and(|l| l.locked)
     }
@@ -986,6 +1167,13 @@ impl DeckView {
 
     pub fn track_id(&self) -> Option<i64> {
         self.loaded.as_ref().and_then(|l| l.track_id)
+    }
+
+    /// The file of a loaded track that is neither in the library nor a
+    /// guest's: the only way to copy it to another deck.
+    pub fn plain_file(&self) -> Option<PathBuf> {
+        let loaded = self.loaded.as_ref()?;
+        (loaded.track_id.is_none() && loaded.guest.is_none()).then(|| loaded.path.clone())
     }
 
     /// The guest's track the deck plays, if it plays one.
@@ -1032,11 +1220,49 @@ impl DeckView {
 
     pub fn audio(&self) -> Option<(Arc<fades_decode::Track>, String)> {
         let l = self.loaded.as_ref()?;
-        let name = l
-            .path
-            .file_stem()
-            .map_or_else(|| l.name.clone(), |s| s.to_string_lossy().into_owned());
-        Some((Arc::clone(l.audio.as_ref()?), name))
+        Some((Arc::clone(l.audio.as_ref()?), l.file_name()))
+    }
+
+    /// The deck's track from `start_s` to `end_s` (a sample, a loop), and
+    /// its file's name: cut from memory, or read from flash when the deck
+    /// streams. `None` while it is not there.
+    pub fn audio_between(&self, start_s: f64, end_s: f64) -> Option<(fades_decode::Track, String)> {
+        let l = self.loaded.as_ref()?;
+        if let Some(audio) = &l.audio {
+            return Some((
+                crate::sample_capture::cut(audio, start_s, end_s),
+                l.file_name(),
+            ));
+        }
+        let mix = l.streamed.as_ref()?.mix.as_ref()?;
+        let layout = mix.layout();
+        // The frames `sample_capture::cut` takes, silence past the end.
+        let rate = f64::from(layout.rate);
+        let first = (start_s.max(0.0) * rate) as usize;
+        let last = (end_s.max(start_s) * rate) as usize;
+        let within = first.min(layout.frames)..last.min(layout.frames);
+        let mut samples = mix
+            .read_layer(0, within)
+            .map_err(|e| log::warn!("streaming: cannot read the mix of {}: {e}", l.name))
+            .ok()?;
+        samples.resize(2 * (last - first), 0.0);
+        Some((
+            fades_decode::Track::from_stereo(layout.rate, samples),
+            l.file_name(),
+        ))
+    }
+
+    /// Whether `audio_between` has the deck's track to cut from.
+    pub fn has_audio(&self) -> bool {
+        self.loaded.as_ref().is_some_and(|l| {
+            l.audio.is_some() || l.streamed.as_ref().is_some_and(|s| s.mix.is_some())
+        })
+    }
+
+    /// The deck plays from flash: the bytes its pool holds.
+    pub fn streamed_bytes(&self) -> Option<usize> {
+        let streamed = self.loaded.as_ref()?.streamed.as_ref()?;
+        Some(streamed.pool_bytes())
     }
 
     pub fn is_decoding(&self) -> bool {
@@ -1066,6 +1292,17 @@ impl DeckView {
             prepare::Audio::Partial(p) => DeckCommand::LoadPartial(p),
             prepare::Audio::Track(t) => DeckCommand::Load(t),
             prepare::Audio::Stems(s) => DeckCommand::LoadStems(s),
+            prepare::Audio::Streamed(s) => DeckCommand::LoadStreamed(s.play),
+            prepare::Audio::Raw(raw) => {
+                let layers = raw.layout().layers;
+                let play = Arc::new(fades_engine::Streamed::new(
+                    raw,
+                    0..layers,
+                    fades_engine::streamed::SLOTS,
+                ));
+                fades_engine::streamed::watch(&play);
+                DeckCommand::LoadStreamed(play)
+            }
         }));
         let Some(head) = stems else {
             out.push(Command::Stem(self.index, StemCommand::Mastering(None)));
@@ -1102,6 +1339,11 @@ impl DeckView {
             auto_cue_s,
         } = playable;
         let cues = CueList::new(&request.cues);
+        let stem_settings = stems.as_ref().map(|head| head.settings);
+        let streamed = match &audio {
+            prepare::Audio::Streamed(s) => Some(s.clone()),
+            _ => None,
+        };
         let stem_info = self.send_load(audio, stems, out);
         if let Some(map) = &request.tempo {
             let command = self.set_grid(Some(Grid::shared(map.clone())));
@@ -1140,6 +1382,9 @@ impl DeckView {
             spectrogram: None,
             path: request.path,
             guest,
+            stem_audio: None,
+            stem_settings,
+            streamed,
         });
     }
 
@@ -1155,10 +1400,19 @@ impl DeckView {
         let Some(loaded) = &mut self.loaded else {
             return;
         };
-        loaded.audio = Some(Arc::clone(&whole.track));
         loaded.spectrogram = Some(waveform::spectro::SpectroJob::start(Arc::clone(
             &whole.track,
         )));
+        if let Some(streamed) = &loaded.streamed {
+            // The deck plays from flash: the whole track goes once the
+            // spectrogram and the analysis are done with it.
+            if streamed.play.layers() > 1 && whole.stems.is_none() {
+                Self::stems_broke_off(index, loaded, out);
+            }
+            return;
+        }
+        loaded.audio = Some(Arc::clone(&whole.track));
+        loaded.stem_audio.clone_from(&whole.stems);
         let Some((id, layers)) = growing else {
             return;
         };
@@ -1174,6 +1428,32 @@ impl DeckView {
             (false, _) => Material::Track(whole.track),
         };
         out.push(Command::Deck(index, DeckCommand::Complete { id, material }));
+    }
+
+    /// A streamed deck's stems could not be decoded to the end: it plays
+    /// its mix from flash instead (from the start, as a deck in memory
+    /// does then).
+    fn stems_broke_off(index: usize, loaded: &mut Loaded, out: &mut Vec<Command>) {
+        log::warn!("the stems of {} broke off: the track plays", loaded.name);
+        loaded.stems = None;
+        let mix = loaded.streamed.as_ref().and_then(|s| s.mix.clone());
+        let Some(mix) = mix else {
+            out.push(Command::Deck(index, DeckCommand::Unload));
+            loaded.streamed = None;
+            return;
+        };
+        let play = Arc::new(fades_engine::Streamed::new(
+            Arc::clone(&mix),
+            0..1,
+            fades_engine::streamed::SLOTS,
+        ));
+        fades_engine::streamed::watch(&play);
+        loaded.streamed = Some(stream_load::StreamedAudio {
+            play: Arc::clone(&play),
+            mix: Some(mix),
+        });
+        out.push(Command::Deck(index, DeckCommand::LoadStreamed(play)));
+        out.push(Command::Stem(index, StemCommand::Mastering(None)));
     }
 
     /// The waveforms of the track that is playing arrived.
@@ -1275,25 +1555,72 @@ impl DeckView {
 
     pub fn ui(&mut self, ui: &mut Ui, state: &DeckState, sync: &SyncState, out: &mut Vec<Command>) {
         let t = theme::get(ui.ctx());
+        // The card takes a wash of the deck's colour, like the block behind
+        // the stems' controls.
         let frame = theme::card(&t);
-        let inner = self.height - heights::CARD;
+        let frame = if self.tint {
+            frame.fill(frame.fill.blend(t.deck_wash(self.index)))
+        } else {
+            frame
+        };
+        let compact = self.perform == Perform::Compact;
+        let frame = if compact {
+            let (top, bottom) = heights::PERFORM_MARGIN;
+            frame.inner_margin(egui::Margin {
+                left: 10,
+                right: 10,
+                top,
+                bottom,
+            })
+        } else {
+            frame
+        };
+        let was = frame.inner_margin.bottom;
+        let frame = match self.bottom_margin {
+            Some(bottom) => {
+                let margin = egui::Margin {
+                    bottom,
+                    ..frame.inner_margin
+                };
+                frame.inner_margin(margin)
+            }
+            None => frame,
+        };
+        // (What the margin gives or takes goes to the inside.)
+        let inner = self.height + f32::from(was)
+            - f32::from(frame.inner_margin.bottom)
+            - if compact {
+                heights::PERFORM_CARD
+            } else {
+                heights::CARD
+            };
         self.update_growing();
+        self.end_lost_scrub(ui.ctx(), state, out);
         self.overflow = 0.0;
         self.bands.clear();
         self.micro_drawn = (None, None);
         self.sides = None;
         self.rows_drawn = (None, None);
+        self.pickers_drawn = (None, None);
         self.wave_drawn = None;
         self.lanes_drawn.clear();
+        self.clear_stem_squares(ui.ctx());
         let response = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(inner);
-            ui.spacing_mut().item_spacing.y = heights::GAP;
+            ui.spacing_mut().item_spacing.y = match self.perform {
+                Perform::Off => heights::GAP,
+                Perform::Compact => heights::perform_gap(false),
+                Perform::Full => heights::perform_gap(true),
+            };
             self.area(ui, Area::Deck, |this, ui| {
                 this.card(ui, state, sync, inner, out);
             });
         });
         let card = &response.response;
+        if self.perform != Perform::Off {
+            self.perform_drawn = Some((self.perform, card.rect.height()));
+        }
         self.track_drop(ui, card);
         self.rect = Some(card.rect);
         self.cue_menu(ui);
@@ -1333,13 +1660,24 @@ impl DeckView {
         }
     }
 
+    /// On the touch hub the deck is always the full deck whatever size the
+    /// desktop layout keeps (the stored size is never touched).
     fn own_kind(&self) -> heights::Kind {
-        heights::Kind::of(self.size, self.parts.position, self.sample_deck.is_some())
+        let size = if self.touch_hub {
+            DeckSize::Full
+        } else {
+            self.size
+        };
+        heights::Kind::of(size, self.parts.position, self.sample_deck.is_some())
     }
 
     /// Where the deck shows its big view: the decks' position, when its
     /// size has a big view to place (`big_view::position_shown`).
     fn own_position(&self) -> WaveAbove {
+        if self.touch_hub {
+            // The hub gives every deck its strip (`give_strip`).
+            return WaveAbove::Off;
+        }
         big_view::position_shown(self.size, self.parts.position)
     }
 
@@ -1347,12 +1685,24 @@ impl DeckView {
     fn own_shape(&self) -> heights::DeckShape {
         heights::DeckShape {
             kind: self.own_kind(),
-            big_view: self.parts.big_view,
+            // The hub always shows the big view, even when the desktop's
+            // layout hides it.
+            big_view: if self.touch_hub {
+                self.parts.big_view.unhidden(self.show_stems)
+            } else {
+                self.parts.big_view
+            },
             stems: self.show_stems
                 && (self.loaded.as_ref().is_some_and(|l| l.stems.is_some())
                     || self.stems_coming
                     || (self.stems_always && !self.live)),
-            stem_place: self.parts.stem_place(self.own_position()),
+            // On the touch hub the stem controls live in the decks only,
+            // never on the big waveform.
+            stem_place: if self.touch_hub {
+                StemPlace::InDeck
+            } else {
+                self.parts.stem_place(self.own_position())
+            },
             pad_modes: self.pad_modes.is_some(),
             panel: self.panel,
             confirm_autogrid: self.confirm_autogrid,
@@ -1405,6 +1755,18 @@ impl DeckView {
         // What the plan counted with: a click while drawing shows next frame.
         let shape = self.shape();
         match shape.kind {
+            _ if self.perform != Perform::Off && !self.live => {
+                self.perform_card(ui, state, sync, out);
+            }
+            // A live input: its header, then its panel in all the rest
+            // (no tempo fader, no transport, loops, pads or panels: none
+            // of them acts on an input).
+            heights::Kind::Micro | heights::Kind::Standard { .. } if self.live => {
+                let top = ui.cursor().top();
+                self.header_band(ui, state, sync, out);
+                let rest = (inner - (ui.cursor().top() - top)).max(0.0);
+                self.band(ui, rest, |this, ui| this.live_input_view(ui, rest));
+            }
             heights::Kind::Micro => {
                 self.header_band(ui, state, sync, out);
                 self.band(ui, heights::micro_strip(inner), |this, ui| {
@@ -1450,6 +1812,55 @@ impl DeckView {
         }
     }
 
+    /// The performance deck: the header, the sync row, the whole-track
+    /// strip and the pads.
+    fn perform_card(
+        &mut self,
+        ui: &mut Ui,
+        state: &DeckState,
+        sync: &SyncState,
+        out: &mut Vec<Command>,
+    ) {
+        self.header_band(ui, state, sync, out);
+        // A compact deck's sync row is on its header's line.
+        if self.perform == Perform::Full {
+            self.band(ui, heights::PERFORM_CONTROL, |this, ui| {
+                this.control_row(ui, state, sync, (out, false));
+            });
+        }
+        let overview = self.perform_overview();
+        self.band(ui, overview, |this, ui| {
+            this.area(ui, Area::Overview, |this, ui| {
+                this.overview_row(ui, state, false, out);
+            });
+        });
+        self.rows_drawn.0 = self.bands.last().copied();
+        if self.perform_stems() {
+            let two_rows = self.split.stems;
+            self.band(ui, stem_row::controls_height(two_rows), |this, ui| {
+                this.stem_controls_row(ui, two_rows, out);
+            });
+        }
+        let pads = if self.perform == Perform::Compact {
+            heights::PERFORM_PADS
+        } else {
+            heights::HOTCUE_ROW
+        };
+        self.band(ui, pads, |this, ui| {
+            this.hotcue_row(ui, state, out);
+        });
+        self.rows_drawn.1 = self.bands.last().copied();
+    }
+
+    /// The pads' height: low in a compact performance deck.
+    pub(super) fn pad_height(&self) -> f32 {
+        if self.perform == Perform::Compact {
+            heights::PERFORM_PADS
+        } else {
+            bottom::PAD_HEIGHT
+        }
+    }
+
     /// The header, in its band: one line in the small sizes.
     fn header_band(
         &mut self,
@@ -1458,14 +1869,18 @@ impl DeckView {
         sync: &SyncState,
         out: &mut Vec<Command>,
     ) {
-        let small = !matches!(
-            self.shape().kind,
-            heights::Kind::Standard { small: false, .. }
-        );
-        let height = if small {
-            heights::HEADER_SMALL
-        } else {
-            heights::HEADER
+        let small = match self.perform {
+            Perform::Compact => true,
+            Perform::Full => false,
+            Perform::Off => !matches!(
+                self.shape().kind,
+                heights::Kind::Standard { small: false, .. }
+            ),
+        };
+        let height = match (small, self.perform) {
+            (_, Perform::Compact) => heights::PERFORM_HEADER,
+            (true, _) => heights::HEADER_SMALL,
+            (false, _) => heights::HEADER,
         };
         self.band(ui, height, |this, ui| {
             this.area(ui, Area::Header, |this, ui| {
@@ -1496,7 +1911,7 @@ impl DeckView {
     ) {
         use heights::{CONTROL_ROW, HOTCUE_ROW, OVERVIEW_ROW, PAD_MODES, TRANSPORT, UNDER_ZOOM};
         self.band(ui, CONTROL_ROW, |this, ui| {
-            this.control_row(ui, state, sync, out);
+            this.control_row(ui, state, sync, (out, false));
         });
         // The big view, unless it is above the decks: right under the sync
         // row, above the whole-track strip.
@@ -1518,7 +1933,7 @@ impl DeckView {
             }
             // The lanes without their controls: these have their row
             // under them.
-            BigView::StemLanes if !self.live => {
+            BigView::StemLanes => {
                 let zoom = self.zoom_height;
                 self.band(ui, zoom + UNDER_ZOOM, |this, ui| {
                     this.area(ui, Area::BigView, |this, ui| {
@@ -1528,14 +1943,10 @@ impl DeckView {
                     });
                 });
             }
-            _ => {
+            BigView::Waveform => {
                 let zoom = self.zoom_height;
                 self.band(ui, zoom + UNDER_ZOOM, |this, ui| {
-                    if this.live {
-                        this.live_input_view(ui, zoom);
-                    } else {
-                        this.zoom_view(ui, state, zoom, out);
-                    }
+                    this.zoom_view(ui, state, zoom, out);
                 });
             }
         }
@@ -1548,13 +1959,7 @@ impl DeckView {
                 this.stem_controls_row(ui, two_rows, out);
             });
         }
-        // A live input without a big view of its own shows it here.
-        let live_here = self.live && shape.big_in_deck() == BigView::Off;
         self.band(ui, OVERVIEW_ROW, |this, ui| {
-            if live_here {
-                this.live_input_view(ui, OVERVIEW_ROW);
-                return;
-            }
             this.area(ui, Area::Overview, |this, ui| {
                 this.overview_row(ui, state, false, out);
             });
@@ -1587,7 +1992,10 @@ impl DeckView {
     }
 
     fn track_drop(&mut self, ui: &Ui, response: &egui::Response) {
-        if response.dnd_hover_payload::<TrackDrag>().is_some() {
+        let from_deck = response
+            .dnd_hover_payload::<crate::sample_view::DeckDrag>()
+            .is_some_and(|d| d.0 != self.index);
+        if from_deck || response.dnd_hover_payload::<TrackDrag>().is_some() {
             let t = theme::get(ui.ctx());
             let color = t.deck(self.index);
             let painter = ui.painter();
@@ -1602,12 +2010,20 @@ impl DeckView {
                 response.rect.center(),
                 egui::Align2::CENTER_CENTER,
                 format!("Load to deck {}", self.letter()),
-                egui::FontId::proportional(20.0),
+                egui::FontId::proportional(Type::DISPLAY),
                 color,
             );
         }
-        if let Some(drag) = response.dnd_release_payload::<TrackDrag>() {
+        if let Some(drag) = crate::widgets::released::<TrackDrag>(response) {
             self.pending_track = Some(drag.id);
+        }
+        if let Some(from) = crate::widgets::released::<crate::sample_view::DeckDrag>(response)
+            && from.0 != self.index
+        {
+            self.events.push(DeckEvent::LoadFrom {
+                deck: self.index,
+                from: from.0,
+            });
         }
     }
 
@@ -1625,7 +2041,7 @@ impl DeckView {
     /// with or without a track (`strip::height`).
     pub fn parallel_strip(&self) -> Option<f32> {
         let wave = strip::wave_height(self.strip_wave());
-        strip::height(wave, self.big_shown(true), self.live)
+        strip::height(wave, self.big_shown(true), self.live).map(|h| self.strip_height.unwrap_or(h))
     }
 
     /// The strip above the decks the deck shows its big view in: its own
@@ -1649,6 +2065,79 @@ impl DeckView {
         }
     }
 
+    /// Whether a tap on the cover opens the library.
+    pub fn set_touch_hub(&mut self, on: bool) {
+        self.touch_hub = on;
+    }
+
+    /// Sets the card's bottom margin (`None`: the usual one).
+    pub fn set_bottom_margin(&mut self, margin: Option<i8>) {
+        self.bottom_margin = margin;
+    }
+
+    /// The loaded track's cover as a texture (None with no track or no
+    /// picture): what the phone shows in its island's strip.
+    pub fn cover_handle(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        self.loaded.as_mut().and_then(|l| l.cover_handle(ctx))
+    }
+
+    /// Whether the deck is drawn on a phone's main screen: its whole-track
+    /// strip row is as tall as a finger needs (`phone::Metrics::row`) and starts with
+    /// the PLAY button.
+    pub fn set_phone_main(&mut self, on: bool, row: f32) {
+        self.phone_main = on;
+        self.phone_row.height = row;
+    }
+
+    /// Leaves the stem controls out of the performance deck (a phone's
+    /// four decks have no room for them).
+    pub fn set_stems_hidden(&mut self, hidden: bool) {
+        self.phone_row.stems_hidden = hidden;
+    }
+
+    /// Whether the performance deck has its stem controls row.
+    fn perform_stems(&self) -> bool {
+        self.own_shape().stems && !self.phone_row.stems_hidden
+    }
+
+    /// The height of the performance deck's whole-track strip row.
+    pub(super) fn perform_overview(&self) -> f32 {
+        if self.phone_main {
+            self.phone_row.height
+        } else {
+            heights::PERFORM_OVERVIEW
+        }
+    }
+
+    /// How the deck draws on the hub's main screen (`Perform`).
+    pub fn set_perform(&mut self, perform: Perform) {
+        self.perform = perform;
+    }
+
+    /// The strip above the deck `height` tall, or its size's own for `None`.
+    pub fn set_strip_height(&mut self, height: Option<f32>) {
+        self.strip_height = height;
+    }
+
+    /// How tall the card last drew as a performance deck of this kind: what
+    /// the screen must count with when its contents are taller than planned.
+    pub fn perform_drawn(&self, perform: Perform) -> Option<f32> {
+        self.perform_drawn
+            .filter(|&(was, _)| was == perform)
+            .map(|(_, height)| height)
+    }
+
+    /// The performance deck's height at `width`: with the full header or
+    /// the one line, the stems' controls when it has stems.
+    pub fn perform_height(&self, full: bool, width: f32) -> f32 {
+        let stems = if self.perform_stems() {
+            stem_row::controls_height(heights::split(width).stems)
+        } else {
+            0.0
+        };
+        heights::perform(full, stems) - heights::PERFORM_OVERVIEW + self.perform_overview()
+    }
+
     /// The strip the layout gives the deck (`strip::shared`).
     pub fn give_strip(&mut self, wave: WaveAbove) {
         self.strip_given = wave;
@@ -1667,6 +2156,7 @@ impl DeckView {
         let view = egui::UiBuilder::new()
             .max_rect(whole)
             .layout(Layout::top_down(Align::Min));
+        self.stem_block = None;
         let waves = ui
             .scope_builder(view, |ui| self.strip_view(ui, state, height, out))
             .inner
@@ -1833,6 +2323,20 @@ impl DeckView {
         self.scroll.follow(state, now);
     }
 
+    /// The frame at `now` scales the zoomed waveforms against the master
+    /// deck's speed (`None`: no master), moving gently when it changes.
+    /// Returns whether the scale is still on its way.
+    pub fn follow_master(
+        &mut self,
+        state: &DeckState,
+        master: Option<f64>,
+        now: std::time::Instant,
+    ) -> bool {
+        let target = wave_scale::target(state.tempo, master);
+        self.wave_scale.follow(target, now);
+        self.wave_scale.settling(target)
+    }
+
     /// `state` with the playhead where the scrolling waveforms draw it
     /// this frame.
     fn scrolled(&self, state: &DeckState) -> DeckState {
@@ -1924,6 +2428,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tempo_change_does_not_zoom_the_waveform() {
+        let deck = DeckView::new(0);
+        let at = |tempo: f64| {
+            let state = DeckState {
+                position_s: 60.0,
+                tempo,
+                ..DeckState::default()
+            };
+            deck.zoom_window(&state, ZoomKind::Deck)
+        };
+        let (a, b) = (at(1.0), at(1.08));
+        assert!(
+            ((a.1 - a.0) - (b.1 - b.0)).abs() < 1e-9,
+            "same span: {a:?} {b:?}"
+        );
+        assert_eq!(a, b, "and the same place");
+    }
+
+    #[test]
     fn a_zoom_step_scales_the_window_within_the_limits() {
         assert!((zoom_step(4.0, ZOOM_STEP) - 6.0).abs() < 1e-9, "− widens");
         assert!(
@@ -1947,6 +2470,21 @@ mod tests {
         assert!((v.zoom_of(ZoomKind::Strip) - 16.0).abs() < 1e-9);
         v.set_strip_zoom(f64::INFINITY);
         assert!((v.zoom_of(ZoomKind::Strip) - 16.0).abs() < 1e-9, "kept");
+    }
+
+    #[test]
+    fn a_performance_deck_without_stem_controls_is_as_tall_as_one_with_no_stems() {
+        let mut v = DeckView::new(0);
+        v.stems_always = true;
+        v.set_perform(Perform::Compact);
+        let with = v.perform_height(false, 800.0);
+        v.set_stems_hidden(true);
+        let without = v.perform_height(false, 800.0);
+        assert!(with > without, "{with} is not over {without}");
+        v.stems_always = false;
+        assert_eq!(v.perform_height(false, 800.0), without);
+        v.set_stems_hidden(false);
+        assert_eq!(v.perform_height(false, 800.0), without, "no stems, no row");
     }
 
     #[test]

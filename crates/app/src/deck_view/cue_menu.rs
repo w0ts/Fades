@@ -18,7 +18,7 @@ use crate::cue_list::CueEdit;
 use crate::i18n::tr;
 use crate::toolkit::button::{ICON_GAP, ICON_HALF, PADDING};
 use crate::toolkit::{self, Icon, Lit};
-use crate::{cue_look, theme, waveform, widgets};
+use crate::{cue_look, theme, waveform};
 
 /// The open menu: which cue, where, and the name being typed.
 #[derive(Debug, Clone, PartialEq)]
@@ -279,7 +279,7 @@ fn show_column(
                     if n > 0 {
                         ui.add_space(GROUP_GAP);
                     }
-                    widgets::caption(ui, tr(caption));
+                    crate::toolkit::text::caption(ui, tr(caption));
                 }
                 show_group(ui, *flow, choices, cue, width, edit);
             }
@@ -290,7 +290,7 @@ fn show_column(
 
 /// The name field under its caption: whether Enter took the name typed.
 fn name_field(ui: &mut Ui, kind: CueKind, name: &mut String) -> bool {
-    widgets::caption(ui, tr("Name"));
+    crate::toolkit::text::caption(ui, tr("Name"));
     let field = ui.add(
         TextEdit::singleline(name)
             .hint_text(cue_look::type_word(kind))

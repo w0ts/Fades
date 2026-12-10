@@ -308,12 +308,12 @@ impl App {
             return;
         }
         let state = self.engine_state();
-        let Some((audio, name)) = self.decks[source].audio() else {
+        if !self.decks[source].has_audio() {
             self.decks[deck].notify(crate::deck_informer::Notice::copy_error(
                 "Load a track into the source deck to capture from it",
             ));
             return;
-        };
+        }
         let loop_beats = self.decks[source].loop_beats();
         let Some((start, end)) = crate::sample_capture::range(&state.decks[source], loop_beats)
         else {
@@ -330,7 +330,9 @@ impl App {
         }
         let grid = self.decks[source].grid(&state.decks[source]);
         let bpm = crate::sample_capture::bpm(grid, start);
-        let track = crate::sample_capture::cut(&audio, start, end);
+        let Some((track, name)) = self.decks[source].audio_between(start, end) else {
+            return;
+        };
         let name = crate::sample_capture::name(&name, fades_library::clock::LocalTime::now());
         self.store_capture(deck, slot, cell, track, name, bpm);
     }

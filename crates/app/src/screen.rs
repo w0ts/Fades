@@ -128,9 +128,7 @@ impl Layout {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Standard => {
-                "Title, artist, BPM, time, loop size and overview, in the app's theme"
-            }
+            Self::Standard => "Title, artist, BPM, time, loop size and overview",
             Self::Classic => "Boxes for BPM, key, remaining time and loop, and the track stripe",
             Self::Waveform => "A tall zoomed waveform with the track, time and tempo around it",
             Self::BigNumbers => "Remaining time, BPM and key in large type",

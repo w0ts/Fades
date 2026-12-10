@@ -9,7 +9,7 @@ use super::readouts::{Readout, Readouts};
 use super::{DeckSize, PanelTab, WaveAbove};
 use crate::prefs::Settings;
 use crate::status::DeckType;
-use crate::waveform::WaveMode;
+use crate::waveform::{WaveMode, WavePalette};
 
 /// The parts the decks show, the same on every deck. A missing field
 /// keeps its default, and parts saved with the earlier switches read as
@@ -184,6 +184,8 @@ pub enum Item {
     StemControls,
     /// The track overview's own waveform mode.
     Overview,
+    /// The waveforms' palette: a few, and Custom.
+    Palette,
     /// The waveform modes alone, for the Track Editor's look panel.
     Waveform,
     Size,
@@ -200,6 +202,7 @@ impl Item {
             Self::Above => "Position",
             Self::StemControls => "Stem controls",
             Self::Overview => "Overview",
+            Self::Palette => "Palette",
             Self::Waveform => "Waveform colours",
             Self::Size => "Deck size",
             Self::DeckType => "Deck type",
@@ -225,6 +228,7 @@ impl Item {
                 .collect(),
             Self::StemControls => StemPlace::ALL.map(Entry::StemPlace).to_vec(),
             Self::Overview => WaveMode::ALL.map(Entry::Overview).to_vec(),
+            Self::Palette => WavePalette::ALL.map(Entry::Palette).to_vec(),
             Self::Waveform => WaveMode::ALL.map(Entry::WaveMode).to_vec(),
             Self::Size => DeckSize::ALL.map(Entry::Size).to_vec(),
             Self::DeckType => DeckType::ALL.map(Entry::DeckType).to_vec(),
@@ -246,6 +250,8 @@ pub enum Entry {
     WaveMode(WaveMode),
     /// The track overview in this mode.
     Overview(WaveMode),
+    /// The waveforms in this palette; Custom also opens its editor.
+    Palette(WavePalette),
     Size(DeckSize),
     DeckType(DeckType),
     /// Shows or hides decks C and D.
@@ -272,6 +278,7 @@ impl Entry {
             Self::Above(WaveAbove::Big) => "Big",
             Self::StemPlace(place) => place.name(),
             Self::WaveMode(mode) | Self::Overview(mode) => mode.name(),
+            Self::Palette(palette) => palette.name(),
             Self::Size(size) => size.name(),
             Self::DeckType(deck_type) => deck_type.label(),
             Self::DeckCount => "Decks C and D",
@@ -285,11 +292,17 @@ impl Entry {
     }
 }
 
-/// Whether the panel offers `deck_type` to a deck of type `current`:
-/// sample decks only while they are switched on (a deck that is one keeps
-/// its entry).
-pub fn offers(deck_type: DeckType, current: DeckType, sample_decks: bool) -> bool {
-    sample_decks || deck_type != DeckType::Sample || deck_type == current
+/// Whether the panel offers `deck_type` to a deck of type `current`, with
+/// `(sample decks, DVS)` the features that are on: a type only while its
+/// feature is on (a deck that is of the type keeps its entry).
+pub fn offers(deck_type: DeckType, current: DeckType, on: (bool, bool)) -> bool {
+    let (sample_decks, timecode) = on;
+    let allowed = match deck_type {
+        DeckType::Sample => sample_decks,
+        DeckType::Timecode => timecode,
+        DeckType::Track | DeckType::LiveInput => true,
+    };
+    allowed || deck_type == current
 }
 
 /// A column of the deck's layout panel: its groups, top to bottom.
@@ -297,9 +310,10 @@ pub fn offers(deck_type: DeckType, current: DeckType, sample_decks: bool) -> boo
 pub enum Column {
     /// The big view's look and where it is.
     BigView,
-    /// The overview's look, and where the stems' controls go.
+    /// The overview's look and the waveforms' palette.
     Overview,
-    /// The deck's size and type, and how many decks show.
+    /// The deck's size, where the stems' controls go, the deck's type,
+    /// and how many decks show.
     Deck,
     Readouts,
 }
@@ -311,9 +325,11 @@ impl Column {
     pub fn items(self) -> &'static [Item] {
         match self {
             Self::BigView => &[Item::BigView, Item::Above],
-            Self::Overview => &[Item::Overview, Item::StemControls],
-            Self::Deck => &[Item::Size, Item::DeckType, Item::DeckCount],
-            Self::Readouts => &[Item::Readouts],
+            Self::Overview => &[Item::Overview, Item::Palette],
+            Self::Deck => &[Item::Size, Item::StemControls, Item::DeckType],
+            // The deck count under the readouts: the deck column is full
+            // with the four deck types.
+            Self::Readouts => &[Item::Readouts, Item::DeckCount],
         }
     }
 }
@@ -349,6 +365,7 @@ pub fn panel_anchor(pointer: Pos2, column: Rangef, width: f32, window: Rect) -> 
 pub enum LayoutEdit {
     WaveMode(WaveMode),
     OverviewMode(WaveMode),
+    Palette(WavePalette),
     DeckCount(usize),
     DeckType { deck: usize, deck_type: DeckType },
 }
@@ -360,6 +377,7 @@ impl LayoutEdit {
         match self {
             Self::WaveMode(mode) => s.wave_mode = mode,
             Self::OverviewMode(mode) => s.overview_wave_mode = mode,
+            Self::Palette(palette) => s.wave_palette = palette,
             Self::DeckCount(count @ (2 | 4)) => s.deck_count = count,
             Self::DeckCount(_) | Self::DeckType { .. } => return false,
         }
@@ -476,8 +494,18 @@ mod tests {
         );
         assert_eq!(
             Column::Overview.items(),
-            [Item::Overview, Item::StemControls],
-            "under the overview's looks, for room"
+            [Item::Overview, Item::Palette],
+            "the overview's looks and the palettes"
+        );
+        assert_eq!(
+            Column::Deck.items(),
+            [Item::Size, Item::StemControls, Item::DeckType],
+            "under the deck sizes"
+        );
+        assert_eq!(
+            Column::Readouts.items(),
+            [Item::Readouts, Item::DeckCount],
+            "the deck count under the readouts"
         );
     }
 
@@ -619,6 +647,7 @@ mod tests {
                 + WaveAbove::ALL.len() + 1 // the positions, hidden too
                 + StemPlace::ALL.len()
                 + WaveMode::ALL.len() // the overview's looks
+                + WavePalette::ALL.len() // the palettes, Custom too
                 + DeckSize::ALL.len()
                 + DeckType::ALL.len()
                 + 1
@@ -647,11 +676,26 @@ mod tests {
     #[test]
     fn sample_decks_are_offered_only_while_switched_on() {
         use DeckType::{LiveInput, Sample, Track};
-        assert!(offers(Sample, Track, true));
-        assert!(!offers(Sample, Track, false));
-        assert!(offers(Sample, Sample, false), "a sample deck keeps it");
-        assert!(offers(Track, Sample, false));
-        assert!(offers(LiveInput, Track, false));
+        assert!(offers(Sample, Track, (true, true)));
+        assert!(!offers(Sample, Track, (false, true)));
+        assert!(
+            offers(Sample, Sample, (false, true)),
+            "a sample deck keeps it"
+        );
+        assert!(offers(Track, Sample, (false, false)));
+        assert!(offers(LiveInput, Track, (false, false)));
+    }
+
+    #[test]
+    fn dvs_is_offered_only_while_its_feature_is_on() {
+        use DeckType::{Timecode, Track};
+        assert!(offers(Timecode, Track, (true, true)));
+        assert!(!offers(Timecode, Track, (true, false)));
+        assert!(
+            offers(Timecode, Timecode, (true, false)),
+            "a DVS deck keeps it"
+        );
+        assert!(offers(Track, Timecode, (true, false)));
     }
 
     #[test]
@@ -664,6 +708,13 @@ mod tests {
             (s.wave_mode, s.overview_wave_mode),
             (WaveMode::Stems, WaveMode::Spectrogram),
             "each its own"
+        );
+        assert!(LayoutEdit::Palette(WavePalette::Fire).apply_to(&mut s));
+        assert_eq!(s.wave_palette, WavePalette::Fire);
+        assert_eq!(
+            s.wave_custom,
+            Settings::default().wave_custom,
+            "kept as they are"
         );
         assert!(LayoutEdit::DeckCount(4).apply_to(&mut s));
         assert_eq!(s.deck_count, 4);

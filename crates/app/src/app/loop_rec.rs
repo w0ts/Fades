@@ -122,10 +122,9 @@ impl App {
             crate::toast::error("The deck has no active loop to save");
             return;
         };
-        let Some((audio, name)) = self.decks[deck].audio() else {
+        let Some((track, name)) = self.decks[deck].audio_between(start, end) else {
             return;
         };
-        let track = sample_capture::cut(&audio, start, end);
         let grid = self.decks[deck].grid(deck_state);
         let bpm = sample_capture::bpm(grid, start);
         let anchor = sample_capture::grid_anchor(grid, start);
@@ -206,7 +205,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    widgets::caption(ui, "LOOP RECORDER");
+                    crate::toolkit::text::caption(ui, "LOOP RECORDER");
                     let mut size = s.size;
                     ui.add_enabled_ui(s.state == State::Empty, |ui| {
                         select("loop-recorder-size", beats(size))

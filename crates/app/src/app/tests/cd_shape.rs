@@ -6,7 +6,7 @@
 //! window has room for both rows; with less room C and D give way first.
 
 use super::Harness;
-use super::layout::{frame_with_texts, separate_all, set_row, stem_names};
+use super::layout::{frame_with_texts, separate_all, set_row, stem_squares};
 use crate::App;
 use crate::deck_view::{BigView, DeckParts, DeckSize, PanelTab};
 use crate::prefs::Settings;
@@ -37,7 +37,6 @@ fn profile() -> Settings {
         Feature::SampleDecks,
         Feature::DrumMachine,
         Feature::LoopRecorder,
-        Feature::Broadcasting,
     ]
     .into_iter()
     .fold(base.features.clone(), |f, off| f.with(off, false));
@@ -72,10 +71,12 @@ fn profile() -> Settings {
         status,
         realtime_stems: true,
         snap: false,
-        keylock_fine: true,
+        limits: fades_capability::LimitChoices {
+            keylock: fades_capability::Choice::Manual(fades_capability::KeylockQuality::Fine),
+            ..base.limits
+        },
         midi_clock_send: true,
         show_favorites: false,
-        show_status_bar: false,
         wave_mode: crate::waveform::WaveMode::Spectrum,
         wave_zoom_s: 1.9,
         strip_zoom_s: 4.2,
@@ -133,6 +134,9 @@ enum Stems {
 
 /// A and B loaded as `stems` says (each step builds on the one before).
 fn load(h: &mut Harness, stems: Stems, ids: &[i64]) {
+    // The question about the stem model is a window's, not a deck's: over a
+    // tall deck its middle would count among the deck's own parts.
+    h.app.browser.decline_stem_model();
     match stems {
         Stems::Empty => {}
         Stems::Given => {
@@ -296,7 +300,7 @@ fn drawn(h: &mut Harness, count: usize, panel: Option<PanelTab>, what: &str) -> 
             // their own.
             let big = view.bands[2];
             let card = view.card_rect().expect("drawn");
-            let names = stem_names(&texts, card);
+            let names = stem_squares(h, view, card);
             assert_eq!(names.len(), fades_engine::STEMS, "{what}: deck {deck}");
             for name in names {
                 assert!(

@@ -10,10 +10,19 @@ use super::parts::with_panel;
 use super::{DeckEvent, DeckView, PanelTab};
 
 /// A tab of the panel under the deck, and the three with their gaps.
-const TAB: Vec2 = vec2(46.0, 24.0);
+const TAB: Vec2 = vec2(32.0, 24.0);
 /// Between two tabs.
 const TAB_SPACE: f32 = 4.0;
 pub(super) const TABS_WIDTH: f32 = 3.0 * TAB.x + 2.0 * TAB_SPACE;
+
+/// The icon of a panel's tab: arrows to move, a cue marker, beat lines.
+pub(super) fn tab_icon(tab: PanelTab) -> toolkit::Icon {
+    match tab {
+        PanelTab::Move => toolkit::Icon::MoveArrows,
+        PanelTab::Cue => toolkit::Icon::CueMarker,
+        PanelTab::Grid => toolkit::Icon::BeatGrid,
+    }
+}
 
 impl DeckView {
     /// The tabs of the panel under the deck: a click opens its panel (in
@@ -22,28 +31,33 @@ impl DeckView {
     pub(super) fn panel_tabs(&mut self, ui: &mut Ui, scale: f32) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = TAB_SPACE * scale;
-            for (label, tab) in [
-                ("MOVE", PanelTab::Move),
-                ("CUE", PanelTab::Cue),
-                ("GRID", PanelTab::Grid),
-            ] {
+            for tab in PanelTab::ALL {
                 let open = self.panel == Some(tab);
-                if ui
+                let response = ui
                     .add(
-                        toolkit::Button::new(label)
+                        toolkit::Button::icon(tab_icon(tab))
                             .lit(open)
                             .size(vec2(TAB.x * scale, TAB.y)),
                     )
-                    .on_hover_text(tr(tab.name()))
-                    .clicked()
-                {
-                    self.set_size(with_panel(self.size, !open));
-                    if !open {
-                        self.panel = Some(tab);
-                    }
+                    .on_hover_text(tr(tab.name()));
+                let deck = self.index;
+                let panel = tab.index();
+                crate::learn_mode::tag(ui, response.rect, Action::DeckPanel { deck, panel });
+                if response.clicked() {
+                    self.toggle_panel(tab);
                 }
             }
         });
+    }
+
+    /// Opens panel `tab` (in the advanced size nearest the deck's), or
+    /// closes it when it is the one open.
+    pub(crate) fn toggle_panel(&mut self, tab: PanelTab) {
+        let open = self.panel == Some(tab);
+        self.set_size(with_panel(self.size, !open));
+        if !open {
+            self.panel = Some(tab);
+        }
     }
 
     pub(super) fn advanced_panel(
@@ -299,6 +313,22 @@ impl DeckView {
                 deck: self.index,
                 edit: GridEdit::FixPhase(phase),
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_panel_tab_has_an_icon_of_its_own() {
+        let icons = PanelTab::ALL.map(tab_icon);
+        assert_ne!(icons[0], icons[1]);
+        assert_ne!(icons[1], icons[2]);
+        assert_ne!(icons[0], icons[2]);
+        for (i, tab) in PanelTab::ALL.into_iter().enumerate() {
+            assert_eq!(tab.index(), i);
         }
     }
 }

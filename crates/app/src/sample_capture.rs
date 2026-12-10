@@ -4,7 +4,7 @@ use std::sync::Arc;
 use fades_engine::{DeckState, Grid, Track};
 use fades_library::clock::LocalTime;
 
-use crate::recorder::wav::{Format, WavWriter};
+use crate::recorder::wav::{Pcm as Format, WavWriter};
 
 pub const MAX_LOOP_S: f64 = 48.0;
 pub const FALLBACK_BPM: f64 = 120.0;

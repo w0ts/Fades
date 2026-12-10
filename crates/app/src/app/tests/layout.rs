@@ -1256,18 +1256,16 @@ fn adding_c_and_d_keeps_every_part_of_a_and_b() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// Deck `deck`'s stems' names as drawn in `texts`: where the column of the
-/// stems' controls is.
-pub(super) fn stem_names(
-    texts: &[(String, eframe::egui::Rect)],
+/// The stems' colour squares of `view` as drawn, inside its `card`: where
+/// the column of the stems' controls is.
+pub(super) fn stem_squares(
+    h: &Harness,
+    view: &crate::deck_view::DeckView,
     card: eframe::egui::Rect,
 ) -> Vec<eframe::egui::Rect> {
-    texts
-        .iter()
-        .filter(|(t, r)| {
-            ["DRUMS", "BASS", "OTHER", "VOCALS"].contains(&t.as_str()) && card.contains(r.center())
-        })
-        .map(|&(_, r)| r)
+    view.stem_squares(&h.ctx)
+        .into_iter()
+        .filter(|r| card.contains(r.center()))
         .collect()
 }
 
@@ -1276,7 +1274,7 @@ pub(super) fn separate_all(growing: &fades_engine::GrowingStems) {
     use fades_engine::{STEMS, StemBlock};
     for block in 0..growing.blocks() {
         let samples = 2 * growing.block_frames(block).len();
-        let stems = StemBlock(std::array::from_fn::<_, STEMS, _>(|_| {
+        let stems = StemBlock::new(std::array::from_fn::<_, STEMS, _>(|_| {
             vec![0.0; samples].into_boxed_slice()
         }));
         assert!(growing.publish(block, std::sync::Arc::new(stems)));
@@ -1286,7 +1284,7 @@ pub(super) fn separate_all(growing: &fades_engine::GrowingStems) {
 /// Deck B's stems' controls as drawn, from the last frame and its `texts`:
 /// in a column in its big view, never on a row of their own. Their left
 /// edge, from the card's.
-fn stem_column_of_b(h: &Harness, texts: &[(String, eframe::egui::Rect)], what: &str) -> f32 {
+fn stem_column_of_b(h: &Harness, what: &str) -> f32 {
     let b = &h.app.decks[1];
     let shape = b.shape();
     assert!(
@@ -1300,11 +1298,11 @@ fn stem_column_of_b(h: &Harness, texts: &[(String, eframe::egui::Rect)], what: &
     );
     let big = b.bands[2];
     let card = b.card_rect().expect("B drawn");
-    let names = stem_names(texts, card);
+    let names = stem_squares(h, b, card);
     assert_eq!(
         names.len(),
         fades_engine::STEMS,
-        "{what}: every stem's name"
+        "{what}: every stem's square"
     );
     for name in &names {
         assert!(
@@ -1317,37 +1315,6 @@ fn stem_column_of_b(h: &Harness, texts: &[(String, eframe::egui::Rect)], what: &
         .map(eframe::egui::Rect::left)
         .fold(f32::MAX, f32::min)
         - card.left()
-}
-
-/// What differs across between a deck while its stems come (`before`) and
-/// once they are all there (`after`): nothing moves; the one waveform that
-/// stands in the lanes' place, and answers the mouse, goes, as wide as the
-/// lanes and in their place.
-fn arrival_problems(before: &Across, after: &Across, what: &str) -> Vec<String> {
-    let mut controls = before.controls.clone();
-    let wave = controls.iter().position(|c| {
-        let lanes = after.controls.iter().filter(|a| *a == c).count();
-        let now = before.controls.iter().filter(|b| *b == c).count();
-        lanes == fades_engine::STEMS && now == lanes + 1
-    });
-    match wave {
-        Some(n) => {
-            controls.remove(n);
-        }
-        None => {
-            return vec![format!(
-                "{what}: no waveform in the lanes' place: {:?} -> {:?}",
-                before.controls, after.controls
-            )];
-        }
-    }
-    let before = Across {
-        card: before.card,
-        bands: before.bands.clone(),
-        controls,
-        texts: before.texts.clone(),
-    };
-    across_problems(&before, after, what)
 }
 
 #[test]
@@ -1399,7 +1366,7 @@ fn the_stem_controls_stay_in_the_big_view_with_two_and_four_decks() {
                     let what =
                         format!("{view:?}, {screen:?}, {count} decks, separated {separated}");
                     assert_eq!(h.app.decks[1].lanes_ready(), separated, "{what}");
-                    let left = stem_column_of_b(&h, &texts, &what);
+                    let left = stem_column_of_b(&h, &what);
                     let first = *column.get_or_insert(left);
                     if (first - left).abs() > NEAR {
                         problems.push(format!("{what}: the column at {left}, first at {first}"));
@@ -1411,13 +1378,10 @@ fn the_stem_controls_stay_in_the_big_view_with_two_and_four_decks() {
                 if separated {
                     for (n, (before, after)) in coming[case].iter().zip(&seen).enumerate() {
                         let what = format!("{what}, count {}: stems coming -> there", 2 * (n + 1));
-                        // The waveform stays; the lanes take the one
-                        // waveform's place.
-                        problems.extend(if view == BigView::StemLanes {
-                            arrival_problems(before, after, &what)
-                        } else {
-                            across_problems(before, after, &what)
-                        });
+                        // Nothing moves: the waveform stays, and the lanes
+                        // take the one waveform's place under the same
+                        // mouse area.
+                        problems.extend(across_problems(before, after, &what));
                     }
                 } else {
                     coming.push(seen);
@@ -1476,7 +1440,7 @@ fn real_time_stems_keep_the_waveform_where_it_is_from_the_load_on() {
                     break;
                 }
                 assert!(
-                    start.elapsed() < std::time::Duration::from_secs(30),
+                    start.elapsed() < super::WAIT,
                     "{what}: timed out waiting for the stems"
                 );
                 std::thread::sleep(std::time::Duration::from_millis(5));

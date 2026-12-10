@@ -31,7 +31,7 @@ pub(crate) enum Entry {
 /// What the panel offers.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Offer {
-    /// How many FX units there are (Preferences, Effects).
+    /// How many FX units there are (this panel and the mixer's).
     pub units: usize,
     /// Whether the loop recorder feature is on.
     pub loop_recorder: bool,
@@ -72,9 +72,9 @@ pub(crate) fn columns(offer: Offer) -> Vec<(&'static str, Vec<Entry>)> {
 impl Entry {
     /// Its button, lit by the settings `s` and the units' `modes`.
     pub(crate) fn choice(self, s: &Settings, modes: [FxMode; FX_UNITS]) -> Choice {
-        let pick = |icon, label, on| Choice {
+        let pick = |icon, label: &'static str, on| Choice {
             icon,
-            label,
+            label: label.into(),
             on,
             keeps_open: false,
             hint: None,
@@ -207,7 +207,7 @@ mod tests {
             .collect();
         let icons: HashSet<Icon> = choices.iter().map(|c| c.icon).collect();
         assert_eq!(icons.len(), choices.len());
-        let labels: HashSet<&str> = choices.iter().map(|c| c.label).collect();
+        let labels: HashSet<&str> = choices.iter().map(|c| c.label.as_ref()).collect();
         assert_eq!(labels.len(), choices.len());
     }
 

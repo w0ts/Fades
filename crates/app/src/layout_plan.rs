@@ -145,7 +145,7 @@ fn plan_with(input: &Input, compact: &dyn Fn(usize) -> bool) -> Plan {
     let mixers: Vec<RowMixer> = (0..rows)
         .map(|row| {
             let size = (heights[row], crossfader(row));
-            mixer_layout::row_mixer_in(&channels(row), size, forms[row])
+            mixer_layout::row_mixer_in((&channels(row), input.facts), size, forms[row])
         })
         .collect();
     let border = crate::theme::BORDER;
@@ -205,6 +205,8 @@ mod tests {
     const FACTS: Facts = Facts {
         fx_units: 2,
         four_band: false,
+        stem_column: false,
+        external: false,
     };
 
     fn shape(size: DeckSize) -> DeckShape {

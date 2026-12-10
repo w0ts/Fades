@@ -24,28 +24,73 @@ pub const UNDER_ZOOM: f32 = 2.0;
 pub const HEADER: f32 = 63.0;
 pub const HEADER_SMALL: f32 = 29.0;
 /// SYNC, MASTER, the phase meter and the bend buttons.
-pub const CONTROL_ROW: f32 = 26.0;
+pub const CONTROL_ROW: f32 = if cfg!(target_os = "ios") { 38.0 } else { 26.0 };
 /// The whole-track strip with the key control.
-pub const OVERVIEW_ROW: f32 = 40.0;
+pub const OVERVIEW_ROW: f32 = if cfg!(target_os = "ios") { 48.0 } else { 40.0 };
 /// PLAY, CUE and the loop controls.
-pub const TRANSPORT: f32 = 32.0;
+pub const TRANSPORT: f32 = if cfg!(target_os = "ios") { 46.0 } else { 32.0 };
 /// The hotcue pads and the panel tabs.
-pub const HOTCUE_ROW: f32 = 24.0;
+pub const HOTCUE_ROW: f32 = if cfg!(target_os = "ios") { 38.0 } else { 24.0 };
 /// The controller's pad modes and its pads.
 pub const PAD_MODES: f32 = 51.0;
-pub const MOVE_PANEL: f32 = 24.5;
-pub const CUE_PANEL: f32 = 24.5;
+pub const MOVE_PANEL: f32 = if cfg!(target_os = "ios") { 38.0 } else { 24.5 };
+pub const CUE_PANEL: f32 = if cfg!(target_os = "ios") { 38.0 } else { 24.5 };
 /// The cue panel on two rows: the cue's fields, then its buttons.
 pub const CUE_TWO_ROWS: f32 = 2.0 * CUE_PANEL + GAP;
 /// The cue panel's fields and buttons on one row.
 pub const CUE_ONE_ROW: f32 = 626.0;
 /// One row of the grid panel; the question before an autogrid.
-pub const GRID_ROW: f32 = 24.0;
-pub const CONFIRM_ROW: f32 = 24.0;
+pub const GRID_ROW: f32 = if cfg!(target_os = "ios") { 38.0 } else { 24.0 };
+pub const CONFIRM_ROW: f32 = if cfg!(target_os = "ios") { 38.0 } else { 24.0 };
 /// The grid panel's tempo controls and tools on one row.
 pub const GRID_ONE_ROW: f32 = 734.0;
 /// A sample deck's set row and its slots.
 pub const SAMPLE_VIEW: f32 = 394.0;
+/// Between the parts of a performance deck, and the height of its sync row.
+pub const PERFORM_GAP: f32 = 3.0;
+pub const PERFORM_CONTROL: f32 = 24.0;
+/// The header line of a compact performance deck, with its sync row in it.
+pub const PERFORM_HEADER: f32 = 26.0;
+
+/// The gap between the parts of a performance deck: tighter when four share
+/// the screen.
+pub fn perform_gap(full: bool) -> f32 {
+    if full {
+        PERFORM_GAP
+    } else {
+        PERFORM_GAP_COMPACT
+    }
+}
+const PERFORM_GAP_COMPACT: f32 = 1.0;
+/// The pad row of a compact performance deck: nobody taps those pads.
+pub const PERFORM_PADS: f32 = 24.0;
+/// The margins of a compact performance deck's card (top, bottom): tight,
+/// four decks share the screen.
+pub const PERFORM_MARGIN: (i8, i8) = (4, 3);
+/// Its card's margins and border, top and bottom.
+pub const PERFORM_CARD: f32 =
+    (PERFORM_MARGIN.0 + PERFORM_MARGIN.1) as f32 + 2.0 * crate::theme::BORDER;
+/// The whole-track strip of a performance deck: the strip itself, without
+/// the touch room its place in the deck screen leaves.
+pub const PERFORM_OVERVIEW: f32 = 40.0;
+
+/// The performance deck of the compact hub: the header (the full one, or
+/// the one line), the sync row, the stems' controls when it has `stems`
+/// (their height, else 0), the whole-track strip and the pads; no
+/// transport and no big view.
+pub fn perform(full: bool, stems: f32) -> f32 {
+    let gap = perform_gap(full);
+    let chrome = if full { CARD } else { PERFORM_CARD };
+    // The compact deck has the sync row on its header's line: no band for it.
+    let (header, parts) = if full {
+        (HEADER, 3.0 * gap + PERFORM_CONTROL)
+    } else {
+        (PERFORM_HEADER, 2.0 * gap)
+    };
+    let stems = if stems > 0.0 { stems + gap } else { 0.0 };
+    let pads = if full { HOTCUE_ROW } else { PERFORM_PADS };
+    chrome + header + parts + PERFORM_OVERVIEW + pads + stems
+}
 /// The tempo fader's column on the deck's right, with its gap.
 pub const TEMPO_SIDE: f32 = super::TEMPO_COLUMN + GAP;
 

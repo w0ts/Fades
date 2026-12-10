@@ -1,12 +1,18 @@
-//! What a live input deck shows instead of a waveform: a level meter with
-//! the input's trim knob, a spectrum and a scope of what comes in.
+//! What a live input deck shows in place of a track deck's controls: its
+//! input picker, its gain knob, the input's level before and after the
+//! gain, the stereo spread, and a spectrum and a scope of what comes in;
+//! the analysers draw the signal blue, orange when high, red at clipping
+//! ([`zone`]).
 //!
-//! The engine copies the trimmed input of each live deck to a ring
+//! The engine copies the input of each live deck, after its gain, to a ring
 //! (`fades_engine::live_tap`); each frame the app empties it into the deck's
-//! [`LiveView`], which analyses and draws it on the UI thread.
+//! [`LiveView`], which analyses and draws it on the UI thread. The level
+//! before the gain is the device's own input meter.
 
 pub mod analyser;
+pub(crate) mod spread;
 mod view;
+pub mod zone;
 
 pub(crate) use view::folded;
 
@@ -16,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use crate::App;
 use analyser::{History, Levels, Shown, Spectrum};
 
-/// The trim knob's range and its step.
+/// The gain knob's range and its step (the setting keeps its first name,
+/// trim).
 pub const TRIM_MIN_DB: f32 = -24.0;
 pub const TRIM_MAX_DB: f32 = 24.0;
 pub const TRIM_STEP_DB: f32 = 1.0;
@@ -69,6 +76,9 @@ impl Show {
 pub struct DeckInput {
     pub trim_db: f32,
     pub show: Show,
+    /// The stereo spread shows (its own switch, apart from `show`; a file
+    /// from before it reads as on).
+    pub stereo: bool,
 }
 
 impl Default for DeckInput {
@@ -76,6 +86,7 @@ impl Default for DeckInput {
         Self {
             trim_db: 0.0,
             show: Show::Both,
+            stereo: true,
         }
     }
 }
@@ -125,17 +136,41 @@ pub struct LiveView {
     pending: usize,
     shown: Shown,
     scope: Vec<f32>,
+    /// The newest frames after the gain, for the stereo spread.
+    spread: crate::timecode::scope::Scope,
+    /// The deck's input as the app has it this frame.
+    pub(crate) input: Input,
+    /// What the raw level's meter holds between frames.
+    raw_hold: crate::clip_meter::Hold,
+    /// An input picked in the panel, for the app to apply.
+    picked: Option<crate::mixer_view::Picked>,
     /// Where the last frame drew the parts (tests).
     pub(crate) drawn: Option<Drawn>,
 }
 
-/// Where a live input's view drew its parts.
+/// The deck's input: its routing (the setting), the device's inputs and
+/// each one's peak this frame.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Input {
+    pub routing: Option<(u16, u16)>,
+    pub inputs: u16,
+    pub peaks: Vec<f32>,
+}
+
+/// Where a live input's view drew its parts: the input picker, the gain
+/// knob, the meters before (`raw`) and after the gain (`meter`), the
+/// stereo spread, the spectrum and the scope, and the switches over them
+/// (STEREO, SPEC and SCOPE, left to right) when the analysers show.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Drawn {
+    pub picker: eframe::egui::Rect,
     pub knob: eframe::egui::Rect,
+    pub raw: eframe::egui::Rect,
     pub meter: eframe::egui::Rect,
+    pub spread: Option<eframe::egui::Rect>,
     pub spectrum: Option<eframe::egui::Rect>,
     pub scope: Option<eframe::egui::Rect>,
+    pub switches: Option<[eframe::egui::Rect; 3]>,
 }
 
 impl LiveView {
@@ -151,6 +186,10 @@ impl LiveView {
             pending: 0,
             shown: Shown::default(),
             scope: Vec::new(),
+            spread: crate::timecode::scope::Scope::default(),
+            input: Input::default(),
+            raw_hold: crate::clip_meter::Hold::default(),
+            picked: None,
             drawn: None,
         }
     }
@@ -161,7 +200,23 @@ impl LiveView {
             self.levels.feed(*frame);
             self.history.push(f32::midpoint(frame[0], frame[1]));
         }
+        self.spread.feed(stereo);
         self.pending += stereo.len() / 2;
+    }
+
+    /// The newest frames after the gain (the stereo spread).
+    pub fn spread_frames(&self) -> &[[f32; 2]] {
+        self.spread.points()
+    }
+
+    /// An input picked in the panel (`None` in it: no input).
+    pub(crate) fn pick(&mut self, routing: Option<(u16, u16)>) {
+        self.picked = Some(crate::mixer_view::Picked(routing));
+    }
+
+    /// The input picked since the last call, once.
+    pub(crate) fn take_pick(&mut self) -> Option<crate::mixer_view::Picked> {
+        self.picked.take()
     }
 
     /// Brings the meter and the spectrum up to the samples received; the
@@ -212,9 +267,11 @@ impl LiveView {
 
 impl App {
     /// Each frame, before the decks draw: gives each live input deck its
-    /// view, takes what the views changed into the settings, sends the trim
-    /// to the engine when it moved, and empties the engine's taps into the
-    /// views. A deck that is no longer live drops its view.
+    /// view, takes what the views changed into the settings, sends the gain
+    /// to the engine when it moved, gives the views their input and the
+    /// device's input meters, and empties the engine's taps into them. A
+    /// deck that is no longer live drops its view. (An input picked in a
+    /// view is applied after the decks drew: `App::apply_picked_input`.)
     pub(crate) fn feed_live_views(&mut self) {
         let rate = self
             .engine
@@ -235,6 +292,9 @@ impl App {
                 *saved = changed;
             }
             view.settings = *saved;
+            view.input.routing = self.settings.input_routing.decks[d];
+            view.input.inputs = self.mixer.inputs;
+            view.input.peaks.clone_from(&self.mixer.input_peaks);
             let gain = saved.gain();
             if view.sent_gain.map(f32::to_bits) != Some(gain.to_bits()) {
                 self.outbox.push(Command::LiveGain(d, gain));
@@ -290,8 +350,27 @@ mod tests {
         assert_eq!(read.decks[0].trim_db, -3.0);
         assert_eq!(read.decks[0].show, Show::Both);
         assert_eq!(read.decks[2].show, Show::Scope);
+        assert!(read.decks.iter().all(|d| d.stereo), "the spread on");
         let none: LiveInputSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(none, LiveInputSettings::default());
+    }
+
+    #[test]
+    fn the_stereo_switch_is_kept_and_read_back() {
+        let off = LiveInputSettings {
+            decks: [DeckInput {
+                stereo: false,
+                ..DeckInput::default()
+            }; DECKS],
+        };
+        let text = serde_json::to_string(&off).unwrap();
+        let read: LiveInputSettings = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, off);
+        let read: LiveInputSettings =
+            serde_json::from_str(r#"{"decks":[{"stereo":false,"show":"Spectrum"},{},{},{}]}"#)
+                .unwrap();
+        assert!(!read.decks[0].stereo && read.decks[1].stereo);
+        assert_eq!(read.decks[0].show, Show::Spectrum);
     }
 
     #[test]

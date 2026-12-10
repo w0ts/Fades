@@ -94,16 +94,18 @@ impl StemPlace {
     }
 }
 
-/// Whether a deck of `size` has a big view to place: Micro and Essential
-/// have none.
+/// Whether a deck of `size` has a big view to place: Micro has none.
 fn has_big_view(size: DeckSize) -> bool {
-    matches!(size.base(), DeckSize::Full | DeckSize::Advanced)
+    matches!(
+        size.base(),
+        DeckSize::Essential | DeckSize::Full | DeckSize::Advanced
+    )
 }
 
 /// Where a deck of `size` shows its big view when the decks' position is
-/// `position`: there for the sizes that have one to place; Micro and
-/// Essential keep their own look (in the deck), the position staying the
-/// decks' choice for when they grow back.
+/// `position`: there for the sizes that have one to place; Micro keeps
+/// its own look (in the deck), the position staying the decks' choice for
+/// when it grows back.
 pub fn position_shown(size: DeckSize, position: WaveAbove) -> WaveAbove {
     if has_big_view(size) {
         position
@@ -228,7 +230,11 @@ mod tests {
             assert_eq!(position_shown(Full, wave), wave);
             assert_eq!(position_shown(Advanced, wave), wave);
             assert_eq!(position_shown(Micro, wave), Off, "no big view to place");
-            assert_eq!(position_shown(Essential, wave), Off, "its own look");
+            assert_eq!(
+                position_shown(Essential, wave),
+                wave,
+                "Essential places it too"
+            );
         }
         // Full, Big, Essential, Full: the position stays Big.
         let parts = DeckParts::default().with_position(Big);
@@ -311,7 +317,8 @@ mod tests {
         use DeckSize::*;
         assert_eq!(big_view_deck(&[Micro, Micro, Full, Full]), 2);
         assert_eq!(big_view_deck(&[ParallelFull; 4]), 0);
-        assert_eq!(big_view_deck(&[Micro, Micro, Essential, Essential]), 0);
+        assert_eq!(big_view_deck(&[Micro, Micro, Essential, Essential]), 2);
+        assert_eq!(big_view_deck(&[Micro; 4]), 0);
     }
 
     #[test]

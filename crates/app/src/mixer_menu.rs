@@ -3,10 +3,12 @@
 //! per choice, no submenus. It changes the same settings as Preferences,
 //! and they are saved the same way.
 
-use eframe::egui::Ui;
+use eframe::egui::{self, Ui};
+use fades_engine::MixerFx;
 
 use crate::menu_columns::{self, Choice, Column};
 use crate::prefs::Settings;
+use crate::select::select;
 use crate::toolkit::Icon;
 
 /// One choice of the panel.
@@ -17,7 +19,7 @@ pub(crate) enum Entry {
     /// Shows or hides the FX row (Preferences, panels).
     FxRow,
     /// This many FX units: each channel's FX buttons and the FX row
-    /// (Preferences, Effects).
+    /// (this panel and the FX row's).
     FxUnits(usize),
 }
 
@@ -93,7 +95,7 @@ impl Entry {
     pub(crate) fn choice(self, s: &Settings) -> Choice {
         Choice {
             icon: self.icon(),
-            label: self.label(),
+            label: self.label().into(),
             on: self.is_on(s),
             keeps_open: self.keeps_open(),
             hint: self.hint(),
@@ -114,6 +116,26 @@ pub(crate) fn panel(ui: &mut Ui, s: &mut Settings) {
     if let Some((c, i)) = menu_columns::show(ui, &columns) {
         COLUMNS[c].entries[i].apply(s);
     }
+    ui.separator();
+    mixer_fx_slots(ui, s);
+}
+
+/// The effect each channel's FX button 1 to 4 switches on.
+fn mixer_fx_slots(ui: &mut Ui, s: &mut Settings) {
+    ui.label(crate::i18n::tr("Mixer FX"));
+    egui::Grid::new("mixer-menu-fx-slots")
+        .num_columns(2)
+        .show(ui, |ui| {
+            for (n, slot) in s.mixer_fx_slots.iter_mut().enumerate() {
+                ui.label(format!("{} {}", crate::i18n::tr("Slot"), n + 1));
+                select(("mixer-menu-fx-slot", n), slot.name()).options(
+                    ui,
+                    slot,
+                    MixerFx::ALL.map(|fx| (fx, fx.name())),
+                );
+                ui.end_row();
+            }
+        });
 }
 
 #[cfg(test)]

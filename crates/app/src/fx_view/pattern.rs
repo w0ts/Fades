@@ -1,3 +1,4 @@
+use crate::toolkit::text;
 use eframe::egui::{self, RichText, Ui};
 use fades_control::{Action, Trigger};
 use fades_engine::fx_pattern::{PATTERNS, STEPS, Steps, pattern_index, pitch_semitones};
@@ -410,7 +411,7 @@ impl FxView {
         .compact()
         .show(ui, |ui| {
             if self.kits.kits().is_empty() {
-                ui.label(RichText::new(tr("No kits: make one in Preferences.")).weak());
+                text::note(ui, tr("No kits: make one in Preferences."));
             }
             for k in self.kits.kits() {
                 let on = current.as_ref().is_some_and(|(id, _)| *id == k.id);

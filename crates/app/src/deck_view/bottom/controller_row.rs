@@ -1,6 +1,7 @@
-//! The deck's pad row while a controller with pad modes of its own (the S4
-//! MK2) plays the deck: it shows what the controller's pads do, in place,
-//! and a click does what the controller's pad does. The hot cues the
+//! The deck's pad row in the modes that play no hot cue (beat jump, loops,
+//! move, the stems), and while a controller with pad modes of its own (the
+//! S4 MK2) plays the deck: it shows what the controller's pads do, in
+//! place, and a click does what the controller's pad does. The hot cues the
 //! controller's colour pads reach carry a dot in the deck's colour.
 
 use eframe::egui::{Rect, Stroke, Ui, vec2};
@@ -38,6 +39,9 @@ pub(super) fn label(pad: RowPad) -> String {
         RowPad::Jump(b) if b < 0.0 => format!("◀ {}", beats(b)),
         RowPad::Jump(b) => format!("{} ▶", beats(b)),
         RowPad::Loop(b) => beats(b),
+        RowPad::Slice(n) => (n + 1).to_string(),
+        RowPad::Move(b) if b < 0.0 => format!("‹ {}", beats(b)),
+        RowPad::Move(b) => format!("{} ›", beats(b)),
     }
 }
 
@@ -47,9 +51,9 @@ pub(super) fn label(pad: RowPad) -> String {
 pub(super) fn lit(pad: RowPad, (looping, loop_beats): (bool, f64), muted: bool) -> Lit {
     match pad {
         RowPad::Loop(b) if looping && (b - loop_beats).abs() < 1e-9 => Lit::On,
-        RowPad::Jump(_) | RowPad::Loop(_) => Lit::Half,
+        RowPad::Jump(_) | RowPad::Loop(_) | RowPad::Move(_) => Lit::Half,
         RowPad::Stem(_) => (!muted).into(),
-        RowPad::Hotcue { .. } => Lit::Off,
+        RowPad::Hotcue { .. } | RowPad::Slice(_) => Lit::Off,
     }
 }
 
@@ -71,17 +75,20 @@ impl DeckView {
         let colour = match pad {
             RowPad::Jump(_) => t.master,
             RowPad::Loop(_) => toolkit::LOOP,
-            RowPad::Stem(_) | RowPad::Hotcue { .. } => palette().lit,
+            RowPad::Move(_) => palette().cue,
+            RowPad::Stem(_) | RowPad::Hotcue { .. } | RowPad::Slice(_) => palette().lit,
         };
         let text = label(pad);
         let button = toolkit::Button::new(&text)
             .state(lit(pad, (state.loop_active, self.loop_beats()), muted))
             .color(colour)
-            .size(vec2(width, 24.0))
+            .size(vec2(width, self.pad_height()))
             .text_size(PAD_TEXT);
         let action = pad.action(self.index);
-        let hint = tr("Plays what this pad of the controller plays");
-        if ui.add(button).on_hover_text(hint).clicked() {
+        let hint = tr("Plays what this pad plays in the pad mode (on the controller too)");
+        let response = ui.add(button).on_hover_text(hint);
+        crate::learn_mode::tag(ui, response.rect, action);
+        if response.clicked() {
             self.events.push(DeckEvent::Action(action));
         }
     }
@@ -108,6 +115,13 @@ mod tests {
             stems: true,
         });
         assert_eq!(stems[4..], ["Stem 1", "Stem 2", "Stem 3", "Stem 4"]);
+        assert_eq!(
+            labels(ControllerPads::Move),
+            [
+                "‹ 1/4", "‹ 1/8", "‹ 1/16", "‹ 1/32", "1/32 ›", "1/16 ›", "1/8 ›", "1/4 ›"
+            ]
+        );
+        assert_eq!(labels(ControllerPads::Freeze)[7], "8");
     }
 
     #[test]

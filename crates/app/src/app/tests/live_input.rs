@@ -1,7 +1,11 @@
-//! A live input deck shows its input: the trim knob, the level meter, the
-//! spectrum and the scope; the knob reaches the engine's trim.
+//! A live input deck shows its input in place of a track deck's controls:
+//! the input picker, the gain knob, the level meters before and after the
+//! gain, the stereo spread, the spectrum and the scope; the knob reaches
+//! the engine's gain; STEREO, SPEC and SCOPE show and hide the spread and
+//! the analysers.
 
 use eframe::egui;
+use fades_control::{Action, MappingSet};
 use fades_engine::input::InputFeed;
 
 use super::Harness;
@@ -48,7 +52,7 @@ fn peak(h: &Harness) -> f32 {
 }
 
 #[test]
-fn a_live_input_deck_shows_its_meter_knob_spectrum_and_scope() {
+fn a_live_input_deck_shows_its_meters_knob_spectrum_and_scope() {
     let (mut h, mut input) = live_a("live-view");
     let mut at = 0;
     for _ in 0..12 {
@@ -94,7 +98,63 @@ fn a_live_input_deck_shows_its_meter_knob_spectrum_and_scope() {
 }
 
 #[test]
-fn turning_the_trim_knob_reaches_the_engine_and_the_settings() {
+fn the_stereo_switch_hides_the_spread_and_gives_its_room_to_the_analysers() {
+    let (mut h, mut input) = live_a("live-stereo-switch");
+    let mut at = 0;
+    for _ in 0..4 {
+        frame(&mut h, &mut input, &mut at);
+    }
+    let before = drawn(&h);
+    let [stereo, spec, scope] = before.switches.expect("the three switches");
+    assert!(
+        stereo.right() <= spec.left() && spec.right() <= scope.left(),
+        "STEREO, SPEC, SCOPE left to right: {before:?}"
+    );
+    let spread = before.spread.expect("the spread shows at first");
+    let spectrum = before.spectrum.expect("with the spectrum");
+
+    click(&mut h, stereo.center());
+    frame(&mut h, &mut input, &mut at);
+    assert!(!h.app.settings.live_input.decks[0].stereo, "kept off");
+    let after = drawn(&h);
+    assert_eq!(after.spread, None, "no spread");
+    let wider = after.spectrum.expect("the spectrum stays");
+    assert!(
+        (wider.left() - spread.left()).abs() < 0.5 && wider.width() > spectrum.width(),
+        "the analysers take the spread's place: {wider:?} after {spectrum:?}"
+    );
+    assert_eq!(
+        h.app.settings.live_input.decks[0].show,
+        Show::Both,
+        "spectrum and scope untouched"
+    );
+
+    let [stereo, ..] = after.switches.expect("the switches stay");
+    click(&mut h, stereo.center());
+    frame(&mut h, &mut input, &mut at);
+    assert!(h.app.settings.live_input.decks[0].stereo);
+    assert_eq!(drawn(&h).spread, Some(spread), "back as it was");
+}
+
+#[test]
+fn the_stereo_switch_is_saved_and_an_older_file_shows_the_spread() {
+    let mut settings = crate::prefs::Settings::default();
+    settings.live_input.decks[1].stereo = false;
+    let saved = settings.to_json().expect("the settings save");
+    let (back, rejected) = crate::prefs::Settings::from_json(&saved);
+    assert!(rejected.is_empty(), "{rejected:?}");
+    assert!(back.live_input.decks[0].stereo && !back.live_input.decks[1].stereo);
+
+    let older = r#"{"live_input":{"decks":[{"trim_db":2.0,"show":"Scope"},{},{},{}]}}"#;
+    let (read, rejected) = crate::prefs::Settings::from_json(older);
+    assert!(rejected.is_empty(), "{rejected:?}");
+    let deck = read.live_input.decks[0];
+    assert!(deck.stereo, "no switch saved: the spread shows");
+    assert_eq!((deck.trim_db, deck.show), (2.0, Show::Scope));
+}
+
+#[test]
+fn turning_the_gain_knob_reaches_the_engine_and_the_settings() {
     let (mut h, mut input) = live_a("live-trim");
     let mut at = 0;
     for _ in 0..8 {
@@ -113,6 +173,121 @@ fn turning_the_trim_knob_reaches_the_engine_and_the_settings() {
     assert!(
         (louder - expected).abs() < 0.03,
         "the engine trims the input: {louder}, {expected} expected"
+    );
+}
+
+/// The controls on screen learn mode names, with the keyboard's mappings.
+fn learned(h: &mut Harness) -> Vec<Action> {
+    h.app.controls = Some(crate::controls::Controls::detached_with(MappingSet {
+        mappings: MappingSet::default_keyboard(),
+        ..MappingSet::default()
+    }));
+    h.frame();
+    h.app
+        .controls
+        .as_mut()
+        .expect("the app's controls")
+        .set_learning(true);
+    h.frame();
+    h.frame();
+    h.app.learn_view.targets.iter().map(|t| t.action).collect()
+}
+
+/// A track deck's own controls on deck `d`: transport, loops, pads, sync,
+/// tempo, and its strip's key.
+fn track_controls(actions: &[Action], d: usize) -> Vec<Action> {
+    actions
+        .iter()
+        .copied()
+        .filter(|a| match *a {
+            Action::PlayPause { deck }
+            | Action::Cue { deck }
+            | Action::Cup { deck }
+            | Action::Reverse { deck }
+            | Action::LoopIn { deck }
+            | Action::LoopOut { deck }
+            | Action::LoopActive { deck }
+            | Action::LoopSize { deck, .. }
+            | Action::Hotcue { deck, .. }
+            | Action::Sync { deck }
+            | Action::Master { deck }
+            | Action::Tempo { deck }
+            | Action::KeyAdjust { deck } => deck == d,
+            _ => false,
+        })
+        .collect()
+}
+
+#[test]
+fn a_live_input_deck_shows_its_panel_and_no_track_deck_controls() {
+    let (mut h, mut input) = live_a("live-panel");
+    let mut at = 0;
+    for _ in 0..8 {
+        frame(&mut h, &mut input, &mut at);
+    }
+    let actions = learned(&mut h);
+    assert_eq!(
+        track_controls(&actions, 0),
+        vec![],
+        "nothing of a track deck on the live deck or its strip"
+    );
+    let b = track_controls(&actions, 1);
+    for wanted in [
+        Action::PlayPause { deck: 1 },
+        Action::Cue { deck: 1 },
+        Action::Hotcue { deck: 1, slot: 0 },
+        Action::Sync { deck: 1 },
+        Action::KeyAdjust { deck: 1 },
+    ] {
+        assert!(b.contains(&wanted), "a track deck keeps {wanted:?}");
+    }
+    let parts = drawn(&h);
+    let card = h.app.decks[0].card_rect().expect("deck A drew");
+    let spread = parts.spread.expect("the stereo spread shows");
+    for (name, rect) in [
+        ("input picker", parts.picker),
+        ("gain knob", parts.knob),
+        ("raw meter", parts.raw),
+        ("after-gain meter", parts.meter),
+        ("stereo spread", spread),
+    ] {
+        assert!(card.contains_rect(rect), "{name} {rect:?} in {card:?}");
+    }
+    let mixer = h.app.drawn_rows[0].mixer.expect("the mixer drew").card;
+    assert!(
+        !mixer.intersects(parts.picker),
+        "the input picker is in the deck, not in the mixer"
+    );
+    assert!(
+        spread.height() > 100.0,
+        "the panel uses the deck: {spread:?}"
+    );
+    assert!(
+        parts.raw.right() <= parts.meter.left() && parts.meter.height() > 100.0,
+        "two meters side by side: {parts:?}"
+    );
+}
+
+#[test]
+fn a_mono_input_stands_up_as_a_line_in_the_stereo_spread() {
+    let (mut h, mut input) = live_a("live-spread");
+    let mut at = 0;
+    for _ in 0..4 {
+        frame(&mut h, &mut input, &mut at);
+    }
+    let view = h.app.decks[0].live_view.as_ref().expect("a live view");
+    let frames = view.spread_frames();
+    assert!(!frames.is_empty(), "the spread gets the input");
+    assert!(
+        frames
+            .iter()
+            .map(|&f| crate::live_input::spread::point(f))
+            .all(|[side, _]| side.abs() < 1e-6),
+        "the same tone on both sides: no side"
+    );
+    assert!(
+        frames.iter().any(|&[l, _]| l.abs() > 0.2),
+        "the tone after the gain"
     );
 }
 

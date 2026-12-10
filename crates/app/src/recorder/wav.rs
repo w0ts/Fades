@@ -2,29 +2,17 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-
 const CHANNELS: u16 = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum Format {
+/// The sample formats of a WAV file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pcm {
     Pcm16,
-    #[default]
     Pcm24,
     Float32,
 }
 
-impl Format {
-    pub const ALL: [Self; 3] = [Self::Pcm16, Self::Pcm24, Self::Float32];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Pcm16 => "16-bit",
-            Self::Pcm24 => "24-bit",
-            Self::Float32 => "32-bit float",
-        }
-    }
-
+impl Pcm {
     fn bytes(self) -> u16 {
         match self {
             Self::Pcm16 => 2,
@@ -42,7 +30,7 @@ impl Format {
     }
 }
 
-pub fn header(format: Format, rate: u32, data: u32) -> Vec<u8> {
+pub fn header(format: Pcm, rate: u32, data: u32) -> Vec<u8> {
     let bytes = format.bytes();
     let block = CHANNELS * bytes;
     let mut h = Vec::with_capacity(58);
@@ -92,14 +80,14 @@ impl Dither {
 
 pub(crate) struct WavWriter {
     file: BufWriter<File>,
-    format: Format,
+    format: Pcm,
     rate: u32,
     data: u64,
     dither: Dither,
 }
 
 impl WavWriter {
-    pub fn create(path: &Path, format: Format, rate: u32) -> std::io::Result<Self> {
+    pub fn create(path: &Path, format: Pcm, rate: u32) -> std::io::Result<Self> {
         let mut file = BufWriter::new(File::create(path)?);
         file.write_all(&header(format, rate, 0))?;
         Ok(Self {
@@ -115,15 +103,15 @@ impl WavWriter {
         for &x in samples {
             let x = x * gain;
             match self.format {
-                Format::Pcm16 => {
+                Pcm::Pcm16 => {
                     let d = self.dither.next();
                     self.file
                         .write_all(&(to_pcm(x, 16, d) as i16).to_le_bytes())?;
                 }
-                Format::Pcm24 => self
+                Pcm::Pcm24 => self
                     .file
                     .write_all(&to_pcm(x, 24, 0.0).to_le_bytes()[..3])?,
-                Format::Float32 => self.file.write_all(&x.to_le_bytes())?,
+                Pcm::Float32 => self.file.write_all(&x.to_le_bytes())?,
             }
         }
         self.data += u64::from(self.format.bytes()) * samples.len() as u64;
@@ -153,11 +141,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fades-wav-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let samples: Vec<f32> = (0..2000).map(|i| ((i as f32) * 0.01).sin() * 0.5).collect();
-        for (format, tolerance) in [
-            (Format::Pcm16, 2e-4),
-            (Format::Pcm24, 1e-6),
-            (Format::Float32, 0.0),
-        ] {
+        for (format, tolerance) in [(Pcm::Pcm16, 2e-4), (Pcm::Pcm24, 1e-6), (Pcm::Float32, 0.0)] {
             let path = dir.join(format!("{format:?}.wav"));
             let mut w = WavWriter::create(&path, format, 44_100).unwrap();
             w.write(&samples, 1.5).unwrap();

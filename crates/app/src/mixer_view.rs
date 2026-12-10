@@ -1,4 +1,6 @@
-use eframe::egui::{self, RichText, Ui};
+use crate::toolkit::Space;
+use crate::widgets::StyledMenu;
+use eframe::egui::{self, Ui};
 use fades_control::{Action, StemPart, Trigger};
 use fades_engine::{
     Assign, Band, ChannelState, Command, Dynamics, EngineState, FilterSetting, FxCommand,
@@ -8,14 +10,21 @@ use fades_engine::{
 
 use crate::i18n::tr;
 use crate::mixer_layout::{
-    self, COLUMN_SPACING, CUE_BUTTON, CUE_SPACE, Channel, FADER_GAP, Facts, INPUT_BUTTON,
-    LIVE_LABEL, Layout, Levels, MiniColumn, ROUTING_ROW, ROW_SPACING, RowMixer, STEM_SWITCH,
-    STRIP_GAP, STRIP_SPACING, caption, column_width, diameter, knob_row,
+    self, COLUMN_SPACING, CUE_BUTTON, CUE_SPACE, Channel, FADER_GAP, Facts, Layout, Levels,
+    MiniColumn, ROUTING_ROW, ROW_SPACING, RowMixer, STEM_SWITCH, STRIP_GAP, STRIP_SPACING, caption,
+    column_width, diameter, knob_row,
 };
 use crate::theme;
 use crate::toolkit::knob;
 use crate::toolkit::{Button, Fader, Knob, Level, palette, value};
 use crate::widgets::{self, meter};
+
+mod direct;
+mod input_menu;
+
+pub use direct::{DirectCommand, DirectTarget};
+pub use input_menu::read_peaks;
+pub(crate) use input_menu::{Picked, input_label, input_picker, pair_picker};
 
 /// The decks shown as their mixer strip only, and how to show one's menu;
 /// and the mixer's own layout panel, on its card's background.
@@ -124,7 +133,6 @@ impl Default for ChannelControls {
             fader,
             cue,
             assign,
-            auto_gain_db: _,
             balance,
             mute,
         } = ChannelState::default();
@@ -147,10 +155,6 @@ impl Default for ChannelControls {
 impl ChannelControls {
     fn eq_sent(&self, band: usize) -> f32 {
         if self.kill[band] { 0.0 } else { self.eq[band] }
-    }
-
-    fn filter_sent(&self) -> f32 {
-        if self.filter_on { self.filter } else { 0.0 }
     }
 
     /// The filter / FX knob turned to `value`, on screen or from a
@@ -238,7 +242,7 @@ fn assign_of(code: u8) -> Assign {
     }
 }
 
-const BANDS: [Band; 4] = [Band::Low, Band::Mid, Band::High, Band::MidLow];
+pub(crate) const BANDS: [Band; 4] = [Band::Low, Band::Mid, Band::High, Band::MidLow];
 
 /// A controller MAIN knob that sets the level in hardware.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -267,36 +271,61 @@ pub struct MixerView {
     master_balance: f32,
     cue_mix: f32,
     cue_volume: f32,
-    dynamics: Dynamics,
-    compressor_amount: f32,
+    pub(crate) dynamics: Dynamics,
+    pub(crate) compressor_amount: f32,
     pub fx_units: usize,
     pub four_band: bool,
     /// Where this frame drew each mini strip's columns: channel, column,
     /// left edge (tests).
     pub(crate) drawn_columns: Vec<(usize, MiniColumn, f32)>,
+    /// The strips take a wash of their deck colour (the deck tint).
+    pub tint: bool,
     /// Where this frame drew each channel's FX routing row: its top
     /// (tests).
     pub(crate) drawn_routing: [Option<f32>; 4],
-    /// Which channels play a live input, and the input pair feeding each.
+    /// Which channels play a live input.
     pub live: [bool; 4],
-    pub routing: [Option<(u16, u16)>; 4],
     /// How many inputs the audio device has.
     pub inputs: u16,
-    /// An input pair picked in a live strip, for the app to apply.
-    pub picked_input: Option<(usize, Option<(u16, u16)>)>,
+    /// Each device input's level this frame (linear peak), for the input
+    /// meters.
+    pub input_peaks: Vec<f32>,
     /// Each deck's stems, while its track has them.
     pub stems: [Option<[crate::screen::StemOverlay; 4]>; 4],
     /// Where each channel sets its stem volumes.
     stem_levels: [StemLevels; 4],
+    /// The strips show the EQ and the stem volumes together, always (the
+    /// touch hub's Mixer page, where there is room): no STEM switch there.
+    pub stem_place: mixer_layout::StemPlace,
     mixer_fx_slots: [MixerFx; 4],
-    /// The fade-out last sent to the engine (`None` before the first).
-    mixer_fx_fade: Option<f32>,
     held_select: Option<(u8, bool)>,
     held_on: [Option<bool>; 4],
     fx_dirty: [bool; 4],
+    /// The row gap of each single-column strip (`Layout::Single`), found
+    /// frame by frame so that its rows fill the strip's height.
+    single_gap: [f32; 4],
+    /// The row gaps of each three-column strip's two columns (`Layout::Three`).
+    three_gap: [[f32; 2]; 4],
+    /// Room the hub's foot cards reach down past their controls (the home
+    /// indicator's), 0 elsewhere.
+    pub foot: f32,
+    /// A phone's meter strip (in the inset opposite the island): where its
+    /// left, compressor and right meters were drawn (empty elsewhere).
+    pub master_meters: Vec<egui::Rect>,
+    /// The whole meter strip, which is also the compressor threshold's
+    /// touch area (`None` where there is none).
+    pub master_strip: Option<egui::Rect>,
+    /// The room a phone's master strip found under its COMP+LIM button last
+    /// frame, which the meters take next (the button stands over the inset).
+    pub master_slack: f32,
+    /// Where each strip's slot began and ended in the last frame (deck, left,
+    /// right): what the tabs over the mixer line up with.
+    pub slots: Vec<(usize, f32, f32)>,
+    /// How wide the cue and side buttons are, when not their usual size (the
+    /// single-column strip's: as wide as its column).
+    button_width: Option<f32>,
     color_parameter: f32,
     parameter_dirty: bool,
-    pub meter_gain: f32,
     lock: MixerLock,
 }
 
@@ -325,13 +354,19 @@ impl MixerLock {
     }
 }
 
-pub fn channel_meter_gain(headroom_db: f32, apply: bool) -> f32 {
-    const MINUS_3_DB: f32 = 0.707_95;
-    if apply {
-        MINUS_3_DB * 10f32.powf(headroom_db * 0.05)
-    } else {
-        MINUS_3_DB
-    }
+/// The channel meters read 3 dB under the channel's peak; the master
+/// headroom is not shown on them (once the Headroom preference's default).
+pub const CHANNEL_METER_GAIN: f32 = 0.707_95;
+
+/// What a channel meter shows for the channel's peak `peak`.
+/// How far the fader of a single-column strip runs below the column's foot.
+const FADER_FOOT: f32 = 8.0;
+
+/// How many gaps a single-column strip has between its groups of rows.
+const ROWS_IN_SINGLE: f32 = 4.0;
+
+pub fn channel_meter_level(peak: f32) -> f32 {
+    peak * CHANNEL_METER_GAIN
 }
 
 impl MixerView {
@@ -356,23 +391,36 @@ impl MixerView {
             fx_units: 2,
             four_band: false,
             drawn_columns: Vec::new(),
+            tint: true,
             drawn_routing: [None; 4],
             live: [false; 4],
-            routing: [None; 4],
             inputs: 0,
-            picked_input: None,
+            input_peaks: Vec::new(),
             stems: Default::default(),
             stem_levels: [StemLevels::Deck; 4],
+            stem_place: mixer_layout::StemPlace::Switch,
             mixer_fx_slots: MIXER_FX_SLOTS,
-            mixer_fx_fade: None,
             held_select: None,
             held_on: [None; 4],
             fx_dirty: [false; 4],
+            single_gap: [0.0; 4],
+            three_gap: [[0.0; 2]; 4],
+            foot: 0.0,
+            slots: Vec::new(),
+            master_meters: Vec::new(),
+            master_strip: None,
+            master_slack: 0.0,
+            button_width: None,
             color_parameter: 0.5,
             parameter_dirty: false,
-            meter_gain: channel_meter_gain(fades_engine::DEFAULT_HEADROOM_DB, false),
             lock: MixerLock::default(),
         }
+    }
+
+    /// An external mixer does the EQ, the filter and the limiter: none of
+    /// them is drawn, nor the master meter.
+    pub fn external(&self) -> bool {
+        self.lock.channel
     }
 
     pub fn set_lock(&mut self, lock: MixerLock, out: &mut Vec<Command>) {
@@ -391,25 +439,43 @@ impl MixerView {
         self.lock = lock;
     }
 
-    fn fx_commands(&self, i: usize, out: &mut Vec<Command>) {
+    /// The effect channel `i` has picked for its knob (`None`: the filter).
+    fn effect_of(&self, i: usize) -> Option<MixerFx> {
         let c = &self.channels[i];
-        let effect = (c.fx > 0).then(|| self.mixer_fx_slots[usize::from(c.fx - 1).min(3)]);
-        let filter = if effect.is_some() {
-            0.0
-        } else {
-            c.filter_sent()
-        };
-        out.push(Command::Mixer(MixerCommand::Filter(i, filter)));
-        out.push(Command::Fx(FxCommand::MixerFxSelect(i, effect)));
-        out.push(Command::Fx(FxCommand::MixerFxOn(i, c.filter_on)));
-        out.push(Command::Fx(FxCommand::MixerFxKnob(i, c.filter)));
+        (c.fx > 0).then(|| self.mixer_fx_slots[usize::from(c.fx - 1).min(3)])
     }
 
-    /// Seconds the mixer FX fade out when their button goes off; 0 cuts them.
-    pub fn set_mixer_fx_fade(&mut self, seconds: f32, out: &mut Vec<Command>) {
-        if self.mixer_fx_fade != Some(seconds) {
-            self.mixer_fx_fade = Some(seconds);
-            out.push(Command::Fx(FxCommand::MixerFxFade(seconds)));
+    fn fx_commands(&self, i: usize, out: &mut Vec<Command>) {
+        let c = &self.channels[i];
+        let commands = direct::filter_commands(i, c.filter, c.filter_on, self.effect_of(i));
+        out.extend(commands.map(DirectCommand::command));
+    }
+
+    /// What a controller's value on `action` sends now, when only the
+    /// value decides it (the direct path); `None` for any other control, a
+    /// locked one, a cut EQ band, or MAIN while it sets the level in
+    /// hardware.
+    pub fn direct_target(&self, action: Action) -> Option<DirectTarget> {
+        if self.lock.locks(action) {
+            return None;
+        }
+        let channel = |c: usize| (c < 4).then_some(c);
+        match action {
+            Action::Volume { channel: c } => channel(c).map(DirectTarget::Fader),
+            Action::Gain { channel: c } => channel(c).map(DirectTarget::Gain),
+            Action::Eq { channel: c, band } if band < 4 => channel(c)
+                .filter(|&c| !self.channels[c].kill[band])
+                .map(|c| DirectTarget::Eq(c, band)),
+            Action::Filter { channel: c } => {
+                channel(c).map(|c| DirectTarget::Filter(c, self.effect_of(c)))
+            }
+            Action::Crossfader => Some(DirectTarget::Crossfader),
+            Action::MasterVolume if !self.hardware_main.on => Some(DirectTarget::Master),
+            Action::CueVolume => Some(DirectTarget::CueVolume),
+            Action::CueMix => Some(DirectTarget::CueMix),
+            Action::Balance { channel: c } => channel(c).map(DirectTarget::Balance),
+            Action::MasterBalance => Some(DirectTarget::MasterBalance),
+            _ => None,
         }
     }
 
@@ -430,6 +496,12 @@ impl MixerView {
 
     pub fn default_knobs() -> fades_control::feedback::MixerKnobs {
         Self::new().knobs()
+    }
+
+    /// The channels whose strip is switched to STEM (knobs or faders in
+    /// place of the EQ).
+    pub fn stem_switch(&self) -> [bool; 4] {
+        self.stem_levels.map(|l| l != StemLevels::Deck)
     }
 
     pub fn knobs(&self) -> fades_control::feedback::MixerKnobs {
@@ -496,14 +568,16 @@ impl MixerView {
     pub fn channel(&self, i: usize) -> Channel {
         let c = &self.channels[i];
         let stems = self.stems[i].is_some();
-        let levels = match (stems, self.stem_levels[i]) {
+        let levels = match (
+            stems && self.stem_place == mixer_layout::StemPlace::Switch,
+            self.stem_levels[i],
+        ) {
             (true, StemLevels::Knobs) => Levels::StemKnobs,
             (true, StemLevels::Faders) => Levels::StemFaders,
             _ => Levels::Eq,
         };
         Channel {
             param: c.fx > 0 && self.mixer_fx_slots[usize::from(c.fx - 1).min(3)].is_color(),
-            live: self.live[i],
             levels,
         }
     }
@@ -513,11 +587,30 @@ impl MixerView {
         Facts {
             fx_units: self.fx_units,
             four_band: self.four_band,
+            stem_column: self.stem_place == mixer_layout::StemPlace::Beside,
+            external: self.external(),
         }
     }
 
     /// One row's mixer, laid out as the plan says (`row`): the strips
     /// centred, the crossfader under them in the last row.
+    /// The least height of the mixer's card in `row`.
+    fn card_height(&self, ctx: &egui::Context, row: &RowMixer) -> f32 {
+        if row.xf_card {
+            // A phone's card runs down into the home indicator's room.
+            let foot = if crate::phone::on(ctx) {
+                self.foot
+            } else {
+                0.0
+            };
+            row.room + FADER_FOOT + foot
+        } else if !row.crossfader {
+            row.room
+        } else {
+            row.room + mixer_layout::CROSSFADER
+        }
+    }
+
     pub fn ui(
         &mut self,
         ui: &mut Ui,
@@ -530,20 +623,35 @@ impl MixerView {
         let mut send = |c: MixerCommand| out.push(Command::Mixer(c));
         let shapes: Vec<Channel> = channels.iter().map(|&i| self.channel(i)).collect();
         let tall = row.strip_height(&shapes, self.facts());
-        let crossfader = if row.crossfader {
-            mixer_layout::CROSSFADER
-        } else {
+        // Spare width goes round each strip, so the strips fill the card.
+        let pad = if matches!(row.layout, Layout::Single | Layout::Three) {
             0.0
+        } else {
+            row.extra / (2.0 * channels.len().max(1) as f32)
         };
         // The card's background opens the mixer's layout panel.
         let background = egui::UiBuilder::new()
             .id_salt(("mixer card", channels))
             .sense(egui::Sense::click());
         let scope = ui.scope_builder(background, |ui| {
-            theme::card(&theme::get(ui.ctx())).show(ui, |ui| {
+            let card = if row.xf_card {
+                // Close to its foot, so the faders can run low.
+                theme::card(&theme::get(ui.ctx())).inner_margin(egui::Margin {
+                    bottom: 2,
+                    ..egui::Margin::same(10)
+                })
+            } else {
+                theme::card(&theme::get(ui.ctx()))
+            };
+            card.show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.set_min_height(row.room + crossfader);
+                ui.set_min_height(self.card_height(ui.ctx(), row));
                 ui.spacing_mut().item_spacing.y = ROW_SPACING;
+                // The deck tint: each strip's wash is painted over the whole
+                // card, once it is known, so the mixer reads as one block
+                // with its deck.
+                let wash = ui.painter().add(egui::Shape::Noop);
+                let mut spans: Vec<(usize, f32, f32)> = Vec::new();
                 let strips = ui
                     .horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -554,6 +662,8 @@ impl MixerView {
                             if n > 0 {
                                 ui.add_space(STRIP_GAP);
                             }
+                            let from = ui.cursor().left();
+                            ui.add_space(pad);
                             if menu.folded[i] {
                                 // A deck shown as its strip only: the strip's
                                 // background opens the deck's menu.
@@ -569,20 +679,36 @@ impl MixerView {
                             } else {
                                 self.strip(ui, i, (row, tall), state, &mut send, actions);
                             }
+                            ui.add_space(pad);
+                            spans.push((i, from, ui.min_rect().right().max(from)));
                         }
                         (left, ui.cursor().left())
                     })
                     .inner;
                 let top = ui.min_rect().top();
                 let strips = egui::Rect::from_x_y_ranges(strips.0..=strips.1, top..=top + tall);
-                if row.crossfader {
+                if row.crossfader && !row.xf_card {
                     self.crossfader_row(ui, &mut send);
                 }
-                strips
+                (strips, wash, spans)
             })
         });
         crate::widgets::panel_menu(&scope.response, |ui| (menu.layout)(ui));
+        if row.crossfader && row.xf_card {
+            // The crossfader has a panel of its own under the strips.
+            ui.add_space(mixer_layout::CROSSFADER_GAP);
+            theme::card(&theme::get(ui.ctx())).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.crossfader_row(ui, &mut send);
+                ui.add_space(self.foot);
+            });
+        }
         let card = scope.inner;
+        let (strips, wash, spans) = card.inner;
+        self.slots = slot_edges(&spans, card.response.rect);
+        if self.tint {
+            paint_washes(ui, wash, &self.slots, card.response.rect);
+        }
         for i in 0..4 {
             if std::mem::take(&mut self.fx_dirty[i]) {
                 self.fx_commands(i, out);
@@ -595,20 +721,21 @@ impl MixerView {
         }
         Drawn {
             card: card.response.rect,
-            strips: card.inner,
+            strips,
         }
     }
 
     fn crossfader_row(&mut self, ui: &mut Ui, send: &mut impl FnMut(MixerCommand)) {
         {
             let strips = ui.min_rect().width();
-            ui.add_space(2.0);
+            ui.add_space(Space::XS);
             ui.horizontal(|ui| {
                 let fader = Fader::new(&mut self.crossfader, 0.0..=1.0, 0.5, strips - 8.0)
                     .readout(|v| format!("< {:.0} · {:.0} >", (1.0 - v) * 100.0, v * 100.0))
                     .horizontal()
                     .no_ticks();
                 let xf = ui.add_enabled(!self.lock.channel, fader);
+                crate::learn_mode::tag(ui, xf.rect, Action::Crossfader);
                 if xf.changed() {
                     send(MixerCommand::Crossfader(self.crossfader));
                 }
@@ -654,25 +781,65 @@ impl MixerView {
                 .on_disabled_hover_text(tr("Set by the MAIN knob on the controller"));
                 return;
             }
-            let moved = ui
+            let knob = ui
                 .add_enabled_ui(!self.lock.master, |ui| {
                     ui.add(
                         Knob::new(&mut self.master, 0.0..=1.0, 0.8, "MAIN")
                             .arc(palette().text_dim)
                             .caption(caption),
                     )
-                    .changed()
                 })
                 .inner;
+            crate::learn_mode::tag(ui, knob.rect, Action::MasterVolume);
+            let moved = knob.changed();
             if moved {
                 out.push(Command::Mixer(MixerCommand::MasterVolume(self.master)));
             }
         });
     }
 
+    /// The main volume as a vertical fader `length` long (the touch layout's
+    /// master section, beside its vertical level meter).
+    pub fn main_fader(&mut self, ui: &mut Ui, length: f32, out: &mut Vec<Command>) {
+        if self.hardware_main.on {
+            let mut shown = self.hardware_main.level;
+            ui.add_enabled(
+                false,
+                Fader::new(&mut shown, 0.0..=1.0, 0.8, length).no_ticks(),
+            )
+            .on_disabled_hover_text(tr("Set by the MAIN knob on the controller"));
+            return;
+        }
+        let fader = ui.add_enabled(
+            !self.lock.master,
+            Fader::new(&mut self.master, 0.0..=1.0, 0.8, length).no_ticks(),
+        );
+        crate::learn_mode::tag(ui, fader.rect, Action::MasterVolume);
+        if fader.changed() {
+            out.push(Command::Mixer(MixerCommand::MasterVolume(self.master)));
+        }
+    }
+
     /// The master's dynamics button: a click for the next of off, limiter,
-    /// compressor + limiter.
-    pub fn dynamics(&mut self, ui: &mut Ui, state: &MixerState, out: &mut Vec<Command>) {
+    /// compressor + limiter. `height`: as tall as the buttons beside it.
+    pub fn dynamics(
+        &mut self,
+        ui: &mut Ui,
+        state: &MixerState,
+        height: f32,
+        out: &mut Vec<Command>,
+    ) {
+        self.dynamics_sized(ui, state, (DYNAMICS_WIDTH, height), out);
+    }
+
+    /// The dynamics button at a size of its own.
+    pub fn dynamics_sized(
+        &mut self,
+        ui: &mut Ui,
+        state: &MixerState,
+        (width, height): (f32, f32),
+        out: &mut Vec<Command>,
+    ) {
         let text = match self.dynamics {
             Dynamics::CompressorLimiter => "COMP+LIM",
             Dynamics::Limiter | Dynamics::Off => "LIMIT",
@@ -683,7 +850,7 @@ impl MixerView {
                     .lit(self.dynamics.limits())
                     .color(palette().lit)
                     .text_size(10.0)
-                    .size(egui::vec2(DYNAMICS_WIDTH, 18.0)),
+                    .size(egui::vec2(width, height)),
             )
             .on_hover_text(format!(
                 "{} {:.1} dB · {} {:.1} dB",
@@ -764,6 +931,126 @@ impl MixerView {
         }
     }
 
+    /// The master's dynamics standing up beside its level meter: the gain
+    /// reduction hangs from the top (the meter upside down: orange for the
+    /// compressor, red after it for the limiter, up to 12 dB), and a white
+    /// mark for the compressor threshold, dragged up (stronger) or down
+    /// while the compressor is on; double-click for the default.
+    pub fn dynamics_column(
+        &mut self,
+        ui: &mut Ui,
+        state: &MixerState,
+        (width, length): (f32, f32),
+        out: &mut Vec<Command>,
+    ) {
+        let (bar, mut response) =
+            ui.allocate_exact_size(egui::vec2(width, length), egui::Sense::click_and_drag());
+        let p = palette();
+        let compresses = self.dynamics.compresses();
+        if compresses {
+            crate::toolkit::drag::interact(
+                ui,
+                &mut response,
+                &mut self.compressor_amount,
+                &(0.0..=1.0),
+                fades_engine::BUS_DEFAULT_AMOUNT,
+                (bar.height(), crate::toolkit::drag::Axis::Vertical),
+            );
+            if response.changed() {
+                out.push(Command::Mixer(MixerCommand::CompressorAmount(
+                    self.compressor_amount,
+                )));
+            }
+        }
+        response.on_hover_text(tr(
+            "Gain reduction; drag the mark: compressor threshold, up is stronger (double-click: default)",
+        ));
+        paint_reduction(ui, bar, state);
+        if compresses {
+            let y = bar.top() + bar.height() * threshold_of(self.compressor_amount.clamp(0.0, 1.0));
+            ui.painter().line_segment(
+                [egui::pos2(bar.left(), y), egui::pos2(bar.right(), y)],
+                egui::Stroke::new(2.0, p.text),
+            );
+        }
+    }
+
+    /// A phone's meter strip, `rect` tall and wide as the inset it stands in:
+    /// the left level, the compressor's gain reduction and the right level
+    /// side by side, with the compressor threshold a mark across all three,
+    /// dragged (the whole strip is the touch area) while the compressor is on.
+    pub fn meter_strip(
+        &mut self,
+        ui: &mut Ui,
+        state: &MixerState,
+        rect: egui::Rect,
+        out: &mut Vec<Command>,
+    ) {
+        let mut response = ui.interact(
+            rect,
+            ui.scope_id().with("meter strip"),
+            egui::Sense::click_and_drag(),
+        );
+        let compresses = self.dynamics.compresses();
+        if compresses {
+            // The mark is a level on the meters: the stronger the compressor,
+            // the lower it stands, and it follows the finger.
+            let mut threshold = threshold_of(self.compressor_amount);
+            crate::toolkit::drag::interact(
+                ui,
+                &mut response,
+                &mut threshold,
+                &(0.0..=1.0),
+                threshold_of(fades_engine::BUS_DEFAULT_AMOUNT),
+                (rect.height(), crate::toolkit::drag::Axis::Vertical),
+            );
+            if response.changed() {
+                self.compressor_amount = threshold_of(threshold);
+                out.push(Command::Mixer(MixerCommand::CompressorAmount(
+                    self.compressor_amount,
+                )));
+            }
+        }
+        let width = STRIP_METER;
+        let room = (rect.width() - 3.0 * width) / 4.0;
+        let column = |i: usize| {
+            let left = rect.left() + room + (room + width) * i as f32;
+            egui::Rect::from_x_y_ranges(left..=left + width, rect.y_range())
+        };
+        let peaks = &state.master_peak;
+        let mut meters = Vec::with_capacity(3);
+        for (i, level) in [0, 2, 1].into_iter().enumerate() {
+            let at = column(i);
+            if level == 2 {
+                paint_reduction(ui, at, state);
+            } else {
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(at));
+                crate::widgets::meter_wide(&mut inner, &peaks[level..=level], rect.height(), width);
+            }
+            meters.push(at);
+        }
+        self.master_meters = meters;
+        self.master_strip = Some(rect);
+        if compresses {
+            let y = rect.top() + rect.height() * self.compressor_amount.clamp(0.0, 1.0);
+            ui.painter().line_segment(
+                [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                egui::Stroke::new(2.0, palette().text),
+            );
+        }
+    }
+
+    /// Channel `channel` sets its stem volumes as knobs, or as faders
+    /// (tests; on screen the STEM switch does it).
+    #[cfg(test)]
+    pub(crate) fn show_stem_levels(&mut self, channel: usize, faders: bool) {
+        self.stem_levels[channel] = if faders {
+            StemLevels::Faders
+        } else {
+            StemLevels::Knobs
+        };
+    }
+
     pub fn status(&self) -> MixerStatus {
         MixerStatus {
             gain: self.channels.map(|c| c.gain),
@@ -813,6 +1100,8 @@ impl MixerView {
         self.cue_volume = status.cue_volume.clamp(0.0, 1.0);
     }
 
+    /// The crossfader's position, for the tests.
+    #[cfg(test)]
     pub fn crossfader(&self) -> f32 {
         self.crossfader
     }
@@ -839,20 +1128,34 @@ impl MixerView {
         send: &mut impl FnMut(MixerCommand),
         actions: &mut Vec<(Action, Trigger)>,
     ) {
-        let level = [state.mixer.channel_peaks[i] * self.meter_gain];
+        let level = [channel_meter_level(state.mixer.channel_peaks[i])];
         let compact = row.layout.compact();
         let side = row.side;
         // Under the EQ the fader takes all the room it leaves; beside the
         // EQ it runs the strip's height.
         let eq = mixer_layout::eq_height(row.layout, self.channel(i), self.facts());
-        let under = (!side).then(|| row.fader_under(eq));
+        // Without an EQ the fader stands in its column.
+        let gone = mixer_layout::eq_gone(self.channel(i), self.facts());
+        let under = (!side || gone).then(|| row.fader_under(eq));
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = STRIP_SPACING;
-            if row.layout == Layout::Mini {
+            ui.spacing_mut().item_spacing.x =
+                if matches!(row.layout, Layout::Three | Layout::Single) {
+                    mixer_layout::THREE_SPACING
+                } else {
+                    STRIP_SPACING
+                };
+            if row.layout == Layout::Single {
+                self.single_column(ui, i, (row, tall), state, send, actions);
+            } else if row.layout == Layout::Three {
+                self.three_columns(ui, i, (row, tall), state, send, actions);
+            } else if row.layout == Layout::Mini {
                 // The right channel mirrors the left one; the meter sits
                 // on the fader's inner side.
                 let right = i % 2 == 1;
                 for column in mixer_layout::mini_columns(right) {
+                    if gone && column == MiniColumn::Eq {
+                        continue;
+                    }
                     self.drawn_columns.push((i, column, ui.cursor().left()));
                     match column {
                         MiniColumn::Eq => self.levels_column(ui, i, (None, true), send, actions),
@@ -864,16 +1167,20 @@ impl MixerView {
                             self.channel_fader(ui, i, row.fader, send);
                             meter(ui, &level, tall);
                         }
-                        MiniColumn::GainFx => self.column(ui, |this, ui| {
-                            this.gain_and_effects(ui, i, true, state, send, actions);
-                        }),
-                        MiniColumn::KeyCue => self.column(ui, |this, ui| {
-                            this.key_and_cue(ui, i, true, state, send, actions);
-                        }),
+                        MiniColumn::GainFx => {
+                            self.column(ui, |this, ui| {
+                                this.gain_and_effects(ui, i, true, state, send, actions);
+                            });
+                        }
+                        MiniColumn::KeyCue => {
+                            self.column(ui, |this, ui| {
+                                this.key_and_cue(ui, i, true, state, send, actions);
+                            });
+                        }
                     }
                 }
             } else if i % 2 == 1 {
-                if side {
+                if side && !gone {
                     self.channel_fader(ui, i, row.fader, send);
                 }
                 self.levels_column(ui, i, (under, compact), send, actions);
@@ -883,19 +1190,156 @@ impl MixerView {
                 self.outer_column(ui, i, compact, state, send, actions);
                 meter(ui, &level, tall);
                 self.levels_column(ui, i, (under, compact), send, actions);
-                if side {
+                if side && !gone {
                     self.channel_fader(ui, i, row.fader, send);
                 }
             }
         });
     }
 
+    /// The strip of `Layout::Single`: the fader with its meter, and one column
+    /// of everything else (it takes the strip's share of the spare width).
+    fn single_column(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        (row, tall): (&RowMixer, f32),
+        state: &EngineState,
+        send: &mut impl FnMut(MixerCommand),
+        actions: &mut Vec<(Action, Trigger)>,
+    ) {
+        let level = [channel_meter_level(state.mixer.channel_peaks[i])];
+        // The spare width goes to the room round the fader, the meter and
+        // the column: the same all the way across, borders included.
+        let room = mixer_layout::THREE_SPACING + row.grow / 4.0;
+        ui.spacing_mut().item_spacing.x = room;
+        ui.add_space(Space::NONE);
+        self.channel_fader(ui, i, tall + FADER_FOOT, send);
+        meter(ui, &level, tall);
+        // What the column does not need is spread evenly between its rows:
+        // the gap is corrected each frame by what the column came short of.
+        let gap = self.single_gap[i];
+        let gone = mixer_layout::eq_gone(self.channel(i), self.facts());
+        let external = self.external();
+        self.button_width = Some(column_width(true));
+        let used = self.column(ui, |this, ui| {
+            ui.set_width(column_width(true));
+            this.gain(ui, i, true, send);
+            ui.add_space(gap);
+            if !gone {
+                this.levels_column(ui, i, (None, true), send, actions);
+                ui.add_space(gap);
+            }
+            if !external {
+                this.effect_knob(ui, i, true);
+                ui.add_space(gap);
+            }
+            this.effect_rows(ui, (i, true, true), state, actions);
+            ui.add_space(gap);
+            this.key_and_cue(ui, i, true, state, send, actions);
+        });
+        self.button_width = None;
+        ui.add_space(Space::NONE);
+        let short = tall - used;
+        if short.abs() > 1.0 {
+            let gaps = ROWS_IN_SINGLE - f32::from(u8::from(gone)) - f32::from(u8::from(external));
+            self.single_gap[i] = (gap + short / gaps).max(0.0);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The strip of `Layout::Three`: the fader with its meter, gain over
+    /// the EQ, then the FX knob and routing over key, cue and crossfader side.
+    fn three_columns(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        (row, tall): (&RowMixer, f32),
+        state: &EngineState,
+        send: &mut impl FnMut(MixerCommand),
+        actions: &mut Vec<(Action, Trigger)>,
+    ) {
+        let level = [channel_meter_level(state.mixer.channel_peaks[i])];
+        // The spare width goes to the room between the fader, the meter and
+        // the columns and to their outer edges, the same all the way across.
+        let beside = row.stems == mixer_layout::StemPlace::Beside;
+        let spacing = if beside {
+            mixer_layout::BESIDE_SPACING
+        } else {
+            mixer_layout::THREE_SPACING
+        };
+        let gone = mixer_layout::eq_gone(self.channel(i), self.facts());
+        let external = self.external();
+        let gaps = if beside { 5.0 } else { 4.0 } - f32::from(u8::from(gone));
+        ui.spacing_mut().item_spacing.x = spacing + row.grow / gaps;
+        ui.add_space(Space::NONE);
+        self.channel_fader(ui, i, tall + FADER_FOOT, send);
+        meter(ui, &level, tall);
+        // What a column does not need is spread evenly between its groups of
+        // rows: the gap is corrected each frame by what the column came short of.
+        // Without an EQ the gain stands over the FX routing instead.
+        let [first, second] = self.three_gap[i];
+        let mut used = Vec::new();
+        if !gone {
+            let height = self.column(ui, |this, ui| {
+                ui.set_width(column_width(true));
+                this.gain(ui, i, true, send);
+                ui.add_space(first);
+                this.levels_column(ui, i, (None, true), send, actions);
+            });
+            used.push((0, height, 1.0_f32));
+        }
+        if beside {
+            self.column(ui, |this, ui| this.stems_column(ui, i, actions));
+        }
+        let height = self.column(ui, |this, ui| {
+            ui.set_width(column_width(true));
+            if gone {
+                this.gain(ui, i, true, send);
+                ui.add_space(second);
+            }
+            if !external {
+                this.effect_knob(ui, i, true);
+                ui.add_space(second);
+            }
+            this.effect_rows(ui, (i, true, true), state, actions);
+            ui.add_space(second);
+            this.key_and_cue(ui, i, true, state, send, actions);
+        });
+        let gaps = 1.0 + f32::from(u8::from(gone)) + f32::from(u8::from(!external));
+        used.push((1, height, gaps));
+        ui.add_space(Space::NONE);
+        for (slot, used, gaps) in used {
+            let short = tall - used;
+            if short.abs() > 1.0 {
+                let gap = self.three_gap[i][slot];
+                self.three_gap[i][slot] = (gap + short / gaps).max(0.0);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    /// The four stem volumes as a column of their own beside the EQ. A
+    /// channel without stems shows them greyed and still.
+    fn stems_column(&mut self, ui: &mut Ui, i: usize, actions: &mut Vec<(Action, Trigger)>) {
+        ui.set_width(column_width(true));
+        if let Some(stems) = self.stems[i].clone() {
+            stem_knobs(ui, i, true, &stems, actions);
+        } else {
+            let grey = absent_stems();
+            ui.add_enabled_ui(false, |ui| stem_knobs(ui, i, true, &grey, &mut Vec::new()));
+        }
+    }
+
     /// A column of the strip, one knob wide.
-    fn column(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Self, &mut Ui)) {
+    fn column(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Self, &mut Ui)) -> f32 {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = COLUMN_SPACING;
             add(self, ui);
-        });
+        })
+        .response
+        .rect
+        .height()
     }
 
     fn outer_column(
@@ -927,11 +1371,15 @@ impl MixerView {
     ) {
         ui.set_width(column_width(compact));
         self.gain(ui, i, compact, send);
-        self.effect_knob(ui, i, compact);
-        self.effect_rows(ui, (i, compact), state, actions);
+        if !self.external() {
+            self.effect_knob(ui, i, compact);
+        }
+        self.effect_rows(ui, (i, compact, false), state, actions);
     }
 
-    /// The key (or a live strip's input), the cue and the crossfader side.
+    /// The key, the cue and the crossfader side. A live input's strip has
+    /// no key (its input is picked in the deck's panel): its cue comes
+    /// right under the FX routing.
     fn key_and_cue(
         &mut self,
         ui: &mut Ui,
@@ -942,9 +1390,7 @@ impl MixerView {
         actions: &mut Vec<(Action, Trigger)>,
     ) {
         ui.set_width(column_width(compact));
-        if self.live[i] {
-            self.input_row(ui, i, self.routing[i]);
-        } else {
+        if !self.live[i] {
             key_row(ui, i, compact, state, actions);
         }
         self.cue_and_side(ui, i, send);
@@ -963,16 +1409,24 @@ impl MixerView {
         ui.vertical(|ui| {
             ui.set_width(column_width(compact));
             ui.spacing_mut().item_spacing.y = COLUMN_SPACING;
-            let levels = self.stem_levels[i];
+            let levels = if self.stem_place == mixer_layout::StemPlace::Beside {
+                StemLevels::Deck
+            } else {
+                self.stem_levels[i]
+            };
             let stems = self.stems[i].clone().filter(|_| levels != StemLevels::Deck);
             let bands = if self.four_band { 4 } else { 3 };
+            let gone = mixer_layout::eq_gone(self.channel(i), self.facts());
             match (&stems, levels) {
                 (Some(s), StemLevels::Faders) => stem_faders(ui, i, (compact, bands), s, actions),
                 (Some(s), _) => stem_knobs(ui, i, compact, s, actions),
+                (None, _) if gone => {}
                 (None, _) => self.eq(ui, i, compact, send),
             }
             if let Some(length) = fader {
-                ui.add_space(FADER_GAP - COLUMN_SPACING);
+                if !gone {
+                    ui.add_space(FADER_GAP - COLUMN_SPACING);
+                }
                 ui.vertical_centered(|ui| self.channel_fader(ui, i, length, send));
             }
         });
@@ -993,7 +1447,9 @@ impl MixerView {
                     .readout(|v| value::gain(fader_gain(v)))
                     .lit(palette().lit)
                     .no_ticks();
-                ui.add(f).changed()
+                let fader = ui.add(f);
+                crate::learn_mode::tag(ui, fader.rect, Action::Volume { channel: i });
+                fader.changed()
             })
             .inner;
         if moved {
@@ -1009,7 +1465,9 @@ impl MixerView {
             .arc(palette().lit)
             .readout(|v| value::decibels(gain_db(v)))
             .steps(gain_step);
-        if ui.add(knob).changed() {
+        let knob = ui.add(knob);
+        crate::learn_mode::tag(ui, knob.rect, Action::Gain { channel: i });
+        if knob.changed() {
             if lock.eq_gain {
                 c.gain = gain;
             } else {
@@ -1034,7 +1492,7 @@ impl MixerView {
         for &(band, label) in bands {
             let n = band as usize;
             let hint = format!("Kill {label}");
-            let (knob_moved, dot_clicked, _) = ui
+            let (knob_moved, dot_clicked, knob) = ui
                 .add_enabled_ui(!lock.eq_gain, |ui| {
                     knob_dot(
                         ui,
@@ -1048,6 +1506,22 @@ impl MixerView {
                     )
                 })
                 .inner;
+            crate::learn_mode::tag(
+                ui,
+                knob,
+                Action::Eq {
+                    channel: i,
+                    band: n,
+                },
+            );
+            crate::learn_mode::tag(
+                ui,
+                dot_place(knob, compact),
+                Action::EqKill {
+                    channel: i,
+                    band: n,
+                },
+            );
             if dot_clicked {
                 c.kill[n] = !c.kill[n];
             }
@@ -1064,11 +1538,12 @@ impl MixerView {
             0 => "Filter",
             n => self.mixer_fx_slots[n - 1].short(),
         });
-        let color = self.channels[i].fx > 0
-            && self.mixer_fx_slots[usize::from(self.channels[i].fx - 1).min(3)].is_color();
+        let color = (self.channels[i].fx > 0)
+            .then(|| self.mixer_fx_slots[usize::from(self.channels[i].fx - 1).min(3)])
+            .filter(|fx| fx.is_color());
         let lock = self.lock;
         let c = &mut self.channels[i];
-        let ((knob_moved, dot_clicked), picked) = ui
+        let ((knob_moved, dot_clicked), picked, knob) = ui
             .add_enabled_ui(!lock.fx, |ui| {
                 fx_knob(
                     ui,
@@ -1079,6 +1554,9 @@ impl MixerView {
                 )
             })
             .inner;
+        crate::learn_mode::tag(ui, knob, Action::Filter { channel: i });
+        let dot = dot_place(knob, compact);
+        crate::learn_mode::tag(ui, dot, Action::MixerFxOn { channel: i });
         if knob_moved {
             c.turn_filter(c.filter);
         }
@@ -1088,12 +1566,12 @@ impl MixerView {
         if let Some(fx) = picked {
             c.fx = fx;
         }
-        if color {
+        if let Some(fx) = color {
             let knob = mixer_knob(&mut self.color_parameter, 0.0..=1.0, 0.5, "PARAM", compact)
                 .arc(palette().sound);
             let moved = ui
                 .add(knob)
-                .on_hover_text(tr("Color FX parameter"))
+                .on_hover_text(crate::fx_view::hints::color_parameter_hint(fx))
                 .changed();
             self.parameter_dirty |= moved;
         }
@@ -1106,12 +1584,14 @@ impl MixerView {
     fn effect_rows(
         &mut self,
         ui: &mut Ui,
-        (i, compact): (usize, bool),
+        (i, compact, stacked): (usize, bool, bool),
         state: &EngineState,
         actions: &mut Vec<(Action, Trigger)>,
     ) {
         let width = ui.available_width();
-        if self.stems[i].is_some() {
+        if self.stem_place == mixer_layout::StemPlace::Beside {
+            ui.allocate_space(egui::vec2(width, STEM_SWITCH));
+        } else if self.stems[i].is_some() {
             let levels = self.stem_levels[i];
             let button = ui
                 .add(
@@ -1124,7 +1604,7 @@ impl MixerView {
             if button.clicked() {
                 self.stem_levels[i] = levels.next();
             }
-            button.context_menu(|ui| {
+            button.styled_menu(|ui| {
                 for choice in StemLevels::ALL {
                     if crate::widgets::choice(ui, levels == choice, tr(choice.name())).clicked() {
                         self.stem_levels[i] = choice;
@@ -1133,10 +1613,35 @@ impl MixerView {
                 }
             });
         } else {
-            ui.allocate_space(egui::vec2(width, STEM_SWITCH));
+            // Without stems the switch stays, greyed, so the strips line up
+            // and the user sees why there is nothing to switch.
+            ui.add_enabled(
+                false,
+                Button::new("STEM")
+                    .text_size(9.5)
+                    .size(egui::vec2(width, STEM_SWITCH)),
+            )
+            .on_disabled_hover_text(tr("This track has no stems"));
         }
         self.drawn_routing[i] = Some(ui.cursor().top());
         let assigned: Vec<bool> = (0..self.fx_units).map(|u| state.fx.assign[i][u]).collect();
+        if stacked {
+            ui.spacing_mut().item_spacing.y = COLUMN_SPACING;
+            for (unit, &on) in assigned.iter().enumerate() {
+                let button = ui
+                    .add(
+                        Button::new(["1", "2", "3", "4"][unit.min(3)])
+                            .lit(on)
+                            .size(egui::vec2(width, CUE_BUTTON)),
+                    )
+                    .on_hover_text(format!("{} {}", tr("Route through FX unit"), unit + 1));
+                crate::learn_mode::tag(ui, button.rect, Action::FxAssign { channel: i, unit });
+                if button.clicked() {
+                    actions.push((Action::FxAssign { channel: i, unit }, Trigger::Press));
+                }
+            }
+            return;
+        }
         let row = egui::vec2(width, ROUTING_ROW);
         let centred = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(row, centred, |ui| {
@@ -1144,9 +1649,13 @@ impl MixerView {
             // Centred under the knobs.
             let knob = knob::width(diameter(compact));
             ui.add_space(((knob - widgets::TOGGLE_GRID_WIDTH) / 2.0).max(0.0));
-            if let Some(unit) =
-                widgets::toggle_grid(ui, &assigned, palette().sound, "Route through FX unit")
-            {
+            let (clicked, grid) =
+                widgets::toggle_grid(ui, &assigned, palette().sound, "Route through FX unit");
+            for unit in 0..assigned.len() {
+                let cell = widgets::toggle_grid_cell(grid, unit);
+                crate::learn_mode::tag(ui, cell, Action::FxAssign { channel: i, unit });
+            }
+            if let Some(unit) = clicked {
                 actions.push((Action::FxAssign { channel: i, unit }, Trigger::Press));
             }
         });
@@ -1159,16 +1668,19 @@ impl MixerView {
         // CUE, and the crossfader side under it, about as wide as a knob.
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = COLUMN_SPACING;
-            let half = egui::vec2(CUE_WIDTH.min(ui.available_width()), CUE_BUTTON);
-            if ui
+            let width = self
+                .button_width
+                .unwrap_or_else(|| CUE_WIDTH.min(ui.available_width()));
+            let half = egui::vec2(width, CUE_BUTTON);
+            let cue = ui
                 .add(
                     Button::icon(crate::toolkit::button::Icon::Headphones)
                         .lit(c.cue)
                         .size(half),
                 )
-                .on_hover_text(tr("Headphone cue"))
-                .clicked()
-            {
+                .on_hover_text(tr("Headphone cue"));
+            crate::learn_mode::tag(ui, cue.rect, Action::MonitorCue { channel: i });
+            if cue.clicked() {
                 c.cue = !c.cue;
                 send(MixerCommand::Cue(i, c.cue));
             }
@@ -1181,8 +1693,9 @@ impl MixerView {
                 .on_hover_text(tr(
                     "Crossfader side: left, right or none (click: next, right-click: choose)",
                 ));
+            crate::learn_mode::tag(ui, side.rect, Action::XfaderAssign { channel: i });
             let mut picked = side.clicked().then(|| next_side(c.assign));
-            side.context_menu(|ui| {
+            side.styled_menu(|ui| {
                 for assign in [Assign::A, Assign::B, Assign::Thru] {
                     if crate::widgets::choice(ui, c.assign == assign, tr(side_name(assign)))
                         .clicked()
@@ -1200,43 +1713,6 @@ impl MixerView {
     }
 }
 
-impl MixerView {
-    /// A live strip's input: the pair feeding it; a click lists the pairs.
-    fn input_row(&mut self, ui: &mut Ui, i: usize, routing: Option<(u16, u16)>) {
-        let width = ui.available_width();
-        let name = egui::vec2(width, LIVE_LABEL);
-        let left = egui::Layout::left_to_right(egui::Align::Center);
-        ui.allocate_ui_with_layout(name, left, |ui| {
-            ui.set_min_height(LIVE_LABEL);
-            ui.label(
-                RichText::new(format!("{} {}", tr("LIVE"), fades_control::deck_letter(i)))
-                    .size(9.0)
-                    .strong()
-                    .color(palette().text),
-            );
-        });
-        let button = ui
-            .add(
-                Button::new(&input_label(routing))
-                    .lit(routing.is_some())
-                    .size(egui::vec2(width, INPUT_BUTTON)),
-            )
-            .on_hover_text(tr("The audio input this channel plays (click to change)"));
-        let mut picked = None;
-        egui::Popup::menu(&button).show(|ui| {
-            for choice in input_choices(self.inputs) {
-                if crate::widgets::choice(ui, routing == choice, input_label(choice)).clicked() {
-                    picked = Some(choice);
-                    ui.close();
-                }
-            }
-        });
-        if let Some(choice) = picked {
-            self.picked_input = Some((i, choice));
-        }
-    }
-}
-
 /// Turning the filter / FX knob switches it on, and back to the middle
 /// switches it off, on screen and from a controller alike. The middle is
 /// where the filter is off (its dead zone).
@@ -1250,25 +1726,50 @@ const DOT_CLEAR: f32 = 1.0;
 /// The master's dynamics button: as wide as its longest label.
 pub const DYNAMICS_WIDTH: f32 = 58.0;
 
-/// The share of the dynamics bar lit for a gain change in dB (negative
-/// when the sound is turned down): full at 12 dB of reduction.
-fn reduction_share(db: f32) -> f32 {
-    (-db / 12.0).clamp(0.0, 1.0)
-}
-
-/// The input pairs a live strip can play: none, then 1-2, 3-4…
-fn input_choices(inputs: u16) -> Vec<Option<(u16, u16)>> {
-    std::iter::once(None)
-        .chain((0..inputs / 2).map(|n| Some((2 * n, 2 * n + 1))))
+/// The slots the strips share across the card: neighbouring ones meet in
+/// the middle of the gap, the first and the last reach the card's edges.
+fn slot_edges(spans: &[(usize, f32, f32)], card: egui::Rect) -> Vec<(usize, f32, f32)> {
+    let body = card.shrink(theme::BORDER);
+    spans
+        .iter()
+        .enumerate()
+        .map(|(n, &(i, from, to))| {
+            let left = if n == 0 {
+                body.left()
+            } else {
+                from - STRIP_GAP / 2.0
+            };
+            let right = spans
+                .get(n + 1)
+                .map_or(body.right(), |next| next.1 - STRIP_GAP / 2.0);
+            (i, left, right.max(to.min(body.right())))
+        })
         .collect()
 }
 
-fn input_label(routing: Option<(u16, u16)>) -> String {
-    match routing {
-        None => "—".to_owned(),
-        Some((l, r)) if l == r => format!("IN {}", l + 1),
-        Some((l, r)) => format!("IN {}-{}", l + 1, r + 1),
-    }
+/// The deck tints behind the strips, one per slot, over the card's body.
+fn paint_washes(
+    ui: &Ui,
+    wash: egui::layers::ShapeIdx,
+    slots: &[(usize, f32, f32)],
+    card: egui::Rect,
+) {
+    let t = theme::get(ui.ctx());
+    let y = card.shrink(theme::BORDER).y_range();
+    let shapes = slots
+        .iter()
+        .map(|&(i, left, right)| {
+            let rect = egui::Rect::from_x_y_ranges(left..=right, y);
+            egui::Shape::rect_filled(rect, 0.0, t.deck_wash(i))
+        })
+        .collect();
+    ui.painter().set(wash, egui::Shape::Vec(shapes));
+}
+
+/// The share of the dynamics bar lit for a gain change in dB (negative
+/// when the sound is turned down): full at 12 dB of reduction.
+pub(crate) fn reduction_share(db: f32) -> f32 {
+    (-db / 12.0).clamp(0.0, 1.0)
 }
 
 /// The crossfader side after a click: A, then B, then none.
@@ -1281,7 +1782,7 @@ fn next_side(assign: Assign) -> Assign {
 }
 
 /// Width of the CUE and crossfader side buttons.
-const CUE_WIDTH: f32 = 30.0;
+const CUE_WIDTH: f32 = if cfg!(target_os = "ios") { 46.0 } else { 30.0 };
 
 fn side_label(assign: Assign) -> &'static str {
     match assign {
@@ -1309,7 +1810,7 @@ fn key_row(
     let deck = state.decks.get(i);
     let mut key = deck.map_or(0.0, |d| d.key_adjust / MAX_KEY_ADJUST);
     let keylock = deck.is_some_and(|d| d.keylock);
-    let (moved, clicked, _) = knob_dot(
+    let (moved, clicked, knob) = knob_dot(
         ui,
         (compact, Some(palette().lit)),
         (&mut key, -1.0..=1.0, 0.0, "KEY"),
@@ -1319,6 +1820,8 @@ fn key_row(
             step: Some(key_step),
         },
     );
+    crate::learn_mode::tag(ui, knob, Action::KeyAdjust { deck: i });
+    crate::learn_mode::tag(ui, dot_place(knob, compact), Action::Keylock { deck: i });
     if moved {
         let set = Trigger::Set(f32::midpoint(key, 1.0));
         actions.push((Action::KeyAdjust { deck: i }, set));
@@ -1326,6 +1829,20 @@ fn key_row(
     if clicked {
         actions.push((Action::Keylock { deck: i }, Trigger::Press));
     }
+}
+
+/// The stems of a track that has none: their names, greyed, at full volume.
+fn absent_stems() -> [crate::screen::StemOverlay; 4] {
+    let dim = palette().text_dim;
+    let names = fades_encode::generated_stems();
+    std::array::from_fn(|stem| crate::screen::StemOverlay {
+        name: crate::deck_view::stem_name(&names, stem),
+        colour: dim,
+        volume: 1.0,
+        muted: false,
+        filter: 0.5,
+        filter_on: false,
+    })
 }
 
 /// The four stem volumes in place of the EQ; the dot beside each mutes
@@ -1348,7 +1865,7 @@ fn stem_knobs(
             s.colour
         };
         let hint = format!("{} {}", tr("Mute"), s.name);
-        let (moved, muted, _) = knob_dot(
+        let (moved, muted, knob) = knob_dot(
             ui,
             (compact, Some(colour)),
             (&mut volume, 0.0..=1.0, 1.0, &name),
@@ -1359,6 +1876,8 @@ fn stem_knobs(
             },
         );
         let part = |part| Action::Stem { deck, stem, part };
+        crate::learn_mode::tag(ui, knob, part(StemPart::Volume));
+        crate::learn_mode::tag(ui, dot_place(knob, compact), part(StemPart::Mute));
         if moved {
             actions.push((part(StemPart::Volume), Trigger::Set(volume)));
         }
@@ -1395,11 +1914,13 @@ fn stem_faders(
             ui.vertical(|ui| {
                 let mut volume = s.volume;
                 let level = Level::new(&mut volume, 1.0, colour, egui::vec2(width, height));
-                if ui.add(level).on_hover_text(&s.name).changed() {
+                let fader = ui.add(level).on_hover_text(&s.name);
+                crate::learn_mode::tag(ui, fader.rect, part(StemPart::Volume));
+                if fader.changed() {
                     actions.push((part(StemPart::Volume), Trigger::Set(volume)));
                 }
                 let letter: String = s.name.chars().take(1).collect::<String>().to_uppercase();
-                if ui
+                let button = ui
                     .add(
                         Button::new(&letter)
                             .lit(!s.muted)
@@ -1407,9 +1928,9 @@ fn stem_faders(
                             .text_size(9.5)
                             .size(egui::vec2(width, mute)),
                     )
-                    .on_hover_text(format!("{} {}", tr("Mute"), s.name))
-                    .clicked()
-                {
+                    .on_hover_text(format!("{} {}", tr("Mute"), s.name));
+                crate::learn_mode::tag(ui, button.rect, part(StemPart::Mute));
+                if button.clicked() {
                     actions.push((part(StemPart::Mute), Trigger::Press));
                 }
             });
@@ -1474,7 +1995,7 @@ fn fx_knob(
     value: &mut f32,
     label: &str,
     (on, fx, names): (bool, u8, [&str; 5]),
-) -> ((bool, bool), Option<u8>) {
+) -> ((bool, bool), Option<u8>, egui::Rect) {
     let filter = fx == 0;
     let colour = palette().sound;
     let (moved, dot, knob) = knob_dot(
@@ -1492,9 +2013,11 @@ fn fx_knob(
         egui::pos2(knob.left(), knob.bottom() - name_height),
         knob.max,
     );
+    // A finger is wider than the name.
+    let touch = if cfg!(target_os = "ios") { 8.0 } else { 0.0 };
     let pick = ui
         .interact(
-            name,
+            name.expand(touch),
             ui.auto_id_with(("pick fx", label)),
             egui::Sense::click(),
         )
@@ -1537,7 +2060,7 @@ fn fx_knob(
     // it again in the frame it opens.
     let open = (pick.clicked() || pick.secondary_clicked()).then_some(egui::SetOpenCommand::Toggle);
     egui::Popup::menu(&pick).open_memory(open).show(&mut list);
-    ((moved, dot), picked)
+    ((moved, dot), picked, knob)
 }
 
 /// A mixer knob, its name under it.
@@ -1572,16 +2095,46 @@ fn knob_dot(
         knob = knob.arc(arc);
     }
     let knob = ui.add(knob);
-    // On the name's line, at the ring's left edge, as a lamp beside it (the
-    // right side stays free for the arrow after a name that opens a list).
-    let ring_left = knob.rect.center().x - diameter(compact) / 2.0;
-    let line = knob.rect.bottom() - caption(compact).size().1 / 2.0;
-    let place = egui::Rect::from_center_size(
+    if mixer_layout::KILL_ROW > 0.0 {
+        // Touch: the switch is a pill on its own line.
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(knob.rect.width(), mixer_layout::KILL_ROW),
+            egui::Sense::hover(),
+        );
+        let text = if color == palette().danger {
+            "KILL"
+        } else {
+            "ON"
+        };
+        let pill = widgets::pad(
+            &mut ui.new_child(egui::UiBuilder::new().max_rect(rect)),
+            text,
+            on.then_some(color),
+            rect.size(),
+        )
+        .on_hover_text(tr(hint));
+        return (knob.changed(), pill.clicked(), knob.rect);
+    }
+    let dot = widgets::dot_at(ui, dot_place(knob.rect, compact), on, color, hint).clicked();
+    (knob.changed(), dot, knob.rect)
+}
+
+/// Where the lamp of a mixer knob drawn at `knob` sits: on the name's
+/// line, at the ring's left edge (the right side stays free for the arrow
+/// after a name that opens a list).
+fn dot_place(knob: egui::Rect, compact: bool) -> egui::Rect {
+    if mixer_layout::KILL_ROW > 0.0 {
+        return egui::Rect::from_min_size(
+            knob.left_bottom() + egui::vec2(0.0, COLUMN_SPACING),
+            egui::vec2(knob.width(), mixer_layout::KILL_ROW),
+        );
+    }
+    let ring_left = knob.center().x - diameter(compact) / 2.0;
+    let line = knob.bottom() - caption(compact).size().1 / 2.0;
+    egui::Rect::from_center_size(
         egui::pos2(ring_left - DOT_CLEAR, line),
         egui::Vec2::splat(widgets::DOT),
-    );
-    let dot = widgets::dot_at(ui, place, on, color, hint).clicked();
-    (knob.changed(), dot, knob.rect)
+    )
 }
 
 const STEP: f32 = fades_control::RELATIVE_STEP;
@@ -1667,19 +2220,6 @@ impl MixerView {
     ) -> bool {
         let mut send = |c: MixerCommand| out.push(Command::Mixer(c));
         match action {
-            Action::Balance { channel } if channel < 4 => {
-                let knob = f32::midpoint(self.channels[channel].balance, 1.0);
-                if let Some(v) = level(knob, trigger) {
-                    self.channels[channel].balance = v * 2.0 - 1.0;
-                    send(MixerCommand::Balance(channel, v * 2.0 - 1.0));
-                }
-            }
-            Action::MasterBalance => {
-                if let Some(v) = level(f32::midpoint(self.master_balance, 1.0), trigger) {
-                    self.master_balance = v * 2.0 - 1.0;
-                    send(MixerCommand::MasterBalance(self.master_balance));
-                }
-            }
             Action::Mute { channel } if channel < 4 && trigger == Trigger::Press => {
                 self.channels[channel].mute = !self.channels[channel].mute;
                 send(MixerCommand::Mute(channel, self.channels[channel].mute));
@@ -1733,6 +2273,21 @@ impl MixerView {
         }
     }
 
+    /// Channel `channel`'s filter / FX knob back to its centre (the
+    /// effect, if one is picked, stays); a locked FX section stays too.
+    pub fn reset_filter(&mut self, channel: usize, out: &mut Vec<Command>) {
+        if self.lock.fx || channel >= self.channels.len() {
+            return;
+        }
+        self.channels[channel].turn_filter(ChannelControls::default().filter);
+        self.fx_commands(channel, out);
+    }
+
+    /// Channel `channel`'s strip shows its stem volumes as knobs.
+    pub fn stem_knobs(&self, channel: usize) -> bool {
+        self.stem_levels.get(channel) == Some(&StemLevels::Knobs)
+    }
+
     pub fn apply(&mut self, action: Action, trigger: Trigger, out: &mut Vec<Command>) -> bool {
         let action = if action == Action::HardwareMasterVolume {
             if let Some(v) = level(self.hardware_main.level, trigger) {
@@ -1763,21 +2318,13 @@ impl MixerView {
         {
             return true;
         }
+        if self.apply_direct(action, trigger, out) {
+            return true;
+        }
         let mut send = |c: MixerCommand| out.push(Command::Mixer(c));
         match action {
-            Action::Volume { channel } if channel < 4 => {
-                if let Some(v) = level(self.channels[channel].fader, trigger) {
-                    self.channels[channel].fader = v;
-                    send(MixerCommand::Fader(channel, v));
-                }
-            }
-            Action::Gain { channel } if channel < 4 => {
-                if let Some(v) = level(self.channels[channel].gain, trigger) {
-                    self.channels[channel].gain = v;
-                    send(MixerCommand::Gain(channel, gain_db(v)));
-                }
-            }
             Action::Eq { channel, band } if channel < 4 && band < 4 => {
+                // A cut band (a band not cut goes through `apply_direct`).
                 if let Some(v) = level(self.channels[channel].eq[band], trigger) {
                     self.channels[channel].eq[band] = v;
                     let sent = self.channels[channel].eq_sent(band);
@@ -1785,23 +2332,10 @@ impl MixerView {
                     send(MixerCommand::Eq(channel, band, sent));
                 }
             }
-            Action::Filter { channel } if channel < 4 => {
-                let knob = f32::midpoint(self.channels[channel].filter, 1.0);
-                if let Some(v) = level(knob, trigger) {
-                    self.channels[channel].turn_filter(v * 2.0 - 1.0);
-                    self.fx_commands(channel, out);
-                }
-            }
             Action::MonitorCue { channel } if channel < 4 => {
                 if let Some(on) = latch(self.channels[channel].cue, trigger) {
                     self.channels[channel].cue = on;
                     send(MixerCommand::Cue(channel, on));
-                }
-            }
-            Action::Crossfader => {
-                if let Some(v) = level(self.crossfader, trigger) {
-                    self.crossfader = v;
-                    send(MixerCommand::Crossfader(v));
                 }
             }
             Action::XfaderAssign { channel } if channel < 4 => {
@@ -1837,28 +2371,73 @@ impl MixerView {
                     send(MixerCommand::CrossfaderCurve(self.curve));
                 }
             }
-            Action::MasterVolume => {
-                if let Some(v) = level(self.master, trigger) {
-                    self.master = v;
-                    send(MixerCommand::MasterVolume(v));
-                }
-            }
-            Action::CueVolume => {
-                if let Some(v) = level(self.cue_volume, trigger) {
-                    self.cue_volume = v;
-                    send(MixerCommand::CueVolume(v));
-                }
-            }
-            Action::CueMix => {
-                if let Some(v) = level(self.cue_mix, trigger) {
-                    self.cue_mix = v;
-                    send(MixerCommand::CueMix(v));
-                }
-            }
             _ => return false,
         }
         true
     }
+
+    /// A control whose commands follow from its value alone: sent by the
+    /// rule the controllers' direct path shares (`DirectTarget`).
+    fn apply_direct(&mut self, action: Action, trigger: Trigger, out: &mut Vec<Command>) -> bool {
+        let Some(target) = self.direct_target(action) else {
+            return false;
+        };
+        let Some(v) = level(self.direct_value(target), trigger) else {
+            return true;
+        };
+        match target {
+            DirectTarget::Fader(c) => self.channels[c].fader = v,
+            DirectTarget::Gain(c) => self.channels[c].gain = v,
+            DirectTarget::Eq(c, band) => self.channels[c].eq[band] = v,
+            DirectTarget::Filter(c, _) => self.channels[c].turn_filter(v * 2.0 - 1.0),
+            DirectTarget::Crossfader => self.crossfader = v,
+            DirectTarget::Master => self.master = v,
+            DirectTarget::CueVolume => self.cue_volume = v,
+            DirectTarget::CueMix => self.cue_mix = v,
+            DirectTarget::Balance(c) => self.channels[c].balance = v * 2.0 - 1.0,
+            DirectTarget::MasterBalance => self.master_balance = v * 2.0 - 1.0,
+        }
+        out.extend(target.commands(v).into_iter().map(DirectCommand::command));
+        true
+    }
+
+    /// Where `target`'s control stands, 0 to 1.
+    fn direct_value(&self, target: DirectTarget) -> f32 {
+        match target {
+            DirectTarget::Fader(c) => self.channels[c].fader,
+            DirectTarget::Gain(c) => self.channels[c].gain,
+            DirectTarget::Eq(c, band) => self.channels[c].eq[band],
+            DirectTarget::Filter(c, _) => f32::midpoint(self.channels[c].filter, 1.0),
+            DirectTarget::Crossfader => self.crossfader,
+            DirectTarget::Master => self.master,
+            DirectTarget::CueVolume => self.cue_volume,
+            DirectTarget::CueMix => self.cue_mix,
+            DirectTarget::Balance(c) => f32::midpoint(self.channels[c].balance, 1.0),
+            DirectTarget::MasterBalance => f32::midpoint(self.master_balance, 1.0),
+        }
+    }
+}
+
+/// The width of one meter of a phone's meter strip.
+const STRIP_METER: f32 = 12.0;
+
+/// The gain reduction hanging from the top of `bar`'s middle (the meter
+/// upside down): orange for the compressor, red after it for the limiter,
+/// up to 12 dB.
+fn paint_reduction(ui: &Ui, bar: egui::Rect, state: &MixerState) {
+    let p = palette();
+    let compressor = reduction_share(state.compressor_db);
+    let total = reduction_share(state.compressor_db + state.limiter_db);
+    let part = |from: f32, to: f32| {
+        egui::Rect::from_min_max(
+            egui::pos2(bar.center().x - 4.0, bar.top() + bar.height() * from),
+            egui::pos2(bar.center().x + 4.0, bar.top() + bar.height() * to),
+        )
+    };
+    ui.painter()
+        .rect_filled(part(0.0, compressor), 1.0, p.sound);
+    ui.painter()
+        .rect_filled(part(compressor, total), 1.0, p.danger);
 }
 
 /// Where the compressor's threshold mark sits on the gain reduction line
@@ -1870,6 +2449,18 @@ fn threshold_of(amount: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_knob_lamp_sits_left_of_the_ring_on_the_name_line() {
+        for compact in [false, true] {
+            let knob = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(48.0, 60.0));
+            let dot = dot_place(knob, compact);
+            let ring_left = knob.center().x - diameter(compact) / 2.0;
+            assert!((dot.center().x - (ring_left - DOT_CLEAR)).abs() < 1e-3);
+            assert!(dot.center().y < knob.bottom() && dot.center().y > knob.center().y);
+            assert_eq!(dot.size(), egui::Vec2::splat(widgets::DOT));
+        }
+    }
 
     #[test]
     fn a_stronger_compressor_puts_its_threshold_mark_further_left() {
@@ -1972,15 +2563,6 @@ mod tests {
     }
 
     #[test]
-    fn live_strips_offer_none_and_each_stereo_pair() {
-        assert_eq!(input_choices(4), vec![None, Some((0, 1)), Some((2, 3))]);
-        assert_eq!(input_choices(1), vec![None]);
-        assert_eq!(input_label(Some((2, 3))), "IN 3-4");
-        assert_eq!(input_label(Some((4, 4))), "IN 5");
-        assert_eq!(input_label(None), "—");
-    }
-
-    #[test]
     fn the_side_button_cycles_a_b_none() {
         assert_eq!(next_side(Assign::Thru), Assign::A);
         assert_eq!(next_side(Assign::A), Assign::B);
@@ -2058,10 +2640,37 @@ mod tests {
     }
 
     #[test]
-    fn channel_meters_show_minus_3_db_and_the_headroom_when_asked() {
-        assert!((channel_meter_gain(-3.0, false) - 0.707_95).abs() < 1e-5);
-        assert!((channel_meter_gain(-3.0, true) - 0.501_2).abs() < 1e-3);
-        assert!((channel_meter_gain(0.0, true) - 0.707_95).abs() < 1e-5);
+    fn an_external_mixer_takes_the_eq_and_the_filter_off_the_strips() {
+        use crate::mixer_layout::{eq_gone, eq_height, gain_fx_height};
+        let mut m = MixerView::new();
+        let (shape, internal) = (m.channel(0), m.facts());
+        m.set_lock(
+            MixerLock {
+                channel: true,
+                ..MixerLock::default()
+            },
+            &mut Vec::new(),
+        );
+        let external = m.facts();
+        assert!(!eq_gone(shape, internal) && eq_gone(shape, external));
+        assert!(eq_height(Layout::Full, shape, internal) > 0.0);
+        assert!(eq_height(Layout::Full, shape, external).abs() < f32::EPSILON);
+        assert!(
+            gain_fx_height(Layout::Full, shape, external)
+                < gain_fx_height(Layout::Full, shape, internal)
+        );
+    }
+
+    #[test]
+    fn channel_meters_show_minus_3_db_without_the_headroom() {
+        assert_eq!(CHANNEL_METER_GAIN.to_bits(), 0.707_95f32.to_bits());
+        for peak in [0.0f32, 0.25, 1.0, 1.7] {
+            assert_eq!(
+                channel_meter_level(peak).to_bits(),
+                (peak * 0.707_95).to_bits(),
+                "as the meters read at the default settings"
+            );
+        }
     }
 
     #[test]
@@ -2336,6 +2945,19 @@ mod tests {
             }
             .locks(kill)
         );
+    }
+
+    #[test]
+    fn a_filter_reset_centres_the_knob_and_switches_it_off() {
+        let mut m = MixerView::new();
+        let mut out = Vec::new();
+        m.apply(Action::Filter { channel: 1 }, Trigger::Set(0.9), &mut out);
+        assert!(m.knobs().filter[1] > 0.6);
+        out.clear();
+        m.reset_filter(1, &mut out);
+        assert!((m.knobs().filter[1] - 0.5).abs() < 1e-6);
+        assert!(!out.is_empty(), "the engine hears it");
+        assert!(!m.channels[1].filter_on);
     }
 
     #[test]

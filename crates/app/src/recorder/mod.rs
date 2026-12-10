@@ -1,3 +1,4 @@
+mod format;
 pub(crate) mod wav;
 
 use std::path::{Path, PathBuf};
@@ -9,7 +10,9 @@ use std::time::Duration;
 use fades_engine::{Command, RecordFeed, record_tap};
 use fades_library::clock::LocalTime;
 
-pub use wav::Format;
+use fades_mp3::Mp3Writer;
+pub use format::Format;
+use format::Kind;
 use wav::WavWriter;
 
 const RING_SECONDS: f64 = 4.0;
@@ -23,6 +26,15 @@ pub struct Options {
     pub prefix: String,
     pub split_mb: u32,
     pub format: Format,
+}
+
+/// A WAV file cannot pass 4 GB; an MP3 has no such limit.
+fn split_bytes(options: &Options) -> u64 {
+    let wanted = u64::from(options.split_mb.max(1)) * MB;
+    match options.format.kind() {
+        Kind::Wav(_) => wanted.min(WAV_LIMIT),
+        Kind::Mp3(_) => wanted,
+    }
 }
 
 pub fn gain(knob: f32) -> f32 {
@@ -69,14 +81,51 @@ pub fn split_name(first: &str, recorded_s: u64) -> String {
     format!("{first}_{}", hms(recorded_s))
 }
 
-fn free_path(dir: &Path, name: &str) -> PathBuf {
-    let mut path = dir.join(format!("{name}.wav"));
+fn free_path(dir: &Path, name: &str, extension: &str) -> PathBuf {
+    let mut path = dir.join(format!("{name}.{extension}"));
     let mut n = 2;
     while path.exists() {
-        path = dir.join(format!("{name} {n}.wav"));
+        path = dir.join(format!("{name} {n}.{extension}"));
         n += 1;
     }
     path
+}
+
+/// The open file: WAV, or MP3 encoded here on the writer thread as the
+/// samples arrive (never in the audio callback).
+enum Writer {
+    Wav(WavWriter),
+    Mp3(Mp3Writer),
+}
+
+impl Writer {
+    fn create(path: &Path, format: Format, rate: u32) -> std::io::Result<Self> {
+        Ok(match format.kind() {
+            Kind::Wav(pcm) => Self::Wav(WavWriter::create(path, pcm, rate)?),
+            Kind::Mp3(kbps) => Self::Mp3(Mp3Writer::create(path, rate, kbps)?),
+        })
+    }
+
+    fn write(&mut self, samples: &[f32], gain: f32) -> std::io::Result<()> {
+        match self {
+            Self::Wav(w) => w.write(samples, gain),
+            Self::Mp3(w) => w.write(samples, gain),
+        }
+    }
+
+    fn data_bytes(&self) -> u64 {
+        match self {
+            Self::Wav(w) => w.data_bytes(),
+            Self::Mp3(w) => w.data_bytes(),
+        }
+    }
+
+    fn finish(self) -> std::io::Result<()> {
+        match self {
+            Self::Wav(w) => w.finish(),
+            Self::Mp3(w) => w.finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -146,8 +195,8 @@ impl Recorder {
         }
         std::fs::create_dir_all(&options.dir)?;
         let first = first_name(&options.prefix, LocalTime::now());
-        let path = free_path(&options.dir, &first);
-        let writer = WavWriter::create(&path, options.format, rate)?;
+        let path = free_path(&options.dir, &first, options.format.extension());
+        let writer = Writer::create(&path, options.format, rate)?;
         let (tap, feed) = record_tap(rate, RING_SECONDS);
         self.shared.stop.store(false, Ordering::Relaxed);
         self.shared.cut.store(false, Ordering::Relaxed);
@@ -163,7 +212,7 @@ impl Recorder {
             dir: options.dir.clone(),
             format: options.format,
             first,
-            split_bytes: (u64::from(options.split_mb.max(1)) * MB).min(WAV_LIMIT),
+            split_bytes: split_bytes(options),
             writer: Some((writer, path)),
             frames: 0,
         };
@@ -231,7 +280,7 @@ struct Job {
     format: Format,
     first: String,
     split_bytes: u64,
-    writer: Option<(WavWriter, PathBuf)>,
+    writer: Option<(Writer, PathBuf)>,
     frames: u64,
 }
 
@@ -285,11 +334,8 @@ impl Job {
     fn next_file(&mut self) -> std::io::Result<()> {
         self.close();
         let name = split_name(&self.first, self.frames / u64::from(self.rate));
-        let path = free_path(&self.dir, &name);
-        self.writer = Some((
-            WavWriter::create(&path, self.format, self.rate)?,
-            path.clone(),
-        ));
+        let path = free_path(&self.dir, &name, self.format.extension());
+        self.writer = Some((Writer::create(&path, self.format, self.rate)?, path.clone()));
         self.shared.status().file = Some(path);
         Ok(())
     }
@@ -377,11 +423,46 @@ mod tests {
     }
 
     #[test]
+    fn an_mp3_recording_is_encoded_while_recording() {
+        let dir = std::env::temp_dir().join(format!("fades-rec-mp3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::default();
+        let options = Options {
+            dir: dir.clone(),
+            prefix: "t".into(),
+            split_mb: 650,
+            format: Format::Mp3At256,
+        };
+        let Command::RecordTap(Some(mut tap)) = rec.start(44_100, &options).unwrap() else {
+            panic!("no tap");
+        };
+        let samples: Vec<f32> = (0..88_200 * 2)
+            .map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5)
+            .collect();
+        for piece in samples.chunks(8820) {
+            assert!(tap.push(piece));
+            std::thread::sleep(POLL * 2);
+        }
+        assert!(matches!(rec.stop(), Command::RecordTap(None)));
+        let files = rec.take_finished();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0].extension().and_then(|e| e.to_str()), Some("mp3"));
+        let track = fades_decode::decode_file(&files[0]).unwrap();
+        assert_eq!(track.sample_rate(), 44_100);
+        assert!(
+            (track.frames() as f64 / 44_100.0 - 2.0).abs() < 0.05,
+            "{}",
+            track.frames()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn existing_files_are_kept() {
         let dir = std::env::temp_dir().join(format!("fades-rec-free-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.wav"), b"x").unwrap();
-        assert_eq!(free_path(&dir, "a"), dir.join("a 2.wav"));
+        assert_eq!(free_path(&dir, "a", "wav"), dir.join("a 2.wav"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

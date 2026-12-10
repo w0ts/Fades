@@ -152,6 +152,7 @@ fn current(s: &Settings) -> DeviceAudio {
     DeviceAudio {
         buffer_frames: s.buffer_frames,
         monitor: s.monitor,
+        main: s.main_output,
         routing: Some(DeviceRouting {
             sample_rate: s.sample_rate,
             external: x.on,
@@ -166,6 +167,7 @@ fn current(s: &Settings) -> DeviceAudio {
 fn restore(s: &mut Settings, kept: DeviceAudio) {
     s.buffer_frames = kept.buffer_frames;
     s.monitor = kept.monitor;
+    s.main_output = kept.main;
     if let Some(r) = kept.routing {
         s.sample_rate = r.sample_rate;
         let x = &mut s.external_mixer;
@@ -183,6 +185,7 @@ pub fn apply_card(s: &mut Settings, card: &MixerCard) {
     s.monitor = card
         .monitor
         .map_or(Monitor::None, |(l, r)| Monitor::Channels(l, r));
+    s.main_output = crate::prefs::MainOutput::Auto;
     let x = &mut s.external_mixer;
     x.on = true;
     x.decks = card.decks;
@@ -214,6 +217,7 @@ fn apply_generic(s: &mut Settings) {
     s.buffer_frames = Some(512);
     s.sample_rate = Some(44_100);
     s.monitor = Monitor::Auto;
+    s.main_output = crate::prefs::MainOutput::Auto;
     let x = &mut s.external_mixer;
     x.on = false;
     x.decks = [p(0), None, None, None];

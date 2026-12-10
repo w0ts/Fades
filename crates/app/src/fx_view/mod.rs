@@ -1,6 +1,8 @@
+pub(crate) mod hints;
 mod pattern;
 mod placement;
 
+use crate::widgets::StyledMenu;
 use std::collections::HashMap;
 
 use eframe::egui::{self, RichText, Ui};
@@ -13,7 +15,6 @@ use fades_control::{Action, Trigger};
 use crate::i18n::tr;
 use crate::kits::KitLibrary;
 use crate::search_combo::{Entry, search_select};
-use crate::select::select;
 use crate::theme;
 use crate::widgets::{self, knob};
 pub use pattern::resolution_label;
@@ -70,41 +71,12 @@ pub fn modes(drum_machine: bool) -> &'static [FxMode] {
     if drum_machine { &ALL } else { &ALL[..2] }
 }
 
-pub fn mode_select(
-    ui: &mut Ui,
-    id: impl egui::AsIdSalt,
-    mode: &mut FxMode,
-    (width, text_size): (f32, f32),
-    drum_machine: bool,
-) -> bool {
-    let before = *mode;
-    select(id, mode_name(*mode))
-        .width(width)
-        .text_size(text_size)
-        .options(
-            ui,
-            mode,
-            modes(drum_machine).iter().map(|&m| (m, mode_name(m))),
-        );
-    *mode != before
-}
-
 /// The effect list of a slot: "none" first (left out while searching), then
-/// the chosen effects, without modifiers outside a group.
-fn effect_entries(
-    selection: &[EffectKind],
-    current: EffectKind,
-    group: bool,
-) -> Vec<Entry<EffectKind>> {
+/// the chosen effects.
+fn effect_entries(selection: &[EffectKind], current: EffectKind) -> Vec<Entry<EffectKind>> {
     let entry = |k: EffectKind| Entry::item(k, k.info().name, k == current);
     std::iter::once(entry(EffectKind::None).hidden_while_searching())
-        .chain(
-            selection
-                .iter()
-                .copied()
-                .filter(|k| group || !k.is_modifier())
-                .map(entry),
-        )
+        .chain(selection.iter().copied().map(entry))
         .collect()
 }
 
@@ -181,12 +153,8 @@ impl FxView {
     pub fn new(sample_rate: u32, kits: KitLibrary) -> Self {
         let mut units = [UnitControls::default(); FX_UNITS];
         for (u, kinds) in [
-            [EffectKind::Delay, EffectKind::Reverb, EffectKind::Filter],
-            [
-                EffectKind::Flanger,
-                EffectKind::Gater,
-                EffectKind::BeatChopper,
-            ],
+            [EffectKind::Delay, EffectKind::Reverb, EffectKind::Phaser],
+            [EffectKind::Flanger, EffectKind::Gater, EffectKind::LoFi],
         ]
         .into_iter()
         .enumerate()
@@ -305,7 +273,7 @@ impl FxView {
                 .sense(egui::Sense::click()),
             )
             .on_hover_text(tr("Right-click: save or load the snapshot"));
-        name.context_menu(|ui| {
+        name.styled_menu(|ui| {
             if ui.button(tr("Save Snapshot")).clicked() {
                 self.store_snapshot(u);
                 ui.close();
@@ -316,7 +284,9 @@ impl FxView {
             }
         });
         let c = &mut self.units[u];
-        if widgets::toggle(ui, "ON", c.on, t.accent).clicked() {
+        let on = widgets::toggle(ui, "ON", c.on, t.accent);
+        crate::learn_mode::tag(ui, on.rect, Action::FxOn { unit: u });
+        if on.clicked() {
             c.on = !c.on;
             out.push(Command::Fx(FxCommand::SetOn(u, c.on)));
         }
@@ -682,7 +652,9 @@ impl FxView {
             });
             let label = self.dry_wet_label(u);
             let c = &mut self.units[u];
-            if widgets::knob_compact(ui, &mut c.dry_wet, 0.0..=1.0, 1.0, label).changed() {
+            let dry_wet = widgets::knob_compact(ui, &mut c.dry_wet, 0.0..=1.0, 1.0, label);
+            crate::learn_mode::tag(ui, dry_wet.rect, Action::FxDryWet { unit: u });
+            if dry_wet.changed() {
                 out.push(Command::Fx(FxCommand::SetDryWet(u, c.dry_wet)));
             }
             // Single shows the effect selector plus up to three parameters.
@@ -729,6 +701,15 @@ impl FxView {
                         egui::Slider::new(&mut c.amounts[slot], 0.0..=1.0)
                             .show_value(false)
                             .trailing_fill(true),
+                    )
+                    .on_hover_text(hints::amount_hint());
+                    crate::learn_mode::tag(
+                        ui,
+                        slider.rect,
+                        Action::FxKnob {
+                            unit: u,
+                            knob: slot,
+                        },
                     );
                     if slider.changed() {
                         out.push(Command::Fx(FxCommand::SetAmount(u, slot, c.amounts[slot])));
@@ -738,7 +719,13 @@ impl FxView {
                         out.push(Command::Fx(FxCommand::SetAmount(u, slot, c.amounts[slot])));
                     }
                     let t = theme::get(ui.ctx());
-                    if widgets::dot(ui, c.slot_on[slot], t.accent, "Effect on / off").clicked() {
+                    let dot = widgets::dot(ui, c.slot_on[slot], t.accent, "Effect on / off");
+                    let button = Action::FxButton {
+                        unit: u,
+                        button: slot,
+                    };
+                    crate::learn_mode::tag(ui, dot.rect, button);
+                    if dot.clicked() {
                         c.slot_on[slot] = !c.slot_on[slot];
                         out.push(Command::Fx(FxCommand::SetSlotOn(u, slot, c.slot_on[slot])));
                     }
@@ -762,7 +749,8 @@ impl FxView {
             }
         });
         let c = &mut self.units[u];
-        let info = c.kinds[0].info();
+        let kind = c.kinds[0];
+        let info = kind.info();
         let mut pressed = None;
         for i in 0..3 {
             if info.params[i].is_empty() && info.buttons[i].is_empty() {
@@ -773,24 +761,33 @@ impl FxView {
                 ui.spacing_mut().slider_width = (slot_width - 22.0).max(20.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    if !info.params[i].is_empty()
-                        && widgets::rail_slider(
+                    if !info.params[i].is_empty() {
+                        let slider = widgets::rail_slider(
                             ui,
                             egui::Slider::new(&mut c.params[i], 0.0..=1.0).show_value(false),
                         )
-                        .on_hover_text(param_hint(info.params[i]))
-                        .changed()
-                    {
-                        out.push(Command::Fx(FxCommand::SetParam(u, i, c.params[i])));
+                        .on_hover_text(hints::param_hint(kind, info.params[i]));
+                        crate::learn_mode::tag(
+                            ui,
+                            slider.rect,
+                            Action::FxKnob { unit: u, knob: i },
+                        );
+                        if slider.changed() {
+                            out.push(Command::Fx(FxCommand::SetParam(u, i, c.params[i])));
+                        }
                     }
                     if !info.buttons[i].is_empty() {
                         let t = theme::get(ui.ctx());
-                        if widgets::dot(ui, c.buttons[i], t.accent, info.buttons[i]).clicked() {
+                        let hint = hints::button_hint(kind, info.buttons[i]);
+                        let dot = widgets::dot(ui, c.buttons[i], t.accent, hint);
+                        let action = Action::FxButton { unit: u, button: i };
+                        crate::learn_mode::tag(ui, dot.rect, action);
+                        if dot.clicked() {
                             pressed = Some(i);
                         }
                     }
                 });
-                widgets::caption(ui, info.params[i]);
+                crate::toolkit::text::caption(ui, info.params[i]);
             });
         }
         if let Some(i) = pressed {
@@ -806,7 +803,9 @@ impl FxView {
             });
             let label = self.dry_wet_label(u);
             let c = &mut self.units[u];
-            if knob(ui, &mut c.dry_wet, 0.0..=1.0, 1.0, label).changed() {
+            let dry_wet = knob(ui, &mut c.dry_wet, 0.0..=1.0, 1.0, label);
+            crate::learn_mode::tag(ui, dry_wet.rect, Action::FxDryWet { unit: u });
+            if dry_wet.changed() {
                 out.push(Command::Fx(FxCommand::SetDryWet(u, c.dry_wet)));
             }
             widgets::divider(ui, 60.0);
@@ -836,7 +835,7 @@ impl FxView {
         current: EffectKind,
         width: f32,
     ) -> Option<EffectKind> {
-        let entries = effect_entries(&self.selection, current, id.1 != SINGLE_SELECTOR);
+        let entries = effect_entries(&self.selection, current);
         let (response, picked) =
             search_select(("fx", id.0, id.1), current.short_name(), width, &entries)
                 .compact()
@@ -867,19 +866,33 @@ impl FxView {
             let kind = c.kinds[slot];
             ui.add_enabled_ui(kind != EffectKind::None, |ui| {
                 ui.horizontal(|ui| {
-                    if knob(
+                    let amount = knob(
                         ui,
                         &mut c.amounts[slot],
                         0.0..=1.0,
                         kind.info().neutral_amount,
                         "AMOUNT",
                     )
-                    .changed()
-                    {
+                    .on_hover_text(hints::amount_hint());
+                    crate::learn_mode::tag(
+                        ui,
+                        amount.rect,
+                        Action::FxKnob {
+                            unit: u,
+                            knob: slot,
+                        },
+                    );
+                    if amount.changed() {
                         out.push(Command::Fx(FxCommand::SetAmount(u, slot, c.amounts[slot])));
                     }
                     let t = theme::get(ui.ctx());
-                    if widgets::toggle(ui, "ON", c.slot_on[slot], t.accent).clicked() {
+                    let on = widgets::toggle(ui, "ON", c.slot_on[slot], t.accent);
+                    let button = Action::FxButton {
+                        unit: u,
+                        button: slot,
+                    };
+                    crate::learn_mode::tag(ui, on.rect, button);
+                    if on.clicked() {
                         c.slot_on[slot] = !c.slot_on[slot];
                         out.push(Command::Fx(FxCommand::SetSlotOn(u, slot, c.slot_on[slot])));
                     }
@@ -899,7 +912,8 @@ impl FxView {
                 self.change_effect(u, None, kind, out);
             }
             let c = &mut self.units[u];
-            let info = c.kinds[0].info();
+            let kind = c.kinds[0];
+            let info = kind.info();
             let mut pressed = None;
             ui.horizontal(|ui| {
                 for i in 0..3 {
@@ -907,28 +921,33 @@ impl FxView {
                         continue;
                     }
                     ui.vertical(|ui| {
-                        if !info.params[i].is_empty()
-                            && knob(
+                        if !info.params[i].is_empty() {
+                            let param = knob(
                                 ui,
                                 &mut c.params[i],
                                 0.0..=1.0,
                                 info.defaults[i],
                                 info.params[i],
                             )
-                            .changed()
-                        {
-                            out.push(Command::Fx(FxCommand::SetParam(u, i, c.params[i])));
-                        }
-                        if !info.buttons[i].is_empty()
-                            && widgets::toggle(
+                            .on_hover_text(hints::param_hint(kind, info.params[i]));
+                            crate::learn_mode::tag(
                                 ui,
-                                info.buttons[i],
-                                c.buttons[i],
-                                theme::get(ui.ctx()).accent,
-                            )
-                            .clicked()
-                        {
-                            pressed = Some(i);
+                                param.rect,
+                                Action::FxKnob { unit: u, knob: i },
+                            );
+                            if param.changed() {
+                                out.push(Command::Fx(FxCommand::SetParam(u, i, c.params[i])));
+                            }
+                        }
+                        if !info.buttons[i].is_empty() {
+                            let accent = theme::get(ui.ctx()).accent;
+                            let button = widgets::toggle(ui, info.buttons[i], c.buttons[i], accent)
+                                .on_hover_text(hints::button_hint(kind, info.buttons[i]));
+                            let action = Action::FxButton { unit: u, button: i };
+                            crate::learn_mode::tag(ui, button.rect, action);
+                            if button.clicked() {
+                                pressed = Some(i);
+                            }
                         }
                     });
                 }
@@ -1111,17 +1130,6 @@ fn mode_after(current: FxMode, trigger: Trigger, drum_machine: bool) -> Option<F
     (steps != 0).then(|| modes[(at + steps).rem_euclid(count) as usize])
 }
 
-/// Tooltip for an effect parameter: what its short label does, or the label
-/// itself when it needs no explanation.
-fn param_hint(label: &str) -> &str {
-    match label {
-        "HP" => tr("High-pass: removes the low end; higher lets less bass through"),
-        "LP" => tr("Low-pass: removes the high end; lower lets fewer highs through"),
-        "SIZE" => tr("Size: how large the space sounds; higher gives a longer tail"),
-        _ => label,
-    }
-}
-
 fn switched(current: bool, trigger: Trigger) -> Option<bool> {
     match trigger {
         Trigger::Press => Some(!current),
@@ -1159,14 +1167,6 @@ mod tests {
     fn a_full_unit_is_as_wide_as_its_parts() {
         // Header 72, knob 40, divider 9, three slots of 130, five gaps.
         assert!((unit_width(6.0) - 541.0).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn param_hint_explains_filters_and_size_and_keeps_other_labels() {
-        assert!(param_hint("HP").starts_with("High-pass"));
-        assert!(param_hint("LP").starts_with("Low-pass"));
-        assert!(param_hint("SIZE").starts_with("Size"));
-        assert_eq!(param_hint("RATE"), "RATE");
     }
 
     #[test]
@@ -1395,13 +1395,13 @@ mod tests {
         let mut v = FxView::new(48_000, KitLibrary::none());
         let mut out = Vec::new();
         v.set_mode(1, FxMode::Single, &mut out);
-        v.change_effect(1, None, EffectKind::Delay, &mut out);
+        v.change_effect(1, None, EffectKind::Flanger, &mut out);
         v.units[1].params = [0.1, 0.2, 0.3];
         v.units[1].buttons = [false, true, false];
         v.units[1].dry_wet = 0.4;
         v.store_snapshot(1);
         v.set_mode(2, FxMode::Single, &mut out);
-        v.change_effect(2, None, EffectKind::Delay, &mut out);
+        v.change_effect(2, None, EffectKind::Flanger, &mut out);
         v.load_snapshot(2, &mut out);
         assert_eq!(v.units[2].params, [0.1, 0.2, 0.3]);
         assert_eq!(v.units[2].buttons, [false, true, false]);
@@ -1429,7 +1429,7 @@ mod tests {
         v.units[1].params = [0.9; 3];
         v.load_snapshot(1, &mut out);
         assert_eq!(v.units[1].params, EffectKind::Reverb.info().defaults);
-        v.change_effect(1, None, EffectKind::Echo, &mut out);
+        v.change_effect(1, None, EffectKind::ReverseDelay, &mut out);
         v.apply(
             Action::FxButton { unit: 1, button: 0 },
             Trigger::Press,
@@ -1453,8 +1453,8 @@ mod tests {
         assert_eq!(v.dry_wet_label(1), "VOL");
     }
 
-    fn found(selection: &[EffectKind], query: &str, group: bool) -> Vec<EffectKind> {
-        let entries = effect_entries(selection, EffectKind::None, group);
+    fn found(selection: &[EffectKind], query: &str) -> Vec<EffectKind> {
+        let entries = effect_entries(selection, EffectKind::None);
         crate::search_combo::visible(&entries, query)
             .into_iter()
             .filter_map(|i| match &entries[i] {
@@ -1467,29 +1467,19 @@ mod tests {
     #[test]
     fn effect_search_ignores_case_and_keeps_the_order() {
         let selection = [EffectKind::Reverb, EffectKind::Delay, EffectKind::Gater];
-        assert_eq!(found(&selection, "", true).len(), 4, "none plus all");
+        assert_eq!(found(&selection, "").len(), 4, "none plus all");
         assert_eq!(
-            found(&selection, " E", true),
+            found(&selection, " E"),
             [EffectKind::Reverb, EffectKind::Delay, EffectKind::Gater]
         );
-        assert_eq!(found(&selection, "del", true), [EffectKind::Delay]);
-        assert_eq!(found(&selection, "zzz", true), []);
-        assert_eq!(found(&selection, "no", true), [], "none only while idle");
-        let selection = [
-            EffectKind::Delay,
-            EffectKind::ModFilter,
-            EffectKind::ModDecay,
-        ];
-        assert_eq!(found(&selection, "modifier", true).len(), 2);
-        assert_eq!(
-            found(&selection, "", false),
-            [EffectKind::None, EffectKind::Delay]
-        );
+        assert_eq!(found(&selection, "del"), [EffectKind::Delay]);
+        assert_eq!(found(&selection, "zzz"), []);
+        assert_eq!(found(&selection, "no"), [], "none only while idle");
     }
 
     #[test]
     fn the_current_effect_is_marked() {
-        let entries = effect_entries(&[EffectKind::Delay], EffectKind::Delay, true);
+        let entries = effect_entries(&[EffectKind::Delay], EffectKind::Delay);
         let marked: Vec<_> = entries
             .iter()
             .filter_map(|e| match e {
@@ -1505,7 +1495,7 @@ mod tests {
     #[test]
     fn beat_buttons_move_the_effects_time_knob() {
         let mut v = FxView::new(48_000, KitLibrary::none());
-        v.selection = vec![EffectKind::Reverb, EffectKind::Echo];
+        v.selection = vec![EffectKind::Flanger, EffectKind::ReverseDelay];
         let mut out = Vec::new();
         let time = Action::FxTime { unit: 0 };
         v.set_mode(0, FxMode::Group, &mut out);
@@ -1516,19 +1506,19 @@ mod tests {
             Trigger::Delta(1.0),
             &mut out,
         );
-        assert_eq!(v.units[0].kinds[0], EffectKind::Reverb);
-        let size = v.units[0].params[2];
+        assert_eq!(v.units[0].kinds[0], EffectKind::Flanger);
+        let rate = v.units[0].params[2];
         v.apply(time, Trigger::Delta(8.0), &mut out);
         assert!(
-            (v.units[0].params[2] - (size + 0.125).min(1.0)).abs() < 1e-6,
-            "SIZE"
+            (v.units[0].params[2] - (rate + 0.125).min(1.0)).abs() < 1e-6,
+            "RATE"
         );
         v.apply(
             Action::FxSelect { unit: 0, slot: 0 },
             Trigger::Delta(1.0),
             &mut out,
         );
-        assert_eq!(v.units[0].kinds[0], EffectKind::Echo);
+        assert_eq!(v.units[0].kinds[0], EffectKind::ReverseDelay);
         let beat = v.units[0].params[0];
         v.apply(time, Trigger::Delta(-8.0), &mut out);
         assert!(

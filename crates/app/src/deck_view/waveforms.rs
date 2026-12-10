@@ -1,3 +1,4 @@
+use crate::widgets::StyledMenu;
 use eframe::egui::{self, Button, Rect, Sense, Ui, vec2};
 use fades_engine::{Command, DeckCommand, DeckState};
 
@@ -6,7 +7,7 @@ use crate::waveform;
 use crate::{cue_look, theme};
 
 use super::header::{key_label, resulting_key};
-use super::{Area, DeckView, OVERVIEW, PLAYHEAD_AT, ZOOM_STEP, ZoomKind};
+use super::{Area, DeckEvent, DeckView, OVERVIEW, PLAYHEAD_AT, Perform, ZOOM_STEP, ZoomKind};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct OverviewKey {
@@ -136,10 +137,13 @@ impl DeckView {
         true
     }
 
-    /// The seconds a zoomed waveform of that kind shows, around the
-    /// playhead.
+    /// The seconds of track a zoomed waveform of that kind shows, around
+    /// the playhead. The deck's own tempo does not zoom it (the wave moves
+    /// faster or slower); only the master's speed is the reference: a deck
+    /// shows what plays in the time the master's window shows, so decks at
+    /// the same speed line up across the whole width.
     pub(super) fn zoom_window(&self, state: &DeckState, kind: ZoomKind) -> (f64, f64) {
-        let span = 2.0 * self.zoom_of(kind) * state.tempo.max(0.05);
+        let span = 2.0 * self.zoom_of(kind) * self.wave_scale.get();
         (
             state.position_s - span * PLAYHEAD_AT,
             state.position_s + span * (1.0 - PLAYHEAD_AT),
@@ -161,7 +165,7 @@ impl DeckView {
             ZoomKind::Strip
         };
         let width = ui.available_width();
-        let (rect, response) = ui.allocate_exact_size(vec2(width, height), zoom_sense(kind));
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), zoom_sense());
         let state = &self.scrolled(state);
         let window = self.zoom_window(state, kind);
         self.zoom_wave(ui, (rect, &response), (window, kind), state, out);
@@ -227,6 +231,7 @@ impl DeckView {
             if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
                 waveform::loop_region(&painter, rect, window, (start, end), state.loop_active);
             }
+            self.mix_marks(&painter, rect, window);
             if let Some(start) = waveform::pending_loop_in(state.loop_start_s, state.loop_end_s) {
                 waveform::loop_in(&painter, rect, window, start);
             }
@@ -274,9 +279,7 @@ impl DeckView {
         if let Some(seconds) = seek {
             out.push(self.deck(DeckCommand::Seek { seconds }));
         }
-        if parallel {
-            self.drag_track(response, rect, window, state, out);
-        }
+        self.drag_track(response, rect, window, state, out);
     }
 
     /// The beat grid of `window` in `rect`, each bar's first beat stronger.
@@ -300,34 +303,69 @@ impl DeckView {
         }
     }
 
-    /// Grabbing the waveform holds the track and moves it with the pointer.
-    fn drag_track(
-        &self,
+    /// Grabbing a big waveform holds the track and moves it with the
+    /// pointer (`scrub`); let go, the deck goes on as it was.
+    pub(super) fn drag_track(
+        &mut self,
         response: &egui::Response,
         rect: Rect,
         window: (f64, f64),
         state: &DeckState,
         out: &mut Vec<Command>,
     ) {
-        let loaded = state.loaded;
-        if loaded && response.drag_started() {
-            crate::deck_watch::gesture(self.index, "strip", "starts", state.position_s);
-            out.push(self.deck(DeckCommand::ScratchStart));
-        }
-        if loaded && response.dragged() {
-            let dx = response.drag_delta().x;
-            if dx != 0.0 {
-                let seconds = waveform::drag_seconds(rect, window, dx);
-                out.push(self.deck(DeckCommand::ScratchMove(seconds)));
-            }
+        use egui::PointerButton::Primary;
+        let dragged = response.dragged_by(Primary);
+        let dx = if dragged {
+            response.drag_delta().x
+        } else {
+            0.0
+        };
+        let drag = super::scrub::Drag {
+            started: response.drag_started_by(Primary),
+            seconds: if dx == 0.0 {
+                0.0
+            } else {
+                waveform::drag_seconds(rect, window, dx)
+            },
+            stopped: response.drag_stopped_by(Primary),
+            down: response.ctx.input(|i| i.pointer.primary_down()),
+        };
+        self.scrub(drag, state, out);
+        if state.loaded && dragged {
             response.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if loaded && response.hovered() {
+        } else if state.loaded && response.hovered() {
             response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
-        if response.drag_stopped() {
-            crate::deck_watch::gesture(self.index, "strip", "ends", state.position_s);
-            out.push(self.deck(DeckCommand::ScratchEnd));
+    }
+
+    /// A frame of a scrub: its commands, and the log's gesture lines.
+    fn scrub(&mut self, drag: super::scrub::Drag, state: &DeckState, out: &mut Vec<Command>) {
+        let was = self.scrubbing;
+        let (held, commands) = super::scrub::step(was, state.loaded, drag);
+        self.scrubbing = held;
+        if held != was {
+            let what = if held { "starts" } else { "ends" };
+            crate::deck_watch::gesture(self.index, "big waveform", what, state.position_s);
         }
+        out.extend(commands.into_iter().map(|c| self.deck(c)));
+    }
+
+    /// Ends a scrub whose waveform was not drawn while the pointer's button
+    /// went up (it then never hears the drag end): the deck is let go.
+    pub(super) fn end_lost_scrub(
+        &mut self,
+        ctx: &egui::Context,
+        state: &DeckState,
+        out: &mut Vec<Command>,
+    ) {
+        if !self.scrubbing {
+            return;
+        }
+        let drag = super::scrub::Drag {
+            down: ctx.input(|i| i.pointer.primary_down()),
+            ..super::scrub::Drag::default()
+        };
+        self.scrub(drag, state, out);
     }
 
     #[allow(clippy::too_many_lines)]
@@ -357,10 +395,13 @@ impl DeckView {
         // leaves under the header.
         let tall = if micro {
             ui.available_height().max(OVERVIEW)
+        } else if self.phone_main && self.perform != Perform::Off {
+            self.perform_overview()
         } else {
             OVERVIEW
         };
         let mut drawn = (None, None);
+        let mut dvs_events: Vec<DeckEvent> = Vec::new();
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().button_padding.x = 3.0;
@@ -376,15 +417,46 @@ impl DeckView {
                     .size(vec2(44.0, tall));
                 let play = ui.add(play);
                 drawn.0 = Some(play.rect);
+                let deck = self.index;
+                crate::learn_mode::tag(ui, play.rect, fades_control::Action::PlayPause { deck });
                 if play.clicked() {
                     out.push(self.deck(DeckCommand::TogglePlay));
                 }
-            } else if ui
-                .add_sized(vec2(26.0, OVERVIEW), Button::new("⏮"))
-                .on_hover_text(crate::i18n::tr("Back to the start"))
-                .clicked()
-            {
-                out.push(self.deck(DeckCommand::Seek { seconds: 0.0 }));
+            } else {
+                if self.phone_main && self.perform != Perform::Off {
+                    // A phone's main screen has no transport row: PLAY
+                    // leads the strip, as tall as the strip.
+                    if self.dvs.is_some() {
+                        // A DVS deck is played by its record: DVS and the
+                        // mode (ABS/REL/INT) stand in PLAY's place, one over
+                        // the other.
+                        let half = vec2(PHONE_PLAY_WIDTH, (tall - 4.0) / 2.0);
+                        let mode = self
+                            .dvs
+                            .as_deref()
+                            .map_or_else(Default::default, |d| d.deck.mode);
+                        let both = ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            dvs_events.extend(self.dvs_button_event(ui, half));
+                            dvs_events.extend(self.timecode_mode_event(
+                                ui,
+                                (self.timecode, mode),
+                                Some((half, 13.0)),
+                            ));
+                        });
+                        drawn.0 = Some(both.response.rect);
+                    } else {
+                        let play = self.play_button(ui, state, vec2(PHONE_PLAY_WIDTH, tall), out);
+                        drawn.0 = Some(play.rect);
+                    }
+                }
+                if ui
+                    .add_sized(vec2(26.0, tall), Button::new("⏮"))
+                    .on_hover_text(crate::i18n::tr("Back to the start"))
+                    .clicked()
+                {
+                    out.push(self.deck(DeckCommand::Seek { seconds: 0.0 }));
+                }
             }
             let key_width = if micro { 0.0 } else { KEY_CONTROL };
             let strip = (ui.available_width() - key_width - 4.0).max(40.0);
@@ -443,6 +515,7 @@ impl DeckView {
                 if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
                     waveform::loop_region(&painter, rect, whole, (start, end), state.loop_active);
                 }
+                self.mix_marks(&painter, rect, whole);
                 if let Some(start) = waveform::pending_loop_in(state.loop_start_s, state.loop_end_s)
                 {
                     waveform::loop_in(&painter, rect, whole, start);
@@ -494,7 +567,8 @@ impl DeckView {
             }
             Some(response)
         });
-        if micro {
+        self.events.append(&mut dvs_events);
+        if micro || drawn.0.is_some() {
             self.micro_drawn = drawn;
         }
         if let Some(strip) = row.inner {
@@ -537,7 +611,7 @@ impl DeckView {
 
     pub(super) fn loop_drag_source(response: &egui::Response, deck: usize, save: &mut bool) {
         response.dnd_set_drag_payload(crate::sample_view::LoopDrag::Deck(deck));
-        response.context_menu(|ui| {
+        response.styled_menu(|ui| {
             if ui.button(crate::i18n::tr("Save as Loop")).clicked() {
                 *save = true;
                 ui.close();
@@ -574,8 +648,10 @@ impl DeckView {
         let (fill, ink) = match (state.keylock, colour) {
             (true, Some(c)) => (c.gamma_multiply(0.3), c),
             (true, None) => (t.accent.gamma_multiply(0.3), t.accent),
-            (false, _) => (t.well, t.text_dim),
+            (false, _) => (t.well, t.well_dim),
         };
+        // The key's colour on its own wash: whichever reads.
+        let ink = crate::toolkit::ink::readable_on(ink, crate::toolkit::ink::over(fill, t.base));
         painter.rect_filled(rect, 0.0, fill);
         if response.hovered() {
             painter.rect_stroke(
@@ -615,6 +691,8 @@ impl DeckView {
             }
             None => padlock(&painter, rect.center(), state.keylock, ink),
         }
+        let deck = self.index;
+        crate::learn_mode::tag(ui, response.rect, fades_control::Action::Keylock { deck });
         if response
             .on_hover_text(crate::i18n::tr(if state.keylock {
                 "Keylock on: the key stays as the tempo changes. Click to turn it off"
@@ -633,7 +711,13 @@ impl DeckView {
 
     /// − and + in the top right corner of a zoomed view. A click zooms
     /// that kind on every deck (the app applies it).
+    ///
+    /// Above the decks the strips share one zoom: only the first deck's
+    /// strip carries the pair.
     pub(super) fn zoom_buttons(&mut self, ui: &mut Ui, rect: Rect, kind: ZoomKind) {
+        if kind == ZoomKind::Strip && self.index != 0 {
+            return;
+        }
         let t = theme::get(ui.ctx());
         let size = vec2(20.0, (rect.height() - 4.0).min(18.0));
         let top = ((rect.height() - size.y) / 2.0).min(4.0);
@@ -662,7 +746,7 @@ impl DeckView {
             } else if response.hovered() {
                 (t.invert, t.invert_fg)
             } else {
-                (t.well.gamma_multiply(0.9), t.text_dim)
+                (t.well.gamma_multiply(0.9), t.well_dim)
             };
             ui.painter().rect_filled(area, 0.0, fill);
             ui.painter().text(
@@ -757,11 +841,9 @@ impl DeckView {
 
 /// What a zoomed waveform of that kind senses: the strips above the decks
 /// are dragged to move the track, the close-up in the deck is clicked.
-pub(super) fn zoom_sense(kind: ZoomKind) -> Sense {
-    match kind {
-        ZoomKind::Strip => Sense::click_and_drag(),
-        ZoomKind::Deck => Sense::click(),
-    }
+/// Every big waveform is clicked (a seek) and dragged (a scrub).
+pub(super) fn zoom_sense() -> Sense {
+    Sense::click_and_drag()
 }
 
 fn slip_marker(
@@ -787,6 +869,8 @@ fn slip_marker(
 }
 
 const KEY_CONTROL: f32 = 72.0;
+/// The PLAY button on a phone's main screen (its height is the strip's).
+const PHONE_PLAY_WIDTH: f32 = 56.0;
 const KEY_ARROW: f32 = 18.0;
 
 fn padlock(painter: &egui::Painter, center: egui::Pos2, locked: bool, colour: egui::Color32) {

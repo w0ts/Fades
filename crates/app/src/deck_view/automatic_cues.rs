@@ -3,6 +3,7 @@
 //! numbered tag at the top). Click a mark to jump to it; right-click it to
 //! make it a hotcue.
 
+use crate::widgets::StyledMenu;
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, pos2, vec2};
 use fades_engine::{Command, DeckCommand};
 
@@ -27,7 +28,7 @@ impl DeckView {
         salt: &str,
         out: &mut Vec<Command>,
     ) {
-        if !self.automatic.show || self.automatic.cues.is_empty() {
+        if self.automatic.cues.is_empty() {
             return;
         }
         let color = theme::get(ui.ctx()).text_dim.gamma_multiply(0.6);
@@ -63,7 +64,7 @@ impl DeckView {
             if response.clicked() {
                 jump = Some(n);
             }
-            response.context_menu(|ui| {
+            response.styled_menu(|ui| {
                 if ui.button(tr("Make Hotcue")).clicked() {
                     make = Some(n);
                     ui.close();

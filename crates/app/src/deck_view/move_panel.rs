@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use eframe::egui::{Button, Ui, vec2};
 use fades_control::{MoveMode, MoveSize};
-use fades_engine::{Command, DeckCommand, DeckState};
+use fades_engine::{Command, DeckState};
 
 use crate::i18n::tr;
 use crate::repeat;
@@ -85,16 +85,10 @@ impl DeckView {
                 self.move_held = Some((steps, since, due.max(done)));
             }
             (Some(steps), _) => {
-                if self.move_mode == MoveMode::BeatJump {
-                    out.push(self.deck(DeckCommand::SlipJump(true)));
-                }
                 out.extend(self.move_command(steps).map(|c| self.deck(c)));
                 self.move_held = Some((steps, now, 0));
             }
-            (None, Some(_)) => {
-                out.push(self.deck(DeckCommand::SlipJump(false)));
-                self.move_held = None;
-            }
+            (None, Some(_)) => self.move_held = None,
             (None, None) => {}
         }
     }

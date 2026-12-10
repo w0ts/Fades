@@ -1,3 +1,6 @@
+use crate::toolkit::text;
+use crate::toolkit::{Space, Type, Width};
+use crate::widgets::StyledMenu;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -5,7 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui, vec2};
 use fades_control::feedback::{SampleFeedback, SampleSlotFeedback};
 use fades_control::sample_deck::{CellProperty, ModeLatch, mode_button};
-use fades_control::{CellMode, SamplePart, SampleSlotPart, Trigger};
+use fades_control::{Action, CellMode, SamplePart, SampleSlotPart, StemPart, Trigger};
 use fades_engine::{
     CellAudio, CellParams, CellState, Command, PlayType, PlayerState, QUANTIZE_BEATS, SAMPLE_CELLS,
     SAMPLE_PAGES, SAMPLE_SLOTS, SampleBehaviour, SampleCommand, SampleDeckCommand, SampleState,
@@ -94,8 +97,8 @@ pub struct SlotDrag {
     pub slot: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeckDrag(pub usize);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeckDrag(pub usize, pub String);
 
 struct CellLoad {
     slot: usize,
@@ -174,6 +177,14 @@ impl SampleView {
 
     fn cmd(&self, c: SampleCommand) -> Command {
         Command::SampleDeck(self.deck, SampleDeckCommand::Deck(c))
+    }
+
+    /// The deck-wide action of this sample deck doing `part`.
+    fn deck_part(&self, part: SamplePart) -> Action {
+        Action::SampleDeck {
+            deck: self.deck,
+            part,
+        }
     }
 
     fn at(slot: usize, cell: usize) -> usize {
@@ -255,12 +266,7 @@ impl SampleView {
         if slot >= SAMPLE_SLOTS || cell >= SAMPLE_CELLS {
             return;
         }
-        let path = track
-            .path
-            .split('#')
-            .next()
-            .unwrap_or(&track.path)
-            .to_owned();
+        let path = fades_library::drives::file_part(&track.path).to_owned();
         let mut location = fades_library::paths::location_of(Path::new(&path), startup_volume);
         location.volume_id = None;
         let old = self.cell(slot, cell).cloned();
@@ -535,7 +541,7 @@ impl SampleView {
             .enumerate()
             .filter_map(|(at, t)| {
                 let t = t.as_ref()?;
-                let path = t.path.split('#').next().unwrap_or(&t.path).to_owned();
+                let path = fades_library::drives::file_part(&t.path).to_owned();
                 Some((at / SAMPLE_CELLS, at % SAMPLE_CELLS, path))
             })
             .collect();
@@ -605,7 +611,7 @@ impl SampleView {
     ) {
         ui.horizontal_wrapped(|ui| {
             if let Some(edit) = &mut self.title_edit {
-                let response = ui.add(egui::TextEdit::singleline(edit).desired_width(160.0));
+                let response = ui.add(egui::TextEdit::singleline(edit).desired_width(Width::FIELD));
                 if response.lost_focus() {
                     let title = edit.trim().to_owned();
                     self.title_edit = None;
@@ -617,19 +623,19 @@ impl SampleView {
             } else {
                 let title = ui
                     .add(
-                        egui::Label::new(RichText::new(&self.set.title).strong().size(14.0))
+                        egui::Label::new(RichText::new(&self.set.title).strong().size(Type::BODY))
                             .sense(Sense::click()),
                     )
                     .on_hover_text(tr("Double-click to rename"));
                 if title.double_clicked() {
                     self.title_edit = Some(self.set.title.clone());
                 }
-                if let Some(drag) = title.dnd_release_payload::<SetDrag>() {
+                if let Some(drag) = crate::widgets::released::<SetDrag>(&title) {
                     self.events.push(SampleEvent::LoadSet(drag.0));
                 }
             }
             if self.modified {
-                ui.label(RichText::new("•").color(t.accent));
+                ui.label(RichText::new("•").color(crate::toolkit::ink::Ink::Accent.color()));
             }
             let mut load = None;
             select(("sample_deck set", self.deck), tr("Load…"))
@@ -641,51 +647,49 @@ impl SampleView {
                         }
                     }
                     if self.library_sets.is_empty() {
-                        ui.label(RichText::new(tr("No Sample Sets in the collection")).weak());
+                        text::note(ui, tr("No Sample Sets in the collection"));
                     }
                 });
             if let Some(id) = load {
                 self.events.push(SampleEvent::LoadSet(id));
             }
-            if ui
+            let save = ui
                 .button(tr("Save"))
-                .on_hover_text(tr("Save Sample Set to the collection"))
-                .clicked()
-            {
+                .on_hover_text(tr("Save Sample Set to the collection"));
+            tag(ui, &save, self.deck_part(SamplePart::SaveSet));
+            if save.clicked() {
                 self.events.push(SampleEvent::SaveSet);
             }
-            if ui
-                .button(tr("New"))
-                .on_hover_text(tr("New empty Sample Set"))
-                .clicked()
-            {
+            if crate::toolkit::add_button(ui, "New empty Sample Set").clicked() {
                 self.clear(out);
             }
-            ui.add_space(8.0);
+            ui.add_space(Space::L);
             let play = widgets::toggle(ui, "PLAY", state.playing, t.play)
                 .on_hover_text(tr("Deck Play: the sample deck's transport"));
             if play.clicked() {
                 out.push(self.cmd(SampleCommand::Play(!state.playing)));
             }
             let sync = widgets::toggle(ui, "SYNC", self.is_synced, t.sync);
+            tag(ui, &sync, Action::Sync { deck: self.deck });
             if sync.clicked() {
                 out.push(Command::Sync(fades_engine::SyncCommand::SetSync(
                     self.deck,
                     !self.is_synced,
                 )));
             }
-            if self.can_lead
-                && widgets::toggle(ui, "MASTER", self.is_master, t.master)
-                    .on_hover_text(tr("Make this deck the tempo master"))
-                    .clicked()
-            {
-                let master = (!self.is_master).then_some(self.deck);
-                out.push(Command::Sync(fades_engine::SyncCommand::SetMaster(master)));
+            if self.can_lead {
+                let master = widgets::toggle(ui, "MASTER", self.is_master, t.master)
+                    .on_hover_text(tr("Make this deck the tempo master"));
+                tag(ui, &master, Action::Master { deck: self.deck });
+                if master.clicked() {
+                    let master = (!self.is_master).then_some(self.deck);
+                    out.push(Command::Sync(fades_engine::SyncCommand::SetMaster(master)));
+                }
             }
             ui.label(
                 RichText::new(format!("{:.2}", state.bpm))
                     .monospace()
-                    .size(15.0)
+                    .size(Type::TITLE)
                     .color(t.text),
             );
             let beat = state.beat.max(0.0);
@@ -697,6 +701,7 @@ impl SampleView {
             .on_hover_text(tr("Beat position"));
             let quant = widgets::toggle(ui, "Q", self.set.quant_on, t.accent)
                 .on_hover_text(tr("Quantize On: triggers wait for the next quantize point"));
+            tag(ui, &quant, self.deck_part(SamplePart::QuantizeOn));
             if quant.clicked() {
                 self.set.quant_on = !self.set.quant_on;
                 self.modified = true;
@@ -706,13 +711,14 @@ impl SampleView {
                 }));
             }
             let mut index = self.set.quant_index as usize;
-            select(("sample_deck quant", self.deck), quantize_label(index))
+            let quantize = select(("sample_deck quant", self.deck), quantize_label(index))
                 .width(52.0)
                 .options(
                     ui,
                     &mut index,
                     (0..QUANTIZE_BEATS.len()).map(|i| (i, quantize_label(i))),
                 );
+            tag(ui, &quantize, self.deck_part(SamplePart::QuantizeSelector));
             if index != self.set.quant_index as usize {
                 self.set.quant_index = index as u32;
                 self.modified = true;
@@ -721,13 +727,13 @@ impl SampleView {
                     beats: quantize_beats(index as u32),
                 }));
             }
-            if ui
+            let capture = ui
                 .button(capture_label(self.capture_source))
                 .on_hover_text(tr(
                     "Capture Source: where an empty cell captures from (click: next)",
-                ))
-                .clicked()
-            {
+                ));
+            tag(ui, &capture, self.deck_part(SamplePart::CaptureSource));
+            if capture.clicked() {
                 self.events.push(SampleEvent::RotateCaptureSource);
             }
             let room = ui.available_width();
@@ -785,6 +791,13 @@ impl SampleView {
             .on_hover_text(tr(
                 "Active cell: click to trigger (Slot Capture/Trigger/Mute)",
             ));
+        let deck = self.deck;
+        // A slot's controls are named for learn mode as the action they do.
+        let named = |ui: &Ui, response: egui::Response, part| {
+            tag(ui, &response, Action::SampleSlot { deck, slot, part });
+            response
+        };
+        let header = named(ui, header, SampleSlotPart::Primary);
         if header.clicked() {
             self.primary(slot, state, controls, out);
         }
@@ -803,32 +816,31 @@ impl SampleView {
             let s = self.set.slots[slot].clone();
             let c = self.cell(slot, active).cloned();
             let one_shot = c.as_ref().is_some_and(|c| c.play_type == 1);
-            if widgets::toggle(
+            let mode = widgets::toggle(
                 ui,
                 if one_shot { "1SHOT" } else { "LOOP" },
                 !one_shot,
                 colour,
             )
-            .on_hover_text(tr("Slot Play Mode: loop or one-shot"))
-            .clicked()
+            .on_hover_text(tr("Slot Play Mode: loop or one-shot"));
+            if named(ui, mode, SampleSlotPart::PlayMode).clicked()
                 && let Some(c) = self.cell_mut(slot, active)
             {
                 c.play_type = u32::from(!one_shot);
                 self.push_params(slot, active, out);
             }
             let gate = c.as_ref().is_some_and(|c| c.trigger_type == 0);
-            if widgets::toggle(ui, if gate { "GATE" } else { "LATCH" }, gate, colour)
-                .on_hover_text(tr("Slot Trigger Type: gate stops on release"))
-                .clicked()
+            let kind = widgets::toggle(ui, if gate { "GATE" } else { "LATCH" }, gate, colour)
+                .on_hover_text(tr("Slot Trigger Type: gate stops on release"));
+            if named(ui, kind, SampleSlotPart::TriggerType).clicked()
                 && let Some(c) = self.cell_mut(slot, active)
             {
                 c.trigger_type = u32::from(gate);
                 self.push_params(slot, active, out);
             }
-            if widgets::toggle(ui, "KL", s.keylock, colour)
-                .on_hover_text(tr("Slot Keylock On"))
-                .clicked()
-            {
+            let keylock =
+                widgets::toggle(ui, "KL", s.keylock, colour).on_hover_text(tr("Slot Keylock On"));
+            if named(ui, keylock, SampleSlotPart::Keylock).clicked() {
                 self.set.slots[slot].keylock = !s.keylock;
                 self.modified = true;
                 out.push(self.cmd(SampleCommand::SetKeylock {
@@ -836,50 +848,43 @@ impl SampleView {
                     on: !s.keylock,
                 }));
             }
-            if widgets::toggle(ui, "PUNCH", s.punch, colour)
-                .on_hover_text(tr(
-                    "Slot Punch On: a new cell goes on from where the last one was",
-                ))
-                .clicked()
-            {
+            let punch = widgets::toggle(ui, "PUNCH", s.punch, colour).on_hover_text(tr(
+                "Slot Punch On: a new cell goes on from where the last one was",
+            ));
+            if named(ui, punch, SampleSlotPart::Punch).clicked() {
                 self.set.slots[slot].punch = !s.punch;
                 self.modified = true;
                 out.push(self.cmd(SampleCommand::SetPunch { slot, on: !s.punch }));
             }
-            if ui
-                .small_button("÷2")
-                .on_hover_text(tr("Slot Size /2"))
-                .clicked()
-            {
+            let half = ui.small_button("÷2").on_hover_text(tr("Slot Size /2"));
+            if named(ui, half, SampleSlotPart::SizeHalf).clicked() {
                 self.alter_size(slot, Some(false), out);
             }
-            if ui
-                .small_button("×2")
-                .on_hover_text(tr("Slot Size x2"))
-                .clicked()
-            {
+            let double = ui.small_button("×2").on_hover_text(tr("Slot Size x2"));
+            if named(ui, double, SampleSlotPart::SizeDouble).clicked() {
                 self.alter_size(slot, Some(true), out);
             }
-            if ui
-                .small_button("⟲")
-                .on_hover_text(tr("Slot Size Reset: the whole sample"))
-                .clicked()
-            {
+            let reset = ui
+                .small_button(crate::theme::RESET)
+                .on_hover_text(tr("Slot Size Reset: the whole sample"));
+            if named(ui, reset, SampleSlotPart::SizeReset).clicked() {
                 self.alter_size(slot, None, out);
             }
             let mut step = self.size_steps[slot];
-            select(("sample_deck size", self.deck, slot), size_label(step))
+            let size = select(("sample_deck size", self.deck, slot), size_label(step))
                 .width(56.0)
                 .options(
                     ui,
                     &mut step,
                     (0..fades_engine::SAMPLE_SIZE_STEPS).map(|s| (s, size_label(s))),
                 );
+            let part = SampleSlotPart::SizeAdjust;
+            tag(ui, &size, Action::SampleSlot { deck, slot, part });
             if step != self.size_steps[slot] {
                 self.set_size_step(slot, step, out);
             }
         });
-        self.strip(ui, slot, controls, out, colour);
+        self.strip(ui, slot, controls, out);
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -916,6 +921,13 @@ impl SampleView {
         let response = widgets::pad(ui, &text, fill, size).on_hover_text(tr(
             "Click: trigger (empty: select) · Right-click: options · Drop a track to load",
         ));
+        // The cell actions count the cells of the page shown.
+        let pad = Action::SampleCell {
+            deck: self.deck,
+            slot,
+            cell: cell % 4,
+        };
+        tag(ui, &response, pad);
         let down = response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
         match (self.held, down) {
             (None, true) => {
@@ -928,10 +940,10 @@ impl SampleView {
             }
             _ => {}
         }
-        if let Some(drag) = response.dnd_release_payload::<TrackDrag>() {
+        if let Some(drag) = crate::widgets::released::<TrackDrag>(&response) {
             self.events.extend(cell_drop(slot, cell, &drag));
         }
-        if let Some(from) = response.dnd_release_payload::<LoopDrag>() {
+        if let Some(from) = crate::widgets::released::<LoopDrag>(&response) {
             self.events.push(SampleEvent::FromLoop {
                 slot,
                 cell,
@@ -948,7 +960,7 @@ impl SampleView {
                 egui::StrokeKind::Inside,
             );
         }
-        response.context_menu(|ui| {
+        response.styled_menu(|ui| {
             if ui.button(tr("Load selected track")).clicked() {
                 self.events.push(SampleEvent::LoadSelected { slot, cell });
                 ui.close();
@@ -1060,45 +1072,38 @@ impl SampleView {
         }
     }
 
-    fn strip(
-        &self,
-        ui: &mut Ui,
-        slot: usize,
-        controls: &mut StemControls,
-        out: &mut Vec<Command>,
-        colour: Color32,
-    ) {
+    fn strip(&self, ui: &mut Ui, slot: usize, controls: &mut StemControls, out: &mut Vec<Command>) {
         let t = theme::get(ui.ctx());
         let c = *controls;
         let mut changed = false;
+        let deck = self.deck;
+        // The slot's strip plays as the stem controls of its channel.
+        let named = |ui: &Ui, response: egui::Response, part| {
+            let stem = slot;
+            tag(ui, &response, Action::Stem { deck, stem, part });
+            response
+        };
         ui.horizontal_wrapped(|ui| {
             let mut volume = c.volume;
-            if widgets::knob_compact(ui, &mut volume, 0.0..=1.0, 1.0, "VOL").changed() {
+            let knob = widgets::knob_compact(ui, &mut volume, 0.0..=1.0, 1.0, "VOL");
+            if named(ui, knob, StemPart::Volume).changed() {
                 controls.volume = volume;
                 changed = true;
             }
-            if widgets::toggle(ui, "FLT", c.filter_on, colour).clicked() {
-                controls.filter_on = !c.filter_on;
-                changed = true;
-            }
             let mut filter = c.filter;
-            if widgets::knob_compact(ui, &mut filter, 0.0..=1.0, 0.5, "FLTR").changed() {
+            let knob = widgets::knob_compact(ui, &mut filter, 0.0..=1.0, 0.5, "FLTR");
+            if named(ui, knob, StemPart::Filter).changed() {
                 controls.filter = filter;
                 changed = true;
             }
-            if widgets::toggle(ui, "FX", c.fx_on, colour).clicked() {
-                controls.fx_on = !c.fx_on;
-                changed = true;
-            }
             let mut send = c.fx_send;
-            if widgets::knob_compact(ui, &mut send, 0.0..=1.0, 1.0, "FX").changed() {
+            let knob = widgets::knob_compact(ui, &mut send, 0.0..=1.0, 0.0, "FX");
+            if named(ui, knob, StemPart::FxAmount).changed() {
                 controls.fx_send = send;
                 changed = true;
             }
-            if widgets::toggle(ui, "M", c.mute, t.danger)
-                .on_hover_text(tr("Slot Mute On"))
-                .clicked()
-            {
+            let mute = widgets::toggle(ui, "M", c.mute, t.danger).on_hover_text(tr("Slot Mute On"));
+            if named(ui, mute, StemPart::Mute).clicked() {
                 controls.mute = !c.mute;
                 changed = true;
             }
@@ -1116,33 +1121,39 @@ impl SampleView {
     }
 }
 
+/// Names the control drawn as `response` for learn mode as the one that
+/// does `action`.
+fn tag(ui: &Ui, response: &egui::Response, action: Action) {
+    crate::learn_mode::tag(ui, response.rect, action);
+}
+
 fn cell_rgb(color: u32) -> Option<[u8; 3]> {
     (color != 0).then(|| CELL_COLOURS[(color as usize - 1) % CELL_COLOURS.len()])
 }
 
 fn slot_drop(response: &egui::Response, slot: usize, active: usize) -> Option<SampleEvent> {
-    if let Some(drag) = response.dnd_release_payload::<TrackDrag>() {
+    if let Some(drag) = crate::widgets::released::<TrackDrag>(response) {
         return Some(SampleEvent::LoadCell {
             slot,
             cell: active,
             track: drag.id,
         });
     }
-    if let Some(deck) = response.dnd_release_payload::<DeckDrag>() {
+    if let Some(deck) = crate::widgets::released::<DeckDrag>(response) {
         return Some(SampleEvent::CaptureFrom {
             slot,
             cell: active,
             deck: deck.0,
         });
     }
-    if let Some(from) = response.dnd_release_payload::<LoopDrag>() {
+    if let Some(from) = crate::widgets::released::<LoopDrag>(response) {
         return Some(SampleEvent::FromLoop {
             slot,
             cell: active,
             from: *from,
         });
     }
-    let from = response.dnd_release_payload::<SlotDrag>()?;
+    let from = crate::widgets::released::<SlotDrag>(response)?;
     Some(SampleEvent::CopyFromSlot {
         slot,
         source: from.deck * SAMPLE_SLOTS + from.slot,
@@ -1264,7 +1275,7 @@ impl SampleView {
                         .cell(slot, self.selected[slot])
                         .and_then(|c| cell_rgb(c.color)),
                     muted: controls[slot].mute,
-                    filter_on: controls[slot].filter_on,
+                    filter_on: controls[slot].filter_active(),
                     property_cells: s
                         .cells
                         .iter()
@@ -1314,7 +1325,7 @@ impl SampleView {
                         volume: c.volume,
                         muted: c.mute,
                         filter: c.filter,
-                        filter_on: c.filter_on,
+                        filter_on: c.filter_active(),
                         around: [
                             selected.checked_sub(1).map(|i| cell(slot, i)),
                             Some(cell(slot, selected)),

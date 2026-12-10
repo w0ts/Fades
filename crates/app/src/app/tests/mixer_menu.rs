@@ -66,11 +66,9 @@ fn a_right_click_on_the_mixer_opens_its_layout_panel_and_hides_the_crossfader() 
 }
 
 #[test]
-fn the_panel_picks_the_fx_units_and_the_meters_headroom() {
+fn the_panel_picks_the_fx_units() {
     let mut h = themed("mixer-menu-units");
     h.app.settings.fx_units = 2;
-    h.app.settings.headroom_on_meters = false;
-    h.app.settings.headroom_db = -6.0;
     h.app.send_mixer_settings();
     h.frame();
     h.frame();

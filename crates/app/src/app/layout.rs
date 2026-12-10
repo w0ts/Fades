@@ -1,6 +1,8 @@
-use eframe::egui::{self, Align, DragValue, FontId, Layout, RichText, TextStyle, Ui, vec2};
+use crate::toolkit::{Type, Width};
+use eframe::egui::{self, Align, FontId, Layout, RichText, Ui, vec2};
 use fades_engine::{Command, EngineState, MAX_CLOCK_BPM, MIN_CLOCK_BPM, SyncCommand};
 
+use super::{bar_rows, tempo_box};
 use crate::deck_view::DeckView;
 use crate::features::Feature;
 use crate::i18n::tr;
@@ -35,6 +37,8 @@ const GLOBAL_GAP: f32 = 4.0;
 const METER_BAR: f32 = 2.0;
 /// The dynamics line under the meter.
 const DYNAMICS_LINE: f32 = 2.0;
+/// The dynamics button under MAIN in the FX row, where room is short.
+const FX_ROW_DYNAMICS: f32 = 18.0;
 
 pub(crate) const BROWSER_MIN: f32 = 120.0;
 pub(crate) const GAP: f32 = -theme::BORDER;
@@ -57,10 +61,10 @@ pub(crate) fn seam(ui: &mut Ui) {
 /// it, as a title bar would (not in full screen). Registered before the
 /// bar's own controls, so they keep their clicks; the system's own moving
 /// is kept off them too (see `window_move`).
-fn window_grab(ui: &Ui, movable: bool) -> egui::Response {
+fn window_grab(ui: &Ui, movable: bool, height: f32) -> egui::Response {
     let band = eframe::egui::Rect::from_min_size(
         ui.cursor().min,
-        eframe::egui::vec2(ui.available_width(), GRAB_HEIGHT),
+        eframe::egui::vec2(ui.available_width(), height),
     );
     let grab = ui.interact(
         band,
@@ -97,14 +101,15 @@ fn visible_width(ui: &Ui) -> f32 {
     ui.clip_rect().width().min(ui.available_width())
 }
 
-/// How tall the band that moves the window is, from the bar's top.
-const GRAB_HEIGHT: f32 = 32.0;
 /// The master meter's length in the app's bar.
 const BAR_METER: f32 = 240.0;
 /// How thick each of the master meter's two bars and the gain reduction line
 /// are in the app's bar: the three, with a point between each, fill the
 /// bar's height (the tempo screen's).
 const BAR_THICKNESS: f32 = (TEMPO_SCREEN.y - 2.0) / 3.0;
+/// One row of the app's bar: as tall as its tallest controls, the master
+/// meter and the main knob (30 points and no caption).
+const BAR_ROW: f32 = bar_rows::ROW;
 /// Room for the window buttons, which sit in the app's bar on macOS.
 const WINDOW_BUTTONS: f32 = 72.0;
 
@@ -115,6 +120,56 @@ const WINDOW_BUTTONS: f32 = 72.0;
 /// only while it is hidden.
 const MASTER_IN_FX_ROW: bool = false;
 
+/// The room the tempo box in the app's bar leaves each side of its number.
+const BAR_TEMPO_PAD: f32 = 3.0;
+
+/// The tempo box in the app's bar: tight around its widest number (the
+/// digits are all as wide), as tall as the bar's buttons.
+fn bar_tempo_size(ui: &Ui) -> egui::Vec2 {
+    let text = ui
+        .painter()
+        .layout_no_wrap(
+            "000.00".to_owned(),
+            FontId::monospace(GLOBAL_TEMPO_SIZE),
+            crate::toolkit::ink::Ink::Text.color(),
+        )
+        .size();
+    crate::toolkit::button::filled_size(ui)
+        .unwrap_or_else(|| vec2(text.x + 2.0 * BAR_TEMPO_PAD, widgets::TOGGLE_HEIGHT))
+}
+
+/// A break between groups of buttons in a column of equal ones.
+fn section_break(ui: &mut Ui) {
+    if crate::toolkit::button::filled_size(ui).is_some() {
+        ui.add_space(SECTION_GAP);
+    }
+}
+
+/// The room between the groups of a column of equal buttons.
+const SECTION_GAP: f32 = 14.0;
+/// The room between the buttons of a row in a phone's column.
+const PHONE_ROW_GAP: f32 = 4.0;
+
+/// Which part of the master section a row of the app's bar holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BarPart {
+    /// Both groups, in one row.
+    Both,
+    /// The tools, tempo and sync: the first of two rows.
+    Tools,
+    /// The main knob, dynamics and meter: the second of two rows.
+    Master,
+}
+
+/// Keeps `width` as measured this frame in `slot`; one more frame is drawn
+/// when it changed.
+fn remember(ui: &Ui, slot: &mut f32, width: f32) {
+    if (width - *slot).abs() > 0.5 {
+        *slot = width;
+        ui.ctx().request_repaint();
+    }
+}
+
 impl App {
     /// Whether the master section is drawn in the app's bar this frame (else
     /// it is in the FX row, see [`MASTER_IN_FX_ROW`]).
@@ -124,64 +179,158 @@ impl App {
 
     /// The app's bar: the window buttons' room, then the master section in
     /// one row (see [`MASTER_IN_FX_ROW`]); on the right the layout and the
-    /// tooltips switch, with REC beside "?".
+    /// tooltips switch, with REC beside "?". When that does not fit across
+    /// the window, two rows (see [`super::bar_rows`]): the tools, tempo and
+    /// sync on the first, the master section and the right side on the
+    /// second.
     pub(crate) fn top_bar(&mut self, ui: &mut Ui, state: &EngineState) {
+        self.top_bar_in(ui, state, false);
+    }
+
+    /// The bar's controls; `contained`: in a container of their own (the
+    /// compact hub's), not in a bar at the window's top, so with no room kept
+    /// for the window buttons or the camera housing, and no moving the window
+    /// by the bar.
+    pub(crate) fn top_bar_in(&mut self, ui: &mut Ui, state: &EngineState, contained: bool) {
         let t = theme::get(ui.ctx());
-        let full = self.full_screen.is_on();
-        ui.add_space(self.full_screen.top_band());
-        let grab = window_grab(ui, !full);
+        let full = contained || self.full_screen.is_on();
+        ui.add_space(if contained {
+            0.0
+        } else {
+            self.full_screen.top_band()
+        });
+        let left = ui.cursor().left();
+        let span = (left, left + ui.available_width());
+        let spacing = ui.spacing().item_spacing.x;
+        let at = left + super::full_screen::window_buttons_room(full, WINDOW_BUTTONS);
+        let rows = if self.master_in_bar() {
+            bar_rows::rows(span, at, self.bar_widths, spacing)
+        } else {
+            1
+        };
+        if rows != self.bar_rows {
+            self.bar_rows = rows;
+            ui.ctx().request_repaint();
+        }
+        let height = bar_rows::height(rows);
+        let grab = window_grab(ui, !full, height);
         widgets::panel_menu(&grab, |ui| self.panels_menu(ui));
-        ui.horizontal(|ui| {
-            ui.add_space(super::full_screen::window_buttons_room(
-                full,
-                WINDOW_BUTTONS,
-            ));
-            if self.master_in_bar() {
-                self.centred_master_row(ui, state, &t);
-            }
-            let after_row = ui.cursor().left();
-            self.update_notice(ui, state);
-            if cfg!(not(target_os = "macos"))
-                && widgets::toggle(ui, "⚙", self.prefs.open, t.accent)
-                    .on_hover_text(tr("Preferences (Ctrl+,)"))
-                    .clicked()
-            {
-                self.prefs.toggle();
-            }
-            let between = ui.cursor().left() - after_row;
-            let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.fullscreen_button(ui, t.accent);
-                self.layout_selector(ui);
-                if widgets::toggle(ui, "?", self.settings.show_tooltips, t.accent)
-                    .on_hover_text(tr("Show tooltips"))
-                    .clicked()
-                {
-                    self.settings.show_tooltips = !self.settings.show_tooltips;
-                    crate::theme::set_tooltips(ui.ctx(), self.settings.show_tooltips);
+        // Each row as tall as its tallest control from the start, so every
+        // control of a row is centred on the same line (a plain
+        // `horizontal` centres the controls before the tempo screen on a
+        // shorter row).
+        let size = vec2(ui.available_width(), height);
+        ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+            ui.set_min_height(height);
+            let row = vec2(ui.available_width(), BAR_ROW);
+            ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+                ui.add_space(super::full_screen::window_buttons_room(
+                    full,
+                    WINDOW_BUTTONS,
+                ));
+                let part = if rows == 1 {
+                    BarPart::Both
+                } else {
+                    BarPart::Tools
+                };
+                if self.master_in_bar() {
+                    self.centred_master_row(ui, state, &t, part, !contained);
                 }
-                // With the master section in this bar, REC sits on its right,
-                // just before "?".
-                if self.master_in_bar() && self.settings.features.on(Feature::MixRecorder) {
-                    self.rec_button(ui, &t);
+                if rows == 1 {
+                    self.bar_right(ui, state, &t);
                 }
-                ui.min_rect().width()
             });
-            self.bar_others_width = between + right.inner;
+            if rows == 2 {
+                ui.add_space(bar_rows::ROW_GAP - ui.spacing().item_spacing.y);
+                ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+                    self.centred_master_row(ui, state, &t, BarPart::Master, !contained);
+                    self.bar_right(ui, state, &t);
+                });
+            }
         });
     }
 
-    /// The master section, centred in the bar from its width at the last
-    /// frame (one more frame is drawn when that width changes).
-    fn centred_master_row(&mut self, ui: &mut Ui, state: &EngineState, t: &theme::Theme) {
+    /// The bar right of the master section: the update notice (and the
+    /// preferences off macOS), then on the right the layout, the tooltips
+    /// switch and REC.
+    fn bar_right(&mut self, ui: &mut Ui, state: &EngineState, t: &theme::Theme) {
+        let after_row = ui.cursor().left();
+        self.update_notice(ui, state);
+        if cfg!(not(target_os = "macos"))
+            && widgets::toggle(ui, "⚙", self.prefs.open, t.accent)
+                .on_hover_text(tr("Preferences (Ctrl+,)"))
+                .clicked()
+        {
+            self.prefs.toggle();
+        }
+        let between = ui.cursor().left() - after_row;
+        let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            self.fullscreen_button(ui, t.accent);
+            self.layout_selector(ui);
+            if widgets::toggle(ui, "?", self.settings.show_tooltips, t.accent)
+                .on_hover_text(tr("Show tooltips"))
+                .clicked()
+            {
+                self.settings.show_tooltips = !self.settings.show_tooltips;
+                crate::theme::set_tooltips(ui.ctx(), self.settings.show_tooltips);
+            }
+            // With the master section in this bar, REC sits on its right,
+            // just before "?".
+            if self.master_in_bar() && self.settings.features.on(Feature::MixRecorder) {
+                self.rec_button(ui, t);
+            }
+            ui.min_rect().width()
+        });
+        let others = between + right.inner;
+        remember(ui, &mut self.bar_widths.others, others);
+    }
+
+    /// The master section's `part`, centred in the bar from its width at
+    /// the last frame (one more frame is drawn when that width changes),
+    /// clear of the bar's right side.
+    fn centred_master_row(
+        &mut self,
+        ui: &mut Ui,
+        state: &EngineState,
+        t: &theme::Theme,
+        part: BarPart,
+        icons: bool,
+    ) {
         let bar = ui.max_rect();
         let at = ui.cursor().left();
-        let gap = super::centre::centred_gap((bar.left(), bar.right()), self.master_row_width, at);
+        let spacing = ui.spacing().item_spacing.x;
+        let last = if part == BarPart::Tools {
+            self.bar_widths.tools
+        } else {
+            self.master_row_width
+        };
+        let right_side = if part == BarPart::Tools {
+            0.0
+        } else {
+            self.bar_widths.others
+        };
+        let gap = bar_rows::centred_gap((bar.left(), bar.right()), at, last, (right_side, spacing));
         ui.add_space(gap);
         let from = ui.cursor().left();
-        self.master_row(ui, state, t);
+        if part != BarPart::Master {
+            // Sync and Share open the tools, a group of their own.
+            if icons {
+                self.sync_share_icons(ui, t);
+                ui.add_space(crate::toolkit::Space::XL);
+            }
+            self.tools_group(ui, state, t, false);
+            let tools = (ui.cursor().left() - from - spacing).max(0.0);
+            remember(ui, &mut self.bar_widths.tools, tools);
+        }
+        if part == BarPart::Tools {
+            return;
+        }
+        let master_from = ui.cursor().left();
+        self.master_group(ui, state);
+        let master = (ui.cursor().left() - master_from - spacing).max(0.0);
+        remember(ui, &mut self.bar_widths.master, master);
         // The live key readout after the meter, only when the bar has room
         // for it before its right side (measured at the last frame).
-        let spacing = ui.spacing().item_spacing.x;
         let row = (ui.cursor().left() - from - spacing).max(0.0);
         if self.settings.features.on(Feature::LiveKey) {
             let fits = super::live_key::readout_fits(
@@ -189,17 +338,14 @@ impl App {
                 at,
                 (row, Self::live_key_width(ui)),
                 spacing,
-                self.bar_others_width,
+                self.bar_widths.others,
             );
             if fits {
                 self.live_key_readout(ui, TEMPO_SCREEN.y);
             }
         }
         let width = (ui.cursor().left() - from - spacing).max(0.0);
-        if (width - self.master_row_width).abs() > 0.5 {
-            self.master_row_width = width;
-            ui.ctx().request_repaint();
-        }
+        remember(ui, &mut self.master_row_width, width);
     }
 
     /// Switches the window to full screen and back.
@@ -212,7 +358,7 @@ impl App {
         }
     }
 
-    fn layout_selector(&mut self, ui: &mut Ui) {
+    pub(super) fn layout_selector(&mut self, ui: &mut Ui) {
         let active = self.active_layout();
         let shown = self.layout_name_shown();
         let mut picked = None;
@@ -344,7 +490,9 @@ impl App {
             // Exact spaces only: the strip at the top, the two lines right
             // under it, filling the height the section had without the strip.
             ui.spacing_mut().item_spacing.y = 0.0;
-            self.master_strip(ui, state);
+            if !self.mixer.external() {
+                self.master_strip(ui, state);
+            }
             // The right side holds MAIN; the left side the rest.
             let right = MAIN_WIDTH;
             let side = (ui.available_width() - GLOBAL_TEMPO_WIDTH - right - 6.0).max(0.0);
@@ -379,7 +527,14 @@ impl App {
                                     crate::toolkit::knob::Caption::Full,
                                     &mut self.outbox,
                                 );
-                                self.mixer.dynamics(ui, &state.mixer, &mut self.outbox);
+                                if !self.mixer.external() {
+                                    self.mixer.dynamics(
+                                        ui,
+                                        &state.mixer,
+                                        FX_ROW_DYNAMICS,
+                                        &mut self.outbox,
+                                    );
+                                }
                             },
                         );
                     },
@@ -439,7 +594,7 @@ impl App {
             if clock_out {
                 self.midi_clock_resync(ui, t.accent);
             }
-            self.clock_more(ui, state, clock_out, t);
+            self.clock_more(ui, state, t);
         });
         if external && self.settings.clock_source_link {
             self.link_phase(ui, t.accent);
@@ -529,7 +684,9 @@ impl App {
         });
     }
 
-    /// The tempo in `rect`: the clock's, to drag, or the master's.
+    /// The tempo in `rect`: the clock's, or the master's. A click taps the
+    /// clock's tempo (as a controller's tap button does); with the clock as
+    /// the tempo master a drag changes it and a double-click types it.
     fn tempo_screen(
         &mut self,
         ui: &mut Ui,
@@ -538,42 +695,91 @@ impl App {
         t: &theme::Theme,
     ) {
         let sync = state.sync;
-        let clock = sync.master.is_none();
-        if clock && !sync.external {
-            let drag = ui.scope(|ui| {
-                let style = ui.style_mut();
-                style
-                    .text_styles
-                    .insert(TextStyle::Monospace, FontId::monospace(GLOBAL_TEMPO_SIZE));
-                style.drag_value_text_style = TextStyle::Monospace;
-                ui.put(
-                    rect,
-                    DragValue::new(&mut self.clock_bpm)
-                        .range(MIN_CLOCK_BPM..=MAX_CLOCK_BPM)
-                        .speed(0.05)
-                        .fixed_decimals(2),
-                )
-            });
-            if drag.inner.changed() {
+        let clock = sync.master.is_none() && !sync.external;
+        let id = ui.make_persistent_id("tempo box");
+        if clock && ui.data(|d| d.get_temp::<String>(id)).is_some() {
+            self.tempo_typing(ui, id, rect);
+            return;
+        }
+        let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+        let bpm = if clock {
+            self.clock_bpm
+        } else {
+            sync.clock_bpm
+        };
+        let shown = response.hovered() && clock;
+        ui.painter()
+            .rect_filled(rect, 0.0, if shown { t.control_hover } else { t.control });
+        // While taps are being counted, an outline in the accent.
+        if self.tap.engaged() {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, t.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{bpm:.2}"),
+            FontId::monospace(GLOBAL_TEMPO_SIZE),
+            t.text,
+        );
+        crate::learn_mode::tag(ui, rect, fades_control::Action::MasterTap);
+        match tempo_box::gesture(tempo_box::Pointer::of(&response), clock, sync.external) {
+            tempo_box::Gesture::Type => {
+                ui.data_mut(|d| d.insert_temp(id, format!("{:.2}", self.clock_bpm)));
+            }
+            tempo_box::Gesture::Tap => self.master_tap(),
+            tempo_box::Gesture::Drag(points) => {
+                self.clock_bpm =
+                    (self.clock_bpm + f64::from(points) * 0.05).clamp(MIN_CLOCK_BPM, MAX_CLOCK_BPM);
                 self.outbox
                     .push(Command::Sync(SyncCommand::SetClockBpm(self.clock_bpm)));
             }
+            tempo_box::Gesture::None => {}
+        }
+        let leader = match sync.master {
+            Some(deck) => format!("Tempo master: deck {}", fades_control::deck_letter(deck)),
+            None if sync.external => "Tempo master: external MIDI clock".to_owned(),
+            None => "Tempo master: internal clock".to_owned(),
+        };
+        let hint = if sync.external {
+            leader
         } else {
-            let leader = match sync.master {
-                Some(deck) => format!("Tempo master: deck {}", fades_control::deck_letter(deck)),
-                None if sync.external => "Tempo master: external MIDI clock".to_owned(),
-                None => "Tempo master: internal clock".to_owned(),
-            };
-            ui.put(
-                rect,
-                egui::Label::new(
-                    RichText::new(format!("{:.2}", sync.clock_bpm))
-                        .monospace()
-                        .size(GLOBAL_TEMPO_SIZE)
-                        .color(t.text),
-                ),
+            format!(
+                "{}\n{leader}",
+                tr("Click to tap the tempo, double-click to type it")
             )
-            .on_hover_text(leader);
+        };
+        response.on_hover_text(hint);
+    }
+
+    /// The clock's tempo typed into the tempo box: Enter or a click
+    /// elsewhere sets it, Esc leaves it as it was.
+    fn tempo_typing(&mut self, ui: &mut Ui, id: egui::Id, rect: egui::Rect) {
+        let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+        let edit = egui::TextEdit::singleline(&mut text)
+            .id(id.with("typing"))
+            .font(FontId::monospace(GLOBAL_TEMPO_SIZE))
+            .align(egui::Align2::CENTER_CENTER)
+            .margin(egui::Margin::ZERO)
+            .desired_width(rect.width());
+        let response = ui.put(rect, edit);
+        if !response.has_focus() && !response.lost_focus() {
+            response.request_focus();
+        }
+        if response.lost_focus() {
+            ui.data_mut(|d| d.remove_temp::<String>(id));
+            let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if let Some(bpm) = tempo_box::typed(&text).filter(|_| !cancelled) {
+                self.clock_bpm = bpm;
+                self.outbox
+                    .push(Command::Sync(SyncCommand::SetClockBpm(bpm)));
+            }
+        } else {
+            ui.data_mut(|d| d.insert_temp(id, text));
         }
     }
 
@@ -604,13 +810,19 @@ impl App {
         }
     }
 
-    /// The master section in one row, for the app's bar (REC goes to the
-    /// bar's right side): the sync buttons,
-    /// the tempo with AUTO and MASTER, MAIN and the dynamics button, then on
-    /// the right the master meter over the dynamics line.
-    fn master_row(&mut self, ui: &mut Ui, state: &EngineState, t: &theme::Theme) {
+    /// The master section's first group in the app's bar: the sync
+    /// buttons and the tempo with AUTO and MASTER.
+    /// `hub`: the touch hub's own controls, without the metronome tick.
+    pub(super) fn tools_group(
+        &mut self,
+        ui: &mut Ui,
+        state: &EngineState,
+        t: &theme::Theme,
+        hub: bool,
+    ) {
         self.snap_quantize(ui, t);
         self.realtime_stems_toggle(ui, t);
+        section_break(ui);
         let external = self.settings.features.on(Feature::ExternalSync);
         if external && self.settings.clock_source_link {
             self.link_toggles(ui, t.accent);
@@ -621,91 +833,111 @@ impl App {
         if clock_out {
             self.midi_clock_resync(ui, t.accent);
         }
-        self.clock_extras(ui, state, clock_out, t);
-        let (rect, _) = ui.allocate_exact_size(TEMPO_SCREEN, egui::Sense::hover());
+        // An iPad's column: REC, then Settings, under the link buttons.
+        if hub && super::hub::phone_library(ui.ctx()) {
+            if self.phone_rec_in_column() {
+                self.rec_button_sized(ui, t, true);
+            }
+            let size = vec2(ui.available_width(), crate::widgets::TOGGLE_HEIGHT);
+            self.hub_gear_button(ui, size);
+        }
+        if !hub {
+            self.clock_extras(ui, state, t);
+        }
+        section_break(ui);
+        let (rect, _) = ui.allocate_exact_size(bar_tempo_size(ui), egui::Sense::hover());
         self.tempo_screen(ui, state, rect, t);
         self.auto_and_master(ui, state, t);
+    }
+
+    /// The same controls for a phone's column, where height is scarce: the
+    /// toggles three across, the tempo, then AUTO and MASTER side by side;
+    /// each row `row` tall and the groups `gap` apart.
+    pub(super) fn tools_group_pairs(
+        &mut self,
+        ui: &mut Ui,
+        state: &EngineState,
+        t: &theme::Theme,
+        (row, gap): (f32, f32),
+    ) {
+        let width = ui.available_width();
+        ui.spacing_mut().item_spacing.x = PHONE_ROW_GAP;
+        let across = |n: f32| ((width - (n - 1.0) * PHONE_ROW_GAP) / n).floor();
+        crate::toolkit::button::fill_size(ui, vec2(across(3.0), row), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                self.snap_quantize(ui, t);
+                self.realtime_stems_toggle(ui, t);
+                let external = self.settings.features.on(Feature::ExternalSync);
+                if external && self.settings.clock_source_link {
+                    self.link_toggles(ui, t.accent);
+                } else if external {
+                    self.ext_button(ui, &state.sync, t.accent);
+                }
+                if external && self.settings.midi_clock_send {
+                    self.midi_clock_resync(ui, t.accent);
+                }
+                // REC and Settings close the group, as big as its others.
+                if self.phone_rec_in_column() {
+                    self.rec_button_sized(ui, t, true);
+                }
+                self.hub_gear_button(ui, vec2(across(3.0), row));
+            });
+        });
+        ui.add_space(gap);
+        crate::toolkit::button::fill_size(ui, vec2(width, row), |ui| {
+            let (rect, _) = ui.allocate_exact_size(bar_tempo_size(ui), egui::Sense::hover());
+            self.tempo_screen(ui, state, rect, t);
+        });
+        crate::toolkit::button::fill_size(ui, vec2(across(2.0), row), |ui| {
+            ui.horizontal(|ui| self.auto_and_master(ui, state, t));
+        });
+    }
+
+    /// The master section's second group in the app's bar (REC goes to the
+    /// bar's right side): MAIN and the dynamics button, then the master
+    /// meter over the dynamics line.
+    pub(super) fn master_group(&mut self, ui: &mut Ui, state: &EngineState) {
         self.mixer
             .main_volume(ui, crate::toolkit::knob::Caption::None, &mut self.outbox);
-        self.mixer.dynamics(ui, &state.mixer, &mut self.outbox);
+        if self.mixer.external() {
+            return;
+        }
+        self.mixer
+            .dynamics(ui, &state.mixer, widgets::TOGGLE_HEIGHT, &mut self.outbox);
         ui.vertical(|ui| {
             self.master_meter(ui, state, BAR_METER, (BAR_THICKNESS, BAR_THICKNESS));
         });
     }
 
-    /// The clock's less used controls, in a panel under "⋯": the beat tick,
-    /// tap tempo, and the MIDI clock's start/stop and offset.
-    fn clock_more(&mut self, ui: &mut Ui, state: &EngineState, clock_out: bool, t: &theme::Theme) {
+    /// The clock's less used controls, in a panel under "⋯": the metronome
+    /// tick and the MIDI clock's start/stop.
+    fn clock_more(&mut self, ui: &mut Ui, state: &EngineState, t: &theme::Theme) {
         let more = ui
-            .add(crate::toolkit::Button::new("⋯").lit(state.master_tick || self.tap.engaged()))
-            .on_hover_text(tr("Beat tick, tap tempo, MIDI clock start and offset"));
+            .add(crate::toolkit::Button::new("⋯").lit(state.master_tick))
+            .on_hover_text(tr("Metronome tick and MIDI clock start"));
         egui::Popup::menu(&more)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
-                    self.clock_extras(ui, state, clock_out, t);
+                    self.clock_extras(ui, state, t);
                 });
             });
     }
 
     /// The clock's less used controls themselves: the MIDI clock's
-    /// start/stop, the beat tick, tap tempo and the MIDI clock's offset.
-    fn clock_extras(
-        &mut self,
-        ui: &mut Ui,
-        state: &EngineState,
-        clock_out: bool,
-        t: &theme::Theme,
-    ) {
-        if clock_out {
-            self.midi_clock_play(ui, state.midi_clock_running, t.accent);
-        }
-        if widgets::toggle(ui, "TICK", state.master_tick, t.accent)
-            .on_hover_text(tr("A click on each clock beat, in the headphones"))
-            .clicked()
-        {
-            self.outbox.push(Command::MasterTick(!state.master_tick));
-        }
-        let tap = ui
-            .add_enabled_ui(!state.sync.external, |ui| {
-                widgets::toggle(ui, "TAP", self.tap.engaged(), t.accent)
-                    .on_hover_text(tr("Tap the clock tempo"))
-            })
-            .inner;
-        if tap.clicked() {
-            self.master_tap();
-        }
-        if self.settings.midi_clock_send {
-            let ms = &mut self.settings.midi_clock_offset_ms;
-            if ui
-                .add(egui::DragValue::new(ms).range(-1000..=1000).suffix(" ms"))
-                .on_hover_text(tr("MIDI clock offset: positive sends earlier"))
-                .changed()
-            {
-                midi_clock::MidiClock::set_offset_ms(*ms, &mut self.outbox);
-            }
-        }
-    }
-
-    /// The MIDI clock output's start/stop.
-    fn midi_clock_play(&mut self, ui: &mut Ui, running: bool, accent: egui::Color32) {
-        let lit = match (self.midi_clock.send, running) {
-            (true, true) => widgets::Lit::On,
-            (true, false) => widgets::Lit::Half,
-            _ => widgets::Lit::Off,
-        };
-        let hover = self.midi_clock.error.as_deref().map_or_else(
-            || "MIDI clock: Start on the next beat, or Stop".to_owned(),
-            |e| format!("MIDI clock output: {e}"),
+    /// start/stop and the metronome tick (a click on the tempo box taps
+    /// the tempo; the MIDI clock's offsets are in the preferences).
+    fn clock_extras(&mut self, ui: &mut Ui, state: &EngineState, t: &theme::Theme) {
+        let tick = widgets::icon_toggle(
+            ui,
+            crate::toolkit::Icon::MetronomeTick,
+            state.master_tick,
+            t.accent,
         );
-        let play = crate::toolkit::Button::icon(crate::toolkit::Icon::Play)
-            .color(accent)
-            .size(vec2(30.0, 22.0))
-            .state(lit);
-        if ui.add(play).on_hover_text(hover).clicked() {
-            let on = !self.midi_clock.send;
-            self.midi_clock.set_send(on, &mut self.outbox);
+        crate::learn_mode::tag(ui, tick.rect, fades_control::Action::MasterTick);
+        if tick.on_hover_text(tr("Metronome tick")).clicked() {
+            self.outbox.push(Command::MasterTick(!state.master_tick));
         }
     }
 
@@ -737,9 +969,8 @@ impl App {
         let t = theme::get(ui.ctx());
         ui.horizontal(|ui| match &mut self.engine {
             Ok(engine) => {
-                let info = engine.info().clone();
                 let stats = engine.controller().stats();
-                let dim = |text: String| RichText::new(text).size(11.0).color(t.text_dim);
+                let dim = |text: String| RichText::new(text).size(Type::CAPTION).color(t.text_dim);
                 let (dot, health) = if engine.lost() {
                     (t.danger, "device unplugged, waiting for it")
                 } else if stats.xruns == 0 && stats.overruns == 0 {
@@ -747,28 +978,16 @@ impl App {
                 } else {
                     (t.danger, "dropouts")
                 };
-                ui.label(RichText::new("●").color(dot).size(10.0));
-                ui.label(dim(format!("{health} · {}", info.device)));
-                // Fixed-width digits and padded numbers: the line stays put
-                // while the load and latency change.
+                ui.label(RichText::new("●").color(dot).size(Type::SMALL));
+                // The device, sample rate, buffer and latency are in the
+                // preferences; the bar keeps what changes while playing.
+                ui.label(dim(health.to_owned()));
                 ui.label(
-                    dim(format!(
-                        "{} Hz · {} · {:>5.1} ms · load {:>5.1} %",
-                        info.sample_rate,
-                        info.buffer_frames
-                            .map_or_else(|| "?".into(), |f| format!("{f} samples")),
-                        stats.output_latency.as_secs_f64() * 1e3,
-                        stats.load_permille as f64 / 10.0,
-                    ))
-                    .monospace(),
+                    dim(format!("load {:>5.1} %", stats.load_permille as f64 / 10.0)).monospace(),
                 );
                 ui.label(dim(format!(
                     "xruns {} · overruns {}",
                     stats.xruns, stats.overruns
-                )));
-                ui.label(dim(info.monitor.map_or_else(
-                    || "phones: none (2-channel device)".to_owned(),
-                    |(l, r)| format!("phones: outputs {}/{}", l + 1, r + 1),
                 )));
             }
             Err(e) => {
@@ -792,7 +1011,7 @@ impl App {
         if let Some(text) = crate::deck_view::analysing_text(&decks) {
             ui.add(
                 egui::ProgressBar::new(0.0)
-                    .desired_width(160.0)
+                    .desired_width(Width::FIELD)
                     .animate(true)
                     .text(text),
             );
@@ -802,7 +1021,10 @@ impl App {
     pub(crate) fn status_row(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             self.status_bar(ui);
+            self.browser.list_status(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                #[cfg(not(target_os = "macos"))]
+                self.browser.import_buttons(ui);
                 self.browser.progress(ui);
                 self.deck_analysis_status(ui);
             });
@@ -907,7 +1129,7 @@ impl App {
             caption_at,
             egui::Align2::CENTER_CENTER,
             caption,
-            FontId::proportional(12.0),
+            FontId::proportional(Type::CAPTION),
             theme::get(ui.ctx()).text_dim,
         );
         widgets::panel_menu(&response, |ui| self.decks[deck].deck_menu(ui));
@@ -955,6 +1177,7 @@ impl App {
                         // the contents: egui counts it from the cursor.
                         ui.set_min_height(row.height);
                         if column == 1 {
+                            self.mixer.tint = self.settings.deck_tint;
                             drawn.mixer = Some(self.mixer.ui(
                                 ui,
                                 &arrangement.mixer[n],
@@ -973,6 +1196,7 @@ impl App {
                             let view = &mut self.decks[deck];
                             view.place(placed);
                             view.sample_state = state.sample_deck[deck];
+                            view.tint = self.settings.deck_tint;
                             view.ui(ui, &state.decks[deck], &state.sync, &mut self.outbox);
                             drawn.decks.push((deck, view.card_rect(), view.overflow));
                         } else if let Some(deck) = crate::arrangement::left_empty(
@@ -999,7 +1223,7 @@ impl App {
     /// The strips of one row's decks, full width, one under the other: each
     /// deck's big view there, the waveform or the stem lanes with their
     /// controls. `below` the decks the seams come before the strips.
-    fn row_waves(
+    pub(super) fn row_waves(
         &mut self,
         ui: &mut Ui,
         state: &EngineState,
@@ -1029,8 +1253,13 @@ impl App {
     pub(crate) fn prepare_mixer(&mut self) {
         self.mixer.fx_units = self.settings.fx_units;
         self.mixer.inputs = self.engine.as_ref().map_or(0, |e| e.info().inputs);
+        crate::mixer_view::read_peaks(
+            self.engine.as_ref().ok().and_then(|e| e.input_meters()),
+            &mut self.mixer.input_peaks,
+        );
         self.mixer.live = std::array::from_fn(|d| self.decks.get(d).is_some_and(|deck| deck.live));
-        self.mixer.routing = std::array::from_fn(|d| self.settings.input_routing.decks[d]);
+        // Only the touch hub's Mixer page has both (`hub_frame` sets it).
+        self.mixer.stem_place = crate::mixer_layout::StemPlace::Switch;
         self.mixer.stems = std::array::from_fn(|i| {
             self.decks
                 .get(i)

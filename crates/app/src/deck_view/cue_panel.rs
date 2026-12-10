@@ -1,3 +1,4 @@
+use crate::toolkit::Space;
 use eframe::egui::{self, Button, Rect, Response, Sense, TextEdit, Ui, pos2, vec2};
 use fades_control::Action;
 use fades_engine::{CueKind, DeckState};
@@ -51,7 +52,7 @@ impl DeckView {
         } else {
             ui.horizontal(|ui| {
                 self.cue_info_row(ui, state, (&entries, selected), &mut events);
-                ui.add_space(8.0);
+                ui.add_space(Space::L);
                 self.cue_button_row(ui, selected.is_some(), &mut events);
             });
         }
@@ -197,15 +198,6 @@ impl DeckView {
                 .clicked()
             {
                 events.push(DeckEvent::Action(Action::CueDelete { deck }));
-            }
-            let show = self.automatic.show;
-            if ui
-                .add(toolkit::Button::new("AUTO").lit(show).size(vec2(48.0, h)))
-                .on_hover_text(tr("Show the automatic hot cues on the waveforms"))
-                .clicked()
-            {
-                self.automatic
-                    .ask(crate::automatic_cues::Request::Show(!show));
             }
         });
     }

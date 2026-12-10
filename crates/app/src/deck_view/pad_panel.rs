@@ -42,7 +42,11 @@ impl DeckView {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
             for (i, name) in view.names.iter().enumerate() {
-                let colour = if i == view.mode { t.accent } else { t.text_dim };
+                let colour = if i == view.mode {
+                    crate::toolkit::ink::Ink::Accent.color()
+                } else {
+                    t.text_dim
+                };
                 let hint = if i == view.controller_mode {
                     tr("The mode the controller is in")
                 } else {

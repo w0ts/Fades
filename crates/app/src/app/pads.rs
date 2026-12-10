@@ -1,3 +1,4 @@
+use fades_control::pad_modes::PadMode;
 use fades_control::pads::{self, KeySlot};
 use fades_control::{Action, MoveSize, Trigger};
 use fades_engine::pad_fx;
@@ -91,6 +92,39 @@ impl App {
                 None
             }
             KeySlot::Sync | KeySlot::Empty => None,
+        }
+    }
+
+    /// Picks deck `d`'s pad mode (the list on the deck, a mapping): Freeze
+    /// freezes the deck, leaving it ends the freeze. A controller with pad
+    /// modes of its own follows in [`Self::sync_pad_modes`].
+    pub(crate) fn pick_pad_mode(&mut self, d: usize, mode: PadMode) {
+        if let Some(view) = self.decks.get_mut(d) {
+            let freeze = view.pad_mode.pick(mode);
+            self.switch_freeze(d, freeze);
+        }
+    }
+
+    fn switch_freeze(&mut self, d: usize, freeze: Option<bool>) {
+        if let Some(on) = freeze {
+            let loop_beats = self.decks[d].loop_beats();
+            self.outbox
+                .push(Command::Deck(d, DeckCommand::SetFreeze { on, loop_beats }));
+        }
+    }
+
+    /// Keeps each deck's pad mode, its freeze and the controller's pad mode
+    /// together (`deck_pad_mode`).
+    pub(crate) fn sync_pad_modes(&mut self, state: &EngineState) {
+        for d in 0..DECKS.min(self.decks.len()) {
+            let frozen = state.decks.get(d).is_some_and(|s| s.freeze.is_some());
+            self.decks[d].pad_mode.follow_engine(frozen);
+            let seen = self.controls.as_ref().and_then(|c| c.pad_mode(d));
+            let follow = self.decks[d].pad_mode.follow_controller(seen);
+            self.switch_freeze(d, follow.freeze);
+            if let (Some(mode), Some(controls)) = (follow.send, &mut self.controls) {
+                controls.set_pad_mode(d, mode);
+            }
         }
     }
 

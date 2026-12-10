@@ -67,7 +67,7 @@ pub(super) fn frame_with(h: &mut Harness, events: Vec<egui::Event>) -> Vec<Clipp
 }
 
 /// Every text painted, and where.
-fn texts(shapes: &[ClippedShape]) -> Vec<(String, Rect)> {
+pub(super) fn texts(shapes: &[ClippedShape]) -> Vec<(String, Rect)> {
     fn walk(shape: &Shape, out: &mut Vec<(String, Rect)>) {
         match shape {
             Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),

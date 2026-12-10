@@ -5,6 +5,7 @@
 //! plays the audio as it decodes (`GrowingTrack`).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{Scope, ScopedJoinHandle};
@@ -12,7 +13,8 @@ use std::thread::{Scope, ScopedJoinHandle};
 use eframe::egui;
 use fades_engine::{GrowingTrack, STEMS, Stems, Track};
 
-use super::feed::Feed;
+use super::feed::{Feed, Sink};
+use super::stream_load::{self, StreamedAudio};
 use super::{COVER, StemPeaks};
 use crate::covers;
 use crate::stems::StemHead;
@@ -26,6 +28,8 @@ pub(super) struct Sources {
     pub output_rate: u32,
     /// Places the cue where the sound starts, at this level (dB).
     pub auto_cue_db: Option<i32>,
+    /// What decides whether the deck streams (`None`: it never does).
+    pub stream: Option<crate::streaming::Setup>,
 }
 
 /// What the deck plays.
@@ -34,6 +38,20 @@ pub(super) enum Audio {
     Partial(Arc<GrowingTrack>),
     Track(Arc<Track>),
     Stems(Arc<Stems>),
+    /// Decoding into a raw file (one layer or four): only on the way to
+    /// `Streamed`, never sent to the deck.
+    Raw(Arc<fades_engine::streamed::RawFile>),
+    /// Played from raw files on flash.
+    Streamed(StreamedAudio),
+}
+
+impl Audio {
+    fn of(sink: Sink) -> Self {
+        match sink {
+            Sink::Ram(p) => Self::Partial(p),
+            Sink::File(raw) => Self::Raw(raw),
+        }
+    }
 }
 
 /// What it takes to start playing.
@@ -69,14 +87,18 @@ pub(super) enum Step {
 
 /// A decoder at work, or what it gave.
 enum Job<'scope, T> {
-    Running(ScopedJoinHandle<'scope, T>),
+    /// The thread, and a flag it raises before it wakes the load: a thread
+    /// counts as finished (`is_finished`) only some moments after its last
+    /// act, so a load woken by it and looking at once could see it still
+    /// running, and wait for a wake-up that never comes.
+    Running(ScopedJoinHandle<'scope, T>, Arc<AtomicBool>),
     Done(T),
 }
 
 impl<T> Job<'_, T> {
     fn is_done(&self) -> bool {
         match self {
-            Self::Running(h) => h.is_finished(),
+            Self::Running(h, ended) => ended.load(Ordering::Acquire) || h.is_finished(),
             Self::Done(_) => true,
         }
     }
@@ -84,14 +106,14 @@ impl<T> Job<'_, T> {
     /// Collects what it gave if it is done.
     fn settled(self) -> Self {
         match self {
-            Self::Running(h) if h.is_finished() => Self::Done(joined(h)),
+            job if job.is_done() => Self::Done(job.wait()),
             job => job,
         }
     }
 
     fn wait(self) -> T {
         match self {
-            Self::Running(h) => joined(h),
+            Self::Running(h, _) => joined(h),
             Self::Done(v) => v,
         }
     }
@@ -104,6 +126,8 @@ struct Decoding<'scope, 'env> {
     stem_head: &'env Mutex<Option<StemHead>>,
     mix_feed: &'env Feed,
     stem_feed: &'env Feed,
+    /// The folder of the raw files, when the load streams.
+    stream_dir: Option<std::path::PathBuf>,
 }
 
 /// Reads the track, and at the same time its stems and its cover, and hands
@@ -114,41 +138,61 @@ pub(super) fn prepare(
     sources: &Sources,
     send: &dyn Fn(Step) -> bool,
 ) -> Result<Option<Arc<Track>>, String> {
+    let _span = crate::spikes::span("deck load");
     let (wake, woken) = mpsc::channel();
-    let mix_feed = Feed::new(1, sources.auto_cue_db, wake.clone());
-    let stem_feed = Feed::new(STEMS, None, wake.clone());
+    let files = stream_load::files(sources);
+    let mix_feed = Feed::new(1, sources.auto_cue_db, wake.clone(), files.mix);
+    let stem_feed = Feed::new(STEMS, None, wake.clone(), files.stems);
     let stem_head = Mutex::new(None);
+    let phase = crate::memory::phase();
     std::thread::scope(|scope| {
         let mix = waking(scope, &wake, || {
+            let _span = crate::spikes::span("decode track");
             fades_decode::decode_file_with(&sources.path, &mix_feed)
                 .map(Arc::new)
                 .map_err(|e| e.to_string())
         });
         let stems = sources.stems.as_deref().map(|file| {
             waking(scope, &wake, || {
+                let _span = crate::spikes::span("decode stems");
                 read_stems(file, sources.output_rate, &stem_feed, &stem_head)
             })
         });
         let cover = scope.spawn(|| {
-            sources
+            let phase = crate::memory::phase();
+            let cover = sources
                 .cover
                 .read()
-                .and_then(|b| covers::thumbnail(&b, COVER))
+                .and_then(|b| covers::thumbnail(&b, COVER));
+            phase.end("load: cover");
+            cover
         });
         let decoding = Decoding {
-            mix: Job::Running(mix),
-            stems: stems.map(Job::Running),
+            mix,
+            stems,
             stem_head: &stem_head,
             mix_feed: &mix_feed,
             stem_feed: &stem_feed,
+            stream_dir: files.dir,
         };
         decoding.wait_for_start(&woken);
         let (mut playable, decoding) = decoding.start(sources.auto_cue_db)?;
         playable.cover = joined(cover);
+        phase.end("load: first block");
+        let streamed = match &playable.audio {
+            Audio::Streamed(s) => Some(s.clone()),
+            _ => None,
+        };
         if !send(Step::Playable(Box::new(playable))) {
             return Ok(None);
         }
+        let phase = crate::memory::phase();
         let (track, stems) = decoding.finish()?;
+        if let Some(streamed) = &streamed {
+            stream_load::complete(streamed, &track, stems.as_deref());
+        }
+        phase.end("load: decode to the end");
+        let phase = crate::memory::phase();
         let peaks = {
             let track = Arc::clone(&track);
             scope.spawn(move || Peaks::compute(&track))
@@ -164,6 +208,7 @@ pub(super) fn prepare(
             stem_peaks: stems.map(|s| Box::new(stem_peaks(&s.0))),
             peaks: joined(peaks),
         };
+        phase.end("load: peaks");
         Ok(send(Step::Waveforms(Box::new(waveforms))).then_some(track))
     })
 }
@@ -174,19 +219,23 @@ fn waking<'scope, T: Send + 'scope>(
     scope: &'scope Scope<'scope, '_>,
     wake: &Sender<()>,
     work: impl FnOnce() -> T + Send + 'scope,
-) -> ScopedJoinHandle<'scope, T> {
-    struct Wake(Sender<()>);
+) -> Job<'scope, T> {
+    struct Wake(Sender<()>, Arc<AtomicBool>);
     impl Drop for Wake {
         fn drop(&mut self) {
+            // The flag first: whoever the wake-up reaches finds it raised.
+            self.1.store(true, Ordering::Release);
             // Nobody waits any more: nothing to wake.
             let _ = self.0.send(());
         }
     }
-    let wake = Wake(wake.clone());
-    scope.spawn(move || {
+    let ended = Arc::new(AtomicBool::new(false));
+    let wake = Wake(wake.clone(), Arc::clone(&ended));
+    let handle = scope.spawn(move || {
         let _wake = wake;
         work()
-    })
+    });
+    Job::Running(handle, ended)
 }
 
 /// The stems of `file`: what the file says about them goes to `head`
@@ -225,7 +274,7 @@ impl Decoding<'_, '_> {
     fn start(mut self, cue_db: Option<i32>) -> Result<(Playable, Self), String> {
         let (frames, rate, auto_cue_s, mix) = if let Some(head) = self.mix_feed.head() {
             let (frames, rate) = (head.track.frames(), head.track.sample_rate());
-            (frames, rate, head.cue_s, Audio::Partial(head.track))
+            (frames, rate, head.cue_s, Audio::of(head.track))
         } else {
             let track = self.mix.wait()?;
             self.mix = Job::Done(Ok(Arc::clone(&track)));
@@ -238,9 +287,14 @@ impl Decoding<'_, '_> {
                 Audio::Track(track),
             )
         };
-        let (audio, stems) = match self.stems_start() {
-            Some(audio) => (audio, self.stem_head.lock().ok().and_then(|mut h| h.take())),
-            None => (mix, None),
+        let stems_audio = self.stems_start();
+        let stems = stems_audio
+            .is_some()
+            .then(|| self.stem_head.lock().ok().and_then(|mut h| h.take()))
+            .flatten();
+        let audio = match &self.stream_dir {
+            Some(dir) => stream_load::settle(mix, stems_audio, dir),
+            None => stems_audio.unwrap_or(mix),
         };
         let playable = Playable {
             audio,
@@ -258,12 +312,12 @@ impl Decoding<'_, '_> {
     fn stems_start(&mut self) -> Option<Audio> {
         let job = self.stems.take()?.settled();
         let partial = match &job {
-            Job::Running(_) => self.stem_feed.head(),
+            Job::Running(..) => self.stem_feed.head(),
             Job::Done(_) => None,
         };
         if let Some(head) = partial {
             self.stems = Some(job);
-            return Some(Audio::Partial(head.track));
+            return Some(Audio::of(head.track));
         }
         let stems = job.wait();
         self.stems = Some(Job::Done(stems.clone()));
@@ -343,6 +397,7 @@ mod tests {
             stems: None,
             output_rate: 48_000,
             auto_cue_db: Some(-60),
+            stream: None,
         };
         let track = fades_decode::decode_file(&path).unwrap();
         let (result, steps) = self::steps(&sources);
@@ -377,7 +432,7 @@ mod tests {
                 }
             }
             Audio::Stems(s) => assert_eq!(s.0, decoded.0, "decoded before the track"),
-            Audio::Track(_) => panic!("the stems play"),
+            _ => panic!("the stems play"),
         }
         assert_eq!(p.stems.as_ref().map(|h| h.info.len()), Some(STEMS));
         for (peaks, stem) in waves.stem_peaks.as_ref().unwrap().iter().zip(&decoded.0) {

@@ -27,12 +27,14 @@ impl SpectroJob {
         let spawned = std::thread::Builder::new()
             .name("spectrogram".into())
             .spawn(move || {
+                let phase = crate::memory::phase();
                 let samples = track.samples();
                 let rate = track.sample_rate();
                 if let Some(s) = Spectrogram::compute(samples, rate, FRAMES_PER_BIN, 1, &stopped) {
                     // Only this thread sets it.
                     let _ = into.set(s);
                 }
+                phase.end("load: spectrogram");
             });
         if let Err(e) = spawned {
             log::warn!("cannot start the spectrogram: {e}");

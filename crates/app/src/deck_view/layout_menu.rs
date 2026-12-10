@@ -9,7 +9,7 @@ use eframe::egui::{Popup, PopupCloseBehavior, Pos2, Rangef, Rect, Response, Ui, 
 use crate::i18n::tr;
 use crate::status::DeckType;
 use crate::toolkit::{self, Icon};
-use crate::waveform::{WaveMode, WaveStyle};
+use crate::waveform::{PaletteChoice, WaveMode, WavePalette, WaveStyle};
 use crate::widgets;
 
 use super::parts::{Area, Column, Entry, Item, LayoutEdit, focus_column, offers, panel_anchor};
@@ -27,12 +27,13 @@ pub(crate) const ROW_GAP: f32 = 2.0;
 /// The room above a group's caption, after the group before it.
 pub(crate) const GROUP_GAP: f32 = 6.0;
 
-/// The waveform modes the decks show: the big view's and the track
-/// overview's.
+/// The waveform modes the decks show (the big view's and the track
+/// overview's) and their palette.
 #[derive(Debug, Clone, Copy)]
 struct Looks {
     big: WaveMode,
     overview: WaveMode,
+    palette: PaletteChoice,
 }
 
 impl DeckView {
@@ -93,6 +94,7 @@ impl DeckView {
         let looks = Looks {
             big: WaveStyle::get(ui.ctx()).mode,
             overview: WaveStyle::overview(ui.ctx()).mode,
+            palette: PaletteChoice::get(ui.ctx()),
         };
         let focus = focus_column(area);
         let mut span = None;
@@ -101,7 +103,8 @@ impl DeckView {
                 if n > 0 {
                     ui.separator();
                 }
-                let shown = ui.vertical(|ui| self.menu_column(ui, column, looks));
+                let items = self.column_items(column);
+                let shown = ui.vertical(|ui| self.menu_column(ui, &items, looks));
                 if focus == Some(column) {
                     span = Some(shown.response.rect.x_range());
                 }
@@ -110,15 +113,32 @@ impl DeckView {
         span
     }
 
-    fn menu_column(&mut self, ui: &mut Ui, column: Column, looks: Looks) {
+    /// The groups of `column` this deck offers: on the compact hub the
+    /// sizes, positions and counts are the screens' own, not a choice.
+    fn column_items(&self, column: Column) -> Vec<Item> {
+        column
+            .items()
+            .iter()
+            .copied()
+            .filter(|item| {
+                !(self.touch_hub
+                    && matches!(
+                        item,
+                        Item::Size | Item::Above | Item::StemControls | Item::DeckCount
+                    ))
+            })
+            .collect()
+    }
+
+    fn menu_column(&mut self, ui: &mut Ui, items: &[Item], looks: Looks) {
         ui.spacing_mut().item_spacing.y = ROW_GAP;
-        let width = items_width(ui, column.items());
+        let width = items_width(ui, items);
         ui.set_width(width);
-        for (n, &item) in column.items().iter().enumerate() {
+        for (n, &item) in items.iter().enumerate() {
             if n > 0 {
                 ui.add_space(GROUP_GAP);
             }
-            widgets::caption(ui, tr(item.caption()));
+            crate::toolkit::text::caption(ui, tr(item.caption()));
             for entry in self.menu_entries(item) {
                 self.menu_button(ui, entry, width, looks);
             }
@@ -131,7 +151,9 @@ impl DeckView {
         item.entries()
             .into_iter()
             .filter(|&entry| match entry {
-                Entry::DeckType(t) => offers(t, current, self.sample_decks),
+                Entry::DeckType(t) => {
+                    offers(t, current, (self.sample_decks, self.timecode_feature))
+                }
                 _ => true,
             })
             .collect()
@@ -139,8 +161,21 @@ impl DeckView {
 
     fn menu_button(&mut self, ui: &mut Ui, entry: Entry, width: f32, looks: Looks) {
         let on = self.entry_on(entry, looks);
-        let button = panel_button(entry_icon(entry), tr(entry.label()), on, width);
+        let button = match entry {
+            Entry::Palette(palette) => {
+                let theme = crate::theme::get(ui.ctx());
+                let colors = palette.colors(&theme, looks.palette.custom);
+                toolkit::Button::swatch_text(colors, tr(entry.label()))
+                    .lit(on)
+                    .text_size(TEXT)
+                    .size(vec2(width, ROW))
+            }
+            _ => panel_button(entry_icon(entry), tr(entry.label()), on, width),
+        };
         let response = ui.add_enabled(self.entry_enabled(entry), button);
+        if let Some(action) = self.entry_action(entry) {
+            crate::learn_mode::tag(ui, response.rect, action);
+        }
         let response = with_hint(response, entry);
         if response.clicked() {
             self.apply_entry(entry, on);
@@ -164,6 +199,7 @@ impl DeckView {
             // waveform, else the lanes (or none, hidden).
             Entry::WaveMode(mode) => self.parts.big_view == BigView::Waveform && looks.big == mode,
             Entry::Overview(mode) => looks.overview == mode,
+            Entry::Palette(palette) => looks.palette.palette == palette,
             Entry::StemPlace(place) => self.parts.stem_place(self.own_position()) == place,
             Entry::Size(size) => self.size.picked() == size,
             Entry::DeckType(deck_type) => self.deck_type() == deck_type,
@@ -191,6 +227,7 @@ impl DeckView {
                 self.layout(LayoutEdit::WaveMode(mode));
             }
             Entry::Overview(mode) => self.layout(LayoutEdit::OverviewMode(mode)),
+            Entry::Palette(palette) => self.layout(LayoutEdit::Palette(palette)),
             Entry::StemPlace(place) => self.parts = self.parts.with_stem_place(place),
             // A size never moves the big view.
             Entry::Size(size) => self.set_size(self.size.pick(size)),
@@ -228,9 +265,24 @@ impl DeckView {
         self.apply_entry(Entry::Above(wave), false);
     }
 
-    fn deck_type(&self) -> DeckType {
+    /// The mapping a deck type's entry learns: the deck type switch, Live
+    /// Input, DVS.
+    fn entry_action(&self, entry: Entry) -> Option<fades_control::Action> {
+        use fades_control::Action;
+        let deck = self.index;
+        match entry {
+            Entry::DeckType(DeckType::Track | DeckType::Sample) => Some(Action::DeckType { deck }),
+            Entry::DeckType(DeckType::LiveInput) => Some(Action::LiveInput { deck }),
+            Entry::DeckType(DeckType::Timecode) => Some(Action::TimecodeOn { deck }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn deck_type(&self) -> DeckType {
         if self.live {
             DeckType::LiveInput
+        } else if self.dvs.is_some() {
+            DeckType::Timecode
         } else if self.sample_deck.is_some() {
             DeckType::Sample
         } else {
@@ -255,7 +307,7 @@ pub(crate) fn panel_button(icon: Icon, text: &str, on: bool, width: f32) -> tool
 /// The panel's waveform group, its caption and a button per mode, for
 /// another panel (the Track Editor's): the mode clicked.
 pub(crate) fn wave_mode_group(ui: &mut Ui, current: WaveMode, width: f32) -> Option<WaveMode> {
-    widgets::caption(ui, tr(Item::Waveform.caption()));
+    crate::toolkit::text::caption(ui, tr(Item::Waveform.caption()));
     let mut picked = None;
     for entry in Item::Waveform.entries() {
         let Entry::WaveMode(mode) = entry else {
@@ -314,6 +366,13 @@ fn with_hint(response: Response, entry: Entry) -> Response {
         Entry::StemPlace(StemPlace::InDeck) => {
             response.on_hover_text(tr("The stems' controls on a row of the deck."))
         }
+        Entry::Palette(WavePalette::Custom) => {
+            response.on_hover_text(tr("Your own colours: opens their editor"))
+        }
+        Entry::DeckType(DeckType::Timecode) => response.on_hover_text(tr(
+            "DVS: play the deck from a timecode record on a turntable: the record \
+             moves the track. Its setup opens from the deck's DVS button.",
+        )),
         _ => response,
     }
 }
@@ -322,7 +381,8 @@ fn with_hint(response: Response, entry: Entry) -> Response {
 fn entry_icon(entry: Entry) -> Icon {
     match entry {
         Entry::Readout(readout) => readout_icon(readout),
-        Entry::BigView(BigView::Waveform) => Icon::Wave,
+        // A palette is drawn with a sample of its colours instead.
+        Entry::BigView(BigView::Waveform) | Entry::Palette(_) => Icon::Wave,
         Entry::BigView(BigView::StemLanes) | Entry::StemPlace(StemPlace::OnBigView) => Icon::Lanes,
         Entry::BigView(BigView::Off) => Icon::Off,
         Entry::Above(WaveAbove::Off) => Icon::WaveInDeck,
@@ -336,6 +396,7 @@ fn entry_icon(entry: Entry) -> Icon {
         Entry::DeckType(DeckType::Track) => Icon::Record,
         Entry::DeckType(DeckType::Sample) => Icon::Pads,
         Entry::DeckType(DeckType::LiveInput) => Icon::Mic,
+        Entry::DeckType(DeckType::Timecode) => Icon::Turntable,
         Entry::DeckCount => Icon::FourDecks,
     }
 }
@@ -385,21 +446,28 @@ mod tests {
     const LOOKS: Looks = Looks {
         big: WaveMode::ThreeBand,
         overview: WaveMode::ThreeBand,
+        palette: PaletteChoice {
+            palette: WavePalette::Tricolor,
+            custom: [[0; 3]; 3],
+        },
     };
 
     #[test]
     fn every_entry_of_a_group_has_an_icon_of_its_own_and_a_look_the_same_in_both() {
         let entries = all_entries();
         for item in Column::ALL.iter().flat_map(|c| c.items()) {
+            if *item == Item::Palette {
+                continue; // a sample of its colours each
+            }
             let icons: HashSet<Icon> = item.entries().into_iter().map(entry_icon).collect();
             assert_eq!(icons.len(), item.entries().len(), "{item:?}");
         }
         let icons: HashSet<Icon> = entries.iter().map(|&e| entry_icon(e)).collect();
         assert_eq!(
             icons.len(),
-            entries.len() - WaveMode::ALL.len() - 1,
-            "the overview's looks are the big view's, and the controls on the \
-             big view show the lanes"
+            entries.len() - WaveMode::ALL.len() - 1 - (WavePalette::ALL.len() - 1),
+            "the overview's looks are the big view's, the controls on the \
+             big view show the lanes, and the palettes show their colours"
         );
         assert_eq!(
             entry_icon(Entry::StemPlace(StemPlace::OnBigView)),
@@ -453,6 +521,8 @@ mod tests {
         deck.apply_entry(Entry::DeckType(DeckType::Sample), false);
         deck.apply_entry(Entry::WaveMode(WaveMode::Mono), false);
         deck.apply_entry(Entry::Overview(WaveMode::Spectrogram), false);
+        assert!(deck.entry_on(Entry::Palette(WavePalette::Tricolor), LOOKS));
+        deck.apply_entry(Entry::Palette(WavePalette::Custom), false);
         deck.apply_entry(Entry::DeckCount, false);
         let edits: Vec<LayoutEdit> = deck
             .events
@@ -471,6 +541,7 @@ mod tests {
                 },
                 LayoutEdit::WaveMode(WaveMode::Mono),
                 LayoutEdit::OverviewMode(WaveMode::Spectrogram),
+                LayoutEdit::Palette(WavePalette::Custom),
                 LayoutEdit::DeckCount(4),
             ]
         );
@@ -510,6 +581,38 @@ mod tests {
                 .menu_entries(Item::DeckType)
                 .contains(&Entry::DeckType(DeckType::Sample))
         );
+    }
+
+    #[test]
+    fn the_deck_type_group_offers_dvs_and_a_dvs_deck_lights_it() {
+        let mut deck = DeckView::new(1);
+        deck.sample_decks = false;
+        let dvs = Entry::DeckType(DeckType::Timecode);
+        assert!(
+            deck.menu_entries(Item::DeckType).contains(&dvs),
+            "offered while the feature is on"
+        );
+        assert_eq!(tr(dvs.label()), "DVS");
+        assert_eq!(entry_icon(dvs), Icon::Turntable);
+        assert_eq!(
+            deck.entry_action(dvs),
+            Some(fades_control::Action::TimecodeOn { deck: 1 }),
+            "learnable"
+        );
+        assert!(!deck.entry_on(dvs, LOOKS));
+        deck.apply_entry(dvs, false);
+        assert!(matches!(
+            deck.events.as_slice(),
+            [DeckEvent::Layout(LayoutEdit::DeckType {
+                deck: 1,
+                deck_type: DeckType::Timecode
+            })]
+        ));
+        deck.dvs = Some(Box::default());
+        assert!(deck.entry_on(dvs, LOOKS), "a DVS deck");
+        assert!(!deck.entry_on(Entry::DeckType(DeckType::Track), LOOKS));
+        deck.live = true;
+        assert_eq!(deck.deck_type(), DeckType::LiveInput);
     }
 
     /// One frame of a deck area, `area`, opening the panel on a
@@ -621,6 +724,32 @@ mod tests {
         let left = egui::PointerButton::Primary;
         assert!(click(&ctx, &mut deck, Area::BigView, waveform, left).is_none());
         assert_eq!(deck.parts.big_view, BigView::Waveform);
+    }
+
+    /// The height of `column` drawn alone, the way the panel draws it.
+    fn column_height(deck: &mut DeckView, column: Column) -> f32 {
+        let ctx = egui::Context::default();
+        let mut height = 0.0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            height = ui
+                .vertical(|ui| deck.menu_column(ui, column.items(), LOOKS))
+                .response
+                .rect
+                .height();
+        });
+        output.textures_delta.clear();
+        height
+    }
+
+    #[test]
+    fn no_column_is_taller_than_the_big_view_s() {
+        let mut deck = DeckView::new(0);
+        assert!(deck.sample_decks, "every deck type offered: the longest");
+        let big = column_height(&mut deck, Column::BigView);
+        for column in Column::ALL {
+            let height = column_height(&mut deck, column);
+            assert!(height <= big + 0.5, "{column:?}: {height} over {big}");
+        }
     }
 
     #[test]

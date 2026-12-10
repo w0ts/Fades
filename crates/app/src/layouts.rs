@@ -1,4 +1,4 @@
-use fades_engine::{DECKS, EffectKind, FX_SLOTS, FX_UNITS, FxMode, FxRouting};
+use fades_engine::{DECKS, EffectKind, FX_SLOTS, FX_UNITS, FxRouting};
 use serde::{Deserialize, Serialize};
 
 use crate::deck_view::{DeckParts, DeckSize};
@@ -7,7 +7,13 @@ use crate::status::DeckType;
 
 /// What a layout keeps of the screen. The waveform's look is global, not
 /// part of a layout: fields for it in layouts saved by earlier versions are
-/// read past.
+/// read past. Nor are the FX units' modes, a global setting
+/// (`Settings::fx_panel_mode`): the `fx_modes` earlier versions saved are
+/// read past too.
+///
+/// The FX units' routing and kits are `None` in a layout saved without
+/// them: loading it leaves the units as they are, and its next update fills
+/// them in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools)]
@@ -21,9 +27,10 @@ pub struct ScreenLayout {
     pub show_crossfader: bool,
     pub show_favorites: bool,
     pub show_preview_player: bool,
-    pub fx_modes: [FxMode; FX_UNITS],
-    pub fx_routing: [FxRouting; FX_UNITS],
-    pub fx_kits: [String; FX_UNITS],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_routing: Option<[FxRouting; FX_UNITS]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_kits: Option<[String; FX_UNITS]>,
 }
 
 impl Default for ScreenLayout {
@@ -44,12 +51,13 @@ impl ScreenLayout {
             show_crossfader: s.show_crossfader,
             show_favorites: s.show_favorites,
             show_preview_player: s.show_preview_player,
-            fx_modes: s.fx_panel_mode,
-            fx_routing: s.fx_routing,
-            fx_kits: s.fx_pattern_kits.clone(),
+            fx_routing: Some(s.fx_routing),
+            fx_kits: Some(s.fx_pattern_kits.clone()),
         }
     }
 
+    /// Puts the layout into `s`; the FX units' parts it does not hold
+    /// stay as they are.
     pub fn apply_to(&self, s: &mut Settings) {
         s.deck_count = self.deck_count;
         s.deck_sizes = self.deck_sizes;
@@ -60,26 +68,33 @@ impl ScreenLayout {
         s.show_crossfader = self.show_crossfader;
         s.show_favorites = self.show_favorites;
         s.show_preview_player = self.show_preview_player;
-        s.fx_panel_mode = self.fx_modes;
-        s.fx_routing = self.fx_routing;
-        s.fx_pattern_kits.clone_from(&self.fx_kits);
+        if let Some(routing) = self.fx_routing {
+            s.fx_routing = routing;
+        }
+        if let Some(kits) = &self.fx_kits {
+            s.fx_pattern_kits.clone_from(kits);
+        }
     }
 }
 
+/// The FX units' effects, slot by slot.
+pub type UnitEffects = [[EffectKind; FX_SLOTS]; FX_UNITS];
+
+/// The effects are `None` in a layout saved without them: loading it
+/// leaves the units' effects as they are.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeckSetup {
-    pub deck_types: [DeckType; DECKS],
     pub sample_sets: [Option<i64>; DECKS],
-    pub effects: [[EffectKind; FX_SLOTS]; FX_UNITS],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effects: Option<UnitEffects>,
 }
 
 impl Default for DeckSetup {
     fn default() -> Self {
         Self {
-            deck_types: [DeckType::Track; DECKS],
             sample_sets: [None; DECKS],
-            effects: [[EffectKind::None; FX_SLOTS]; FX_UNITS],
+            effects: None,
         }
     }
 }
@@ -96,12 +111,11 @@ pub struct SavedLayout {
     pub setup: DeckSetup,
 }
 
-pub fn deck_summary(saved: &SavedLayout, label: impl Fn(&str) -> &str) -> String {
+/// The decks a layout shows, by letter. What a deck is (track, sample, live
+/// input, DVS) is not part of a layout.
+pub fn deck_summary(saved: &SavedLayout) -> String {
     (0..saved.layout.deck_count.min(DECKS))
-        .map(|d| {
-            let letter = fades_control::deck_letter(d);
-            format!("{letter} {}", label(saved.setup.deck_types[d].label()))
-        })
+        .map(|d| fades_control::deck_letter(d).to_string())
         .collect::<Vec<_>>()
         .join(" · ")
 }
@@ -192,8 +206,9 @@ pub fn active(list: &[SavedLayout], screen: &ScreenLayout, setup: &DeckSetup) ->
 
 /// A saved layout as the screen showed it once loaded, which can differ a
 /// little from what was saved (a layout from an earlier version, a kit an
-/// FX unit keeps).
-#[derive(Debug, Clone, PartialEq)]
+/// FX unit keeps). Kept with the settings, so that after a restart Tab goes
+/// on from it and auto save still updates it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Loaded {
     pub name: String,
     pub screen: ScreenLayout,
@@ -277,12 +292,84 @@ mod tests {
     }
 
     use super::*;
+    use fades_engine::FxMode;
 
     fn four_decks() -> ScreenLayout {
         ScreenLayout {
             deck_count: 4,
             ..ScreenLayout::default()
         }
+    }
+
+    #[test]
+    fn a_layout_with_removed_effects_loads_with_the_kept_ones() {
+        let units = [r#"["Echo", "GlassReverb", "BeatChopper"]"#; FX_UNITS].join(", ");
+        let text = format!(r#"{{"effects": [{units}]}}"#);
+        let setup: DeckSetup = serde_json::from_str(&text).expect("an older layout loads");
+        for unit in setup.effects.unwrap() {
+            assert_eq!(
+                unit,
+                [EffectKind::Delay, EffectKind::Reverb, EffectKind::None]
+            );
+        }
+        let units = [r#"["RisingEcho", "ReverseGrain", "MacroGrainSweep"]"#; FX_UNITS].join(", ");
+        let text = format!(r#"{{"effects": [{units}]}}"#);
+        let setup: DeckSetup = serde_json::from_str(&text).expect("an older layout loads");
+        assert_eq!(setup.effects, Some([[EffectKind::None; 3]; FX_UNITS]));
+    }
+
+    /// `four_decks` as a layout saved before layouts held the FX units.
+    fn without_units() -> ScreenLayout {
+        ScreenLayout {
+            fx_routing: None,
+            fx_kits: None,
+            ..four_decks()
+        }
+    }
+
+    #[test]
+    fn a_layout_saved_without_the_fx_units_leaves_them_as_they_are() {
+        let old: SavedLayout =
+            serde_json::from_str(r#"{"name": "Old", "layout": {"deck_count": 4}}"#).unwrap();
+        assert_eq!(old.layout, without_units());
+        assert_eq!(old.setup.effects, None);
+        let mut s = Settings::default();
+        s.fx_routing[0] = FxRouting::Send;
+        s.fx_pattern_kits[2] = "kit".into();
+        let before = s.clone();
+        old.layout.apply_to(&mut s);
+        assert_eq!(s.deck_count, 4);
+        assert_eq!(
+            (s.fx_routing, s.fx_pattern_kits),
+            (before.fx_routing, before.fx_pattern_kits)
+        );
+        // Written again, it still holds none of them.
+        let text = serde_json::to_string(&old).unwrap();
+        assert!(!text.contains("fx_modes") && !text.contains("effects"));
+    }
+
+    #[test]
+    fn a_layout_with_the_fx_units_reads_them_as_earlier_versions_wrote_them() {
+        let text = r#"{"name": "2", "layout": {"fx_modes": ["Single", "Group", "Group", "Group"],
+            "fx_routing": ["Send", "Insert", "Insert", "Insert"], "fx_kits": ["a", "", "", ""]},
+            "setup": {"effects": [["Delay", "None", "None"], ["None", "Gater", "None"],
+            ["None", "None", "None"], ["None", "None", "None"]]}}"#;
+        let saved: SavedLayout = serde_json::from_str(text).unwrap();
+        let mut s = Settings::default();
+        saved.layout.apply_to(&mut s);
+        assert_eq!(
+            s.fx_panel_mode,
+            [FxMode::Group; FX_UNITS],
+            "the modes read past"
+        );
+        assert_eq!(s.fx_routing[0], FxRouting::Send);
+        assert_eq!(s.fx_pattern_kits[0], "a");
+        let effects = saved.setup.effects.expect("the effects");
+        assert_eq!(effects[1][1], EffectKind::Gater);
+        let back: SavedLayout =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(back, saved);
+        assert!(!serde_json::to_string(&saved).unwrap().contains("fx_modes"));
     }
 
     #[test]
@@ -295,7 +382,11 @@ mod tests {
         };
         layout.apply_to(&mut s);
         assert_eq!(ScreenLayout::of(&s), layout);
-        assert!((s.headroom_db - Settings::default().headroom_db).abs() < f32::EPSILON);
+        assert_eq!(
+            s.eq_model,
+            Settings::default().eq_model,
+            "the rest untouched"
+        );
     }
 
     #[test]
@@ -306,9 +397,9 @@ mod tests {
                 "wave_custom": [[1, 2, 3], [4, 5, 6], [7, 8, 9]]}"#,
         )
         .unwrap();
-        assert_eq!(old, four_decks());
+        assert_eq!(old, without_units());
         let mut s = Settings {
-            wave_palette: crate::waveform::WavePalette::Ocean,
+            wave_palette: crate::waveform::WavePalette::Ice,
             ..Settings::default()
         };
         let before = s.clone();
@@ -490,7 +581,7 @@ mod tests {
         let setup = DeckSetup::default();
         // Loaded, it differs a little: an FX unit kept its kit.
         let mut as_loaded = four_decks();
-        as_loaded.fx_kits[0] = "kept".into();
+        as_loaded.fx_kits.as_mut().unwrap()[0] = "kept".into();
         let loaded = Loaded {
             name: "4".into(),
             screen: as_loaded.clone(),
@@ -533,30 +624,25 @@ mod tests {
             ..four_decks()
         };
         assert_eq!(active(&list, &other, &setup), None);
-        let mut sample_d = setup.clone();
-        sample_d.deck_types[3] = DeckType::Sample;
-        assert_eq!(active(&list, &four_decks(), &sample_d), None);
+        let mut other_set = setup.clone();
+        other_set.sample_sets[3] = Some(7);
+        assert_eq!(active(&list, &four_decks(), &other_set), None);
     }
 
     #[test]
     fn the_summary_names_the_decks_shown() {
-        let mut setup = DeckSetup::default();
-        setup.deck_types[1] = DeckType::Sample;
-        setup.deck_types[3] = DeckType::LiveInput;
+        let setup = DeckSetup::default();
         let two = SavedLayout {
             name: "Two".into(),
             layout: ScreenLayout::default(),
             setup: setup.clone(),
         };
-        assert_eq!(deck_summary(&two, |t| t), "A Track · B Sample");
+        assert_eq!(deck_summary(&two), "A · B");
         let four = SavedLayout {
             layout: four_decks(),
             ..two
         };
-        assert_eq!(
-            deck_summary(&four, |t| t),
-            "A Track · B Sample · C Track · D Live Input"
-        );
+        assert_eq!(deck_summary(&four), "A · B · C · D");
     }
 
     #[test]

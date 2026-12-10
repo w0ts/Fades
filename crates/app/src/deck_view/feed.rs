@@ -1,19 +1,77 @@
 //! Cuts the audio a decoder reports into the blocks of a `GrowingTrack`, so
-//! the deck can play it while the rest of the file still decodes.
+//! the deck can play it while the rest of the file still decodes; or, for a
+//! deck that streams (`streaming`), into the blocks of a raw file on flash.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fades_engine::GrowingTrack;
+use fades_engine::streamed::{Form, Layout, RawFile};
+
+/// Where the blocks go.
+#[derive(Debug, Clone)]
+pub(super) enum Sink {
+    Ram(Arc<GrowingTrack>),
+    File(Arc<RawFile>),
+}
+
+impl Sink {
+    fn blocks(&self) -> usize {
+        match self {
+            Self::Ram(t) => t.blocks(),
+            Self::File(f) => f.layout().blocks(),
+        }
+    }
+
+    fn block_frames(&self, b: usize) -> Range<usize> {
+        match self {
+            Self::Ram(t) => t.block_frames(b),
+            Self::File(f) => f.layout().block_frames(b),
+        }
+    }
+
+    fn rate_and_frames(&self) -> (u32, usize) {
+        match self {
+            Self::Ram(t) => (t.sample_rate(), t.frames()),
+            Self::File(f) => (f.layout().rate, f.layout().frames),
+        }
+    }
+
+    pub(super) fn frames(&self) -> usize {
+        self.rate_and_frames().1
+    }
+
+    pub(super) fn sample_rate(&self) -> u32 {
+        self.rate_and_frames().0
+    }
+
+    /// Puts block `b` (one slice per layer) in place; false when it does
+    /// not fit or cannot be written.
+    fn put(&self, b: usize, layers: Vec<Box<[f32]>>) -> bool {
+        match self {
+            Self::Ram(t) => t.publish(b, layers.into()),
+            Self::File(f) => {
+                let parts: Vec<&[f32]> = layers.iter().map(|l| &l[..]).collect();
+                f.write_block(b, &parts)
+                    .map_err(|e| log::warn!("streaming: cannot write block {b}: {e}"))
+                    .is_ok()
+            }
+        }
+    }
+}
 
 /// Listens to a decode of `layers` streams (one track, or its stems).
 pub(super) struct Feed {
     layers: usize,
     /// The head waits for the sound to start at this level (dB): the cue.
     cue_db: Option<i32>,
-    track: OnceLock<Arc<GrowingTrack>>,
+    /// The raw file the blocks go to, for a deck that streams.
+    file: Option<PathBuf>,
+    track: OnceLock<Sink>,
     /// The streams do not make one growing track (a length the file does
     /// not state, rates or lengths that differ, more streams than layers).
     broken: AtomicBool,
@@ -43,16 +101,23 @@ enum Cue {
 
 /// The start of a decoding track: it can play from here on.
 pub(super) struct Head {
-    pub track: Arc<GrowingTrack>,
+    pub track: Sink,
     /// Where the sound starts (only when asked for).
     pub cue_s: Option<f64>,
 }
 
 impl Feed {
-    pub fn new(layers: usize, cue_db: Option<i32>, wake: Sender<()>) -> Self {
+    /// `file`: the blocks go to a raw file there instead of memory.
+    pub fn new(
+        layers: usize,
+        cue_db: Option<i32>,
+        wake: Sender<()>,
+        file: Option<PathBuf>,
+    ) -> Self {
         Self {
             layers,
             cue_db,
+            file,
             track: OnceLock::new(),
             broken: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -84,7 +149,7 @@ impl Feed {
             return None;
         }
         Some(Head {
-            track: Arc::clone(self.track.get()?),
+            track: self.track.get()?.clone(),
             cue_s,
         })
     }
@@ -120,7 +185,7 @@ impl Feed {
         }
     }
 
-    fn publish(&self, state: &mut State, track: &GrowingTrack, b: usize, block: Vec<Box<[f32]>>) {
+    fn publish(&self, state: &mut State, track: &Sink, b: usize, block: Vec<Box<[f32]>>) {
         if matches!(state.cue, Cue::Searching)
             && let Some(hit) = self
                 .cue_db
@@ -129,7 +194,7 @@ impl Feed {
             let frame = track.block_frames(b).start + hit;
             state.cue = Cue::Known(Some(crate::auto_cue::cue_at(frame, track.sample_rate())));
         }
-        if !track.publish(b, block.into()) {
+        if !track.put(b, block) {
             self.break_off();
             return;
         }
@@ -142,6 +207,28 @@ impl Feed {
     }
 }
 
+impl Feed {
+    /// Memory, or the raw file when the deck streams and it can be made.
+    fn sink(&self, rate: u32, frames: usize) -> Sink {
+        if let Some(path) = &self.file {
+            let layout = Layout {
+                rate,
+                frames,
+                layers: self.layers,
+                form: Form::F32,
+            };
+            match RawFile::create(path.clone(), layout) {
+                Ok(raw) => return Sink::File(Arc::new(raw)),
+                Err(e) => log::warn!(
+                    "streaming: cannot make {}, the deck plays from memory: {e}",
+                    path.display()
+                ),
+            }
+        }
+        Sink::Ram(Arc::new(GrowingTrack::new(rate, frames, self.layers)))
+    }
+}
+
 impl fades_decode::Progress for Feed {
     fn start(&self, stream: usize, rate: u32, frames: Option<u64>) {
         let frames = frames.and_then(|f| usize::try_from(f).ok());
@@ -149,10 +236,8 @@ impl fades_decode::Progress for Feed {
             self.break_off();
             return;
         };
-        let track = self
-            .track
-            .get_or_init(|| Arc::new(GrowingTrack::new(rate, frames, self.layers)));
-        if (track.sample_rate(), track.frames()) != (rate, frames) {
+        let track = self.track.get_or_init(|| self.sink(rate, frames));
+        if track.rate_and_frames() != (rate, frames) {
             self.break_off();
         }
     }
@@ -179,7 +264,7 @@ mod tests {
     #[test]
     fn blocks_go_out_as_soon_as_every_stem_has_them() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let feed = Feed::new(2, None, tx);
+        let feed = Feed::new(2, None, tx, None);
         let audio = stereo(2 * BLOCK + 5, 0);
         for s in 0..2 {
             feed.start(s, 44_100, Some(audio.len() as u64 / 2));
@@ -190,21 +275,24 @@ mod tests {
         let head = feed.head().expect("block 0 of both");
         assert_eq!(head.cue_s, None);
         assert!(rx.try_recv().is_ok(), "told once");
-        assert!(head.track.is_ready(0) && !head.track.is_ready(1));
+        let Sink::Ram(track) = head.track else {
+            panic!("in memory");
+        };
+        assert!(track.is_ready(0) && !track.is_ready(1));
         feed.decoded(0, &audio);
         feed.decoded(1, &audio);
         assert!(
-            (0..3).all(|b| head.track.is_ready(b)),
+            (0..3).all(|b| track.is_ready(b)),
             "the short last block too"
         );
-        assert_eq!(head.track.frame(1, 2 * BLOCK as isize + 4), [0.5; 2]);
+        assert_eq!(track.frame(1, 2 * BLOCK as isize + 4), [0.5; 2]);
         assert!(rx.try_recv().is_err());
     }
 
     #[test]
     fn the_head_waits_for_the_sound_to_start() {
         let (tx, _rx) = std::sync::mpsc::channel();
-        let feed = Feed::new(1, Some(-60), tx);
+        let feed = Feed::new(1, Some(-60), tx, None);
         let audio = stereo(3 * BLOCK, BLOCK + 300);
         feed.start(0, 1_500, Some(3 * BLOCK as u64));
         feed.decoded(0, &audio[..2 * BLOCK]);
@@ -218,12 +306,12 @@ mod tests {
     #[test]
     fn a_length_the_file_does_not_state_cannot_grow() {
         let (tx, _rx) = std::sync::mpsc::channel();
-        let feed = Feed::new(1, None, tx);
+        let feed = Feed::new(1, None, tx, None);
         feed.start(0, 44_100, None);
         feed.decoded(0, &stereo(BLOCK, 0));
         assert!(feed.head().is_none());
         let (tx, _rx) = std::sync::mpsc::channel();
-        let feed = Feed::new(1, None, tx);
+        let feed = Feed::new(1, None, tx, None);
         feed.start(0, 44_100, Some(BLOCK as u64));
         feed.start(1, 44_100, Some(BLOCK as u64));
         feed.decoded(0, &stereo(BLOCK, 0));

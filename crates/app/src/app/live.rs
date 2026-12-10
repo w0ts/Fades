@@ -22,6 +22,8 @@ impl App {
             }
             self.outbox.push(Command::Deck(deck, DeckCommand::Pause));
             self.outbox.push(Command::Deck(deck, DeckCommand::Unload));
+            // A deck plays one input: its timecode goes off.
+            self.settings.timecode.decks[deck].on = false;
         }
         self.decks[deck].live = on;
         self.send_inputs();
@@ -34,6 +36,14 @@ impl App {
         state: &EngineState,
     ) {
         use crate::status::DeckType;
+        if deck >= DECKS {
+            return;
+        }
+        // Only a DVS deck keeps its timecode on (Live Input turns it off
+        // once the input is on).
+        if matches!(deck_type, DeckType::Track | DeckType::Sample) {
+            self.settings.timecode.decks[deck].on = false;
+        }
         match deck_type {
             DeckType::Track => {
                 self.set_live(deck, false, state);
@@ -44,6 +54,7 @@ impl App {
                 self.set_deck_kind(deck, DeckKind::SampleDeck);
             }
             DeckType::LiveInput => self.set_live(deck, true, state),
+            DeckType::Timecode => self.set_timecode(deck, true, state),
         }
     }
 
@@ -61,14 +72,18 @@ impl App {
         }
     }
 
-    /// An input pair picked in a live mixer strip feeds that channel from now
-    /// on (the same setting as in the audio settings).
+    /// An input picked in a live input deck's panel feeds that deck from
+    /// now on (the same setting as in the audio settings).
     pub(crate) fn apply_picked_input(&mut self) {
-        if let Some((deck, routing)) = self.mixer.picked_input.take()
-            && deck < DECKS
-        {
-            self.settings.input_routing.decks[deck] = routing;
-            self.send_inputs();
+        for deck in 0..DECKS.min(self.decks.len()) {
+            let picked = self.decks[deck]
+                .live_view
+                .as_mut()
+                .and_then(|view| view.take_pick());
+            if let Some(crate::mixer_view::Picked(routing)) = picked {
+                self.settings.input_routing.decks[deck] = routing;
+                self.send_inputs();
+            }
         }
     }
 
@@ -84,7 +99,5 @@ impl App {
         self.outbox
             .push(Command::Microphone(routing.microphone.map(|r| (r, gain))));
         self.outbox.push(Command::SendInput(routing.send));
-        let source = self.settings.recording_source.engine(&routing);
-        self.outbox.push(Command::RecordSource(source));
     }
 }

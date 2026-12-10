@@ -9,10 +9,13 @@ use crate::theme::Theme;
 use fades_engine::STEMS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "SavedMode")]
 pub enum WaveMode {
-    #[default]
     ThreeBand,
+    #[default]
     Spectrum,
+    /// One colour. No longer a choice of the menus (a saved choice reads as
+    /// three bands); the stem lanes and the fine view draw in it.
     Mono,
     /// The four stems in their colours, where the track has stems; the
     /// three bands where it has none.
@@ -26,11 +29,34 @@ pub enum WaveMode {
     FullSpectrogram,
 }
 
+/// A mode as saved, with the one that was taken out of the menus.
+#[derive(Deserialize)]
+enum SavedMode {
+    ThreeBand,
+    Spectrum,
+    Mono,
+    Stems,
+    Spectrogram,
+    FullSpectrogram,
+}
+
+impl From<SavedMode> for WaveMode {
+    fn from(saved: SavedMode) -> Self {
+        match saved {
+            SavedMode::ThreeBand | SavedMode::Mono => Self::ThreeBand,
+            SavedMode::Spectrum => Self::Spectrum,
+            SavedMode::Stems => Self::Stems,
+            SavedMode::Spectrogram => Self::Spectrogram,
+            SavedMode::FullSpectrogram => Self::FullSpectrogram,
+        }
+    }
+}
+
 impl WaveMode {
-    pub const ALL: [Self; 6] = [
+    /// The modes a person can choose.
+    pub const ALL: [Self; 5] = [
         Self::ThreeBand,
         Self::Spectrum,
-        Self::Mono,
         Self::Stems,
         Self::Spectrogram,
         Self::FullSpectrogram,
@@ -61,109 +87,6 @@ impl WaveMode {
             Self::Spectrum
         } else {
             self
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum WavePalette {
-    #[default]
-    Tricolor,
-    Spectrum,
-    Ultraviolet,
-    Infrared,
-    XRay,
-    Rgb,
-    Fire,
-    Ocean,
-    Lime,
-    Sunset,
-    Neon,
-    Violet,
-    Aurora,
-    Ice,
-    Vintage,
-    Candy,
-    Gold,
-    Grey,
-    Theme,
-    Custom,
-}
-
-impl WavePalette {
-    pub const ALL: [Self; 20] = [
-        Self::Spectrum,
-        Self::Ultraviolet,
-        Self::Infrared,
-        Self::XRay,
-        Self::Tricolor,
-        Self::Rgb,
-        Self::Fire,
-        Self::Ocean,
-        Self::Lime,
-        Self::Sunset,
-        Self::Neon,
-        Self::Violet,
-        Self::Aurora,
-        Self::Ice,
-        Self::Vintage,
-        Self::Candy,
-        Self::Gold,
-        Self::Grey,
-        Self::Theme,
-        Self::Custom,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Tricolor => "Tricolor",
-            Self::Spectrum => "Spectrum",
-            Self::Ultraviolet => "Ultraviolet",
-            Self::Infrared => "Infrared",
-            Self::XRay => "X-Ray",
-            Self::Rgb => "RGB",
-            Self::Fire => "Fire",
-            Self::Ocean => "Ocean",
-            Self::Lime => "Lime",
-            Self::Sunset => "Sunset",
-            Self::Neon => "Neon",
-            Self::Violet => "Violet",
-            Self::Aurora => "Aurora",
-            Self::Ice => "Ice",
-            Self::Vintage => "Vintage",
-            Self::Candy => "Candy",
-            Self::Gold => "Gold",
-            Self::Grey => "Grey",
-            Self::Theme => "Theme",
-            Self::Custom => "Custom",
-        }
-    }
-
-    #[allow(clippy::unreadable_literal)]
-    pub fn colors(self, theme: &Theme, custom: [[u8; 3]; 3]) -> [Color32; 3] {
-        let rgb = |c: u32| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
-        let hex = |[l, m, h]: [u32; 3]| [rgb(l), rgb(m), rgb(h)];
-        match self {
-            Self::Tricolor => hex([0x2D6CFF, 0xFF9A2E, 0xF4F4F4]),
-            Self::Spectrum => hex([0xFF3D14, 0xE83CF0, 0x34E3C4]),
-            Self::Ultraviolet => hex([0x3A2BD8, 0x9160FF, 0xEAE4FF]),
-            Self::Infrared => hex([0xB0000E, 0xFF6A00, 0xFFE34D]),
-            Self::XRay => hex([0x3E4652, 0x9AA4B2, 0xFFFFFF]),
-            Self::Rgb => hex([0xE5383B, 0x3FD15B, 0x4C8DFF]),
-            Self::Fire => hex([0xC81D25, 0xFF7B1C, 0xFFE9A8]),
-            Self::Ocean => hex([0x1749C7, 0x18C4D8, 0xE3FBFF]),
-            Self::Lime => hex([0x168A3A, 0x9BE22D, 0xF2FFE6]),
-            Self::Sunset => hex([0x6A2C9C, 0xF0508C, 0xFFC94A]),
-            Self::Neon => hex([0xD62AD0, 0x1FE0F0, 0xFFFFFF]),
-            Self::Violet => hex([0x5B2BD9, 0xA68BFF, 0xF1ECFF]),
-            Self::Aurora => hex([0x0E8C88, 0x8A5CF6, 0xB8FFE2]),
-            Self::Ice => hex([0x123A7A, 0x5AB4F5, 0xF2FAFF]),
-            Self::Vintage => hex([0x7A4A26, 0xE0A040, 0xFFF1D2]),
-            Self::Candy => hex([0xF0508C, 0x5FE3B5, 0xFFFFFF]),
-            Self::Gold => hex([0x9A6B12, 0xE8B83A, 0xFFF4CF]),
-            Self::Grey => hex([0x5A6170, 0xA4ABB8, 0xF0F2F5]),
-            Self::Theme => theme.wave,
-            Self::Custom => custom.map(|[r, g, b]| Color32::from_rgb(r, g, b)),
         }
     }
 }
@@ -245,8 +168,10 @@ impl WaveLook {
 }
 
 mod fine;
+mod palette;
 pub mod spectro;
 pub use fine::{Fine, FineOutline};
+pub use palette::{PaletteChoice, WavePalette, paint_swatch};
 
 const LOW_HZ: f32 = 200.0;
 const HIGH_HZ: f32 = 2_500.0;
@@ -794,6 +719,11 @@ fn overview_column(overview: &[u8], c: usize, style: &WaveStyle) -> Vec<(f32, f3
     )]
 }
 
+/// The density picture of `window` in `rect`, a screen pixel per column.
+/// Its columns sit on the track's own grid of pixel-wide stretches (as
+/// [`columns`] and the spectrogram views' do), so a track that scrolls
+/// moves them by whole pixels and they keep their shapes, instead of every
+/// frame cutting them afresh at the window's sub-pixel start.
 pub fn density_image(
     ui: &Ui,
     rect: Rect,
@@ -801,12 +731,15 @@ pub fn density_image(
     window: (f64, f64),
     style: &WaveStyle,
 ) -> egui::ColorImage {
-    let width = (rect.width() * ui.ctx().pixels_per_point())
-        .round()
-        .max(1.0) as usize;
-    peaks
-        .density
-        .image(window, width, style.colors, style.direct)
+    let Some(pixels) = spectro::Pixels::of(rect, window, ui.ctx().pixels_per_point()) else {
+        return peaks.density.image(window, 1, style.colors, style.direct);
+    };
+    peaks.density.image_on_grid(
+        (pixels.first, pixels.step),
+        pixels.count,
+        style.colors,
+        style.direct,
+    )
 }
 
 pub fn paint_texture(painter: &egui::Painter, rect: Rect, texture: &egui::TextureHandle) {
@@ -927,6 +860,55 @@ pub fn loop_region(
 }
 
 const LOOP_IN: Color32 = crate::toolkit::LOOP;
+
+/// How much of the mix colour the tint over a transition's span takes.
+const MIX_TINT: f32 = 0.22;
+/// The width of the span's ends, of the bass swap's line, and of the mark
+/// where a track comes in.
+const MIX_EDGE: f32 = 1.0;
+const MIX_SWAP: f32 = 2.0;
+const MIX_IN_LINE: f32 = 4.0;
+/// The tallest the flag of that mark gets.
+const MIX_IN_FLAG: f32 = 10.0;
+
+/// A transition over the waveform: a tint from its start to its end, a
+/// line at each and a stronger one at the bass swap.
+pub fn mix_span(
+    painter: &egui::Painter,
+    rect: Rect,
+    window: (f64, f64),
+    (start_s, swap_s, end_s): (f64, f64, f64),
+    colour: Color32,
+) {
+    let Some(span) = loop_span(rect, window, (start_s, end_s)) else {
+        return;
+    };
+    painter.rect_filled(span, 0.0, colour.gamma_multiply(MIX_TINT));
+    for (at, width) in [(start_s, MIX_EDGE), (end_s, MIX_EDGE), (swap_s, MIX_SWAP)] {
+        marker(painter, rect, x_of(rect, window, at), colour, width);
+    }
+}
+
+/// Where a waiting track comes in: a line wider than the playhead drawn
+/// over it, with a flag half way up, clear of the cues' tags and marks.
+pub fn mix_in(painter: &egui::Painter, rect: Rect, window: (f64, f64), at_s: f64, colour: Color32) {
+    let x = x_of(rect, window, at_s);
+    if x < rect.left() || x > rect.right() {
+        return;
+    }
+    marker(painter, rect, x, colour, MIX_IN_LINE);
+    let flag = MIX_IN_FLAG.min(rect.height() / 2.0);
+    let mid = rect.center().y;
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            pos2(x, mid - flag),
+            pos2(x + flag, mid),
+            pos2(x, mid + flag),
+        ],
+        colour,
+        Stroke::NONE,
+    ));
+}
 
 /// Where IN marked a loop that still waits for its OUT.
 pub fn pending_loop_in(start_s: Option<f64>, end_s: Option<f64>) -> Option<f64> {
@@ -1337,7 +1319,7 @@ mod tests {
         for p in WavePalette::ALL {
             let c = p.colors(&t, custom);
             assert!(c[0] != c[1] && c[1] != c[2], "{}", p.name());
-            if p != WavePalette::Theme && p != WavePalette::Custom {
+            if p != WavePalette::Custom {
                 assert!(seen.insert(c.map(|c| c.to_array())), "{} repeats", p.name());
             }
         }
@@ -1345,7 +1327,6 @@ mod tests {
             WavePalette::Custom.colors(&t, custom)[2],
             Color32::from_rgb(7, 8, 9)
         );
-        assert_eq!(WavePalette::Theme.colors(&t, custom), t.wave);
     }
 
     #[test]
@@ -1448,6 +1429,68 @@ mod tests {
         }
         // No window, no columns.
         assert_eq!(columns(rect, (5.0, 5.0), 2.0).count(), 0);
+    }
+
+    /// Ten seconds of a bass tone whose level swells, so every cut of a
+    /// column shows in its picture.
+    fn swelling_peaks() -> Peaks {
+        let rate = 8_000u32;
+        let samples = (0..rate as usize * 10)
+            .flat_map(|i| {
+                let t = i as f32 / rate as f32;
+                let level = 0.2 + 0.6 * (t * 3.1).sin().abs();
+                let s = (t * 90.0 * std::f32::consts::TAU).sin() * level;
+                [s, s]
+            })
+            .collect();
+        Peaks::compute(&Track::from_stereo(rate, samples))
+    }
+
+    fn density_of(peaks: &Peaks, rect: Rect, window: (f64, f64)) -> egui::ColorImage {
+        let pixels = spectro::Pixels::of(rect, window, 2.0).unwrap();
+        peaks.density.image_on_grid(
+            (pixels.first, pixels.step),
+            pixels.count,
+            [Color32::RED, Color32::GREEN, Color32::BLUE],
+            false,
+        )
+    }
+
+    #[test]
+    fn the_density_picture_keeps_its_columns_while_the_track_scrolls() {
+        let peaks = swelling_peaks();
+        let rect = Rect::from_min_size(pos2(10.0, 0.0), egui::vec2(300.0, 100.0));
+        let span = 4.0;
+        let step = span / 600.0;
+        let at = |from: f64| density_of(&peaks, rect, (from, from + span));
+        let base = at(2.0);
+        // A third of a pixel on: the very same picture, not one cut afresh.
+        assert_eq!(base.pixels, at(2.0 + step * 0.3).pixels);
+        // Two whole pixels on: the picture moved two columns, unchanged.
+        let moved = at(2.0 + step * 2.0);
+        let rows = base.size[1];
+        let width = base.size[0];
+        for y in 0..rows {
+            for x in 0..width - 2 {
+                assert_eq!(
+                    base.pixels[y * width + x + 2],
+                    moved.pixels[y * width + x],
+                    "row {y}, column {x}"
+                );
+            }
+        }
+        // The picture is not empty, and the old cut (the window's own start
+        // at every frame) differs from the grid's: the shimmer.
+        assert!(base.pixels.iter().any(|p| p.a() > 0));
+        let cut = |from: f64| {
+            peaks.density.image(
+                (from, from + span),
+                width,
+                [Color32::RED, Color32::GREEN, Color32::BLUE],
+                false,
+            )
+        };
+        assert_ne!(cut(2.0).pixels, cut(2.0 + step * 0.3).pixels);
     }
 
     /// One bin: a click of 0.8 in its first frame, silence after.

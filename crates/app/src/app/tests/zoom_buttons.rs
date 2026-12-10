@@ -72,6 +72,47 @@ fn the_zoom_buttons_zoom_in_every_place_of_the_big_view() {
 }
 
 #[test]
+fn the_strips_above_the_decks_carry_one_pair_of_zoom_buttons() {
+    let mut h = themed("zoom-one-pair");
+    let ids = h.tracks(&["a", "b"]);
+    for (deck, id) in ids.iter().enumerate() {
+        h.app.load_from_library(deck, *id);
+    }
+    h.until("A and B loaded", |app| {
+        (0..2).all(|d| app.decks[d].track_id().is_some() && !app.decks[d].is_busy())
+    });
+    for view in [BigView::Waveform, BigView::StemLanes] {
+        for deck in &mut h.app.decks {
+            let parts = deck
+                .parts()
+                .with_big_view(view)
+                .with_position(WaveAbove::Big);
+            deck.set_layout(DeckSize::Full, parts);
+        }
+        h.frame();
+        h.frame();
+        let texts = frame_with_texts(&mut h);
+        let strips: Vec<egui::Rect> = h
+            .app
+            .decks
+            .iter()
+            .filter_map(crate::deck_view::DeckView::strip_rect)
+            .collect();
+        assert!(
+            strips.len() >= 2,
+            "{view:?}: the strips are drawn: {strips:?}"
+        );
+        for label in ["−", "+"] {
+            let drawn = texts
+                .iter()
+                .filter(|(t, r)| t == label && strips.iter().any(|s| s.contains(r.center())))
+                .count();
+            assert_eq!(drawn, 1, "{view:?}: one {label} for all the strips");
+        }
+    }
+}
+
+#[test]
 fn the_zoom_keys_zoom_through_the_keyboard() {
     let mut h = Harness::new("zoom-keys");
     h.frame();
