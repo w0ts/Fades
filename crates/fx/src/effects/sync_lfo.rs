@@ -1,6 +1,7 @@
+use std::f64::consts::PI;
+
 use fades_dsp::{DelayLine, Smoothed};
 
-use super::pulse_hold::{AllPass, allpass_coefs};
 use super::{EffectKind, LfoStart, beats_per_sample, note_hz};
 use crate::{Context, Effect};
 
@@ -9,6 +10,30 @@ const RATE_BARS: [f64; 11] = [
 ];
 const FLANGER_FRAMES: usize = 4_096;
 const SECTIONS: usize = 4;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct AllPass {
+    z: [[f32; 2]; 2],
+}
+
+impl AllPass {
+    fn tick(&mut self, ch: usize, x: f32, c1: f32, c2: f32) -> f32 {
+        let z = &mut self.z[ch];
+        let y = c2 * x + z[0];
+        z[0] = c1 * x - c1 * y + z[1];
+        z[1] = x - c2 * y;
+        y
+    }
+}
+
+fn allpass_coefs(hz: f64, rate: f64) -> (f32, f32) {
+    let w = 2.0 * PI * hz.clamp(rate / 24_576.0, rate / 2.125) / rate;
+    let (s, c) = w.sin_cos();
+    (
+        ((-2.0 * c) / (1.0 + s)) as f32,
+        ((1.0 - s) / (1.0 + s)) as f32,
+    )
+}
 
 fn period_beats(v: f32, free: bool) -> f64 {
     let x = f64::from(v.clamp(0.0, 1.0)) * 10.0;

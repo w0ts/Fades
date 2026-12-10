@@ -92,9 +92,11 @@ fn dry_wet_zero_is_dry() {
     rack.handle(Command::SetEffect {
         unit: 0,
         slot: 0,
-        effects: effects(EffectKind::Ringmod),
+        effects: effects(EffectKind::LoFi),
     });
     rack.handle(Command::SetMode(0, Mode::Single));
+    rack.handle(Command::SetParam(0, 0, 1.0));
+    rack.handle(Command::SetParam(0, 2, 1.0));
     rack.handle(Command::SetParam(0, 1, 1.0));
     rack.handle(Command::SetOn(0, true));
     rack.handle(Command::SetDryWet(0, 0.0));
@@ -119,7 +121,7 @@ fn single_effects_with_their_own_law_take_the_dry_wet() {
     rack.handle(Command::SetEffect {
         unit: 0,
         slot: 0,
-        effects: effects(EffectKind::DelayT3),
+        effects: effects(EffectKind::Delay),
     });
     rack.handle(Command::SetMode(0, Mode::Single));
     rack.handle(Command::SetOn(0, true));
@@ -144,7 +146,7 @@ fn listening_effects_record_while_their_slot_is_off() {
     rack.handle(Command::SetEffect {
         unit: 0,
         slot: 0,
-        effects: effects(EffectKind::BackSpin),
+        effects: effects(EffectKind::PartBackSpin),
     });
     rack.handle(Command::SetOn(0, true));
     rack.handle(Command::Assign {
@@ -162,20 +164,17 @@ fn listening_effects_record_while_their_slot_is_off() {
 
 #[test]
 fn first_bank_effects_show_their_controls_mirrored() {
-    let info = EffectKind::Delay.info();
-    assert_eq!(info.params, ["FILTER", "FEEDB", "RATE"]);
-    assert_eq!(info.buttons, ["RST", "FRZ", "SPR"]);
-    assert!((info.defaults[2] - 0.499_75).abs() < 1e-6);
-    assert_eq!(EffectKind::Echo.info().params, ["BEAT", "FEEDB", "FILTER"]);
-    assert!(!EffectKind::Echo.mirrored());
-    assert_eq!(EffectKind::Echo.time_knob(), Some(0), "BEAT");
-    assert_eq!(EffectKind::Reverb.time_knob(), Some(2), "SIZE");
+    let info = EffectKind::Flanger.info();
+    assert_eq!(info.params, ["SPREAD", "FEEDB", "RATE"]);
+    assert_eq!(info.buttons, ["RST", "UP", "FR.R"]);
+    assert!((info.defaults[2] - 0.373).abs() < 1e-6);
+    assert_eq!(EffectKind::Delay.info().params, ["TIME", "FEEDB", "FILTER"]);
+    assert!(!EffectKind::Delay.mirrored());
+    assert_eq!(EffectKind::Delay.time_knob(), Some(0), "TIME");
+    assert_eq!(EffectKind::Reverb.time_knob(), Some(0), "SIZE");
     assert_eq!(EffectKind::Flanger.time_knob(), Some(2), "RATE");
-    assert_eq!(EffectKind::BeatChopper.time_knob(), Some(2), "LENGTH");
+    assert_eq!(EffectKind::ReverseDelay.time_knob(), Some(0), "BEAT");
     assert_eq!(EffectKind::None.time_knob(), None);
-    assert_eq!(EffectKind::Filter.time_knob(), None, "no time to set");
-    assert_eq!(EffectKind::GlassReverb.time_knob(), Some(2), "SIZE");
-    assert_eq!(EffectKind::ReleaseEcho.time_knob(), Some(0), "TIME");
     for kind in EffectKind::ALL {
         if let Some(knob) = kind.time_knob() {
             let name = kind.info().params[knob];
@@ -183,7 +182,89 @@ fn first_bank_effects_show_their_controls_mirrored() {
             assert!(time.contains(&name), "{kind:?} shows {name}");
         }
     }
-    assert_eq!(EffectKind::Turntable.info().buttons, ["RST", "RCK", "REW"]);
+    assert_eq!(EffectKind::Gater.info().buttons, ["RST", "MTE", "STT"]);
+}
+
+#[test]
+fn removed_effects_load_as_their_nearest_kept_kind() {
+    let load = |name: &str| serde_json::from_str::<EffectKind>(&format!("\"{name}\"")).ok();
+    for name in [
+        "FilterDelay",
+        "Echo",
+        "PingPong",
+        "PitchEcho",
+        "LowCutPitchEcho",
+        "CoilEcho",
+        "LowCutEcho",
+        "DelayT3",
+        "TapeDelay",
+        "BeatDelay",
+        "MultiTapDelay",
+        "ReleaseEcho",
+        "RampDelay",
+    ] {
+        assert_eq!(load(name), Some(EffectKind::Delay), "{name}");
+    }
+    for name in ["Fdn8Reverb", "ReverbT3", "GlassReverb", "BeatReverb"] {
+        assert_eq!(load(name), Some(EffectKind::Reverb), "{name}");
+    }
+    for name in [
+        "Filter",
+        "LadderFilter",
+        "SvfLfo",
+        "BeatFilter",
+        "PeakFilter",
+        "FormantFilter",
+        "BeatChopper",
+        "Ringmod",
+        "Turntable",
+        "Slicer",
+        "BeatPitch",
+        "TransposeStretch",
+        "Roll",
+        "VinylBrake",
+        "BackSpin",
+        "ShepardJet",
+        "Drive",
+        "StepStutter",
+        "BarberPole",
+        "FlangerPulse",
+        "PhaserHold",
+        "Trans",
+        "Pan",
+        "BeatFlanger",
+        "BeatPhaser",
+        "Stretch",
+        "MacroTunnel",
+        "MacroLaserCut",
+        "MacroZapCut",
+        "MacroBassMachine",
+        "MacroStretchFast",
+        "MacroStretchSlow",
+        "MacroPolar",
+        "MacroHorizon",
+        "MacroZap",
+        "MacroDark",
+        "MacroFlight",
+        "RisingEcho",
+        "ReverseGrain",
+        "MacroGrainSweep",
+        "MacroGrainPhase",
+    ] {
+        assert_eq!(load(name), Some(EffectKind::None), "{name}");
+    }
+    for kind in EffectKind::ALL {
+        let saved = serde_json::to_string(&kind).unwrap_or_default();
+        assert_eq!(load(saved.trim_matches('"')), Some(kind), "{kind:?}");
+        assert!(!kind.is_part(), "{kind:?} offered");
+    }
+}
+
+#[test]
+fn the_pieces_are_never_saved_or_loaded() {
+    assert!(EffectKind::PartEcho.is_part() && EffectKind::PartBackSpin.is_part());
+    assert!(serde_json::to_string(&EffectKind::PartEcho).is_err());
+    assert!(serde_json::from_str::<EffectKind>("\"PartEcho\"").is_err());
 }
 
 fn retired_kind(old: Option<Retired>) -> EffectKind {
@@ -380,7 +461,7 @@ fn effects_without_tails_stop_quickly() {
     rack.handle(Command::SetEffect {
         unit: 0,
         slot: 0,
-        effects: effects(EffectKind::BeatChopper),
+        effects: effects(EffectKind::LoFi),
     });
     rack.handle(Command::SetAmount(0, 0, 0.5));
     rack.handle(Command::SetSlotOn(0, 0, true));
@@ -533,101 +614,8 @@ fn pattern_controls_are_kept_for_a_new_kit() {
     );
 }
 
-fn modified_rack(effect: EffectKind, kind: EffectKind, amount: f32) -> Rack {
-    let mut rack = Rack::new(RATE);
-    for (slot, k, a) in [(0, effect, 1.0), (1, kind, amount)] {
-        rack.handle(Command::SetEffect {
-            unit: 0,
-            slot,
-            effects: effects(k),
-        });
-        rack.handle(Command::SetAmount(0, slot, a));
-        rack.handle(Command::SetSlotOn(0, slot, true));
-    }
-    rack.handle(Command::SetOn(0, true));
-    rack.handle(Command::Assign {
-        channel: 0,
-        unit: 0,
-        on: true,
-    });
-    rack
-}
-
-fn sine(freq: f32, frames: usize) -> Vec<f32> {
-    (0..frames)
-        .flat_map(|i| {
-            let v = (std::f32::consts::TAU * freq * i as f32 / RATE as f32).sin() * 0.5;
-            [v, v]
-        })
-        .collect()
-}
-
-fn change(rack: &mut Rack, freq: f32) -> f32 {
-    const BLOCKS: usize = 40;
-    let signal = sine(freq, 512 * BLOCKS);
-    let mut last = Vec::new();
-    for block in signal.chunks(1_024) {
-        last = block.to_vec();
-        rack.process(0, &mut last, &ctx());
-    }
-    let reference = &signal[signal.len() - 1_024..];
-    let diff: Vec<f32> = last.iter().zip(reference).map(|(a, b)| a - b).collect();
-    rms(&diff) / rms(reference)
-}
-
 #[test]
-fn effect_modifier_filter_keeps_the_effects_to_one_band() {
-    use EffectKind::{ModFilter, Ringmod};
-    let mut rack = modified_rack(Ringmod, ModFilter, 0.5);
-    assert!(change(&mut rack, 8_000.0) > 0.3 && change(&mut rack, 60.0) > 0.3);
-    let mut rack = modified_rack(Ringmod, ModFilter, 1.0);
-    assert!(change(&mut rack, 8_000.0) < 0.05, "highs clean");
-    assert!(change(&mut rack, 60.0) > 0.3, "lows affected");
-    let mut rack = modified_rack(Ringmod, ModFilter, 0.0);
-    assert!(change(&mut rack, 60.0) < 0.05, "lows clean");
-    assert!(change(&mut rack, 8_000.0) > 0.3, "highs affected");
-}
-
-#[test]
-fn effect_modifier_decay_lengthens_or_shortens_the_other_effects() {
-    use EffectKind::{Delay, ModDecay};
-    let tail = |decay: f32| {
-        let mut rack = modified_rack(Delay, ModDecay, decay);
-        rack.handle(Command::SetAmount(0, 0, 0.75));
-        let mut burst = tone(4_800);
-        rack.process(0, &mut burst, &ctx());
-        let mut out = Vec::new();
-        for _ in 0..(3 * RATE as usize / 512) {
-            let mut block = vec![0.0; 1_024];
-            rack.process(0, &mut block, &ctx());
-            out.extend(block);
-        }
-        rms(&out[2 * 2 * RATE as usize..])
-    };
-    let (short, centre, long) = (tail(0.0), tail(0.5), tail(1.0));
-    assert!(short < 0.1 * centre, "short {short} centre {centre}");
-    assert!(long > 2.0 * centre, "long {long} centre {centre}");
-    let mut rack = Rack::new(RATE);
-    rack.handle(Command::SetEffect {
-        unit: 0,
-        slot: 0,
-        effects: effects(ModDecay),
-    });
-    rack.handle(Command::SetSlotOn(0, 0, true));
-    rack.handle(Command::SetOn(0, true));
-    rack.handle(Command::Assign {
-        channel: 0,
-        unit: 0,
-        on: true,
-    });
-    let input = tone(512);
-    assert_eq!(run(&mut rack, 0, &input, 3), input);
-}
-
-#[test]
-fn modifiers_show_a_short_name_on_their_slot() {
-    assert_eq!(EffectKind::ModFilter.short_name(), "Mod: Filter");
-    assert_eq!(EffectKind::ModDecay.short_name(), "Mod: Decay");
+fn slots_show_a_short_name() {
     assert_eq!(
         EffectKind::Delay.short_name(),
         EffectKind::Delay.info().name
@@ -734,4 +722,85 @@ fn the_drum_machine_follows_the_master_clock_not_its_deck() {
     for (n, h) in beats.into_iter().enumerate() {
         assert!(h.abs_diff((n + 1) * 24_000) <= 1, "on the master beat: {h}");
     }
+}
+
+#[test]
+fn a_pad_beat_sets_the_knob_that_picks_its_nearest_length() {
+    use effects::{LFO_BEATS, NOTE_BEATS, knob_of, nearest_beat, pick};
+    for table in [&NOTE_BEATS[..], &LFO_BEATS[..]] {
+        for beats in [0.05, 0.25, 0.3, 1.0, 3.0, 16.0, 40.0] {
+            let knob = knob_of(table, beats);
+            assert!((0.0..=1.0).contains(&knob));
+            assert_eq!(pick(table, knob), nearest_beat(table, beats), "{beats}");
+        }
+    }
+}
+
+/// `kind` set from a pad of `beats` and `room` at full level, fed a tone
+/// for a second: the second half of what it gives.
+fn from_pad(kind: EffectKind, beats: f64, room: f32) -> Vec<f32> {
+    let mut fx = create(kind, RATE);
+    fx.set_active(true);
+    fx.set_pad(&PadParams {
+        beats,
+        level: 1.0,
+        room,
+        color: 0.5,
+    });
+    let input = tone(256);
+    let mut out = Vec::new();
+    // 120 BPM: two beats a second.
+    let step = 256.0 * 2.0 / f64::from(RATE);
+    for block in 0..(RATE as usize / 256) {
+        let mut buf = input.clone();
+        let beat = block as f64 * step;
+        let at = Context {
+            beat,
+            beat_end: beat + step,
+            ..ctx()
+        };
+        fx.process(&mut buf, &at);
+        out.extend(buf);
+    }
+    out.split_off(out.len() / 2)
+}
+
+#[test]
+fn the_rebuilt_effects_play_from_a_pad_and_follow_its_beat_or_room() {
+    use EffectKind as K;
+    for (kind, a, b) in [
+        (K::Delay, (0.25, 0.5), (1.0, 0.5)),
+        (K::Chorus, (0.25, 0.5), (4.0, 0.5)),
+        (K::Reverb, (1.0, 0.1), (1.0, 0.9)),
+        (K::SmoothGater, (0.125, 0.5), (1.0, 0.5)),
+    ] {
+        let first = from_pad(kind, a.0, a.1);
+        let second = from_pad(kind, b.0, b.1);
+        assert!(
+            first.iter().chain(&second).all(|v| v.is_finite()),
+            "{kind:?}"
+        );
+        assert!(rms(&first) > 0.01, "{kind:?} sounds from a pad");
+        let apart = first
+            .iter()
+            .zip(&second)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f32::max);
+        assert!(apart > 1e-3, "{kind:?} follows the pad: {apart}");
+    }
+}
+
+#[test]
+fn saved_names_of_the_removed_modifiers_load_as_empty_slots() {
+    let kinds: Vec<EffectKind> =
+        serde_json::from_str(r#"["Delay", "ModFilter", "ModDecay", "Reverb"]"#).unwrap();
+    assert_eq!(
+        kinds,
+        [
+            EffectKind::Delay,
+            EffectKind::None,
+            EffectKind::None,
+            EffectKind::Reverb
+        ]
+    );
 }

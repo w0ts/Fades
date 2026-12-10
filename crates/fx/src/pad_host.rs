@@ -5,9 +5,9 @@ use crate::pad_fx::{LAYERS, PadFxType, PadPreset};
 use crate::{CHANNELS, Context, Effect, EffectKind, MAX_BLOCK_FRAMES, PadParams, create};
 
 const RELEASE_KINDS: [EffectKind; 3] = [
-    EffectKind::ReleaseBrake,
-    EffectKind::ReleaseEcho,
-    EffectKind::BackSpin,
+    EffectKind::PartReleaseBrake,
+    EffectKind::PartReleaseEcho,
+    EffectKind::PartBackSpin,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,20 +36,20 @@ pub fn plays(kind: PadFxType) -> bool {
 fn effect_kind(kind: PadFxType) -> Option<EffectKind> {
     use PadFxType as T;
     Some(match kind {
-        T::Delay => EffectKind::BeatDelay,
+        T::Delay => EffectKind::PartBeatDelay,
         T::RevDelay => EffectKind::ReverseDelay,
-        T::Echo => EffectKind::Echo,
-        T::CoilEcho => EffectKind::CoilEcho,
-        T::Reverb => EffectKind::BeatReverb,
-        T::Trans => EffectKind::Trans,
-        T::FilterLfo => EffectKind::BeatFilter,
-        T::Flanger => EffectKind::BeatFlanger,
-        T::Phaser => EffectKind::BeatPhaser,
-        T::Pan => EffectKind::Pan,
-        T::Roll => EffectKind::Roll,
-        T::SlipRoll => EffectKind::SlipRoll,
-        T::RevRoll => EffectKind::ReverseRoll,
-        T::MtDelay => EffectKind::MultiTapDelay,
+        T::Echo => EffectKind::PartEcho,
+        T::CoilEcho => EffectKind::PartCoilEcho,
+        T::Reverb => EffectKind::Reverb,
+        T::Trans => EffectKind::PartTrans,
+        T::FilterLfo => EffectKind::PartBeatFilter,
+        T::Flanger => EffectKind::PartBeatFlanger,
+        T::Phaser => EffectKind::PartBeatPhaser,
+        T::Pan => EffectKind::PartPan,
+        T::Roll => EffectKind::PartRoll,
+        T::SlipRoll => EffectKind::PartSlipRoll,
+        T::RevRoll => EffectKind::PartReverseRoll,
+        T::MtDelay => EffectKind::PartMultiTap,
         _ => return None,
     })
 }
@@ -385,7 +385,7 @@ mod tests {
     }
 
     fn echo() -> Box<dyn Effect> {
-        let mut e = create(EffectKind::Echo, RATE);
+        let mut e = create(EffectKind::PartEcho, RATE);
         e.set_pad(&params());
         e
     }

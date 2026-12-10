@@ -3,8 +3,9 @@ pub mod mixer_fx;
 pub mod pad_fx;
 pub mod pad_host;
 pub mod pattern;
+mod ring_out;
 
-use fades_dsp::{Smoothed, Svf};
+use fades_dsp::Smoothed;
 use serde::{Deserialize, Serialize};
 
 pub use effects::{EffectInfo, EffectKind, create};
@@ -94,8 +95,6 @@ pub enum Command {
     MixerFxOn(usize, bool),
     MixerFxKnob(usize, f32),
     MixerFxParameter(f32),
-    /// Seconds the mixer FX fade out when their button goes off; 0 cuts them.
-    MixerFxFade(f32),
     SetKit {
         unit: usize,
         players: [Box<DrumMachine>; CHANNELS],
@@ -157,7 +156,6 @@ struct Unit {
     slots: [Slot; SLOTS],
     wet: [Smoothed; CHANNELS],
     patterns: [Box<DrumMachine>; CHANNELS],
-    split: [Svf; CHANNELS],
 }
 
 pub struct Rack {
@@ -168,9 +166,7 @@ pub struct Rack {
     dry: Box<[f32]>,
     slot_in: Box<[f32]>,
     sent: Box<[f32]>,
-    rest: Box<[f32]>,
     idle_frames: usize,
-    rate: f64,
     block: u64,
     last_channel: usize,
     clock: Option<Context>,
@@ -216,14 +212,11 @@ impl Rack {
                 }),
                 wet: [smooth(1.0); CHANNELS],
                 patterns: std::array::from_fn(|_| Box::new(DrumMachine::new(&[], sample_rate))),
-                split: [Svf::default(); CHANNELS],
             }),
             dry: vec![0.0; 2 * MAX_BLOCK_FRAMES].into_boxed_slice(),
             slot_in: vec![0.0; 2 * MAX_BLOCK_FRAMES].into_boxed_slice(),
             sent: vec![0.0; 2 * MAX_BLOCK_FRAMES].into_boxed_slice(),
-            rest: vec![0.0; 2 * MAX_BLOCK_FRAMES].into_boxed_slice(),
             idle_frames: (IDLE_S * rate) as usize,
-            rate,
             block: 0,
             last_channel: usize::MAX,
             clock: None,
@@ -243,8 +236,7 @@ impl Rack {
             Command::MixerFxSelect(..)
             | Command::MixerFxOn(..)
             | Command::MixerFxKnob(..)
-            | Command::MixerFxParameter(_)
-            | Command::MixerFxFade(_) => self.handle_mixer_fx(&command),
+            | Command::MixerFxParameter(_) => self.handle_mixer_fx(&command),
             Command::SetMode(u, mode) if u < UNITS => {
                 self.state.units[u].mode = mode;
                 self.reapply(u);
@@ -361,11 +353,6 @@ impl Rack {
             Command::MixerFxParameter(value) => {
                 for fx in &mut self.mixer_fx {
                     fx.set_parameter(value);
-                }
-            }
-            Command::MixerFxFade(seconds) => {
-                for fx in &mut self.mixer_fx {
-                    fx.set_fade(seconds);
                 }
             }
             _ => {}
@@ -590,37 +577,6 @@ impl Rack {
         }
     }
 
-    fn modifiers(&self, u: usize) -> (Option<f32>, Option<f32>) {
-        let state = &self.state.units[u];
-        let amount = |kind| {
-            state
-                .slots
-                .iter()
-                .find(|s| s.on && s.kind == kind)
-                .map(|s| s.amount)
-        };
-        if state.mode == Mode::Group && state.on {
-            (amount(EffectKind::ModFilter), amount(EffectKind::ModDecay))
-        } else {
-            (None, None)
-        }
-    }
-
-    fn split_bands(&mut self, u: usize, channel: usize, buf: &mut [f32], amount: f32) -> bool {
-        let Some((lows, freq)) = split_of(amount) else {
-            return false;
-        };
-        let svf = &mut self.units[u].split[channel];
-        svf.set(freq, std::f64::consts::FRAC_1_SQRT_2, self.rate);
-        let n = buf.len();
-        for (i, (x, r)) in buf.iter_mut().zip(&mut self.rest[..n]).enumerate() {
-            let (low, _) = svf.tick(i % 2, *x);
-            let high = *x - low;
-            (*x, *r) = if lows { (low, high) } else { (high, low) };
-        }
-        true
-    }
-
     fn process_unit(&mut self, u: usize, channel: usize, buf: &mut [f32], ctx: &Context) {
         if self.state.units[u].mode == Mode::DrumMachine {
             self.process_pattern(u, channel, buf, ctx);
@@ -636,16 +592,8 @@ impl Rack {
             return;
         }
         self.dry[..n].copy_from_slice(buf);
-        let (filter, decay) = self.modifiers(u);
-        let decay = decay.map_or(0.0, |a| 2.0 * a - 1.0);
         for slot in 0..SLOTS {
-            if !self.state.units[u].slots[slot].kind.is_modifier() {
-                self.units[u].slots[slot].effects[channel].set_decay(decay);
-            }
-        }
-        let split = filter.is_some_and(|a| self.split_bands(u, channel, buf, a));
-        for slot in 0..SLOTS {
-            if !live[slot] || self.state.units[u].slots[slot].kind.is_modifier() {
+            if !live[slot] {
                 continue;
             }
             let active = self.slot_active(u, slot, channel);
@@ -692,11 +640,6 @@ impl Rack {
                 s.quiet[channel].saturating_add(frames)
             };
         }
-        if split {
-            for (x, r) in buf.iter_mut().zip(&self.rest[..n]) {
-                *x += r;
-            }
-        }
         let wet = &mut self.units[u].wet[channel];
         let (out, _) = buf.as_chunks_mut::<2>();
         let (dry, _) = self.dry[..n].as_chunks::<2>();
@@ -706,19 +649,6 @@ impl Rack {
             o[1] = d[1] + (o[1] - d[1]) * w;
         }
     }
-}
-
-fn split_of(amount: f32) -> Option<(bool, f64)> {
-    let d = f64::from(amount.clamp(0.0, 1.0)) - 0.5;
-    if d.abs() < 0.01 {
-        return None;
-    }
-    let t = 2.0 * d.abs();
-    Some(if d > 0.0 {
-        (true, 20_000.0 * (100.0f64 / 20_000.0).powf(t))
-    } else {
-        (false, 20.0 * (8_000.0f64 / 20.0).powf(t))
-    })
 }
 
 fn set_pattern_knob(p: &mut DrumMachine, knob: usize, v: f32) {

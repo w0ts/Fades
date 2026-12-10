@@ -1,7 +1,6 @@
-use fades_dsp::{DelayLine, Isolator, OnePole, Smoothed};
+use fades_dsp::{DelayLine, Smoothed};
 
-use super::echo::{ECHO_BEATS, HIGH_BAND_HZ, LOW_BAND_HZ, Shifter};
-use super::{EffectKind, pick};
+use super::EffectKind;
 use crate::{Context, Effect};
 
 const BRAKE_S: f64 = 6.0;
@@ -9,14 +8,7 @@ const MIN_DECAY_MS: f64 = 10.0;
 const MAX_DECAY_MS: f64 = 12_000.0;
 const TAIL_FROM: f64 = 0.125;
 const TAIL_SLOPE: f64 = 0.205_59;
-const LEVEL_ON: f32 = 0.009_766;
-const RECOVERY_S: f64 = 0.2;
-const SMOOTH_S: f64 = 0.003_333;
 const PRE_START_S: f64 = 0.002;
-const ECHO_SEND: f32 = 0.7;
-const ECHO_MIN_MS: f64 = 10.0;
-const ECHO_MAX_MS: f64 = 4000.0;
-const GROUP_BEATS: f64 = 1.0;
 const SLIDER_BEATS: [f64; 5] = [8.0, 4.0, 2.0, 1.0, 0.5];
 const SPIN_HISTORY_S: f64 = 6.0;
 const SPIN_PEAK: f64 = 8.0;
@@ -36,59 +28,6 @@ fn brake_gain(v: f64) -> f32 {
     } else {
         1.0
     }) as f32
-}
-
-fn stop_beats(level: f32) -> f64 {
-    let l = f64::from(level.clamp(0.0, 1.0));
-    if l < 0.25 {
-        4.0
-    } else if l < 0.5 {
-        3.25 * (2.0 - 4.0 * l).powi(2) + 0.75
-    } else if l < 0.990_2 {
-        1.387_45 - 1.274_9 * l
-    } else {
-        0.125
-    }
-}
-
-fn echo_of(v: f32) -> Option<(f64, f32)> {
-    let beats = match v {
-        v if v < 0.000_5 => 0.03,
-        v if v < 0.025 => 1.0 / 8.0,
-        v if v < 0.125 => 1.0 / 6.0,
-        v if v < 0.225 => 1.0 / 3.0,
-        v if v < 0.325 => 1.0 / 4.0,
-        v if v < 0.425 => 1.0 / 2.0,
-        v if v <= 0.575 => return None,
-        v if v < 0.7 => 3.0 / 4.0,
-        v if v < 0.825 => 1.0,
-        v if v < 0.95 => 3.0 / 2.0,
-        _ => 2.0,
-    };
-    let feedback = match beats {
-        b if b <= 1.0 / 6.0 => 0.8,
-        b if b <= 3.0 / 4.0 => 0.7,
-        b if b <= 1.0 => 0.6,
-        b if b <= 1.5 => 0.5,
-        _ => 0.4,
-    };
-    Some((beats, feedback))
-}
-
-fn repeat_beats(v: f32) -> f64 {
-    match v {
-        v if v < 0.000_5 => 1.0 / 16.0,
-        v if v < 0.11 => 1.0 / 8.0,
-        v if v < 0.22 => 1.0 / 6.0,
-        v if v < 0.33 => 1.0 / 3.0,
-        v if v < 0.44 => 1.0 / 4.0,
-        v if v < 0.56 => 1.0 / 2.0,
-        v if v < 0.67 => 3.0 / 4.0,
-        v if v < 0.78 => 1.0,
-        v if v < 0.89 => 3.0 / 2.0,
-        v if v < 0.999_5 => 2.0,
-        _ => 4.0,
-    }
 }
 
 fn slider_beats(v: f32) -> f64 {
@@ -164,333 +103,88 @@ impl Core {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    VinylBrake,
-    ReleaseBrake,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum State {
     Idle,
     PreStart { left: f64 },
     Braking,
-    Recovery,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Recovery {
-    level: f64,
-    speed: f64,
-    drift: f64,
-}
-
-fn shift_of(v: f64) -> Option<f64> {
-    let g = if v >= 0.45 { v } else { 0.25 + 4.0 / 9.0 * v };
-    let pct = (100.0 * g.max(1e-9).log2()).max(-200.0);
-    if pct <= -200.0 {
-        return None;
-    }
-    Some(if pct < 0.0 {
-        0.005 * pct
-    } else if pct <= 100.0 {
-        0.01 * pct
-    } else {
-        0.02 * pct - 1.0
-    })
-}
-
-fn recovery_speed(l: f64, entry: &Recovery) -> f64 {
-    let floor = f64::from(LEVEL_ON);
-    let down = if (entry.level - floor).abs() < 1e-9 {
-        0.0
-    } else {
-        (entry.speed - 1.0) / (entry.level - floor)
-    };
-    let up = if (entry.level - 1.0).abs() < 1e-9 {
-        0.0
-    } else {
-        entry.speed / (entry.level - 1.0)
-    };
-    let v = if l > entry.level && up.abs() > down.abs() {
-        entry.speed + up * (l - entry.level)
-    } else {
-        1.0 + down * (l - floor)
-    };
-    let k = if l < 0.125 {
-        8.678_327 * l - 0.084_743
-    } else {
-        1.0
-    };
-    (v - entry.drift * k).clamp(0.0, 1.0)
-}
-
+/// The pad's release brake: while held, the track slows to a stop over
+/// the slider's length in beats.
 #[derive(Debug)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct Brake {
-    kind: Kind,
     rate: f64,
     core: Core,
-    bands: Isolator,
-    echo: DelayLine,
-    shifter: Shifter,
-    lowpass: OnePole,
-    level: f32,
-    moved: bool,
-    beats: f64,
     slider: f32,
-    echo_knob: f32,
-    repeat: f32,
-    repeat_on: bool,
-    bpf: bool,
     active: bool,
     state: State,
-    peak: f32,
-    recovery: Recovery,
-    speed: f64,
-    next_repeat: Option<f64>,
-    started_beats: f64,
     ring_gain: Smoothed,
-    live_gain: Smoothed,
-    filtered: Smoothed,
-    send: Smoothed,
     dry: Smoothed,
 }
 
 impl Brake {
-    pub fn new(kind: Kind, rate: f64) -> Self {
+    pub fn new(rate: f64) -> Self {
         let fast = |v| Smoothed::new(v, PRE_START_S / 3.0, rate);
         Self {
-            kind,
             rate,
             core: Core::new(rate),
-            bands: Isolator::new(LOW_BAND_HZ, HIGH_BAND_HZ, rate),
-            echo: DelayLine::new((ECHO_MAX_MS / 1000.0 * rate) as usize + 4),
-            shifter: Shifter::new(rate),
-            lowpass: OnePole::default(),
-            level: 0.0,
-            moved: false,
-            beats: GROUP_BEATS,
             slider: 0.6,
-            echo_knob: 0.5,
-            repeat: 0.5,
-            repeat_on: false,
-            bpf: false,
             active: false,
             state: State::Idle,
-            peak: 0.0,
-            recovery: Recovery::default(),
-            speed: 1.0,
-            next_repeat: None,
-            started_beats: GROUP_BEATS,
             ring_gain: fast(0.0),
-            live_gain: fast(0.0),
-            filtered: Smoothed::new(0.0, SMOOTH_S / 3.0, rate),
-            send: Smoothed::new(ECHO_SEND, SMOOTH_S / 3.0, rate),
             dry: fast(1.0),
         }
     }
 
-    fn on(&self) -> bool {
-        match self.kind {
-            Kind::VinylBrake => self.active && self.level > LEVEL_ON,
-            Kind::ReleaseBrake => self.active,
-        }
-    }
-
     fn decay_ms(&self, bpm: f64) -> f64 {
-        let beat_ms = 60_000.0 / bpm.max(20.0);
-        match self.kind {
-            Kind::VinylBrake => self.beats * beat_ms * stop_beats(self.level),
-            Kind::ReleaseBrake => slider_beats(self.slider) * beat_ms,
-        }
-    }
-
-    fn glide(&mut self, seconds: f64) {
-        let (ring, live) = (self.ring_gain.value(), self.live_gain.value());
-        self.ring_gain = Smoothed::new(ring, seconds / 3.0, self.rate);
-        self.live_gain = Smoothed::new(live, seconds / 3.0, self.rate);
+        slider_beats(self.slider) * 60_000.0 / bpm.max(20.0)
     }
 
     fn arm(&mut self) {
-        self.glide(PRE_START_S);
+        let ring = self.ring_gain.value();
+        self.ring_gain = Smoothed::new(ring, PRE_START_S / 3.0, self.rate);
         self.state = State::PreStart {
             left: PRE_START_S * self.rate,
         };
     }
 
-    fn may_recover(&self) -> bool {
-        !self.repeat_on || repeat_beats(self.repeat) > 1.0
-    }
-
-    fn update(&mut self, ctx: &Context, frames: usize) {
-        let on = self.on();
-        let l = f64::from(self.level);
-        if !on {
-            if self.state != State::Idle {
-                if self.state == State::Recovery {
-                    self.glide(RECOVERY_S);
-                }
-                self.state = State::Idle;
-            }
+    fn update(&mut self) {
+        if !self.active {
+            self.state = State::Idle;
         } else if self.state == State::Idle {
-            self.started_beats = self.beats;
-            self.next_repeat = None;
             self.arm();
-        } else if self.kind == Kind::VinylBrake {
-            if (self.beats - self.started_beats).abs() > 1e-9 {
-                self.started_beats = self.beats;
-                self.arm();
-            } else if self.repeat_on {
-                let every = repeat_beats(self.repeat);
-                let next = *self
-                    .next_repeat
-                    .get_or_insert(((ctx.beat / every).floor() + 1.0) * every);
-                if ctx.beat_end.max(ctx.beat) >= next {
-                    self.next_repeat = Some(next + every);
-                    self.arm();
-                }
-            }
         }
-        if self.state == State::Braking && self.kind == Kind::VinylBrake {
-            self.peak = self.peak.max(self.level);
-            if self.level < self.peak - 0.031_25 && self.may_recover() {
-                self.recovery = Recovery {
-                    level: l,
-                    speed: self.core.speed,
-                    drift: 0.0,
-                };
-                self.glide(RECOVERY_S);
-                self.state = State::Recovery;
-            }
-        }
-        self.speed = match self.state {
-            State::Braking => self.core.speed,
-            State::Recovery => {
-                let v = recovery_speed(l, &self.recovery);
-                if self.ring_gain.value() < 1e-3 && v > 0.0 && !self.moved {
-                    let beat_frames = 60.0 / ctx.bpm.max(20.0) * self.rate;
-                    self.recovery.drift += 0.1 * frames as f64 / beat_frames;
-                }
-                if v == 0.0 {
-                    self.recovery = Recovery {
-                        level: l,
-                        speed: 0.0,
-                        drift: 0.0,
-                    };
-                }
-                v
-            }
-            _ => 1.0,
-        };
-        self.moved = false;
-        let (ring, live) = match self.state {
-            State::Braking => (1.0, 0.0),
-            State::Recovery => (0.0, brake_gain(self.speed)),
-            _ => (0.0, 0.0),
-        };
-        self.ring_gain.set(ring);
-        self.live_gain.set(live);
+        let braking = self.state == State::Braking;
+        self.ring_gain.set(if braking { 1.0 } else { 0.0 });
         self.dry
             .set(if self.state == State::Idle { 1.0 } else { 0.0 });
-        let recovering = self.state == State::Recovery;
-        if recovering && self.speed < 0.5 {
-            self.lowpass
-                .set(self.speed * self.speed * 46_000.0 + 2_500.0, self.rate);
-            self.filtered.set(1.0);
-        } else {
-            self.lowpass.set(14_000.0, self.rate);
-            self.filtered.set(0.0);
-        }
-        let send = if echo_of(self.echo_knob).is_none() {
-            0.0
-        } else if recovering && self.speed > 0.95 {
-            14.0 * (1.0 - self.speed) as f32
-        } else {
-            ECHO_SEND
-        };
-        self.send.set(send);
     }
 
     fn frame(&mut self, x: [f32; 2], bpm: f64) -> [f32; 2] {
         if let State::PreStart { left } = self.state {
             if left <= 1.0 {
                 self.core.start(self.decay_ms(bpm), self.rate);
-                self.glide(PRE_START_S);
-                self.peak = self.level;
+                self.arm();
                 self.state = State::Braking;
             } else {
                 self.state = State::PreStart { left: left - 1.0 };
             }
         }
-        let (mut input, mut thru) = (x, [0.0; 2]);
-        if self.bpf {
-            for ch in 0..2 {
-                let [low, mid, high] = self.bands.split(ch, x[ch]);
-                input[ch] = mid;
-                thru[ch] = low + high;
-            }
-        }
-        let braked = self.core.tick(input, self.rate);
-        let live = if let Some(shift) = shift_of(self.speed) {
-            self.shifter.tick(input, 1.0 + shift)
-        } else {
-            let _ = self.shifter.tick(input, 1.0);
-            [0.0; 2]
-        };
-        let (ring, gain, filtered) = (
-            self.ring_gain.tick(),
-            self.live_gain.tick(),
-            self.filtered.tick(),
-        );
-        let mut sum = [0.0; 2];
-        for ch in 0..2 {
-            let (low, _) = self.lowpass.tick(ch, live[ch]);
-            let live = live[ch] + (low - live[ch]) * filtered;
-            sum[ch] = braked[ch] * ring + live * gain;
-        }
-        let send = self.send.tick();
-        let echo = self.echo_tick([sum[0] * send, sum[1] * send], bpm);
+        let braked = self.core.tick(x, self.rate);
+        let ring = self.ring_gain.tick();
         let dry = self.dry.tick();
-        let mut out = [0.0; 2];
-        for ch in 0..2 {
-            let kept = x[ch] * dry + thru[ch] * (1.0 - dry);
-            out[ch] = kept + sum[ch] + echo[ch];
-        }
-        out
-    }
-
-    fn echo_tick(&mut self, x: [f32; 2], bpm: f64) -> [f32; 2] {
-        let Some((beats, feedback)) = echo_of(self.echo_knob) else {
-            self.echo.push([0.0; 2]);
-            return [0.0; 2];
-        };
-        let ms = (beats * 60_000.0 / bpm.max(20.0)).clamp(ECHO_MIN_MS, ECHO_MAX_MS);
-        let out = self.echo.read((ms / 1000.0 * self.rate) as f32);
-        self.echo
-            .push([x[0] + out[0] * feedback, x[1] + out[1] * feedback]);
-        out
-    }
-
-    fn set_level(&mut self, level: f32) {
-        if (level - self.level).abs() > 1e-6 {
-            self.moved = true;
-        }
-        self.level = level;
+        [x[0] * dry + braked[0] * ring, x[1] * dry + braked[1] * ring]
     }
 }
 
 impl Effect for Brake {
     fn kind(&self) -> EffectKind {
-        match self.kind {
-            Kind::VinylBrake => EffectKind::VinylBrake,
-            Kind::ReleaseBrake => EffectKind::ReleaseBrake,
-        }
+        EffectKind::PartReleaseBrake
     }
 
     fn process(&mut self, buf: &mut [f32], ctx: &Context) {
-        let frames = buf.len() / 2;
-        self.update(ctx, frames);
+        self.update();
         let (frames, _) = buf.as_chunks_mut::<2>();
         for frame in frames {
             *frame = self.frame(*frame, ctx.bpm);
@@ -498,72 +192,26 @@ impl Effect for Brake {
     }
 
     fn set_amount(&mut self, amount: f32) {
-        self.beats = GROUP_BEATS;
-        self.echo_knob = 0.5;
-        self.repeat_on = false;
-        self.bpf = false;
-        match self.kind {
-            Kind::VinylBrake => self.set_level(amount),
-            Kind::ReleaseBrake => self.slider = amount,
-        }
+        self.slider = amount;
     }
 
     fn set_pad(&mut self, pad: &crate::PadParams) {
-        self.set_amount(pad.level);
-        match self.kind {
-            Kind::VinylBrake => self.beats = pad.beats,
-            Kind::ReleaseBrake => self.slider = slider_for(pad.beats),
-        }
+        self.slider = slider_for(pad.beats);
     }
 
     fn set_param(&mut self, index: usize, value: f32) {
-        match (self.kind, index) {
-            (Kind::VinylBrake, 0) => self.beats = pick(&ECHO_BEATS, value),
-            (Kind::VinylBrake, 1) => {
-                if (value - self.repeat).abs() > 1e-6 && self.repeat_on && self.state != State::Idle
-                {
-                    self.arm();
-                }
-                self.repeat = value;
-            }
-            (Kind::VinylBrake, 2) => self.echo_knob = value,
-            (Kind::ReleaseBrake, 0) => self.slider = value,
-            _ => {}
+        if index == 0 {
+            self.slider = value;
         }
     }
 
-    fn set_button(&mut self, index: usize, on: bool) {
-        match (self.kind, index) {
-            (Kind::VinylBrake, 0) => {
-                if on != self.repeat_on && self.state != State::Idle {
-                    self.arm();
-                }
-                self.repeat_on = on;
-                self.next_repeat = None;
-            }
-            (Kind::VinylBrake, 1) => self.bpf = on,
-            _ => {}
-        }
-    }
+    fn set_button(&mut self, _index: usize, _on: bool) {}
 
     fn set_active(&mut self, on: bool) {
         self.active = on;
     }
 
-    fn set_dry_wet(&mut self, dry_wet: f32) -> bool {
-        if self.kind == Kind::VinylBrake {
-            self.set_level(dry_wet);
-        }
-        self.kind == Kind::VinylBrake
-    }
-
-    fn has_tail(&self) -> bool {
-        self.kind == Kind::VinylBrake
-    }
-
     fn reset(&mut self) {
-        self.echo.clear();
-        self.shifter.clear();
         self.core.running = false;
         self.state = State::Idle;
     }
@@ -691,7 +339,7 @@ impl BackSpin {
 
 impl Effect for BackSpin {
     fn kind(&self) -> EffectKind {
-        EffectKind::BackSpin
+        EffectKind::PartBackSpin
     }
 
     fn process(&mut self, buf: &mut [f32], ctx: &Context) {
@@ -740,21 +388,15 @@ mod tests {
     fn curves_follow_the_spec_values() {
         assert!(brake_gain(0.0).abs() < 1e-9 && (brake_gain(1.0) - 1.0).abs() < 1e-6);
         assert!((brake_gain(0.1) - 0.5).abs() < 1e-6);
-        assert!((stop_beats(0.5) - 0.75).abs() < 1e-3, "centre: 3/4 beat");
-        assert!((stop_beats(0.0) - 4.0).abs() < 1e-9 && (stop_beats(1.0) - 0.125).abs() < 1e-9);
-        assert_eq!(echo_of(0.5), None);
-        assert_eq!(echo_of(0.0), Some((0.03, 0.8)));
-        assert_eq!(echo_of(0.75), Some((1.0, 0.6)));
-        assert!((repeat_beats(0.5) - 0.5).abs() < 1e-9 && (repeat_beats(1.0) - 4.0).abs() < 1e-9);
         assert!((slider_beats(0.0) - 8.0).abs() < 1e-9 && (slider_beats(1.0) - 0.5).abs() < 1e-9);
         assert!((spin_gain(1.0) - 0.559_8).abs() < 1e-3);
         assert!(spin_gain(0.0).abs() < 1e-9);
     }
 
     #[test]
-    fn vinyl_brake_slows_the_track_to_silence() {
-        let mut b = Brake::new(Kind::VinylBrake, f64::from(RATE));
-        b.set_amount(1.0);
+    fn release_brake_slows_the_track_to_silence_and_lets_it_go() {
+        let mut b = Brake::new(f64::from(RATE));
+        b.set_param(0, 1.0);
         let input = sine(440.0, RATE as usize, 0.5);
         let out = run(&mut b, &input, ctx());
         assert!((rms(&out) - rms(&input)).abs() < 1e-3, "off: untouched");
@@ -765,55 +407,6 @@ mod tests {
         b.set_active(false);
         let out = run(&mut b, &input, ctx());
         assert!(rms(&out[2 * 1_000..]) > 0.3, "the track again");
-    }
-
-    #[test]
-    fn recovery_follows_its_curves() {
-        assert_eq!(shift_of(1.0), Some(0.0));
-        assert!(shift_of(0.0).is_none(), "the bottom mutes");
-        let half = shift_of(0.5).unwrap();
-        assert!((half + 0.5).abs() < 1e-9, "an octave down: {half}");
-        let entry = Recovery {
-            level: 0.8,
-            speed: 0.3,
-            drift: 0.0,
-        };
-        assert!(
-            (recovery_speed(0.8, &entry) - 0.3).abs() < 1e-9,
-            "where it entered"
-        );
-        assert!(
-            (recovery_speed(f64::from(LEVEL_ON), &entry) - 1.0).abs() < 1e-9,
-            "full speed at the bottom"
-        );
-        assert!(
-            recovery_speed(1.0, &entry).abs() < 1e-9,
-            "stopped at the top"
-        );
-    }
-
-    #[test]
-    fn turning_level_down_while_braking_brings_the_track_back() {
-        let mut b = Brake::new(Kind::VinylBrake, f64::from(RATE));
-        b.set_dry_wet(1.0);
-        b.set_param(0, 5.0 / 9.0);
-        b.set_active(true);
-        let input = sine(440.0, RATE as usize, 0.5);
-        let out = run(&mut b, &input, ctx());
-        assert!(rms(&out[2 * 40_000..]) < 1e-3, "stopped");
-        assert_eq!(b.state, State::Braking);
-        b.set_dry_wet(0.25);
-        let _ = run(&mut b, &input[..2 * 512], ctx());
-        assert_eq!(b.state, State::Recovery);
-        b.set_dry_wet(0.1);
-        let out = run(&mut b, &input, ctx());
-        assert!(b.speed > 0.4 && b.speed < 1.0, "speed {}", b.speed);
-        assert!(rms(&out[2 * 24_000..]) > 0.05, "the track again, pitched");
-        b.set_dry_wet(0.0);
-        let out = run(&mut b, &input, ctx());
-        assert_eq!(b.state, State::Idle);
-        let diff: Vec<f32> = out.iter().zip(&input).map(|(a, b)| a - b).collect();
-        assert!(rms(&diff[2 * 24_000..]) < 0.01);
     }
 
     #[test]

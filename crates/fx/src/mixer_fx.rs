@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::effects::color::{self, ColorFx};
 use crate::effects::{EffectKind, mixer_engine};
+use crate::ring_out::RingOut;
 use crate::{Context, Effect, MAX_BLOCK_FRAMES};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -137,8 +138,10 @@ const DEAD_ZONE: f32 = 0.01;
 const COLOUR_HZ: f64 = 1200.0;
 /// How fast the effect comes back when switched on during a fade-out.
 const RETURN_S: f64 = 0.01;
-/// The longest fade-out the FX button can be given.
-pub const MAX_FADE_S: f32 = 10.0;
+/// How fast the noise level follows its knob, sample by sample.
+const NOISE_GLIDE_S: f64 = 0.01;
+/// How long a colour effect's wet mix fades out after its button goes off.
+const COLOUR_FADE_S: f64 = 0.5;
 
 pub struct ChannelFx {
     instances: Vec<Option<Box<dyn Effect>>>,
@@ -149,12 +152,19 @@ pub struct ChannelFx {
     gain: Smoothed,
     colour: Svf,
     noise: u32,
+    /// The noise effect's level: it glides to where the knob sets it.
+    noise_level: Smoothed,
     dry: Box<[f32]>,
     rate: f64,
-    /// Frames the effect takes to fade out after its button goes off; 0 cuts it.
-    fade_frames: f32,
-    /// Linear level of the effect while it fades out (1 = full).
+    /// The button went off and the effect still sounds: a colour effect
+    /// fades out, an effect with a tail rings out on a muted input.
+    tailing: bool,
+    /// The knob as it was when the button went off: the tail keeps it.
+    held_knob: f32,
+    /// Linear level of a colour effect's wet mix while it fades (1 = full).
     release: f32,
+    /// The level of the effect's own wet output, and the end of its ring.
+    ring: RingOut,
     /// The effects hold no sound from before: set once a faded-out effect
     /// has been cleared, so switching it back on starts from silence.
     clear: bool,
@@ -197,36 +207,61 @@ impl ChannelFx {
             gain: Smoothed::new(0.0, 0.01, rate),
             colour: Svf::default(),
             noise: 0x1234_5678,
+            noise_level: Smoothed::new(0.0, NOISE_GLIDE_S, rate),
             dry: vec![0.0; 2 * MAX_BLOCK_FRAMES].into_boxed_slice(),
             rate,
-            fade_frames: 0.0,
+            tailing: false,
+            held_knob: 0.0,
             release: 1.0,
+            ring: RingOut::new(rate),
             clear: true,
         }
     }
 
-    /// How long the effect fades out when its button goes off; 0 cuts it.
-    pub fn set_fade(&mut self, seconds: f32) {
-        self.fade_frames = (f64::from(seconds.clamp(0.0, MAX_FADE_S)) * self.rate) as f32;
-        if self.fade_frames == 0.0 {
-            self.release = 1.0;
-        }
+    /// Whether the effect still sounds: on, or in its tail after its button.
+    fn sounding(&self) -> bool {
+        self.on || self.tailing
     }
 
-    /// Whether the effect still sounds: on, or fading out after its button.
-    fn sounding(&self) -> bool {
-        self.on || (self.fade_frames > 0.0 && self.release > 0.0)
+    /// Whether the selected effect lets its tail run after the button goes
+    /// off: a colour effect fades, an effect that holds sound rings out.
+    fn keeps_sounding(&self, kind: MixerFx) -> bool {
+        kind.is_color() || self.has_tail(kind)
+    }
+
+    fn has_tail(&self, kind: MixerFx) -> bool {
+        self.instances[kind.index()]
+            .as_ref()
+            .is_some_and(|e| e.has_tail())
+    }
+
+    /// The knob the effect follows: frozen while it is in its tail.
+    fn effective_knob(&self) -> f32 {
+        if self.tailing {
+            self.held_knob
+        } else {
+            self.knob
+        }
     }
 
     /// What the fade level moves by each frame: up when on, down while fading.
     fn release_step(&self) -> f32 {
         if self.on {
             (1.0 / (RETURN_S * self.rate)) as f32
-        } else if self.fade_frames > 0.0 {
-            -1.0 / self.fade_frames
+        } else if self.tailing {
+            -(1.0 / (COLOUR_FADE_S * self.rate)) as f32
         } else {
             0.0
         }
+    }
+
+    /// The effect has stopped: its sound is cleared and the next start is
+    /// from silence.
+    fn stop(&mut self) {
+        self.tailing = false;
+        self.release = 1.0;
+        self.ring.clear();
+        self.reset();
     }
 
     pub fn select(&mut self, effect: Option<MixerFx>) {
@@ -252,7 +287,23 @@ impl ChannelFx {
     }
 
     pub fn set_on(&mut self, on: bool) {
+        if on == self.on {
+            return;
+        }
         self.on = on;
+        if on {
+            if self.tailing {
+                // Back on during a tail: it starts again, without the old sound.
+                self.tailing = false;
+                self.ring.clear();
+                self.reset();
+                self.release = 0.0;
+            }
+        } else if !self.clear && self.selected.is_some_and(|k| self.keeps_sounding(k)) {
+            self.tailing = true;
+            self.held_knob = self.knob;
+            self.ring.start();
+        }
     }
 
     pub fn set_parameter(&mut self, value: f32) {
@@ -267,17 +318,18 @@ impl ChannelFx {
 
     pub fn process(&mut self, buf: &mut [f32], ctx: &Context) {
         if let Some(kind) = self.selected.filter(|k| k.is_color()) {
-            let sounding = self.sounding();
+            let knob = self.effective_knob();
+            let sounding = self.on || (self.tailing && self.release > 0.0);
             self.gain.set(if sounding { 1.0 } else { 0.0 });
             if !sounding && self.gain.value() == 0.0 {
-                self.reset();
+                self.stop();
                 return;
             }
             let resuming = std::mem::take(&mut self.clear);
             let Some(color) = self.colors[kind.index()].as_mut() else {
                 return;
             };
-            color.set_knob(self.knob);
+            color.set_knob(knob);
             if resuming {
                 color.settle();
             }
@@ -298,30 +350,42 @@ impl ChannelFx {
             }
             return;
         }
-        let active = self.sounding() && self.selected.is_some() && self.knob.abs() > DEAD_ZONE;
+        let knob = self.effective_knob();
+        let active = self.sounding() && self.selected.is_some() && knob.abs() > DEAD_ZONE;
         self.gain.set(if active { 1.0 } else { 0.0 });
         let Some(kind) = self.selected else {
             return;
         };
         if !active && self.gain.value() == 0.0 {
-            self.reset();
+            self.stop();
             return;
         }
-        self.clear = false;
-        let amount = self.knob.abs();
-        let high = self.knob > 0.0;
+        let fresh = std::mem::take(&mut self.clear);
+        let amount = knob.abs();
+        let high = knob > 0.0;
+        // Ringing out: the effect gets silence, so what it gives is its tail.
+        let muted = !self.on && self.has_tail(kind);
         self.colour.set(COLOUR_HZ, 0.707, self.rate);
         let n = buf.len().min(self.dry.len());
         self.dry[..n].copy_from_slice(&buf[..n]);
-        let step = self.release_step();
+        if muted {
+            buf[..n].fill(0.0);
+        }
         match (kind, &mut self.instances[kind.index()]) {
             (MixerFx::Noise, _) => {
+                let target = 0.3 * amount * amount;
+                if fresh {
+                    // From silence: it starts at its level, as the gain
+                    // fades it in.
+                    self.noise_level = Smoothed::new(target, NOISE_GLIDE_S, self.rate);
+                }
+                self.noise_level.set(target);
                 for frame in buf[..n].as_chunks_mut::<2>().0 {
                     self.noise ^= self.noise << 13;
                     self.noise ^= self.noise >> 17;
                     self.noise ^= self.noise << 5;
                     let white = (self.noise as f32 / u32::MAX as f32) * 2.0 - 1.0;
-                    let level = 0.3 * amount * amount;
+                    let level = self.noise_level.tick();
                     frame[0] += white * level;
                     frame[1] += white * level;
                 }
@@ -341,13 +405,18 @@ impl ChannelFx {
             .iter_mut()
             .zip(self.dry[..n].as_chunks::<2>().0)
         {
-            let g = self.gain.tick() * ramp(&mut self.release, step);
+            let g = self.gain.tick();
+            let fed = if muted { [0.0; 2] } else { *dry };
+            let wet = [frame[0] - fed[0], frame[1] - fed[1]];
+            self.ring.push(wet[0], wet[1]);
             for ch in 0..2 {
-                let wet = frame[ch] - dry[ch];
-                let (lp, hp) = self.colour.tick(ch, wet);
+                let (lp, hp) = self.colour.tick(ch, wet[ch]);
                 let coloured = if high { hp } else { lp };
                 frame[ch] = dry[ch] + g * coloured;
             }
+        }
+        if self.tailing && self.ring.end_block(n / 2) {
+            self.tailing = false;
         }
     }
 }
@@ -382,6 +451,47 @@ mod tests {
         let mut buf = input.clone();
         fx.process(&mut buf, &ctx());
         assert_eq!(buf, input, "the filter is the mixer's");
+    }
+
+    /// The noise effect on silence, `blocks` blocks of 512 frames, the knob
+    /// at `knob(block)` in each.
+    fn noise_blocks(blocks: usize, knob: impl Fn(usize) -> f32) -> Vec<f32> {
+        let mut fx = ChannelFx::new(48_000);
+        fx.select(Some(MixerFx::Noise));
+        fx.set_on(true);
+        let mut out = Vec::new();
+        for block in 0..blocks {
+            fx.set_knob(knob(block));
+            let mut buf = vec![0.0f32; 2 * 512];
+            fx.process(&mut buf, &ctx());
+            out.extend(buf);
+        }
+        out
+    }
+
+    #[test]
+    fn a_still_noise_knob_sounds_as_it_always_did() {
+        // The output bits of a knob held still, from before the level
+        // glided: unchanged.
+        let bits = noise_blocks(4, |_| 0.7)
+            .iter()
+            .fold(0u64, |h, x| h.rotate_left(5) ^ u64::from(x.to_bits()));
+        assert_eq!(bits, 0x5370_ece2_8e60_40cb, "{bits:#x}");
+    }
+
+    #[test]
+    fn the_noise_level_glides_where_the_knob_jumps_between_blocks() {
+        let still = noise_blocks(6, |_| 0.5);
+        let moved = noise_blocks(6, |block| if block == 0 { 0.5 } else { 0.9 });
+        assert_eq!(still[..1024], moved[..1024], "the same up to the move");
+        let ratio = |frame: usize| moved[2 * frame] / still[2 * frame];
+        let target = (0.9f32 / 0.5).powi(2);
+        assert!(
+            ratio(512) < 1.1,
+            "no jump at the block's start: {}",
+            ratio(512)
+        );
+        assert!((ratio(3071) / target - 1.0).abs() < 0.02, "{}", ratio(3071));
     }
 
     #[test]
@@ -473,72 +583,138 @@ mod tests {
         }
     }
 
-    /// Noise added to silence by a Noise effect switched off after a burst,
-    /// block by block (4 096 frames each).
-    fn noise_after_off(fade_s: f32, blocks: usize) -> Vec<f32> {
+    const BLOCK: usize = 512;
+
+    /// The effect on the sine for `blocks` blocks, then switched off.
+    fn on_then_off(kind: MixerFx, blocks: usize) -> (ChannelFx, Vec<f32>) {
+        let input = sine(220.0, BLOCK, 0.5);
+        let mut fx = ChannelFx::new(48_000);
+        fx.select(Some(kind));
+        fx.set_on(true);
+        fx.set_knob(0.8);
+        for _ in 0..blocks {
+            let mut buf = input.clone();
+            fx.process(&mut buf, &ctx());
+        }
+        fx.set_on(false);
+        (fx, input)
+    }
+
+    #[test]
+    fn an_effect_without_a_tail_is_cut() {
         let silence = vec![0.0f32; 2 * 4096];
         let mut fx = ChannelFx::new(48_000);
-        fx.set_fade(fade_s);
         fx.select(Some(MixerFx::Noise));
         fx.set_on(true);
         fx.set_knob(0.9);
         let mut buf = silence.clone();
         fx.process(&mut buf, &ctx());
         fx.set_on(false);
-        (0..blocks)
+        let levels: Vec<f32> = (0..2)
             .map(|_| {
                 let mut buf = silence.clone();
                 fx.process(&mut buf, &ctx());
                 rms(&buf)
             })
-            .collect()
-    }
-
-    #[test]
-    fn without_a_fade_the_button_cuts_the_effect() {
-        let levels = noise_after_off(0.0, 2);
+            .collect();
         assert!(levels[0] < 0.05 && levels[1] < 1e-4, "cut: {levels:?}");
     }
 
     #[test]
-    fn with_a_fade_the_button_lets_the_effect_die_away() {
-        let levels = noise_after_off(1.0, 14);
-        assert!(levels[0] > 0.05, "still heard at first: {levels:?}");
-        assert!(
-            levels.windows(2).take(10).all(|w| w[1] < w[0]),
-            "falling: {levels:?}"
-        );
-        assert!(levels[13] < 1e-6, "gone after the fade: {levels:?}");
+    fn an_effect_with_a_tail_rings_out_then_stops() {
+        for kind in [MixerFx::DualDelay, MixerFx::Reverb, MixerFx::DottedDelay] {
+            let (mut fx, _) = on_then_off(kind, 40);
+            let silence = vec![0.0f32; 2 * BLOCK];
+            let mut last_sound = 0usize;
+            let mut peaks = Vec::new();
+            let blocks = (31.0 * 48_000.0 / BLOCK as f64) as usize;
+            for block in 0..blocks {
+                let mut buf = silence.clone();
+                fx.process(&mut buf, &ctx());
+                let peak = buf.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                if peak > 0.0 {
+                    last_sound = block;
+                }
+                peaks.push(peak);
+            }
+            let seconds = (last_sound + 1) as f64 * BLOCK as f64 / 48_000.0;
+            assert!(
+                peaks[2] > 1e-3,
+                "{kind:?} sounds after the button: {}",
+                peaks[2]
+            );
+            assert!(seconds > 0.2, "{kind:?} rings: {seconds}");
+            assert!(seconds < 30.5, "{kind:?} stops within the cap: {seconds}");
+            assert!(last_sound + 1 < blocks, "{kind:?} stopped");
+            // The last seconds before the stop were under -60 dB.
+            let quiet_blocks = (3.0 * 48_000.0 / BLOCK as f64) as usize;
+            let from = (last_sound + 1).saturating_sub(quiet_blocks);
+            let loud = peaks[from..=last_sound]
+                .iter()
+                .fold(0.0f32, |m, &v| m.max(v));
+            assert!(loud < 2e-3, "{kind:?} cut while still loud: {loud}");
+        }
     }
 
     #[test]
-    fn switching_on_during_a_fade_brings_the_effect_back() {
-        let silence = vec![0.0f32; 2 * 4096];
-        let mut fx = ChannelFx::new(48_000);
-        fx.set_fade(2.0);
-        fx.select(Some(MixerFx::Noise));
-        fx.set_on(true);
-        fx.set_knob(0.9);
-        for _ in 0..2 {
-            let mut buf = silence.clone();
-            fx.process(&mut buf, &ctx());
+    fn the_ring_feeds_the_effect_silence() {
+        // A new input after the button went off is not heard through the effect.
+        let (mut fx, input) = on_then_off(MixerFx::DualDelay, 40);
+        let mut buf = input.clone();
+        fx.process(&mut buf, &ctx());
+        let wet: Vec<f32> = buf.iter().zip(&input).map(|(a, b)| a - b).collect();
+        let (mut quiet, silence) = on_then_off(MixerFx::DualDelay, 40);
+        let mut silent = vec![0.0f32; silence.len()];
+        quiet.process(&mut silent, &ctx());
+        for (w, s) in wet.iter().zip(&silent) {
+            assert!((w - s).abs() < 1e-6, "the input reached the effect");
         }
+    }
+
+    #[test]
+    fn a_colour_effect_fades_in_half_a_second() {
+        let (mut fx, input) = on_then_off(MixerFx::Sweep, 40);
+        let wet_rms = |fx: &mut ChannelFx| {
+            let mut buf = input.clone();
+            fx.process(&mut buf, &ctx());
+            let diff: Vec<f32> = buf.iter().zip(&input).map(|(a, b)| a - b).collect();
+            (rms(&diff), buf)
+        };
+        let blocks = (COLOUR_FADE_S * 48_000.0 / BLOCK as f64) as usize;
+        let mut levels = Vec::new();
+        for _ in 0..blocks + 4 {
+            levels.push(wet_rms(&mut fx));
+        }
+        assert!(levels[0].0 > 0.01, "heard at first: {}", levels[0].0);
+        let half = levels[blocks / 2].0;
+        assert!(half < levels[0].0 && half > 0.0, "falling: {half}");
+        let (end, buf) = levels.last().cloned().unwrap_or_default();
+        assert!(end < 1e-6, "gone after the fade: {end}");
+        assert_eq!(buf, input, "then it leaves the sound alone");
+    }
+
+    #[test]
+    fn switching_on_during_a_ring_starts_the_effect_clean() {
+        let (mut fx, _) = on_then_off(MixerFx::Reverb, 40);
+        let silence = vec![0.0f32; 2 * BLOCK];
         let mut buf = silence.clone();
         fx.process(&mut buf, &ctx());
-        let full = rms(&buf);
-        fx.set_on(false);
-        for _ in 0..8 {
-            let mut buf = silence.clone();
-            fx.process(&mut buf, &ctx());
-        }
+        assert!(rms(&buf) > 1e-4, "the tail is sounding: {}", rms(&buf));
         fx.set_on(true);
-        let mut buf = silence.clone();
-        fx.process(&mut buf, &ctx());
         let mut buf = silence;
         fx.process(&mut buf, &ctx());
+        assert!(rms(&buf) < 1e-6, "no old tail: {}", rms(&buf));
+    }
+
+    #[test]
+    fn the_tail_keeps_the_knob_it_was_switched_off_with() {
+        let (mut fx, _) = on_then_off(MixerFx::DualDelay, 40);
+        fx.set_knob(0.0);
+        let mut buf = vec![0.0f32; 2 * BLOCK];
+        fx.process(&mut buf, &ctx());
         assert!(
-            (rms(&buf) - full).abs() < 0.1 * full,
-            "back: {} vs {full}",
+            rms(&buf) > 1e-4,
+            "still ringing at the centre: {}",
             rms(&buf)
         );
     }

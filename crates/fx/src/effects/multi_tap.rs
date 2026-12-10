@@ -131,7 +131,7 @@ impl MultiTap {
 
 impl Effect for MultiTap {
     fn kind(&self) -> EffectKind {
-        EffectKind::MultiTapDelay
+        EffectKind::PartMultiTap
     }
 
     #[allow(clippy::float_cmp)]

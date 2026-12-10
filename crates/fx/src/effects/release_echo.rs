@@ -46,7 +46,7 @@ impl ReleaseEcho {
 
 impl Effect for ReleaseEcho {
     fn kind(&self) -> EffectKind {
-        EffectKind::ReleaseEcho
+        EffectKind::PartReleaseEcho
     }
 
     #[allow(clippy::float_cmp)]

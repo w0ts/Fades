@@ -1,8 +1,6 @@
-use std::f64::consts::PI;
-
 use fades_dsp::{OnePole, Smoothed};
 
-use super::{EffectKind, note_hz};
+use super::EffectKind;
 use crate::{Context, Effect};
 
 fn hold_hz(v: f32) -> f64 {
@@ -144,92 +142,6 @@ impl Effect for LoFi {
     }
 }
 
-fn carrier_hz(v: f32) -> f64 {
-    let v = f64::from(v.clamp(0.0, 1.0));
-    note_hz(43.3 + 76.7 * v * (0.34 + 0.66 * v))
-}
-
-#[derive(Debug)]
-pub struct Ringmod {
-    rate: f64,
-    phase: f64,
-    pitch: Smoothed,
-    raw: f32,
-    modulation: f32,
-    dry_wet: f32,
-    on: Smoothed,
-    active: bool,
-}
-
-impl Ringmod {
-    pub fn new(rate: f64) -> Self {
-        Self {
-            rate,
-            phase: 0.0,
-            pitch: Smoothed::new(carrier_hz(0.498) as f32, 0.02, rate),
-            raw: 0.0,
-            modulation: 1.0,
-            dry_wet: 1.0,
-            on: Smoothed::new(0.0, 0.01, rate),
-            active: false,
-        }
-    }
-}
-
-impl Effect for Ringmod {
-    fn kind(&self) -> EffectKind {
-        EffectKind::Ringmod
-    }
-
-    fn process(&mut self, buf: &mut [f32], _ctx: &Context) {
-        self.on.set(if self.active { 1.0 } else { 0.0 });
-        let (frames, _) = buf.as_chunks_mut::<2>();
-        for frame in frames {
-            self.phase = (self.phase + f64::from(self.pitch.tick()) / self.rate) % 1.0;
-            let carrier = (2.0 * PI * self.phase).sin() as f32;
-            let b = self.modulation;
-            let gain = (1.0 - b) * (0.5 + 0.5 * carrier) + b * carrier;
-            let w = self.dry_wet * self.on.tick();
-            let (dry, wet) = (1.0 - w * w, w * (2.0 - w));
-            for ch in 0..2 {
-                let y = frame[ch] * gain;
-                let driven = y + (((2.0 * y).tanh() / 2.0) - y) * self.raw;
-                frame[ch] = frame[ch] * dry + driven * (1.0 - 0.2 * self.raw) * wet;
-            }
-        }
-    }
-
-    fn set_amount(&mut self, amount: f32) {
-        self.pitch.set(carrier_hz(amount) as f32);
-        self.raw = 0.0;
-        self.modulation = 1.0;
-        self.dry_wet = 1.0;
-    }
-
-    fn set_param(&mut self, index: usize, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        match index {
-            0 => self.pitch.set(carrier_hz(value) as f32),
-            1 => self.raw = value,
-            2 => self.modulation = value,
-            _ => {}
-        }
-    }
-
-    fn set_button(&mut self, _index: usize, _on: bool) {}
-
-    fn set_active(&mut self, on: bool) {
-        self.active = on;
-    }
-
-    fn set_dry_wet(&mut self, dry_wet: f32) -> bool {
-        self.dry_wet = dry_wet.clamp(0.0, 1.0);
-        true
-    }
-
-    fn reset(&mut self) {}
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::test_util::*;
@@ -242,7 +154,6 @@ mod tests {
         let (levels, _) = bits_of(0.0);
         assert!((levels - 2048.0).abs() < 1e-6);
         assert!((bits_of(1.0).1 - 0.25).abs() < 1e-6);
-        assert!((carrier_hz(0.0) - 98.0).abs() < 2.0 && (carrier_hz(1.0) - 8_400.0).abs() < 150.0);
     }
 
     #[test]
@@ -258,17 +169,5 @@ mod tests {
         let out = run(&mut l, &input, ctx());
         let diff: Vec<f32> = out.iter().zip(&input).map(|(a, b)| a - b).collect();
         assert!(rms(&diff) > 0.05);
-    }
-
-    #[test]
-    fn ringmod_moves_the_tone() {
-        let mut r = Ringmod::new(f64::from(RATE));
-        r.set_amount(0.5);
-        r.set_active(true);
-        let input = sine(1_000.0, RATE as usize / 4, 0.5);
-        let out = run(&mut r, &input, ctx());
-        let diff: Vec<f32> = out.iter().zip(&input).map(|(a, b)| a - b).collect();
-        assert!(rms(&diff) > 0.2);
-        assert!(out.iter().all(|v| v.abs() <= 0.8));
     }
 }

@@ -229,9 +229,9 @@ impl Roll {
 impl Effect for Roll {
     fn kind(&self) -> EffectKind {
         match self.variant {
-            Variant::Roll => EffectKind::Roll,
-            Variant::SlipRoll => EffectKind::SlipRoll,
-            Variant::ReverseRoll => EffectKind::ReverseRoll,
+            Variant::Roll => EffectKind::PartRoll,
+            Variant::SlipRoll => EffectKind::PartSlipRoll,
+            Variant::ReverseRoll => EffectKind::PartReverseRoll,
         }
     }
 

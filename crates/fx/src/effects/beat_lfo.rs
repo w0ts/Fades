@@ -424,11 +424,11 @@ impl BeatLfo {
 impl Effect for BeatLfo {
     fn kind(&self) -> EffectKind {
         match self.kind {
-            Kind::Trans => EffectKind::Trans,
-            Kind::Pan => EffectKind::Pan,
-            Kind::Filter => EffectKind::BeatFilter,
-            Kind::Flanger => EffectKind::BeatFlanger,
-            Kind::Phaser => EffectKind::BeatPhaser,
+            Kind::Trans => EffectKind::PartTrans,
+            Kind::Pan => EffectKind::PartPan,
+            Kind::Filter => EffectKind::PartBeatFilter,
+            Kind::Flanger => EffectKind::PartBeatFlanger,
+            Kind::Phaser => EffectKind::PartBeatPhaser,
         }
     }
 

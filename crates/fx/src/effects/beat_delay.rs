@@ -115,7 +115,7 @@ impl Effect for BeatDelay {
         if self.reverse {
             EffectKind::ReverseDelay
         } else {
-            EffectKind::BeatDelay
+            EffectKind::PartBeatDelay
         }
     }
 

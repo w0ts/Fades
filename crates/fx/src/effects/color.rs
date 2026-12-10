@@ -178,12 +178,14 @@ fn key_of(v: i32) -> u8 {
     k as u8
 }
 
-fn scale_periods(key: u8, rate: f64) -> Vec<f64> {
+/// The periods, in frames, of the major scale of `key` from G3 to B4.
+/// An iterator, not a list: the key tune asks for them on the audio
+/// thread.
+fn scale_periods(key: u8, rate: f64) -> impl Iterator<Item = f64> {
     const MAJOR: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
     (55..=71)
-        .filter(|n: &u8| MAJOR.contains(&((n + 12 - key) % 12)))
-        .map(|n| rate / (440.0 * 2f64.powf((f64::from(n) - 69.0) / 12.0)))
-        .collect()
+        .filter(move |n: &u8| MAJOR.contains(&((n + 12 - key) % 12)))
+        .map(move |n| rate / (440.0 * 2f64.powf((f64::from(n) - 69.0) / 12.0)))
 }
 
 #[derive(Debug)]
@@ -768,11 +770,8 @@ impl ColorFx {
             } else {
                 0.0
             };
-            let scale = scale_periods(key_of(v), self.rate);
-            let nearest = scale
-                .iter()
+            let nearest = scale_periods(key_of(v), self.rate)
                 .min_by(|a, b| (*a - measured).abs().total_cmp(&(*b - measured).abs()))
-                .copied()
                 .unwrap_or(measured);
             let ratio = if measured > 0.0 {
                 measured / nearest
@@ -809,7 +808,11 @@ mod tests {
         assert!((pitch_speed(0, 12.0) + 0.5).abs() < 1e-9, "an octave down");
         assert_eq!(key_of(130), 0, "C right of the centre");
         assert_eq!(key_of(0), 6, "F# at the left");
-        assert_eq!(scale_periods(0, 48_000.0).len(), 10, "ten notes, G3 to B4");
+        assert_eq!(
+            scale_periods(0, 48_000.0).count(),
+            10,
+            "ten notes, G3 to B4"
+        );
         assert!((pitch_range(0) - 2.0).abs() < 1e-9 && (pitch_range(255) - 24.0).abs() < 1e-9);
         assert!((pitch_range(127) - 12.0).abs() < 1e-9);
         assert!(jet_scale(0).abs() < 1e-9 && (jet_scale(255) - 1.333).abs() < 0.01);

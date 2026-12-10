@@ -1,162 +1,184 @@
-mod barber_pole;
-mod beat_chopper;
 mod beat_delay;
 mod beat_lfo;
-mod beat_pitch;
-mod beat_reverb;
 mod brake;
+mod chorus;
 pub(crate) mod color;
 mod color_reverb;
 mod delay;
-mod delay_classic;
-mod delay_t3;
 mod digital_lofi;
-mod drive;
 mod echo;
-mod filter_family;
-mod formant;
+mod fdn8;
+mod filter_delay;
 mod gate;
 mod gater;
-mod glass_reverb;
 mod lofi;
-mod macros;
-mod metaverb;
 mod modulation;
 mod multi_tap;
-mod pulse_hold;
-mod ramp_delay;
 mod release_echo;
 mod reverb;
-mod reverb_t3;
-mod reverse_grain;
-mod rising_echo;
 mod roll;
-mod shepard;
-mod slicer;
-mod step_stutter;
+mod smooth_gater;
 mod sync_lfo;
-mod tank;
-mod tape_delay;
-mod transpose;
-mod turntable;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{Context, Effect};
 
+/// The effects of the FX units. Names of effects that were removed still
+/// load (`serde` aliases): a removed delay or echo as [`Self::Delay`], a
+/// removed reverb as [`Self::Reverb`], anything else as an empty slot
+/// ([`Self::None`]). The `Part*` kinds are not offered and never saved:
+/// they are the pieces the pad FX are built from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum EffectKind {
     #[default]
+    #[serde(
+        alias = "Filter",
+        alias = "LadderFilter",
+        alias = "LadderLfo",
+        alias = "LadderPulse",
+        alias = "SvfFilter",
+        alias = "SvfLfo",
+        alias = "SvfPulse",
+        alias = "BeatFilter",
+        alias = "PeakFilter",
+        alias = "FormantFilter",
+        alias = "BeatChopper",
+        alias = "Ringmod",
+        alias = "Turntable",
+        alias = "Slicer",
+        alias = "BeatPitch",
+        alias = "TransposeStretch",
+        alias = "Roll",
+        alias = "SlipRoll",
+        alias = "ReverseRoll",
+        alias = "VinylBrake",
+        alias = "ReleaseBrake",
+        alias = "BackSpin",
+        alias = "ShepardSaw",
+        alias = "ShepardTri",
+        alias = "ShepardJet",
+        alias = "Drive",
+        alias = "StepStutter",
+        alias = "AutoStepStutter",
+        alias = "BarberPole",
+        alias = "FlangerPulse",
+        alias = "FlangerHold",
+        alias = "PhaserPulse",
+        alias = "PhaserHold",
+        alias = "Trans",
+        alias = "Pan",
+        alias = "BeatFlanger",
+        alias = "BeatPhaser",
+        alias = "Stretch",
+        alias = "MacroTunnel",
+        alias = "MacroZapCut",
+        alias = "MacroLaserCut",
+        alias = "MacroBassMachine",
+        alias = "MacroStretchFast",
+        alias = "MacroStretchSlow",
+        alias = "MacroPolar",
+        alias = "MacroHorizon",
+        alias = "MacroZap",
+        alias = "ModFilter",
+        alias = "ModDecay",
+        alias = "MacroDark",
+        alias = "MacroFlight",
+        alias = "RisingEcho",
+        alias = "ReverseGrain",
+        alias = "MacroGrainSweep",
+        alias = "MacroGrainPhase"
+    )]
     None,
+    #[serde(
+        alias = "FilterDelay",
+        alias = "Echo",
+        alias = "PingPong",
+        alias = "PitchEcho",
+        alias = "LowCutPitchEcho",
+        alias = "CoilEcho",
+        alias = "LowCutEcho",
+        alias = "DelayT3",
+        alias = "TapeDelay",
+        alias = "BeatDelay",
+        alias = "MultiTapDelay",
+        alias = "ReleaseEcho",
+        alias = "RampDelay"
+    )]
     Delay,
+    #[serde(
+        alias = "Fdn8Reverb",
+        alias = "ReverbT3",
+        alias = "GlassReverb",
+        alias = "BeatReverb"
+    )]
     Reverb,
-    #[serde(alias = "LadderFilter")]
-    Filter,
     Flanger,
     Phaser,
     Gater,
-    BeatChopper,
     LoFi,
-    Ringmod,
-    Echo,
-    PingPong,
-    PitchEcho,
-    CoilEcho,
-    LowCutEcho,
-    LowCutPitchEcho,
-    DelayT3,
-    TapeDelay,
-    ReverbT3,
-    GlassReverb,
-    Turntable,
-    Slicer,
-    BeatDelay,
     ReverseDelay,
-    MultiTapDelay,
-    BeatPitch,
-    Roll,
-    SlipRoll,
-    ReverseRoll,
-    RisingEcho,
-    VinylBrake,
-    ReleaseBrake,
-    BackSpin,
-    ReleaseEcho,
-    ShepardSaw,
-    ShepardTri,
-    ShepardJet,
-    RampDelay,
-    ReverseGrain,
-    Drive,
-    StepStutter,
-    AutoStepStutter,
-    BarberPole,
-    FormantFilter,
-    PeakFilter,
-    TransposeStretch,
-    LadderLfo,
-    LadderPulse,
-    SvfFilter,
-    SvfLfo,
-    SvfPulse,
-    FlangerPulse,
-    FlangerHold,
-    PhaserPulse,
-    PhaserHold,
-    Trans,
-    Pan,
-    BeatFilter,
-    BeatFlanger,
-    BeatPhaser,
-    BeatReverb,
-    Stretch,
-    MacroTunnel,
-    #[serde(alias = "MacroLaserCut")]
-    MacroZapCut,
-    #[serde(alias = "MacroGrainPhase")]
-    MacroGrainSweep,
-    MacroBassMachine,
-    MacroStretchFast,
-    MacroStretchSlow,
-    MacroPolar,
-    MacroHorizon,
-    MacroZap,
-    MacroDark,
-    MacroFlight,
-    ModFilter,
-    ModDecay,
+    Chorus,
+    SmoothGater,
+    // The pad FX's pieces.
+    #[serde(skip)]
+    PartTrans,
+    #[serde(skip)]
+    PartEcho,
+    #[serde(skip)]
+    PartCoilEcho,
+    #[serde(skip)]
+    PartBeatFilter,
+    #[serde(skip)]
+    PartBeatFlanger,
+    #[serde(skip)]
+    PartBeatPhaser,
+    #[serde(skip)]
+    PartPan,
+    #[serde(skip)]
+    PartBeatDelay,
+    #[serde(skip)]
+    PartMultiTap,
+    #[serde(skip)]
+    PartRoll,
+    #[serde(skip)]
+    PartSlipRoll,
+    #[serde(skip)]
+    PartReverseRoll,
+    #[serde(skip)]
+    PartReleaseBrake,
+    #[serde(skip)]
+    PartReleaseEcho,
+    #[serde(skip)]
+    PartBackSpin,
 }
 
 impl EffectKind {
-    pub fn is_modifier(self) -> bool {
-        matches!(self, Self::ModFilter | Self::ModDecay)
+    /// A piece of a pad FX, never offered in an FX unit.
+    pub fn is_part(self) -> bool {
+        matches!(
+            self,
+            Self::PartTrans
+                | Self::PartEcho
+                | Self::PartCoilEcho
+                | Self::PartBeatFilter
+                | Self::PartBeatFlanger
+                | Self::PartBeatPhaser
+                | Self::PartPan
+                | Self::PartBeatDelay
+                | Self::PartMultiTap
+                | Self::PartRoll
+                | Self::PartSlipRoll
+                | Self::PartReverseRoll
+                | Self::PartReleaseBrake
+                | Self::PartReleaseEcho
+                | Self::PartBackSpin
+        )
     }
 
     pub fn short_name(self) -> &'static str {
         match self {
-            Self::ModFilter => "Mod: Filter",
-            Self::ModDecay => "Mod: Decay",
-            Self::MacroTunnel => "M: Tunnel",
-            Self::MacroZapCut => "M: Zap Cut",
-            Self::MacroGrainSweep => "M: Grain",
-            Self::MacroBassMachine => "M: Bass",
-            Self::MacroStretchFast => "M: Str.Fast",
-            Self::MacroStretchSlow => "M: Str.Slow",
-            Self::MacroPolar => "M: Polar",
-            Self::MacroHorizon => "M: Horizon",
-            Self::MacroZap => "M: Zap",
-            Self::MacroDark => "M: Dark",
-            Self::MacroFlight => "M: Flight",
-            Self::LowCutPitchEcho => "Lo Cut Pitch",
             Self::ReverseDelay => "Rev Delay",
-            Self::MultiTapDelay => "Multi Tap",
-            Self::ReleaseBrake => "Rel. Brake",
-            Self::ReleaseEcho => "Rel. Echo",
-            Self::ReverseGrain => "Rev Grain",
-            Self::FormantFilter => "Formant",
-            Self::TransposeStretch => "Transpose",
-            Self::FlangerPulse => "Flanger Pls.",
-            Self::AutoStepStutter => "Auto Stutter",
             _ => self.info().name,
         }
     }
@@ -173,82 +195,18 @@ pub struct EffectInfo {
 }
 
 impl EffectKind {
-    pub const ALL: [Self; 75] = [
+    /// The effects an FX unit offers, the empty slot first.
+    pub const ALL: [Self; 10] = [
         Self::None,
         Self::Delay,
         Self::Reverb,
-        Self::Filter,
         Self::Flanger,
         Self::Phaser,
         Self::Gater,
-        Self::BeatChopper,
         Self::LoFi,
-        Self::Ringmod,
-        Self::Echo,
-        Self::PingPong,
-        Self::PitchEcho,
-        Self::CoilEcho,
-        Self::LowCutEcho,
-        Self::LowCutPitchEcho,
-        Self::DelayT3,
-        Self::TapeDelay,
-        Self::ReverbT3,
-        Self::GlassReverb,
-        Self::Turntable,
-        Self::Slicer,
-        Self::BeatDelay,
         Self::ReverseDelay,
-        Self::MultiTapDelay,
-        Self::BeatPitch,
-        Self::Roll,
-        Self::SlipRoll,
-        Self::ReverseRoll,
-        Self::RisingEcho,
-        Self::VinylBrake,
-        Self::ReleaseBrake,
-        Self::BackSpin,
-        Self::ReleaseEcho,
-        Self::ShepardSaw,
-        Self::ShepardTri,
-        Self::ShepardJet,
-        Self::RampDelay,
-        Self::ReverseGrain,
-        Self::Drive,
-        Self::StepStutter,
-        Self::AutoStepStutter,
-        Self::BarberPole,
-        Self::FormantFilter,
-        Self::PeakFilter,
-        Self::TransposeStretch,
-        Self::LadderLfo,
-        Self::LadderPulse,
-        Self::SvfFilter,
-        Self::SvfLfo,
-        Self::SvfPulse,
-        Self::FlangerPulse,
-        Self::FlangerHold,
-        Self::PhaserPulse,
-        Self::PhaserHold,
-        Self::Trans,
-        Self::Pan,
-        Self::BeatFilter,
-        Self::BeatFlanger,
-        Self::BeatPhaser,
-        Self::BeatReverb,
-        Self::Stretch,
-        Self::MacroTunnel,
-        Self::MacroZapCut,
-        Self::MacroGrainSweep,
-        Self::MacroBassMachine,
-        Self::MacroStretchFast,
-        Self::MacroStretchSlow,
-        Self::MacroPolar,
-        Self::MacroHorizon,
-        Self::MacroZap,
-        Self::MacroDark,
-        Self::MacroFlight,
-        Self::ModFilter,
-        Self::ModDecay,
+        Self::Chorus,
+        Self::SmoothGater,
     ];
 
     pub fn info(self) -> EffectInfo {
@@ -277,53 +235,7 @@ impl EffectKind {
 
     pub fn mirrored(self) -> bool {
         use EffectKind as K;
-        matches!(
-            self,
-            K::Delay
-                | K::Reverb
-                | K::Filter
-                | K::Flanger
-                | K::Phaser
-                | K::Gater
-                | K::BeatChopper
-                | K::LoFi
-                | K::Ringmod
-                | K::DelayT3
-                | K::TapeDelay
-                | K::ReverbT3
-                | K::GlassReverb
-                | K::Turntable
-                | K::Slicer
-                | K::RampDelay
-                | K::ReverseGrain
-                | K::Drive
-                | K::StepStutter
-                | K::AutoStepStutter
-                | K::BarberPole
-                | K::FormantFilter
-                | K::PeakFilter
-                | K::TransposeStretch
-                | K::SvfFilter
-                | K::LadderLfo
-                | K::LadderPulse
-                | K::SvfLfo
-                | K::SvfPulse
-                | K::FlangerPulse
-                | K::FlangerHold
-                | K::PhaserPulse
-                | K::PhaserHold
-                | K::MacroTunnel
-                | K::MacroZapCut
-                | K::MacroGrainSweep
-                | K::MacroBassMachine
-                | K::MacroStretchFast
-                | K::MacroStretchSlow
-                | K::MacroPolar
-                | K::MacroHorizon
-                | K::MacroZap
-                | K::MacroDark
-                | K::MacroFlight
-        )
+        matches!(self, K::Flanger | K::Phaser | K::Gater | K::LoFi)
     }
 
     fn engine_info(self) -> EffectInfo {
@@ -337,27 +249,7 @@ impl EffectKind {
         };
         match self {
             Self::None => info("—", ["", "", ""], [0.0; 3], ["", "", ""]),
-            Self::Delay => info(
-                "Delay",
-                ["RATE", "FEEDB", "FILTER"],
-                [0.499_75, 0.5, 0.5],
-                ["SPR", "FRZ", ""],
-            ),
-            Self::Reverb => info(
-                "Reverb",
-                ["SIZE", "LP", "HP"],
-                [0.502, 0.898, 0.498],
-                ["FRZ", "", ""],
-            ),
-            Self::Filter => EffectInfo {
-                neutral_amount: 0.5,
-                ..info(
-                    "Filter",
-                    ["LP", "RES", "HP"],
-                    [1.0, 0.498, 0.0],
-                    ["CLUB", "TYPE B", ""],
-                )
-            },
+            Self::Delay | Self::Reverb | Self::Chorus | Self::SmoothGater => self.fresh_info(),
             Self::Flanger => EffectInfo {
                 group_mix: false,
                 ..info(
@@ -383,31 +275,12 @@ impl EffectKind {
                 [0.702, 0.498, 0.498],
                 ["STT", "MTE", ""],
             ),
-            Self::BeatChopper => EffectInfo {
-                group_mix: false,
-                ..info(
-                    "Beat Chopper",
-                    ["LENGTH", "ROTATE", "GATE"],
-                    [0.49, 0.498, 0.502],
-                    ["REV", "WRP", ""],
-                )
-            },
             Self::LoFi => info(
                 "LoFi",
                 ["SRATE", "SMOOTH", "BITS"],
                 [0.0, 0.498, 0.0],
                 ["SPR", "", ""],
             ),
-            Self::Ringmod => EffectInfo {
-                neutral_amount: 0.498,
-                group_mix: false,
-                ..info(
-                    "Ringmod",
-                    ["PITCH", "RAW", "MOD"],
-                    [0.498, 0.498, 1.0],
-                    ["", "", ""],
-                )
-            },
             _ => self.added_info(),
         }
     }
@@ -415,470 +288,69 @@ impl EffectKind {
 
 impl EffectKind {
     fn added_info(self) -> EffectInfo {
-        let echo = |name, third, buttons| EffectInfo {
-            name,
-            params: ["BEAT", "FEEDB", third],
-            defaults: [3.0 / 9.0, 0.5, 0.5],
-            buttons,
-            neutral_amount: 0.0,
-            group_mix: true,
-        };
-        let modifier = |name| EffectInfo {
-            name,
-            params: [""; 3],
-            defaults: [0.0; 3],
-            buttons: [""; 3],
-            neutral_amount: 0.5,
-            group_mix: true,
-        };
         match self {
-            Self::PingPong => echo("Ping Pong", "R RATIO", ["REV", "FREEZE", ""]),
-            Self::PitchEcho => echo("Pitch Echo", "PITCH", ["LO CUT", "HI CUT", ""]),
-            Self::CoilEcho => echo("Coil Echo", "PITCH", ["LO CUT", "HI CUT", ""]),
-            Self::LowCutEcho => echo("Low Cut Echo", "SWING", ["REVERSE", "", ""]),
-            Self::LowCutPitchEcho => echo("Low Cut Pitch Echo", "PITCH", ["REVERSE", "FREEZE", ""]),
-            Self::DelayT3
-            | Self::TapeDelay
-            | Self::ReverbT3
-            | Self::GlassReverb
-            | Self::Turntable
-            | Self::Slicer
-            | Self::FlangerPulse
-            | Self::FlangerHold
-            | Self::PhaserPulse
-            | Self::PhaserHold => self.first_bank_info(),
-            Self::FormantFilter
-            | Self::PeakFilter
-            | Self::TransposeStretch
-            | Self::LadderLfo
-            | Self::LadderPulse
-            | Self::SvfFilter
-            | Self::SvfLfo
-            | Self::SvfPulse => self.first_bank_filter_info(),
-            Self::RampDelay
-            | Self::ReverseGrain
-            | Self::Drive
-            | Self::StepStutter
-            | Self::AutoStepStutter
-            | Self::BarberPole => self.first_bank_rack_info(),
-            Self::BeatDelay
-            | Self::ReverseDelay
-            | Self::MultiTapDelay
-            | Self::BeatPitch
-            | Self::Roll
-            | Self::SlipRoll
-            | Self::ReverseRoll
-            | Self::RisingEcho
-            | Self::VinylBrake
-            | Self::ReleaseBrake
-            | Self::BackSpin
-            | Self::ReleaseEcho
-            | Self::ShepardSaw
-            | Self::ShepardTri
-            | Self::ShepardJet => self.second_bank_info(),
-            Self::Trans
-            | Self::Pan
-            | Self::BeatFilter
-            | Self::BeatFlanger
-            | Self::BeatPhaser
-            | Self::BeatReverb
-            | Self::Stretch => self.second_bank_lfo_info(),
-            Self::MacroTunnel
-            | Self::MacroZapCut
-            | Self::MacroGrainSweep
-            | Self::MacroBassMachine
-            | Self::MacroStretchFast
-            | Self::MacroStretchSlow
-            | Self::MacroPolar
-            | Self::MacroHorizon
-            | Self::MacroZap
-            | Self::MacroDark
-            | Self::MacroFlight => self.macro_info(),
-            Self::ModFilter => modifier("Effect Modifier: Filter"),
-            Self::ModDecay => modifier("Effect Modifier: Decay"),
-            _ => echo("Echo", "FILTER", ["REVERSE", "FREEZE", ""]),
-        }
-    }
-
-    fn first_bank_info(self) -> EffectInfo {
-        match self {
-            Self::FlangerPulse => EffectInfo {
-                neutral_amount: 0.502,
-                ..plain(
-                    "Flanger Pulse",
-                    ["AMOUNT", "FEEDB", "SHAPE"],
-                    [0.502, 0.502, 0.506],
-                    ["SPR", "FB-"],
-                )
-            },
-            Self::FlangerHold => EffectInfo {
-                neutral_amount: 0.498,
-                ..plain(
-                    "Flanger Hold",
-                    ["PITCH", "FEEDB", ""],
-                    [0.498, 1.0, 0.0],
-                    ["SPR", "FB-"],
-                )
-            },
-            Self::PhaserPulse => EffectInfo {
-                neutral_amount: 0.502,
-                group_mix: false,
-                ..plain(
-                    "Phaser Pulse",
-                    ["AMOUNT", "FEEDB", "SHAPE"],
-                    [0.698, 0.502, 0.502],
-                    ["SPR", "8 PL"],
-                )
-            },
-            Self::PhaserHold => EffectInfo {
-                neutral_amount: 0.502,
-                group_mix: false,
-                ..plain(
-                    "Phaser Hold",
-                    ["PITCH", "FEEDB", ""],
-                    [0.498, 0.502, 0.0],
-                    ["SPR", "8 PL"],
-                )
-            },
-            Self::DelayT3 => EffectInfo {
-                neutral_amount: 0.698,
-                group_mix: false,
-                ..plain(
-                    "Delay II",
-                    ["RATE", "FEEDB", "FILTER"],
-                    [0.541, 0.498, 0.498],
-                    ["FR.R", "FRZ"],
-                )
-            },
-            Self::TapeDelay => EffectInfo {
-                neutral_amount: 0.5,
-                group_mix: false,
-                ..plain(
-                    "Tape Delay",
-                    ["SPEED", "FBK", "FILT"],
-                    [0.498, 0.502, 0.502],
-                    ["ACCL", "FRZ"],
-                )
-            },
-            Self::ReverbT3 => plain(
-                "Reverb II",
-                ["SIZE", "LP", "HP"],
-                [0.498, 0.541, 0.498],
-                ["FRZ", ""],
-            ),
-            Self::GlassReverb => plain(
-                "Glass Reverb",
-                ["SIZE", "COLOR", "ICING"],
-                [0.498, 0.753, 0.498],
-                ["FRZ", ""],
-            ),
-            Self::Turntable => EffectInfo {
-                buttons: ["REW", "RCK", ""],
-                neutral_amount: 0.502,
-                group_mix: false,
-                ..plain(
-                    "Turntable",
-                    ["B.SPD", "R.SPD", "AMNT"],
-                    [0.502, 0.498, 0.498],
-                    ["", ""],
-                )
-            },
-            _ => EffectInfo {
-                group_mix: false,
-                ..plain(
-                    "Slicer",
-                    ["PAT", "STYLE", "BUZZ"],
-                    [0.0, 0.0, 0.0],
-                    ["2 BAR", "GO"],
-                )
-            },
-        }
-    }
-
-    fn first_bank_filter_info(self) -> EffectInfo {
-        match self {
-            Self::SvfFilter => EffectInfo {
-                neutral_amount: 0.5,
-                ..plain(
-                    "SVF Filter",
-                    ["LP", "RES", "HP"],
-                    [1.0, 0.498, 0.0],
-                    ["CLUB", "TYPE B"],
-                )
-            },
-            Self::LadderLfo | Self::SvfLfo => EffectInfo {
-                neutral_amount: 0.498,
-                group_mix: false,
-                ..plain(
-                    if self == Self::LadderLfo {
-                        "Ladder LFO"
-                    } else {
-                        "SVF LFO"
-                    },
-                    ["RATE", "RES", "SHAPE"],
-                    [0.635, 0.502, 0.502],
-                    ["FR.R", "UP"],
-                )
-            },
-            Self::LadderPulse | Self::SvfPulse => plain(
-                if self == Self::LadderPulse {
-                    "Ladder Pulse"
-                } else {
-                    "SVF Pulse"
-                },
-                ["AMNT", "RES", "SOFT"],
-                [1.0, 0.6, 0.51],
-                ["P.MD", "P.SN"],
-            ),
-            Self::TransposeStretch => EffectInfo {
-                neutral_amount: 0.502,
-                group_mix: false,
-                ..plain(
-                    "Transpose Stretch",
-                    ["KEY", "GRAIN", "STRETCH"],
-                    [0.498, 1.0, 0.0],
-                    ["ST.2", "GRN"],
-                )
-            },
-            Self::FormantFilter => EffectInfo {
-                neutral_amount: 0.502,
-                group_mix: false,
-                ..plain(
-                    "Formant Filter",
-                    ["TALK", "SIZE", "SHARP"],
-                    [0.502, 0.498, 0.502],
-                    ["TYP", ""],
-                )
-            },
-            _ => EffectInfo {
-                neutral_amount: 0.498,
-                group_mix: false,
-                ..plain(
-                    "Peak Filter",
-                    ["FREQ", "EDGE", "PUMP"],
-                    [0.498, 0.0, 0.0],
-                    ["KILL", ""],
-                )
-            },
-        }
-    }
-
-    fn first_bank_rack_info(self) -> EffectInfo {
-        match self {
-            Self::BarberPole => EffectInfo {
-                neutral_amount: 0.5,
-                ..plain(
-                    "Barber Pole",
-                    ["MOD", "RNG", "BAWD"],
-                    [0.75, 0.5, 0.5],
-                    ["FAST", ""],
-                )
-            },
-            Self::StepStutter => EffectInfo {
-                neutral_amount: 0.498,
-                group_mix: false,
-                ..plain(
-                    "Step Stutter",
-                    ["SPEED", "FILTER", "TRANSP"],
-                    [0.498, 1.0, 0.502],
-                    ["x2", "HOLD"],
-                )
-            },
-            Self::AutoStepStutter => EffectInfo {
-                neutral_amount: 0.502,
-                group_mix: false,
-                ..plain(
-                    "Auto Step Stutter",
-                    ["PATTERN", "BEND", "TRANSP"],
-                    [0.0, 0.502, 0.502],
-                    ["ALT", "x2"],
-                )
-            },
-            Self::Drive => plain(
-                "Drive",
-                ["DRIVE", "FEEDB", "TONE"],
-                [0.502, 0.502, 0.498],
-                ["FB-", ""],
-            ),
-            Self::ReverseGrain => EffectInfo {
-                neutral_amount: 1.0,
-                group_mix: false,
-                ..plain(
-                    "Reverse Grain",
-                    ["SPEED", "GRAIN", "PITCH"],
-                    [0.498, 1.0, 0.502],
-                    ["REV", "INV"],
-                )
-            },
-            _ => EffectInfo {
-                neutral_amount: 0.506,
-                group_mix: false,
-                ..plain(
-                    "Ramp Delay",
-                    ["RATE", "DURATION", "FILTER"],
-                    [0.506, 0.690, 0.502],
-                    ["FB+", "FRZ"],
-                )
-            },
-        }
-    }
-
-    fn second_bank_info(self) -> EffectInfo {
-        match self {
-            Self::ShepardSaw => plain(
-                "Shepard Saw",
-                ["BEAT", "ECHO", "MOD"],
-                [5.0 / 9.0, 0.5, 0.5],
-                ["REVERSE", "FREEZE"],
-            ),
-            Self::ShepardTri => plain(
-                "Shepard Tri",
-                ["BEAT", "ECHO", "MOD"],
-                [5.0 / 9.0, 0.5, 0.5],
-                ["REVERSE", "FREEZE"],
-            ),
-            Self::ShepardJet => plain(
-                "Shepard Jet",
-                ["BEAT", "FEEDB", "MOD"],
-                [5.0 / 9.0, 0.5, 0.5],
-                ["REVERSE", "FREEZE"],
-            ),
-            Self::VinylBrake => plain(
-                "Vinyl Brake",
-                ["BEAT", "REPEAT", "ECHO"],
-                [5.0 / 9.0, 0.5, 0.5],
-                ["REPEAT ON", "BPF"],
-            ),
-            Self::ReleaseEcho => EffectInfo {
-                neutral_amount: 0.5,
-                group_mix: false,
-                ..plain("Release Echo", ["TIME", "", ""], [0.5, 0.0, 0.0], ["", ""])
-            },
-            Self::ReleaseBrake | Self::BackSpin => EffectInfo {
-                neutral_amount: 0.6,
-                group_mix: false,
-                ..plain(
-                    if self == Self::BackSpin {
-                        "Back Spin"
-                    } else {
-                        "Release Brake"
-                    },
-                    ["TIME", "", ""],
-                    [0.6, 0.0, 0.0],
-                    ["", ""],
-                )
-            },
-            Self::RisingEcho => plain(
-                "Rising Echo",
-                ["BEAT", "TRIM", "SPEED"],
-                [3.0 / 9.0, 0.5, 0.5],
-                ["LOW CUT", "HI CUT"],
-            ),
-            Self::BeatDelay => plain(
-                "Beat Delay",
-                ["BEAT", "L/R", "PAN"],
-                [3.0 / 9.0, 0.5, 0.5],
-                ["LOW CUT", "HI CUT"],
-            ),
             Self::ReverseDelay => plain(
                 "Reverse Delay",
                 ["BEAT", "L/R", "PAN"],
                 [3.0 / 9.0, 0.5, 0.5],
                 ["LOW CUT", "HI CUT"],
             ),
-            Self::BeatPitch => plain(
-                "Pitch",
-                ["PITCH", "", ""],
-                [0.5, 0.0, 0.0],
-                ["LOW CUT", "HI CUT"],
-            ),
-            Self::MultiTapDelay => plain(
-                "Multi Tap Delay",
-                ["BEAT", "SWING", "TAPS"],
-                [5.0 / 9.0, 0.5, 0.5],
-                ["LOW CUT", "HI CUT"],
-            ),
-            _ => plain(
-                match self {
-                    Self::Roll => "Roll",
-                    Self::SlipRoll => "Slip Roll",
-                    _ => "Reverse Roll",
-                },
-                ["BEAT", "DUTY", "SWING"],
-                [3.0 / 9.0, 0.5, 0.5],
-                ["LOW CUT", "HI CUT"],
-            ),
+            _ => self.part_info(),
         }
     }
 
-    fn second_bank_lfo_info(self) -> EffectInfo {
+    /// The delay, chorus, reverb and gater rebuilt in 2026-12; the new
+    /// gater sits beside the older one until one of them goes.
+    fn fresh_info(self) -> EffectInfo {
         match self {
-            Self::BeatReverb => plain(
-                "Beat Reverb",
-                ["BEAT", "ROOM", "DECAY"],
-                [5.0 / 9.0, 0.5, 0.5],
-                ["LOW CUT", "HI CUT"],
+            Self::Delay => plain(
+                "Delay",
+                ["TIME", "FEEDB", "FILTER"],
+                [0.75, 0.5, 0.5],
+                ["PING", "FRZ"],
             ),
-            Self::Stretch => plain(
-                "Stretch",
-                ["BEAT", "LO/HI CUT", ""],
-                [5.0 / 9.0, 0.5, 0.0],
-                ["REPITCH", "BPF"],
+            Self::Chorus => plain(
+                "Chorus",
+                ["RATE", "DEPTH", "WIDTH"],
+                [0.35, 0.5, 0.75],
+                ["SYNC", ""],
             ),
-            Self::Trans => plain(
-                "Trans",
-                ["BEAT", "DUTY", "SWING"],
-                [5.0 / 9.0, 0.5, 0.5],
-                ["LOW CUT", "HI CUT"],
-            ),
-            Self::Pan => plain(
-                "Pan",
-                ["BEAT", "RATE", "SWING"],
-                [5.0 / 9.0, 0.5, 0.5],
-                ["MID THRU", "LO+HI THRU"],
-            ),
-            Self::BeatFilter => plain(
-                "Beat Filter",
-                ["BEAT", "RES", "LFO AMP"],
-                [5.0 / 9.0, 0.5, 0.5],
-                ["HPF", "PHASE"],
-            ),
-            Self::BeatFlanger => plain(
-                "Beat Flanger",
-                ["BEAT", "FEEDB", "LFO AMP"],
-                [5.0 / 9.0, 0.5, 0.5],
-                ["REV FB", "PHASE"],
+            Self::Reverb => plain(
+                "Reverb",
+                ["SIZE", "DECAY", "DAMP"],
+                [0.6, 0.45, 0.4],
+                ["FRZ", "PRE"],
             ),
             _ => plain(
-                "Beat Phaser",
-                ["BEAT", "FEEDB", "STAGE"],
-                [5.0 / 9.0, 0.5, 0.5],
-                ["REV FB", "PHASE"],
+                "Gater (new)",
+                ["RATE", "SHAPE", "DEPTH"],
+                [0.25, 0.25, 1.0],
+                ["PATT", "OFF"],
             ),
         }
     }
-}
 
-impl EffectKind {
-    fn macro_info(self) -> EffectInfo {
+    /// A piece of a pad FX: named for the logs, with no
+    /// controls of its own on screen.
+    fn part_info(self) -> EffectInfo {
         let name = match self {
-            Self::MacroTunnel => "Macro: Tunnel",
-            Self::MacroZapCut => "Macro: Zap Cut",
-            Self::MacroGrainSweep => "Macro: Grain Sweep",
-            Self::MacroBassMachine => "Macro: Bass Machine",
-            Self::MacroStretchFast => "Macro: Stretch Fast",
-            Self::MacroStretchSlow => "Macro: Stretch Slow",
-            Self::MacroPolar => "Macro: Polar",
-            Self::MacroHorizon => "Macro: Horizon",
-            Self::MacroZap => "Macro: Zap",
-            Self::MacroDark => "Macro: Dark",
-            Self::MacroFlight => "Macro: Flight",
-            _ => "Macro",
+            Self::PartTrans => "Trans (piece)",
+            Self::PartEcho => "Echo (piece)",
+            Self::PartCoilEcho => "Coil echo (piece)",
+            Self::PartBeatFilter => "Beat filter (piece)",
+            Self::PartBeatFlanger => "Beat flanger (piece)",
+            Self::PartBeatPhaser => "Beat phaser (piece)",
+            Self::PartPan => "Pan (piece)",
+            Self::PartBeatDelay => "Beat delay (piece)",
+            Self::PartMultiTap => "Multi tap delay (piece)",
+            Self::PartRoll => "Roll (piece)",
+            Self::PartSlipRoll => "Slip roll (piece)",
+            Self::PartReverseRoll => "Reverse roll (piece)",
+            Self::PartReleaseBrake => "Release brake (piece)",
+            Self::PartReleaseEcho => "Release echo (piece)",
+            _ => "Back spin (piece)",
         };
-        EffectInfo {
-            neutral_amount: 0.5,
-            ..plain(name, ["DEPTH", "", ""], [0.5, 0.0, 0.0], ["", ""])
-        }
+        plain(name, ["", "", ""], [0.0; 3], ["", ""])
     }
 }
 
@@ -966,98 +438,36 @@ impl Effect for Mirrored {
 }
 
 pub(crate) fn create_engine(kind: EffectKind, sample_rate: u32) -> Box<dyn Effect> {
+    use EffectKind as K;
+    use beat_lfo::{BeatLfo, Kind as Lfo};
     let rate = f64::from(sample_rate);
     match kind {
-        EffectKind::None => Box::new(Bypass),
-        EffectKind::Delay => Box::new(delay_classic::Delay::new(rate)),
-        EffectKind::Reverb => Box::new(metaverb::Metaverb::new(rate)),
-        EffectKind::Filter => Box::new(filter_family::FilterFx::new(
-            filter_family::Family::Ladder,
-            filter_family::Drive::Hand,
-            rate,
-        )),
-        EffectKind::Flanger => Box::new(sync_lfo::Flanger::new(rate)),
-        EffectKind::Phaser => Box::new(sync_lfo::Phaser::new(rate)),
-        EffectKind::Gater => Box::new(gate::Gater::new(rate)),
-        EffectKind::BeatChopper => Box::new(beat_chopper::BeatChopper::new(rate)),
-        EffectKind::LoFi => Box::new(digital_lofi::LoFi::new(rate)),
-        EffectKind::Ringmod => Box::new(digital_lofi::Ringmod::new(rate)),
-        EffectKind::Echo => Box::new(echo::Echo::new(echo::Variant::Echo, rate)),
-        EffectKind::PingPong => Box::new(echo::Echo::new(echo::Variant::PingPong, rate)),
-        EffectKind::PitchEcho => Box::new(echo::Echo::new(echo::Variant::PitchEcho, rate)),
-        EffectKind::CoilEcho => Box::new(echo::Echo::new(echo::Variant::CoilEcho, rate)),
-        EffectKind::LowCutEcho => Box::new(echo::Echo::new(echo::Variant::LowCutEcho, rate)),
-        EffectKind::LowCutPitchEcho => {
-            Box::new(echo::Echo::new(echo::Variant::LowCutPitchEcho, rate))
-        }
-        EffectKind::DelayT3 => Box::new(delay_t3::DelayT3::new(rate)),
-        EffectKind::TapeDelay => Box::new(tape_delay::TapeDelay::new(rate)),
-        EffectKind::ReverbT3 => Box::new(reverb_t3::ReverbT3::new(rate)),
-        EffectKind::GlassReverb => Box::new(glass_reverb::GlassReverb::new(rate)),
-        EffectKind::Turntable => Box::new(turntable::Turntable::new(rate)),
-        EffectKind::Slicer => Box::new(slicer::Slicer::new(rate)),
-        EffectKind::BeatDelay => Box::new(beat_delay::BeatDelay::new(false, rate)),
-        EffectKind::Roll => Box::new(roll::Roll::new(roll::Variant::Roll, rate)),
-        EffectKind::SlipRoll => Box::new(roll::Roll::new(roll::Variant::SlipRoll, rate)),
-        EffectKind::ReverseRoll => Box::new(roll::Roll::new(roll::Variant::ReverseRoll, rate)),
-        EffectKind::ReverseDelay => Box::new(beat_delay::BeatDelay::new(true, rate)),
-        EffectKind::MultiTapDelay => Box::new(multi_tap::MultiTap::new(rate)),
-        EffectKind::BeatPitch => Box::new(beat_pitch::BeatPitch::new(rate)),
-        EffectKind::RisingEcho => Box::new(rising_echo::RisingEcho::new(rate)),
-        EffectKind::VinylBrake => Box::new(brake::Brake::new(brake::Kind::VinylBrake, rate)),
-        EffectKind::ReleaseBrake => Box::new(brake::Brake::new(brake::Kind::ReleaseBrake, rate)),
-        EffectKind::BackSpin => Box::new(brake::BackSpin::new(rate)),
-        EffectKind::ReleaseEcho => Box::new(release_echo::ReleaseEcho::new(rate)),
-        EffectKind::ShepardSaw => Box::new(shepard::Shepard::new(shepard::Wave::Saw, rate)),
-        EffectKind::ShepardTri => Box::new(shepard::Shepard::new(shepard::Wave::Triangle, rate)),
-        EffectKind::ShepardJet => Box::new(shepard::ShepardJet::new(rate)),
-        EffectKind::RampDelay => Box::new(ramp_delay::RampDelay::new(rate)),
-        EffectKind::ReverseGrain => Box::new(reverse_grain::ReverseGrain::new(rate)),
-        EffectKind::Drive => Box::new(drive::Drive::new(rate)),
-        EffectKind::StepStutter => Box::new(step_stutter::StepStutter::new(rate)),
-        EffectKind::AutoStepStutter => Box::new(step_stutter::AutoStepStutter::new(rate)),
-        EffectKind::BarberPole => Box::new(barber_pole::BarberPole::new(rate)),
-        EffectKind::FormantFilter => Box::new(formant::Formant::new(rate)),
-        EffectKind::PeakFilter => Box::new(formant::PeakFilter::new(rate)),
-        EffectKind::TransposeStretch => Box::new(transpose::Transpose::new(rate)),
-        EffectKind::LadderLfo => Box::new(filter_family::FilterFx::new(
-            filter_family::Family::Ladder,
-            filter_family::Drive::Lfo,
-            rate,
-        )),
-        EffectKind::LadderPulse => Box::new(filter_family::FilterFx::new(
-            filter_family::Family::Ladder,
-            filter_family::Drive::Pulse,
-            rate,
-        )),
-        EffectKind::SvfFilter => Box::new(filter_family::FilterFx::new(
-            filter_family::Family::Svf,
-            filter_family::Drive::Hand,
-            rate,
-        )),
-        EffectKind::SvfLfo => Box::new(filter_family::FilterFx::new(
-            filter_family::Family::Svf,
-            filter_family::Drive::Lfo,
-            rate,
-        )),
-        EffectKind::SvfPulse => Box::new(filter_family::FilterFx::new(
-            filter_family::Family::Svf,
-            filter_family::Drive::Pulse,
-            rate,
-        )),
-        EffectKind::FlangerPulse => Box::new(pulse_hold::Flanger::new(true, rate)),
-        EffectKind::FlangerHold => Box::new(pulse_hold::Flanger::new(false, rate)),
-        EffectKind::PhaserPulse => Box::new(pulse_hold::Phaser::new(true, rate)),
-        EffectKind::PhaserHold => Box::new(pulse_hold::Phaser::new(false, rate)),
-        EffectKind::Trans => Box::new(beat_lfo::BeatLfo::new(beat_lfo::Kind::Trans, rate)),
-        EffectKind::Pan => Box::new(beat_lfo::BeatLfo::new(beat_lfo::Kind::Pan, rate)),
-        EffectKind::BeatFilter => Box::new(beat_lfo::BeatLfo::new(beat_lfo::Kind::Filter, rate)),
-        EffectKind::BeatFlanger => Box::new(beat_lfo::BeatLfo::new(beat_lfo::Kind::Flanger, rate)),
-        EffectKind::BeatPhaser => Box::new(beat_lfo::BeatLfo::new(beat_lfo::Kind::Phaser, rate)),
-        EffectKind::BeatReverb => Box::new(beat_reverb::BeatReverb::new(rate)),
-        EffectKind::Stretch => Box::new(beat_reverb::Stretch::new(rate)),
-        EffectKind::ModFilter | EffectKind::ModDecay => Box::new(Modifier(kind)),
-        _ => macros::create(kind, sample_rate),
+        K::None => Box::new(Bypass),
+        K::Delay => Box::new(filter_delay::FilterDelay::new(rate)),
+        K::Reverb => Box::new(fdn8::Fdn8::new(rate)),
+        K::Chorus => Box::new(chorus::Chorus::new(rate)),
+        K::SmoothGater => Box::new(smooth_gater::SmoothGater::new(rate)),
+        K::Flanger => Box::new(sync_lfo::Flanger::new(rate)),
+        K::Phaser => Box::new(sync_lfo::Phaser::new(rate)),
+        K::Gater => Box::new(gate::Gater::new(rate)),
+        K::LoFi => Box::new(digital_lofi::LoFi::new(rate)),
+        K::ReverseDelay => Box::new(beat_delay::BeatDelay::new(true, rate)),
+        // The pad FX's pieces.
+        K::PartTrans => Box::new(BeatLfo::new(Lfo::Trans, rate)),
+        K::PartBeatFilter => Box::new(BeatLfo::new(Lfo::Filter, rate)),
+        K::PartBeatFlanger => Box::new(BeatLfo::new(Lfo::Flanger, rate)),
+        K::PartBeatPhaser => Box::new(BeatLfo::new(Lfo::Phaser, rate)),
+        K::PartPan => Box::new(BeatLfo::new(Lfo::Pan, rate)),
+        K::PartEcho => Box::new(echo::Echo::new(echo::Variant::Echo, rate)),
+        K::PartCoilEcho => Box::new(echo::Echo::new(echo::Variant::CoilEcho, rate)),
+        K::PartBeatDelay => Box::new(beat_delay::BeatDelay::new(false, rate)),
+        K::PartMultiTap => Box::new(multi_tap::MultiTap::new(rate)),
+        K::PartRoll => Box::new(roll::Roll::new(roll::Variant::Roll, rate)),
+        K::PartSlipRoll => Box::new(roll::Roll::new(roll::Variant::SlipRoll, rate)),
+        K::PartReverseRoll => Box::new(roll::Roll::new(roll::Variant::ReverseRoll, rate)),
+        K::PartReleaseBrake => Box::new(brake::Brake::new(rate)),
+        K::PartReleaseEcho => Box::new(release_echo::ReleaseEcho::new(rate)),
+        K::PartBackSpin => Box::new(brake::BackSpin::new(rate)),
     }
 }
 
@@ -1067,20 +477,6 @@ pub struct Bypass;
 impl Effect for Bypass {
     fn kind(&self) -> EffectKind {
         EffectKind::None
-    }
-    fn process(&mut self, _buf: &mut [f32], _ctx: &Context) {}
-    fn set_amount(&mut self, _amount: f32) {}
-    fn set_param(&mut self, _index: usize, _value: f32) {}
-    fn set_button(&mut self, _index: usize, _on: bool) {}
-    fn reset(&mut self) {}
-}
-
-#[derive(Debug)]
-pub struct Modifier(EffectKind);
-
-impl Effect for Modifier {
-    fn kind(&self) -> EffectKind {
-        self.0
     }
     fn process(&mut self, _buf: &mut [f32], _ctx: &Context) {}
     fn set_amount(&mut self, _amount: f32) {}
@@ -1127,6 +523,17 @@ pub(crate) fn nearest_beat(table: &[f64], beats: f64) -> f64 {
         .copied()
         .min_by(|a, b| far(*a).total_cmp(&far(*b)))
         .unwrap_or(beats)
+}
+
+/// The knob value at which [`pick`] chooses the entry of `table` nearest
+/// to `beats` (the knob a pad's beat length sets).
+pub(crate) fn knob_of(table: &[f64], beats: f64) -> f32 {
+    let nearest = nearest_beat(table, beats);
+    let at = table
+        .iter()
+        .position(|&b| (b - nearest).abs() < 1e-9)
+        .unwrap_or(0);
+    at as f32 / (table.len() - 1).max(1) as f32
 }
 
 pub(crate) fn beats_per_sample(ctx: &Context, rate: f64) -> f64 {
