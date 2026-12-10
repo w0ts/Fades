@@ -1,0 +1,23 @@
+# Vendored copy of signalsmith-stretch 0.1.3 (MIT, see LICENSE.md and the
+# LICENSE.txt files inside signalsmith-stretch/ and signalsmith-linear/).
+# Fades changes are listed in FADES-PATCHES.md; the C++ headers are untouched
+# unless that file says otherwise. Dev-dependencies and examples were dropped.
+[package]
+name = "signalsmith-stretch"
+description = "A wrapper for the Signalsmith Stretch timestretch and pitch-shifting algorithm"
+version = "0.1.3"
+edition = "2021"
+authors = ["Colin Marc <hi@colinmarc.com>"]
+license = "MIT"
+repository = "https://github.com/colinmarc/signalsmith-stretch-rs"
+
+[features]
+# Experiments only (not bit-exact): vDSP FFT / vector ops for the C++ library.
+accelerate = []
+
+[dependencies]
+dasp = "0.11"
+
+[build-dependencies]
+bindgen = "0.70"
+cc = "1"

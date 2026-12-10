@@ -19,6 +19,12 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
+# The vendored C++ keylock engine is built optimised in every profile: without
+# optimisation its floating point differs, so debug builds and tests would not
+# sound bit for bit like the shipped one (crates/stretch/tests/light_bit_exact.rs).
+[profile.dev.package.signalsmith-stretch]
+opt-level = 3
+
 [workspace.dependencies]
 quick-xml = "0.42.0"
 thiserror = "2.0.21"
@@ -40,3 +46,8 @@ cast_precision_loss = "allow"
 cast_possible_truncation = "allow"
 cast_sign_loss = "allow"
 cast_possible_wrap = "allow"
+
+# A copy of winit whose touches are measured in the drawing view, not the window
+# (see vendor/winit/src/platform_impl/ios/view.rs).
+[patch.crates-io]
+winit = { path = "vendor/winit" }

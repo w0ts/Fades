@@ -34,3 +34,4 @@ version = "2.13.1"
 
 [dependencies.rubberband-sys]
 version = "0.1.4"
+path = "../rubberband-sys"
