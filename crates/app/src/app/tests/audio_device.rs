@@ -1,0 +1,284 @@
+//! The audio device's calls run on a worker: a call that never returns must
+//! not freeze the screen, nor queue up behind itself.
+
+use super::*;
+use crate::audio_watch::Done;
+use fades_engine::{Command, DeckCommand, Engine};
+use std::sync::mpsc::sync_channel;
+use std::time::{Duration, Instant};
+
+fn two_devices() -> Vec<String> {
+    vec!["Speakers".to_owned(), "Interface".to_owned()]
+}
+
+fn fake_start(_: &fades_engine::Config) -> crate::audio_watch::Started {
+    (Ok(Engine::offline(44_100).0), false)
+}
+
+/// A harness whose audio is gone and whose device calls are fakes.
+fn lost_audio(name: &str) -> Harness {
+    let mut h = Harness::new(name);
+    h.app.engine = Err("Device disconnected".into());
+    h.app.audio_missing = true;
+    h.app.audio_device.list = two_devices;
+    h.app.audio_device.start = fake_start;
+    h
+}
+
+fn due(h: &mut Harness) {
+    h.app.audio_device.checked = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
+}
+
+#[test]
+fn the_device_coming_back_restarts_the_audio_without_the_ui_waiting() {
+    let mut h = lost_audio("audio-back");
+    let started = Instant::now();
+    for _ in 0..500 {
+        due(&mut h);
+        let call = Instant::now();
+        h.app.watch_audio(&h.ctx);
+        assert!(
+            call.elapsed() < Duration::from_millis(200),
+            "watching the audio never waits"
+        );
+        if h.app.engine.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        h.app.engine.is_ok(),
+        "restarted after {:?}",
+        started.elapsed()
+    );
+    assert!(!h.app.audio_missing, "the device is no longer missing");
+    // Applied once: nothing is left out or waiting.
+    assert!(!h.app.audio_device.worker.busy());
+    assert!(h.app.audio_device.restart_waits.is_none());
+}
+
+#[test]
+fn a_call_that_never_returns_keeps_the_audio_lost_and_queues_nothing() {
+    let mut h = lost_audio("audio-stuck");
+    let (release, blocked) = sync_channel::<()>(0);
+    assert!(h.app.audio_device.worker.submit("a stuck call", move || {
+        let _ = blocked.recv();
+        Done::Present(false)
+    }));
+    let started = Instant::now();
+    for _ in 0..20 {
+        due(&mut h);
+        h.app.watch_audio(&h.ctx);
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "twenty frames, none waited"
+    );
+    assert!(h.app.engine.is_err(), "still lost");
+    assert!(h.app.audio_device.worker.busy(), "one call out, no more");
+    // A change of the device asked meanwhile waits its turn.
+    h.app.change_audio();
+    assert_eq!(
+        h.app.audio_device.restart_waits,
+        Some(crate::audio_watch::Origin::Change)
+    );
+    release.send(()).unwrap();
+    for _ in 0..500 {
+        due(&mut h);
+        h.app.watch_audio(&h.ctx);
+        if h.app.engine.is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the audio did not come back once the call returned");
+}
+
+#[test]
+fn a_device_still_missing_changes_nothing() {
+    let mut h = lost_audio("audio-missing");
+    h.app.settings.device = Some("Not Plugged In".into());
+    for _ in 0..20 {
+        due(&mut h);
+        h.app.watch_audio(&h.ctx);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(h.app.engine.is_err());
+    assert!(h.app.audio_missing);
+}
+
+#[test]
+fn changing_the_device_of_a_running_engine_waits_for_a_busy_worker() {
+    let mut h = Harness::new("audio-change-busy");
+    let (release, blocked) = sync_channel::<()>(0);
+    assert!(h.app.audio_device.worker.submit("a stuck call", move || {
+        let _ = blocked.recv();
+        Done::Present(false)
+    }));
+    h.app.change_audio();
+    assert!(h.app.audio_device.change_waits);
+    release.send(()).unwrap();
+    for _ in 0..500 {
+        h.app.watch_audio(&h.ctx);
+        if !h.app.audio_device.change_waits && !h.app.audio_device.worker.busy() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the change was never taken up");
+}
+
+/// The renderer of the engine `renewed_start` made last (a test hands it to
+/// the harness, which renders it).
+static RENEWED: std::sync::Mutex<Option<fades_engine::Renderer>> = std::sync::Mutex::new(None);
+
+fn renewed_start(_: &fades_engine::Config) -> crate::audio_watch::Started {
+    let (engine, renderer) = Engine::offline(48_000);
+    *RENEWED.lock().unwrap() = Some(renderer);
+    (Ok(engine), false)
+}
+
+fn unplugged_start(_: &fades_engine::Config) -> crate::audio_watch::Started {
+    (Err("no audio output device available".into()), true)
+}
+
+/// A harness with a track on deck A, decoded, paused at 5 s with a loop.
+fn deck_at_five(name: &str) -> (Harness, i64) {
+    let mut h = Harness::new(name);
+    let id = super::cues::loaded(&mut h);
+    h.until("the whole track is on the deck", |app| {
+        app.decks[0].audio().is_some()
+    });
+    h.app.outbox.extend([
+        Command::Deck(0, DeckCommand::Seek { seconds: 5.0 }),
+        Command::Deck(0, DeckCommand::SetTempo(1.04)),
+    ]);
+    h.until_engine("the deck is at 5 s", |s| {
+        (s.decks[0].position_s - 5.0).abs() < 0.2 && (s.decks[0].tempo - 1.04).abs() < 1e-6
+    });
+    (h, id)
+}
+
+fn wait_for_restart(h: &mut Harness) {
+    h.until("the audio restarted", |app| {
+        !app.audio_device.worker.busy() && app.engine.as_ref().is_ok_and(|_| true)
+    });
+}
+
+#[test]
+fn restarting_the_audio_keeps_the_decks_loaded_where_they_were() {
+    let (mut h, id) = deck_at_five("audio-keep");
+    h.app.audio_device.start = renewed_start;
+    h.app.restart_audio(crate::audio_watch::Origin::Change);
+    assert!(h.app.engine.is_err(), "restarting");
+    assert_eq!(
+        h.app.decks[0].track_id(),
+        Some(id),
+        "the view keeps its track while the audio restarts"
+    );
+    h.until("the new engine is there", |app| app.engine.is_ok());
+    h.renderer = RENEWED.lock().unwrap().take().expect("a new engine");
+    assert_eq!(h.app.decks[0].track_id(), Some(id));
+    h.until_engine("the new engine has the track back, at its tempo", |s| {
+        s.decks[0].loaded
+            && (s.decks[0].position_s - 5.0).abs() < 0.2
+            && (s.decks[0].tempo - 1.04).abs() < 1e-6
+    });
+    let state = h.app.engine_state().decks[0];
+    assert!(!state.playing, "paused: nothing starts by itself");
+    assert!(
+        (state.tempo - 1.04).abs() < 1e-6,
+        "the tempo is kept: {} {:?}",
+        state.tempo,
+        h.app.engine_state().sync
+    );
+    assert!(h.app.audio_device.kept.states.is_none(), "handed over");
+}
+
+#[test]
+fn a_start_that_fails_unloads_nothing_and_the_next_one_brings_the_decks_back() {
+    let (mut h, id) = deck_at_five("audio-keep-failed");
+    h.app.audio_device.start = unplugged_start;
+    h.app.restart_audio(crate::audio_watch::Origin::Change);
+    h.until("the start answered", |app| {
+        !app.audio_device.worker.busy() && app.engine.as_ref().is_err_and(|e| e != "restarting")
+    });
+    assert_eq!(h.app.decks[0].track_id(), Some(id), "still loaded");
+    assert!(h.app.audio_device.kept.states.is_some(), "state kept");
+    assert!(
+        h.app.audio_device.failures > 0,
+        "the next look waits longer"
+    );
+    // The device is back.
+    h.app.audio_device.start = renewed_start;
+    h.app.audio_device.list = two_devices;
+    h.app.audio_device.failures = 0;
+    for _ in 0..500 {
+        due(&mut h);
+        h.frame();
+        if h.app.engine.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    wait_for_restart(&mut h);
+    h.renderer = RENEWED.lock().unwrap().take().expect("a new engine");
+    h.until_engine("the track is back where it was", |s| {
+        s.decks[0].loaded && (s.decks[0].position_s - 5.0).abs() < 0.2
+    });
+}
+
+/// A track of steady sound loaded on `deck` through the library.
+fn load_steady(h: &mut Harness, deck: usize, name: &str) {
+    let samples = vec![6000i16; 2 * (RATE * 20) as usize];
+    let file = write_wav(&h.dir, name, &samples);
+    let id = h.app.browser.add_files(&[file])[0];
+    h.app.load_from_library(deck, id);
+    h.until("the deck is asked to load", |app| {
+        app.decks[deck].track_id() == Some(id)
+    });
+}
+
+#[test]
+fn a_track_loaded_while_the_device_is_lost_reaches_the_engine() {
+    let mut h = Harness::new("lost-load");
+    h.app.engine = Ok(Engine::offline_lost(RATE));
+    load_steady(&mut h, 0, "a.wav");
+    load_steady(&mut h, 1, "b.wav");
+    h.until_engine("the engine holds both tracks", |state| {
+        state.decks[0].loaded && state.decks[1].loaded
+    });
+    assert!(h.app.backlog.is_empty(), "nothing waits for room");
+    assert!(
+        h.app.engine.as_ref().unwrap().lost(),
+        "the device is still gone"
+    );
+}
+
+#[test]
+fn a_load_refused_by_a_full_queue_is_kept_and_sent_when_there_is_room() {
+    let mut h = Harness::new("full-queue-load");
+    let (engine, mut renderer) = Engine::offline(RATE);
+    h.app.engine = Ok(engine);
+    // Fill the queue the way a stuck engine would leave it.
+    let sender = h.app.engine.as_mut().unwrap().controller().command_sender();
+    while sender.send(Command::DeckTick(0, false)).is_ok() {}
+    load_steady(&mut h, 0, "c.wav");
+    h.until("the load waits in the app", |app| {
+        app.backlog.iter().any(crate::command_backlog::is_load)
+    });
+    let mut out = vec![0.0; 2 * 512];
+    let start = Instant::now();
+    while !h.app.engine_state().decks[0].loaded {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the load never landed"
+        );
+        renderer.render(&mut out, 2, None);
+        h.frame();
+    }
+    assert!(
+        h.app.backlog.is_empty(),
+        "the load went once there was room"
+    );
+}

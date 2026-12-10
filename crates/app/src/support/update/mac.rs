@@ -304,7 +304,7 @@ pub fn prepare(dmg: &Path, work: &Path) -> Result<Swap, String> {
         pid: std::process::id(),
         app: bundle,
         places,
-        log: work.join("swap.log"),
+        log: work.join(super::install::SWAP_LOG),
     })
 }
 
@@ -386,6 +386,60 @@ mod tests {
         assert_eq!(args[1], "42");
         assert_eq!(args[2], "/Applications/Fades Plus.app");
         assert_eq!(args[7], "/usr/bin/open");
+    }
+
+    /// A dummy bundle, ad hoc signed, in a folder that stands for the
+    /// mounted disk image: the real `codesign` checks it and nothing is
+    /// copied next to the app unless it passes.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_update_that_fails_its_checks_is_never_copied_next_to_the_app() {
+        let dir = std::env::temp_dir().join(format!("fades-update-stage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let image = dir.join("image");
+        let app = image.join("Dummy.app");
+        let bin = app.join("Contents/MacOS");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::copy("/usr/bin/true", bin.join("Dummy")).unwrap();
+        let plist = app.join("Contents/Info.plist");
+        std::fs::write(
+            &plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>CFBundleIdentifier</key><string>com.example.dummy</string>\
+             <key>CFBundleExecutable</key><string>Dummy</string>\
+             <key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n",
+        )
+        .unwrap();
+        tool(
+            "/usr/bin/codesign",
+            &["-f".as_ref(), "-s".as_ref(), "-".as_ref(), app.as_os_str()],
+        )
+        .unwrap();
+        let signed = signature_of(&app).unwrap();
+        assert_eq!(signed.identifier.as_deref(), Some("com.example.dummy"));
+        assert_eq!(signed.team, None, "ad hoc: no team");
+
+        let installed = dir.join("Apps/Dummy.app");
+        let p = places(&installed, "0.0.1", &dir.join("home"), &dir.join("work"));
+        std::fs::create_dir_all(dir.join("Apps")).unwrap();
+        let running = Signature {
+            identifier: Some("com.example.dummy".into()),
+            team: Some("TEAM123456".into()),
+        };
+        let other = stage(&image, &running, &p).unwrap_err();
+        assert!(other.contains("same developer"), "{other}");
+        assert!(!p.update.exists());
+
+        std::fs::write(&plist, std::fs::read_to_string(&plist).unwrap() + " ").unwrap();
+        let broken = stage(&image, &running, &p).unwrap_err();
+        assert!(broken.contains("signature does not hold"), "{broken}");
+        assert!(!p.update.exists());
+
+        std::fs::create_dir_all(image.join("Other.app")).unwrap();
+        let two = stage(&image, &running, &p).unwrap_err();
+        assert!(two.contains("one app"), "{two}");
+        assert!(!p.update.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A dummy bundle swapped by the real helper, with a recorder in place

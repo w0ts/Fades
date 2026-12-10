@@ -1,3 +1,4 @@
+use crate::toolkit::Space;
 use fades_control::profile::Audio;
 
 use crate::mixer_cards::MixerCard;
@@ -84,13 +85,16 @@ pub(crate) struct AudioOffer {
     /// Lists the outputs off the UI thread, every `CARD_CHECK`.
     scan: Option<crate::device_scan::OutputScan>,
     devices: Vec<String>,
+    /// A controller's audio offer, waiting for the next listing of the
+    /// outputs.
+    waiting: Vec<Offer>,
     pub(super) closed_failure: Option<String>,
 }
 
 /// Asks for another output device while the engine is down, unless the user
 /// closed the question for this same error.
 fn ask_device(error: Option<&str>, closed: Option<&str>) -> bool {
-    error.is_some() && error != closed
+    error.is_some_and(|e| e != super::settings::RESTARTING) && error != closed
 }
 
 fn new_mixer_cards(devices: &[String], before: &[String]) -> Vec<Offer> {
@@ -116,12 +120,20 @@ impl App {
         {
             controls.offer_native_card(devices);
         }
+        if let Some(devices) = &listed {
+            self.prefs.set_devices(devices);
+        }
         if let Some(audio) = self
             .controls
             .as_mut()
             .and_then(crate::controls::Controls::take_audio_offer)
         {
-            self.consider(Offer::Controller(audio), &fades_engine::output_devices());
+            self.audio_offer.waiting.push(Offer::Controller(audio));
+        }
+        if let Some(devices) = &listed {
+            for offer in std::mem::take(&mut self.audio_offer.waiting) {
+                self.consider(offer, devices);
+            }
         }
         if self.audio_offer.asking.is_none()
             && let Some(devices) = listed
@@ -144,7 +156,7 @@ impl App {
             .primary("Activate Device")
             .show(ctx, |ui| {
                 popup::lead(ui, &format!("{} {}.", tr("Switch audio to"), audio.name()));
-                ui.add_space(6.0);
+                ui.add_space(Space::M);
                 crate::widgets::check(ui, &mut dont_ask, "Do not ask again.");
             })
             .answer;
@@ -188,7 +200,7 @@ impl App {
             .error(error.clone())
             .show(ctx, |ui| {
                 popup::lead(ui, "The audio engine could not start.");
-                ui.add_space(6.0);
+                ui.add_space(Space::M);
                 popup::hint(ui, "Choose another output device.");
                 changed =
                     crate::prefs::device_combo(ui, &mut self.settings, &self.audio_offer.devices);

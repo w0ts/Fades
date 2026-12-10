@@ -196,4 +196,111 @@ mod tests {
         assert!(!note_path(&lib).exists(), "a stale note is cleared");
         let _ = fs::remove_dir_all(lib.parent().unwrap());
     }
+
+    #[test]
+    fn a_lock_file_left_behind_does_not_block_the_next_start() {
+        let lib = library("left");
+        fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        fs::write(lock_path(&lib), b"").unwrap();
+        fs::write(note_path(&lib), "/m/old.mp3\n").unwrap();
+        let Start::First(lock) = claim(&lib, &[]) else {
+            panic!("a lock file nobody holds is free");
+        };
+        assert!(!note_path(&lib).exists(), "the old note is not loaded");
+        assert!(
+            matches!(claim(&lib, &[]), Start::Running),
+            "the guard holds it"
+        );
+        drop(lock);
+        let _ = fs::remove_dir_all(lib.parent().unwrap());
+    }
+
+    #[test]
+    fn a_place_that_takes_no_lock_lets_the_start_go_on() {
+        let dir = library("blocked");
+        let parent = dir.parent().unwrap().to_owned();
+        fs::create_dir_all(parent.parent().unwrap()).unwrap();
+        // A file where the library's folder should be: no lock file can be made.
+        fs::write(&parent, b"").unwrap();
+        assert!(
+            matches!(claim(&dir, &[]), Start::First(_)),
+            "the start goes on without the guard"
+        );
+        assert!(!lock_path(&dir).exists());
+        let _ = fs::remove_file(&parent);
+    }
+
+    #[test]
+    fn the_note_appears_whole() {
+        let lib = library("whole");
+        let Start::First(_first) = claim(&lib, &[]) else {
+            panic!("the first start holds the lock");
+        };
+        let files: Vec<PathBuf> = (0..200)
+            .map(|i| PathBuf::from(format!("/m/{i}.mp3")))
+            .collect();
+        assert!(matches!(claim(&lib, &files), Start::Running));
+        assert_eq!(decode(&fs::read_to_string(note_path(&lib)).unwrap()), files);
+        assert!(
+            !with_suffix(&note_path(&lib), ".part").exists(),
+            "written aside, then renamed"
+        );
+        let _ = fs::remove_dir_all(lib.parent().unwrap());
+    }
+
+    /// The variable that makes [`holds_the_lock_until_killed`] take the lock.
+    const HOLD: &str = "FADES_TEST_HOLD_LOCK";
+
+    /// Run by [`a_copy_that_crashed_leaves_the_library_free`] in a process of
+    /// its own; does nothing in a normal test run.
+    #[test]
+    fn holds_the_lock_until_killed() {
+        let Some(lib) = fades_formats::env::var_os(HOLD).map(PathBuf::from) else {
+            return;
+        };
+        let Start::First(_lock) = claim(&lib, &[]) else {
+            panic!("the helper takes the lock");
+        };
+        fs::write(with_suffix(&lib, ".held"), b"").unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_copy_that_crashed_leaves_the_library_free() {
+        let lib = library("crash");
+        fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        let mut copy = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "single_instance::tests::holds_the_lock_until_killed",
+                "--test-threads=1",
+            ])
+            .env(HOLD, &lib)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let held = with_suffix(&lib, ".held");
+        let start = std::time::Instant::now();
+        while !held.exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the copy started"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let files = vec![PathBuf::from("/m/a.mp3")];
+        assert!(matches!(claim(&lib, &files), Start::Running));
+        // The copy dies without a word, as in a crash.
+        copy.kill().unwrap();
+        copy.wait().unwrap();
+        let Start::First(_lock) = claim(&lib, &[]) else {
+            panic!("the lock died with the copy that held it");
+        };
+        assert!(
+            !note_path(&lib).exists(),
+            "the note the dead copy never read is dropped"
+        );
+        let _ = fs::remove_dir_all(lib.parent().unwrap());
+    }
 }

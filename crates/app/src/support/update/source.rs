@@ -155,7 +155,11 @@ impl Access {
             },
             401 => Self::Refused,
             403 | 404 => Self::NoAccess,
-            other => Self::Failed(format!("GitHub answered {other}")),
+            other => Self::Failed(format!(
+                "{} {other}. {}",
+                crate::i18n::tr("GitHub answered"),
+                crate::i18n::tr("Try again later.")
+            )),
         }
     }
 }
@@ -224,7 +228,7 @@ mod tests {
         assert_eq!(Access::of(403, None), Access::NoAccess);
         assert_eq!(
             Access::of(502, None),
-            Access::Failed("GitHub answered 502".into())
+            Access::Failed("GitHub answered 502. Try again later.".into())
         );
     }
 }

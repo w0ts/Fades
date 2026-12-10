@@ -39,6 +39,10 @@ pub fn work_dir() -> PathBuf {
     super::super::folder("Updates")
 }
 
+/// What the macOS helper wrote: kept until the next update starts, so the
+/// copy it started can still be asked what happened.
+pub(super) const SWAP_LOG: &str = "swap.log";
+
 /// Removes what an earlier update left (its download, the old copy kept
 /// when the Trash could not take it); once per run.
 pub fn clean() {
@@ -46,12 +50,27 @@ pub fn clean() {
     if DONE.swap(true, Ordering::SeqCst) {
         return;
     }
-    let dir = work_dir();
-    match std::fs::remove_dir_all(&dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            log::info!("update: cannot remove {}: {e}", dir.display());
+    clear(&work_dir());
+}
+
+/// Empties `dir` but for the helper's log.
+fn clear(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        if entry.file_name() == SWAP_LOG {
+            continue;
         }
-        _ => {}
+        let path = entry.path();
+        let removed = if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(e) = removed {
+            log::info!("update: cannot remove {}: {e}", path.display());
+        }
     }
 }
 
@@ -94,12 +113,7 @@ impl Install {
         let (tx, rx) = mpsc::channel();
         let (release, source, work) = (release.clone(), source.clone(), shared.clone());
         std::thread::spawn(move || {
-            let dir = work_dir();
-            let result = ready(&release, &source, &dir, &work);
-            if let Err(e) = &result {
-                log::warn!("update: {e}");
-                let _ = std::fs::remove_dir_all(&dir);
-            }
+            let result = run(&Network::default(), &release, &source, &work_dir(), &work);
             tx.send(result).ok();
         });
         Self { shared, answer: rx }
@@ -131,7 +145,24 @@ impl Install {
     }
 }
 
+/// Readies `release` in `dir`; on failure nothing is left there.
+fn run(
+    http: &dyn Http,
+    release: &Release,
+    source: &UpdateSource,
+    dir: &Path,
+    shared: &Shared,
+) -> Result<Plan, String> {
+    let result = ready(http, release, source, dir, shared);
+    if let Err(e) = &result {
+        log::warn!("update: {e}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    result
+}
+
 fn ready(
+    http: &dyn Http,
     release: &Release,
     source: &UpdateSource,
     dir: &Path,
@@ -142,7 +173,7 @@ fn ready(
         .ok_or_else(|| tr("Updates install themselves on macOS and Windows only.").to_owned())?;
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let file = fetch_checked(&Network::default(), source, release, platform, dir, shared)?;
+    let file = fetch_checked(http, source, release, platform, dir, shared)?;
     shared.preparing.store(true, Ordering::Relaxed);
     match platform {
         Platform::Mac => mac::prepare(&file, dir).map(Plan::Mac),
@@ -209,6 +240,10 @@ pub fn finish() {
         Err(e) => log::warn!("update: cannot start the install: {e}"),
     }
 }
+
+#[cfg(test)]
+#[path = "e2e_tests.rs"]
+mod e2e;
 
 #[cfg(test)]
 mod tests {

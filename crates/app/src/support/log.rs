@@ -158,7 +158,7 @@ fn ctime(t: LocalTime) -> String {
     )
 }
 
-fn weekday(year: i32, month: u32, day: u32) -> usize {
+pub(crate) fn weekday(year: i32, month: u32, day: u32) -> usize {
     const OFFSET: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let month = month.clamp(1, 12);
     let y = if month < 3 { year - 1 } else { year };

@@ -106,8 +106,8 @@ fn save_report(text: Option<String>) {
 }
 
 fn show_fatal(error: &str) {
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
+    crate::native_dialog::MessageDialog::new()
+        .set_level(crate::native_dialog::MessageLevel::Error)
         .set_title("Fades")
         .set_description(fatal_text(error, &super::log::path()))
         .show();
@@ -146,7 +146,9 @@ pub fn take_pending(previous: &Previous) -> Option<Pending> {
 }
 
 fn pending(panic: Option<String>, previous: &Previous) -> Option<Pending> {
-    (panic.is_some() || !previous.closed).then(|| Pending {
+    // iOS ends an app without a word whenever it likes (swiped away, short
+    // of memory): an open session is no crash there, only a panic is.
+    (panic.is_some() || (!previous.closed && !cfg!(target_os = "ios"))).then(|| Pending {
         panic,
         log: previous.text.clone(),
     })

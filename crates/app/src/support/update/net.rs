@@ -22,7 +22,32 @@ pub struct Reply {
     /// When the token sent ends (GitHub's
     /// `github-authentication-token-expiration`).
     pub expires: Option<String>,
+    /// GitHub takes no more requests for now (its rate limits).
+    pub limited: bool,
     pub body: Box<dyn Read + Send>,
+}
+
+/// No answer at all (offline, no name lookup, GitHub down).
+pub const OFFLINE: &str = "GitHub could not be reached. Check the connection and try again.";
+/// GitHub's rate limit.
+pub const LIMITED: &str =
+    "GitHub takes no more requests from this connection for now. Try again in an hour.";
+/// The download broke off half way.
+const BROKE_OFF: &str = "The download broke off. Check the connection and try again.";
+
+/// Whether an answer is GitHub's rate limit: 429, or 403 with no requests
+/// left or a time to wait.
+pub fn rate_limited(status: u16, remaining: Option<&str>, retry_after: bool) -> bool {
+    status == 429 || (status == 403 && (remaining.map(str::trim) == Some("0") || retry_after))
+}
+
+/// How GitHub answered, a rate limit apart from a refused token.
+fn access_of(reply: &Reply) -> Access {
+    if reply.limited {
+        Access::Failed(crate::i18n::tr(LIMITED).to_owned())
+    } else {
+        Access::of(reply.status, reply.expires.as_deref())
+    }
 }
 
 impl std::fmt::Debug for Reply {
@@ -70,7 +95,10 @@ impl Http for Network {
         for (name, value) in headers {
             get = get.header(name, value);
         }
-        let answer = get.call().map_err(|e| e.to_string())?;
+        let answer = get.call().map_err(|e| {
+            log::info!("update: {url}: {e}");
+            crate::i18n::tr(OFFLINE).to_owned()
+        })?;
         let header = |name: &str| {
             answer
                 .headers()
@@ -81,6 +109,11 @@ impl Http for Network {
         let location = header("location");
         let expires = header("github-authentication-token-expiration");
         let status = answer.status().as_u16();
+        let limited = rate_limited(
+            status,
+            header("x-ratelimit-remaining").as_deref(),
+            header("retry-after").is_some(),
+        );
         let body = answer
             .into_body()
             .into_with_config()
@@ -90,6 +123,7 @@ impl Http for Network {
             status,
             location,
             expires,
+            limited,
             body: Box::new(body),
         })
     }
@@ -164,7 +198,7 @@ pub fn releases(http: &dyn Http, source: &UpdateSource) -> Result<Vec<Release>, 
             return Err(e);
         }
     };
-    let access = Access::of(reply.status, reply.expires.as_deref());
+    let access = access_of(&reply);
     source.tell(&access);
     if !matches!(access, Access::Works { .. }) {
         return Err(format!("GitHub answered {}", reply.status));
@@ -180,7 +214,7 @@ pub fn probe(http: &dyn Http, source: &UpdateSource) -> Access {
         &source.releases_url(),
         "application/vnd.github+json",
     ) {
-        Ok(reply) => Access::of(reply.status, reply.expires.as_deref()),
+        Ok(reply) => access_of(&reply),
         Err(e) => Access::Failed(e),
     }
 }
@@ -232,13 +266,16 @@ fn asset_reply(http: &dyn Http, source: &UpdateSource, asset: &Asset) -> Result<
         &source.asset_url(asset.id),
         "application/octet-stream",
     )?;
-    if reply.status == 200 {
-        Ok(reply)
-    } else {
-        Err(format!(
-            "the download of {} answered {}",
-            asset.name, reply.status
-        ))
+    match access_of(&reply) {
+        _ if reply.status == 200 => Ok(reply),
+        Access::Failed(calm) => Err(calm),
+        _ => {
+            log::info!("update: {} answered {}", asset.name, reply.status);
+            Err(crate::i18n::tr(
+                "GitHub refused the download: open the release's page and download it from there.",
+            )
+            .to_owned())
+        }
     }
 }
 
@@ -266,7 +303,10 @@ pub fn download(
         if cancel.load(Ordering::Relaxed) {
             return Err(crate::i18n::tr("Cancelled.").to_owned());
         }
-        let n = body.read(&mut buf).map_err(|e| e.to_string())?;
+        let n = body.read(&mut buf).map_err(|e| {
+            log::info!("update: the download of {}: {e}", asset.name);
+            crate::i18n::tr(BROKE_OFF).to_owned()
+        })?;
         if n == 0 {
             break;
         }
@@ -279,7 +319,8 @@ pub fn download(
         done(total);
     }
     if total != asset.size {
-        return Err(format!("the download of {} stopped early", asset.name));
+        log::info!("update: the download of {} stopped early", asset.name);
+        return Err(crate::i18n::tr(BROKE_OFF).to_owned());
     }
     file.sync_all().map_err(|e| e.to_string())?;
     Ok(hash.finalize().into())
@@ -336,6 +377,7 @@ pub(super) mod tests {
                 status,
                 location,
                 expires: Some("2027-01-31 10:00:00 UTC".into()),
+                limited: false,
                 body: Box::new(Cursor::new(body)),
             })
         }
