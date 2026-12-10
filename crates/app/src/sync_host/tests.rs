@@ -1,0 +1,480 @@
+//! The host over loopback: two hosts, each with its own folder and library,
+//! nothing on the network but 127.0.0.1 (every internet feature is off in
+//! these configs).
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use fades_library::Library;
+
+use super::settings::Music;
+use super::*;
+
+struct Side {
+    host: SyncHost,
+    lib: Arc<Mutex<Library>>,
+    settings: SyncSettings,
+    collections: crate::collections::Collections,
+    dir: tempfile::TempDir,
+}
+
+fn side(name: &str) -> Side {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let lib = Arc::new(Mutex::new(Library::open_in_memory().expect("library")));
+    let config = Config {
+        dir: Some(dir.path().to_owned()),
+        library: LibrarySource::Shared(Arc::clone(&lib)),
+        ios: false,
+        network: false,
+        port: 0,
+        audio_dir: Some(dir.path().join("audio")),
+        wait: Duration::from_secs(4),
+        identify: false,
+        things_backup: None,
+        device_name: name.to_owned(),
+    };
+    Side {
+        host: SyncHost::new(config),
+        lib,
+        settings: SyncSettings {
+            settings: fades_syncdata::Switches {
+                mappings: false,
+                kits: false,
+                prefs: false,
+            },
+            ..SyncSettings::default()
+        },
+        collections: crate::collections::Collections::default(),
+        dir,
+    }
+}
+
+impl Side {
+    fn id(&self) -> DeviceId {
+        self.host.device_id().expect("identity")
+    }
+
+    fn tick(&mut self) -> Outcome {
+        let out = self.host.tick(&self.settings, "", Instant::now());
+        if out.due {
+            self.host
+                .start_round(Vec::new(), &self.settings, &self.collections, "");
+        }
+        out
+    }
+
+    fn titles(&self) -> Vec<String> {
+        let mut lib = self.lib.lock().expect("lock");
+        let mut stmt = lib
+            .sync_connection()
+            .prepare("SELECT title FROM tracks ORDER BY title")
+            .expect("prepare");
+        stmt.query_map([], |r| r.get::<_, Option<String>>(0))
+            .expect("query")
+            .map(|t| t.expect("row").unwrap_or_default())
+            .collect()
+    }
+
+    /// A track with a real file of a few bytes in `folder` of this side's
+    /// own directory.
+    fn add_file_track(&self, folder: &str, uid: &str, title: &str) -> i64 {
+        let dir = self.dir.path().join("music").join(folder);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join(format!("{uid}.mp3"));
+        std::fs::write(&path, format!("audio of {title}").repeat(100)).expect("file");
+        let mut lib = self.lib.lock().expect("lock");
+        lib.sync_connection()
+            .execute(
+                "INSERT INTO tracks (path, title, uid, filesize_kib) VALUES (?1, ?2, ?3, 2)",
+                rusqlite::params![path.to_string_lossy(), title, uid],
+            )
+            .expect("insert");
+        lib.sync_connection().last_insert_rowid()
+    }
+
+    fn list_names(&self) -> Vec<String> {
+        let mut lib = self.lib.lock().expect("lock");
+        let mut stmt = lib
+            .sync_connection()
+            .prepare("SELECT name FROM nodes ORDER BY name")
+            .expect("prepare");
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .expect("query")
+            .map(|t| t.expect("row"))
+            .collect()
+    }
+
+    fn add_track(&self, uid: &str, title: &str) {
+        let mut lib = self.lib.lock().expect("lock");
+        lib.sync_connection()
+            .execute(
+                "INSERT INTO tracks (path, title, uid) VALUES (?1, ?2, ?3)",
+                rusqlite::params![format!("/music/{uid}.mp3"), title, uid],
+            )
+            .expect("insert");
+    }
+}
+
+#[test]
+fn with_no_device_and_the_switch_off_nothing_runs_and_the_id_is_shown() {
+    let mut a = side("A");
+    a.settings.discoverable = false;
+    a.tick();
+    let view = a.host.view(&a.settings);
+    assert!(!view.running);
+    assert!(view.listen_port.is_none(), "nothing listens");
+    assert_eq!(view.id.as_deref().ok(), Some(a.id().to_string().as_str()));
+    // Findable (the default): it listens with no device, and starts no round.
+    a.settings.discoverable = true;
+    assert!(!a.tick().due);
+    assert!(a.host.listen_port().is_some(), "listens to be asked");
+    assert!(!a.host.busy());
+    a.settings.discoverable = false;
+    a.tick();
+    assert!(a.host.listen_port().is_none(), "off again: nothing listens");
+}
+
+/// Ticks both sides until `done` holds (90 s at most).
+fn run_until(a: &mut Side, b: &mut Side, mut done: impl FnMut(&mut Side, &mut Side) -> bool) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(90) && !done(a, b) {
+        a.tick();
+        b.tick();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_device_that_asks_is_accepted_on_the_other_side_and_syncs() {
+    let (mut a, mut b) = (side("Studio Mac"), side("iPad"));
+    a.add_track("aa01", "Opening");
+    let (a_id, b_id) = (a.id(), b.id());
+    // B lists nobody but may be found; A adds B by ID and address.
+    b.tick();
+    let port = b.host.listen_port().expect("b listens with no device");
+    a.settings = a
+        .settings
+        .with_device(&b_id.to_string(), a_id)
+        .and_then(|s| s.with_address(&b_id.to_string(), &format!("127.0.0.1:{port}")))
+        .expect("b on a")
+        .with_music(Music::All);
+    run_until(&mut a, &mut b, |_, b| b.host.request().is_some());
+    let request = b.host.request().expect("b is asked");
+    assert_eq!((request.id, request.name.as_str()), (a_id, "Studio Mac"));
+    assert!(b.titles().is_empty(), "nothing arrived before the answer");
+    assert!(b.settings.devices.is_empty(), "never accepted by itself");
+    let problem = a.host.view(&a.settings).devices[0].state.problem.clone();
+    assert!(problem.is_some_and(|p| p.contains(fades_bep::NOT_ACCEPTED)));
+    b.settings = b
+        .host
+        .answer_request(a_id, pending::Answer::Accept(guests::Role::Me), &b.settings)
+        .expect("accepted");
+    assert_eq!(b.settings.devices[0].name, "Studio Mac");
+    // Accepted, but what to sync with it not chosen yet: nothing flows.
+    let start = Instant::now();
+    run_until(&mut a, &mut b, |_, _| {
+        start.elapsed() > Duration::from_secs(2)
+    });
+    assert!(b.titles().is_empty(), "nothing before the choice");
+    b.settings = b.settings.with_music(Music::All);
+    run_until(&mut a, &mut b, |_, b| {
+        b.titles() == ["Opening"] && !b.host.busy()
+    });
+    assert_eq!(b.titles(), ["Opening"], "synced once accepted");
+    assert!(b.host.request().is_none());
+}
+
+#[test]
+fn a_rejected_device_is_not_asked_about_again() {
+    let (mut a, mut b) = (side("Stranger"), side("iPad"));
+    let (a_id, b_id) = (a.id(), b.id());
+    b.tick();
+    let port = b.host.listen_port().expect("listens");
+    a.settings = a
+        .settings
+        .with_device(&b_id.to_string(), a_id)
+        .and_then(|s| s.with_address(&b_id.to_string(), &format!("127.0.0.1:{port}")))
+        .expect("b on a");
+    run_until(&mut a, &mut b, |_, b| b.host.request().is_some());
+    b.settings = b
+        .host
+        .answer_request(a_id, pending::Answer::Reject, &b.settings)
+        .expect("rejected");
+    assert_eq!(b.settings.refused.len(), 1);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        a.tick();
+        b.tick();
+        assert!(b.host.request().is_none(), "no second question");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(b.settings.devices, []);
+}
+
+#[test]
+fn without_a_folder_a_device_gives_a_plain_error() {
+    let mut host = SyncHost::new(Config::offline());
+    let other = DeviceId::from_bytes([7; 32]);
+    let own = host.device_id().expect("id");
+    let settings = SyncSettings::default()
+        .with_device(&other.to_string(), own)
+        .expect("added");
+    host.tick(&settings, "", Instant::now());
+    let view = host.view(&settings);
+    assert!(!view.running);
+    assert!(view.error.is_some_and(|e| e.contains("nowhere")));
+}
+
+#[test]
+fn a_connected_device_names_itself_unless_the_person_named_it() {
+    let mut host = SyncHost::new(Config::offline());
+    let own = host.device_id().expect("id");
+    let (b, c) = (DeviceId::from_bytes([7; 32]), DeviceId::from_bytes([8; 32]));
+    let settings = SyncSettings::default()
+        .with_device(&b.to_string(), own)
+        .and_then(|s| s.with_device(&c.to_string(), own))
+        .expect("added")
+        .with_name(&c.to_string(), "My NAS");
+    assert!(host.learned_names(&settings).is_none(), "nothing heard yet");
+    for (peer, name) in [(b, "Laptop"), (c, "nas-01")] {
+        host.hear(&fades_bep::NodeEvent::Connected {
+            peer,
+            name: name.into(),
+            route: fades_bep::Route::Direct {
+                addr: "192.168.1.9:22000".into(),
+                incoming: true,
+            },
+        });
+    }
+    let named = host.learned_names(&settings).expect("learned");
+    let names: Vec<&str> = named.devices.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["Laptop", "My NAS"]);
+    assert!(host.learned_names(&named).is_none(), "once");
+    let view = host.view(&named);
+    assert_eq!(view.devices[0].name, "Laptop");
+}
+
+#[test]
+fn two_hosts_sync_a_library_over_loopback() {
+    let (mut a, mut b) = (side("Studio Mac"), side("Laptop"));
+    a.add_track("aa01", "Opening");
+    let (a_id, b_id) = (a.id(), b.id());
+    a.settings = a
+        .settings
+        .with_device(&b_id.to_string(), a_id)
+        .expect("b on a")
+        .with_music(Music::All);
+    a.tick();
+    let port = a.host.listen_port().expect("a listens");
+    b.settings = b
+        .settings
+        .with_device(&a_id.to_string(), b_id)
+        .and_then(|s| s.with_address(&a_id.to_string(), &format!("127.0.0.1:{port}")))
+        .expect("a on b")
+        .with_music(Music::All);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(90) {
+        a.tick();
+        b.tick();
+        if b.titles() == ["Opening"] && !b.host.busy() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        b.titles(),
+        ["Opening"],
+        "the track reached the other device"
+    );
+    let view = b.host.view(&b.settings);
+    assert_eq!(view.devices.len(), 1);
+    assert_eq!(
+        view.devices[0].name, "Studio Mac",
+        "the name the device gives itself"
+    );
+    let named = b.host.learned_names(&b.settings).expect("learned");
+    assert_eq!(
+        (named.devices[0].name.as_str(), named.devices[0].learned),
+        ("Studio Mac", true),
+        "kept in the settings"
+    );
+    assert_eq!(view.devices[0].state.link, peers::Link::Local);
+    // A later edit on A is found by the library probe and makes a round.
+    a.lib
+        .lock()
+        .expect("lock")
+        .sync_connection()
+        .execute("UPDATE tracks SET title = 'Opening (edit)'", [])
+        .expect("edit");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(90) && b.titles() != ["Opening (edit)"] {
+        a.tick();
+        b.tick();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(b.titles(), ["Opening (edit)"], "the edit followed");
+    // Paused: the node stops, the device stays listed.
+    b.settings = b.settings.with_paused(&a_id.to_string(), true);
+    b.settings.discoverable = false;
+    b.tick();
+    let view = b.host.view(&b.settings);
+    assert!(!view.running);
+    assert!(view.devices[0].paused);
+}
+
+/// The files of the tracks that arrived in `side`'s audio folder.
+fn arrived_audio(side: &Side) -> Vec<String> {
+    let mut out = Vec::new();
+    let root = side.dir.path().join("audio");
+    for from in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        for track in std::fs::read_dir(from.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = track.file_name().to_string_lossy().into_owned();
+            if track.path().is_dir() && !name.starts_with(".st") {
+                out.push(name);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A full side: four tracks with files in two collections (home: u1, u2;
+/// Gig: u3, u4) and three playlists (P1: u1 u2, P2: u3, P3: u4).
+fn full_side(name: &str) -> Side {
+    let mut a = side(name);
+    let home = a.dir.path().join("music").join("home");
+    let gig = a.dir.path().join("music").join("gig");
+    a.collections = crate::collections::Collections::from_folders(vec![home])
+        .created("Gig")
+        .expect("created")
+        .with_folder(1, gig)
+        .expect("folder");
+    let ids: Vec<i64> = [
+        ("home", "u1", "One"),
+        ("home", "u2", "Two"),
+        ("gig", "u3", "Three"),
+        ("gig", "u4", "Four"),
+    ]
+    .iter()
+    .map(|(f, u, t)| a.add_file_track(f, u, t))
+    .collect();
+    {
+        let mut lib = a.lib.lock().expect("lock");
+        for (name, rows) in [("P1", &ids[0..2]), ("P2", &ids[2..3]), ("P3", &ids[3..4])] {
+            let list = lib
+                .create_node(None, fades_library::NodeKind::Playlist, name, None)
+                .expect("list");
+            lib.add_to_playlist(list, rows).expect("add");
+        }
+    }
+    a
+}
+
+/// B, an empty library, accepts A (three playlists, two collections, audio
+/// files). Before B chooses, it has nothing of A but A's list of
+/// playlists; B picks two playlists and gets exactly those, their tracks and
+/// their audio files, which its stand-in rows take.
+#[test]
+fn an_empty_device_gets_only_the_picked_lists_their_tracks_and_audio() {
+    let (mut a, mut b) = (full_side("Studio Mac"), side("iPad"));
+    let (a_id, b_id) = (a.id(), b.id());
+    a.settings = a
+        .settings
+        .with_device(&b_id.to_string(), a_id)
+        .expect("b on a")
+        .with_music(Music::All);
+    a.tick();
+    let port = a.host.listen_port().expect("a listens");
+    b.settings = b
+        .settings
+        .with_device(&a_id.to_string(), b_id)
+        .and_then(|s| s.with_address(&a_id.to_string(), &format!("127.0.0.1:{port}")))
+        .expect("a on b");
+    let a_text = a_id.to_string();
+    run_until(&mut a, &mut b, |_, b| {
+        b.host.peer_summary(&a_text).ok().flatten().is_some()
+    });
+    let summary = b
+        .host
+        .peer_summary(&a_text)
+        .expect("readable")
+        .expect("A's list arrived");
+    let names: Vec<&str> = summary.lists.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert_eq!(summary.collections.len(), 2);
+    assert!(b.titles().is_empty(), "no track record before the choice");
+    assert_eq!(b.list_names(), Vec::<String>::new());
+    assert_eq!(arrived_audio(&b), Vec::<String>::new());
+    let merged = b.host.peers_catalog(&b.settings, &b.collections);
+    assert_eq!(merged.lists.len(), 3);
+    // B picks P1 and P2 (Music: Some).
+    let picks = summary
+        .lists
+        .iter()
+        .filter(|l| l.name == "P1" || l.name == "P2")
+        .map(|l| l.key.clone())
+        .collect();
+    b.settings = b.settings.with_music(Music::Picked(fades_syncdata::Parts {
+        playlists: picks,
+        ..fades_syncdata::Parts::default()
+    }));
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(150) {
+        a.tick();
+        b.tick();
+        if arrived_audio(&b) == ["u1", "u2", "u3"] && b.titles().len() == 3 && !b.host.busy() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(b.list_names(), ["P1", "P2"]);
+    assert_eq!(
+        b.titles(),
+        ["One", "Three", "Two"],
+        "the picked tracks only"
+    );
+    assert_eq!(arrived_audio(&b), ["u1", "u2", "u3"], "their audio only");
+    // The stand-ins took the files.
+    for _ in 0..20 {
+        b.tick();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let linked: i64 = b
+        .lib
+        .lock()
+        .expect("lock")
+        .sync_connection()
+        .query_row(
+            "SELECT COUNT(*) FROM tracks WHERE path NOT LIKE 'fades-sync:%'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(linked, 3);
+    // A's originals are untouched.
+    assert!(a.dir.path().join("music/gig/u4.mp3").is_file());
+    assert!(a.dir.path().join("music/home/u1.mp3").is_file());
+}
+
+#[test]
+fn a_round_only_waiting_for_devices_is_not_working_until_one_is_connected() {
+    let host = SyncHost::new(Config::offline());
+    let mut view = host.view(&SyncSettings::default());
+    view.round = true;
+    view.progress = Some(Progress::Waiting {
+        folder: "library".to_owned(),
+    });
+    view.connected = 0;
+    assert!(!view.working(), "waiting alone is nothing happening");
+    view.connected = 1;
+    assert!(view.working(), "a connected device: the exchange is on");
+    view.connected = 0;
+    view.progress = Some(Progress::Exporting);
+    assert!(view.working(), "writing changes is work");
+    view.round = false;
+    assert!(!view.working());
+}

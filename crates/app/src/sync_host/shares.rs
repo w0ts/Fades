@@ -1,0 +1,362 @@
+//! Which folders are shared, with whom, and how (the host only applies
+//! them to the engine):
+//!
+//! - `fades-catalog`, the small list of playlists and collections each
+//!   device shares, with every listed device that is not paused, before
+//!   any choice: what the other device's picker shows.
+//! - The library records and the settings, only with the devices whose
+//!   choice is made (none chosen: not shared at all).
+//! - The audio this device offers (mapped, read in place) and, from each
+//!   chosen device, the audio this device takes (see `audio`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use fades_bep::DeviceId;
+use fades_bep::engine::SyncEngine;
+use fades_bep::folder::FolderConfig;
+use fades_bep::proto::FolderType;
+use fades_syncdata::{FOLDER_CATALOG, FOLDER_LIBRARY, FOLDER_SETTINGS};
+
+use super::audio;
+use super::settings::{SyncDevice, SyncSettings};
+use crate::i18n::tr;
+
+/// The audio coming from one chosen device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Receive {
+    pub peer: DeviceId,
+    pub name: String,
+    pub folder: String,
+    pub path: PathBuf,
+    /// The patterns it is shared with now.
+    pub rules: Vec<String>,
+    /// The wanted tracks are let in (else only those already here, until
+    /// the engine knows their size and the space is checked).
+    pub open: bool,
+    /// Why it is held back (not enough space).
+    pub problem: Option<String>,
+    /// It comes from a host's cut of playlists shared with this device
+    /// (`guest_folders`), not from one of the own devices: it does not
+    /// depend on the Music choice.
+    pub share: bool,
+}
+
+/// The audio folders, as last worked out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct AudioPlan {
+    /// The files this device offers: name → where it is here.
+    pub send: BTreeMap<String, PathBuf>,
+    pub receive: Vec<Receive>,
+    /// The audio offered to each guest: only the tracks of the playlists
+    /// ticked for it (name → where the file is here).
+    pub guest_send: BTreeMap<DeviceId, BTreeMap<String, PathBuf>>,
+}
+
+impl AudioPlan {
+    /// A receive folder waits for the engine to know what it would bring.
+    pub fn pending(&self) -> bool {
+        self.receive.iter().any(|r| !r.open && r.problem.is_none())
+    }
+
+    /// Where a file of folder `id` arrived, when it is a receive folder.
+    pub fn arrived(&self, id: &str, name: &str) -> Option<PathBuf> {
+        self.receive
+            .iter()
+            .find(|r| r.folder == id)
+            .map(|r| r.path.join(name))
+    }
+}
+
+fn ids(settings: &SyncSettings, keep: impl Fn(&SyncDevice) -> bool) -> Vec<DeviceId> {
+    settings
+        .devices
+        .iter()
+        .filter(|d| keep(d))
+        .filter_map(|d| DeviceId::parse(&d.id).ok())
+        .collect()
+}
+
+/// The name to show for a device: its own, else the start of its ID.
+fn shown(d: &SyncDevice) -> String {
+    if d.name.is_empty() {
+        d.id.chars().take(7).collect()
+    } else {
+        d.name.clone()
+    }
+}
+
+/// The folders to share now.
+pub(crate) fn configs(
+    settings: &SyncSettings,
+    dir: &Path,
+    own: DeviceId,
+    plan: &AudioPlan,
+) -> Vec<FolderConfig> {
+    let connecting = ids(settings, SyncDevice::connects);
+    let chosen = ids(settings, |d| settings.takes_part(d));
+    let mut out = Vec::new();
+    let mut add = |mut cfg: FolderConfig, label: &str, devices: &[DeviceId]| {
+        // No device: not shared (an empty list would mean every device).
+        if devices.is_empty() {
+            return;
+        }
+        label.clone_into(&mut cfg.label);
+        cfg.devices = devices.to_vec();
+        out.push(cfg);
+    };
+    add(
+        FolderConfig::new(FOLDER_CATALOG, dir.join(FOLDER_CATALOG)),
+        "Fades catalog",
+        &connecting,
+    );
+    add(
+        FolderConfig::new(FOLDER_LIBRARY, super::library_root(dir)),
+        "Fades library",
+        &chosen,
+    );
+    if settings.any_settings() {
+        add(
+            FolderConfig::new(FOLDER_SETTINGS, super::settings_root(dir)),
+            "Fades settings",
+            &chosen,
+        );
+    }
+    if !plan.send.is_empty() {
+        add(
+            FolderConfig::mapped(
+                audio::send_folder(own),
+                dir.join("audio-out"),
+                plan.send.clone(),
+            ),
+            "Fades audio (offered)",
+            &chosen,
+        );
+    }
+    for r in plan
+        .receive
+        .iter()
+        .filter(|r| r.share || chosen.contains(&r.peer))
+    {
+        let mut cfg = FolderConfig::new(&r.folder, &r.path).with_kind(FolderType::ReceiveOnly);
+        cfg.keep_deleted = true;
+        cfg.ignore.clone_from(&r.rules);
+        add(cfg, "Fades audio (received)", &[r.peer]);
+    }
+    out.extend(super::guest_folders::configs(settings, dir, own, plan));
+    out
+}
+
+/// Works out the audio folders: what this device offers, and from each
+/// chosen device what it takes, let in once the space is checked.
+pub(crate) fn plan(
+    lib: &mut fades_library::Library,
+    settings: &SyncSettings,
+    dir: &Path,
+    own: DeviceId,
+    audio_dir: Option<&Path>,
+    engine: &SyncEngine,
+) -> Result<AudioPlan, String> {
+    let root = super::library_root(dir);
+    let chosen = ids(settings, |d| settings.takes_part(d));
+    let send = audio::send_map(lib, &root, own, &chosen)?;
+    let guest_send = audio::guest_send_maps(lib, settings)?;
+    let Some(audio_dir) = audio_dir else {
+        return Ok(AudioPlan {
+            send,
+            receive: Vec::new(),
+            guest_send,
+        });
+    };
+    let takes = settings.takes();
+    let mut receive = Vec::new();
+    for d in settings.devices.iter().filter(|d| settings.takes_part(d)) {
+        let (Ok(peer), Some(local)) = (DeviceId::parse(&d.id), takes.get(&d.id)) else {
+            continue;
+        };
+        let want = audio::wanted(lib, &root, peer, local)?;
+        let (folder, path) = audio::receive_folder(peer, audio_dir);
+        let here = audio::present(&path);
+        if want.is_empty() && here.is_empty() {
+            continue;
+        }
+        let all: BTreeSet<&String> = want.iter().chain(here.iter()).collect();
+        let open_rules = audio::rules(all);
+        let closed = audio::rules(&here);
+        let name = shown(d);
+        // Its list of files must be here first: before it, nothing is known
+        // of their size. (The peer is known from its cluster config before
+        // its index comes; the owner offers the folder only with files in
+        // it, so its index has a sequence above 0.)
+        let known = engine
+            .peer_progress(&folder, peer)
+            .is_some_and(|(_, sequence)| sequence > 0);
+        let need = engine.needed(&folder, Some(&open_rules)).filter(|_| known);
+        let (rules, open, problem) = match need {
+            None => (closed, false, None),
+            Some(need) => {
+                let disk = crate::wifi_sync::audio::existing_ancestor(&path);
+                let free = crate::wifi_sync::space::free_bytes(disk);
+                match audio::fits(need.bytes, free, &name) {
+                    Ok(()) => (open_rules, true, None),
+                    Err(why) => (closed, false, Some(why)),
+                }
+            }
+        };
+        receive.push(Receive {
+            peer,
+            name,
+            folder,
+            path,
+            rules,
+            open,
+            problem,
+            share: false,
+        });
+    }
+    receive.extend(super::guest_folders::receive_plan(
+        settings, own, audio_dir, engine,
+    ));
+    Ok(AudioPlan {
+        send,
+        receive,
+        guest_send,
+    })
+}
+
+/// What the audio coming from one device is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AudioProgress {
+    /// The device it comes from (its ID as text).
+    pub device: String,
+    /// In plain words: "Receiving audio 12 of 340", "Waiting for the list
+    /// of audio files…", not enough space.
+    pub line: String,
+    /// Files here and files in all, while files are coming (else 0, 0).
+    pub have: usize,
+    pub total: usize,
+}
+
+/// What the audio folders are doing, one entry per device.
+pub(crate) fn progress(plan: &AudioPlan, engine: &SyncEngine) -> Vec<AudioProgress> {
+    let mut out = Vec::new();
+    for r in &plan.receive {
+        let entry = |line: String, have, total| AudioProgress {
+            device: r.peer.to_string(),
+            line,
+            have,
+            total,
+        };
+        if let Some(p) = &r.problem {
+            out.push(entry(p.clone(), 0, 0));
+            continue;
+        }
+        if !r.open {
+            let line = tr("Waiting for the list of audio files…").to_owned();
+            out.push(entry(line, 0, 0));
+            continue;
+        }
+        let have = engine.local_files(&r.folder).len();
+        let need = engine.needed(&r.folder, None).map_or(0, |n| n.files);
+        if need > 0 {
+            out.push(entry(audio_line(have, have + need), have, have + need));
+        }
+    }
+    out
+}
+
+/// "Receiving audio 12 of 340".
+pub(crate) fn audio_line(have: usize, total: usize) -> String {
+    format!("{} {have} {} {total}", tr("Receiving audio"), tr("of"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync_host::settings::Music;
+
+    fn id(n: u8) -> DeviceId {
+        DeviceId::from_bytes([n; 32])
+    }
+
+    fn with(devices: Vec<SyncDevice>) -> SyncSettings {
+        SyncSettings {
+            devices,
+            ..SyncSettings::default()
+        }
+    }
+
+    fn device(n: u8) -> SyncDevice {
+        SyncDevice {
+            id: id(n).to_string(),
+            ..SyncDevice::default()
+        }
+    }
+
+    fn by_id(cfgs: &[FolderConfig]) -> BTreeMap<&str, &FolderConfig> {
+        cfgs.iter().map(|c| (c.id.as_str(), c)).collect()
+    }
+
+    #[test]
+    fn before_a_choice_only_the_catalog_is_shared() {
+        let dir = Path::new("/sync");
+        let s = with(vec![device(2)]);
+        let cfgs = configs(&s, dir, id(1), &AudioPlan::default());
+        assert_eq!(cfgs.len(), 1);
+        assert_eq!(cfgs[0].id, FOLDER_CATALOG);
+        assert_eq!(cfgs[0].devices, [id(2)]);
+        let none = configs(&SyncSettings::default(), dir, id(1), &AudioPlan::default());
+        assert!(
+            none.is_empty(),
+            "no device: nothing shared, never with everyone"
+        );
+    }
+
+    #[test]
+    fn records_settings_and_audio_go_to_devices_that_take_part_only() {
+        let dir = Path::new("/sync");
+        let paused = SyncDevice {
+            paused: true,
+            ..device(3)
+        };
+        let s = with(vec![device(2), paused]).with_music(Music::All);
+        let plan = AudioPlan {
+            send: [("u1/a.mp3".to_owned(), PathBuf::from("/m/a.mp3"))].into(),
+            receive: vec![Receive {
+                peer: id(2),
+                name: "Mac".to_owned(),
+                folder: "fades-audio-x".to_owned(),
+                path: PathBuf::from("/audio/x"),
+                rules: audio::rules(&["u2".to_owned()]),
+                open: true,
+                problem: None,
+                share: false,
+            }],
+            guest_send: BTreeMap::new(),
+        };
+        let cfgs = configs(&s, dir, id(1), &plan);
+        let m = by_id(&cfgs);
+        assert_eq!(m[FOLDER_CATALOG].devices, [id(2)], "never a paused one");
+        assert_eq!(m[FOLDER_LIBRARY].devices, [id(2)]);
+        assert_eq!(m[FOLDER_SETTINGS].devices, [id(2)]);
+        let sent = m[audio::send_folder(id(1)).as_str()];
+        assert!(sent.mapped.is_some() && sent.kind == FolderType::SendOnly);
+        let got = m["fades-audio-x"];
+        assert!(got.kind == FolderType::ReceiveOnly && got.keep_deleted);
+        assert_eq!(got.devices, [id(2)]);
+        assert_eq!(
+            plan.arrived("fades-audio-x", "u2/b.mp3"),
+            Some(PathBuf::from("/audio/x/u2/b.mp3"))
+        );
+        let all_paused = with(vec![SyncDevice {
+            paused: true,
+            ..device(2)
+        }])
+        .with_music(Music::All);
+        assert_eq!(configs(&all_paused, dir, id(1), &plan), []);
+        // The same devices before the choice: the catalog only.
+        let unchosen = with(vec![device(2)]);
+        let cfgs = configs(&unchosen, dir, id(1), &plan);
+        assert_eq!(cfgs.len(), 1, "catalog only");
+    }
+}
