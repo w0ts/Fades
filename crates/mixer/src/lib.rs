@@ -2,6 +2,7 @@ pub mod block_ramp;
 pub mod classic_eq;
 pub mod classic_limiter;
 pub mod club_filter;
+mod cue_delay;
 pub mod curves;
 pub mod four_band;
 pub mod hilbert;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use classic_eq::ClassicEq;
 use club_filter::ClubFilter;
+use cue_delay::CueDelay;
 use four_band::FourBandEq;
 use master_dynamics::MasterDynamics;
 use sweeping_shelves_eq::SweepingShelvesEq;
@@ -29,7 +31,8 @@ use wide_isolator::WideIsolator;
 use z_filter::ZFilter;
 
 pub use curves::{
-    FilterSetting, balance_gains, crossfader_gains, eq_gain, fader_gain, filter_setting,
+    FilterSetting, balance_gains, crossfader_gains, eq_gain, fader_gain, filter_end_gain,
+    filter_setting,
 };
 
 /// The player decks' channels and the Track Editor's.
@@ -40,6 +43,8 @@ const FILTER_Q: f64 = 1.0;
 const CONTROL_BLOCK: usize = 32;
 /// How long the channel filter takes to move between low- and high-pass.
 const FILTER_MODE_S: f64 = 0.01;
+/// How long the closing gain at the ends of the filter knob takes to follow.
+const FILTER_END_S: f64 = 0.005;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Band {
@@ -61,12 +66,9 @@ const BALANCE_RAMP_S: f64 = 64.0 / 44_100.0;
 
 pub const DEFAULT_HEADROOM_DB: f32 = -3.0;
 
-pub const MAX_AUTO_GAIN_DB: f32 = 12.0;
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     Gain(usize, f32),
-    AutoGain(usize, f32),
     Balance(usize, f32),
     Mute(usize, bool),
     MasterBalance(f32),
@@ -97,7 +99,6 @@ pub enum Command {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChannelState {
     pub gain_db: f32,
-    pub auto_gain_db: f32,
     pub balance: f32,
     pub mute: bool,
     pub eq: [f32; 4],
@@ -111,7 +112,6 @@ impl Default for ChannelState {
     fn default() -> Self {
         Self {
             gain_db: 0.0,
-            auto_gain_db: 0.0,
             balance: 0.0,
             mute: false,
             eq: [0.5; 4],
@@ -254,6 +254,8 @@ pub struct ChannelFilter {
     ladder: ZFilter,
     wet: Smoothed,
     knob: Smoothed,
+    /// Takes the sound to silence at the ends of the knob.
+    end_gain: Smoothed,
     /// How much of the high-pass output plays (1) rather than the low-pass
     /// (0): it moves smoothly when the knob crosses the middle, and stays
     /// while the filter fades out.
@@ -268,6 +270,7 @@ impl ChannelFilter {
             ladder: ZFilter::new(rate),
             wet: Smoothed::new(0.0, 0.01, rate),
             knob: Smoothed::new(0.0, 0.02, rate / CONTROL_BLOCK as f64),
+            end_gain: Smoothed::new(1.0, FILTER_END_S, rate),
             high_pass: Smoothed::new(0.0, FILTER_MODE_S, rate),
         }
     }
@@ -281,6 +284,7 @@ impl ChannelFilter {
 
     fn start_block(&mut self, model: FilterModel, resonance: f32, rate: f64) {
         let knob = self.knob.tick();
+        self.end_gain.set(filter_end_gain(knob));
         if model != FilterModel::Club {
             self.club.settle();
         }
@@ -314,15 +318,20 @@ impl ChannelFilter {
     fn tick(&mut self, frame: &mut [f32; 2], model: FilterModel) {
         let wet = self.wet.tick();
         match model {
-            FilterModel::Ladder => return self.ladder.tick(frame),
-            FilterModel::Club => return self.club.tick(frame),
-            FilterModel::Standard => {}
+            FilterModel::Ladder => self.ladder.tick(frame),
+            FilterModel::Club => self.club.tick(frame),
+            FilterModel::Standard => {
+                let high = self.high_pass.tick();
+                for (ch, x) in frame.iter_mut().enumerate() {
+                    let dry = *x;
+                    let (lp, hp) = self.filter.tick(ch, dry);
+                    *x = dry + (filter_mode_mix(lp, hp, high) - dry) * wet;
+                }
+            }
         }
-        let high = self.high_pass.tick();
-        for (ch, x) in frame.iter_mut().enumerate() {
-            let dry = *x;
-            let (lp, hp) = self.filter.tick(ch, dry);
-            *x = dry + (filter_mode_mix(lp, hp, high) - dry) * wet;
+        let end = self.end_gain.tick();
+        for x in frame.iter_mut() {
+            *x *= end;
         }
     }
 
@@ -393,6 +402,8 @@ pub struct Mixer {
     cue_mix: Smoothed,
     cue_volume: Smoothed,
     master_dynamics: MasterDynamics,
+    /// Holds the cue bus back as long as the master's limiter holds the master.
+    cue_delay: CueDelay,
     decay_per_frame: f32,
 }
 
@@ -411,6 +422,7 @@ impl Mixer {
             cue_mix: smooth(state.cue_mix),
             cue_volume: smooth(fader_gain(state.cue_volume)),
             master_dynamics: MasterDynamics::new(rate),
+            cue_delay: CueDelay::new(),
             decay_per_frame: 10f32.powf(-20.0 / 20.0 / sample_rate as f32),
         };
         for i in 0..CHANNELS {
@@ -452,10 +464,6 @@ impl Mixer {
         match command {
             Command::Gain(i, db) if i < CHANNELS => {
                 s.channels[i].gain_db = db.min(12.0);
-                self.update_trim(i);
-            }
-            Command::AutoGain(i, db) if i < CHANNELS && db.is_finite() => {
-                s.channels[i].auto_gain_db = db.clamp(-MAX_AUTO_GAIN_DB, MAX_AUTO_GAIN_DB);
                 self.update_trim(i);
             }
             Command::Balance(i, b) if i < CHANNELS && b.is_finite() => {
@@ -558,9 +566,7 @@ impl Mixer {
 
     fn update_trim(&mut self, i: usize) {
         let ch = self.state.channels[i];
-        self.strips[i]
-            .trim
-            .set(db_to_gain(ch.gain_db) * db_to_gain(ch.auto_gain_db));
+        self.strips[i].trim.set(db_to_gain(ch.gain_db));
     }
 
     fn update_level(&mut self, i: usize) {
@@ -674,6 +680,7 @@ impl Mixer {
         let mut peak = [0.0f32; 2];
         self.master_dynamics
             .start_block(self.state.dynamics, self.state.limiter_model);
+        self.cue_delay.set(self.master_dynamics.latency());
         for (m, c) in master.iter_mut().zip(cue.iter_mut()) {
             let volume = self.master_volume.tick();
             let balance = [self.master_balance[0].tick(), self.master_balance[1].tick()];
@@ -689,7 +696,9 @@ impl Mixer {
             *m = out;
             let mix = self.cue_mix.tick();
             let phones = self.cue_volume.tick();
-            let cue = [c[0] * self.headroom, c[1] * self.headroom];
+            let cue = self
+                .cue_delay
+                .tick([c[0] * self.headroom, c[1] * self.headroom]);
             let phones_out = [0, 1]
                 .map(|ch| ((cue[ch] * (1.0 - mix) + out[ch] * mix) * phones).clamp(-1.0, 1.0));
             *c = if self.state.monitor_mono {

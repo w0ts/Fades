@@ -177,6 +177,11 @@ impl Smoothed {
     pub fn value(&self) -> f32 {
         self.value
     }
+
+    /// Exactly 0 and staying there: what it multiplies is silent for good.
+    pub fn is_silent(&self) -> bool {
+        self.value == 0.0 && self.target == 0.0
+    }
 }
 
 #[derive(Debug, Clone)]

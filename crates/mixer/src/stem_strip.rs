@@ -1,5 +1,6 @@
 use fades_dsp::Smoothed;
 
+use crate::curves::{FilterSetting, filter_setting};
 use crate::{ChannelFilter, FilterModel};
 
 pub const STEMS: usize = 4;
@@ -8,9 +9,7 @@ pub const STEMS: usize = 4;
 pub struct StemControls {
     pub volume: f32,
     pub mute: bool,
-    pub filter_on: bool,
     pub filter: f32,
-    pub fx_on: bool,
     pub fx_send: f32,
 }
 
@@ -19,10 +18,8 @@ impl Default for StemControls {
         Self {
             volume: 1.0,
             mute: false,
-            filter_on: false,
             filter: 0.5,
-            fx_on: true,
-            fx_send: 1.0,
+            fx_send: 0.0,
         }
     }
 }
@@ -32,19 +29,33 @@ impl StemControls {
         if self.mute {
             return (0.0, 0.0);
         }
-        if self.fx_on {
-            (
-                self.volume * self.fx_send,
-                self.volume * (1.0 - self.fx_send),
-            )
-        } else {
-            (0.0, self.volume)
-        }
+        (
+            self.volume * self.fx_send,
+            self.volume * (1.0 - self.fx_send),
+        )
+    }
+
+    /// The filter knob as the bipolar amount the filter takes: -1 to 1,
+    /// 0 at the knob's centre.
+    fn filter_amount(&self) -> f32 {
+        2.0 * self.filter.clamp(0.0, 1.0) - 1.0
+    }
+
+    /// Whether the filter is on: the knob is away from its centre (outside
+    /// the dead zone the channel filters have). Derived from the knob, on
+    /// screen and from a controller alike, so it is never stored.
+    pub fn filter_active(&self) -> bool {
+        filter_setting(self.filter_amount()) != FilterSetting::Off
+    }
+
+    /// Whether the stem is sent to the effects: the send is above 0.
+    pub fn fx_active(&self) -> bool {
+        self.fx_send > 0.0
     }
 
     fn filter_knob(&self) -> f32 {
-        if self.filter_on {
-            2.0 * self.filter.clamp(0.0, 1.0) - 1.0
+        if self.filter_active() {
+            self.filter_amount()
         } else {
             0.0
         }
@@ -78,6 +89,12 @@ impl StemStrip {
 
     pub fn controls(&self) -> [StemControls; STEMS] {
         self.controls
+    }
+
+    /// The stems whose gains are exactly 0 on both paths and settled there:
+    /// nothing of them reaches the output, so the deck need not render them.
+    pub fn silent_stems(&self) -> [bool; STEMS] {
+        std::array::from_fn(|k| self.insert[k].is_silent() && self.bypass[k].is_silent())
     }
 
     pub fn set(&mut self, stem: usize, controls: StemControls) {
@@ -129,15 +146,11 @@ mod tests {
     fn routes_are_right() {
         let c = StemControls {
             volume: 0.8,
-            fx_on: false,
+            fx_send: 0.0,
             ..StemControls::default()
         };
         assert_eq!(c.route_gains(), (0.0, 0.8), "no FX: all past the effects");
-        let fx = StemControls {
-            fx_on: true,
-            fx_send: 0.25,
-            ..c
-        };
+        let fx = StemControls { fx_send: 0.25, ..c };
         let (i, b) = fx.route_gains();
         assert!((i - 0.2).abs() < 1e-6 && (b - 0.6).abs() < 1e-6);
         let muted = StemControls { mute: true, ..fx };
@@ -148,14 +161,15 @@ mod tests {
     fn stems_sum_into_the_two_paths() {
         let rate = 1_000.0;
         let mut strip = StemStrip::new(rate);
-        strip.set(
-            1,
-            StemControls {
-                fx_on: true,
-                fx_send: 0.5,
-                ..StemControls::default()
-            },
-        );
+        for (stem, fx_send) in [(0, 1.0), (1, 0.5), (2, 1.0)] {
+            strip.set(
+                stem,
+                StemControls {
+                    fx_send,
+                    ..StemControls::default()
+                },
+            );
+        }
         strip.set(
             3,
             StemControls {
@@ -185,16 +199,83 @@ mod tests {
     }
 
     #[test]
-    fn an_off_filter_leaves_the_stem_alone() {
-        let c = StemControls {
-            filter: 0.1,
+    fn a_stem_is_silent_once_its_gain_has_settled_at_zero() {
+        let mut strip = StemStrip::new(1_000.0);
+        assert_eq!(strip.silent_stems(), [false; STEMS]);
+        let mute = StemControls {
+            mute: true,
             ..StemControls::default()
         };
-        assert!(c.filter_knob().abs() < f32::EPSILON);
-        let on = StemControls {
-            filter_on: true,
-            ..c
+        strip.set(2, mute);
+        strip.set(
+            0,
+            StemControls {
+                volume: 0.0,
+                ..StemControls::default()
+            },
+        );
+        // Not yet: the gain is still ramping down.
+        assert_eq!(strip.silent_stems(), [false; STEMS]);
+        let mut stems = vec![vec![1.0f32; 2 * 500]; STEMS];
+        let mut views: Vec<&mut [f32]> = stems.iter_mut().map(Vec::as_mut_slice).collect();
+        let (mut insert, mut bypass) = (vec![0.0; 2 * 500], vec![0.0; 2 * 500]);
+        strip.process(
+            &mut views,
+            &mut insert,
+            &mut bypass,
+            (FilterModel::Standard, 0.0),
+        );
+        assert_eq!(strip.silent_stems(), [true, false, true, false]);
+        // Heard again as soon as it is asked for.
+        strip.set(2, StemControls::default());
+        assert_eq!(strip.silent_stems(), [true, false, false, false]);
+    }
+
+    #[test]
+    fn a_stem_that_only_skips_the_effects_is_not_silent() {
+        let mut strip = StemStrip::new(1_000.0);
+        // No effects send: all of it goes past them, still heard.
+        strip.set(
+            1,
+            StemControls {
+                fx_send: 0.0,
+                ..StemControls::default()
+            },
+        );
+        let mut stems = vec![vec![1.0f32; 2 * 500]; STEMS];
+        let mut views: Vec<&mut [f32]> = stems.iter_mut().map(Vec::as_mut_slice).collect();
+        let (mut insert, mut bypass) = (vec![0.0; 2 * 500], vec![0.0; 2 * 500]);
+        strip.process(
+            &mut views,
+            &mut insert,
+            &mut bypass,
+            (FilterModel::Standard, 0.0),
+        );
+        assert_eq!(strip.silent_stems(), [false; STEMS]);
+    }
+
+    #[test]
+    fn the_filter_is_on_away_from_the_centre_and_off_in_its_dead_zone() {
+        let at = |filter| StemControls {
+            filter,
+            ..StemControls::default()
         };
-        assert!((on.filter_knob() + 0.8).abs() < 1e-6);
+        assert!(!at(0.5).filter_active(), "centre: off");
+        assert!(!at(0.504).filter_active() && !at(0.496).filter_active());
+        assert!(at(0.52).filter_active() && at(0.48).filter_active());
+        assert!(at(0.0).filter_active() && at(1.0).filter_active());
+        assert!((at(0.1).filter_amount() + 0.8).abs() < 1e-6);
+        assert!(at(0.5).filter_knob().abs() < f32::EPSILON, "off: untouched");
+        assert!((at(0.1).filter_knob() + 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_effects_send_is_on_above_zero_only() {
+        let at = |fx_send| StemControls {
+            fx_send,
+            ..StemControls::default()
+        };
+        assert!(!at(0.0).fx_active());
+        assert!(at(0.001).fx_active() && at(1.0).fx_active());
     }
 }

@@ -116,6 +116,17 @@ impl MasterDynamics {
         }
     }
 
+    /// The frames the master output is held back by: the active limiter's
+    /// look-ahead (none when the limiter is off).
+    pub fn latency(&self) -> usize {
+        match self.stage {
+            None => 0,
+            Some(LimiterModel::Standard) => self.limiter.latency(),
+            Some(LimiterModel::Transparent) => self.transparent.latency(),
+            Some(LimiterModel::Classic) => self.classic.latency(),
+        }
+    }
+
     /// Changes how hard the compressor works, keeping its envelope.
     pub fn set_compressor_amount(&mut self, amount: f32, rate: f64) {
         self.compressor.set_amount(amount, rate);

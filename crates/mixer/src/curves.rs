@@ -67,6 +67,17 @@ pub fn filter_setting(knob: f32) -> FilterSetting {
     }
 }
 
+/// Where the closing ramp starts: the knob is at this fraction of its travel.
+const FILTER_KILL_START: f32 = 0.95;
+
+/// Gain that takes the channel to silence over the last stretch of the
+/// filter knob's travel (1 up to the start, exactly 0 at either end), so
+/// the fully closed filter plays nothing.
+pub fn filter_end_gain(knob: f32) -> f32 {
+    let t = ((knob.abs().min(1.0) - FILTER_KILL_START) / (1.0 - FILTER_KILL_START)).max(0.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +131,14 @@ mod tests {
             panic!()
         };
         assert!(hz > 500.0 && hz < 2_000.0, "{hz}");
+    }
+
+    #[test]
+    fn filter_end_gain_closes_at_the_ends() {
+        assert_eq!(filter_end_gain(0.0), 1.0);
+        assert_eq!(filter_end_gain(0.95), 1.0);
+        assert_eq!(filter_end_gain(-1.0), 0.0);
+        assert_eq!(filter_end_gain(1.0), 0.0);
+        assert!(filter_end_gain(0.98) < filter_end_gain(0.96));
     }
 }
