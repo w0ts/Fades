@@ -1,6 +1,6 @@
-//! `tempo::estimate` gives exactly what it gave before the tempo-change
-//! detection came: the bits of its tempo and anchor on fixed synthetic
-//! tracks, recorded before that work started.
+//! `tempo::estimate` gives what it gave before the tempo-change detection
+//! came: its tempo and anchor on fixed synthetic tracks, recorded (as bits)
+//! before that work started.
 
 use super::super::signals::{breakdown, loose, ramp, steady, step};
 use crate::onset::{envelopes, tests::kicks};
@@ -13,14 +13,20 @@ fn kick_track(bpm: f64, first: f64, seconds: f64) -> Vec<f32> {
     kicks(&onsets, seconds)
 }
 
-fn bits(signal: &[f32]) -> (u64, u64) {
-    estimate(&envelopes(signal), BpmRange::AUTOMATIC)
-        .map_or((0, 0), |g| (g.bpm.to_bits(), g.anchor_s.to_bits()))
+fn found(signal: &[f32]) -> (f64, f64) {
+    estimate(&envelopes(signal), BpmRange::AUTOMATIC).map_or((0.0, 0.0), |g| (g.bpm, g.anchor_s))
 }
 
+/// What the platforms' maths libraries (sin, exp, the FFT's twiddles) may
+/// move the result by: measured between macOS, Linux and Windows, at most
+/// 3e-8 BPM and 2e-9 s. A change of the method moves the tempo by whole
+/// thousandths and the anchor by milliseconds, far beyond these.
+const BPM_TOLERANCE: f64 = 1e-6;
+const ANCHOR_TOLERANCE_S: f64 = 1e-6;
+
 #[test]
-fn estimate_gives_the_same_bits_as_before() {
-    let mut found = Vec::new();
+fn estimate_gives_the_same_tempo_and_anchor_as_before() {
+    let mut got = Vec::new();
     for (bpm, first) in [
         (128.0, 0.25),
         (136.0, 0.1),
@@ -28,7 +34,7 @@ fn estimate_gives_the_same_bits_as_before() {
         (122.5, 0.0),
         (70.0, 0.2),
     ] {
-        found.push(bits(&kick_track(bpm, first, 60.0)));
+        got.push(found(&kick_track(bpm, first, 60.0)));
     }
     let constant = steady(0.3, 128.0, 256);
     let gap = breakdown(&steady(0.2, 126.0, 256), 128, 192);
@@ -40,9 +46,16 @@ fn estimate_gives_the_same_bits_as_before() {
         gap.onsets,
     ] {
         let seconds = clicks.last().copied().unwrap_or(0.0) + 1.0;
-        found.push(bits(&kicks(&clicks, seconds)));
+        got.push(found(&kicks(&clicks, seconds)));
     }
-    assert_eq!(found, BEFORE);
+    assert_eq!(got.len(), BEFORE.len());
+    for (i, (one, (bpm, anchor))) in got.iter().zip(BEFORE).enumerate() {
+        let (bpm, anchor) = (f64::from_bits(bpm), f64::from_bits(anchor));
+        assert!(
+            (one.0 - bpm).abs() <= BPM_TOLERANCE && (one.1 - anchor).abs() <= ANCHOR_TOLERANCE_S,
+            "track {i}: found {one:?}, recorded ({bpm}, {anchor})"
+        );
+    }
 }
 
 /// Recorded on 2026-12-04, before this module existed.

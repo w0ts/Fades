@@ -9,9 +9,105 @@ const PHASES: usize = 256;
 const CUTOFF: f64 = 0.92;
 
 pub fn mono_at_analysis_rate(track: &Track) -> Vec<f32> {
-    let (frames, _) = track.samples().as_chunks::<2>();
-    let mono: Vec<f32> = frames.iter().map(|&[l, r]| l.midpoint(r)).collect();
-    resample(&mono, track.sample_rate(), ANALYSIS_RATE)
+    mono_resampled(track.samples(), track.sample_rate(), ANALYSIS_RATE)
+}
+
+/// The middle of left and right of `stereo` (interleaved) at `to` Hz. The
+/// mono signal at the track's own rate is never held: each sample is mixed
+/// where the resampler reads it, so the peak is the result alone (a third of
+/// the stereo's size less than the mono copy it replaces).
+pub fn mono_resampled(stereo: &[f32], from: u32, to: u32) -> Vec<f32> {
+    let frames = stereo.len() / 2;
+    let mid = |i: usize| stereo[2 * i].midpoint(stereo[2 * i + 1]);
+    if from == to || frames == 0 {
+        return (0..frames).map(mid).collect();
+    }
+    let resampler = Resampler::new(from, to);
+    (0..resampler.output_len(frames))
+        .map(|n| resampler.at(frames, n, mid))
+        .collect()
+}
+
+/// [`mono_resampled`] for stereo that arrives in pieces: the same samples,
+/// bit for bit, while only the input the next outputs still read is kept.
+#[derive(Debug)]
+pub struct MonoStream {
+    resampler: Resampler,
+    /// Mono input not yet used up, from input index `base`.
+    pending: Vec<f32>,
+    base: usize,
+    /// Input samples received in all.
+    received: usize,
+    out: Vec<f32>,
+    /// The rates are the same: the input is the output.
+    same_rate: bool,
+}
+
+impl MonoStream {
+    /// `expected_frames`: how many input frames to expect (0: not known).
+    pub fn new(from: u32, to: u32, expected_frames: usize) -> Self {
+        let resampler = Resampler::new(from, to);
+        Self {
+            out: Vec::with_capacity(resampler.output_len(expected_frames)),
+            resampler,
+            pending: Vec::new(),
+            base: 0,
+            received: 0,
+            same_rate: from == to,
+        }
+    }
+
+    /// Takes the next interleaved stereo samples.
+    pub fn push(&mut self, stereo: &[f32]) {
+        let (frames, _) = stereo.as_chunks::<2>();
+        if self.same_rate {
+            self.out.extend(frames.iter().map(|&[l, r]| l.midpoint(r)));
+            return;
+        }
+        self.pending
+            .extend(frames.iter().map(|&[l, r]| l.midpoint(r)));
+        self.received += frames.len();
+        let ready = self.resampler.output_len(self.received);
+        let mut n = self.out.len();
+        while n < ready && self.resampler.input_span(n..n + 1).end <= to_isize(self.received) {
+            n += 1;
+        }
+        self.emit(n);
+        self.forget_used();
+    }
+
+    /// The signal, once everything arrived.
+    pub fn finish(mut self) -> Vec<f32> {
+        if !self.same_rate {
+            let all = self.resampler.output_len(self.received);
+            self.emit(all);
+        }
+        self.out
+    }
+
+    /// Works out the outputs up to `until` (exclusive).
+    fn emit(&mut self, until: usize) {
+        let (base, pending, len) = (self.base, &self.pending, self.received);
+        let from = self.out.len();
+        self.out
+            .extend((from..until).map(|n| self.resampler.at(len, n, |i| pending[i - base])));
+    }
+
+    /// Drops the input no later output reads.
+    fn forget_used(&mut self) {
+        let next = self.out.len();
+        let keep_from = usize::try_from(self.resampler.input_span(next..next + 1).start)
+            .unwrap_or(0)
+            .min(self.received);
+        if keep_from > self.base {
+            self.pending.drain(..keep_from - self.base);
+            self.base = keep_from;
+        }
+    }
+}
+
+fn to_isize(n: usize) -> isize {
+    isize::try_from(n).expect("index fits isize")
 }
 
 pub fn resample_stereo(stereo: &[f32], from: u32, to: u32) -> Vec<f32> {
@@ -254,6 +350,70 @@ mod tests {
             };
             for n in outputs {
                 r.at(input.len(), n, inside);
+            }
+        }
+    }
+
+    fn music(frames: usize) -> Vec<f32> {
+        (0..2 * frames)
+            .map(|i| 0.5 * (i as f32 * 0.013).sin() + 0.2 * (i as f32 * 0.37).cos())
+            .collect()
+    }
+
+    fn mid(stereo: &[f32]) -> Vec<f32> {
+        stereo.chunks(2).map(|f| f[0].midpoint(f[1])).collect()
+    }
+
+    #[test]
+    fn mixing_where_the_resampler_reads_gives_the_mono_resampled() {
+        for (from, to) in [
+            (44_100, ANALYSIS_RATE),
+            (48_000, 48_000),
+            (44_100, 48_000),
+            (96_000, ANALYSIS_RATE),
+        ] {
+            let stereo = music(30_000);
+            let whole = resample(&mid(&stereo), from, to);
+            let got = mono_resampled(&stereo, from, to);
+            assert_eq!(got.len(), whole.len());
+            assert!(
+                got.iter()
+                    .zip(&whole)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{from} to {to}"
+            );
+        }
+        assert_eq!(mono_resampled(&[], 44_100, ANALYSIS_RATE).len(), 0);
+    }
+
+    #[test]
+    fn mono_in_pieces_is_the_whole_resampled_bit_for_bit() {
+        for (from, to, frames) in [
+            (44_100, ANALYSIS_RATE, 30_001),
+            (44_100, 48_000, 20_000),
+            (22_050, 22_050, 999),
+            (96_000, ANALYSIS_RATE, 9_000),
+            (44_100, ANALYSIS_RATE, 2),
+        ] {
+            let stereo = music(frames);
+            let whole = resample(&mid(&stereo), from, to);
+            for piece in [1, 7, 1_000, 65_536] {
+                let mut stream = MonoStream::new(from, to, frames);
+                for part in stereo.chunks(2 * piece) {
+                    stream.push(part);
+                }
+                let got = stream.finish();
+                assert_eq!(
+                    got.len(),
+                    whole.len(),
+                    "{from} to {to} in pieces of {piece}"
+                );
+                assert!(
+                    got.iter()
+                        .zip(&whole)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "{from} to {to} in pieces of {piece}"
+                );
             }
         }
     }

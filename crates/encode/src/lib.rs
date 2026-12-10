@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::Path;
 
 use fades_analysis::signal::resample_stereo;
@@ -45,15 +46,28 @@ pub fn encode(
     made_by: &Separation,
     progress: &mut dyn FnMut(f32),
 ) -> Result<StemFile, Error> {
-    let len = stems[0].len();
-    if stems.iter().any(|s| s.len() != len) || !len.is_multiple_of(2) {
-        return Err(Error::Lengths);
-    }
+    encode_with(rate, made_by, progress, |i| Ok(Cow::Borrowed(stems[i])))
+}
+
+/// Encodes separated stems that `stem` hands over one at a time (stem `i`,
+/// interleaved stereo at `rate`): only one is held whole while it is
+/// encoded, where [`encode`] needs all four at once.
+pub fn encode_with<'a>(
+    rate: u32,
+    made_by: &Separation,
+    progress: &mut dyn FnMut(f32),
+    mut stem: impl FnMut(usize) -> Result<Cow<'a, [f32]>, Error>,
+) -> Result<StemFile, Error> {
     let fail = |e: opus::Error| Error::Encode(e.to_string());
     let mut pre_skip = 0;
     let mut frames = 0;
+    let mut len = None;
     let mut packets = Vec::with_capacity(STEMS);
-    for (i, stem) in stems.into_iter().enumerate() {
+    for i in 0..STEMS {
+        let samples = stem(i)?;
+        if samples.len() % 2 != 0 || *len.get_or_insert(samples.len()) != samples.len() {
+            return Err(Error::Lengths);
+        }
         let mut encoder =
             opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::Audio)
                 .map_err(fail)?;
@@ -61,7 +75,8 @@ pub fn encode(
             .set_bitrate(opus::Bitrate::Bits(BIT_RATE))
             .map_err(fail)?;
         let skip = usize::try_from(encoder.get_lookahead().map_err(fail)?).unwrap_or(0);
-        let mut stereo = resample_stereo(stem, rate, RATE);
+        let mut stereo = resample_stereo(&samples, rate, RATE);
+        drop(samples);
         frames = stereo.len() / 2;
         pre_skip = skip;
         stereo.resize(2 * (frames + skip).div_ceil(FRAME) * FRAME, 0.0);
@@ -94,7 +109,21 @@ pub fn write(
     made_by: &Separation,
     progress: &mut dyn FnMut(f32),
 ) -> Result<(), Error> {
-    let bytes = encode(rate, stems, made_by, progress)?
+    write_with(path, rate, made_by, progress, |i| {
+        Ok(Cow::Borrowed(stems[i]))
+    })
+}
+
+/// [`write`] for stems handed over one at a time, as [`encode_with`] takes
+/// them.
+pub fn write_with<'a>(
+    path: &Path,
+    rate: u32,
+    made_by: &Separation,
+    progress: &mut dyn FnMut(f32),
+    stem: impl FnMut(usize) -> Result<Cow<'a, [f32]>, Error>,
+) -> Result<(), Error> {
+    let bytes = encode_with(rate, made_by, progress, stem)?
         .to_bytes()
         .ok_or_else(|| Error::Encode("a packet is too long".into()))?;
     std::fs::write(path, bytes)?;

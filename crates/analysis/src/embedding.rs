@@ -3,6 +3,7 @@
 //! to that length; the others are 10-second excerpts from the start, the
 //! middle and the end thirds.
 
+use std::borrow::Cow;
 use std::f64::consts::PI;
 
 use realfft::RealFftPlanner;
@@ -25,9 +26,9 @@ const FLOOR: f32 = 1e-10;
 /// band by band: `VIEWS * FRAMES * BANDS` values.
 pub fn features(mono: &[f32]) -> Vec<f32> {
     let audio = if mono.len() < VIEW_SAMPLES {
-        repeat_to(mono, VIEW_SAMPLES)
+        Cow::Owned(repeat_to(mono, VIEW_SAMPLES))
     } else {
-        mono.to_vec()
+        Cow::Borrowed(mono)
     };
     let mel = log_mel(&audio);
     views(&mel)
@@ -72,9 +73,6 @@ fn filterbank() -> Vec<Vec<f32>> {
 /// in dB.
 fn log_mel(audio: &[f32]) -> Vec<[f32; BANDS]> {
     let half = FFT / 2;
-    let padded: Vec<f32> = (0..audio.len() + FFT)
-        .map(|i| audio[reflect(i as isize - half as isize, audio.len())])
-        .collect();
     let window: Vec<f32> = (0..FFT)
         .map(|i| (0.5 - 0.5 * (2.0 * PI * i as f64 / FFT as f64).cos()) as f32)
         .collect();
@@ -85,9 +83,11 @@ fn log_mel(audio: &[f32]) -> Vec<[f32; BANDS]> {
     let mut power = vec![0.0f32; FFT / 2 + 1];
     (0..=audio.len() / HOP)
         .map(|f| {
-            let frame = &padded[f * HOP..f * HOP + FFT];
-            for ((x, s), w) in input.iter_mut().zip(frame).zip(&window) {
-                *x = s * w;
+            // The signal mirrored at both ends, read where it is needed
+            // instead of copied whole.
+            for (k, (x, w)) in input.iter_mut().zip(&window).enumerate() {
+                let at = (f * HOP + k) as isize - half as isize;
+                *x = audio[reflect(at, audio.len())] * w;
             }
             fft.process_with_scratch(&mut input, &mut output, &mut scratch)
                 .expect("buffer sizes come from the plan");
@@ -221,5 +221,62 @@ mod tests {
         assert!((frame(1, 0) - 499.0).abs() < 1e-6);
         assert!((frame(2, 0) - 1498.0).abs() < 1e-6);
         assert!((frame(3, 0) - 2500.0).abs() < 1e-6);
+    }
+
+    /// The log-mel as first written: the mirrored signal copied whole first.
+    fn log_mel_with_a_padded_copy(audio: &[f32]) -> Vec<[f32; BANDS]> {
+        let half = FFT / 2;
+        let padded: Vec<f32> = (0..audio.len() + FFT)
+            .map(|i| audio[reflect(i as isize - half as isize, audio.len())])
+            .collect();
+        let window: Vec<f32> = (0..FFT)
+            .map(|i| (0.5 - 0.5 * (2.0 * PI * i as f64 / FFT as f64).cos()) as f32)
+            .collect();
+        let filters = filterbank();
+        let fft = RealFftPlanner::<f32>::new().plan_fft_forward(FFT);
+        let (mut input, mut output) = (fft.make_input_vec(), fft.make_output_vec());
+        let mut scratch = fft.make_scratch_vec();
+        let mut power = vec![0.0f32; FFT / 2 + 1];
+        (0..=audio.len() / HOP)
+            .map(|f| {
+                let frame = &padded[f * HOP..f * HOP + FFT];
+                for ((x, s), w) in input.iter_mut().zip(frame).zip(&window) {
+                    *x = s * w;
+                }
+                fft.process_with_scratch(&mut input, &mut output, &mut scratch)
+                    .expect("buffer sizes come from the plan");
+                for (p, c) in power.iter_mut().zip(&output) {
+                    *p = c.norm_sqr();
+                }
+                std::array::from_fn(|b| {
+                    let energy: f32 = filters[b].iter().zip(&power).map(|(w, p)| w * p).sum();
+                    10.0 * energy.max(FLOOR).log10()
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_log_mel_needs_no_padded_copy_and_is_the_same_to_the_bit() {
+        for len in [3, 700, 5_000, 30_001] {
+            let audio: Vec<f32> = (0..len).map(|i| (i as f32 * 0.07).sin() * 0.3).collect();
+            let (now, before) = (log_mel(&audio), log_mel_with_a_padded_copy(&audio));
+            assert_eq!(now.len(), before.len(), "{len}");
+            assert!(
+                now.iter()
+                    .flatten()
+                    .zip(before.iter().flatten())
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{len}"
+            );
+        }
+    }
+
+    #[test]
+    fn features_of_a_long_signal_are_those_of_its_log_mel() {
+        let audio: Vec<f32> = (0..VIEW_SAMPLES + 12_345)
+            .map(|i| (i as f32 * 0.031).sin() * 0.3)
+            .collect();
+        assert_eq!(features(&audio), views(&log_mel_with_a_padded_copy(&audio)));
     }
 }

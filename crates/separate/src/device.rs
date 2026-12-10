@@ -72,14 +72,14 @@ pub fn verdict(cpu: &[f32], gpu: &[f32]) -> Gpu {
 
 /// The window both devices separate before the graphics processor is used:
 /// planar stereo, a bass line, a chord, a beat-like burst and some noise,
-/// so every stem gets something.
-pub fn check_window() -> Vec<f32> {
+/// so every stem gets something. `segment` samples a channel.
+pub fn check_window(segment: usize) -> Vec<f32> {
     let mut state = 0x2545_f491_u32;
-    (0..2 * crate::SEGMENT)
+    (0..2 * segment)
         .map(|i| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let noise = (state >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
-            let t = (i % crate::SEGMENT) as f32 / crate::MODEL_RATE as f32;
+            let t = (i % segment) as f32 / crate::MODEL_RATE as f32;
             let tone = |f: f32| (std::f32::consts::TAU * f * t).sin();
             let beat = (-(t * 2.0).fract() * 30.0).exp();
             0.25 * tone(55.0) + 0.1 * (tone(440.0) + tone(554.4) + tone(659.3)) + 0.3 * beat * noise
@@ -128,9 +128,9 @@ mod tests {
 
     #[test]
     fn the_check_window_is_one_loud_planar_window() {
-        let w = check_window();
+        let w = check_window(crate::SEGMENT);
         assert_eq!(w.len(), 2 * crate::SEGMENT);
-        assert_eq!(w, check_window(), "the same every time");
+        assert_eq!(w, check_window(crate::SEGMENT), "the same every time");
         let peak = w.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(peak > 0.3 && peak < 1.0, "{peak}");
     }

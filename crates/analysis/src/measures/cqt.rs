@@ -66,18 +66,46 @@ pub fn downsample(y: &[f32], factor: usize) -> Vec<f32> {
     let taps = lowpass(factor);
     let half = (taps.len() / 2) as isize;
     let gain = (factor as f64).sqrt();
-    (0..y.len().div_ceil(factor))
-        .map(|j| {
-            let centre = (j * factor) as isize;
-            let from = (centre - half).max(0);
-            let to = (centre + half).min(y.len() as isize - 1);
-            let mut acc = 0.0f64;
-            for i in from..=to {
-                acc += taps[(i - centre + half) as usize] * f64::from(y[i as usize]);
+    let len = y.len().div_ceil(factor);
+    let edge = |j: usize| {
+        let centre = (j * factor) as isize;
+        let from = (centre - half).max(0);
+        let to = (centre + half).min(y.len() as isize - 1);
+        let mut acc = 0.0f64;
+        for i in from..=to {
+            acc += taps[(i - centre + half) as usize] * f64::from(y[i as usize]);
+        }
+        (acc * gain) as f32
+    };
+    // The whole of the taps over the signal, from sample `j * factor - half`.
+    let inside = |j: usize| {
+        let first = usize::try_from((j * factor) as isize - half).ok()?;
+        y.get(first..first + taps.len())
+    };
+    let mut out = Vec::with_capacity(len);
+    let mut j = 0;
+    while j < len {
+        // Four samples side by side, each summed in the same order as
+        // alone: the same result to the bit.
+        if j + 4 <= len
+            && let [Some(a), Some(b), Some(c), Some(d)] =
+                std::array::from_fn::<_, 4, _>(|i| inside(j + i))
+        {
+            let mut acc = [0.0f64; 4];
+            for (k, t) in taps.iter().enumerate() {
+                acc[0] += t * f64::from(a[k]);
+                acc[1] += t * f64::from(b[k]);
+                acc[2] += t * f64::from(c[k]);
+                acc[3] += t * f64::from(d[k]);
             }
-            (acc * gain) as f32
-        })
-        .collect()
+            out.extend(acc.map(|a| (a * gain) as f32));
+            j += 4;
+            continue;
+        }
+        out.push(edge(j));
+        j += 1;
+    }
+    out
 }
 
 /// Bin frequencies from `low` Hz, `count` semitones up.
@@ -248,6 +276,49 @@ pub fn magnitudes(y: &[f32], rate: f64, hop: usize, low: f64, count: usize) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`downsample`] as first written: every sample summed on its own.
+    fn downsample_one_by_one(y: &[f32], factor: usize) -> Vec<f32> {
+        let taps = lowpass(factor);
+        let half = (taps.len() / 2) as isize;
+        let gain = (factor as f64).sqrt();
+        (0..y.len().div_ceil(factor))
+            .map(|j| {
+                let centre = (j * factor) as isize;
+                let from = (centre - half).max(0);
+                let to = (centre + half).min(y.len() as isize - 1);
+                let mut acc = 0.0f64;
+                for i in from..=to {
+                    acc += taps[(i - centre + half) as usize] * f64::from(y[i as usize]);
+                }
+                (acc * gain) as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn downsampling_four_at_a_time_gives_the_same_samples_bit_for_bit() {
+        let mut x = 0x1b87_3593u32;
+        let noise: Vec<f32> = (0..20_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as f32 / u32::MAX as f32 - 0.5
+            })
+            .collect();
+        for factor in [2, 4, 32] {
+            for y in [&noise[..], &noise[..50], &noise[..1]] {
+                let bits = |v: Vec<f32>| -> Vec<u32> { v.iter().map(|s| s.to_bits()).collect() };
+                assert_eq!(
+                    bits(downsample(y, factor)),
+                    bits(downsample_one_by_one(y, factor)),
+                    "factor {factor}, {} samples",
+                    y.len()
+                );
+            }
+        }
+    }
 
     #[test]
     fn downsampling_keeps_low_tones_and_drops_high_ones() {

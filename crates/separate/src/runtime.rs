@@ -2,7 +2,8 @@
 //! the app and loaded the first time stems are generated, never at start-up,
 //! so the app runs on processors and systems the runtime can't. It lives in
 //! `Contents/Frameworks` on macOS (where it needs a newer system than the app
-//! itself), next to `Fades.exe` on Windows and in `/usr/lib/Fades` on Linux.
+//! itself), next to `Fades.exe` on Windows, in `/usr/lib/Fades` on Linux and
+//! in the app's `Frameworks` folder on iOS (`packaging/ios/onnxruntime.sh`).
 
 use std::path::{Path, PathBuf};
 
@@ -14,19 +15,22 @@ use crate::Error;
 pub const MIN_MACOS: (isize, isize) = (13, 4);
 
 /// File name of the runtime library.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const LIBRARY: &str = "libonnxruntime.dylib";
 #[cfg(windows)]
 const LIBRARY: &str = "onnxruntime.dll";
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
 const LIBRARY: &str = "libonnxruntime.so";
 
 /// Where the installed app keeps the library, from the executable's folder.
 #[cfg(target_os = "macos")]
 const INSTALLED: &str = "../Frameworks";
+/// On iOS the executable sits in the `.app` folder itself.
+#[cfg(target_os = "ios")]
+const INSTALLED: &str = "Frameworks";
 #[cfg(windows)]
 const INSTALLED: &str = ".";
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
 const INSTALLED: &str = "../lib/Fades";
 
 /// Whether this system can generate stems.
@@ -37,9 +41,22 @@ pub fn supported() -> bool {
 }
 
 /// Whether this system can generate stems.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn supported() -> bool {
     true
+}
+
+/// Whether this system can generate stems. On iOS the memory gate is the
+/// choice of model (`quality::Quality`): the short one peaks near 1.2 GB.
+#[cfg(target_os = "ios")]
+pub fn supported() -> bool {
+    true
+}
+
+/// The device's physical memory in bytes.
+#[cfg(target_os = "ios")]
+pub(crate) fn physical_memory() -> u64 {
+    objc2_foundation::NSProcessInfo::processInfo().physicalMemory()
 }
 
 #[cfg(target_os = "macos")]

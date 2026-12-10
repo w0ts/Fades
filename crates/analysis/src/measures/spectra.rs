@@ -113,16 +113,19 @@ pub fn mel_filters(rate: f64, fft: usize) -> Vec<Vec<f32>> {
 /// [`mel_filters`], cut `TOP_DB` below the loudest cell.
 pub fn mel_db(magnitudes: &[Vec<f32>], rate: f64) -> Vec<Vec<f32>> {
     let filters = mel_filters(rate, FFT);
+    // Each filter is zero outside its triangle: summing only the stretch
+    // from its first to its last weight above zero gives the same sums.
+    let spans: Vec<(usize, &[f32])> = filters.iter().map(|w| nonzero(w)).collect();
     let mut db: Vec<Vec<f32>> = magnitudes
         .iter()
         .map(|frame| {
             let power: Vec<f32> = frame.iter().map(|m| m * m).collect();
-            filters
+            spans
                 .iter()
-                .map(|w| {
+                .map(|&(start, w)| {
                     let e: f64 = w
                         .iter()
-                        .zip(&power)
+                        .zip(power.get(start..).unwrap_or_default())
                         .map(|(a, b)| f64::from(*a) * f64::from(*b))
                         .sum();
                     (10.0 * f64::from(e as f32).max(AMIN).log10()) as f32
@@ -140,6 +143,17 @@ pub fn mel_db(magnitudes: &[Vec<f32>], rate: f64) -> Vec<Vec<f32>> {
         *v = v.max(floor);
     }
     db
+}
+
+/// Where `weights` starts being above zero, and the weights from there to
+/// the last one above zero (none when all are zero).
+fn nonzero(weights: &[f32]) -> (usize, &[f32]) {
+    let start = weights.iter().position(|w| *w > 0.0).unwrap_or(0);
+    let end = weights
+        .iter()
+        .rposition(|w| *w > 0.0)
+        .map_or(start, |e| e + 1);
+    (start, &weights[start..end])
 }
 
 /// The first `n` coefficients of the orthonormal type-II cosine transform
@@ -180,6 +194,61 @@ pub fn cepstrum(db: &[Vec<f32>], n: usize) -> Vec<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`mel_db`] as first written: every filter over every bin.
+    fn mel_db_dense(magnitudes: &[Vec<f32>], rate: f64) -> Vec<Vec<f32>> {
+        let filters = mel_filters(rate, FFT);
+        let mut db: Vec<Vec<f32>> = magnitudes
+            .iter()
+            .map(|frame| {
+                let power: Vec<f32> = frame.iter().map(|m| m * m).collect();
+                filters
+                    .iter()
+                    .map(|w| {
+                        let e: f64 = w
+                            .iter()
+                            .zip(&power)
+                            .map(|(a, b)| f64::from(*a) * f64::from(*b))
+                            .sum();
+                        (10.0 * f64::from(e as f32).max(AMIN).log10()) as f32
+                    })
+                    .collect()
+            })
+            .collect();
+        let top = db
+            .iter()
+            .flatten()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
+        let floor = (f64::from(top) - TOP_DB) as f32;
+        for v in db.iter_mut().flatten() {
+            *v = v.max(floor);
+        }
+        db
+    }
+
+    #[test]
+    fn mel_bands_over_their_triangles_only_give_the_same_decibels_bit_for_bit() {
+        let mut x = 0x9e37_79b9u32;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as f32 / u32::MAX as f32
+        };
+        let mut frames: Vec<Vec<f32>> = (0..40)
+            .map(|_| (0..=FFT / 2).map(|_| next() * 30.0).collect())
+            .collect();
+        frames.push(vec![0.0; FFT / 2 + 1]);
+        let bits =
+            |db: Vec<Vec<f32>>| -> Vec<u32> { db.iter().flatten().map(|v| v.to_bits()).collect() };
+        for rate in [22_050.0, 44_100.0] {
+            assert_eq!(
+                bits(mel_db(&frames, rate)),
+                bits(mel_db_dense(&frames, rate))
+            );
+        }
+    }
 
     #[test]
     fn the_mel_scale_turns_logarithmic_above_a_kilohertz() {

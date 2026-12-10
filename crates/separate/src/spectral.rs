@@ -15,24 +15,17 @@ use std::sync::Arc;
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
-use crate::SEGMENT;
+use crate::chunks::Geometry;
 
 /// Frame length.
 const N: usize = 4096;
 const HOP: usize = N / 4;
 /// Bins the model sees (the top one is dropped).
 pub const BINS: usize = N / 2;
-/// Frames the model sees: one per hop of the window.
-pub const FRAMES: usize = SEGMENT.div_ceil(HOP);
 /// Mirrored samples before the window.
 const PAD: usize = HOP / 2 * 3;
 /// Frames dropped before the ones the model sees (and put back silent).
 const SKIP: usize = 2;
-/// Length after both extensions: `FRAMES + 2 * SKIP` frames.
-const EXTENDED: usize = FRAMES * HOP + 2 * PAD + N;
-/// Values in the spectrum of a window: (left re, left im, right re,
-/// right im) × bins × frames.
-pub const SPEC: usize = 4 * BINS * FRAMES;
 
 /// FFT plans and the window, made once per separator.
 pub struct Spectral {
@@ -43,6 +36,7 @@ pub struct Spectral {
     /// is covered by four frames.
     envelope: Vec<f32>,
     threads: usize,
+    geometry: Geometry,
 }
 
 impl std::fmt::Debug for Spectral {
@@ -79,8 +73,9 @@ fn mirror(x: &[f32], before: usize, after: usize) -> Vec<f32> {
 }
 
 impl Spectral {
-    /// `threads`: how many channels are transformed at once.
-    pub fn new(threads: usize) -> Self {
+    /// For a window of the size of the model in use. `threads`: how many
+    /// channels are transformed at once.
+    pub fn with_geometry(threads: usize, geometry: Geometry) -> Self {
         let mut planner = RealFftPlanner::<f32>::new();
         let window = hann(N);
         let envelope = (0..HOP)
@@ -92,41 +87,65 @@ impl Spectral {
             window,
             envelope,
             threads: threads.max(1),
+            geometry,
         }
     }
 
+    pub fn geometry(&self) -> Geometry {
+        self.geometry
+    }
+
+    /// Length after both extensions: `frames + 2 * SKIP` frames.
+    fn extended(&self) -> usize {
+        self.geometry.frames() * HOP + 2 * PAD + N
+    }
+
+    /// Values in the spectrum of a window: (left re, left im, right re,
+    /// right im) × bins × frames.
+    pub fn spec_len(&self) -> usize {
+        4 * BINS * self.geometry.frames()
+    }
+
     /// The spectrum of a planar stereo window (`2 * SEGMENT` samples):
-    /// `[channel re/im][bin][frame]`, `SPEC` values.
+    /// `[channel re/im][bin][frame]`, `spec_len()` values.
     pub fn spectrum(&self, planar: &[f32]) -> Vec<f32> {
-        assert_eq!(planar.len(), 2 * SEGMENT, "one planar stereo window");
-        let mut spec = vec![0.0f32; SPEC];
-        let (left, right) = spec.split_at_mut(SPEC / 2);
+        let segment = self.geometry.segment;
+        assert_eq!(planar.len(), 2 * segment, "one planar stereo window");
+        let mut spec = vec![0.0f32; self.spec_len()];
+        let (left, right) = spec.split_at_mut(self.spec_len() / 2);
+        let _phase = crate::prep::Phase::begin("stems spectrum");
+        let started = std::time::Instant::now();
         std::thread::scope(|s| {
             let run = |c: usize, out: &mut [f32]| {
-                self.channel_spectrum(&planar[c * SEGMENT..(c + 1) * SEGMENT], out);
+                self.channel_spectrum(&planar[c * segment..(c + 1) * segment], out);
             };
             if self.threads > 1 {
-                s.spawn(move || run(1, right));
+                s.spawn(move || {
+                    crate::threads::lower_for_stems();
+                    run(1, right);
+                });
                 run(0, left);
             } else {
                 run(0, left);
                 run(1, right);
             }
         });
+        crate::prep::record_spectrum(started.elapsed());
         spec
     }
 
     /// One channel: `out` is `[re/im][bin][frame]`.
     fn channel_spectrum(&self, x: &[f32], out: &mut [f32]) {
-        let once = mirror(x, PAD, PAD + FRAMES * HOP - SEGMENT);
+        let frames = self.geometry.frames();
+        let once = mirror(x, PAD, PAD + frames * HOP - self.geometry.segment);
         let ext = mirror(&once, N / 2, N / 2);
-        debug_assert_eq!(ext.len(), EXTENDED);
+        debug_assert_eq!(ext.len(), self.extended());
         let scale = 1.0 / (N as f32).sqrt();
         let mut input = self.forward.make_input_vec();
         let mut output = self.forward.make_output_vec();
         let mut scratch = self.forward.make_scratch_vec();
-        let (re, im) = out.split_at_mut(BINS * FRAMES);
-        for t in 0..FRAMES {
+        let (re, im) = out.split_at_mut(BINS * frames);
+        for t in 0..frames {
             let start = (t + SKIP) * HOP;
             for ((v, s), w) in input
                 .iter_mut()
@@ -139,8 +158,8 @@ impl Spectral {
                 .process_with_scratch(&mut input, &mut output, &mut scratch)
                 .expect("buffer sizes come from the plan");
             for (f, z) in output[..BINS].iter().enumerate() {
-                re[f * FRAMES + t] = z.re * scale;
-                im[f * FRAMES + t] = z.im * scale;
+                re[f * frames + t] = z.re * scale;
+                im[f * frames + t] = z.im * scale;
             }
         }
     }
@@ -148,40 +167,46 @@ impl Spectral {
     /// Adds the sound of the stems' spectra (`[stem][channel re/im][bin][frame]`)
     /// to `stems` (`[stem][channel][SEGMENT]`).
     pub fn add_inverse(&self, spectra: &[f32], stems: &mut [f32]) {
-        let parts = stems.len() / SEGMENT;
+        let (segment, frames) = (self.geometry.segment, self.geometry.frames());
+        let parts = stems.len() / segment;
         assert_eq!(
             spectra.len(),
-            parts * 2 * BINS * FRAMES,
+            parts * 2 * BINS * frames,
             "spectra for every stem channel"
         );
         let per = parts.div_ceil(self.threads);
+        let _phase = crate::prep::Phase::begin("stems inverse");
+        let started = std::time::Instant::now();
         std::thread::scope(|s| {
             for (outs, ins) in stems
-                .chunks_mut(per * SEGMENT)
-                .zip(spectra.chunks(per * 2 * BINS * FRAMES))
+                .chunks_mut(per * segment)
+                .zip(spectra.chunks(per * 2 * BINS * frames))
             {
                 s.spawn(move || {
-                    for (out, spec) in outs.chunks_mut(SEGMENT).zip(ins.chunks(2 * BINS * FRAMES)) {
+                    crate::threads::lower_for_stems();
+                    for (out, spec) in outs.chunks_mut(segment).zip(ins.chunks(2 * BINS * frames)) {
                         self.add_channel_inverse(spec, out);
                     }
                 });
             }
         });
+        crate::prep::record_inverse(started.elapsed());
     }
 
     /// One channel: `spec` is `[re/im][bin][frame]`.
     fn add_channel_inverse(&self, spec: &[f32], out: &mut [f32]) {
-        let (re, im) = spec.split_at(BINS * FRAMES);
+        let frames = self.geometry.frames();
+        let (re, im) = spec.split_at(BINS * frames);
         let mut input = self.inverse.make_input_vec();
         let mut frame = self.inverse.make_output_vec();
         let mut scratch = self.inverse.make_scratch_vec();
-        let mut sum = vec![0.0f32; EXTENDED];
+        let mut sum = vec![0.0f32; self.extended()];
         // realfft leaves the 1/N of the inverse out; the model's frames
         // carry 1/sqrt(N) from the forward side.
         let scale = 1.0 / (N as f32).sqrt();
-        for t in 0..FRAMES {
+        for t in 0..frames {
             for (f, z) in input[..BINS].iter_mut().enumerate() {
-                *z = Complex::new(re[f * FRAMES + t], im[f * FRAMES + t]);
+                *z = Complex::new(re[f * frames + t], im[f * frames + t]);
             }
             input[0].im = 0.0;
             input[BINS] = Complex::new(0.0, 0.0);
@@ -208,6 +233,14 @@ impl Spectral {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SEGMENT;
+    use crate::chunks::LONG;
+
+    const FRAMES: usize = LONG.frames();
+
+    fn long(threads: usize) -> Spectral {
+        Spectral::with_geometry(threads, LONG)
+    }
 
     /// A few tones, well below the top bin (which the model drops).
     fn tones() -> Vec<f32> {
@@ -233,13 +266,13 @@ mod tests {
 
     #[test]
     fn the_overlapping_windows_sum_to_a_constant() {
-        let sp = Spectral::new(1);
+        let sp = long(1);
         assert!(sp.envelope.iter().all(|e| (e - 1.5).abs() < 1e-5));
     }
 
     #[test]
     fn a_tone_lands_in_its_bin_with_the_model_scale() {
-        let sp = Spectral::new(2);
+        let sp = long(2);
         let bin = 100;
         let planar: Vec<f32> = (0..2 * SEGMENT)
             .map(|i| (std::f32::consts::TAU * bin as f32 * (i % SEGMENT) as f32 / N as f32).cos())
@@ -261,7 +294,7 @@ mod tests {
 
     #[test]
     fn the_way_back_restores_the_window_away_from_its_ends() {
-        let sp = Spectral::new(3);
+        let sp = long(3);
         let planar = tones();
         let spec = sp.spectrum(&planar);
         let mut back = vec![0.0f32; 2 * SEGMENT];
@@ -283,10 +316,40 @@ mod tests {
 
     #[test]
     fn the_way_back_adds_to_what_is_there() {
-        let sp = Spectral::new(2);
+        let sp = long(2);
         let spec = vec![0.0f32; 2 * 2 * BINS * FRAMES];
         let mut stems = vec![0.25f32; 2 * SEGMENT];
         sp.add_inverse(&spec, &mut stems);
         assert!(stems.iter().all(|&v| (v - 0.25).abs() < 1e-7));
+    }
+
+    #[test]
+    fn the_short_window_gives_168_frames_and_round_trips() {
+        use crate::chunks::SHORT;
+        let segment = SHORT.segment;
+        let sp = Spectral::with_geometry(2, SHORT);
+        assert_eq!(SHORT.frames(), 168);
+        assert_eq!(sp.spec_len(), 4 * BINS * 168);
+        let planar: Vec<f32> = (0..2 * segment)
+            .map(|i| {
+                let t = (i % segment) as f32 / 44_100.0;
+                [55.0, 1234.5, 7000.0]
+                    .iter()
+                    .map(|f| 0.2 * (std::f32::consts::TAU * f * t).sin())
+                    .sum()
+            })
+            .collect();
+        let spec = sp.spectrum(&planar);
+        assert_eq!(spec.len(), sp.spec_len());
+        let mut back = vec![0.0f32; 2 * segment];
+        sp.add_inverse(&spec, &mut back);
+        for c in 0..2 {
+            let x = &planar[c * segment..(c + 1) * segment];
+            let y = &back[c * segment..(c + 1) * segment];
+            let err = (3 * N..segment - 3 * N)
+                .map(|i| (x[i] - y[i]).abs())
+                .fold(0.0, f32::max);
+            assert!(err < 1e-4, "channel {c}: {err}");
+        }
     }
 }

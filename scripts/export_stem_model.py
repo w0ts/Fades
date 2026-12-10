@@ -20,6 +20,9 @@ Two more changes, both exact rewrites with the same weight values:
     wave_stems [1, 4, 2, 343980]      the four stems' time branch
     stems = wave_stems + iSTFT(spec_stems)
 
+The iOS model (3.9 s window, segment 171990) is not built here: it is exported
+from the demucs package by `scripts/export_stem_model_short.py`.
+
 Usage (needs onnx, onnxruntime and numpy; nothing is installed in the repo):
 
     uv run --python 3.12 --with onnx==1.23.2 --with protobuf==7.36.2 \\

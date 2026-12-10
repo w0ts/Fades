@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use fades_analysis::embedding::{self, BANDS, FRAMES, RATE, VIEWS};
-use fades_analysis::signal::resample;
+use fades_analysis::signal::mono_resampled;
 use fades_decode::Track;
 use ort::session::Session;
 use ort::session::builder::AutoDevicePolicy;
@@ -49,7 +49,11 @@ impl Embedder {
 
     /// The vector of `mono`, sampled at [`RATE`].
     pub fn embed(&mut self, mono: &[f32]) -> Result<Vec<f32>, Error> {
-        let features = embedding::features(mono);
+        self.embed_input(embedding::features(mono))
+    }
+
+    /// The vector of what [`input`] prepared.
+    pub fn embed_input(&mut self, features: Vec<f32>) -> Result<Vec<f32>, Error> {
         let input = Tensor::from_array(([1usize, VIEWS, FRAMES, BANDS], features))?;
         let longer = Tensor::from_array(([1usize, 1], vec![true]))?;
         let outputs = self
@@ -61,8 +65,12 @@ impl Embedder {
 
     /// The vector of a decoded track.
     pub fn embed_track(&mut self, track: &Track) -> Result<Vec<f32>, Error> {
-        let (frames, _) = track.samples().as_chunks::<2>();
-        let mono: Vec<f32> = frames.iter().map(|&[l, r]| l.midpoint(r)).collect();
-        self.embed(&resample(&mono, track.sample_rate(), RATE))
+        self.embed_input(input(track))
     }
+}
+
+/// What the model reads from a decoded track. Most of a vector's time goes
+/// here, and it needs no model, so it can be prepared without holding one.
+pub fn input(track: &Track) -> Vec<f32> {
+    embedding::features(&mono_resampled(track.samples(), track.sample_rate(), RATE))
 }

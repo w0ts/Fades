@@ -57,7 +57,7 @@ const CEPSTRUM: usize = 20;
 const LOW_HZ: f64 = 200.0;
 const HIGH_HZ: f64 = 5000.0;
 
-pub use rate::mono;
+pub use rate::{MonoStream, mono};
 
 /// The measures of `track`, by name; see [`measure`].
 pub fn measure_track(track: &fades_decode::Track, bpm: Option<f64>) -> Vec<(&'static str, f64)> {

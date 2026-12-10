@@ -1,7 +1,8 @@
+use std::borrow::Cow;
 use std::f32::consts::TAU;
 use std::path::PathBuf;
 
-use fades_encode::{RATE, STEMS, generated_stems, write};
+use fades_encode::{Error, RATE, STEMS, generated_stems, write, write_with};
 use fades_formats::bstem;
 
 fn scratch(name: &str) -> PathBuf {
@@ -108,4 +109,49 @@ fn stems_of_different_lengths_are_refused() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn stems_handed_over_one_at_a_time_give_the_same_file() {
+    let sources = stems(RATE);
+    let whole = scratch("whole.fstem");
+    let single = scratch("single.fstem");
+    write(
+        &whole,
+        RATE,
+        std::array::from_fn(|k| sources[k].as_slice()),
+        &made_by(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let mut asked = Vec::new();
+    write_with(&single, RATE, &made_by(), &mut |_| {}, |k| {
+        asked.push(k);
+        Ok(Cow::Owned(sources[k].clone()))
+    })
+    .unwrap();
+    assert_eq!(asked, [0, 1, 2, 3], "in order, each once");
+    assert_eq!(
+        std::fs::read(&whole).unwrap(),
+        std::fs::read(&single).unwrap()
+    );
+}
+
+#[test]
+fn a_stem_of_another_length_or_a_missing_one_ends_the_write() {
+    let sources = stems(RATE);
+    let path = scratch("bad.fstem");
+    let short = write_with(&path, RATE, &made_by(), &mut |_| {}, |k| {
+        let n = if k == 2 { 100 } else { sources[k].len() };
+        Ok(Cow::Borrowed(&sources[k][..n]))
+    });
+    assert!(matches!(short, Err(Error::Lengths)));
+    let missing = write_with(&path, RATE, &made_by(), &mut |_| {}, |k| {
+        if k == 1 {
+            Err(Error::Encode("the stems are not all there".into()))
+        } else {
+            Ok(Cow::Borrowed(sources[k].as_slice()))
+        }
+    });
+    assert!(matches!(missing, Err(Error::Encode(_))));
 }

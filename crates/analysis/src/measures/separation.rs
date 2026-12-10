@@ -22,24 +22,31 @@ fn mirror(i: isize, len: usize) -> usize {
     (if i < len { i } else { period - 1 - i }) as usize
 }
 
-fn median(window: &mut [f32]) -> f32 {
-    let mid = window.len() / 2;
-    *window.select_nth_unstable_by(mid, f32::total_cmp).1
-}
-
 /// Each value replaced by the median of the `KERNEL` values around it in
 /// `series`, the series mirrored at its ends.
+///
+/// The window slides: kept sorted, it loses its oldest value and takes the
+/// next one, so the middle value is read at once (the same value a fresh
+/// sort of the window gives).
 fn median_filter(series: &[f32]) -> Vec<f32> {
     let half = (KERNEL / 2) as isize;
-    let mut window = vec![0.0f32; KERNEL];
-    (0..series.len() as isize)
-        .map(|i| {
-            for (k, w) in window.iter_mut().enumerate() {
-                *w = series[mirror(i - half + k as isize, series.len())];
+    let len = series.len();
+    let at = |i: isize| series[mirror(i, len)];
+    let mut sorted: Vec<f32> = (0..KERNEL as isize).map(|k| at(k - half)).collect();
+    sorted.sort_unstable_by(f32::total_cmp);
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len as isize {
+        if i > 0 {
+            let (gone, new) = (at(i - 1 - half), at(i + half));
+            if let Ok(g) = sorted.binary_search_by(|v| v.total_cmp(&gone)) {
+                sorted.remove(g);
             }
-            median(&mut window)
-        })
-        .collect()
+            let place = sorted.partition_point(|v| v.total_cmp(&new).is_lt());
+            sorted.insert(place, new);
+        }
+        out.push(sorted[KERNEL / 2]);
+    }
+    out
 }
 
 /// The sustained and struck magnitudes of `s` (frames of bins): medians
@@ -182,6 +189,60 @@ pub fn tonal_share(y: &[f32], rate: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn median(window: &mut [f32]) -> f32 {
+        let mid = window.len() / 2;
+        *window.select_nth_unstable_by(mid, f32::total_cmp).1
+    }
+
+    /// [`median_filter`] as first written: each window gathered and its
+    /// middle value selected afresh.
+    fn median_filter_fresh(series: &[f32]) -> Vec<f32> {
+        let half = (KERNEL / 2) as isize;
+        let mut window = vec![0.0f32; KERNEL];
+        (0..series.len() as isize)
+            .map(|i| {
+                for (k, w) in window.iter_mut().enumerate() {
+                    *w = series[mirror(i - half + k as isize, series.len())];
+                }
+                median(&mut window)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_sliding_median_equals_a_fresh_one_bit_for_bit() {
+        let mut x = 0x7f4a_7c15u32;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        let noise: Vec<f32> = (0..2_000)
+            .map(|_| next() as f32 / u32::MAX as f32)
+            .collect();
+        // Few distinct values, both zeros among them: ties everywhere.
+        let ties: Vec<f32> = (0..500)
+            .map(|_| [0.0, -0.0, 1.0, 0.5, 1.0][next() as usize % 5])
+            .collect();
+        for series in [
+            &noise[..],
+            &noise[..1],
+            &noise[..7],
+            &noise[..31],
+            &noise[..32],
+            &ties[..],
+        ] {
+            let bits = |v: Vec<f32>| -> Vec<u32> { v.iter().map(|x| x.to_bits()).collect() };
+            assert_eq!(
+                bits(median_filter(series)),
+                bits(median_filter_fresh(series)),
+                "{} values",
+                series.len()
+            );
+        }
+    }
 
     #[test]
     fn the_mirror_repeats_the_edge() {

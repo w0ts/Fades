@@ -8,11 +8,13 @@ use std::sync::Arc;
 use fades_analysis::signal::Resampler;
 use fades_decode::Track;
 
-use crate::chunks::{self, OverlapAdd, SEGMENT};
+use crate::chunks::{Geometry, OverlapAdd};
+use crate::quality::Quality;
 use crate::{MODEL_RATE, STEMS};
 
 #[derive(Debug)]
 pub struct Progressive {
+    quality: Quality,
     track: Arc<Track>,
     to_model: Resampler,
     from_model: Resampler,
@@ -23,20 +25,32 @@ pub struct Progressive {
 }
 
 impl Progressive {
-    pub fn new(track: Arc<Track>) -> Self {
+    /// A separation of `track` on the windows of `quality`: the model it is
+    /// run with must be the same (`Separator::run` checks).
+    pub fn new(track: Arc<Track>, quality: Quality) -> Self {
+        let geometry = quality.geometry();
         let rate = track.sample_rate();
         let to_model = Resampler::new(rate, MODEL_RATE);
         let model_frames = to_model.output_len(track.frames());
-        let windows = chunks::segments(model_frames);
+        let windows = geometry.segments(model_frames);
         Self {
+            quality,
             to_model,
             from_model: Resampler::new(MODEL_RATE, rate),
             model_frames,
             done: vec![false; windows.len()],
             windows,
-            sum: OverlapAdd::new(STEMS, 2, model_frames),
+            sum: OverlapAdd::with_geometry(geometry, STEMS, 2, model_frames),
             track,
         }
+    }
+
+    pub fn quality(&self) -> Quality {
+        self.quality
+    }
+
+    fn geometry(&self) -> Geometry {
+        self.quality.geometry()
     }
 
     pub fn track(&self) -> &Arc<Track> {
@@ -58,13 +72,16 @@ impl Progressive {
     /// The window to run next: from the playhead (seconds) when there is
     /// one, else in order.
     pub fn next_window(&self, playhead_s: Option<f64>) -> Option<usize> {
-        chunks::next_window(&self.done, playhead_s.map(Self::model_frame))
+        self.geometry()
+            .next_window(&self.done, playhead_s.map(Self::model_frame))
     }
 
     /// Seconds of stems ready from the playhead on.
     pub fn lead_s(&self, playhead_s: f64) -> f64 {
         let from = Self::model_frame(playhead_s);
-        let end = chunks::first_unready(&self.done, from, self.model_frames);
+        let end = self
+            .geometry()
+            .first_unready(&self.done, from, self.model_frames);
         (end - from.min(end)) as f64 / f64::from(MODEL_RATE)
     }
 
@@ -72,30 +89,34 @@ impl Progressive {
         (seconds.max(0.0) * f64::from(MODEL_RATE)) as usize
     }
 
-    /// The model's input for window `k`: planar stereo, `2 * SEGMENT`
+    /// The model's input for window `k`: planar stereo, two windows of
     /// samples, zero after the end of the track.
     pub fn input(&self, k: usize) -> Vec<f32> {
+        let _phase = crate::prep::Phase::begin("stems input");
+        let segment = self.geometry().segment;
         let seg = self.windows[k].clone();
         let mix = self
             .to_model
             .stereo_frames(self.track.samples(), seg.clone());
-        let mut planar = vec![0.0f32; 2 * SEGMENT];
+        let mut planar = vec![0.0f32; 2 * segment];
         for i in 0..seg.len() {
             planar[i] = mix[2 * i];
-            planar[SEGMENT + i] = mix[2 * i + 1];
+            planar[segment + i] = mix[2 * i + 1];
         }
         planar
     }
 
-    /// Adds the model's output for window `k` (`[stem][channel][SEGMENT]`).
+    /// Adds the model's output for window `k` (`[stem][channel][segment]`).
     /// A window is added once.
     pub fn add(&mut self, k: usize, stems: &[f32]) {
         if std::mem::replace(&mut self.done[k], true) {
             return;
         }
+        let _phase = crate::prep::Phase::begin("stems add");
         let seg = self.windows[k].clone();
+        let segment = self.geometry().segment;
         self.sum
-            .add(&seg, |t, c, i| stems[(t * 2 + c) * SEGMENT + i]);
+            .add(&seg, |t, c, i| stems[(t * 2 + c) * segment + i]);
     }
 
     /// Whether the stems of these frames (at the track's rate) are final.
@@ -108,7 +129,46 @@ impl Progressive {
         }
         let span = self.from_model.input_span(frames.start..end);
         let clamp = |i: isize| usize::try_from(i).unwrap_or(0).min(self.model_frames);
-        chunks::is_final(&self.done, clamp(span.start)..clamp(span.end))
+        self.geometry()
+            .is_final(&self.done, clamp(span.start)..clamp(span.end))
+    }
+
+    /// Says that the stems of these frames (at the track's rate) were handed
+    /// on and are not asked for again: the memory of the sum under them goes
+    /// back once whole pages are done with. Ask `stems` only for frames not
+    /// released.
+    pub fn release(&mut self, frames: Range<usize>) {
+        let end = frames
+            .end
+            .min(self.from_model.output_len(self.model_frames));
+        if frames.start >= end {
+            return;
+        }
+        let span = self.from_model.input_span(frames.start..end);
+        let clamp = |i: isize| usize::try_from(i).unwrap_or(0).min(self.model_frames);
+        let margin = self.from_model.input_span(0..2).len();
+        self.sum.release(clamp(span.start)..clamp(span.end), margin);
+    }
+
+    /// The four stems of the whole track, the sum given back as they are
+    /// taken (the two never both whole).
+    pub fn into_stems(mut self) -> [Vec<f32>; STEMS] {
+        const CHUNK: usize = 1 << 18;
+        let frames = self.track.frames();
+        let mut out: [Vec<f32>; STEMS] = std::array::from_fn(|_| Vec::with_capacity(2 * frames));
+        for start in (0..frames).step_by(CHUNK) {
+            let range = start..(start + CHUNK).min(frames);
+            for (all, part) in out.iter_mut().zip(self.stems(range.clone())) {
+                all.extend_from_slice(&part);
+            }
+            self.release(range);
+        }
+        out
+    }
+
+    /// Bytes the separation's sum holds now.
+    pub fn sum_bytes(&self) -> usize {
+        self.sum.bytes()
     }
 
     /// The four stems of these frames at the track's rate, interleaved,
@@ -136,6 +196,7 @@ impl Progressive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SEGMENT;
     use fades_analysis::signal::resample_stereo;
 
     /// A stand-in for the model: each stem is the input scaled, so the
@@ -159,7 +220,7 @@ mod tests {
         let mix = resample_stereo(track.samples(), rate, MODEL_RATE);
         let frames = mix.len() / 2;
         let mut sum = OverlapAdd::new(STEMS, 2, frames);
-        for seg in chunks::segments(frames) {
+        for seg in crate::chunks::segments(frames) {
             sum.add(&seg, |t, c, i| {
                 mix[(seg.start + i) * 2 + c] * (t + 1) as f32 * 0.25
             });
@@ -192,7 +253,7 @@ mod tests {
         for rate in [44_100, 48_000] {
             let track = track(rate, 20.0);
             let want = whole(&track);
-            let mut job = Progressive::new(Arc::clone(&track));
+            let mut job = Progressive::new(Arc::clone(&track), Quality::Long);
             assert!(job.windows() >= 4);
             let order: Vec<usize> = (0..job.windows()).rev().collect();
             let block = 30_000;
@@ -220,10 +281,71 @@ mod tests {
         }
     }
 
+    /// Whatever the order of the windows and wherever the playhead jumps,
+    /// handing the blocks on and releasing them gives the very stems of the
+    /// whole track, and the sum never holds the whole of it.
+    #[test]
+    fn paged_and_released_sums_equal_the_whole_track_for_any_seek_pattern() {
+        const BLOCK: usize = 65_536;
+        let patterns: [&[f64]; 3] = [&[0.0], &[20.0, 8.0, 3.0, 24.0, 14.0, 0.0], &[25.0, 1.0]];
+        for rate in [44_100, 48_000] {
+            let track = track(rate, 26.0);
+            let want = whole(&track);
+            let frames = track.frames();
+            let mut all = Progressive::new(Arc::clone(&track), Quality::Long);
+            while let Some(k) = all.next_window(None) {
+                fake_run(&mut all, k);
+            }
+            let taken = all.into_stems();
+            for t in 0..STEMS {
+                assert_eq!(bits(&taken[t]), bits(&want[t]), "{rate} Hz into_stems {t}");
+            }
+            for pattern in patterns {
+                let mut job = Progressive::new(Arc::clone(&track), Quality::Long);
+                let mut got: [Vec<f32>; STEMS] =
+                    std::array::from_fn(|_| vec![f32::NAN; 2 * frames]);
+                let mut published = vec![false; frames.div_ceil(BLOCK)];
+                let (mut n, mut peak) = (0, 0);
+                while let Some(k) = job.next_window(Some(pattern[n % pattern.len()])) {
+                    fake_run(&mut job, k);
+                    peak = peak.max(job.sum_bytes());
+                    n += 1;
+                    for (b, p) in published.iter_mut().enumerate() {
+                        let range = b * BLOCK..((b + 1) * BLOCK).min(frames);
+                        if !*p && job.is_ready(range.clone()) {
+                            *p = true;
+                            let stems = job.stems(range.clone());
+                            for t in 0..STEMS {
+                                got[t][2 * range.start..2 * range.end].copy_from_slice(&stems[t]);
+                            }
+                            job.release(range);
+                        }
+                    }
+                }
+                assert!(published.iter().all(|&p| p));
+                for t in 0..STEMS {
+                    assert_eq!(
+                        bits(&got[t]),
+                        bits(&want[t]),
+                        "{rate} Hz {pattern:?} stem {t}"
+                    );
+                }
+                let whole_sum = 9 * 4 * (frames * MODEL_RATE as usize / rate as usize);
+                let limit = if pattern.len() == 1 {
+                    whole_sum / 2
+                } else {
+                    whole_sum
+                };
+                assert!(peak < limit, "peak {peak} of {whole_sum}");
+                assert!(job.sum_bytes() < whole_sum / 4, "kept {}", job.sum_bytes());
+            }
+        }
+    }
+
     #[test]
     fn nothing_is_ready_before_its_windows_run() {
         let track = track(48_000, 20.0);
-        let mut job = Progressive::new(track);
+        let mut job = Progressive::new(track, Quality::Long);
         assert!(!job.is_ready(0..10));
         assert!(job.is_ready(5..5));
         let k = job.next_window(Some(10.0)).unwrap();
@@ -235,5 +357,19 @@ mod tests {
         let again = job.windows_done();
         fake_run(&mut job, k);
         assert_eq!(job.windows_done(), again, "a window is added once");
+    }
+
+    #[test]
+    fn the_short_quality_runs_on_the_short_windows() {
+        let track = track(44_100, 20.0);
+        let long = Progressive::new(Arc::clone(&track), Quality::Long);
+        let mut short = Progressive::new(track, Quality::Short);
+        assert_eq!(short.quality(), Quality::Short);
+        assert_eq!(short.input(0).len(), 2 * Quality::Short.geometry().segment);
+        assert_eq!(long.input(0).len(), 2 * SEGMENT);
+        assert!(short.windows() > 2 * long.windows() - 2);
+        let out = vec![0.5; STEMS * 2 * Quality::Short.geometry().segment];
+        short.add(0, &out);
+        assert_eq!(short.windows_done(), 1);
     }
 }

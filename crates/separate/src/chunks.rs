@@ -1,125 +1,331 @@
 use std::ops::Range;
 
-pub const SEGMENT: usize = 343_980;
-pub const OVERLAP: usize = SEGMENT / 4;
-const STRIDE: usize = SEGMENT - OVERLAP;
+/// The model's hop between spectrum frames: a window of `segment` samples
+/// has `segment.div_ceil(HOP)` of them.
+const HOP: usize = 1024;
 
+/// The size of the model's window, and everything that follows from it. A
+/// separation runs on one of `LONG` and `SHORT`, chosen by
+/// `quality::Quality`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Geometry {
+    /// Samples of one window (the model's fixed input length).
+    pub segment: usize,
+}
+
+impl Geometry {
+    /// Samples shared by two neighbouring windows.
+    pub const fn overlap(self) -> usize {
+        self.segment / 4
+    }
+
+    /// Samples between the starts of two neighbouring windows.
+    pub const fn stride(self) -> usize {
+        self.segment - self.overlap()
+    }
+
+    /// Spectrum frames of one window (the model's second input).
+    pub const fn frames(self) -> usize {
+        self.segment.div_ceil(HOP)
+    }
+
+    pub fn segments(self, total: usize) -> Vec<Range<usize>> {
+        let (segment, stride) = (self.segment, self.stride());
+        let count = total.div_ceil(stride).max(1);
+        (0..count)
+            .map(|i| {
+                let start = i * stride;
+                start..(start + segment).min(total)
+            })
+            .collect()
+    }
+
+    pub fn weight(self, i: usize) -> f32 {
+        let overlap = self.overlap();
+        let ramp = |k: usize| k as f32 / (overlap - 1) as f32;
+        if i < overlap {
+            ramp(i)
+        } else if i >= self.segment - overlap {
+            ramp(self.segment - 1 - i)
+        } else {
+            1.0
+        }
+    }
+
+    /// The windows (of `count`) that cover `frame`: one, or two where they
+    /// overlap.
+    pub fn covering(self, frame: usize, count: usize) -> Range<usize> {
+        let last = count.saturating_sub(1);
+        let first = (frame + 1)
+            .saturating_sub(self.segment)
+            .div_ceil(self.stride())
+            .min(last);
+        first..(frame / self.stride()).min(last) + 1
+    }
+
+    /// Whether every frame of `frames` is final: all windows over it are done.
+    pub fn is_final(self, done: &[bool], frames: Range<usize>) -> bool {
+        if frames.is_empty() || done.is_empty() {
+            return true;
+        }
+        let first = self.covering(frames.start, done.len()).start;
+        let last = self.covering(frames.end - 1, done.len()).end;
+        done[first..last].iter().all(|&d| d)
+    }
+
+    /// The window to separate next. With a playhead (in frames), the first
+    /// window not done from the playhead on, so the stems at the playhead
+    /// come first and the rest follows in order; the part before it last.
+    /// Without a playhead, in order from the start.
+    pub fn next_window(self, done: &[bool], playhead: Option<usize>) -> Option<usize> {
+        let from = playhead.map_or(0, |p| self.covering(p, done.len()).start);
+        let missing = |range: Range<usize>| range.into_iter().find(|&k| !done[k]);
+        missing(from.min(done.len())..done.len()).or_else(|| missing(0..from.min(done.len())))
+    }
+
+    /// The first frame from `from` on that is not final (`total` when the
+    /// rest is).
+    pub fn first_unready(self, done: &[bool], from: usize, total: usize) -> usize {
+        if from >= total {
+            return total;
+        }
+        let first = self.covering(from, done.len()).start;
+        (first..done.len())
+            .find(|&k| !done[k])
+            .map_or(total, |k| (k * self.stride()).max(from))
+    }
+}
+
+/// The 7.8 s window of the long model, the one computers use.
+pub const LONG: Geometry = Geometry { segment: 343_980 };
+/// The 3.9 s window of the short model, for iOS devices with little memory
+/// (`quality::Quality`): the long one peaks near 1.7 GB, this one near 1.2.
+pub const SHORT: Geometry = Geometry { segment: 171_990 };
+
+/// The long window's size and overlap.
+pub const SEGMENT: usize = LONG.segment;
+pub const OVERLAP: usize = LONG.overlap();
+
+/// The long window's segments of `total` frames.
 pub fn segments(total: usize) -> Vec<Range<usize>> {
-    let count = total.div_ceil(STRIDE).max(1);
-    (0..count)
-        .map(|i| {
-            let start = i * STRIDE;
-            start..(start + SEGMENT).min(total)
-        })
-        .collect()
+    LONG.segments(total)
 }
 
+/// The long window's weight at sample `i`.
 pub fn weight(i: usize) -> f32 {
-    let ramp = |k: usize| k as f32 / (OVERLAP - 1) as f32;
-    if i < OVERLAP {
-        ramp(i)
-    } else if i >= SEGMENT - OVERLAP {
-        ramp(SEGMENT - 1 - i)
-    } else {
-        1.0
-    }
+    LONG.weight(i)
 }
 
-/// The windows (of `count`) that cover `frame`: one, or two where they
-/// overlap.
+#[cfg(test)]
+const STRIDE: usize = LONG.stride();
+
+#[cfg(test)]
 pub fn covering(frame: usize, count: usize) -> Range<usize> {
-    let last = count.saturating_sub(1);
-    let first = (frame + 1)
-        .saturating_sub(SEGMENT)
-        .div_ceil(STRIDE)
-        .min(last);
-    first..(frame / STRIDE).min(last) + 1
+    LONG.covering(frame, count)
 }
 
-/// Whether every frame of `frames` is final: all windows over it are done.
+#[cfg(test)]
 pub fn is_final(done: &[bool], frames: Range<usize>) -> bool {
-    if frames.is_empty() || done.is_empty() {
-        return true;
-    }
-    let first = covering(frames.start, done.len()).start;
-    let last = covering(frames.end - 1, done.len()).end;
-    done[first..last].iter().all(|&d| d)
+    LONG.is_final(done, frames)
 }
 
-/// The window to separate next. With a playhead (in frames), the first
-/// window not done from the playhead on, so the stems at the playhead come
-/// first and the rest follows in order; the part before it last. Without a
-/// playhead, in order from the start.
+#[cfg(test)]
 pub fn next_window(done: &[bool], playhead: Option<usize>) -> Option<usize> {
-    let from = playhead.map_or(0, |p| covering(p, done.len()).start);
-    let missing = |range: Range<usize>| range.into_iter().find(|&k| !done[k]);
-    missing(from.min(done.len())..done.len()).or_else(|| missing(0..from.min(done.len())))
+    LONG.next_window(done, playhead)
 }
 
-/// The first frame from `from` on that is not final (`total` when the rest
-/// is).
+#[cfg(test)]
 pub fn first_unready(done: &[bool], from: usize, total: usize) -> usize {
-    if from >= total {
-        return total;
-    }
-    let first = covering(from, done.len()).start;
-    (first..done.len())
-        .find(|&k| !done[k])
-        .map_or(total, |k| (k * STRIDE).max(from))
+    LONG.first_unready(done, from, total)
 }
+
+/// Frames of one page of the sum.
+const PAGE: usize = 65_536;
 
 #[derive(Debug)]
-pub struct OverlapAdd {
-    channels: usize,
-    tracks: Vec<Vec<f32>>,
+enum Page {
+    /// No window has added to it yet (it holds zeros).
+    Empty,
+    Live(PageData),
+    /// Its frames are final and were handed on: the memory is back.
+    Released,
+}
+
+/// One page: the weighted sums of `tracks` x `channels` and the weights,
+/// for `PAGE` frames (fewer in the last page).
+#[derive(Debug)]
+struct PageData {
+    frames: usize,
+    sums: Vec<f32>,
     weights: Vec<f32>,
+}
+
+/// The cross-faded sum of the windows' outputs. It is held in pages that
+/// are allocated when a window first adds to them and given back by
+/// `release` once the frames on them were handed on, so a long track never
+/// holds its whole sum at once (the values are the same as with one buffer
+/// the length of the track: each sample gets the same additions in the
+/// same order).
+#[derive(Debug)]
+pub struct OverlapAdd {
+    geometry: Geometry,
+    tracks: usize,
+    channels: usize,
+    frames: usize,
+    pages: Vec<Page>,
+    /// Frames handed on, as sorted, separate ranges.
+    handed: Vec<Range<usize>>,
 }
 
 impl OverlapAdd {
     pub fn new(tracks: usize, channels: usize, frames: usize) -> Self {
+        Self::with_geometry(LONG, tracks, channels, frames)
+    }
+
+    pub fn with_geometry(
+        geometry: Geometry,
+        tracks: usize,
+        channels: usize,
+        frames: usize,
+    ) -> Self {
         Self {
+            geometry,
+            tracks,
             channels,
-            tracks: vec![vec![0.0; frames * channels]; tracks],
-            weights: vec![0.0; frames],
+            frames,
+            pages: (0..frames.div_ceil(PAGE)).map(|_| Page::Empty).collect(),
+            handed: Vec::new(),
         }
     }
 
+    fn page_frames(&self, p: usize) -> usize {
+        PAGE.min(self.frames - p * PAGE)
+    }
+
     pub fn add(&mut self, segment: &Range<usize>, output: impl Fn(usize, usize, usize) -> f32) {
+        let (tracks, channels) = (self.tracks, self.channels);
         for i in 0..segment.len() {
-            let w = weight(i);
+            let w = self.geometry.weight(i);
             let frame = segment.start + i;
-            self.weights[frame] += w;
-            for (t, track) in self.tracks.iter_mut().enumerate() {
-                for c in 0..self.channels {
-                    track[frame * self.channels + c] += output(t, c, i) * w;
+            let p = frame / PAGE;
+            if matches!(self.pages[p], Page::Empty) {
+                let frames = self.page_frames(p);
+                self.pages[p] = Page::Live(PageData {
+                    frames,
+                    sums: vec![0.0; tracks * channels * frames],
+                    weights: vec![0.0; frames],
+                });
+            }
+            let Page::Live(page) = &mut self.pages[p] else {
+                // Handed on already: nothing will read these frames.
+                continue;
+            };
+            let f = frame - p * PAGE;
+            page.weights[f] += w;
+            for t in 0..tracks {
+                for c in 0..channels {
+                    page.sums[(t * page.frames + f) * channels + c] += output(t, c, i) * w;
                 }
             }
         }
     }
 
     /// The finished value of one sample, as `finish` gives it, once every
-    /// window over `frame` is added.
+    /// window over `frame` is added (and before its page is released).
     pub fn value(&self, track: usize, frame: usize, channel: usize) -> f32 {
-        let w = self.weights[frame].max(1e-8);
-        self.tracks[track][frame * self.channels + channel] / w
-    }
-
-    pub fn finish(mut self) -> Vec<Vec<f32>> {
-        for track in &mut self.tracks {
-            for (frame, w) in self.weights.iter().enumerate() {
-                let w = w.max(1e-8);
-                for c in 0..self.channels {
-                    track[frame * self.channels + c] /= w;
-                }
+        let p = frame / PAGE;
+        match &self.pages[p] {
+            Page::Live(page) => {
+                let f = frame - p * PAGE;
+                let w = page.weights[f].max(1e-8);
+                page.sums[(track * page.frames + f) * self.channels + channel] / w
+            }
+            Page::Empty => 0.0,
+            Page::Released => {
+                debug_assert!(false, "frame {frame} was read after its page was released");
+                0.0
             }
         }
-        self.tracks
+    }
+
+    /// Says that the frames in `frames` were handed on and are not read
+    /// again: each page lying wholly inside what was handed on gives its
+    /// memory back. The frames just inside a loose end of what was handed
+    /// on stay (`margin`: how far a neighbour's reading reaches into them).
+    pub fn release(&mut self, frames: Range<usize>, margin: usize) {
+        let end = frames.end.min(self.frames);
+        if frames.start >= end {
+            return;
+        }
+        let mut merged = Vec::with_capacity(self.handed.len() + 1);
+        let mut new = frames.start..end;
+        for r in self.handed.drain(..) {
+            if r.end < new.start || r.start > new.end {
+                merged.push(r);
+            } else {
+                new = new.start.min(r.start)..new.end.max(r.end);
+            }
+        }
+        merged.push(new.clone());
+        merged.sort_by_key(|r| r.start);
+        self.handed = merged;
+        let lo = if new.start == 0 {
+            0
+        } else {
+            new.start + margin
+        };
+        let first = lo.div_ceil(PAGE);
+        let last = if new.end == self.frames {
+            self.pages.len()
+        } else {
+            new.end.saturating_sub(margin) / PAGE
+        };
+        for page in self.pages.iter_mut().take(last).skip(first) {
+            *page = Page::Released;
+        }
+    }
+
+    /// Bytes the sum holds now.
+    pub fn bytes(&self) -> usize {
+        self.pages
+            .iter()
+            .map(|p| match p {
+                Page::Live(d) => 4 * (d.sums.len() + d.weights.len()),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    pub fn finish(self) -> Vec<Vec<f32>> {
+        (0..self.tracks)
+            .map(|t| {
+                let mut out = Vec::with_capacity(self.frames * self.channels);
+                for frame in 0..self.frames {
+                    for c in 0..self.channels {
+                        out.push(self.value(t, frame, c));
+                    }
+                }
+                out
+            })
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both windows overlap by a quarter. The short one was measured with
+    /// less (3/4 and 1/2 of it): its stems then differ from today's by no
+    /// more than they do when the same audio starts one second later (SNR
+    /// 14 to 24 dB, below the 25 dB wanted), so it stays.
+    #[test]
+    fn the_overlap_of_both_windows_is_a_quarter_as_ever() {
+        assert_eq!(LONG.overlap(), 85_995, "the desktop's, bit for bit");
+        assert_eq!(LONG.stride(), 257_985);
+        assert_eq!(SHORT.overlap(), 42_997);
+        assert_eq!(SHORT.stride(), 128_993);
+    }
 
     #[test]
     fn segments_overlap_by_a_quarter_and_cover_the_track() {
@@ -221,6 +427,64 @@ mod tests {
                 assert!((out[0][f * 2 + c] - x).abs() < 1e-4, "frame {f}");
                 assert!((out[1][f * 2 + c] - 0.5 * x).abs() < 1e-4);
             }
+        }
+    }
+
+    #[test]
+    fn the_short_window_has_its_own_sizes() {
+        assert_eq!(SHORT.segment, 171_990);
+        assert_eq!(SHORT.frames(), 168);
+        assert_eq!(LONG.frames(), 336);
+        assert_eq!(SHORT.overlap(), 42_997);
+        assert_eq!(SHORT.stride(), 171_990 - 42_997);
+    }
+
+    #[test]
+    fn both_windows_cover_every_sample_and_cross_fade_to_one() {
+        for g in [LONG, SHORT] {
+            for total in [1, g.segment, g.segment + 1, 5 * g.stride() + 17] {
+                let segs = g.segments(total);
+                assert_eq!(segs.len(), total.div_ceil(g.stride()).max(1));
+                assert_eq!(segs[0].start, 0);
+                assert_eq!(segs.last().unwrap().end, total);
+                let mut sum = OverlapAdd::with_geometry(g, 1, 1, total);
+                for seg in &segs {
+                    sum.add(seg, |_, _, _| 1.0);
+                }
+                let out = sum.finish();
+                assert!(
+                    out[0].iter().skip(1).all(|v| (v - 1.0).abs() < 1e-5),
+                    "{g:?} {total}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn both_windows_know_which_windows_cover_a_frame() {
+        for g in [LONG, SHORT] {
+            let segs = g.segments(4 * g.segment);
+            for f in [
+                0,
+                g.stride() - 1,
+                g.stride(),
+                g.segment - 1,
+                g.segment,
+                3 * g.stride() + 7,
+            ] {
+                let want: Vec<usize> = (0..segs.len()).filter(|&k| segs[k].contains(&f)).collect();
+                assert_eq!(
+                    g.covering(f, segs.len()).collect::<Vec<_>>(),
+                    want,
+                    "{g:?} {f}"
+                );
+            }
+            assert!((g.weight(g.overlap() - 1) - 1.0).abs() < 1e-6);
+            assert!(g.weight(0).abs() < f32::EPSILON);
+            let done = [true, false, true, true];
+            assert_eq!(g.next_window(&done, None), Some(1));
+            assert_eq!(g.first_unready(&done, 0, 4 * g.stride()), g.stride());
+            assert!(!g.is_final(&done, 0..g.stride() + 1));
         }
     }
 }

@@ -16,14 +16,20 @@ fades-formats = { path = "../formats" }
 ureq = "3"
 log = "0.4.34"
 realfft = "3.5.0"
+serde = { version = "1.0.229", features = ["derive"] }
 
 # The runtime is a library shipped with the app (packaging/*/onnxruntime.sh)
 # and loaded only when stems are generated, so the app starts on any processor
 # and system even where the runtime can't run.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "load-dynamic", "api-23", "coreml", "directml", "cuda"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2 = "0.6.5"
+block2 = "0.6.2"
 objc2-foundation = "0.3.2"
+# Core ML called directly (src/coreml/ffi.rs, the one file with unsafe).
+# Zlib OR Apache-2.0 OR MIT.
+objc2-core-ml = { version = "0.3.2", default-features = false, features = ["std", "block2", "MLModel", "MLModelConfiguration", "MLMultiArray", "MLFeatureValue", "MLFeatureProvider", "MLDictionaryFeatureProvider"] }
 
 [lints]
 workspace = true
