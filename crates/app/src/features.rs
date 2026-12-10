@@ -15,12 +15,13 @@ pub enum Feature {
     DrumMachine,
     LoopRecorder,
     MixRecorder,
-    Broadcasting,
     Stems,
     ExternalSync,
     ControllerScreens,
     /// The key of what plays, followed live, in the app's bar.
     LiveKey,
+    /// Decks played from a timecode record on a turntable.
+    Timecode,
 }
 
 impl Feature {
@@ -29,32 +30,62 @@ impl Feature {
         Self::DrumMachine,
         Self::LoopRecorder,
         Self::MixRecorder,
-        Self::Broadcasting,
         Self::Stems,
         Self::ExternalSync,
         Self::ControllerScreens,
         Self::LiveKey,
+        Self::Timecode,
     ];
 
-    /// Whether the Features page offers it; the others are always on
-    /// (controller screens), whatever was saved.
-    pub fn switchable(self) -> bool {
-        self != Self::ControllerScreens
+    /// Whether this build has the feature at all: a phone's or tablet's has
+    /// no sample decks, loop recorder or drum machine, whatever was saved.
+    pub fn built_in(self) -> bool {
+        !(cfg!(target_os = "ios")
+            && matches!(
+                self,
+                Self::SampleDecks | Self::DrumMachine | Self::LoopRecorder
+            ))
     }
 
-    /// The feature's name, as the Features page shows it (through `tr`).
+    /// Whether the General page offers its switch; the others are always on
+    /// (controller screens, the mix recorder), whatever was saved.
+    pub fn switchable(self) -> bool {
+        !matches!(self, Self::ControllerScreens | Self::MixRecorder)
+    }
+
+    /// The feature's name, as its switch shows it (through `tr`).
     pub fn label(self) -> &'static str {
         match self {
             Self::SampleDecks => "Sample Decks",
             Self::DrumMachine => "Drum Machine",
             Self::LoopRecorder => "Loop Recorder",
             Self::MixRecorder => "Mix Recorder",
-            Self::Broadcasting => "Streaming and Broadcasting",
             Self::Stems => "Stems",
             Self::ExternalSync => "External Sync (MIDI Clock, Link)",
             Self::ControllerScreens => "Controller Screens",
             Self::LiveKey => "Live Key of the Main Output",
+            Self::Timecode => "DVS",
         }
+    }
+
+    /// More words Preferences' search finds the feature by, and its
+    /// settings (the timecode rows add theirs to these).
+    pub fn keywords(self) -> &'static str {
+        match self {
+            Self::Timecode => {
+                "DVS timecode control for turntables and records digital vinyl turntable timecode record needle scope phono polarity rpm \
+                 absolute relative internal input"
+            }
+            _ => "",
+        }
+    }
+
+    /// Where the feature is set up, for its switch on the General page.
+    pub fn hint(self) -> Option<&'static str> {
+        (self == Self::Timecode).then_some(
+            "A deck turns DVS from its right-click menu (Deck type: DVS). \
+             Its settings are under the deck's DVS button.",
+        )
     }
 
     /// The Preferences pages that belong to this feature alone.
@@ -64,9 +95,8 @@ impl Feature {
             Self::DrumMachine => &[Section::DrumMachine],
             Self::LoopRecorder => &[Section::LoopRecorder],
             Self::MixRecorder => &[Section::MixRecorder],
-            Self::Broadcasting => &[Section::Streaming, Section::Broadcasting],
             Self::ExternalSync => &[Section::ExternalSync],
-            Self::Stems | Self::ControllerScreens | Self::LiveKey => &[],
+            Self::Stems | Self::ControllerScreens | Self::LiveKey | Self::Timecode => &[],
         }
     }
 
@@ -94,6 +124,7 @@ impl Feature {
             | Action::ClockExternal
             | Action::ClockLink
             | Action::LinkDownbeat => Self::ExternalSync,
+            Action::TimecodeOn { .. } | Action::TimecodeMode { .. } => Self::Timecode,
             _ => return None,
         })
     }
@@ -121,7 +152,7 @@ impl<'de> Deserialize<'de> for Features {
 
 impl Features {
     pub fn on(&self, feature: Feature) -> bool {
-        !feature.switchable() || !self.off.contains(&feature)
+        feature.built_in() && (!feature.switchable() || !self.off.contains(&feature))
     }
 
     /// A copy with `feature` switched on or off.
@@ -166,6 +197,14 @@ impl Features {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_mix_recorder_stays_on_whatever_was_saved() {
+        let saved: super::Features = serde_json::from_str(r#"["MixRecorder"]"#).unwrap();
+        assert!(saved.on(super::Feature::MixRecorder));
+        assert!(saved.shows(Section::MixRecorder));
+        assert!(!super::Feature::MixRecorder.switchable());
+    }
+
+    #[test]
     fn controller_screens_stay_on_whatever_was_saved() {
         let off = super::Features::default().with(super::Feature::ControllerScreens, false);
         assert!(off.on(super::Feature::ControllerScreens));
@@ -181,7 +220,7 @@ mod tests {
         let read: Features = serde_json::from_str("[]").unwrap();
         assert_eq!(read, f);
         let later: Features =
-            serde_json::from_str(r#"["Stems", "Holograms", "Timecode"]"#).unwrap();
+            serde_json::from_str(r#"["Stems", "Holograms", "Teleport"]"#).unwrap();
         assert_eq!(
             later,
             f.with(Feature::Stems, false),
@@ -209,10 +248,15 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_list_with_the_removed_streaming_feature_still_loads() {
+        let f: Features = serde_json::from_str(r#"["Broadcasting","Stems"]"#).unwrap();
+        assert_eq!(f, Features::default().with(Feature::Stems, false));
+    }
+
+    #[test]
     fn a_switched_off_feature_hides_its_pages_only() {
-        let f = Features::default().with(Feature::Broadcasting, false);
-        assert!(!f.shows(Section::Streaming));
-        assert!(!f.shows(Section::Broadcasting));
+        let f = Features::default().with(Feature::LoopRecorder, false);
+        assert!(!f.shows(Section::LoopRecorder));
         assert!(f.shows(Section::MixRecorder));
         assert!(f.shows(Section::AudioSetup));
     }
@@ -221,13 +265,13 @@ mod tests {
     fn switched_off_features_hide_their_tree_nodes() {
         let f = Features::default();
         assert_eq!(f.tree_nodes(&[TreeNode::Music]), [TreeNode::Music]);
-        let off = f.with(Feature::MixRecorder, false);
+        let off = f.with(Feature::SampleDecks, false);
         assert_eq!(
-            off.tree_nodes(&[TreeNode::Recordings]),
-            [TreeNode::Recordings],
+            off.tree_nodes(&[TreeNode::SampleSets]),
+            [TreeNode::SampleSets],
             "no duplicate"
         );
-        assert_eq!(off.tree_nodes(&[]), [TreeNode::Recordings]);
+        assert_eq!(off.tree_nodes(&[]), [TreeNode::SampleSets]);
     }
 
     #[test]
@@ -237,6 +281,12 @@ mod tests {
         assert!(f.allows(&Action::RecordStop));
         assert!(f.allows(&Action::PlayPause { deck: 0 }));
         let f = f.with(Feature::MixRecorder, false);
-        assert!(!f.allows(&Action::RecordStop));
+        assert!(f.allows(&Action::RecordStop), "the recorder is always on");
+        let f = f.with(Feature::Timecode, false);
+        assert!(!f.allows(&Action::TimecodeMode { deck: 0 }));
+        assert!(
+            !f.allows(&Action::TimecodeOn { deck: 0 }),
+            "no DVS deck while the feature is off"
+        );
     }
 }

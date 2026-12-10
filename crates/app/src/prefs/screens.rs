@@ -1,3 +1,4 @@
+use crate::toolkit::text;
 use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, RichText, Sense, TextureHandle, Ui, Vec2};
@@ -30,7 +31,7 @@ impl Previews {
         &self
             .logo
             .get_or_insert_with(|| {
-                let frame = screen::render_logo(&crate::theme::get(ctx), s.screen_logo.as_deref());
+                let frame = screen::render_logo(&crate::theme::DARK, s.screen_logo.as_deref());
                 let image = egui::ColorImage::from_rgb(
                     [frame.width, frame.height],
                     &screen::rgb_bytes(&frame),
@@ -43,7 +44,7 @@ impl Previews {
     }
 
     fn ensure(&mut self, ctx: &egui::Context, s: &Settings, size: (usize, usize)) {
-        let theme = crate::theme::get(ctx);
+        let theme = crate::theme::DARK;
         let style = s.wave_style(&theme);
         if self.rendered_for == Some((style, size)) {
             return;
@@ -227,7 +228,7 @@ pub(super) fn screens(
         let choose = ui.button(tr("Choose…"));
         let images = tr("Images");
         if let Some(file) = crate::dialog::ask(choose.id, choose.clicked(), move || {
-            rfd::FileDialog::new()
+            crate::native_dialog::FileDialog::new()
                 .add_filter(images, &screen::LOGO_EXTENSIONS)
                 .pick_file()
         }) {
@@ -239,17 +240,15 @@ pub(super) fn screens(
                 s.screen_logo = None;
             }
         } else {
-            ui.label(RichText::new(tr("Fades logo")).weak());
+            text::note(ui, tr("Fades logo"));
         }
     })
     .response
     .on_hover_text(tr("A PNG or JPEG picture, fitted to the 320 × 240 screens"));
     if wide {
-        ui.label(
-            RichText::new(tr(
-                "The 320 × 240 layouts sit in the middle of these larger screens.",
-            ))
-            .weak(),
+        text::note(
+            ui,
+            tr("The 320 × 240 layouts sit in the middle of these larger screens."),
         );
     }
     ui.add(egui::Image::new(previews.logo(ui.ctx(), s)).fit_to_exact_size(PREVIEW));

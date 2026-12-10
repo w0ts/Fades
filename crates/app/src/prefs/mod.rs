@@ -1,40 +1,67 @@
+use crate::toolkit::text;
+use crate::toolkit::{Space, Type};
 use std::time::Duration;
 
 use eframe::egui::{self, RichText, ScrollArea, Ui};
-use fades_engine::{DECKS, EffectKind, StreamInfo, output_devices};
+use fades_engine::{DECKS, StreamInfo};
 
 use crate::controls::Controls;
 use crate::i18n::tr;
 use crate::kits::KitLibrary;
 use crate::status::DeckType;
 
+pub(crate) mod backup;
+/// The part of the `full` screen inside the safe area `insets` (the status
+/// bar, the notch, the home indicator): where a full-screen modal draws its
+/// bar and pages.
+pub(crate) fn screen_inner(full: egui::Rect, insets: egui::epaint::MarginF32) -> egui::Rect {
+    egui::Rect::from_min_max(
+        full.min + egui::vec2(insets.left, insets.top),
+        full.max - egui::vec2(insets.right, insets.bottom),
+    )
+}
+
+#[cfg(test)]
+mod dvs_tests;
 mod effects;
-mod folders;
+mod fades_sync;
+mod fades_sync_devices;
+mod fades_sync_guest;
+mod fades_sync_reach;
+pub(crate) mod fades_sync_scope;
+#[cfg(test)]
+mod fades_sync_tests;
+#[cfg(test)]
+mod feature_switch_tests;
 mod groups;
 mod kits;
 mod layouts;
+#[cfg(test)]
+mod mixing_tests;
 mod next;
 mod pages;
 mod retag;
 mod screens;
 pub(crate) mod search;
 mod settings;
+mod wifi;
+mod wifi_receive;
 
 use crate::select::select;
-pub use folders::FolderList;
+pub(crate) use fades_sync::{banner_text, switch_sync};
 pub use groups::Page;
 pub use pages::device_combo;
 use pages::{
-    analyze_options, auto_fade, auto_gain, channel_filter, crossfader_curve, eq_model,
-    external_mixing_mode, external_sync, features_page, file_management_page, global_settings,
-    headroom, input_routing, limiter, loading, loop_recorder, mix_recorder, output_routing,
-    sample_decks, transport, waveform_settings,
+    analysis, external_sync, feature_switches, file_management_page, general, global_settings,
+    input_routing, loading, loop_recorder, mix_recorder, mixer_section, output_routing,
+    sample_decks, transport,
 };
 pub(crate) use settings::settings_path;
 pub use settings::{
-    DeviceAudio, DeviceRouting, InputRouting, Monitor, RecordingSource, Settings, keep_backup,
+    DeviceAudio, DeviceRouting, InputRouting, MainOutput, Monitor, Settings, keep_backup,
     stem_model_path, ui_state_path,
 };
+pub(crate) use wifi_receive::{receiving, switch_receive};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -42,54 +69,71 @@ pub enum Section {
     OutputRouting,
     InputRouting,
     ExternalSync,
+    /// This person's own devices: pairing, taking a computer's library,
+    /// and what to keep in step between them.
+    FadesSync,
+    /// Receiving what other people send: the Receive switch and its lists.
+    FadesShare,
+    /// The daily backup of the library and the settings, and restore.
+    Backup,
     Transport,
-    DecksLayout,
     Layouts,
     Loading,
     SampleDecks,
     Mixer,
     Effects,
     DrumMachine,
-    GlobalSettings,
     MixRecorder,
     LoopRecorder,
-    Streaming,
-    Broadcasting,
     BrowserDetails,
     FileManagement,
-    AnalyzeOptions,
+    Analysis,
     Next,
     Tagging,
     ControllerManager,
     Native,
+    /// The feature switches at the top of the General page.
+    Features,
+    /// How the app gets its new versions: an add-on's rows.
+    Updates,
+    /// The add-ons' own settings.
+    Addon,
+    /// The device test, and the limits it sets.
+    Performance,
+    /// The look of the app on this device.
+    General,
 }
 
 impl Section {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 28] = [
         Self::AudioSetup,
         Self::OutputRouting,
         Self::InputRouting,
         Self::ExternalSync,
+        Self::FadesSync,
+        Self::FadesShare,
+        Self::Backup,
         Self::Transport,
-        Self::DecksLayout,
         Self::Layouts,
         Self::Loading,
         Self::SampleDecks,
         Self::Mixer,
         Self::Effects,
         Self::DrumMachine,
-        Self::GlobalSettings,
         Self::MixRecorder,
         Self::LoopRecorder,
-        Self::Streaming,
-        Self::Broadcasting,
         Self::BrowserDetails,
         Self::FileManagement,
-        Self::AnalyzeOptions,
+        Self::Analysis,
         Self::Next,
         Self::Tagging,
         Self::ControllerManager,
         Self::Native,
+        Self::Features,
+        Self::Updates,
+        Self::Addon,
+        Self::Performance,
+        Self::General,
     ];
 
     /// The page's title; the native controller's page is named after the model.
@@ -106,34 +150,30 @@ impl Section {
             Self::OutputRouting => "Output Routing",
             Self::InputRouting => "Input Routing",
             Self::ExternalSync => "External Sync",
+            Self::FadesSync => "Sync & Share",
+            Self::FadesShare => "Fades Share",
+            Self::Backup => "Backup",
             Self::Transport => "Transport",
-            Self::DecksLayout => "Decks Layout",
             Self::Layouts => "Layouts",
             Self::Loading => "Loading",
             Self::SampleDecks => "Sample Decks",
             Self::Mixer => "Mixer",
             Self::Effects => "Effects",
             Self::DrumMachine => "Drum Machine",
-            Self::GlobalSettings => "Global Settings",
             Self::MixRecorder => "Mix Recorder",
             Self::LoopRecorder => "Loop Recorder",
-            Self::Streaming => "Streaming",
-            Self::Broadcasting => "Broadcasting",
             Self::BrowserDetails => "Browser Details",
             Self::FileManagement => "File Management",
-            Self::AnalyzeOptions => "Analyze Options",
+            Self::Analysis => "Analysis",
             Self::Next => "Next",
             Self::Tagging => "Tagging",
             Self::ControllerManager => "Controller Manager",
             Self::Native => "Controller",
-        })
-    }
-
-    fn pending(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Streaming => "Streaming services are not available yet.",
-            Self::Broadcasting => "Broadcasting is not available yet.",
-            _ => return None,
+            Self::Features => "Features",
+            Self::Updates => "Updates",
+            Self::Addon => "Add-on",
+            Self::Performance => "Performance",
+            Self::General => "General",
         })
     }
 }
@@ -169,7 +209,6 @@ impl Changes {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Global {
-    ReportProblem,
     ShowLogFile,
     ResetSettings,
 }
@@ -183,7 +222,6 @@ pub struct Prefs {
     pub open: bool,
     page: Page,
     devices: Vec<String>,
-    fx_marks: (Option<EffectKind>, Option<usize>),
     search: search::Search,
     search_box: egui::Id,
     native: Option<&'static str>,
@@ -193,10 +231,19 @@ pub struct Prefs {
     pub deck_setup: crate::layouts::DeckSetup,
     pub preview: Option<fades_engine::Track>,
     pub output_latency: Duration,
+    /// The meter strip's sampler (`meters`): runs while the Performance page draws.
+    pub(crate) meters: crate::meters::Meters,
     buffer_drag: Option<u32>,
     model: next::Model,
-    /// The music folders' list (File Management).
-    pub folders: FolderList,
+    /// Wi-Fi sync's manager, shared with the app (`None` in the page tests).
+    pub(crate) wifi: Option<crate::wifi_sync::Handle>,
+    /// Fades Sync's host, shared with the app (`None` in the page tests).
+    pub(crate) sync: Option<crate::sync_host::Handle>,
+    /// The Backup section's state (`prefs/backup.rs`).
+    pub(crate) backup: backup::State,
+    /// The Performance page's device test: what it shows (set by the app each
+    /// frame) and what the person asked for.
+    pub(crate) device_test: crate::device_test::ui::View,
 }
 
 impl Prefs {
@@ -205,7 +252,6 @@ impl Prefs {
             open: false,
             page: Page::Audio,
             devices: Vec::new(),
-            fx_marks: (None, None),
             search: search::Search::default(),
             search_box: egui::Id::NULL,
             native: None,
@@ -215,18 +261,36 @@ impl Prefs {
             deck_setup: crate::layouts::DeckSetup::default(),
             preview: None,
             output_latency: Duration::ZERO,
+            meters: crate::meters::Meters::new(),
             buffer_drag: None,
             model: next::Model::default(),
-            folders: FolderList::default(),
+            wifi: None,
+            sync: None,
+            backup: backup::State::default(),
+            device_test: crate::device_test::ui::View::default(),
         }
+    }
+
+    /// The output devices the app's scan listed last (listing them here
+    /// would wait on the system).
+    pub(crate) fn set_devices(&mut self, devices: &[String]) {
+        self.devices = devices.to_vec();
     }
 
     pub fn toggle(&mut self) {
         self.open = !self.open;
         if self.open {
-            self.devices = output_devices();
             self.search.index = None;
         }
+    }
+
+    /// Opens Preferences on `page` (the contrast audit walks every page).
+    #[cfg(test)]
+    pub(crate) fn show_page(&mut self, page: Page) {
+        if !self.open {
+            self.toggle();
+        }
+        self.page = page;
     }
 
     pub fn open_layouts(&mut self) {
@@ -235,6 +299,11 @@ impl Prefs {
         }
         self.page = Page::Layouts;
         self.layouts.scroll_to = true;
+    }
+
+    /// Whether the open page is the one `section` is on.
+    pub(crate) fn shows(&self, section: Section) -> bool {
+        self.open && self.page == Page::of(section)
     }
 
     /// Opens Preferences (or brings them to the front) on `section`'s page,
@@ -265,7 +334,7 @@ impl Prefs {
             self.search.index = None;
         }
         if !Page::shown(native, &settings.features).contains(&self.page) {
-            self.page = Page::Features;
+            self.page = Page::General;
         }
         // Preferences open in a window of their own, beside the decks.
         let builder = egui::ViewportBuilder::default()
@@ -274,58 +343,136 @@ impl Prefs {
             .with_min_inner_size([640.0, 400.0]);
         let id = viewport();
         ctx.show_viewport_immediate(id, builder, |root, _| {
+            // Esc closes the window when nothing in it takes the Esc first.
+            let escaped =
+                crate::escape::begin(root.ctx(), false, true) == Some(crate::escape::Layer::Window);
             egui::CentralPanel::default().show(root, |ui| {
-                if !self.search.query.trim().is_empty() && self.search.index.is_none() {
-                    self.search.index = Some(self.index(ui, ctx, settings, audio, controls, kits));
-                }
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(170.0);
-                        self.search_box = ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.search.query)
-                                    .id_salt("prefs-search")
-                                    .hint_text("🔍 Search settings")
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .id;
-                        ui.add_space(4.0);
-                        ScrollArea::vertical().id_salt("pages").show(ui, |ui| {
-                            if self.search.query.trim().is_empty() {
-                                self.page_list(ui, &settings.features);
-                            } else {
-                                self.results(ui, &settings.features);
+                changes = self.contents(ui, ctx, settings, audio, controls, kits);
+            });
+            if escaped || root.ctx().input(|i| i.viewport().close_requested()) {
+                open = false;
+            }
+            crate::escape::end(root.ctx());
+        });
+        // The contents may have closed it too (the screen's back button).
+        self.open = self.open && open;
+        changes
+    }
+
+    /// The pages and their list: what both the window and the screen show.
+    fn contents(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        settings: &mut Settings,
+        audio: Option<&StreamInfo>,
+        controls: &mut Controls,
+        kits: &mut KitLibrary,
+    ) -> Changes {
+        let mut changes = Changes::default();
+        if !self.search.query.trim().is_empty() && self.search.index.is_none() {
+            self.search.index = Some(self.index(ui, ctx, settings, audio, controls, kits));
+        }
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(if cfg!(target_os = "ios") {
+                    210.0
+                } else {
+                    170.0
+                });
+                self.search_box = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.search.query)
+                            .id_salt("prefs-search")
+                            .hint_text("🔍 Search settings")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .id;
+                ui.add_space(Space::S);
+                ScrollArea::vertical().id_salt("pages").show(ui, |ui| {
+                    if self.search.query.trim().is_empty() {
+                        self.page_list(ui, &settings.features);
+                    } else {
+                        self.results(ui, &settings.features);
+                    }
+                });
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.heading(self.page.title());
+                ui.add_space(Space::M);
+                self.search.begin(ui);
+                ScrollArea::vertical()
+                    .id_salt("page")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        changes =
+                            self.group_ui(self.page, ui, ctx, settings, audio, controls, kits);
+                    });
+            });
+        });
+        changes
+    }
+
+    /// Preferences as a screen of their own over the whole window (the
+    /// compact hub, where there are no windows), like a full-screen modal:
+    /// the screen's colour covers everything, the deck strips and meters
+    /// in the safe area too; the bar and the pages stay inside the safe
+    /// area. Done at the top right (a finger tall) and the swipe in from
+    /// the left edge (`App::back_requested`) leave it.
+    pub fn screen(
+        &mut self,
+        ctx: &egui::Context,
+        settings: &mut Settings,
+        audio: Option<&StreamInfo>,
+        controls: &mut Controls,
+        kits: &mut KitLibrary,
+    ) -> Changes {
+        let mut changes = Changes::default();
+        let full = ctx.viewport_rect();
+        let inner = screen_inner(full, ctx.input(egui::InputState::safe_area_insets).0);
+        let fill = crate::theme::get(ctx).surface;
+        let touch = crate::phone::TOUCH_TARGET / ctx.zoom_factor();
+        egui::Area::new(egui::Id::unique("prefs screen"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(full.min)
+            .show(ctx, |ui| {
+                ui.set_min_size(full.size());
+                ui.set_max_size(full.size());
+                ui.painter().rect_filled(full, 0.0, fill);
+                // Taps on the covered strips go nowhere.
+                ui.interact(
+                    full,
+                    ui.scope_id().with("cover"),
+                    egui::Sense::click_and_drag(),
+                );
+                let margin = Space::S;
+                let body = inner.shrink(margin);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                    ui.set_min_size(body.size());
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(touch);
+                        ui.heading(tr("Preferences"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let label = tr("Done");
+                            let done = crate::toolkit::Button::new(label)
+                                .role(crate::toolkit::Role::Primary)
+                                .size(egui::vec2(touch * 2.0, touch));
+                            if ui.add(done).clicked() {
+                                self.open = false;
                             }
                         });
                     });
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        ui.heading(self.page.title());
-                        ui.add_space(6.0);
-                        self.search.begin(ui);
-                        ScrollArea::vertical()
-                            .id_salt("page")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                changes = self
-                                    .group_ui(self.page, ui, ctx, settings, audio, controls, kits);
-                            });
-                    });
+                    ui.add_space(Space::S);
+                    changes = self.contents(ui, ctx, settings, audio, controls, kits);
                 });
             });
-            if root.ctx().input(|i| i.viewport().close_requested()) {
-                open = false;
-            }
-        });
-        if open != self.open {
-            self.open = open;
-        }
         changes
     }
 
     fn page_list(&mut self, ui: &mut Ui, features: &crate::features::Features) {
         for page in Page::shown(self.native, features) {
-            if page_row(ui, self.page == page, tr(page.title())).clicked() {
+            if page_row(ui, self.page == page, &page.title()).clicked() {
                 self.page = page;
             }
         }
@@ -334,7 +481,7 @@ impl Prefs {
     fn results(&mut self, ui: &mut Ui, features: &crate::features::Features) {
         let results = self.search.results(self.native, features);
         if results.is_empty() {
-            ui.label(RichText::new(tr("No setting found.")).weak());
+            text::note(ui, tr("No setting found."));
         }
         for (section, title) in results {
             let page = Page::of(section);
@@ -364,34 +511,29 @@ impl Prefs {
         controls: &mut Controls,
         kits: &mut KitLibrary,
     ) -> Changes {
-        if page == Page::Features {
-            let before = s.clone();
-            features_page(ui, s);
-            let samples_off = before.features.on(crate::features::Feature::SampleDecks)
-                && !s.features.on(crate::features::Feature::SampleDecks);
-            let deck_types = std::array::from_fn(|d| {
-                let status = &s.status.decks[d];
-                (samples_off && DeckType::of(status.deck_kind, status.live) == DeckType::Sample)
-                    .then_some(DeckType::Track)
-            });
-            return Changes {
-                settings: *s != before,
-                deck_types,
-                ..Changes::default()
-            };
-        }
         let sections = page.visible(self.native, &s.features);
-        let titled = sections.len() > 1;
         let mut changes = Changes::default();
         for (n, &section) in sections.iter().enumerate() {
-            if titled {
-                if n > 0 {
-                    ui.add_space(14.0);
-                    ui.separator();
-                }
-                search::section_title(ui, section.title_for(self.native));
-                ui.add_space(6.0);
+            // An external mixer does the mixing itself: no Mixer section.
+            if section == Section::Mixer && s.external_mixer.on {
+                continue;
             }
+            if n > 0 {
+                ui.add_space(Space::XL);
+                ui.separator();
+            }
+            // The Internal / External switch: after the device setup, above
+            // the routing it changes.
+            if section == Section::OutputRouting {
+                let before = s.external_mixer.on;
+                search::mixing_mode(ui, &mut s.external_mixer.on);
+                ui.add_space(Space::L);
+                changes.settings |= s.external_mixer.on != before;
+            }
+            // Every page starts with the same first-level title, underlined,
+            // and so does each section after it.
+            search::section_title(ui, section.title_for(self.native));
+            ui.add_space(Space::M);
             ui.push_id(section.title(), |ui| {
                 let c = self.page_ui(section, ui, ctx, s, audio, controls, kits);
                 changes = changes.merge(c);
@@ -408,7 +550,7 @@ impl Prefs {
         audio: Option<&StreamInfo>,
         controls: &mut Controls,
         kits: &mut KitLibrary,
-    ) -> Vec<(Section, String)> {
+    ) -> Vec<search::Indexed> {
         let mut hidden = ui.new_child(egui::UiBuilder::new().id_salt("prefs-index").invisible());
         let mut index = Vec::new();
         let sections = Page::ALL
@@ -416,17 +558,26 @@ impl Prefs {
             .flat_map(|p| p.searchable(self.native, &settings.features))
             .collect::<Vec<_>>();
         for page in sections {
-            if page.pending().is_some() || page == Section::ControllerManager {
+            if page == Section::ControllerManager {
                 continue;
             }
             let mut copy = settings.clone();
-            let titles = search::Search::collect(&mut hidden, |ui| {
+            let titles = search::Search::collect_words(&mut hidden, |ui| {
                 ui.push_id(page.title_for(self.native), |ui| {
                     self.page_ui(page, ui, ctx, &mut copy, audio, controls, kits);
                 });
             });
-            index.extend(titles.into_iter().map(|t| (page, t)));
+            index.extend(titles.into_iter().map(|(t, also)| (page, t, also)));
         }
+        let mut on = settings.external_mixer.on;
+        let titles = search::Search::collect_words(&mut hidden, |ui| {
+            search::mixing_mode(ui, &mut on);
+        });
+        index.extend(
+            titles
+                .into_iter()
+                .map(|(t, also)| (Section::AudioSetup, t, also)),
+        );
         index
     }
 
@@ -441,13 +592,9 @@ impl Prefs {
         controls: &mut Controls,
         kits: &mut KitLibrary,
     ) -> Changes {
-        if let Some(reason) = page.pending() {
-            ui.label(RichText::new(tr(reason)).weak());
-            return Changes::default();
-        }
         let before = s.clone();
         let mut restart = false;
-        let deck_types = [None; DECKS];
+        let mut deck_types = [None; DECKS];
         let mut load_layout = None;
         let mut global = None;
         match page {
@@ -457,55 +604,59 @@ impl Prefs {
             Section::Transport => {
                 transport(ui, s, controls.native_connected(fades_control::s4mk3::NAME));
             }
-            Section::DecksLayout => {
-                // The decks' count, sizes, types and parts and the global
-                // sections are set from their right-click menus.
-                waveform_settings(ui, s);
-            }
             Section::Layouts => load_layout = self.layouts.ui(ui, s, &self.deck_setup),
             Section::Loading => loading(ui, s),
-            Section::SampleDecks => sample_decks(ui, s),
-            Section::Mixer => {
-                crossfader_curve(ui, s);
-                ui.add_space(8.0);
-                auto_fade(ui, s);
-                ui.add_space(8.0);
-                channel_filter(ui, s);
-                ui.add_space(8.0);
-                eq_model(ui, s);
-                ui.add_space(8.0);
-                auto_gain(ui, s);
-                ui.add_space(8.0);
-                headroom(ui, s);
-                ui.add_space(8.0);
-                limiter(ui, s);
-                ui.add_space(8.0);
-                search::title(ui, "Limiter: in the master section.");
-                ui.add_space(8.0);
-                external_mixing_mode(ui, s);
-                ui.add_space(8.0);
-                ui.label(tr(
-                    "Headphone volume and cue mix: mappable to keyboard, MIDI or controllers.",
-                ));
+            Section::Features => {
+                feature_switches(ui, s);
+                // Sample decks switched off: their decks turn back to tracks.
+                let samples_off = before.features.on(crate::features::Feature::SampleDecks)
+                    && !s.features.on(crate::features::Feature::SampleDecks);
+                deck_types = std::array::from_fn(|d| {
+                    let status = &s.status.decks[d];
+                    (samples_off && DeckType::of(status.deck_kind, status.live) == DeckType::Sample)
+                        .then_some(DeckType::Track)
+                });
             }
-            Section::Effects => self.effects(ui, s),
+            Section::SampleDecks => sample_decks(ui, s),
+            Section::Mixer => mixer_section(ui, s),
+            Section::Effects => effects::effects(ui, s),
             Section::MixRecorder => mix_recorder(ui, s),
             Section::LoopRecorder => loop_recorder(ui, s),
             Section::ExternalSync => external_sync(ui, s),
+            Section::FadesSync => fades_sync::section(ui, s, self.sync.as_ref()),
+            Section::FadesShare => wifi::share_section(ui, s, self.wifi.as_ref()),
+            Section::Backup => backup::section(ui, &mut self.backup),
             Section::DrumMachine => self.drum_machine(ui, kits),
-            Section::GlobalSettings => {
-                global = global_settings(ui);
-            }
             Section::BrowserDetails => Self::browser_details(ui, s),
-            Section::FileManagement => file_management_page(ui, s, &mut self.folders),
-            Section::AnalyzeOptions => analyze_options(ui, s),
+            Section::FileManagement => file_management_page(ui, s, self.device_test.status.using),
+            Section::Analysis => analysis(ui, s),
             Section::Next => next::next(ui, s, &mut self.model),
             Section::ControllerManager => {
+                let learning = controls.learning();
                 controllers(ui, ctx, s, controls, &mut self.screen_previews);
+                // Learn mode works on the main window: Preferences step aside.
+                if !learning && controls.learning() {
+                    self.open = false;
+                }
             }
             // Drawn inside the Controller Manager; here only to be searched.
             Section::Native => native_page(ui, s, controls, self.native, &mut self.screen_previews),
-            other => retag::page(ui, s, other),
+            Section::Updates => crate::addon::update_rows(ui),
+            Section::Addon => crate::addon::settings_rows(ui),
+            Section::Performance => {
+                // The meters sit with the test: they run while this page draws.
+                self.meters.touch();
+                crate::meters::strip(ui, &self.meters.snapshot());
+                crate::device_test::ui::section(ui, s, &mut self.device_test);
+                ui.add_space(Space::L);
+                diagnose_row(ui, s);
+            }
+            Section::General => {
+                general(ui, s);
+                ui.add_space(Space::L);
+                global = global_settings(ui);
+            }
+            other @ Section::Tagging => retag::page(ui, s, other),
         }
         Changes {
             settings: *s != before,
@@ -520,7 +671,7 @@ impl Prefs {
         let mut restart = false;
         egui::Grid::new("audio")
             .num_columns(2)
-            .spacing([12.0, 8.0])
+            .spacing(Space::FORM)
             .show(ui, |ui| {
                 search::title(ui, "Audio Device");
                 restart |= device_combo(ui, s, &self.devices);
@@ -560,18 +711,7 @@ impl Prefs {
                     tr("Overall"),
                 ));
                 ui.end_row();
-
-                search::title(ui, "Outputs");
-                ui.label(format!("{} channels on {}", info.channels, info.device));
-                ui.end_row();
             });
-        ui.label(
-            RichText::new(crate::i18n::tr(
-                "A new device, buffer or outputs keep the decks playing; a new sample rate \
-                 unloads them.",
-            ))
-            .weak(),
-        );
         restart
     }
 
@@ -614,6 +754,22 @@ fn buffer_steps((min, max): (u32, u32)) -> Option<(u32, u32)> {
     (lo <= hi).then_some((lo, hi))
 }
 
+/// The Diagnose switch (`spikes`): one line, its hint beside it.
+fn diagnose_row(ui: &mut Ui, s: &mut Settings) {
+    ui.horizontal(|ui| {
+        search::check_with(
+            ui,
+            &mut s.diagnose,
+            "Diagnose",
+            "spike dropout audio load recorder log",
+        );
+        text::hint(
+            ui,
+            tr("Writes what ran around each audio spike to Logs/spikes"),
+        );
+    });
+}
+
 fn latency_readout(buffer: u32, measured: Duration, rate: u32) -> [f64; 3] {
     let rate = f64::from(rate.max(1));
     let ms = |frames: f64| (frames * 1000.0 / rate * 10.0).round() / 10.0;
@@ -644,7 +800,7 @@ fn s4_options(ui: &mut Ui, s4: &mut fades_control::s4_options::S4Options, name: 
     if !is_s4(name) {
         return;
     }
-    ui.add_space(6.0);
+    ui.add_space(Space::M);
     search::heading(ui, "S4");
     if has_pickers(name) {
         search::check(
@@ -695,7 +851,7 @@ fn native_page(
     let Some(has) = fades_control::kontrol::features(name) else {
         return;
     };
-    ui.add_space(6.0);
+    ui.add_space(Space::M);
     if has.jogs {
         ui.horizontal(|ui| {
             search::title(ui, "Jog mode at start-up:");
@@ -729,42 +885,42 @@ fn native_page(
         .on_hover_text(tr(
             "How fast the platter turns in TT mode while the deck plays",
         ));
-        ui.label(
-            RichText::new(tr(
+        text::note(
+            ui,
+            tr(
                 "In TT mode the motor turns the platter and the track follows it: touch to \
                  scratch, SHIFT + PLAY lets it run down. The tempo fader moves platter and track \
                  ±8 %; SYNC does not apply.",
-            ))
-            .weak(),
+            ),
         );
     }
     if has.jogs {
-        ui.label(RichText::new(tr("Jog sensitivity: Transport page.")).weak());
+        text::note(ui, tr("Jog sensitivity: Transport page."));
     }
     s4_options(ui, &mut s.s4, name);
     if has.touch_strip {
-        ui.label(
-            RichText::new(tr(
+        text::note(
+            ui,
+            tr(
                 "Touch strip: each half moves the deck on its side, and SHIFT seeks a stopped \
                  deck. Hold a finger on it and press a loop or FX button to use it for that.",
-            ))
-            .weak(),
+            ),
         );
     }
     if has.sound_card {
-        ui.label(RichText::new(tr("Built-in sound card: choose it in Audio Setup.")).weak());
+        text::note(ui, tr("Built-in sound card: choose it in Audio Setup."));
     }
     if has.calibration || has.stored_calibration {
-        ui.add_space(6.0);
+        ui.add_space(Space::M);
         search::heading(ui, "Calibration");
         if has.calibration {
             controls.calibration_section(ui, Some(name));
         } else {
-            ui.label(RichText::new(tr("Uses the calibration saved in the controller.")).weak());
+            text::note(ui, tr("Uses the calibration saved in the controller."));
         }
     }
     if has.screens {
-        ui.add_space(6.0);
+        ui.add_space(Space::M);
         let size = fades_control::kontrol::layout(name)
             .and_then(|l| l.screens)
             .map_or((crate::screen::WIDTH, crate::screen::HEIGHT), |p| {
@@ -777,7 +933,8 @@ fn native_page(
 /// A page in the list on the left: the open one is lit in the mode blue.
 fn page_row(ui: &mut Ui, open: bool, text: &str) -> egui::Response {
     let p = crate::toolkit::palette();
-    let size = egui::vec2(ui.available_width(), 26.0);
+    let row = if cfg!(target_os = "ios") { 40.0 } else { 26.0 };
+    let size = egui::vec2(ui.available_width(), row);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let fill = if open {
         Some(p.lit)
@@ -799,7 +956,7 @@ fn page_row(ui: &mut Ui, open: bool, text: &str) -> egui::Response {
         rect.left_center() + egui::vec2(10.0, 0.0),
         egui::Align2::LEFT_CENTER,
         text,
-        crate::toolkit::sans(13.0),
+        crate::toolkit::sans(Type::BODY),
         ink,
     );
     response
@@ -880,6 +1037,110 @@ mod tests {
         assert!(prefs.search.query.is_empty(), "the page shows, not results");
     }
 
+    /// Draws the window once per entry of `events`.
+    fn frames(prefs: &mut Prefs, settings: &mut Settings, frames: Vec<Vec<egui::Event>>) {
+        let ctx = egui::Context::default();
+        let mut controls = Controls::detached();
+        let mut kits = KitLibrary::none();
+        for events in frames {
+            let input = egui::RawInput {
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                prefs.window(ui.ctx(), settings, None, &mut controls, &mut kits);
+            });
+            output.textures_delta.clear();
+        }
+    }
+
+    /// What searching `query` finds, each with the page it opens.
+    fn found(query: &str) -> Vec<(String, Page)> {
+        let mut prefs = Prefs::new();
+        prefs.open = true;
+        query.clone_into(&mut prefs.search.query);
+        let mut settings = Settings::default();
+        frames(&mut prefs, &mut settings, vec![Vec::new()]);
+        prefs
+            .search
+            .results(None, &settings.features)
+            .into_iter()
+            .map(|(section, title)| (title, Page::of(section)))
+            .collect()
+    }
+
+    #[test]
+    fn the_next_settings_are_found_on_their_own_page() {
+        crate::addon::unregister_all();
+        let found = found("transition style");
+        assert!(
+            found.contains(&("Transition style:".to_owned(), Page::Next)),
+            "{found:?}"
+        );
+        let ctx = egui::Context::default();
+        let mut prefs = Prefs::new();
+        prefs.open_section(&ctx, Section::Next);
+        assert_eq!(prefs.page, Page::Next);
+    }
+
+    /// The FX units' count is set from the FX row's and the mixer's
+    /// right-click panels; the pre-selection list and the mixer FX slots are
+    /// not on the Effects page.
+    #[test]
+    fn the_effects_page_has_no_pre_selection_and_no_mixer_fx_slots() {
+        crate::addon::unregister_all();
+        assert_eq!(found("2 fx units"), []);
+        for kept in ["FX unit routing", "Restore parameters when switching FX"] {
+            assert!(
+                found(kept).contains(&(kept.to_owned(), Page::Effects)),
+                "{kept}"
+            );
+        }
+        assert_eq!(found("FX pre-selection"), []);
+        assert_eq!(found("Mixer FX slot 1"), []);
+    }
+
+    struct Plugged;
+
+    impl crate::addon::Addon for Plugged {
+        fn name(&self) -> String {
+            "Plugged".into()
+        }
+
+        fn settings_ui(&mut self, ui: &mut Ui) {
+            search::check(ui, &mut false, "Plugged switch");
+        }
+
+        fn updates_ui(&mut self, ui: &mut Ui) {
+            search::title(ui, "Plugged update token");
+        }
+    }
+
+    #[test]
+    fn an_addons_settings_are_found_on_its_page_and_its_updates_on_its_page() {
+        crate::addon::register(vec![Box::new(Plugged)]);
+        let switch = found("plugged switch");
+        let token = found("plugged update token");
+        let tagging = found("filling the library");
+        crate::addon::unregister_all();
+        assert_eq!(switch, [("Plugged switch".to_owned(), Page::Addon)]);
+        assert_eq!(token, [("Plugged update token".to_owned(), Page::Addon)]);
+        assert!(
+            tagging.iter().all(|(_, page)| *page == Page::Library),
+            "the add-on's rows left Tagging: {tagging:?}"
+        );
+    }
+
+    #[test]
+    fn without_an_addon_its_page_falls_back_to_general() {
+        crate::addon::unregister_all();
+        let mut prefs = Prefs::new();
+        prefs.open = true;
+        prefs.page = Page::Addon;
+        frames(&mut prefs, &mut Settings::default(), vec![Vec::new()]);
+        assert_eq!(prefs.page, Page::General);
+    }
+
     #[test]
     fn the_search_box_keeps_focus_when_the_first_letter_indexes_the_pages() {
         let ctx = egui::Context::default();
@@ -911,5 +1172,43 @@ mod tests {
         }
         assert_eq!(prefs.search.query, "mix", "every letter reached the box");
         assert!(prefs.search.index.is_some(), "the pages were indexed");
+    }
+
+    #[test]
+    fn esc_leaves_the_search_box_first_then_closes_the_window() {
+        let ctx = egui::Context::default();
+        let mut prefs = Prefs::new();
+        prefs.open = true;
+        let mut settings = Settings::default();
+        let mut controls = Controls::detached();
+        let mut kits = KitLibrary::none();
+        let mut frame = |prefs: &mut Prefs, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                prefs.window(ui.ctx(), &mut settings, None, &mut controls, &mut kits);
+            });
+            output.textures_delta.clear();
+        };
+        let escape = || egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut prefs, Vec::new());
+        ctx.memory_mut(|m| m.request_focus(prefs.search_box));
+        frame(&mut prefs, vec![egui::Event::Text("mix".into())]);
+        frame(&mut prefs, Vec::new());
+        assert!(ctx.memory(|m| m.has_focus(prefs.search_box)));
+        frame(&mut prefs, vec![escape()]);
+        assert!(prefs.open, "the first Esc only leaves the search box");
+        assert!(!ctx.memory(|m| m.has_focus(prefs.search_box)));
+        assert_eq!(prefs.search.query, "mix", "what was typed stays");
+        frame(&mut prefs, vec![escape()]);
+        assert!(!prefs.open, "the second Esc closes Preferences");
     }
 }

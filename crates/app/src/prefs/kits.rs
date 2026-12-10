@@ -1,3 +1,5 @@
+use crate::toolkit::Space;
+use crate::toolkit::text;
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, RichText, Ui};
@@ -28,7 +30,7 @@ impl Prefs {
         if let Some(e) = &self.kit.error {
             ui.label(RichText::new(e).color(theme::get(ui.ctx()).danger));
         }
-        ui.add_space(6.0);
+        ui.add_space(Space::M);
         let selected = self
             .kit
             .selected
@@ -37,11 +39,9 @@ impl Prefs {
             .or_else(|| kits.kits().first().map(|k| k.id.clone()));
         self.kit.selected.clone_from(&selected);
         let Some(id) = selected else {
-            ui.label(
-                RichText::new(tr(
-                    "No kits yet: make one with New or restore the factory kits.",
-                ))
-                .weak(),
+            text::note(
+                ui,
+                tr("No kits yet: make one with New or restore the factory kits."),
             );
             return;
         };
@@ -50,9 +50,9 @@ impl Prefs {
         };
         let before = kit.clone();
         kit_details(ui, &mut kit);
-        ui.add_space(8.0);
+        ui.add_space(Space::L);
         self.kit_sounds(ui, &id, &mut kit, kits);
-        ui.add_space(8.0);
+        ui.add_space(Space::L);
         self.kit_grid(ui, &mut kit);
         if kit != before
             && let Err(e) = kits.save(&id, &kit)
@@ -87,7 +87,7 @@ impl Prefs {
                         }
                     }
                 });
-                if ui.button(tr("New")).clicked() {
+                if crate::toolkit::add_button(ui, "New kit").clicked() {
                     self.kit.selected = Some(kits.create("New kit")?);
                 }
                 let selected = self.kit.selected.clone();
@@ -103,7 +103,7 @@ impl Prefs {
                     let kit = id.clone();
                     if let Some((kit, to)) =
                         crate::dialog::ask(export.id, export.clicked(), move || {
-                            let to = rfd::FileDialog::new()
+                            let to = crate::native_dialog::FileDialog::new()
                                 .add_filter("Kit", &[EXTENSION])
                                 .set_file_name(format!("{kit}.{EXTENSION}"))
                                 .save_file()?;
@@ -117,7 +117,7 @@ impl Prefs {
                 .inner?;
                 let import = ui.button(tr("Import…"));
                 if let Some(from) = crate::dialog::ask(import.id, import.clicked(), || {
-                    rfd::FileDialog::new()
+                    crate::native_dialog::FileDialog::new()
                         .add_filter("Kit", &[EXTENSION, EARLIER_EXTENSION, OLD_EXTENSION])
                         .pick_file()
                 }) {
@@ -145,7 +145,7 @@ impl Prefs {
 fn kit_details(ui: &mut Ui, kit: &mut Kit) {
     egui::Grid::new("kit-details")
         .num_columns(2)
-        .spacing([12.0, 6.0])
+        .spacing(Space::FORM)
         .show(ui, |ui| {
             search::title(ui, "Name");
             ui.text_edit_singleline(&mut kit.name);
@@ -184,12 +184,12 @@ impl Prefs {
         let mut remove = None;
         egui::Grid::new("kit-sounds")
             .num_columns(5)
-            .spacing([10.0, 4.0])
+            .spacing(Space::DENSE)
             .striped(true)
             .show(ui, |ui| {
                 for (i, sound) in kit.sounds.iter_mut().enumerate() {
                     ui.add_sized([130.0, 20.0], egui::TextEdit::singleline(&mut sound.name));
-                    ui.label(RichText::new(&sound.file).weak());
+                    text::note(ui, &sound.file);
                     ui.add(
                         egui::DragValue::new(&mut sound.level_db)
                             .range(-24.0..=12.0)
@@ -217,10 +217,10 @@ impl Prefs {
                     ui.end_row();
                 }
             });
-        let add = ui.button(tr("Add sounds…"));
+        let add = crate::toolkit::add_button(ui, "Add sounds…");
         let kit_id = id.to_owned();
         if let Some((kit_id, files)) = crate::dialog::ask(add.id, add.clicked(), move || {
-            let files = rfd::FileDialog::new()
+            let files = crate::native_dialog::FileDialog::new()
                 .add_filter("Audio", crate::AUDIO_EXTENSIONS)
                 .pick_files()?;
             Some((kit_id, files))
@@ -262,7 +262,7 @@ impl Prefs {
         let accent = theme::get(ui.ctx()).accent;
         egui::Grid::new("kit-grid")
             .num_columns(4)
-            .spacing([10.0, 4.0])
+            .spacing(Space::DENSE)
             .show(ui, |ui| {
                 for sound in &mut kit.sounds {
                     ui.label(&sound.name);
@@ -295,7 +295,7 @@ impl Prefs {
                 }
             });
         if kit.sounds.is_empty() {
-            ui.label(RichText::new(tr("Add sounds to write their patterns.")).weak());
+            text::note(ui, tr("Add sounds to write their patterns."));
         }
     }
 }

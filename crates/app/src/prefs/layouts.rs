@@ -1,3 +1,5 @@
+use crate::toolkit::text;
+use crate::toolkit::{Space, Width};
 use eframe::egui::{self, RichText, Ui};
 
 use super::Settings;
@@ -30,25 +32,25 @@ impl LayoutEditor {
             layouts::remove(&mut s.layouts, &name);
             self.renaming = None;
         }
-        let about = ui.label(
-            RichText::new(tr(
+        let about = text::note(
+            ui,
+            tr(
                 "A layout keeps the whole set-up but the tracks and the mixer: the decks with their \
                  type, size and sample set, the FX units with their mode and effects, the \
                  crossfader and the browser's parts. Save it as it is now, then switch layouts \
                  from the selector in the top bar.",
-            ))
-            .weak(),
+            ),
         );
         if std::mem::take(&mut self.scroll_to) {
             about.scroll_to_me(Some(egui::Align::TOP));
         }
-        ui.add_space(8.0);
+        ui.add_space(Space::L);
         ui.horizontal(|ui| {
             search::title(ui, "Save the screen as:");
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.new_name)
                     .hint_text(tr("Layout name"))
-                    .desired_width(180.0),
+                    .desired_width(Width::FIELD),
             );
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.button(tr("Save")).clicked() || enter {
@@ -65,19 +67,19 @@ impl LayoutEditor {
         if let Some(e) = self.new_error {
             ui.label(RichText::new(tr(e.message())).color(ui.visuals().error_fg_color));
         }
-        ui.add_space(4.0);
+        ui.add_space(Space::S);
         search::check(
             ui,
             &mut s.auto_save_layouts,
-            "Save changes to the current layout when switching",
+            "Save changes to the current layout",
         )
         .on_hover_text(tr(
-            "Before another layout loads, the one on screen takes the changes made since it was \
-             loaded, as its Update button does. A screen never loaded from a layout is not saved.",
+            "The layout on screen takes every change as soon as it is made, as its Update button \
+             does. A screen never loaded from a layout is not saved.",
         ));
-        ui.add_space(6.0);
+        ui.add_space(Space::M);
         if s.layouts.is_empty() {
-            ui.label(RichText::new(tr("No layout saved yet.")).weak());
+            text::note(ui, tr("No layout saved yet."));
             return None;
         }
         let load = self.table(ui, s, setup);
@@ -94,7 +96,7 @@ impl LayoutEditor {
         egui::Grid::new("saved-layouts")
             .striped(true)
             .num_columns(3)
-            .spacing([16.0, 6.0])
+            .spacing(Space::FORM)
             .show(ui, |ui| {
                 ui.label(RichText::new(tr("Name")).strong());
                 ui.label(RichText::new(tr("Decks")).strong());
@@ -102,7 +104,7 @@ impl LayoutEditor {
                 ui.end_row();
                 for (i, layout) in s.layouts.iter().enumerate() {
                     self.name_cell(ui, i, &layout.name, active == Some(i));
-                    ui.label(layouts::deck_summary(layout, tr));
+                    ui.label(layouts::deck_summary(layout));
                     ui.horizontal(|ui| {
                         if let Some(a) = row_buttons(ui, i, last) {
                             action = Some((i, a));
@@ -138,7 +140,7 @@ impl LayoutEditor {
         if let Some((row, text)) = &mut self.renaming
             && *row == i
         {
-            let field = ui.add(egui::TextEdit::singleline(text).desired_width(160.0));
+            let field = ui.add(egui::TextEdit::singleline(text).desired_width(Width::FIELD));
             if !field.has_focus() && !field.lost_focus() {
                 field.request_focus();
             }

@@ -1,8 +1,10 @@
-//! Preferences ▸ Library ▸ Next: how the matches are filtered and ranked,
+//! Preferences ▸ Next: how the matches are filtered and ranked,
 //! what a load from them does (AUTO's transition length and style), and the
 //! similarity model.
 
-use eframe::egui::{self, RichText, Ui};
+use crate::toolkit::text;
+use crate::toolkit::{Space, Width};
+use eframe::egui::{self, Ui};
 
 use super::search;
 use super::settings::Settings;
@@ -20,20 +22,25 @@ pub(super) struct Model {
     error: Option<String>,
 }
 
-fn note(ui: &mut Ui, text: &str) {
-    let faint = theme::get(ui.ctx()).text_faint;
-    ui.horizontal(|ui| {
-        ui.add_space(24.0);
-        ui.add(egui::Label::new(RichText::new(tr(text)).small().color(faint)).wrap());
-    });
-}
+/// How far a note is set in from the controls it explains.
+const INDENT: f32 = Space::PAGE;
 
 pub(super) fn next(ui: &mut Ui, s: &mut Settings, model: &mut Model) {
     matching(ui, s);
-    ui.add_space(12.0);
+    ui.add_space(Space::XL);
     automix(ui, s);
-    ui.add_space(12.0);
+    ui.add_space(Space::XL);
     model.ui(ui);
+}
+
+/// The one slider of this page; `semitones` adds the unit and its value.
+fn range_slider(ui: &mut Ui, value: &mut u8, range: std::ops::RangeInclusive<u8>, semitones: bool) {
+    let slider = egui::Slider::new(value, range);
+    ui.add(if semitones {
+        slider.suffix(tr(" semitones"))
+    } else {
+        slider.show_value(false)
+    });
 }
 
 fn matching(ui: &mut Ui, s: &mut Settings) {
@@ -41,7 +48,7 @@ fn matching(ui: &mut Ui, s: &mut Settings) {
     ui.horizontal(|ui| {
         search::check(ui, &mut m.bpm_restrict, "Restrict BPM");
         ui.add_enabled_ui(m.bpm_restrict, |ui| {
-            ui.add(egui::Slider::new(&mut m.bpm_window, 1..=MAX_BPM_WINDOW).show_value(false));
+            range_slider(ui, &mut m.bpm_window, 1..=MAX_BPM_WINDOW, false);
             let shown = if m.bpm_restrict {
                 format!("±{}%", m.bpm_window)
             } else {
@@ -50,43 +57,34 @@ fn matching(ui: &mut Ui, s: &mut Settings) {
             ui.label(shown);
         });
     });
-    note(
-        ui,
-        "Only suggest tracks within this tempo window of the current track (doubled and halved tempos count). Off = match any tempo.",
-    );
     search::check(ui, &mut m.harmonic_only, "Harmonic keys only");
-    note(
+    text::hint_indented(
         ui,
-        "Hide tracks outside the current track's mixing set (same key, ±1 on the wheel, relative major/minor). Off = every key is suggested, with closer keys ranked higher.",
+        INDENT,
+        tr(
+            "Hide tracks outside the current track's mixing set (same key, ±1 on the wheel, relative major/minor). Off = every key is suggested, with closer keys ranked higher.",
+        ),
     );
     ui.horizontal(|ui| {
         search::title(ui, "Transpose up to:");
-        ui.add(
-            egui::DragValue::new(&mut m.shift_range)
-                .range(1..=fades_library::matching::scores::MAX_SHIFT_RANGE)
-                .suffix(tr(" semitones")),
+        range_slider(
+            ui,
+            &mut m.shift_range,
+            0..=fades_library::matching::scores::MAX_SHIFT_RANGE,
+            true,
         );
     });
-    note(
-        ui,
-        "How far the Key card's \"Key-T\" mode may shift a deck's key to make a track fit. A semitone is seven places round the wheel; each one costs a little, so a track that already fits still wins. Loading a match sets the deck's key shift.",
-    );
 }
 
 fn automix(ui: &mut Ui, s: &mut Settings) {
     transition_length(ui, &mut s.automation);
-    note(
-        ui,
-        "Automatic: from the new track's intro and the playing track's outro (4 to 32 bars). Tracks without drops or breaks fade over the bars set here, twice: in, then out.",
-    );
     transition_style(ui, &mut s.automation);
-    note(
+    text::hint_indented(
         ui,
-        "Automatic picks per transition: Long blend for long intros, Drop swap for short ones, Filter out when the playing track ends on a break, Fade when a track has no drops or breaks.",
-    );
-    note(
-        ui,
-        "Select the AutoMix mode with the AUTO button over the Next list. It acts only on tracks loaded from there.",
+        INDENT,
+        tr(
+            "Select the AutoMix mode with the AUTO button over the Next list. It acts only on tracks loaded from there.",
+        ),
     );
 }
 
@@ -145,7 +143,7 @@ impl Model {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::ProgressBar::new(download.fraction())
-                        .desired_width(160.0)
+                        .desired_width(Width::FIELD)
                         .text(tr("Downloading the similarity model")),
                 );
                 if ui.small_button(tr("Cancel")).clicked() {
