@@ -1,0 +1,29 @@
+[package]
+name = "fades-wifisync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+fades-library = { path = "../library" }
+flate2 = "1.1"
+hmac = "0.12"
+log = "0.4.34"
+mdns-sd = "0.22"
+qrcode = { version = "0.15", default-features = false }
+rand = "0.8"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"
+thiserror.workspace = true
+
+[dev-dependencies]
+fades-formats = { path = "../formats" }
+
+[lints]
+workspace = true
