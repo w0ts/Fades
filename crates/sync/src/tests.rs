@@ -31,6 +31,16 @@ fn phase_gap(a: &Deck, b: &Deck) -> f64 {
     wrap_phase(a.beat_position().unwrap() - b.beat_position().unwrap()).abs()
 }
 
+/// A `Sync` with every deck on its own tempo: SYNC starts on, these tests
+/// are about decks that are not following.
+fn unsynced() -> Sync {
+    let mut sync = Sync::default();
+    for deck in 0..MAX_DECKS {
+        sync.handle(Command::SetSync(deck, false));
+    }
+    sync
+}
+
 #[test]
 fn follower_matches_tempo_and_phase_on_start() {
     let mut decks = [deck(120.0, 0.0), deck(125.0, 0.13)];
@@ -97,7 +107,7 @@ fn corrects_drift_smoothly() {
 #[test]
 fn auto_master_moves_when_master_stops() {
     let mut decks = [deck(120.0, 0.0), deck(124.0, 0.0)];
-    let mut sync = Sync::default();
+    let mut sync = unsynced();
     decks[0].handle(DeckCommand::Play);
     run(&mut sync, &mut decks, 5);
     decks[1].handle(DeckCommand::Play);
@@ -126,6 +136,35 @@ fn a_lone_auto_master_that_stops_keeps_leading() {
     decks[1].handle(DeckCommand::Play);
     run(&mut sync, &mut decks, 5);
     assert_eq!(sync.state().master, Some(1));
+}
+
+#[test]
+fn a_deck_made_master_keeps_its_sync_and_follows_when_another_leads() {
+    let mut decks = [deck(120.0, 0.0), deck(126.0, 0.21)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetSync(0, true));
+    sync.handle(Command::SetSync(1, true));
+    sync.handle(Command::SetMaster(Some(1)));
+    assert!(sync.state().synced[1], "MASTER leaves SYNC as it was");
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 30);
+    decks[0].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 30);
+    assert_eq!(sync.state().master, Some(1));
+    // Deck B stops: deck A leads, and B, started again, follows it.
+    decks[1].handle(DeckCommand::Pause);
+    run(&mut sync, &mut decks, 5);
+    assert_eq!(sync.state().master, Some(0));
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 2);
+    assert!(sync.state().synced[1] && sync.state().phase_locked[1]);
+    let bpm = |d: &Deck| d.state().effective_bpm().unwrap();
+    assert!((bpm(&decks[1]) - bpm(&decks[0])).abs() < 1.3);
+    assert!(
+        phase_gap(&decks[0], &decks[1]) < 0.01,
+        "gap {}",
+        phase_gap(&decks[0], &decks[1])
+    );
 }
 
 #[test]
@@ -191,7 +230,7 @@ fn pausing_the_explicit_master_hands_over_to_the_clock() {
 #[test]
 fn phase_to_the_master_is_published() {
     let mut decks = [deck(120.0, 0.0), deck(120.0, 0.0)];
-    let mut sync = Sync::default();
+    let mut sync = unsynced();
     sync.handle(Command::SetMaster(Some(0)));
     decks[1].handle(DeckCommand::Seek { seconds: 10.125 });
     decks[0].handle(DeckCommand::Seek { seconds: 10.0 });
@@ -475,7 +514,7 @@ fn only_decks_on_air_lead_when_asked() {
 #[test]
 fn a_deck_out_of_range_does_not_lead() {
     let mut decks = [deck(320.0, 0.0)];
-    let mut sync = Sync::default();
+    let mut sync = unsynced();
     decks[0].handle(DeckCommand::Play);
     run(&mut sync, &mut decks, 2);
     assert_eq!(sync.state().master, None);
@@ -484,7 +523,7 @@ fn a_deck_out_of_range_does_not_lead() {
 #[test]
 fn tempo_sync_and_phase_sync_act_once_without_turning_sync_on() {
     let mut decks = [deck(120.0, 0.0), deck(125.0, 0.0)];
-    let mut sync = Sync::default();
+    let mut sync = unsynced();
     decks[0].handle(DeckCommand::Play);
     run(&mut sync, &mut decks, 1);
     decks[1].handle(DeckCommand::Seek { seconds: 10.12 });
@@ -784,4 +823,16 @@ fn a_seek_on_a_synced_deck_keeps_beat_and_bar_with_the_master() {
     );
     let moved = decks[1].beat_position().unwrap() - beat - 33.1;
     assert!(moved.abs() < 2.5, "near the click: moved {moved}");
+}
+
+#[test]
+fn every_deck_starts_synced_and_a_deck_playing_alone_keeps_its_own_tempo() {
+    let mut decks = [deck(124.0, 0.0), deck(128.0, 0.0)];
+    let mut sync = Sync::default();
+    assert!(sync.state().synced.iter().all(|&s| s), "{:?}", sync.state());
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 30);
+    let bpm = decks[1].state().effective_bpm().unwrap();
+    assert!((bpm - 128.0).abs() < 1e-6, "no master to follow: {bpm}");
+    assert_eq!(decks[1].state().tempo, 1.0, "its speed is untouched");
 }

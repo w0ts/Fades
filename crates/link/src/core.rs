@@ -128,6 +128,16 @@ impl Core {
         ids.len()
     }
 
+    /// Every other node heard on any interface, whatever its session, and
+    /// the session this node is in: what a log line needs to tell "nobody
+    /// heard" from "heard, but not joined".
+    pub fn heard(&self) -> (Vec<NodeId>, NodeId) {
+        let mut ids: Vec<NodeId> = self.peers.iter().map(|p| p.id).collect();
+        ids.sort();
+        ids.dedup();
+        (ids, self.session)
+    }
+
     pub fn client(&self) -> (Timeline, StartStop) {
         (self.client, self.client_start_stop)
     }
@@ -464,5 +474,70 @@ mod tests {
         };
         a.on_discovery(gw(), src(), &msg, 20);
         assert!(a.client().1.playing, "older state ignored");
+    }
+
+    #[test]
+    fn an_alive_from_a_unicast_source_alone_is_answered_there_and_measured() {
+        // No multicast anywhere: the peer's Alive arrives on the unicast
+        // socket from its own unicast port and carries its measure endpoint.
+        let mut a = Core::new(120.0, 0);
+        let peer = NodeId(*b"unicasts");
+        let from: SocketAddr = "192.168.1.9:20809".parse().unwrap();
+        let fx = a.on_discovery(gw(), from, &alive(peer, peer, Timeline::default()), 10);
+        assert_eq!(
+            fx.first(),
+            Some(&Effect::Respond {
+                gateway: gw(),
+                to: from
+            })
+        );
+        assert!(fx.iter().any(|e| matches!(
+            e,
+            Effect::Measure { endpoint, gateway, .. }
+                if *endpoint == "10.0.0.2:4000".parse::<SocketAddr>().unwrap() && *gateway == gw()
+        )));
+        let mut response = alive(peer, peer, Timeline::default());
+        response.kind = Kind::Response;
+        let fx = a.on_discovery(gw(), from, &response, 20);
+        assert!(
+            !fx.iter().any(|e| matches!(e, Effect::Respond { .. })),
+            "a Response is not answered again"
+        );
+    }
+
+    #[test]
+    fn three_nodes_in_three_sessions_merge_into_the_latest_one() {
+        let mut a = Core::new(120.0, 0);
+        let (b, c) = (NodeId(*b"bbbbbbbb"), NodeId(*b"cccccccc"));
+        let tl = |bpm| Timeline {
+            tempo: Tempo(bpm),
+            beat_origin: Beats(1_000_000),
+            time_origin: 0,
+        };
+        let from = |n: u8| -> SocketAddr { format!("192.168.1.{n}:20809").parse().unwrap() };
+        let fx_b = a.on_discovery(gw(), from(2), &alive(b, b, tl(100.0)), 10);
+        let fx_c = a.on_discovery(gw(), from(3), &alive(c, c, tl(140.0)), 11);
+        for (fx, sid) in [(fx_b, b), (fx_c, c)] {
+            assert!(
+                fx.iter()
+                    .any(|e| matches!(e, Effect::Measure { session, .. } if *session == sid))
+            );
+        }
+        let base = a.xform().intercept;
+        let ahead = |secs: i64| GhostXForm {
+            slope: 1.0,
+            intercept: base + secs * 1_000_000,
+        };
+        let join_b = a.on_measured(b, Some(ahead(5)), 100);
+        assert_eq!(join_b, [Effect::Broadcast]);
+        assert_eq!(a.session(), b);
+        let join_c = a.on_measured(c, Some(ahead(9)), 200);
+        assert_eq!(join_c, [Effect::Broadcast]);
+        assert_eq!(a.session(), c);
+        assert_eq!(a.client().0.tempo, Tempo(140.0));
+        assert_eq!(a.num_peers(), 1, "only c is in the session");
+        let behind = a.on_measured(b, Some(ahead(0)), 300);
+        assert_eq!(behind, [], "an older session is not joined back");
+        assert_eq!(a.session(), c);
     }
 }

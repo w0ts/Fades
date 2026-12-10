@@ -21,6 +21,7 @@ pub struct Measurement {
     samples: Vec<f64>,
     retries: u32,
     pub deadline: i64,
+    rtt: Option<i64>,
 }
 
 impl Measurement {
@@ -31,6 +32,7 @@ impl Measurement {
             samples: Vec::new(),
             retries: 0,
             deadline: now + RETRY,
+            rtt: None,
         };
         (m, wire::ping(now, None))
     }
@@ -38,6 +40,10 @@ impl Measurement {
     pub fn on_pong(&mut self, p: &Pong, now: i64) -> Step {
         if p.session != self.session {
             return Step::Done(None);
+        }
+        if p.host != 0 {
+            let rtt = now - p.host;
+            self.rtt = Some(self.rtt.map_or(rtt, |r| r.min(rtt)));
         }
         if p.ghost != 0 && p.host != 0 {
             self.samples
@@ -55,6 +61,11 @@ impl Measurement {
         }
         self.deadline = now + RETRY;
         Step::Ping(wire::ping(now, Some(p.ghost)))
+    }
+
+    /// The shortest round trip seen, in microseconds.
+    pub fn min_rtt(&self) -> Option<i64> {
+        self.rtt
     }
 
     pub fn on_timeout(&mut self, now: i64) -> Step {

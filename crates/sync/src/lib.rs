@@ -42,6 +42,10 @@ pub enum Command {
     /// master deck is retuned to it.
     SetSessionBpm(f64),
     Bend(usize, f64),
+    /// The deck's next line-up keeps its beat in phase by the nearest beat
+    /// only, not beat one on the master's beat one (a needle drop: the
+    /// deck stays as close as it can to where the needle put it).
+    AlignBeat(usize),
     ReleasePhase(usize),
     SetExternal(bool),
     SetLink(bool),
@@ -90,6 +94,8 @@ pub struct Sync {
     /// The multiple each synced deck plays to the clock, chosen when it
     /// engages (`held_multiple`).
     multiple: [Option<f64>; MAX_DECKS],
+    /// The deck's next line-up is by the nearest beat (`AlignBeat`).
+    beat_only: [bool; MAX_DECKS],
 }
 
 /// The user's choices on who leads and how a start follows.
@@ -146,6 +152,9 @@ impl Default for Sync {
         Self {
             state: SyncState {
                 auto: true,
+                // Every deck starts with SYNC on; with no master it follows
+                // nothing and keeps its own tempo.
+                synced: [true; MAX_DECKS],
                 clock_bpm: DEFAULT_CLOCK_BPM,
                 ..SyncState::default()
             },
@@ -168,6 +177,7 @@ impl Default for Sync {
             follower: midi_clock_in::Follower::default(),
             retempo_master: false,
             multiple: [None; MAX_DECKS],
+            beat_only: [false; MAX_DECKS],
         }
     }
 }
@@ -189,16 +199,14 @@ impl Sync {
                     self.state.phase_locked[deck] = false;
                 }
             }
+            Command::AlignBeat(deck) if deck < MAX_DECKS => self.beat_only[deck] = true,
             Command::ReleasePhase(deck) if deck < MAX_DECKS => {
                 self.state.phase_locked[deck] = false;
             }
             Command::SetAutoMaster(on) => self.state.auto = on,
-            Command::SetMaster(master) => {
-                self.state.master = master.filter(|&i| i < MAX_DECKS);
-                if let Some(i) = self.state.master {
-                    self.state.synced[i] = false;
-                }
-            }
+            // The master deck leads whatever its SYNC; SYNC stays as it
+            // was, so the deck follows again once another one leads.
+            Command::SetMaster(master) => self.state.master = master.filter(|&i| i < MAX_DECKS),
             Command::SetOnAirOnly(on) => self.rules.on_air_only = on,
             Command::SetOwnTempoStart(on) => self.rules.own_tempo_start = on,
             Command::SetSampleDecksLead(on) => self.rules.sample_decks_lead = on,
@@ -568,8 +576,10 @@ impl Sync {
             // On engaging, beat one of the follower's bar goes onto beat
             // one of the master's bar. Not when the follower counts two
             // beats to each of the master's: its bar is then half of one.
+            // A needle drop (`AlignBeat`) takes the nearest beat only.
+            let beat_only = std::mem::take(&mut self.beat_only[i]);
             let bars = bar
-                .filter(|_| engaging && multiple <= 1.0)
+                .filter(|_| engaging && multiple <= 1.0 && !beat_only)
                 .map_or(0.0, |m| bar_shift(beat + error, m * multiple));
             let shift = error + bars;
             deck.set_tempo(tempo);

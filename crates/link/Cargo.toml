@@ -7,7 +7,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-if-addrs = "0.13.4"
+log = "0.4.34"
+# `link-local`: without it the IPv6 fe80 addresses are never listed.
+if-addrs = { version = "0.13.4", features = ["link-local"] }
 socket2 = { version = "0.5.10", features = ["all"] }
 
 [lints]
