@@ -12,6 +12,7 @@ use std::hash::Hash;
 use eframe::egui::{self, Align, Align2, Id, Layout, RichText, Stroke, Ui, Vec2, vec2};
 
 use super::button::{self, Button, Role};
+use crate::escape;
 use crate::i18n::tr;
 use crate::modal::{self, Key};
 use crate::theme::{self, WindowExt};
@@ -23,11 +24,15 @@ pub const MEDIUM: f32 = 480.0;
 /// The caption column of a form's rows.
 pub const LABEL_COLUMN: f32 = 96.0;
 /// The narrowest a footer button gets.
-pub const BUTTON_MIN: f32 = 72.0;
-const BUTTON_HEIGHT: f32 = 22.0;
+pub const BUTTON_MIN: f32 = if cfg!(target_os = "ios") { 110.0 } else { 72.0 };
+/// A touch button is a finger tall.
+const BUTTON_HEIGHT: f32 = if cfg!(target_os = "ios") { 44.0 } else { 22.0 };
 const BUTTON_TEXT: f32 = 11.5;
 /// The room between the footer's seam and its buttons.
-const FOOTER_PAD: f32 = 10.0;
+const FOOTER_PAD: f32 = if cfg!(target_os = "ios") { 14.0 } else { 10.0 };
+
+/// What a popup leaves free round it on a touch screen.
+const SCREEN_MARGIN: f32 = 20.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Size {
@@ -106,6 +111,8 @@ pub struct Popup {
     enter: bool,
     escape: bool,
     error: String,
+    /// The layer it draws on; `None`: egui's own for windows.
+    order: Option<egui::Order>,
 }
 
 impl Popup {
@@ -119,7 +126,16 @@ impl Popup {
             enter: true,
             escape: true,
             error: String::new(),
+            order: None,
         }
+    }
+
+    /// Draws it on `order`: a popup opened from a full-screen page, itself
+    /// a foreground layer (Preferences on iPhone, iPad and the compact
+    /// hub), goes above it, or it opens behind the page out of reach.
+    pub fn order(mut self, order: egui::Order) -> Self {
+        self.order = Some(order);
+        self
     }
 
     pub fn size(mut self, size: Size) -> Self {
@@ -227,20 +243,37 @@ impl Popup {
         let window = egui::Window::new(self.title.clone())
             .id(self.id)
             .collapsible(false);
+        let window = match self.order {
+            Some(order) => window.order(order),
+            None => window,
+        };
+        // Touch: a popup never leaves the screen and is not dragged by a
+        // finger that only meant to tap; a list or table fills the screen.
+        let touch = cfg!(target_os = "ios");
+        let screen = ctx.content_rect();
         let window = match self.size {
             Size::Small | Size::Medium => window
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .resizable(false),
+            Size::Large { .. } if touch => {
+                let room = screen.shrink(SCREEN_MARGIN);
+                window
+                    .resizable(false)
+                    .fixed_size(room.size() - vec2(40.0, 40.0))
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            }
             Size::Large { default, min } => window
                 .resizable(true)
                 .default_size(default)
                 .min_size(min)
                 .pivot(Align2::CENTER_CENTER)
-                .default_pos(ctx.content_rect().center()),
-        };
+                .default_pos(screen.center()),
+        }
+        .movable(!touch);
         let shown = window.show_closable(ctx, &mut open, |ui| {
             if let Some(width) = self.size.width() {
-                ui.set_width(content_width(ui, width));
+                let fits = width.min(screen.width() - 2.0 * SCREEN_MARGIN);
+                ui.set_width(content_width(ui, fits));
             }
             // What the error line and the footer took last time, measured:
             // an estimate a pixel short would grow the window every frame.
@@ -276,7 +309,15 @@ impl Popup {
             inner
         });
         let inner = shown.and_then(|s| s.inner);
-        let key = modal::key(ctx).filter(|k| self.escape || *k != Key::Cancel);
+        // Esc closes only the topmost layer (`escape`): this popup when it
+        // is the one, not a menu over it or a popup behind another.
+        escape::popup_shown(ctx, self.id);
+        let key = match escape::closes_popup(ctx, self.id) {
+            Some(true) => Some(Key::Cancel),
+            Some(false) => modal::key(ctx).filter(|k| *k == Key::Confirm),
+            None => modal::key(ctx),
+        };
+        let key = key.filter(|k| self.escape || *k != Key::Cancel);
         let answer = resolve(clicked, key, !open, self.primary_ready());
         Shown { answer, inner }
     }
@@ -352,27 +393,60 @@ fn footer(ui: &mut Ui, slots: &[Slot]) -> Option<Answer> {
     ui.painter().hline(x, y, Stroke::new(1.0, t.border));
     ui.add_space(FOOTER_PAD);
     let (left, right) = order(slots);
+    let widths: Vec<f32> = left
+        .iter()
+        .chain(&right)
+        .map(|&i| button_width(ui, &slots[i]))
+        .collect();
     let mut clicked = None;
-    ui.horizontal(|ui| {
-        for &i in &left {
-            if footer_button(ui, &slots[i]) {
-                clicked = Some(slots[i].answer());
+    if fits_in_a_row(&widths, ui.spacing().item_spacing.x, ui.available_width()) {
+        ui.horizontal(|ui| {
+            for &i in &left {
+                if footer_button(ui, &slots[i], None) {
+                    clicked = Some(slots[i].answer());
+                }
             }
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            for &i in right.iter().rev() {
-                if footer_button(ui, &slots[i]) {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for &i in right.iter().rev() {
+                    if footer_button(ui, &slots[i], None) {
+                        clicked = Some(slots[i].answer());
+                    }
+                }
+            });
+        });
+    } else {
+        // Too many or too long labels for one row: one button a line.
+        let full = ui.available_width();
+        ui.vertical(|ui| {
+            for &i in left.iter().chain(&right) {
+                if footer_button(ui, &slots[i], Some(full)) {
                     clicked = Some(slots[i].answer());
                 }
             }
         });
-    });
+    }
     clicked
 }
 
-/// One footer button: the toolkit's, at least [`BUTTON_MIN`] wide.
-fn footer_button(ui: &mut Ui, slot: &Slot) -> bool {
-    let width = button::width(ui, &slot.label, BUTTON_TEXT).max(BUTTON_MIN);
+/// Whether buttons of these `widths` fit side by side in `available`.
+fn fits_in_a_row(widths: &[f32], spacing: f32, available: f32) -> bool {
+    let total: f32 = widths
+        .iter()
+        .enumerate()
+        .map(|(i, w)| if i == 0 { *w } else { w + spacing })
+        .sum();
+    total <= available
+}
+
+/// The width a footer button wants: its label, at least [`BUTTON_MIN`].
+fn button_width(ui: &Ui, slot: &Slot) -> f32 {
+    button::width(ui, &slot.label, BUTTON_TEXT).max(BUTTON_MIN)
+}
+
+/// One footer button: the toolkit's, at least [`BUTTON_MIN`] wide, or
+/// `fixed` wide when stacked.
+fn footer_button(ui: &mut Ui, slot: &Slot, fixed: Option<f32>) -> bool {
+    let width = fixed.unwrap_or_else(|| button_width(ui, slot));
     let button = Button::new(&slot.label)
         .role(slot.role)
         .size(vec2(width, BUTTON_HEIGHT));
@@ -415,7 +489,7 @@ pub fn field<R>(ui: &mut Ui, caption: &str, add: impl FnOnce(&mut Ui) -> R) -> R
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.set_width(LABEL_COLUMN);
-                crate::widgets::caption(ui, tr(caption));
+                crate::toolkit::text::caption(ui, tr(caption));
             },
         );
         add(ui)
@@ -429,6 +503,16 @@ mod tests {
 
     fn labels(popup: &Popup, idx: &[usize]) -> Vec<String> {
         idx.iter().map(|&i| popup.slots[i].label.clone()).collect()
+    }
+
+    #[test]
+    fn buttons_stack_when_a_row_is_too_narrow() {
+        // Four buttons of a Keep / Remove / Remove with audio question in a
+        // 360 wide popup.
+        let widths = [110.0, 110.0, 190.0, 110.0];
+        assert!(!fits_in_a_row(&widths, 8.0, 330.0));
+        assert!(fits_in_a_row(&[110.0, 110.0], 8.0, 330.0));
+        assert!(fits_in_a_row(&[], 8.0, 0.0));
     }
 
     #[test]

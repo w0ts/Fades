@@ -14,8 +14,22 @@ pub struct Theme {
     pub base: Color32,
     pub surface: Color32,
     pub well: Color32,
+    /// What text on a `well` (a waveform, a scope, a display) is drawn in:
+    /// the wells stay dark in every theme.
+    pub well_ink: Color32,
+    pub well_dim: Color32,
+    /// The fill of text fields.
+    pub field: Color32,
+    /// The fill under a selected row.
+    pub selection: Color32,
     pub control: Color32,
     pub control_hover: Color32,
+    /// A control while it is pressed.
+    pub control_press: Color32,
+    /// Knob and fader caps, their lit top and their darker edge.
+    pub cap: Color32,
+    pub cap_top: Color32,
+    pub cap_edge: Color32,
     pub border: Color32,
     pub border_strong: Color32,
     pub text: Color32,
@@ -28,6 +42,9 @@ pub struct Theme {
     pub decks: [Color32; 4],
     pub decks_ink: [Color32; 4],
     pub play: Color32,
+    /// The PLAY button while it plays: a neon green (`play` is the blue of a
+    /// mode that is on).
+    pub playing: Color32,
     pub cue: Color32,
     pub sync: Color32,
     pub master: Color32,
@@ -36,6 +53,9 @@ pub struct Theme {
     pub wave: [Color32; 3],
     pub playhead: Color32,
     pub beat: Color32,
+    /// The automatic transition on the waveforms: its span, bass swap and
+    /// where the next track comes in.
+    pub mix: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -55,54 +75,85 @@ const fn mix(from: u32, to: u32, percent: i32) -> Color32 {
     )
 }
 
+/// The colour language has two colours (blue, orange), red for warnings and
+/// greys for everything else. See `docs/design.md`.
+pub const BLUE: Color32 = rgb(0x2F7BFF);
+pub const ORANGE: Color32 = rgb(0xFF7A1A);
+/// Loops: the loop size, the loop switch, and the loop on the waveforms.
+pub const LOOP: Color32 = rgb(0xA3D94F);
+/// The PLAY button while it plays: a neon green, a cousin of the loop green.
+pub const PLAY: Color32 = rgb(0x4AF26B);
+
 const DARK_BG: u32 = 0x1E1E20;
 const DARK_INK: u32 = 0xF2F1EE;
 /// Deck fills A, B, C, D: shared by every theme and kept apart from the UI's
 /// own hues (accent blue, cue orange, play green, master yellow, danger red).
-/// Deck A blue, B yellow, C pink, D green.
-pub const DECKS: [Color32; 4] = [rgb(0x1E88E5), rgb(0xB28F23), rgb(0xE0218A), rgb(0x43A047)];
+/// Deck A blue, B yellow, C green, D pink.
+pub const DECKS: [Color32; 4] = [rgb(0x1E88E5), rgb(0xB28F23), rgb(0x43A047), rgb(0xE0218A)];
 /// The deck colours as text on a dark background.
-const DECKS_INK_DARK: [Color32; 4] = [rgb(0x5AAEF0), rgb(0xE2C156), rgb(0xFF6FB5), rgb(0x7CCF7F)];
+const DECKS_INK_DARK: [Color32; 4] = [rgb(0x5AAEF0), rgb(0xE2C156), rgb(0x7CCF7F), rgb(0xFF6FB5)];
 
 pub const DARK: Theme = Theme {
     dark: true,
     base: rgb(DARK_BG),
     surface: rgb(DARK_BG),
     well: rgb(0x060607),
+    well_ink: rgb(DARK_INK),
+    well_dim: mix(DARK_BG, DARK_INK, 60),
+    field: rgb(0x060607),
+    // A soft dark blue: the white text reads on it, and it does not compete
+    // with the lit blue of modes that are on.
+    selection: rgb(0x223A5C),
     control: mix(DARK_BG, DARK_INK, 8),
     control_hover: mix(DARK_BG, DARK_INK, 14),
+    control_press: rgb(0x242427),
+    cap: rgb(0x2C2C30),
+    cap_top: rgb(0x3A3A3F),
+    cap_edge: rgb(0x0E0E10),
     // Dark seams: the panels read as raised blocks with gaps between them.
     border: rgb(0x0A0A0B),
     border_strong: mix(DARK_BG, DARK_INK, 40),
     text: rgb(DARK_INK),
     text_dim: mix(DARK_BG, DARK_INK, 60),
-    text_faint: mix(DARK_BG, DARK_INK, 38),
-    accent: crate::toolkit::BLUE,
+    // Reads (>= 3:1) on every ground a hint sits on: base, control,
+    // hovered control, the selected row.
+    text_faint: mix(DARK_BG, DARK_INK, 54),
+    accent: BLUE,
     accent_ink: rgb(0x74AAFF),
     invert: rgb(0xFFFFFF),
     invert_fg: rgb(0x0B0B0C),
     decks: DECKS,
     decks_ink: DECKS_INK_DARK,
-    play: crate::toolkit::BLUE,
-    cue: crate::toolkit::ORANGE,
-    sync: crate::toolkit::BLUE,
-    master: crate::toolkit::BLUE,
+    play: BLUE,
+    playing: PLAY,
+    cue: ORANGE,
+    sync: BLUE,
+    master: BLUE,
     danger: rgb(0xFF6259),
     meter: [rgb(0x3D8BFF), rgb(0xFF8A1F), rgb(0xFF6259)],
     wave: [rgb(0x3568C9), rgb(0x2FD39C), rgb(DARK_INK)],
     playhead: rgb(0xFFFFFF),
     beat: mix(DARK_BG, DARK_INK, 15),
+    mix: rgb(0x9D8CFF),
 };
+
+/// The zoom of the whole interface: fingers need bigger controls than a
+/// pointer, so a touch device (iOS) draws everything a quarter larger.
+pub const TOUCH_ZOOM: f32 = 1.0;
+
+/// How much of a deck's colour a block of the deck shows as its
+/// background (`Theme::deck_wash`).
+pub const DECK_WASH: f32 = 0.12;
 
 /// The colour of each cue type, wherever a cue point shows: pads, marks on
 /// the waveforms and in the browser, the cue list and the controller pads.
 /// Always by type: the colour a cue carries in its data is kept, not shown.
 /// Seven hues far apart on screen and on the controllers' pad lights
 /// (`fades_control::s4mk3::colour::pad`); the grid marker stays neutral.
-pub const CUE_TYPE: Color32 = crate::toolkit::BLUE;
-pub const LOOP_TYPE: Color32 = crate::toolkit::LOOP;
+pub const CUE_TYPE: Color32 = BLUE;
+pub const LOOP_TYPE: Color32 = LOOP;
 pub const LOAD_TYPE: Color32 = rgb(0x2FE0D0);
-pub const FADE_IN_TYPE: Color32 = crate::toolkit::ORANGE;
+pub const FADE_IN_TYPE: Color32 = ORANGE;
 pub const FADE_OUT_TYPE: Color32 = rgb(0xC070FF);
 pub const GRID_TYPE: Color32 = rgb(0xA3A3A9);
 /// A dusty brick red: where the bass comes in. Pads light red.
@@ -137,6 +188,12 @@ impl Theme {
 
     pub fn deck_ink(&self, deck: usize) -> Color32 {
         self.decks_ink[deck % 4]
+    }
+
+    /// The deck's colour dimmed to a background (`DECK_WASH`), for a
+    /// block that belongs to the deck: what sits on it keeps its contrast.
+    pub fn deck_wash(&self, deck: usize) -> Color32 {
+        self.deck(deck).gamma_multiply(DECK_WASH)
     }
 
     pub fn on(fill: Color32) -> Color32 {
@@ -193,8 +250,44 @@ pub fn fonts() -> FontDefinitions {
             .or_default()
             .insert(0, name.to_owned());
     }
+    touch_symbols(&mut defs);
     defs
 }
+
+/// A touch device has no system fonts to fall back on: the symbols the
+/// interface draws as text (media keys, folder, search, braille grip) come
+/// from two Noto fonts, after the interface fonts, so only what they lack is
+/// taken from here.
+#[cfg(target_os = "ios")]
+fn touch_symbols(defs: &mut FontDefinitions) {
+    for (name, bytes) in [
+        (
+            "symbols",
+            &include_bytes!("../fonts/NotoSansSymbols2-Regular.ttf")[..],
+        ),
+        ("emoji", &include_bytes!("../fonts/NotoEmoji.ttf")[..]),
+    ] {
+        defs.font_data
+            .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            defs.families
+                .entry(family)
+                .or_default()
+                .push(name.to_owned());
+        }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn touch_symbols(_defs: &mut FontDefinitions) {}
+
+/// The loop-reset arrow: the one the system fonts have, or on a touch
+/// device the one the bundled symbols have.
+pub const RESET: &str = if cfg!(target_os = "ios") {
+    "⮌"
+} else {
+    "⟲"
+};
 
 pub fn set_tooltips(ctx: &egui::Context, on: bool) {
     ctx.all_styles_mut(|style| {
@@ -204,27 +297,25 @@ pub fn set_tooltips(ctx: &egui::Context, on: bool) {
 
 const TOOLTIP_DELAY_S: f32 = 0.5;
 
-/// The fill under a selected row.
-pub const SELECTED_ROW: Color32 = Color32::from_rgb(0x22, 0x3A, 0x5C);
-
 pub fn apply(ctx: &egui::Context) {
     let theme = DARK;
     ctx.data_mut(|d| d.insert_temp(theme_id(), theme));
-    ctx.set_theme(if theme.dark {
-        ThemePreference::Dark
-    } else {
-        ThemePreference::Light
-    });
+    ctx.set_theme(ThemePreference::Dark);
     ctx.all_styles_mut(|style| {
         style.visuals = visuals(&theme);
         // Lists scroll at once, never animated.
         style.scroll_animation = egui::style::ScrollAnimation::none();
         let s = &mut style.spacing;
         s.item_spacing = vec2(6.0, 6.0);
-        s.button_padding = vec2(10.0, 4.0);
-        s.interact_size.y = 24.0;
+        // Touch: buttons, lists and drop-downs a finger can hit.
+        s.button_padding = if cfg!(target_os = "ios") {
+            vec2(12.0, 8.0)
+        } else {
+            vec2(10.0, 4.0)
+        };
+        s.interact_size.y = if cfg!(target_os = "ios") { 38.0 } else { 24.0 };
         s.window_margin = Margin::same(14);
-        s.menu_margin = Margin::same(6);
+        s.menu_margin = Margin::same(if cfg!(target_os = "ios") { 10 } else { 6 });
         s.slider_rail_height = 4.0;
         style.text_styles = [
             (
@@ -240,6 +331,11 @@ pub fn apply(ctx: &egui::Context) {
             ),
         ]
         .into();
+        if cfg!(target_os = "ios") {
+            // A fingertip lands near a button, not on it: widgets within this
+            // distance take the touch.
+            style.interaction.interact_radius = 14.0;
+        }
     });
 }
 
@@ -256,21 +352,29 @@ fn visuals(t: &Theme) -> Visuals {
     v.menu_corner_radius = CornerRadius::ZERO;
     v.window_shadow = Shadow::NONE;
     v.popup_shadow = Shadow::NONE;
-    v.extreme_bg_color = t.well;
-    v.text_edit_bg_color = Some(t.well);
+    v.extreme_bg_color = t.field;
+    v.text_edit_bg_color = Some(t.field);
     v.faint_bg_color = t.control;
     v.code_bg_color = t.well;
     v.hyperlink_color = t.accent_ink;
+    // egui fades a disabled widget by this alpha, again for each disabled
+    // group inside another: high enough that nested ones still read.
+    v.disabled_alpha = 0.72;
+    // `.weak()` text and the hints of text fields: dim, but readable.
+    v.weak_text_color = Some(t.text_dim);
     v.warn_fg_color = t.cue;
     v.error_fg_color = t.danger;
     // A soft dark blue under selected rows (tree, track list, menus), no
     // outline: the white text reads on it, and it does not compete with
     // the lit blue of modes that are on.
-    v.selection.bg_fill = SELECTED_ROW;
+    v.selection.bg_fill = t.selection;
     v.selection.stroke = Stroke::new(0.0, t.text);
     v.slider_trailing_fill = true;
     v.handle_shape = HandleShape::Rect { aspect_ratio: 0.5 };
 
+    // Pressed sinks below the hovered grey (never brighter: the dim and
+    // coloured inks lose their contrast on a lighter block).
+    let pressed_fill = t.control_hover.lerp_to_gamma(t.base, 0.45);
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = t.surface;
     w.noninteractive.weak_bg_fill = t.surface;
@@ -279,8 +383,12 @@ fn visuals(t: &Theme) -> Visuals {
     w.noninteractive.corner_radius = CornerRadius::ZERO;
     for (state, fill, outline, text) in [
         (&mut w.inactive, t.control, t.border, t.text),
-        (&mut w.hovered, t.invert, t.invert, t.invert_fg),
-        (&mut w.active, t.control_hover, t.border_strong, t.text),
+        // The text stays `text` on a hover: egui draws it in this colour on
+        // anything under the pointer that paints no block (a clicked label,
+        // a checkbox, a frameless button), and a dark ink there is black on
+        // black. A stock block lifts one grey step, as the toolkit's do.
+        (&mut w.hovered, t.control_hover, t.border_strong, t.text),
+        (&mut w.active, pressed_fill, t.border_strong, t.text),
         (&mut w.open, t.control, t.border_strong, t.text),
     ] {
         state.bg_fill = fill;
@@ -290,7 +398,6 @@ fn visuals(t: &Theme) -> Visuals {
         state.corner_radius = CornerRadius::ZERO;
         state.expansion = 0.0;
     }
-    w.hovered.bg_fill = t.control_hover;
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     v
 }
@@ -499,8 +606,8 @@ mod tests {
             });
         });
         output.textures_delta.clear();
-        assert_eq!(body, Some(t.invert_fg));
-        assert_eq!(after, Some(t.invert_fg));
+        assert_eq!(body, Some(t.text));
+        assert_eq!(after, Some(t.text));
     }
 
     fn button_rect(ctx: &egui::Context, pointer: egui::Pos2) -> egui::Rect {
@@ -578,13 +685,13 @@ mod tests {
     }
 
     #[test]
-    fn hover_inverts_the_control() {
+    fn hover_lifts_the_control() {
         {
             let t = DARK;
             let w = visuals(&t).widgets;
-            assert_eq!(w.hovered.weak_bg_fill, t.invert);
+            assert_eq!(w.hovered.weak_bg_fill, t.control_hover);
             assert_eq!(w.hovered.bg_fill, t.control_hover);
-            assert_eq!(w.hovered.fg_stroke.color, t.invert_fg);
+            assert_eq!(w.hovered.fg_stroke.color, t.text);
             assert_ne!(w.active.weak_bg_fill, w.hovered.weak_bg_fill);
             assert_eq!(w.inactive.bg_fill, t.control);
             assert_eq!(visuals(&t).strong_text_color(), t.text);
@@ -619,6 +726,78 @@ mod tests {
             let over = button_rect(&ctx, away.center());
             assert_eq!(away, over);
         }
+    }
+
+    /// Text colour of the first text shape, as egui paints it.
+    fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> Option<Color32> {
+        shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) => {
+                let section = t.galley.job.sections.first()?.format.color;
+                Some(if section == Color32::PLACEHOLDER {
+                    t.override_text_color.unwrap_or(t.fallback_color)
+                } else {
+                    section
+                })
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn hovered_text_reads_on_every_surface_that_paints_no_block() {
+        // egui draws `widgets.hovered.fg_stroke` on a clicked label, a
+        // checkbox or a frameless button straight onto the panel; a dark ink
+        // there was black on black (reported over and over).
+        let t = DARK;
+        let ink = visuals(&t).widgets.hovered.fg_stroke.color;
+        let v = visuals(&t);
+        for ground in [v.panel_fill, v.window_fill, v.extreme_bg_color, t.base] {
+            assert!(
+                (luma(ink) - luma(ground)).abs() > 120.0,
+                "hover ink {ink:?} on {ground:?}"
+            );
+        }
+        let block = v.widgets.hovered.weak_bg_fill;
+        assert!(
+            (luma(ink) - luma(block)).abs() > 120.0,
+            "hover ink on its block"
+        );
+    }
+
+    #[test]
+    fn a_hovered_clickable_label_stays_readable() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let t = DARK;
+        let frame = |pointer: Option<egui::Pos2>| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(400.0, 200.0),
+                )),
+                ..Default::default()
+            };
+            input.events.extend(pointer.map(egui::Event::PointerMoved));
+            let mut rect = egui::Rect::NOTHING;
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    rect = ui
+                        .add(egui::Label::new("Models").sense(egui::Sense::click()))
+                        .rect;
+                });
+            });
+            output.textures_delta.clear();
+            (rect, output.shapes)
+        };
+        frame(None);
+        let (rect, _) = frame(None);
+        frame(Some(rect.center()));
+        let (_, shapes) = frame(Some(rect.center()));
+        let ink = painted_text(&shapes).expect("the label is painted");
+        assert!(
+            (luma(ink) - luma(t.base)).abs() > 120.0,
+            "hovered label {ink:?}"
+        );
     }
 
     #[test]

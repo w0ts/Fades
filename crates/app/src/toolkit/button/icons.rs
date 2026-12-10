@@ -18,7 +18,7 @@ fn steps(n: u8) -> impl Iterator<Item = f32> {
     (0..=n).map(move |i| f32::from(i) / f32::from(n))
 }
 
-fn line(painter: &Painter, from: Pos2, to: Pos2, ink: Color32) {
+pub(super) fn line(painter: &Painter, from: Pos2, to: Pos2, ink: Color32) {
     painter.line_segment([from, to], Stroke::new(LINE, ink));
 }
 
@@ -54,6 +54,30 @@ pub fn metronome(painter: &Painter, c: Pos2, ink: Color32) {
         pos2(c.x + 5.5, c.y - 5.0),
         ink,
     );
+}
+
+pub fn metronome_tick(painter: &Painter, c: Pos2, ink: Color32) {
+    let body = vec![
+        pos2(c.x - 5.5, c.y + 6.0),
+        pos2(c.x - 2.0, c.y - 7.0),
+        pos2(c.x + 2.0, c.y - 7.0),
+        pos2(c.x + 5.5, c.y + 6.0),
+    ];
+    painter.add(Shape::closed_line(body, Stroke::new(LINE, ink)));
+    // The foot it stands on.
+    line(
+        painter,
+        pos2(c.x - 7.0, c.y + 7.0),
+        pos2(c.x + 7.0, c.y + 7.0),
+        ink,
+    );
+    // The pendulum from its pivot low in the body, leaning left past the
+    // body's edge, its weight a small block high on the arm.
+    let pivot = pos2(c.x, c.y + 4.0);
+    let tip = pos2(c.x - 5.5, c.y - 6.5);
+    line(painter, pivot, tip, ink);
+    let weight = pivot.lerp(tip, 0.7);
+    painter.rect_filled(Rect::from_center_size(weight, vec2(3.4, 2.6)), 0.0, ink);
 }
 
 pub fn fader(painter: &Painter, c: Pos2, ink: Color32) {
@@ -249,6 +273,22 @@ pub fn record(painter: &Painter, c: Pos2, ink: Color32) {
     painter.circle_filled(c, 2.5, ink);
 }
 
+pub fn turntable(painter: &Painter, c: Pos2, ink: Color32) {
+    let platter = pos2(c.x - 1.5, c.y + 1.0);
+    painter.circle_stroke(platter, 5.5, Stroke::new(LINE, ink));
+    painter.circle_filled(platter, 1.2, ink);
+    // The arm: from its pivot at the top right down onto the record.
+    let pivot = pos2(c.x + 6.0, c.y - 6.0);
+    painter.circle_filled(pivot, 1.3, ink);
+    line(painter, pivot, pos2(c.x + 6.0, c.y + 1.0), ink);
+    line(
+        painter,
+        pos2(c.x + 6.0, c.y + 1.0),
+        pos2(c.x + 2.0, c.y + 3.5),
+        ink,
+    );
+}
+
 pub fn pads(painter: &Painter, c: Pos2, ink: Color32) {
     for (dx, dy) in [(-3.4, -3.4), (3.4, -3.4), (-3.4, 3.4), (3.4, 3.4)] {
         painter.rect_filled(
@@ -311,7 +351,7 @@ fn poly(painter: &Painter, c: Pos2, points: &[(f32, f32)], ink: Color32, closed:
 
 /// Points round a circle of radius `r` about `centre`, from angle `from`
 /// to `to` (degrees, clockwise from the right).
-fn arc(centre: Pos2, r: f32, from: f32, to: f32) -> Vec<Pos2> {
+pub(super) fn arc(centre: Pos2, r: f32, from: f32, to: f32) -> Vec<Pos2> {
     steps(16)
         .map(|t| {
             let a = (from + (to - from) * t).to_radians();
@@ -350,6 +390,64 @@ pub fn minus(painter: &Painter, c: Pos2, ink: Color32) {
 pub fn plus(painter: &Painter, c: Pos2, ink: Color32) {
     minus(painter, c, ink);
     painter.rect_filled(Rect::from_center_size(c, vec2(2.2, 12.0)), 0.0, ink);
+}
+
+pub fn play(painter: &Painter, c: Pos2, ink: Color32) {
+    let h = 7.0;
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(c.x - h * 0.7, c.y - h),
+            pos2(c.x + h, c.y),
+            pos2(c.x - h * 0.7, c.y + h),
+        ],
+        ink,
+        Stroke::NONE,
+    ));
+}
+
+pub fn pause(painter: &Painter, c: Pos2, ink: Color32) {
+    for dx in [-4.0, 4.0] {
+        painter.rect_filled(
+            Rect::from_center_size(pos2(c.x + dx, c.y), vec2(4.0, 14.0)),
+            0.0,
+            ink,
+        );
+    }
+}
+
+pub fn qr(painter: &Painter, c: Pos2, ink: Color32) {
+    for (dx, dy) in [(-4.5, -4.5), (4.5, -4.5), (-4.5, 4.5)] {
+        let at = pos2(c.x + dx, c.y + dy);
+        painter.rect_stroke(
+            Rect::from_center_size(at, vec2(5.0, 5.0)),
+            0.0,
+            Stroke::new(LINE, ink),
+            StrokeKind::Inside,
+        );
+        painter.rect_filled(Rect::from_center_size(at, vec2(1.8, 1.8)), 0.0, ink);
+    }
+    painter.rect_filled(
+        Rect::from_center_size(pos2(c.x + 4.0, c.y + 4.0), vec2(3.0, 3.0)),
+        0.0,
+        ink,
+    );
+}
+
+pub fn copy(painter: &Painter, c: Pos2, ink: Color32) {
+    poly(
+        painter,
+        c,
+        &[(1.5, -6.0), (-5.5, -6.0), (-5.5, 1.5), (-1.5, 1.5)],
+        ink,
+        false,
+    );
+    poly(
+        painter,
+        c,
+        &[(-1.5, -2.5), (5.5, -2.5), (5.5, 6.0), (-1.5, 6.0)],
+        ink,
+        true,
+    );
 }
 
 pub fn order(painter: &Painter, c: Pos2, ink: Color32) {
@@ -519,6 +617,26 @@ pub fn download(painter: &Painter, c: Pos2, ink: Color32) {
     poly(painter, c, &tray, ink, false);
 }
 
+/// The share sheet's icon: an arrow rising out of an open box.
+pub fn share(painter: &Painter, c: Pos2, ink: Color32) {
+    line(painter, pos2(c.x, c.y - 4.5), pos2(c.x, c.y + 3.0), ink);
+    let head = vec![
+        pos2(c.x - 3.5, c.y - 4.0),
+        pos2(c.x + 3.5, c.y - 4.0),
+        pos2(c.x, c.y - 8.0),
+    ];
+    painter.add(Shape::convex_polygon(head, ink, Stroke::NONE));
+    let tray = [
+        (-3.5, -1.0),
+        (-6.5, -1.0),
+        (-6.5, 6.5),
+        (6.5, 6.5),
+        (6.5, -1.0),
+        (3.5, -1.0),
+    ];
+    poly(painter, c, &tray, ink, false);
+}
+
 pub fn drive(painter: &Painter, c: Pos2, ink: Color32) {
     let body = Rect::from_min_max(pos2(c.x - 4.0, c.y - 2.0), pos2(c.x + 4.0, c.y + 7.0));
     painter.rect_filled(body, 1.0, ink);
@@ -546,4 +664,66 @@ pub fn units(painter: &Painter, c: Pos2, ink: Color32, at: &[(f32, f32)]) {
     for &(dx, dy) in at {
         painter.circle_stroke(pos2(c.x + dx, c.y + dy), 2.8, Stroke::new(LINE, ink));
     }
+}
+
+// The icons of the deck's panel tabs.
+
+pub fn move_arrows(painter: &Painter, c: Pos2, ink: Color32) {
+    line(painter, pos2(c.x - 5.0, c.y), pos2(c.x + 5.0, c.y), ink);
+    for side in [-1.0, 1.0] {
+        let tip = pos2(c.x + side * 7.0, c.y);
+        let head = vec![
+            tip,
+            pos2(c.x + side * 3.0, c.y - 4.0),
+            pos2(c.x + side * 3.0, c.y + 4.0),
+        ];
+        painter.add(Shape::convex_polygon(head, ink, Stroke::NONE));
+    }
+}
+
+pub fn cue_marker(painter: &Painter, c: Pos2, ink: Color32) {
+    line(painter, pos2(c.x, c.y - 2.0), pos2(c.x, c.y + 7.0), ink);
+    let head = vec![
+        pos2(c.x - 5.0, c.y - 7.0),
+        pos2(c.x + 5.0, c.y - 7.0),
+        pos2(c.x, c.y - 1.0),
+    ];
+    painter.add(Shape::convex_polygon(head, ink, Stroke::NONE));
+}
+
+pub fn beat_grid(painter: &Painter, c: Pos2, ink: Color32) {
+    line(
+        painter,
+        pos2(c.x - 7.0, c.y + 6.0),
+        pos2(c.x + 7.0, c.y + 6.0),
+        ink,
+    );
+    for (i, dx) in [-5.5_f32, -1.8, 1.8, 5.5].into_iter().enumerate() {
+        let top = if i == 0 { -7.0 } else { -3.0 };
+        line(
+            painter,
+            pos2(c.x + dx, c.y + top),
+            pos2(c.x + dx, c.y + 6.0),
+            ink,
+        );
+    }
+}
+
+pub fn chevron(painter: &Painter, c: Pos2, ink: Color32, side: f32) {
+    let to = |x: f32, y: f32| pos2(c.x + side * x, c.y + y);
+    line(painter, to(-2.5, -6.0), to(2.5, 0.0), ink);
+    line(painter, to(2.5, 0.0), to(-2.5, 6.0), ink);
+}
+
+pub fn cards(painter: &Painter, c: Pos2, ink: Color32) {
+    outline(
+        painter,
+        Rect::from_min_max(pos2(c.x - 3.0, c.y - 7.0), pos2(c.x + 7.0, c.y + 3.0)),
+        ink,
+    );
+    outline(
+        painter,
+        Rect::from_min_max(pos2(c.x - 7.0, c.y - 3.0), pos2(c.x + 3.0, c.y + 7.0)),
+        ink,
+    );
 }

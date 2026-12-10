@@ -1,6 +1,6 @@
 //! The interface toolkit: dark panels separated by gaps, hardware-like knobs
 //! and faders, flat buttons that light up in their colour, and the deck
-//! readouts. One palette for now ([`Palette::STUDIO`]); themes come later.
+//! readouts. One palette: [`Palette`] derives from `theme::Theme`.
 //!
 //! Open the gallery of every piece with `FADES_GALLERY=1`.
 
@@ -9,17 +9,23 @@ mod cue_strip;
 pub mod drag;
 mod fader;
 mod gallery;
+pub mod ink;
+#[cfg(test)]
+mod ink_scan;
 pub mod knob;
 pub mod level;
+pub mod meter;
 pub mod page;
 mod panel;
 mod picture;
 pub mod popup;
 mod readout;
+mod scale;
 pub mod tabs;
+pub mod text;
 pub mod value;
 
-pub use button::{Button, Icon, Lit, Role};
+pub use button::{Button, Icon, Lit, Role, add_button};
 pub use cue_strip::cue_strip;
 pub use fader::{Fader, WIDTH as FADER_WIDTH};
 pub use gallery::Gallery;
@@ -28,15 +34,11 @@ pub use level::Level;
 pub use panel::{label, panel};
 pub use picture::{Picture, paint_picture};
 pub use readout::{DeckInfo, deck_header};
+pub use scale::{Space, Type, Width};
 
 use eframe::egui::{Color32, FontFamily, FontId, Pos2, vec2};
 
-/// The colour language has two colours (blue, orange), red for warnings and
-/// greys for everything else. See `docs/design.md`.
-pub const BLUE: Color32 = Color32::from_rgb(0x2F, 0x7B, 0xFF);
-pub const ORANGE: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x1A);
-/// Loops: the loop size, the loop switch, and the loop on the waveforms.
-pub const LOOP: Color32 = Color32::from_rgb(0xA3, 0xD9, 0x4F);
+pub use crate::theme::{BLUE, LOOP, ORANGE, PLAY};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
@@ -70,26 +72,32 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub const STUDIO: Self = Self {
-        window: Color32::from_rgb(0x0A, 0x0A, 0x0B),
-        panel: crate::theme::DARK.surface,
-        well: Color32::from_rgb(0x0B, 0x0B, 0x0D),
-        control: Color32::from_rgb(0x34, 0x34, 0x38),
-        control_hover: Color32::from_rgb(0x42, 0x42, 0x47),
-        control_press: Color32::from_rgb(0x2A, 0x2A, 0x2E),
-        cap: Color32::from_rgb(0x2C, 0x2C, 0x30),
-        cap_top: Color32::from_rgb(0x3A, 0x3A, 0x3F),
-        cap_edge: Color32::from_rgb(0x0E, 0x0E, 0x10),
-        text: Color32::from_rgb(0xED, 0xED, 0xEF),
-        text_dim: Color32::from_rgb(0xA3, 0xA3, 0xA9),
-        text_faint: Color32::from_rgb(0x6C, 0x6C, 0x73),
-        lit: BLUE,
-        sound: ORANGE,
-        play: BLUE,
-        cue: ORANGE,
-        danger: Color32::from_rgb(0xFF, 0x62, 0x59),
-        decks: crate::theme::DECKS,
-    };
+    pub const STUDIO: Self = Self::from_theme(&crate::theme::DARK);
+
+    /// The toolkit's names for the theme's colours: the theme is the one
+    /// source, so a colour is changed once.
+    pub const fn from_theme(t: &crate::theme::Theme) -> Self {
+        Self {
+            window: t.border,
+            panel: t.surface,
+            well: t.well,
+            control: t.control,
+            control_hover: t.control_hover,
+            control_press: t.control_press,
+            cap: t.cap,
+            cap_top: t.cap_top,
+            cap_edge: t.cap_edge,
+            text: t.text,
+            text_dim: t.text_dim,
+            text_faint: t.text_faint,
+            lit: t.accent,
+            sound: t.cue,
+            play: t.playing,
+            cue: t.cue,
+            danger: t.danger,
+            decks: t.decks,
+        }
+    }
 
     pub fn deck(&self, deck: usize) -> Color32 {
         self.decks[deck % self.decks.len()]
@@ -144,6 +152,25 @@ mod tests {
         assert_eq!(darker(c, 0.0), c);
         assert_eq!(darker(c, 0.5), Color32::from_rgb(100, 50, 25));
         assert_eq!(darker(c, 2.0), Color32::BLACK);
+    }
+
+    #[test]
+    fn the_palette_is_the_theme_under_other_names() {
+        let t = crate::theme::DARK;
+        let p = palette();
+        assert_eq!(p.window, t.border);
+        assert_eq!(p.panel, t.surface);
+        assert_eq!(p.well, t.well);
+        assert_eq!(p.control, t.control);
+        assert_eq!(p.control_hover, t.control_hover);
+        assert_eq!(p.text, t.text);
+        assert_eq!(p.text_dim, t.text_dim);
+        assert_eq!(p.text_faint, t.text_faint);
+        assert_eq!(p.lit, t.accent);
+        assert_eq!(p.sound, t.cue);
+        assert_eq!(p.danger, t.danger);
+        assert_eq!(p.decks, t.decks);
+        assert_eq!(p.play, t.playing);
     }
 
     #[test]

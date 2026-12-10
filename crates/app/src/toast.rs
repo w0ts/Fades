@@ -1,3 +1,4 @@
+use crate::toolkit::Type;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -64,13 +65,32 @@ fn lifespan(kind: Kind) -> Duration {
     Duration::from_secs_f32(SECONDS[kind as usize])
 }
 
+#[cfg(not(test))]
 static TOASTS: Mutex<Toasts> = Mutex::new(Toasts {
     items: Vec::new(),
     next: 0,
 });
 
+/// The queue. A test gets one of its own per thread, so toasts that other
+/// tests post at the same time never show in its frames.
+#[cfg(not(test))]
+fn queue() -> &'static Mutex<Toasts> {
+    &TOASTS
+}
+
+#[cfg(test)]
+fn queue() -> &'static Mutex<Toasts> {
+    thread_local! {
+        static OWN: &'static Mutex<Toasts> = Box::leak(Box::new(Mutex::new(Toasts {
+            items: Vec::new(),
+            next: 0,
+        })));
+    }
+    OWN.with(|own| *own)
+}
+
 fn post(kind: Kind, text: String) {
-    if let Ok(mut toasts) = TOASTS.lock() {
+    if let Ok(mut toasts) = queue().lock() {
         toasts.push(kind, text, Instant::now());
     }
 }
@@ -93,7 +113,7 @@ pub fn error(text: impl Into<String>) {
 
 #[cfg(test)]
 pub fn showing(kind: Kind, test: impl Fn(&str) -> bool) -> bool {
-    TOASTS
+    queue()
         .lock()
         .is_ok_and(|t| t.items.iter().any(|t| t.kind == kind && test(&t.text)))
 }
@@ -109,7 +129,7 @@ fn slide(age_s: f32) -> f32 {
 }
 
 pub fn show(ctx: &egui::Context, bottom: f32) {
-    let Ok(mut toasts) = TOASTS.lock() else {
+    let Ok(mut toasts) = queue().lock() else {
         return;
     };
     let now = Instant::now();
@@ -164,7 +184,8 @@ pub fn show(ctx: &egui::Context, bottom: f32) {
                     egui::vec2(14.0, 14.0),
                 );
                 let close =
-                    egui::Button::new(RichText::new("×").size(12.0).color(t.text_dim)).frame(false);
+                    egui::Button::new(RichText::new("×").size(Type::CAPTION).color(t.text_dim))
+                        .frame(false);
                 if ui.put(corner, close).on_hover_text(tr("Close")).clicked() {
                     closed = Some(toast.id);
                 }

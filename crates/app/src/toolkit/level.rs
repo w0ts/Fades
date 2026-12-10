@@ -5,7 +5,7 @@
 
 use std::ops::RangeInclusive;
 
-use eframe::egui::{Color32, Rect, Response, Sense, Stroke, Ui, Vec2, Widget, pos2};
+use eframe::egui::{Color32, Rect, Response, Sense, Stroke, Ui, Vec2, Widget, pos2, vec2};
 
 use super::{drag, palette};
 
@@ -17,6 +17,8 @@ pub struct Level<'a> {
     colour: Color32,
     size: Vec2,
     horizontal: bool,
+    /// The height to react over, when taller than the drawn slot.
+    hit_height: f32,
 }
 
 impl<'a> Level<'a> {
@@ -28,13 +30,30 @@ impl<'a> Level<'a> {
             colour,
             size,
             horizontal: false,
+            hit_height: 0.0,
         }
+    }
+
+    /// Reacts over `height` (centred on the slot) when that is taller than
+    /// the slot: a thin line stays easy to hit. What is drawn is the same.
+    pub fn hit_height(mut self, height: f32) -> Self {
+        self.hit_height = height;
+        self
     }
 
     pub fn horizontal(mut self) -> Self {
         self.horizontal = true;
         self
     }
+}
+
+/// The rect a level reacts over: `slot` as wide, `hit_height` tall (never
+/// less than the slot's own height), centred on it.
+pub fn hit_rect(slot: Rect, hit_height: f32) -> Rect {
+    Rect::from_center_size(
+        slot.center(),
+        vec2(slot.width(), slot.height().max(hit_height)),
+    )
 }
 
 /// The part of `slot` filled for `fraction`, from the bottom or the left.
@@ -56,7 +75,13 @@ pub fn filled(slot: Rect, fraction: f32, horizontal: bool) -> Rect {
 impl Widget for Level<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let p = palette();
-        let (rect, mut response) = ui.allocate_exact_size(self.size, Sense::click_and_drag());
+        let area = hit_rect(
+            Rect::from_min_size(pos2(0.0, 0.0), self.size),
+            self.hit_height,
+        )
+        .size();
+        let (hit, mut response) = ui.allocate_exact_size(area, Sense::click_and_drag());
+        let rect = Rect::from_center_size(hit.center(), self.size);
         let (span, axis) = if self.horizontal {
             (rect.width(), drag::Axis::Horizontal)
         } else {
@@ -96,6 +121,18 @@ impl Widget for Level<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hit_area_is_as_tall_as_asked_and_centred_on_the_slot() {
+        let slot = Rect::from_min_max(pos2(0.0, 10.0), pos2(50.0, 16.0));
+        let hit = hit_rect(slot, 18.0);
+        assert!((hit.height() - 18.0).abs() < 1e-4 && (hit.width() - 50.0).abs() < 1e-4);
+        assert!((hit.center() - slot.center()).length() < 1e-4);
+        assert!(
+            (hit_rect(slot, 2.0).height() - 6.0).abs() < 1e-4,
+            "never less"
+        );
+    }
 
     #[test]
     fn fills_from_the_bottom_or_the_left() {

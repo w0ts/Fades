@@ -125,13 +125,51 @@ impl Density {
         colors: [Color32; 3],
         direct: bool,
     ) -> ColorImage {
+        let per_px = (to_s - from_s) / width as f64;
+        self.render(
+            width,
+            per_px,
+            |x| from_s + x as f64 * per_px,
+            colors,
+            direct,
+        )
+    }
+
+    /// As [`Self::image`], for the pixel columns of a grid: column `x`
+    /// covers the seconds `(first + x) * step` to the next. Whatever the
+    /// window, a column covers the same stretch of the track, so a track
+    /// that scrolls moves its columns by whole pixels instead of cutting
+    /// them afresh each frame.
+    pub fn image_on_grid(
+        &self,
+        (first, step): (i64, f64),
+        width: usize,
+        colors: [Color32; 3],
+        direct: bool,
+    ) -> ColorImage {
+        self.render(
+            width,
+            step,
+            |x| (first + x as i64) as f64 * step,
+            colors,
+            direct,
+        )
+    }
+
+    fn render(
+        &self,
+        width: usize,
+        per_px: f64,
+        start_of: impl Fn(usize) -> f64,
+        colors: [Color32; 3],
+        direct: bool,
+    ) -> ColorImage {
         let mut pixels = vec![Color32::TRANSPARENT; width * ROWS];
         if self.bins.is_empty() || width == 0 || self.bin_s <= 0.0 {
             return ColorImage::new([width.max(1), ROWS], pixels);
         }
-        let per_px = (to_s - from_s) / width as f64;
         for x in 0..width {
-            let t0 = from_s + x as f64 * per_px;
+            let t0 = start_of(x);
             let t1 = t0 + per_px;
             if t1 <= 0.0 {
                 continue;

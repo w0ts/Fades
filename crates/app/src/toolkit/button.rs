@@ -8,9 +8,12 @@ use eframe::egui::{
 
 use super::{darker, ink_on, palette, sans};
 
+mod add;
 mod icons;
+mod pad_icons;
 mod role;
 
+pub use add::add_button;
 pub use role::Role;
 
 const RADIUS: u8 = 2;
@@ -57,6 +60,9 @@ pub enum Icon {
     Quantize,
     /// A metronome: a narrow upright trapezoid, its arm leaning right.
     Metronome,
+    /// A metronome ticking: a narrow upright trapezoid on its foot, the
+    /// pendulum arm leaning left with its weight near the top.
+    MetronomeTick,
     /// The tempo fader: an upright slot, a wide cap across it above the
     /// middle.
     Fader,
@@ -110,6 +116,9 @@ pub enum Icon {
     Pads,
     /// A microphone: a rounded capsule, a cup under it and a stand.
     Mic,
+    /// A turntable: a platter ring around its spindle, a tone arm coming
+    /// in from the top right.
+    Turntable,
     /// Four upright boxes in a row, the last two only outlined: decks C
     /// and D.
     FourDecks,
@@ -119,6 +128,10 @@ pub enum Icon {
     Minus,
     /// A cross of two bars: add.
     Plus,
+    /// Two overlapping squares, the front one whole: copy.
+    Copy,
+    /// Three corner squares and a dot: a QR code.
+    Qr,
     /// Three lines growing longer downwards: put in order.
     Order,
     /// Three quarters of a circle ending in an arrow head on its left:
@@ -149,6 +162,8 @@ pub enum Icon {
     Star,
     /// An arrow pointing down into an open tray: fetch.
     Download,
+    /// An arrow rising out of an open box: share.
+    Share,
     /// A memory stick standing up: a body with a plug on its top, two
     /// holes in the plug.
     Drive,
@@ -161,7 +176,47 @@ pub enum Icon {
     TwoUnits,
     /// Four rings in a 2 x 2 grid: four FX units.
     FourUnits,
+    /// A line across with an arrow head at each end: move along the track
+    /// (the deck's move panel).
+    MoveArrows,
+    /// An upright line with a solid triangle on its top pointing down into
+    /// it: a cue point on the waveform (the deck's cue panel).
+    CueMarker,
+    /// Four upright lines over a baseline, the first taller: beats and the
+    /// bar's downbeat (the deck's grid panel).
+    BeatGrid,
+    /// A chevron pointing left: fold the pane away.
+    ChevronLeft,
+    /// A chevron pointing right: bring the pane back.
+    ChevronRight,
+    /// Two cards, one behind the other: the matching cards.
+    Cards,
+    /// The icon of a deck's pad mode.
+    Pad(PadIcon),
 }
+
+/// The icons of the deck's pad modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PadIcon {
+    /// A cue marker, three short bars beside it: hot cues and the stems.
+    HotcuesStems,
+    /// Two cue markers side by side: hot cues.
+    Hotcues,
+    /// A curved arrow hopping over a baseline: beat jump.
+    BeatJump,
+    /// A circling arrow: loops.
+    Loops,
+    /// A snowflake: freeze.
+    Freeze,
+    /// Two arrows, one each way, one over the other: move.
+    Move,
+}
+
+/// The smallest icon button: a tab that stands on the border between two
+/// panes, narrow enough to leave both their contents clear.
+pub const TAB: Vec2 = vec2(16.0, 18.0);
+/// The room between two tabs stacked on the same border.
+pub const TAB_GAP: f32 = 4.0;
 
 /// Half the width of an icon, to place a text after it.
 pub(crate) const ICON_HALF: f32 = 8.0;
@@ -173,6 +228,8 @@ pub(crate) const ICON_GAP: f32 = 3.0;
 pub struct Button<'a> {
     text: &'a str,
     icon: Option<Icon>,
+    /// Three colours shown where the icon goes (a palette's sample).
+    swatch: Option<[Color32; 3]>,
     lit: Lit,
     color: Color32,
     size: Option<Vec2>,
@@ -180,6 +237,9 @@ pub struct Button<'a> {
     sense: Sense,
     role: Role,
     italic: bool,
+    /// Icon and text from the left edge (a menu row), room for the icon
+    /// kept when there is none.
+    left: bool,
 }
 
 impl<'a> Button<'a> {
@@ -187,6 +247,7 @@ impl<'a> Button<'a> {
         Self {
             text,
             icon: None,
+            swatch: None,
             lit: Lit::Off,
             color: palette().lit,
             size: None,
@@ -194,6 +255,7 @@ impl<'a> Button<'a> {
             sense: Sense::click(),
             role: Role::Plain,
             italic: false,
+            left: false,
         }
     }
 
@@ -201,6 +263,15 @@ impl<'a> Button<'a> {
     pub fn icon_text(icon: Icon, text: &'a str) -> Self {
         Self {
             icon: Some(icon),
+            ..Self::new(text)
+        }
+    }
+
+    /// A button showing a sample of three colours and a short text after
+    /// it, as wide as one with an icon.
+    pub fn swatch_text(colors: [Color32; 3], text: &'a str) -> Self {
+        Self {
+            swatch: Some(colors),
             ..Self::new(text)
         }
     }
@@ -256,6 +327,13 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Draws from the left edge, as a menu's row does, keeping the icon's
+    /// room when there is no icon so the texts of a menu line up.
+    pub fn left(mut self) -> Self {
+        self.left = true;
+        self
+    }
+
     /// What the button reacts to: a click by default; press-and-hold buttons
     /// (cue, reverse) also need the drag.
     pub fn sense(mut self, sense: Sense) -> Self {
@@ -285,6 +363,25 @@ pub fn fill(lit: Lit, color: Color32, hovered: bool, pressed: bool) -> Color32 {
     }
 }
 
+/// The id under which a column of buttons asks for one common width.
+fn fill_id() -> eframe::egui::Id {
+    eframe::egui::Id::unique("toolkit button fill width")
+}
+
+/// Runs `add` with every button in it as wide as `size.x` and at least
+/// `size.y` tall (a column of buttons that all match, big enough to hit).
+pub fn fill_size<R>(ui: &mut Ui, size: Vec2, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.data_mut(|d| d.insert_temp(fill_id(), size));
+    let out = add(ui);
+    ui.data_mut(|d| d.remove_temp::<Vec2>(fill_id()));
+    out
+}
+
+/// The common size a column asked for, if one is open.
+pub fn filled_size(ui: &Ui) -> Option<Vec2> {
+    ui.data(|d| d.get_temp::<Vec2>(fill_id()))
+}
+
 /// The width a text button needs, for layouts that reserve room for it.
 pub fn width(ui: &Ui, text: &str, text_size: f32) -> f32 {
     let text = crate::i18n::tr(text);
@@ -304,14 +401,16 @@ impl Widget for Button<'_> {
         let p = palette();
         let font = sans(self.text_size);
         let text = crate::i18n::tr(self.text);
-        let natural = if self.icon.is_some() && !text.is_empty() {
-            icon_text_width(ui, self.text, self.text_size)
-        } else {
-            width(ui, self.text, self.text_size)
-        };
+        let natural =
+            if (self.icon.is_some() || self.swatch.is_some() || self.left) && !text.is_empty() {
+                icon_text_width(ui, self.text, self.text_size)
+            } else {
+                width(ui, self.text, self.text_size)
+            };
         let size = self
             .size
             .unwrap_or_else(|| vec2(natural, self.text_size + 10.0));
+        let size = filled_size(ui).map_or(size, |f| vec2(f.x, size.y.max(f.y)));
         let (rect, response) = ui.allocate_exact_size(size, self.sense);
         let pressed = response.is_pointer_button_down_on();
         let fill = fill(self.lit, self.color, response.hovered(), pressed);
@@ -337,16 +436,46 @@ impl Widget for Button<'_> {
                 eframe::egui::StrokeKind::Inside,
             );
         }
+        if let Some(colors) = self.swatch {
+            let at = pos2(rect.left() + PADDING + ICON_HALF, rect.center().y);
+            let sample = Rect::from_center_size(at, vec2(2.0 * ICON_HALF, 2.0 * ICON_HALF - 4.0));
+            crate::waveform::paint_swatch(&painter, sample, colors);
+            let after = pos2(at.x + ICON_HALF + ICON_GAP, rect.center().y);
+            paint_text(
+                &painter,
+                after,
+                Align2::LEFT_CENTER,
+                (text, font, ink, self.italic),
+            );
+            return response;
+        }
         match self.icon {
-            // An icon with a text: the icon on the left, the text after it.
+            // An icon with a text: the icon on the left, the text after it,
+            // the pair centred in a button wider than they are.
             Some(icon) if !text.is_empty() => {
-                let at = pos2(rect.left() + PADDING + ICON_HALF, rect.center().y);
+                let group = icon_text_width(ui, self.text, self.text_size) - 2.0 * PADDING;
+                let left = if self.left {
+                    rect.left() + PADDING
+                } else {
+                    (rect.center().x - group / 2.0).max(rect.left() + PADDING)
+                };
+                let at = pos2(left + ICON_HALF, rect.center().y);
                 paint_icon(&painter, at, icon, ink);
                 let after = pos2(at.x + ICON_HALF + ICON_GAP, rect.center().y);
                 let label = (text, font, ink, self.italic);
                 paint_text(&painter, after, Align2::LEFT_CENTER, label);
             }
             Some(icon) => paint_icon(&painter, rect.center(), icon, ink),
+            None if self.left => {
+                let x = rect.left() + PADDING + 2.0 * ICON_HALF + ICON_GAP;
+                let label = (text, font, ink, self.italic);
+                paint_text(
+                    &painter,
+                    pos2(x, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                );
+            }
             None => {
                 let label = (text, font, ink, self.italic);
                 paint_text(&painter, rect.center(), Align2::CENTER_CENTER, label);
@@ -377,27 +506,8 @@ pub fn paint_text(
 /// Draws an icon centred on `c`.
 pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
     match icon {
-        Icon::Play => {
-            let h = 7.0;
-            painter.add(Shape::convex_polygon(
-                vec![
-                    pos2(c.x - h * 0.7, c.y - h),
-                    pos2(c.x + h, c.y),
-                    pos2(c.x - h * 0.7, c.y + h),
-                ],
-                ink,
-                Stroke::NONE,
-            ));
-        }
-        Icon::Pause => {
-            for dx in [-4.0, 4.0] {
-                painter.rect_filled(
-                    Rect::from_center_size(pos2(c.x + dx, c.y), vec2(4.0, 14.0)),
-                    0.0,
-                    ink,
-                );
-            }
-        }
+        Icon::Play => icons::play(painter, c, ink),
+        Icon::Pause => icons::pause(painter, c, ink),
         Icon::Headphones => paint_headphones(painter, c, ink),
         Icon::Sync => paint_sync(painter, c, ink),
         Icon::Link => paint_link(painter, c, ink),
@@ -414,6 +524,7 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::Magnet => paint_magnet(painter, c, ink),
         Icon::Quantize => paint_quantize(painter, c, ink),
         Icon::Metronome => icons::metronome(painter, c, ink),
+        Icon::MetronomeTick => icons::metronome_tick(painter, c, ink),
         Icon::Fader => icons::fader(painter, c, ink),
         Icon::Note => icons::note(painter, c, ink),
         Icon::Hourglass => icons::hourglass(painter, c, ink),
@@ -437,10 +548,13 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::Record => icons::record(painter, c, ink),
         Icon::Pads => icons::pads(painter, c, ink),
         Icon::Mic => icons::mic(painter, c, ink),
+        Icon::Turntable => icons::turntable(painter, c, ink),
         Icon::FourDecks => icons::four_decks(painter, c, ink),
         Icon::Trash => icons::trash(painter, c, ink),
         Icon::Minus => icons::minus(painter, c, ink),
         Icon::Plus => icons::plus(painter, c, ink),
+        Icon::Copy => icons::copy(painter, c, ink),
+        Icon::Qr => icons::qr(painter, c, ink),
         Icon::Order => icons::order(painter, c, ink),
         Icon::Undo => icons::undo(painter, c, ink),
         Icon::Sliders => icons::sliders(painter, c, ink),
@@ -455,6 +569,7 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::Pencil => icons::pencil(painter, c, ink),
         Icon::Star => icons::star(painter, c, ink),
         Icon::Download => icons::download(painter, c, ink),
+        Icon::Share => icons::share(painter, c, ink),
         Icon::Drive => icons::drive(painter, c, ink),
         Icon::Crossfader => icons::crossfader(painter, c, ink),
         Icon::OneUnit => icons::units(painter, c, ink, &[(0.0, 0.0)]),
@@ -465,6 +580,13 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
             ink,
             &[(-3.5, -3.5), (3.5, -3.5), (-3.5, 3.5), (3.5, 3.5)],
         ),
+        Icon::MoveArrows => icons::move_arrows(painter, c, ink),
+        Icon::CueMarker => icons::cue_marker(painter, c, ink),
+        Icon::BeatGrid => icons::beat_grid(painter, c, ink),
+        Icon::ChevronLeft => icons::chevron(painter, c, ink, -1.0),
+        Icon::ChevronRight => icons::chevron(painter, c, ink, 1.0),
+        Icon::Cards => icons::cards(painter, c, ink),
+        Icon::Pad(icon) => pad_icons::paint(painter, c, icon, ink),
     }
 }
 
@@ -624,5 +746,40 @@ mod tests {
         assert_eq!(fill(Lit::Off, c, true, false), p.control_hover);
         assert_eq!(fill(Lit::Off, c, true, true), p.control_press);
         assert_eq!(Lit::from(true), Lit::On);
+    }
+
+    /// The shapes of the metronome's icon button drawn alone, `on` or not,
+    /// lit in red.
+    fn metronome_button(on: bool) -> Vec<eframe::egui::Shape> {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            ui.add(
+                Button::icon(Icon::MetronomeTick)
+                    .lit(on)
+                    .color(Color32::RED)
+                    .size(vec2(30.0, 22.0)),
+            );
+        });
+        output.textures_delta.clear();
+        output.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    fn red_fill(shapes: &[eframe::egui::Shape]) -> bool {
+        shapes.iter().any(|s| match s {
+            eframe::egui::Shape::Rect(r) => r.fill == Color32::RED,
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn the_metronome_button_draws_its_icon_and_keeps_its_lit_state() {
+        let on = metronome_button(true);
+        let off = metronome_button(false);
+        // The fill, the body, the foot, the arm and the weight.
+        assert!(on.len() >= 5, "lit: {on:?}");
+        assert!(off.len() >= 5, "unlit: {off:?}");
+        assert!(red_fill(&on), "lit, the button is filled with its colour");
+        assert!(!red_fill(&off), "unlit, it is grey");
     }
 }

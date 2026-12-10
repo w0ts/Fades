@@ -4,14 +4,11 @@
 //! content, and a footer line for messages. An empty table or list shows
 //! [`empty`] in its place.
 
-use eframe::egui::{
-    self, Align, CornerRadius, Layout, Rect, Response, RichText, Sense, Stroke, Ui, vec2,
-};
+use eframe::egui::{self, Align, Layout, Response, RichText, Sense, Stroke, Ui, vec2};
 
 use super::{Button, Icon};
 use crate::i18n::tr;
 use crate::theme;
-use crate::widgets;
 
 /// The header's height.
 pub const HEADER: f32 = 40.0;
@@ -34,7 +31,7 @@ pub fn header(ui: &mut Ui, title: &str, status: &str, right: impl FnOnce(&mut Ui
         ui.label(RichText::new(tr(title)).size(TITLE).color(t.text));
         if !status.is_empty() {
             ui.add_space(4.0);
-            widgets::caption(ui, status);
+            crate::toolkit::text::caption(ui, status);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), right);
     });
@@ -69,15 +66,12 @@ pub fn toolbar(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut 
 /// with no measure: a full line, half as bright).
 pub fn progress(ui: &mut Ui, done: Option<f32>) {
     let t = theme::get(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PROGRESS), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::ZERO, t.well);
-    let (part, colour) = match done {
-        Some(part) => (part.clamp(0.0, 1.0), t.accent),
+    let (share, colour) = match done {
+        Some(part) => (part, t.accent),
         None => (1.0, t.accent.gamma_multiply(0.5)),
     };
-    let filled = Rect::from_min_size(rect.min, vec2(rect.width() * part, rect.height()));
-    painter.rect_filled(filled, CornerRadius::ZERO, colour);
+    let size = vec2(ui.available_width(), PROGRESS);
+    super::text::share_bar(ui, size, share, colour);
 }
 
 /// The progress line under a page's tabs or toolbar: how far the run is

@@ -219,3 +219,115 @@ fn letters_mapped_to_shortcuts_still_type_into_a_list_search() {
         &[[up(R), up(A)].concat()],
     );
 }
+
+// One Esc closes one layer, the topmost: a menu, then the popup under it,
+// then Preferences (`escape`).
+
+/// Whether the mixer's right-click panel is drawn.
+fn mixer_panel_open(h: &mut Harness) -> bool {
+    let shapes = super::cues::frame_with(h, vec![]);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, h.screen);
+    !super::cues::text_at(&shapes, "2 FX units", screen).is_empty()
+}
+
+/// The app with the mixer's right-click panel open, then Preferences (in
+/// a test they are drawn inside the main window, over the mixer).
+fn panel_over_preferences(name: &str) -> Harness {
+    let mut h = super::layout::themed(name);
+    h.frame();
+    h.frame();
+    let card = h.app.drawn_rows[0].mixer.expect("the mixer was drawn").card;
+    let margin = card.left_top() + egui::vec2(4.0, 4.0);
+    super::cues::click(&mut h, margin, egui::PointerButton::Secondary);
+    h.app.prefs.open = true;
+    assert!(mixer_panel_open(&mut h), "the panel opens");
+    assert!(h.app.prefs.open);
+    h
+}
+
+#[test]
+fn esc_closes_the_menu_first_and_preferences_next() {
+    let mut h = panel_over_preferences("esc-menu-then-prefs");
+    h.press_key(egui::Key::Escape);
+    assert!(!mixer_panel_open(&mut h), "the menu closes");
+    assert!(h.app.prefs.open, "Preferences stay for the next Esc");
+    h.press_key(egui::Key::Escape);
+    assert!(!h.app.prefs.open, "the second Esc closes Preferences");
+}
+
+#[test]
+fn esc_closes_preferences_when_nothing_else_is_open() {
+    let mut h = Harness::new("esc-prefs");
+    h.app.prefs.open = true;
+    h.frame();
+    h.frame();
+    assert!(h.app.prefs.open);
+    h.press_key(egui::Key::Escape);
+    assert!(!h.app.prefs.open);
+}
+
+#[test]
+fn esc_closes_the_question_first_and_preferences_next() {
+    let mut h = Harness::new("esc-question-then-prefs");
+    h.app.prefs.open = true;
+    h.frame();
+    ask_to_quit(&mut h);
+    h.press_key(egui::Key::Escape);
+    assert!(h.app.quit_ask.is_none(), "the question closes");
+    assert!(h.app.prefs.open, "Preferences stay");
+    h.frame();
+    assert_eq!(h.app.quit, Quit::Free);
+    h.press_key(egui::Key::Escape);
+    assert!(!h.app.prefs.open, "then Preferences close");
+}
+
+#[test]
+fn esc_closes_a_popup_s_open_list_before_the_popup() {
+    let (mut h, at) = editor_with_shortcuts("esc-list-then-editor");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, h.screen);
+    let editor_open = |h: &mut Harness| {
+        let shapes = super::cues::frame_with(h, vec![]);
+        !super::cues::text_at(&shapes, "Match all conditions", screen).is_empty()
+    };
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    super::cues::frame_with(&mut h, vec![egui::Event::PointerMoved(at), button(true)]);
+    super::cues::frame_with(&mut h, vec![button(false)]);
+    let shapes = super::cues::frame_with(&mut h, vec![]);
+    assert_eq!(listed(&shapes, at, &["Genre"]), ["Genre"], "the list opens");
+
+    h.press_key(egui::Key::Escape);
+    let shapes = super::cues::frame_with(&mut h, vec![]);
+    assert!(
+        listed(&shapes, at, &["Genre"]).is_empty(),
+        "the list closes"
+    );
+    assert!(editor_open(&mut h), "the editor stays for the next Esc");
+    h.press_key(egui::Key::Escape);
+    assert!(!editor_open(&mut h), "the second Esc closes the editor");
+}
+
+#[test]
+fn esc_in_learn_mode_leaves_it_and_preferences_stay() {
+    let mut h = Harness::new("esc-learn-prefs");
+    h.app.prefs.open = true;
+    h.app
+        .controls
+        .as_mut()
+        .expect("the app's controls")
+        .set_learning(true);
+    h.frame();
+    h.tap_key(egui::Key::Escape);
+    assert!(
+        !h.app
+            .controls
+            .as_ref()
+            .is_some_and(crate::controls::Controls::learning),
+        "Esc leaves learn mode"
+    );
+    assert!(h.app.prefs.open, "and nothing else");
+}

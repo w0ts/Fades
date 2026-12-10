@@ -11,6 +11,10 @@ pub struct Ask<T> {
     title: String,
     text: String,
     buttons: Vec<Button<T>>,
+    /// The layer it draws on (see [`Popup::order`]). A question always draws
+    /// above the pages, the full-screen Preferences included: nobody can
+    /// answer one they cannot see.
+    order: Option<egui::Order>,
 }
 
 #[derive(Debug, Clone)]
@@ -26,7 +30,15 @@ impl<T> Ask<T> {
             title: title.to_owned(),
             text: text.into(),
             buttons: Vec::new(),
+            order: Some(egui::Order::Tooltip),
         }
+    }
+
+    /// Draws it on `order`, as [`Popup::order`].
+    #[must_use]
+    pub fn order(mut self, order: egui::Order) -> Self {
+        self.order = Some(order);
+        self
     }
 
     pub fn yes_no(title: &str, text: impl Into<String>, yes: T) -> Self {
@@ -80,6 +92,9 @@ impl<T> Ask<T> {
     fn popup(&self) -> (Popup, Vec<usize>) {
         let primary = self.primary();
         let mut popup = Popup::new("ask", &self.title);
+        if let Some(order) = self.order {
+            popup = popup.order(order);
+        }
         let mut extras = Vec::new();
         let mut cancelled = false;
         for (i, b) in self.buttons.iter().enumerate() {
