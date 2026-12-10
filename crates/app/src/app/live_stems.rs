@@ -8,8 +8,9 @@ use eframe::egui;
 use fades_engine::{Command, DECKS, DeckCommand, EngineState};
 
 use crate::App;
+use crate::deck_informer::{Level, Notice};
 use crate::features::Feature;
-use crate::realtime_stems::{Keep, Refresh, Start};
+use crate::realtime_stems::{Held, Keep, Refresh, Start, holds_start, memory_tight, plain_reason};
 use crate::stem_jobs::LiveRequest;
 
 /// Gigabytes, in bytes.
@@ -17,10 +18,97 @@ const GB: u64 = 1_000_000_000;
 
 impl App {
     pub(crate) fn update_live_stems(&mut self, ctx: &egui::Context, state: &EngineState) {
+        let limited = crate::memory::limited();
+        let available = crate::memory::available();
+        if memory_tight(limited, available) {
+            self.shed_idle_stems(state, available);
+        }
         for deck in 0..DECKS {
             self.follow_live_stems(deck, state);
-            if self.live_stems_start(deck, state).starts() && !self.stem_hash_waits(deck, ctx) {
+            let start = self.live_stems_start(deck, state);
+            let held = holds_start(
+                limited,
+                state.decks[deck].playing,
+                self.browser.stem_jobs().live_others(deck),
+                available,
+            );
+            let hash_waits = start.starts() && !held && self.stem_hash_waits(deck, ctx);
+            let reason = self.live_stems_reason(deck, start, held, hash_waits);
+            self.note_live_stems(deck, reason);
+            if start.starts() && !held && !hash_waits {
                 self.start_live_stems(deck, ctx);
+            }
+        }
+    }
+
+    /// Why live stems do not start on `deck` now (`None`: they start).
+    pub(crate) fn live_stems_reason(
+        &self,
+        deck: usize,
+        start: Start,
+        held: bool,
+        hash_waits: bool,
+    ) -> Option<String> {
+        let view = &self.decks[deck];
+        if start.enabled && start.within_limit && !start.plain_track {
+            let held = if view.track_id().is_none() && view.guest().is_none() {
+                Held::NoTrack
+            } else if view.plain_audio().is_some() {
+                Held::Whole
+            } else {
+                Held::NotWhole
+            };
+            return Some(plain_reason(view.live, view.stems_wanted, held).to_owned());
+        }
+        match start.why_not() {
+            Some("outside the live stems decks limit") => Some(format!(
+                "outside the live stems decks limit ({})",
+                self.device_test.effective().live_stems_decks
+            )),
+            Some(reason) => Some(reason.to_owned()),
+            None if held => Some("held for memory".to_owned()),
+            None if hash_waits => Some("waiting for the file's fingerprint".to_owned()),
+            None => None,
+        }
+    }
+
+    /// Logs the reason once per load, again when it changes; a start says
+    /// nothing here (`start_live_stems` logs its own outcome).
+    pub(crate) fn note_live_stems(&mut self, deck: usize, reason: Option<String>) -> bool {
+        let Some(reason) = reason else {
+            return false;
+        };
+        let track = self.decks[deck].track_id();
+        let mix = self.decks[deck].plain_audio().cloned();
+        let new = self
+            .browser
+            .stem_jobs_mut()
+            .note_start(deck, track, mix.as_ref(), &reason);
+        if new {
+            log::info!("realtime stems: not started on deck {deck}: {reason}");
+        }
+        new
+    }
+
+    /// The system allows little more: the decks that do not play give their
+    /// growing stems back (they play the plain track again, and are not
+    /// separated again for this load), so the app is not stopped.
+    fn shed_idle_stems(&mut self, state: &EngineState, available: Option<u64>) {
+        for deck in 0..DECKS {
+            if state.decks[deck].playing || self.browser.stem_jobs().live_growing(deck).is_none() {
+                continue;
+            }
+            self.browser.stem_jobs().stop_live(deck);
+            if self.decks[deck].detach_growing(&mut self.outbox) {
+                log::warn!(
+                    "memory: only {} MiB left: deck {deck} gives its realtime stems back",
+                    available.unwrap_or(0) >> 20
+                );
+                self.decks[deck].notify(Notice::auto(
+                    Level::Warning,
+                    "Low memory",
+                    "Stems were dropped on a deck that is not playing",
+                ));
             }
         }
     }
@@ -80,6 +168,16 @@ impl App {
             .map(|(job, _, _)| job)
     }
 
+    /// A track loaded from the library while realtime stems are on and the
+    /// model is not there: asks to download it (nothing else would say why
+    /// the stems do not come).
+    pub(crate) fn ask_for_stem_model(&mut self, id: i64) {
+        let wanted = self.settings.realtime_stems && self.settings.features.on(Feature::Stems);
+        if wanted && !self.browser.stem_jobs().has_model() && fades_separate::supported() {
+            self.browser.ask_stem_model(id);
+        }
+    }
+
     /// Whether every track a deck loads gets stems: live separation can run
     /// and tracks load as stems. The decks then keep the stems' room.
     pub(crate) fn stems_always(&self) -> bool {
@@ -105,7 +203,7 @@ impl App {
 
     /// What decides a separation of `track` on `deck`; `whole`: the deck
     /// plays the whole plain track (or, ahead of it, will).
-    fn separation(&self, deck: usize, track: Option<i64>, whole: bool) -> Start {
+    pub(super) fn separation(&self, deck: usize, track: Option<i64>, whole: bool) -> Start {
         let view = &self.decks[deck];
         let enabled = self.settings.realtime_stems && self.settings.features.on(Feature::Stems);
         let mix = view.plain_audio();
@@ -124,6 +222,7 @@ impl App {
                     None => false,
                 },
             tried: mix.is_some_and(|m| jobs.tried(deck, m)),
+            within_limit: self.device_test.effective().stems_on(deck),
         }
     }
 
@@ -169,9 +268,18 @@ impl App {
             }),
         };
         let Some((track, file, targets, cache)) = place else {
+            let id = self.decks[deck]
+                .track_id()
+                .or_else(|| self.guest_job(deck, true));
+            log::warn!(
+                "realtime stems: no place for the stems of track {} on deck {deck} (no local \
+                 file, a stem file, or no fingerprint)",
+                id.map_or_else(|| "?".to_owned(), |id| id.to_string())
+            );
             return;
         };
         let limit = u64::from(self.settings.stem_cache_gb) * GB;
+        let stream = self.live_stems_file(deck, &mix);
         let request = LiveRequest {
             deck,
             track,
@@ -181,6 +289,7 @@ impl App {
             trim: cache
                 .filter(|_| keep == Keep::Cache)
                 .map(|dir| (dir, limit)),
+            stream,
         };
         let Some(growing) = self.browser.stem_jobs_mut().start_live(request, ctx) else {
             return;

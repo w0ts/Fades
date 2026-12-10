@@ -49,12 +49,89 @@ pub struct Start {
     pub has_stems: bool,
     /// Separation was already started (or tried) for this load.
     pub tried: bool,
+    /// The device test's limit lets this deck have live stems
+    /// (`device_test::apply`): a deck beyond it plays the plain track.
+    pub within_limit: bool,
 }
 
 impl Start {
     pub fn starts(self) -> bool {
-        self.enabled && self.can_separate && self.plain_track && !self.has_stems && !self.tried
+        self.why_not().is_none()
     }
+
+    /// The first condition that keeps a separation from starting, in words
+    /// for the log; `None` when it starts.
+    pub fn why_not(self) -> Option<&'static str> {
+        if !self.enabled {
+            Some("realtime stems are off")
+        } else if !self.within_limit {
+            Some("outside the live stems decks limit")
+        } else if !self.can_separate {
+            Some("cannot separate (no model, or not supported)")
+        } else if !self.plain_track {
+            Some("not a plain library track")
+        } else if self.has_stems {
+            Some("stems already made, the deck loads them")
+        } else if self.tried {
+            Some("already tried for this load")
+        } else {
+            None
+        }
+    }
+}
+
+/// What a deck holds of a track, to say why it is not a plain library track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// No library track (an external file, or a guest).
+    NoTrack,
+    /// A track, but the deck does not play the whole plain track (it is
+    /// loading, or plays stems).
+    NotWhole,
+    /// The whole plain track.
+    Whole,
+}
+
+/// Why a deck's track is not a plain library track to separate, for the
+/// log: `live` input, a plain load asked for (`!stems_wanted`), or what the
+/// deck `held`.
+pub fn plain_reason(live: bool, stems_wanted: bool, held: Held) -> &'static str {
+    match (live, stems_wanted, held) {
+        (true, _, _) => "live input",
+        (_, false, _) => "plain load asked",
+        (_, _, Held::NoTrack) => "no library track (external file or guest)",
+        (_, _, Held::NotWhole) => {
+            "the deck does not play the whole plain track (loading, or stems)"
+        }
+        (_, _, Held::Whole) => "not a plain library track",
+    }
+}
+
+/// Whether a separation that would start is held back to spare memory, on a
+/// device that stops the app by its footprint. Each deck with stems holds
+/// them whole (four times the track's decoded audio), so a deck that does
+/// not play waits for its turn: it starts when it plays, or at once when no
+/// other deck is separating. Nothing starts when the system allows less than
+/// `MIN_AVAILABLE` more (`None`: it does not tell, so no device like that).
+pub fn holds_start(
+    limited: bool,
+    plays: bool,
+    others_separating: bool,
+    available: Option<u64>,
+) -> bool {
+    limited && ((!plays && others_separating) || available.is_some_and(|a| a < MIN_AVAILABLE))
+}
+
+/// Under this much memory left (bytes), the same line as the capability
+/// `RESERVE_MIB` (500: 700 before the stems were stored as `i16`, which cut
+/// a stemmed deck from about 485 to about 243 MiB and the end-of-track spike
+/// from about 720 to about 150 MiB, the latter unmeasured on a device), on a limited device, no separation
+/// starts and the stems of decks that do not play are given back.
+pub const MIN_AVAILABLE: u64 = 500 << 20;
+
+/// Whether the memory left is so low that stems of idle decks go.
+pub fn memory_tight(limited: bool, available: Option<u64>) -> bool {
+    limited && available.is_some_and(|a| a < MIN_AVAILABLE)
 }
 
 /// What decides whether loading a track separates its stems again, in the
@@ -203,6 +280,35 @@ pub fn touch(file: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_limited_device_separates_for_the_deck_that_plays_and_keeps_its_memory() {
+        use super::{holds_start, memory_tight};
+        const GB: u64 = 1 << 30;
+        assert!(
+            !holds_start(false, false, true, Some(0)),
+            "computers never wait"
+        );
+        assert!(
+            holds_start(true, false, true, Some(2 * GB)),
+            "idle deck, another separating"
+        );
+        assert!(
+            !holds_start(true, false, false, Some(2 * GB)),
+            "idle but alone: it gets a lead"
+        );
+        assert!(
+            !holds_start(true, true, true, Some(2 * GB)),
+            "the deck that plays goes first"
+        );
+        assert!(
+            holds_start(true, true, false, Some(400 << 20)),
+            "nothing starts when memory is low"
+        );
+        assert!(!holds_start(true, true, false, None));
+        assert!(memory_tight(true, Some(499 << 20)) && !memory_tight(true, Some(500 << 20)));
+        assert!(!memory_tight(false, Some(0)));
+    }
+
     use super::*;
     use std::time::Duration;
 
@@ -214,6 +320,7 @@ mod tests {
             plain_track: true,
             has_stems: false,
             tried: false,
+            within_limit: true,
         };
         assert!(all.starts());
         for off in [
@@ -234,6 +341,10 @@ mod tests {
                 ..all
             },
             Start { tried: true, ..all },
+            Start {
+                within_limit: false,
+                ..all
+            },
         ] {
             assert!(!off.starts(), "{off:?}");
         }
@@ -276,6 +387,93 @@ mod tests {
     }
 
     #[test]
+    fn why_not_names_the_first_failing_condition() {
+        let all = Start {
+            enabled: true,
+            can_separate: true,
+            plain_track: true,
+            has_stems: false,
+            tried: false,
+            within_limit: true,
+        };
+        assert_eq!(all.why_not(), None);
+        let none = Start::default();
+        let steps = [
+            (none, "realtime stems are off"),
+            (
+                Start {
+                    enabled: true,
+                    ..none
+                },
+                "outside the live stems decks limit",
+            ),
+            (
+                Start {
+                    enabled: true,
+                    within_limit: true,
+                    ..none
+                },
+                "cannot separate (no model, or not supported)",
+            ),
+            (
+                Start {
+                    can_separate: true,
+                    enabled: true,
+                    within_limit: true,
+                    ..none
+                },
+                "not a plain library track",
+            ),
+            (
+                Start {
+                    has_stems: true,
+                    tried: true,
+                    ..all
+                },
+                "stems already made, the deck loads them",
+            ),
+            (Start { tried: true, ..all }, "already tried for this load"),
+        ];
+        for (start, reason) in steps {
+            assert_eq!(start.why_not(), Some(reason));
+            assert!(!start.starts(), "{reason}");
+        }
+    }
+
+    #[test]
+    fn starts_agrees_with_why_not_for_every_combination() {
+        for bits in 0u8..64 {
+            let on = |n: u8| bits & (1 << n) != 0;
+            let start = Start {
+                enabled: on(0),
+                can_separate: on(1),
+                plain_track: on(2),
+                has_stems: on(3),
+                tried: on(4),
+                within_limit: on(5),
+            };
+            assert_eq!(start.starts(), start.why_not().is_none(), "{start:?}");
+            assert_eq!(start.starts(), bits == 0b10_0111, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn a_track_that_is_not_plain_says_why() {
+        let reason = |live, wanted, held| plain_reason(live, wanted, held);
+        assert_eq!(reason(true, true, Held::Whole), "live input");
+        assert_eq!(reason(false, false, Held::Whole), "plain load asked");
+        assert_eq!(
+            reason(false, true, Held::NoTrack),
+            "no library track (external file or guest)"
+        );
+        assert!(reason(false, true, Held::NotWhole).contains("whole plain track"));
+        assert_eq!(
+            reason(false, true, Held::Whole),
+            "not a plain library track"
+        );
+    }
+
+    #[test]
     fn stems_come_from_a_stem_file_or_a_separation_that_will_start() {
         let will = Start {
             enabled: true,
@@ -283,6 +481,7 @@ mod tests {
             plain_track: true,
             has_stems: false,
             tried: false,
+            within_limit: true,
         };
         assert!(stems_coming(true, Start::default()), "a stem file");
         assert!(stems_coming(false, will), "separation will start");
@@ -313,6 +512,13 @@ mod tests {
                 "tried: refused, or stems broke off",
                 Start {
                     tried: true,
+                    ..will
+                },
+            ),
+            (
+                "the deck is over the device's limit",
+                Start {
+                    within_limit: false,
                     ..will
                 },
             ),

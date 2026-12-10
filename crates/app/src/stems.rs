@@ -61,32 +61,20 @@ pub fn apply(controls: &mut StemControls, part: StemPart, trigger: Trigger) -> b
         StemPart::Volume => level(controls.volume)
             .map(|v| controls.volume = v)
             .is_some(),
-        StemPart::Filter => level(controls.filter)
+        // Whether the filter works follows the knob (`StemControls::
+        // filter_active`): the older "switches on" knob is the plain one.
+        StemPart::Filter | StemPart::FilterEngaged => level(controls.filter)
             .map(|v| controls.filter = v)
-            .is_some(),
-        StemPart::FilterEngaged => level(controls.filter)
-            .map(|v| {
-                controls.filter = v;
-                if engages_filter(v) {
-                    controls.filter_on = true;
-                }
-            })
             .is_some(),
         StemPart::FxAmount => level(controls.fx_send)
             .map(|v| controls.fx_send = v)
             .is_some(),
         StemPart::Mute => flip(&mut controls.mute),
-        StemPart::FilterOn => flip(&mut controls.filter_on),
-        StemPart::FxOn => flip(&mut controls.fx_on),
+        // The older on / off buttons of the filter and the send: what they
+        // switched now follows the knobs, so a mapping to them stays valid
+        // and does nothing.
+        StemPart::FilterOn | StemPart::FxOn => false,
     }
-}
-
-/// How far from centre a filter knob moves before it switches the filter
-/// on, so that the first reading of a knob at rest does not.
-const FILTER_ENGAGE: f32 = 0.03;
-
-fn engages_filter(amount: f32) -> bool {
-    (amount - 0.5).abs() > FILTER_ENGAGE
 }
 
 /// The stem slots (drums, bass, other, vocals) in the order they are
@@ -129,6 +117,10 @@ pub fn wants_stems(preference: DefaultLoad, how: LoadAs) -> bool {
         LoadAs::Stems => true,
     }
 }
+
+/// Whether stems are kept as files (in a folder, or beside the track): not on
+/// iOS, where they live in the cache only.
+pub const KEEPS_FILES: bool = !cfg!(target_os = "ios");
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StemDirs {
@@ -238,6 +230,8 @@ pub fn mastering(meta: &StemMetadata) -> StemMasterSettings {
 /// names and colours.
 pub struct StemHead {
     pub master: Box<StemMaster>,
+    /// What `master` was made from: a restart at another rate makes it again.
+    pub settings: StemMasterSettings,
     pub info: Vec<StemInfo>,
 }
 
@@ -266,6 +260,7 @@ pub fn head(path: &Path, output_rate: u32) -> Result<StemHead, String> {
     };
     Ok(StemHead {
         master: Box::new(StemMaster::new(&settings, f64::from(output_rate))),
+        settings,
         info,
     })
 }
@@ -583,30 +578,38 @@ mod tests {
         assert!(c.mute);
         assert!(!apply(&mut c, StemPart::Mute, Trigger::Release));
         assert!(c.mute, "a release does not flip back");
-        assert!(apply(&mut c, StemPart::FxOn, Trigger::Press));
         assert!(
             !apply(&mut c, StemPart::Filter, Trigger::Press),
             "a knob ignores presses"
         );
-        assert!(!c.fx_on, "on by default, the press switches it off");
-        assert!(apply(&mut c, StemPart::FilterOn, Trigger::Set(1.0)));
-        assert!(c.filter_on);
-        assert!(apply(&mut c, StemPart::FilterOn, Trigger::Set(1.0)));
-        assert!(c.filter_on, "a value switches on, it does not flip");
     }
 
     #[test]
-    fn an_engaged_filter_switches_on_once_moved_off_centre() {
+    fn the_older_on_buttons_of_a_mapping_do_nothing() {
         let mut c = StemControls::default();
-        assert!(apply(&mut c, StemPart::FilterEngaged, Trigger::Set(0.51)));
-        assert!(!c.filter_on, "a knob at rest stays off");
-        assert!(apply(&mut c, StemPart::FilterEngaged, Trigger::Set(0.8)));
-        assert!(c.filter_on && (c.filter - 0.8).abs() < f32::EPSILON);
-        assert!(apply(&mut c, StemPart::FilterEngaged, Trigger::Set(0.5)));
-        assert!(c.filter_on, "back at centre it stays on");
+        let before = c;
+        for part in [StemPart::FilterOn, StemPart::FxOn] {
+            for trigger in [Trigger::Press, Trigger::Set(1.0), Trigger::Set(0.0)] {
+                assert!(!apply(&mut c, part, trigger), "{part:?} {trigger:?}");
+            }
+        }
+        assert_eq!(c, before);
+    }
+
+    #[test]
+    fn the_filter_and_the_send_switch_with_their_knobs_from_a_controller() {
         let mut c = StemControls::default();
+        assert!(!c.filter_active() && !c.fx_active(), "at rest: both off");
         assert!(apply(&mut c, StemPart::Filter, Trigger::Set(0.8)));
-        assert!(!c.filter_on, "the plain filter never switches on");
+        assert!(c.filter_active(), "turned away: on");
+        assert!(apply(&mut c, StemPart::Filter, Trigger::Set(0.5)));
+        assert!(!c.filter_active(), "back at the centre: off");
+        assert!(apply(&mut c, StemPart::FilterEngaged, Trigger::Set(0.2)));
+        assert!(c.filter_active() && (c.filter - 0.2).abs() < f32::EPSILON);
+        assert!(apply(&mut c, StemPart::FxAmount, Trigger::Set(0.0)));
+        assert!(!c.fx_active(), "send at 0: off");
+        assert!(apply(&mut c, StemPart::FxAmount, Trigger::Set(0.1)));
+        assert!(c.fx_active(), "send above 0: on");
     }
 
     #[test]

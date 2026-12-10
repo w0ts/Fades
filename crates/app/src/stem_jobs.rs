@@ -1,5 +1,7 @@
-mod live;
+mod governor;
+pub(crate) mod live;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,8 +9,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, Weak};
 
 use fades_engine::{GrowingStems, Track};
-use fades_separate::{Progressive, Separator};
+use fades_separate::{Progressive, Quality, Separator};
 
+pub use governor::{Audio, LoadWatch};
 pub use live::LiveRequest;
 use live::{LiveShared, LiveWorker, Step};
 
@@ -59,23 +62,37 @@ pub type Separate = fn(
 ) -> Result<PathBuf, String>;
 
 pub struct StemJobs {
-    model: PathBuf,
+    /// The model file of the quality chosen now; the worker reads it for
+    /// every job, so a change of quality reaches the next one.
+    model: Arc<Mutex<PathBuf>>,
+    quality: Quality,
     separate: Separate,
     jobs: Arc<Mutex<VecDeque<Job>>>,
     live: Arc<Mutex<LiveShared>>,
     progress: Arc<Mutex<Option<Progress>>>,
     cancel: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    /// The worker waits here, before its next job, while the app sleeps.
+    pub(crate) hold: crate::idle_sleep::Hold,
     done_tx: Sender<Finished>,
     done: Receiver<Finished>,
     /// The mix each deck last started realtime stems for (once per load).
     tried: HashMap<usize, Weak<Track>>,
+    /// The last start decision logged for each deck.
+    noted: HashMap<usize, Note>,
+}
+
+/// A start decision said in the log for one load of a deck.
+struct Note {
+    track: Option<i64>,
+    load: Weak<Track>,
+    reason: String,
 }
 
 impl std::fmt::Debug for StemJobs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StemJobs")
-            .field("model", &self.model)
+            .field("model", &self.model())
             .finish_non_exhaustive()
     }
 }
@@ -84,21 +101,38 @@ impl StemJobs {
     pub fn new(model: PathBuf) -> Self {
         let (done_tx, done) = mpsc::channel();
         Self {
-            model,
+            model: Arc::new(Mutex::new(model)),
+            quality: fades_separate::quality(),
             separate,
             jobs: Arc::default(),
             live: Arc::default(),
             progress: Arc::default(),
             cancel: Arc::default(),
             running: Arc::default(),
+            hold: crate::idle_sleep::Hold::default(),
             done_tx,
             done,
             tried: HashMap::new(),
+            noted: HashMap::new(),
         }
     }
 
-    pub fn model(&self) -> &Path {
-        &self.model
+    /// The model file of the quality chosen now.
+    pub fn model(&self) -> PathBuf {
+        current_model(&self.model)
+    }
+
+    /// The setting changed what model separations use: the next job loads
+    /// the file of `quality` (next to the old one), downloaded first when
+    /// it is not there.
+    pub fn follow_quality(&mut self, quality: Quality) {
+        if quality == self.quality {
+            return;
+        }
+        self.quality = quality;
+        if let Ok(mut model) = self.model.lock() {
+            *model = model.with_file_name(quality.model_file());
+        }
     }
 
     /// Queued jobs separate with `separate` instead of the model.
@@ -107,11 +141,19 @@ impl StemJobs {
         self.separate = separate;
     }
 
+    /// The jobs waiting (for the memory log).
+    pub fn waiting(&self) -> usize {
+        self.jobs.lock().map_or(0, |q| q.len())
+    }
+
     pub fn has_model(&self) -> bool {
-        self.model.is_file()
+        self.model().is_file()
     }
 
     pub fn add(&mut self, jobs: impl IntoIterator<Item = Job>, wake: &eframe::egui::Context) {
+        if crate::memory::flags().no_stems {
+            return;
+        }
         if let Ok(mut queue) = self.jobs.lock() {
             queue.extend(jobs);
         }
@@ -131,6 +173,9 @@ impl StemJobs {
         request: LiveRequest,
         wake: &eframe::egui::Context,
     ) -> Option<Arc<GrowingStems>> {
+        if crate::memory::flags().no_stems {
+            return None;
+        }
         let growing = self.live.lock().ok()?.start(request);
         self.wake_worker(wake);
         Some(growing)
@@ -139,6 +184,32 @@ impl StemJobs {
     /// Realtime stems were started (or tried) for this load of the deck.
     pub fn mark_tried(&mut self, deck: usize, mix: &Arc<Track>) {
         self.tried.insert(deck, Arc::downgrade(mix));
+    }
+
+    /// Whether `reason` for this load of `deck` (its library track and
+    /// plain audio) is new: false when the same reason was said for the same
+    /// load already. A new load says its reason again.
+    pub fn note_start(
+        &mut self,
+        deck: usize,
+        track: Option<i64>,
+        mix: Option<&Arc<Track>>,
+        reason: &str,
+    ) -> bool {
+        let load = mix.map_or_else(Weak::new, Arc::downgrade);
+        let same = self
+            .noted
+            .get(&deck)
+            .is_some_and(|n| n.track == track && n.load.ptr_eq(&load) && n.reason == reason);
+        if !same {
+            let note = Note {
+                track,
+                load,
+                reason: reason.to_owned(),
+            };
+            self.noted.insert(deck, note);
+        }
+        !same
     }
 
     pub fn tried(&self, deck: usize, mix: &Arc<Track>) -> bool {
@@ -163,8 +234,21 @@ impl StemJobs {
     }
 
     /// The stems separating for a deck.
+    /// What the engine says: the worker gives way to the audio on a dropout
+    /// and uses fewer threads while a deck plays.
+    pub fn set_audio(&self, audio: Audio) {
+        if let Ok(mut live) = self.live.lock() {
+            live.set_audio(audio);
+        }
+    }
+
     pub fn live_growing(&self, deck: usize) -> Option<Arc<GrowingStems>> {
         self.live.lock().ok()?.growing(deck)
+    }
+
+    /// Decks other than `deck` with realtime stems separating.
+    pub fn live_others(&self, deck: usize) -> bool {
+        self.live.lock().is_ok_and(|l| l.others(deck))
     }
 
     pub fn has_track(&self, track: i64) -> bool {
@@ -203,13 +287,15 @@ impl StemJobs {
 
     fn spawn(&self, wake: eframe::egui::Context) {
         let worker = Worker {
-            model: self.model.clone(),
+            model: Arc::clone(&self.model),
+            serial: cfg!(target_os = "ios"),
             separate: self.separate,
             jobs: Arc::clone(&self.jobs),
             live: Arc::clone(&self.live),
             progress: Arc::clone(&self.progress),
             cancel: Arc::clone(&self.cancel),
             running: Arc::clone(&self.running),
+            hold: self.hold.clone(),
             done: self.done_tx.clone(),
             wake,
         };
@@ -226,13 +312,18 @@ impl StemJobs {
 /// The stems thread: realtime jobs first, a window at a time, then the
 /// queued jobs (which give way to realtime work between their windows).
 struct Worker {
-    model: PathBuf,
+    model: Arc<Mutex<PathBuf>>,
+    /// Offline and realtime separation never run in the same stretch of
+    /// time (iOS): the memory of two separations at once is more than a
+    /// small device gives. See `yields_to_live`.
+    serial: bool,
     separate: Separate,
     jobs: Arc<Mutex<VecDeque<Job>>>,
     live: Arc<Mutex<LiveShared>>,
     progress: Arc<Mutex<Option<Progress>>>,
     cancel: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    hold: crate::idle_sleep::Hold,
     done: Sender<Finished>,
     wake: eframe::egui::Context,
 }
@@ -253,9 +344,13 @@ impl Drop for ClearOnPanic {
 impl Worker {
     fn run(self) {
         let _running = ClearOnPanic(Arc::clone(&self.running));
+        // The separation yields to the audio and the screen (iOS).
+        let qos = fades_separate::lower_for_stems();
+        log::info!("stems: the thread runs at quality of service {qos}");
         let mut separator = None;
         let mut live = LiveWorker::default();
         loop {
+            self.hold.wait();
             if self.live_step(&mut live, &mut separator) {
                 continue;
             }
@@ -294,7 +389,7 @@ impl Worker {
         if !self.live.lock().is_ok_and(|l| l.has_work()) {
             return false;
         }
-        match loaded(&self.model, separator) {
+        match loaded(&current_model(&self.model), separator) {
             Ok(sep) => self.serve(live, sep),
             Err(e) => {
                 log::warn!("realtime stems: {e}");
@@ -308,6 +403,7 @@ impl Worker {
         let worked = match live.step(&self.live, separator) {
             Step::Idle => false,
             Step::Worked => true,
+            Step::Paused => return true,
             Step::Done(finished) => {
                 drop(self.done.send(finished));
                 true
@@ -333,6 +429,16 @@ impl Worker {
         }
     }
 
+    /// The offline job's threads follow the device's plan: fewer while a
+    /// deck plays (iOS, where the job runs whole).
+    fn fit_threads(&self, separator: &mut Separator) {
+        let playing = self.live.lock().is_ok_and(|l| l.playing());
+        let threads = fades_separate::threads_for_device(playing);
+        if let Err(e) = separator.set_threads(threads) {
+            log::warn!("stems: cannot change to {threads} threads: {e}");
+        }
+    }
+
     fn set(&self, label: &str, done: f32, track: Option<i64>) {
         if let Ok(mut p) = self.progress.lock() {
             *p = Some(Progress {
@@ -353,8 +459,10 @@ impl Worker {
         match job {
             Job::Download(path) => {
                 self.set("Downloading the stem model", 0.0, None);
+                let quality = quality_of(&path);
                 let result = fades_separate::download(
-                    &model_url(),
+                    quality,
+                    &model_url(quality),
                     &path,
                     &mut |got, total| {
                         self.set(
@@ -375,13 +483,19 @@ impl Worker {
             } => {
                 self.set("Generating stems", 0.0, Some(track));
                 let result = (self.separate)(
-                    &self.model,
+                    &current_model(&self.model),
                     separator,
                     &file,
                     &targets,
                     &mut |f| self.set("Generating stems", f, Some(track)),
                     &self.cancel,
-                    &mut |sep| while self.serve(live, sep) {},
+                    &mut |sep| {
+                        if yields_to_live(self.serial) {
+                            while self.serve(live, sep) {}
+                        } else {
+                            self.fit_threads(sep);
+                        }
+                    },
                 );
                 if let (Ok(saved), Some(old)) = (&result, &replaces) {
                     remove_replaced(old, saved);
@@ -396,21 +510,62 @@ impl Worker {
     }
 }
 
-/// Where the separation model is published.
-pub fn model_url() -> String {
-    crate::support::model_download(fades_separate::MODEL_FILE)
+/// Where the separation model of `quality` is published.
+pub fn model_url(quality: Quality) -> String {
+    crate::support::model_download(quality.model_file())
 }
 
-/// The separator, loaded on first use.
+fn current_model(model: &Mutex<PathBuf>) -> PathBuf {
+    model
+        .lock()
+        .map_or_else(|e| e.into_inner().clone(), |m| m.clone())
+}
+
+/// The quality of the model file at `model`, by its name; the quality
+/// chosen now for a file of another name.
+fn quality_of(model: &Path) -> Quality {
+    Quality::of_file(model).unwrap_or_else(fades_separate::quality)
+}
+
+/// Whether realtime separation goes on between the windows of an offline
+/// job. Not where memory is short (`serial`, iOS): the offline job runs
+/// whole, and the realtime ones go on after it.
+fn yields_to_live(serial: bool) -> bool {
+    !serial
+}
+
+/// Whether the separator is loaded (it then stays for the app's life): a
+/// deck that may get live stems no longer keeps room for it
+/// (`streaming::reserve`).
+static SEPARATOR_LOADED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the separator is loaded.
+pub fn separator_loaded() -> bool {
+    SEPARATOR_LOADED.load(Ordering::Relaxed)
+}
+
+/// The separator, loaded on first use, and again when the model file is
+/// one of another quality than the loaded one.
 fn loaded<'a>(
     model: &Path,
     separator: &'a mut Option<Separator>,
 ) -> Result<&'a mut Separator, String> {
+    let quality = quality_of(model);
+    if separator.as_ref().is_some_and(|s| s.quality() != quality) {
+        *separator = None;
+    }
     if separator.is_none() {
-        if !fades_separate::verify(model) {
+        if !fades_separate::verify(quality, model) {
             return Err("the stem model is missing or damaged".into());
         }
-        *separator = Some(Separator::load(model).map_err(|e| e.to_string())?);
+        let options = fades_separate::Options {
+            quality,
+            ..fades_separate::Options::default()
+        };
+        let phase = crate::memory::phase();
+        *separator = Some(Separator::load_with(model, options).map_err(|e| e.to_string())?);
+        SEPARATOR_LOADED.store(true, Ordering::Relaxed);
+        phase.end("stems: load the model");
     }
     Ok(separator.as_mut().expect("loaded above"))
 }
@@ -434,24 +589,28 @@ pub fn separate(
         sep.device()
     );
     let track = Arc::new(fades_decode::decode_file(file).map_err(|e| text(&e))?);
-    let mut job = Progressive::new(Arc::clone(&track));
+    let mut job = Progressive::new(Arc::clone(&track), sep.quality());
     let windows = job.windows();
-    for k in 0..windows {
-        between(sep);
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".into());
-        }
-        sep.run(&mut job, k).map_err(|e| text(&e))?;
-        progress(0.9 * (k + 1) as f32 / windows as f32);
-    }
-    let stems = job.stems(0..track.frames());
-    drop(job);
+    let order: Vec<usize> = (0..windows).collect();
+    sep.run_windows(&mut job, &order, cancel, between, &mut |n| {
+        progress(0.9 * n as f32 / windows as f32);
+    })
+    .map_err(|e| text(&e))?;
+    let stems = job.into_stems();
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".into());
     }
-    save(file, track.sample_rate(), &stems, targets, &mut |f| {
-        progress(0.9 + 0.1 * f);
-    })
+    let made = fades_separate::separation_for(sep.quality());
+    save(
+        file,
+        track.sample_rate(),
+        &stems,
+        &made,
+        targets,
+        &mut |f| {
+            progress(0.9 + 0.1 * f);
+        },
+    )
 }
 
 /// A stand-in for [`separate`] in the tests, without the model: a quarter
@@ -472,7 +631,14 @@ pub(crate) fn stand_in(
     }
     let quarter: Vec<f32> = track.samples().iter().map(|s| 0.25 * s).collect();
     let stems = std::array::from_fn(|_| quarter.clone());
-    save(file, track.sample_rate(), &stems, targets, progress)
+    save(
+        file,
+        track.sample_rate(),
+        &stems,
+        &fades_separate::separation(),
+        targets,
+        progress,
+    )
 }
 
 /// The stale stem file `old` once its new stems are saved at `saved`:
@@ -486,13 +652,29 @@ fn remove_replaced(old: &Path, saved: &Path) {
 }
 
 /// Writes stems as a stem file named after `file`, in the first of
-/// `targets` that can be written, recording this build's separation.
+/// `targets` that can be written, recording the separation `made` them.
 fn save(
     file: &Path,
     rate: u32,
     stems: &[Vec<f32>; fades_engine::STEMS],
+    made: &fades_formats::bstem::Separation,
     targets: &[PathBuf],
     progress: &mut dyn FnMut(f32),
+) -> Result<PathBuf, String> {
+    save_with(file, rate, made, targets, progress, |k| {
+        Ok(Cow::Borrowed(stems[k].as_slice()))
+    })
+}
+
+/// [`save`] for stems handed over one at a time: only the one being encoded
+/// is held whole.
+fn save_with<'a>(
+    file: &Path,
+    rate: u32,
+    made: &fades_formats::bstem::Separation,
+    targets: &[PathBuf],
+    progress: &mut dyn FnMut(f32),
+    stem: impl FnMut(usize) -> Result<Cow<'a, [f32]>, fades_encode::Error>,
 ) -> Result<PathBuf, String> {
     let text = |e: &dyn std::fmt::Display| e.to_string();
     let name = file.file_stem().unwrap_or_default().to_string_lossy();
@@ -500,14 +682,9 @@ fn save(
         .join(format!("fades-stems-{}", std::process::id()))
         .join(format!("{name}.{}", fades_formats::bstem::EXTENSION));
     std::fs::create_dir_all(temp.parent().expect("has a folder")).map_err(|e| text(&e))?;
-    fades_encode::write(
-        &temp,
-        rate,
-        std::array::from_fn(|k| stems[k].as_slice()),
-        &fades_separate::separation(),
-        progress,
-    )
-    .map_err(|e| text(&e))?;
+    let span = crate::spikes::span("stems encode");
+    fades_encode::write_with(&temp, rate, made, progress, stem).map_err(|e| text(&e))?;
+    drop(span);
     store_first(&temp, targets).map_err(|e| text(&e))
 }
 
@@ -557,6 +734,38 @@ mod tests {
     }
 
     #[test]
+    fn a_start_reason_is_said_once_per_load_and_again_for_the_next() {
+        let mut jobs = StemJobs::new(scratch("missing.onnx"));
+        let load = |n: f32| Arc::new(Track::from_stereo(44_100, vec![n, n]));
+        let first = load(0.0);
+        assert!(jobs.note_start(0, Some(1), Some(&first), "why"), "new");
+        assert!(
+            !jobs.note_start(0, Some(1), Some(&first), "why"),
+            "same load"
+        );
+        assert!(
+            jobs.note_start(0, Some(1), Some(&first), "else"),
+            "reason changed"
+        );
+        assert!(
+            jobs.note_start(1, Some(1), Some(&first), "else"),
+            "another deck"
+        );
+        let next = load(1.0);
+        assert!(
+            jobs.note_start(0, Some(1), Some(&next), "else"),
+            "next load"
+        );
+        assert!(!jobs.note_start(0, Some(1), Some(&next), "else"));
+        assert!(
+            jobs.note_start(0, Some(2), Some(&next), "else"),
+            "another track"
+        );
+        assert!(jobs.note_start(0, Some(2), None, "else"), "unloaded");
+        assert!(!jobs.note_start(0, Some(2), None, "else"));
+    }
+
+    #[test]
     fn stems_go_to_the_next_folder_when_the_first_cannot_be_written() {
         let made = scratch("fallback/made.fstem");
         std::fs::create_dir_all(made.parent().unwrap()).unwrap();
@@ -602,6 +811,37 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn offline_and_realtime_separation_are_serial_only_where_memory_is_short() {
+        assert!(!yields_to_live(true), "iOS: the offline job runs whole");
+        assert!(yields_to_live(false), "computers: realtime goes first");
+    }
+
+    #[test]
+    fn a_change_of_quality_moves_the_model_to_the_other_file() {
+        let long = scratch("models/").join(Quality::Long.model_file());
+        let mut jobs = StemJobs::new(long.clone());
+        jobs.quality = Quality::Long;
+        jobs.follow_quality(Quality::Long);
+        assert_eq!(jobs.model(), long, "no change, no move");
+        jobs.follow_quality(Quality::Short);
+        assert_eq!(
+            jobs.model(),
+            long.with_file_name(Quality::Short.model_file())
+        );
+        assert_eq!(quality_of(&jobs.model()), Quality::Short);
+        jobs.follow_quality(Quality::Long);
+        assert_eq!(jobs.model(), long);
+    }
+
+    #[test]
+    fn the_loaded_model_follows_the_file_it_is_given() {
+        let short = scratch("models-short").join(Quality::Short.model_file());
+        let error = loaded(&short, &mut None).err().unwrap();
+        assert!(error.contains("missing"), "{error}");
+        assert_eq!(quality_of(&short), Quality::Short);
     }
 
     #[test]

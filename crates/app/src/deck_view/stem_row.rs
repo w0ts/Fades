@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align, Color32, Layout, Ui, vec2};
 use fades_control::feedback::StemFeedback;
-use fades_control::{StemPart, Trigger};
+use fades_control::{Action, StemPart, Trigger};
 use fades_engine::DeckState;
-use fades_engine::{Command, GrowingStems, STEMS, StemCommand};
+use fades_engine::{Command, DeckCommand, GrowingStems, STEMS, StemCommand};
 
 use super::{DeckView, StemPeaks, ZoomKind};
 use crate::toolkit::{self, palette};
@@ -33,12 +33,17 @@ impl GrowingLanes {
     /// Takes in the blocks separated since the last look.
     fn update(&mut self) {
         for (b, filled) in self.filled.iter_mut().enumerate() {
-            let Some(block) = self.growing.block(b).filter(|_| !*filled) else {
+            // A block taken in already is not read again (from flash, when
+            // the stems stream).
+            if *filled {
+                continue;
+            }
+            let Some(block) = self.growing.block(b) else {
                 continue;
             };
             let first = self.growing.block_frames(b).start;
-            for (peaks, stem) in self.peaks.iter_mut().zip(&block.0) {
-                peaks.fill(first, stem);
+            for (s, peaks) in self.peaks.iter_mut().enumerate() {
+                peaks.fill(first, &block.dequantised(s));
             }
             *filled = true;
         }
@@ -152,6 +157,43 @@ impl DeckView {
         true
     }
 
+    /// Lets go of the stems still being separated: the deck shows and plays
+    /// the plain track again (`Command::Ungrow`). False when it had none.
+    pub fn detach_growing(&mut self, out: &mut Vec<Command>) -> bool {
+        let Some(loaded) = &mut self.loaded else {
+            return false;
+        };
+        if loaded.growing.take().is_none() {
+            return false;
+        }
+        loaded.stems = None;
+        out.push(self.deck(DeckCommand::Ungrow));
+        true
+    }
+
+    fn squares_id(&self) -> egui::Id {
+        egui::Id::unique("stems' colour squares").with(self.index)
+    }
+
+    /// Notes where a stem's colour square was drawn this frame (tests read
+    /// them with `stem_squares`).
+    fn note_square(&self, ctx: &egui::Context, rect: egui::Rect) {
+        let id = self.squares_id();
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Rect>>(id).push(rect));
+    }
+
+    /// Forgets the squares of the last frame.
+    pub(super) fn clear_stem_squares(&self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.remove::<Vec<egui::Rect>>(self.squares_id()));
+    }
+
+    /// The stems' colour squares as drawn in the last frame (tests).
+    #[cfg(test)]
+    pub(crate) fn stem_squares(&self, ctx: &egui::Context) -> Vec<egui::Rect> {
+        ctx.data(|d| d.get_temp(self.squares_id()))
+            .unwrap_or_default()
+    }
+
     /// Gives the loaded track generated stems (tests).
     #[cfg(test)]
     pub(crate) fn give_stems(&mut self) {
@@ -191,7 +233,7 @@ impl DeckView {
             StemFeedback {
                 colour: stem_colour(info, stem),
                 muted: c.mute,
-                filter_on: c.filter_on,
+                filter_on: c.filter_active(),
             }
         }))
     }
@@ -208,7 +250,7 @@ impl DeckView {
             volume: c.volume,
             muted: c.mute,
             filter: c.filter,
-            filter_on: c.filter_on,
+            filter_on: c.filter_active(),
         })
     }
 
@@ -286,6 +328,11 @@ impl DeckView {
         let mut top_lane = None;
         // The lanes' waveforms together.
         let mut waves: Option<egui::Rect> = None;
+        // Above the decks, the controls' block sits on the deck's colour,
+        // dimmed: painted under them once their place is known.
+        let wash =
+            (controls && kind == ZoomKind::Strip).then(|| ui.painter().add(egui::Shape::Noop));
+        let mut block: Option<egui::Rect> = None;
         for stem in crate::stems::display_order().into_iter().rev() {
             let name = info
                 .get(stem)
@@ -309,6 +356,11 @@ impl DeckView {
                 }
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), lane), egui::Sense::hover());
+                if controls {
+                    let across = ui.max_rect().left()..=rect.left();
+                    let part = egui::Rect::from_x_y_ranges(across, rect.y_range());
+                    block = Some(block.map_or(part, |all| all.union(part)));
+                }
                 if ready {
                     let drawn = self.lane_wave(ui, rect, stem, (window, state), colour);
                     if kind == ZoomKind::Deck {
@@ -319,17 +371,34 @@ impl DeckView {
                 waves = Some(waves.map_or(rect, |shown| shown.union(rect)));
             });
         }
+        if let (Some(wash), Some(block)) = (wash, block) {
+            let fill = egui::Shape::rect_filled(block, 0.0, t.deck_wash(self.index));
+            ui.painter().set(wash, fill);
+            self.stem_block = Some(block);
+        }
+        // One mouse area over the lanes' waveforms, the same before and
+        // after the stems are there: a drag that is on when the first stems
+        // arrive goes on.
+        let mouse = waves.map(|shown| {
+            let id = ui.scope_id().with(("lanes' waveforms", self.index));
+            (
+                shown,
+                ui.interact(shown, id, super::waveforms::zoom_sense()),
+            )
+        });
         if ready {
-            if let Some(shown) = waves {
-                self.paint_grid(&ui.painter_at(shown), (shown, window), state);
+            if let Some((shown, response)) = &mouse {
+                self.paint_grid(&ui.painter_at(*shown), (*shown, window), state);
+                // A drag scrubs; a click does nothing here; a right-click
+                // opens the big view's layout panel, as around the lanes.
+                self.drag_track(response, *shown, window, state, out);
+                self.layout_popup(response, super::Area::BigView);
             }
             if let Some(rect) = top_lane {
                 self.zoom_buttons(ui, rect, kind);
             }
-        } else if let Some(shown) = waves {
-            let id = ui.scope_id().with(("stems to come", self.index));
-            let response = ui.interact(shown, id, super::waveforms::zoom_sense(kind));
-            self.zoom_wave(ui, (shown, &response), (window, kind), state, out);
+        } else if let Some((shown, response)) = &mouse {
+            self.zoom_wave(ui, (*shown, response), (window, kind), state, out);
         }
         waves
     }
@@ -379,41 +448,48 @@ impl DeckView {
         out: &mut Vec<Command>,
     ) {
         let c = self.stem_controls[stem];
-        let shown = if c.mute { dim } else { colour };
-        if name_box(ui, name, (shown, lane), c.mute)
-            .on_hover_text(if c.mute {
+        let deck = self.index;
+        // Each control is named for learn mode as the action it does.
+        let named = |ui: &Ui, response: egui::Response, part| {
+            crate::learn_mode::tag(ui, response.rect, Action::Stem { deck, stem, part });
+            response
+        };
+        let shown = bar_colour(c.mute || !ui.is_enabled(), colour, dim);
+        let hint = format!(
+            "{name}: {}",
+            crate::i18n::tr(if c.mute {
                 "Muted: click to unmute"
             } else {
                 "Click to mute"
             })
-            .clicked()
-        {
+        );
+        let square = colour_square(ui, colour, lane, c.mute).on_hover_text(hint);
+        self.note_square(ui.ctx(), square.rect);
+        if named(ui, square, StemPart::Mute).clicked() {
             self.apply_stem(stem, StemPart::Mute, Trigger::Press, out);
         }
         let mut volume = c.volume;
-        let bar = ui.vertical(|ui| {
-            ui.add_space((lane - 4.0 - BAR.y) / 2.0);
-            ui.add(toolkit::Level::new(&mut volume, 1.0, shown, BAR).horizontal())
-                .on_hover_text(crate::i18n::tr("Stem volume (double-click: full)"))
-        });
-        if bar.inner.changed() {
+        // The bar is thin, its hit area as tall as the knobs.
+        let bar = ui
+            .add(
+                toolkit::Level::new(&mut volume, 1.0, shown, BAR)
+                    .horizontal()
+                    .hit_height(knob_diameter(lane)),
+            )
+            .on_hover_text(crate::i18n::tr("Stem volume (double-click: full)"));
+        if named(ui, bar, StemPart::Volume).changed() {
             self.apply_stem(stem, StemPart::Volume, Trigger::Set(volume), out);
         }
-        let sound = palette().sound;
-        if dot(ui, (c.filter_on, lane), sound, "Filter on / off").clicked() {
-            self.apply_stem(stem, StemPart::FilterOn, Trigger::Press, out);
-        }
         let mut filter = c.filter;
-        let knob = lane_knob(&mut filter, (0.5, lane), "FLTR").arc(sound);
-        if knob_in_place(ui, knob, (lane, tallest)).changed() {
+        let knob = lane_knob(&mut filter, (0.5, lane), "FLTR").arc(ring_colour(c.filter_active()));
+        let knob = knob_in_place(ui, knob, (lane, tallest));
+        if named(ui, knob, StemPart::Filter).changed() {
             self.apply_stem(stem, StemPart::Filter, Trigger::Set(filter), out);
         }
-        if dot(ui, (c.fx_on, lane), sound, "Send to the effects on / off").clicked() {
-            self.apply_stem(stem, StemPart::FxOn, Trigger::Press, out);
-        }
         let mut send = c.fx_send;
-        let knob = lane_knob(&mut send, (1.0, lane), "FX").arc(sound);
-        if knob_in_place(ui, knob, (lane, tallest)).changed() {
+        let knob = lane_knob(&mut send, (0.0, lane), "FX").arc(ring_colour(c.fx_active()));
+        let knob = knob_in_place(ui, knob, (lane, tallest));
+        if named(ui, knob, StemPart::FxAmount).changed() {
             self.apply_stem(stem, StemPart::FxAmount, Trigger::Set(send), out);
         }
     }
@@ -457,6 +533,7 @@ impl DeckView {
         if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
             waveform::loop_region(&painter, rect, window, (start, end), state.loop_active);
         }
+        self.mix_marks(&painter, rect, window);
         if let Some(growing) = growing {
             let spans = across_lane(rect, window, &growing.spans_s(false));
             missing(&painter, rect, &spans, t.text_faint);
@@ -466,15 +543,12 @@ impl DeckView {
         drawn
     }
 
-    /// A lane's waveform: in the stem's colour as loud as its volume, grey
-    /// (`muted`) when the stem is muted.
+    /// A lane's waveform: in the stem's colour at full volume, turning to
+    /// grey (`muted`) as the volume goes down, grey at zero and when muted,
+    /// so a silent stem's shape stays readable.
     fn lane_style(&self, stem: usize, colour: Color32, muted: Color32) -> waveform::WaveStyle {
         let controls = self.stem_controls[stem];
-        let shade = if controls.mute {
-            muted
-        } else {
-            colour.gamma_multiply(controls.volume.max(0.15))
-        };
+        let shade = lane_shade(colour, muted, controls.mute, controls.volume);
         waveform::WaveStyle {
             mode: waveform::WaveMode::Mono,
             colors: [shade; 3],
@@ -482,6 +556,21 @@ impl DeckView {
         }
     }
 }
+
+/// The lane's colour for a stem: `colour` at full volume, `muted` grey at
+/// zero or when muted, mixed in between.
+fn lane_shade(colour: Color32, muted: Color32, mute: bool, volume: f32) -> Color32 {
+    let grey = muted.gamma_multiply(QUIET_OPACITY);
+    if mute {
+        grey
+    } else {
+        grey.lerp_to_gamma(colour, volume.clamp(0.0, 1.0))
+    }
+}
+
+/// How opaque the grey of a silent or muted lane is: see-through, so what
+/// the stem does still shows and the lanes behind keep their place.
+const QUIET_OPACITY: f32 = 0.5;
 
 /// Greys the stretches not separated yet (`spans`, x ranges: the mix plays
 /// there), with a line where separation has got to.
@@ -501,16 +590,14 @@ pub(super) const LANE: f32 = 20.0;
 const CONTROLS_MAX: f32 = 26.0;
 /// The space between two lanes.
 const LANE_GAP: f32 = 1.0;
-/// The width of a lane's name.
-const NAME_WIDTH: f32 = 64.0;
 /// A thin volume bar, centred in the lane.
 const BAR: egui::Vec2 = egui::vec2(52.0, 6.0);
 
 /// Between two stems' controls side by side.
 const CONTROLS_GAP: f32 = 8.0;
-/// One stem's controls side by side with the others': name, volume, filter
-/// and FX.
-pub(super) const CONTROLS_WIDTH: f32 = 207.0;
+/// One stem's controls side by side with the others': the colour square,
+/// the volume, the filter and FX knobs.
+pub(super) const CONTROLS_WIDTH: f32 = 138.0;
 
 /// The height of the stems' controls on rows of their own.
 pub(super) fn controls_height(two_rows: bool) -> f32 {
@@ -537,6 +624,17 @@ pub(super) fn controls_one_row() -> f32 {
 pub(super) fn lane_in(height: f32) -> f32 {
     let stems = fades_engine::STEMS as f32;
     (height - (stems - 1.0) * LANE_GAP) / stems
+}
+
+/// The ring of a stem's filter or FX knob: lit while its effect is on, grey
+/// at rest (the centre of the filter, no send).
+fn ring_colour(effect_on: bool) -> Color32 {
+    let palette = palette();
+    if effect_on {
+        palette.sound
+    } else {
+        palette.text_faint
+    }
 }
 
 /// A small knob without a caption, to fit in a lane `lane` tall.
@@ -576,49 +674,38 @@ fn knob_in_place(
     response
 }
 
-fn dot(ui: &mut Ui, (on, lane): (bool, f32), colour: Color32, hint: &str) -> egui::Response {
-    ui.vertical(|ui| {
-        ui.add_space((lane - crate::widgets::DOT) / 2.0);
-        crate::widgets::dot(ui, on, colour, hint)
-    })
-    .inner
+/// The side of a stem's colour square: the same in every lane that is at
+/// least `LANE` tall, so the squares and the controls after them keep their
+/// place as the lanes grow; a shorter lane's knob is the limit.
+fn square_side(lane: f32) -> f32 {
+    knob_diameter(LANE).min(knob_diameter(lane))
 }
 
-/// A stem's name: a dark box with the stem's colour as a stripe on its
-/// left, the name faint when the stem is muted. A click mutes.
-fn name_box(
-    ui: &mut Ui,
-    name: &str,
-    (colour, lane): (Color32, f32),
-    muted: bool,
-) -> egui::Response {
-    let p = palette();
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(NAME_WIDTH, lane - 4.0), egui::Sense::click());
-    let fill = if response.hovered() {
-        p.control_hover
+/// The stem's level bar: in the stem's `colour` while the stem plays, grey
+/// (`dim`) while it is `off`: muted, or no stems to play on this deck.
+fn bar_colour(off: bool, colour: Color32, dim: Color32) -> Color32 {
+    if off { dim } else { colour }
+}
+
+/// A stem's on / off button: a square in the stem's `colour`, full while
+/// the stem plays, dimmed while it is `muted`. A shorter lane's smaller
+/// square keeps the full one's place across, as the knobs do.
+fn colour_square(ui: &mut Ui, colour: Color32, lane: f32, muted: bool) -> egui::Response {
+    let side = square_side(lane);
+    let state = if muted {
+        toolkit::Lit::Half
     } else {
-        p.control
+        toolkit::Lit::On
     };
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, fill);
-    painter.rect_filled(
-        egui::Rect::from_min_size(rect.min, vec2(4.0, rect.height())),
-        egui::CornerRadius {
-            nw: 2,
-            sw: 2,
-            ne: 0,
-            se: 0,
-        },
-        colour,
+    let room = (square_side(LANE) - side) / 2.0;
+    ui.add_space(room);
+    let response = ui.add(
+        toolkit::Button::new("")
+            .state(state)
+            .color(colour)
+            .size(vec2(side, side)),
     );
-    painter.text(
-        rect.left_center() + vec2(10.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        name.to_uppercase(),
-        toolkit::sans(10.0),
-        if muted { p.text_faint } else { p.text },
-    );
+    ui.add_space(room);
     response
 }
 
@@ -637,10 +724,7 @@ mod tests {
         assert!((lane - 22.0).abs() < 1e-3, "{lane}");
         assert!(lane > LANE && lane < CONTROLS_MAX);
         assert!((knob_diameter(lane) - 18.0).abs() < 1e-3);
-        assert!(
-            lane - 4.0 >= crate::widgets::DOT,
-            "the name and the dots fit"
-        );
+        assert!(lane - 4.0 >= crate::widgets::DOT, "the colour square fits");
         assert!(
             knob_side(lane, CONTROLS_MAX) > 0.0,
             "the deck's lanes' width"
@@ -697,6 +781,20 @@ mod tests {
     }
 
     #[test]
+    fn the_level_bar_is_grey_while_its_stem_is_off() {
+        let (colour, dim) = (Color32::from_rgb(10, 200, 30), Color32::GRAY);
+        assert_eq!(bar_colour(false, colour, dim), colour);
+        assert_eq!(bar_colour(true, colour, dim), dim, "muted or no stems");
+    }
+
+    #[test]
+    fn a_knob_ring_is_grey_until_its_effect_is_on() {
+        assert_eq!(ring_colour(true), palette().sound);
+        assert_eq!(ring_colour(false), palette().text_faint);
+        assert_ne!(ring_colour(true), ring_colour(false));
+    }
+
+    #[test]
     fn a_shorter_lane_s_knob_keeps_the_tallest_knob_s_width() {
         let width = |lane| toolkit::knob::width(knob_diameter(lane));
         for lane in [16.25, 20.0, 22.0, CONTROLS_MAX] {
@@ -710,8 +808,52 @@ mod tests {
     }
 
     #[test]
+    fn the_controls_of_a_stem_fit_their_width() {
+        let knob = toolkit::knob::width(knob_diameter(CONTROLS_MAX));
+        // The square, the bar and two knobs, with the 2 px gaps between.
+        let content = square_side(CONTROLS_MAX) + BAR.x + 2.0 * knob + 3.0 * 2.0;
+        assert!(content <= CONTROLS_WIDTH, "{content}");
+        assert!(CONTROLS_WIDTH - content < 4.0, "no room wasted: {content}");
+        assert_eq!(square_side(LANE), square_side(CONTROLS_MAX), "one size");
+        assert!(
+            square_side(16.25) <= knob_diameter(16.25),
+            "fits a short lane"
+        );
+    }
+
+    #[test]
+    fn the_volume_bar_reacts_over_the_height_of_the_knobs() {
+        for lane in [16.25, LANE, 22.0, CONTROLS_MAX] {
+            let drawn = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), BAR);
+            let hit = toolkit::level::hit_rect(drawn, knob_diameter(lane));
+            assert!((hit.height() - knob_diameter(lane).max(BAR.y)).abs() < 1e-4);
+            assert!((hit.width() - BAR.x).abs() < 1e-4, "same width");
+        }
+    }
+
+    #[test]
     fn four_lanes_fill_their_band() {
         assert_eq!(lane_in(4.0 * LANE + 3.0 * LANE_GAP), LANE);
         assert_eq!(lane_in(91.0), 22.0, "the big strip above the decks");
+    }
+}
+
+#[cfg(test)]
+mod lane_shade_tests {
+    use super::lane_shade;
+    use eframe::egui::Color32;
+
+    #[test]
+    fn a_lane_turns_grey_as_its_stem_goes_quiet_and_stays_visible() {
+        let (colour, grey) = (Color32::from_rgb(220, 60, 60), Color32::from_gray(110));
+        assert_eq!(lane_shade(colour, grey, false, 1.0), colour);
+        let see_through = grey.gamma_multiply(super::QUIET_OPACITY);
+        assert_eq!(lane_shade(colour, grey, false, 0.0), see_through);
+        assert_eq!(lane_shade(colour, grey, true, 1.0), see_through);
+        assert!(see_through.a() < 255, "the grey lets the lane behind show");
+        let half = lane_shade(colour, grey, false, 0.5);
+        assert!(half != colour && half != grey);
+        assert!(half.a() > see_through.a() && half.a() < 255, "{half:?}");
+        assert_eq!(lane_shade(colour, grey, false, 2.0), colour);
     }
 }
