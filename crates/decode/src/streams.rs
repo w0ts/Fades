@@ -11,7 +11,7 @@ use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatReader;
 use symphonia::core::packet::Packet;
 
-use crate::{Error, Progress, Track, append_as_stereo};
+use crate::{Error, Pieces, Progress, Track, append_as_stereo};
 
 /// How many packets the reader may run ahead of a decoder.
 const PACKETS_AHEAD: usize = 256;
@@ -171,6 +171,34 @@ impl Stream {
         })
     }
 
+    /// Decodes `packet` into `samples` (interleaved, all its channels) and
+    /// says the rate and channel count of what it holds; `None` when the
+    /// packet gave nothing (a damaged one is skipped).
+    fn decode_packet(
+        &mut self,
+        packet: &Packet,
+        codecs: &CodecRegistry,
+        samples: &mut Vec<f32>,
+    ) -> Result<Option<(u32, usize)>, Error> {
+        let buffer = match self.decoder.decode(packet) {
+            Ok(buffer) => buffer,
+            Err(SymphoniaError::DecodeError(_)) => return Ok(None),
+            Err(SymphoniaError::ResetRequired) => {
+                self.decoder = new_decoder(codecs, &self.params)?;
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let spec = buffer.spec();
+        let rate = *self.sample_rate.get_or_insert(spec.rate());
+        let channels = spec.channels().count();
+        if channels == 0 {
+            return Ok(None);
+        }
+        buffer.copy_to_vec_interleaved(samples);
+        Ok(Some((rate, channels)))
+    }
+
     fn decode_all(
         mut self,
         packets: impl IntoIterator<Item = Packet>,
@@ -181,22 +209,11 @@ impl Stream {
         let mut stereo = Vec::with_capacity(expected.map_or(0, |f| 2 * f));
         let mut packet_samples: Vec<f32> = Vec::new();
         for packet in packets {
-            let buffer = match self.decoder.decode(&packet) {
-                Ok(buffer) => buffer,
-                Err(SymphoniaError::DecodeError(_)) => continue,
-                Err(SymphoniaError::ResetRequired) => {
-                    self.decoder = new_decoder(codecs, &self.params)?;
-                    continue;
-                }
-                Err(e) => return Err(e.into()),
-            };
-            let spec = buffer.spec();
-            let rate = *self.sample_rate.get_or_insert(spec.rate());
-            let channels = spec.channels().count();
-            if channels == 0 {
+            let Some((rate, channels)) =
+                self.decode_packet(&packet, codecs, &mut packet_samples)?
+            else {
                 continue;
-            }
-            buffer.copy_to_vec_interleaved(&mut packet_samples);
+            };
             let first = stereo.is_empty();
             append_as_stereo(&mut stereo, &packet_samples, channels);
             if stereo.is_empty() {
@@ -208,5 +225,58 @@ impl Stream {
             progress.decoded(self.index, &stereo);
         }
         Ok((self.sample_rate, stereo))
+    }
+
+    /// Decodes without keeping anything: `sink` hears each packet's stereo
+    /// samples once. Returns whether any sound came.
+    fn decode_pieces(
+        mut self,
+        packets: impl IntoIterator<Item = Packet>,
+        codecs: &CodecRegistry,
+        sink: &mut dyn Pieces,
+    ) -> Result<bool, Error> {
+        let mut packet_samples: Vec<f32> = Vec::new();
+        let mut stereo: Vec<f32> = Vec::new();
+        let mut started = false;
+        for packet in packets {
+            let Some((rate, channels)) =
+                self.decode_packet(&packet, codecs, &mut packet_samples)?
+            else {
+                continue;
+            };
+            stereo.clear();
+            append_as_stereo(&mut stereo, &packet_samples, channels);
+            if stereo.is_empty() {
+                continue;
+            }
+            if !std::mem::replace(&mut started, true) {
+                sink.start(rate, self.frames);
+            }
+            sink.piece(&stereo);
+        }
+        Ok(started)
+    }
+}
+
+/// Decodes the audio track `id` of `format` in pieces (see [`Pieces`]); the
+/// track is never held whole. A file that breaks off keeps what was heard.
+pub(crate) fn decode_in_pieces(
+    format: &mut dyn FormatReader,
+    id: u32,
+    sink: &mut dyn Pieces,
+) -> Result<(), Error> {
+    let codecs = symphonia::default::get_codecs();
+    let stream = Stream::open(format, 0, id, codecs)?;
+    let ids = [id];
+    let mut packets = Packets {
+        format,
+        ids: &ids,
+        end: None,
+    };
+    let heard = stream.decode_pieces(packets.by_ref().map(|(_, p)| p), codecs, sink)?;
+    match packets.end.unwrap_or(Ok(End::Complete))? {
+        End::Truncated(e) if !heard => Err(e.into()),
+        _ if !heard => Err(Error::Empty),
+        _ => Ok(()),
     }
 }

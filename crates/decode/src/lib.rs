@@ -1,6 +1,7 @@
 mod bstem;
 mod progress;
 mod streams;
+mod wrapped_mp3;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
-pub use progress::{Progress, Silent};
+pub use progress::{Pieces, Progress, Silent};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -88,6 +89,41 @@ pub fn decode_file_with(path: impl AsRef<Path>, progress: &dyn Progress) -> Resu
     decode_source_with(Box::new(file), extension, progress)
 }
 
+/// Decodes the audio of `path` without holding it: `sink` hears each piece
+/// of the stereo as it is decoded (what `decode_file` would give, in order,
+/// cut in pieces). For work that reads the track once, front to back, and
+/// should not need the whole track in memory.
+pub fn decode_file_in_pieces(path: impl AsRef<Path>, sink: &mut dyn Pieces) -> Result<(), Error> {
+    let path = path.as_ref();
+    let file = File::open(path).map_err(|source| Error::Open {
+        path: path.to_owned(),
+        source,
+    })?;
+    let extension = path.extension().and_then(|e| e.to_str());
+    let mut format =
+        probe(Box::new(file), extension).map_err(|e| Error::Unsupported(e.to_string()))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| Error::Unsupported("no audio track".into()))?
+        .id;
+    streams::decode_in_pieces(format.as_mut(), track, sink)
+}
+
+/// The length in seconds the file states, without decoding it; `None` when
+/// the file does not say (an MP3 without a length header) or cannot be read.
+/// For deciding, before a decode that holds the whole track in memory,
+/// whether the track is too long for the device.
+pub fn stated_duration_s(path: impl AsRef<Path>) -> Option<f64> {
+    let path = path.as_ref();
+    let file = File::open(path).ok()?;
+    let extension = path.extension().and_then(|e| e.to_str());
+    let format = probe(Box::new(file), extension).ok()?;
+    let track = format.default_track(TrackType::Audio)?;
+    let rate = track.codec_params.as_ref()?.audio()?.sample_rate?;
+    let frames = track.num_frames?;
+    (rate > 0).then(|| frames as f64 / f64::from(rate))
+}
+
 pub fn cover_art(path: impl AsRef<Path>) -> Option<Vec<u8>> {
     use symphonia::core::meta::StandardVisualKey;
     let path = path.as_ref();
@@ -108,8 +144,11 @@ fn probe(
     source: Box<dyn MediaSource>,
     extension: Option<&str>,
 ) -> symphonia::core::errors::Result<Box<dyn symphonia::core::formats::FormatReader>> {
+    let (source, wrapped) = wrapped_mp3::unwrap(source);
     let mut hint = Hint::new();
-    if let Some(ext) = extension {
+    if wrapped {
+        hint.with_extension("mp3");
+    } else if let Some(ext) = extension {
         hint.with_extension(ext);
     }
     let stream = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
@@ -214,6 +253,65 @@ mod tests {
         out
     }
 
+    /// `frames` silent MPEG-1 layer 3 frames (128 kbit/s, 44.1 kHz, stereo).
+    fn silent_mp3(frames: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..frames {
+            out.extend([0xFF, 0xFB, 0x90, 0x00]);
+            out.extend(std::iter::repeat_n(0u8, 413));
+        }
+        out
+    }
+
+    /// `mp3` as a WAV `data` chunk (format tag 0x55) after an ID3 tag.
+    fn mp3_in_wav(mp3: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend(b"ID3\x04\x00\x00\x00\x00\x00\x0a");
+        out.extend([0u8; 10]);
+        out.extend(b"RIFF");
+        out.extend((u32::try_from(mp3.len()).unwrap() + 40).to_le_bytes());
+        out.extend(b"WAVEfmt ");
+        out.extend(30u32.to_le_bytes());
+        out.extend(0x55u16.to_le_bytes());
+        out.extend(2u16.to_le_bytes());
+        out.extend(44_100u32.to_le_bytes());
+        out.extend(16_000u32.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend([0u8; 14]);
+        out.extend(b"data");
+        out.extend(u32::try_from(mp3.len()).unwrap().to_le_bytes());
+        out.extend(mp3);
+        out
+    }
+
+    #[test]
+    fn an_mp3_inside_a_wav_container_decodes_like_the_bare_mp3() {
+        let mp3 = silent_mp3(40);
+        let bare = decode_source(Box::new(Cursor::new(mp3.clone())), Some("mp3")).unwrap();
+        assert!(bare.frames() > 0);
+        for ext in ["mp3", "wav"] {
+            let wrapped =
+                decode_source(Box::new(Cursor::new(mp3_in_wav(&mp3))), Some(ext)).unwrap();
+            assert_eq!(wrapped, bare);
+        }
+    }
+
+    /// Opt-in, read only: `FADES_WRAPPED_MP3` names a real MP3-in-WAV file.
+    #[test]
+    #[ignore = "needs FADES_WRAPPED_MP3 pointing at a real file"]
+    fn a_real_mp3_inside_a_wav_container_decodes() {
+        let path = std::env::var("FADES_WRAPPED_MP3").expect("FADES_WRAPPED_MP3");
+        let track = decode_file(&path).unwrap();
+        println!(
+            "{path}: {} s at {} Hz",
+            track.duration_s(),
+            track.sample_rate()
+        );
+        assert!(track.duration_s() > 1.0);
+        assert!(stated_duration_s(&path).is_none_or(|d| d > 1.0));
+    }
+
     fn decode_bytes(bytes: Vec<u8>) -> Result<Track, Error> {
         decode_source(Box::new(Cursor::new(bytes)), Some("wav"))
     }
@@ -270,6 +368,62 @@ mod tests {
             decode_bytes(whole[..44].to_vec()).is_err(),
             "nothing to keep"
         );
+    }
+
+    /// Everything a decode in pieces told its listener.
+    #[derive(Default)]
+    struct Gathered {
+        start: Option<(u32, Option<u64>)>,
+        pieces: Vec<Vec<f32>>,
+    }
+
+    impl Pieces for Gathered {
+        fn start(&mut self, rate: u32, frames: Option<u64>) {
+            assert!(self.start.is_none(), "told once");
+            self.start = Some((rate, frames));
+        }
+
+        fn piece(&mut self, stereo: &[f32]) {
+            assert!(self.start.is_some(), "told before the first piece");
+            self.pieces.push(stereo.to_vec());
+        }
+    }
+
+    #[test]
+    fn a_decode_in_pieces_is_the_decode_cut_up() {
+        let dir = std::env::temp_dir().join(format!("fades-decode-pieces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let samples: Vec<i16> = (0..40_000).map(|i| ((i * 7) % 3000) as i16).collect();
+        let whole = wav(44_100, 2, &samples);
+        for (name, bytes) in [
+            ("a.wav", whole.clone()),
+            ("cut.wav", whole[..whole.len() / 2].to_vec()),
+        ] {
+            let file = dir.join(name);
+            std::fs::write(&file, bytes).unwrap();
+            let mut heard = Gathered::default();
+            decode_file_in_pieces(&file, &mut heard).unwrap();
+            let all: Vec<f32> = heard.pieces.concat();
+            assert_eq!(all, decode_file(&file).unwrap().samples(), "{name}");
+            assert!(heard.pieces.len() > 1, "{name}: in pieces");
+            assert_eq!(heard.start.map(|s| s.0), Some(44_100));
+        }
+        let nothing = dir.join("nothing.wav");
+        std::fs::write(&nothing, &whole[..44]).unwrap();
+        assert!(decode_file_in_pieces(&nothing, &mut Gathered::default()).is_err());
+        assert!(decode_file_in_pieces(dir.join("missing.wav"), &mut Gathered::default()).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_states_its_length_without_being_decoded() {
+        let dir = std::env::temp_dir().join(format!("fades-decode-len-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("two.wav");
+        std::fs::write(&file, wav(100, 1, &vec![0i16; 200])).unwrap();
+        assert!((stated_duration_s(&file).unwrap() - 2.0).abs() < 1e-9);
+        assert_eq!(stated_duration_s(dir.join("missing.wav")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

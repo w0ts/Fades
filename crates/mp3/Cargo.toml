@@ -1,0 +1,17 @@
+[package]
+name = "fades-mp3"
+description = "Streaming MP3 writer (constant bit rate, LAME) for the mix recorder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+mp3lame-encoder = "0.3.0"
+
+[dev-dependencies]
+fades-decode = { path = "../decode" }
+
+[lints]
+workspace = true

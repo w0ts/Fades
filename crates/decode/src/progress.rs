@@ -20,3 +20,14 @@ impl Progress for Silent {
 
     fn decoded(&self, _: usize, _: &[f32]) {}
 }
+
+/// Hears a decode that keeps nothing: the stereo samples come once, in the
+/// order of the file, and are gone after the call.
+pub trait Pieces {
+    /// The track decodes at `rate`; `frames` is its length when the file
+    /// states it. Told before the first piece.
+    fn start(&mut self, rate: u32, frames: Option<u64>);
+
+    /// The next stereo samples (interleaved).
+    fn piece(&mut self, stereo: &[f32]);
+}
