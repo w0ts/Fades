@@ -17,14 +17,15 @@ use crate::TrackRow;
 pub enum Provider {
     #[default]
     Discogs,
-    Spotify,
+    /// The add-on's catalogue ([`super::catalogue`]).
+    Catalogue,
 }
 
 impl Provider {
     pub fn name(self) -> &'static str {
         match self {
             Self::Discogs => "Discogs",
-            Self::Spotify => "Spotify",
+            Self::Catalogue => "Catalogue",
         }
     }
 }

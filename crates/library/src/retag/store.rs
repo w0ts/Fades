@@ -7,10 +7,11 @@
 //! - `review`: candidates were found, none sure enough: the user decides;
 //! - `none`: the database has nothing for the artist and title;
 //! - `skipped`: the user said none of the candidates is the track;
-//! - `spotify`: doubtful in the database, but the catalogue is sure of the track;
+//! - `catalogue`: doubtful in the database, but the add-on's catalogue is sure of
+//!   the track;
 //! - `error`: the lookup failed (network, refused token): retried next run.
 //!
-//! And what the streaming catalogue said, in `retag_spotify`: the last search's
+//! And what the catalogue said ([`super::catalogue`]), in `retag_catalogue`: the last search's
 //! track (sure or a guess) and how the search went (`ok`, `no_match`, `no_label`,
 //! `unsure`, `rejected`). Values are JSON read field by field: a row an older or
 //! newer version wrote still reads.
@@ -21,12 +22,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{OptionalExtension, params};
 
+use super::catalogue::TrackDetails;
 use super::discogs::{Candidate, Found};
 use super::fields::Record;
 use super::lookup::{Lookup, Status};
 use super::release::Query;
-use super::sources::SpotifyInfo;
-use super::spotify::TrackDetails;
+use super::sources::CatalogueInfo;
 use crate::{Library, Result, TrackRow};
 
 pub(crate) const SCHEMA: &str = r"
@@ -41,13 +42,38 @@ CREATE TABLE IF NOT EXISTS retag_lookups (
     looked_up_at REAL
 );
 CREATE INDEX IF NOT EXISTS retag_lookups_status ON retag_lookups(status);
-CREATE TABLE IF NOT EXISTS retag_spotify (
+CREATE TABLE IF NOT EXISTS retag_catalogue (
     track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
     status TEXT NOT NULL,
     details TEXT,
     tried_at REAL
 );
 ";
+
+/// The table and the answer's name earlier versions kept for the catalogue's
+/// side: the table is renamed once ([`rename_earlier_table`]), the name read as
+/// [`Answer::Catalogue`].
+const EARLIER_TABLE: &str = "retag_spotify";
+const EARLIER_CATALOGUE: &str = "spotify";
+
+/// Gives the catalogue's table of an earlier version today's name, before
+/// [`SCHEMA`] runs.
+pub(crate) fn rename_earlier_table(conn: &rusqlite::Connection) -> Result<()> {
+    let exists = |name: &str| -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+    };
+    if exists(EARLIER_TABLE)? && !exists("retag_catalogue")? {
+        conn.execute_batch(&format!(
+            "ALTER TABLE {EARLIER_TABLE} RENAME TO retag_catalogue"
+        ))?;
+    }
+    Ok(())
+}
 
 /// Seconds since 1970, for the rows' times.
 pub fn now() -> f64 {
@@ -63,7 +89,8 @@ pub enum Answer {
     Review,
     NotFound,
     Skipped,
-    Spotify,
+    /// The add-on's catalogue settled a doubtful track.
+    Catalogue,
     Error,
 }
 
@@ -73,7 +100,7 @@ impl Answer {
         Self::Review,
         Self::NotFound,
         Self::Skipped,
-        Self::Spotify,
+        Self::Catalogue,
         Self::Error,
     ];
 
@@ -83,16 +110,18 @@ impl Answer {
             Self::Review => "review",
             Self::NotFound => "none",
             Self::Skipped => "skipped",
-            Self::Spotify => "spotify",
+            Self::Catalogue => "catalogue",
             Self::Error => "error",
         }
     }
 
-    /// An unknown name reads as an error: retried, never lost.
+    /// An unknown name reads as an error: retried, never lost. The name
+    /// earlier versions kept for [`Self::Catalogue`] reads as it.
     pub fn from_key(key: &str) -> Self {
         Self::ALL
             .into_iter()
             .find(|a| a.key() == key)
+            .or_else(|| (key == EARLIER_CATALOGUE).then_some(Self::Catalogue))
             .unwrap_or(Self::Error)
     }
 
@@ -148,7 +177,7 @@ impl Stored {
     }
 }
 
-/// How the streaming catalogue's search went for a track.
+/// How the catalogue's search went for a track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tried {
     /// Sure, with a label.
@@ -200,7 +229,7 @@ impl Tried {
 
 /// What the catalogue said about one track.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SpotifyRow {
+pub struct CatalogueRow {
     pub track_id: i64,
     pub tried: Tried,
     /// The last search's track, sure or a guess.
@@ -208,10 +237,10 @@ pub struct SpotifyRow {
     pub tried_at: f64,
 }
 
-impl SpotifyRow {
+impl CatalogueRow {
     /// What may fill the library: a sure match only.
-    pub fn info(&self) -> Option<SpotifyInfo> {
-        self.details.as_ref().and_then(SpotifyInfo::from_details)
+    pub fn info(&self) -> Option<CatalogueInfo> {
+        self.details.as_ref().and_then(CatalogueInfo::from_details)
     }
 
     /// A guess waiting for the user's word.
@@ -227,7 +256,7 @@ impl SpotifyRow {
 /// album, the release date and the label (nothing left to find), and not when the
 /// search already tried it, unless `again`, which retries the misses but never asks
 /// about a track that is complete.
-pub fn should_ask_spotify(row: Option<&SpotifyRow>, again: bool) -> bool {
+pub fn should_ask_catalogue(row: Option<&CatalogueRow>, again: bool) -> bool {
     if let Some(d) = row.and_then(|r| r.details.as_ref())
         && !d.album.is_empty()
         && !d.release_date.is_empty()
@@ -240,39 +269,55 @@ pub fn should_ask_spotify(row: Option<&SpotifyRow>, again: bool) -> bool {
 
 /// The catalogue gave the track something to fill the library with, from a sure
 /// match: a label or a release date. What lets a doubtful track skip the review.
-pub fn spotify_settles(row: Option<&SpotifyRow>) -> bool {
-    row.and_then(SpotifyRow::info)
+pub fn catalogue_settles(row: Option<&CatalogueRow>) -> bool {
+    row.and_then(CatalogueRow::info)
         .is_some_and(|info| info.settles())
 }
 
-/// A track's search terms: its artist, title, album and length; `None` without an
-/// artist or a title.
+/// A track's search terms: its artist, title, album and length. An empty artist or
+/// title is taken from the file name ("Artist - Title"); `None` when one is still
+/// missing. Only the search uses those names: nothing writes them to the file.
 pub fn query_of(row: &TrackRow) -> Option<Query> {
-    (!row.artist.trim().is_empty() && !row.title.trim().is_empty()).then(|| {
-        Query::new(&row.artist, &row.title)
+    let (artist, title) = search_names(row);
+    (!artist.trim().is_empty() && !title.trim().is_empty()).then(|| {
+        Query::new(&artist, &title)
             .with_album(&row.album)
             .with_seconds(row.duration_s)
     })
+}
+
+/// The row's artist and title, an empty one filled from the file name.
+fn search_names(row: &TrackRow) -> (String, String) {
+    let blank = |s: &str| s.trim().is_empty();
+    if !blank(&row.artist) && !blank(&row.title) {
+        return (row.artist.clone(), row.title.clone());
+    }
+    let (file_artist, file_title) = crate::paths::local_file(&row.path)
+        .map_or_else(Default::default, |file| {
+            crate::paths::names_from_file_name(&file)
+        });
+    let pick = |own: &str, file: String| if blank(own) { file } else { own.to_owned() };
+    (pick(&row.artist, file_artist), pick(&row.title, file_title))
 }
 
 /// The tracks a run over the whole library asks about, in artist and title order,
 /// the ones that failed before last.
 ///
 /// By default only tracks without an answer (never looked up, or failed). With
-/// `again`, every track except a release the user picked by hand. With `spotify`
-/// (a key is set), a track the database could not settle is taken too while the
+/// `again`, every track except a release the user picked by hand. With `catalogue`
+/// (one is ready), a track the database could not settle is taken too while the
 /// catalogue still owes it an answer, so a run cut short by the catalogue's per-run
 /// limit is finished by the next one.
 pub fn pending<S1: BuildHasher, S2: BuildHasher>(
     tracks: &[TrackRow],
     lookups: &HashMap<i64, Stored, S1>,
-    spotify: Option<&HashMap<i64, SpotifyRow, S2>>,
+    catalogue: Option<&HashMap<i64, CatalogueRow, S2>>,
     again: bool,
 ) -> Vec<(i64, Query)> {
     let owed = |id: i64, stored: &Stored| {
-        spotify.is_some_and(|rows| {
+        catalogue.is_some_and(|rows| {
             matches!(stored.answer, Answer::NotFound | Answer::Review)
-                && should_ask_spotify(rows.get(&id), false)
+                && should_ask_catalogue(rows.get(&id), false)
         })
     };
     let skip = |id: i64| {
@@ -308,9 +353,9 @@ pub fn matched_records<S: BuildHasher>(lookups: &HashMap<i64, Stored, S>) -> Has
 }
 
 /// The sure catalogue values, by track.
-pub fn spotify_infos<S: BuildHasher>(
-    rows: &HashMap<i64, SpotifyRow, S>,
-) -> HashMap<i64, SpotifyInfo> {
+pub fn catalogue_infos<S: BuildHasher>(
+    rows: &HashMap<i64, CatalogueRow, S>,
+) -> HashMap<i64, CatalogueInfo> {
     rows.iter()
         .filter_map(|(id, r)| r.info().map(|i| (*id, i)))
         .collect()
@@ -320,13 +365,13 @@ pub fn spotify_infos<S: BuildHasher>(
 /// the catalogue found but was not sure of (unless the database matched them).
 pub fn review_ids<S1: BuildHasher, S2: BuildHasher>(
     lookups: &HashMap<i64, Stored, S1>,
-    spotify: &HashMap<i64, SpotifyRow, S2>,
+    catalogue: &HashMap<i64, CatalogueRow, S2>,
 ) -> HashSet<i64> {
     let doubtful = lookups
         .iter()
         .filter(|(_, s)| s.answer == Answer::Review)
         .map(|(id, _)| *id);
-    let guesses = spotify
+    let guesses = catalogue
         .iter()
         .filter(|(id, r)| {
             r.guess().is_some() && lookups.get(id).is_none_or(|s| s.answer != Answer::Matched)
@@ -368,8 +413,8 @@ fn stored_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
     })
 }
 
-fn spotify_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SpotifyRow> {
-    Ok(SpotifyRow {
+fn catalogue_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CatalogueRow> {
+    Ok(CatalogueRow {
         track_id: r.get(0)?,
         tried: Tried::from_key(&r.get::<_, String>(1)?),
         details: from_json(r.get(2)?),
@@ -448,11 +493,11 @@ impl Library {
     }
 
     /// Every catalogue answer, by track.
-    pub fn spotify_rows(&self) -> Result<HashMap<i64, SpotifyRow>> {
+    pub fn catalogue_rows(&self) -> Result<HashMap<i64, CatalogueRow>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT track_id, status, details, tried_at FROM retag_spotify")?;
-        let rows = stmt.query_map([], spotify_from_row)?;
+            .prepare("SELECT track_id, status, details, tried_at FROM retag_catalogue")?;
+        let rows = stmt.query_map([], catalogue_from_row)?;
         let mut out = HashMap::new();
         for row in rows {
             let r = row?;
@@ -463,9 +508,9 @@ impl Library {
 
     /// Remember that the search was asked about a track; what it found before
     /// stays.
-    pub fn note_spotify_tried(&mut self, id: i64, tried: Tried) -> Result<()> {
+    pub fn note_catalogue_tried(&mut self, id: i64, tried: Tried) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO retag_spotify (track_id, status, tried_at) VALUES (?1, ?2, ?3) \
+            "INSERT INTO retag_catalogue (track_id, status, tried_at) VALUES (?1, ?2, ?3) \
              ON CONFLICT(track_id) DO UPDATE SET status = excluded.status, \
              tried_at = excluded.tried_at",
             params![id, tried.key(), now()],
@@ -474,9 +519,9 @@ impl Library {
     }
 
     /// Keep what a search found for a track.
-    pub fn save_spotify_search(&mut self, id: i64, details: &TrackDetails) -> Result<()> {
+    pub fn save_catalogue_search(&mut self, id: i64, details: &TrackDetails) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO retag_spotify (track_id, status, details, tried_at) \
+            "INSERT INTO retag_catalogue (track_id, status, details, tried_at) \
              VALUES (?1, ?2, ?3, ?4) \
              ON CONFLICT(track_id) DO UPDATE SET status = excluded.status, \
              details = excluded.details, tried_at = excluded.tried_at",
@@ -487,22 +532,22 @@ impl Library {
 
     /// The user says the catalogue's guess is the right track: kept as a sure
     /// match. `false` when there is no guess.
-    pub fn accept_spotify_guess(&mut self, id: i64) -> Result<bool> {
-        let rows = self.spotify_rows()?;
-        let Some(guess) = rows.get(&id).and_then(SpotifyRow::guess) else {
+    pub fn accept_catalogue_guess(&mut self, id: i64) -> Result<bool> {
+        let rows = self.catalogue_rows()?;
+        let Some(guess) = rows.get(&id).and_then(CatalogueRow::guess) else {
             return Ok(false);
         };
         let sure = TrackDetails {
             sure: true,
             ..guess.clone()
         };
-        self.save_spotify_search(id, &sure)?;
+        self.save_catalogue_search(id, &sure)?;
         Ok(true)
     }
 
     /// The user says the catalogue's guess is wrong: not asked again.
-    pub fn reject_spotify_guess(&mut self, id: i64) -> Result<()> {
-        self.note_spotify_tried(id, Tried::Rejected)
+    pub fn reject_catalogue_guess(&mut self, id: i64) -> Result<()> {
+        self.note_catalogue_tried(id, Tried::Rejected)
     }
 }
 

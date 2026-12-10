@@ -1,5 +1,6 @@
-//! A lookup run: the release database first, then the streaming catalogue for the
-//! tracks the database could not settle.
+//! A lookup run: the release database first, then the add-on's catalogue
+//! ([`super::catalogue`]), when there is one, for the tracks the database could
+//! not settle.
 //!
 //! Several threads, one allowance: every thread draws on the same [`Limiter`], so
 //! the allowance is used to the full while each waits on the network, and never
@@ -7,35 +8,31 @@
 //! a stopped run loses nothing and the next one carries on. Five failed lookups in a
 //! row stop the run: the service is down, the network gone or the token revoked.
 //!
-//! The catalogue is asked about at most [`SPOTIFY_TRACKS_PER_RUN`] tracks a run, at
-//! [`SPOTIFY_REQUESTS_PER_MIN`]; a 429 asking for more than
-//! [`super::spotify::QUOTA_STOP_S`] means the quota is used up, and the rest of the
-//! run leaves the catalogue alone. A doubtful track the catalogue is sure of leaves
-//! the review ([`Answer::Spotify`]).
+//! The catalogue is asked about at most its [`TrackCatalogue::per_run`] tracks a
+//! run, at its own pace; once it says its allowance is used up
+//! ([`CatalogueError::UsedUp`]), the rest of the run leaves it alone. A doubtful
+//! track the catalogue is sure of leaves the review ([`Answer::Catalogue`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::catalogue::{
+    CatalogueError, CatalogueSession, RunContext, TrackCatalogue, TrackDetails,
+};
 use super::client::{DiscogsClient, Transport};
 use super::limiter::{Clock, Limiter};
 use super::lookup::{Status, lookup};
 use super::regions::Region;
 use super::release::Query;
-use super::sources::SpotifyInfo;
-use super::spotify::{SpotifyError, TrackDetails, lookup_track};
-use super::spotify_client::{Shared, SpotifyClient, TokenCache};
-use super::store::{Answer, SpotifyRow, Stored, should_ask_spotify, spotify_settles};
+use super::sources::CatalogueInfo;
+use super::store::{Answer, CatalogueRow, Stored, catalogue_settles, should_ask_catalogue};
 
 /// Lookups in flight at once; the limiter, not this, sets the pace.
 pub const THREADS: usize = 4;
 /// Failed lookups in a row after which the run gives up.
 pub const MAX_ERRORS_IN_A_ROW: usize = 5;
-pub const SPOTIFY_REQUESTS_PER_MIN: u32 = 100;
-pub const SPOTIFY_WAIT_429_S: f64 = 60.0;
-/// Tracks one run asks the catalogue about; the rest wait for the next run.
-pub const SPOTIFY_TRACKS_PER_RUN: usize = 100;
 
 /// What a run tells its caller, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,12 +46,12 @@ pub enum Event {
     /// A database answer, to keep.
     Looked(Box<Stored>),
     /// What the catalogue's search found (`None`: nothing), to keep.
-    Spotify {
+    Catalogue {
         track_id: i64,
         details: Option<Box<TrackDetails>>,
     },
     /// The catalogue settled a doubtful track: its answer becomes
-    /// [`Answer::Spotify`].
+    /// [`Answer::Catalogue`].
     Settled(i64),
     /// Something the user should read.
     Failed(String),
@@ -66,7 +63,7 @@ pub enum Event {
 pub struct Outcome {
     pub answers: HashMap<Answer, usize>,
     /// Tracks the catalogue still owes an answer (limit or quota).
-    pub spotify_left: usize,
+    pub catalogue_left: usize,
     pub stopped: bool,
 }
 
@@ -76,15 +73,15 @@ pub struct Setup {
     pub token: String,
     pub exact: bool,
     pub region: Region,
-    /// The developer app's client id and secret, when set.
-    pub spotify_key: Option<(String, String)>,
-    /// The user asked for these tracks again: the search retries its misses too.
-    pub spotify_again: bool,
+    /// The add-on's catalogue, when there is one and it is ready.
+    pub catalogue: Option<Arc<dyn TrackCatalogue>>,
+    /// The user asked for these tracks again: the catalogue retries its misses too.
+    pub catalogue_again: bool,
     pub user_agent: String,
     /// Artist keys known to stand alone ([`super::credits::known_artists`]).
     pub known: HashSet<String>,
     /// The catalogue's answers when the run starts.
-    pub spotify_rows: HashMap<i64, SpotifyRow>,
+    pub catalogue_rows: HashMap<i64, CatalogueRow>,
     pub transport: Arc<dyn Transport>,
     pub clock: Arc<dyn Clock>,
 }
@@ -119,12 +116,12 @@ pub enum Asked {
 /// Whether the catalogue settles a doubtful track after `asked`: a sure match that
 /// gives a label or a date, this run's or (when this run found nothing new) the
 /// one kept before.
-pub fn settles_after(asked: &Asked, before: Option<&SpotifyRow>) -> bool {
+pub fn settles_after(asked: &Asked, before: Option<&CatalogueRow>) -> bool {
     match asked {
         Asked::Found(Some(details)) => {
-            SpotifyInfo::from_details(details).is_some_and(|i| i.settles())
+            CatalogueInfo::from_details(details).is_some_and(|i| i.settles())
         }
-        Asked::Found(None) | Asked::No | Asked::Failed => spotify_settles(before),
+        Asked::Found(None) | Asked::No | Asked::Failed => catalogue_settles(before),
     }
 }
 
@@ -158,8 +155,11 @@ pub fn run(todo: Vec<(i64, Query)>, setup: Setup, stop: Arc<AtomicBool>, events:
     let total = todo.len();
     let mut outcome = Outcome::default();
     let (unsettled, done) = discogs_phase(&run, todo, &mut outcome);
-    if run.setup.spotify_key.is_some() && !unsettled.is_empty() && !run.stopped() {
-        spotify_phase(&run, unsettled, &mut outcome);
+    if let Some(catalogue) = run.setup.catalogue.clone()
+        && !unsettled.is_empty()
+        && !run.stopped()
+    {
+        catalogue_phase(&run, &*catalogue, unsettled, &mut outcome);
     }
     outcome.stopped = run.stopped();
     run.send(Event::Progress {
@@ -248,8 +248,9 @@ fn discogs_phase(run: &Run, todo: Vec<(i64, Query)>, outcome: &mut Outcome) -> (
 /// The catalogue's side of a run, shared by its threads.
 struct Catalogue<'a> {
     run: &'a Run,
-    shared: Shared,
-    /// Set when the quota is used up: every thread stops asking.
+    session: Box<dyn CatalogueSession>,
+    per_run: usize,
+    /// Set when its allowance is used up: every thread stops asking.
     off: AtomicBool,
     asked: AtomicUsize,
     left: AtomicUsize,
@@ -258,74 +259,45 @@ struct Catalogue<'a> {
 impl Catalogue<'_> {
     fn ask(&self, id: i64, query: &Query) -> Asked {
         let setup = &self.run.setup;
-        if !should_ask_spotify(setup.spotify_rows.get(&id), setup.spotify_again) {
+        if !should_ask_catalogue(setup.catalogue_rows.get(&id), setup.catalogue_again) {
             return Asked::No;
         }
         let over = self.off.load(Ordering::Relaxed)
-            || self.asked.fetch_add(1, Ordering::Relaxed) >= SPOTIFY_TRACKS_PER_RUN;
+            || self.asked.fetch_add(1, Ordering::Relaxed) >= self.per_run;
         if over {
             self.left.fetch_add(1, Ordering::Relaxed);
             return Asked::No;
         }
-        let Some((client_id, secret)) = &setup.spotify_key else {
-            return Asked::No;
-        };
-        let mut client = SpotifyClient::new(client_id, secret, self.shared.clone());
-        let seconds = query.seconds.unwrap_or(0.0);
-        match lookup_track(
-            &mut client,
-            &query.artist,
-            &query.title,
-            seconds,
-            &setup.known,
-        ) {
+        match self.session.find(query, &setup.known) {
             Ok(details) => Asked::Found(details.map(Box::new)),
-            Err(SpotifyError::Stopped) => Asked::Failed,
-            Err(e @ SpotifyError::Failed { .. }) => {
-                self.failed(&e);
+            Err(CatalogueError::UsedUp(_)) => {
+                self.off.store(true, Ordering::Relaxed);
+                self.left.fetch_add(1, Ordering::Relaxed);
                 Asked::Failed
             }
-        }
-    }
-
-    fn failed(&self, e: &SpotifyError) {
-        let SpotifyError::Failed {
-            status: 429,
-            retry_after_s,
-            ..
-        } = e
-        else {
-            return;
-        };
-        let wait = if *retry_after_s > 0.0 {
-            *retry_after_s
-        } else {
-            SPOTIFY_WAIT_429_S
-        };
-        if e.quota_used_up() {
-            self.off.store(true, Ordering::Relaxed);
-        } else if let Some(pacer) = &self.shared.pacer {
-            pacer.pause(wait);
+            Err(CatalogueError::Stopped | CatalogueError::Failed(_)) => Asked::Failed,
         }
     }
 }
 
-fn spotify_phase(run: &Run, unsettled: Unsettled, outcome: &mut Outcome) {
+fn catalogue_phase(
+    run: &Run,
+    source: &dyn TrackCatalogue,
+    unsettled: Unsettled,
+    outcome: &mut Outcome,
+) {
     let setup = &run.setup;
     let total = unsettled.len();
+    let name = source.name();
     let catalogue = Catalogue {
         run,
-        shared: Shared {
-            user_agent: setup.user_agent.clone(),
+        session: source.session(RunContext {
             transport: Arc::clone(&setup.transport),
             clock: Arc::clone(&setup.clock),
-            token: TokenCache::default(),
-            pacer: Some(Arc::new(Limiter::new(
-                SPOTIFY_REQUESTS_PER_MIN,
-                Arc::clone(&setup.clock),
-            ))),
+            user_agent: setup.user_agent.clone(),
             stop: Arc::clone(&run.stop),
-        },
+        }),
+        per_run: source.per_run(),
         off: AtomicBool::new(false),
         asked: AtomicUsize::new(0),
         left: AtomicUsize::new(0),
@@ -351,25 +323,25 @@ fn spotify_phase(run: &Run, unsettled: Unsettled, outcome: &mut Outcome) {
         drop(tx);
         for (done, (id, query, status, asked)) in rx.into_iter().enumerate() {
             if let Asked::Found(details) = &asked {
-                run.send(Event::Spotify {
+                run.send(Event::Catalogue {
                     track_id: id,
                     details: details.clone(),
                 });
             }
-            if status == Status::Review && settles_after(&asked, setup.spotify_rows.get(&id)) {
+            if status == Status::Review && settles_after(&asked, setup.catalogue_rows.get(&id)) {
                 run.send(Event::Settled(id));
                 let review = outcome.answers.entry(Answer::Review).or_insert(0);
                 *review = review.saturating_sub(1);
-                *outcome.answers.entry(Answer::Spotify).or_insert(0) += 1;
+                *outcome.answers.entry(Answer::Catalogue).or_insert(0) += 1;
             }
             run.send(Event::Progress {
                 done: done + 1,
                 total,
-                what: format!("Spotify · {}", label(&query)),
+                what: format!("{name} · {}", label(&query)),
             });
         }
     });
-    outcome.spotify_left = catalogue.left.load(Ordering::Relaxed);
+    outcome.catalogue_left = catalogue.left.load(Ordering::Relaxed);
 }
 
 #[cfg(test)]

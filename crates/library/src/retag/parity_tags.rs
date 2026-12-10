@@ -1,5 +1,5 @@
-//! Expected values for synthetic inputs: fields, dates, merging, labels, credits
-//! and the catalogue search.
+//! Expected values for synthetic inputs: fields, dates, merging, labels and
+//! credits.
 
 use std::collections::HashSet;
 
@@ -9,8 +9,7 @@ use super::{expected, rows, s, same};
 use crate::retag::credits::{names, remix_of, share, song_title, split_credit};
 use crate::retag::fields::{Attr, Mapping, Record, planned_changes, release_date};
 use crate::retag::labels::{canonical_label, clean_label, label_of};
-use crate::retag::sources::{GenreOrder, SpotifyInfo, merge};
-use crate::retag::spotify::{SpotifyCatalog, SpotifyError, cores, search_track, who};
+use crate::retag::sources::{CatalogueInfo, GenreOrder, merge};
 
 fn known() -> HashSet<String> {
     HashSet::new()
@@ -87,8 +86,8 @@ fn record(name: &str) -> Option<Record> {
     })
 }
 
-fn info(name: &str) -> Option<SpotifyInfo> {
-    let i = |date: &str, label: &str, genres: &[&str]| SpotifyInfo {
+fn info(name: &str) -> Option<CatalogueInfo> {
+    let i = |date: &str, label: &str, genres: &[&str]| CatalogueInfo {
         album: "Album".into(),
         release_date: date.into(),
         label: label.into(),
@@ -201,66 +200,5 @@ fn credits_and_songs() {
     }
     for row in rows(&data, "share") {
         assert_eq!(json!(share(s(&row[0]), s(&row[1]), &k)), row[2], "{row}");
-    }
-    for row in rows(&data, "who") {
-        let (artist, title, path) = (s(&row[0]), s(&row[1]), s(&row[2]));
-        assert_eq!(json!(who(artist, title, path)), row[3], "{row}");
-        assert_eq!(json!(cores(title, artist, &k)), row[4], "{row}");
-    }
-}
-
-/// The test data's answers: every item for "*", else those under a word the
-/// query contains.
-struct Answers<'a> {
-    answers: &'a Value,
-    asked: Vec<String>,
-}
-
-impl SpotifyCatalog for Answers<'_> {
-    fn search(&mut self, q: &str) -> Result<Value, SpotifyError> {
-        self.asked.push(q.to_owned());
-        let answers = self.answers.as_object().unwrap();
-        let items = answers.get("*").cloned().unwrap_or_else(|| {
-            let lower = q.to_lowercase();
-            answers
-                .iter()
-                .find(|(word, _)| lower.contains(word.as_str()))
-                .map_or_else(|| json!([]), |(_, items)| items.clone())
-        });
-        Ok(json!({"tracks": {"items": items}}))
-    }
-    fn track(&mut self, _: &str) -> Result<Value, SpotifyError> {
-        unreachable!("searches only")
-    }
-    fn album(&mut self, _: &str) -> Result<Value, SpotifyError> {
-        unreachable!("searches only")
-    }
-}
-
-#[test]
-fn catalogue_searches() {
-    let data = expected();
-    for (name, case) in data["spotify_search"].as_object().unwrap() {
-        let args = &case["args"];
-        let mut answers = Answers {
-            answers: &case["answers"],
-            asked: Vec::new(),
-        };
-        let seconds = args[3].as_f64().unwrap();
-        let got = search_track(
-            &mut answers,
-            s(&args[1]),
-            s(&args[2]),
-            seconds,
-            "",
-            &known(),
-        )
-        .unwrap();
-        assert_eq!(json!(answers.asked), case["asked"], "{name}");
-        let got = got.map(|m| {
-            json!({"uri": m.uri, "artist": m.artist, "title": m.title,
-                "duration_s": m.duration_s, "sure": m.sure})
-        });
-        assert!(same(&json!(got), &case["match"]), "{name}: {got:?}");
     }
 }

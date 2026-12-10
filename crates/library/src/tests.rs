@@ -284,6 +284,10 @@ fn older_databases_gain_the_extra_columns_filled_from_nml() {
     {
         let mut lib = Library::open(&path).unwrap();
         lib.import_nml(fixture()).unwrap();
+        // An older database has neither the columns nor the index on one.
+        lib.conn
+            .execute_batch("DROP INDEX IF EXISTS tracks_uid")
+            .unwrap();
         for (name, _) in ADDED_COLUMNS {
             lib.conn
                 .execute_batch(&format!("ALTER TABLE tracks DROP COLUMN {name}"))
@@ -779,6 +783,38 @@ fn adding_the_scan_column_keeps_edits() {
 }
 
 #[test]
+fn analysis_version_is_stamped_and_migrated() {
+    let dir = std::env::temp_dir().join(format!("fades-version-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("old.sqlite");
+    let _ = std::fs::remove_file(&path);
+    let (done, fresh) = {
+        let mut lib = Library::open(&path).unwrap();
+        lib.import_nml(fixture()).unwrap();
+        let ids: Vec<i64> = lib.tracks().unwrap().iter().map(|t| t.id).collect();
+        lib.conn
+            .execute(
+                "UPDATE tracks SET locked = 0, analyzed = (id = ?1)",
+                [ids[0]],
+            )
+            .unwrap();
+        lib.conn
+            .execute_batch("ALTER TABLE tracks DROP COLUMN analysis_version")
+            .unwrap();
+        (ids[0], ids[1])
+    };
+    let mut lib = Library::open(&path).unwrap();
+    let version = |lib: &Library, id| lib.track(id).unwrap().unwrap().analysis_version;
+    assert_eq!(version(&lib, done), Some(ANALYSIS_VERSION), "old analysis");
+    assert_eq!(version(&lib, fresh), None, "never analysed");
+    lib.save_analysis(fresh, &AnalysisUpdate::default())
+        .unwrap();
+    assert_eq!(version(&lib, fresh), Some(ANALYSIS_VERSION), "stamped");
+    drop(lib);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn stats_count_without_names() {
     let mut lib = Library::open_in_memory().unwrap();
     lib.add_read_files(vec![
@@ -791,4 +827,93 @@ fn stats_count_without_names() {
     assert_eq!((stats.tracks, stats.analyzed), (3, 0));
     assert_eq!(stats.extensions.get("flac"), Some(&1));
     assert_eq!(stats.extensions.get("mp3"), Some(&2));
+}
+
+/// An mp3 whose tag is followed by more than 1 KiB of zero padding (common in
+/// files from other programs) is still rewritten.
+#[test]
+fn an_mp3_with_a_long_padding_after_its_tag_is_tagged() {
+    let mut bytes = b"ID3\x03\x00\x00\x00\x00\x00\x14".to_vec();
+    bytes.extend(b"TIT2\x00\x00\x00\x0a\x00\x00\x00Old title");
+    bytes.resize(bytes.len() + 2000, 0);
+    for _ in 0..4 {
+        let mut frame = vec![0xff, 0xfb, 0xe0, 0x44];
+        frame.resize(1044, 0);
+        bytes.extend(frame);
+    }
+    let path = std::env::temp_dir().join(format!("fades-padded-{}.mp3", std::process::id()));
+    std::fs::write(&path, &bytes).unwrap();
+    let track = TrackRow {
+        title: "New title".into(),
+        ..TrackRow::default()
+    };
+    let written = tags::write(&path, &track, fades_formats::nml::KeyNotation::OpenKey);
+    let read = tags::read(&path);
+    std::fs::remove_file(&path).unwrap();
+    written.unwrap();
+    assert_eq!(read.unwrap().title, "New title");
+}
+
+#[test]
+fn a_track_has_one_identity_taken_from_its_bytes_and_kept() {
+    let mut lib = Library::open_in_memory().unwrap();
+    let dir = std::env::temp_dir().join(format!("fades-uid-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b, c) = (
+        dir.join("a.wav"),
+        dir.join("copy of a.wav"),
+        dir.join("c.wav"),
+    );
+    std::fs::write(&a, b"RIFF same bytes").unwrap();
+    std::fs::write(&b, b"RIFF same bytes").unwrap();
+    std::fs::write(&c, b"RIFF other bytes").unwrap();
+    let ids = [&a, &b, &c].map(|f| lib.add_file(f).unwrap());
+    assert_eq!(lib.track_by_uid("nothing yet").unwrap(), None);
+    let uids = ids.map(|id| lib.track_uid(id).unwrap().expect("readable"));
+    assert_eq!(
+        uids[0], uids[1],
+        "a copy is the same track on another device"
+    );
+    assert_ne!(uids[0], uids[2]);
+    assert_eq!(uids[0].len(), 32);
+    assert_eq!(
+        lib.track_by_uid(&uids[0]).unwrap(),
+        Some(ids[0]),
+        "the first of the copies"
+    );
+    // Kept: the file may go away and the identity stays.
+    std::fs::remove_file(&c).unwrap();
+    assert_eq!(
+        lib.track_uid(ids[2]).unwrap().as_deref(),
+        Some(uids[2].as_str())
+    );
+    // A stem hash taken already is the same value, without reading the file.
+    let d = dir.join("d.wav");
+    std::fs::write(&d, b"RIFF d").unwrap();
+    let id = lib.add_file(&d).unwrap();
+    lib.set_stem_hash(id, Some([1, 2, 3, 4])).unwrap();
+    assert_eq!(
+        lib.track_uid(id).unwrap().as_deref(),
+        Some("00000001000000020000000300000004")
+    );
+    // Unreadable and unknown tracks have none.
+    let gone = dir.join("gone.wav");
+    std::fs::write(&gone, b"x").unwrap();
+    let id = lib.add_file(&gone).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    assert_eq!(lib.track_uid(id).unwrap(), None);
+    assert_eq!(lib.track_uid(999_999).unwrap(), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Several connections write to one library; each waits for the others'
+/// locks long enough that a long import does not fail the analysis.
+#[test]
+fn a_connection_waits_for_other_writers() {
+    let lib = Library::open_in_memory().unwrap();
+    let ms: i64 = lib
+        .conn
+        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ms, 30_000);
 }

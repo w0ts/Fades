@@ -1,8 +1,9 @@
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
 use fades_formats::nml::{KeyNotation, MusicalKey};
 use lofty::config::{ParseOptions, WriteOptions};
-use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::flac::FlacFile;
 use lofty::id3::v2::{Frame, FrameId, Id3v2Tag, PopularimeterFrame};
 use lofty::iff::aiff::AiffFile;
@@ -10,6 +11,7 @@ use lofty::iff::wav::WavFile;
 use lofty::mp4::Mp4File;
 use lofty::mpeg::MpegFile;
 use lofty::ogg::{OpusFile, VorbisFile};
+use lofty::probe::Probe;
 use lofty::tag::items::Timestamp;
 use lofty::tag::{Accessor, ItemKey, MergeTag, SplitTag, Tag};
 
@@ -45,27 +47,48 @@ pub struct FileTags {
 }
 
 pub fn read(path: &Path) -> Option<FileTags> {
-    let file = lofty::read_from_path(path).ok()?;
+    let Ok(file) = lofty::read_from_path(path) else {
+        return read_repaired(path);
+    };
+    let rating = std::fs::File::open(path)
+        .ok()
+        .and_then(|mut source| first_popm(&mut source, file.file_type()));
+    Some(file_tags(&file, rating))
+}
+
+/// A file whose tag lofty refuses, read from a repaired copy of its bytes.
+fn read_repaired(path: &Path) -> Option<FileTags> {
+    let mut source = Cursor::new(crate::id3_repair::repaired_file(path)?);
+    let file = Probe::new(&mut source)
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    source.rewind().ok()?;
+    let rating = first_popm(&mut source, file.file_type());
+    Some(file_tags(&file, rating))
+}
+
+fn file_tags(file: &TaggedFile, rating: Option<u8>) -> FileTags {
     let mut tags = file
         .primary_tag()
         .or_else(|| file.first_tag())
         .map_or_default(from_tag);
-    if let Some(raw) = first_popm(path, file.file_type()) {
+    if let Some(raw) = rating {
         tags.rating = raw;
     }
     let properties = file.properties();
     tags.bitrate = properties.audio_bitrate().map(|kbps| kbps * 1000);
     tags.duration_s = Some(properties.duration().as_secs_f64()).filter(|d| *d > 0.0);
-    Some(tags)
+    tags
 }
 
-fn first_popm(path: &Path, kind: FileType) -> Option<u8> {
+fn first_popm<R: Read + Seek>(source: &mut R, kind: FileType) -> Option<u8> {
     let options = ParseOptions::new().read_properties(false);
-    let mut file = std::fs::File::open(path).ok()?;
     let tag = match kind {
-        FileType::Mpeg => MpegFile::read_from(&mut file, options).ok()?.remove_id3v2(),
-        FileType::Wav => WavFile::read_from(&mut file, options).ok()?.remove_id3v2(),
-        FileType::Aiff => AiffFile::read_from(&mut file, options).ok()?.remove_id3v2(),
+        FileType::Mpeg => MpegFile::read_from(source, options).ok()?.remove_id3v2(),
+        FileType::Wav => WavFile::read_from(source, options).ok()?.remove_id3v2(),
+        FileType::Aiff => AiffFile::read_from(source, options).ok()?.remove_id3v2(),
         _ => None,
     }?;
     tag.into_iter().find_map(|frame| match frame {
@@ -180,14 +203,32 @@ pub fn write(path: &Path, track: &TrackRow, notation: KeyNotation) -> Result<(),
     result.map_err(fail)
 }
 
-fn edit<F: AudioFile>(path: &Path, change: impl FnOnce(&mut F)) -> Result<(), String> {
+/// Padding after a tag is common; a file with more than the default 1 KiB of
+/// it cannot be rewritten unless the junk window is wider.
+pub(crate) fn parse_options() -> ParseOptions {
+    ParseOptions::new().max_junk_bytes(JUNK_WINDOW)
+}
+
+const JUNK_WINDOW: usize = 4 * 1024 * 1024;
+
+pub(crate) fn edit<F: AudioFile>(path: &Path, change: impl FnOnce(&mut F)) -> Result<(), String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut audio = F::read_from(&mut file, ParseOptions::new()).map_err(|e| e.to_string())?;
+    let mut audio = match F::read_from(&mut file, parse_options()) {
+        Ok(audio) => audio,
+        Err(error) => repaired::<F>(path).ok_or_else(|| error.to_string())?,
+    };
     drop(file);
     change(&mut audio);
     audio
-        .save_to_path(path, WriteOptions::default())
+        .save_to_path(path, WriteOptions::new().parse_options(parse_options()))
         .map_err(|e| e.to_string())
+}
+
+/// The file as lofty reads it from a repaired copy of its bytes, when its
+/// own tag is one lofty refuses and the copy reads.
+fn repaired<F: AudioFile>(path: &Path) -> Option<F> {
+    let mut copy = Cursor::new(crate::id3_repair::repaired_file(path)?);
+    F::read_from(&mut copy, parse_options()).ok()
 }
 
 fn merged<T, R>(tag: T, track: &TrackRow, notation: KeyNotation) -> T
@@ -328,5 +369,132 @@ mod tests {
         assert_eq!(out.key_text, "1m", "Camelot 8A kept as Open Key");
         assert_eq!(out.musical_key, Some(21), "A minor");
         assert_eq!(out.track_number, Some(3));
+    }
+
+    fn synchsafe4(value: usize) -> [u8; 4] {
+        [21, 14, 7, 0].map(|shift| u8::try_from((value >> shift) & 0x7f).unwrap())
+    }
+
+    fn id3v24_frame(id: [u8; 4], format_flags: u8, data: &[u8]) -> Vec<u8> {
+        let mut out = id.to_vec();
+        out.extend(synchsafe4(data.len()));
+        out.extend([0, format_flags]);
+        out.extend(data);
+        out
+    }
+
+    /// An MP3 whose ID3v2.4 tag has what an old tagger wrote: UTF-16 text
+    /// frames flagged as unsynchronised, ended with a single null byte.
+    fn old_tagger_mp3() -> Vec<u8> {
+        let mut frames = id3v24_frame(*b"TCOP", 0, b"\x002007 XL");
+        frames.extend(id3v24_frame(
+            *b"TPE1",
+            0x02,
+            b"\x01\xff\x00\xfeM\x00.\x00I\x00.\x00A\x00.\x00\x00",
+        ));
+        frames.extend(id3v24_frame(
+            *b"TIT2",
+            0x02,
+            b"\x01\xff\xfeB\x00i\x00r\x00d\x00\x00",
+        ));
+        let mut bytes = b"ID3\x04\x00\x00".to_vec();
+        bytes.extend(synchsafe4(frames.len() + 100));
+        bytes.extend(frames);
+        bytes.resize(bytes.len() + 100, 0);
+        for _ in 0..4 {
+            let mut frame = vec![0xff, 0xfb, 0xb0, 0x04];
+            frame.resize(626, 0);
+            bytes.extend(frame);
+        }
+        bytes
+    }
+
+    fn old_tagger_file(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("fades-{name}-{}.mp3", std::process::id()));
+        std::fs::write(&path, old_tagger_mp3()).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_tag_from_an_old_tagger_is_read() {
+        let path = old_tagger_file("old-tagger-read");
+        let unreadable = lofty::read_from_path(&path).is_err();
+        let tags = read(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(unreadable, "lofty alone refuses this tag");
+        let tags = tags.unwrap();
+        assert_eq!(
+            (tags.title.as_str(), tags.artist.as_str()),
+            ("Bird", "M.I.A.")
+        );
+    }
+
+    #[test]
+    fn a_tag_from_an_old_tagger_is_written_and_keeps_its_data() {
+        let path = old_tagger_file("old-tagger-write");
+        let track = TrackRow {
+            title: "Bird Flu".into(),
+            artist: "M.I.A.".into(),
+            ..TrackRow::default()
+        };
+        let written = write(&path, &track, KeyNotation::OpenKey);
+        let direct = lofty::read_from_path(&path).is_ok();
+        let tags = read(&path);
+        let copyright = lofty::read_from_path(&path).ok().and_then(|f| {
+            f.primary_tag()
+                .and_then(|t| t.get_string(ItemKey::CopyrightMessage).map(str::to_owned))
+        });
+        std::fs::remove_file(&path).unwrap();
+        written.unwrap();
+        assert!(direct, "the written tag reads without any repair");
+        let tags = tags.unwrap();
+        assert_eq!(tags.title, "Bird Flu");
+        assert_eq!(
+            copyright.as_deref(),
+            Some("2007 XL"),
+            "a frame the write did not set is kept"
+        );
+    }
+
+    /// The audio frames of `old_tagger_mp3`: its last bytes.
+    const AUDIO_LEN: usize = 4 * 626;
+
+    #[test]
+    fn writing_a_malformed_tag_never_loses_audio() {
+        let whole = old_tagger_mp3();
+        let audio = &whole[whole.len() - AUDIO_LEN..];
+        let mut overrunning_frame = whole.clone();
+        overrunning_frame[17] = 0x7f;
+        let mut plain_size = whole.clone();
+        plain_size[17] = 0x90;
+        let mut tag_past_the_audio = whole.clone();
+        tag_past_the_audio[8] = 0x7f;
+        let mut size_not_synchsafe = whole.clone();
+        size_not_synchsafe[9] = 0xff;
+        let cases = [
+            ("repairable", whole.clone()),
+            ("overrunning-frame", overrunning_frame),
+            ("plain-size", plain_size),
+            ("tag-past-the-audio", tag_past_the_audio),
+            ("size-not-synchsafe", size_not_synchsafe),
+        ];
+        let track = TrackRow {
+            title: "Sam".into(),
+            ..TrackRow::default()
+        };
+        for (name, bytes) in cases {
+            let path = std::env::temp_dir()
+                .join(format!("fades-malformed-{name}-{}.mp3", std::process::id()));
+            std::fs::write(&path, &bytes).unwrap();
+            let _ = read(&path);
+            let written = write(&path, &track, KeyNotation::OpenKey);
+            let after = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            if written.is_ok() {
+                assert!(after.ends_with(audio), "{name}: the audio changed");
+            } else {
+                assert!(after == bytes, "{name}: refused, yet the file changed");
+            }
+        }
     }
 }

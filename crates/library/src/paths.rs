@@ -63,7 +63,7 @@ pub fn canonical(path: &str, startup_volume: &str) -> String {
 }
 
 pub fn local_file(path: &str) -> Option<PathBuf> {
-    let file = Path::new(path.split('#').next().unwrap_or(path));
+    let file = Path::new(crate::drives::file_part(path));
     file.has_root().then(|| file.to_path_buf())
 }
 

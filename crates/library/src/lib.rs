@@ -1,4 +1,5 @@
 pub mod automatic_cues;
+pub mod backup;
 pub mod clock;
 pub mod date_lists;
 pub mod drives;
@@ -7,6 +8,8 @@ pub mod exchange;
 pub mod external;
 pub mod grid;
 mod history;
+mod id3_repair;
+pub mod identity;
 pub mod library_file;
 pub mod maintenance;
 pub mod matching;
@@ -15,7 +18,11 @@ mod nml_io;
 pub mod outside;
 pub mod overview;
 pub mod paths;
+pub mod playlist_notes;
 pub mod playlists;
+pub mod remote;
+mod remote_audio;
+mod remote_share;
 pub mod retag;
 pub mod sample_deck;
 pub mod scan;
@@ -23,8 +30,10 @@ pub mod smart;
 mod sound;
 pub mod storage;
 pub mod suggest;
+pub mod sync_access;
 pub mod tags;
 mod tempo_fold;
+pub mod transfer_lists;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -34,6 +43,7 @@ pub use fades_formats::transients::Transient;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub use history::{GuestPlay, HistoryEntry, HistorySession};
+pub use identity::{BurnOutcome, tag_uid_of};
 pub use sample_deck::SampleSetRow;
 pub use smart::Query;
 
@@ -168,6 +178,9 @@ pub struct TrackRow {
     pub sample_type: Option<i32>,
     /// The stored tempo map (`grid::track_map` gives the one that plays).
     pub grid_map: Option<fades_formats::tempo::TempoMap>,
+    /// The `ANALYSIS_VERSION` that analysed the track; `None` when it was
+    /// never analysed here (or was filled in by an import).
+    pub analysis_version: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -349,9 +362,10 @@ pub struct Library {
 pub(crate) const TRACK_COLUMNS: &str = "id, path, title, artist, album, genre, label, comment, key_text, \
     musical_key, bpm, grid_anchor_s, duration_s, rating, playcount, import_date, lufs, analyzed, locked, \
     remixer, producer, mix, catalog_no, release_date, last_played, comment2, bitrate, track_number, \
-    filesize_kib, overview, color, modified_date, modified_time, cover, sample_type, grid_map";
+    filesize_kib, overview, color, modified_date, modified_time, cover, sample_type, grid_map, \
+    analysis_version";
 
-const ADDED_COLUMNS: [(&str, &str); 19] = [
+const ADDED_COLUMNS: [(&str, &str); 22] = [
     ("remixer", "TEXT NOT NULL DEFAULT ''"),
     ("producer", "TEXT NOT NULL DEFAULT ''"),
     ("mix", "TEXT NOT NULL DEFAULT ''"),
@@ -371,9 +385,25 @@ const ADDED_COLUMNS: [(&str, &str); 19] = [
     ("sample_type", "INTEGER"),
     ("scanned_mtime", "INTEGER"),
     ("grid_map", "TEXT"),
+    ("analysis_version", "INTEGER"),
+    ("uid", "TEXT"),
+    // Whether the identity is written into the file's tags (`identity`).
+    ("uid_burn", "TEXT"),
 ];
 
-const NOT_FROM_NML: [&str; 3] = ["stem_hash", "scanned_mtime", "grid_map"];
+const NOT_FROM_NML: [&str; 6] = [
+    "stem_hash",
+    "scanned_mtime",
+    "grid_map",
+    "analysis_version",
+    "uid",
+    "uid_burn",
+];
+
+/// The version of the analysis that fills tempo, beatgrid, key and gain.
+/// Bump it whenever the analysis changes its results: tracks stamped with
+/// an older one then count as outdated.
+pub const ANALYSIS_VERSION: u32 = 1;
 
 pub(crate) fn track_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRow> {
     let id: i64 = r.get(0)?;
@@ -416,6 +446,7 @@ pub(crate) fn track_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRow
         cover: r.get(33)?,
         sample_type: r.get(34)?,
         grid_map: grid::read_stored(id, r.get::<_, Option<String>>(35)?.as_deref()),
+        analysis_version: r.get(36)?,
     })
 }
 
@@ -466,8 +497,18 @@ fn migrate(conn: &Connection) -> Result<()> {
         if !existing.iter().any(|c| c == name) {
             conn.execute_batch(&format!("ALTER TABLE tracks ADD COLUMN {name} {decl}"))?;
             added |= !NOT_FROM_NML.contains(&name);
+            if name == "analysis_version" {
+                // Tracks analysed before the version existed carry the
+                // current one: only a later bump makes them outdated.
+                conn.execute(
+                    "UPDATE tracks SET analysis_version = ?1 WHERE analyzed = 1",
+                    [ANALYSIS_VERSION],
+                )?;
+            }
         }
     }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS tracks_uid ON tracks(uid)")?;
+    identity::migrate(conn)?;
     if added {
         nml_io::backfill_extras(conn)?;
     }
@@ -576,9 +617,27 @@ fn insert_file(conn: &Connection, path: &Path, path_text: &str, facts: FileFacts
     Ok(conn.last_insert_rowid())
 }
 
+/// How long a connection waits for another writer's lock before it gives
+/// up with "database is locked". Several connections write to one library
+/// (the browser, the analysis, Fades Sync's imports), and a long write of
+/// one must not fail the others after the driver's default five seconds.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl Library {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::init(Connection::open(path)?)
+    }
+
+    /// Tracks saved under another app container's name (an iPad app's
+    /// files move when it is reinstalled with its data) now point into
+    /// `home`. Gives how many paths changed.
+    pub fn rebase_container_paths(&self, home: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE tracks SET path = ?1 || substr(path, instr(path, '/Documents/')) \
+             WHERE path LIKE '%/Containers/Data/Application/%/Documents/%' \
+             AND path NOT LIKE ?1 || '/%'",
+            [home],
+        )?)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -586,6 +645,7 @@ impl Library {
     }
 
     fn init(conn: Connection) -> Result<Self> {
+        conn.busy_timeout(BUSY_WAIT)?;
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(history::SCHEMA)?;
@@ -596,8 +656,12 @@ impl Library {
         conn.execute_batch(measures::SCHEMA)?;
         conn.execute_batch(automatic_cues::SCHEMA)?;
         automatic_cues::migrate(&conn)?;
+        retag::store::rename_earlier_table(&conn)?;
         conn.execute_batch(retag::store::SCHEMA)?;
         migrate(&conn)?;
+        playlist_notes::migrate(&conn)?;
+        conn.execute_batch(remote::SCHEMA)?;
+        remote::migrate(&conn)?;
         automatic_cues::type_section_cues(&conn, false)?;
         Ok(Self { conn })
     }
@@ -791,7 +855,7 @@ impl Library {
         let Some(track) = self.track(id)? else {
             return Ok(());
         };
-        let file = track.path.split('#').next().unwrap_or(&track.path);
+        let file = crate::drives::file_part(&track.path);
         let Some(t) = tags::read(Path::new(file)) else {
             return Err(Error::Invalid(format!("cannot read the tags of {file}")));
         };
@@ -857,7 +921,7 @@ impl Library {
         let Some(track) = self.track(id)? else {
             return Ok(());
         };
-        let file = Path::new(track.path.split('#').next().unwrap_or(&track.path));
+        let file = Path::new(crate::drives::file_part(&track.path));
         tags::write(file, &track, notation).map_err(|e| Error::Invalid(e.to_string()))?;
         self.update_from_file(id)
     }
@@ -866,7 +930,7 @@ impl Library {
         let Some(track) = self.track(id)? else {
             return Ok(());
         };
-        let file = Path::new(track.path.split('#').next().unwrap_or(&track.path));
+        let file = Path::new(crate::drives::file_part(&track.path));
         let Ok(meta) = std::fs::metadata(file) else {
             return Ok(());
         };
@@ -978,8 +1042,8 @@ impl Library {
             )?;
         }
         tx.execute(
-            "UPDATE tracks SET analyzed = 1, dirty = 1 WHERE id = ?1",
-            [id],
+            "UPDATE tracks SET analyzed = 1, analysis_version = ?2, dirty = 1 WHERE id = ?1",
+            params![id, ANALYSIS_VERSION],
         )?;
         tx.commit()?;
         Ok(())
@@ -1012,6 +1076,64 @@ impl Library {
             let len = xml[start..].find('"')?;
             Some(xml[start..start + len].to_string()).filter(|id| !id.is_empty())
         }))
+    }
+
+    /// The track's identity across devices: the one burned into its file's
+    /// tags (`identity`) when it has one, else the hash of its audio file's
+    /// bytes (`storage::file_hash`), as text. Worked out the first time it
+    /// is asked for (a stem hash already taken is the same value) and kept;
+    /// `None` when the file cannot be read. The path may carry the `#<n>`
+    /// of a duplicate import.
+    pub fn track_uid(&mut self, id: i64) -> Result<Option<String>> {
+        let row: Option<(String, Option<String>)> = self
+            .conn
+            .query_row("SELECT path, uid FROM tracks WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let Some((path, uid)) = row else {
+            return Ok(None);
+        };
+        if uid.is_some() {
+            return Ok(uid);
+        }
+        // An identity burned into the file's tags comes first.
+        if let Some(burned) = identity::tag_uid_of(Path::new(drives::file_part(&path))) {
+            self.conn.execute(
+                "UPDATE tracks SET uid = ?2, uid_burn = 'burned' WHERE id = ?1",
+                params![id, burned],
+            )?;
+            return Ok(Some(burned));
+        }
+        let hash = match self.stem_hash(id)? {
+            Some(hash) => hash,
+            None => match storage::file_hash(Path::new(drives::file_part(&path))) {
+                Ok(hash) => hash,
+                Err(e) => {
+                    log::debug!("uid: cannot read {path}: {e}");
+                    return Ok(None);
+                }
+            },
+        };
+        let uid = storage::hash_text(hash);
+        self.conn
+            .execute("UPDATE tracks SET uid = ?2 WHERE id = ?1", params![id, uid])?;
+        Ok(Some(uid))
+    }
+
+    /// The local track with this identity (or one it had before its
+    /// identity was burned into its file), if one has been worked out.
+    pub fn track_by_uid(&self, uid: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM tracks WHERE uid = ?1 \
+                 UNION SELECT track_id FROM uid_aliases WHERE old_uid = ?1 \
+                 ORDER BY 1 LIMIT 1",
+                [uid],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     pub fn stem_hash(&self, id: i64) -> Result<Option<[u32; 4]>> {

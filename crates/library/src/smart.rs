@@ -5,8 +5,10 @@ use fades_formats::nml::MusicalKey;
 
 use crate::TrackRow;
 
+mod collection;
 mod master;
 
+pub use collection::{query_collections, query_names_collection};
 pub use master::{MASTER, Master, is_master, query_follows_master};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,6 +47,7 @@ pub enum Attribute {
     AnalysisLocked,
     FileState,
     MediaSource,
+    Collection,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +64,7 @@ pub enum Kind {
 }
 
 impl Attribute {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::All,
         Self::Artist,
         Self::Bitrate,
@@ -96,6 +99,7 @@ impl Attribute {
         Self::AnalysisLocked,
         Self::FileState,
         Self::MediaSource,
+        Self::Collection,
     ];
 
     pub fn token(self) -> &'static str {
@@ -134,6 +138,7 @@ impl Attribute {
             Self::AnalysisLocked => "ANALYSISLOCKED",
             Self::FileState => "FILESTATE",
             Self::MediaSource => "MEDIASOURCE",
+            Self::Collection => "COLLECTION",
         }
     }
 
@@ -173,6 +178,7 @@ impl Attribute {
             Self::AnalysisLocked => "Analysis Lock",
             Self::FileState => "File Availability",
             Self::MediaSource => "Media Source",
+            Self::Collection => "Collection",
         }
     }
 
@@ -185,7 +191,11 @@ impl Attribute {
             Self::ImportDate | Self::ReleaseDate | Self::LastPlayedDate => Kind::Date,
             Self::Time => Kind::Duration,
             Self::Played | Self::Analyzed | Self::AnalysisLocked => Kind::Bool,
-            Self::Color | Self::ContentType | Self::FileState | Self::MediaSource => Kind::Choice,
+            Self::Color
+            | Self::ContentType
+            | Self::FileState
+            | Self::MediaSource
+            | Self::Collection => Kind::Choice,
             _ => Kind::Text,
         }
     }
@@ -353,6 +363,16 @@ pub struct Context<'a> {
     pub today: i64,
     /// The tempo-master deck, for the rules whose value is `MASTER`.
     pub master: Option<Master>,
+    /// Which collection holds a track, for the rules on `COLLECTION`.
+    /// Without it no collection exists: `is` matches nothing.
+    pub collections: Option<&'a dyn CollectionMembers>,
+}
+
+/// What a rule on `COLLECTION` asks of the app, which owns the collections.
+pub trait CollectionMembers: fmt::Debug {
+    /// Whether `track` lies in the collection called `name`; `None` when
+    /// there is no such collection.
+    fn holds(&self, name: &str, track: &TrackRow) -> Option<bool>;
 }
 
 impl Default for Context<'_> {
@@ -362,6 +382,7 @@ impl Default for Context<'_> {
             played: None,
             today: days_from_civil(i64::from(now.year), now.month, now.day),
             master: None,
+            collections: None,
         }
     }
 }
@@ -483,7 +504,7 @@ fn all_text(track: &TrackRow) -> [&str; 11] {
 }
 
 fn file_name(path: &str) -> &str {
-    let path = path.split('#').next().unwrap_or(path);
+    let path = crate::drives::file_part(path);
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
@@ -501,7 +522,7 @@ impl Term {
                     A::CatalogNo => &track.catalog_no,
                     A::Comment => &track.comment,
                     A::Comment2 => &track.comment2,
-                    A::FilePath => track.path.split('#').next().unwrap_or(&track.path),
+                    A::FilePath => crate::drives::file_part(&track.path),
                     A::FileName => file_name(&track.path),
                     A::Genre => &track.genre,
                     A::Label => &track.label,
@@ -552,6 +573,7 @@ impl Term {
                     let same = wanted == Some(track.color);
                     if self.op == Op::Ne { !same } else { same }
                 }
+                A::Collection => self.collection_matches(track, cx),
                 _ => self.op == Op::Ne,
             },
         }
@@ -923,6 +945,7 @@ mod tests {
             played: None,
             today,
             master: None,
+            collections: None,
         };
         let t = TrackRow {
             import_date: "2025/3/8".into(),
@@ -961,6 +984,7 @@ mod tests {
             played: Some(&played),
             today: 0,
             master: None,
+            collections: None,
         };
         let q = Query::parse("$PLAYED == TRUE").unwrap();
         assert!(q.matches_in(&t, &cx));

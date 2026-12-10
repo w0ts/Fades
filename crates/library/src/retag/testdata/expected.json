@@ -4439,7 +4439,7 @@
   {
    "d": "D",
    "s": "S",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4460,7 +4460,7 @@
   {
    "d": "D",
    "s": "S",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4476,11 +4476,11 @@
     "origin": [
      [
       "genres",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "styles",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -4509,7 +4509,7 @@
   {
    "d": "D",
    "s": "S",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4525,11 +4525,11 @@
     "origin": [
      [
       "genres",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "styles",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -4537,7 +4537,7 @@
   {
    "d": "D",
    "s": "S_BARE",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4558,7 +4558,7 @@
   {
    "d": "D",
    "s": "S_BARE",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4600,7 +4600,7 @@
   {
    "d": "D",
    "s": "S_BARE",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 1,
     "genres": [],
@@ -4617,7 +4617,7 @@
   {
    "d": "D",
    "s": "S_ODD",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4638,7 +4638,7 @@
   {
    "d": "D",
    "s": "S_ODD",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4680,7 +4680,7 @@
   {
    "d": "D",
    "s": "S_ODD",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 1,
     "genres": [],
@@ -4697,7 +4697,7 @@
   {
    "d": "D",
    "s": "none",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4718,7 +4718,7 @@
   {
    "d": "D",
    "s": "none",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4760,7 +4760,7 @@
   {
    "d": "D",
    "s": "none",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 1,
     "genres": [],
@@ -4777,7 +4777,7 @@
   {
    "d": "D_NOLABEL",
    "s": "S",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4795,7 +4795,7 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -4803,7 +4803,7 @@
   {
    "d": "D_NOLABEL",
    "s": "S",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4819,15 +4819,15 @@
     "origin": [
      [
       "genres",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "styles",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -4853,7 +4853,7 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -4861,7 +4861,7 @@
   {
    "d": "D_NOLABEL",
    "s": "S",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4877,15 +4877,15 @@
     "origin": [
      [
       "genres",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "styles",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -4893,7 +4893,7 @@
   {
    "d": "D_NOLABEL",
    "s": "S_BARE",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4911,7 +4911,7 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -4919,7 +4919,7 @@
   {
    "d": "D_NOLABEL",
    "s": "S_BARE",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 1,
     "genres": [
@@ -4937,7 +4937,7 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -4963,7 +4963,7 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -4971,7 +4971,7 @@
   {
    "d": "D_NOLABEL",
    "s": "S_BARE",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 1,
     "genres": [],
@@ -4985,7 +4985,7 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -4993,7 +4993,7 @@
   {
    "d": "D_NOLABEL",
    "s": "S_ODD",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 1,
     "genres": [
@@ -5014,7 +5014,7 @@
   {
    "d": "D_NOLABEL",
    "s": "S_ODD",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 1,
     "genres": [
@@ -5056,7 +5056,7 @@
   {
    "d": "D_NOLABEL",
    "s": "S_ODD",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 1,
     "genres": [],
@@ -5073,28 +5073,7 @@
   {
    "d": "D_NOLABEL",
    "s": "none",
-   "order": "discogs,spotify",
-   "record": {
-    "release_id": 1,
-    "genres": [
-     "Electronic"
-    ],
-    "styles": [
-     "Techno"
-    ],
-    "label": "",
-    "catno": "",
-    "country": "",
-    "released": "2019",
-    "year": 2019,
-    "original_year": null,
-    "origin": []
-   }
-  },
-  {
-   "d": "D_NOLABEL",
-   "s": "none",
-   "order": "spotify,discogs",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 1,
     "genres": [
@@ -5115,6 +5094,27 @@
   {
    "d": "D_NOLABEL",
    "s": "none",
+   "order": "catalogue,discogs",
+   "record": {
+    "release_id": 1,
+    "genres": [
+     "Electronic"
+    ],
+    "styles": [
+     "Techno"
+    ],
+    "label": "",
+    "catno": "",
+    "country": "",
+    "released": "2019",
+    "year": 2019,
+    "original_year": null,
+    "origin": []
+   }
+  },
+  {
+   "d": "D_NOLABEL",
+   "s": "none",
    "order": "discogs",
    "record": {
     "release_id": 1,
@@ -5136,7 +5136,7 @@
   {
    "d": "D_NOLABEL",
    "s": "none",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 1,
     "genres": [],
@@ -5153,7 +5153,7 @@
   {
    "d": "D_EMPTY",
    "s": "S",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 5,
     "genres": [
@@ -5169,19 +5169,19 @@
     "origin": [
      [
       "genres",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "styles",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5189,7 +5189,7 @@
   {
    "d": "D_EMPTY",
    "s": "S",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 5,
     "genres": [
@@ -5205,19 +5205,19 @@
     "origin": [
      [
       "genres",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "styles",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5239,11 +5239,11 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5251,7 +5251,7 @@
   {
    "d": "D_EMPTY",
    "s": "S",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 5,
     "genres": [
@@ -5267,19 +5267,19 @@
     "origin": [
      [
       "genres",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "styles",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5287,7 +5287,7 @@
   {
    "d": "D_EMPTY",
    "s": "S_BARE",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 5,
     "genres": [],
@@ -5301,11 +5301,11 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5313,7 +5313,7 @@
   {
    "d": "D_EMPTY",
    "s": "S_BARE",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 5,
     "genres": [],
@@ -5327,11 +5327,11 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5353,11 +5353,11 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5365,7 +5365,7 @@
   {
    "d": "D_EMPTY",
    "s": "S_BARE",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 5,
     "genres": [],
@@ -5379,11 +5379,11 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5391,7 +5391,7 @@
   {
    "d": "D_EMPTY",
    "s": "S_ODD",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 5,
     "genres": [],
@@ -5405,7 +5405,7 @@
     "origin": [
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5413,7 +5413,7 @@
   {
    "d": "D_EMPTY",
    "s": "S_ODD",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 5,
     "genres": [],
@@ -5427,7 +5427,7 @@
     "origin": [
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5449,7 +5449,7 @@
     "origin": [
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5457,7 +5457,7 @@
   {
    "d": "D_EMPTY",
    "s": "S_ODD",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 5,
     "genres": [],
@@ -5471,7 +5471,7 @@
     "origin": [
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5479,7 +5479,7 @@
   {
    "d": "D_EMPTY",
    "s": "none",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 5,
     "genres": [],
@@ -5496,7 +5496,7 @@
   {
    "d": "D_EMPTY",
    "s": "none",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 5,
     "genres": [],
@@ -5530,7 +5530,7 @@
   {
    "d": "D_EMPTY",
    "s": "none",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 5,
     "genres": [],
@@ -5547,7 +5547,7 @@
   {
    "d": "none",
    "s": "S",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 0,
     "genres": [
@@ -5563,19 +5563,19 @@
     "origin": [
      [
       "genres",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "styles",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5583,7 +5583,7 @@
   {
    "d": "none",
    "s": "S",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 0,
     "genres": [
@@ -5599,19 +5599,19 @@
     "origin": [
      [
       "genres",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "styles",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5633,11 +5633,11 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5645,7 +5645,7 @@
   {
    "d": "none",
    "s": "S",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 0,
     "genres": [
@@ -5661,19 +5661,19 @@
     "origin": [
      [
       "genres",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "styles",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5681,7 +5681,7 @@
   {
    "d": "none",
    "s": "S_BARE",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 0,
     "genres": [],
@@ -5695,11 +5695,11 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5707,7 +5707,7 @@
   {
    "d": "none",
    "s": "S_BARE",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 0,
     "genres": [],
@@ -5721,11 +5721,11 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5747,11 +5747,11 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5759,7 +5759,7 @@
   {
    "d": "none",
    "s": "S_BARE",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 0,
     "genres": [],
@@ -5773,11 +5773,11 @@
     "origin": [
      [
       "label",
-      "Spotify"
+      "Catalogue"
      ],
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5785,7 +5785,7 @@
   {
    "d": "none",
    "s": "S_ODD",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": {
     "release_id": 0,
     "genres": [],
@@ -5799,7 +5799,7 @@
     "origin": [
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5807,7 +5807,7 @@
   {
    "d": "none",
    "s": "S_ODD",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": {
     "release_id": 0,
     "genres": [],
@@ -5821,7 +5821,7 @@
     "origin": [
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5843,7 +5843,7 @@
     "origin": [
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5851,7 +5851,7 @@
   {
    "d": "none",
    "s": "S_ODD",
-   "order": "spotify",
+   "order": "catalogue",
    "record": {
     "release_id": 0,
     "genres": [],
@@ -5865,7 +5865,7 @@
     "origin": [
      [
       "year",
-      "Spotify"
+      "Catalogue"
      ]
     ]
    }
@@ -5873,13 +5873,13 @@
   {
    "d": "none",
    "s": "none",
-   "order": "discogs,spotify",
+   "order": "discogs,catalogue",
    "record": null
   },
   {
    "d": "none",
    "s": "none",
-   "order": "spotify,discogs",
+   "order": "catalogue,discogs",
    "record": null
   },
   {
@@ -5891,7 +5891,7 @@
   {
    "d": "none",
    "s": "none",
-   "order": "spotify",
+   "order": "catalogue",
    "record": null
   }
  ],
@@ -6443,222 +6443,5 @@
    "Mila",
    false
   ]
- ],
- "who": [
-  [
-   "Piotr Blacha",
-   "Regis - Asbestos (Sleeparchive Remix)",
-   "",
-   [
-    "Piotr Blacha",
-    "Regis",
-    "Sleeparchive"
-   ],
-   [
-    "regis",
-    "asbestos"
-   ]
-  ],
-  [
-   "BRN",
-   "Mommy (Original Mix)",
-   "",
-   [
-    "BRN"
-   ],
-   [
-    "mommy"
-   ]
-  ],
-  [
-   "A, B",
-   "Song (Extended Mix)",
-   "/music/C - Song.mp3",
-   [
-    "A",
-    "B",
-    "C"
-   ],
-   [
-    "song"
-   ]
-  ],
-  [
-   "",
-   "Title",
-   "",
-   [],
-   [
-    "title"
-   ]
-  ],
-  [
-   "X",
-   "Y - Z",
-   "/m/X - Y - Z.flac",
-   [
-    "X",
-    "Y"
-   ],
-   [
-    "y",
-    "z"
-   ]
-  ]
- ],
- "spotify_search": {
-  "sure_second": {
-   "args": [
-    "t",
-    "BRN",
-    "Mommy (Original Mix)",
-    492.0
-   ],
-   "answers": {
-    "*": [
-     {
-      "uri": "spotify:track:0",
-      "name": "Mommy (Radio Edit)",
-      "duration_ms": 200000,
-      "artists": [
-       {
-        "name": "BRN"
-       }
-      ]
-     },
-     {
-      "uri": "spotify:track:1",
-      "name": "Mommy",
-      "duration_ms": 492000,
-      "artists": [
-       {
-        "name": "BRN"
-       }
-      ]
-     }
-    ]
-   },
-   "asked": [
-    "track:\"mommy\" artist:\"BRN\""
-   ],
-   "match": {
-    "uri": "spotify:track:1",
-    "artist": "BRN",
-    "title": "Mommy",
-    "duration_s": 492.0,
-    "sure": true
-   }
-  },
-  "empty": {
-   "args": [
-    "t",
-    "A",
-    "T",
-    100.0
-   ],
-   "answers": {},
-   "asked": [
-    "track:\"t\" artist:\"A\"",
-    "A t"
-   ],
-   "match": null
-  },
-  "regis": {
-   "args": [
-    "t",
-    "Piotr Blacha",
-    "Regis - Asbestos (Sleeparchive Remix)",
-    349.0
-   ],
-   "answers": {
-    "regis": [
-     {
-      "uri": "spotify:track:asb",
-      "name": "Asbestos - Sleeparchive Remix",
-      "duration_ms": 347000,
-      "artists": [
-       {
-        "name": "Regis"
-       },
-       {
-        "name": "Sleeparchive"
-       }
-      ]
-     }
-    ]
-   },
-   "asked": [
-    "track:\"regis\" artist:\"Piotr Blacha\""
-   ],
-   "match": {
-    "uri": "spotify:track:asb",
-    "artist": "Regis, Sleeparchive",
-    "title": "Asbestos - Sleeparchive Remix",
-    "duration_s": 347.0,
-    "sure": true
-   }
-  },
-  "stranger": {
-   "args": [
-    "t",
-    "Beatrice M./Jan Loup",
-    "Shallow",
-    240.0
-   ],
-   "answers": {
-    "*": [
-     {
-      "uri": "spotify:track:x",
-      "name": "New Vision/Beatrice",
-      "duration_ms": 363000,
-      "artists": [
-       {
-        "name": "Coconut Dalí"
-       }
-      ]
-     }
-    ]
-   },
-   "asked": [
-    "track:\"shallow\" artist:\"Beatrice M.\"",
-    "track:\"shallow\" artist:\"Jan Loup\"",
-    "Beatrice M. shallow",
-    "Jan Loup shallow"
-   ],
-   "match": null
-  },
-  "close_only": {
-   "args": [
-    "t",
-    "Mira Vane",
-    "Low Tide",
-    300.0
-   ],
-   "answers": {
-    "*": [
-     {
-      "uri": "spotify:track:5",
-      "name": "Low Tide (Edit)",
-      "duration_ms": 200000,
-      "artists": [
-       {
-        "name": "Mira Vane"
-       }
-      ]
-     }
-    ]
-   },
-   "asked": [
-    "track:\"low tide\" artist:\"Mira Vane\"",
-    "Mira Vane low tide"
-   ],
-   "match": {
-    "uri": "spotify:track:5",
-    "artist": "Mira Vane",
-    "title": "Low Tide (Edit)",
-    "duration_s": 200.0,
-    "sure": false
-   }
-  }
- }
+ ]
 }

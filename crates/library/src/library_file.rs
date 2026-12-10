@@ -60,6 +60,13 @@ struct NodeFile {
     query: Option<String>,
     #[serde(default)]
     entries: Vec<usize>,
+    /// The playlist's note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    /// The comment of each entry, in the order of `entries` (empty when no
+    /// entry has one).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    comments: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -237,11 +244,29 @@ impl<'a> Written<'a> {
     }
 
     fn tracks(&mut self, ids: &[i64]) -> Result<Vec<usize>> {
-        let mut out = Vec::new();
-        for &id in ids {
-            out.extend(self.track(id)?);
+        Ok(self.tracks_with(ids, &[])?.0)
+    }
+
+    /// The entries for `ids` and their `comments` (the same length as
+    /// `ids`, or empty), keeping each comment with the entry it belongs to
+    /// when a track is left out. No comments at all gives an empty list.
+    fn tracks_with(
+        &mut self,
+        ids: &[i64],
+        comments: &[String],
+    ) -> Result<(Vec<usize>, Vec<String>)> {
+        let mut entries = Vec::new();
+        let mut kept = Vec::new();
+        for (i, &id) in ids.iter().enumerate() {
+            if let Some(entry) = self.track(id)? {
+                entries.push(entry);
+                kept.push(comments.get(i).cloned().unwrap_or_default());
+            }
         }
-        Ok(out)
+        if kept.iter().all(String::is_empty) {
+            kept.clear();
+        }
+        Ok((entries, kept))
     }
 }
 
@@ -253,11 +278,12 @@ impl Library {
         }
         let mut index: HashMap<i64, usize> = HashMap::new();
         for node in self.nodes()? {
-            let entries = if node.kind == NodeKind::Playlist {
-                w.tracks(&self.node_tracks(node.id)?)?
+            let (entries, comments) = if node.kind == NodeKind::Playlist {
+                w.tracks_with(&self.node_tracks(node.id)?, &self.entry_comments(node.id)?)?
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
+            let note = Some(self.playlist_note(node.id)?).filter(|n| !n.is_empty());
             index.insert(node.id, w.file.nodes.len());
             w.file.nodes.push(NodeFile {
                 parent: node.parent.and_then(|p| index.get(&p).copied()),
@@ -265,6 +291,8 @@ impl Library {
                 name: node.name,
                 query: node.query,
                 entries,
+                note,
+                comments,
             });
         }
         w.file.to_text()
@@ -272,14 +300,39 @@ impl Library {
 
     pub fn export_list(&self, node: Option<i64>, title: &str) -> Result<String> {
         let (_, tracks) = self.list(node)?;
+        self.export_tracks(&tracks, title)
+    }
+
+    /// The regular playlist `node` as one playlist named `title`, with its
+    /// note and the comment of each entry.
+    pub fn export_playlist(&self, node: i64, title: &str) -> Result<String> {
         let mut w = Written::new(&self.conn);
-        let entries = w.tracks(&tracks)?;
+        let (entries, comments) =
+            w.tracks_with(&self.node_tracks(node)?, &self.entry_comments(node)?)?;
         w.file.nodes.push(NodeFile {
             parent: None,
             kind: NodeKind::Playlist.as_str().to_owned(),
             name: title.to_owned(),
             query: None,
             entries,
+            note: Some(self.playlist_note(node)?).filter(|n| !n.is_empty()),
+            comments,
+        });
+        w.file.to_text()
+    }
+
+    /// `tracks` as one playlist named `title`, in the library file format.
+    pub fn export_tracks(&self, tracks: &[i64], title: &str) -> Result<String> {
+        let mut w = Written::new(&self.conn);
+        let entries = w.tracks(tracks)?;
+        w.file.nodes.push(NodeFile {
+            parent: None,
+            kind: NodeKind::Playlist.as_str().to_owned(),
+            name: title.to_owned(),
+            query: None,
+            entries,
+            note: None,
+            comments: Vec::new(),
         });
         w.file.to_text()
     }
@@ -338,12 +391,24 @@ impl Library {
                 NodeKind::Playlist => report.playlists += 1,
                 NodeKind::Smartlist => report.smartlists += 1,
             }
-            let entries: Vec<i64> = n
+            let (entries, comments): (Vec<i64>, Vec<&str>) = n
                 .entries
                 .iter()
-                .filter_map(|&i| tracks.get(i).copied())
-                .collect();
+                .enumerate()
+                .filter_map(|(at, &i)| {
+                    let comment = n.comments.get(at).map_or("", String::as_str);
+                    tracks.get(i).map(|&t| (t, comment))
+                })
+                .unzip();
             self.add_to_playlist(id, &entries)?;
+            if kind == NodeKind::Playlist {
+                if let Some(note) = &n.note {
+                    self.set_playlist_note(id, note)?;
+                }
+                for (at, comment) in comments.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+                    self.set_entry_comment(id, at, comment)?;
+                }
+            }
             nodes.push(id);
         }
         for s in &data.history {

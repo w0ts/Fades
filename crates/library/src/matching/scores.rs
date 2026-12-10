@@ -109,7 +109,7 @@ pub const SHIFT_COST: f64 = 12.0;
 /// The most semitones a key shift may reach out of the box.
 pub const MAX_SHIFT: u8 = 3;
 /// The most semitones the setting allows.
-pub const MAX_SHIFT_RANGE: u8 = 6;
+pub const MAX_SHIFT_RANGE: u8 = 5;
 
 /// How close two keys are, 0 to 100.
 pub fn key_score(source: Wheel, candidate: Wheel) -> f64 {

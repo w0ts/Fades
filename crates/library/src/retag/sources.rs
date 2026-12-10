@@ -1,28 +1,29 @@
 //! One record per track from every source, each value from the first source that
-//! has it: the release database, then the streaming catalogue; except genre and
-//! style, whose sources and order the user picks. The catalogue's label is read
-//! from the album's copyright line, so it only fills in when the database has none.
+//! has it: the release database, then the add-on's catalogue
+//! ([`super::catalogue`]); except genre and style, whose sources and order the
+//! user picks. The catalogue's label is less sure than the database's, so it only
+//! fills in when the database has none.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
 
+use super::catalogue::TrackDetails;
 use super::fields::{Attr, Provider, Record};
 use super::labels::clean_label;
-use super::spotify::TrackDetails;
 
-/// What the streaming catalogue said about one track, for filling the library.
+/// What the catalogue said about one track, for filling the library.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct SpotifyInfo {
+pub struct CatalogueInfo {
     pub album: String,
     /// "YYYY-MM-DD", "YYYY-MM" or "YYYY".
     pub release_date: String,
-    /// From the album's copyright line: less sure than the database's label.
+    /// Less sure than the database's label.
     pub label: String,
     /// The artists' genres: empty in practice.
     pub genres: Vec<String>,
 }
 
-impl SpotifyInfo {
+impl CatalogueInfo {
     /// What a search found, kept only when the match is sure.
     pub fn from_details(details: &TrackDetails) -> Option<Self> {
         details.sure.then(|| Self {
@@ -49,27 +50,37 @@ impl SpotifyInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GenreOrder {
     #[default]
-    DiscogsThenSpotify,
-    SpotifyThenDiscogs,
+    DiscogsThenCatalogue,
+    CatalogueThenDiscogs,
     DiscogsOnly,
-    SpotifyOnly,
+    CatalogueOnly,
 }
 
 impl GenreOrder {
     pub const ALL: [Self; 4] = [
-        Self::DiscogsThenSpotify,
-        Self::SpotifyThenDiscogs,
+        Self::DiscogsThenCatalogue,
+        Self::CatalogueThenDiscogs,
         Self::DiscogsOnly,
-        Self::SpotifyOnly,
+        Self::CatalogueOnly,
     ];
 
     pub fn key(self) -> &'static str {
         match self {
-            Self::DiscogsThenSpotify => "discogs,spotify",
-            Self::SpotifyThenDiscogs => "spotify,discogs",
+            Self::DiscogsThenCatalogue => "discogs,catalogue",
+            Self::CatalogueThenDiscogs => "catalogue,discogs",
             Self::DiscogsOnly => "discogs",
-            Self::SpotifyOnly => "spotify",
+            Self::CatalogueOnly => "catalogue",
         }
+    }
+
+    /// The names settings of earlier versions kept, read as today's.
+    fn earlier(key: &str) -> Option<Self> {
+        Some(match key {
+            "discogs,spotify" => Self::DiscogsThenCatalogue,
+            "spotify,discogs" => Self::CatalogueThenDiscogs,
+            "spotify" => Self::CatalogueOnly,
+            _ => return None,
+        })
     }
 
     /// A stored name back; an unknown one is the default.
@@ -77,15 +88,16 @@ impl GenreOrder {
         Self::ALL
             .into_iter()
             .find(|o| o.key() == key)
+            .or_else(|| Self::earlier(key))
             .unwrap_or_default()
     }
 
     pub fn providers(self) -> &'static [Provider] {
         match self {
-            Self::DiscogsThenSpotify => &[Provider::Discogs, Provider::Spotify],
-            Self::SpotifyThenDiscogs => &[Provider::Spotify, Provider::Discogs],
+            Self::DiscogsThenCatalogue => &[Provider::Discogs, Provider::Catalogue],
+            Self::CatalogueThenDiscogs => &[Provider::Catalogue, Provider::Discogs],
             Self::DiscogsOnly => &[Provider::Discogs],
-            Self::SpotifyOnly => &[Provider::Spotify],
+            Self::CatalogueOnly => &[Provider::Catalogue],
         }
     }
 }
@@ -94,43 +106,43 @@ impl GenreOrder {
 /// source knows the track.
 pub fn merge(
     discogs: Option<&Record>,
-    spotify: Option<&SpotifyInfo>,
+    catalogue: Option<&CatalogueInfo>,
     order: GenreOrder,
 ) -> Option<Record> {
-    if discogs.is_none() && spotify.is_none() {
+    if discogs.is_none() && catalogue.is_none() {
         return None;
     }
     let base = discogs.cloned().unwrap_or_default();
     let mut origin = Vec::new();
     let (mut genres, mut styles) = (Vec::new(), Vec::new());
     for provider in order.providers() {
-        match (provider, discogs, spotify) {
+        match (provider, discogs, catalogue) {
             (Provider::Discogs, Some(d), _) if !d.genres.is_empty() || !d.styles.is_empty() => {
                 (genres, styles) = (d.genres.clone(), d.styles.clone());
                 break;
             }
-            (Provider::Spotify, _, Some(s)) if !s.genres.is_empty() => {
+            (Provider::Catalogue, _, Some(s)) if !s.genres.is_empty() => {
                 genres.clone_from(&s.genres);
-                origin.push((Attr::Genres, Provider::Spotify));
-                origin.push((Attr::Styles, Provider::Spotify));
+                origin.push((Attr::Genres, Provider::Catalogue));
+                origin.push((Attr::Styles, Provider::Catalogue));
                 break;
             }
             _ => {}
         }
     }
     let mut label = base.label.clone();
-    if let Some(s) = spotify.filter(|s| label.is_empty() && !s.label.is_empty()) {
+    if let Some(s) = catalogue.filter(|s| label.is_empty() && !s.label.is_empty()) {
         label.clone_from(&s.label);
-        origin.push((Attr::Label, Provider::Spotify));
+        origin.push((Attr::Label, Provider::Catalogue));
     }
     let (mut released, mut year, mut original_year) =
         (base.released.clone(), base.year, base.original_year);
     let dated = !released.is_empty()
         || year.is_some_and(|y| y != 0)
         || original_year.is_some_and(|y| y != 0);
-    if let Some(s) = spotify.filter(|s| !dated && !s.release_date.is_empty()) {
+    if let Some(s) = catalogue.filter(|s| !dated && !s.release_date.is_empty()) {
         (released, year, original_year) = (s.release_date.clone(), s.year(), None);
-        origin.push((Attr::Year, Provider::Spotify));
+        origin.push((Attr::Year, Provider::Catalogue));
     }
     Some(Record {
         genres,
@@ -147,13 +159,13 @@ pub fn merge(
 /// [`merge`] for every track either source knows.
 pub fn merged<K: Eq + Hash + Clone, S1: BuildHasher, S2: BuildHasher>(
     discogs: &HashMap<K, Record, S1>,
-    spotify: &HashMap<K, SpotifyInfo, S2>,
+    catalogue: &HashMap<K, CatalogueInfo, S2>,
     order: GenreOrder,
 ) -> HashMap<K, Record> {
     discogs
         .keys()
-        .chain(spotify.keys())
-        .filter_map(|k| merge(discogs.get(k), spotify.get(k), order).map(|r| (k.clone(), r)))
+        .chain(catalogue.keys())
+        .filter_map(|k| merge(discogs.get(k), catalogue.get(k), order).map(|r| (k.clone(), r)))
         .collect()
 }
 

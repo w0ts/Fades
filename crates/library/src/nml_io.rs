@@ -569,7 +569,7 @@ pub fn primary_key_of(tx: &Transaction<'_>, track: i64) -> Result<String> {
     let path: String = tx.query_row("SELECT path FROM tracks WHERE id = ?1", [track], |r| {
         r.get(0)
     })?;
-    let path = path.split('#').next().unwrap_or(&path).to_owned();
+    let path = crate::drives::file_part(&path).to_owned();
     Ok(paths::location_of(Path::new(&path), &paths::startup_volume()).primary_key())
 }
 

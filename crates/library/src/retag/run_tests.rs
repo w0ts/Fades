@@ -26,59 +26,65 @@ fn answer(status: u16, body: &str) -> Response {
     }
 }
 
-fn nothing_anywhere(r: &Request) -> Response {
-    if r.url.contains("accounts.spotify.com") {
-        answer(200, r#"{"access_token": "T"}"#)
-    } else if r.url.contains("api.spotify.com") {
-        answer(200, r#"{"tracks": {"items": []}}"#)
-    } else {
-        answer(200, r#"{"results": []}"#)
-    }
+fn nothing_anywhere(_: &Request) -> Response {
+    answer(200, r#"{"results": []}"#)
 }
 
 fn refused(_: &Request) -> Response {
     answer(401, "")
 }
 
-/// The database knows nothing; the catalogue knows "Artist — Song" for sure.
-fn catalogue_knows(r: &Request) -> Response {
-    let url = r.url.as_str();
-    if url.contains("accounts.spotify.com") {
-        answer(200, r#"{"access_token": "T"}"#)
-    } else if url.contains("/search?") && url.contains("spotify") {
-        answer(
-            200,
-            r#"{"tracks": {"items": [{"uri": "spotify:track:abc", "name": "Song",
-                "duration_ms": 300000, "artists": [{"name": "Artist"}]}]}}"#,
-        )
-    } else if url.contains("/tracks/abc") {
-        answer(
-            200,
-            r#"{"album": {"id": "al", "name": "Album", "release_date": "2001-02-03"},
-                "track_number": 2, "external_ids": {"isrc": "GB123"}}"#,
-        )
-    } else if url.contains("/albums/al") {
-        answer(200, r#"{"label": "Warp Records", "copyrights": []}"#)
-    } else {
-        answer(200, r#"{"results": []}"#)
+/// A catalogue that knows every track for sure, or says its allowance is gone.
+struct Fake {
+    used_up: bool,
+}
+
+impl TrackCatalogue for Fake {
+    fn name(&self) -> String {
+        "Elsewhere".into()
+    }
+    fn ready(&self) -> bool {
+        true
+    }
+    fn per_run(&self) -> usize {
+        100
+    }
+    fn session(&self, _: RunContext) -> Box<dyn CatalogueSession> {
+        Box::new(FakeSession(self.used_up))
     }
 }
 
-fn quota_gone(r: &Request) -> Response {
-    if r.url.contains("accounts.spotify.com") {
-        answer(200, r#"{"access_token": "T"}"#)
-    } else if r.url.contains("api.spotify.com") {
-        Response {
-            status: 429,
-            headers: vec![("Retry-After".into(), "85560".into())],
-            body: String::new(),
+struct FakeSession(bool);
+
+impl CatalogueSession for FakeSession {
+    fn find(
+        &self,
+        query: &Query,
+        _: &HashSet<String>,
+    ) -> Result<Option<TrackDetails>, CatalogueError> {
+        if self.0 {
+            return Err(CatalogueError::UsedUp("allowance used up".into()));
         }
-    } else {
-        answer(200, r#"{"results": []}"#)
+        Ok(Some(TrackDetails {
+            id: "abc".into(),
+            artist: query.artist.clone(),
+            title: query.title.clone(),
+            release_date: "2001-02-03".into(),
+            label: "Warp Records".into(),
+            sure: true,
+            ..TrackDetails::default()
+        }))
     }
 }
 
-fn setup(answer: fn(&Request) -> Response, spotify: bool) -> (Setup, Arc<Router>) {
+fn catalogue(used_up: bool) -> Arc<dyn TrackCatalogue> {
+    Arc::new(Fake { used_up })
+}
+
+fn setup(
+    answer: fn(&Request) -> Response,
+    catalogue: Option<Arc<dyn TrackCatalogue>>,
+) -> (Setup, Arc<Router>) {
     let router = Arc::new(Router {
         answer,
         sent: AtomicUsize::new(0),
@@ -87,11 +93,11 @@ fn setup(answer: fn(&Request) -> Response, spotify: bool) -> (Setup, Arc<Router>
         token: String::new(),
         exact: false,
         region: Region::Europe,
-        spotify_key: spotify.then(|| ("id".to_owned(), "secret".to_owned())),
-        spotify_again: false,
+        catalogue,
+        catalogue_again: false,
         user_agent: "Fades/test".into(),
         known: HashSet::new(),
-        spotify_rows: HashMap::new(),
+        catalogue_rows: HashMap::new(),
         transport: router.clone(),
         clock: Arc::new(FakeClock::default()),
     };
@@ -122,7 +128,7 @@ fn finished(events: &[Event]) -> Outcome {
 
 #[test]
 fn every_answer_is_sent_as_it_comes() {
-    let (setup, _router) = setup(nothing_anywhere, false);
+    let (setup, _router) = setup(nothing_anywhere, None);
     let events = events(todo(6), setup);
     let looked = events
         .iter()
@@ -139,7 +145,7 @@ fn every_answer_is_sent_as_it_comes() {
 
 #[test]
 fn failures_in_a_row_stop_the_run() {
-    let (setup, _router) = setup(refused, false);
+    let (setup, _router) = setup(refused, None);
     let events = events(todo(30), setup);
     let looked = events
         .iter()
@@ -156,12 +162,12 @@ fn failures_in_a_row_stop_the_run() {
 
 #[test]
 fn the_catalogue_is_asked_about_what_the_database_missed() {
-    let (setup, _router) = setup(catalogue_knows, true);
+    let (setup, _router) = setup(nothing_anywhere, Some(catalogue(false)));
     let events = events(todo(2), setup);
     let found: Vec<&TrackDetails> = events
         .iter()
         .filter_map(|e| match e {
-            Event::Spotify {
+            Event::Catalogue {
                 details: Some(d), ..
             } => Some(&**d),
             _ => None,
@@ -177,30 +183,36 @@ fn the_catalogue_is_asked_about_what_the_database_missed() {
         !events.iter().any(|e| matches!(e, Event::Settled(_))),
         "not found is not a review"
     );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Progress { what, .. } if what.starts_with("Elsewhere · "))),
+        "the progress names the catalogue"
+    );
 }
 
 #[test]
-fn without_a_key_the_catalogue_is_left_alone() {
-    let (setup, router) = setup(catalogue_knows, false);
+fn without_a_catalogue_the_database_alone_is_asked() {
+    let (setup, router) = setup(nothing_anywhere, None);
     let events = events(todo(1), setup);
-    assert!(!events.iter().any(|e| matches!(e, Event::Spotify { .. })));
+    assert!(!events.iter().any(|e| matches!(e, Event::Catalogue { .. })));
     assert!(router.sent.load(Ordering::Relaxed) >= 1);
 }
 
 #[test]
 fn a_used_up_quota_leaves_the_rest_for_the_next_run() {
-    let (setup, _router) = setup(quota_gone, true);
+    let (setup, _router) = setup(nothing_anywhere, Some(catalogue(true)));
     let outcome = finished(&events(todo(6), setup));
-    assert!(outcome.spotify_left >= 1, "{outcome:?}");
+    assert!(outcome.catalogue_left >= 1, "{outcome:?}");
     assert!(!outcome.stopped);
 }
 
 #[test]
 fn tracks_tried_before_are_not_asked_again() {
-    let (mut setup, _router) = setup(catalogue_knows, true);
-    setup.spotify_rows.insert(
+    let (mut setup, _router) = setup(nothing_anywhere, Some(catalogue(false)));
+    setup.catalogue_rows.insert(
         1,
-        SpotifyRow {
+        CatalogueRow {
             track_id: 1,
             tried: Tried::NoMatch,
             details: None,
@@ -208,7 +220,7 @@ fn tracks_tried_before_are_not_asked_again() {
         },
     );
     let events = events(todo(1), setup);
-    assert!(!events.iter().any(|e| matches!(e, Event::Spotify { .. })));
+    assert!(!events.iter().any(|e| matches!(e, Event::Catalogue { .. })));
 }
 
 #[test]
@@ -227,7 +239,7 @@ fn a_sure_match_with_a_date_or_label_settles_a_review() {
         ..sure.clone()
     };
     assert!(!settles_after(&Asked::Found(Some(Box::new(guess))), None));
-    let before = SpotifyRow {
+    let before = CatalogueRow {
         track_id: 1,
         tried: Tried::Ok,
         details: Some(sure),
@@ -243,7 +255,7 @@ fn a_sure_match_with_a_date_or_label_settles_a_review() {
 
 #[test]
 fn stop_ends_the_run_quietly() {
-    let (setup, _router) = setup(nothing_anywhere, true);
+    let (setup, _router) = setup(nothing_anywhere, Some(catalogue(false)));
     let (tx, rx) = mpsc::channel();
     run(todo(8), setup, Arc::new(AtomicBool::new(true)), tx);
     let events: Vec<Event> = rx.into_iter().collect();

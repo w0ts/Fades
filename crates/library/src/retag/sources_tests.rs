@@ -18,8 +18,8 @@ fn discogs() -> Record {
     }
 }
 
-fn spotify(genres: &[&str]) -> SpotifyInfo {
-    SpotifyInfo {
+fn catalogue(genres: &[&str]) -> CatalogueInfo {
+    CatalogueInfo {
         album: "Album".into(),
         release_date: "2021-06-01".into(),
         label: "Ninja Tune".into(),
@@ -36,13 +36,13 @@ fn the_database_first_the_catalogue_where_it_has_nothing() {
     };
     let r = merge(
         Some(&no_label),
-        Some(&spotify(&["big beat"])),
+        Some(&catalogue(&["big beat"])),
         GenreOrder::default(),
     )
     .unwrap();
     assert_eq!(
         (r.label.as_str(), r.source_of(Attr::Label)),
-        ("Ninja Tune", Provider::Spotify)
+        ("Ninja Tune", Provider::Catalogue)
     );
     assert_eq!(
         (r.year, r.source_of(Attr::Year)),
@@ -54,7 +54,7 @@ fn the_database_first_the_catalogue_where_it_has_nothing() {
 
 #[test]
 fn the_catalogue_alone_fills_date_and_label() {
-    let r = merge(None, Some(&spotify(&[])), GenreOrder::default()).unwrap();
+    let r = merge(None, Some(&catalogue(&[])), GenreOrder::default()).unwrap();
     assert_eq!((r.released.as_str(), r.year), ("2021-06-01", Some(2021)));
     let changes = planned_changes(&r, |_| String::new(), &Mapping::default(), false);
     let date = changes
@@ -63,10 +63,10 @@ fn the_catalogue_alone_fills_date_and_label() {
         .unwrap();
     assert_eq!(
         (date.new.as_str(), date.provider),
-        ("2021/6/1", Provider::Spotify)
+        ("2021/6/1", Provider::Catalogue)
     );
     let label = changes.iter().find(|c| c.field == Field::Label).unwrap();
-    assert_eq!(label.provider, Provider::Spotify);
+    assert_eq!(label.provider, Provider::Catalogue);
     assert!(changes.iter().all(|c| c.field != Field::Genre));
 }
 
@@ -74,16 +74,16 @@ fn the_catalogue_alone_fills_date_and_label() {
 fn genre_sources_in_the_users_order() {
     let cases = [
         (
-            GenreOrder::DiscogsThenSpotify,
+            GenreOrder::DiscogsThenCatalogue,
             vec!["Techno"],
             vec!["Electronic"],
         ),
-        (GenreOrder::SpotifyThenDiscogs, vec![], vec!["big beat"]),
+        (GenreOrder::CatalogueThenDiscogs, vec![], vec!["big beat"]),
         (GenreOrder::DiscogsOnly, vec!["Techno"], vec!["Electronic"]),
-        (GenreOrder::SpotifyOnly, vec![], vec!["big beat"]),
+        (GenreOrder::CatalogueOnly, vec![], vec!["big beat"]),
     ];
     for (order, styles, genres) in cases {
-        let r = merge(Some(&discogs()), Some(&spotify(&["big beat"])), order).unwrap();
+        let r = merge(Some(&discogs()), Some(&catalogue(&["big beat"])), order).unwrap();
         assert_eq!(
             (r.styles, r.genres),
             (
@@ -99,8 +99,8 @@ fn genre_sources_in_the_users_order() {
 fn catalogue_only_genres_fill_nothing_when_it_has_none() {
     let r = merge(
         Some(&discogs()),
-        Some(&spotify(&[])),
-        GenreOrder::SpotifyOnly,
+        Some(&catalogue(&[])),
+        GenreOrder::CatalogueOnly,
     )
     .unwrap();
     assert!(r.styles.is_empty() && r.genres.is_empty());
@@ -109,7 +109,7 @@ fn catalogue_only_genres_fill_nothing_when_it_has_none() {
 #[test]
 fn merged_records_cover_either_source() {
     let d = HashMap::from([("/a", discogs())]);
-    let s = HashMap::from([("/b", spotify(&[]))]);
+    let s = HashMap::from([("/b", catalogue(&[]))]);
     let got = merged(&d, &s, GenreOrder::default());
     let mut keys: Vec<_> = got.keys().copied().collect();
     keys.sort_unstable();
@@ -124,15 +124,15 @@ fn only_a_sure_search_fills_and_a_distributor_is_no_label() {
         sure: true,
         ..TrackDetails::default()
     };
-    let info = SpotifyInfo::from_details(&details).unwrap();
+    let info = CatalogueInfo::from_details(&details).unwrap();
     assert_eq!(info.label, "");
     assert!(info.settles());
     let unsure = TrackDetails {
         sure: false,
         ..details
     };
-    assert_eq!(SpotifyInfo::from_details(&unsure), None);
-    assert!(!SpotifyInfo::default().settles());
+    assert_eq!(CatalogueInfo::from_details(&unsure), None);
+    assert!(!CatalogueInfo::default().settles());
 }
 
 #[test]
@@ -140,5 +140,12 @@ fn stored_order_names_round_trip() {
     for order in GenreOrder::ALL {
         assert_eq!(GenreOrder::from_key(order.key()), order);
     }
-    assert_eq!(GenreOrder::from_key("x"), GenreOrder::DiscogsThenSpotify);
+    assert_eq!(GenreOrder::from_key("x"), GenreOrder::DiscogsThenCatalogue);
+    for (earlier, order) in [
+        ("discogs,spotify", GenreOrder::DiscogsThenCatalogue),
+        ("spotify,discogs", GenreOrder::CatalogueThenDiscogs),
+        ("spotify", GenreOrder::CatalogueOnly),
+    ] {
+        assert_eq!(GenreOrder::from_key(earlier), order, "{earlier}");
+    }
 }

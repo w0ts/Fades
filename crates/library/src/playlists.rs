@@ -124,8 +124,12 @@ impl Library {
         let name = self.unique_node_name(parent, &name)?;
         let copy = self.create_node(parent, kind, &name, query.as_deref())?;
         self.conn.execute(
-            "INSERT INTO playlist_entries (node_id, position, track_id, key) \
-             SELECT ?2, position, track_id, key FROM playlist_entries WHERE node_id = ?1",
+            "INSERT INTO playlist_entries (node_id, position, track_id, key, comment) \
+             SELECT ?2, position, track_id, key, comment FROM playlist_entries WHERE node_id = ?1",
+            params![id, copy],
+        )?;
+        self.conn.execute(
+            "UPDATE nodes SET notes = (SELECT notes FROM nodes WHERE id = ?1) WHERE id = ?2",
             params![id, copy],
         )?;
         Ok(copy)
@@ -200,22 +204,25 @@ impl Library {
         Ok(())
     }
 
+    /// Removes the repeated tracks of a playlist, keeping the first entry of
+    /// each. The kept entry takes the comment of a removed one when it has none.
     pub fn remove_duplicate_entries(&mut self, node: i64) -> Result<usize> {
         let mut stmt = self.conn.prepare(
-            "SELECT rowid, track_id FROM playlist_entries \
+            "SELECT rowid, track_id, comment FROM playlist_entries \
              WHERE node_id = ?1 AND track_id IS NOT NULL ORDER BY position",
         )?;
-        let entries: Vec<(i64, i64)> = stmt
-            .query_map([node], |r| Ok((r.get(0)?, r.get(1)?)))?
+        let entries: Vec<(i64, i64, Option<String>)> = stmt
+            .query_map([node], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         drop(stmt);
-        let mut seen = std::collections::HashSet::new();
-        let repeated: Vec<i64> = entries
-            .into_iter()
-            .filter(|&(_, track)| !seen.insert(track))
-            .map(|(row, _)| row)
-            .collect();
+        let (repeated, merged) = duplicate_plan(&entries);
         let tx = self.conn.transaction()?;
+        for (row, comment) in merged {
+            tx.execute(
+                "UPDATE playlist_entries SET comment = ?2 WHERE rowid = ?1",
+                params![row, comment],
+            )?;
+        }
         for row in &repeated {
             tx.execute("DELETE FROM playlist_entries WHERE rowid = ?1", [row])?;
         }
@@ -269,6 +276,31 @@ impl Library {
         )?;
         Ok(())
     }
+}
+
+/// The rows to delete from `(row, track, comment)` entries in list order
+/// (every later entry of a track already seen), and the comments the kept
+/// entries take from them (only where the kept one had none).
+fn duplicate_plan(entries: &[(i64, i64, Option<String>)]) -> (Vec<i64>, Vec<(i64, String)>) {
+    let mut kept: std::collections::HashMap<i64, (i64, bool)> = std::collections::HashMap::new();
+    let mut repeated = Vec::new();
+    let mut merged = Vec::new();
+    for (row, track, comment) in entries {
+        let text = comment.as_deref().filter(|c| !c.is_empty());
+        match kept.get_mut(track) {
+            None => {
+                kept.insert(*track, (*row, text.is_some()));
+            }
+            Some((keeper, has)) => {
+                repeated.push(*row);
+                if let (false, Some(text)) = (*has, text) {
+                    merged.push((*keeper, text.to_owned()));
+                    *has = true;
+                }
+            }
+        }
+    }
+    (repeated, merged)
 }
 
 #[cfg(test)]

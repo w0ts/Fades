@@ -89,7 +89,62 @@ impl FolderIndex {
 
 pub const BACKUPS_KEPT: usize = 50;
 
+/// How long a backup stays fresh: the app backs the library up in the
+/// background at start when the newest one is older than this.
+pub const BACKUP_EVERY_SECS: u64 = 20 * 3600;
+
+/// Whether a backup is due: none exists, or the newest is older than
+/// `BACKUP_EVERY_SECS` (a clock set back counts as fresh).
+pub fn backup_due(newest_unix: Option<u64>, now_unix: u64) -> bool {
+    newest_unix.is_none_or(|t| now_unix.saturating_sub(t) >= BACKUP_EVERY_SECS)
+}
+
+fn is_backup(p: &Path) -> bool {
+    p.file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with("library_"))
+        && p.extension().is_some_and(|e| e == "sqlite")
+}
+
+/// When the newest backup in `dir` was written (Unix seconds).
+pub fn newest_backup_unix(dir: &Path) -> Option<u64> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(std::result::Result::ok)
+        .filter(|e| is_backup(&e.path()))
+        .filter_map(|e| e.metadata().ok()?.modified().ok())
+        .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .max()
+}
+
+/// Whether two files hold the same bytes, read in chunks (a library is
+/// a gigabyte: never both in memory).
+fn same_content(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    if fa.metadata().ok().map(|m| m.len()) != fb.metadata().ok().map(|m| m.len()) {
+        return false;
+    }
+    let (mut ba, mut bb) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+    loop {
+        let Ok(n) = fa.read(&mut ba) else {
+            return false;
+        };
+        if n == 0 {
+            return true;
+        }
+        if fb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
+            return false;
+        }
+    }
+}
+
 impl Library {
+    /// Writes a copy of the library into `dir` (to a `.partial` file first,
+    /// so a process that ends midway leaves no half backup that looks real).
+    /// `None`: this second has one already, or nothing changed since the last.
     pub fn backup_to(&self, dir: &Path, now: crate::clock::LocalTime) -> Result<Option<PathBuf>> {
         std::fs::create_dir_all(dir).map_err(|source| Error::Io {
             path: dir.to_owned(),
@@ -100,27 +155,29 @@ impl Library {
         if path.exists() {
             return Ok(None);
         }
+        let partial = dir.join(format!("{name}.partial"));
+        drop(std::fs::remove_file(&partial));
         self.conn
-            .execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
+            .execute("VACUUM INTO ?1", [partial.to_string_lossy()])?;
         let mut backups: Vec<PathBuf> = std::fs::read_dir(dir).map_or_default(|e| {
             e.filter_map(std::result::Result::ok)
                 .map(|e| e.path())
-                .filter(|p| {
-                    p.file_name()
-                        .is_some_and(|n| n.to_string_lossy().starts_with("library_"))
-                        && p.extension().is_some_and(|e| e == "sqlite")
-                })
+                .filter(|p| is_backup(p))
                 .collect()
         });
         backups.sort();
         backups.reverse();
-        if let Some(previous) = backups.iter().find(|p| **p != path)
-            && std::fs::read(previous).ok() == std::fs::read(&path).ok()
+        if let Some(previous) = backups.first()
+            && same_content(previous, &partial)
         {
-            drop(std::fs::remove_file(&path));
+            drop(std::fs::remove_file(&partial));
             return Ok(None);
         }
-        for old in backups.iter().skip(BACKUPS_KEPT) {
+        std::fs::rename(&partial, &path).map_err(|source| Error::Io {
+            path: path.clone(),
+            source,
+        })?;
+        for old in backups.iter().skip(BACKUPS_KEPT - 1) {
             drop(std::fs::remove_file(old));
         }
         Ok(Some(path))
@@ -210,6 +267,7 @@ impl Library {
         for id in tracks {
             tx.execute("DELETE FROM playlist_entries WHERE track_id = ?1", [id])?;
             tx.execute("DELETE FROM history_entries WHERE track_id = ?1", [id])?;
+            tx.execute("DELETE FROM uid_aliases WHERE track_id = ?1", [id])?;
             tx.execute("DELETE FROM tracks WHERE id = ?1", [id])?;
         }
         tx.commit()?;
@@ -281,6 +339,30 @@ mod tests {
         lib.clear_collection().unwrap();
         assert_eq!(lib.tracks().unwrap(), []);
         drop(restored);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_backup_is_due_when_none_or_old() {
+        let day = 24 * 3600;
+        assert!(backup_due(None, 5 * day));
+        assert!(!backup_due(Some(5 * day), 5 * day + 3600));
+        assert!(backup_due(Some(5 * day), 6 * day));
+        assert!(!backup_due(Some(6 * day), 5 * day), "clock set back");
+    }
+
+    #[test]
+    fn same_content_compares_bytes() {
+        let dir = scratch("same");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
+        std::fs::write(&a, vec![7u8; 3 << 20]).unwrap();
+        std::fs::write(&b, vec![7u8; 3 << 20]).unwrap();
+        let mut other = vec![7u8; 3 << 20];
+        other[(2 << 20) + 5] = 8;
+        std::fs::write(&c, other).unwrap();
+        assert!(same_content(&a, &b));
+        assert!(!same_content(&a, &c));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

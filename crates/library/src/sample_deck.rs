@@ -285,7 +285,7 @@ pub(crate) fn row(conn: &Connection, id: i64) -> Result<Option<SampleSetRow>> {
             let location = path.map_or_else(
                 || location_of_key(&key),
                 |p| {
-                    let p = p.split('#').next().unwrap_or(&p).to_owned();
+                    let p = crate::drives::file_part(&p).to_owned();
                     let mut l = paths::location_of(std::path::Path::new(&p), &startup);
                     l.volume_id = None;
                     l
@@ -399,7 +399,7 @@ impl Library {
             });
             match path {
                 Some(p) => {
-                    let p = p.split('#').next().unwrap_or(&p).to_owned();
+                    let p = crate::drives::file_part(&p).to_owned();
                     let location = paths::location_of(std::path::Path::new(&p), &startup);
                     (location.primary_key(), track)
                 }

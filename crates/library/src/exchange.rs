@@ -5,7 +5,7 @@ use crate::{Error, ImportReport, Library, NodeKind, Result, nml_io};
 pub fn m3u(paths: &[String]) -> String {
     let mut out = String::new();
     for p in paths {
-        out.push_str(p.split('#').next().unwrap_or(p));
+        out.push_str(crate::drives::file_part(p));
         out.push('\n');
     }
     out
@@ -48,11 +48,17 @@ impl Library {
 
     pub fn export_list_m3u(&self, node: Option<i64>) -> Result<String> {
         let (_, tracks) = self.list(node)?;
+        Ok(self.export_tracks_m3u(&tracks))
+    }
+
+    /// `tracks` as an M3U playlist, in their order (ids not in the
+    /// library are left out).
+    pub fn export_tracks_m3u(&self, tracks: &[i64]) -> String {
         let paths: Vec<String> = tracks
             .iter()
             .filter_map(|&id| self.track(id).ok().flatten().map(|t| t.path))
             .collect();
-        Ok(m3u(&paths))
+        m3u(&paths)
     }
 
     pub fn import_m3u(&mut self, file: &Path, parent: Option<i64>) -> Result<i64> {
@@ -151,6 +157,31 @@ mod tests {
             2,
             "same files, no new tracks"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn chosen_tracks_export_as_one_playlist() {
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.add_file(Path::new("/m/Ann - A.mp3")).unwrap();
+        let b = lib.add_file(Path::new("/usb/Bob - B.mp3")).unwrap();
+        assert_eq!(lib.export_tracks_m3u(&[b, 999]), "/usb/Bob - B.mp3\n");
+        let text = lib.export_tracks(&[b], "Gig").unwrap();
+        let dir = std::env::temp_dir().join(format!("fades-export-tracks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Gig.fades");
+        std::fs::write(&file, text).unwrap();
+        let mut other = Library::open_in_memory().unwrap();
+        let report = other.import_file(&file, None).unwrap();
+        assert_eq!((report.tracks, report.playlists), (1, 1));
+        let titles: Vec<String> = other
+            .tracks()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.title)
+            .collect();
+        assert_eq!(titles, ["B"], "only the tracks chosen");
+        assert!(other.nodes().unwrap().iter().any(|n| n.name == "Gig"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

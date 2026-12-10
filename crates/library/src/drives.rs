@@ -91,9 +91,24 @@ pub fn availability(
     }
 }
 
-/// The file a track's path names (a path may carry `#…` after the file).
+/// The file part of a track's path: a path that was imported twice carries
+/// `#<number>` after the file, and only that suffix is cut. A `#` anywhere
+/// else (a folder named "Trax #16", a file named "Track #3.mp3") is part of
+/// the name.
+pub fn file_part(path: &str) -> &str {
+    match path.rsplit_once('#') {
+        Some((file, number))
+            if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            file
+        }
+        _ => path,
+    }
+}
+
+/// The file a track's path names (see `file_part`).
 pub fn file_of(path: &str) -> &Path {
-    Path::new(path.split('#').next().unwrap_or(path))
+    Path::new(crate::drives::file_part(path))
 }
 
 /// Whether a drive is connected: its root can be read and holds something.
@@ -171,6 +186,18 @@ mod tests {
         assert_eq!(root("/media/dj"), None, "only the user's folder");
         assert_eq!(root("/home/dj/Music/a.mp3"), None);
         assert_eq!(root("relative/a.mp3"), None);
+    }
+
+    #[test]
+    fn only_the_import_number_is_cut_from_a_path() {
+        assert_eq!(
+            file_part("/m/Trax #16/01 - A.mp3"),
+            "/m/Trax #16/01 - A.mp3"
+        );
+        assert_eq!(file_part("/m/Track #3.mp3"), "/m/Track #3.mp3");
+        assert_eq!(file_part("/m/a.mp3#2"), "/m/a.mp3");
+        assert_eq!(file_part("/m/Trax #16/a.mp3#12"), "/m/Trax #16/a.mp3");
+        assert_eq!(file_part("/m/a.mp3#"), "/m/a.mp3#");
     }
 
     #[test]
