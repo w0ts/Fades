@@ -399,8 +399,6 @@ impl Prefs {
             });
             ui.separator();
             ui.vertical(|ui| {
-                ui.heading(self.page.title());
-                ui.add_space(Space::M);
                 self.search.begin(ui);
                 ScrollArea::vertical()
                     .id_salt("page")
