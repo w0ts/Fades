@@ -32,7 +32,6 @@ export const gallery = {
   patterns: { file: 'screens/drum-machine-patterns.webp', size: [1580, 528], record: 'One pattern with three step sizes.' },
   loopRecorder: { file: 'screens/loop-recorder.webp', size: [1220, 1156], record: 'The loop recorder above a deck.' },
   saveAsLoop: { file: 'screens/save-as-loop.webp', size: [1220, 544], record: 'Save as Loop on an active deck loop.' },
-  themes: { file: 'clips/themes.mp4', poster: 'clips/themes.webp', size: [1600, 978], record: 'The window switching through the themes while two decks play.' },
 } satisfies Record<string, Clip>;
 
 export const videos = {

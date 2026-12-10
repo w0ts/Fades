@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://backspn.com/sitemap.xml
+Sitemap: https://w0ts.github.io/Fades/sitemap.xml

@@ -19,8 +19,8 @@ const other: Lang = lang === 'en' ? 'es' : 'en';
 const home = (l: Lang) => getRelativeLocaleUrl(l, '');
 const featureIds = ['mixing', 'stems', 'effects', 'samples', 'library', 'controllers'] as const;
 const videoIds = ['overview', 'set', 'setup'] as const;
-const galleryIds = ['kits', 'loopRecorder', 'drumMachine', 'saveAsLoop', 'patterns', 'themes'] as const;
-const galleryWide = new Set<string>(['patterns', 'themes']);
+const galleryIds = ['kits', 'loopRecorder', 'drumMachine', 'saveAsLoop', 'patterns'] as const;
+const galleryWide = new Set<string>(['patterns']);
 // The videos section stays hidden until at least one recording is in public/media/.
 const hasVideos = anyReady(videos);
 const sections = [['#features', t.nav.features], ['#gallery', t.nav.gallery], ...(hasVideos ? [['#videos', t.nav.videos]] : []), ['#faq', t.nav.faq]];
@@ -270,8 +270,8 @@ const playIcon = '<svg viewBox="0 0 16 16" aria-hidden="true" class="size-3.5 fi
         </div>
         <pre class="overflow-x-auto rounded-xl bg-well p-4 font-mono text-[13px] leading-[1.8] font-medium sm:p-6 sm:text-[15px]"><code><span class="text-dim"># {t.open.code}</span>
 git clone {github}
-cd Backspn
-cargo run --release -p backspn-app</code></pre>
+cd Fades
+cargo run --release -p fades-app</code></pre>
       </section>
 
       <section class={`${page} grid gap-12 pt-[100px] md:grid-cols-[4fr_8fr] md:pt-40`} id="faq" aria-labelledby="faq-title">
@@ -311,7 +311,7 @@ cargo run --release -p backspn-app</code></pre>
         </a>
       </div>
       {[
-        [t.footer.product, [[releases, t.footer.download], ...sections, [getRelativeLocaleUrl(lang, 'insights'), t.footer.stats]]],
+        [t.footer.product, [[releases, t.footer.download], ...sections]],
         [t.footer.source, [[github, 'GitHub'], [`${github}/issues`, t.footer.issues], [discord, 'Discord'], ['https://www.gnu.org/licenses/gpl-3.0.html', t.footer.licence]]],
       ].map(([title, links]) => (
         <div>

@@ -1,10 +1,11 @@
-# Backspn website
+# Fades website (Astro)
 
 Astro landing page, in English (`/`) and Spanish (`/es`).
 
-Published at <https://backspn.com> on GitHub Pages: every push to `main`
-that touches `site/` deploys it (`.github/workflows/pages.yml`).
-backspn.app redirects there from Cloudflare.
+Not deployed: the live site, <https://w0ts.github.io/Fades/>, is built from
+`web/` and `site.json` by `.github/workflows/pages.yml`. If this page is
+published there, `astro.config.mjs` already sets that address and its `/Fades`
+base path.
 
 ```bash
 cd site
@@ -47,7 +48,7 @@ one shows is in `src/media.ts`, with its `size`.
 | `mixing.mp4` | Four decks, one clock |
 | `effects.mp4` | Effects |
 | `library.mp4` | Library |
-| `drum-machine.mp4`, `themes.mp4` | A closer look (gallery) |
+| `drum-machine.mp4` | A closer look (gallery) |
 
 To record one: capture the screen with ffmpeg while the app plays, then crop
 and encode it, for example

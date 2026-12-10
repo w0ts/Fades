@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fades · Controllers</title>
 <meta name="description" content="The controllers Fades supports: built-in drivers with screens, ready MIDI profiles, MIDI learn and keyboard mappings, and the setup each system needs.">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='s' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0.45' stop-color='%232b8cf5'/%3E%3Cstop offset='1' stop-color='%232b8cf5' stop-opacity='0'/%3E%3C/linearGradient%3E%3ClinearGradient id='m' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0.3' stop-color='%232b8cf5'/%3E%3Cstop offset='1' stop-color='%232b8cf5' stop-opacity='0.25'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Crect x='8' y='6' width='17' height='5' rx='1' fill='%232b8cf5'/%3E%3Crect x='8' y='12.5' width='5' height='14' fill='url%28%23s%29'/%3E%3Crect x='14.5' y='12.5' width='8' height='4.5' fill='url%28%23m%29'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='s' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0.45' stop-color='%23B28F23'/%3E%3Cstop offset='1' stop-color='%23B28F23' stop-opacity='0'/%3E%3C/linearGradient%3E%3ClinearGradient id='m' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0.3' stop-color='%23E0218A'/%3E%3Cstop offset='1' stop-color='%23E0218A' stop-opacity='0.25'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Crect x='8' y='6' width='17' height='5' rx='1' fill='%232b8cf5'/%3E%3Crect x='8' y='12.5' width='5' height='14' fill='url%28%23s%29'/%3E%3Crect x='14.5' y='12.5' width='8' height='4.5' fill='url%28%23m%29'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
 <link rel="stylesheet" href="fades.css">
 <!--w0ts:switcher-->
@@ -17,7 +17,7 @@
 
   <section>
     <h2>Controllers</h2>
-    <p>Fades has built-in drivers for HID and USB controllers, screens included, ready profiles for many MIDI controllers, and MIDI learn and keyboard mappings for everything else. Plug the controller in and pick it under <b>Controller Manager</b> in <b>Preferences ▸ Controllers</b>.</p>
+    <p>Fades has built-in drivers for HID and USB controllers, screens included, ready profiles for many MIDI controllers, and MIDI learn (from the screen, with scripts if needed) and keyboard mappings for everything else. Turntables with timecode records drive decks too (<a href="features.html#timecode">Timecode records</a>). Plug the controller in and pick it under <b>Controller Manager</b> in <b>Preferences ▸ Controllers</b>.</p>
     <ul class="toc"><li><a href="#supported">Supported controllers</a></li><li><a href="#screens">Screens</a></li><li><a href="#mapping">Your own mapping</a></li><li><a href="#macos">macOS</a></li><li><a href="#windows">Windows</a></li><li><a href="#linux">Linux</a></li></ul>
   </section>
 
@@ -42,11 +42,14 @@
   <section id="screens">
     <h2>Screens</h2>
     <p>The built-in drivers draw the controller's screens themselves. On the 320 × 240 screens of the S4 MK3, pick Standard, Classic, Waveform or Big Numbers, or one of the booth layouts: Phrase (beat, bar and phrase, bars to the next cue and to the end), Mix (both decks stacked with tempo, phase and key against each other), Cues (every hotcue and the bars until it) and Stems. The 480 × 272 screens of the S8, S5 and D2 add Wide Deck, Wide Waveform and Wide Mix, which also name what the faders, knobs and buttons under the screen are doing.</p>
-    <figure class="pic"><img src="img/s4-screens.webp" alt="The four screen layouts for the S4 MK3: Standard, Classic, Waveform and Big Numbers" width="1456" height="380" loading="lazy"><figcaption>Four of the S4 MK3's screen layouts: Standard, Classic, Waveform and Big Numbers.</figcaption></figure>
+    <figure class="pic"><img src="img/s4-screens.webp" alt="The four screen layouts for the S4 MK3: Standard, Classic, Waveform and Big Numbers" width="1456" height="317" loading="lazy"><figcaption>Four of the S4 MK3's screen layouts: Standard, Classic, Waveform and Big Numbers.</figcaption></figure>
   </section>
 
   <section id="mapping">
     <h2>Your own mapping</h2>
+    <p><b>From the screen.</b> Press <b>LEARN</b> in the app's bar: the interface turns black and white and every control that can be mapped gets an outline, yellow when a controller already drives it. Click a button, knob or fader on screen, then move a control on the controller: it is mapped, to that control alone. Click the control again or press Esc to let it go; <b>DONE</b> or Esc leaves learn mode. The bar picks the modifier layer the next mapping plays in (by default the one held on the controller, so holding SHIFT while moving a knob maps the SHIFT layer). Hover a control to see what drives it.</p>
+    <p><b>The mapping panel.</b> Right-click a control in learn mode to see the inputs that drive it: pick one to edit, learn another or remove it, and set its interaction, modifier and invert.</p>
+    <p><b>Scripts.</b> The same panel has a <b>Script</b> box, for what a plain mapping cannot do: one button doing different things by state, a curve, a sequence, a layer that lets go after a while, lights of its own. Scripts are written in Rhai, a small language close to Rust and JavaScript, and checked as they are typed (an error shows under the box with its line). A script reads the control's value and what the decks show, and can set, press or step any action, set modifiers, send MIDI to the controller and start timers. It runs apart from the sound, within fixed limits, and reaches no files, network or settings: a script that fails is turned off, and the panel says why. How to write one, with examples: <a href="https://github.com/w0ts/Fades/blob/main/docs/midi-learn/scripting.md">Mapping scripts</a>.</p>
     <p>For a controller without a profile, or to change one: under <b>Controller Manager</b> in <b>Preferences ▸ Controllers</b>, pick what a control should do, press <b>Learn</b> and move the control. The computer keyboard has a mapping table of its own, edited the same way. Mapping files from other DJ software can be imported. <b>Export…</b> saves a controller's settings with its mapping as one <code>.fctl</code> file, to back it up or share it; <code>.fctl</code> and <code>.fmap</code> files import back.</p>
   </section>
 

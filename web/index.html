@@ -5,8 +5,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fades · About</title>
-<meta name="description" content="Fades: a free and open DJ app for macOS, Windows and Linux. Sync and keylock, stems split on your own computer, 74 effects on the beat, sample decks and support for MIDI and HID controllers. Written in Rust, GPL-3.0.">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='s' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0.45' stop-color='%232b8cf5'/%3E%3Cstop offset='1' stop-color='%232b8cf5' stop-opacity='0'/%3E%3C/linearGradient%3E%3ClinearGradient id='m' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0.3' stop-color='%232b8cf5'/%3E%3Cstop offset='1' stop-color='%232b8cf5' stop-opacity='0.25'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Crect x='8' y='6' width='17' height='5' rx='1' fill='%232b8cf5'/%3E%3Crect x='8' y='12.5' width='5' height='14' fill='url%28%23s%29'/%3E%3Crect x='14.5' y='12.5' width='8' height='4.5' fill='url%28%23m%29'/%3E%3C/svg%3E">
+<meta name="description" content="Fades: a free and open DJ app for macOS, Windows and Linux. Sync and keylock, stems split on your own computer, effects on the beat, sample decks, timecode records and support for MIDI and HID controllers. Written in Rust, GPL-3.0.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='s' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0.45' stop-color='%23B28F23'/%3E%3Cstop offset='1' stop-color='%23B28F23' stop-opacity='0'/%3E%3C/linearGradient%3E%3ClinearGradient id='m' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0.3' stop-color='%23E0218A'/%3E%3Cstop offset='1' stop-color='%23E0218A' stop-opacity='0.25'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Crect x='8' y='6' width='17' height='5' rx='1' fill='%232b8cf5'/%3E%3Crect x='8' y='12.5' width='5' height='14' fill='url%28%23s%29'/%3E%3Crect x='14.5' y='12.5' width='8' height='4.5' fill='url%28%23m%29'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
 <link rel="stylesheet" href="fades.css">
 <!--w0ts:switcher-->
@@ -18,7 +18,7 @@
   <section>
     <h2>A free and open DJ app</h2>
     <p>Fades is a DJ app for macOS, Windows and Linux. Mix on two or four decks with sync and keylock, split any track into stems on your own computer, play effects on the beat and bring the controller you already have. It is written in Rust and released under the GPL-3.0: free to use, to read and to change. It sends no usage statistics.</p>
-    <img class="shot" src="img/screenshot.png" alt="Fades with two tracks loaded: the effect units on top, the two decks either side of the mixer, and the library below ranked as suggestions for the next track" width="1500" height="784">
+    <img class="shot" src="img/screenshot.png" alt="Fades with two tracks loaded: the effect units on top, the two decks either side of the mixer, and the library below" width="1500" height="786">
   </section>
 
   <section>
@@ -33,7 +33,7 @@
     <div class="grid cards">
       <div class="card">
         <h3>Decks</h3>
-        <p>Two or four decks locked to one master clock, half and double time included. Keylock holds the pitch while the tempo moves, in a Light or a Fine quality. Eight hotcues per deck, loops and beat jumps from 1/32 to 64 beats, slip and reverse. A deck can also play a live input.</p>
+        <p>Two or four decks locked to one master clock, half and double time included. Keylock holds the pitch while the tempo moves, in a Light or a Fine quality. Eight hotcues per deck, loops and beat jumps from 1/32 to 64 beats, and reverse. A deck can also play a live input.</p>
       </div>
       <div class="card">
         <h3>Stems, live</h3>
@@ -44,8 +44,8 @@
         <p>Four channels with a choice of seven EQs (isolators, classic, four-band and more), a Standard, Ladder or resonant Club filter, mixer FX on the same knob, a crossfader with three curves, headphone cue on a second output and a limiter on the master.</p>
       </div>
       <div class="card">
-        <h3>74 effects on the beat</h3>
-        <p>Delays, echoes, reverbs, filters, flangers and phasers, gates, rolls, stutters, brakes and one-knob macros, timed to their deck's beat. Two or four effect units, each with three effects or one in depth, as an insert, after the fader or as a send.</p>
+        <h3>Effects on the beat</h3>
+        <p>Delays, reverbs, modulation, gates and lo-fi, timed to their deck's beat. Two or four effect units, each with three effects or one in depth, as an insert, after the fader or as a send.</p>
       </div>
       <div class="card">
         <h3>Drum machine</h3>
@@ -57,7 +57,7 @@
       </div>
       <div class="card">
         <h3>Library</h3>
-        <p>Every track is analysed for tempo, beatgrid, key and loudness. Search with filters, playlists, smart playlists that can follow the playing deck, ratings and history. Empty genre, style, label and date fields can be filled from Discogs and, with your own key, Spotify. Beatgrids and cues are edited in the Track Editor. Collections and mappings from other DJ software import; everything Fades saves is in its own open formats.</p>
+        <p>Every track is analysed for tempo, beatgrid, key and loudness. Search with filters, playlists, smart playlists that can follow the playing deck, ratings and history. Empty genre, style, label and date fields can be filled from Discogs. Beatgrids and cues are edited in the Track Editor. Collections and mappings from other DJ software import; everything Fades saves is in its own open formats.</p>
       </div>
       <div class="card">
         <h3>What to play next</h3>
@@ -69,7 +69,11 @@
       </div>
       <div class="card">
         <h3>Controllers</h3>
-        <p>Built-in drivers for HID and USB controllers, screens included, which Fades draws itself. Ready profiles for many MIDI controllers, and MIDI learn and keyboard mappings for everything else.</p>
+        <p>Built-in drivers for HID and USB controllers, screens included, which Fades draws itself. Ready profiles for many MIDI controllers, and keyboard mappings. Map anything else from the screen: click a control, move one on the controller, done. A short script gives one control behaviour a plain mapping cannot.</p>
+      </div>
+      <div class="card">
+        <h3>Turntables and timecode</h3>
+        <p>Play a deck from a timecode record on a turntable or a timecode CD: the deck follows its speed and direction, or the needle's place too. The record is detected from the signal. On a synced deck, the small wobble of a turntable is ignored, and only a deliberate push moves the deck.</p>
       </div>
       <div class="card">
         <h3>Recording and sync</h3>

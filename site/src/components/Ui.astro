@@ -84,9 +84,9 @@ const label = 'text-dim';
 
 {kind === 'fx' && (
   <div class={root} data-ui>
-    <div class="flex items-center gap-1.5"><span class={label}>FX 1</span><span class="tracking-normal text-[1.15em]">Beat Chopper</span></div>
+    <div class="flex items-center gap-1.5"><span class={label}>FX 1</span><span class="tracking-normal text-[1.15em]">Gater</span></div>
     <div class="flex justify-between">
-      {[['D/W', 60], ['RATE', -20], ['SIZE', 100]].map(([n, t]) => (
+      {[['D/W', 60], ['RATE', -20], ['SHAPE', 100]].map(([n, t]) => (
         <span class="grid justify-items-center gap-1 text-dim"><i class={`${knob} size-[3em]!`} style={`transform:rotate(${t}deg)`}></i>{n}</span>
       ))}
     </div>
@@ -133,7 +133,7 @@ const label = 'text-dim';
   <div class={`${root} grid-cols-[auto_auto_1fr] items-center gap-3`} data-ui>
     <span class={label}>MASTER CLOCK</span>
     <span class="text-[2.6em] leading-none tracking-normal tabular-nums">124.00</span>
-    <div class="flex gap-1.5"><span class={on('bg-master text-ink-dark')}>AUTO</span><span class={btn}>TAP</span></div>
+    <div class="flex gap-1.5"><span class={on('bg-master text-ink-dark')}>AUTO</span></div>
   </div>
 )}
 

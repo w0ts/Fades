@@ -7,7 +7,7 @@ const langs = Object.keys(dictionaries) as Lang[];
 // One entry per language, each listing every translation (hreflang) so search engines pair them.
 export const GET: APIRoute = ({ site }) => {
   const abs = (l: Lang, path: string) => new URL(getRelativeLocaleUrl(l, path), site).href.replace(/\/$/, '');
-  const urls = ['', 'insights']
+  const urls = ['']
     .map((path) => {
       const alternates = langs.map((l) => `<xhtml:link rel="alternate" hreflang="${l}" href="${abs(l, path)}"/>`).join('');
       return langs.map((l) => `<url><loc>${abs(l, path)}</loc>${alternates}<xhtml:link rel="alternate" hreflang="x-default" href="${abs('en', path)}"/></url>`).join('');
