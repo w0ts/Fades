@@ -12,7 +12,8 @@
 | `crates/stretch`, `crates/mixer`, `crates/sync` | Keylock (Signalsmith Stretch), mixer (EQ, filters, limiter) and master clock |
 | `crates/fx`, `crates/dsp` | Beat-synced effects and DSP building blocks |
 | `crates/library` | SQLite library: import, own export format (`.fades`), search, playlists, smartlists |
-| `crates/control` | MIDI and keyboard mappings, MIDI learn, native HID drivers behind a trait (`control::controller`) |
+| `crates/control` | MIDI and keyboard mappings, MIDI learn, mapping scripts (Rhai), native HID drivers behind a trait (`control::controller`) |
+| `crates/timecode` | Timecode record and CD decoder: pitch, direction and position from a stereo input. GPL-3.0-only (see `NOTICE`) |
 | `crates/app` | The egui application |
 
 ## Checks
@@ -65,6 +66,12 @@ files.
 - **Lints**: clippy `pedantic` with `-D warnings`; every `#[allow]` states its
   reason and is removed once it is no longer needed.
 - **Interface**: follow the visual rules in [docs/design.md](docs/design.md).
+  The `ui_scan` test counts the ways views bypass the toolkit and the theme
+  and fails when a count rises above `crates/app/src/ui_scan_baseline.txt`:
+  new controls go through `toolkit`, no literal sizes or colours in views,
+  one palette (`Theme`; `toolkit::Palette` derives from it), text colour via
+  `toolkit::ink`. After removing violations, refresh the baseline with
+  `UI_SCAN_WRITE=1 cargo test -p fades-app ui_scan`; it may only shrink.
 
 ## Releases
 
