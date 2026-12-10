@@ -9,9 +9,9 @@ pub struct Profile {
     pub brand: String,
     pub model: String,
     pub ports: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::readable_rows")]
     pub mappings: Vec<Mapping>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::readable_rows")]
     pub outputs: Vec<OutMapping>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pair_ranges: Vec<PairRange>,
@@ -144,12 +144,35 @@ pub fn read_dir(dir: &std::path::Path) -> (Vec<Profile>, Vec<String>) {
     paths.sort();
     for path in paths {
         let read = std::fs::read_to_string(&path).map_err(|e| e.to_string());
-        match read.and_then(|t| serde_json::from_str::<Profile>(&t).map_err(|e| e.to_string())) {
-            Ok(p) => found.push(p),
+        match read.and_then(|t| read_profile(&t)) {
+            Ok((p, skipped)) => {
+                if skipped > 0 {
+                    log::warn!(
+                        "{}: left out {skipped} rows this version cannot read",
+                        path.display()
+                    );
+                }
+                found.push(p);
+            }
             Err(e) => errors.push(format!("{}: {e}", path.display())),
         }
     }
     (found, errors)
+}
+
+/// A profile file and the number of its rows left out as unreadable.
+fn read_profile(text: &str) -> Result<(Profile, usize), String> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let rows = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    let total = rows("mappings") + rows("outputs");
+    let profile: Profile = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    let skipped = total.saturating_sub(profile.mappings.len() + profile.outputs.len());
+    Ok((profile, skipped))
 }
 
 pub fn with_user(user: Vec<Profile>) -> Vec<Profile> {
@@ -259,6 +282,26 @@ mod tests {
 
     use super::*;
     use crate::{Action, Trigger};
+
+    #[test]
+    fn a_profile_naming_a_removed_action_loads_without_it() {
+        let flx4 = for_port("DDJ-FLX4").unwrap();
+        let mut value = serde_json::to_value(&flx4).unwrap();
+        value["mappings"]
+            .as_array_mut()
+            .unwrap()
+            .insert(1, crate::tests::removed_action_row());
+        let read: Profile = serde_json::from_value(value.clone()).expect("still a profile");
+        assert_eq!(read, flx4, "every other row kept");
+
+        let dir = std::env::temp_dir().join(format!("fades-removed-action-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("flx4.json"), value.to_string()).unwrap();
+        let (found, errors) = read_dir(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(errors, Vec::<String>::new());
+        assert_eq!(found, [flx4]);
+    }
 
     #[test]
     fn a_second_unit_of_a_model_keeps_the_first_one() {

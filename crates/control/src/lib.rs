@@ -19,6 +19,8 @@ pub mod s4_options;
 pub mod s4mk3;
 pub mod sample_deck;
 pub mod screen_driver;
+pub mod screen_learn;
+pub mod script;
 pub mod session;
 pub mod state;
 pub mod stem;
@@ -178,9 +180,6 @@ pub enum Action {
     Mute {
         channel: usize,
     },
-    AutoFade {
-        direction: f64,
-    },
     DuplicateDeck {
         deck: usize,
         from: usize,
@@ -224,6 +223,15 @@ pub enum Action {
     /// master goes off; off, auto master picks the leading deck again.
     ClockMaster,
     LiveInput {
+        deck: usize,
+    },
+    /// The deck's timecode mode: a press cycles Absolute, Relative and
+    /// Internal; a value picks one (0 to 2 across the range).
+    TimecodeMode {
+        deck: usize,
+    },
+    /// The deck's timecode control on and off.
+    TimecodeOn {
         deck: usize,
     },
     LinkDownbeat,
@@ -561,10 +569,6 @@ pub enum Action {
         direction: f64,
         far: bool,
     },
-    #[serde(alias = "Flux")]
-    Slip {
-        deck: usize,
-    },
     Reverse {
         deck: usize,
     },
@@ -577,6 +581,22 @@ pub enum Action {
     Slice {
         deck: usize,
         slot: usize,
+    },
+    /// Picks the deck's pad mode (`pad_modes::PadMode::ALL`'s `mode`).
+    PadMode {
+        deck: usize,
+        mode: usize,
+    },
+    /// Moves the playhead, or the loop playing, by `beats` (back below
+    /// zero): a pad of the move pad mode.
+    PadMove {
+        deck: usize,
+        beats: f64,
+    },
+    /// Opens or closes the panel under the deck: 0 move, 1 cue, 2 grid.
+    DeckPanel {
+        deck: usize,
+        panel: usize,
     },
     DeckFocus {
         deck: usize,
@@ -733,6 +753,8 @@ impl Action {
             | Self::TempoReset { deck }
             | Self::TempoLock { deck }
             | Self::LiveInput { deck }
+            | Self::TimecodeMode { deck }
+            | Self::TimecodeOn { deck }
             | Self::JogSearch { deck }
             | Self::Seek { deck }
             | Self::GridAdjust { deck }
@@ -750,11 +772,13 @@ impl Action {
             | Self::PadFx { deck, .. }
             | Self::PadFxBeat { deck, .. }
             | Self::BeatJumpPage { deck, .. }
-            | Self::Slip { deck }
             | Self::Reverse { deck }
             | Self::Freeze { deck }
             | Self::DeckSize { deck }
             | Self::Slice { deck, .. }
+            | Self::PadMode { deck, .. }
+            | Self::PadMove { deck, .. }
+            | Self::DeckPanel { deck, .. }
             | Self::SlipRoll { deck, .. } => Some(deck),
             _ => None,
         }
@@ -779,6 +803,30 @@ impl Action {
             | Self::XfaderSide { channel, .. } => Some(channel),
             _ => None,
         }
+    }
+
+    /// Whether the action changes an FX unit (a touch screen shows the FX
+    /// page while one is played).
+    #[must_use]
+    pub fn touches_fx(&self) -> bool {
+        matches!(
+            self,
+            Self::FxOn { .. }
+                | Self::FxDryWet { .. }
+                | Self::FxKnob { .. }
+                | Self::FxTime { .. }
+                | Self::FxButton { .. }
+                | Self::FxLfoReset
+                | Self::FxSnapshotStore { .. }
+                | Self::FxSnapshotLoad { .. }
+                | Self::FxMode { .. }
+                | Self::FxSelect { .. }
+                | Self::PatternStep { .. }
+                | Self::PatternReset { .. }
+                | Self::PatternClear { .. }
+                | Self::PatternRoll { .. }
+                | Self::PatternKit { .. }
+        )
     }
 
     pub fn unit_mut(&mut self) -> Option<&mut usize> {
@@ -871,10 +919,10 @@ impl Action {
             | Self::ClockSend
             | Self::ClockExternal
             | Self::ClockMaster
+            | Self::TimecodeOn { .. }
             | Self::RecordStop
             | Self::DeckTick { .. }
             | Self::Mute { .. }
-            | Self::Slip { .. }
             | Self::SampleDeck {
                 part: SamplePart::QuantizeOn,
                 ..
@@ -928,10 +976,6 @@ impl Action {
             Self::Balance { channel } => format!("Ch {} Balance", d(channel)),
             Self::MasterBalance => "Master Balance".into(),
             Self::Mute { channel } => format!("Ch {} Mute", d(channel)),
-            Self::AutoFade { direction } => format!(
-                "Auto X-Fade {}",
-                if direction < 0.0 { "Left" } else { "Right" }
-            ),
             Self::MoveMode { deck, mode } => format!("Deck {} Move Mode {}", d(deck), mode.label()),
             Self::MoveSize { deck, size } => format!("Deck {} Move Size {}", d(deck), size.label()),
             Self::Move { deck, direction } => format!(
@@ -955,6 +999,8 @@ impl Action {
             Self::ClockLink => "Link On/Off".into(),
             Self::ClockMaster => "Clock Master On/Off".into(),
             Self::LiveInput { deck } => format!("Deck {} Live Input", d(deck)),
+            Self::TimecodeMode { deck } => format!("Deck {} DVS Mode (Timecode)", d(deck)),
+            Self::TimecodeOn { deck } => format!("Deck {} DVS On/Off (Timecode)", d(deck)),
             Self::LinkDownbeat => "Link Reset Downbeat".into(),
             Self::Modifier { index } => format!("Modifier #{}", index + 1),
             Self::RecordStop => "Mix Recorder Record/Stop".into(),
@@ -1150,11 +1196,26 @@ impl Action {
                 if direction < 0.0 { "<" } else { ">" },
                 if far { " Far" } else { "" }
             ),
-            Self::Slip { deck } => format!("Deck {} Slip", d(deck)),
             Self::Reverse { deck } => format!("Deck {} Reverse", d(deck)),
             Self::Freeze { deck } => format!("Deck {} Freeze", d(deck)),
             Self::DeckSize { deck } => format!("Deck {} Size", d(deck)),
             Self::Slice { deck, slot } => format!("Deck {} Slice {}", d(deck), slot + 1),
+            Self::PadMode { deck, mode } => format!(
+                "Deck {} Pad Mode {}",
+                d(deck),
+                pad_modes::PadMode::from_index(mode).map_or("?", pad_modes::PadMode::name)
+            ),
+            Self::PadMove { deck, beats } => format!(
+                "Deck {} Move {}{}",
+                d(deck),
+                if beats < 0.0 { "<" } else { ">" },
+                beats_label(beats.abs())
+            ),
+            Self::DeckPanel { deck, panel } => format!(
+                "Deck {} {} Panel",
+                d(deck),
+                ["Move", "Cue", "Grid"].get(panel).copied().unwrap_or("?")
+            ),
             Self::DeckFocus { deck } => format!("Deck {} Focus", d(deck)),
             Self::FocusToggle => "Toggle Last Focus".into(),
             Self::MicToggle => "Microphone On/Off".into(),
@@ -1224,6 +1285,11 @@ pub struct Mapping {
     pub override_factory: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub positions: Vec<(u8, f32)>,
+    /// A script (see [`script`]) that plays this mapping's input in place
+    /// of the plain mapping; empty for none. Files without it read as
+    /// none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub script: String,
 }
 
 pub fn on_port(port: Option<&str>, source: Option<&str>) -> bool {
@@ -1269,6 +1335,7 @@ impl Mapping {
             comment: String::new(),
             override_factory: false,
             positions: Vec::new(),
+            script: String::new(),
         }
     }
 
@@ -1342,6 +1409,56 @@ pub struct MappingSet {
     /// `None` in files saved before the list: the app works it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub natives: Option<Vec<String>>,
+    /// Mapping rows this build cannot read (an action of a later version,
+    /// for one): never used, written back unchanged on save.
+    #[serde(skip)]
+    pub unread: Vec<Unread>,
+}
+
+/// A mapping row kept as it was read, to be saved back in its list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unread {
+    /// The table the row is in, by id; `None` for the main list.
+    pub table: Option<u32>,
+    pub row: serde_json::Value,
+}
+
+/// The rows of `raw` this build can read; the others (an action removed
+/// since, or one of a later version) are left out.
+fn readable<T: serde::de::DeserializeOwned>(raw: Vec<serde_json::Value>) -> Vec<T> {
+    raw.into_iter()
+        .filter_map(|m| serde_json::from_value(m).ok())
+        .collect()
+}
+
+/// A list of rows read as far as this build can: an unreadable row is left
+/// out instead of failing the whole file.
+pub(crate) fn readable_rows<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(readable(Vec::<serde_json::Value>::deserialize(d)?))
+}
+
+/// The mapping rows of the main list (`None`) or of the table `table` in a
+/// saved set.
+fn saved_rows(
+    set: &mut serde_json::Value,
+    table: Option<u32>,
+) -> Option<&mut Vec<serde_json::Value>> {
+    let list = match table {
+        None => set,
+        Some(id) => set
+            .get_mut("tables")?
+            .as_array_mut()?
+            .iter_mut()
+            .find(|t| t.get("id").and_then(serde_json::Value::as_u64) == Some(u64::from(id)))?,
+    };
+    list.as_object_mut()?
+        .entry("mappings")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+        .as_array_mut()
 }
 
 impl MappingSet {
@@ -1398,12 +1515,20 @@ impl MappingSet {
             #[serde(default)]
             natives: Option<serde_json::Value>,
         }
-        fn readable<T: serde::de::DeserializeOwned>(raw: Vec<serde_json::Value>) -> Vec<T> {
-            raw.into_iter()
-                .filter_map(|m| serde_json::from_value(m).ok())
-                .collect()
+        /// The mapping rows this build reads, and the others as they are.
+        fn split(raw: Vec<serde_json::Value>) -> (Vec<Mapping>, Vec<serde_json::Value>) {
+            let mut read = Vec::new();
+            let mut unread = Vec::new();
+            for row in raw {
+                match Mapping::deserialize(&row) {
+                    Ok(m) => read.push(m),
+                    Err(_) => unread.push(row),
+                }
+            }
+            (read, unread)
         }
-        fn table(mut raw: serde_json::Value) -> Option<(table::Table, usize, usize)> {
+        type ReadTable = (table::Table, usize, usize, Vec<serde_json::Value>);
+        fn table(mut raw: serde_json::Value) -> Option<ReadTable> {
             let mut rows = |key: &str| match raw.as_object_mut().and_then(|o| o.remove(key)) {
                 Some(serde_json::Value::Array(rows)) => rows,
                 _ => Vec::new(),
@@ -1411,22 +1536,30 @@ impl MappingSet {
             let (mappings, outputs) = (rows("mappings"), rows("outputs"));
             let total = mappings.len() + outputs.len();
             let mut t: table::Table = serde_json::from_value(raw).ok()?;
-            t.mappings = readable(mappings);
+            let (mappings, unread) = split(mappings);
+            t.mappings = mappings;
             t.outputs = readable(outputs);
             let read = t.mappings.len() + t.outputs.len();
-            Some((t, total, read))
+            Some((t, total, read, unread))
         }
         let raw: Raw = serde_json::from_str(text)?;
         let mut total = raw.mappings.len() + raw.outputs.len();
+        let (mappings, main_unread) = split(raw.mappings);
+        let mut unread: Vec<Unread> = main_unread
+            .into_iter()
+            .map(|row| Unread { table: None, row })
+            .collect();
         let mut tables = Vec::new();
         let mut read_in_tables = 0;
-        for (t, all, read) in raw.tables.into_iter().filter_map(table) {
+        for (t, all, read, rows) in raw.tables.into_iter().filter_map(table) {
             total += all;
             read_in_tables += read;
+            let id = Some(t.id);
+            unread.extend(rows.into_iter().map(|row| Unread { table: id, row }));
             tables.push(t);
         }
         let set = Self {
-            mappings: readable(raw.mappings),
+            mappings,
             midi_inputs: raw.midi_inputs,
             outputs: readable(raw.outputs),
             midi_outputs: raw.midi_outputs,
@@ -1438,6 +1571,7 @@ impl MappingSet {
                 Some(serde_json::Value::Array(names)) => Some(readable(names)),
                 _ => None,
             },
+            unread,
         };
         let skipped = total - set.mappings.len() - set.outputs.len() - read_in_tables;
         Ok((set, skipped))
@@ -1447,8 +1581,25 @@ impl MappingSet {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let text = self.to_json().map_err(std::io::Error::other)?;
         std::fs::write(path, text)
+    }
+
+    /// The set as saved: the rows this build could not read go back at the
+    /// end of their lists. Rows of a table removed since go with it.
+    pub fn to_json(&self) -> serde_json::Result<String> {
+        if self.unread.is_empty() {
+            return serde_json::to_string_pretty(self);
+        }
+        // Through the text, so every number keeps the digits it is
+        // written with.
+        let mut value: serde_json::Value = serde_json::from_str(&serde_json::to_string(self)?)?;
+        for u in &self.unread {
+            if let Some(rows) = saved_rows(&mut value, u.table) {
+                rows.push(u.row.clone());
+            }
+        }
+        serde_json::to_string_pretty(&value)
     }
 
     pub fn overrides(&self, input: &Input) -> bool {
@@ -1462,6 +1613,31 @@ impl MappingSet {
             !(m.input == mapping.input && m.action == mapping.action && m.port == mapping.port)
         });
         self.mappings.push(mapping);
+    }
+
+    /// The mappings with a script that `event` plays, from a controller
+    /// that keeps no modifier layer of its own here (a native one, whose
+    /// driver maps its controls): input, port and layer as a plain
+    /// mapping checks them.
+    pub fn scripted(
+        &self,
+        event: &InputEvent,
+        port: Option<&str>,
+        shown: &feedback::Feedback,
+    ) -> Vec<usize> {
+        let held = modifier::Modifiers::default();
+        self.mappings
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                !m.script.is_empty()
+                    && m.input == event.input
+                    && on_port(m.port.as_deref(), port)
+                    && held.hold(&m.gate.conditions)
+                    && state::hold_on(&m.gate.states, shown, self.target_deck(m, shown.focus))
+            })
+            .map(|(i, _)| i)
+            .collect()
     }
 
     pub fn map(&self, event: &InputEvent) -> Vec<(Action, Trigger)> {
@@ -1543,7 +1719,10 @@ impl MappingSet {
             if m.input != event.input || !on_port(m.port.as_deref(), source.port.as_deref()) {
                 continue;
             }
-            if m.auto_repeat && m.interaction == Interaction::Relative && steps_as_button(m, event)
+            if m.auto_repeat
+                && m.script.is_empty()
+                && m.interaction == Interaction::Relative
+                && steps_as_button(m, event)
             {
                 source.held.push(relative::Held {
                     mapping: i,
@@ -1553,6 +1732,12 @@ impl MappingSet {
             }
             let focus = self.target_deck(m, shown.focus);
             if !before.hold(&m.gate.conditions) || !state::hold_on(&m.gate.states, shown, focus) {
+                continue;
+            }
+            if !m.script.is_empty() {
+                // Its script plays it, on the interface thread, in place
+                // of the plain mapping.
+                source.scripted.push((i, event.clone()));
                 continue;
             }
             let t = if m.interaction == Interaction::Relative

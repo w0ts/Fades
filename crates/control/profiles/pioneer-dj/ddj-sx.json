@@ -28,6 +28,8 @@
   },
   "mappings": [
     {"input": {"Midi": {"channel": 6, "kind": "Cc", "number": 64}}, "action": {"action": "BrowserUpDown"}, "interaction": "Relative", "encoder": "Rotary"},
+    {"input": {"Midi": {"channel": 6, "kind": "Cc", "number": 100}}, "action": {"action": "BrowserTree"}, "interaction": "Relative", "encoder": "Rotary"},
+    {"input": {"Midi": {"channel": 6, "kind": "Note", "number": 66}}, "action": {"action": "BrowserExpand"}, "interaction": "Trigger"},
     {"input": {"Midi": {"channel": 6, "kind": "Note", "number": 70}}, "action": {"action": "LoadSelected", "deck": 0}, "interaction": "Trigger"},
     {"input": {"Midi": {"channel": 6, "kind": "Note", "number": 71}}, "action": {"action": "LoadSelected", "deck": 1}, "interaction": "Trigger"},
     {"input": {"Midi": {"channel": 6, "kind": "Note", "number": 72}}, "action": {"action": "LoadSelected", "deck": 2}, "interaction": "Trigger"},

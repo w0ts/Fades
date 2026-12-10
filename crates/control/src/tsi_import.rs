@@ -208,7 +208,7 @@ fn action(m: &TsiMapping) -> Option<Action> {
             deck: deck?,
             from: (m.command - 2401) as usize,
         },
-        127 | 10 | 105 | 2113 | 2114 | 2408 | 2409 => mixer_action(m.command, deck)?,
+        127 | 10 | 105 | 2408 | 2409 => mixer_action(m.command, deck)?,
         2392 => Action::LoopIn { deck: deck? },
         2393 => Action::LoopOut { deck: deck? },
         202 => Action::LoopActive { deck: deck? },
@@ -284,7 +284,6 @@ fn action(m: &TsiMapping) -> Option<Action> {
         2187 => Action::JogTouch { deck: deck? },
         2192 => Action::FastLoop { deck: deck? },
         2196 if matches!(m.interaction, 4..=6) => Action::LoopSizeStep { deck: deck? },
-        2350 => Action::Slip { deck: deck? },
         319 => Action::MixerFxOn { channel: deck? },
         4209 => Action::BrowserView,
         3328 => Action::BrowserTree,
@@ -338,8 +337,6 @@ fn mixer_action(command: u32, deck: Option<usize>) -> Option<Action> {
         127 => Action::Balance { channel: deck? },
         10 => Action::MasterBalance,
         105 => Action::Mute { channel: deck? },
-        2113 => Action::AutoFade { direction: -1.0 },
-        2114 => Action::AutoFade { direction: 1.0 },
         2408 | 2409 => Action::XfaderSide {
             channel: deck?,
             right: command == 2409,
@@ -892,10 +889,7 @@ mod tests {
             None,
             "selecting a size alone"
         );
-        assert_eq!(
-            action(&m("", 2350, 1, 1, 0)),
-            Some(Action::Slip { deck: 1 })
-        );
+        assert_eq!(action(&m("", 2350, 1, 1, 0)), None, "no slip");
         assert_eq!(
             action(&m("", 319, 1, 1, 0)),
             Some(Action::MixerFxOn { channel: 1 })
@@ -1408,6 +1402,21 @@ mod tests {
         );
         assert_eq!(r.mappings[1].interaction, Interaction::Hold);
         assert_eq!(r.mappings[0].input, Input::Key("W".into()));
+    }
+
+    #[test]
+    fn the_automatic_crossfade_commands_are_skipped() {
+        let r = import(&device(
+            "Generic Keyboard",
+            vec![
+                m("X", 2113, 1, 0, 0),
+                m("W", 100, 1, 0, 0),
+                m("Y", 2114, 1, 0, 0),
+            ],
+        ));
+        assert_eq!(r.skipped, 2, "no such action any more");
+        let actions: Vec<Action> = r.mappings.iter().map(|m| m.action).collect();
+        assert_eq!(actions, [Action::PlayPause { deck: 0 }], "the rest imports");
     }
 
     #[test]

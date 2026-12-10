@@ -48,19 +48,18 @@ fn tap_then_hold_opens_the_selector_until_shift_is_let_go() {
     let t0 = Instant::now();
     let mut shift = DoubleShift::default();
     shift.press(t0);
-    assert!(!shift.hold(at(t0, 1000)), "a first press held: SHIFT");
+    assert!(!shift.hold(), "a first press held: SHIFT");
     assert_eq!(shift.release(at(t0, 1100)), Nothing);
     shift.press(at(t0, 2000));
     shift.release(at(t0, 2100));
     shift.press(at(t0, 2200));
-    assert!(!shift.hold(at(t0, 2500)), "not yet past the tap");
-    assert!(shift.hold(at(t0, 2501)), "held: open");
+    assert!(shift.hold(), "a second press opens at once");
     shift.used();
     assert!(shift.is_open(), "a pad picking keeps it open");
     assert_eq!(shift.release(at(t0, 4000)), CloseSelector);
     assert!(!shift.is_open());
     shift.press(at(t0, 4100));
-    assert!(!shift.hold(at(t0, 5000)), "closing starts no pair");
+    assert!(!shift.hold(), "closing starts no pair");
 }
 
 #[test]
@@ -71,7 +70,7 @@ fn shift_with_a_pad_never_flips_or_opens() {
     shift.release(at(t0, 100));
     shift.press(at(t0, 200));
     shift.used();
-    assert!(!shift.hold(at(t0, 900)), "SHIFT + pad: no selector");
+    assert!(!shift.hold(), "SHIFT + pad: no selector");
     assert_eq!(shift.release(at(t0, 950)), Nothing);
     shift.press(at(t0, 1000));
     shift.release(at(t0, 1100));
@@ -98,6 +97,9 @@ fn a_flip_goes_between_the_banks_only_with_stems_and_back_from_the_other_modes()
     );
     assert_eq!(pads(BeatJump, false).flipped(true), DeckPads::default());
     assert_eq!(pads(Loops, false).flipped(false), DeckPads::default());
+    assert_eq!(pads(Freeze, false).flipped(true), DeckPads::default());
+    assert_eq!(pads(Move, false).flipped(false), DeckPads::default());
+    assert_eq!(pads(Hotcues, true).picked(Freeze), pads(Freeze, false));
     assert_eq!(pads(Hotcues, true).picked(Hotcues), pads(Hotcues, true));
     assert_eq!(pads(Hotcues, true).picked(Loops), pads(Loops, false));
     assert!(pads(Hotcues, true).pulses() && !pads(Hotcues, false).pulses());
@@ -150,6 +152,20 @@ fn each_mode_gives_the_pads_their_jobs() {
         })
         .collect();
     assert_eq!(loops, LOOP_BEATS);
+    let slices = pads(Freeze, false, true);
+    assert_eq!(
+        slices,
+        std::array::from_fn(|slot| Some(Action::Slice { deck: 1, slot })),
+        "each pad plays its slice, stems or not"
+    );
+    let moves: Vec<f64> = pads(Move, false, true)
+        .iter()
+        .map(|a| match a {
+            Some(Action::PadMove { deck: 1, beats }) => *beats,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(moves, crate::pad_modes::MOVE_BEATS);
 }
 
 #[test]
@@ -166,7 +182,13 @@ fn selector_and_mode_pads_light_in_the_mode_colours() {
             Some((colour::GREEN, true))
         ]
     );
-    assert!(picker[4..].iter().all(Option::is_none), "pads 5–8 dark");
+    assert_eq!(picker[4], Some((colour::CYAN, false)), "pad 5: Freeze");
+    assert_eq!(picker[5], Some((colour::ORANGE, false)), "pad 6: Move");
+    assert!(picker[6..].iter().all(Option::is_none), "pads 7–8 dark");
+    assert_eq!(
+        selector_light(4, PadMode::Freeze),
+        Some((colour::CYAN, true))
+    );
     let mut deck = DeckFeedback::default();
     let loops = DeckPads {
         mode: PadMode::Loops,
@@ -182,6 +204,24 @@ fn selector_and_mode_pads_light_in_the_mode_colours() {
         [false, false, true, false, false, false, false, false]
     );
     assert_eq!(DeckPads::default().light(0, &deck), None);
+    let freeze = DeckPads {
+        mode: PadMode::Freeze,
+        upper: false,
+    };
+    deck.freeze_held = 0b0010_0001;
+    let held: Vec<bool> = (0..PADS)
+        .map(|p| freeze.light(p, &deck).expect("lit").1)
+        .collect();
+    assert_eq!(held, [true, false, false, false, false, true, false, false]);
+    assert_eq!(freeze.light(0, &deck).map(|l| l.0), Some(colour::CYAN));
+    let moves = DeckPads {
+        mode: PadMode::Move,
+        upper: false,
+    };
+    assert!(
+        (0..PADS).all(|p| moves.light(p, &deck) == Some((colour::ORANGE, false))),
+        "dim: each press moves, nothing stays on"
+    );
 }
 
 #[test]

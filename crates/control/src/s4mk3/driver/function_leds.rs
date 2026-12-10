@@ -4,6 +4,7 @@
 //! has no state to show keeps the driver's own light.
 
 use super::{Decoder, Feedback, Leds, MappingSet, S4State, colour};
+use crate::kontrol::s4mk2::led_language::{self, Level};
 use crate::kontrol::s4mk2::pad_mode::PadMode;
 use crate::output::OutValue;
 use crate::{Action, Input};
@@ -58,6 +59,36 @@ pub(super) fn function(state: &S4State, set: &MappingSet, name: &str) -> Option<
     Some(action)
 }
 
+/// A one-colour button's light at `level`.
+pub(super) fn put(d: &Decoder, leds: &mut Leds, name: &str, level: Level) {
+    if let Some(byte) = d.led(name).and_then(|i| leds.0.get_mut(i)) {
+        *byte = level.byte();
+    }
+}
+
+/// The light of a button whose function is `action`, or `None` when the
+/// function has no state to show.
+fn level(action: Action, state: &S4State, f: &Feedback) -> Option<Level> {
+    let deck = |d: usize| f.decks.get(d);
+    let set = |d: usize, slot: usize| {
+        deck(d)
+            .and_then(|d| d.hotcues.get(slot))
+            .is_some_and(|&kind| kind != crate::feedback::HotcueKind::Empty)
+    };
+    match action {
+        Action::Hotcue { deck: d, slot } => Some(led_language::hotcue(deck(d)?, set(d, slot))),
+        Action::DeleteHotcue { deck: d, slot } => {
+            Some(led_language::delete_hotcue(deck(d)?, set(d, slot)))
+        }
+        Action::LoadSelected { deck: d } | Action::LoadSelectedAs { deck: d, .. } => {
+            Some(led_language::load(deck(d)?))
+        }
+        _ => crate::output::value(action, f, &state.source.modifiers)
+            .and_then(lit)
+            .map(|on| Level::of(true, on)),
+    }
+}
+
 fn lit(value: OutValue) -> Option<bool> {
     match value {
         OutValue::OnOff(on) => Some(on),
@@ -66,7 +97,8 @@ fn lit(value: OutValue) -> Option<bool> {
     }
 }
 
-/// Lights the single-colour buttons after what they do now.
+/// Lights the single-colour buttons after what they do now, in the MK2's
+/// light language (`kontrol::s4mk2::led_language`).
 pub(super) fn show(d: &Decoder, state: &S4State, set: &MappingSet, f: &Feedback, leds: &mut Leds) {
     for button in &d.layout().buttons {
         if button.led.is_none() || button.rgb.is_some() || button.name.ends_with(".Shift") {
@@ -86,22 +118,8 @@ pub(super) fn show(d: &Decoder, state: &S4State, set: &MappingSet, f: &Feedback,
         let Some(action) = function(state, set, &button.name) else {
             continue;
         };
-        let on = match action {
-            // Its number starts below zero, at "empty".
-            Action::Hotcue { deck, slot } => f
-                .decks
-                .get(deck)
-                .and_then(|d| d.hotcues.get(slot))
-                .map(|&kind| kind != crate::feedback::HotcueKind::Empty),
-            // LOAD is lit on an empty or stopped deck, dark on a playing
-            // one, where loading would cut it.
-            Action::LoadSelected { deck } | Action::LoadSelectedAs { deck, .. } => {
-                f.decks.get(deck).map(|d| !d.playing)
-            }
-            _ => crate::output::value(action, f, &state.source.modifiers).and_then(lit),
-        };
-        if let Some(on) = on {
-            leds.set(d, &button.name, colour::WHITE, on);
+        if let Some(level) = level(action, state, f) {
+            put(d, leds, &button.name, level);
         }
     }
     for (i, side) in ["Left", "Right"].into_iter().enumerate() {

@@ -371,10 +371,50 @@ fn unreadable_mappings_are_skipped_not_fatal() {
         .push(serde_json::json!({"input": {"Key": "Z"}, "action": "NoSuchAction"}));
     let (loaded, skipped) = MappingSet::from_json(&value.to_string()).unwrap();
     assert_eq!(skipped, 1);
-    assert_eq!(loaded, set);
+    assert_eq!(loaded.mappings, set.mappings);
+    assert_eq!(loaded.unread.len(), 1, "kept to be saved back");
     assert!(
         MappingSet::from_json("[1, 2]").is_err(),
         "not a mapping file"
+    );
+}
+
+#[test]
+fn rows_of_a_later_version_survive_a_load_and_a_save() {
+    let later = serde_json::json!({"input": {"Key": "Z"}, "action": {"action": "SomethingNew"}});
+    let known = serde_json::to_value(MappingSet::default_keyboard()).unwrap();
+    let text = serde_json::json!({
+        "mappings": [later, known[0], known[1]],
+        "tables": [
+            {"id": 3, "owner": {"Native": "X"}, "name": "X", "mappings": [later]},
+            {"id": 4, "owner": {"Native": "Y"}, "name": "Y"},
+        ],
+    })
+    .to_string();
+    let (loaded, skipped) = MappingSet::from_json(&text).unwrap();
+    assert_eq!(skipped, 2);
+    assert_eq!(loaded.mappings, MappingSet::default_keyboard()[..2]);
+    assert!(loaded.tables[0].mappings.is_empty(), "not used");
+    assert_eq!(
+        loaded.map(&key("Q", true)),
+        [(Action::Cue { deck: 0 }, Trigger::Press)],
+        "the known rows work"
+    );
+    let saved: serde_json::Value = serde_json::from_str(&loaded.to_json().unwrap()).unwrap();
+    assert_eq!(saved["mappings"].as_array().unwrap().len(), 3);
+    assert_eq!(saved["mappings"][2], later, "back in its list, unchanged");
+    assert_eq!(saved["tables"][0]["mappings"], serde_json::json!([later]));
+    assert!(saved["tables"][1].get("mappings").is_none());
+    let (again, skipped) = MappingSet::from_json(&saved.to_string()).unwrap();
+    assert_eq!((again, skipped), (loaded, 2), "and again on the next save");
+}
+
+#[test]
+fn a_set_without_unread_rows_saves_as_before() {
+    let s = set(MappingSet::default_keyboard());
+    assert_eq!(
+        s.to_json().unwrap(),
+        serde_json::to_string_pretty(&s).unwrap()
     );
 }
 
@@ -897,7 +937,6 @@ fn sample_deck_outputs_show_slot_and_cell_states() {
 #[test]
 fn mappings_saved_with_the_old_action_names_still_load() {
     let old = r#"[{"action":"RemixCell","deck":2,"slot":0,"cell":1},
-                  {"action":"Flux","deck":0},
                   {"action":"DeckFlavor","deck":3},
                   {"action":"Remix","deck":1,"part":"QuantizeOn"}]"#;
     let actions: Vec<Action> = serde_json::from_str(old).unwrap();
@@ -909,7 +948,6 @@ fn mappings_saved_with_the_old_action_names_still_load() {
                 slot: 0,
                 cell: 1
             },
-            Action::Slip { deck: 0 },
             Action::DeckType { deck: 3 },
             Action::SampleDeck {
                 deck: 1,
@@ -917,4 +955,81 @@ fn mappings_saved_with_the_old_action_names_still_load() {
             },
         ]
     );
+}
+
+#[test]
+fn a_saved_slip_mapping_loads_and_does_nothing() {
+    let mut rows = Vec::new();
+    for name in ["Slip", "Flux"] {
+        let mut row = removed_action_row();
+        row["action"] = serde_json::json!({"action": name, "deck": 0});
+        rows.push(row);
+    }
+    let known = serde_json::to_value(MappingSet::default_keyboard()).unwrap();
+    rows.push(known[0].clone());
+    let text = serde_json::json!({ "mappings": rows }).to_string();
+    let (loaded, skipped) = MappingSet::from_json(&text).unwrap();
+    assert_eq!(skipped, 2);
+    assert_eq!(loaded.mappings, MappingSet::default_keyboard()[..1]);
+    assert!(
+        loaded.map(&key("Z", true)).is_empty(),
+        "the slip key does nothing"
+    );
+}
+
+/// A mapping row naming an action removed since (the automatic crossfade),
+/// otherwise as this build writes rows.
+pub(crate) fn removed_action_row() -> serde_json::Value {
+    let mut row = serde_json::to_value(Mapping::new(
+        Input::Key("Z".into()),
+        Action::Cue { deck: 0 },
+        Interaction::Trigger,
+    ))
+    .unwrap();
+    row["action"] = serde_json::json!({"action": "AutoFade", "direction": 1.0});
+    row
+}
+
+#[test]
+fn a_removed_action_is_left_out_and_the_other_mappings_load() {
+    let known = serde_json::to_value(MappingSet::default_keyboard()).unwrap();
+    let removed = removed_action_row();
+    let text = serde_json::json!({
+        "mappings": [known[0], removed, known[1]],
+        "midi_inputs": ["S4"],
+        "tables": [{"id": 3, "owner": {"Native": "X"}, "name": "X", "mappings": [removed]}],
+    })
+    .to_string();
+    let (loaded, skipped) = MappingSet::from_json(&text).unwrap();
+    assert_eq!(skipped, 2, "counted once each, for the one log line");
+    assert_eq!(loaded.mappings, MappingSet::default_keyboard()[..2]);
+    assert_eq!(loaded.midi_inputs, ["S4"]);
+    assert!(loaded.tables[0].mappings.is_empty(), "nor in its table");
+    assert!(
+        loaded.map(&key("Z", true)).is_empty(),
+        "the removed action does nothing"
+    );
+    assert_eq!(
+        loaded.map(&key("Q", true)),
+        [(Action::Cue { deck: 0 }, Trigger::Press)],
+        "the other rows work"
+    );
+}
+
+#[test]
+fn the_pioneer_browse_encoder_walks_the_tree_and_expands_with_shift() {
+    for profile in ["ddj-400", "ddj-1000", "ddj-flx6"] {
+        let path = format!(
+            "{}/profiles/pioneer-dj/{profile}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let profile: profile::Profile =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("profile")).expect("parse");
+        for action in [Action::BrowserTree, Action::BrowserExpand] {
+            assert!(
+                profile.mappings.iter().any(|m| m.action == action),
+                "{action:?} is mapped"
+            );
+        }
+    }
 }

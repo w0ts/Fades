@@ -434,7 +434,6 @@ fn shifted(name: &str) -> Shifted {
     Some(Some(match control {
         "Play" => (Action::BeatTap { deck }, Interaction::Trigger),
         "Sync" => (Action::Master { deck }, Interaction::Trigger),
-        "Transport Mode.Reverse" => (Action::Slip { deck }, Interaction::Toggle),
         "Nudge.Slow" => (
             Action::BeatJump {
                 deck,

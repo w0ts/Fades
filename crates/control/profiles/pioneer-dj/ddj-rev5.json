@@ -55,6 +55,8 @@
   },
   "mappings": [
     {"input": {"Midi": {"channel": 6, "kind": "Cc", "number": 64}}, "action": {"action": "BrowserUpDown"}, "interaction": "Relative", "encoder": "Rotary"},
+    {"input": {"Midi": {"channel": 6, "kind": "Cc", "number": 100}}, "action": {"action": "BrowserTree"}, "interaction": "Relative", "encoder": "Rotary"},
+    {"input": {"Midi": {"channel": 6, "kind": "Note", "number": 66}}, "action": {"action": "BrowserExpand"}, "interaction": "Trigger"},
     {"input": {"Midi": {"channel": 4, "kind": "Cc", "number": 80}}, "action": {"action": "FxSelect", "unit": 0, "slot": 0}, "interaction": "Relative"},
     {"input": {"Midi": {"channel": 4, "kind": "Cc", "number": 81}}, "action": {"action": "FxSelect", "unit": 0, "slot": 1}, "interaction": "Relative"},
     {"input": {"Midi": {"channel": 4, "kind": "Cc", "number": 82}}, "action": {"action": "FxSelect", "unit": 0, "slot": 2}, "interaction": "Relative"},

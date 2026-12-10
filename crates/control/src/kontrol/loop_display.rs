@@ -29,7 +29,7 @@ fn digit(d: u32) -> u8 {
 /// The loop length of a size index: the number shown and whether it is a
 /// fraction of a beat (1/n).
 fn loop_size(index: u8) -> Option<(u32, bool)> {
-    if index > 10 {
+    if index > crate::feedback::LOOP_SIZE_MAX {
         return None;
     }
     let exponent = i32::from(index) - 5;
@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(loop_size_digits(2), [DOT, digit(8)], ".8");
         assert_eq!(loop_size_digits(1), [digit(1) | DOT, digit(6)], "1.6");
         assert_eq!(loop_size_digits(0), [digit(3) | DOT, digit(2)], "3.2");
-        assert_eq!(loop_size_digits(11), [0, 0]);
+        assert_eq!(loop_size_digits(12), [0, 0]);
     }
 
     #[test]
@@ -169,7 +169,7 @@ mod tests {
             [MIDDLE, digit(1), digit(6)],
             "-16"
         );
-        assert_eq!(loop_size_three_digits(11), [0; 3]);
+        assert_eq!(loop_size_three_digits(12), [0; 3]);
     }
 
     #[test]

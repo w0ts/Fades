@@ -334,10 +334,7 @@ mod tests {
             find("Left.Pads.4").map(|m| m.0),
             Some(Action::Hotcue { deck: 0, slot: 3 })
         );
-        assert_eq!(
-            find("Left.Transport Mode.Flux").map(|m| m.0),
-            Some(Action::Slip { deck: 0 })
-        );
+        assert_eq!(find("Left.Transport Mode.Flux"), None, "no slip");
         assert_eq!(
             find("Right.FX.Knob 1").map(|m| m.0),
             Some(Action::FxDryWet { unit: 1 })

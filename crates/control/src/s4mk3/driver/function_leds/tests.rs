@@ -68,6 +68,7 @@ fn with_shift_the_fx_assign_buttons_show_the_crossfader_side() {
 #[test]
 fn a_mapped_hotcue_lights_when_it_is_set() {
     let mut f = Feedback::default();
+    f.decks[0].loaded = true;
     let set = imported();
     assert!(!lights(&state(&f), &set, &f)("Left.Remix.1"), "empty");
     f.decks[0].hotcues[0] = HotcueKind::Cue;
@@ -77,6 +78,7 @@ fn a_mapped_hotcue_lights_when_it_is_set() {
 #[test]
 fn stock_pads_one_to_four_show_the_type_colour_and_the_remix_slots_only_on_or_off() {
     let mut f = Feedback::default();
+    f.decks[0].loaded = true;
     f.decks[0].hotcues[0] = HotcueKind::Loop;
     f.decks[0].hotcue_colours[0] = [0xA3, 0xD9, 0x4F];
     f.decks[0].hotcues[3] = HotcueKind::Load;

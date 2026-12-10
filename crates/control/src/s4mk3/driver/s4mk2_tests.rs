@@ -88,11 +88,12 @@ fn the_deck_and_channel_cue_buttons_play_with_an_imported_file() {
         go(&mut st, press(&cue, false));
         go(&mut st, press("Right.Shift", true));
         assert_eq!(
-            actions(go(&mut st, press(&cue, true))),
-            [Action::MixerFxOn { channel }],
-            "SHIFT + {cue}: the controller's own second function"
+            go(&mut st, press(&cue, true)),
+            [],
+            "SHIFT + {cue}: latches the stem knobs, in place of the file's function"
         );
-        go(&mut st, press(&cue, false));
+        assert_eq!(go(&mut st, press(&cue, false)), [], "{cue}");
+        assert!(st.stem_latch[channel], "{cue}");
         go(&mut st, press("Right.Shift", false));
     }
 }

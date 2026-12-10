@@ -593,6 +593,52 @@ impl MappingSet {
         };
         Ok(self.add_table(owner, &file.name, rows, owns))
     }
+
+    /// Wi-Fi sync: gives the table at `index` the rows of `file`, in place:
+    /// a table in use stays in use and one that is not stays as it is. A
+    /// table that is the stock one (`untouched`) is never replaced; `false`
+    /// then, and when `index` is none.
+    pub fn replace_table(&mut self, index: usize, file: TableFile, owns: Owns) -> bool {
+        let Some(table) = self.tables.get(index).filter(|t| !t.untouched) else {
+            return false;
+        };
+        let (owner, active) = (table.owner.clone(), table.active);
+        for r in file.pair_ranges {
+            self.set_pair_range(r);
+        }
+        if active {
+            drop(self.take_live(&owner, owns));
+            self.put_live(&owner, file.mappings, file.outputs);
+        } else {
+            let table = &mut self.tables[index];
+            table.mappings = file.mappings;
+            table.outputs = file.outputs;
+        }
+        true
+    }
+
+    /// Wi-Fi sync: adds `file` beside the owner's other tables without
+    /// putting it in use (what the owner has in use stays in use).
+    pub fn add_table_unused(&mut self, owner: Owner, file: TableFile) -> Result<usize, Mismatch> {
+        if self.kind_of(&owner).as_ref() != Some(&file.target) {
+            return Err(Mismatch::For(file.target));
+        }
+        for r in file.pair_ranges {
+            self.set_pair_range(r);
+        }
+        let id = self.next_table_id();
+        self.tables.push(Table {
+            id,
+            owner,
+            name: file.name,
+            stock: None,
+            untouched: false,
+            active: false,
+            mappings: file.mappings,
+            outputs: file.outputs,
+        });
+        Ok(self.tables.len() - 1)
+    }
 }
 
 #[cfg(test)]
@@ -977,6 +1023,74 @@ mod tests {
     }
 
     #[test]
+    fn a_table_is_replaced_in_place_and_one_in_use_stays_in_use() {
+        let mut set = set();
+        let generic = owner(&set, 2);
+        let used = set.active_table(&generic).unwrap();
+        let file = TableFile {
+            target: For::Midi,
+            model: "Generic MIDI".into(),
+            name: "Other".into(),
+            mappings: vec![row(note(9), Action::Sync { deck: 0 })],
+            outputs: Vec::new(),
+            pair_ranges: Vec::new(),
+            skipped: 0,
+        };
+        // Added beside the others, not in use.
+        let added = set.add_table_unused(generic.clone(), file.clone()).unwrap();
+        assert_eq!(set.active_table(&generic), Some(used));
+        assert_eq!(live(&set, 2), 2, "the rows in use are untouched");
+        // Replaced while not in use: only the table changes.
+        let again = TableFile {
+            mappings: vec![row(note(7), Action::Cue { deck: 0 })],
+            ..file.clone()
+        };
+        assert!(set.replace_table(added, again, &no_native));
+        assert_eq!(set.tables[added].mappings.len(), 1);
+        assert_eq!(live(&set, 2), 2);
+        // Replaced while in use: the live rows change on the device's port.
+        let fresh = TableFile {
+            mappings: vec![row(note(3), Action::Sync { deck: 1 })],
+            ..file
+        };
+        assert!(set.replace_table(used, fresh, &no_native));
+        assert_eq!(set.active_table(&generic), Some(used));
+        assert_eq!(live(&set, 2), 1);
+        let m = set
+            .mappings
+            .iter()
+            .find(|m| m.action == Action::Sync { deck: 1 })
+            .unwrap();
+        assert_eq!(m.port.as_deref(), Some("G"));
+        assert_eq!(live(&set, 1), 1, "other devices untouched");
+    }
+
+    #[test]
+    fn a_stock_table_is_never_replaced_and_a_table_for_another_kind_is_refused() {
+        let mut set = set();
+        let keyboard = owner(&set, 0);
+        let stock = set.active_table(&keyboard).unwrap();
+        assert!(set.tables[stock].untouched);
+        let file = TableFile {
+            target: For::Midi,
+            model: String::new(),
+            name: "x".into(),
+            mappings: Vec::new(),
+            outputs: Vec::new(),
+            pair_ranges: Vec::new(),
+            skipped: 0,
+        };
+        let before = set.clone();
+        assert!(!set.replace_table(stock, file.clone(), &no_native));
+        assert!(!set.replace_table(99, file.clone(), &no_native));
+        assert_eq!(
+            set.add_table_unused(keyboard, file),
+            Err(Mismatch::For(For::Midi))
+        );
+        assert_eq!(set, before);
+    }
+
+    #[test]
     fn mapping_files_of_the_earlier_name_are_read() {
         let set = set();
         let t = set.active_table(&owner(&set, 2)).unwrap();
@@ -984,6 +1098,23 @@ mod tests {
         assert!(text.contains(FORMAT));
         let earlier = text.replacen(FORMAT, EARLIER_FORMAT, 1);
         assert_eq!(parse(&earlier).unwrap(), parse(&text).unwrap());
+    }
+
+    #[test]
+    fn a_mapping_file_with_a_removed_action_imports_the_rest() {
+        let set = set();
+        let t = set.active_table(&owner(&set, 2)).unwrap();
+        let text = set.export_table(t, &no_native).unwrap();
+        let whole = parse(&text).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["mappings"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, crate::tests::removed_action_row());
+        let file = parse(&value.to_string()).unwrap();
+        assert_eq!(file.skipped, 1, "reported as skipped");
+        assert_eq!(file.mappings, whole.mappings, "every other row kept");
+        assert_eq!(file.outputs, whole.outputs);
     }
 }
 

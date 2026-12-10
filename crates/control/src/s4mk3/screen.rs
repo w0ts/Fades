@@ -276,6 +276,31 @@ fn worth_looking(device: Option<&LinkStatus>) -> bool {
     device.is_none_or(|d| d.connected.load(Ordering::Relaxed))
 }
 
+/// The screens are USB bulk transfers, and iOS has no USB path for them yet:
+/// they never open.
+#[cfg(target_os = "ios")]
+const NO_USB: &str = "the screens are not available on iOS yet";
+
+#[cfg(target_os = "ios")]
+fn supervise(
+    _panel: &'static Panel,
+    _device: Option<&LinkStatus>,
+    _frames: &Receiver<Vec<Frame>>,
+    _running: &AtomicBool,
+    _connected: &AtomicBool,
+    problem: &Mutex<Option<Unopened>>,
+) {
+    if let Ok(mut p) = problem.lock() {
+        *p = Some(Unopened::from(NO_USB.to_owned()));
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub fn probe() -> Result<(), String> {
+    Err(NO_USB.to_owned())
+}
+
+#[cfg(not(target_os = "ios"))]
 fn supervise(
     panel: &'static Panel,
     device: Option<&LinkStatus>,
@@ -337,6 +362,7 @@ const IN_USE: &str = "the screens are in use by another program, or the controll
 const IN_USE: &str = "no permission for the screens: install the udev rules \
      (packaging/linux/99-fades.rules) and plug the controller in again";
 
+#[cfg(not(target_os = "ios"))]
 /// The first interface of the device with a bulk endpoint out.
 fn bulk_out(device: &rusb::Device<rusb::GlobalContext>) -> Option<(u8, u8)> {
     let config = device.active_config_descriptor().ok()?;
@@ -352,8 +378,10 @@ fn bulk_out(device: &rusb::Device<rusb::GlobalContext>) -> Option<(u8, u8)> {
     })
 }
 
+#[cfg(not(target_os = "ios"))]
 type Opened = (rusb::DeviceHandle<rusb::GlobalContext>, u8, u8);
 
+#[cfg(not(target_os = "ios"))]
 fn open(panel: &Panel) -> Result<Opened, Unopened> {
     let handle =
         crate::usb::exclusive(|| rusb::open_device_with_vid_pid(panel.vendor_id, panel.product_id))
@@ -381,12 +409,14 @@ fn open(panel: &Panel) -> Result<Opened, Unopened> {
     Ok((handle, interface, endpoint))
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn probe() -> Result<(), String> {
     let (handle, interface, _) = open(&S4_PANEL).map_err(|e| e.why)?;
     let _ = handle.release_interface(interface);
     Ok(())
 }
 
+#[cfg(not(target_os = "ios"))]
 fn run(
     panel: &Panel,
     handle: &rusb::DeviceHandle<rusb::GlobalContext>,

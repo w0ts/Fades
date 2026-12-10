@@ -15,8 +15,9 @@ pub struct S4Options {
     /// what that channel's FX knob plays (S4 MK2). Off, those four buttons
     /// run the loop recorder without SHIFT.
     pub fx_picker: bool,
-    /// Touching the top of a jog wheel holds the track to scratch. Off, the
-    /// wheel only bends the tempo, as when it is turned by its edge.
+    /// Touching the top of a jog wheel holds the track to scratch. Off (the
+    /// default), the wheel only bends the tempo, as when it is turned by its
+    /// edge.
     pub jog_touch: bool,
 }
 
@@ -25,7 +26,7 @@ impl Default for S4Options {
         Self {
             shift_flip: true,
             fx_picker: true,
-            jog_touch: true,
+            jog_touch: false,
         }
     }
 }
@@ -53,16 +54,16 @@ mod tests {
 
     #[test]
     fn options_saved_before_one_existed_read_with_its_default() {
-        let old: S4Options = serde_json::from_str(r#"{"jog_touch":false}"#).expect("reads");
+        let old: S4Options = serde_json::from_str(r#"{"fx_picker":false}"#).expect("reads");
         assert_eq!(
             old,
             S4Options {
-                jog_touch: false,
+                fx_picker: false,
                 ..S4Options::default()
             }
         );
         let all = S4Options::default();
-        assert!(all.shift_flip && all.fx_picker && all.jog_touch);
+        assert!(all.shift_flip && all.fx_picker && !all.jog_touch);
         let renamed: S4Options =
             serde_json::from_str(r#"{"pad_mode_select":false}"#).expect("reads");
         assert!(!renamed.shift_flip, "the name of an earlier build");

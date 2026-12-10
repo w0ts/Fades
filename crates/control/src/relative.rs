@@ -86,6 +86,9 @@ pub struct Source {
     pub(crate) held: Vec<Held>,
     pub(crate) last_midi: Option<(crate::MidiId, u8)>,
     pub port: Option<String>,
+    /// The mappings with a script whose input just moved (in the layer
+    /// they play in), with the event: the caller runs their scripts.
+    pub(crate) scripted: Vec<(usize, crate::InputEvent)>,
 }
 
 impl Source {
@@ -94,6 +97,12 @@ impl Source {
             port: Some(port.to_owned()),
             ..Self::default()
         }
+    }
+
+    /// The scripts to run for the events mapped since the last call, by
+    /// the mapping's place in the list, with the event each one gets.
+    pub fn take_scripted(&mut self) -> Vec<(usize, crate::InputEvent)> {
+        std::mem::take(&mut self.scripted)
     }
 
     pub fn repeating(&self) -> bool {

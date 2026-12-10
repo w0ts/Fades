@@ -5,7 +5,29 @@ use crate::feedback::Feedback;
 use crate::s4mk3::{Analog, Button, Decoder, Encoder, Jog, Layout, Leds, Shifted};
 use crate::{Action, Interaction, LoopRecorderPart, Mapping};
 
+#[cfg(not(target_os = "ios"))]
 pub mod usb;
+/// The S4 MK1 talks USB bulk transfers, and iOS has no USB path for them
+/// yet: it never connects.
+#[cfg(target_os = "ios")]
+pub mod usb {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::Sender;
+
+    use crate::InputEvent;
+    use crate::s4mk3::{Layout, LinkStatus, Outputs};
+
+    pub(crate) fn supervise(
+        _layout: &'static Layout,
+        _events: &Sender<(String, InputEvent)>,
+        _outputs: &Outputs,
+        _running: &AtomicBool,
+        _status: &LinkStatus,
+        _wake: &dyn Fn(),
+    ) {
+        log::info!("the S4 MK1 is not available on iOS yet");
+    }
+}
 
 pub const NAME: &str = "Kontrol S4 MK1";
 pub const SOURCE: &str = "S4 MK1";

@@ -14,7 +14,8 @@ const LED_REPORTS: &[(u8, usize)] = &[(0x80, 52), (0x81, 62), (0x82, 60)];
 const R80: usize = 0;
 const R81: usize = 52;
 const R82: usize = 114;
-const SINGLE: Option<(u8, u8)> = Some((0x7F, 0x09));
+/// A one-colour button lit bright or dim (`led_language`).
+const SINGLE: Option<(u8, u8)> = Some((led_language::BRIGHT, led_language::DIM));
 const METER_ON: u8 = 0x7F;
 /// The light byte that sets the brightness of the main out level meter,
 /// which the device drives from the audio itself.
@@ -263,11 +264,7 @@ fn stem_leds(feedback: &Feedback, decoder: &Decoder, layer: [usize; 2], leds: &m
         };
         for (slot, stem) in stems.iter().enumerate().take(4) {
             if let Some(led) = decoder.led(&format!("{side}.Remix.{}", slot + 1)) {
-                leds.0[led] = if stem.muted {
-                    SEGMENT_ON / 4
-                } else {
-                    SEGMENT_ON
-                };
+                leds.0[led] = led_language::Level::of(true, !stem.muted).byte();
             }
         }
     }
@@ -318,12 +315,13 @@ fn meter_leds(feedback: &Feedback, _decoder: &Decoder, leds: &mut Leds) {
 }
 
 mod family;
+pub mod led_language;
 pub mod pad_mode;
 mod stem_knobs;
 mod stock;
 
 pub(super) use family::{rows as family_mappings, shifted as family_shifted};
-pub(crate) use stem_knobs::{StemPickup, stem_knob, stem_parts};
+pub(crate) use stem_knobs::{StemPickup, channel, stem_knob, stem_parts};
 pub(crate) use stock::{PICKER, side_shifted};
 use stock::{default_mappings, shifted};
 
@@ -395,6 +393,7 @@ pub fn offline(
 mod tests {
     use super::*;
     use crate::Input;
+    use crate::s4mk3::ANALOG_NOISE;
 
     #[test]
     fn a_dropped_link_lets_go_of_the_touched_jog() {
@@ -446,7 +445,11 @@ mod tests {
         leds.set(&d, "Left.Pads.1", crate::s4mk3::colour::RED, true);
         assert_eq!(&leds.0[R81..R81 + 3], &[0x7F, 0, 0], "red triplet");
         leds.set(&d, "Mixer.A.Cue", crate::s4mk3::colour::BLUE, false);
-        assert_eq!(leds.0[at(R82, 0x18)], 0x09, "dim one-colour LED");
+        assert_eq!(
+            leds.0[at(R82, 0x18)],
+            led_language::DIM,
+            "dim one-colour LED"
+        );
     }
 
     #[test]
@@ -464,7 +467,7 @@ mod tests {
         let mut leds = Leds::for_layout(&LAYOUT);
         deck_leds(&f, &d, [0, 3], &mut leds);
         assert_eq!(leds.0[at(R81, 0x2E)], 0x7F, "A lit");
-        assert_eq!(leds.0[at(R81, 0x34)], 0x09, "B dim on D");
+        assert_eq!(leds.0[at(R81, 0x34)], led_language::DIM, "B dim on D");
         assert_eq!(d.led("Left.Deck Select"), Some(at(R82, 0x13)));
         assert_eq!(d.led("Right.Deck Select"), Some(at(R82, 0x16)));
     }
@@ -498,6 +501,82 @@ mod tests {
     fn the_brightness_report_sets_every_place_to_full() {
         assert_eq!(FULL_BRIGHTNESS[0], 0xF0);
         assert!(FULL_BRIGHTNESS[1..].iter().all(|&b| b == 0x7F));
+    }
+
+    /// The values `name` sends while report 0x02 carries `readings` at its
+    /// analog byte, one report each.
+    fn analog_values(name: &str, readings: &[u16]) -> Vec<f32> {
+        let byte = ANALOGS
+            .iter()
+            .find(|a| a.name == name)
+            .expect("analog")
+            .byte;
+        let mut d = Decoder::new(&LAYOUT);
+        let mut r = vec![0u8; 80];
+        r[0] = 0x02;
+        let input = Input::Hid(name.into());
+        readings
+            .iter()
+            .flat_map(|&raw| {
+                r[byte..byte + 2].copy_from_slice(&raw.to_le_bytes());
+                d.decode(&r)
+            })
+            .filter(|e| e.input == input)
+            .map(|e| e.value)
+            .collect()
+    }
+
+    #[test]
+    fn a_slow_fader_sweep_moves_at_the_full_twelve_bit_resolution() {
+        // A volume fader pushed up one count per report, as a slow hand
+        // moves it: past the first move out of rest (the noise band),
+        // every count goes out, none held back and jumped.
+        let sweep: Vec<u16> = (1000..=1400).collect();
+        let values = analog_values("Mixer.A.Volume", &sweep);
+        let first_move = usize::from(ANALOG_NOISE) - 1;
+        assert_eq!(
+            values.len(),
+            sweep.len() - first_move,
+            "one value per count"
+        );
+        let count = 1.0 / f32::from(crate::poti::RANGE - 4 * crate::poti::MARGIN);
+        for pair in values[1..].windows(2) {
+            let step = pair[1] - pair[0];
+            assert!(step > 0.0 && step <= count * 1.01, "step {step} > {count}");
+        }
+        // Down again, after the turn back clears the noise band.
+        let down: Vec<u16> = sweep.iter().rev().copied().collect();
+        let values = analog_values("Mixer.A.Volume", &[sweep.clone(), down].concat());
+        let after_turn = &values[sweep.len() - first_move..];
+        assert!(after_turn.len() >= sweep.len() - usize::from(ANALOG_NOISE));
+        for pair in after_turn.windows(2) {
+            assert!(pair[1] < pair[0] && pair[0] - pair[1] <= count * 1.01);
+        }
+    }
+
+    #[test]
+    fn a_still_knob_s_noise_stays_quiet() {
+        // A knob turned up to 2000, then left: its reading wanders a few
+        // counts either way. At most the top of that wander goes out once.
+        let mut readings: Vec<u16> = (1990..=2000).collect();
+        let settled = readings.len();
+        for _ in 0..200 {
+            readings.extend([1998, 2001, 1997, 2002, 2000, 1999]);
+        }
+        let values = analog_values("Mixer.A.EQ.Mid", &readings);
+        assert!(values.len() <= settled + 2, "{} values", values.len());
+        // And a knob that only wanders sends nothing past its first value.
+        let still = [1998u16, 2001, 1997, 2002, 2000, 1999].repeat(100);
+        assert_eq!(analog_values("Mixer.A.EQ.Mid", &still).len(), 1);
+    }
+
+    #[test]
+    fn the_ends_always_arrive() {
+        let values = analog_values("Mixer.Xfader", &[4092, 4093, 4095, 3, 2, 0]);
+        let first = *values.first().expect("first");
+        assert!(values.contains(&1.0), "{values:?}");
+        assert_eq!(*values.last().expect("last"), 0.0, "{values:?}");
+        assert!(first > 0.99);
     }
 
     #[test]

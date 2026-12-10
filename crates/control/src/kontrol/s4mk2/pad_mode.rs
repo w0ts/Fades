@@ -10,8 +10,10 @@
 //!   pads on hot cues, nothing; in beat jump or loops, back to hot cues
 //!   1–4 with stems.
 //! - held on the second press: opens the mode selector while SHIFT stays
-//!   down. Pads 1–4 light in the four modes' colours (the current one
-//!   bright), pads 5–8 go dark; a pad picks its mode.
+//!   down. Pads 1–4 light in the first four modes' colours, pad 5 (the
+//!   first remix slot button) stands for Freeze and pad 6 for Move, the
+//!   current one bright, the others dim; pads 7–8 go dark. A pad picks its
+//!   mode.
 //!
 //! The modes:
 //!
@@ -23,6 +25,16 @@
 //!    1, 2, 4 and 8 beats.
 //! 4. Loops: the pads set loops of 1, 2, 4 and 8 beats, pads 5–8 of 1/4,
 //!    1/2, 16 and 32; the pad of the loop playing leaves it.
+//! 5. Freeze: the deck freezes and the eight pads play its eight slices,
+//!    each while held (bright while held, dim otherwise). Leaving the mode
+//!    leaves freeze.
+//! 6. Move: pads 1–4 move the playhead (or the loop playing) back by 1/4,
+//!    1/8, 1/16 and 1/32 beat, pads 5–8 forward by 1/32, 1/16, 1/8 and 1/4,
+//!    one step a press; picked by pad 6 (the second remix slot button).
+//!
+//! The mode is the deck's pad mode in the app (`pad_modes::PadMode`), the
+//! one the deck's own pad mode list shows: a pick here changes the list and
+//! a pick there changes the pads here.
 //!
 //! A single SHIFT + pad deletes the hot cue the pad shows. Everything here
 //! is pure: the driver passes the time.
@@ -47,39 +59,21 @@ pub const PULSE_LOW: f32 = 0.4;
 pub const PADS: usize = 8;
 const COLOUR_PADS: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PadMode {
-    #[default]
-    HotcuesStems,
-    Hotcues,
-    BeatJump,
-    Loops,
-}
-
-pub use crate::pad_modes::{JUMP_BEATS, LOOP_BEATS};
+pub use crate::pad_modes::{JUMP_BEATS, LOOP_BEATS, PadMode};
 
 impl PadMode {
-    /// In the order of the pads that pick them.
-    pub const ALL: [Self; 4] = [
-        Self::HotcuesStems,
-        Self::Hotcues,
-        Self::BeatJump,
-        Self::Loops,
-    ];
-
-    /// Its pad's colour in the selector, and the pads' colour in beat jump
-    /// and loops.
+    /// Its pad's colour in the selector, and the pads' colour in beat jump,
+    /// loops, freeze and move. (The pads of Freeze and Move in the selector
+    /// are one-colour remix slot buttons.)
     pub fn colour(self) -> u8 {
         match self {
             Self::HotcuesStems => colour::BLUE,
             Self::Hotcues => colour::PURPLE,
             Self::BeatJump => colour::YELLOW,
             Self::Loops => colour::GREEN,
+            Self::Freeze => colour::CYAN,
+            Self::Move => colour::ORANGE,
         }
-    }
-
-    pub fn plays_hotcues(self) -> bool {
-        matches!(self, Self::HotcuesStems | Self::Hotcues)
     }
 }
 
@@ -96,7 +90,7 @@ impl DeckPads {
     /// the remix buttons play the stems (the colour pads then reach only
     /// four hot cues); with all eight pads on hot cues, nothing (hot cues
     /// 1–4 back on the colour pads if they were flipped); hot cues 1–4 with
-    /// stems from beat jump and loops.
+    /// stems from beat jump, loops, freeze and move.
     #[must_use]
     pub fn flipped(self, stems: bool) -> Self {
         if self.stems_on_remix(stems) {
@@ -166,17 +160,21 @@ impl DeckPads {
             },
             PadMode::BeatJump => ControllerPads::BeatJump.row()[pad].action(deck),
             PadMode::Loops => ControllerPads::Loops.row()[pad].action(deck),
+            PadMode::Freeze => ControllerPads::Freeze.row()[pad].action(deck),
+            PadMode::Move => ControllerPads::Move.row()[pad].action(deck),
         })
     }
 
-    /// A pad's light in beat jump or loops: the mode's colour, bright for
-    /// the loop playing. `None` in the hot cue modes.
+    /// A pad's light in beat jump, loops or freeze: the mode's colour,
+    /// bright for the loop playing or the slice held. `None` in the hot cue
+    /// modes.
     pub fn light(self, pad: usize, deck: &DeckFeedback) -> Option<(u8, bool)> {
         let bright = match self.mode {
-            PadMode::BeatJump => false,
+            PadMode::BeatJump | PadMode::Move => false,
             PadMode::Loops => {
                 deck.loop_active && deck.loop_size == loop_size_index(*LOOP_BEATS.get(pad)?)
             }
+            PadMode::Freeze => pad < PADS && deck.freeze_held & (1 << pad) != 0,
             PadMode::HotcuesStems | PadMode::Hotcues => return None,
         };
         Some((self.mode.colour(), bright))
@@ -184,7 +182,7 @@ impl DeckPads {
 }
 
 /// The light of pad `pad` in the selector: its mode's colour, bright for
-/// `current`; pads 5–8 dark.
+/// `current`; pad 5 stands for Freeze, pad 6 for Move, pads 7–8 dark.
 pub fn selector_light(pad: usize, current: PadMode) -> Option<(u8, bool)> {
     let mode = *PadMode::ALL.get(pad)?;
     Some((mode.colour(), mode == current))
@@ -246,14 +244,10 @@ impl DoubleShift {
         }
     }
 
-    /// The time passing with SHIFT held: a second press held past
-    /// [`DOUBLE_TAP`] opens the selector. Whether it is open.
-    pub fn hold(&mut self, now: Instant) -> bool {
-        if let Some(pressed) = self.pressed_at
-            && self.second
-            && !self.used
-            && now.saturating_duration_since(pressed) > DOUBLE_TAP
-        {
+    /// A second press opens the selector at once (a quick release still
+    /// flips the pads). Whether it is open.
+    pub fn hold(&mut self) -> bool {
+        if self.pressed_at.is_some() && self.second && !self.used {
             self.open = true;
         }
         self.open
@@ -274,10 +268,11 @@ impl DoubleShift {
             return Release::Nothing;
         };
         let second = std::mem::take(&mut self.second);
-        if std::mem::take(&mut self.open) {
+        let was_open = std::mem::take(&mut self.open);
+        let short = !self.used && now.saturating_duration_since(pressed) <= DOUBLE_TAP;
+        if was_open && !(second && short) {
             return Release::CloseSelector;
         }
-        let short = !self.used && now.saturating_duration_since(pressed) <= DOUBLE_TAP;
         if !short {
             return Release::Nothing;
         }

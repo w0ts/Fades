@@ -22,6 +22,11 @@ impl StemPart {
         Self::FxAmount,
     ];
 
+    /// The parts a mapping is offered: the filter and the send switch on
+    /// and off with their knobs, so `FilterOn` and `FxOn` stay only to read
+    /// the mappings that name them (they do nothing).
+    pub const ASSIGNABLE: [Self; 4] = [Self::Volume, Self::Mute, Self::Filter, Self::FxAmount];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Volume => "Volume",
@@ -92,6 +97,18 @@ mod tests {
         assert_eq!(slot_assignment(23), Some((3, 3)));
         assert_eq!(slot_assignment(4), None);
         assert_eq!(slot_assignment(24), None);
+    }
+
+    #[test]
+    fn mappings_naming_the_older_on_buttons_still_read() {
+        for (text, part) in [
+            ("\"FilterOn\"", StemPart::FilterOn),
+            ("\"FxOn\"", StemPart::FxOn),
+        ] {
+            assert_eq!(serde_json::from_str::<StemPart>(text).unwrap(), part);
+        }
+        assert!(!StemPart::ASSIGNABLE.contains(&StemPart::FilterOn));
+        assert!(!StemPart::ASSIGNABLE.contains(&StemPart::FxOn));
     }
 
     #[test]

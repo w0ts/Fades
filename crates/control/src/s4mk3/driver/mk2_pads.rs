@@ -6,18 +6,16 @@
 
 use std::time::Instant;
 
+use super::function_leds::put;
 use super::{Decoder, Feedback, Leds, S4State, colour, hotcue_colour};
-use crate::feedback::HotcueKind;
+use crate::feedback::{DeckFeedback, HotcueKind};
 use crate::kontrol::s4mk2;
+use crate::kontrol::s4mk2::led_language::{self, Level};
 use crate::kontrol::s4mk2::pad_mode::{
     self, DeckPads, DoubleShift, PadMode, Release, pulse, selector_light,
 };
 use crate::pad_modes::ControllerPads;
 use crate::{Action, InputEvent, Trigger};
-
-/// A one-colour remix slot button lit dimmer than full, for a mode pad.
-const REMIX_DIM: u8 = 0x20;
-const REMIX_ON: u8 = 0x7F;
 
 impl S4State {
     /// What the pads of `deck` do (hot cues 1–4 and stems on other models).
@@ -51,12 +49,12 @@ pub(super) fn shift(state: &mut S4State, side: usize, down: bool, now: Instant) 
     }
 }
 
-/// The time passing: a second press of SHIFT held long enough opens the
+/// A second press of SHIFT opens the
 /// selector.
-pub(super) fn hold(state: &mut S4State, now: Instant) {
+pub(super) fn hold(state: &mut S4State) {
     if state.mk2_pads && state.shown.s4.shift_flip {
         for shift in &mut state.double_shift {
-            shift.hold(now);
+            shift.hold();
         }
     }
 }
@@ -71,8 +69,8 @@ pub(super) fn other_press(state: &mut S4State, event: &InputEvent) {
 }
 
 /// The pad buttons of a side while the selector is open or in a mode the
-/// driver plays (hot cues 5–8, beat jump, loops); `None` leaves them to the
-/// other functions.
+/// driver plays (hot cues 5–8, beat jump, loops, move, freeze's slices,
+/// each while held); `None` leaves them to the other functions.
 pub(super) fn pads(
     state: &mut S4State,
     side: usize,
@@ -109,12 +107,24 @@ pub(super) fn pads(
             };
             Some(out.into_iter().collect())
         }
-        PadMode::BeatJump | PadMode::Loops => {
+        PadMode::BeatJump | PadMode::Loops | PadMode::Move => {
             if state.shift[side] {
                 return None;
             }
             let action = pads.action(deck, pad, stems).filter(|_| pressed);
             Some(action.map(|a| (a, Trigger::Press)).into_iter().collect())
+        }
+        PadMode::Freeze => {
+            if state.shift[side] {
+                return None;
+            }
+            let trigger = if pressed {
+                Trigger::Press
+            } else {
+                Trigger::Release
+            };
+            let action = pads.action(deck, pad, stems);
+            Some(action.map(|a| (a, trigger)).into_iter().collect())
         }
     }
 }
@@ -133,11 +143,14 @@ pub(super) fn animating(state: &S4State) -> bool {
             .layer
             .iter()
             .any(|&deck| state.mk2_mode(deck).pulses())
+            || (state.stem_knobs && (0..state.stems.len()).any(|channel| state.stem_on(channel)))
             || state.double_shift.iter().any(DoubleShift::waiting))
 }
 
-/// The pads' lights over what the other lights set: the selector, hot cues
-/// 5–8 pulsing, the swapped remix buttons, the beat jump and loop pads.
+/// The pads' lights over what the other lights set: the selector, the hot
+/// cue pads (hot cues 5–8 pulsing), the swapped remix buttons, the beat
+/// jump, loop and slice pads; then the buttons the light language sets apart
+/// (`kontrol::s4mk2::led_language`).
 pub(super) fn leds(d: &Decoder, state: &S4State, f: &Feedback, leds: &mut Leds, now: Instant) {
     if !state.mk2_pads {
         return;
@@ -155,47 +168,105 @@ pub(super) fn leds(d: &Decoder, state: &S4State, f: &Feedback, leds: &mut Leds, 
         for pad in 0..pad_mode::PADS {
             let name = format!("{prefix}.{}", pad_mode::pad_name(pad));
             if open {
-                set(d, leds, &name, selector_light(pad, pads.mode));
+                let (colour, current) = selector_light(pad, pads.mode).unwrap_or_default();
+                set(d, leds, &name, colour, led_language::selector(pad, current));
             } else if !pads.mode.plays_hotcues() {
-                set(d, leds, &name, pads.light(pad, s));
-            } else if pads.upper
+                let light = pads.light(pad, s);
+                let colour = light.map_or(colour::OFF, |(c, _)| c);
+                let bright = light.map(|(_, b)| b);
+                set(d, leds, &name, colour, led_language::mode_pad(s, bright));
+            } else if (pads.upper || pad < pad_mode::PADS / 2)
                 && let Some(slot) = pads.hotcue_slot(pad, s.stems.is_some())
             {
-                let lit = s.hotcues.get(slot).is_some_and(|&k| k != HotcueKind::Empty);
-                let colour = hotcue_colour(s, slot);
-                if pad >= pad_mode::PADS / 2 {
-                    leds.set(d, &name, colour::WHITE, lit);
-                } else if lit {
-                    leds.set_level(d, &name, colour, level);
-                } else {
-                    leds.set(d, &name, colour, false);
-                }
+                let pulsing = pads.upper.then_some(level);
+                hotcue_pad(d, leds, &name, (s, slot), state.shift[side], pulsing);
             }
         }
-        dark_while_empty(d, leds, prefix, s.loaded);
-        if pads_dark_without_track(pads.mode, open, s.loaded) {
+        dark_while_empty(d, leds, prefix, (s.loaded, open));
+        if pads_dark_without_track(open, s.loaded) {
             for pad in 0..pad_mode::PADS / 2 {
                 let name = format!("{prefix}.{}", pad_mode::pad_name(pad));
-                set(d, leds, &name, None);
+                set(d, leds, &name, colour::OFF, Level::Off);
             }
         }
+        // With the library up CUE loads: lit where a load is allowed, and the
+        // deck that plays glows (a load there is a choice).
+        let cue = if f.browser.maximized {
+            if s.playing {
+                Level::of(true, level >= 0.5)
+            } else {
+                led_language::load(s)
+            }
+        } else {
+            led_language::cue(s)
+        };
+        put(d, leds, &format!("{prefix}.Cue"), cue);
     }
     let picking = picker_held(state) != 0;
     for (channel, name) in ["A", "B", "C", "D"].into_iter().enumerate() {
-        if channel_cue_dark(f.decks[channel].loaded, picking)
-            && let Some(byte) = d
-                .led(&format!("Mixer.{name}.Cue"))
-                .and_then(|i| leds.0.get_mut(i))
-        {
-            *byte = 0;
+        let loaded = f.decks[channel].loaded;
+        if !picking {
+            // With the library up the channel's CUE loads, like the deck's:
+            // lit where a load is allowed, glowing on the deck that plays.
+            let cue = if f.browser.maximized && !(state.two_decks && channel >= 2) {
+                let s = &f.decks[channel];
+                if s.playing {
+                    Level::of(true, level >= 0.5)
+                } else {
+                    led_language::load(s)
+                }
+            } else if state.stem_knobs && state.shift.iter().any(|&s| s) {
+                led_language::channel_cue_mode(state.stem_on(channel), loaded)
+            } else {
+                led_language::channel_cue_stems(
+                    loaded,
+                    f.channels[channel].cue,
+                    led_language::StemPulse::of(state.stem_knobs && state.stem_on(channel), level),
+                )
+            };
+            put(d, leds, &format!("Mixer.{name}.Cue"), cue);
         }
+        let light = led_language::loaded_light(loaded);
+        put(d, leds, &format!("Mixer.{name}.Loaded"), light);
+    }
+}
+
+/// A pad playing hot cue `slot` of `deck`: in the cue's colour when set,
+/// white when empty; with SHIFT held it deletes the cue. `pulsing` is the
+/// pulse's level while the pads show hot cues 5–8.
+fn hotcue_pad(
+    d: &Decoder,
+    leds: &mut Leds,
+    name: &str,
+    (deck, slot): (&DeckFeedback, usize),
+    shift: bool,
+    pulsing: Option<f32>,
+) {
+    let set_cue = deck
+        .hotcues
+        .get(slot)
+        .is_some_and(|&k| k != HotcueKind::Empty);
+    let light = if shift {
+        led_language::delete_hotcue(deck, set_cue)
+    } else {
+        led_language::hotcue(deck, set_cue)
+    };
+    let colour = if set_cue {
+        hotcue_colour(deck, slot)
+    } else {
+        colour::WHITE
+    };
+    let rgb = d.button(name).is_some_and(|b| b.rgb.is_some());
+    match pulsing {
+        Some(level) if rgb && light == Level::Bright => leds.set_level(d, name, colour, level),
+        _ => set(d, leds, name, colour, light),
     }
 }
 
 /// The deck buttons that do nothing without a track: CUE, PLAY, loop IN
-/// and OUT, the remix buttons (the stems, or hot cues 5–8), FLUX and
-/// TEMPO RESET.
-const NEED_A_TRACK: [&str; 10] = [
+/// and OUT, the remix buttons (the stems, or hot cues 5–8) and TEMPO
+/// RESET.
+const NEED_A_TRACK: [&str; 9] = [
     "Cue",
     "Play",
     "Loop.In",
@@ -204,20 +275,13 @@ const NEED_A_TRACK: [&str; 10] = [
     "Remix.2",
     "Remix.3",
     "Remix.4",
-    "Transport Mode.Flux",
     "Tempo Reset",
 ];
 
-/// Whether the colour pads of a side are dark: in beat jump and loops
-/// they do nothing without a track (the mode selector still picks).
-pub(super) fn pads_dark_without_track(mode: PadMode, open: bool, loaded: bool) -> bool {
-    !loaded && !open && matches!(mode, PadMode::BeatJump | PadMode::Loops)
-}
-
-/// Whether a channel's headphone CUE is dark: its deck has no track, and
-/// no FX picker button is held (then the CUE picks an effect).
-pub(super) fn channel_cue_dark(loaded: bool, picking: bool) -> bool {
-    !loaded && !picking
+/// Whether the colour pads of a side are dark: hot cues, beat jump and
+/// loops do nothing without a track (the mode selector still picks).
+pub(super) fn pads_dark_without_track(open: bool, loaded: bool) -> bool {
+    !loaded && !open
 }
 
 /// The FX picker button held (its value), or 0.
@@ -236,9 +300,11 @@ pub(super) fn dark_without_track(control: &str, loaded: bool) -> bool {
 }
 
 /// The buttons of a side whose deck has no track that do nothing, dark.
-fn dark_while_empty(d: &Decoder, leds: &mut Leds, side: &str, loaded: bool) {
+/// The open selector keeps the remix buttons that pick Freeze and Move.
+fn dark_while_empty(d: &Decoder, leds: &mut Leds, side: &str, (loaded, open): (bool, bool)) {
     for control in NEED_A_TRACK {
         if dark_without_track(control, loaded)
+            && !(open && control.starts_with("Remix."))
             && let Some(i) = d.led(&format!("{side}.{control}"))
             && let Some(byte) = leds.0.get_mut(i)
         {
@@ -260,24 +326,27 @@ fn fx_picker_leds(d: &Decoder, state: &S4State, f: &Feedback, leds: &mut Leds) {
     }
 }
 
-/// A colour pad in its colour (full when bright), a remix slot button lit
-/// dim or full; dark for `None`.
-fn set(d: &Decoder, leds: &mut Leds, name: &str, light: Option<(u8, bool)>) {
-    let rgb = d.button(name).is_some_and(|b| b.rgb.is_some());
-    if rgb {
-        let (colour, bright) = light.unwrap_or((colour::OFF, false));
-        // A pad not bright still shows its colour, at the dim level.
-        leds.set(d, name, colour, bright);
-        return;
+/// A colour pad in `colour` at `level`, or a remix slot button at `level`.
+fn set(d: &Decoder, leds: &mut Leds, name: &str, colour: u8, level: Level) {
+    if d.button(name).is_some_and(|b| b.rgb.is_some()) {
+        leds.set_level(d, name, colour, level.share());
+    } else {
+        put(d, leds, name, level);
     }
-    if let Some(i) = d.led(name)
-        && let Some(byte) = leds.0.get_mut(i)
+}
+
+/// The pad mode of `deck` on an S4 MK2, on a side or not.
+pub(super) fn mode_of(state: &S4State, deck: usize) -> Option<PadMode> {
+    (state.mk2_pads && deck < state.pad_mode.len()).then(|| state.pad_mode[deck].mode)
+}
+
+/// The app picked `mode` for `deck`: its pads play it, hot cues 1–4 when
+/// it is a hot cue mode it was not in.
+pub(super) fn set_mode(state: &mut S4State, deck: usize, mode: PadMode) {
+    if state.mk2_pads
+        && let Some(pads) = state.pad_mode.get_mut(deck)
     {
-        *byte = match light {
-            Some((_, true)) => REMIX_ON,
-            Some((_, false)) => REMIX_DIM,
-            None => 0,
-        };
+        *pads = pads.picked(mode);
     }
 }
 
@@ -294,6 +363,8 @@ pub(super) fn shown(state: &S4State, deck: usize) -> Option<ControllerPads> {
         },
         PadMode::BeatJump => ControllerPads::BeatJump,
         PadMode::Loops => ControllerPads::Loops,
+        PadMode::Freeze => ControllerPads::Freeze,
+        PadMode::Move => ControllerPads::Move,
     })
 }
 

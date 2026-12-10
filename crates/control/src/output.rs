@@ -99,7 +99,6 @@ pub fn pulses(action: Action) -> bool {
             | Action::LoopIn { .. }
             | Action::LoopOut { .. }
             | Action::ReturnToStart { .. }
-            | Action::AutoFade { .. }
             | Action::DuplicateDeck { .. }
             | Action::LoadNext { .. }
             | Action::LoadPrevious { .. }
@@ -185,7 +184,6 @@ pub fn value(action: Action, f: &Feedback, modifiers: &Modifiers) -> Option<OutV
         Action::Master { deck: d } => on(deck(d)?.master),
         Action::Keylock { deck: d } => on(deck(d)?.keylock),
         Action::LoopActive { deck: d } => on(deck(d)?.loop_active),
-        Action::Slip { deck: d } => on(deck(d)?.slip),
         Action::Reverse { deck: d } => on(deck(d)?.reverse),
         Action::DeckTick { deck: d } => on(*f.ticks.get(d)?),
         Action::MasterTick => on(f.master_tick),

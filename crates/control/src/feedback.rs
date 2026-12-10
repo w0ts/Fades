@@ -73,11 +73,14 @@ pub fn clock_leads(master: Option<usize>, auto: bool) -> bool {
     master.is_none() && !auto
 }
 
+/// The largest size index: 64 beats, as in the app's loop sizes.
+pub const LOOP_SIZE_MAX: u8 = 11;
+
 pub fn loop_size_index(beats: f64) -> u8 {
     if beats.is_nan() || beats <= 0.0 {
         return 5;
     }
-    (beats.log2().round() + 5.0).clamp(0.0, 10.0) as u8
+    (beats.log2().round() + 5.0).clamp(0.0, f64::from(LOOP_SIZE_MAX)) as u8
 }
 
 /// Load, in thousandths of the callback's time budget, from which a
@@ -140,9 +143,11 @@ impl Default for PlatterFeedback {
 pub struct DeckFeedback {
     pub loaded: bool,
     pub playing: bool,
+    /// The app refuses a load onto the deck now (a live input deck, or a
+    /// playing one with loads only on stopped decks).
+    pub load_refused: bool,
     pub synced: bool,
     pub master: bool,
-    pub slip: bool,
     pub reverse: bool,
     pub keylock: bool,
     pub loop_active: bool,
@@ -163,6 +168,9 @@ pub struct DeckFeedback {
     pub hotcue_colours: [[u8; 3]; HOTCUES],
     pub stems: Option<[StemFeedback; STEMS]>,
     pub sample_deck: Option<SampleFeedback>,
+    /// The slices held on the frozen deck, one bit each (slice 1 the
+    /// lowest).
+    pub freeze_held: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -237,6 +245,9 @@ pub struct Feedback {
     pub deck_count: u8,
     /// Each deck's stem levels, in slot order (1.0 the normal level).
     pub stem_levels: [[f32; STEMS]; DECKS],
+    /// The mixer channels whose strip on screen is switched to STEM: their
+    /// EQ and filter knobs set the stems of the deck, when it has any.
+    pub stem_switch: [bool; DECKS],
     /// The audio dropped out a moment ago.
     pub audio_dropout: bool,
     /// The S4 controllers' options.
@@ -289,7 +300,8 @@ mod tests {
         assert_eq!(loop_size_index(1.0), 5);
         assert_eq!(loop_size_index(4.0), 7);
         assert_eq!(loop_size_index(32.0), 10);
-        assert_eq!(loop_size_index(128.0), 10);
+        assert_eq!(loop_size_index(64.0), 11);
+        assert_eq!(loop_size_index(128.0), 11);
         assert_eq!(loop_size_index(0.0), 5);
     }
 }

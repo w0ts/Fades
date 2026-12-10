@@ -70,12 +70,10 @@ fn channel_cue_is_the_headphone_cue_and_picks_mixer_effects_with_a_recorder_butt
     st.shift[0] = true;
     assert_eq!(
         tap(&mut st, &set, "Mixer.C.Cue"),
-        [
-            (Action::MixerFxOn { channel: 2 }, Trigger::Press),
-            (Action::MixerFxOn { channel: 2 }, Trigger::Release)
-        ],
-        "SHIFT + CUE: the channel's mixer effect on or off"
+        [],
+        "SHIFT + CUE: no action of its own"
     );
+    assert!(st.stem_latch[2], "SHIFT + CUE latches the stem knobs");
 }
 
 #[test]
@@ -284,12 +282,18 @@ fn stock_equivalent(m: &Mapping) -> Action {
 }
 
 /// Rows the stock mapping leaves out on purpose: layer switches the driver
-/// owns, and the placeholder rows that leave controls to another program.
+/// owns (SHIFT + a mixer CUE latches the stem knobs, so it does not switch
+/// the mixer effect), and the placeholder rows that leave controls to
+/// another program.
 fn compared(m: &Mapping) -> bool {
     let Input::Hid(name) = &m.input else {
         return false;
     };
-    !name.starts_with("Mixer.Browse.")
+    let latch = name.starts_with("Mixer.")
+        && name.ends_with(".Cue")
+        && matches!(m.action, Action::MixerFxOn { .. });
+    !latch
+        && !name.starts_with("Mixer.Browse.")
         && !matches!(
             m.action,
             Action::Modifier { .. }
@@ -498,7 +502,7 @@ fn with_two_decks_channels_c_and_d_set_the_stems_of_a_and_b() {
 }
 
 #[test]
-fn a_stem_knob_waits_for_the_stem_s_level_and_a_deck_without_stems_ignores_it() {
+fn a_stem_knob_waits_for_the_stem_s_level_and_a_deck_without_stems_keeps_the_eq() {
     let (mut st, set) = stock();
     show_decks(&mut st, 2, [true, false], [0.5; 4]);
     assert_eq!(translate(&mut st, &set, &knob("Mixer.C.EQ.Mid", 0.9)), []);
@@ -507,7 +511,10 @@ fn a_stem_knob_waits_for_the_stem_s_level_and_a_deck_without_stems_ignores_it() 
         translate(&mut st, &set, &knob("Mixer.C.EQ.Mid", 0.2)).len(),
         2
     );
-    assert_eq!(translate(&mut st, &set, &knob("Mixer.D.EQ.Mid", 0.5)), []);
+    let d = knob("Mixer.D.EQ.Mid", 0.5);
+    let mixer = set.map(&d);
+    assert!(matches!(mixer[..], [(Action::Eq { channel: 3, .. }, _)]));
+    assert_eq!(translate(&mut st, &set, &d), mixer, "deck B has no stems");
 }
 
 #[test]
@@ -520,4 +527,367 @@ fn with_four_decks_channels_c_and_d_stay_the_mixer_s() {
         assert!(matches!(mixer[..], [(Action::Eq { channel: 2, .. }, _)]));
         assert_eq!(translate(&mut st, &set, &c), mixer, "{count} decks");
     }
+}
+
+/// Like `show_decks`, for all four decks.
+fn show_four(st: &mut S4State, stems_on: [bool; 4], levels: [f32; 4]) {
+    let mut f = Feedback {
+        deck_count: 4,
+        ..Feedback::default()
+    };
+    for d in 0..4 {
+        f.decks[d].stems = stems_on[d].then_some([StemFeedback::default(); 4]);
+        f.stem_levels[d] = levels;
+    }
+    st.stems = f.decks.map(|d| d.stems);
+    st.shown = f;
+    st.show_stem_levels(&f);
+}
+
+#[test]
+fn with_shift_held_a_channel_s_knobs_set_the_stems_of_its_deck_and_not_the_eq() {
+    for shift in [[true, false], [false, true]] {
+        let (mut st, set) = stock();
+        show_four(&mut st, [true; 4], [1.0; 4]);
+        st.shift = shift;
+        let b = |position| knob("Mixer.B.EQ.Mid", position);
+        let set_part = |part, v| {
+            (
+                Action::Stem {
+                    deck: 1,
+                    stem: 2,
+                    part,
+                },
+                Trigger::Set(v),
+            )
+        };
+        translate(&mut st, &set, &b(0.5));
+        assert_eq!(
+            translate(&mut st, &set, &b(0.25)),
+            [
+                set_part(StemPart::Volume, 0.5),
+                set_part(StemPart::FxAmount, 0.0)
+            ],
+            "{shift:?}: the level, then the FX send"
+        );
+        assert_eq!(
+            translate(&mut st, &set, &b(0.75)),
+            [
+                set_part(StemPart::Volume, 1.0),
+                set_part(StemPart::FxAmount, 0.5)
+            ]
+        );
+        let d = translate(&mut st, &set, &knob("Mixer.D.Mixer FX.Amount", 1.0));
+        assert!(
+            matches!(
+                d[0].0,
+                Action::Stem {
+                    deck: 3,
+                    stem: 0,
+                    ..
+                }
+            ),
+            "{d:?}"
+        );
+    }
+}
+
+#[test]
+fn without_shift_four_decks_keep_the_eq_and_a_deck_without_stems_keeps_the_eq_for_shifted_knobs() {
+    let (mut st, set) = stock();
+    show_four(&mut st, [true, false, true, true], [1.0; 4]);
+    let b = knob("Mixer.B.EQ.Mid", 0.3);
+    let mixer = set.map(&b);
+    assert!(matches!(mixer[..], [(Action::Eq { channel: 1, .. }, _)]));
+    assert_eq!(translate(&mut st, &set, &b), mixer, "no shift: the EQ");
+    st.shift = [false, true];
+    assert_eq!(
+        translate(&mut st, &set, &b),
+        mixer,
+        "no stems: the normal EQ"
+    );
+}
+
+#[test]
+fn with_two_decks_a_shifted_channel_b_sets_deck_b_and_c_still_sets_deck_a() {
+    let (mut st, set) = stock();
+    show_decks(&mut st, 2, [true, true], [1.0; 4]);
+    st.shift = [true, false];
+    let b = translate(&mut st, &set, &knob("Mixer.B.EQ.Mid", 0.5));
+    assert!(
+        matches!(
+            b[0].0,
+            Action::Stem {
+                deck: 1,
+                stem: 2,
+                ..
+            }
+        ),
+        "{b:?}"
+    );
+    let c = translate(&mut st, &set, &knob("Mixer.C.EQ.Mid", 0.5));
+    assert!(
+        matches!(
+            c[0].0,
+            Action::Stem {
+                deck: 0,
+                stem: 2,
+                ..
+            }
+        ),
+        "{c:?}"
+    );
+}
+
+#[test]
+fn a_deck_in_stems_pad_mode_gets_its_channel_s_knobs_as_stem_knobs() {
+    let (mut st, set) = stock();
+    show_four(&mut st, [true; 4], [1.0; 4]);
+    st.pads[1] = PadsMode::Stems;
+    show_four(&mut st, [true; 4], [1.0; 4]);
+    let b = |position| knob("Mixer.B.EQ.Mid", position);
+    translate(&mut st, &set, &b(0.5));
+    let out = translate(&mut st, &set, &b(0.25));
+    let part = |part, v| {
+        (
+            Action::Stem {
+                deck: 1,
+                stem: 2,
+                part,
+            },
+            Trigger::Set(v),
+        )
+    };
+    assert_eq!(
+        out,
+        [part(StemPart::Volume, 0.5), part(StemPart::FxAmount, 0.0)]
+    );
+    // Deck A is in Hotcues mode: its channel stays the mixer's.
+    let a = knob("Mixer.A.EQ.Mid", 0.3);
+    let mixer = set.map(&a);
+    assert!(matches!(mixer[..], [(Action::Eq { channel: 0, .. }, _)]));
+    assert_eq!(translate(&mut st, &set, &a), mixer);
+    // Shift as well: the same single stem action.
+    st.shift = [true, false];
+    let both = translate(&mut st, &set, &b(0.2));
+    assert_eq!(both.len(), 2, "{both:?}");
+    // Leaving Stems mode puts the knob back on the EQ.
+    st.shift = [false; 2];
+    st.pads[1] = PadsMode::Hotcues;
+    show_four(&mut st, [true; 4], [1.0; 4]);
+    let eq = knob("Mixer.B.EQ.Mid", 0.3);
+    let mixer = set.map(&eq);
+    assert!(matches!(mixer[..], [(Action::Eq { channel: 1, .. }, _)]));
+    assert_eq!(translate(&mut st, &set, &eq), mixer);
+}
+
+#[test]
+fn stems_pad_mode_on_a_deck_without_stems_keeps_the_eq() {
+    let (mut st, set) = stock();
+    st.pads[1] = PadsMode::Stems;
+    show_four(&mut st, [true, false, true, true], [1.0; 4]);
+    let eq = knob("Mixer.B.EQ.Mid", 0.3);
+    let mixer = set.map(&eq);
+    assert!(matches!(mixer[..], [(Action::Eq { channel: 1, .. }, _)]));
+    assert_eq!(translate(&mut st, &set, &eq), mixer);
+}
+
+/// Like `show_four`, with the on-screen STEM switch of the channels given.
+fn show_switch(st: &mut S4State, stems_on: [bool; 4], switch: [bool; 4]) {
+    let mut f = Feedback {
+        deck_count: 4,
+        stem_switch: switch,
+        ..Feedback::default()
+    };
+    for d in 0..4 {
+        f.decks[d].stems = stems_on[d].then_some([StemFeedback::default(); 4]);
+        f.stem_levels[d] = [1.0; 4];
+    }
+    st.stems = f.decks.map(|d| d.stems);
+    st.shown = f;
+    st.show_stem_levels(&f);
+}
+
+#[test]
+fn a_strip_switched_to_stem_on_screen_gets_its_knobs_as_stem_knobs() {
+    let (mut st, set) = stock();
+    show_switch(&mut st, [true; 4], [false, true, false, false]);
+    let b = |name: &str, position| knob(name, position);
+    translate(&mut st, &set, &b("Mixer.B.Mixer FX.Amount", 0.5));
+    let out = translate(&mut st, &set, &b("Mixer.B.Mixer FX.Amount", 0.45));
+    assert!(
+        matches!(
+            out[0].0,
+            Action::Stem {
+                deck: 1,
+                stem: 0,
+                ..
+            }
+        ),
+        "the filter knob sets a stem: {out:?}"
+    );
+    let eq = knob("Mixer.A.EQ.Mid", 0.3);
+    let mixer = set.map(&eq);
+    assert_eq!(
+        translate(&mut st, &set, &eq),
+        mixer,
+        "other strips keep the EQ"
+    );
+    // A deck without stems keeps its EQ and filter even when switched.
+    show_switch(
+        &mut st,
+        [true, false, true, true],
+        [false, true, false, false],
+    );
+    let eq = knob("Mixer.B.EQ.Mid", 0.3);
+    let mixer = set.map(&eq);
+    assert!(matches!(mixer[..], [(Action::Eq { channel: 1, .. }, _)]));
+    assert_eq!(translate(&mut st, &set, &eq), mixer);
+    // Switched back: the EQ again.
+    show_switch(&mut st, [true; 4], [false; 4]);
+    assert_eq!(translate(&mut st, &set, &eq), mixer);
+}
+
+#[test]
+fn shift_and_a_channel_s_cue_latch_that_deck_s_knobs_to_its_stems() {
+    let (mut st, set) = stock();
+    show_four(&mut st, [true; 4], [1.0; 4]);
+    let eq = |ch: &str, position| knob(&format!("Mixer.{ch}.EQ.Mid"), position);
+    let is_stem = |out: &[(Action, Trigger)], deck| matches!(out.first(), Some((Action::Stem { deck: d, stem: 2, .. }, _)) if *d == deck);
+    // Without SHIFT the CUE is the headphone cue and the knobs the mixer's.
+    assert_eq!(
+        tap(&mut st, &set, "Mixer.B.Cue"),
+        [(Action::MonitorCue { channel: 1 }, Trigger::Press)]
+    );
+    // SHIFT + CUE latches, and its release is swallowed after SHIFT is let go.
+    translate(&mut st, &set, &press("Left.Shift", true));
+    assert_eq!(translate(&mut st, &set, &press("Mixer.B.Cue", true)), []);
+    translate(&mut st, &set, &press("Left.Shift", false));
+    assert_eq!(translate(&mut st, &set, &press("Mixer.B.Cue", false)), []);
+    translate(&mut st, &set, &eq("B", 0.5));
+    let o = translate(&mut st, &set, &eq("B", 0.25));
+    assert!(is_stem(&o, 1), "{o:?} {:?} {:?}", st.stem_latch, st.shift);
+    // Other decks keep the mixer's EQ.
+    let a = eq("A", 0.3);
+    let mixer = set.map(&a);
+    assert_eq!(translate(&mut st, &set, &a), mixer);
+    // With SHIFT held as well it is the same single stem action.
+    st.shift = [true, false];
+    assert_eq!(translate(&mut st, &set, &eq("B", 0.2)).len(), 2);
+    st.shift = [false; 2];
+    // Stems pad mode on top changes nothing; the latch off puts the knob
+    // back on the EQ while the pads still show stems only if it says so.
+    st.pads[1] = PadsMode::Stems;
+    show_four(&mut st, [true; 4], [1.0; 4]);
+    translate(&mut st, &set, &eq("B", 0.5));
+    assert!(is_stem(&translate(&mut st, &set, &eq("B", 0.15)), 1));
+    translate(&mut st, &set, &press("Right.Shift", true));
+    translate(&mut st, &set, &press("Mixer.B.Cue", true));
+    translate(&mut st, &set, &press("Mixer.B.Cue", false));
+    translate(&mut st, &set, &press("Right.Shift", false));
+    translate(&mut st, &set, &eq("B", 0.5));
+    assert!(
+        is_stem(&translate(&mut st, &set, &eq("B", 0.1)), 1),
+        "pads still Stems"
+    );
+    st.pads[1] = PadsMode::Hotcues;
+    show_four(&mut st, [true; 4], [1.0; 4]);
+    let b = eq("B", 0.3);
+    let mixer = set.map(&b);
+    assert!(matches!(mixer[..], [(Action::Eq { channel: 1, .. }, _)]));
+    assert_eq!(translate(&mut st, &set, &b), mixer, "latched off, pads off");
+}
+
+/// Shows the library up (or not) the way the app's feedback does.
+fn show_library(st: &mut S4State, up: bool) {
+    let mut f = Feedback {
+        deck_count: 4,
+        ..Feedback::default()
+    };
+    f.browser.maximized = up;
+    st.shown = f;
+}
+
+#[test]
+fn with_the_library_up_a_channel_s_cue_loads_that_deck_and_is_no_headphone_cue() {
+    let (mut st, set) = stock();
+    show_library(&mut st, true);
+    for (deck, ch) in ["A", "B", "C", "D"].into_iter().enumerate() {
+        let cue = format!("Mixer.{ch}.Cue");
+        assert_eq!(
+            translate(&mut st, &set, &press(&cue, true)),
+            [(Action::LoadSelected { deck }, Trigger::Press)],
+            "{ch}"
+        );
+        assert_eq!(translate(&mut st, &set, &press(&cue, false)), [], "{ch}");
+    }
+    show_library(&mut st, false);
+    assert_eq!(
+        tap(&mut st, &set, "Mixer.B.Cue"),
+        [(Action::MonitorCue { channel: 1 }, Trigger::Press)],
+        "outside the library it is the headphone cue"
+    );
+}
+
+#[test]
+fn a_cue_pressed_before_the_library_came_up_keeps_its_release() {
+    let (mut st, set) = stock();
+    show_library(&mut st, false);
+    translate(&mut st, &set, &press("Mixer.A.Cue", true));
+    show_library(&mut st, true);
+    assert_eq!(
+        translate(&mut st, &set, &press("Mixer.A.Cue", false)),
+        set.map(&press("Mixer.A.Cue", false)),
+        "the headphone cue's own release"
+    );
+}
+
+#[test]
+fn shift_and_the_recorder_buttons_keep_the_channel_cue_s_meaning_in_the_library() {
+    let (mut st, set) = stock();
+    show_library(&mut st, true);
+    st.stem_knobs = true;
+    translate(&mut st, &set, &press("Left.Shift", true));
+    assert_eq!(translate(&mut st, &set, &press("Mixer.B.Cue", true)), []);
+    translate(&mut st, &set, &press("Left.Shift", false));
+    assert_eq!(translate(&mut st, &set, &press("Mixer.B.Cue", false)), []);
+    assert!(st.stem_latch[1], "SHIFT + CUE still latches the stems");
+    st.stem_knobs = false;
+    st.shift[0] = true;
+    assert_eq!(
+        tap(&mut st, &set, "Mixer.C.Cue"),
+        [
+            (Action::MixerFxOn { channel: 2 }, Trigger::Press),
+            (Action::MixerFxOn { channel: 2 }, Trigger::Release)
+        ],
+        "SHIFT + CUE without the latch: the mixer effect"
+    );
+    st.shift[0] = false;
+    translate(&mut st, &set, &press("Mixer.LoopRec.Record", true));
+    assert_eq!(
+        tap(&mut st, &set, "Mixer.B.Cue"),
+        [(
+            Action::ChannelFxSelect {
+                channel: 1,
+                slot: 2
+            },
+            Trigger::Press
+        )],
+        "REC + B still picks the effect"
+    );
+}
+
+#[test]
+fn with_two_decks_only_the_first_two_channels_load() {
+    let (mut st, set) = stock();
+    show_library(&mut st, true);
+    st.two_decks = true;
+    assert_eq!(
+        tap(&mut st, &set, "Mixer.B.Cue"),
+        [(Action::LoadSelected { deck: 1 }, Trigger::Press)]
+    );
+    assert_eq!(
+        tap(&mut st, &set, "Mixer.C.Cue"),
+        [(Action::MonitorCue { channel: 2 }, Trigger::Press)]
+    );
 }

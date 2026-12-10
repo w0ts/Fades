@@ -117,17 +117,15 @@ fn open_selector(st: &mut S4State, side: usize, t: Instant) {
     shift_at(st, side, true, t);
     shift_at(st, side, false, ms(100));
     shift_at(st, side, true, ms(200));
-    hold(st, ms(400));
-    assert!(!st.double_shift[side].is_open(), "not yet past a tap");
-    hold(st, ms(600));
+    hold(st);
     assert!(st.double_shift[side].is_open());
 }
 
-/// The bytes of a colour pad lit in `colour`, full or dim.
+/// The bytes of a colour pad lit in `colour`, bright or dim.
 fn plain(name: &str, colour: u8, on: bool) -> Vec<u8> {
     let d = Decoder::new(mk2());
     let mut out = Leds::for_layout(mk2());
-    out.set(&d, name, colour, on);
+    out.set_level(&d, name, colour, Level::of(true, on).share());
     let base = d.button(name).and_then(|b| b.rgb).expect(name);
     out.0[base..base + 3].to_vec()
 }
@@ -175,7 +173,7 @@ fn shift_held_with_a_pad_is_no_tap_and_opens_nothing() {
         hit(&mut st, &set, "Left.Pads.1"),
         [Action::DeleteHotcue { deck: 0, slot: 0 }]
     );
-    hold(&mut st, Instant::now() + Duration::from_secs(1));
+    hold(&mut st);
     assert!(!st.double_shift[0].is_open(), "SHIFT + pad: no selector");
     translate(&mut st, &set, &press("Left.Shift", false));
     assert_eq!(st.mk2_mode(0), DeckPads::default());
@@ -186,7 +184,7 @@ fn a_held_shift_alone_opens_nothing() {
     let (mut st, _) = stock(S4Options::default());
     let t = Instant::now();
     shift_at(&mut st, 0, true, t);
-    hold(&mut st, t + Duration::from_secs(2));
+    hold(&mut st);
     assert!(!st.double_shift[0].is_open());
     shift_at(&mut st, 0, false, t + Duration::from_secs(3));
     assert_eq!(st.mk2_mode(0), DeckPads::default());
@@ -255,8 +253,8 @@ fn set_pads_of_hot_cues_five_to_eight_pulse_slowly_and_empty_ones_stay_dim() {
     );
     assert_eq!(
         pad(&st, &set, &f, "Left.Pads.2", at(half)),
-        plain("Left.Pads.2", colour::OFF, false),
-        "an empty pad keeps its empty look"
+        plain("Left.Pads.2", colour::WHITE, false),
+        "an empty pad is dim white: pressing sets a cue"
     );
     assert!(animating(&st));
     double_tap(&mut st, &set, "Left");
@@ -278,7 +276,17 @@ fn tap_and_hold_opens_the_selector_a_pad_picks_and_letting_go_closes_it() {
             "{name}"
         );
     }
-    assert_eq!(single(&st, &set, &f, "Left.Remix.1"), 0, "pads 5–8 dark");
+    assert_eq!(
+        single(&st, &set, &f, "Left.Remix.1"),
+        led_language::DIM,
+        "pad 5: Freeze"
+    );
+    assert_eq!(
+        single(&st, &set, &f, "Left.Remix.2"),
+        led_language::DIM,
+        "pad 6: Move"
+    );
+    assert_eq!(single(&st, &set, &f, "Left.Remix.3"), 0, "pads 7–8 dark");
     assert_eq!(
         hit(&mut st, &set, "Left.Pads.3"),
         [],
@@ -353,7 +361,7 @@ fn loops_from_the_selector_and_a_double_tap_back_to_hot_cues() {
         pad(&st, &set, &f, name, t),
         plain(name, colour::GREEN, true)
     );
-    assert_eq!(single(&st, &set, &f, "Right.Remix.2"), REMIX_DIM);
+    assert_eq!(single(&st, &set, &f, "Right.Remix.2"), led_language::DIM);
     assert_eq!(shown(&st, 1), Some(ControllerPads::Loops));
     double_tap(&mut st, &set, "Right");
     assert_eq!(st.mk2_mode(1), DeckPads::default(), "back to hot cues 1–4");
@@ -432,7 +440,7 @@ fn with_the_option_off_a_double_shift_does_nothing() {
     shift_at(&mut st, 0, true, t);
     shift_at(&mut st, 0, false, t + Duration::from_millis(100));
     shift_at(&mut st, 0, true, t + Duration::from_millis(200));
-    hold(&mut st, t + Duration::from_secs(1));
+    hold(&mut st);
     assert!(!st.double_shift[0].is_open());
     st.shift[0] = false;
     assert_eq!(
@@ -456,7 +464,7 @@ fn a_held_recorder_button_and_a_channel_cue_pick_that_channel_s_fx() {
     f.channels[0].mixer_fx = 1;
     f.channels[2].mixer_fx = 3;
     st.shown = f;
-    let on = |st: &S4State, name| single(st, &set, &f, name) == REMIX_ON;
+    let on = |st: &S4State, name| single(st, &set, &f, name) == led_language::BRIGHT;
     assert!(on(&st, "Mixer.A.Cue"), "A plays what UNDO picks");
     assert!(!on(&st, "Mixer.C.Cue"));
     translate(&mut st, &set, &press("Mixer.LoopRec.Delete", false));
@@ -491,7 +499,7 @@ fn with_the_fx_picker_off_the_recorder_buttons_run_the_recorder() {
 }
 
 #[test]
-fn jog_touch_switched_off_leaves_the_wheel_to_bend_on_every_s4() {
+fn jog_touch_switched_off_by_default_leaves_the_wheel_to_bend_on_every_s4() {
     let layouts: [&'static crate::s4mk3::Layout; 3] = [
         &crate::s4mk3::S4,
         &crate::kontrol::s4mk2::LAYOUT,
@@ -504,12 +512,18 @@ fn jog_touch_switched_off_leaves_the_wheel_to_bend_on_every_s4() {
         };
         let mut st = S4State::for_layout(layout);
         st.scratch_on_touch = [true; 2];
+        st.shown.s4.jog_touch = true;
         let touch = |st: &mut S4State, down| {
             translate(st, &set, &press("Left.Jog.Touch", down))
                 .into_iter()
                 .map(|(a, _)| a)
                 .collect::<Vec<_>>()
         };
+        assert!(
+            !S4State::for_layout(layout).shown.s4.jog_touch,
+            "{}: off by default",
+            layout.name
+        );
         assert_eq!(
             touch(&mut st, true),
             [Action::JogTouch { deck: 0 }],
@@ -572,33 +586,29 @@ fn the_main_out_meter_is_always_bright_and_master_shows_its_state() {
         let (_, out) = all_leds(&st, &set, &f, Instant::now());
         assert_eq!(out.0[s4mk2::MAIN_OUT_BRIGHTNESS], s4mk2::FULL);
         let master = single(&st, &set, &f, "Mixer.Master Button");
-        assert_eq!(master, if on { 0x7F } else { 0x09 });
+        assert_eq!(master, if on { 0x7F } else { led_language::DIM });
     }
 }
 
 #[test]
-fn load_is_dark_while_its_deck_plays_and_lit_when_empty_or_stopped() {
+fn load_is_dim_where_it_loads_and_dark_where_the_app_refuses() {
     let (mut st, set) = stock(S4Options::default());
     let mut f = st.shown;
-    assert_eq!(single(&st, &set, &f, "Left.Load"), 0x7F, "empty deck");
+    let dim = led_language::DIM;
+    assert_eq!(single(&st, &set, &f, "Left.Load"), dim, "empty deck");
     f.decks[0].loaded = true;
-    assert_eq!(single(&st, &set, &f, "Left.Load"), 0x7F, "loaded, stopped");
     f.decks[0].playing = true;
-    assert_eq!(single(&st, &set, &f, "Left.Load"), 0x09, "playing");
+    assert_eq!(single(&st, &set, &f, "Left.Load"), dim, "playing, allowed");
+    f.decks[0].load_refused = true;
+    assert_eq!(single(&st, &set, &f, "Left.Load"), 0, "refused");
     st.shift[0] = true;
-    assert_eq!(
-        single(&st, &set, &f, "Left.Load"),
-        0x09,
-        "playing, SHIFT held"
-    );
+    assert_eq!(single(&st, &set, &f, "Left.Load"), 0, "refused, SHIFT held");
     st.shift[0] = false;
     st.layer[0] = 2;
-    f.decks[2].loaded = true;
-    assert_eq!(single(&st, &set, &f, "Left.Load"), 0x7F, "follows deck C");
-    f.decks[3].loaded = true;
-    f.decks[3].playing = true;
+    assert_eq!(single(&st, &set, &f, "Left.Load"), dim, "follows deck C");
+    f.decks[3].load_refused = true;
     st.layer[1] = 3;
-    assert_eq!(single(&st, &set, &f, "Right.Load"), 0x09, "deck D playing");
+    assert_eq!(single(&st, &set, &f, "Right.Load"), 0, "deck D refused");
 }
 
 #[test]
@@ -606,16 +616,28 @@ fn the_deck_c_and_d_buttons_light_while_their_side_plays_c_or_d() {
     let (mut st, set) = stock(S4Options::default());
     let f = st.shown;
     for name in ["Left.Deck Select", "Right.Deck Select"] {
-        assert_eq!(single(&st, &set, &f, name), 0x09, "{name} on A / B");
+        assert_eq!(
+            single(&st, &set, &f, name),
+            led_language::DIM,
+            "{name} on A / B"
+        );
     }
     tap(&mut st, &set, "Left.Deck Select");
     assert_eq!(st.layer, [2, 1]);
     assert_eq!(single(&st, &set, &f, "Left.Deck Select"), 0x7F, "on C");
-    assert_eq!(single(&st, &set, &f, "Right.Deck Select"), 0x09, "on B");
+    assert_eq!(
+        single(&st, &set, &f, "Right.Deck Select"),
+        led_language::DIM,
+        "on B"
+    );
     tap(&mut st, &set, "Right.Deck Select");
     assert_eq!(single(&st, &set, &f, "Right.Deck Select"), 0x7F, "on D");
     tap(&mut st, &set, "Left.Deck Select");
-    assert_eq!(single(&st, &set, &f, "Left.Deck Select"), 0x09, "back on A");
+    assert_eq!(
+        single(&st, &set, &f, "Left.Deck Select"),
+        led_language::DIM,
+        "back on A"
+    );
 }
 
 #[test]
@@ -629,7 +651,6 @@ fn only_the_buttons_that_need_a_track_are_dark_on_an_empty_deck() {
         "Remix.2",
         "Remix.3",
         "Remix.4",
-        "Transport Mode.Flux",
         "Tempo Reset",
     ];
     for control in need {
@@ -643,19 +664,12 @@ fn only_the_buttons_that_need_a_track_are_dark_on_an_empty_deck() {
 
 /// The deck buttons that need a track, on `side`.
 fn need_a_track(side: &str) -> Vec<String> {
-    [
-        "Cue",
-        "Play",
-        "Loop.In",
-        "Loop.Out",
-        "Transport Mode.Flux",
-        "Tempo Reset",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .chain((1..=4).map(|n| format!("Remix.{n}")))
-    .map(|c| format!("{side}.{c}"))
-    .collect()
+    ["Cue", "Play", "Loop.In", "Loop.Out", "Tempo Reset"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((1..=4).map(|n| format!("Remix.{n}")))
+        .map(|c| format!("{side}.{c}"))
+        .collect()
 }
 
 #[test]
@@ -672,18 +686,30 @@ fn cue_play_loop_and_stem_buttons_are_dark_while_their_deck_is_empty() {
     assert_eq!(single(&st, &set, &f, "Left.Remix.1"), 0x00, "SHIFT held");
     st.shift[0] = false;
     f.decks[0].loaded = true;
-    assert_eq!(single(&st, &set, &f, "Left.Cue"), 0x7F, "loaded, stopped");
-    for name in need_a_track("Left").into_iter().skip(1) {
-        assert_eq!(single(&st, &set, &f, &name), 0x09, "{name}, loaded");
+    for name in need_a_track("Left") {
+        assert_eq!(
+            single(&st, &set, &f, &name),
+            led_language::DIM,
+            "{name}, loaded, stopped"
+        );
     }
     f.decks[0].playing = true;
     f.decks[0].loop_active = true;
     assert_eq!(single(&st, &set, &f, "Left.Play"), 0x7F, "playing");
+    assert_eq!(
+        single(&st, &set, &f, "Left.Cue"),
+        led_language::DIM,
+        "playing"
+    );
     assert_eq!(single(&st, &set, &f, "Left.Loop.In"), 0x7F, "in a loop");
     st.layer[0] = 2;
     assert_eq!(single(&st, &set, &f, "Left.Play"), 0x00, "deck C empty");
     f.decks[2].loaded = true;
-    assert_eq!(single(&st, &set, &f, "Left.Cue"), 0x7F, "deck C loaded");
+    assert_eq!(
+        single(&st, &set, &f, "Left.Cue"),
+        led_language::DIM,
+        "deck C loaded"
+    );
 }
 
 #[test]
@@ -704,31 +730,20 @@ fn shift_and_sync_light_the_same_with_or_without_a_track() {
     }
     assert_eq!(
         single(&st, &set, &empty, "Left.Sync"),
-        0x09,
+        led_language::DIM,
         "dim, as before"
     );
 }
 
 #[test]
-fn the_pads_are_dark_in_beat_jump_and_loops_only_on_an_empty_deck() {
-    for mode in [PadMode::BeatJump, PadMode::Loops] {
-        assert!(pads_dark_without_track(mode, false, false), "{mode:?}");
-        assert!(
-            !pads_dark_without_track(mode, false, true),
-            "{mode:?} loaded"
-        );
-        assert!(
-            !pads_dark_without_track(mode, true, false),
-            "{mode:?} picking"
-        );
-    }
-    for mode in [PadMode::HotcuesStems, PadMode::Hotcues] {
-        assert!(!pads_dark_without_track(mode, false, false), "{mode:?}");
-    }
+fn the_pads_are_dark_on_an_empty_deck_in_every_mode() {
+    assert!(pads_dark_without_track(false, false));
+    assert!(!pads_dark_without_track(false, true), "loaded");
+    assert!(!pads_dark_without_track(true, false), "picking");
     let (mut st, set) = stock(S4Options::default());
     let mut f = st.shown;
     let t = Instant::now();
-    for mode in [PadMode::BeatJump, PadMode::Loops] {
+    for mode in PadMode::ALL {
         st.pad_mode[0] = pads_of(mode, false);
         f.decks[0].loaded = false;
         for n in 1..=4 {
@@ -745,24 +760,336 @@ fn the_pads_are_dark_in_beat_jump_and_loops_only_on_an_empty_deck() {
 }
 
 #[test]
-fn a_channel_cue_is_dark_while_its_deck_is_empty_but_still_picks_fx() {
-    assert!(channel_cue_dark(false, false));
-    assert!(!channel_cue_dark(true, false));
-    assert!(!channel_cue_dark(false, true));
+fn empty_hot_cue_pads_are_dim_white_and_set_ones_bright_in_their_colour() {
+    let (mut st, set) = stock(S4Options::default());
+    let f = with_cues(&mut st, 0, &[0]);
+    let t = Instant::now();
+    let cue = colour::pad([0xAA, 0x49, 0x46]);
+    assert_eq!(
+        pad(&st, &set, &f, "Left.Pads.1", t),
+        plain("Left.Pads.1", cue, true)
+    );
+    assert_eq!(
+        pad(&st, &set, &f, "Left.Pads.2", t),
+        plain("Left.Pads.2", colour::WHITE, false),
+        "empty: pressing sets a cue"
+    );
+    st.shift[0] = true;
+    assert_eq!(
+        pad(&st, &set, &f, "Left.Pads.1", t),
+        plain("Left.Pads.1", cue, false),
+        "SHIFT: a cue to delete"
+    );
+    assert_eq!(
+        pad(&st, &set, &f, "Left.Pads.2", t),
+        [0, 0, 0],
+        "SHIFT: nothing to delete"
+    );
+}
+
+#[test]
+fn with_shift_a_remix_button_is_dim_on_a_cue_to_delete_and_dark_on_an_empty_one() {
+    let (mut st, set) = stock(S4Options::default());
+    let f = with_cues(&mut st, 0, &[4]);
+    st.shift[0] = true;
+    assert_eq!(single(&st, &set, &f, "Left.Remix.1"), led_language::DIM);
+    assert_eq!(single(&st, &set, &f, "Left.Remix.2"), 0);
+}
+
+#[test]
+fn the_selector_pads_are_dim_and_the_current_mode_bright() {
+    let (mut st, set) = stock(S4Options::default());
+    let t = Instant::now();
+    st.pad_mode[0] = pads_of(PadMode::Loops, false);
+    open_selector(&mut st, 0, t);
+    let f = st.shown;
+    for (n, mode) in PadMode::ALL.into_iter().take(4).enumerate() {
+        let name = format!("Left.Pads.{}", n + 1);
+        let current = mode == PadMode::Loops;
+        assert_eq!(
+            pad(&st, &set, &f, &name, t),
+            plain(&name, mode.colour(), current),
+            "{name}"
+        );
+        assert_ne!(pad(&st, &set, &f, &name, t), [0, 0, 0], "{name} visible");
+    }
+    for n in 1..=2 {
+        let name = format!("Left.Remix.{n}");
+        assert_eq!(single(&st, &set, &f, &name), led_language::DIM, "{name}");
+    }
+    for n in 3..=4 {
+        let name = format!("Left.Remix.{n}");
+        assert_eq!(single(&st, &set, &f, &name), 0, "{name}: nothing to pick");
+    }
+}
+
+#[test]
+fn pad_five_of_the_selector_picks_freeze_and_the_pads_play_the_slices_while_held() {
+    let (mut st, set) = stock(S4Options::default());
+    let t = Instant::now();
+    open_selector(&mut st, 0, t);
+    assert_eq!(
+        hit(&mut st, &set, "Left.Remix.1"),
+        [],
+        "a pick, nothing more"
+    );
+    assert_eq!(st.mk2_mode(0), pads_of(PadMode::Freeze, false));
+    assert_eq!(mode_of(&st, 0), Some(PadMode::Freeze));
+    let mut f = st.shown;
+    f.decks[0].loaded = true;
+    assert_eq!(
+        single(&st, &set, &f, "Left.Remix.1"),
+        led_language::BRIGHT,
+        "the current mode bright"
+    );
+    shift_at(&mut st, 0, false, t + Duration::from_secs(2));
+    assert_eq!(shown(&st, 0), Some(ControllerPads::Freeze));
+    assert_eq!(
+        tap(&mut st, &set, "Left.Pads.3"),
+        [
+            (Action::Slice { deck: 0, slot: 2 }, Trigger::Press),
+            (Action::Slice { deck: 0, slot: 2 }, Trigger::Release)
+        ]
+    );
+    assert_eq!(
+        tap(&mut st, &set, "Left.Remix.4"),
+        [
+            (Action::Slice { deck: 0, slot: 7 }, Trigger::Press),
+            (Action::Slice { deck: 0, slot: 7 }, Trigger::Release)
+        ],
+        "the remix buttons play slices 5–8, not the stems"
+    );
+    assert_eq!(
+        pad(&st, &set, &f, "Left.Pads.1", t),
+        plain("Left.Pads.1", colour::CYAN, false),
+        "dim: a slice to play"
+    );
+    f.decks[0].freeze_held = 0b1001_0000;
+    assert_eq!(
+        single(&st, &set, &f, "Left.Remix.1"),
+        led_language::BRIGHT,
+        "held"
+    );
+    assert_eq!(single(&st, &set, &f, "Left.Remix.2"), led_language::DIM);
+    f.decks[0].loaded = false;
+    assert_eq!(single(&st, &set, &f, "Left.Remix.2"), 0, "no track: dark");
+}
+
+#[test]
+fn pad_six_of_the_selector_picks_move_and_the_pads_move_by_the_fine_steps() {
+    let (mut st, set) = stock(S4Options::default());
+    let t = Instant::now();
+    open_selector(&mut st, 0, t);
+    hit(&mut st, &set, "Left.Remix.2");
+    assert_eq!(st.mk2_mode(0), pads_of(PadMode::Move, false));
+    shift_at(&mut st, 0, false, t + Duration::from_secs(2));
+    assert_eq!(shown(&st, 0), Some(ControllerPads::Move));
+    let moves: Vec<_> = ["Left.Pads.1", "Left.Pads.4", "Left.Remix.1", "Left.Remix.4"]
+        .into_iter()
+        .flat_map(|name| tap(&mut st, &set, name))
+        .collect();
+    let by = |beats| (Action::PadMove { deck: 0, beats }, Trigger::Press);
+    assert_eq!(
+        moves,
+        [by(-0.25), by(-0.03125), by(0.03125), by(0.25)],
+        "one step a press, nothing on release"
+    );
+    let mut f = st.shown;
+    f.decks[0].loaded = true;
+    assert_eq!(single(&st, &set, &f, "Left.Remix.3"), led_language::DIM);
+}
+
+#[test]
+fn the_app_sets_the_mode_and_reads_it_back() {
+    let (mut st, _) = stock(S4Options::default());
+    assert_eq!(mode_of(&st, 2), Some(PadMode::HotcuesStems));
+    st.pad_mode[2] = pads_of(PadMode::Hotcues, true);
+    set_mode(&mut st, 2, PadMode::Hotcues);
+    assert_eq!(st.pad_mode[2], pads_of(PadMode::Hotcues, true), "no change");
+    set_mode(&mut st, 2, PadMode::Freeze);
+    assert_eq!(st.pad_mode[2], pads_of(PadMode::Freeze, false));
+    assert_eq!(mode_of(&st, 2), Some(PadMode::Freeze));
+    let (mut other, _) = stock(S4Options::default());
+    other.mk2_pads = false;
+    set_mode(&mut other, 0, PadMode::Loops);
+    assert_eq!(mode_of(&other, 0), None, "no pad modes on other models");
+}
+
+#[test]
+fn a_channel_s_loaded_light_is_dark_without_a_track() {
+    let (st, set) = stock(S4Options::default());
+    let mut f = st.shown;
+    assert_eq!(single(&st, &set, &f, "Mixer.A.Loaded"), 0);
+    f.decks[0].loaded = true;
+    assert_eq!(single(&st, &set, &f, "Mixer.A.Loaded"), 0x7F);
+}
+
+#[test]
+fn a_channel_cue_is_dark_while_its_deck_is_empty_and_off_but_still_picks_fx() {
     let (mut st, set) = stock(S4Options::default());
     let mut f = st.shown;
     for name in ["Mixer.A.Cue", "Mixer.B.Cue", "Mixer.C.Cue", "Mixer.D.Cue"] {
         assert_eq!(single(&st, &set, &f, name), 0x00, "{name}, empty");
     }
     f.decks[0].loaded = true;
-    assert_eq!(single(&st, &set, &f, "Mixer.A.Cue"), 0x09, "loaded");
+    assert_eq!(
+        single(&st, &set, &f, "Mixer.A.Cue"),
+        led_language::DIM,
+        "loaded"
+    );
     f.channels[0].cue = true;
     assert_eq!(single(&st, &set, &f, "Mixer.A.Cue"), 0x7F, "loaded, on");
     f.channels[2].cue = true;
-    assert_eq!(single(&st, &set, &f, "Mixer.C.Cue"), 0x00, "on, empty");
+    assert_eq!(
+        single(&st, &set, &f, "Mixer.C.Cue"),
+        0x7F,
+        "on, empty: bright, it can go off"
+    );
     translate(&mut st, &set, &press("Mixer.LoopRec.Delete", true));
     f.channels[2].mixer_fx = 1;
     st.shown = f;
     assert_eq!(single(&st, &set, &f, "Mixer.C.Cue"), 0x7F, "FX picker");
-    assert_eq!(single(&st, &set, &f, "Mixer.D.Cue"), 0x09, "FX picker");
+    assert_eq!(
+        single(&st, &set, &f, "Mixer.D.Cue"),
+        led_language::DIM,
+        "FX picker"
+    );
+}
+
+/// Channel B's CUE byte `t` into the pulse.
+fn cue_b(st: &S4State, set: &MappingSet, f: &Feedback, t: Duration) -> u8 {
+    let (d, out) = all_leds(st, set, f, st.pulse_from + t);
+    out.0[d.led("Mixer.B.Cue").expect("led")]
+}
+
+fn shift_cue_b(st: &mut S4State, set: &MappingSet) {
+    translate(st, set, &press("Left.Shift", true));
+    translate(st, set, &press("Mixer.B.Cue", true));
+    translate(st, set, &press("Mixer.B.Cue", false));
+    translate(st, set, &press("Left.Shift", false));
+}
+
+#[test]
+fn a_channel_cue_pulses_while_shift_and_cue_latch_its_stem_knobs_and_steadies_when_cleared() {
+    let (mut st, set) = stock(S4Options::default());
+    with_stems(&mut st, 1);
+    let mut f = st.shown;
+    f.decks[1].loaded = true;
+    st.shown = f;
+    let half = PULSE_PERIOD / 2;
+    assert!(!animating(&st));
+    assert_eq!(cue_b(&st, &set, &f, half), led_language::DIM, "plain");
+    shift_cue_b(&mut st, &set);
+    assert!(animating(&st), "stem mode: the light pulses");
+    assert_eq!(cue_b(&st, &set, &f, Duration::ZERO), 0x7F, "bright half");
+    assert_eq!(cue_b(&st, &set, &f, half), led_language::DIM, "dim half");
+    let mut on = f;
+    on.channels[1].cue = true;
+    assert_eq!(cue_b(&st, &set, &on, half), led_language::DIM, "cue on too");
+    let (d, out) = all_leds(&st, &set, &f, st.pulse_from + half);
+    assert_eq!(
+        out.0[d.led("Mixer.A.Cue").expect("led")],
+        0,
+        "others as was"
+    );
+    shift_cue_b(&mut st, &set);
+    assert!(!animating(&st));
+    assert_eq!(cue_b(&st, &set, &f, Duration::ZERO), led_language::DIM);
+    assert_eq!(cue_b(&st, &set, &on, half), 0x7F, "cleared: steady bright");
+}
+
+#[test]
+fn with_the_library_up_a_channel_s_cue_shows_where_a_load_goes_like_the_load_button() {
+    let (st, set) = stock(S4Options::default());
+    let mut f = st.shown;
+    let dim = led_language::DIM;
+    f.decks[1].loaded = true;
+    f.channels[1].cue = true;
+    assert_eq!(
+        single(&st, &set, &f, "Mixer.B.Cue"),
+        0x7F,
+        "headphone cue on"
+    );
+    f.browser.maximized = true;
+    assert_eq!(single(&st, &set, &f, "Mixer.B.Cue"), dim, "load allowed");
+    f.decks[1].load_refused = true;
+    assert_eq!(
+        single(&st, &set, &f, "Mixer.B.Cue"),
+        0,
+        "the app refuses it"
+    );
+    f.decks[1].load_refused = false;
+    f.decks[1].playing = true;
+    assert_ne!(
+        single(&st, &set, &f, "Mixer.B.Cue"),
+        0,
+        "the playing deck glows"
+    );
+}
+
+/// The byte of a mixer channel's CUE light.
+fn cue_byte(st: &S4State, set: &MappingSet, f: &Feedback, channel: &str, at: Instant) -> u8 {
+    let (d, out) = all_leds(st, set, f, at);
+    out.0[d.led(&format!("Mixer.{channel}.Cue")).expect("a CUE light")]
+}
+
+/// Four loaded decks with stems, channel B latched to stem knobs.
+fn latched_b() -> (S4State, MappingSet, Feedback) {
+    let (mut st, set) = stock(S4Options::default());
+    let mut f = Feedback {
+        deck_count: 4,
+        ..Feedback::default()
+    };
+    for deck in &mut f.decks {
+        deck.loaded = true;
+        deck.stems = Some([crate::feedback::StemFeedback::default(); 4]);
+    }
+    st.stems = f.decks.map(|d| d.stems);
+    st.shown = f;
+    st.stem_latch[1] = true;
+    (st, set, f)
+}
+
+#[test]
+fn with_shift_held_the_channel_cues_tell_stem_knobs_from_mixer_knobs() {
+    let (mut st, set, f) = latched_b();
+    let at = Instant::now();
+    st.shift = [true, false];
+    let stem = cue_byte(&st, &set, &f, "B", at);
+    let mixer = cue_byte(&st, &set, &f, "A", at);
+    assert_ne!(stem, mixer, "stem channel and mixer channel differ");
+    assert_eq!(stem, Level::Bright.byte());
+    assert_eq!(mixer, Level::Dim.byte());
+    // No pulse: the same a moment later.
+    let later = at + Duration::from_millis(700);
+    assert_eq!(cue_byte(&st, &set, &f, "B", later), stem);
+    // The headphone cue on a mixer channel does not light like stem mode.
+    let mut on = f;
+    on.channels[0].cue = true;
+    assert_eq!(cue_byte(&st, &set, &on, "A", at), mixer);
+}
+
+#[test]
+fn without_shift_the_channel_cues_keep_their_pulse_and_cue_lights() {
+    let (mut st, set, mut f) = latched_b();
+    let at = Instant::now();
+    st.shift = [false; 2];
+    let b: Vec<u8> = (0..14)
+        .map(|n| cue_byte(&st, &set, &f, "B", at + Duration::from_millis(100 * n)))
+        .collect();
+    assert!(b.iter().any(|&v| v != b[0]), "the stem pulse stays: {b:?}");
+    assert_eq!(cue_byte(&st, &set, &f, "A", at), Level::Dim.byte());
+    f.channels[0].cue = true;
+    assert_eq!(cue_byte(&st, &set, &f, "A", at), Level::Bright.byte());
+}
+
+#[test]
+fn a_latched_channel_reports_stem_knobs_to_the_app_without_stems_too() {
+    let (mut st, _, _) = latched_b();
+    assert!(st.stem_mode_set(1) && !st.stem_mode_set(0));
+    st.stems[1] = None;
+    assert!(!st.stem_on(1), "the knobs stay the mixer's without stems");
+    assert!(st.stem_mode_set(1), "the mode is still set: a load resets");
+    st.stem_latch[1] = false;
+    assert!(!st.stem_mode_set(1));
 }

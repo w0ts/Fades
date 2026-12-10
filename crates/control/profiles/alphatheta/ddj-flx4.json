@@ -57,6 +57,7 @@
   },
   "mappings": [
     {"input": {"Midi": {"channel": 6, "kind": "Cc", "number": 64}}, "action": {"action": "BrowserUpDown"}, "interaction": "Relative", "encoder": "Rotary"},
+    {"input": {"Midi": {"channel": 6, "kind": "Cc", "number": 100}}, "action": {"action": "BrowserTree"}, "interaction": "Relative", "encoder": "Rotary"},
     {"input": {"Midi": {"channel": 6, "kind": "Note", "number": 0}}, "action": {"action": "MixerFxNext"}, "interaction": "Trigger"},
     {"input": {"Midi": {"channel": 6, "kind": "Note", "number": 70}}, "action": {"action": "LoadSelected", "deck": 0}, "interaction": "Trigger"},
     {"input": {"Midi": {"channel": 6, "kind": "Note", "number": 71}}, "action": {"action": "LoadSelected", "deck": 1}, "interaction": "Trigger"},

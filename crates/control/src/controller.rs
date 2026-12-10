@@ -34,11 +34,22 @@ pub trait Controller {
     fn translate(&mut self, set: &MappingSet, event: &InputEvent) -> Vec<(Action, Trigger)> {
         set.map(event)
     }
+    /// What `translate` would give for `event` now, without changing the
+    /// driver's state (the direct path checks its routes with it).
+    fn peek(&self, set: &MappingSet, event: &InputEvent) -> Vec<(Action, Trigger)> {
+        set.map(event)
+    }
     /// Shows the app's state on the device; `set` tells what each control
     /// does now, for lights that follow it.
     fn show(&mut self, _feedback: &Feedback, _set: &MappingSet) {}
     fn tick(&mut self) -> Vec<(Action, Trigger)> {
         Vec::new()
+    }
+    /// Whether the knobs of `deck`'s mixer channel are set to the deck's
+    /// stems now (the app resets the channel's EQ and filter on a load
+    /// then); `false` for a controller without that mode.
+    fn stem_knobs(&self, _deck: usize) -> bool {
+        false
     }
     fn held_stem(&self, _deck: usize) -> Option<usize> {
         None
@@ -51,6 +62,14 @@ pub trait Controller {
     fn controller_pads(&self, _deck: usize) -> Option<crate::pad_modes::ControllerPads> {
         None
     }
+    /// The pad mode the controller's own pad modes are in on `deck`;
+    /// `None` without them. The app holds the deck's pad mode: it follows
+    /// a change seen here and sends its own with [`Self::set_pad_mode`].
+    fn pad_mode(&self, _deck: usize) -> Option<crate::pad_modes::PadMode> {
+        None
+    }
+    /// Puts the controller's pads of `deck` in `mode` (picked in the app).
+    fn set_pad_mode(&mut self, _deck: usize, _mode: crate::pad_modes::PadMode) {}
     /// How often the lights change on their own (a pulse), when they do:
     /// the app shows the state again that often.
     fn animation(&self) -> Option<std::time::Duration> {
