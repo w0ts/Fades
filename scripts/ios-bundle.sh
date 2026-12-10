@@ -54,11 +54,19 @@ cat > "$app/Info.plist" <<PLIST
   <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
   <key>UILaunchScreen</key><dict/>
   <key>UIRequiresFullScreen</key><true/>
+  <!-- iPhone: locked to landscape with the Dynamic Island on the left (the
+       home indicator on the right = UIInterfaceOrientationLandscapeRight; the
+       right inset is the meter strip, see phone::island_side). iPad: all. -->
   <key>UISupportedInterfaceOrientations</key>
+  <array>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>UISupportedInterfaceOrientations~ipad</key>
   <array>
     <string>UIInterfaceOrientationLandscapeLeft</string>
     <string>UIInterfaceOrientationLandscapeRight</string>
     <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationPortraitUpsideDown</string>
   </array>
   <key>CFBundleIcons</key>
   <dict><key>CFBundlePrimaryIcon</key>
@@ -68,7 +76,15 @@ cat > "$app/Info.plist" <<PLIST
     <dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string><string>AppIcon83.5x83.5</string></array></dict></dict>
   <key>UISupportedExternalAccessoryProtocols</key>
   <array><string>com.native-instruments.traktordj.kontrols4mk2</string></array>
+  <!-- The music and the controller keep going with the screen off or another
+       app in front: audio, and the controller's accessory link. -->
+  <key>UIBackgroundModes</key>
+  <array><string>audio</string><string>external-accessory</string></array>
   <key>NSMicrophoneUsageDescription</key><string>Fades plays the audio inputs of a connected interface, such as a controller's line inputs, through its mixer.</string>
+  <key>NSCameraUsageDescription</key><string>Fades uses the camera only to read the QR code of your other device's ID when you add it to Fades Sync.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Fades finds your other devices on the local network to sync your library with them, and the people nearby you share with.</string>
+  <key>NSBonjourServices</key>
+  <array><string>_fades-share._tcp</string><string>_fades-bep._tcp</string></array>
   <key>UIFileSharingEnabled</key><true/>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
 </dict>

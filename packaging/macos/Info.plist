@@ -4,6 +4,13 @@
 <dict>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Fades shows your music library in its browser so you can load and import its tracks and playlists.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_fades-bep._tcp</string>
+		<string>_fades-share._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Fades finds your other devices on the local network to sync your library with them, and the people nearby you share with.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Fades plays and records the audio inputs you route to a Live Input deck, the microphone or the recorders.</string>
 </dict>
