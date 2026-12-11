@@ -23,7 +23,7 @@ fn upload(
     image: egui::ColorImage,
 ) -> egui::TextureHandle {
     match slot {
-        Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+        Some(texture) => waveform::refill(texture, image),
         None => {
             *slot = Some(
                 ui.ctx()

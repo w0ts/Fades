@@ -169,9 +169,11 @@ impl WaveLook {
 
 mod fine;
 mod palette;
+mod spans;
 pub mod spectro;
 pub use fine::{Fine, FineOutline};
 pub use palette::{PaletteChoice, WavePalette, paint_swatch};
+use spans::Spans;
 
 const LOW_HZ: f32 = 200.0;
 const HIGH_HZ: f32 = 2_500.0;
@@ -533,6 +535,7 @@ fn paint_columns(
     let mid = rect.center().y;
     let half = rect.height() * 0.48;
     let ppp = painter.ctx().pixels_per_point();
+    let mut spans = Spans::new(ppp);
     for (x, t0, t1) in columns(rect, (from_s, to_s), ppp) {
         for (top, bottom, c) in layers(t0, t1) {
             let c = if t0 < position_s {
@@ -540,12 +543,10 @@ fn paint_columns(
             } else {
                 c
             };
-            painter.line_segment(
-                [pos2(x, mid - top * half), pos2(x, mid - bottom * half)],
-                Stroke::new(1.0, c),
-            );
+            spans.line(x, (mid - top * half, mid - bottom * half), c);
         }
     }
+    spans.paint(painter);
 }
 
 /// The columns, one a point wide, that draw the seconds `window` in
@@ -629,6 +630,7 @@ pub fn paint_stems(
     let mid = rect.center().y;
     let half = rect.height() * 0.48;
     let ppp = painter.ctx().pixels_per_point();
+    let mut spans = Spans::new(ppp);
     for (x, t0, t1) in columns(rect, (from_s, to_s), ppp) {
         let played = |c: Color32| {
             if t0 < position_s {
@@ -643,25 +645,17 @@ pub fn paint_stems(
                 if to - from < 0.002 {
                     continue;
                 }
-                let stroke = Stroke::new(1.0, played(stems.colours[stem]));
-                painter.line_segment(
-                    [pos2(x, mid - to * half), pos2(x, mid - from * half)],
-                    stroke,
-                );
-                painter.line_segment(
-                    [pos2(x, mid + from * half), pos2(x, mid + to * half)],
-                    stroke,
-                );
+                let colour = played(stems.colours[stem]);
+                spans.line(x, (mid - to * half, mid - from * half), colour);
+                spans.line(x, (mid + from * half, mid + to * half), colour);
             }
         } else {
             for (top, bottom, c) in column(mix, fallback, t0, t1) {
-                painter.line_segment(
-                    [pos2(x, mid - top * half), pos2(x, mid - bottom * half)],
-                    Stroke::new(1.0, played(c)),
-                );
+                spans.line(x, (mid - top * half, mid - bottom * half), played(c));
             }
         }
     }
+    spans.paint(painter);
 }
 
 pub fn paint_overview(
@@ -678,6 +672,7 @@ pub fn paint_overview(
     let mid = rect.center().y;
     let half = rect.height() * 0.48;
     let width = rect.width().max(1.0);
+    let mut spans = Spans::new(painter.ctx().pixels_per_point());
     let mut x = rect.left();
     while x < rect.right() {
         let f = (x - rect.left()) / width;
@@ -688,13 +683,11 @@ pub fn paint_overview(
             } else {
                 colour
             };
-            painter.line_segment(
-                [pos2(x, mid - top * half), pos2(x, mid - bottom * half)],
-                Stroke::new(1.0, colour),
-            );
+            spans.line(x, (mid - top * half, mid - bottom * half), colour);
         }
         x += 1.0;
     }
+    spans.paint(painter);
 }
 
 fn overview_column(overview: &[u8], c: usize, style: &WaveStyle) -> Vec<(f32, f32, Color32)> {
@@ -740,6 +733,17 @@ pub fn density_image(
         style.colors,
         style.direct,
     )
+}
+
+/// Puts `image` into `texture`: into the same texture when it is the same
+/// size, so the graphics processor makes no new one (a view that scrolls
+/// gives a new picture every frame), else as a new texture.
+pub fn refill(texture: &mut egui::TextureHandle, image: egui::ColorImage) {
+    if texture.size() == image.size {
+        texture.set_partial([0, 0], image, egui::TextureOptions::LINEAR);
+    } else {
+        texture.set(image, egui::TextureOptions::LINEAR);
+    }
 }
 
 pub fn paint_texture(painter: &egui::Painter, rect: Rect, texture: &egui::TextureHandle) {

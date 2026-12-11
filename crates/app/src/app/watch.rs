@@ -33,11 +33,11 @@ impl App {
         let Ok(engine) = &mut self.engine else {
             return;
         };
-        let ring = self
-            .settings
-            .diagnose
-            .then(|| engine.controller().callback_ring());
-        self.spikes.follow(self.settings.diagnose, ring);
+        // The automatic Performance test records too, the saved switch
+        // left as it is.
+        let diagnose = self.settings.diagnose || self.device_test.auto.diagnose();
+        let ring = diagnose.then(|| engine.controller().callback_ring());
+        self.spikes.follow(diagnose, ring);
         let stats = engine.controller().stats();
         if let Some(line) =
             self.watchdog
@@ -68,8 +68,9 @@ impl App {
     }
 
     /// Ends the frame's watch; a slow frame is logged with the page shown.
-    /// `wants_next`: the frame asked for the next at once (decks playing),
-    /// so a long wait for it is a hitch, unless the window is hidden.
+    /// `wants_next`: the frame asked for the next soon (decks playing, at
+    /// the pace `repaint::planned` says), so a wait past it is a hitch,
+    /// unless the window is hidden.
     pub(crate) fn watchdog_end(&mut self, ctx: &egui::Context, wants_next: bool) {
         crate::spikes::events::end(UI_FRAME);
         let now = Instant::now();
@@ -77,7 +78,10 @@ impl App {
             let viewport = i.viewport();
             viewport.minimized != Some(true) && viewport.occluded != Some(true)
         });
-        self.watchdog.gap.end(now, wants_next && shown);
+        let planned = crate::repaint::planned(ctx);
+        self.watchdog
+            .gap
+            .end(now, (wants_next && shown).then_some(planned));
         let Some(slow) = self.watchdog.frame.end(now) else {
             return;
         };

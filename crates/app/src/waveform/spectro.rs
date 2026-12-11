@@ -233,7 +233,7 @@ fn texture(
     let image = image();
     let texture = match kept {
         Some(mut kept) => {
-            kept.texture.set(image, TextureOptions::LINEAR);
+            super::refill(&mut kept.texture, image);
             kept.texture
         }
         None => ctx.load_texture("spectrogram", image, TextureOptions::LINEAR),
