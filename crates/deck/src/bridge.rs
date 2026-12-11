@@ -4,9 +4,8 @@
 //! place at the same time), then cross-fades into the stretched sound: no
 //! drop-out, and no hard start when the stretched sound comes in.
 //!
-//! Fine let go of after a scratch starts its layers a few steps per call
-//! (`start_waiting`) rather than the first at once: the bridge is held
-//! until the last has started, then cross-fades the same way.
+//! Fine let go of after a scratch, started in place, plays at once: the
+//! bridge only cross-fades from the straight playhead into it.
 
 use crate::seam::blend;
 use crate::{Deck, Layers};
@@ -19,8 +18,6 @@ pub(crate) struct Bridge {
     /// Frames before the stretched sound comes (its output latency).
     latency: usize,
     active: bool,
-    /// Held: the stretched sound waits until `release`.
-    held: bool,
 }
 
 impl Bridge {
@@ -29,35 +26,11 @@ impl Bridge {
             done: 0,
             latency,
             active: true,
-            held: false,
         };
-    }
-
-    /// Plays straight until `release`.
-    pub(crate) fn hold(&mut self) {
-        *self = Self {
-            done: 0,
-            latency: usize::MAX,
-            active: true,
-            held: true,
-        };
-    }
-
-    pub(crate) fn held(&self) -> bool {
-        self.active && self.held
-    }
-
-    /// The stretched sound comes in from the next frame.
-    pub(crate) fn release(&mut self) {
-        if self.held {
-            self.held = false;
-            self.latency = self.done;
-        }
     }
 
     pub(crate) fn stop(&mut self) {
         self.active = false;
-        self.held = false;
     }
 
     pub(crate) fn active(&self) -> bool {

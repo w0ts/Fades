@@ -12,6 +12,7 @@ pub use fades_deck::{
     Track, activity,
     freeze::{SLICE_SIZES, SLICES},
     growing::BLOCK as STEM_BLOCK,
+    handover, prepare,
     streamed::{self, Counters as StreamCounters, Streamed},
     wrap_phase,
 };
@@ -54,12 +55,20 @@ pub mod load_hist;
 pub mod loop_recorder;
 mod metronome;
 mod midi_clock;
+mod prepare_link;
+pub use prepare_link::PrepareTimes;
 mod record;
 mod sched_ffi;
+mod shadow_return;
+pub use shadow_return::ShadowReturn;
 mod silent_start;
 mod stream_guard;
 pub mod timecode;
+mod warm_up;
 mod worker_times;
+mod workgroup;
+pub use workgroup::{ENV as AUDIO_WORKGROUP_ENV, set_audio_workgroup};
+mod workgroup_ffi;
 use beat_clicks::BeatClicks;
 pub use beat_clicks::ClickSound;
 pub use channel_workers::{ChannelThreads, OneThread};
@@ -241,6 +250,9 @@ pub enum Garbage {
     /// The shadow engine taken off (`Command::Shadow`): its worker threads
     /// stop when it is dropped.
     Shadow(Box<Renderer>),
+    /// The way back of a shadow engine that went back to whoever handed it
+    /// over (`Renderer::shadow_return`), now empty.
+    ShadowWay(rtrb::Producer<Box<Renderer>>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -332,6 +344,12 @@ impl StatsReader {
     /// two and look at the difference (`LoadHistogram::since`).
     pub fn histogram(&self) -> load_hist::LoadHistogram {
         self.0.hist.snapshot()
+    }
+
+    /// The slowest callback since [`StatsReader::take_worst`] was last
+    /// called, which it leaves as it is.
+    pub fn peek_worst(&self) -> Duration {
+        Duration::from_nanos(self.0.window_max_ns.load(Ordering::Relaxed))
     }
 
     /// The slowest callback since this was last called.
@@ -426,6 +444,9 @@ pub struct Renderer {
     shadow: Option<Box<Renderer>>,
     /// This engine is a shadow in another's callback (`Command::Shadow`).
     is_shadow: bool,
+    /// Where this engine goes once taken off as a shadow
+    /// (`Renderer::shadow_return`); none: the garbage queue.
+    shadow_home: Option<rtrb::Producer<Box<Renderer>>>,
     shadow_out: Box<[f32]>,
     /// The output channels of the main mix (`set_main_channels`).
     main_pair: (usize, usize),
@@ -438,6 +459,9 @@ pub struct Renderer {
     diagnosing: bool,
     channels_ns: u32,
     nested_ns: u32,
+    /// Prepares the player decks' keylock starts off the audio thread
+    /// (`prepare_link`); without it they start in place.
+    prepare: Option<prepare_link::PrepareLink>,
 }
 
 /// The writing end of the engine's one command queue, shared: the
@@ -609,12 +633,14 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
         timecode: std::array::from_fn(|_| None),
         shadow: None,
         is_shadow: false,
+        shadow_home: None,
         shadow_out: buffer(),
         main_pair: (0, 1),
         ring: Arc::clone(&ring),
         diagnosing: false,
         channels_ns: 0,
         nested_ns: 0,
+        prepare: None,
     };
     let controller = Controller {
         commands: CommandSender(Arc::new(Mutex::new(cmd_tx))),
@@ -636,6 +662,61 @@ impl Renderer {
     /// first.
     pub fn set_main_channels(&mut self, (l, r): (usize, usize)) {
         self.main_pair = (l, r);
+    }
+
+    /// The player decks' keylock starts are prepared between blocks, on
+    /// the thread that renders (offline renders, tests: deterministic).
+    /// Allocates: not on the audio thread.
+    pub fn prepare_inline(&mut self) {
+        self.attach_preparer(prepare_link::PrepareLink::inline(self.sample_rate));
+    }
+
+    /// The player decks' keylock starts are prepared on a thread of the
+    /// engine's own. Allocates and spawns: not on the audio thread.
+    pub fn prepare_off_thread(&mut self) -> std::io::Result<()> {
+        let link = prepare_link::PrepareLink::off_thread(self.sample_rate)?;
+        self.attach_preparer(link);
+        Ok(())
+    }
+
+    fn attach_preparer(&mut self, link: prepare_link::PrepareLink) {
+        for deck in &mut self.decks {
+            deck.prepare_starts(true);
+        }
+        for deck in self.sample_deck.iter_mut().flatten() {
+            deck.prepare_starts(true);
+        }
+        self.prepare = Some(link);
+    }
+
+    /// The preparer's slowest recent start, in ns (0: none, or no
+    /// preparer), for `engine` on a track or on stems.
+    pub fn prepare_worst_ns(&self, engine: KeylockEngine, stems: bool) -> u64 {
+        self.prepare_times()
+            .map_or(0, |t| t.worst_ns(engine, stems))
+    }
+
+    /// Prepared keylock starts this engine's decks and sample players took,
+    /// and starts they made in place while the preparer served them (a set
+    /// late or stale). A sample deck takes its counts away with it.
+    pub fn prepare_counts(&self) -> (u64, u64) {
+        let players = self
+            .sample_deck
+            .iter()
+            .flatten()
+            .flat_map(|d| (0..SAMPLE_SLOTS).filter_map(|s| d.player(s)));
+        self.decks
+            .iter()
+            .chain(players)
+            .map(Deck::prepare_counts)
+            .fold((0, 0), |(t, f), (dt, df)| (t + dt, f + df))
+    }
+
+    /// The preparer's measured times (and the blocks a start lands after),
+    /// to read from another thread once the renderer is in the stream;
+    /// none without a preparer.
+    pub fn prepare_times(&self) -> Option<PrepareTimes> {
+        self.prepare.as_ref().map(prepare_link::PrepareLink::times)
     }
 
     pub fn render(&mut self, out: &mut [f32], channels: usize, monitor: Option<(usize, usize)>) {
@@ -810,7 +891,7 @@ impl Renderer {
                 Command::LinkTimeline(tl) => self.link_timeline = tl,
                 Command::Shadow(shadow) => {
                     if let Some(old) = std::mem::replace(&mut self.shadow, shadow) {
-                        drop(self.garbage.push(Garbage::Shadow(old)));
+                        self.retire_shadow(old);
                     }
                 }
                 c @ (Command::LiveInput(..)
@@ -1027,14 +1108,15 @@ impl Renderer {
             return;
         }
         match command {
-            SampleDeckCommand::Install(deck) => {
+            SampleDeckCommand::Install(mut deck) => {
+                deck.prepare_starts(self.prepare.is_some());
                 if let Some(old) = self.sample_deck[ch].replace(deck) {
-                    drop(self.garbage.push(Garbage::SampleDeck(old)));
+                    self.drop_sample_deck(old);
                 }
             }
             SampleDeckCommand::Remove => {
                 if let Some(old) = self.sample_deck[ch].take() {
-                    drop(self.garbage.push(Garbage::SampleDeck(old)));
+                    self.drop_sample_deck(old);
                 }
             }
             SampleDeckCommand::Deck(command) => {
@@ -1045,6 +1127,15 @@ impl Renderer {
                 }
             }
         }
+    }
+
+    /// A sample deck replaced or removed: the preparer's sets its players
+    /// hold go back first, then the deck to the garbage.
+    fn drop_sample_deck(&mut self, mut old: Box<SampleDeck>) {
+        if let Some(link) = &mut self.prepare {
+            link.release(&mut old);
+        }
+        drop(self.garbage.push(Garbage::SampleDeck(old)));
     }
 
     /// Sets a sample deck's tempo from the clock before it renders; returns
@@ -1192,6 +1283,12 @@ impl Renderer {
 
     #[allow(clippy::too_many_lines)]
     fn render_block(&mut self, frames: usize) {
+        if let Some(link) = &mut self.prepare {
+            link.take_answers(&mut prepare_link::Players {
+                decks: &mut self.decks,
+                samples: &mut self.sample_deck,
+            });
+        }
         self.decks[0].advance_keylock_clock(frames);
         let clock_from = self.sync.state().clock_beat;
         let beats_from: [Option<f64>; SLOTS] =
@@ -1239,6 +1336,13 @@ impl Renderer {
         let filter = self.mixer.filter_settings();
         self.channel_workers
             .render(&mut channels, sources, filter, frames);
+        if let Some(link) = &mut self.prepare {
+            let mut players = prepare_link::Players {
+                decks: &mut self.decks,
+                samples: &mut self.sample_deck,
+            };
+            link.shuttle(&mut players, frames, self.block_start);
+        }
         if let Some(began) = channels_began {
             self.channels_ns = callback_ring::ns32(began.elapsed());
         }
@@ -1499,6 +1603,7 @@ impl Renderer {
             record.channels_ns = self.channels_ns;
             record.xruns = self.stats.xruns.load(Ordering::Relaxed) as u32;
             record.misses = fades_deck::streamed::misses() as u32;
+            record.fallbacks = fades_deck::prepare::fallbacks() as u32;
             self.channel_activity(&mut record.channels);
             if let Some(shadow) = self.shadow.as_deref()
                 && self.nested_ns > 0
@@ -1514,12 +1619,12 @@ impl Renderer {
     /// Each channel's state word, for the Diagnose recorder.
     fn channel_activity(&self, channels: &mut [callback_ring::ChannelRecord; SLOTS]) {
         for (ch, channel) in channels.iter_mut().enumerate() {
-            channel.activity = if self.live[ch].is_some() {
-                callback_ring::LIVE_INPUT
+            (channel.activity, channel.prepare) = if self.live[ch].is_some() {
+                (callback_ring::LIVE_INPUT, 0)
             } else if self.sample_deck[ch].is_some() {
-                callback_ring::SAMPLE_DECK
+                (callback_ring::SAMPLE_DECK, 0)
             } else {
-                self.decks[ch].activity()
+                (self.decks[ch].activity(), self.decks[ch].prepare_state())
             };
         }
     }
@@ -1933,10 +2038,14 @@ impl Drop for Engine {
 impl Engine {
     pub fn start(config: &Config) -> Result<Self, Error> {
         let mut opened = open_device(config, None)?;
-        let (renderer, controller) = channel_for_device(
+        let (mut renderer, controller) = channel_for_device(
             opened.info.sample_rate,
             opened.info.buffer_frames.unwrap_or(DEFAULT_BUFFER_FRAMES),
         );
+        if let Err(e) = renderer.prepare_off_thread() {
+            // The decks start their keylock in place, as they did before.
+            log::warn!("no keylock preparer thread: {e}");
+        }
         let renderer = Arc::new(Mutex::new(renderer));
         let lost = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
@@ -2057,7 +2166,8 @@ impl Engine {
     }
 
     pub fn offline(sample_rate: u32) -> (Self, Renderer) {
-        let (renderer, controller) = channel(sample_rate);
+        let (mut renderer, controller) = channel(sample_rate);
+        renderer.prepare_inline();
         let info = StreamInfo {
             device: "offline".to_owned(),
             sample_rate,

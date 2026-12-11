@@ -18,10 +18,12 @@ impl Deck {
         else {
             return false;
         };
+        // An engine switch cross-fades too when its start is prepared: the
+        // tail plays the old engine (`set_keylock_engine`).
         let moves = then == self.transport
             && self.transport != Transport::Stopped
             && self.gain > 0.0
-            && self.next_engine.is_none();
+            && (self.next_engine.is_none() || self.handover.on);
         moves
             && match &self.track {
                 Some(Material::Partial(p)) => {
@@ -37,8 +39,7 @@ impl Deck {
     fn render_tail(&mut self, layers: Layers<'_>) -> usize {
         let (position, nudge, carry) = (self.position, self.nudge, self.carry);
         let (seam, read_seams, bridge) = (self.seam, self.read_seams, self.bridge);
-        // Layers waiting to start do so at the new place, not in the tail.
-        let budget = std::mem::take(&mut self.start_budget);
+        let deferring = self.straight_tail(true);
         let mut tail = std::mem::take(&mut self.tail);
         let frames = tail.first().map_or(0, |t| t.len());
         let mut done = 0;
@@ -51,7 +52,7 @@ impl Deck {
         self.fill_parked_mix_tail(layers, position);
         (self.position, self.nudge, self.carry) = (position, nudge, carry);
         (self.seam, self.read_seams, self.bridge) = (seam, read_seams, bridge);
-        self.start_budget = budget;
+        self.straight_tail(deferring);
         frames
     }
 
@@ -76,10 +77,9 @@ impl Deck {
     /// the old direction fades out under the new one, so the turn neither
     /// clicks nor drops out. Letting go of reverse returns where the track
     /// would be (slip) under that same fade: one fade, from the backwards
-    /// sound straight to the place returned to. Keylock on stems comes back
-    /// as after a jog let-go: the playhead plays straight until every
-    /// layer's stretched sound is there (`start_bridged`), so no stem drops
-    /// out while the later ones start.
+    /// sound straight to the place returned to. Keylock starts again where
+    /// the deck plays: prepared, it plays straight until its set lands
+    /// (`restart_prepared`); in place, every layer starts at once.
     pub(crate) fn finish_reverse(&mut self) {
         if !std::mem::take(&mut self.reverse_due) {
             return;
@@ -90,16 +90,11 @@ impl Deck {
         if self.tail_left == 0 {
             return;
         }
-        let budget = self.start_budget;
         if self.crossfades() {
             self.land_under_tail();
         }
-        let layers = self.track.as_ref().map_or(0, |t| t.layers().len());
-        if self.keylock && !self.reverse && self.pending.is_none() && layers > 1 {
-            if self.primed != Some(self.prime_key()) {
-                self.prime_keylock(self.position);
-            }
-            self.start_bridged(budget);
+        if self.handover.on {
+            self.restart_prepared();
         }
     }
 

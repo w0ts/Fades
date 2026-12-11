@@ -17,4 +17,6 @@ log = "0.4.34"
 
 [dev-dependencies]
 fades-dsp = { path = "../dsp" }
+# Counts the stretchers' start work per thread (`tests/prepared.rs`).
+fades-stretch = { path = "../stretch", features = ["work-counters"] }
 fades-mixer = { path = "../mixer" }

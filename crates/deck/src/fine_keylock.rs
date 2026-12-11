@@ -7,34 +7,21 @@
 //!
 //! Priming a Fine engine costs little, but its first output after priming
 //! takes about nine steps of Rubber Band's work (about 1.6 ms, some ten
-//! blocks of playing), so starting every layer of a stem deck at once
-//! (after a jump) would take more than an audio block. The deck primes
-//! every layer at the same moment and starts the first at once, so that
-//! the jump is heard on time. The others wait, silent, and start a few
-//! steps per `process` call (`START_STEP_FRAMES`): first their first
-//! output, then the output they missed (unheard, a piece at a time), so
-//! each plays exactly what it would have played had it started with the
-//! first, and fades in. After a jog let-go the first waits too, while the
-//! playhead plays straight (`bridge`). Layers primed apart would not sound
-//! the same: a stretch keeps the input's timing, not the phase of its
-//! steady tones, so stems started at different moments would no longer add
-//! up. While the deck is stopped, waiting layers work out their first
-//! output ahead instead, so that playing starts them all together.
+//! blocks of playing). A deck a preparer serves never does that work in its
+//! render: its starts come prepared (`prepare`, `handover`). In place (no
+//! preparer, or a fallback) every layer is primed at the same moment and
+//! starts whole in its next pull, so stems stay in step: a stretch keeps the
+//! input's timing, not the phase of its steady tones, so layers started at
+//! different moments would no longer add up.
 
 use fades_stretch::Fine;
 
-use crate::{Deck, KeylockEngine, Layers, Pending};
-
-/// A `process` call of this many frames affords one more start step
-/// (besides one it always affords): about a step of Rubber Band's work.
-const START_STEP_FRAMES: usize = 128;
-/// Missed output (frames) a waiting layer works through per start step.
-const CATCH_UP_STEP: usize = 256;
+use crate::{Deck, KeylockEngine, Layers, Pending, start};
 
 /// Fine keylock engines for every layer of a deck.
 pub struct FineKeylock {
     sample_rate: u32,
-    engines: Box<[Option<Fine>]>,
+    pub(crate) engines: Box<[Option<Fine>]>,
 }
 
 impl std::fmt::Debug for FineKeylock {
@@ -53,6 +40,15 @@ impl FineKeylock {
         Self {
             sample_rate,
             engines: (0..layers).map(|_| Some(Fine::new(sample_rate))).collect(),
+        }
+    }
+
+    /// A holder with room for `layers` engines and none in it, for a deck
+    /// whose stretchers run Fine engines handed over by a preparer.
+    pub(crate) fn empty(sample_rate: u32, layers: usize) -> Self {
+        Self {
+            sample_rate,
+            engines: (0..layers).map(|_| None).collect(),
         }
     }
 
@@ -87,9 +83,12 @@ impl Deck {
     }
 
     /// Picks the keylock engine. While the stretchers are heard, the deck
-    /// fades out, switches at the silent moment and fades back in. Fine
-    /// engines the deck does not take (it has some already, or they do not
-    /// fit) and those Light replaces come back through `take_retired_keylock`.
+    /// fades out, switches at the silent moment and fades back in; with a
+    /// preparer it plays on the old engine until a set started on the new
+    /// one lands, and cross-fades (`switch_prepared`). Fine engines the deck
+    /// does not take (it has some already, or they do not fit) and those
+    /// Light replaces come back through `take_retired_keylock` (with a
+    /// preparer, those it replaces go to the preparer).
     pub fn set_keylock_engine(&mut self, keylock: Keylock) {
         let engine = keylock.engine();
         if let Keylock::Fine(fine) = keylock {
@@ -105,6 +104,7 @@ impl Deck {
         if self.next_engine.is_some() && engine == self.engine {
             // Asked back before the switch went through.
             self.next_engine = None;
+            self.cancel_restart();
             if engine == KeylockEngine::Light
                 && let Some(fine) = self.fine.take()
             {
@@ -116,7 +116,14 @@ impl Deck {
             return;
         }
         if !self.stretching || self.gain == 0.0 {
+            // Nobody hears it: the engines swap now, and its next start is
+            // prepared on the new one.
+            self.forget_plan();
             self.switch_engine(engine);
+            return;
+        }
+        if self.handover.on {
+            self.switch_prepared(engine);
             return;
         }
         self.next_engine = Some(engine);
@@ -126,6 +133,18 @@ impl Deck {
             keylock: Some(self.state().keylock),
             issued_at: self.pending.map_or(self.position, |p| p.issued_at),
         });
+    }
+
+    /// With a preparer, a deck heard while stretching: it starts again on
+    /// the new engine where it plays, on a set prepared for it (a restart,
+    /// `handover`: it plays on the old engine meanwhile, then cross-fades).
+    /// Nothing is reset or primed here.
+    fn switch_prepared(&mut self, engine: KeylockEngine) {
+        self.next_engine = Some(engine);
+        self.primed = None;
+        // A start on its way was asked on the old engine.
+        self.forget_plan();
+        self.restart_prepared();
     }
 
     /// Fine engines the deck no longer uses, to free off the audio thread.
@@ -175,26 +194,9 @@ impl Deck {
         }
     }
 
-    /// At the start of a `process` call of `frames` frames: the start
-    /// steps it affords (a whole first layer takes them all).
-    pub(crate) fn open_starts(&mut self, frames: usize) {
-        self.start_budget = 1 + frames / START_STEP_FRAMES;
-    }
-
-    /// At the end of a `process` call: starts asked for between calls wait
-    /// for the next one.
-    pub(crate) fn close_starts(&mut self) {
-        self.start_budget = 0;
-    }
-
-    /// Primes every layer so its next output frame is `target` (the
-    /// playhead). On Fine with several layers, those this call cannot start
-    /// wait (`play_layer`, `start_waiting`).
+    /// Primes every layer not parked so its next output frame is `target`
+    /// (the playhead). On Fine each starts whole in its next pull.
     pub(crate) fn prime_layers(&mut self, layers: Layers<'_>, target: f64) {
-        if self.bridge.held() {
-            self.bridge.stop();
-        }
-        let staggered = self.engine == KeylockEngine::Fine && layers.len() > 1;
         // Light primed while it runs would play on from the old place for
         // its output latency, and bring the new place in with a click: it
         // starts afresh, playing nothing for that latency, and the playhead
@@ -202,6 +204,8 @@ impl Deck {
         let light = self.engine == KeylockEngine::Light;
         if light {
             self.bridge.start(self.stretchers[0].output_latency());
+            // Every layer playing picks its stagger point afresh, together.
+            self.restagger_playing(layers.len());
         }
         for l in 0..layers.len() {
             if self.parked[l] {
@@ -211,197 +215,24 @@ impl Deck {
                 self.stretchers[l].reset();
             }
             self.prime_layer(layers, l, target);
-            let waits = staggered && self.start_budget == 0;
-            if staggered && !waits {
-                // A whole start takes the call's steps.
-                self.start_budget = 0;
-            }
-            self.waiting[l] = waits;
-            self.behind[l] = (0, 0.0);
-            self.entry_gain[l] = if waits { 0.0 } else { 1.0 };
+            self.entry_gain[l] = 1.0;
         }
     }
 
-    /// Fine, just primed after a jog let-go: every layer waits and starts a
-    /// few steps per call, the first too, while the playhead plays straight
-    /// (the bridge, held until the last layer has started). Starting the
-    /// first layer at once would take several blocks' work in one block.
-    /// `budget`: this call's start steps.
-    pub(crate) fn start_bridged(&mut self, budget: usize) {
-        let primed = self.primed == Some(self.prime_key());
-        let Some(layers) = self.track.as_ref().map(|t| t.layers().len()) else {
-            return;
-        };
-        if self.engine != KeylockEngine::Fine || !primed {
-            return;
-        }
-        for l in 0..layers {
-            if !self.waiting[l] {
-                self.waiting[l] = true;
-                self.behind[l] = (0, 0.0);
-            }
-        }
-        self.bridge.hold();
-        // Priming a layer costs about a start step: this call's steps go
-        // to the priming first.
-        self.start_budget = budget.saturating_sub(layers);
-    }
-
-    /// Releases a held bridge once no layer waits.
-    pub(crate) fn release_bridge(&mut self, layers: usize) {
-        let waits = (0..layers).any(|l| self.waiting[l] && !self.parked[l]);
-        if self.bridge.held() && !waits {
-            self.bridge.release();
-        }
-    }
-
-    /// Primes the stems that a growing material adds at the playhead; they
-    /// fade in.
-    pub(crate) fn prime_added_stems(&mut self, layers: Layers<'_>) {
-        for l in 1..layers.len() {
-            self.prime_layer(layers, l, self.position);
-            self.waiting[l] = self.engine == KeylockEngine::Fine;
-            self.behind[l] = (0, 0.0);
-            self.entry_gain[l] = 0.0;
-        }
-    }
-
-    /// Fine: plays layer `l` into `out` (a segment advancing the playhead by
-    /// `advance` input frames at `speed`). A waiting layer starts if this
-    /// call affords it, and stays silent if not.
+    /// Fine: plays layer `l` into `out` at `speed`.
     pub(crate) fn play_layer(
         &mut self,
         layers: Layers<'_>,
         l: usize,
         out: &mut [[f32; 2]],
         speed: f64,
-        advance: f64,
     ) {
         if self.parked[l] {
             out.fill([0.0; 2]);
             return;
         }
-        if self.waiting[l] && !self.start_waiting(layers, l, out) {
-            let (frames, input) = self.behind[l];
-            self.behind[l] = (frames + out.len(), input + advance);
-            out.fill([0.0; 2]);
-            return;
-        }
         self.pull_layer(layers, l, out, speed);
         self.fade_in_layer(l, out);
-    }
-
-    /// Starts a waiting layer as far as this call affords: the first of a
-    /// deck's layers at once (it works through the output it missed and
-    /// the first output ahead), the others a few steps per call
-    /// (`start_step`). `scratch` takes the unheard output. Returns whether
-    /// it plays now.
-    pub(crate) fn start_waiting(
-        &mut self,
-        layers: Layers<'_>,
-        l: usize,
-        scratch: &mut [[f32; 2]],
-    ) -> bool {
-        if !self.waiting[l] {
-            return true;
-        }
-        if self.parked[l] {
-            return false;
-        }
-        if self.start_budget == 0 || scratch.is_empty() {
-            return false;
-        }
-        // A layer brought back (`parking`) that has missed nothing starts
-        // whole, like the first of a deck's layers: the stem is heard again
-        // in the block that asks for it.
-        let alone = self.resumed[l] && self.behind[l].0 == 0;
-        let others_wait = (0..layers.len()).all(|i| self.waiting[i] || self.parked[i]);
-        let first = alone || (!self.bridge.held() && others_wait);
-        let started = if first {
-            self.start_budget = 0;
-            self.start_whole(layers, l, scratch);
-            true
-        } else {
-            let mut done = false;
-            while !done && self.start_budget > 0 {
-                self.start_budget -= 1;
-                done = self.start_step(layers, l, scratch);
-            }
-            done
-        };
-        if started {
-            self.waiting[l] = false;
-            self.resumed[l] = false;
-            if self.gain == 0.0 || self.bridge.held() {
-                // Silent anyway: the deck's own fade-in (or the bridge's
-                // cross-fade) will do.
-                self.entry_gain[l] = 1.0;
-            }
-        }
-        started
-    }
-
-    /// The speed a waiting layer would have read at, on average.
-    fn behind_speed(&self, l: usize) -> f64 {
-        let (frames, input) = self.behind[l];
-        if frames > 0 {
-            input / (frames as f64 * self.rate_ratio())
-        } else {
-            self.tempo
-        }
-    }
-
-    /// Starts layer `l` in one go: the output it missed, then the first
-    /// output ahead.
-    fn start_whole(&mut self, layers: Layers<'_>, l: usize, scratch: &mut [[f32; 2]]) {
-        let speed = self.behind_speed(l);
-        let (mut frames, _) = std::mem::take(&mut self.behind[l]);
-        while frames > 0 {
-            let n = frames.min(scratch.len());
-            self.pull_layer(layers, l, &mut scratch[..n], speed);
-            frames -= n;
-        }
-        self.warm_layer(layers, l, speed, Some(scratch.len()));
-    }
-
-    /// One step of a later layer's start: a step of its first output, or
-    /// up to `CATCH_UP_STEP` frames of the output it missed. True once it
-    /// has caught up.
-    fn start_step(&mut self, layers: Layers<'_>, l: usize, scratch: &mut [[f32; 2]]) -> bool {
-        let speed = self.behind_speed(l);
-        if self.stretchers[l].warming() {
-            self.warm_layer(layers, l, speed, None);
-            return false;
-        }
-        let (frames, input) = self.behind[l];
-        let n = frames.min(CATCH_UP_STEP);
-        let mut left = n;
-        while left > 0 {
-            let k = left.min(scratch.len());
-            self.pull_layer(layers, l, &mut scratch[..k], speed);
-            left -= k;
-        }
-        let used = n as f64 * speed * self.rate_ratio();
-        self.behind[l] = (frames - n, (input - used).max(0.0));
-        frames == n
-    }
-
-    /// Works out layer `l`'s output ahead, read at `speed`: up to `frames`
-    /// frames, or (`None`) one step.
-    fn warm_layer(&mut self, layers: Layers<'_>, l: usize, speed: f64, frames: Option<usize>) {
-        let step = self.rate_ratio();
-        let looping = self.looping.unwrap_or_default();
-        let (kernel, seam) = (&self.kernel, &mut self.read_seams[l]);
-        let mut read = seam.enter(looping, self.position, self.reads[l]);
-        let sample = |at| kernel.sample(|k| layers.frame(l, k), at, step);
-        let feed = |input: &mut [[f32; 2]]| {
-            read = seam.read(sample, looping, read, step, input);
-        };
-        match frames {
-            Some(frames) => self.stretchers[l].warm(frames, speed, feed),
-            None => self.stretchers[l].warm_step(speed, feed),
-        }
-        self.reads[l] = read;
     }
 
     /// Fine: layer `l`'s stretcher fills `out`, reading at `speed` from its
@@ -418,7 +249,7 @@ impl Deck {
         self.reads[l] = read;
     }
 
-    /// Fades in a layer started after the others.
+    /// Fades in a layer that came back beside the others.
     pub(crate) fn fade_in_layer(&mut self, l: usize, out: &mut [[f32; 2]]) {
         for frame in out {
             if self.entry_gain[l] >= 1.0 {
@@ -431,17 +262,24 @@ impl Deck {
 
     /// Primes layer `l` so its next output frame is `target`.
     pub(crate) fn prime_layer(&mut self, layers: Layers<'_>, l: usize, target: f64) {
-        let step = self.rate_ratio();
-        let stretcher = &self.stretchers[l];
-        let mut pos = target + stretcher.prime_lead(self.tempo) * step;
-        let frames = stretcher.input_latency();
-        let (buf, _) = self.prime_buf[l].as_chunks_mut::<2>();
-        for frame in &mut buf[..frames] {
-            *frame = self.kernel.sample(|k| layers.frame(l, k), pos, step);
-            pos += step;
+        if self.stretchers[l].transpose().to_bits() != self.transpose.to_bits() {
+            // A stretcher handed over from a prepared start keeps the key it
+            // was prepared with; the deck's own were all set together.
+            self.stretchers[l].set_transpose(self.transpose);
         }
-        self.stretchers[l].prime(&self.prime_buf[l][..2 * frames], self.tempo);
-        self.reads[l] = pos;
+        let reading = start::Reading {
+            layers,
+            layer: l,
+            kernel: &self.kernel,
+            step: self.rate_ratio(),
+        };
+        self.reads[l] = start::prime(
+            &mut self.stretchers[l],
+            reading,
+            target,
+            self.tempo,
+            &mut self.prime_buf[l],
+        );
         self.read_seams[l].stop();
     }
 }
@@ -571,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fine_stem_jump_starts_the_first_stem_at_once_and_the_others_by_steps() {
+    fn a_fine_stem_jump_in_place_starts_every_stem_at_once_in_step() {
         let mut deck = stem_deck();
         deck.set_keylock_engine(keylock(&deck, KeylockEngine::Fine));
         deck.handle(Command::SetKeylock(true));
@@ -581,20 +419,17 @@ mod tests {
             block(&mut deck);
         }
         deck.handle(Command::Seek { seconds: 4.0 });
-        let entered = entries(&mut deck);
-        // The jump's block plays the first stem; the others follow, one
-        // after the other, a few steps a block.
-        assert_eq!(entered[0], 0, "{entered:?}");
-        assert!(entered.windows(2).all(|w| w[0] < w[1]), "{entered:?}");
-        assert!(entered[STEMS - 1] < 40, "{entered:?}");
-        assert!(deck.waiting.iter().all(|w| !w));
+        assert_eq!(
+            entries(&mut deck),
+            [0; STEMS],
+            "every stem in the jump's block"
+        );
         let mut stems: [Vec<f32>; STEMS] = Default::default();
         for _ in 0..20 {
             for (all, layer) in stems.iter_mut().zip(block(&mut deck)) {
                 all.extend(layer);
             }
         }
-        // Started late, each stem still plays what the first one plays.
         for (l, stem) in stems.iter().enumerate().skip(1) {
             let c = correlation(&stems[0], stem);
             assert!(c > 0.9999, "stem {l} against the first: correlation {c}");
@@ -602,19 +437,13 @@ mod tests {
     }
 
     #[test]
-    fn stopped_stems_get_ready_to_play_together() {
+    fn stopped_stems_play_together() {
         let mut deck = stem_deck();
         deck.set_keylock_engine(keylock(&deck, KeylockEngine::Fine));
         deck.handle(Command::SetKeylock(true));
         deck.handle(Command::SetTempo(0.92));
         deck.handle(Command::Seek { seconds: 4.0 });
-        for _ in 0..40 {
-            block(&mut deck);
-            if deck.waiting.iter().all(|w| !w) {
-                break;
-            }
-        }
-        assert!(deck.waiting.iter().all(|w| !w), "ready while stopped");
+        block(&mut deck);
         deck.handle(Command::Play);
         let out = block(&mut deck);
         for (l, layer) in out.iter().enumerate() {

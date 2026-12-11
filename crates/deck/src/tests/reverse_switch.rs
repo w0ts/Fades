@@ -265,19 +265,17 @@ fn a_deck_that_never_reverses_sounds_as_before() {
             hashes.push(bits_hash(&out));
         }
     }
-    // Light's arithmetic rounds differently in an optimised build.
-    let light = if cfg!(debug_assertions) {
-        [0x6328_cad2_4cc5_817f, 0x67fc_343f_341b_9601]
-    } else {
-        [0xb361_3e98_8ade_aae3, 0x36cd_7f02_437a_20f4]
-    };
+    // Light's arithmetic is optimised in every build (the workspace's
+    // profile), so it rounds the same in debug. Fine stems start every layer
+    // together, as the track does: four quarters of the tone sound as the
+    // tone (they started by steps after a jump or a let-go before).
     let expected = [
         0x156b_5525_34e6_55c8,
         0x156b_5525_34e6_55c8,
-        light[0],
-        light[1],
-        0x2535_254f_62ce_de38,
-        0xdae7_211f_aef9_39cb,
+        0xb361_3e98_8ade_aae3,
+        0x36cd_7f02_437a_20f4,
+        0x64c3_1df3_c74e_b72d,
+        0x64c3_1df3_c74e_b72d,
     ];
     assert_eq!(hashes, expected);
 }

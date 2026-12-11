@@ -2029,6 +2029,7 @@ dependencies = [
  "fades-link",
  "fades-mixer",
  "fades-sampler",
+ "fades-stretch",
  "fades-sync",
  "fades-timecode",
  "libc",
@@ -2114,6 +2115,7 @@ dependencies = [
  "fades-deck",
  "fades-decode",
  "fades-dsp",
+ "fades-stretch",
  "fades-sync",
 ]
 

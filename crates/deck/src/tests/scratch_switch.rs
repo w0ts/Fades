@@ -152,11 +152,11 @@ fn mixed(deck: &mut Deck, frames: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Fine stems let go of at every block size: no layer starts at once, the
-/// playhead plays straight until the last has started, then cross-fades
-/// into the stretched sound, without a click against the deck playing on.
+/// Fine stems let go of at every block size, started in place: every layer
+/// plays at once, the straight playhead cross-fading into the stretched
+/// sound, without a click against the deck playing on.
 #[test]
-fn a_fine_let_go_starts_its_layers_under_a_bridge_without_a_click() {
+fn a_fine_let_go_cross_fades_into_its_stretched_layers_without_a_click() {
     use fades_dsp::click::{LIMITS, measure_stereo};
     for frames in [64, 256, 512, 1024] {
         let calls = |seconds: f64| (seconds * f64::from(RATE) / frames as f64).ceil() as usize;
@@ -172,25 +172,13 @@ fn a_fine_let_go_starts_its_layers_under_a_bridge_without_a_click() {
         }
         deck.handle(Command::ScratchEnd);
         let mut switched = mixed(&mut deck, frames);
-        assert!(deck.bridge.held(), "{frames}: plays straight");
-        assert!(
-            deck.waiting[0],
-            "{frames}: the first layer does not start at once"
-        );
-        let mut released = None;
-        for call in 1..calls(1.0) {
+        assert!(deck.stretching, "{frames}: stretches at once");
+        for _ in 1..calls(1.0) {
             switched.extend(mixed(&mut deck, frames));
-            if released.is_none() && !deck.bridge.held() {
-                released = Some(call * frames);
-            }
         }
-        let released = released.expect("the bridge ends");
-        assert!(!deck.bridge.active() && !deck.waiting.contains(&true));
+        assert!(!deck.bridge.active(), "{frames}: the cross-fade ends");
         let click = measure_stereo(&switched, &steady);
-        println!(
-            "{frames} frames: straight for {:.0} ms; {click:?}",
-            1e3 * released as f64 / f64::from(RATE)
-        );
+        println!("{frames} frames: {click:?}");
         assert!(!click.clicks(LIMITS), "{frames} frames: {click:?}");
     }
 }

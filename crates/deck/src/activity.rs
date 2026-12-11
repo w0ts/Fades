@@ -22,8 +22,6 @@ pub const STREAMED: u16 = 1 << 6;
 pub const SCRATCHING: u16 = 1 << 7;
 /// Bits 8 to 12: the layers parked (not rendered), layer 0 lowest.
 pub const PARKED_SHIFT: u32 = 8;
-/// Fine layers wait to start (they start a few per block).
-pub const WAITING: u16 = 1 << 13;
 
 /// The parked layers' bits, `PARKED_SHIFT` up.
 fn parked_bits(parked: [bool; MAX_LAYERS]) -> u16 {
@@ -56,7 +54,6 @@ impl Deck {
             )
             | when(self.scratch.is_some(), SCRATCHING)
             | parked_bits(self.parked)
-            | when(self.waiting.iter().any(|w| *w), WAITING)
     }
 }
 

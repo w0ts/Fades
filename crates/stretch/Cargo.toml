@@ -10,5 +10,9 @@ publish.workspace = true
 signalsmith-stretch = { path = "../../vendor/signalsmith-stretch" }
 rubberband = { path = "../../vendor/rubberband" }
 
+[features]
+# Counts the stretchers' work per thread (`work`), for tests and measures.
+work-counters = []
+
 [lints]
 workspace = true

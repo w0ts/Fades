@@ -90,14 +90,19 @@ pub(crate) fn ns32(d: Duration) -> u32 {
 pub struct ChannelRecord {
     /// Rendering its source and stem controls, in ns (0: nothing rendered).
     pub run_ns: u32,
-    /// From the audio thread sending the block's channels to a worker's
-    /// start of this one, in ns (0: rendered on the audio thread).
+    /// How late a worker started this one, in ns (0: rendered on the audio
+    /// thread): from the audio thread sending the block's channels for the
+    /// worker's first channel (its wake), from its previous channel's end
+    /// for a later one (`worker_times::start_delay`).
     pub wake_ns: u32,
     /// The thread that rendered it: 0 the audio thread, n worker n - 1.
     pub ran_by: u8,
     /// The deck's state word (`fades_deck::activity`), or
     /// [`SAMPLE_DECK`] / [`LIVE_INPUT`].
     pub activity: u16,
+    /// The deck's prepared keylock starts in the block
+    /// (`fades_deck::handover`: awaited, handed over, made in place).
+    pub prepare: u8,
 }
 
 /// One callback.
@@ -116,10 +121,16 @@ pub struct CallbackRecord {
     pub wait_ns: u32,
     /// The channels sent to workers (bit n: channel n).
     pub side_by_side: u8,
+    /// The workers' work interval (`workgroup`, Apple platforms): bit n,
+    /// worker n is a member; bit 4 + n, its last instance did not open.
+    pub workgroup: u8,
     /// The device's dropouts and the streamed decks' misses so far (low 32
     /// bits): a rise between two records happened between them.
     pub xruns: u32,
     pub misses: u32,
+    /// Keylock starts made in place by decks a preparer serves, so far
+    /// (`fades_deck::prepare::fallbacks`, low 32 bits).
+    pub fallbacks: u32,
     pub channels: [ChannelRecord; SLOTS],
     /// The device test's engine rendered inside this callback
     /// (`Command::Shadow`): its whole time, part of `took_ns`, and its
@@ -154,7 +165,8 @@ fn halves(word: u64) -> (u32, u32) {
 fn encode_channels(channels: &[ChannelRecord; SLOTS], words: &mut [u64; WORDS], at: usize) {
     for (i, c) in channels.iter().enumerate() {
         words[at + 2 * i] = pair(c.run_ns, c.wake_ns);
-        words[at + 1 + 2 * i] = u64::from(c.ran_by) | (u64::from(c.activity) << 8);
+        words[at + 1 + 2 * i] =
+            u64::from(c.ran_by) | (u64::from(c.activity) << 8) | (u64::from(c.prepare) << 24);
     }
 }
 
@@ -167,6 +179,7 @@ fn decode_channels(words: &[u64; WORDS], at: usize) -> [ChannelRecord; SLOTS] {
             wake_ns,
             ran_by: tail as u8,
             activity: (tail >> 8) as u16,
+            prepare: (tail >> 24) as u8,
         }
     })
 }
@@ -177,7 +190,10 @@ fn encode(r: &CallbackRecord) -> [u64; WORDS] {
     words[1] = pair(r.took_ns, r.frames);
     words[2] = pair(r.channels_ns, r.wait_ns);
     words[3] = pair(r.xruns, r.misses);
-    words[4] = u64::from(r.side_by_side);
+    words[4] = pair(
+        u32::from(r.side_by_side) | (u32::from(r.workgroup) << 8),
+        r.fallbacks,
+    );
     words[5] = pair(r.nested_ns, r.nested_channels_ns);
     encode_channels(&r.channels, &mut words, 6);
     encode_channels(&r.nested, &mut words, NESTED_AT);
@@ -196,6 +212,8 @@ fn decode(words: &[u64; WORDS]) -> CallbackRecord {
         channels_ns,
         wait_ns,
         side_by_side: words[4] as u8,
+        workgroup: (words[4] >> 8) as u8,
+        fallbacks: (words[4] >> 32) as u32,
         xruns,
         misses,
         channels: decode_channels(words, 6),
@@ -328,8 +346,10 @@ mod tests {
             channels_ns: 3_000_000,
             wait_ns: 700_000,
             side_by_side: 0b11,
+            workgroup: 0b1001_0011,
             xruns: 2,
             misses: u32::MAX,
+            fallbacks: 0xDEAD_BEEF,
             ..CallbackRecord::default()
         };
         r.channels[1] = ChannelRecord {
@@ -337,6 +357,7 @@ mod tests {
             wake_ns: 719_000,
             ran_by: 1,
             activity: 0xBEEF,
+            prepare: 0b101,
         };
         r.nested_ns = 1_900_000;
         r.nested_channels_ns = 1_500_000;
@@ -345,6 +366,7 @@ mod tests {
             wake_ns: 33_000,
             ran_by: 2,
             activity: 0x0F0F,
+            prepare: 0xFF,
         };
         r
     }

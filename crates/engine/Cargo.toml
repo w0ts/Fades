@@ -29,4 +29,5 @@ workspace = true
 
 [dev-dependencies]
 fades-decode = { path = "../decode" }
+fades-stretch = { path = "../stretch", features = ["work-counters"] }
 fades-dsp = { path = "../dsp" }

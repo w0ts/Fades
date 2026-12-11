@@ -20,11 +20,12 @@
 //! before the audio thread uses any of them: until then (and for good when
 //! one of them cannot get real-time priority) the audio thread renders every channel itself.
 //! A worker at normal priority would be the worst case, the audio thread
-//! waiting on it.
+//! waiting on it. On Apple platforms each worker also joins a work interval
+//! of its own, due with the callback (`workgroup`).
 
 use std::any::Any;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
@@ -34,9 +35,10 @@ use fades_mixer::FilterModel;
 use fades_mixer::stem_strip::StemStrip;
 use fades_sampler::SampleDeck;
 
-use crate::channel_schedule::{blend, dispatch_order, warm_turn};
+use crate::channel_schedule::{blend, dispatch_order};
 use crate::worker_times::{self, Times};
-use crate::{DECKS, MAX_BLOCK_FRAMES, SLOTS};
+use crate::workgroup::{self, Choice, Joined};
+use crate::{DECKS, MAX_BLOCK_FRAMES, SLOTS, workgroup_ffi};
 
 /// Spins of the waiting audio thread before it starts yielding its core.
 const SPINS_BEFORE_YIELD: u32 = 1 << 14;
@@ -123,17 +125,16 @@ struct ChannelWork {
     bypass: Box<[f32]>,
     len: usize,
     filter: (FilterModel, f32),
-    /// Whether this block is the channel's turn to warm up a stem coming
-    /// back (`channel_schedule::warm_turn`).
-    warm_turn: bool,
     /// What rendering this channel has cost lately, in nanoseconds (0:
     /// never measured), and which thread rendered it last (0: the audio
     /// thread, n: worker n - 1). Only the order of the queue depends on it.
     cost_ns: u64,
     ran_by: u8,
-    /// This block's rendering, and how late a worker started it after the
-    /// block was sent (0 on the audio thread), in ns: for the Diagnose
-    /// recorder (`callback_ring`). 0 when the channel rendered nothing.
+    /// This block's rendering, and how late a worker started it (0 on the
+    /// audio thread; `worker_times::start_delay`: its wake for the worker's
+    /// first channel of the block, not the time spent rendering the ones
+    /// before), in ns: for the Diagnose recorder (`callback_ring`). 0 when
+    /// the channel rendered nothing.
     run_ns: u32,
     wake_ns: u32,
     /// Why the rendering failed on a worker, to fail on the audio thread.
@@ -154,7 +155,6 @@ impl ChannelWork {
             bypass: buffer(),
             len: 0,
             filter: (FilterModel::default(), 0.0),
-            warm_turn: true,
             cost_ns: 0,
             ran_by: 0,
             run_ns: 0,
@@ -191,7 +191,7 @@ impl ChannelWork {
                 bypass: &mut self.bypass,
             },
             self.len,
-            (self.filter, self.warm_turn),
+            self.filter,
         );
     }
 
@@ -222,8 +222,7 @@ struct Buffers<'a> {
 }
 
 /// Renders `len` samples of a channel's source into `buffers.out` (and the
-/// stems' bypass share into `buffers.bypass`), with the strip's `filter`
-/// and whether it is the deck's `warm_turn`.
+/// stems' bypass share into `buffers.bypass`), with the strip's `filter`.
 fn render(
     source: Source,
     deck: &mut Deck,
@@ -231,7 +230,7 @@ fn render(
     strip: &mut StemStrip,
     buffers: &mut Buffers<'_>,
     len: usize,
-    (filter, warm_turn): ((FilterModel, f32), bool),
+    filter: (FilterModel, f32),
 ) {
     let [a, b, c, d, mix] = &mut *buffers.layers;
     let mut stems = [&mut a[..len], &mut b[..len], &mut c[..len], &mut d[..len]];
@@ -249,7 +248,6 @@ fn render(
             let mut layers = [a, b, c, d, &mut mix[..len]];
             // A stem nobody hears is parked: no reading, no stretching.
             deck.set_silent_stems(strip.silent_stems());
-            deck.set_warm_turn(warm_turn);
             deck.process_layers(&mut layers);
             let [a, b, c, d, mix] = layers;
             strip.process(&mut [a, b, c, d], out, bypass, filter);
@@ -276,6 +274,14 @@ struct Shared {
     /// How long the workers take to wake and to render, and the audio
     /// thread's wait for them (`worker_times`).
     times: Arc<Times>,
+    /// Whether the workers join a work interval of their own (`workgroup`),
+    /// one device period in mach ticks (an instance's length), when the
+    /// audio thread last sent channels on that clock, and the workers'
+    /// status bits (`workgroup::member_bit`, `failed_bit`).
+    workgroup: Choice,
+    period_ticks: u64,
+    sent_ticks: AtomicU64,
+    workgroup_status: AtomicU8,
 }
 
 /// The worker threads and every channel's rendering box.
@@ -289,8 +295,6 @@ pub(crate) struct ChannelWorkers {
     /// tests that compare the two set it.
     pub(crate) slot_order: bool,
     work: [Option<Box<ChannelWork>>; SLOTS],
-    /// Blocks rendered: whose turn it is to warm up a stem.
-    block: u64,
     /// The last block's channels sent to workers (bit n: channel n) and the
     /// audio thread's wait for them, in ns (`last_block`).
     last_sent: u8,
@@ -338,6 +342,10 @@ impl ChannelWorkers {
             ready: AtomicUsize::new(0),
             no_real_time: AtomicBool::new(false),
             times: Arc::new(Times::new(sample_rate, period_frames)),
+            workgroup: workgroup::choice(),
+            period_ticks: workgroup::period_ticks(sample_rate, period_frames),
+            sent_ticks: AtomicU64::new(0),
+            workgroup_status: AtomicU8::new(0),
         });
         worker_times::register(&shared.times);
         let threads: Box<[Thread]> = (0..wanted)
@@ -361,7 +369,6 @@ impl ChannelWorkers {
             threads,
             slot_order: false,
             work: std::array::from_fn(|i| Some(Box::new(ChannelWork::new(i, sample_rate)))),
-            block: 0,
             last_sent: 0,
             last_wait_ns: 0,
         }
@@ -415,12 +422,9 @@ impl ChannelWorkers {
         let side_by_side = self.usable() && busy.iter().filter(|&&b| b).count() > 1;
         let began = side_by_side.then(|| self.shared.times.now());
         let mut costs = [0u64; SLOTS];
-        let block = self.block;
-        self.block = self.block.wrapping_add(1);
         for (i, cost) in costs.iter_mut().enumerate() {
             if let Some(work) = &mut self.work[i] {
                 (work.source, work.len, work.filter) = (sources[i], len, filter);
-                work.warm_turn = warm_turn(block, i);
                 *cost = work.cost_ns;
                 (work.run_ns, work.wake_ns) = (0, 0);
             }
@@ -439,6 +443,12 @@ impl ChannelWorkers {
             work.swap(channels);
             if sent == 0 {
                 self.shared.times.mark_sent();
+                if self.shared.workgroup == Choice::On {
+                    // When the workers' instance began: one clock read and a
+                    // store.
+                    let now = workgroup_ffi::now_ticks();
+                    self.shared.sent_ticks.store(now, Ordering::Release);
+                }
             }
             match self.shared.todo.push(work) {
                 Ok(()) => {
@@ -521,7 +531,7 @@ impl ChannelWorkers {
                 bypass: &mut work.bypass,
             },
             work.len,
-            (filter, work.warm_turn),
+            filter,
         );
         work.ran(&self.shared.times, started, 0);
     }
@@ -582,6 +592,7 @@ impl ChannelWorkers {
         self.last_channels(&mut record.channels);
         record.side_by_side = self.last_sent;
         record.wait_ns = self.last_wait_ns;
+        record.workgroup = self.shared.workgroup_status.load(Ordering::Relaxed);
     }
 
     /// Each channel's rendering time, wake and thread in the last block.
@@ -693,23 +704,102 @@ fn work(shared: &Shared, index: usize, sample_rate: u32, period_frames: u32, tot
     };
     // This thread only renders: a panic here keeps the hook's work short.
     crate::stream_guard::mark_audio_render();
+    // A work interval of its own, joined until the worker stops (the
+    // membership is dropped first, then the interval).
+    let interval = workgroup::interval(shared.workgroup);
+    let (member, joined) = workgroup::join(shared.workgroup, interval.as_ref());
+    note_joined(shared, index, joined);
     if shared.ready.fetch_add(1, Ordering::AcqRel) + 1 == total {
-        log::info!("{total} channel workers ready, at real-time priority");
+        log::info!(
+            "{total} channel workers ready, at real-time priority; work interval {}",
+            joined_summary(shared, total, joined)
+        );
     }
+    // Whether this worker's last instance failed to open.
+    let mut failed = false;
     loop {
+        // When this worker last finished a channel since it woke: a channel
+        // taken after that waited for the worker, not for its wake.
+        let mut free_since = None;
+        // The instance of the work interval opened for these channels.
+        let mut open = false;
         while let Some(mut work) = shared.todo.pop() {
-            let (started, wake) = shared.times.worker_started(index);
+            if let (Some(member), None) = (&member, free_since) {
+                let start = shared.sent_ticks.load(Ordering::Acquire);
+                open = workgroup::open(member, start, shared.period_ticks);
+                if failed == open {
+                    failed = !open;
+                    let bit = workgroup::failed_bit(index);
+                    if failed {
+                        shared.workgroup_status.fetch_or(bit, Ordering::Relaxed);
+                    } else {
+                        shared.workgroup_status.fetch_and(!bit, Ordering::Relaxed);
+                    }
+                }
+            }
+            let (started, wake) = shared.times.worker_started(index, free_since);
             work.wake_ns = u32::try_from(wake).unwrap_or(u32::MAX);
             work.run_caught(&shared.times, u8::try_from(index + 1).unwrap_or(u8::MAX));
-            shared.times.worker_finished(index, started);
+            free_since = Some(shared.times.worker_finished(index, started));
             // Cannot fail: the queue holds every channel.
             let returned = shared.done.push(work);
             debug_assert!(returned.is_ok(), "the done queue holds every channel");
         }
+        if let (Some(member), true) = (&member, open)
+            && member.finish().is_err()
+        {
+            // Cannot happen (this member opened it): shown like a failed open.
+            failed = true;
+            let bit = workgroup::failed_bit(index);
+            shared.workgroup_status.fetch_or(bit, Ordering::Relaxed);
+        }
         if shared.stop.load(Ordering::Acquire) {
-            return;
+            break;
         }
         std::thread::park();
+    }
+    // Leaving: the membership is dropped here, on this thread.
+    let bits = workgroup::member_bit(index) | workgroup::failed_bit(index);
+    shared.workgroup_status.fetch_and(!bits, Ordering::Relaxed);
+    drop(member);
+}
+
+/// Notes worker `index`'s join in the status bits; the first failure of
+/// the process is logged.
+fn note_joined(shared: &Shared, index: usize, joined: Joined) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    match joined {
+        Joined::Member(_) => {
+            let bit = workgroup::member_bit(index);
+            shared.workgroup_status.fetch_or(bit, Ordering::Relaxed);
+        }
+        Joined::Off(_) => {}
+        Joined::NoInterval | Joined::Failed(_) => {
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                log::warn!(
+                    "channel worker {index}: no work interval ({joined:?}); \
+                     it renders without one"
+                );
+            }
+        }
+    }
+}
+
+/// The ready line's account of the work interval: `last`, the last ready
+/// worker's join.
+fn joined_summary(shared: &Shared, total: usize, last: Joined) -> String {
+    match shared.workgroup {
+        Choice::Off(_) => shared.workgroup.describe().to_owned(),
+        Choice::On => {
+            let status = shared.workgroup_status.load(Ordering::Relaxed);
+            let members = (status & 0x0F).count_ones();
+            match last {
+                Joined::Member(threads) => format!(
+                    "on: joined by {members} of {total} (the system advises {threads} threads)"
+                ),
+                other => format!("on: joined by {members} of {total} (last: {other:?})"),
+            }
+        }
     }
 }
 
@@ -1010,6 +1100,35 @@ mod tests {
             renderer.channel_workers.shared.todo.is_empty(),
             "nothing was sent to a worker"
         );
+    }
+
+    #[test]
+    fn workers_join_a_work_interval_where_the_platform_has_one() {
+        let (mut renderer, _control) = engine(3);
+        let now = started(&renderer);
+        let mut out = [0.0f32; 4 * BLOCK];
+        for _ in 0..30 {
+            renderer.render(&mut out, 4, Some((2, 3)));
+        }
+        let mut record = crate::callback_ring::CallbackRecord::default();
+        renderer.channel_workers.last_block(&mut record);
+        let on = renderer.channel_workers.shared.workgroup == super::Choice::On;
+        if on && now == ChannelThreads::Workers(3) {
+            assert_eq!(record.workgroup & 0x0F, 0b111, "every worker joined");
+            assert_eq!(record.workgroup >> 4, 0, "every instance opened");
+        } else {
+            assert_eq!(record.workgroup, 0, "no work interval: {now:?}");
+        }
+        // Stopped, the workers leave.
+        let status = Arc::clone(&renderer.channel_workers.shared);
+        drop(renderer);
+        for _ in 0..500 {
+            if status.workgroup_status.load(Ordering::Relaxed) == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the workers never left their work interval");
     }
 
     #[test]

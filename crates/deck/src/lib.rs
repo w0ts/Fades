@@ -6,13 +6,17 @@ mod fine_keylock;
 pub mod freeze;
 mod grid;
 pub mod growing;
+pub mod handover;
 mod keylock;
 mod loop_move;
 mod parking;
+pub mod prepare;
 mod resample;
 #[cfg(target_arch = "aarch64")]
 mod resample_neon;
 mod seam;
+mod stagger;
+mod start;
 pub mod streamed;
 mod streamed_deck;
 
@@ -98,6 +102,17 @@ impl Material {
         }
     }
 
+    /// Which material this is (the address it is shared from).
+    fn id(&self) -> usize {
+        match self {
+            Self::Track(t) => Arc::as_ptr(t).addr(),
+            Self::Stems(s) => Arc::as_ptr(s).addr(),
+            Self::Growing(g) => Arc::as_ptr(g).addr(),
+            Self::Partial(p) => Arc::as_ptr(p).addr(),
+            Self::Streamed(s) => Arc::as_ptr(s).addr(),
+        }
+    }
+
     fn layers(&self) -> Layers<'_> {
         match self {
             Self::Track(t) => Layers::Tracks(std::slice::from_ref(&**t)),
@@ -156,7 +171,10 @@ pub enum Command {
     LoadStems(Arc<Stems>),
     /// Separation starts on the loaded track: the deck keeps playing it,
     /// and plays its stems where they are ready. Ignored (and handed back)
-    /// unless the loaded track is this mix.
+    /// unless the loaded track is this mix. While the deck already plays
+    /// growing stems of this mix, these take their place as they are (the
+    /// same stems in another store, moved to flash: the same bits, so
+    /// nothing is heard) and the ones before are handed back.
     Grow(Arc<GrowingStems>),
     /// The stems still being separated are let go and the deck goes back
     /// to the plain mix it plays under them (their memory is handed back).
@@ -411,23 +429,12 @@ pub struct Deck {
     fine: Option<FineKeylock>,
     /// Fine engines for the owner to free off the audio thread.
     retired: Option<FineKeylock>,
-    /// Fine layers this `process` call may still start; layers waiting to
-    /// start, with the output frames and input frames they missed; the
-    /// fade-in of layers started after the others.
-    start_budget: usize,
-    waiting: [bool; MAX_LAYERS],
-    behind: [(usize, f64); MAX_LAYERS],
+    /// The fade-in of layers that came back beside the others.
     entry_gain: [f32; MAX_LAYERS],
     /// Stems nobody hears (`set_silent_stems`), and the layers parked for
     /// it: not rendered, their stretchers not kept running (`parking`).
     silent: [bool; STEMS],
     parked: [bool; MAX_LAYERS],
-    /// Parked layers brought back and not yet started again.
-    resumed: [bool; MAX_LAYERS],
-    /// Whether this call may bring back a parked stem of a growing deck
-    /// (`set_warm_turn`): the engine gives the decks turns so their
-    /// warm-ups fall in different blocks.
-    warm_turn: bool,
     /// Where (position and tempo, as bits) the stretchers were primed, until
     /// they play: a second priming there would only cost time.
     primed: Option<(u64, u64)>,
@@ -467,6 +474,8 @@ pub struct Deck {
     /// Light keylock started afresh: the playhead plays straight until the
     /// stretched sound comes.
     bridge: Bridge,
+    /// Keylock starts prepared off the audio thread (`handover`).
+    handover: handover::Handover,
 }
 
 impl std::fmt::Debug for Deck {
@@ -557,14 +566,9 @@ impl Deck {
             next_engine: None,
             fine: None,
             retired: None,
-            start_budget: 0,
-            waiting: [false; MAX_LAYERS],
-            behind: [(0, 0.0); MAX_LAYERS],
             entry_gain: [1.0; MAX_LAYERS],
             silent: [false; STEMS],
             parked: [false; MAX_LAYERS],
-            resumed: [false; MAX_LAYERS],
-            warm_turn: true,
             primed: None,
             switch_due: false,
             prime_due: false,
@@ -589,6 +593,7 @@ impl Deck {
             seam: Seam::new(1.0 / ramp_frames),
             read_seams: [Seam::new(1.0 / ramp_frames); MAX_LAYERS],
             bridge: Bridge::default(),
+            handover: handover::Handover::default(),
         }
     }
 
@@ -598,7 +603,6 @@ impl Deck {
         }
         self.reset_for_track();
         self.parked = [false; MAX_LAYERS];
-        self.resumed = [false; MAX_LAYERS];
         self.track.replace(material)
     }
 
@@ -608,12 +612,26 @@ impl Deck {
             Some(Material::Track(t)) if fits && Arc::ptr_eq(t, growing.mix_arc()) => {
                 self.stem_share = 0.0;
                 self.share_hold = self.share_hold_frames();
-                let old = self.track.replace(Material::Growing(Arc::clone(&growing)));
+                let old = self.track.replace(Material::Growing(growing));
                 if self.stretching {
-                    // The stems' stretchers start at the playhead.
-                    self.prime_added_stems(Material::Growing(growing).layers());
+                    // The stems' stretchers start beside the mix playing,
+                    // as stems coming back do (`parking`).
+                    for parked in &mut self.parked[1..=STEMS] {
+                        *parked = true;
+                    }
+                } else {
+                    // The next start starts the stems with the mix.
+                    self.primed = None;
                 }
                 old
+            }
+            // The same stems from another store: the deck plays on as it
+            // was (its share, parking and stretchers stay), reading the new
+            // store from the next chunk.
+            Some(Material::Growing(g))
+                if Arc::ptr_eq(g.mix_arc(), growing.mix_arc()) && !Arc::ptr_eq(g, &growing) =>
+            {
+                self.track.replace(Material::Growing(growing))
             }
             _ => Some(Material::Growing(growing)),
         }
@@ -790,7 +808,6 @@ impl Deck {
     pub fn process(&mut self, out: &mut [f32]) {
         let reading = self.open_reading();
         let (frames, _) = out.as_chunks_mut::<2>();
-        self.open_starts(frames.len());
         self.finish_scratch_commands();
         for chunk in frames.chunks_mut(SUB_BLOCK) {
             let layers = self.render_chunk(chunk.len());
@@ -800,15 +817,14 @@ impl Deck {
                     .fold([0.0; 2], |a, l| [a[0] + l[i][0], a[1] + l[i][1]]);
             }
         }
-        self.close_starts();
         self.follow_grid();
+        self.close_block(frames.len());
         self.close_reading(reading);
     }
 
     pub fn process_layers(&mut self, outs: &mut [&mut [f32]]) -> usize {
         let reading = self.open_reading();
         let frames = outs.first().map_or(0, |o| o.len() / 2);
-        self.open_starts(frames);
         self.finish_scratch_commands();
         let mut played = 0;
         let mut done = 0;
@@ -827,8 +843,8 @@ impl Deck {
             }
             done += n;
         }
-        self.close_starts();
         self.follow_grid();
+        self.close_block(frames);
         self.close_reading(reading);
         played
     }
@@ -851,7 +867,7 @@ impl Deck {
             stems: self.has_stems(),
             playing: self.target_transport() != Transport::Stopped,
             scratching: self.scratch.is_some(),
-            position_s: self.position / rate,
+            position_s: self.shown_position() / rate,
             duration_s: self
                 .track
                 .as_ref()
@@ -896,17 +912,23 @@ impl Deck {
     pub fn beat_position(&self) -> Option<f64> {
         let grid = self.grid.as_ref()?;
         self.track.as_ref()?;
-        Some(grid.beat_near(self.position / self.source_rate(), self.grid_hint))
+        Some(grid.beat_near(self.shown_position() / self.source_rate(), self.grid_hint))
     }
 
     /// The playhead in seconds of the track; `None` without a track.
     pub fn position_s(&self) -> Option<f64> {
         self.track.as_ref()?;
-        Some(self.position / self.source_rate())
+        Some(self.shown_position() / self.source_rate())
     }
 
     pub fn is_playing(&self) -> bool {
         self.target_transport() != Transport::Stopped
+    }
+
+    /// Whether the deck plays but has not been heard yet: it is about to
+    /// fade in (its keylock start may still be on its way).
+    pub fn about_to_play(&self) -> bool {
+        self.transport != Transport::Stopped && self.gain == 0.0 && self.tail_left == 0
     }
 
     /// Counts every jump asked for, as soon as it is asked (it lands after
@@ -978,7 +1000,9 @@ impl Deck {
         {
             return self.hold(s.layers(), n);
         }
-        let deferred = self.defer_jump(&material, n);
+        let deferred = self
+            .defer_jump(&material, n)
+            .or_else(|| self.defer_prepared());
         let layers = material.layers();
         let mut out = std::mem::take(&mut self.layer_out);
         let growing = match &material {
@@ -986,8 +1010,9 @@ impl Deck {
             _ => None,
         };
         let ready = growing.is_some_and(|g| self.stems_ready_here(g, n));
-        // Still there after this chunk: the margin of a chunk twice as long.
-        let stays_ready = ready && growing.is_some_and(|g| self.stems_ready_here(g, 2 * n));
+        // Still there over the look-ahead a returning mix needs.
+        let stays_ready =
+            ready && growing.is_some_and(|g| self.stems_ready_here(g, n + parking::RETURN_AHEAD));
         self.share_snapped = false;
         self.sync_parking(&material, ready, stays_ready);
         self.render_layers(layers, &mut out, n);
@@ -998,6 +1023,7 @@ impl Deck {
             self.blend_growing(ready, &mut out, n);
         }
         self.restore_jump(deferred);
+        self.end_deferral();
         self.layer_out = out;
         layers.len()
     }
@@ -1121,16 +1147,13 @@ impl Deck {
             if self.transport == Transport::Stopped && self.gain == 0.0 {
                 self.apply_pending();
                 if self.transport == Transport::Stopped {
-                    // Silent: a good moment for layers still waiting.
-                    let waiting = if self.keylock { layers.len() } else { 0 };
-                    if self.engine == KeylockEngine::Light {
+                    if self.engine == KeylockEngine::Light && !self.handover.on {
                         // Primed while it ran, Light still holds what it was
                         // playing: it starts afresh when the deck plays.
+                        // (A prepared set is started afresh.)
                         self.primed = None;
                     }
-                    for l in 0..waiting {
-                        self.start_waiting(layers, l, &mut out[l][done..n]);
-                    }
+                    self.want_here();
                     self.stretching = false;
                     self.tail_left = 0;
                     for o in out.iter_mut() {
@@ -1138,6 +1161,14 @@ impl Deck {
                     }
                     return;
                 }
+            }
+            if self.handover.on && self.gain == 0.0 && self.pending.is_some() {
+                // Silent: a jump lands at once (on its prepared start).
+                self.apply_pending();
+            }
+            if self.starts_later() {
+                self.wait_silently(out, done, n);
+                return;
             }
             let crossfade = self.crossfades();
             if crossfade && self.tail_left == 0 {
@@ -1194,7 +1225,7 @@ impl Deck {
         } else {
             None
         };
-        if let Some(semitones) = transpose {
+        if let Some(semitones) = transpose.filter(|_| !self.plays_straight()) {
             if (semitones - self.transpose).abs() > 1e-4 {
                 for stretcher in &mut self.stretchers {
                     stretcher.set_transpose(semitones);
@@ -1204,7 +1235,7 @@ impl Deck {
             }
             let primed_here = self.primed == Some(self.prime_key());
             if (self.gain == 0.0 || !self.stretching) && !primed_here {
-                self.prime_keylock(self.position);
+                self.start_keylock(self.position);
             }
             self.stretching = true;
             self.render_keylock(layers, out, segment);
@@ -1379,11 +1410,9 @@ impl Deck {
     ) {
         let step = self.rate_ratio();
         let speed = self.tempo + nudge / (step * segment.len() as f64);
-        let advance = segment.len() as f64 * self.tempo * step + nudge;
         for l in 0..layers.len() {
-            self.play_layer(layers, l, &mut out[l][segment.clone()], speed, advance);
+            self.play_layer(layers, l, &mut out[l][segment.clone()], speed);
         }
-        self.release_bridge(layers.len());
     }
 
     fn keylock_transpose(&self, frames: usize) -> Option<f32> {
@@ -1418,11 +1447,19 @@ impl Deck {
         let Some(pending) = self.pending.take() else {
             return;
         };
+        if self.jump_waits(pending) {
+            // It lands on its prepared start (`handover`).
+            self.pending = Some(pending);
+            return;
+        }
         if std::mem::take(&mut self.seek_landing) {
             self.seeks = self.seeks.wrapping_add(1);
         }
         if let Some(on) = pending.keylock {
             self.keylock = on;
+            if !on {
+                self.release_stagger();
+            }
         }
         let elapsed = self.position - pending.issued_at;
         let target = match pending.jump_to {
@@ -1436,14 +1473,23 @@ impl Deck {
             Some(t) => t,
             None => self.position,
         };
+        let target = self.planned_landing(target);
         self.position = target;
         if pending.jump_to.is_some() {
-            self.jumps = self.jumps.wrapping_add(1);
+            if !self.was_restart(pending) {
+                self.jumps = self.jumps.wrapping_add(1);
+            }
             self.snap_share();
             self.seam.stop();
         }
         if self.keylock && (pending.jump_to.is_some() || pending.keylock.is_some()) {
-            self.prime_keylock(target);
+            if self.handover.on && (pending.then == Transport::Stopped || self.reverse) {
+                // Started where it stops (`want_here`), or as reverse ends
+                // (`restart_prepared`), off the audio thread.
+                self.primed = None;
+            } else {
+                self.start_keylock(target);
+            }
         }
         self.transport = pending.then;
     }
@@ -1530,6 +1576,13 @@ impl Deck {
         if on == self.state().keylock {
             return;
         }
+        if on && self.handover.on && self.gain > 0.0 && self.pending.is_none() {
+            // Plays on straight until its prepared start lands.
+            self.keylock = true;
+            self.stretching = false;
+            self.restart_prepared();
+            return;
+        }
         let jump_to = self.pending.and_then(|p| p.jump_to);
         let then = self.target_transport();
         self.pending = Some(Pending {
@@ -1549,6 +1602,7 @@ impl Deck {
 
     fn reset_for_track(&mut self) {
         self.generation += 1;
+        self.forget_starts();
         self.position = 0.0;
         self.reads = [0.0; MAX_LAYERS];
         self.carry = 0.0;
@@ -1577,8 +1631,12 @@ impl Deck {
         self.switch_due = false;
         self.prime_due = false;
         self.reverse_due = false;
-        for stretcher in &mut self.stretchers {
-            stretcher.reset();
+        if !self.handover.on {
+            // With a preparer, a prepared set replaces them before they
+            // play, and an in-place start resets them as it primes.
+            for stretcher in &mut self.stretchers {
+                stretcher.reset();
+            }
         }
     }
 
@@ -1845,9 +1903,16 @@ impl Deck {
             self.render_switch_tail();
         }
         if std::mem::take(&mut self.prime_due) && self.scratch.is_none() {
-            let budget = self.start_budget;
-            self.prime_keylock(self.position);
-            self.start_bridged(budget);
+            if self.handover.on {
+                self.restart_prepared();
+                return;
+            }
+            self.start_keylock(self.position);
+            if self.engine == KeylockEngine::Fine {
+                // The playhead played straight under the jog: it cross-fades
+                // into the stretched sound (Light does, after its latency).
+                self.bridge.start(0);
+            }
         }
     }
 

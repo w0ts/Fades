@@ -251,6 +251,13 @@ impl Streamed {
         self.active.fetch_sub(1, Ordering::SeqCst);
     }
 
+    /// Tells the reader where a deck is before the deck plays this
+    /// material (stems moved to flash while the deck plays them in
+    /// memory): their place is read in before the deck switches over.
+    pub fn hint(&self, want: &Want) {
+        self.hints.store(want);
+    }
+
     /// The deck holds still for a block to come.
     #[inline]
     pub fn note_hold(&self) {

@@ -290,6 +290,10 @@ struct Event {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Follow {
     origin_s: f64,
+    /// An unquantized trigger: until the player is heard (its start may be
+    /// prepared a few blocks), it keeps its place and the origin moves on,
+    /// so it starts from the cell's start.
+    rebase: bool,
 }
 
 struct Slot {
@@ -304,6 +308,9 @@ struct Slot {
     queue: [Option<Event>; QUEUE],
     queued: usize,
     follow: Option<Follow>,
+    /// The cell cued at a quantized press (`SampleDeck::cue`): loaded and
+    /// standing where it will play from on the beat.
+    cued: Option<usize>,
     gain: Smoothed,
     sequencer: Sequencer,
 }
@@ -331,6 +338,7 @@ impl Slot {
             queue: [None; QUEUE],
             queued: 0,
             follow: None,
+            cued: None,
             gain: Smoothed::new(1.0, GAIN_SMOOTH_S, f64::from(rate)),
             sequencer: Sequencer::default(),
         }
@@ -397,6 +405,7 @@ impl Slot {
         self.loaded = Some(cell);
         self.active = cell;
         self.follow = None;
+        self.cued = None;
         self.apply_params(&audio);
         old
     }
@@ -404,6 +413,7 @@ impl Slot {
     fn unload(&mut self) -> Option<fades_deck::Material> {
         self.loaded = None;
         self.follow = None;
+        self.cued = None;
         self.player.handle(DeckCommand::Unload)
     }
 
@@ -424,6 +434,18 @@ impl Slot {
 
     fn loaded_audio(&self) -> Option<&CellAudio> {
         self.cells.get(self.loaded?)?.as_ref()
+    }
+
+    /// Where the loaded cell plays `elapsed_s` seconds (of the deck's
+    /// time) after it was triggered, at `rate`.
+    fn place(&self, elapsed_s: f64, rate: f64) -> Option<f64> {
+        let audio = self.loaded_audio()?;
+        Some(place(
+            &audio.params,
+            audio.track.duration_s(),
+            elapsed_s,
+            rate,
+        ))
     }
 
     fn rate(&self, deck_bpm: f64) -> f64 {
@@ -460,6 +482,10 @@ pub struct SampleDeck {
     behaviour: Behaviour,
     recording: bool,
     random: u32,
+    /// The players' keylock starts are prepared off the audio thread
+    /// (`prepare_starts`), and the frames of the last `process` call.
+    prepared: bool,
+    frames: usize,
 }
 
 impl SampleDeck {
@@ -482,7 +508,34 @@ impl SampleDeck {
             behaviour: Behaviour::default(),
             recording: false,
             random: 0x9e37_79b9,
+            prepared: false,
+            frames: 0,
         }
+    }
+
+    /// Lets a preparer serve the players' keylock starts
+    /// (`fades_deck::prepare`): the engine hands their requests and sets
+    /// round (`player_mut`). A quantized trigger of a slot standing still
+    /// then cues its cell at the press, so its start is prepared before the
+    /// beat; other triggers start a few blocks after the event.
+    pub fn prepare_starts(&mut self, on: bool) {
+        self.prepared = on;
+        for s in &mut self.slots {
+            s.player.prepare_starts(on);
+            if !on {
+                s.cued = None;
+            }
+        }
+    }
+
+    /// Slot `slot`'s player, for the preparer's rounds.
+    pub fn player_mut(&mut self, slot: usize) -> Option<&mut Deck> {
+        self.slots.get_mut(slot).map(|s| &mut s.player)
+    }
+
+    /// Slot `slot`'s player, to read.
+    pub fn player(&self, slot: usize) -> Option<&Deck> {
+        self.slots.get(slot).map(|s| &s.player)
     }
 
     pub fn effective_bpm(&self) -> f64 {
@@ -591,6 +644,7 @@ impl SampleDeck {
                     s.player.handle(DeckCommand::Seek { seconds: target });
                     s.follow = Some(Follow {
                         origin_s: self.time_s,
+                        rebase: true,
                     });
                 }
             }
@@ -711,8 +765,12 @@ impl SampleDeck {
                 beat,
             });
             s.last_triggered = Some(cell);
+            let alone = s.queued == 1;
             if auto_play {
                 self.playing = true;
+            }
+            if let (Some(target), true) = (beat, alone) {
+                self.cue(slot, cell, target);
             }
         } else {
             s.held &= !bit;
@@ -727,6 +785,33 @@ impl SampleDeck {
                 });
             }
         }
+    }
+
+    /// A quantized trigger of a slot standing still, with a preparer: its
+    /// cell is loaded now and stands where it will play from on the beat
+    /// `target` (the place the beat's block will be past it), so its keylock
+    /// start is prepared before the beat and it plays at once then.
+    fn cue(&mut self, slot: usize, cell: usize, target: f64) {
+        let (beat, bpm, frames) = (self.beat, self.effective_bpm(), self.frames);
+        let rate = f64::from(self.rate);
+        let Some(s) = self.slots.get_mut(slot) else {
+            return;
+        };
+        let reverse = s.cells[cell].as_ref().is_none_or(|a| a.params.reverse);
+        if !self.prepared || !s.keylock || reverse || frames == 0 || s.player.is_playing() {
+            return;
+        }
+        let late_s = beat_overshoot_s(beat, target, bpm, frames as f64 / rate);
+        if s.loaded != Some(cell) {
+            drop(s.load(cell));
+        }
+        let speed = s.rate(bpm);
+        let Some(place) = s.place(late_s, speed) else {
+            return;
+        };
+        s.player.set_tempo(speed);
+        s.player.handle(DeckCommand::Seek { seconds: place });
+        s.cued = Some(cell);
     }
 
     fn event_beat(&self, slot: usize, one_shot: bool) -> Option<f64> {
@@ -769,6 +854,7 @@ impl SampleDeck {
 
     pub fn process(&mut self, outs: &mut [&mut [f32]; SLOTS]) {
         let frames = outs[0].len() / 2;
+        self.frames = frames;
         let seconds = frames as f64 / f64::from(self.rate);
         let bpm = self.effective_bpm();
         for slot in 0..SLOTS {
@@ -837,16 +923,22 @@ impl SampleDeck {
                         continue;
                     };
                     let p = audio.params;
-                    let duration = audio.track.duration_s();
                     let punch = s.punch
                         && s.player.is_playing()
                         && !(one_shot && behaviour.one_shot_ignores_punch);
+                    let cued = s.cued.take() == Some(event.cell);
                     if !punch {
-                        let (start, end) = p.range_s(duration);
-                        s.player.handle(DeckCommand::Seek {
-                            seconds: if p.reverse { end } else { start },
+                        // Where it plays now: the beat may be a little past.
+                        let place = s.place(time_s - origin_s, s.rate(bpm)).unwrap_or(0.0);
+                        let at = s.player.state().position_s;
+                        let standing = cued && !s.player.is_playing();
+                        if !standing || (at - place).abs() > FOLLOW_TOLERANCE_S {
+                            s.player.handle(DeckCommand::Seek { seconds: place });
+                        }
+                        s.follow = Some(Follow {
+                            origin_s,
+                            rebase: event.beat.is_none(),
                         });
-                        s.follow = Some(Follow { origin_s });
                     }
                     s.player.handle(DeckCommand::Play);
                     if p.reverse {
@@ -864,24 +956,29 @@ impl SampleDeck {
         }
         let time_s = self.time_s;
         let s = &mut self.slots[slot];
-        let (Some(follow), Some(audio)) = (s.follow, s.loaded_audio()) else {
+        let Some(follow) = s.follow else {
             return;
         };
         if !s.player.is_playing() {
             return;
         }
-        let p = audio.params;
-        let (start, end) = p.range_s(audio.track.duration_s());
-        let rate = s.rate(bpm);
-        let elapsed = (time_s - follow.origin_s) * rate + p.offset_beats * p.beat_s();
-        let mut expected = if p.reverse {
-            end - elapsed
-        } else {
-            start + elapsed
-        };
-        if p.play_type == PlayType::Loop && end > start {
-            expected = start + (expected - start).rem_euclid(end - start);
+        if follow.rebase {
+            if s.player.about_to_play() {
+                // Its start is on its way: it starts from where it stands.
+                s.follow = Some(Follow {
+                    origin_s: time_s,
+                    rebase: true,
+                });
+                return;
+            }
+            s.follow = Some(Follow {
+                rebase: false,
+                ..follow
+            });
         }
+        let Some(expected) = s.place(time_s - follow.origin_s, s.rate(bpm)) else {
+            return;
+        };
         let actual = s.player.state().position_s;
         if (actual - expected).abs() > FOLLOW_TOLERANCE_S {
             s.player.handle(DeckCommand::Seek { seconds: expected });
@@ -917,6 +1014,37 @@ impl SampleDeck {
     }
 }
 
+/// Where a cell with `params` (`duration` seconds long) plays `elapsed_s`
+/// seconds after its trigger at `rate`: from its start (its end, reversed)
+/// and its offset, round its range for a loop.
+fn place(params: &CellParams, duration: f64, elapsed_s: f64, rate: f64) -> f64 {
+    let (start, end) = params.range_s(duration);
+    let elapsed = elapsed_s * rate + params.offset_beats * params.beat_s();
+    let at = if params.reverse {
+        end - elapsed
+    } else {
+        start + elapsed
+    };
+    if params.play_type == PlayType::Loop && end > start {
+        start + (at - start).rem_euclid(end - start)
+    } else {
+        at
+    }
+}
+
+/// How far past the beat `target` the block that plays it starts (seconds),
+/// with the deck at `beat` now, at `bpm`, in blocks of `block_s` seconds:
+/// the trigger fires in the first block that starts at or past the beat.
+fn beat_overshoot_s(beat: f64, target: f64, bpm: f64, block_s: f64) -> f64 {
+    let per_block = block_s * bpm / 60.0;
+    let reached = if per_block > 0.0 && target > beat {
+        beat + ((target - beat) / per_block).ceil() * per_block
+    } else {
+        beat
+    };
+    ((reached - target) * 60.0 / bpm.max(1.0)).max(0.0)
+}
+
 pub fn quantize(beat: f64, q: f64) -> f64 {
     if q <= 0.0 {
         return beat;
@@ -931,5 +1059,7 @@ pub fn quantize(beat: f64, q: f64) -> f64 {
     snapped * q
 }
 
+#[cfg(test)]
+mod prepared_tests;
 #[cfg(test)]
 mod tests;

@@ -22,6 +22,11 @@ static WORST_NS: AtomicU64 = AtomicU64::new(0);
 /// Streamed decks' misses (`fades_deck::streamed::misses`) when the
 /// reporter last took them.
 static MISSES_SEEN: AtomicU64 = AtomicU64::new(0);
+/// Keylock starts prepared off the audio thread and taken
+/// (`fades_deck::prepare::taken`), and those made in place instead
+/// (`fallbacks`), when the reporter last took them.
+static TAKEN_SEEN: AtomicU64 = AtomicU64::new(0);
+static FALLBACKS_SEEN: AtomicU64 = AtomicU64::new(0);
 
 /// The real stream's numbers of one second.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -32,6 +37,10 @@ pub(crate) struct Globals {
     /// Renders of a deck playing from flash that met a block not read yet
     /// (silence instead).
     pub stream_misses: u64,
+    /// Keylock starts prepared off the audio thread and taken, and those
+    /// made in place by a deck a preparer serves (late, stale or no set).
+    pub prepared: u64,
+    pub in_place: u64,
 }
 
 impl Globals {
@@ -41,6 +50,8 @@ impl Globals {
             overruns: OVERRUNS.swap(0, Ordering::Relaxed),
             worst_ns: WORST_NS.swap(0, Ordering::Relaxed),
             stream_misses: new_misses(fades_deck::streamed::misses(), &MISSES_SEEN),
+            prepared: new_misses(fades_deck::prepare::taken(), &TAKEN_SEEN),
+            in_place: new_misses(fades_deck::prepare::fallbacks(), &FALLBACKS_SEEN),
         }
     }
 }
@@ -105,11 +116,21 @@ impl Summary {
     }
 }
 
+/// How late a worker started a channel at `now`. Its first channel since
+/// it woke counts from `sent_at`, the audio thread's first push of the
+/// block: that is the wake. A later one counts from `free_since`, when the
+/// worker finished the one before: the time it waited in the queue meanwhile
+/// is the worker being busy, not late. A `free_since` before `sent_at` (a
+/// block before) counts from `sent_at`.
+pub(crate) fn start_delay(now: u64, sent_at: u64, free_since: Option<u64>) -> u64 {
+    let from = free_since.map_or(sent_at, |free| free.max(sent_at));
+    now.saturating_sub(from)
+}
+
 /// One worker's side.
 #[derive(Debug, Default)]
 struct WorkerSide {
-    /// From the audio thread's first push of a block to the worker's start
-    /// of a channel (the wake and any queue wait).
+    /// How late the worker started each channel (`start_delay`).
     wake: Acc,
     run: Acc,
 }
@@ -186,20 +207,24 @@ impl Times {
         }
     }
 
-    /// Worker `index` starts a channel now: returns now and how long after
-    /// the block was sent.
-    pub(crate) fn worker_started(&self, index: usize) -> (u64, u64) {
+    /// Worker `index` starts a channel now, having finished another at
+    /// `free_since` since it woke (`None`: its first): returns now and how
+    /// late it started ([`start_delay`]).
+    pub(crate) fn worker_started(&self, index: usize, free_since: Option<u64>) -> (u64, u64) {
         let now = self.now();
-        let wake = now.saturating_sub(self.sent_at.load(Ordering::Acquire));
+        let wake = start_delay(now, self.sent_at.load(Ordering::Acquire), free_since);
         self.workers[index.min(MAX_WORKERS - 1)].wake.add(wake);
         (now, wake)
     }
 
-    /// Worker `index` finished the channel it started at `started`.
-    pub(crate) fn worker_finished(&self, index: usize, started: u64) {
+    /// Worker `index` finished the channel it started at `started`: returns
+    /// now.
+    pub(crate) fn worker_finished(&self, index: usize, started: u64) -> u64 {
+        let now = self.now();
         self.workers[index.min(MAX_WORKERS - 1)]
             .run
-            .add(self.now().saturating_sub(started));
+            .add(now.saturating_sub(started));
+        now
     }
 
     /// Takes everything counted since the last call.
@@ -232,7 +257,7 @@ impl Window {
     /// Whether this second is worth a line: a callback went over its
     /// budget, or a deck playing from flash missed a block.
     pub(crate) fn worth_logging(&self, real: &Globals) -> bool {
-        real.overruns > 0 || self.over > 0 || real.stream_misses > 0
+        real.overruns > 0 || self.over > 0 || real.stream_misses > 0 || real.in_place > 0
     }
 
     /// The log line. Workers that started nothing are left out.
@@ -240,7 +265,8 @@ impl Window {
         let mut line = format!(
             "audio timing 1 s: {} callbacks, {} over budget ({:.2} ms), worst {:.2} ms; \
              side-by-side renders {} ({} over, worst {:.0} us), wait mean {:.0} us max {:.0} us, \
-             unpark mean {:.1} us max {:.0} us, yields {}, stream misses {}",
+             unpark mean {:.1} us max {:.0} us, yields {}, stream misses {}, \
+             keylock starts prepared {} in place {}",
             real.callbacks,
             real.overruns,
             budget.as_secs_f64() * 1e3,
@@ -254,6 +280,8 @@ impl Window {
             self.unpark.max_us(),
             self.yields,
             real.stream_misses,
+            real.prepared,
+            real.in_place,
         );
         for (i, (wake, run)) in self.workers.iter().enumerate() {
             if wake.count > 0 {
@@ -354,6 +382,16 @@ mod tests {
             ..real
         };
         assert!(times.take().worth_logging(&missed), "a block not read");
+        let fallback = Globals {
+            in_place: 2,
+            ..real
+        };
+        assert!(times.take().worth_logging(&fallback), "a start in place");
+        assert!(
+            window
+                .line(&fallback, times.budget())
+                .contains("keylock starts prepared 0 in place 2")
+        );
         assert!(
             window
                 .line(&missed, times.budget())
@@ -371,10 +409,25 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_is_late_only_for_its_wake_not_for_its_earlier_channels() {
+        // Sent at 1000 ns; the worker woke 17 us later, rendered 2.5 ms,
+        // and took its next channel 1 us after finishing.
+        assert_eq!(start_delay(18_000, 1_000, None), 17_000, "the wake");
+        assert_eq!(
+            start_delay(2_519_000, 1_000, Some(2_518_000)),
+            1_000,
+            "the next channel waited for the worker, which was busy"
+        );
+        // A finish from a block before counts from this block's send.
+        assert_eq!(start_delay(9_000, 5_000, Some(4_000)), 4_000);
+        assert_eq!(start_delay(5_000, 9_000, None), 0, "never negative");
+    }
+
+    #[test]
     fn only_workers_that_ran_appear_in_the_line() {
         let times = Times::new(48_000, 256);
         times.mark_sent();
-        let (started, _) = times.worker_started(1);
+        let (started, _) = times.worker_started(1, None);
         times.worker_finished(1, started);
         let line = times
             .take()

@@ -49,15 +49,6 @@ pub(crate) fn dispatch_order(costs: &[u64; SLOTS], busy: [bool; SLOTS]) -> ([usi
     (order, count)
 }
 
-/// Whether channel `channel` has the warm-up turn in block `block`: one
-/// channel a block, round the slots, so stems coming back on several decks
-/// (a growing deck's, `Deck::set_warm_turn`) warm up in different blocks.
-/// It depends on the block only, never on which thread renders, so the
-/// samples stay the same for every worker count.
-pub(crate) fn warm_turn(block: u64, channel: usize) -> bool {
-    block % SLOTS as u64 == channel as u64
-}
-
 /// How long `threads` threads take to render `jobs` taken in this order by
 /// whichever is free first, when thread `n` (0 is the caller's) can start at
 /// `starts[n]`. For the tests.
@@ -73,27 +64,13 @@ pub(crate) fn makespan(jobs: &[u64], starts: &[u64]) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{blend, dispatch_order, makespan, warm_turn};
+    use super::{blend, dispatch_order, makespan};
     use crate::SLOTS;
 
     fn pad<T: Copy + Default>(values: &[T]) -> [T; SLOTS] {
         let mut all = [T::default(); SLOTS];
         all[..values.len()].copy_from_slice(values);
         all
-    }
-
-    #[test]
-    fn each_block_one_channel_has_the_warm_up_turn_and_every_channel_gets_it() {
-        for block in 0..3 * SLOTS as u64 {
-            let turns = (0..SLOTS).filter(|&c| warm_turn(block, c)).count();
-            assert_eq!(turns, 1, "block {block}");
-        }
-        for channel in 0..SLOTS {
-            let blocks: Vec<u64> = (0..2 * SLOTS as u64)
-                .filter(|&b| warm_turn(b, channel))
-                .collect();
-            assert_eq!(blocks, [channel as u64, (channel + SLOTS) as u64]);
-        }
     }
 
     #[test]

@@ -14,3 +14,7 @@ fades-deck = { path = "../deck" }
 fades-decode = { path = "../decode" }
 fades-dsp = { path = "../dsp" }
 fades-sync = { path = "../sync" }
+
+[dev-dependencies]
+# Counts the players' start work per thread (`prepared_tests`).
+fades-stretch = { path = "../stretch", features = ["work-counters"] }

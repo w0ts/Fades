@@ -1,9 +1,37 @@
 mod fine;
 mod stagger;
+pub mod work;
 
 pub use fine::Fine;
 use signalsmith_stretch::Stretch;
-pub use stagger::Group as StaggerGroup;
+pub use stagger::{Group as StaggerGroup, Points as StaggerPoints};
+
+/// How stretchers about to be primed together will start
+/// (`Stretcher::restagger_together`): the group's clock at the start of the
+/// block they are first fed in (`None`: the block being rendered, primed
+/// while the decks render), the output worked out ahead of it
+/// (`set_unclocked_lead`), and the rate they are primed at.
+#[derive(Debug, Clone, Copy)]
+pub struct StaggerStart {
+    pub fed_at: Option<u64>,
+    pub ahead: usize,
+    pub rate: f64,
+}
+
+/// The longest shift of the grid (`set_phase`) a prime of `frames` input
+/// frames at `rate` can make: its input stretched away takes at most half
+/// of it.
+fn longest_shift(frames: usize, rate: f64) -> usize {
+    let half = frames / 2;
+    if rate.is_nan() || rate <= 0.0 {
+        return half;
+    }
+    let mut d = (half as f64 / rate).floor() as usize;
+    while d > 0 && (d as f64 * rate).round() as usize > half {
+        d -= 1;
+    }
+    d
+}
 
 /// Which keylock engine a deck uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -41,6 +69,11 @@ pub struct Stretcher {
     offset: usize,
     silence: Vec<f32>,
     realigned: u32,
+    /// Light with a group, primed for a block not yet rendered
+    /// (`settle_prime`): the clock it was primed for, and the frames of
+    /// output still to be worked out unheard before the block's own. The
+    /// first frame of the block's own checks where its work really falls.
+    settled: Option<(u64, usize)>,
 }
 
 impl std::fmt::Debug for Stretcher {
@@ -81,6 +114,7 @@ impl Stretcher {
             ahead: 0,
             offset: 0,
             realigned: 0,
+            settled: None,
             silence: vec![0.0; 2 * (sample_rate as f32 * 0.03) as usize],
             discard: vec![0.0; 2 * (sample_rate as f32 * 0.03) as usize],
         }
@@ -107,17 +141,107 @@ impl Stretcher {
 
     /// Light: with a group, every `prime` picks the phase itself so that
     /// this stretcher's once-per-interval work falls where the other
-    /// stretchers' of the group does not: it claims the free point of a
-    /// 32-point grid of the interval farthest from the claimed ones (kept
-    /// until it is dropped or switched off), and works out the phase from
-    /// the group's block clock. Not bit-exact (see `set_phase`); without a
-    /// group (the default) the engine is unshifted.
+    /// stretchers' of the group does not: it holds a point of a 32-point
+    /// grid of the interval (`restagger`, or the first `prime` that has
+    /// none), kept until it is given back (`release_stagger`), dropped or
+    /// switched off, and works out the phase from the group's block clock.
+    /// Not bit-exact (see `set_phase`); without a group (the default) the
+    /// engine is unshifted.
     pub fn set_stagger(&mut self, group: Option<std::sync::Arc<StaggerGroup>>) {
         self.stagger = None;
+        self.settled = None;
         if group.is_none() {
             self.phase = 0;
         }
         self.group = group;
+    }
+
+    /// Light with a group: gives back the point held and picks one afresh
+    /// for the next `prime`, apart from `siblings` (the points of the other
+    /// stretchers its deck plays beside it; `together` stretchers in all,
+    /// spread evenly round the grid) and where the fewest stretchers of the
+    /// group work. Call before `prime`. Nothing on Fine or without a group.
+    /// No allocation.
+    pub fn restagger(&mut self, siblings: StaggerPoints, together: u32) {
+        self.stagger = None;
+        self.settled = None;
+        if let (Some(group), None) = (&self.group, &self.fine) {
+            self.stagger = Some(stagger::Claim::new(
+                group.clone(),
+                siblings,
+                together,
+                self.interval,
+            ));
+        }
+    }
+
+    /// Light with a group: the stretchers `layers` (bit n: `stretchers[n]`)
+    /// give back their points and take points afresh together, spread
+    /// evenly round the grid with `beside` (the points of the layers their
+    /// deck plays on beside them), where the fewest stretchers of the group
+    /// work, judged where their work will really fall once primed as
+    /// `start` says. Call before priming them. Those on Fine or without a
+    /// group are left as they are. No allocation.
+    pub fn restagger_together(
+        stretchers: &mut [Self],
+        layers: u32,
+        beside: StaggerPoints,
+        start: StaggerStart,
+    ) {
+        let staggered = |s: &Self| s.group.is_some() && s.fine.is_none();
+        let mut chosen = 0u32;
+        let mut first = None;
+        for (i, s) in stretchers.iter_mut().enumerate().take(32) {
+            if layers & (1 << i) != 0 && staggered(s) {
+                s.release_stagger();
+                chosen |= 1 << i;
+                first.get_or_insert(i);
+            }
+        }
+        let Some(first) = first else {
+            return;
+        };
+        let s = &stretchers[first];
+        let (group, interval) = (s.group.clone(), s.interval);
+        let Some(group) = group else {
+            return;
+        };
+        let i = interval as u64;
+        let fed = start.fed_at.unwrap_or_else(|| group.block_start());
+        let reach = stagger::Reach {
+            start: (fed % i + i - start.ahead as u64 % i) % i,
+            most: longest_shift(s.input_latency, start.rate) as u64,
+        };
+        let mut claims = stagger::Claim::together(
+            &group,
+            (beside, chosen.count_ones()),
+            interval,
+            Some(reach),
+            start.fed_at.is_some(),
+        );
+        for (i, s) in stretchers.iter_mut().enumerate() {
+            if chosen & (1 << i) != 0 {
+                s.stagger = claims.next();
+            }
+        }
+    }
+
+    /// Gives back the point held: nobody hears this stretcher now (a parked
+    /// layer, a set given back). The next `prime` picks one again.
+    pub fn release_stagger(&mut self) {
+        self.stagger = None;
+        self.settled = None;
+    }
+
+    /// Light with a group: the point of the grid this stretcher holds, if
+    /// any (a measure).
+    pub fn stagger_point(&self) -> Option<u32> {
+        self.stagger.as_ref().map(stagger::Claim::point)
+    }
+
+    /// The stagger group set last (`set_stagger`).
+    pub fn stagger_group(&self) -> Option<&std::sync::Arc<StaggerGroup>> {
+        self.group.as_ref()
     }
 
     pub fn engine(&self) -> Engine {
@@ -132,7 +256,10 @@ impl Stretcher {
     /// hands back the one it ran before, if any. The caller primes the
     /// stretcher again afterwards.
     pub fn use_fine(&mut self, mut fine: Fine) -> Option<Fine> {
+        work::reset();
         self.held_valid = false;
+        // Fine works every hop: no point of Light's grid.
+        self.release_stagger();
         fine.set_transpose(self.semitones);
         fine.reset();
         self.fine.replace(fine)
@@ -141,6 +268,7 @@ impl Stretcher {
     /// Switches to Light and hands back the Fine engine, to be freed off the
     /// audio thread. The caller primes the stretcher again afterwards.
     pub fn use_light(&mut self) -> Option<Fine> {
+        work::reset();
         self.held_valid = false;
         self.inner.reset();
         self.fine.take()
@@ -181,6 +309,7 @@ impl Stretcher {
     }
 
     pub fn reset(&mut self) {
+        work::reset();
         self.held_valid = false;
         match &mut self.fine {
             Some(fine) => fine.reset(),
@@ -190,6 +319,7 @@ impl Stretcher {
 
     /// Starts over with `input_latency` frames read from `prime_lead`.
     pub fn prime(&mut self, input: &[f32], rate: f64) {
+        work::prime();
         self.held_valid = false;
         match &mut self.fine {
             Some(fine) => fine.prime(input, rate),
@@ -206,8 +336,10 @@ impl Stretcher {
     fn prime_light(&mut self, input: &[f32], rate: f64) {
         self.ahead = 0;
         if let Some(group) = &self.group {
+            self.settled = None;
+            let interval = self.interval;
             self.stagger
-                .get_or_insert_with(|| stagger::Claim::new(group.clone()));
+                .get_or_insert_with(|| stagger::Claim::new(group.clone(), 0, 1, interval));
             self.held.clear();
             self.held.extend_from_slice(input);
             self.held_rate = rate;
@@ -218,10 +350,19 @@ impl Stretcher {
     }
 
     fn seek_shifted(&mut self, input: &[f32], rate: f64) {
+        work::seek();
         let frames = input.len() / 2;
-        let mut d = self.phase.min(self.discard.len() / 2);
-        while d > 0 && (d as f64 * rate).round() as usize > frames / 2 {
-            d /= 2;
+        // A shift longer than the prime can make is cut to the longest it
+        // can (the work then falls a little later than asked, see below).
+        let d = self
+            .phase
+            .min(self.discard.len() / 2)
+            .min(longest_shift(frames, rate));
+        if let Some(claim) = &mut self.stagger
+            && d < self.phase
+        {
+            // Shifted less than asked: the work falls that much later.
+            claim.shift((self.phase - d) as u64, self.interval);
         }
         if d == 0 {
             self.inner.seek(input, rate);
@@ -236,13 +377,64 @@ impl Stretcher {
     /// Light with a group: the held prime, with the phase that puts the
     /// work on this stretcher's point given where it is first fed.
     fn resolve_prime(&mut self) {
+        self.resolve_prime_from(None);
+    }
+
+    /// `resolve_prime` for a stretcher first fed in the block that starts
+    /// at `block_start` on the group's clock (`None`: the block being
+    /// rendered now).
+    fn resolve_prime_from(&mut self, block_start: Option<u64>) {
         self.held_valid = false;
         if let (Some(claim), true) = (&self.stagger, self.group.is_some()) {
-            self.phase = claim.phase(self.interval, self.ahead, self.offset);
+            self.phase = claim.phase(self.interval, self.ahead, self.offset, block_start);
         }
         let held = std::mem::take(&mut self.held);
         self.seek_shifted(&held, self.held_rate);
         self.held = held;
+    }
+
+    /// Light with a group: works out the held prime now, for a stretcher
+    /// that will first be fed at the start of the block that starts at
+    /// `block_start` on the group's clock, so that first `process` does no
+    /// start-up work. Its once-per-interval work then falls on its point as
+    /// if it had been primed in that block. Nothing to do otherwise.
+    pub fn settle_prime(&mut self, block_start: u64) {
+        if self.held_valid {
+            self.offset = 0;
+            self.resolve_prime_from(Some(block_start));
+            self.settled = Some((block_start, self.ahead));
+        }
+    }
+
+    /// Light primed for a block not yet rendered (`settle_prime`): once
+    /// the `frames` output frames of this call are the block's own (the
+    /// unheard ones worked out ahead are done), the point held moves to
+    /// where the work falls if the stretcher is first fed later than
+    /// planned (a stopped deck played later, a set landing within a block).
+    fn follow_settled(&mut self, frames: usize) {
+        let Some((planned, ahead)) = self.settled else {
+            return;
+        };
+        if ahead > 0 {
+            self.settled = Some((planned, ahead.saturating_sub(frames)));
+            return;
+        }
+        self.settled = None;
+        let (Some(claim), Some(group)) = (&mut self.stagger, &self.group) else {
+            return;
+        };
+        let interval = self.interval as u64;
+        let fed = group.block_start() + self.offset as u64;
+        let late = (fed % interval + interval - planned % interval) % interval;
+        if late > 0 {
+            claim.shift(late, self.interval);
+        }
+    }
+
+    /// The group's clock at the start of the block being rendered, if the
+    /// stretcher has a group.
+    pub fn stagger_clock(&self) -> Option<u64> {
+        self.group.as_ref().map(|g| g.block_start())
     }
 
     /// Light with a group: the next `process` starts `frames` frames into
@@ -264,8 +456,9 @@ impl Stretcher {
             return;
         }
         let d = claim
-            .phase(self.interval, 0, self.offset)
+            .phase(self.interval, 0, self.offset, None)
             .min(self.discard.len() / 2);
+        work::seek();
         self.realigned += 1;
         self.inner.reset();
         self.inner
@@ -285,6 +478,11 @@ impl Stretcher {
         self.offset = 0;
     }
 
+    /// The transposition set last (`set_transpose`).
+    pub fn transpose(&self) -> f32 {
+        self.semitones
+    }
+
     pub fn set_transpose(&mut self, semitones: f32) {
         self.semitones = semitones;
         self.inner.set_transpose_factor_semitones(semitones, None);
@@ -298,6 +496,7 @@ impl Stretcher {
     /// nothing to work out ahead.
     pub fn warm(&mut self, frames: usize, speed: f64, read: impl FnMut(&mut [[f32; 2]])) {
         if let Some(fine) = &mut self.fine {
+            work::warm();
             fine.warm(frames, speed, read);
         }
     }
@@ -312,6 +511,7 @@ impl Stretcher {
     /// of a start over blocks.
     pub fn warm_step(&mut self, speed: f64, read: impl FnMut(&mut [[f32; 2]])) {
         if let Some(fine) = &mut self.fine {
+            work::warm();
             fine.warm_step(speed, read);
         }
     }
@@ -322,6 +522,7 @@ impl Stretcher {
         if self.held_valid {
             self.resolve_prime();
         } else if self.group.is_some() {
+            self.follow_settled(output.len() / 2);
             self.realign_after_silence(input);
         }
         self.inner.process(input, output);

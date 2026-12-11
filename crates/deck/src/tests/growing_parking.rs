@@ -156,24 +156,30 @@ fn a_jump_out_of_the_stems_plays_the_mix_at_the_new_place() {
 }
 
 #[test]
-fn stems_arriving_wait_for_the_decks_warm_up_turn_with_the_mix_playing() {
+fn stems_arriving_come_back_together_with_the_mix_playing() {
     for engine in [KeylockEngine::Light, KeylockEngine::Fine] {
         let g = growing(3);
         let mut deck = deck(&g, Some(engine));
         deck.handle(Command::Play);
         levels(&mut deck, 4 * WINDOW);
-        deck.set_warm_turn(false);
         publish(&g, 0);
         publish(&g, 1);
-        let waiting = levels(&mut deck, 48 * WINDOW);
-        assert!(
-            deck.parked[1..=STEMS].iter().all(|&p| p) && !deck.parked[0],
-            "{engine:?}: no turn, no stem back"
-        );
-        deck.set_warm_turn(true);
-        let taking_over = levels(&mut deck, RATE as usize);
-        assert!(deck.parked[0], "{engine:?}: the stems took over in turn");
-        for (i, &level) in waiting.iter().chain(&taking_over).enumerate().skip(16) {
+        let mut heard = Vec::new();
+        let mut back = None;
+        for window in 0..RATE as usize / WINDOW {
+            heard.extend(levels(&mut deck, WINDOW));
+            let parked = &deck.parked[1..=STEMS];
+            assert!(
+                parked.iter().all(|&p| p) || parked.iter().all(|&p| !p),
+                "{engine:?}: the four together"
+            );
+            if back.is_none() && !parked[0] {
+                back = Some(window);
+            }
+        }
+        assert_eq!(back, Some(0), "{engine:?}: in place, at once");
+        assert!(deck.parked[0], "{engine:?}: the stems took over");
+        for (i, &level) in heard.iter().enumerate().skip(16) {
             steady(level, &format!("{engine:?} window {i}"));
         }
     }
