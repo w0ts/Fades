@@ -32,8 +32,13 @@ use zip::write::FileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub use restore::{Counts, Live, LiveTrack, Plan, audio_exists, remove_library_files};
-pub use retention::{DAYS_KEPT, Pruned, apply_retention, to_delete};
+pub use retention::{DAYS_KEPT, MONTHS_KEPT, Pruned, apply_retention, to_delete};
 pub use time::Day;
+
+/// Whether this build makes copies of the library database (daily, before a
+/// restore, before a sync changes it). Not on iOS. The one place that says
+/// so: everything else is handed this value.
+pub const KEEPS_BACKUPS: bool = !cfg!(target_os = "ios");
 
 pub const MANIFEST: &str = "manifest.json";
 pub const FORMAT: u32 = 1;
@@ -170,6 +175,22 @@ pub fn device_label(name: &str, id: &str) -> String {
 /// `Fades Backup <device> <YYYY-MM-DD>.zip`.
 pub fn file_name(device: &str, day: Day) -> String {
     format!("{PREFIX}{device} {}{SUFFIX}", day.text())
+}
+
+/// What follows the device in the name of the copy made before a restore.
+const BEFORE_RESTORE: &str = " before-restore-";
+
+/// The device label of the copy made before a restore at `at_unix`: a name of
+/// its own, so it replaces no other backup.
+pub fn before_restore_label(device: &str, at_unix: u64) -> String {
+    format!("{device}{BEFORE_RESTORE}{at_unix}")
+}
+
+/// The device a file's label belongs to, and whether it is such a copy.
+pub fn split_label(label: &str) -> (&str, bool) {
+    label
+        .split_once(BEFORE_RESTORE)
+        .map_or((label, false), |(device, _)| (device, true))
 }
 
 /// The device and the day a file name carries, if it is one of ours.

@@ -7,10 +7,15 @@
 //! it collects what the threads finished, answers the page's requests, and
 //! starts the daily backup once, a little after Fades started and when no
 //! deck is playing. Nothing here runs at close and nothing runs on a timer.
+//!
+//! Where the device keeps no backups (`Config::keeps`), none is made or
+//! listed, restore from a picked file stays, and the first frame removes the
+//! ones this device made before (`purge`).
 
 mod apply;
 mod files;
 mod job;
+mod purge;
 mod restore;
 mod store;
 mod ui;
@@ -36,12 +41,17 @@ pub(crate) struct Config {
     pub store_file: PathBuf,
     pub data_dir: PathBuf,
     pub work_dir: PathBuf,
+    /// Where earlier versions put plain library copies; only `purge` reads it.
     pub library_backup_dir: PathBuf,
     pub sync_backup_dir: PathBuf,
     pub default_folder: PathBuf,
     /// The library file; none: the browser's.
     pub library: Option<PathBuf>,
     pub auto_delay: Duration,
+    /// This device keeps backups of the library.
+    pub keeps: bool,
+    /// Where Fades Sync puts its safety copies.
+    pub safety_dir: PathBuf,
 }
 
 impl Config {
@@ -58,6 +68,8 @@ impl Config {
             default_folder: crate::dirs::home().join("Documents").join("Fades Backup"),
             library: None,
             auto_delay: AUTO_DELAY,
+            keeps: fades_library::backup::KEEPS_BACKUPS,
+            safety_dir: crate::sync_host::safety_copies_dir(&settings.with_file_name("fades-sync")),
         }
     }
 }
@@ -218,6 +230,9 @@ impl App {
             return;
         }
         let now = Instant::now();
+        if self.prefs.backup.started.is_none() && !self.prefs.backup.config.keeps {
+            self.remove_own_backups();
+        }
         self.prefs.backup.started.get_or_insert(now);
         let finished: Vec<Done> = std::mem::take(&mut self.prefs.backup.shared().done);
         for done in finished {
@@ -232,6 +247,34 @@ impl App {
         }
     }
 
+    /// Removes the backups this device made, on a thread of its own.
+    fn remove_own_backups(&mut self) {
+        let sync_id = self.sync.borrow().device_id().map(|id| id.to_string());
+        let st = &mut self.prefs.backup;
+        let mut folders = vec![st.folder(), st.config.default_folder.clone()];
+        folders.dedup();
+        let targets = purge::Targets {
+            library_copies: st.config.library_backup_dir.clone(),
+            work: st.config.work_dir.clone(),
+            safety: st.config.safety_dir.clone(),
+            sync_id: sync_id.unwrap_or_default(),
+            folders,
+            backup_id: st.stored().device_id.clone(),
+        };
+        let spawned = std::thread::Builder::new()
+            .name("backup-removal".into())
+            .spawn(move || {
+                fades_separate::lower_current_priority();
+                let removed = purge::run(&targets);
+                if removed > 0 {
+                    log::info!("removed {removed} backup files of this device");
+                }
+            });
+        if let Err(e) = spawned {
+            log::warn!("cannot remove the old backups: {e}");
+        }
+    }
+
     fn library_file(&mut self) -> Option<PathBuf> {
         self.prefs
             .backup
@@ -239,6 +282,20 @@ impl App {
             .library
             .clone()
             .or_else(|| self.browser.library().and_then(|l| l.file_path()))
+    }
+
+    /// The copy a restore makes first: a whole backup, waveforms included.
+    fn backup_before_restore(&mut self) -> Result<(), String> {
+        // The two would share the working copy.
+        if self.prefs.backup.busy() {
+            return Err("a backup is running; try again when it is done".to_owned());
+        }
+        let job = job::Job {
+            waveforms: true,
+            before_restore: true,
+            ..self.backup_job()?
+        };
+        job::run(&job).map(drop)
     }
 
     fn backup_job(&mut self) -> Result<job::Job, String> {
@@ -261,11 +318,12 @@ impl App {
             waveforms,
             now_unix: now,
             today: day_of(now),
+            before_restore: false,
         })
     }
 
     fn start_backup(&mut self, ctx: &egui::Context, auto: bool) {
-        if self.prefs.backup.busy() {
+        if !self.prefs.backup.config.keeps || self.prefs.backup.busy() {
             return;
         }
         let job = match self.backup_job() {
@@ -357,6 +415,7 @@ impl App {
     fn backup_request(&mut self, ctx: &egui::Context, request: Request) {
         match request {
             Request::BackUpNow => self.start_backup(ctx, false),
+            Request::Refresh if !self.prefs.backup.config.keeps => {}
             Request::Refresh => {
                 let folder = self.prefs.backup.folder();
                 self.prefs.backup.spawn(ctx, move || {
@@ -378,7 +437,7 @@ impl App {
         let waited = st
             .started
             .is_some_and(|s| now.duration_since(s) >= st.config.auto_delay);
-        let (tried, daily) = (st.auto_tried, st.stored().daily);
+        let (tried, daily) = (st.auto_tried, st.config.keeps && st.stored().daily);
         match auto_decision(tried || !daily, waited, playing) {
             Auto::Done => {}
             Auto::Wait(again) => ctx.request_repaint_after(again),

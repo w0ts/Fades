@@ -14,12 +14,19 @@ pub const DELETED: &[&str] = &[
     "Usage counts left by earlier versions",
 ];
 
-pub const KEPT: &[&str] = &[
-    "Music library: collection, playlists, analysis and cues",
-    "Library backups and covers",
-    "Own kits",
-    "Recordings, samples, stems and music files",
-];
+/// What a reset leaves. `copies`: this device keeps backups of the library.
+pub fn kept(copies: bool) -> [&'static str; 4] {
+    [
+        "Music library: collection, playlists, analysis and cues",
+        if copies {
+            "Library backups and covers"
+        } else {
+            "Covers"
+        },
+        "Own kits",
+        "Recordings, samples, stems and music files",
+    ]
+}
 
 pub fn request() {
     REQUESTED.store(true, Ordering::SeqCst);

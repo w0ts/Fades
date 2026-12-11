@@ -7,7 +7,8 @@ use std::path::PathBuf;
 
 use fades_library::Library;
 use fades_library::backup::{
-    BackupBuilder, Day, LIBRARY_ENTRY, Listed, Meta, Pruned, apply_retention, device_label,
+    BackupBuilder, Day, LIBRARY_ENTRY, Listed, Meta, Pruned, apply_retention, before_restore_label,
+    device_label,
 };
 
 use super::files;
@@ -29,6 +30,9 @@ pub(crate) struct Job {
     /// Now, in seconds since the epoch, and today's local calendar day.
     pub now_unix: u64,
     pub today: Day,
+    /// The copy made before a restore: a name of its own, and nothing older
+    /// is removed.
+    pub before_restore: bool,
 }
 
 /// What a finished backup did.
@@ -66,7 +70,10 @@ fn make(job: &Job, lib: &Library, copy: &std::path::Path) -> Result<Made, String
     let counts = lib
         .backup_copy(copy, job.waveforms)
         .map_err(|e| format!("The library could not be copied: {e}"))?;
-    let label = device_label(&job.device_name, &job.device_id);
+    let mut label = device_label(&job.device_name, &job.device_id);
+    if job.before_restore {
+        label = before_restore_label(&label, job.now_unix);
+    }
     let mut builder = BackupBuilder::create(&job.folder, &label, job.today).map_err(|e| {
         format!(
             "The backup cannot be written in {}: {e}",
@@ -104,7 +111,11 @@ fn make(job: &Job, lib: &Library, copy: &std::path::Path) -> Result<Made, String
         .finish(meta)
         .map_err(|e| format!("The backup could not be written or did not verify: {e}"))?;
     // Only now, with the new file verified, do older ones go.
-    let pruned = apply_retention(&job.folder, job.today, Some(&listed.path));
+    let pruned = if job.before_restore {
+        Pruned::default()
+    } else {
+        apply_retention(&job.folder, job.today, Some(&listed.path))
+    };
     Ok(Made {
         listed,
         pruned,

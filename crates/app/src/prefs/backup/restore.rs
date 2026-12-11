@@ -2,8 +2,9 @@
 //! backup beside the live one, and a list of what the settings part would
 //! do), and the apply, which keeps copies of everything it replaces first.
 //!
-//! The order of the apply: the current library is copied into the existing
-//! `Backup/` folder; the current settings, mappings and kits are kept the way
+//! The order of the apply: what is here is backed up into the backup folder
+//! (where the device keeps backups); the current settings, mappings and kits
+//! are kept the way
 //! Fades Sync's "Take now" keeps what it replaces (`sync-backups`); then the
 //! library file is swapped; then the settings are put in. Per-device settings
 //! (audio device selection, buffer, routing, music and other folders) are

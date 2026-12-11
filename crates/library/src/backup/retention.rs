@@ -1,24 +1,27 @@
-//! Which backups stay: one per day for the last [`DAYS_KEPT`] days, then one
-//! per calendar month (the newest of that month), without limit. The choice
-//! is a pure function of the days and of today's day, which the caller gives
-//! (nothing here reads the clock). Only files with our name and a valid
-//! manifest are ever looked at, per device, and only after a new backup
-//! verified.
+//! Which backups stay: one per day for the last [`DAYS_KEPT`] days, then the
+//! newest of each calendar month for [`MONTHS_KEPT`] months; older ones go,
+//! but never the newest of all. The choice is a pure function of the days and
+//! of today's day, which the caller gives (nothing here reads the clock).
+//! Only files with our name and a valid manifest are ever looked at, per
+//! device, and only after a new backup verified.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use super::{Archive, Day, list};
+use super::{Archive, Day, list, split_label};
 
 /// Every backup of this many days back from today is kept.
-pub const DAYS_KEPT: i64 = 15;
+pub const DAYS_KEPT: i64 = 7;
+
+/// How many calendar months before today's keep their newest backup.
+pub const MONTHS_KEPT: i64 = 6;
 
 /// The indexes of `days` (one device's backups) that retention deletes.
 ///
-/// Kept: those from the last 15 days (a day in the future, from a clock that
-/// went backwards, counts as recent); the newest of every calendar month; and
-/// everything of today's month and later (the month is not over, so it has no
-/// "one" yet). The newest of all is always kept.
+/// Kept: those from the last [`DAYS_KEPT`] days (a day in the future, from a
+/// clock that went backwards, counts as recent); the newest of every calendar
+/// month, back to [`MONTHS_KEPT`] months before today's; and the newest of
+/// all, however old.
 pub fn to_delete(days: &[Day], today: Day) -> Vec<usize> {
     let mut newest_of: HashMap<(i32, u32), (i64, usize)> = HashMap::new();
     for (i, day) in days.iter().enumerate() {
@@ -29,16 +32,18 @@ pub fn to_delete(days: &[Day], today: Day) -> Vec<usize> {
             *slot = (day.ordinal(), i);
         }
     }
+    let newest = newest_of.values().max().map(|(_, i)| *i);
+    let month = |d: &Day| i64::from(d.year) * 12 + i64::from(d.month);
     let now = today.ordinal();
     days.iter()
         .enumerate()
         .filter(|(i, day)| {
             let recent = now - day.ordinal() < DAYS_KEPT;
-            let open_month = (day.year, day.month) >= (today.year, today.month);
-            let monthly = newest_of
-                .get(&(day.year, day.month))
-                .is_some_and(|(_, newest)| newest == i);
-            !(recent || open_month || monthly)
+            let monthly = month(&today) - month(day) <= MONTHS_KEPT
+                && newest_of
+                    .get(&(day.year, day.month))
+                    .is_some_and(|(_, newest)| newest == i);
+            !(recent || monthly || newest == Some(*i))
         })
         .map(|(i, _)| i)
         .collect()
@@ -58,7 +63,8 @@ pub struct Pruned {
 pub fn apply_retention(folder: &Path, today: Day, fresh: Option<&Path>) -> Pruned {
     let mut by_device: BTreeMap<String, Vec<(Day, PathBuf)>> = BTreeMap::new();
     for b in list(folder, false).backups {
-        by_device.entry(b.device).or_default().push((b.day, b.path));
+        let device = split_label(&b.device).0.to_owned();
+        by_device.entry(device).or_default().push((b.day, b.path));
     }
     let mut done = Pruned::default();
     for mut group in by_device.into_values() {

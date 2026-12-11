@@ -688,43 +688,32 @@ fn kept(days: &[Day], today: Day) -> Vec<Day> {
 }
 
 #[test]
-fn one_a_day_for_fifteen_days_then_one_a_month() {
+fn one_a_day_for_seven_days_then_one_a_month_for_six_months() {
     let today = day(2026, 12, 8);
-    // Every day of October to December 8.
+    // Every day of April to December 8.
     let mut days = Vec::new();
-    for (m, last) in [(10, 31), (11, 30), (12, 8)] {
+    for (m, last) in (4..=11).map(|m| (m, 30)).chain([(12, 8)]) {
         for d in 1..=last {
             days.push(day(2026, m, d));
         }
     }
-    let left = kept(&days, today);
-    // The last fifteen days: Nov 24 to Dec 8.
-    assert!(left.contains(&day(2026, 11, 24)));
-    assert!(!left.contains(&day(2026, 11, 23)));
-    // October: the newest only. November: its newest (the 30th) is in the
-    // window too, so the other days before the 24th go.
-    assert!(left.contains(&day(2026, 10, 31)));
-    assert!(left.contains(&day(2026, 11, 30)));
-    assert_eq!(left.iter().filter(|d| d.month == 10).count(), 1);
-    assert_eq!(left.iter().filter(|d| d.month == 11).count(), 7);
-    assert_eq!(left.iter().filter(|d| d.month == 12).count(), 8);
+    let mut wanted: Vec<Day> = (6..=11).map(|m| day(2026, m, 30)).collect();
+    // The last seven days: Dec 2 to 8. April and May are too old.
+    wanted.extend((2..=8).map(|d| day(2026, 12, d)));
+    assert_eq!(kept(&days, today), wanted);
 }
 
 #[test]
-fn the_window_edges_and_the_open_month() {
+fn the_window_edges_and_the_newest_of_all() {
     let today = day(2026, 12, 20);
-    // Fifteen days: the 6th is the 15th day back (today is day 1... the 6th
-    // is 14 days before), the 5th is 15 days before: out of the window, but
-    // this month is not over, so it stays.
-    let days = [day(2026, 12, 5), day(2026, 12, 6), day(2026, 12, 20)];
-    assert_eq!(to_delete(&days, today), Vec::<usize>::new());
-    // Once the month is over only the newest of it stays (plus the window).
-    let jan = day(2027, 1, 20);
-    let gone: Vec<Day> = to_delete(&days, jan).into_iter().map(|i| days[i]).collect();
-    assert_eq!(gone, [day(2026, 12, 5), day(2026, 12, 6)]);
-    // Nothing is ever dropped from a list of one.
-    assert_eq!(to_delete(&[day(2020, 1, 1)], jan), Vec::<usize>::new());
-    assert_eq!(to_delete(&[], jan), Vec::<usize>::new());
+    // The 14th is the seventh day, the 13th is out and not its month's newest.
+    let days = [day(2026, 12, 13), day(2026, 12, 14), day(2026, 12, 20)];
+    assert_eq!(to_delete(&days, today), [0]);
+    // Months after the sixth go, but never the newest of all.
+    let old = [day(2020, 1, 1), day(2020, 3, 1)];
+    assert_eq!(to_delete(&old, today), [0]);
+    assert_eq!(to_delete(&[day(2020, 1, 1)], today), Vec::<usize>::new());
+    assert_eq!(to_delete(&[], today), Vec::<usize>::new());
 }
 
 #[test]
@@ -739,17 +728,9 @@ fn gaps_month_boundaries_and_leap_days() {
         day(2024, 3, 19),
     ];
     let left = kept(&days, today);
-    // January keeps its newest, February its newest (the leap day), March is
-    // the open month.
-    assert_eq!(
-        left,
-        [
-            day(2024, 1, 31),
-            day(2024, 2, 29),
-            day(2024, 3, 1),
-            day(2024, 3, 19)
-        ]
-    );
+    // January keeps its newest, February its newest (the leap day), March the
+    // one in the window.
+    assert_eq!(left, [day(2024, 1, 31), day(2024, 2, 29), day(2024, 3, 19)]);
     // Across a year boundary, and a gap of months.
     let today = day(2025, 1, 10);
     let days = [
@@ -824,6 +805,20 @@ fn retention_works_per_device_and_leaves_foreign_and_invalid_files_alone() {
     }
     assert!(fake.exists());
     assert!(f.join(file_name("Mac", day(2026, 7, 1))).is_dir());
+}
+
+#[test]
+fn the_copy_before_a_restore_ages_with_its_device() {
+    let dir = Dir::new("retention-before-restore");
+    let f = dir.path();
+    let label = before_restore_label("Mac", 1_700_000_000);
+    assert_eq!(split_label(&label), ("Mac", true));
+    assert_eq!(split_label("Mac"), ("Mac", false));
+    let before = tiny(f, &label, day(2026, 9, 3));
+    let later = tiny(f, "Mac", day(2026, 9, 20));
+    let done = apply_retention(f, day(2026, 12, 8), Some(&later));
+    assert_eq!(done.removed, 1);
+    assert!(!before.exists() && later.exists());
 }
 
 #[test]

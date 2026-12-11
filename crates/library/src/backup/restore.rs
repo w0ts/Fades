@@ -225,7 +225,8 @@ impl Library {
     /// Puts the library file `new_file` (built beside the live one, closed)
     /// in place of the file this library is open on, and opens it. If
     /// anything fails before the swap the live file is as it was and still
-    /// open. The caller keeps a copy of the old library first.
+    /// open. The caller keeps a copy of the old library first, where the
+    /// device keeps backups.
     pub fn adopt_file(&mut self, new_file: &Path) -> Result<()> {
         let live = self
             .file_path()

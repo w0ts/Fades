@@ -94,9 +94,10 @@ const RESET: &str = "Reset All Settings";
 
 fn reset_text() -> String {
     let mut text = String::new();
+    let kept = crate::support::reset::kept(fades_library::backup::KEEPS_BACKUPS);
     for (heading, items) in [
         ("This deletes:", crate::support::reset::DELETED),
-        ("This stays:", crate::support::reset::KEPT),
+        ("This stays:", &kept[..]),
     ] {
         text.push_str(tr(heading));
         for item in items {

@@ -4,7 +4,7 @@
 use crate::toolkit::Space;
 use crate::toolkit::text;
 use eframe::egui::{self, RichText, Ui};
-use fades_library::backup::Listed;
+use fades_library::backup::{Listed, split_label};
 
 use super::restore::Prepared;
 use super::{Dialog, Request, State};
@@ -30,13 +30,17 @@ pub(super) fn size_text(bytes: u64) -> String {
 
 pub(in crate::prefs) fn section(ui: &mut Ui, st: &mut State) {
     search::heading(ui, "Backup");
+    if !st.config.keeps {
+        restore_only(ui, st);
+        return;
+    }
     text::note(
         ui,
         tr(
             "A copy of the whole collection in one zip file: the library and all your settings, \
          mappings and kits. Not the music files, and nothing secret. It is made once a day \
-         when Fades starts, in the folder below. A backup keeps its day; the last 15 days \
-         are kept, then one a month.",
+         when Fades starts, in the folder below. Every day of the last 7 days is kept, \
+         then one a month for 6 months.",
         ),
     );
     ui.add_space(Space::M);
@@ -58,6 +62,28 @@ pub(in crate::prefs) fn section(ui: &mut Ui, st: &mut State) {
         ),
     );
     dialog(ui.ctx(), st);
+}
+
+/// A device that keeps no backups: a restore from a picked file only.
+fn restore_only(ui: &mut Ui, st: &mut State) {
+    text::note(
+        ui,
+        tr("No backups are made on this device. You can restore from a backup file."),
+    );
+    ui.add_space(Space::M);
+    if let Some(path) = pick_file(ui) {
+        st.request = Some(Request::Prepare(path));
+    }
+    dialog(ui.ctx(), st);
+}
+
+fn pick_file(ui: &mut Ui) -> Option<std::path::PathBuf> {
+    let file = ui.button(tr("Restore from a file…"));
+    crate::dialog::ask(file.id, file.clicked(), || {
+        crate::native_dialog::FileDialog::new()
+            .add_filter("Fades backup", &["zip"])
+            .pick_file()
+    })
 }
 
 fn switches(ui: &mut Ui, st: &mut State) {
@@ -141,6 +167,12 @@ fn now_row(ui: &mut Ui, st: &mut State) {
 }
 
 fn row_text(b: &Listed) -> String {
+    let (device, before_restore) = split_label(&b.device);
+    let why = if before_restore {
+        " (before a restore)"
+    } else {
+        ""
+    };
     let tracks = b.counts.get("tracks").copied().unwrap_or(0);
     let waves = if b.waveforms {
         ""
@@ -148,9 +180,8 @@ fn row_text(b: &Listed) -> String {
         ", no waveform data"
     };
     format!(
-        "{} · {} · {tracks} tracks · {}{waves}",
+        "{} · {device}{why} · {tracks} tracks · {}{waves}",
         b.day.text(),
-        b.device,
         size_text(b.bytes)
     )
 }
@@ -187,12 +218,7 @@ fn list(ui: &mut Ui, st: &mut State) {
             ),
         );
     }
-    let file = ui.button(tr("Restore from a file…"));
-    if let Some(path) = crate::dialog::ask(file.id, file.clicked(), || {
-        crate::native_dialog::FileDialog::new()
-            .add_filter("Fades backup", &["zip"])
-            .pick_file()
-    }) {
+    if let Some(path) = pick_file(ui) {
         pick = Some(path);
     }
     if let Some(path) = pick {
@@ -204,6 +230,7 @@ fn dialog(ctx: &egui::Context, st: &mut State) {
     let Some(shown) = st.dialog.clone() else {
         return;
     };
+    let keeps = st.config.keeps;
     let mut close = false;
     let mut apply = None;
     let mut with_device = matches!(
@@ -231,7 +258,7 @@ fn dialog(ctx: &egui::Context, st: &mut State) {
                 close = ui.button(tr("Cancel")).clicked();
             }
             Dialog::Ready { prepared, .. } => {
-                summary(ui, prepared);
+                summary(ui, prepared, keeps);
                 ui.add_space(Space::M);
                 ui.checkbox(
                     &mut with_device,
@@ -276,7 +303,25 @@ fn dialog(ctx: &egui::Context, st: &mut State) {
     }
 }
 
-fn summary(ui: &mut Ui, p: &Prepared) {
+/// What the dialog says of the library that a restore replaces: where its
+/// copy goes, or that there is none (`keeps`).
+fn replaced_texts(keeps: bool) -> (&'static str, &'static str) {
+    if keeps {
+        (
+            "tracks of this library are not in the backup (they stay in the backup made first).",
+            "Before anything changes, a backup of what is here is made in the backup folder. \
+         Restart Fades after a restore.",
+        )
+    } else {
+        (
+            "tracks of this library are not in the backup (they leave the library).",
+            "No copy of the current library is kept on this device. Restart Fades after a restore.",
+        )
+    }
+}
+
+fn summary(ui: &mut Ui, p: &Prepared, keeps: bool) {
+    let (only_here, before) = replaced_texts(keeps);
     ui.label(format!("{} · {}", p.device_name, p.created));
     let (b, h) = (&p.plan.backup, &p.plan.here);
     ui.label(format!(
@@ -296,7 +341,7 @@ fn summary(ui: &mut Ui, p: &Prepared) {
         p.plan.added,
         tr("would be added;"),
         p.plan.only_here,
-        tr("tracks of this library are not in the backup (they stay in the copy kept in the Backup folder).")
+        tr(only_here)
     ));
     if p.plan.missing_audio > 0 {
         ui.label(format!(
@@ -331,11 +376,17 @@ fn summary(ui: &mut Ui, p: &Prepared) {
     if !settings.is_empty() {
         ui.label(format!("{} {}.", tr("Also replaced:"), settings.join(", ")));
     }
-    text::note(
-        ui,
-        tr(
-            "Before anything changes, the current library is copied into the Backup folder and the \
-         current settings are kept. Restart Fades after a restore.",
-        ),
-    );
+    text::note(ui, tr(before));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replaced_texts;
+
+    #[test]
+    fn no_copy_is_promised_where_none_is_made() {
+        let (tracks, before) = replaced_texts(false);
+        assert!(!tracks.contains("copy") && before.starts_with("No copy"));
+        assert!(replaced_texts(true).1.contains("is made"));
+    }
 }

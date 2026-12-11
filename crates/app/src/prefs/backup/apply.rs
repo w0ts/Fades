@@ -1,9 +1,9 @@
 //! The app's side of a restore: starting the dry run, and applying it with
-//! copies of everything it replaces kept first.
+//! copies of what it replaces kept first (no library copy where the device
+//! keeps no backups).
 
 use eframe::egui;
 use fades_library::backup::Archive;
-use fades_library::clock::LocalTime;
 use fades_wifisync::items::CAT_KITS;
 
 use super::restore::{self, KITS_FOLDER, MAPPINGS_ENTRY, PrepareJob, Prepared, SETTINGS_ENTRY};
@@ -78,14 +78,12 @@ impl App {
         }
         let archive = Archive::open_quick(&p.zip).map_err(|e| e.to_string())?;
         let cfg = self.prefs.backup.config.clone();
-        // 1. The current library, kept in the Backup folder.
-        let lib = self.browser.library().ok_or("The library is not open.")?;
-        lib.backup_to(&cfg.library_backup_dir, LocalTime::now())
-            .map_err(|e| {
-                format!(
-                    "Could not keep a copy of the current library, so nothing was replaced: {e}"
-                )
+        // 1. What is here now, as a backup in the backup folder.
+        if cfg.keeps {
+            self.backup_before_restore().map_err(|e| {
+                format!("Could not back up what is here, so nothing was replaced: {e}")
             })?;
+        }
         // 2. What the settings part replaces, kept the way Take now keeps it.
         let before = self.before_restoring(&archive, p);
         backup::write(

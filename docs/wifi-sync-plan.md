@@ -360,9 +360,9 @@ One zip per device and day in a folder the person picks (default: the data folde
 
 When: automatically only when the app starts, at most once per local day, waiting until no deck is playing, on a background thread. A "Daily backup" switch (default on), "Back up now" and the last result are on the Fades Sync page.
 
-Retention, after each verified backup and per device, only for files with our name and a valid manifest: the last 15 days, then one per older calendar month. The only valid backup is never deleted.
+Retention, after each verified backup and per device, only for files with our name and a valid manifest: every day of the last 7 days, then the newest of each calendar month for 6 months; older ones are deleted, but never the newest. On iOS no backup of the library is made.
 
-Restore, from the list or from a file: a dry run shows what is in it, the restore builds a NEW library file, the current library is copied into `Backup/` first, and the swap is atomic. Settings go through the same backup as "Take now" (kept in `sync-backups`); this device's own audio and folder settings are restored only when ticked. The Wi-Fi undo covers kits only; a restart is advised after a restore. Entry names, symlinks, entry counts and sizes are checked (hostile or oversized zips are refused).
+Restore, from the list or from a file: a dry run shows what is in it, the restore builds a NEW library file, what is here is first backed up as an archive in the backup folder (not on iOS), and the swap is atomic. Settings go through the same backup as "Take now" (kept in `sync-backups`); this device's own audio and folder settings are restored only when ticked. The Wi-Fi undo covers kits only; a restart is advised after a restore. Entry names, symlinks, entry counts and sizes are checked (hostile or oversized zips are refused).
 
 To keep copies off this computer, let a compatible sync tool carry this folder, or use the built-in connection when it exists.
 

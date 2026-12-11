@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use fades_library::Library;
-use fades_library::backup::{Archive, list};
+use fades_library::backup::{Archive, BackupBuilder, Day, Meta, list, split_label};
 
 use super::Harness;
 use crate::browser::Browser;
@@ -58,6 +58,8 @@ fn app_with_data(name: &str, delay: Duration) -> (Harness, Config) {
         default_folder: h.dir.join("Documents/Fades Backup"),
         library: None,
         auto_delay: delay,
+        keeps: true,
+        safety_dir: h.dir.join("fades-sync/backups"),
     };
     h.app.prefs.backup = State::for_test(config.clone());
     (h, config)
@@ -231,10 +233,7 @@ fn restore_shows_a_dry_run_then_keeps_copies_and_swaps_the_library() {
         h.app.browser.library().unwrap().tracks().unwrap(),
         Vec::new()
     );
-    assert!(
-        !config.library_backup_dir.exists(),
-        "nothing is copied before Restore"
-    );
+    assert_eq!(zips(&folder).len(), 1, "nothing is copied before Restore");
     assert!(live_file.exists() && prepared.target.exists() && prepared.target != live_file);
     // Cancel throws the waiting file away.
     h.app.prefs.backup.request = Some(Request::Cancel);
@@ -262,14 +261,18 @@ fn restore_shows_a_dry_run_then_keeps_copies_and_swaps_the_library() {
         Library::open(&live_file).unwrap().tracks().unwrap().len(),
         3
     );
-    // The library as it was before is in the Backup folder, the settings
-    // were kept in the sync backups.
-    assert!(
-        std::fs::read_dir(&config.library_backup_dir)
-            .unwrap()
-            .count()
-            >= 1
-    );
+    // What was here before is a backup beside the others (the library was
+    // empty then), and no uncompressed copy is left; the settings were kept
+    // in the sync backups too.
+    let before: Vec<_> = list(&folder, true)
+        .backups
+        .into_iter()
+        .filter(|b| split_label(&b.device).1)
+        .collect();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].counts["tracks"], 0);
+    assert_eq!(zips(&folder).len(), 2);
+    assert!(!config.library_backup_dir.exists());
     assert!(std::fs::read_dir(&config.sync_backup_dir).unwrap().count() >= 1);
     // Settings come back, except this device's own.
     assert!((h.app.settings.tempo_range - 16.0).abs() < 1e-9);
@@ -309,6 +312,66 @@ fn a_damaged_backup_is_refused_before_anything_changes() {
     assert!(matches!(h.app.prefs.backup.dialog, Some(Dialog::Failed(_))));
     assert_eq!(h.app.browser.library().unwrap().tracks().unwrap().len(), 3);
     assert!(!config.work_dir.join("restoring.sqlite").exists());
+}
+
+#[test]
+fn a_device_without_backups_makes_none_and_still_restores_a_file() {
+    let (mut h, config) = app_with_data("backup-none", Duration::from_secs(3600));
+    let zip = backed_up(&mut h, &config);
+    h.app.prefs.backup.config.keeps = false;
+    h.app.prefs.backup.config.auto_delay = Duration::ZERO;
+    h.app.browser.library().unwrap().clear_collection().unwrap();
+    h.app.prefs.backup.request = Some(Request::BackUpNow);
+    for _ in 0..10 {
+        h.frame();
+    }
+    assert!(!h.app.prefs.backup.busy());
+    dry_run(&mut h, &zip);
+    h.app.prefs.backup.request = Some(Request::Apply { with_device: false });
+    until(&mut h, "the restore", |h| {
+        matches!(
+            h.app.prefs.backup.dialog,
+            Some(Dialog::Done(_) | Dialog::Failed(_))
+        )
+    });
+    assert!(matches!(h.app.prefs.backup.dialog, Some(Dialog::Done(_))));
+    assert_eq!(h.app.browser.library().unwrap().tracks().unwrap().len(), 3);
+    assert_eq!(zips(&config.default_folder), [zip]);
+    assert!(!config.library_backup_dir.exists());
+}
+
+/// An archive named for `label` whose manifest says `device_id` made it.
+fn made_by(folder: &Path, label: &str, device_id: &str) -> PathBuf {
+    let day = Day::new(2026, 12, 1).unwrap();
+    let mut builder = BackupBuilder::create(folder, label, day).unwrap();
+    builder.add_bytes("data/settings.json", b"{}").unwrap();
+    let meta = Meta {
+        device_id: device_id.to_owned(),
+        ..Meta::default()
+    };
+    builder.finish(meta).unwrap().path
+}
+
+#[test]
+fn a_device_without_backups_removes_its_own_old_ones_at_the_start() {
+    let (mut h, config) = app_with_data("backup-removal", Duration::from_secs(3600));
+    h.app.prefs.backup.config.keeps = false;
+    let id = h.app.prefs.backup.stored().device_id.clone();
+    let sync_id = h.app.sync.borrow().device_id().unwrap().to_string();
+    std::fs::create_dir_all(&config.library_backup_dir).unwrap();
+    let copy = config
+        .library_backup_dir
+        .join("library_2026y12m01d_08h00m00s.sqlite");
+    std::fs::write(&copy, "x").unwrap();
+    let own = made_by(&config.default_folder, "iPad", &id);
+    let theirs = made_by(&config.default_folder, "Studio Mac", "the-mac");
+    let other = config.default_folder.join("notes.txt");
+    std::fs::write(&other, "mine").unwrap();
+    let safety = made_by(&config.safety_dir, "iPad before-sync-5", &sync_id);
+    until(&mut h, "the removal", |_| {
+        !copy.exists() && !own.exists() && !safety.exists()
+    });
+    assert!(theirs.exists() && other.exists());
 }
 
 /// A backup of the three test tracks, made now.
@@ -376,12 +439,14 @@ fn a_restore_that_cannot_keep_or_read_what_it_needs_replaces_nothing() {
     h.app.browser.library().unwrap().clear_collection().unwrap();
     h.app.settings.tempo_range = 8.0;
 
-    // No place for the copy of the current library.
+    // No place for the backup of what is here.
     dry_run(&mut h, &zip);
-    std::fs::write(&config.library_backup_dir, "a file").unwrap();
+    let blocked = h.dir.join("blocked");
+    std::fs::write(&blocked, "a file").unwrap();
+    h.app.prefs.backup.stored().folder = Some(blocked.to_string_lossy().into_owned());
     let said = applied(&mut h);
-    assert_untouched(&mut h, &config, &said, "copy of the current library");
-    std::fs::remove_file(&config.library_backup_dir).unwrap();
+    assert_untouched(&mut h, &config, &said, "Could not back up what is here");
+    h.app.prefs.backup.stored().folder = None;
 
     // No place for the copy of the current settings.
     dry_run(&mut h, &zip);

@@ -564,48 +564,6 @@ impl Browser {
         .collect()
     }
 
-    /// Backs the library up when the newest backup is old (a day), in a
-    /// thread of its own with its own connection, a while after start. It
-    /// never runs on quit: a process that ends midway leaves only a
-    /// `.partial` file, which the next backup removes.
-    pub fn start_backup_when_due(&self) {
-        if self.lib.is_err() {
-            return;
-        }
-        let path = library_path();
-        let dir = path.with_file_name("Backup");
-        let now = || {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs())
-        };
-        if !fades_library::maintenance::backup_due(
-            fades_library::maintenance::newest_backup_unix(&dir),
-            now(),
-        ) {
-            return;
-        }
-        let spawned = std::thread::Builder::new()
-            .name("library-backup".into())
-            .spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(45));
-                let started = Instant::now();
-                let result = fades_library::Library::open(&path)
-                    .and_then(|lib| lib.backup_to(&dir, fades_library::clock::LocalTime::now()));
-                let ms = started.elapsed().as_millis();
-                match result {
-                    Ok(Some(done)) => {
-                        log::info!("library backed up to {} ({ms} ms)", done.display());
-                    }
-                    Ok(None) => {}
-                    Err(e) => log::warn!("cannot back the library up: {e}"),
-                }
-            });
-        if let Err(e) = spawned {
-            log::warn!("cannot start the library backup: {e}");
-        }
-    }
-
     pub fn import_music_folders(&mut self) {
         self.import_folders(self.folders.clone());
     }
