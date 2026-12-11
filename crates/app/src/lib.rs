@@ -102,6 +102,7 @@ mod prefs;
 mod preview;
 mod realtime_stems;
 mod recorder;
+mod repaint;
 mod repeat;
 mod rescan_queue;
 mod retag;
@@ -156,7 +157,7 @@ mod widgets;
 mod wifi_sync;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use eframe::egui::{self, CentralPanel, Panel, Ui};
 use fades_engine::{Command, DECKS, Engine, EngineState, FX_UNITS};
@@ -380,6 +381,8 @@ struct App {
     main_fx: Option<f32>,
     /// Where the hub's preferences icon was drawn last frame.
     hub_gear: egui::Rect,
+    /// Where the hub's column of buttons starts, as this frame drew it.
+    hub_column_left: Option<f32>,
     /// Where the hub's back button was drawn last frame.
     hub_back: egui::Rect,
     /// A touch that began at the screen's left edge: where, and where it is now.
@@ -426,6 +429,8 @@ struct App {
     /// The question REC asks, and whether it is about stopping.
     rec_ask: Option<(modal::Ask<()>, bool)>,
     audio_offer: app::AudioOffer,
+    /// A touch library load onto a playing deck, waiting for a yes.
+    load_over: Option<app::LoadOver>,
     /// The device test, its result and the limits it gives.
     device_test: app::DeviceTestState,
     crash: Option<support::crash::Pending>,
@@ -622,6 +627,7 @@ impl App {
             hub_fx_row: None,
             main_fx: None,
             hub_gear: egui::Rect::NOTHING,
+            hub_column_left: None,
             hub_back: egui::Rect::NOTHING,
             hub_swipe: None,
             decks_top: 0.0,
@@ -666,6 +672,7 @@ impl App {
             reset_ask: None,
             rec_ask: None,
             audio_offer: app::AudioOffer::default(),
+            load_over: None,
             device_test: app::DeviceTestState::new(persist),
             crash: None,
             crash_ask: None,
@@ -920,6 +927,8 @@ impl App {
         let ctx = ui.ctx().clone();
         phone::sync(&ctx, self.compact_hub());
         self.watchdog_begin();
+        // The next frame is counted from this one's start (`repaint`).
+        repaint::set_frame(&ctx, self.separating());
         self.undo.begin_frame(&ctx);
         let learning = self.controls.as_ref().is_some_and(Controls::learning);
         learn_mode::begin_frame(&ctx, learning);
@@ -977,11 +986,14 @@ impl App {
             timecode::counts_as_playing(state.decks[d].playing, state.timecode[d].as_ref())
         });
         // A sync that is running keeps the screen on too: the iPad suspends
-        // its network when it sleeps.
+        // its network when it sleeps. So does a Performance test: its decks
+        // are not the player's, and a locked screen stops the frames it
+        // needs and changes what it measures.
         let syncing = self.wifi.borrow().pulling();
+        let busy = syncing || self.device_test.running();
         self.keep_awake.update(
-            self.settings.keep_screen_awake || syncing,
-            self.playing.contains(&true) || syncing,
+            self.settings.keep_screen_awake || busy,
+            self.playing.contains(&true) || busy,
         );
         self.tick_wifi_sync(&ctx);
         for (deck, playing) in self.decks.iter_mut().zip(self.playing) {
@@ -1001,7 +1013,9 @@ impl App {
             scaling |= deck.follow_master(deck_state, master_tempo, now);
         }
         if scaling {
-            ctx.request_repaint();
+            // At the moving content's pace: while stems separate, the
+            // scale's glide does not draw every refresh.
+            repaint::moving(&ctx);
         }
         self.follow_hardware_main();
         self.handle_controls(&ctx, &state);
@@ -1019,6 +1033,7 @@ impl App {
         self.open_handed_files();
         self.guard_quit(&ctx, &state);
         self.offer_audio(&ctx);
+        self.ask_load_over(&ctx);
         self.update_device_test(&ctx, &state);
         self.sample_save_dialogs(&ctx);
         self.set_import_dialog(&ctx);
@@ -1157,11 +1172,11 @@ impl App {
 
         let busy =
             state.decks.iter().any(|d| d.playing) || self.decks.iter().any(DeckView::is_busy);
-        if busy {
-            ctx.request_repaint();
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
+        repaint::pace(repaint::Activity {
+            moving: busy,
+            separating: self.separating(),
+        })
+        .request(&ctx);
         self.watchdog_end(&ctx, busy);
     }
 }

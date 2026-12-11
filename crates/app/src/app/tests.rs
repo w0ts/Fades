@@ -13,6 +13,7 @@ mod automix;
 mod backup;
 mod big_view_key;
 mod busy_model;
+mod calm_screen;
 mod cd_shape;
 mod centre;
 mod clock_gate;
@@ -31,6 +32,7 @@ mod external_mixer;
 mod fades_sync;
 mod fluid;
 mod folders;
+mod frame_cost;
 mod fx_menu;
 mod fx_mode;
 mod fx_row;
@@ -44,10 +46,13 @@ mod layout;
 mod learn_mode;
 mod learn_script;
 mod learn_tags;
+mod library_slim;
 mod library_tabs;
 mod live_input;
 mod live_key;
+mod live_stems_move;
 mod live_stems_note;
+mod load_over;
 mod load_resets;
 mod loop_marks;
 mod matching_stats;
@@ -62,6 +67,7 @@ mod removed_preferences;
 mod row_edges;
 mod s4mk2;
 mod scrub;
+mod shared_lists;
 mod start_synced;
 mod status_row;
 mod stem_square;
@@ -3511,4 +3517,27 @@ fn space_toggles_the_browser_mode_on_and_off() {
     assert!(h.app.browser_maximized, "first Space: on");
     h.tap_key(egui::Key::Space);
     assert!(!h.app.browser_maximized, "second Space: off");
+}
+
+#[test]
+fn a_played_deck_starts_its_keylock_on_a_prepared_set() {
+    // The offline engine prepares keylock starts between blocks
+    // (`fades_engine::prepare`): a loaded deck with keylock (on by
+    // default) plays on a set started off its render.
+    let mut h = Harness::new("prepared-start");
+    let ids = h.tracks(&["A"]);
+    let taken = fades_engine::prepare::taken();
+    h.app.load_from_library(0, ids[0]);
+    h.until("deck A loads", |app| {
+        app.decks[0].track_id() == Some(ids[0]) && !app.decks[0].is_busy()
+    });
+    h.press(Action::PlayPause { deck: 0 });
+    h.until_engine("deck A plays", |s| s.decks[0].playing);
+    for _ in 0..4 {
+        h.frame();
+    }
+    assert!(
+        fades_engine::prepare::taken() > taken,
+        "a prepared start taken"
+    );
 }
