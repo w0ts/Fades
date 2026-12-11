@@ -32,6 +32,7 @@
 
 #include <sstream>
 #include <functional>
+#include <algorithm> // FADES PATCH 9
 
 namespace RubberBand
 {
@@ -63,6 +64,15 @@ public:
         m_prevInPhase = allocate_and_zero_channels<process_t>(ch, m_binCount);
         m_prevOutPhase = allocate_and_zero_channels<process_t>(ch, m_binCount);
         m_unlocked = allocate_and_zero_channels<process_t>(ch, m_binCount);
+        // FADES PATCH 7: each bin's frequency, worked out once with the
+        // expression advance() used per bin and per call
+        m_binFrequency = allocate_and_zero<process_t>(m_binCount);
+        m_lockFrom = allocate_and_zero<int>(ch); // FADES PATCH 9
+        m_lockTo = allocate_and_zero<int>(ch);
+        for (int i = 0; i < m_binCount; ++i) {
+            m_binFrequency[i] = frequencyForBin
+                (i, m_parameters.fftSize, m_parameters.sampleRate);
+        }
 
         for (int c = 0; c < ch; ++c) {
             for (int i = 0; i < m_binCount; ++i) {
@@ -79,6 +89,9 @@ public:
         deallocate_channels(m_prevInPhase, ch);
         deallocate_channels(m_prevOutPhase, ch);
         deallocate_channels(m_unlocked, ch);
+        deallocate(m_binFrequency); // FADES PATCH 7
+        deallocate(m_lockFrom); // FADES PATCH 9
+        deallocate(m_lockTo);
     }
 
     void reset() {
@@ -185,52 +198,90 @@ public:
             }
         }
 
+        // FADES PATCH 9: the bins are taken in runs over which every
+        // range test below has the same answer (a bin's frequency grows
+        // with the bin, so each range is a run of bins, found with the
+        // same comparisons as inRange() on the same frequencies). Each run
+        // then does one kind of work, the same as before bin by bin.
+        for (int c = 0; c < channels; ++c) {
+            binsInRange(guidance[c]->channelLock, lowest, highest,
+                        m_lockFrom[c], m_lockTo[c]);
+        }
         for (int c = 0; c < channels; ++c) {
             const Guide::Guidance *g = guidance[c];
+            int resetFrom, resetTo, kickFrom, kickTo, msFrom, msTo, highFrom, highTo;
+            binsInRange(g->phaseReset, lowest, highest, resetFrom, resetTo);
+            binsInRange(g->kick, lowest, highest, kickFrom, kickTo);
+            if (usingMidSide && channels == 2 && c == 0) {
+                binsInRange(guidance[1]->phaseReset, lowest, highest, msFrom, msTo);
+            } else {
+                msFrom = msTo = lowest;
+            }
+            binsInRange(g->highUnlocked, lowest, highest, highFrom, highTo);
+            const int bounds[10] = { resetFrom, resetTo, kickFrom, kickTo,
+                                     msFrom, msTo, highFrom, highTo,
+                                     m_lockFrom[c], m_lockTo[c] };
+            const process_t *fb = m_binFrequency;
             int phaseLockBand = 0;
-            for (int i = lowest; i <= highest; ++i) {
-                process_t f = frequencyForBin
-                    (i, m_parameters.fftSize, m_parameters.sampleRate);
+            int i = lowest;
+            while (i <= highest) {
+                process_t f = fb[i];
                 while (f > g->phaseLockBands[phaseLockBand].f1 &&
                        phaseLockBand + 1 < g->phaseLockBandCount) {
                     ++phaseLockBand;
                 }
-                process_t ph = 0.0;
-                if (inRange(f, g->phaseReset) || inRange(f, g->kick)) {
-                    ph = phase[c][i];
-                } else if (usingMidSide && channels == 2 &&
-                           c == 0 && inRange(f, guidance[1]->phaseReset)) {
-                    ph = phase[c][i];
-                } else if (inhop == outhop) {
-                    ph = m_unlocked[c][i];
-                } else if (inRange (f, g->highUnlocked)) {
-                    ph = m_unlocked[c][i];
+                // The run ends where the band or a range test changes.
+                int end = highest + 1;
+                if (phaseLockBand + 1 < g->phaseLockBandCount) {
+                    const process_t f1 = g->phaseLockBands[phaseLockBand].f1;
+                    end = int(std::partition_point(fb + i + 1, fb + end,
+                        [f1](process_t f) { return !(f > f1); }) - fb);
+                }
+                for (int k = 0; k < 10; ++k) {
+                    if (bounds[k] > i && bounds[k] < end) end = bounds[k];
+                }
+                auto in = [i](int from, int to) { return i >= from && i < to; };
+                if (in(resetFrom, resetTo) || in(kickFrom, kickTo) ||
+                    in(msFrom, msTo)) {
+                    for (int j = i; j < end; ++j) {
+                        process_t ph = phase[c][j];
+                        outPhase[c][j] = princarg(ph);
+                    }
+                } else if (inhop == outhop || in(highFrom, highTo)) {
+                    for (int j = i; j < end; ++j) {
+                        process_t ph = m_unlocked[c][j];
+                        outPhase[c][j] = princarg(ph);
+                    }
                 } else {
-                    int peak = m_currentPeaks[c][i];
-                    int prevPeak = m_prevPeaks[c][peak];
-                    int peakCh = c;
-                    if (inRange(f, g->channelLock)) {
-                        int other = m_greatestChannel[i];
-                        if (other != c &&
-                            inRange(f, guidance[other]->channelLock)) {
-                            int otherPeak = m_currentPeaks[other][i];
-                            int otherPrevPeak = m_prevPeaks[other][otherPeak];
-                            if (otherPrevPeak == prevPeak) {
-                                peakCh = other;
+                    const bool locked = in(m_lockFrom[c], m_lockTo[c]);
+                    const process_t beta =
+                        process_t(g->phaseLockBands[phaseLockBand].beta);
+                    for (int j = i; j < end; ++j) {
+                        int peak = m_currentPeaks[c][j];
+                        int prevPeak = m_prevPeaks[c][peak];
+                        int peakCh = c;
+                        if (locked) {
+                            int other = m_greatestChannel[j];
+                            if (other != c &&
+                                j >= m_lockFrom[other] && j < m_lockTo[other]) {
+                                int otherPeak = m_currentPeaks[other][j];
+                                int otherPrevPeak = m_prevPeaks[other][otherPeak];
+                                if (otherPrevPeak == prevPeak) {
+                                    peakCh = other;
+                                }
                             }
                         }
+                        process_t peakAdvance =
+                            m_unlocked[peakCh][peak] - m_prevOutPhase[peakCh][peak];
+                        process_t peakNew =
+                            m_prevOutPhase[peakCh][prevPeak] + peakAdvance;
+                        process_t diff =
+                            process_t(phase[c][j]) - process_t(phase[peakCh][peak]);
+                        process_t ph = peakNew + beta * diff;
+                        outPhase[c][j] = princarg(ph);
                     }
-                    process_t peakAdvance =
-                        m_unlocked[peakCh][peak] - m_prevOutPhase[peakCh][peak];
-                    process_t peakNew =
-                        m_prevOutPhase[peakCh][prevPeak] + peakAdvance;
-                    process_t diff =
-                        process_t(phase[c][i]) - process_t(phase[peakCh][peak]);
-                    process_t beta =
-                        process_t(g->phaseLockBands[phaseLockBand].beta);
-                    ph = peakNew + beta * diff;
                 }
-                outPhase[c][i] = princarg(ph);
+                i = end;
             }
         }
                 
@@ -259,10 +310,31 @@ protected:
     process_t **m_prevInPhase;
     process_t **m_prevOutPhase;
     process_t **m_unlocked;
+    process_t *m_binFrequency; // FADES PATCH 7
+    int *m_lockFrom; // FADES PATCH 9: each channel's channelLock bins
+    int *m_lockTo;
     bool m_reported;
 
     bool inRange(process_t f, const Guide::Range &r) {
         return r.present && f >= r.f0 && f < r.f1;
+    }
+
+    // FADES PATCH 9: the bins of [lowest, highest] whose frequency is
+    // inRange(r), as [from, to): a run, because the bin frequencies grow
+    // with the bin. Empty runs come out as from == to.
+    void binsInRange(const Guide::Range &r, int lowest, int highest,
+                     int &from, int &to) const {
+        from = to = lowest;
+        if (!r.present) return;
+        const process_t *first = m_binFrequency + lowest;
+        const process_t *last = m_binFrequency + highest + 1;
+        const double f0 = r.f0, f1 = r.f1;
+        // The first bin with f >= f0, and the first with !(f < f1)
+        from = int(std::partition_point(first, last, [f0](process_t f) {
+            return !(f >= f0); }) - m_binFrequency);
+        to = int(std::partition_point(first, last, [f1](process_t f) {
+            return f < f1; }) - m_binFrequency);
+        if (to < from) to = from;
     }
 
     GuidedPhaseAdvance(const GuidedPhaseAdvance &) =delete;

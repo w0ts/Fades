@@ -33,6 +33,7 @@
 #include "../common/Resampler.h"
 #include "../common/FFT.h"
 #include "../common/FixedVector.h"
+#include "../common/FadesSlidingBuffer.h" // FADES PATCH 5
 #include "../common/Allocators.h"
 #include "../common/Window.h"
 #include "../common/VectorOpsComplex.h"
@@ -156,7 +157,8 @@ protected:
         FixedVector<process_t> advancedPhase;
         FixedVector<process_t> prevMag;
         FixedVector<process_t> pendingKick;
-        FixedVector<process_t> accumulator;
+        // FADES PATCH 5: a window sliding along a buffer, not shifted
+        FadesSlidingBuffer<process_t> accumulator;
         int accumulatorFill;
 
         ChannelScaleData(int _fftSize, int _longestFftSize) :
@@ -170,14 +172,14 @@ protected:
             advancedPhase(bufSize, 0.f),
             prevMag(bufSize, 0.f),
             pendingKick(bufSize, 0.f),
-            accumulator(_longestFftSize, 0.f),
+            accumulator(_longestFftSize),
             accumulatorFill(0)
         { }
 
         void reset() {
             v_zero(prevMag.data(), prevMag.size());
             v_zero(pendingKick.data(), pendingKick.size());
-            v_zero(accumulator.data(), accumulator.size());
+            accumulator.reset(); // FADES PATCH 5
             accumulatorFill = 0;
         }
 

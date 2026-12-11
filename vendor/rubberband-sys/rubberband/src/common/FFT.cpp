@@ -127,6 +127,21 @@ public:
     virtual void inversePolar(const double *BQ_R__ magIn, const double *BQ_R__ phaseIn, double *BQ_R__ realOut) = 0;
     virtual void inverseCepstral(const double *BQ_R__ magIn, double *BQ_R__ cepOut) = 0;
 
+    // FADES PATCH 6 (see FFT.h); overridden where it can be done in place
+    virtual void inverseOverwritingInput(double *BQ_R__ realIn, double *BQ_R__ imagIn, double *BQ_R__ realOut) {
+        inverse(realIn, imagIn, realOut);
+    }
+
+    // FADES PATCH 10 (see FFT.h); overridden where it can be done in one pass
+    virtual void forwardWindowedShifted(const double *BQ_R__ src, const double *BQ_R__ window,
+                                        double *BQ_R__ scratch,
+                                        double *BQ_R__ realOut, double *BQ_R__ imagOut) {
+        const int n = getSize();
+        v_multiply(scratch, src, window, n);
+        v_fftshift(scratch, n);
+        forward(scratch, realOut, imagOut);
+    }
+
     virtual void inverse(const float *BQ_R__ realIn, const float *BQ_R__ imagIn, float *BQ_R__ realOut) = 0;
     virtual void inverseInterleaved(const float *BQ_R__ complexIn, float *BQ_R__ realOut) = 0;
     virtual void inversePolar(const float *BQ_R__ magIn, const float *BQ_R__ phaseIn, float *BQ_R__ realOut) = 0;
@@ -618,6 +633,30 @@ public:
 
     void forward(const double *BQ_R__ realIn, double *BQ_R__ realOut, double *BQ_R__ imagOut) {
         if (!m_dspec) initDouble();
+        // FADES PATCH 6: the transform runs in realOut and imagOut
+        // themselves (fftSize/2 + 1 long), not in m_dpacked followed by a
+        // copy out: the same calls on the same values, so the same
+        // result. Inputs that overlap the outputs take the original path.
+        const int hs = m_size/2;
+        const double *inEnd = realIn + m_size;
+        bool overlaps =
+            (realIn < realOut + hs + 1 && realOut < inEnd) ||
+            (realIn < imagOut + hs + 1 && imagOut < inEnd);
+        if (!overlaps) {
+            DSPDoubleSplitComplex out;
+            out.realp = realOut;
+            out.imagp = imagOut;
+            vDSP_ctozD((DSPDoubleComplex *)realIn, 2, &out, 1, hs);
+            vDSP_fft_zriptD(m_dspec, &out, 1, m_dbuf, m_order, FFT_FORWARD);
+            realOut[hs] = imagOut[0];
+            imagOut[hs] = 0.;
+            imagOut[0] = 0.;
+            // vDSP forward FFTs are scaled 2x (for some reason)
+            double two = 2.0;
+            vDSP_vsdivD(realOut, 1, &two, realOut, 1, hs + 1);
+            vDSP_vsdivD(imagOut, 1, &two, imagOut, 1, hs + 1);
+            return;
+        }
         packReal(realIn);
         vDSP_fft_zriptD(m_dspec, m_dpacked, 1, m_dbuf, m_order, FFT_FORWARD);
         ddenyq();
@@ -705,6 +744,62 @@ public:
         packComplex(realIn, imagIn);
         vDSP_fft_zriptD(m_dspec, m_dpacked, 1, m_dbuf, m_order, FFT_INVERSE);
         unpackReal(realOut);
+    }
+
+    // FADES PATCH 10: the window, the shift and vDSP_ctozD's split into
+    // even and odd values in one pass, written straight into realOut and
+    // imagOut, then the transform there as in forward(). Every value is
+    // the same product as before, so the result is the same.
+    void forwardWindowedShifted(const double *BQ_R__ src, const double *BQ_R__ window,
+                                double *BQ_R__ scratch,
+                                double *BQ_R__ realOut, double *BQ_R__ imagOut) {
+        if (!m_dspec) initDouble();
+        const int hs = m_size/2;
+        const int qs = m_size/4;
+        if (qs * 4 != m_size) {
+            FFTImpl::forwardWindowedShifted(src, window, scratch, realOut, imagOut);
+            return;
+        }
+        // After the shift, value j is product (j + hs) mod size; the split
+        // puts value 2m in realOut[m] and 2m + 1 in imagOut[m].
+        const double *const s1 = src + hs;
+        const double *const w1 = window + hs;
+        for (int m = 0; m < qs; ++m) {
+            realOut[m] = s1[2*m] * w1[2*m];
+            imagOut[m] = s1[2*m + 1] * w1[2*m + 1];
+        }
+        double *const re0 = realOut + qs;
+        double *const im0 = imagOut + qs;
+        for (int m = 0; m < qs; ++m) {
+            re0[m] = src[2*m] * window[2*m];
+            im0[m] = src[2*m + 1] * window[2*m + 1];
+        }
+        DSPDoubleSplitComplex out;
+        out.realp = realOut;
+        out.imagp = imagOut;
+        vDSP_fft_zriptD(m_dspec, &out, 1, m_dbuf, m_order, FFT_FORWARD);
+        realOut[hs] = imagOut[0];
+        imagOut[hs] = 0.;
+        imagOut[0] = 0.;
+        // vDSP forward FFTs are scaled 2x (for some reason)
+        double two = 2.0;
+        vDSP_vsdivD(realOut, 1, &two, realOut, 1, hs + 1);
+        vDSP_vsdivD(imagOut, 1, &two, imagOut, 1, hs + 1);
+    }
+
+    // FADES PATCH 6: inverse() run in realIn and imagIn themselves, with
+    // the DC and Nyquist bins packed there as packComplex() packs its copy.
+    void inverseOverwritingInput(double *BQ_R__ realIn, double *BQ_R__ imagIn, double *BQ_R__ realOut) {
+        if (!m_dspec) initDouble();
+        const int hs = m_size/2;
+        imagIn[0] = realIn[hs];
+        realIn[hs] = 0.;
+        imagIn[hs] = 0.;
+        DSPDoubleSplitComplex in;
+        in.realp = realIn;
+        in.imagp = imagIn;
+        vDSP_fft_zriptD(m_dspec, &in, 1, m_dbuf, m_order, FFT_INVERSE);
+        vDSP_ztocD(&in, 1, (DSPDoubleComplex *)realOut, 2, hs);
     }
 
     void inverseInterleaved(const double *BQ_R__ complexIn, double *BQ_R__ realOut) {
@@ -2826,6 +2921,30 @@ FFT::inverse(const double *BQ_R__ realIn, const double *BQ_R__ imagIn, double *B
     CHECK_NOT_NULL(imagIn);
     CHECK_NOT_NULL(realOut);
     d->inverse(realIn, imagIn, realOut);
+}
+
+void
+FFT::forwardWindowedShifted(const double *BQ_R__ src, const double *BQ_R__ window,
+                            double *BQ_R__ scratch,
+                            double *BQ_R__ realOut, double *BQ_R__ imagOut)
+{
+    // FADES PATCH 10
+    CHECK_NOT_NULL(src);
+    CHECK_NOT_NULL(window);
+    CHECK_NOT_NULL(scratch);
+    CHECK_NOT_NULL(realOut);
+    CHECK_NOT_NULL(imagOut);
+    d->forwardWindowedShifted(src, window, scratch, realOut, imagOut);
+}
+
+void
+FFT::inverseOverwritingInput(double *BQ_R__ realIn, double *BQ_R__ imagIn, double *BQ_R__ realOut)
+{
+    // FADES PATCH 6
+    CHECK_NOT_NULL(realIn);
+    CHECK_NOT_NULL(imagIn);
+    CHECK_NOT_NULL(realOut);
+    d->inverseOverwritingInput(realIn, imagIn, realOut);
 }
 
 void

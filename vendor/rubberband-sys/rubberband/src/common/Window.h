@@ -101,6 +101,8 @@ public:
 
     inline T getArea() const { return m_area; }
     inline T getValue(int i) const { return m_cache[i]; }
+    // FADES PATCH 10: the window's values (getSize() of them)
+    inline const T *getValues() const { return m_cache; }
 
     inline WindowType getType() const { return m_type; }
     inline int getSize() const { return m_size; }

@@ -81,6 +81,21 @@ public:
     void inversePolar(const double *R__ magIn, const double *R__ phaseIn, double *R__ realOut);
     void inverseCepstral(const double *R__ magIn, double *R__ cepOut);
 
+    // FADES PATCH 6: inverse() that may overwrite realIn and imagIn
+    // (both fftSize/2 + 1 long), sparing the copy into the FFT's own
+    // buffers where the implementation can work on them in place. Same
+    // result as inverse().
+    void inverseOverwritingInput(double *R__ realIn, double *R__ imagIn, double *R__ realOut);
+
+    // FADES PATCH 10: forward() of src (fftSize values) multiplied by
+    // window and fft-shifted (its halves swapped), which is what
+    // multiplying into scratch, v_fftshift(scratch) and forward(scratch)
+    // give; scratch (fftSize long) may be left as it is where the
+    // implementation does it all in one pass.
+    void forwardWindowedShifted(const double *R__ src, const double *R__ window,
+                                double *R__ scratch,
+                                double *R__ realOut, double *R__ imagOut);
+
     void inverse(const float *R__ realIn, const float *R__ imagIn, float *R__ realOut);
     void inverseInterleaved(const float *R__ complexIn, float *R__ realOut);
     void inversePolar(const float *R__ magIn, const float *R__ phaseIn, float *R__ realOut);

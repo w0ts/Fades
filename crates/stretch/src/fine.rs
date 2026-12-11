@@ -269,6 +269,7 @@ impl Fine {
 
     /// Hands `in_l[..n]` / `in_r[..n]` to Rubber Band and collects what comes out.
     fn feed(&mut self, n: usize) {
+        crate::work::feed();
         self.rb.process(&[&self.in_l[..n], &self.in_r[..n]], false);
         while let Some(available) = self.rb.available() {
             let want = (available as usize).min(MAX_BLOCK);

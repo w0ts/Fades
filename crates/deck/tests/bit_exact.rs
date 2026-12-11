@@ -211,7 +211,15 @@ fn hash_of(layers: &[Vec<f32>; STEMS]) -> u64 {
         .fold(0xcbf2_9ce4_8422_2325, |h, &x| fnv(h, x))
 }
 
-/// Hashes of every scenario from the tree before the DSP changes.
+/// Hashes of every scenario from the tree before the DSP changes. The
+/// `fine_` ones were taken again when Fine stems stopped starting their
+/// later layers by steps (2026-12-10): every layer now starts whole with the
+/// first. Checked frame by frame against the old renders: layer 0 is bit
+/// for bit as before except after reverse off and the let-go (which started
+/// it by steps too); layers 1-3 differ from each start until their old start
+/// by steps had caught up (up to 0.56 s), and then play the old bits again,
+/// except layer 3 at 512-frame blocks, whose old start left its stretcher
+/// in another state. Direct and Light are unchanged.
 const GOLDEN: &[(&str, u64)] = &[
     ("direct_tempo_256", 0x9e55_dff8_e688_d259),
     ("direct_44k_512", 0x94c6_316a_38cc_4f8f),
@@ -225,12 +233,12 @@ const GOLDEN: &[(&str, u64)] = &[
     ("light_loop_256", 0xa2fa_1bd2_45f7_dd58),
     ("light_jump_512", 0xe90d_ed58_ed43_c1fd),
     ("light_scratch_256", 0x38a1_273b_8347_3b0d),
-    ("fine_tempo_256", 0xecea_0fce_02bc_7027),
-    ("fine_44k_512", 0xcdf8_6121_1711_2268),
-    ("fine_reverse_1024", 0x16b0_4754_3189_c06f),
-    ("fine_loop_256", 0xf6ef_583b_0d02_3277),
-    ("fine_jump_512", 0x1822_296a_f1a8_1804),
-    ("fine_scratch_256", 0x1106_1799_ed85_6f69),
+    ("fine_tempo_256", 0x2d94_bc7d_c902_ae76),
+    ("fine_44k_512", 0xb6af_d8d4_cfdd_0a4b),
+    ("fine_reverse_1024", 0xf565_b0b1_887a_34ed),
+    ("fine_loop_256", 0x9afa_e981_4211_e4bf),
+    ("fine_jump_512", 0xc958_5097_5f27_7f93),
+    ("fine_scratch_256", 0x50ce_fdd0_8840_1b5a),
 ];
 
 #[test]
@@ -285,14 +293,9 @@ fn silent_stems_leave_the_others_bit_exact_and_play_nothing() {
         let s = scenario(name);
         let whole = render(&s);
         let parked = render_with(&s, &[(0, [false, true, false, true])]);
-        // The first blocks of a Fine deck start layers a few steps apart.
-        let from = 2 * 48_000;
+        // Every layer starts with the first: bit for bit from the start.
         for l in [0, 2] {
-            assert_eq!(
-                bits(&whole[l][from..]),
-                bits(&parked[l][from..]),
-                "{name} layer {l}"
-            );
+            assert_eq!(bits(&whole[l]), bits(&parked[l]), "{name} layer {l}");
         }
         for l in [1, 3] {
             assert!(

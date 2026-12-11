@@ -1192,13 +1192,10 @@ R3Stretcher::analyseChannel(int c, int inhop, int prevInhop, int prevOuthop)
     int longest = m_guideConfiguration.longestFftSize;
     int classify = m_guideConfiguration.classificationFftSize;
 
-    for (auto &it: cd->scales) {
-        int fftSize = it.first;
-        if (fftSize == classify) continue;
-        int offset = (longest - fftSize) / 2;
-        m_scaleData.at(fftSize)->analysisWindow.cut
-            (buf + offset, it.second->timeDomain.data());
-    }
+    // FADES PATCH 10: the windowing (cut) of each scale is done by
+    // forwardWindowedShifted() below, together with the FFT shift, from
+    // the same place in buf: each scale at (longest - fftSize) / 2, the
+    // readahead one hop further.
 
     auto &classifyScale = cd->scales.at(classify);
     ClassificationReadaheadData &readahead = cd->readahead;
@@ -1210,10 +1207,6 @@ R3Stretcher::analyseChannel(int c, int inhop, int prevInhop, int prevOuthop)
         // populate the readahead from further down the long
         // unwindowed frame.
 
-        m_scaleData.at(classify)->analysisWindow.cut
-            (buf + (longest - classify) / 2 + inhop,
-             readahead.timeDomain.data());
-
         // If inhop has changed since the previous frame, we must
         // populate the classification scale (but for
         // analysis/resynthesis rather than classification) anew
@@ -1221,12 +1214,6 @@ R3Stretcher::analyseChannel(int c, int inhop, int prevInhop, int prevOuthop)
 
         copyFromReadahead = cd->haveReadahead;
         if (inhop != prevInhop) copyFromReadahead = false;
-    }
-    
-    if (!copyFromReadahead) {
-        m_scaleData.at(classify)->analysisWindow.cut
-            (buf + (longest - classify) / 2,
-             classifyScale->timeDomain.data());
     }
 
     // FFT shift, forward FFT, and carry out cartesian-polar
@@ -1249,10 +1236,16 @@ R3Stretcher::analyseChannel(int c, int inhop, int prevInhop, int prevOuthop)
                    classifyScale->bufSize);
         }
 
-        v_fftshift(readahead.timeDomain.data(), classify);
-        m_scaleData.at(classify)->fft.forward(readahead.timeDomain.data(),
-                                              classifyScale->real.data(),
-                                              classifyScale->imag.data());
+        // FADES PATCH 10 (was the cut above, v_fftshift and forward)
+        {
+            auto &sd = m_scaleData.at(classify);
+            sd->fft.forwardWindowedShifted
+                (buf + (longest - classify) / 2 + inhop,
+                 sd->analysisWindow.getValues(),
+                 readahead.timeDomain.data(),
+                 classifyScale->real.data(),
+                 classifyScale->imag.data());
+        }
 
         for (int b = 0; b < m_guideConfiguration.fftBandLimitCount; ++b) {
             const auto &band = m_guideConfiguration.fftBandLimits[b];
@@ -1291,11 +1284,16 @@ R3Stretcher::analyseChannel(int c, int inhop, int prevInhop, int prevOuthop)
         
         auto &scale = it.second;
         
-        v_fftshift(scale->timeDomain.data(), fftSize);
-
-        m_scaleData.at(fftSize)->fft.forward(scale->timeDomain.data(),
-                                             scale->real.data(),
-                                             scale->imag.data());
+        // FADES PATCH 10 (was the cut above, v_fftshift and forward)
+        {
+            auto &sd = m_scaleData.at(fftSize);
+            sd->fft.forwardWindowedShifted
+                (buf + (longest - fftSize) / 2,
+                 sd->analysisWindow.getValues(),
+                 scale->timeDomain.data(),
+                 scale->real.data(),
+                 scale->imag.data());
+        }
 
         for (int b = 0; b < m_guideConfiguration.fftBandLimitCount; ++b) {
             const auto &band = m_guideConfiguration.fftBandLimits[b];
@@ -1615,9 +1613,12 @@ R3Stretcher::synthesiseChannel(int c, int outhop, bool draining)
             v_zero(scale->imag.data() + highBin, scale->bufSize - highBin);
         }
 
-        scaleData->fft.inverse(scale->real.data(),
-                               scale->imag.data(),
-                               scale->timeDomain.data());
+        // FADES PATCH 6: real and imag are written afresh before their
+        // next use (above, and by the next analysis), so the inverse may
+        // work in them
+        scaleData->fft.inverseOverwritingInput(scale->real.data(),
+                                               scale->imag.data(),
+                                               scale->timeDomain.data());
         
         v_fftshift(scale->timeDomain.data(), fftSize);
 
@@ -1649,9 +1650,9 @@ R3Stretcher::synthesiseChannel(int c, int outhop, bool draining)
             mixptr[i] += float(accptr[i]);
         }
 
-        int n = scale->accumulator.size() - outhop;
-        v_move(accptr, accptr + outhop, n);
-        v_zero(accptr + n, outhop);
+        // FADES PATCH 5: was v_move(accptr, accptr + outhop, n) and
+        // v_zero(accptr + n, outhop) with n = size - outhop
+        scale->accumulator.advance(outhop);
 
         if (draining) {
             if (scale->accumulatorFill > outhop) {

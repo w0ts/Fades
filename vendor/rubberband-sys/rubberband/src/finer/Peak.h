@@ -114,32 +114,34 @@ public:
                 }
             }
         }
+        if (!next && nearest) {
+            // FADES PATCH 8: the nearest peak of every bin in two scans with
+            // no data-dependent branches (the run-by-run fill of patch 3
+            // mispredicted on every short run): the last peak at or before
+            // each bin, then, going back, the first at or after it, and the
+            // nearer of the two (the later one on a tie). Before the first
+            // peak that peak, after the last that one, with no peak the bin
+            // itself: what the loop below works out.
+            int *const before = m_locations.data(); // before[i - rangeStart]
+            int last = -1;
+            for (int i = rangeStart; i < n; ++i) {
+                last = good[i - off] ? i : last;
+                before[i - off] = last;
+            }
+            int after = -1;
+            for (int i = n - 1; i >= rangeStart; --i) {
+                after = good[i - off] ? i : after;
+                const int b = before[i - off];
+                const int between = (after - i <= i - b) ? after : b;
+                const int onlyAfter = after < 0 ? i : after;
+                nearest[i] = b < 0 ? onlyAfter : (after < 0 ? b : between);
+            }
+            return;
+        }
+
         for (int i = rangeStart; i < n; ++i) {
             m_locations[nPeaks] = i;
             nPeaks += good[i - off];
-        }
-
-        if (!next && nearest) {
-            // FADES PATCH 3: the nearest peak of every bin, filled run by
-            // run between the peaks (what the loop below works out bin by
-            // bin): to the first peak that peak, between two peaks the
-            // nearer (the later one on a tie), after the last that one.
-            if (nPeaks == 0) {
-                for (int i = rangeStart; i < n; ++i) nearest[i] = i;
-                return;
-            }
-            std::fill(nearest + rangeStart, nearest + m_locations[0] + 1, m_locations[0]);
-            for (int k = 1; k < nPeaks; ++k) {
-                const int a = m_locations[k - 1];
-                const int b = m_locations[k];
-                const int mid = (a + b + 1) / 2;
-                // (runs are a few bins long: plain loops beat a library fill)
-                for (int i = a + 1; i < mid; ++i) nearest[i] = a;
-                for (int i = mid; i <= b; ++i) nearest[i] = b;
-            }
-            const int last = m_locations[nPeaks - 1];
-            std::fill(nearest + last + 1, nearest + n, last);
-            return;
         }
 
         int pp = rangeStart - 1;
