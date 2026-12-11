@@ -25,6 +25,11 @@ codegen-units = 1
 [profile.dev.package.signalsmith-stretch]
 opt-level = 3
 
+# The Fine keylock's C++ too: unoptimised it runs about 6 times slower in debug
+# builds (its output stays bit for bit, crates/stretch/tests/fine_bit_exact.rs).
+[profile.dev.package.rubberband-sys]
+opt-level = 3
+
 [workspace.dependencies]
 quick-xml = "0.42.0"
 thiserror = "2.0.21"
