@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-pub use strip::strip;
+pub use strip::{column, strip};
 
 use os::{NO_AUDIO, System};
 use series::{Sampler, Series};

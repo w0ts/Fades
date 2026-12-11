@@ -1,6 +1,8 @@
 pub(crate) mod hints;
 mod pattern;
 mod placement;
+mod touch;
+pub(crate) use touch::Decks;
 
 use crate::widgets::StyledMenu;
 use std::collections::HashMap;
@@ -314,11 +316,7 @@ impl FxView {
             Trigger::Release => false,
             _ => return,
         };
-        let c = &mut self.units[unit];
-        if c.assign[channel] != on {
-            c.assign[channel] = on;
-            out.push(Command::Fx(FxCommand::Assign { channel, unit, on }));
-        }
+        self.set_assign(unit, channel, on, out);
     }
 
     fn select_effect(&mut self, u: usize, slot: usize, trigger: Trigger, out: &mut Vec<Command>) {
@@ -650,6 +648,14 @@ impl FxView {
                 ui.set_width(COMPACT_HEADER);
                 self.header(ui, u, true, out);
             });
+            self.compact_rest(ui, u, out);
+        });
+    }
+
+    /// What a compact unit has beside its header: the dry/wet knob and the
+    /// controls of its mode.
+    fn compact_rest(&mut self, ui: &mut Ui, u: usize, out: &mut Vec<Command>) {
+        {
             let label = self.dry_wet_label(u);
             let c = &mut self.units[u];
             let dry_wet = widgets::knob_compact(ui, &mut c.dry_wet, 0.0..=1.0, 1.0, label);
@@ -677,7 +683,7 @@ impl FxView {
                     self.pattern_compact(ui, u, width, out);
                 }
             }
-        });
+        }
     }
 
     fn compact_slot(

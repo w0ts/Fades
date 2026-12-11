@@ -318,7 +318,7 @@ impl App {
                 self.sync_share_icons(ui, t);
                 ui.add_space(crate::toolkit::Space::XL);
             }
-            self.tools_group(ui, state, t, false);
+            self.tools_group(ui, state, t);
             let tools = (ui.cursor().left() - from - spacing).max(0.0);
             remember(ui, &mut self.bar_widths.tools, tools);
         }
@@ -406,6 +406,26 @@ impl App {
             }
         });
         widgets::panel_menu(&response.response, |ui| self.panels_menu(ui));
+    }
+
+    /// The FX page of a touch screen: the units as cards, as many across as
+    /// the room holds (`FxView::touch_page`).
+    pub(crate) fn fx_page(&mut self, ui: &mut Ui, state: &EngineState) {
+        self.prepare_mixer();
+        self.fx.set_pattern_steps(&state.fx);
+        let recorder = self.settings.global_left_loop_recorder
+            && self.settings.features.on(Feature::LoopRecorder);
+        if recorder {
+            self.loop_recorder_panel(ui, state);
+        }
+        let letters = std::array::from_fn(|d| self.decks[d].letter());
+        let decks = crate::fx_view::Decks {
+            count: self.settings.deck_count,
+            letters: &letters,
+        };
+        let units = self.settings.fx_units;
+        self.fx
+            .touch_page(ui, (units, recorder), &decks, &mut self.outbox);
     }
 
     /// The right-click panel of the top bar and the FX row: whether the
@@ -812,14 +832,7 @@ impl App {
 
     /// The master section's first group in the app's bar: the sync
     /// buttons and the tempo with AUTO and MASTER.
-    /// `hub`: the touch hub's own controls, without the metronome tick.
-    pub(super) fn tools_group(
-        &mut self,
-        ui: &mut Ui,
-        state: &EngineState,
-        t: &theme::Theme,
-        hub: bool,
-    ) {
+    pub(super) fn tools_group(&mut self, ui: &mut Ui, state: &EngineState, t: &theme::Theme) {
         self.snap_quantize(ui, t);
         self.realtime_stems_toggle(ui, t);
         section_break(ui);
@@ -833,37 +846,28 @@ impl App {
         if clock_out {
             self.midi_clock_resync(ui, t.accent);
         }
-        // An iPad's column: REC, then Settings, under the link buttons.
-        if hub && super::hub::phone_library(ui.ctx()) {
-            if self.phone_rec_in_column() {
-                self.rec_button_sized(ui, t, true);
-            }
-            let size = vec2(ui.available_width(), crate::widgets::TOGGLE_HEIGHT);
-            self.hub_gear_button(ui, size);
-        }
-        if !hub {
-            self.clock_extras(ui, state, t);
-        }
+        self.clock_extras(ui, state, t);
         section_break(ui);
         let (rect, _) = ui.allocate_exact_size(bar_tempo_size(ui), egui::Sense::hover());
         self.tempo_screen(ui, state, rect, t);
         self.auto_and_master(ui, state, t);
     }
 
-    /// The same controls for a phone's column, where height is scarce: the
-    /// toggles three across, the tempo, then AUTO and MASTER side by side;
-    /// each row `row` tall and the groups `gap` apart.
+    /// The same controls for a touch column: the toggles `columns` across (a
+    /// phone's three, a tablet's two), the tempo, then AUTO and MASTER side by
+    /// side; each row `row` tall and the groups `gap` apart.
     pub(super) fn tools_group_pairs(
         &mut self,
         ui: &mut Ui,
         state: &EngineState,
         t: &theme::Theme,
         (row, gap): (f32, f32),
+        columns: f32,
     ) {
         let width = ui.available_width();
         ui.spacing_mut().item_spacing.x = PHONE_ROW_GAP;
         let across = |n: f32| ((width - (n - 1.0) * PHONE_ROW_GAP) / n).floor();
-        crate::toolkit::button::fill_size(ui, vec2(across(3.0), row), |ui| {
+        crate::toolkit::button::fill_size(ui, vec2(across(columns), row), |ui| {
             ui.horizontal_wrapped(|ui| {
                 self.snap_quantize(ui, t);
                 self.realtime_stems_toggle(ui, t);
@@ -876,11 +880,14 @@ impl App {
                 if external && self.settings.midi_clock_send {
                     self.midi_clock_resync(ui, t.accent);
                 }
-                // REC and Settings close the group, as big as its others.
-                if self.phone_rec_in_column() {
-                    self.rec_button_sized(ui, t, true);
+                // REC and Settings close the group, as big as its others (off
+                // a touch screen REC is the master strip's, the gear higher up).
+                if super::hub::phone_library(ui.ctx()) {
+                    if self.phone_rec_in_column() {
+                        self.rec_button_sized(ui, t, true);
+                    }
+                    self.hub_gear_button(ui, vec2(across(columns), row));
                 }
-                self.hub_gear_button(ui, vec2(across(3.0), row));
             });
         });
         ui.add_space(gap);

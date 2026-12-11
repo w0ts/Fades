@@ -104,22 +104,22 @@ pub(super) fn shown(h: &Harness, phone: bool) -> (usize, usize) {
 }
 
 #[test]
-fn the_column_has_ab_cd_abcd_library_mixer_in_order_on_both_and_two_decks_have_no_cd_or_abcd() {
+fn the_column_has_ab_cd_abcd_mixer_in_order_on_both_and_two_decks_have_no_cd_or_abcd() {
     let mut h = harness("pair-order", 4);
     let labels = |v: Vec<(String, Rect)>| v.into_iter().map(|(t, _)| t).collect::<Vec<_>>();
     assert_eq!(
         labels(buttons(&mut h, false, 4.0, 400.0)),
-        ["A/B", "C/D", "A/B/C/D", "Library", "Mixer"]
+        ["A/B", "C/D", "A/B/C/D", "Mixer"]
     );
     assert_eq!(
         labels(buttons(&mut h, true, 1.5, 400.0)),
-        ["A/B", "C/D", "A/B/C/D", "Library", "Mixer"]
+        ["A/B", "C/D", "A/B/C/D", "Mixer"]
     );
     for phone in [true, false] {
         h.app.settings.deck_count = 2;
         assert_eq!(
             labels(buttons(&mut h, phone, 4.0, 400.0)),
-            ["A/B", "Library", "Mixer"],
+            ["A/B", "Mixer"],
             "two decks (phone {phone})"
         );
     }

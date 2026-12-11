@@ -243,6 +243,9 @@ fn load_steady(h: &mut Harness, deck: usize, name: &str) {
 fn a_track_loaded_while_the_device_is_lost_reaches_the_engine() {
     let mut h = Harness::new("lost-load");
     h.app.engine = Ok(Engine::offline_lost(RATE));
+    // No device to come back, whatever this machine has: a slow load must not
+    // let the watch reopen the stream before the assertion.
+    h.app.audio_device.list = Vec::new;
     load_steady(&mut h, 0, "a.wav");
     load_steady(&mut h, 1, "b.wav");
     h.until_engine("the engine holds both tracks", |state| {

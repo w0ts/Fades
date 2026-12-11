@@ -167,6 +167,32 @@ fn line(ui: &mut Ui, entries: &[Entry]) {
     }
 }
 
+/// The iPad column's small pair: the audio load, resting at a dash until
+/// the engine reports one, then the graphics processor.
+fn column_entries(series: &Series) -> [Entry; 2] {
+    let audio = percent_entry("Audio load", &series.audio).unwrap_or_else(|| Entry {
+        label: tr("Audio load").to_owned(),
+        text: "\u{2014}".to_owned(),
+        fraction: 0.0,
+        history: Vec::new(),
+    });
+    [audio, gpu_entry(series)]
+}
+
+/// The audio load and the graphics processor, one over the other, `width`
+/// wide.
+pub fn column(ui: &mut Ui, series: &Series, width: f32) {
+    for e in column_entries(series) {
+        Meter {
+            label: &e.label,
+            text: &e.text,
+            fraction: e.fraction,
+            history: e.history.iter().copied(),
+        }
+        .show(ui, width);
+    }
+}
+
 /// Draws the strip and asks for a frame a second from now, so it moves.
 pub fn strip(ui: &mut Ui, series: &Series) {
     ui.ctx()
@@ -193,6 +219,19 @@ mod tests {
     fn sizes_read_in_mb_and_gb() {
         assert_eq!(size_text(812.4), "812 MB");
         assert_eq!(size_text(1536.0), "1.5 GB");
+    }
+
+    #[test]
+    fn the_ipad_column_shows_the_audio_load_then_the_gpu() {
+        let mut series = Series::default();
+        let [audio, gpu] = column_entries(&series);
+        assert_eq!(
+            (audio.label.as_str(), audio.text.as_str()),
+            ("Audio load", "\u{2014}")
+        );
+        assert_eq!((gpu.label.as_str(), gpu.text.as_str()), ("GPU", "0 %"));
+        series.audio.push(42.0);
+        assert_eq!(column_entries(&series)[0].text, "42 %");
     }
 
     fn labels(line: &[Entry]) -> Vec<&str> {

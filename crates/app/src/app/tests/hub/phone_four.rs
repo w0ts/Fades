@@ -124,7 +124,7 @@ fn the_phones_six_buttons_are_a_fingers_height_apart_and_on_the_screen() {
         });
         at.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
         let labels: Vec<&str> = at.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(labels, ["A/B", "C/D", "A/B/C/D", "Library", "Mixer", "FX"]);
+        assert_eq!(labels, ["A/B", "C/D", "A/B/C/D", "Mixer", "FX", "Library"]);
         for pair in at.windows(2) {
             assert!(
                 pair[1].1.center().y - pair[0].1.center().y >= row,

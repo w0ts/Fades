@@ -753,7 +753,12 @@ impl Prefs {
 
 /// The music folders are not here: they are managed in the browser's
 /// FOLDERS section.
-pub(super) fn file_management_page(ui: &mut Ui, s: &mut Settings, using: Option<StemModel>) {
+pub(super) fn file_management_page(
+    ui: &mut Ui,
+    s: &mut Settings,
+    using: Option<StemModel>,
+) -> Option<super::Global> {
+    let mut action = None;
     tags_serialization(ui, s);
     ui.add_space(Space::L);
     if s.features.on(crate::features::Feature::Stems) {
@@ -762,9 +767,12 @@ pub(super) fn file_management_page(ui: &mut Ui, s: &mut Settings, using: Option<
             stem_folders(ui, s);
             ui.add_space(Space::L);
         }
-        realtime_stems(ui, s, using);
+        if realtime_stems(ui, s, using) {
+            action = Some(super::Global::ClearStemCache);
+        }
         ui.add_space(Space::L);
     }
+    action
 }
 
 /// A "Choose…" button that replaces `dir` with the folder picked.
@@ -780,7 +788,9 @@ fn choose_folder(ui: &mut Ui, dir: &mut PathBuf) {
     }
 }
 
-fn realtime_stems(ui: &mut Ui, s: &mut Settings, using: Option<StemModel>) {
+/// The realtime stems' settings; true when Clear was pressed.
+fn realtime_stems(ui: &mut Ui, s: &mut Settings, using: Option<StemModel>) -> bool {
+    let mut clear = false;
     search::heading(ui, "Realtime Stems");
     search::check(ui, &mut s.realtime_stems, "Separate on load").on_hover_text(tr(
         "Loading a track without stems starts separating it, ahead of the playhead. \
@@ -789,7 +799,7 @@ fn realtime_stems(ui: &mut Ui, s: &mut Settings, using: Option<StemModel>) {
     ));
     stem_model_choice(ui, s, using);
     if !s.realtime_stems {
-        return;
+        return clear;
     }
     ui.horizontal(|ui| {
         for keep in crate::realtime_stems::Keep::ALL {
@@ -804,6 +814,10 @@ fn realtime_stems(ui: &mut Ui, s: &mut Settings, using: Option<StemModel>) {
                     .range(1..=500)
                     .suffix(" GB"),
             );
+            clear = ui
+                .add(crate::toolkit::Button::new(tr("Clear")))
+                .on_hover_text(tr("Removes every stem file from the cache"))
+                .clicked();
         });
     }
     text::note(
@@ -813,6 +827,7 @@ fn realtime_stems(ui: &mut Ui, s: &mut Settings, using: Option<StemModel>) {
              next to the settings: when it is full, the stems used longest ago go first.",
         ),
     );
+    clear
 }
 
 /// The stem quality, where there is a choice (iOS): Fast takes less memory,

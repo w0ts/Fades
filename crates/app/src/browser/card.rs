@@ -57,7 +57,6 @@ impl Browser {
     }
 
     /// Whether taps on a track open its card.
-    #[cfg(test)]
     pub fn cards_on(&self) -> bool {
         self.touch.card.enabled
     }

@@ -50,7 +50,10 @@ const PHONE_GROUP_GAP: f32 = 6.0;
 /// The space between a phone's buttons.
 const PHONE_GAP: f32 = 1.5;
 /// The space between an iPad's buttons, which stand in groups.
-pub(super) const TOUCH_GROUP_GAP: f32 = Space::S;
+pub(super) const TOUCH_GROUP_GAP: f32 = Space::XS;
+/// The extra room between an iPad's screen buttons and the controls under
+/// them, on top of `TOUCH_GROUP_GAP` (6 + 2 = 8 pt).
+const TOUCH_SECTION_GAP: f32 = Space::M;
 /// The extra room between a phone's column of buttons (Main / AB / CD,
 /// Library, FX, the gear) and the controls under them (snap, quantize,
 /// tempo...), on top of `PHONE_GAP`: a finger aiming at one does not hit the
@@ -813,10 +816,10 @@ impl App {
         match slide {
             Slide::Deck(deck) => self.hub_deck(ui, state, deck, drawn),
             Slide::Fx => {
-                egui::ScrollArea::both()
+                egui::ScrollArea::vertical()
                     .id_salt("fx page")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| self.global_row(ui, state));
+                    .show(ui, |ui| self.fx_page(ui, state));
             }
             Slide::Library => {
                 let phone = phone_library(ui.ctx());
@@ -856,6 +859,9 @@ impl App {
             (BUTTON_HEIGHT, GAP)
         };
         let size = vec2(width, button);
+        // Preferences stop here and leave the column as the way back (not on
+        // a phone, whose screen they need whole).
+        self.hub_column_left = (!phone).then(|| ui.cursor().left());
         let side = main_side(self.settings.hub_main, self.hub_slide);
         let on_main = side && self.hub_slide.is_none();
         // The main screen's own two buttons, where its tabs would be.
@@ -866,7 +872,8 @@ impl App {
                 self.touch_screen_buttons(ui, state, size, phone);
             } else if side {
                 let back = egui::Button::new(tr("Main")).selected(on_main);
-                if ui.add_sized(size, back).clicked() {
+                // Over the preferences it only goes back.
+                if ui.add_sized(size, back).clicked() && !(self.leave_prefs() && on_main) {
                     // From the library, back to the main screen; on it, over
                     // to the mixer.
                     if on_main {
@@ -886,11 +893,13 @@ impl App {
             // opens its strip.
             let pressed = if touch {
                 self.hub_button(ui, "FX", Slide::Fx, size);
+                self.hub_button(ui, tr("Library"), Slide::Library, size);
                 false
             } else {
                 ui.add_sized(size, egui::Button::new("FX").selected(open))
                     .clicked()
             };
+            let pressed = pressed && !(self.leave_prefs() && open);
             if pressed && on_main {
                 // On the main screen the strip opens there.
                 self.main_fx = (!open).then_some(self.main_fx.unwrap_or(BUTTON_HEIGHT));
@@ -916,7 +925,15 @@ impl App {
                     }
                 }
             }
-            ui.add_space(gap + if phone { PHONE_SECTION_GAP } else { 0.0 });
+            ui.add_space(
+                gap + if phone {
+                    PHONE_SECTION_GAP
+                } else if touch {
+                    TOUCH_SECTION_GAP
+                } else {
+                    0.0
+                },
+            );
             // What the buttons leave is the controls' room; they scroll only
             // when even their compact form is taller.
             egui::ScrollArea::vertical()
@@ -929,6 +946,11 @@ impl App {
                         crate::toolkit::button::fill_size(ui, vec2(width, TOUCH_BUTTON), |ui| {
                             self.hub_controls(ui, state);
                         });
+                        // An iPad's column ends with the audio load and the
+                        // graphics processor, small, under its last button.
+                        if touch {
+                            self.hub_meters(ui, width);
+                        }
                     }
                     if phone {
                         self.phone_status(ui, width);
@@ -942,6 +964,21 @@ impl App {
                     }
                 });
         });
+    }
+
+    /// The two small meters of an iPad's column: the audio load and the
+    /// graphics processor. They move with the frames the screen draws
+    /// anyway: they ask for none of their own.
+    fn hub_meters(&mut self, ui: &mut Ui, width: f32) {
+        let load = self
+            .engine
+            .as_mut()
+            .ok()
+            .map(|e| e.controller().stats().load_permille);
+        self.prefs.meters.set_audio_load(load);
+        self.prefs.meters.touch();
+        ui.add_space(Space::L);
+        crate::meters::column(ui, &self.prefs.meters.snapshot(), width);
     }
 
     /// The clock and the battery under MASTER, small, in one row: the system's
@@ -1049,6 +1086,7 @@ impl App {
                 MainChoice::All => {}
             }
             if response.clicked() {
+                self.leave_prefs();
                 self.settings.hub_main = true;
                 self.hub_slide = None;
                 self.settings.main_cd = choice == MainChoice::Cd;
@@ -1064,10 +1102,10 @@ impl App {
                 }
             }
         }
-        self.hub_button(ui, tr("Library"), Slide::Library, size);
         let mixer = egui::Button::new(tr("Mixer"))
             .selected(self.hub_slide.is_none() && !self.settings.hub_main);
         if ui.add_sized(size, mixer).clicked() {
+            self.leave_prefs();
             self.settings.hub_main = false;
             self.hub_slide = None;
         }
@@ -1225,13 +1263,17 @@ impl App {
             state,
             &t,
             (crate::phone::metrics(ui.ctx()).row, PHONE_GROUP_GAP),
+            3.0,
         );
     }
 
     /// The buttons under the gear, all as wide as the column, in groups.
     fn hub_controls(&mut self, ui: &mut Ui, state: &EngineState) {
         let t = theme::get(ui.ctx());
-        ui.vertical(|ui| self.tools_group(ui, state, &t, true));
+        // A tablet's toggles go two across, a phone's three.
+        ui.vertical(|ui| {
+            self.tools_group_pairs(ui, state, &t, (TOUCH_BUTTON, TOUCH_GROUP_GAP), 2.0);
+        });
         ui.add_space(Space::XL);
         ui.vertical(|ui| {
             // A touch screen has no hover, so no tooltips to switch.
@@ -1359,6 +1401,11 @@ impl App {
         });
     }
 
+    /// Closes the preferences from the column; true when they were open.
+    fn leave_prefs(&mut self) -> bool {
+        std::mem::take(&mut self.prefs.open)
+    }
+
     /// The preferences: an icon, drawn here because the fonts have no gear.
     pub(super) fn hub_gear_button(&mut self, ui: &mut Ui, size: egui::Vec2) {
         let response = ui.add(
@@ -1437,6 +1484,10 @@ impl App {
             .add_sized(size, egui::Button::new(label).selected(on))
             .clicked()
         {
+            // Over the preferences, the shown screen's button only goes back.
+            if self.leave_prefs() && on {
+                return;
+            }
             if slide == Slide::Library {
                 self.toggle_library();
             } else {
@@ -1936,7 +1987,7 @@ fn pair_indicators(
                 })
                 .collect();
             painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, ink)));
-            ui.ctx().request_repaint();
+            crate::repaint::moving(ui.ctx());
         }
     }
 }
@@ -1982,6 +2033,6 @@ fn pair_progress(
         );
     }
     if info.playing {
-        ui.ctx().request_repaint();
+        crate::repaint::moving(ui.ctx());
     }
 }

@@ -934,7 +934,8 @@ impl MixerView {
     /// The master's dynamics standing up beside its level meter: the gain
     /// reduction hangs from the top (the meter upside down: orange for the
     /// compressor, red after it for the limiter, up to 12 dB), and a white
-    /// mark for the compressor threshold, dragged up (stronger) or down
+    /// mark for the compressor threshold (at the top nothing is compressed),
+    /// dragged down (stronger) or up
     /// while the compressor is on; double-click for the default.
     pub fn dynamics_column(
         &mut self,
@@ -948,26 +949,30 @@ impl MixerView {
         let p = palette();
         let compresses = self.dynamics.compresses();
         if compresses {
+            // The mark is a level: at the top (0 dB) nothing is compressed,
+            // the lower it stands the stronger the compressor.
+            let mut threshold = threshold_of(self.compressor_amount);
             crate::toolkit::drag::interact(
                 ui,
                 &mut response,
-                &mut self.compressor_amount,
+                &mut threshold,
                 &(0.0..=1.0),
-                fades_engine::BUS_DEFAULT_AMOUNT,
+                threshold_of(fades_engine::BUS_DEFAULT_AMOUNT),
                 (bar.height(), crate::toolkit::drag::Axis::Vertical),
             );
             if response.changed() {
+                self.compressor_amount = threshold_of(threshold);
                 out.push(Command::Mixer(MixerCommand::CompressorAmount(
                     self.compressor_amount,
                 )));
             }
         }
         response.on_hover_text(tr(
-            "Gain reduction; drag the mark: compressor threshold, up is stronger (double-click: default)",
+            "Gain reduction; drag the mark: compressor threshold, down is stronger (double-click: default)",
         ));
         paint_reduction(ui, bar, state);
         if compresses {
-            let y = bar.top() + bar.height() * threshold_of(self.compressor_amount.clamp(0.0, 1.0));
+            let y = bar.top() + bar.height() * mark_from_top(self.compressor_amount);
             ui.painter().line_segment(
                 [egui::pos2(bar.left(), y), egui::pos2(bar.right(), y)],
                 egui::Stroke::new(2.0, p.text),
@@ -1032,7 +1037,7 @@ impl MixerView {
         self.master_meters = meters;
         self.master_strip = Some(rect);
         if compresses {
-            let y = rect.top() + rect.height() * self.compressor_amount.clamp(0.0, 1.0);
+            let y = rect.top() + rect.height() * mark_from_top(self.compressor_amount);
             ui.painter().line_segment(
                 [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
                 egui::Stroke::new(2.0, palette().text),
@@ -1498,7 +1503,7 @@ impl MixerView {
                         ui,
                         (compact, None),
                         (&mut c.eq[n], 0.0..=1.0, 0.5, label),
-                        (c.kill[n], palette().danger, &hint),
+                        (c.kill[n], palette().danger, &hint, KILL),
                         Units {
                             readout: Some(|v| value::gain(eq_gain(v))),
                             step: Some(eq_step),
@@ -1814,7 +1819,7 @@ fn key_row(
         ui,
         (compact, Some(palette().lit)),
         (&mut key, -1.0..=1.0, 0.0, "KEY"),
-        (keylock, palette().lit, "Keylock"),
+        (keylock, palette().lit, "Keylock", "ON"),
         Units {
             readout: Some(|v| format!("{:+.1} st", v * MAX_KEY_ADJUST)),
             step: Some(key_step),
@@ -1869,7 +1874,7 @@ fn stem_knobs(
             ui,
             (compact, Some(colour)),
             (&mut volume, 0.0..=1.0, 1.0, &name),
-            (s.muted, s.colour, &hint),
+            (s.muted, s.colour, &hint, KILL),
             Units {
                 readout: None,
                 step: None,
@@ -2002,7 +2007,7 @@ fn fx_knob(
         ui,
         (compact, Some(colour)),
         (value, -1.0..=1.0, 0.0, label),
-        (on, colour, "Filter / mixer FX on / off"),
+        (on, colour, "Filter / mixer FX on / off", "ON"),
         Units {
             readout: filter.then_some(filter_text as fn(f32) -> String),
             step: None,
@@ -2076,12 +2081,16 @@ fn mixer_knob<'a>(
         .diameter(diameter(compact))
 }
 
-/// A knob with a small switch beside it, level with the knob's centre.
+/// The touch pill's word for a switch that silences (an EQ band, a stem).
+const KILL: &str = "KILL";
+
+/// A knob with a small switch beside it, level with the knob's centre;
+/// on touch screens the switch is a pill showing `text`.
 fn knob_dot(
     ui: &mut Ui,
     (compact, arc): (bool, Option<eframe::egui::Color32>),
     (value, range, default, label): (&mut f32, std::ops::RangeInclusive<f32>, f32, &str),
-    (on, color, hint): (bool, eframe::egui::Color32, &str),
+    (on, color, hint, text): (bool, eframe::egui::Color32, &str, &str),
     units: Units,
 ) -> (bool, bool, egui::Rect) {
     let mut knob = mixer_knob(value, range, default, label, compact);
@@ -2101,11 +2110,6 @@ fn knob_dot(
             egui::vec2(knob.rect.width(), mixer_layout::KILL_ROW),
             egui::Sense::hover(),
         );
-        let text = if color == palette().danger {
-            "KILL"
-        } else {
-            "ON"
-        };
         let pill = widgets::pad(
             &mut ui.new_child(egui::UiBuilder::new().max_rect(rect)),
             text,
@@ -2446,9 +2450,28 @@ fn paint_reduction(ui: &Ui, bar: egui::Rect, state: &MixerState) {
 fn threshold_of(amount: f32) -> f32 {
     1.0 - amount
 }
+
+/// Where the threshold mark stands on a vertical meter, from its top (0) to
+/// its bottom (1): the top is 0 dB, where nothing is compressed, and the
+/// stronger the compressor the lower the mark. The same rule as
+/// [`threshold_of`] with top for right.
+fn mark_from_top(amount: f32) -> f32 {
+    1.0 - threshold_of(amount.clamp(0.0, 1.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_threshold_mark_compresses_nothing_at_the_top_or_right() {
+        // No compression: top of a vertical meter, right of a horizontal one.
+        assert!(mark_from_top(0.0).abs() < 1e-6);
+        assert!((threshold_of(0.0) - 1.0).abs() < 1e-6);
+        // Stronger: lower, and further left.
+        assert!(mark_from_top(0.9) > mark_from_top(0.1));
+        assert!(threshold_of(0.9) < threshold_of(0.1));
+    }
 
     #[test]
     fn a_knob_lamp_sits_left_of_the_ring_on_the_name_line() {

@@ -1092,6 +1092,81 @@ fn the_preferences_screen_has_a_done_in_its_bar_and_no_back_button() {
 }
 
 #[test]
+fn a_tablets_preferences_have_no_done_and_the_column_goes_back() {
+    let mut h = tablet("hub-prefs-column");
+    h.app.settings.hub_main = true;
+    settle(&mut h);
+    h.app.prefs.open = true;
+    settle(&mut h);
+    let texts = frame_with_texts(&mut h);
+    assert!(texts.iter().all(|(t, _)| t != "Done"), "no Done button");
+    let library = button(&mut h, "Library");
+    click(&mut h, library, egui::PointerButton::Primary);
+    h.frame();
+    assert!(!h.app.prefs.open, "the column leaves the preferences");
+    assert_eq!(h.app.hub_slide, Some(Slide::Library));
+    // The shown screen's own button goes back to it, not past it.
+    h.app.prefs.open = true;
+    settle(&mut h);
+    let library = button(&mut h, "Library");
+    click(&mut h, library, egui::PointerButton::Primary);
+    h.frame();
+    assert!(!h.app.prefs.open);
+    assert_eq!(h.app.hub_slide, Some(Slide::Library));
+}
+
+#[test]
+fn the_touch_fx_page_has_mode_and_deck_buttons_for_each_unit() {
+    use fades_engine::FxMode;
+    let mut h = phone("fx-page-buttons");
+    h.app.settings.deck_count = 4;
+    h.app.settings.fx_units = 2;
+    settle(&mut h);
+    h.app.hub_slide = Some(Slide::Fx);
+    settle(&mut h);
+    let texts = frame_with_texts(&mut h);
+    let first = |label: &str, below: f32| {
+        texts
+            .iter()
+            .filter(|(t, r)| t == label && r.top() > below - 1.0)
+            .map(|(_, r)| r.center())
+            .min_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)))
+            .unwrap_or_else(|| panic!("no {label} button"))
+    };
+    let top = texts
+        .iter()
+        .find(|(t, _)| t == "FX1")
+        .map(|(_, r)| r.top())
+        .expect("FX1");
+    for label in ["Group", "Single", "A", "B", "C", "D"] {
+        first(label, top);
+    }
+    assert_eq!(h.app.fx.modes()[0], FxMode::Group);
+    let single = first("Single", top);
+    click(&mut h, single, egui::PointerButton::Primary);
+    h.frame();
+    assert_eq!(
+        h.app.fx.modes()[0],
+        FxMode::Single,
+        "the mode button sets it"
+    );
+    assert!(!h.app.fx.assigned(0, 2));
+    let texts = frame_with_texts(&mut h);
+    let c = texts
+        .iter()
+        .filter(|(t, r)| t == "C" && r.top() > top - 1.0)
+        .map(|(_, r)| r.center())
+        .min_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)))
+        .expect("C");
+    click(&mut h, c, egui::PointerButton::Primary);
+    h.frame();
+    assert!(
+        h.app.fx.assigned(0, 2),
+        "the deck button sends deck C to FX 1"
+    );
+}
+
+#[test]
 fn the_fx_page_comes_up_for_the_hardware_and_goes_back_after_one_second() {
     use fades_control::Action;
     let mut h = phone("fx-page");

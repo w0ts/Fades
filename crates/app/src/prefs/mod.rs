@@ -211,6 +211,7 @@ impl Changes {
 pub enum Global {
     ShowLogFile,
     ResetSettings,
+    ClearStemCache,
 }
 
 /// The window Preferences open in.
@@ -220,6 +221,9 @@ fn viewport() -> egui::ViewportId {
 
 pub struct Prefs {
     pub open: bool,
+    /// Where the hub's column of buttons starts, when the screen is to stop
+    /// there and leave it as the way back (no Done then).
+    pub(crate) beside: Option<f32>,
     page: Page,
     devices: Vec<String>,
     search: search::Search,
@@ -250,6 +254,7 @@ impl Prefs {
     pub fn new() -> Self {
         Self {
             open: false,
+            beside: None,
             page: Page::Audio,
             devices: Vec::new(),
             search: search::Search::default(),
@@ -417,7 +422,8 @@ impl Prefs {
     /// the screen's colour covers everything, the deck strips and meters
     /// in the safe area too; the bar and the pages stay inside the safe
     /// area. Done at the top right (a finger tall) and the swipe in from
-    /// the left edge (`App::back_requested`) leave it.
+    /// the left edge (`App::back_requested`) leave it. With `beside` set it
+    /// stops at the column of buttons, which takes Done's place.
     pub fn screen(
         &mut self,
         ctx: &egui::Context,
@@ -428,19 +434,24 @@ impl Prefs {
     ) -> Changes {
         let mut changes = Changes::default();
         let full = ctx.viewport_rect();
-        let inner = screen_inner(full, ctx.input(egui::InputState::safe_area_insets).0);
+        let mut inner = screen_inner(full, ctx.input(egui::InputState::safe_area_insets).0);
+        let mut cover = full;
+        if let Some(column) = self.beside {
+            cover.max.x = column;
+            inner.max.x = inner.max.x.min(column);
+        }
         let fill = crate::theme::get(ctx).surface;
         let touch = crate::phone::TOUCH_TARGET / ctx.zoom_factor();
         egui::Area::new(egui::Id::unique("prefs screen"))
             .order(egui::Order::Foreground)
-            .fixed_pos(full.min)
+            .fixed_pos(cover.min)
             .show(ctx, |ui| {
-                ui.set_min_size(full.size());
-                ui.set_max_size(full.size());
-                ui.painter().rect_filled(full, 0.0, fill);
+                ui.set_min_size(cover.size());
+                ui.set_max_size(cover.size());
+                ui.painter().rect_filled(cover, 0.0, fill);
                 // Taps on the covered strips go nowhere.
                 ui.interact(
-                    full,
+                    cover,
                     ui.scope_id().with("cover"),
                     egui::Sense::click_and_drag(),
                 );
@@ -451,6 +462,9 @@ impl Prefs {
                     ui.horizontal(|ui| {
                         ui.set_min_height(touch);
                         ui.heading(tr("Preferences"));
+                        if self.beside.is_some() {
+                            return;
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let label = tr("Done");
                             let done = crate::toolkit::Button::new(label)
@@ -626,7 +640,9 @@ impl Prefs {
             Section::Backup => backup::section(ui, &mut self.backup),
             Section::DrumMachine => self.drum_machine(ui, kits),
             Section::BrowserDetails => Self::browser_details(ui, s),
-            Section::FileManagement => file_management_page(ui, s, self.device_test.status.using),
+            Section::FileManagement => {
+                global = file_management_page(ui, s, self.device_test.status.using);
+            }
             Section::Analysis => analysis(ui, s),
             Section::Next => next::next(ui, s, &mut self.model),
             Section::ControllerManager => {

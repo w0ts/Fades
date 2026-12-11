@@ -165,6 +165,8 @@ impl App {
         if self.browser.take_tagging_prefs() {
             self.prefs.open_section(ctx, crate::prefs::Section::Tagging);
         }
+        // Drawn anew by the hub each frame it shows the column.
+        self.prefs.beside = self.hub_column_left.take();
         if self.prefs.open {
             self.prefs.deck_setup = self.deck_setup();
         }
@@ -203,6 +205,9 @@ impl App {
             match changes.global {
                 Some(crate::prefs::Global::ShowLogFile) => Self::show_log_file(),
                 Some(crate::prefs::Global::ResetSettings) => self.ask_reset(),
+                Some(crate::prefs::Global::ClearStemCache) => {
+                    crate::realtime_stems::clear_cache_later();
+                }
                 None => {}
             }
             self.apply_kit_edits();
