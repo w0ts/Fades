@@ -4,24 +4,29 @@
 //! ticked for it: `fades-share-<own>-<guest>`, the cut of the ticked
 //! playlists written by `syncdata::share_export`, and `fades-shareaudio-
 //! <own>-<guest>`, the audio files of the tracks in them, read in place.
-//! Both are offered to that one guest, send-only: nothing is ever taken
-//! from a guest. Not a single folder of the person's own devices (the
+//! Both are offered to that one guest, send-only; what comes back with Read
+//! and write travels apart (`back_folders`). Not a single folder of the person's own devices (the
 //! library, the settings, the catalog, the audio of the own devices) is
 //! offered to a guest; `shares::configs` never lists one.
 //!
-//! From a host (any listed device or guest that is not paused), the same
-//! two folders named for this device, receive-only, land in `share-in/<host>`
-//! (records) and the audio folder. They are inert until the host offers
-//! them.
+//! From a host (any guest that is not paused), the same two folders named
+//! for this device, receive-only, land in `share-in/<host>` (records) and the
+//! audio folder. They are inert until the host offers them. Until the person
+//! accepted something of it (`offers`), only the list of what it offers is
+//! fetched, and no audio.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use fades_bep::DeviceId;
 use fades_bep::folder::FolderConfig;
 use fades_bep::proto::FolderType;
-use fades_syncdata::share_export::{GuestShare, ShareList};
+use fades_syncdata::Incoming;
+use fades_syncdata::share_export::{GuestShare, MANIFEST, ShareList};
+use fades_syncdata::share_in::{self, MAX_MANIFEST_BYTES, read_manifest};
 
-use super::guests::Guest;
+use super::guests::{Fetched, Guest};
+use super::offers;
 use super::settings::SyncSettings;
 use super::shares::AudioPlan;
 
@@ -57,6 +62,7 @@ pub(crate) fn lists_of(guest: &Guest) -> Vec<ShareList> {
         .map(|s| ShareList {
             key: s.list.clone(),
             access: s.access.as_text().to_owned(),
+            since: s.since,
         })
         .collect()
 }
@@ -81,31 +87,89 @@ pub(crate) fn cuts(
         .collect()
 }
 
-/// The hosts this device takes shares from: the guests (someone else's
-/// devices) it was told to take from, not paused, with a valid ID, while
-/// syncing is not switched off. Never one of the own devices, and never a
-/// guest by default: what a guest publishes is merged into this library
-/// only after the person ticked it.
+/// The devices that may share with this one: the guests (someone else's
+/// devices) in the list, not paused, with a valid ID, while syncing is not
+/// switched off. Never one of the own devices.
 pub(crate) fn hosts(settings: &SyncSettings) -> Vec<DeviceId> {
+    hosts_where(settings, |_| true)
+}
+
+/// The hosts something was accepted from.
+pub(crate) fn taking(settings: &SyncSettings) -> Vec<DeviceId> {
+    hosts_where(settings, takes)
+}
+
+fn takes(guest: &Guest) -> bool {
+    guest.fetched == Fetched::All || guest.takes_shares
+}
+
+fn hosts_where(settings: &SyncSettings, keep: impl Fn(&Guest) -> bool) -> Vec<DeviceId> {
     if settings.off {
         return Vec::new();
     }
     settings
-        .guests
-        .iter()
-        .filter(|g| g.connects() && g.takes_shares)
+        .listed_guests()
+        .filter(|g| g.connects() && keep(g))
         .filter_map(|g| DeviceId::parse(&g.id).ok())
         .collect()
 }
 
-/// The directories of the shares received from hosts, those with something
-/// in them: what a round merges into the library.
-pub(crate) fn received(settings: &SyncSettings, dir: &Path) -> Vec<PathBuf> {
+/// The shares that arrived from hosts (their manifest is there), with what
+/// the person accepted of each: what a round takes into the library.
+pub(crate) fn received(settings: &SyncSettings, dir: &Path) -> Vec<Incoming> {
     hosts(settings)
         .into_iter()
-        .map(|h| in_dir(dir, h))
-        .filter(|p| p.join(fades_syncdata::shard::RECORDS_DIR).is_dir())
+        .map(|h| Incoming {
+            dir: in_dir(dir, h),
+            host: h.to_string(),
+            accepted: settings
+                .listed_guests()
+                .filter(|g| DeviceId::parse(&g.id).ok() == Some(h))
+                .flat_map(offers::accepted)
+                .collect(),
+        })
+        .filter(|s| s.dir.join(MANIFEST).is_file())
         .collect()
+}
+
+/// The person's own devices, as records name their writers.
+pub(crate) fn own_devices(settings: &SyncSettings) -> BTreeSet<String> {
+    settings
+        .devices
+        .iter()
+        .filter_map(|d| DeviceId::parse(&d.id).ok())
+        .map(|d| d.to_string())
+        .collect()
+}
+
+/// The devices of `hosts` (playlists here came from them) that are no longer
+/// listed at all: their playlists become the person's own.
+pub(crate) fn unlisted(settings: &SyncSettings, hosts: Vec<String>) -> Vec<String> {
+    let listed: Vec<DeviceId> = settings
+        .devices
+        .iter()
+        .map(|d| &d.id)
+        .chain(settings.listed_guests().map(|g| &g.id))
+        .filter_map(|id| DeviceId::parse(id).ok())
+        .collect();
+    hosts
+        .into_iter()
+        .filter(|h| DeviceId::parse(h).is_ok_and(|h| !listed.contains(&h)))
+        .collect()
+}
+
+/// Whether a removed guest has been told: the cut written for it names no
+/// list, and it holds the manifest that says so.
+pub(crate) fn told(
+    engine: &fades_bep::engine::SyncEngine,
+    dir: &Path,
+    own: DeviceId,
+    guest: DeviceId,
+) -> bool {
+    let folder = share_folder(own, guest);
+    read_manifest(&out_dir(dir, guest)).is_some_and(|m| m.lists.is_empty())
+        && engine.rescan(&folder).is_ok()
+        && engine.peer_has(&folder, MANIFEST, guest)
 }
 
 /// The folders offered to guests (send-only, one guest each) and taken from
@@ -139,6 +203,12 @@ pub(crate) fn configs(
             .with_kind(FolderType::ReceiveOnly);
         "Fades share (received)".clone_into(&mut cfg.label);
         cfg.devices = vec![host];
+        if !taking(settings).contains(&host) {
+            // Only the offer: its list of what it shares, of a size that
+            // can be read.
+            cfg.ignore = vec![format!("!/{MANIFEST}"), "*".to_owned()];
+            cfg.max_file = Some(MAX_MANIFEST_BYTES);
+        }
         out.push(cfg);
     }
     out
@@ -164,32 +234,39 @@ fn host_name(settings: &SyncSettings, host: DeviceId) -> String {
     named.map_or_else(|| host.short_text(), str::to_owned)
 }
 
-/// The audio coming from the hosts' cuts, each let in once the engine knows
-/// what it would bring and the space is checked (the same care as the audio
-/// of the own devices). The host cut the list: nothing here filters it.
+/// The audio coming from the hosts' cuts: that of the tracks in the lists
+/// accepted and here, let in once the engine knows what it would bring and
+/// the space is checked (the same care as the audio of the own devices).
 pub(crate) fn receive_plan(
+    lib: &mut fades_library::Library,
     settings: &SyncSettings,
     own: DeviceId,
     audio_dir: &Path,
     engine: &fades_bep::engine::SyncEngine,
-) -> Vec<super::shares::Receive> {
+) -> Result<Vec<super::shares::Receive>, String> {
     let mut out = Vec::new();
-    for host in hosts(settings) {
+    for host in taking(settings) {
+        let uids = share_in::track_uids(lib.sync_connection(), &host.to_string())
+            .map_err(|e| e.to_string())?;
+        if uids.is_empty() {
+            continue;
+        }
         let folder = share_audio_folder(host, own);
         let path = audio_dir.join(format!("share-{}", host.short_text()));
         let known = engine
             .peer_progress(&folder, host)
             .is_some_and(|(_, sequence)| sequence > 0);
         let name = host_name(settings, host);
+        let open_rules = super::audio::rules(&uids);
         let closed = vec!["*".to_owned()];
-        let need = engine.needed(&folder, None).filter(|_| known);
+        let need = engine.needed(&folder, Some(&open_rules)).filter(|_| known);
         let (rules, open, problem) = match need {
             None => (closed, false, None),
             Some(need) => {
                 let disk = crate::wifi_sync::audio::existing_ancestor(&path);
                 let free = crate::wifi_sync::space::free_bytes(disk);
                 match super::audio::fits(need.bytes, free, &name) {
-                    Ok(()) => (Vec::new(), true, None),
+                    Ok(()) => (open_rules, true, None),
                     Err(why) => (closed, false, Some(why)),
                 }
             }
@@ -205,16 +282,17 @@ pub(crate) fn receive_plan(
             share: true,
         });
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use fades_syncdata::{FOLDER_CATALOG, FOLDER_LIBRARY, FOLDER_SETTINGS};
 
     use super::*;
+    use crate::sync_host::guests::Told;
     use crate::sync_host::settings::{Music, SyncDevice};
     use crate::sync_host::shares;
 
@@ -248,6 +326,7 @@ mod tests {
                 BTreeMap::from([("u1/a.mp3".to_owned(), PathBuf::from("/m/a.mp3"))]),
             )]
             .into(),
+            ..AudioPlan::default()
         }
     }
 
@@ -266,8 +345,9 @@ mod tests {
             BTreeSet::from([
                 share_folder(id(1), guest).as_str(),
                 share_audio_folder(id(1), guest).as_str(),
+                share_folder(guest, id(1)).as_str(),
             ]),
-            "only its two share folders (and nothing taken from it)"
+            "only its two share folders, and the one its offer comes in"
         );
         // The hard gate: none of the own-device folders names the guest, and
         // an empty device list (which would mean everyone) never happens.
@@ -313,20 +393,34 @@ mod tests {
     }
 
     #[test]
-    fn nothing_ticked_paused_or_switched_off_offers_a_guest_nothing() {
+    fn never_ticked_paused_or_switched_off_offers_a_guest_nothing() {
         let dir = Path::new("/sync");
         let ticked = settings();
+        let mut never = ticked.clone();
+        never.guests[0].shares.clear();
+        never.guests[0].told = Told::Nothing;
         let none = ticked.without_share(&id(3).to_string(), "list-a");
         let offered = |s: &SyncSettings| {
             shares::configs(s, dir, id(1), &plan())
                 .iter()
-                .any(|c| c.devices.contains(&id(3)))
+                .any(|c| c.devices.contains(&id(3)) && c.kind == FolderType::SendOnly)
         };
         assert!(offered(&ticked));
-        assert!(!offered(&none), "no playlist ticked: no folder at all");
+        assert!(
+            !offered(&never),
+            "no playlist ever ticked: no folder at all"
+        );
+        // Unticked: only the (empty) cut, which says so; no audio.
+        let after: Vec<String> = shares::configs(&none, dir, id(1), &AudioPlan::default())
+            .into_iter()
+            .filter(|c| c.devices.contains(&id(3)) && c.kind == FolderType::SendOnly)
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(after, [share_folder(id(1), id(3))]);
+        assert_eq!(cuts(&none, dir, id(1), "Me")[0].lists.len(), 0);
         assert!(!offered(&ticked.with_paused(&id(3).to_string(), true)));
         assert!(!offered(&ticked.with_off(true)));
-        assert_eq!(cuts(&none, dir, id(1), "Me").len(), 0);
+        assert_eq!(cuts(&never, dir, id(1), "Me").len(), 0);
         assert_eq!(cuts(&ticked, dir, id(1), "Me").len(), 1);
     }
 
@@ -345,27 +439,32 @@ mod tests {
     }
 
     #[test]
-    fn a_host_cut_is_received_only_when_ticked_and_only_into_its_directory() {
+    fn only_the_offer_is_fetched_until_something_is_accepted() {
         let dir = Path::new("/sync");
-        let ticked = settings();
+        let offered = settings();
         let received = |s: &SyncSettings| {
             shares::configs(s, dir, id(1), &AudioPlan::default())
                 .into_iter()
                 .find(|c| c.id == share_folder(id(3), id(1)))
         };
-        assert!(
-            received(&ticked).is_none(),
-            "nothing is taken from someone else's device by default"
-        );
-        let taking = ticked.with_takes_shares(&id(3).to_string(), true);
-        let got = received(&taking).expect("received");
-        assert_eq!(got.kind, FolderType::ReceiveOnly);
-        assert_eq!(got.devices, [id(3)]);
-        assert_eq!(got.path, in_dir(dir, id(3)));
-        assert!(received(&taking.with_paused(&id(3).to_string(), true)).is_none());
-        assert!(received(&taking.with_off(true)).is_none());
+        let only = received(&offered).expect("the offer");
+        assert_eq!(only.kind, FolderType::ReceiveOnly);
+        assert_eq!(only.devices, [id(3)]);
+        assert_eq!(only.path, in_dir(dir, id(3)));
+        assert_eq!(only.ignore, ["!/share.json", "*"]);
+        assert_eq!(only.max_file, Some(MAX_MANIFEST_BYTES));
+        let sam = id(3).to_string();
+        let declined = offered.with_answer(&sam, "x", 1, false);
+        assert_eq!(received(&declined).expect("still").ignore, only.ignore);
+        let accepted = offered.with_answer(&sam, "x", 1, true);
+        let whole = received(&accepted).expect("received");
+        assert!(whole.ignore.is_empty() && whole.max_file.is_none());
+        assert!(received(&accepted.with_paused(&sam, true)).is_none());
+        assert!(received(&accepted.with_off(true)).is_none());
         // An own device is never a host: its folders are the old ones.
-        let mine = taking.devices[0].id.clone();
-        assert!(!hosts(&taking).iter().any(|h| h.to_string() == mine));
+        let mine = accepted.devices[0].id.clone();
+        assert!(!hosts(&accepted).iter().any(|h| h.to_string() == mine));
+        // A removed guest is no longer taken from.
+        assert_eq!(hosts(&accepted.without_device(&sam)), []);
     }
 }

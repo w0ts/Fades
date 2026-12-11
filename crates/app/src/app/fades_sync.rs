@@ -11,11 +11,12 @@ use fades_syncdata::settings::{CAT_KITS, CAT_MAPPINGS, CAT_PREFS};
 
 use crate::App;
 use crate::controls::sync::{Replaced, TableItem};
+use crate::i18n::tr;
 use crate::kits::sync as kit_sync;
 use crate::modal::{self, Ask};
 use crate::sync_host::guests::Role;
 use crate::sync_host::pending::Answer;
-use crate::sync_host::{items, texts};
+use crate::sync_host::{guest_folders, items, texts};
 use crate::wifi_sync::portable;
 use crate::wifi_sync::things::backup::{self, Before};
 
@@ -45,8 +46,23 @@ impl App {
         if let Some(named) = self.sync.borrow().learned_names(&self.settings.fades_sync) {
             self.settings.fades_sync = named;
         }
+        let told = self
+            .sync
+            .borrow_mut()
+            .farewells_done(&self.settings.fades_sync, Instant::now());
+        if let Some(next) = told {
+            self.settings.fades_sync = next;
+        }
+        let offered = self
+            .sync
+            .borrow_mut()
+            .follow_offers(&self.settings.fades_sync, Instant::now());
+        if let Some(next) = offered {
+            self.settings.fades_sync = next;
+        }
         self.ask_fades_sync(ctx);
         self.ask_device_request(ctx);
+        self.follow_shares(ctx);
         self.fades_sync_dialogs(ctx);
         if outcome.due {
             let mappings = self
@@ -71,6 +87,64 @@ impl App {
         }
     }
 
+    /// Playlists other people shared: those of a device removed here become
+    /// the person's own, and what a host stopped sharing is asked about
+    /// (after the other Fades Sync questions).
+    fn follow_shares(&mut self, ctx: &eframe::egui::Context) {
+        let gone = guest_folders::unlisted(&self.settings.fades_sync, self.browser.share_hosts());
+        if !gone.is_empty() {
+            self.browser.release_shares(&gone);
+        }
+        let busy = {
+            let host = self.sync.borrow();
+            host.ask.is_some() || host.request().is_some()
+        };
+        if busy {
+            return;
+        }
+        if self.browser.share_question().is_some() {
+            self.browser.ask_about_shares(ctx);
+        } else {
+            self.ask_share_offer(ctx);
+        }
+    }
+
+    /// Someone else shares something new with this device: Accept or
+    /// Decline, one thing after another. Nothing of it comes in before.
+    fn ask_share_offer(&mut self, ctx: &eframe::egui::Context) {
+        let mut host = self.sync.borrow_mut();
+        let Some(offer) = host.offer(&self.settings.fades_sync) else {
+            host.offer_ask = None;
+            return;
+        };
+        let ask = host
+            .offer_ask
+            .take()
+            .filter(|(asked, _)| *asked == offer)
+            .map_or_else(
+                || {
+                    let text = format!("{} {} {}", offer.from, tr("shares"), offer.name);
+                    Ask::new("Shared with me", text)
+                        .button("Accept", true)
+                        .button("Decline", false)
+                },
+                |(_, ask)| ask,
+            );
+        let mut slot = Some(ask);
+        match modal::show(ctx, &mut slot) {
+            Some(yes) => {
+                self.settings.fades_sync = self.settings.fades_sync.with_answer(
+                    &offer.host,
+                    &offer.list,
+                    offer.since,
+                    yes,
+                );
+            }
+            // Esc is no answer: the question stays.
+            None => host.offer_ask = slot.map(|ask| (offer, ask)),
+        }
+    }
+
     /// A round stopped before an import that would remove a lot: the
     /// question shows anywhere in the app until it is answered.
     fn ask_fades_sync(&mut self, ctx: &eframe::egui::Context) {
@@ -80,8 +154,12 @@ impl App {
             return;
         };
         let mut slot = host.ask.take().or_else(|| {
+            let friend = plan.friend.as_deref().map(|id| host.guest_name(id));
+            let copies = self.prefs.backup.config.keeps;
+            let question =
+                texts::plan_question(&plan, friend.as_deref().unwrap_or_default(), copies);
             Some(
-                Ask::new("Fades Sync", texts::plan_question(&plan))
+                Ask::new("Fades Sync", question)
                     .cancel("Not now")
                     .danger("Remove them here", ()),
             )

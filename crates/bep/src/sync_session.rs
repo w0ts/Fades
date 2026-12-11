@@ -583,6 +583,10 @@ impl FolderSession {
                     &remote.name,
                     remote.r#type == FileInfoType::Directory as i32,
                 )
+                || folder
+                    .cfg
+                    .max_file
+                    .is_some_and(|max| u64::try_from(remote.size).map_or(true, |s| s > max))
             {
                 continue;
             }

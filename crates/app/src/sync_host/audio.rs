@@ -113,9 +113,14 @@ pub(crate) fn guest_send_maps(
     let catalog = scope_db::catalog(lib).map_err(|e| e.to_string())?;
     let files = scope_db::audio_files(lib.sync_connection()).map_err(|e| e.to_string())?;
     let mut out = BTreeMap::new();
-    for (id, guest) in sharing {
-        let shared =
+    // One with nothing ticked any more is told by the cut alone.
+    for (id, guest) in sharing.into_iter().filter(|(_, g)| !g.shares.is_empty()) {
+        let mut shared =
             fades_syncdata::share_export::resolve(&catalog, &super::guest_folders::lists_of(guest));
+        // What it brought, or added without seeing it, is not sent to it.
+        let kept = fades_syncdata::kept_from(lib.sync_connection(), &id.to_string())
+            .map_err(|e| e.to_string())?;
+        shared.tracks.retain(|uid| !kept.contains(uid));
         out.insert(id, guest_files(&files, &shared.tracks));
     }
     Ok(out)

@@ -99,10 +99,7 @@ impl Requests {
         };
         let request = self.waiting.remove(at);
         match answer {
-            Answer::Accept(Role::Me) => settings.with_accepted(id, &request.name, own).map(Some),
-            Answer::Accept(Role::Someone) => settings
-                .with_guest_accepted(id, &request.name, own)
-                .map(Some),
+            Answer::Accept(role) => settings.with_role(role, id, &request.name, own).map(Some),
             Answer::Reject => Ok(Some(settings.with_refused(id, &request.name))),
             Answer::Ignore => {
                 self.ignored.insert(id);

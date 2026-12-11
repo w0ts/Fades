@@ -15,6 +15,7 @@
 //! Fades Share (other people) is separate: `wifi_sync`.
 
 pub(crate) mod audio;
+pub(crate) mod back_folders;
 #[cfg(any(target_os = "ios", target_os = "macos", test))]
 pub(crate) mod bonjour;
 #[cfg(any(target_os = "ios", target_os = "macos"))]
@@ -29,6 +30,7 @@ pub(crate) mod logbook;
 pub(crate) mod nearby;
 pub(crate) mod nearby_browse;
 pub(crate) mod nearby_follow;
+pub(crate) mod offers;
 pub(crate) mod peers;
 pub(crate) mod pending;
 pub(crate) mod reach;
@@ -52,12 +54,14 @@ use fades_bep::{
     Node, NodeConfig, NodeEvent, Peer, RelayConfig,
 };
 use fades_library::Library;
+use fades_syncdata::share_in::{self, ManifestList};
 use fades_syncdata::{
     Change, EngineTransport, FOLDER_CATALOG, FOLDER_LIBRARY, FOLDER_SETTINGS, ImportOutcome,
-    ImportPlan, Item, PolicyResolver, Progress, RunOptions, SettingsStore, Shares, SyncConfig,
-    SyncData, SyncHandle, SyncSummary,
+    ImportPlan, IntakeReport, Item, PolicyResolver, Progress, RunOptions, SettingsStore, Shares,
+    SyncConfig, SyncData, SyncHandle, SyncSummary,
 };
 
+use guests::Guest;
 use peers::{DeviceState, Peers};
 use schedule::{Schedule, Why};
 use settings::{Feature, Network};
@@ -156,6 +160,10 @@ impl Config {
 }
 
 /// The files and folders inside the host's folder.
+/// Where the safety copies of the library go, in the host's folder `dir`.
+pub(crate) fn safety_copies_dir(dir: &Path) -> PathBuf {
+    dir.join("backups")
+}
 fn identity_path(dir: &Path) -> PathBuf {
     dir.join("identity")
 }
@@ -279,6 +287,8 @@ pub(crate) struct DeviceView {
     /// Someone else's device: `Some` with what is shared with it (nothing,
     /// to begin with). An own device: `None`.
     pub guest: Option<guests::Guest>,
+    /// What a guest shares with this device, with what was said to each.
+    pub theirs: Vec<offers::Theirs>,
 }
 
 /// Everything the screen draws, taken at once.
@@ -365,8 +375,12 @@ pub(crate) struct SyncHost {
     confirm: Option<ImportPlan>,
     /// The person said yes: the next round may remove what the plan said.
     confirmed: bool,
+    /// The guest whose large removal the person said yes to.
+    confirmed_guest: Option<String>,
     error: Option<String>,
     probed: Option<Instant>,
+    /// When the removed guests were last looked at (see `farewells_done`).
+    farewell_checked: Option<Instant>,
     /// Audio files that arrived, to be added to the library.
     audio_arrived: Vec<(PathBuf, String)>,
     /// The audio folders as last worked out, and when.
@@ -393,6 +407,8 @@ pub(crate) struct SyncHost {
     /// The device ID typed in the Add device dialog (open while
     /// `scope.adding`), and what the last action of the screen has to say.
     pub typed_id: String,
+    /// Whose device the Add device dialog adds.
+    pub add_as: guests::Role,
     pub notice: Option<String>,
     /// The question before a large removal, while it is on show.
     pub ask: Option<crate::modal::Ask<()>>,
@@ -414,6 +430,11 @@ pub(crate) struct SyncHost {
     network: Network,
     /// The question about a device that asked to connect, while on show.
     pub request_ask: Option<crate::modal::Ask<pending::Answer>>,
+    /// What each guest offers this device, and when that was last read.
+    offered: offers::Offered,
+    offered_read: Option<Instant>,
+    /// The question about something offered, while on show.
+    pub offer_ask: Option<(offers::Offer, crate::modal::Ask<bool>)>,
     /// This library's playlists that can be shared with someone else, and
     /// when they were worked out (see `guest_picker`).
     own_lists: Option<(Instant, fades_syncdata::Summary)>,
@@ -452,8 +473,10 @@ impl SyncHost {
             last_round: None,
             confirm: None,
             confirmed: false,
+            confirmed_guest: None,
             error: None,
             probed: None,
+            farewell_checked: None,
             audio_arrived: Vec::new(),
             audio: shares::AudioPlan::default(),
             audio_planned: None,
@@ -466,6 +489,7 @@ impl SyncHost {
             standins: Standins::Idle,
             arrived: Vec::new(),
             typed_id: String::new(),
+            add_as: guests::Role::default(),
             notice: None,
             ask: None,
             scope: scope_edit::Picker::default(),
@@ -477,6 +501,9 @@ impl SyncHost {
             reach: reach::Reach::default(),
             network: Network::OFF,
             request_ask: None,
+            offered: offers::Offered::new(),
+            offered_read: None,
+            offer_ask: None,
             own_lists: None,
             own_collections: crate::collections::Collections::default(),
             #[cfg(any(target_os = "ios", test))]
@@ -986,6 +1013,8 @@ impl SyncHost {
                     self.catalog_arrived = true;
                 }
                 SyncEvent::Pulled { .. } | SyncEvent::Removed { .. } => {
+                    // It may be a list of what someone offers.
+                    self.offered_read = None;
                     self.schedule.note(Why::Arrived, now);
                 }
                 SyncEvent::FolderError { folder, reason } => {
@@ -1083,7 +1112,7 @@ impl SyncHost {
             device_name: self.name_for(name),
             library_root: library_root(&dir),
             settings_root: settings_root(&dir),
-            backup_dir: dir.join("backups"),
+            backup_dir: safety_copies_dir(&dir),
             switches: settings.settings,
             library: !chosen.is_empty(),
             wait: self.config.wait,
@@ -1093,6 +1122,14 @@ impl SyncHost {
             shares: Shares {
                 out: guest_folders::cuts(settings, &dir, own_id, &self.name_for(name)),
                 receive: guest_folders::received(settings, &dir),
+                mine: guest_folders::own_devices(settings),
+                intake: back_folders::intakes(
+                    settings,
+                    &dir,
+                    self.config.audio_dir.as_deref(),
+                    std::mem::take(&mut self.confirmed_guest).as_deref(),
+                ),
+                back: back_folders::outs(settings, &dir, own_id),
             },
         };
         let store: Option<Arc<dyn SettingsStore>> = (settings.any_settings() && !chosen.is_empty())
@@ -1132,6 +1169,7 @@ impl SyncHost {
         let text = match round.handle.join() {
             Ok(summary) => {
                 outcome.library_changed = changed_library(&summary);
+                self.log_intake(&summary.shares_back);
                 self.error = None;
                 summary_text(&summary)
             }
@@ -1140,6 +1178,27 @@ impl SyncHost {
         let at = SystemTime::now();
         self.log.add(at, format!("Sync: {text}"));
         self.last_round = Some((at, text));
+    }
+
+    /// A line per guest whose changes were taken in or refused.
+    fn log_intake(&mut self, reports: &[IntakeReport]) {
+        for report in reports {
+            let name = self.guest_name(&report.guest);
+            for line in texts::intake_lines(report, &name) {
+                self.log.add(SystemTime::now(), line);
+            }
+        }
+    }
+
+    /// The name given to a guest, else the start of its ID.
+    pub(crate) fn guest_name(&self, id: &str) -> String {
+        self.followed
+            .iter()
+            .flat_map(|s| &s.guests)
+            .find(|g| DeviceId::parse(&g.id).is_ok_and(|d| d.to_string() == id))
+            .map(|g| g.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| id.chars().take(7).collect())
     }
 
     /// Audio files the engine brought: added to the library, each joining
@@ -1178,8 +1237,12 @@ impl SyncHost {
 
     /// The person said yes to the removal the last round stopped at.
     pub fn confirm(&mut self) {
-        if self.confirm.take().is_some() {
-            self.confirmed = true;
+        if let Some(plan) = self.confirm.take() {
+            // A yes to a guest's removal is not a yes to the own devices'.
+            match plan.friend {
+                Some(guest) => self.confirmed_guest = Some(guest),
+                None => self.confirmed = true,
+            }
             self.schedule.note(Why::Asked, Instant::now());
         }
     }
@@ -1308,6 +1371,87 @@ impl SyncHost {
         })
     }
 
+    /// The settings without the removed guests that have been told by now
+    /// that nothing is shared any more; `None` when there are none. The app
+    /// puts them in, as for the learned names.
+    pub fn farewells_done(
+        &mut self,
+        settings: &SyncSettings,
+        now: Instant,
+    ) -> Option<SyncSettings> {
+        if !settings.guests.iter().any(Guest::leaving)
+            || self.schedule.running()
+            || self
+                .farewell_checked
+                .is_some_and(|at| now.saturating_duration_since(at) < PROBE)
+        {
+            return None;
+        }
+        self.farewell_checked = Some(now);
+        let (Some(running), Some(dir), Some(own)) =
+            (&self.running, &self.config.dir, self.device_id())
+        else {
+            return None;
+        };
+        let mut next = settings.clone();
+        next.guests.retain(|g| {
+            !g.leaving()
+                || !DeviceId::parse(&g.id)
+                    .is_ok_and(|id| guest_folders::told(&running.engine, dir, own, id))
+        });
+        (next.guests.len() != settings.guests.len()).then_some(next)
+    }
+
+    /// Reads what the guests offer (every [`PROBE`], and when something
+    /// arrived), and settles what needs no question. The settings to keep
+    /// when that changes them; `None` otherwise.
+    pub fn follow_offers(&mut self, settings: &SyncSettings, now: Instant) -> Option<SyncSettings> {
+        if self.schedule.running()
+            || self
+                .offered_read
+                .is_some_and(|at| now.saturating_duration_since(at) < PROBE)
+        {
+            return None;
+        }
+        let dir = self.config.dir.clone()?;
+        let read: Vec<(String, Vec<ManifestList>)> = settings
+            .listed_guests()
+            .filter_map(|g| {
+                let host = DeviceId::parse(&g.id).ok()?;
+                let from = guest_folders::in_dir(&dir, host);
+                let offer = share_in::read_offer(&from, &host.to_string())?;
+                Some((g.id.clone(), offer.lists))
+            })
+            .collect();
+        let mut next = settings.clone();
+        if !read.is_empty() {
+            let lib = self
+                .library()
+                .map_err(|e| log::warn!("fades sync: {e}"))
+                .ok()?;
+            // Busy: looked at again at the next frame.
+            let mut lib = lib.try_lock().ok()?;
+            for (id, lists) in &read {
+                let keys: Vec<String> = lists.iter().map(|l| l.key.clone()).collect();
+                let host = DeviceId::parse(id).ok()?.to_string();
+                let held = share_in::held(lib.sync_connection(), &host, &keys)
+                    .map_err(|e| log::warn!("fades sync: shared playlists: {e}"))
+                    .ok()?;
+                for g in next.guests.iter_mut().filter(|g| g.id == *id) {
+                    *g = offers::reconciled(g, lists, &held);
+                }
+            }
+        }
+        self.offered = read.into_iter().collect();
+        self.offered_read = Some(now);
+        (next != *settings).then_some(next)
+    }
+
+    /// The next thing a guest offers that waits for a yes or no.
+    pub fn offer(&self, settings: &SyncSettings) -> Option<offers::Offer> {
+        offers::waiting(settings, &self.offered)
+    }
+
     /// One listed device (an own one or a guest) as the screen shows it.
     fn device_view(
         &self,
@@ -1328,7 +1472,11 @@ impl SyncHost {
         } else {
             name.to_owned()
         };
+        let theirs = guest.as_ref().map_or_else(Vec::new, |g| {
+            offers::theirs(g, self.offered.get(&g.id).map_or(&[], Vec::as_slice))
+        });
         DeviceView {
+            theirs,
             id: id.to_owned(),
             name,
             paused,
@@ -1345,7 +1493,7 @@ impl SyncHost {
                 .devices
                 .iter()
                 .map(|d| self.device_view((&d.id, &d.name, d.paused, &d.address), None))
-                .chain(settings.guests.iter().map(|g| {
+                .chain(settings.listed_guests().map(|g| {
                     self.device_view((&g.id, &g.name, g.paused, &g.address), Some(g.clone()))
                 }))
                 .collect::<Vec<DeviceView>>();
@@ -1385,7 +1533,7 @@ impl SyncHost {
     }
 
     /// A round runs (tests).
-    #[cfg(test)]
+    /// A round is running.
     pub fn busy(&self) -> bool {
         self.round.is_some()
     }
@@ -1417,11 +1565,20 @@ impl Drop for SyncHost {
 
 /// Whether a round changed rows of the library.
 fn changed_library(summary: &SyncSummary) -> bool {
+    if summary
+        .shares_back
+        .iter()
+        .any(IntakeReport::changed_library)
+    {
+        return true;
+    }
     matches!(&summary.import, Some(ImportOutcome::Applied(r)) if r.registers_changed > 0)
         || summary
             .shares_in
             .iter()
-            .any(|o| matches!(o, ImportOutcome::Applied(r) if r.registers_changed > 0))
+            .any(|o| {
+                matches!(o, ImportOutcome::Applied(r) if r.registers_changed > 0 || r.shares_changed)
+            })
 }
 
 /// A round in a few words.

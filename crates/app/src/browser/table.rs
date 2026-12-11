@@ -254,10 +254,13 @@ impl Browser {
         }
         .filter(|n| n.kind == NodeKind::Playlist)
         .map(|n| n.id);
+        // A playlist shared read only offers no editing: no adding,
+        // removing or reordering.
+        let in_playlist = in_playlist.filter(|&n| !self.shared.entries_locked(n));
         let playlists: Vec<(i64, String)> = self
             .nodes
             .iter()
-            .filter(|n| n.kind == NodeKind::Playlist)
+            .filter(|n| n.kind == NodeKind::Playlist && !self.shared.entries_locked(n.id))
             .map(|n| (n.id, n.name.clone()))
             .collect();
         let reorderable =
@@ -614,7 +617,8 @@ impl Browser {
                     if self
                         .nodes
                         .iter()
-                        .any(|n| n.id == node && n.kind == NodeKind::Playlist) =>
+                        .any(|n| n.id == node && n.kind == NodeKind::Playlist)
+                        && !self.shared.entries_locked(node) =>
                 {
                     pending.push(Pending::RemoveFrom(node));
                 }

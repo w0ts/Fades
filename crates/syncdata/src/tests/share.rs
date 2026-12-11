@@ -100,6 +100,7 @@ fn cut_for(a: &mut Dev, names: &[&str]) -> (GuestShare, share_export::ShareRepor
         .map(|n| ShareList {
             key: list_key(a, n),
             access: "read".to_owned(),
+            since: 0,
         })
         .collect();
     let report = share_export::export(&mut a.lib, A, &share).expect("cut");
@@ -360,6 +361,7 @@ fn a_list_that_is_gone_or_smart_shares_nothing() {
     share.lists = vec![ShareList {
         key: "no-such-list".to_owned(),
         access: "read".to_owned(),
+        since: 0,
     }];
     let report = share_export::export(&mut a.lib, A, &share).expect("cut");
     assert_eq!(report.registers, 0);

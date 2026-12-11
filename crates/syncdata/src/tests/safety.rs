@@ -104,6 +104,45 @@ fn a_needed_backup_without_a_folder_stops_the_import() {
 }
 
 #[test]
+fn a_device_that_keeps_no_copies_imports_without_one_and_still_asks() {
+    let mut devs = big_source(300);
+    let mut b = Dev::new("DEV-C");
+    let importer = |b: &Dev| Importer::new("DEV-C", b.root()).with_copies(false);
+    let none = |confirmed| ImportOptions {
+        backup_dir: None,
+        confirmed,
+        device_name: String::new(),
+    };
+    // The first import, with no place for a copy, goes through.
+    copy_records(devs[0].root(), b.root(), "DEV-A");
+    let first = importer(&b).run(&mut b.lib, &none(false), &CancelToken::new());
+    let Ok(ImportOutcome::Applied(report)) = first else {
+        panic!("applied: {first:?}")
+    };
+    assert_eq!(report.backup, None);
+    assert!(b.track_id("t00000").is_some());
+    // The large removal waits for a yes, then goes through.
+    for i in 0..250 {
+        devs[0].delete_track(&format!("t{i:05}"));
+    }
+    devs[0].export();
+    copy_records(devs[0].root(), b.root(), "DEV-A");
+    let held = importer(&b).run(&mut b.lib, &none(false), &CancelToken::new());
+    assert!(
+        matches!(held, Ok(ImportOutcome::NeedsConfirm(_))),
+        "{held:?}"
+    );
+    assert!(b.track_id("t00000").is_some(), "nothing applied");
+    let done = importer(&b).run(&mut b.lib, &none(true), &CancelToken::new());
+    let Ok(ImportOutcome::Applied(report)) = done else {
+        panic!("applied: {done:?}")
+    };
+    assert_eq!(report.backup, None);
+    assert!(b.track_id("t00000").is_none());
+    assert_eq!(backups(&b), 0);
+}
+
+#[test]
 fn a_tombstone_removes_rows_never_audio_files() {
     let mut devs = big_source(3);
     let file = devs[1].root().join("song.mp3");

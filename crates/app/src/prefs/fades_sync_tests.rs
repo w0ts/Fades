@@ -451,7 +451,7 @@ fn a_smaller_choice_after_the_start_asks_first() {
 fn the_add_dialog_adds_with_enter_and_closes_with_escape() {
     for size in [PHONE, FULL] {
         let mut p = Page::new(size, "add");
-        p.click("Add one of your devices by its device ID.");
+        p.click("Add a device by its device ID.");
         assert!(p.handle.borrow().scope.adding, "open");
         assert!(p.shows("as Device ID"), "the dialog: {:?}", p.texts());
         p.key(egui::Key::Enter);
@@ -460,7 +460,7 @@ fn the_add_dialog_adds_with_enter_and_closes_with_escape() {
         p.key(egui::Key::Escape);
         assert!(!p.handle.borrow().scope.adding, "closed");
         assert!(p.s.fades_sync.devices.is_empty(), "nothing added");
-        p.click("Add one of your devices by its device ID.");
+        p.click("Add a device by its device ID.");
         let id = fades_bep::DeviceId::from_bytes([9; 32]).to_string();
         p.handle.borrow_mut().typed_id.clone_from(&id);
         p.frames(2);
@@ -470,6 +470,37 @@ fn the_add_dialog_adds_with_enter_and_closes_with_escape() {
         assert_eq!(p.s.fades_sync.devices[0].id, id);
         assert!(p.s.fades_sync.active().is_empty(), "not before the choice");
         assert!(p.handle.borrow().log().text().contains("Added"));
+    }
+}
+
+/// The dialog asks whose device it is, my own unless said otherwise (again
+/// at every opening); typed, pasted and scanned IDs are added in that role.
+#[test]
+fn the_add_dialog_adds_someone_elses_device_with_nothing_shared() {
+    for size in [PHONE, FULL] {
+        let mut p = Page::new(size, "add-guest");
+        let chosen = |p: &Page, t: &str| p.node(t).and_then(|n| n.on);
+        let id = fades_bep::DeviceId::from_bytes([9; 32]).to_string();
+        p.click("Add a device by its device ID.");
+        assert_eq!(chosen(&p, "My own device"), Some(true), "{:?}", p.texts());
+        assert_eq!(chosen(&p, "Someone else's"), Some(false));
+        p.click("Someone else's");
+        assert_eq!(chosen(&p, "Someone else's"), Some(true));
+        assert!(p.shows("It gets nothing until you tick"), "{:?}", p.texts());
+        p.key(egui::Key::Escape);
+        p.click("Add a device by its device ID.");
+        assert_eq!(chosen(&p, "My own device"), Some(true), "my own again");
+        p.click("Someone else's");
+        // What Paste ID and a scan do: they fill the field.
+        p.handle.borrow_mut().paste_id(&id);
+        p.frames(2);
+        p.key(egui::Key::Enter);
+        assert!(!p.handle.borrow().scope.adding, "closed after adding");
+        assert!(p.s.fades_sync.devices.is_empty(), "not one of my own");
+        assert_eq!(p.s.fades_sync.guests.len(), 1, "{size:?}");
+        assert_eq!(p.s.fades_sync.guests[0].id, id);
+        assert!(p.s.fades_sync.sharing().is_empty(), "nothing shared");
+        assert!(p.shows("Nothing is shared with this device yet."));
     }
 }
 
@@ -527,7 +558,7 @@ fn the_add_dialog_lists_nearby_devices_and_a_tap_adds_one() {
     assert!(!p.handle.borrow().browsing(), "nothing runs while closed");
     assert_eq!(feed.starts.load(std::sync::atomic::Ordering::Relaxed), 0);
 
-    p.click("Add one of your devices by its device ID.");
+    p.click("Add a device by its device ID.");
     tick(&mut p);
     assert!(p.handle.borrow().browsing(), "starts with the dialog");
     assert!(p.shows("No devices found yet"), "{:?}", p.texts());
@@ -586,6 +617,57 @@ fn the_add_dialog_lists_nearby_devices_and_a_tap_adds_one() {
     assert_eq!(devices[0].address, "192.168.1.20:22000", "the dial hint");
     tick(&mut p);
     assert!(!p.handle.borrow().browsing(), "stops with the dialog");
+}
+
+/// A nearby tap adds in the role chosen above the list.
+#[test]
+fn a_nearby_tap_adds_in_the_chosen_role() {
+    use crate::sync_host::nearby_browse::{Feed, Scripted};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let mut p = Page::new(FULL, "nearby-guest");
+    let feed = Arc::new(Scripted::default());
+    p.handle
+        .borrow_mut()
+        .browse_with(Arc::new(Feed(Arc::clone(&feed))));
+    p.click("Add a device by its device ID.");
+    p.click("Someone else's");
+    let other = fades_bep::DeviceId::from_bytes([7; 32]);
+    feed.found
+        .lock()
+        .expect("queue")
+        .push_back(fades_bep::mdns::Found {
+            device: other,
+            addresses: vec!["192.168.1.20".parse().expect("ip")],
+            port: 22000,
+            name: Some("Sam's Mac".to_owned()),
+        });
+    for _ in 0..100 {
+        if p.shows("Sam's Mac") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        let settings = p.s.fades_sync.clone();
+        p.handle
+            .borrow_mut()
+            .tick(&settings, "This", Instant::now());
+        p.frames(1);
+    }
+    let at = p
+        .nodes
+        .iter()
+        .find(|n| n.text.contains("Sam's Mac"))
+        .expect("row")
+        .rect
+        .center();
+    p.click_at(at);
+    assert!(!p.handle.borrow().scope.adding, "closed after adding");
+    assert!(p.s.fades_sync.devices.is_empty(), "not one of my own");
+    let guest = &p.s.fades_sync.guests[0];
+    assert_eq!(guest.id, other.to_string());
+    assert_eq!(guest.address, "192.168.1.20:22000", "the dial hint");
+    assert_eq!(guest.shares.len(), 0);
 }
 
 /// The page order: Devices above What to sync.
@@ -694,7 +776,8 @@ fn a_request_accepted_as_someone_else_shares_only_what_is_ticked() {
     assert!(p.shows("Nothing is shared with this device yet."));
     // The card opens with its tick list; nothing is ticked.
     p.click("Sam");
-    assert!(p.shows("Shared with Sam"), "{:?}", p.texts());
+    assert!(p.shows("You share"), "{:?}", p.texts());
+    assert!(!p.shows("Sam shares"), "it shares nothing: {:?}", p.texts());
     assert!(p.node("Road mix").is_some_and(|n| n.on == Some(false)));
     p.click("Road mix");
     let shares = &p.s.fades_sync.guests[0].shares;
@@ -702,10 +785,53 @@ fn a_request_accepted_as_someone_else_shares_only_what_is_ticked() {
     assert_eq!(shares[0].access, crate::sync_host::guests::Access::Read);
     assert!(p.shows("1 playlist shared"), "{:?}", p.texts());
     assert!(p.node("Road mix").is_some_and(|n| n.on == Some(true)));
-    // Nothing is taken from it unless that is ticked.
-    assert!(!p.s.fades_sync.guests[0].takes_shares);
+    // The level of a ticked list.
+    p.click("Read and write");
+    assert_eq!(
+        p.s.fades_sync.guests[0].shares[0].access,
+        crate::sync_host::guests::Access::ReadWrite
+    );
+    p.click("Read only");
+    assert_eq!(
+        p.s.fades_sync.guests[0].shares[0].access,
+        crate::sync_host::guests::Access::Read
+    );
     p.click("Road mix");
     assert!(p.s.fades_sync.guests[0].shares.is_empty(), "unticked");
+}
+
+/// What someone else shares shows on its card; what was declined can be
+/// accepted there.
+#[test]
+fn a_declined_share_is_marked_and_can_be_accepted_on_the_card() {
+    let mut p = Page::new(PHONE, "theirs");
+    let sam = fades_bep::DeviceId::from_bytes([9; 32]);
+    let own = p.handle.borrow().device_id().expect("id");
+    p.s.fades_sync =
+        p.s.fades_sync
+            .with_guest_accepted(sam, "Sam", own)
+            .expect("guest");
+    let from = p.dir.join("share-in").join(sam.short_text());
+    std::fs::create_dir_all(&from).expect("dir");
+    let manifest = format!(
+        r#"{{"fades_share":1,"host":"{sam}","host_name":"Sam","lists":[{{"key":"k","name":"Warm up","access":"read","since":3}}]}}"#
+    );
+    std::fs::write(from.join("share.json"), manifest).expect("manifest");
+    let next = p
+        .handle
+        .borrow_mut()
+        .follow_offers(&p.s.fades_sync, std::time::Instant::now());
+    assert!(next.is_none(), "nothing is settled without an answer");
+    p.s.fades_sync = p.s.fades_sync.with_answer(&sam.to_string(), "k", 3, false);
+    p.frames(2);
+    p.click("Sam");
+    assert!(p.shows("Sam shares"), "{:?}", p.texts());
+    assert!(p.shows("Warm up") && p.shows("Declined"), "{:?}", p.texts());
+    p.click("Accept");
+    assert!(p.s.fades_sync.guests[0].answers[0].accepted);
+    p.frames(2);
+    assert!(!p.shows("Declined"), "{:?}", p.texts());
+    assert!(p.node("Accept").is_none(), "{:?}", p.texts());
 }
 
 /// Accept as my own device is what Accept always was.

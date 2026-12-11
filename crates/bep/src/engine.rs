@@ -425,6 +425,23 @@ impl SyncEngine {
         folder.with_db(|db| db.peers.get(&peer).map(|v| (v.index_id, v.max_sequence)))
     }
 
+    /// Whether `peer` said it holds the file `name` of the folder as this
+    /// device has it now.
+    pub fn peer_has(&self, id: &str, name: &str, peer: DeviceId) -> bool {
+        let Some(folder) = self.find_folder(id) else {
+            return false;
+        };
+        folder.with_db(|db| {
+            let theirs = db.peers.get(&peer).and_then(|view| view.files.get(name));
+            db.files
+                .get(name)
+                .zip(theirs)
+                .is_some_and(|(mine, theirs)| {
+                    theirs.deleted == mine.deleted && theirs.version == mine.version
+                })
+        })
+    }
+
     /// What the peers offer of a folder that this device has not got yet:
     /// files and bytes, the folder's ignore patterns applied (or `ignore`
     /// instead, to ask what other patterns would let in). Deletions are not

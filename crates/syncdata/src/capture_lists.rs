@@ -11,6 +11,7 @@ use crate::db;
 use crate::error::Result;
 use crate::fracindex;
 use crate::record::{Kind, visible};
+use crate::share_lock;
 use crate::track_map;
 
 type Groups = BTreeMap<String, Value>;
@@ -32,6 +33,10 @@ pub fn node_key(tx: &Transaction<'_>, id: i64) -> Result<Option<String>> {
         .optional()?
     {
         return Ok(Some(key));
+    }
+    // The folder of the lists someone else shared is of this device only.
+    if share_lock::is_local(tx, id)? {
+        return Ok(None);
     }
     let row: Option<(Option<i64>, String, String, Option<String>)> = tx
         .query_row(
@@ -81,6 +86,10 @@ struct NodeRow {
 }
 
 pub fn capture_nodes(ctx: &mut Ctx<'_>) -> Result<()> {
+    // Lists someone else shared are never written as this device's, but
+    // for the name and notes of one shared Read and write.
+    let theirs = share_lock::marked(ctx.tx)?;
+    let mut shared: BTreeMap<String, u64> = BTreeMap::new();
     let mut keys: BTreeMap<String, u64> = BTreeMap::new();
     for (k, ms) in take_dirty(ctx.tx, "node")? {
         let key = if let Some(id) = k.strip_prefix('#').and_then(|n| n.parse::<i64>().ok()) {
@@ -88,11 +97,15 @@ pub fn capture_nodes(ctx: &mut Ctx<'_>) -> Result<()> {
         } else {
             Some(k.trim_start_matches('=').to_owned())
         };
-        if let Some(key) = key {
-            let slot = keys.entry(key).or_insert(0);
-            *slot = (*slot).max(ms);
-        }
+        let Some(key) = key else { continue };
+        let slot = match theirs.get(&key) {
+            None => keys.entry(key).or_insert(0),
+            Some(access) if share_lock::entries_editable(access) => shared.entry(key).or_insert(0),
+            Some(_) => continue,
+        };
+        *slot = (*slot).max(ms);
     }
+    capture_shared_words(ctx, &shared)?;
     let mut groups: BTreeMap<String, Groups> = BTreeMap::new();
     let mut rows: BTreeMap<String, NodeRow> = BTreeMap::new();
     let mut dead: Vec<(String, u64)> = Vec::new();
@@ -146,6 +159,36 @@ pub fn capture_nodes(ctx: &mut Ctx<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The name and notes of playlists shared Read and write: never their
+/// place, and never that one is gone (only the host removes it).
+fn capture_shared_words(ctx: &mut Ctx<'_>, keys: &BTreeMap<String, u64>) -> Result<()> {
+    for (key, ms) in keys {
+        let Some(id) = local_node_id(ctx.tx, key)? else {
+            continue;
+        };
+        let row: (String, String, Option<String>, Option<String>) = ctx.tx.query_row(
+            "SELECT name, kind, query, notes FROM nodes WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let (name, kind, query, notes) = row;
+        if kind != "playlist" {
+            continue;
+        }
+        let mut g = Groups::new();
+        g.insert(
+            "info".into(),
+            json!({ "name": name, "kind": kind, "query": query }),
+        );
+        g.insert(
+            "notes".into(),
+            json!({ "notes": notes.unwrap_or_default() }),
+        );
+        ctx.record(Kind::Node, key, true, &g, None, *ms)?;
+    }
+    Ok(())
+}
+
 /// Works out the `place` group (parent and fractional order) of every list
 /// under `parent`.
 fn place_siblings(
@@ -166,9 +209,10 @@ fn place_siblings(
         let rows = stmt.query_map([parent], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    let theirs = share_lock::marked(ctx.tx)?;
     let mut siblings: Vec<String> = Vec::new();
     for id in ids {
-        if let Some(key) = node_key(ctx.tx, id)? {
+        if let Some(key) = node_key(ctx.tx, id)?.filter(|k| !theirs.contains_key(k)) {
             siblings.push(key);
         }
     }
@@ -256,6 +300,12 @@ pub fn capture_entries(ctx: &mut Ctx<'_>) -> Result<()> {
             slot.1 = slot.1.max(ms);
         }
     }
+    let theirs = share_lock::marked(ctx.tx)?;
+    nodes.retain(|key, _| {
+        theirs
+            .get(key)
+            .is_none_or(|access| share_lock::entries_editable(access))
+    });
     for (node, (id, ms)) in nodes {
         let entries = local_entries(ctx.tx, id, &node)?;
         let state = db::load_prefix(ctx.tx, Kind::Entry, &format!("{node}/"))?;

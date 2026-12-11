@@ -10,6 +10,7 @@ use crate::db;
 use crate::error::Result;
 use crate::project::Effects;
 use crate::record::{Kind, Regs, visible};
+use crate::share_lock;
 use crate::track_map;
 
 struct NodeState {
@@ -112,26 +113,34 @@ pub fn project_nodes(
         )?;
         ids.insert(key.clone(), id);
     }
+    // The top of what someone else shared shows in a local folder of its
+    // own, never among this person's lists.
+    let theirs = share_lock::marked(tx)?;
+    let shared_top: BTreeSet<&String> = nodes
+        .keys()
+        .filter(|k| theirs.contains_key(*k))
+        .filter(|k| eff[*k].as_ref().is_none_or(|p| !theirs.contains_key(p)))
+        .collect();
     let mut siblings: BTreeMap<Option<&String>, Vec<(&String, &String)>> = BTreeMap::new();
-    for (key, n) in &nodes {
+    for (key, n) in nodes.iter().filter(|(k, _)| !shared_top.contains(k)) {
         siblings
             .entry(eff[key].as_ref())
             .or_default()
             .push((&n.order, key));
     }
-    for (parent, mut list) in siblings {
-        list.sort();
+    let own_top = siblings.get(&None).map_or(0, Vec::len);
+    for (parent, list) in siblings {
         let parent_id = parent.and_then(|p| ids.get(p).copied());
-        for (position, (_, key)) in list.into_iter().enumerate() {
-            let n = &nodes[key];
-            let notes = (!n.notes.is_empty()).then_some(n.notes.as_str());
-            tx.execute(
-                "UPDATE nodes SET parent = ?2, position = ?3, name = ?4, kind = ?5, query = ?6, notes = ?7 \
-                 WHERE id = ?1 AND (parent IS NOT ?2 OR position <> ?3 OR name <> ?4 OR kind <> ?5 \
-                 OR query IS NOT ?6 OR notes IS NOT ?7)",
-                params![ids[key], parent_id, position as i64, n.name, n.kind, n.query, notes],
-            )?;
-        }
+        place(tx, &nodes, &ids, parent_id, list)?;
+    }
+    if !shared_top.is_empty() {
+        let folder = share_lock::folder(tx)?;
+        tx.execute(
+            "UPDATE nodes SET position = ?2 WHERE id = ?1 AND position < ?2",
+            params![folder, own_top as i64],
+        )?;
+        let list = shared_top.iter().map(|k| (&nodes[*k].order, *k)).collect();
+        place(tx, &nodes, &ids, Some(folder), list)?;
     }
     for (key, id) in &ids {
         if nodes.contains_key(key) || !state_keys.contains(key) {
@@ -145,6 +154,28 @@ pub fn project_nodes(
             tx.execute("DELETE FROM sync_node_keys WHERE node_id = ?1", [id])?;
             fx.nodes_removed += 1;
         }
+    }
+    Ok(())
+}
+
+/// Writes the lists of one parent, in their order.
+fn place(
+    tx: &Transaction<'_>,
+    nodes: &BTreeMap<String, NodeState>,
+    ids: &BTreeMap<String, i64>,
+    parent_id: Option<i64>,
+    mut list: Vec<(&String, &String)>,
+) -> Result<()> {
+    list.sort();
+    for (position, (_, key)) in list.into_iter().enumerate() {
+        let n = &nodes[key];
+        let notes = (!n.notes.is_empty()).then_some(n.notes.as_str());
+        tx.execute(
+            "UPDATE nodes SET parent = ?2, position = ?3, name = ?4, kind = ?5, query = ?6, notes = ?7 \
+             WHERE id = ?1 AND (parent IS NOT ?2 OR position <> ?3 OR name <> ?4 OR kind <> ?5 \
+             OR query IS NOT ?6 OR notes IS NOT ?7)",
+            params![ids[key], parent_id, position as i64, n.name, n.kind, n.query, notes],
+        )?;
     }
     Ok(())
 }

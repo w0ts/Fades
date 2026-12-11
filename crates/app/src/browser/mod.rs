@@ -56,6 +56,7 @@ mod retag_fill;
 mod retag_page;
 mod retag_review;
 mod section_cues;
+pub(crate) mod shared;
 mod stats_page;
 mod stems;
 mod table;
@@ -308,6 +309,8 @@ pub struct Browser {
     tree_actions: Vec<BrowserAction>,
     /// Playlist notes and the comments of the entries shown.
     playlist_notes: playlist_notes::NotesState,
+    /// The playlists other people share with this person.
+    shared: shared::Shared,
     search: String,
     search_error: Option<String>,
     search_history: Vec<String>,
@@ -436,7 +439,6 @@ impl Browser {
             ));
         }
         let mut browser = Self::with_library(lib);
-        browser.start_backup_when_due();
         browser.folders = folders;
         browser.scan.drives = crate::drive_watch::DriveWatch::system();
         browser.watch_drives();
@@ -479,6 +481,7 @@ impl Browser {
             loops: None,
             hidden_nodes: Vec::new(),
             playlist_notes: playlist_notes::NotesState::default(),
+            shared: shared::Shared::default(),
             source: Source::Collection,
             folders: Vec::new(),
             collections: collections_menu::CollectionState::default(),
@@ -601,13 +604,14 @@ impl Browser {
         self.sounds = lib.sounds(fades_separate::embed::MODEL).unwrap_or_default();
         self.collections.reload_synced(lib);
         self.suggestions.matching.forget_measures();
+        self.shared.reload(lib);
         match (lib.tracks(), lib.nodes(), lib.history_sessions()) {
             (Ok(rows), Ok(nodes), Ok(histories)) => {
                 self.index = rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
                 self.by_path = rows.iter().map(|r| (r.path.clone(), r.id)).collect();
                 self.rows = rows;
                 self.update_members();
-                self.nodes = fades_library::playlists::visible(&nodes);
+                self.nodes = self.shared.named(fades_library::playlists::visible(&nodes));
                 self.load_notes();
                 self.histories = histories;
                 if let Ok(lib) = &mut self.lib {

@@ -32,9 +32,11 @@ pub fn catalog(lib: &mut Library) -> Result<Catalog> {
         })?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    // Lists someone else shared are not this library's to offer or share.
+    let theirs = crate::share_lock::marked(&tx)?;
     let mut out = Catalog::default();
     for (id, parent, name, kind, query) in rows {
-        let Some(key) = node_key(&tx, id)? else {
+        let Some(key) = node_key(&tx, id)?.filter(|k| !theirs.contains_key(k)) else {
             continue;
         };
         let parent = match parent {

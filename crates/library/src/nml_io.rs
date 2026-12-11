@@ -14,6 +14,7 @@ use crate::{ImportReport, Result, paths};
 
 pub fn import(conn: &mut Connection, nml: &Nml) -> Result<ImportReport> {
     let tx = conn.transaction()?;
+    crate::sync_access::release_shares(&tx)?;
     tx.execute_batch(
         "DELETE FROM playlist_entries; DELETE FROM nodes; DELETE FROM cues; DELETE FROM transients; \
          DELETE FROM tracks; DELETE FROM meta;",

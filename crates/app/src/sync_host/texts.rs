@@ -3,7 +3,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use fades_syncdata::{ImportPlan, Progress};
+use fades_syncdata::{ImportPlan, IntakeReport, Progress};
 
 use super::DeviceView;
 use super::peers::Link;
@@ -201,8 +201,18 @@ pub(crate) fn progress(p: &Progress) -> String {
     }
 }
 
-/// The question before an import that would remove a lot.
-pub(crate) fn plan_question(plan: &ImportPlan) -> String {
+/// The question before an import that would remove a lot. `copies`: this
+/// device keeps a copy of the library first.
+pub(crate) fn plan_question(plan: &ImportPlan, friend: &str, copies: bool) -> String {
+    if plan.friend.is_some() {
+        return format!(
+            "{friend} {} {} {}. {}",
+            tr("removed"),
+            group_digits(plan.would_remove.entries_removed),
+            tr("playlist entries"),
+            tr("Remove them here too?")
+        );
+    }
     let fx = &plan.would_remove;
     let mut parts = Vec::new();
     for (n, what) in [
@@ -215,14 +225,33 @@ pub(crate) fn plan_question(plan: &ImportPlan) -> String {
             parts.push(format!("{} {}", group_digits(n), tr(what)));
         }
     }
+    let ask = if copies {
+        tr("A copy of this library is kept first. Remove them here too?")
+    } else {
+        tr("Remove them here too?")
+    };
     format!(
-        "{} {} ({} {}). {}",
+        "{} {} ({} {}). {ask}",
         tr("Your other devices removed"),
         parts.join(", "),
         group_digits(plan.rows_before),
         tr("rows in this library now"),
-        tr("A copy of this library is kept first. Remove them here too?")
     )
+}
+
+/// What the log says of one round's intake from a guest.
+pub(crate) fn intake_lines(report: &IntakeReport, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut line = |count: usize, what: &str| {
+        if count > 0 {
+            out.push(format!("{name}: {} {}", group_digits(count), tr(what)));
+        }
+    };
+    line(report.changes, "changes taken");
+    line(report.tracks, "new tracks");
+    line(report.linked, "audio files added");
+    line(report.dropped, "changes refused");
+    out
 }
 
 /// "<name> wants to connect" (the short ID while it gave no name).
@@ -269,6 +298,7 @@ mod tests {
             },
             why: Vec::new(),
             guest: None,
+            theirs: Vec::new(),
         }
     }
 
@@ -407,8 +437,13 @@ mod tests {
                 ..Effects::default()
             },
             reason: String::new(),
+            friend: None,
         };
-        let text = plan_question(&plan);
+        let text = plan_question(&plan, "", true);
+        assert!(text.contains("A copy of this library"), "{text}");
+        let none = plan_question(&plan, "", false);
+        assert!(!none.contains("copy"), "{none}");
+        assert!(none.ends_with("Remove them here too?"), "{none}");
         assert!(text.contains("250 tracks, 12 playlist entries"), "{text}");
         assert!(text.contains("3,000 rows"), "{text}");
         assert!(!text.contains("history"), "{text}");
@@ -442,6 +477,7 @@ mod tests {
         d.guest = Some(guest.clone());
         assert_eq!(guest_line(&d), "Nothing is shared with this device yet.");
         let share = |l: &str| Share {
+            since: 0,
             list: l.into(),
             access: Access::Read,
         };

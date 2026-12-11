@@ -326,12 +326,15 @@ fn a_round_writes_the_cut_for_a_guest_and_nothing_without_a_share() {
         lists: vec![ShareList {
             key,
             access: "read".to_owned(),
+            since: 0,
         }],
     };
     let data = SyncData::new(
         config(crate::coordinator::Shares {
             out: vec![share],
             receive: Vec::new(),
+            mine: std::collections::BTreeSet::new(),
+            ..Default::default()
         }),
         lib,
         Arc::new(transport),

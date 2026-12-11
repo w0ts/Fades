@@ -574,6 +574,45 @@ fn what_is_needed_follows_the_patterns() {
     assert!(b.read("two/b.bin").is_none());
 }
 
+/// A send-only folder knows when the receive-only side has a file of it:
+/// what a host waits for before it forgets a removed guest.
+#[test]
+fn a_sender_learns_when_the_receiver_has_a_file() {
+    let (mut a, mut b) = (Side::new(), Side::new());
+    a.write("share.json", b"one");
+    let fa = a.folder().with_kind(FolderType::SendOnly);
+    let fb = b.folder().with_kind(FolderType::ReceiveOnly);
+    a.start_engine(fa, Arc::new(ConflictCopyResolver), |c| c);
+    b.start_engine(fb, Arc::new(ConflictCopyResolver), |c| c);
+    let id = b.id;
+    let has = move |a: &Side| a.engine().peer_has("docs", "share.json", id);
+    assert!(!has(&a), "nothing known");
+    connect(&mut a, &mut b);
+    eventually("a hears b has it", || has(&a));
+    // A change counts as not held until it arrived again.
+    a.write("share.json", b"two, longer");
+    a.engine().rescan("docs").unwrap();
+    eventually("a hears b has the change", || has(&a));
+    assert_eq!(b.read("share.json").as_deref(), Some(&b"two, longer"[..]));
+}
+
+/// A folder with a size limit fetches nothing larger: the offer of a share
+/// is bounded before anything is accepted.
+#[test]
+fn a_file_over_the_folder_limit_is_not_fetched() {
+    let (mut a, mut b) = (Side::new(), Side::new());
+    a.write("big", &[7; 4096]);
+    a.write("small", b"ok");
+    let fa = a.folder().with_kind(FolderType::SendOnly);
+    let mut fb = b.folder().with_kind(FolderType::ReceiveOnly);
+    fb.max_file = Some(1000);
+    a.start_engine(fa, Arc::new(ConflictCopyResolver), |c| c);
+    b.start_engine(fb, Arc::new(ConflictCopyResolver), |c| c);
+    connect(&mut a, &mut b);
+    eventually("the small one arrives", || b.read("small").is_some());
+    assert!(b.read("big").is_none());
+}
+
 /// T-B1: a peer that announces a folder this device does not offer to it
 /// and asks for its blocks anyway gets an error, never data; the folder
 /// that is offered still works. (The share folders of a guest rely on it.)

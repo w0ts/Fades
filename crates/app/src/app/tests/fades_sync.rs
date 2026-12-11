@@ -243,6 +243,38 @@ fn the_page_asks_about_a_request_itself_while_it_shows() {
     assert_eq!(host.request().map(|r| r.id), Some(other), "still waiting");
 }
 
+/// Someone else's device added by its ID takes the name it announces too,
+/// and stays out of this person's own devices.
+#[test]
+fn an_added_guest_names_itself_and_is_not_an_own_device() {
+    let mut h = Harness::new("fades-sync-guest-name");
+    let own = h.app.sync.borrow().device_id().expect("id");
+    let other = fades_bep::DeviceId::from_bytes([9; 32]);
+    h.app.settings.fades_sync = h
+        .app
+        .settings
+        .fades_sync
+        .with_role(crate::sync_host::guests::Role::Someone, other, "", own)
+        .expect("added");
+    h.app
+        .sync
+        .borrow_mut()
+        .hear(&fades_bep::NodeEvent::Connected {
+            peer: other,
+            name: "Sam's Mac".into(),
+            route: fades_bep::Route::Direct {
+                addr: "tcp://192.168.1.9:22000".into(),
+                incoming: false,
+            },
+        });
+    h.frame();
+    h.frame();
+    let sync = &h.app.settings.fades_sync;
+    assert!(sync.devices.is_empty(), "not one of my own");
+    assert_eq!(sync.guests[0].name, "Sam's Mac");
+    assert!(sync.sharing().is_empty(), "nothing shared");
+}
+
 /// Nothing browses for nearby devices until the Add device dialog opens,
 /// and it stops when it closes, whatever Discoverable says.
 #[test]

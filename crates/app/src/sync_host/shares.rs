@@ -51,12 +51,23 @@ pub(crate) struct AudioPlan {
     /// The audio offered to each guest: only the tracks of the playlists
     /// ticked for it (name → where the file is here).
     pub guest_send: BTreeMap<DeviceId, BTreeMap<String, PathBuf>>,
+    /// The audio of the tracks added to a host's playlists, per host.
+    pub back_send: BTreeMap<DeviceId, BTreeMap<String, PathBuf>>,
+    /// The audio awaited from guests with Read and write. Apart from
+    /// `receive`: what arrives is never added to the library as it is, the
+    /// intake links it to its track.
+    pub back_receive: Vec<Receive>,
+    /// Guests whose records are too big to take.
+    pub back_closed: Vec<DeviceId>,
 }
 
 impl AudioPlan {
     /// A receive folder waits for the engine to know what it would bring.
     pub fn pending(&self) -> bool {
-        self.receive.iter().any(|r| !r.open && r.problem.is_none())
+        self.receive
+            .iter()
+            .chain(&self.back_receive)
+            .any(|r| !r.open && r.problem.is_none())
     }
 
     /// Where a file of folder `id` arrived, when it is a receive folder.
@@ -144,6 +155,7 @@ pub(crate) fn configs(
         add(cfg, "Fades audio (received)", &[r.peer]);
     }
     out.extend(super::guest_folders::configs(settings, dir, own, plan));
+    out.extend(super::back_folders::configs(settings, dir, own, plan));
     out
 }
 
@@ -161,11 +173,17 @@ pub(crate) fn plan(
     let chosen = ids(settings, |d| settings.takes_part(d));
     let send = audio::send_map(lib, &root, own, &chosen)?;
     let guest_send = audio::guest_send_maps(lib, settings)?;
+    let back_send = super::back_folders::send_maps(lib, settings, dir)?;
+    let (back_receive, back_closed) =
+        super::back_folders::receive_plan(lib, settings, own, audio_dir, engine)?;
     let Some(audio_dir) = audio_dir else {
         return Ok(AudioPlan {
             send,
             receive: Vec::new(),
             guest_send,
+            back_send,
+            back_receive,
+            back_closed,
         });
     };
     let takes = settings.takes();
@@ -215,12 +233,15 @@ pub(crate) fn plan(
         });
     }
     receive.extend(super::guest_folders::receive_plan(
-        settings, own, audio_dir, engine,
-    ));
+        lib, settings, own, audio_dir, engine,
+    )?);
     Ok(AudioPlan {
         send,
         receive,
         guest_send,
+        back_send,
+        back_receive,
+        back_closed,
     })
 }
 
@@ -332,7 +353,7 @@ mod tests {
                 problem: None,
                 share: false,
             }],
-            guest_send: BTreeMap::new(),
+            ..AudioPlan::default()
         };
         let cfgs = configs(&s, dir, id(1), &plan);
         let m = by_id(&cfgs);

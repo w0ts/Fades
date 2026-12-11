@@ -44,6 +44,8 @@ pub struct FolderConfig {
     /// Deletions the peers announce are not applied: a file that arrived
     /// stays until this device's own user removes it.
     pub keep_deleted: bool,
+    /// A file a peer announces larger than this is not fetched.
+    pub max_file: Option<u64>,
 }
 
 impl FolderConfig {
@@ -60,6 +62,7 @@ impl FolderConfig {
             stateless_versions: false,
             mapped: None,
             keep_deleted: false,
+            max_file: None,
         }
     }
 

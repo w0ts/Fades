@@ -57,6 +57,9 @@ pub struct ShareList {
     /// The access level, as text for the manifest (the other side shows it;
     /// nothing here trusts it).
     pub access: String,
+    /// When it was ticked, for the manifest: the other side asks again about
+    /// a list that was shared anew.
+    pub since: u64,
 }
 
 /// What is shared with one guest.
@@ -193,7 +196,7 @@ pub fn cut(conn: &Connection, shared: &Shared) -> Result<Vec<Register>> {
     Ok(out)
 }
 
-fn digest(registers: &[Register], manifest: &str) -> String {
+pub(crate) fn digest(registers: &[Register], manifest: &str) -> String {
     let mut h = Sha256::new();
     h.update(manifest.as_bytes());
     for r in registers {
@@ -212,6 +215,7 @@ struct ManifestList<'a> {
     key: &'a str,
     name: &'a str,
     access: &'a str,
+    since: u64,
 }
 
 fn manifest(host: &str, share: &GuestShare, catalog: &Catalog, shared: &Shared) -> String {
@@ -223,6 +227,7 @@ fn manifest(host: &str, share: &GuestShare, catalog: &Catalog, shared: &Shared) 
             key: &p.key,
             name: catalog.lists.get(&p.key).map_or("", |l| l.name.as_str()),
             access: &p.access,
+            since: p.since,
         })
         .collect();
     let v: Value = json!({
@@ -264,7 +269,12 @@ pub struct ShareReport {
 pub fn export(lib: &mut Library, host: &str, share: &GuestShare) -> Result<ShareReport> {
     let catalog = scope_db::catalog(lib)?;
     let conn = lib.sync_connection();
-    let shared = resolve(&catalog, &share.lists);
+    let mut shared = resolve(&catalog, &share.lists);
+    // What the guest brought, or added without being able to see it, is
+    // never sent to it (see `share_intake`).
+    for uid in crate::share_intake::kept_from(conn, &share.guest)? {
+        shared.tracks.remove(&uid);
+    }
     let registers = cut(conn, &shared)?;
     let text = manifest(host, share, &catalog, &shared);
     let now = digest(&registers, &text);
@@ -283,23 +293,30 @@ pub fn export(lib: &mut Library, host: &str, share: &GuestShare) -> Result<Share
     if up_to_date {
         return Ok(report);
     }
-    for kind in KINDS {
-        let of_kind: Vec<Register> = registers
-            .iter()
-            .filter(|r| r.kind == kind)
-            .cloned()
-            .collect();
-        shard::rewrite(&dir, host, kind, &of_kind)?;
-    }
-    for kind in Kind::ALL.into_iter().filter(|k| !KINDS.contains(k)) {
-        remove_kind(&dir, kind)?;
-    }
+    rewrite_kinds(&dir, host, &registers)?;
     replace(&share.dir.join(MANIFEST), &text)?;
     db::set_meta(conn, &key, &now)?;
     Ok(ShareReport {
         written: true,
         ..report
     })
+}
+
+/// Rewrites a share directory to hold exactly `registers`, of the kinds a
+/// share may carry.
+pub(crate) fn rewrite_kinds(dir: &Path, device: &str, registers: &[Register]) -> Result<()> {
+    for kind in KINDS {
+        let of_kind: Vec<Register> = registers
+            .iter()
+            .filter(|r| r.kind == kind)
+            .cloned()
+            .collect();
+        shard::rewrite(dir, device, kind, &of_kind)?;
+    }
+    for kind in Kind::ALL.into_iter().filter(|k| !KINDS.contains(k)) {
+        remove_kind(dir, kind)?;
+    }
+    Ok(())
 }
 
 /// Removes the files of a kind a cut never holds, should some be there.

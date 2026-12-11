@@ -360,10 +360,12 @@ impl Browser {
 
     fn takes_tracks(&self, target: Option<&Source>) -> bool {
         match target {
-            Some(Source::Node(id)) => self
-                .nodes
-                .iter()
-                .any(|n| n.id == *id && n.kind == NodeKind::Playlist),
+            Some(Source::Node(id)) => {
+                self.nodes
+                    .iter()
+                    .any(|n| n.id == *id && n.kind == NodeKind::Playlist)
+                    && !self.shared.entries_locked(*id)
+            }
             Some(_) => false,
             None => true,
         }

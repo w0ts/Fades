@@ -10,6 +10,8 @@ use fades_library::Library;
 use super::settings::Music;
 use super::*;
 
+mod share;
+
 struct Side {
     host: SyncHost,
     lib: Arc<Mutex<Library>>,
@@ -56,6 +58,9 @@ impl Side {
 
     fn tick(&mut self) -> Outcome {
         let out = self.host.tick(&self.settings, "", Instant::now());
+        if let Some(next) = self.host.follow_offers(&self.settings, Instant::now()) {
+            self.settings = next;
+        }
         if out.due {
             self.host
                 .start_round(Vec::new(), &self.settings, &self.collections, "");

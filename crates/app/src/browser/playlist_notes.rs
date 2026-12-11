@@ -174,6 +174,13 @@ impl Browser {
         self.comment_playlist().is_some()
     }
 
+    /// Whether the comments of the list shown can be changed: not those of
+    /// a playlist shared read only.
+    fn comment_editable(&self) -> bool {
+        self.comment_playlist()
+            .is_some_and(|id| !self.shared.entries_locked(id))
+    }
+
     /// Whether the columns menu offers `column`.
     pub(super) fn column_offered(&self, column: BrowserColumn) -> bool {
         column != BrowserColumn::PlaylistComment || self.comment_column_available()
@@ -258,7 +265,7 @@ impl Browser {
     /// Edits the comment of a row's entry in its cell.
     pub(super) fn start_comment_edit(&mut self, id: i64, entry: usize) {
         if !self.inplace_edit
-            || !self.comment_column_available()
+            || !self.comment_editable()
             || self
                 .inline
                 .as_ref()
@@ -278,6 +285,14 @@ impl Browser {
 
     /// Opens the note of a playlist in its window.
     pub(crate) fn open_notes(&mut self, node: i64) {
+        if self
+            .nodes
+            .iter()
+            .any(|n| n.id == node && self.shared.words_locked(n))
+        {
+            self.say_locked(node);
+            return;
+        }
         let Some(found) = self
             .nodes
             .iter()
@@ -352,7 +367,7 @@ impl Browser {
         let [(row, id)] = self.selected_rows()[..] else {
             return;
         };
-        if !self.comment_column_available() {
+        if !self.comment_editable() {
             return;
         }
         let Some(&entry) = self.view_source.get(row) else {

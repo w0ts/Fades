@@ -943,6 +943,10 @@ impl Browser {
                     if let Some(drag) = crate::widgets::released::<NodeDrag>(&response) {
                         self.move_node(drag.0, Some(node.id));
                     }
+                    let response = match self.shared.hint(node.id) {
+                        Some(hint) => response.on_hover_text(hint),
+                        None => response,
+                    };
                     response.styled_menu(|ui| self.node_menu(ui, Some(&node)));
                 }
                 NodeKind::Playlist | NodeKind::Smartlist => {
@@ -957,13 +961,23 @@ impl Browser {
                     } else {
                         ""
                     };
-                    let response = crate::widgets::tree_item(
+                    // Tracks can be dropped on it: a playlist that is
+                    // not shared read only.
+                    let takes =
+                        node.kind == NodeKind::Playlist && !self.shared.entries_locked(node.id);
+                    let lock = self
+                        .shared
+                        .lock_sign(node.id)
+                        .then_some(crate::widgets::Mark::Icon(crate::toolkit::Icon::Lock));
+                    let response = crate::widgets::tree_item_mark(
                         ui,
                         self.lit_source() == Some(&Source::Node(node.id)),
+                        lock,
+                        false,
                         format!("{icon} {}{mark}", node.name),
                     );
                     let response = response.interact(egui::Sense::drag());
-                    let response = match note {
+                    let response = match self.shared.hint(node.id).or(note) {
                         Some(preview) => response.on_hover_text(preview),
                         None => response,
                     };
@@ -971,7 +985,7 @@ impl Browser {
                     if response.clicked() {
                         self.show(Source::Node(node.id));
                     }
-                    if node.kind == NodeKind::Playlist
+                    if takes
                         && (response.dnd_hover_payload::<TrackDrag>().is_some()
                             || response
                                 .dnd_hover_payload::<crate::sample_view::DeckDrag>()
@@ -985,12 +999,10 @@ impl Browser {
                             egui::StrokeKind::Inside,
                         );
                     }
-                    if node.kind == NodeKind::Playlist
-                        && let Some(drag) = crate::widgets::released::<TrackDrag>(&response)
-                    {
+                    if takes && let Some(drag) = crate::widgets::released::<TrackDrag>(&response) {
                         self.add_tracks_to_playlist(node.id, &drag.tracks);
                     }
-                    if node.kind == NodeKind::Playlist
+                    if takes
                         && let Some(deck) =
                             crate::widgets::released::<crate::sample_view::DeckDrag>(&response)
                     {
@@ -1007,6 +1019,10 @@ impl Browser {
 
     /// Adds `tracks` (ids as a drag carries them) to playlist `node`.
     pub(crate) fn add_tracks_to_playlist(&mut self, node: i64, tracks: &[i64]) {
+        if self.shared.entries_locked(node) {
+            self.say_locked(node);
+            return;
+        }
         let tracks: Vec<i64> = tracks.iter().filter_map(|&id| self.resolve(id)).collect();
         let result = self.with_lib(|lib| lib.add_to_playlist(node, &tracks));
         Self::report(result);
@@ -1017,6 +1033,14 @@ impl Browser {
 
     pub(super) fn move_node(&mut self, id: i64, parent: Option<i64>) {
         if id == parent.unwrap_or(-1) {
+            return;
+        }
+        if let Some(locked) = [Some(id), parent]
+            .into_iter()
+            .flatten()
+            .find(|&n| self.shared.locked(n))
+        {
+            self.say_locked(locked);
             return;
         }
         let old = crate::favorites::node_path(&self.nodes, id);
@@ -1057,6 +1081,7 @@ impl Browser {
             ui.close();
         }
         if folder
+            && !node.is_some_and(|n| self.shared.locked(n.id))
             && ui
                 .button(tr("Import playlist…"))
                 .on_hover_text(tr("Fades, NML or M3U"))
@@ -1097,7 +1122,10 @@ impl Browser {
         let folder = node.is_some_and(|n| n.kind == NodeKind::Folder);
         let parent = node.map(|n| n.id);
         let mut result: Option<fades_library::Result<i64>> = None;
-        if folder {
+        // A list someone else shared (or their folder): it can be used, not
+        // changed.
+        let locked = node.and_then(|n| self.shared.hint(n.id));
+        if folder && locked.is_none() {
             for (label, kind, base) in [
                 ("New playlist", NodeKind::Playlist, "New Playlist"),
                 ("New folder", NodeKind::Folder, "New Folder"),
@@ -1114,10 +1142,14 @@ impl Browser {
             ui.separator();
         }
         self.list_menu(ui, node);
-        if let Some(node) = node {
+        if let Some(hint) = &locked {
+            ui.separator();
+            crate::toolkit::text::caption(ui, hint.as_str());
+        }
+        if let Some(node) = node.filter(|n| !self.shared.words_locked(n)) {
             ui.separator();
             if crate::widgets::menu_item(ui, tr("Rename…")).clicked() {
-                self.renaming = Some((node.id, node.name.clone(), None));
+                self.renaming = Some((node.id, self.shared.own_name(node).to_owned(), None));
                 ui.close();
             }
             if node.kind == NodeKind::Playlist
@@ -1126,6 +1158,8 @@ impl Browser {
                 self.open_notes(node.id);
                 ui.close();
             }
+        }
+        if let Some(node) = node.filter(|_| locked.is_none()) {
             if node.kind == NodeKind::Playlist
                 && crate::widgets::menu_item(ui, tr("Duplicate playlist")).clicked()
             {

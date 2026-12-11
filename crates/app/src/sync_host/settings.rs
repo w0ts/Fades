@@ -341,7 +341,7 @@ impl SyncSettings {
             .devices
             .iter()
             .map(|d| &d.id)
-            .chain(self.guests.iter().map(|g| &g.id))
+            .chain(self.listed_guests().map(|g| &g.id))
             .any(|d| DeviceId::parse(d).ok() == Some(id))
         {
             return Err("That device is in the list already.".to_owned());
@@ -352,6 +352,7 @@ impl SyncSettings {
         };
         self.inherit(&mut device);
         let mut next = self.clone();
+        next.forget_leaving(id);
         next.devices.push(device);
         Ok(next)
     }
@@ -459,7 +460,17 @@ impl SyncSettings {
     pub(crate) fn without_device(&self, id: &str) -> Self {
         let mut next = self.clone();
         next.devices.retain(|d| d.id != id);
-        next.guests.retain(|g| g.id != id);
+        next.guests = self
+            .guests
+            .iter()
+            .filter_map(|g| {
+                if g.id == id {
+                    g.removed()
+                } else {
+                    Some(g.clone())
+                }
+            })
+            .collect();
         next
     }
 
@@ -535,7 +546,7 @@ impl SyncSettings {
     pub(crate) fn knows(&self, id: DeviceId) -> bool {
         let same = |text: &str| DeviceId::parse(text).ok() == Some(id);
         self.devices.iter().any(|d| same(&d.id))
-            || self.guests.iter().any(|g| same(&g.id))
+            || self.listed_guests().any(|g| same(&g.id))
             || self.refused.iter().any(|r| same(&r.id))
     }
 

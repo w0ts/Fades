@@ -6,7 +6,7 @@
 //! copies files between two temp directories, and [`EngineTransport`] adapts
 //! a real `fades_bep::SyncEngine`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fades_bep::engine::SyncEngine;
 use fades_bep::{CancelToken, DeviceId};
 use fades_library::Library;
+use fades_library::backup::KEEPS_BACKUPS;
 
 use crate::db;
 use crate::error::{Error, Result};
@@ -25,7 +26,10 @@ use crate::policy::{FOLDER_LIBRARY, FOLDER_SETTINGS};
 use crate::scope::Catalog;
 use crate::scope_file::{self, Published, Summary, Takes};
 use crate::settings::{Change, Item, Ledger, SettingsPack, Switches};
+use crate::share_back::{self, BackOut};
 use crate::share_export::{self, GuestShare};
+use crate::share_in::Gate;
+use crate::share_intake::{self, Intake, IntakeReport};
 
 /// How a wait for the peers ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,9 +188,29 @@ pub struct SyncConfig {
 pub struct Shares {
     /// One cut per guest, written after the export and offered send-only.
     pub out: Vec<GuestShare>,
-    /// Directories of shares a host offers this device (its `records/` hold
-    /// the host's cut): merged into the library after the import.
-    pub receive: Vec<PathBuf>,
+    /// Shares hosts offer this device: taken into the library after the
+    /// import.
+    pub receive: Vec<Incoming>,
+    /// This device and the person's other own devices: what they wrote is
+    /// theirs, and no share takes it over.
+    pub mine: BTreeSet<String>,
+    /// Guests with Read and write: what each sends back is taken in
+    /// (`share_intake`), before the export.
+    pub intake: Vec<Intake>,
+    /// Hosts that gave this device Read and write: what goes back to each
+    /// (`share_back`).
+    pub back: Vec<BackOut>,
+}
+
+/// A host's share as it arrived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Incoming {
+    /// The folder's directory (`share.json` and the host's `records/`).
+    pub dir: PathBuf,
+    /// The host's device ID.
+    pub host: String,
+    /// The host's keys of the lists the person accepted.
+    pub accepted: BTreeSet<String>,
 }
 
 /// What a run is doing, for the interface.
@@ -229,6 +253,8 @@ pub struct SyncSummary {
     pub import: Option<ImportOutcome>,
     /// The shares received from hosts, one outcome per share folder read.
     pub shares_in: Vec<ImportOutcome>,
+    /// What was taken back from guests, one report per guest.
+    pub shares_back: Vec<IntakeReport>,
     pub settings_changes: usize,
     pub waits: Vec<(String, Wait)>,
 }
@@ -356,12 +382,17 @@ impl SyncData {
         on: &(dyn Fn(Progress) + Sync),
     ) -> Result<SyncSummary> {
         let c = &self.config;
+        // First, so that what is taken in from guests is part of this round's
+        // export and cuts.
+        let shares_back = self.take_back(cancel, on)?;
         on(Progress::Exporting);
         let published = self.catalog()?;
         // The registers are what a guest's cut is made from: with a share,
         // the library is captured even when no device of this person takes
         // part (its record files are then written but offered to no one).
-        let export = if c.library || !c.shares.out.is_empty() {
+        // A received share needs it too: it is told apart from what is the
+        // person's own by who wrote the registers.
+        let export = if c.library || !c.shares.out.is_empty() || !c.shares.receive.is_empty() {
             let mut lib = self.lock()?;
             let mut exporter = Exporter::new(&c.device, &c.library_root);
             if let Some(p) = published {
@@ -420,10 +451,12 @@ impl SyncData {
             Self::check(cancel)?;
         }
         self.export_shares(cancel)?;
+        self.export_back(cancel)?;
         let mut summary = SyncSummary {
             export,
             import: None,
             shares_in: Vec::new(),
+            shares_back,
             settings_changes: 0,
             waits,
         };
@@ -477,6 +510,55 @@ impl SyncData {
         Ok(outcome)
     }
 
+    /// Takes in what guests with Read and write send back. A guest whose
+    /// records cannot be applied never stops the round.
+    fn take_back(
+        &self,
+        cancel: &CancelToken,
+        on: &(dyn Fn(Progress) + Sync),
+    ) -> Result<Vec<IntakeReport>> {
+        let c = &self.config;
+        let mut out = Vec::new();
+        for intake in &c.shares.intake {
+            Self::check(cancel)?;
+            let mut lib = self.lock()?;
+            db::install(lib.sync_connection())?;
+            let copies = KEEPS_BACKUPS.then_some(c.backup_dir.as_path());
+            match share_intake::run(&mut lib, &c.device, intake, copies, &c.device_name) {
+                Ok(report) => {
+                    if let Some(plan) = &report.needs {
+                        on(Progress::NeedsConfirm(plan.clone()));
+                    }
+                    out.push(report);
+                }
+                Err(e) => log::warn!(
+                    "fades sync: changes of {} were not taken: {e}",
+                    intake.guest
+                ),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes what goes back to every host (after the export).
+    fn export_back(&self, cancel: &CancelToken) -> Result<()> {
+        let c = &self.config;
+        for back in &c.shares.back {
+            Self::check(cancel)?;
+            {
+                let mut lib = self.lock()?;
+                share_back::export(&mut lib, &c.device, back)?;
+            }
+            if let Err(e) = self.transport.publish(&back.folder) {
+                log::warn!(
+                    "fades sync: the changes in {} were not sent: {e}",
+                    back.folder
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Writes the cut of every guest (after the export, which captured the
     /// library's changes) and has the engine look at it.
     fn export_shares(&self, cancel: &CancelToken) -> Result<()> {
@@ -498,8 +580,8 @@ impl SyncData {
         Ok(())
     }
 
-    /// Merges what hosts offer this device (their cut of the playlists they
-    /// share) into the library, whole: the host already cut it.
+    /// Takes in what hosts offer this device (their cut of the playlists
+    /// they share), through the gate of `share_in`.
     fn import_shares(
         &self,
         opts: RunOptions,
@@ -508,7 +590,9 @@ impl SyncData {
     ) -> Result<Vec<ImportOutcome>> {
         let c = &self.config;
         let mut out = Vec::new();
-        for root in &c.shares.receive {
+        let mut mine = c.shares.mine.clone();
+        mine.insert(c.device.clone());
+        for share in &c.shares.receive {
             Self::check(cancel)?;
             let mut lib = self.lock()?;
             let options = ImportOptions {
@@ -516,7 +600,14 @@ impl SyncData {
                 confirmed: opts.confirmed,
                 device_name: c.device_name.clone(),
             };
-            let outcome = Importer::new(&c.device, root).run(&mut lib, &options, cancel)?;
+            let gate = Gate {
+                host: share.host.clone(),
+                mine: mine.clone(),
+                accepted: share.accepted.clone(),
+            };
+            let outcome = Importer::new(&c.device, &share.dir)
+                .with_gate(gate)
+                .run(&mut lib, &options, cancel)?;
             if let ImportOutcome::NeedsConfirm(plan) = &outcome {
                 on(Progress::NeedsConfirm(plan.clone()));
             }

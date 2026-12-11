@@ -2,7 +2,8 @@
 //! card each, Accept / Reject), a card per listed device (a header row of
 //! state dot, name and status; one card open at a time, with its details and
 //! the footer Rename, Pause / Resume, Remove), and the one Add device dialog (the device ID alone: typed,
-//! pasted, scanned, or picked from the devices found nearby).
+//! pasted, scanned, or picked from the devices found nearby; one's own or
+//! someone else's).
 
 use crate::toolkit::text;
 use crate::toolkit::{Space, Width};
@@ -18,6 +19,7 @@ use crate::sync_host::nearby::Device;
 use crate::sync_host::nearby_follow::NearbyView;
 use crate::sync_host::peers::Link;
 use crate::sync_host::pending::{Answer, Request};
+use crate::sync_host::settings::parse_device;
 use crate::sync_host::{DeviceView, Handle, SyncHost, View, texts};
 use crate::toolkit::Button;
 use crate::toolkit::button::Icon;
@@ -35,9 +37,10 @@ pub(super) fn area(ui: &mut Ui, s: &mut Settings, handle: &Handle, view: &View) 
         if !view.devices.is_empty() {
             text::note(ui, format!("({})", view.devices.len()));
         }
-        if crate::toolkit::add_button(ui, "Add one of your devices by its device ID.").clicked() {
+        if crate::toolkit::add_button(ui, "Add a device by its device ID.").clicked() {
             let mut host = handle.borrow_mut();
             host.scope.adding = true;
+            host.add_as = Role::default();
             host.notice = None;
         }
     });
@@ -111,17 +114,13 @@ fn request_card(ui: &mut Ui, s: &mut Settings, handle: &Handle, request: &Reques
         });
         ui.horizontal_wrapped(|ui| {
             if text_button(ui, "Accept as my own device")
-                .on_hover_text(tr(
-                    "It syncs with this one what you chose under What to sync.",
-                ))
+                .on_hover_text(tr(Role::Me.explains()))
                 .clicked()
             {
                 answer = Some(Answer::Accept(Role::Me));
             }
             if text_button(ui, "Accept as someone else's")
-                .on_hover_text(tr(
-                    "It gets nothing until you tick the playlists to share with it.",
-                ))
+                .on_hover_text(tr(Role::Someone.explains()))
                 .clicked()
             {
                 answer = Some(Answer::Accept(Role::Someone));
@@ -476,9 +475,30 @@ fn id_buttons(ui: &mut Ui, host: &mut SyncHost) {
     }
 }
 
-/// The Add device dialog, while open: the device ID alone (typed, pasted,
-/// or scanned on iOS); Add device (Enter) lists it, Cancel (Esc) closes.
-/// The device takes what to sync as chosen on the page.
+/// Whose device is being added, above the ways to add one: a nearby row
+/// adds at a tap, so the choice comes first.
+fn role_choice(ui: &mut Ui, chosen: &mut Role) {
+    ui.horizontal_wrapped(|ui| {
+        for (role, label) in [
+            (Role::Me, "My own device"),
+            (Role::Someone, "Someone else's"),
+        ] {
+            let on = *chosen == role;
+            let button = ui.add(Button::new(tr(label)).lit(on));
+            button.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, tr(label))
+            });
+            if button.clicked() {
+                *chosen = role;
+            }
+        }
+    });
+    popup::hint(ui, chosen.explains());
+}
+
+/// The Add device dialog, while open: whose device it is, and its ID (typed,
+/// pasted, scanned on iOS, or picked nearby); Add device (Enter) lists it,
+/// Cancel (Esc) closes.
 pub(super) fn add_dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle) {
     let mut host = handle.borrow_mut();
     if !host.scope.adding {
@@ -506,6 +526,7 @@ pub(super) fn add_dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle)
                     "The system asks once whether Fades may find devices on the local network: allow it.",
                 );
             }
+            role_choice(ui, &mut host.add_as);
             picked = nearby_list(ui, &nearby);
             ui.add_space(Space::M);
             popup::hint(
@@ -538,17 +559,25 @@ pub(super) fn add_dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle)
     }
 }
 
-/// Lists the typed device, or says why not (the dialog stays open).
+/// Lists the typed device in the chosen role, or says why not (the dialog
+/// stays open).
 fn add(s: &mut Settings, host: &mut SyncHost) {
     let added = host
         .device_id()
         .ok_or_else(|| tr("This device has no ID yet.").to_owned())
-        .and_then(|own| s.fades_sync.with_device(&host.typed_id, own));
+        .and_then(|own| {
+            let id = parse_device(&host.typed_id)?;
+            s.fades_sync.with_role(host.add_as, id, "", own)
+        });
     match added {
         Ok(next) => {
             s.fades_sync = next;
             let short: String = host.typed_id.trim().chars().take(7).collect();
-            host.note(format!("{} {short}", tr("Added")));
+            let said = match host.add_as {
+                Role::Me => "Added",
+                Role::Someone => "Added as someone else's:",
+            };
+            host.note(format!("{} {short}", tr(said)));
             host.typed_id.clear();
             host.notice = None;
             host.scope.adding = false;

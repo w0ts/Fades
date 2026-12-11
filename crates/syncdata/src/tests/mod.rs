@@ -3,6 +3,7 @@
 //! directories between them.
 
 mod basic;
+mod compact;
 mod conflicts;
 mod coordinator;
 mod perf;
@@ -10,6 +11,8 @@ mod property;
 mod safety;
 mod scope;
 mod share;
+mod share_in;
+mod share_write;
 
 use std::fs;
 use std::path::{Path, PathBuf};
