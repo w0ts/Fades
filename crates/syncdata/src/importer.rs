@@ -10,17 +10,19 @@
 //! the caller's confirmation ([`ImportOptions::confirmed`]), and without it
 //! nothing is applied. An import never touches audio files.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fades_bep::CancelToken;
 use fades_library::Library;
-use fades_library::backup::{BackupBuilder, Day, Meta, device_label};
+use fades_library::backup::{BackupBuilder, Day, KEEPS_BACKUPS, Meta, device_label};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use serde_json::Value;
 
 use crate::capture::{CaptureStats, Ctx, capture};
+use crate::compact;
 use crate::db;
 use crate::error::{Error, Result};
 use crate::project::{Effects, project_track};
@@ -29,17 +31,24 @@ use crate::record::{Cell, Kind, Register, merge};
 use crate::scope_db;
 use crate::scope_file::{self, Filter, SourceScope, Takes};
 use crate::shard::{self, Read, Skip};
+use crate::share_in::{Admitted, Gate};
 
 /// More rows than this removed needs confirmation.
 pub const MAX_REMOVED_ROWS: usize = 200;
 /// A larger share of the rows removed needs confirmation: 1 in 20.
 pub const MAX_REMOVED_SHARE: usize = 20;
 
+/// Whether removing `removed` of `rows` rows waits for a yes.
+pub(crate) fn big_removal(removed: usize, rows: usize) -> bool {
+    removed > MAX_REMOVED_ROWS || removed * MAX_REMOVED_SHARE > rows
+}
+
 /// Options of one import.
 #[derive(Debug, Clone, Default)]
 pub struct ImportOptions {
     /// Where the safety copy goes. Without it an import that needs a copy
-    /// stops with an error instead of running unprotected.
+    /// stops with an error instead of running unprotected (unless the
+    /// device keeps no copies, see [`Importer::with_copies`]).
     pub backup_dir: Option<PathBuf>,
     /// The caller confirmed the [`ImportPlan`] it was shown.
     pub confirmed: bool,
@@ -53,6 +62,8 @@ pub struct ImportPlan {
     pub rows_before: usize,
     pub would_remove: Effects,
     pub reason: String,
+    /// The removal is a guest's (its device ID), not the own devices'.
+    pub friend: Option<String>,
 }
 
 /// A file that was left out, and why.
@@ -75,6 +86,9 @@ pub struct ImportReport {
     pub backup: Option<PathBuf>,
     /// What capturing the local edits found first.
     pub capture: CaptureStats,
+    /// What came from someone else's share changed (its lists, who from,
+    /// or that some are no longer shared).
+    pub shares_changed: bool,
 }
 
 /// The result of an import.
@@ -135,6 +149,10 @@ pub struct Importer {
     /// What this device takes from each listed device; `None`: everything
     /// of every device (no choices, as before scopes).
     takes: Option<Takes>,
+    /// The folder is someone else's share: what of it is taken in.
+    gate: Option<Gate>,
+    /// A safety copy is made before the imports that need one.
+    copies: bool,
 }
 
 impl Importer {
@@ -143,7 +161,26 @@ impl Importer {
             device: device.into(),
             root: root.into(),
             takes: None,
+            gate: None,
+            copies: KEEPS_BACKUPS,
         }
+    }
+
+    /// Whether a safety copy is made before the imports that need one (as
+    /// [`KEEPS_BACKUPS`] says, unless set). A large removal asks either way.
+    #[must_use]
+    pub fn with_copies(mut self, copies: bool) -> Self {
+        self.copies = copies;
+        self
+    }
+
+    /// The folder under the root is a host's share (see `share_in`): only
+    /// the host's records are read, and what the person already has stays
+    /// theirs.
+    #[must_use]
+    pub fn with_gate(mut self, gate: Gate) -> Self {
+        self.gate = Some(gate);
+        self
     }
 
     /// This device's choices of what it takes from each other device
@@ -162,8 +199,34 @@ impl Importer {
     ) -> Result<ImportOutcome> {
         let conn = lib.sync_connection();
         db::install(conn)?;
-        let plan = self.scope_plan(conn)?;
-        let (reads, mut issues) = self.read_files(conn, &plan.held, cancel)?;
+        let plan = match &self.gate {
+            // Only an offer so far: nothing is taken in.
+            Some(gate) if gate.idle(conn, &self.root)? => {
+                return Ok(ImportOutcome::Applied(ImportReport::default()));
+            }
+            // A share has no choices of this device: the host cut it.
+            Some(gate) => {
+                let changed = gate.news(conn, &self.root)?;
+                if changed {
+                    // What was left out before may be wanted now.
+                    conn.execute(
+                        "DELETE FROM sync_files WHERE device = ?1",
+                        [shard::device_dir(&gate.host)],
+                    )?;
+                }
+                ScopePlan {
+                    changed,
+                    ..ScopePlan::default()
+                }
+            }
+            None => self.scope_plan(conn)?,
+        };
+        let (mut reads, mut issues) = self.read_files(conn, &plan.held, cancel)?;
+        if let Some(gate) = &self.gate {
+            let host = shard::device_dir(&gate.host);
+            reads.retain(|(device, _, _)| *device == host);
+            issues.retain(|i| i.device == host);
+        }
         issues.extend(plan.sources.values().filter_map(|s| {
             Some(ImportIssue {
                 device: s.device.clone(),
@@ -180,7 +243,8 @@ impl Importer {
         if reads.is_empty() && !plan.changed {
             return Ok(ImportOutcome::Applied(report));
         }
-        let attempt = self.attempt(conn, &reads, &plan, &mut report, !first)?;
+        let may_commit = !first || !self.copies;
+        let attempt = self.attempt(conn, &reads, &plan, &mut report, may_commit, false)?;
         let (stats, rows_before, fx) = match attempt {
             Attempt::Committed(stats, fx) => {
                 report.effects = fx;
@@ -189,7 +253,7 @@ impl Importer {
             }
             Attempt::Held(stats, rows_before, fx) => (stats, rows_before, fx),
         };
-        let big = fx.removed() > MAX_REMOVED_ROWS || fx.removed() * MAX_REMOVED_SHARE > rows_before;
+        let big = big_removal(fx.removed(), rows_before);
         if big && !opts.confirmed {
             return Ok(ImportOutcome::NeedsConfirm(ImportPlan {
                 rows_before,
@@ -198,11 +262,14 @@ impl Importer {
                     "{} rows would be removed out of {rows_before}",
                     fx.removed()
                 ),
+                friend: None,
             }));
         }
         let _ = stats;
-        report.backup = Some(self.backup(conn, opts)?);
-        match self.attempt(conn, &reads, &plan, &mut report, true)? {
+        if self.copies {
+            report.backup = Some(self.backup(conn, opts)?);
+        }
+        match self.attempt(conn, &reads, &plan, &mut report, true, true)? {
             Attempt::Committed(stats, fx) | Attempt::Held(stats, _, fx) => {
                 report.effects = fx;
                 report.capture = stats;
@@ -221,11 +288,12 @@ impl Importer {
         plan: &ScopePlan,
         report: &mut ImportReport,
         may_commit: bool,
+        removal_ok: bool,
     ) -> Result<Attempt> {
         let tx = conn.transaction()?;
         let (stats, (rows_before, fx)) = self.merge_in(&tx, reads, plan, report)?;
-        let big = fx.removed() > MAX_REMOVED_ROWS || fx.removed() * MAX_REMOVED_SHARE > rows_before;
-        if may_commit && (!big || report.backup.is_some()) {
+        let big = big_removal(fx.removed(), rows_before);
+        if may_commit && (!big || removal_ok) {
             db::set_meta(&tx, "imported_once", "1")?;
             tx.commit()?;
             return Ok(Attempt::Committed(stats, fx));
@@ -245,6 +313,10 @@ impl Importer {
         let stats = ctx.stats;
         let rows_before = count_rows(tx)?;
         db::set_muted(tx, true)?;
+        let admitted: Option<Admitted> = match &self.gate {
+            Some(gate) => Some(gate.admit(tx, &self.root)?),
+            None => None,
+        };
         if plan.all {
             scope_db::forget_removed(tx, None)?;
         } else {
@@ -259,7 +331,14 @@ impl Importer {
             }
             let filter = plan.filter(device);
             for r in &read.registers {
-                if !filter.admits(r.kind, &r.key) {
+                // A share's records go by keys of the host's here.
+                let r = match &self.gate {
+                    Some(gate) => Cow::Owned(gate.localise(r)),
+                    None => Cow::Borrowed(r),
+                };
+                let r = r.as_ref();
+                let refused = admitted.as_ref().is_some_and(|a| !a.allows(r));
+                if refused || !filter.admits(r.kind, &r.key) {
                     continue;
                 }
                 seen += 1;
@@ -282,15 +361,25 @@ impl Importer {
             }
             scope_db::set_seen(tx, device, &source.filter)?;
         }
-        // A device that is gone, or has nothing chosen, keeps no collections.
-        let keep: BTreeSet<String> = plan.sources.keys().cloned().collect();
-        scope_db::forget_collections_except(tx, &keep)?;
-        let projected = project_all(tx, &changed, plan)?;
+        // A device that is gone, or has nothing chosen, keeps no collections
+        // (a share says nothing about the own devices').
+        if self.gate.is_none() {
+            let keep: BTreeSet<String> = plan.sources.keys().cloned().collect();
+            scope_db::forget_collections_except(tx, &keep)?;
+        }
+        let projected = project_all(tx, &changed, plan, self.gate.is_some())?;
         fx.tracks_added += projected.tracks_added;
         fx.tracks_removed += projected.tracks_removed;
         fx.nodes_removed += projected.nodes_removed;
         fx.entries_removed += projected.entries_removed;
         fx.plays_removed += projected.plays_removed;
+        // After the projection: the rows carry their new identities.
+        if changed.iter().any(|(kind, _)| *kind == Kind::Track) {
+            compact::prune_moved(tx)?;
+        }
+        if let (Some(gate), Some(admitted)) = (&self.gate, &admitted) {
+            report.shares_changed = gate.settle(tx, admitted)?;
+        }
         ctx.finish()?;
         db::set_muted(tx, false)?;
         report.registers_seen = seen;
@@ -453,6 +542,7 @@ fn project_all(
     tx: &Transaction<'_>,
     changed: &BTreeSet<(Kind, String)>,
     plan: &ScopePlan,
+    share: bool,
 ) -> Result<Effects> {
     let mut fx = Effects::default();
     let mut by_kind: BTreeMap<Kind, BTreeSet<String>> = BTreeMap::new();
@@ -464,7 +554,7 @@ fn project_all(
         project_track(tx, uid, &mut fx)?;
     }
     let held = scope_db::removed(tx)?;
-    let forced = plan.all || !plan.grown.is_empty();
+    let forced = plan.all || !plan.grown.is_empty() || share;
     if by_kind.contains_key(&Kind::Node) || by_kind.contains_key(&Kind::Entry) || forced {
         project_nodes(tx, &held, &mut fx)?;
     }
@@ -510,7 +600,7 @@ fn project_all(
     Ok(fx)
 }
 
-fn count_rows(conn: &Connection) -> Result<usize> {
+pub(crate) fn count_rows(conn: &Connection) -> Result<usize> {
     let n: i64 = conn.query_row(
         "SELECT (SELECT COUNT(*) FROM tracks) + (SELECT COUNT(*) FROM nodes) \
          + (SELECT COUNT(*) FROM playlist_entries) + (SELECT COUNT(*) FROM history_entries)",

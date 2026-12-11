@@ -46,6 +46,7 @@ mod scrub;
 mod stem_row;
 pub(crate) mod stream_load;
 pub(crate) mod strip;
+mod tap_onsets;
 mod tempo_smooth;
 mod wave_scale;
 mod waveforms;
@@ -56,6 +57,7 @@ use parts::Area;
 pub use parts::{DeckParts, LayoutEdit, by_row, row_lead};
 #[cfg(test)]
 pub use readouts::Readout;
+pub use tap_onsets::Tapped;
 
 #[cfg(test)]
 pub(crate) use bottom::{PAD_HEIGHT, PAD_MODE_WIDTH, SLICE_SIZE_WIDTH};
@@ -200,6 +202,8 @@ struct Loaded {
     audio: Option<Arc<fades_decode::Track>>,
     /// The spectrogram, worked out once the track is decoded.
     spectrogram: Option<waveform::spectro::SpectroJob>,
+    /// Tap tempo's onsets, from the first tap on.
+    tap_onsets: tap_onsets::TapOnsets,
     path: PathBuf,
     /// A guest's track: how it was loaded, for a copy on another deck.
     guest: Option<Box<LoadRequest>>,
@@ -441,6 +445,12 @@ impl LoadRequest {
 }
 
 pub enum DeckEvent {
+    /// Taps on the beat, with the onsets their grid is fitted to.
+    TapGrid {
+        deck: usize,
+        tapped: Tapped,
+        onsets: Arc<[fades_analysis::Transient]>,
+    },
     Analyzed {
         track_id: i64,
         analysis: Box<Analysis>,
@@ -950,6 +960,34 @@ impl DeckView {
         });
     }
 
+    /// Fits a grid to `tapped` once the track's onsets are there: a
+    /// `DeckEvent::TapGrid` from `poll`.
+    pub fn tap_grid(&mut self, tapped: Tapped) {
+        if let Some(loaded) = &mut self.loaded {
+            loaded.tap_onsets.ask(tapped);
+        }
+    }
+
+    fn tapped_grid(&mut self) -> Option<DeckEvent> {
+        let decoding = self.loading.is_some();
+        let loaded = self.loaded.as_mut()?;
+        let (audio, streamed, path) = (&loaded.audio, &loaded.streamed, &loaded.path);
+        let (tapped, onsets) = loaded.tap_onsets.take(|| {
+            if let Some(audio) = audio {
+                Some(tap_onsets::Source::Held(Arc::clone(audio)))
+            } else if let Some(mix) = streamed.as_ref().and_then(|s| s.mix.as_ref()) {
+                Some(tap_onsets::Source::Flash(Arc::clone(mix)))
+            } else {
+                (!decoding).then(|| tap_onsets::Source::File(path.clone()))
+            }
+        })?;
+        Some(DeckEvent::TapGrid {
+            deck: self.index,
+            tapped,
+            onsets,
+        })
+    }
+
     /// A tempo fader on a controller moved. `relative`: the tempo changes by
     /// as much as the fader moved, wherever the fader is.
     pub fn apply_tempo(
@@ -1380,6 +1418,7 @@ impl DeckView {
             growing: None,
             audio: None,
             spectrogram: None,
+            tap_onsets: tap_onsets::TapOnsets::default(),
             path: request.path,
             guest,
             stem_audio: None,
@@ -1475,6 +1514,7 @@ impl DeckView {
     #[allow(clippy::too_many_lines)]
     pub fn poll(&mut self, out: &mut Vec<Command>) -> Vec<DeckEvent> {
         let mut events = std::mem::take(&mut self.events);
+        events.extend(self.tapped_grid());
         while let Some(loading) = &mut self.loading {
             let event = match loading.events.try_recv() {
                 Ok(event) => event,

@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::capture::{CaptureStats, Ctx, capture};
 use crate::clock::Clock;
+use crate::compact;
 use crate::db;
 use crate::error::{Error, Result};
 use crate::record::{Kind, Register};
@@ -121,6 +122,13 @@ impl Exporter {
         }
         if let Some(max) = fresh.iter().map(|(seq, _)| *seq).max() {
             db::set_meta(conn, "exported_seq", &max.to_string())?;
+            // Everything is in the files now: a track that moved to a new
+            // identity can let go of its old registers.
+            if fresh.iter().any(|(_, r)| r.kind == Kind::Track) {
+                let tx = conn.transaction()?;
+                compact::prune_moved(&tx)?;
+                tx.commit()?;
+            }
         }
         let lines = db::meta(conn, "export_lines")?
             .and_then(|s| s.parse::<usize>().ok())
@@ -195,8 +203,13 @@ fn own_registers(
     device: &str,
     after: Option<i64>,
 ) -> Result<Vec<(i64, Register)>> {
+    // What this device changed in a list someone else shared goes back to
+    // them (`share_back`), never to the own devices: they do not have it.
     let mut stmt = conn.prepare(
-        "SELECT seq, kind, key, grp, clock, value FROM sync_state WHERE author = ?1 AND seq > ?2 ORDER BY seq",
+        "SELECT seq, kind, key, grp, clock, value FROM sync_state WHERE author = ?1 AND seq > ?2 \
+         AND NOT (kind = 'node' AND key IN (SELECT key FROM sync_share_in)) \
+         AND NOT (kind = 'entry' AND substr(key, 1, instr(key, '/') - 1) IN \
+             (SELECT key FROM sync_share_in)) ORDER BY seq",
     )?;
     let rows = stmt.query_map(params![device, after.unwrap_or(0)], |r| {
         Ok((

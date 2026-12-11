@@ -85,7 +85,6 @@ fn analysis_and_hotcues_round_trip_through_nml() {
             lufs: Some(-8.5),
             duration_s: Some(300.0),
             replace_locked: false,
-            transients: Vec::new(),
         },
     )
     .unwrap();
@@ -135,7 +134,6 @@ fn analysis_and_hotcues_round_trip_through_nml() {
             lufs: None,
             duration_s: None,
             replace_locked: false,
-            transients: Vec::new(),
         },
     )
     .unwrap();
@@ -159,25 +157,19 @@ fn analysis_and_hotcues_round_trip_through_nml() {
 }
 
 #[test]
-fn transients_are_cached_even_for_locked_tracks() {
+fn an_analysis_stores_no_transients() {
     let mut lib = imported();
-    assert_eq!(lib.transients(2).unwrap(), []);
-    let transients = vec![Transient {
-        position_s: 1.5,
-        weight: 2.0,
-        bass_weight: 3.0,
-    }];
-    lib.save_analysis(
-        2,
-        &AnalysisUpdate {
-            transients: transients.clone(),
-            ..AnalysisUpdate::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(lib.transients(2).unwrap(), transients);
-    lib.save_analysis(2, &AnalysisUpdate::default()).unwrap();
-    assert_eq!(lib.transients(2).unwrap(), transients);
+    let update = AnalysisUpdate {
+        bpm: Some(128.0),
+        grid_anchor_s: Some(0.0),
+        ..AnalysisUpdate::default()
+    };
+    lib.save_analysis(1, &update).unwrap();
+    let stored: i64 = lib
+        .conn
+        .query_row("SELECT COUNT(*) FROM transients", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 0);
 }
 
 #[test]

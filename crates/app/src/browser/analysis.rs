@@ -377,7 +377,6 @@ mod tests {
             tempo_map: None,
             key: None,
             loudness: None,
-            transients: Vec::new(),
         };
         assert_eq!(
             analysed_text("A - B", &analysis),

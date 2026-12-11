@@ -45,7 +45,6 @@ pub struct Analysis {
     pub tempo_map: Option<TempoMap>,
     pub key: Option<Key>,
     pub loudness: Option<Loudness>,
-    pub transients: Vec<Transient>,
 }
 
 pub fn analyze(track: &Track, options: &Options) -> Analysis {
@@ -59,8 +58,13 @@ pub fn analyze(track: &Track, options: &Options) -> Analysis {
         tempo_map: None,
         key: key::key_of(&mono, options.key_profile),
         loudness: loudness::measure(track),
-        transients: onset::transients(&envelopes),
     }
+}
+
+/// The onsets of `track`, what tap tempo fits its grid to.
+pub fn transients(track: &Track) -> Vec<Transient> {
+    let mono = signal::mono_at_analysis_rate(track);
+    onset::transients(&onset::envelopes(&mono))
 }
 
 /// [`analyze`], plus the [`measures`] of the track. Bars are counted at

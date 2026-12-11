@@ -14,6 +14,8 @@ pub(crate) struct Housekeeping {
     next_sample_s: f64,
     /// Whether this run already removed the library's old date lists.
     dates_removed: bool,
+    /// The library's slimming after an update.
+    pub(super) compaction: super::library_compact::Compaction,
 }
 
 impl App {
@@ -21,6 +23,7 @@ impl App {
     /// the removal of the date lists earlier versions kept.
     pub(crate) fn update_housekeeping(&mut self, state: &EngineState) {
         self.auto_save_layout_changes();
+        self.update_compaction(state);
         let now = self.epoch.elapsed().as_secs_f64();
         if now >= self.housekeeping.next_sample_s {
             self.housekeeping.next_sample_s = now + grid_fix::SAMPLE_SECONDS;

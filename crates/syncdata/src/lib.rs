@@ -17,6 +17,7 @@
 pub mod capture;
 mod capture_lists;
 pub mod clock;
+pub mod compact;
 pub mod coordinator;
 pub mod db;
 pub mod error;
@@ -32,14 +33,20 @@ pub mod scope_db;
 pub mod scope_file;
 pub mod settings;
 pub mod shard;
+pub mod share_answer;
+pub mod share_back;
+mod share_check;
 pub mod share_export;
+pub mod share_in;
+pub mod share_intake;
+pub mod share_lock;
 pub mod snapshot;
 pub mod track_map;
 
 pub use clock::{Clock, Hlc};
 pub use coordinator::{
-    EngineTransport, Progress, RunOptions, ScopeSource, SettingsStore, Shares, SyncConfig,
-    SyncData, SyncHandle, SyncSummary, SyncTransport, Wait,
+    EngineTransport, Incoming, Progress, RunOptions, ScopeSource, SettingsStore, Shares,
+    SyncConfig, SyncData, SyncHandle, SyncSummary, SyncTransport, Wait,
 };
 pub use error::{Error, Result};
 pub use exporter::{ExportOptions, ExportReport, Exporter};
@@ -54,6 +61,8 @@ pub use scope_file::{
 };
 pub use settings::{Change, Item, Ledger, SettingsPack, Switches};
 pub use shard::FORMAT;
+pub use share_back::BackOut;
+pub use share_intake::{Intake, IntakeReport, awaited, kept_from, writable_lists};
 pub use track_map::{
     PLACEHOLDER_PREFIX, is_placeholder, link_file, relink_library, remove_placeholders,
     unlink_files,

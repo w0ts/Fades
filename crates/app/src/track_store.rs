@@ -3,7 +3,7 @@ use fades_engine::{HOTCUES, HotcuePoint};
 use fades_formats::nml::MusicalKey;
 use fades_formats::tempo::TempoMap;
 use fades_library::external::ExternalTrack;
-use fades_library::{AnalysisUpdate, CuePoint, TrackRow, Transient};
+use fades_library::{AnalysisUpdate, CuePoint, TrackRow};
 
 use crate::deck_view::LoadRequest;
 
@@ -76,14 +76,6 @@ pub fn guest_request(track: &ExternalTrack, cue_to_marker: bool) -> LoadRequest 
     request
 }
 
-pub fn onset(t: &Transient) -> fades_analysis::Transient {
-    fades_analysis::Transient {
-        position_s: t.position_s,
-        weight: t.weight,
-        bass_weight: t.bass_weight,
-    }
-}
-
 /// The grid an analysis gives a deck that holds `old`: the tempo map it
 /// stored for a track whose tempo changes, else its tempo, and its anchor
 /// or else the old one; the old markers stay (`TempoMap::retimed`).
@@ -114,15 +106,6 @@ pub fn analysis_update(analysis: &Analysis, keep_grid: bool, known_key: bool) ->
             .filter(|l| l.is_finite()),
         duration_s: None,
         replace_locked: false,
-        transients: analysis
-            .transients
-            .iter()
-            .map(|t| Transient {
-                position_s: t.position_s,
-                weight: t.weight,
-                bass_weight: t.bass_weight,
-            })
-            .collect(),
     }
 }
 
@@ -136,7 +119,6 @@ pub fn batch_update(analysis: &Analysis, parts: &crate::analysis_queue::Parts) -
         lufs: full.lufs.filter(|_| parts.gain),
         duration_s: None,
         replace_locked: parts.replace_locked,
-        transients: full.transients,
     }
 }
 
@@ -425,7 +407,6 @@ mod tests {
             tempo_map: None,
             key: Some(fades_analysis::Key::from_nml_value(21).unwrap()),
             loudness: None,
-            transients: Vec::new(),
         };
         let all = analysis_update(&analysis, false, false);
         assert_eq!((all.bpm, all.grid_anchor_s), (Some(124.0), Some(0.5)));

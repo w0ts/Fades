@@ -6,7 +6,7 @@ use fades_engine::{Command, DECKS, DeckCommand, DeckState, EngineState, Grid};
 use fades_formats::tempo::TempoMap;
 
 use crate::browser::{AnalysedGrid, BrowserAction};
-use crate::deck_view::{DeckEvent, LayoutEdit, LoadRequest};
+use crate::deck_view::{DeckEvent, LayoutEdit, LoadRequest, Tapped};
 use crate::features::Feature;
 use crate::grid_edit::{self, GridEdit};
 use crate::load_resets::{self, LoadSource};
@@ -15,7 +15,7 @@ use crate::{App, tap_tempo, track_store};
 
 impl App {
     /// Whether a load onto `deck` over a playing track is refused now.
-    fn load_locked(&self, deck: usize) -> bool {
+    pub(super) fn load_locked(&self, deck: usize) -> bool {
         self.settings.load_only_stopped && self.playing.get(deck) == Some(&true)
     }
 
@@ -181,6 +181,19 @@ impl App {
         if !self.may_load(deck) {
             return None;
         }
+        self.load_track_now(deck, id, duplicate_of, how, source)
+    }
+
+    /// [`Self::load_track`] without asking whether the deck takes a load:
+    /// for a load the person already said yes to.
+    pub(super) fn load_track_now(
+        &mut self,
+        deck: usize,
+        id: i64,
+        duplicate_of: Option<usize>,
+        how: LoadAs,
+        source: LoadSource,
+    ) -> Option<u64> {
         let generation = if let Some(guest) = self.browser.guest_load(id) {
             self.load_guest(deck, guest, duplicate_of, how)
         } else {
@@ -309,12 +322,16 @@ impl App {
         for action in actions {
             match action {
                 BrowserAction::Load { deck, track } => {
-                    self.load_from_library(deck, track);
-                    self.show_deck_after_load(deck);
+                    if !self.hold_load_over(deck, track, LoadAs::Primary) {
+                        self.load_from_library(deck, track);
+                        self.show_deck_after_load(deck);
+                    }
                 }
                 BrowserAction::LoadAs { deck, track, mode } => {
-                    self.load_from_library_as(deck, track, mode.into());
-                    self.show_deck_after_load(deck);
+                    if !self.hold_load_over(deck, track, mode.into()) {
+                        self.load_from_library_as(deck, track, mode.into());
+                        self.show_deck_after_load(deck);
+                    }
                 }
                 BrowserAction::LoadSet { deck, set } => self.load_sample_set(deck, set),
                 BrowserAction::ExportSet(set) => self.export_set(set),
@@ -364,6 +381,11 @@ impl App {
                     }
                 }
                 DeckEvent::ShowInBrowser(track) => self.browser.jump_to_track(track),
+                DeckEvent::TapGrid {
+                    deck,
+                    tapped,
+                    onsets,
+                } => self.apply_tapped_grid(deck, &tapped, &onsets),
                 DeckEvent::OpenDeck(deck) => self.hub_slide = Some(crate::hub::Slide::Deck(deck)),
                 DeckEvent::OpenLibrary(deck) => self.open_library_for(deck),
                 DeckEvent::LoadFrom { deck, from } => self.load_from_deck(deck, from),
@@ -453,29 +475,34 @@ impl App {
         else {
             return;
         };
-        let Some(track_id) = self.decks[deck].track_id() else {
-            return;
-        };
-        let transients = self
-            .browser
-            .library()
-            .and_then(|lib| lib.transients(track_id).ok())
-            .unwrap_or_default();
-        if transients.is_empty() {
-            crate::toast::warning(
-                "Analyze the track first: detecting its BPM needs its transients.",
-            );
+        if self.decks[deck].track_id().is_none() {
             return;
         }
-        let transients: Vec<_> = transients.iter().map(track_store::onset).collect();
-        let taps: Vec<f32> = self.beat_taps[deck]
+        let taps = self.beat_taps[deck]
             .taps()
             .iter()
             .map(|&t| t as f32)
             .collect();
-        let (bpm, anchor_s) = fades_analysis::tap::tapped_grid(&transients, seed as f32, &taps);
+        self.decks[deck].tap_grid(Tapped {
+            seed: seed as f32,
+            taps,
+        });
+    }
+
+    /// The grid of the track on `deck` from `tapped` and its onsets.
+    fn apply_tapped_grid(
+        &mut self,
+        deck: usize,
+        tapped: &Tapped,
+        onsets: &[fades_analysis::Transient],
+    ) {
+        let Some(track_id) = self.decks[deck].track_id() else {
+            return;
+        };
+        let state = self.engine_state().decks[deck];
+        let (bpm, anchor_s) = fades_analysis::tap::tapped_grid(onsets, tapped.seed, &tapped.taps);
         let bpm = f64::from(bpm);
-        if let Some(old) = self.decks[deck].grid(state).and_then(Grid::to_map) {
+        if let Some(old) = self.decks[deck].grid(&state).and_then(Grid::to_map) {
             // The tapped tempo and anchor; later markers stay.
             if let Some(map) = old.retimed(bpm, f64::from(anchor_s)) {
                 self.set_deck_grid(deck, &map);

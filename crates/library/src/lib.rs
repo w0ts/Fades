@@ -38,8 +38,6 @@ pub mod transfer_lists;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use fades_formats::transients;
-pub use fades_formats::transients::Transient;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub use history::{GuestPlay, HistoryEntry, HistorySession};
@@ -97,6 +95,8 @@ CREATE TABLE IF NOT EXISTS cues (
     color TEXT
 );
 CREATE INDEX IF NOT EXISTS cues_track ON cues(track_id);
+-- Not filled any more (onsets are worked out when needed); kept for
+-- earlier versions, which expect it.
 CREATE TABLE IF NOT EXISTS transients (
     track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
     data BLOB NOT NULL
@@ -341,7 +341,6 @@ pub struct AnalysisUpdate {
     pub lufs: Option<f64>,
     pub duration_s: Option<f64>,
     pub replace_locked: bool,
-    pub transients: Vec<Transient>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -970,12 +969,6 @@ impl Library {
                 .query_row("SELECT locked FROM tracks WHERE id = ?1", [id], |r| {
                     r.get(0)
                 })?;
-        if !update.transients.is_empty() {
-            self.conn.execute(
-                "INSERT OR REPLACE INTO transients (track_id, data) VALUES (?1, ?2)",
-                params![id, transients::encode(&update.transients)],
-            )?;
-        }
         if locked && !update.replace_locked {
             return Ok(());
         }
@@ -1047,21 +1040,6 @@ impl Library {
         )?;
         tx.commit()?;
         Ok(())
-    }
-
-    pub fn transients(&self, id: i64) -> Result<Vec<Transient>> {
-        let data: Option<Vec<u8>> = self
-            .conn
-            .query_row(
-                "SELECT data FROM transients WHERE track_id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(match data {
-            Some(bytes) => transients::parse(&bytes)?,
-            None => Vec::new(),
-        })
     }
 
     pub fn audio_id(&self, id: i64) -> Result<Option<String>> {

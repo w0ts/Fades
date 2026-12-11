@@ -9,7 +9,8 @@
 //! `sync_removed` (lists removed here at another device's request, see
 //! `scope_file`), `sync_collections` (collection definitions other devices
 //! sent) and `sync_mute` (set while a merge writes, so it does not count as
-//! an edit).
+//! an edit). The lists shared by someone else have tables of their own (see
+//! `share_lock`).
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use serde_json::Value;
@@ -18,13 +19,16 @@ use crate::clock::Clock;
 use crate::error::Result;
 use crate::record::{Cell, Kind, Regs};
 
+/// The columns of `sync_state`. A table with row ids: its rows are large,
+/// and without them the file wastes much of its pages (`compact` converts
+/// the libraries of earlier versions).
+pub(crate) const STATE_COLUMNS: &str = "kind TEXT NOT NULL, key TEXT NOT NULL, grp TEXT NOT NULL, \
+    clock TEXT NOT NULL, value TEXT NOT NULL, author TEXT NOT NULL, seq INTEGER NOT NULL, \
+    PRIMARY KEY (kind, key, grp)";
+pub(crate) const STATE_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS sync_state_author ON sync_state(author, seq);";
+
 const TABLES: &str = r"
-CREATE TABLE IF NOT EXISTS sync_state (
-    kind TEXT NOT NULL, key TEXT NOT NULL, grp TEXT NOT NULL,
-    clock TEXT NOT NULL, value TEXT NOT NULL, author TEXT NOT NULL, seq INTEGER NOT NULL,
-    PRIMARY KEY (kind, key, grp)
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS sync_state_author ON sync_state(author, seq);
 CREATE TABLE IF NOT EXISTS sync_dirty (
     kind TEXT NOT NULL, key TEXT NOT NULL, ms INTEGER NOT NULL,
     PRIMARY KEY (kind, key)
@@ -160,8 +164,13 @@ fn triggers() -> String {
 /// that already exists as changed so the first export is complete.
 pub fn install(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
+    tx.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS sync_state ({STATE_COLUMNS}); {STATE_INDEX}"
+    ))?;
     tx.execute_batch(TABLES)?;
     tx.execute_batch(&triggers())?;
+    tx.execute_batch(crate::share_lock::TABLES)?;
+    tx.execute_batch(&crate::share_lock::triggers())?;
     if meta(&tx, "seeded")?.is_none() {
         for (kind, table) in [
             ("track", "tracks"),
