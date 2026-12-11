@@ -6,6 +6,7 @@
 //! `Logs/spikes/` with one line in the log (`watch`). The summariser
 //! (`examples/spikes.rs`) reads the files on a computer (`summary`).
 
+pub mod cores;
 pub(crate) mod events;
 pub mod file;
 pub mod summary;

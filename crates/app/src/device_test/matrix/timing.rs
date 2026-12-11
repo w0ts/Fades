@@ -83,10 +83,10 @@ impl Timing {
         self.settle_for(stems) + self.count_for(stems, hop_s)
     }
 
-    /// The seconds of material a live run's decks need: the run and two hops
-    /// of lead, so no track ends under it.
-    pub fn live_material_s(&self, hop_s: f32) -> u32 {
-        let secs = self.run_for(StemMode::Realtime, hop_s).as_secs_f32() + 2.0 * hop_s;
+    /// The seconds of material the decks of a live run counted for `count`
+    /// need: the run and two hops of lead, so no track ends under it.
+    pub fn live_material_for(&self, count: Duration, hop_s: f32) -> u32 {
+        let secs = (self.settle_live + count).as_secs_f32() + 2.0 * hop_s;
         secs.ceil() as u32
     }
 
@@ -129,7 +129,10 @@ mod tests {
     fn the_material_of_a_live_run_outlasts_it_by_two_hops() {
         let t = Timing::REAL;
         // 2 + 24 + 2 x 7.8.
-        assert_eq!(t.live_material_s(7.8), 42);
+        let count = t.count_for(StemMode::Realtime, 7.8);
+        assert_eq!(t.live_material_for(count, 7.8), 42);
+        // The long row: 2 + 301 + 2 x 2.9.
+        assert_eq!(t.live_material_for(Duration::from_secs(301), 2.9), 309);
     }
 
     #[test]

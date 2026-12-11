@@ -65,9 +65,16 @@ pub struct Callback {
     pub wait: u32,
     /// The channels sent to workers (bit n: channel n).
     pub side: u8,
+    /// The workers' work interval (Apple platforms): bit n, worker n is a
+    /// member; bit 4 + n, its last instance did not open. 0 in files
+    /// written before it was recorded.
+    pub wg: u8,
     /// The device's dropouts and the streamed decks' misses so far.
     pub xruns: u32,
     pub misses: u32,
+    /// Keylock starts made in place by decks a preparer serves, so far
+    /// (`fades_deck::prepare::fallbacks`).
+    pub fallbacks: u32,
     /// The channels that rendered something or hold a deck, this engine's
     /// then the test engine's.
     pub ch: Vec<Channel>,
@@ -89,6 +96,9 @@ pub struct Channel {
     pub by: u8,
     /// The deck's state bits (`fades_engine::activity`, `callback_ring`).
     pub state: u16,
+    /// Its prepared keylock starts in the block (`fades_deck::handover`
+    /// bits: awaited, handed over, made in place).
+    pub prep: u8,
     /// A channel of the device test's engine, not of the one playing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub test: bool,
@@ -145,6 +155,7 @@ fn channels(records: &[ChannelRecord], test: bool) -> impl Iterator<Item = Chann
             wake: us(c.wake_ns),
             by: c.ran_by,
             state: c.activity,
+            prep: c.prepare,
             test,
         })
 }
@@ -158,8 +169,10 @@ fn callback(r: &CallbackRecord, spike_ns: u64) -> Callback {
         channels: us(r.channels_ns),
         wait: us(r.wait_ns),
         side: r.side_by_side,
+        wg: r.workgroup,
         xruns: r.xruns,
         misses: r.misses,
+        fallbacks: r.fallbacks,
         ch: channels(&r.channels, false)
             .chain(channels(&r.nested, true))
             .collect(),
@@ -361,6 +374,7 @@ mod tests {
             wake_ns: 2_197_000,
             ran_by: 1,
             activity: 3,
+            prepare: 2,
         };
         records[31].nested_ns = 3_000_000;
         records[31].nested_channels_ns = 2_500_000;

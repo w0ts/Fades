@@ -17,11 +17,12 @@ pub(crate) mod bench;
 mod buffer;
 pub(crate) mod lab;
 mod live;
+pub(crate) mod long;
 pub(crate) mod measure;
 pub(crate) mod timing;
 
 use fades_capability::grid::status;
-use fades_capability::model::load_pct;
+use fades_capability::model::{load_pct, max_load_pct};
 use fades_capability::{
     Backend, Env, Fail, Measured, Scenario, ScenarioResult, Skipped, StemBench, StemMode, Verdict,
     cost_order, plan_next, scenario_passes, verdict,
@@ -79,6 +80,29 @@ pub trait Lab {
         s: Scenario,
         progress: &mut dyn FnMut(f32, Option<SoFar>),
     ) -> Result<Measured, Abort>;
+    /// The last run's keylock preparer: its start times and leads.
+    fn prepare_note(&self) -> String {
+        String::new()
+    }
+    /// What streaming did in the last run, for its log line: the counters
+    /// now, unless the lab kept them while the run played.
+    fn streaming_note(&self) -> String {
+        crate::streaming::log_text(&fades_engine::streamed::counters())
+    }
+    /// Waits `time` with nothing playing and nothing separated (the long
+    /// row's rest), watching as a run does.
+    fn rest(&mut self, _time: std::time::Duration) -> Result<(), Abort> {
+        Ok(())
+    }
+    /// Plays `s` as [`Lab::run`] does, counted for `count` (the long row).
+    fn run_long(
+        &mut self,
+        s: Scenario,
+        _count: std::time::Duration,
+        progress: &mut dyn FnMut(f32, Option<SoFar>),
+    ) -> Result<Measured, Abort> {
+        self.run(s, progress)
+    }
 }
 
 /// What a whole schedule gave.
@@ -114,10 +138,12 @@ fn result_of(s: Scenario, m: &Measured, passed: bool, retried: bool) -> Scenario
         passed,
         headroom_pct: m.headroom_p99_pct,
         avg_load_pct: Some(m.avg_load_pct),
+        max_load_pct: Some(max_load_pct(m.worst_ms, m.period_ms)),
         dropouts: m.dropouts,
         worst_ms: m.worst_ms,
         window_s: m.window_s,
         min_stem_buffer_s: m.min_stem_buffer_s,
+        first_stems_s: m.first_stems_s,
         footprint_mib: m.footprint_peak_mib,
         retried,
     }
@@ -125,9 +151,9 @@ fn result_of(s: Scenario, m: &Measured, passed: bool, retried: bool) -> Scenario
 
 /// The log line of one run: what was measured and which rule it broke, so a
 /// failed row can be read back (a starved row shows its buffer here).
-fn note_run(s: Scenario, m: &Measured, judged: &Result<(), Fail>) {
+fn note_run(s: Scenario, m: &Measured, judged: &Result<(), Fail>, prepare: &str, streaming: &str) {
     log::info!(
-        "performance test: {} decks, {:?} stems, {:?} keylock: {} drops, avg load {:.0} %, p99 load {:.0} %, worst {:.1} ms, window {:?} s, min stem buffer {:?} s, footprint peak {:?} MiB, {}; {}",
+        "performance test: {} decks, {:?} stems, {:?} keylock: {} drops, avg load {:.0} %, p99 load {:.0} %, worst {:.1} ms, window {:?} s, min stem buffer {:?} s, first stems after {:?} s, footprint peak {:?} MiB, {}; {}; {prepare}",
         s.decks,
         s.stems,
         s.keylock,
@@ -137,11 +163,12 @@ fn note_run(s: Scenario, m: &Measured, judged: &Result<(), Fail>) {
         m.worst_ms,
         m.window_s,
         m.min_stem_buffer_s,
+        m.first_stems_s,
         m.footprint_peak_mib,
         judged
             .as_ref()
             .map_or_else(|f| format!("{f:?}"), |()| "pass".to_owned()),
-        crate::streaming::log_text(&fades_engine::streamed::counters()),
+        streaming,
     );
 }
 
@@ -156,7 +183,13 @@ fn settle_one(
     let mut progress = |f: f32, n: Option<SoFar>| sink(Update::Progress(s, f, n));
     let first_m = lab.run(s, &mut progress)?;
     let first = scenario_passes(&first_m, &env);
-    note_run(s, &first_m, &first);
+    note_run(
+        s,
+        &first_m,
+        &first,
+        &lab.prepare_note(),
+        &lab.streaming_note(),
+    );
     if verdict(&first, None) == Verdict::Pass {
         return Ok((result_of(s, &first_m, true, false), None));
     }
@@ -164,7 +197,13 @@ fn settle_one(
     let mut progress = |f: f32, n: Option<SoFar>| sink(Update::Progress(s, f, n));
     let second_m = lab.run(s, &mut progress)?;
     let second = scenario_passes(&second_m, &env);
-    note_run(s, &second_m, &second);
+    note_run(
+        s,
+        &second_m,
+        &second,
+        &lab.prepare_note(),
+        &lab.streaming_note(),
+    );
     let passed = verdict(&first, Some(&second)) == Verdict::Pass;
     Ok((
         result_of(s, &second_m, passed, true),
@@ -219,5 +258,7 @@ pub fn execute(
     })
 }
 
+#[cfg(test)]
+mod row_memory;
 #[cfg(test)]
 mod tests;

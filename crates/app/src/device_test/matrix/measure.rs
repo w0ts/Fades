@@ -2,7 +2,7 @@
 //! crate's [`Measured`]: the aggregation of the callback histogram, the
 //! footprint and the live windows. Pure.
 
-use fades_capability::model::{load_pct, mean_load_pct};
+use fades_capability::model::{load_pct, max_load_pct, mean_load_pct};
 use fades_capability::{Measured, Scenario, StemMode};
 
 use crate::device_test::audio::PhaseStats;
@@ -24,8 +24,11 @@ pub struct Observed {
     /// The seconds a window of the model has (its hop).
     pub hop_s: f32,
     /// The least seconds of ready stems any deck had ahead of its playhead,
-    /// after the cold start (live stems).
+    /// each deck from its second window on (live stems).
     pub min_stem_buffer_s: Option<f32>,
+    /// How long the slowest deck waited from play to its first stems (live
+    /// stems).
+    pub first_stems_s: Option<f32>,
     /// The callback's period in milliseconds.
     pub period_ms: f32,
 }
@@ -35,21 +38,42 @@ pub struct Observed {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SoFar {
     pub dropouts: u32,
-    /// The mean load and the 99th slowest callback's, in percent of the
-    /// callback's time, as the result has them.
+    /// The mean load, the 99th slowest callback's and the slowest one's, in
+    /// percent of the callback's time, as the result has them.
     pub avg_load_pct: f32,
     pub p99_load_pct: f32,
+    pub max_load_pct: f32,
 }
 
 /// The numbers so far of a run whose counted callbacks so far are `stats`
-/// (their histogram and dropouts), read as [`measured`] reads them at the
-/// end; none before a callback is counted.
-pub fn so_far(stats: &PhaseStats) -> Option<SoFar> {
+/// (their histogram, dropouts and slowest callback), each `period_ms` long,
+/// read as [`measured`] reads them at the end; none before a callback is
+/// counted.
+pub fn so_far(stats: &PhaseStats, period_ms: f32) -> Option<SoFar> {
     stats.headroom_pct().map(|headroom| SoFar {
         dropouts: stats.dropouts,
         avg_load_pct: stats.mean_permille.map_or(0.0, mean_load_pct),
         p99_load_pct: load_pct(headroom),
+        max_load_pct: max_load_pct(stats.worst_ms, period_ms),
     })
+}
+
+/// The preparer's slowest recent start and the blocks a start lands after
+/// (K), for Light and Fine on a track and on stems (in that order), as the
+/// run's log line has them.
+pub fn prepare_text(worst_ns: [u64; 4], leads: [usize; 4]) -> String {
+    let ms = |ns: u64| ns as f64 / 1e6;
+    format!(
+        "preparer worst Light {:.2}/{:.2} ms, Fine {:.2}/{:.2} ms (track/stems), K Light {}/{}, Fine {}/{}",
+        ms(worst_ns[0]),
+        ms(worst_ns[1]),
+        ms(worst_ns[2]),
+        ms(worst_ns[3]),
+        leads[0],
+        leads[1],
+        leads[2],
+        leads[3],
+    )
 }
 
 /// The callback's period in milliseconds.
@@ -88,6 +112,7 @@ pub fn measured(s: Scenario, o: &Observed) -> Measured {
         window_s: (live && !o.windows.is_empty()).then(|| median(o.windows.clone())),
         hop_s: o.hop_s,
         min_stem_buffer_s: o.min_stem_buffer_s.filter(|_| live),
+        first_stems_s: o.first_stems_s.filter(|_| live),
     }
 }
 
@@ -95,6 +120,15 @@ pub fn measured(s: Scenario, o: &Observed) -> Measured {
 mod tests {
     use super::*;
     use fades_capability::KeylockQuality;
+
+    #[test]
+    fn the_log_line_has_the_preparers_times_and_leads() {
+        let text = prepare_text([210_000, 800_000, 2_100_000, 5_300_000], [1, 1, 2, 3]);
+        assert_eq!(
+            text,
+            "preparer worst Light 0.21/0.80 ms, Fine 2.10/5.30 ms (track/stems), K Light 1/1, Fine 2/3"
+        );
+    }
 
     fn scenario(stems: StemMode) -> Scenario {
         Scenario {
@@ -143,6 +177,7 @@ mod tests {
             windows: vec![1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 1.5],
             hop_s: 7.8,
             min_stem_buffer_s: Some(3.2),
+            first_stems_s: Some(1.4),
             period_ms: 5.8,
             ..Observed::default()
         };
@@ -151,8 +186,10 @@ mod tests {
         assert_eq!(m.window_s, Some(1.5));
         assert!((m.hop_s - 7.8).abs() < 1e-6);
         assert_eq!(m.min_stem_buffer_s, Some(3.2));
+        assert_eq!(m.first_stems_s, Some(1.4));
         let plain = measured(scenario(StemMode::Offline), &o);
         assert_eq!(plain.min_stem_buffer_s, None, "only live stems have one");
+        assert_eq!(plain.first_stems_s, None);
         let none = Observed {
             min_stem_buffer_s: None,
             ..o
@@ -197,7 +234,10 @@ mod tests {
         use std::time::Duration;
 
         let before = Snap::default();
-        assert_eq!(so_far(&between(&before, &before, Duration::ZERO)), None);
+        assert_eq!(
+            so_far(&between(&before, &before, Duration::ZERO), 5.0),
+            None
+        );
         let mut hist = LoadHistogram::default();
         for load in [300, 400, 500, 650, 1200] {
             hist.record(load);
@@ -208,8 +248,8 @@ mod tests {
         };
         after.stats.overruns = 1;
         after.stats.xruns = 2;
-        let stats = between(&before, &after, Duration::ZERO);
-        let now = so_far(&stats).expect("callbacks counted");
+        let stats = between(&before, &after, Duration::from_millis(4));
+        let now = so_far(&stats, 5.0).expect("callbacks counted");
         let at_the_end = measured(
             scenario(StemMode::None),
             &Observed {
@@ -222,6 +262,7 @@ mod tests {
         assert!((now.avg_load_pct - at_the_end.avg_load_pct).abs() < f32::EPSILON);
         assert!((now.p99_load_pct - load_pct(at_the_end.headroom_p99_pct)).abs() < f32::EPSILON);
         assert!(now.p99_load_pct > now.avg_load_pct && now.avg_load_pct > 50.0);
+        assert!((now.max_load_pct - 80.0).abs() < 1e-3, "4 ms of 5 ms");
     }
 
     #[test]

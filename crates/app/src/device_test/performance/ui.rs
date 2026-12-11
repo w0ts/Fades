@@ -213,13 +213,19 @@ fn fail_word(fail: Fail) -> String {
     }
 }
 
-/// "avg: 18% p99: 32%": the mean and the 99th slowest callback's load, in
-/// percent of the callback's time; just the 99th when there is no mean. The
-/// running rows and the finished ones read the same.
-fn load_pair(avg: Option<f32>, p99: f32) -> String {
+/// "avg: 18% max: 32%": the mean and the slowest callback's load, in
+/// percent of the callback's time (the 99th slowest's, "p99", for a result
+/// saved before the slowest was recorded); without the mean when there is
+/// none. The running rows and the finished ones read the same.
+fn load_pair(avg: Option<f32>, max: Option<f32>, p99: f32) -> String {
+    // A callback ten times its time is as bad as the page needs to say.
+    let peak = max.map_or_else(
+        || format!("p99: {p99:.0}%"),
+        |m| format!("max: {:.0}%", m.min(999.0)),
+    );
     match avg {
-        Some(a) => format!("avg: {a:.0}% p99: {p99:.0}%"),
-        None => format!("p99: {p99:.0}%"),
+        Some(a) => format!("avg: {a:.0}% {peak}"),
+        None => peak,
     }
 }
 
@@ -237,7 +243,7 @@ fn drops_text(dropouts: u32) -> String {
 fn running_texts(so_far: Option<SoFar>) -> (String, String) {
     so_far.map_or_else(Default::default, |n| {
         (
-            load_pair(Some(n.avg_load_pct), n.p99_load_pct),
+            load_pair(Some(n.avg_load_pct), Some(n.max_load_pct), n.p99_load_pct),
             drops_text(n.dropouts),
         )
     })
@@ -264,7 +270,11 @@ fn finished_texts(row: &ScenarioRow, load: f32) -> (String, String, String) {
     } else {
         String::new()
     };
-    (load_pair(row.avg_load_pct, load), note, alert)
+    (
+        load_pair(row.avg_load_pct, row.max_load_pct, load),
+        note,
+        alert,
+    )
 }
 
 /// How a scenario row stands as a bar.
@@ -315,8 +325,19 @@ pub(crate) fn row_cell(row: &ScenarioRow) -> RowCell {
     }
 }
 
+/// "first stems 2.9 s": how long the slowest deck of a finished live row
+/// waited from play to its first stems; none for other rows.
+fn wait_text(row: &ScenarioRow) -> Option<String> {
+    let finished = matches!(row.state, State::Pass | State::Fail);
+    row.first_stems_s
+        .filter(|_| finished)
+        .map(|s| format!("{} {s:.1} s", tr("first stems")))
+}
+
 fn scenario_row(ui: &mut Ui, row: &ScenarioRow) {
     let cell = row_cell(row);
+    let label_w = LABEL_W + 36.0;
+    let width = bar_width(ui, label_w, ROW_VALUE_W - VALUE_W);
     ui.horizontal(|ui| {
         Bar {
             label: &label(row.scenario),
@@ -328,13 +349,18 @@ fn scenario_row(ui: &mut Ui, row: &ScenarioRow) {
             alert: &cell.alert,
             note: &cell.note,
             mean: cell.mean,
-            width: bar_width(ui, LABEL_W + 36.0, ROW_VALUE_W - VALUE_W),
-            label_w: LABEL_W + 36.0,
+            width,
+            label_w,
             value_w: ROW_VALUE_W,
             current: cell.current,
         }
         .show(ui);
     });
+    // The wait sits under the row's numbers, in small dim type.
+    if let Some(wait) = wait_text(row) {
+        let indent = label_w + width + 2.0 * ui.spacing().item_spacing.x;
+        toolkit::text::hint_indented(ui, indent, wait);
+    }
     ui.add_space(Space::XS);
 }
 
@@ -519,7 +545,7 @@ mod tests {
     use eframe::egui::{Context, vec2};
     use fades_capability::{KeylockQuality, Scenario, ScenarioResult, StemBench, StemMode};
 
-    /// The longest line of text the page may show ("avg: 100% p99: 100%").
+    /// The longest line of text the page may show ("avg: 100% max: 999%").
     const MAX_CHARS: usize = 19;
 
     fn rows(fetches: [Fetch; 3]) -> Vec<ModelRow> {
@@ -851,7 +877,10 @@ mod tests {
                 passed: fail.is_none(),
                 headroom_pct: headroom,
                 avg_load_pct: Some(avg),
+                // Ten points over the 99th slowest.
+                max_load_pct: Some(110.0 - headroom),
                 min_stem_buffer_s: Some(buffer),
+                first_stems_s: Some(2.94),
                 ..ScenarioResult::default()
             },
             fail,
@@ -876,10 +905,11 @@ mod tests {
         for size in [phone(), ipad()] {
             let p = paint_in(&f, size, None);
             for want in [
-                "avg: 18% p99: 32%",
+                "avg: 18% max: 42%",
                 "buffer 3.2 s",
                 "buffer 0.4 s",
-                "avg: 100% p99: 100%",
+                "avg: 100% max: 110%",
+                "first stems 2.9 s",
             ] {
                 assert!(p.texts.iter().any(|t| t == want), "{want} in {:?}", p.texts);
             }
@@ -908,11 +938,12 @@ mod tests {
             dropouts: 42,
             avg_load_pct: 61.4,
             p99_load_pct: 99.6,
+            max_load_pct: 123.2,
         };
         f.apply(&Update::Progress(top, 0.6, Some(so_far)));
         for size in [phone(), ipad()] {
             let p = paint_in(&f, size, None);
-            for want in ["avg: 61% p99: 100%", "42 drops"] {
+            for want in ["avg: 61% max: 123%", "42 drops"] {
                 assert!(p.texts.iter().any(|t| t == want), "{want} in {:?}", p.texts);
             }
         }
@@ -925,9 +956,18 @@ mod tests {
     }
 
     #[test]
-    fn the_loads_read_avg_then_p99_with_colons() {
-        assert_eq!(load_pair(Some(70.2), 99.0), "avg: 70% p99: 99%");
-        assert_eq!(load_pair(None, 40.0), "p99: 40%");
+    fn the_loads_read_avg_then_max_with_colons() {
+        assert_eq!(load_pair(Some(70.2), Some(92.4), 60.0), "avg: 70% max: 92%");
+        assert_eq!(
+            load_pair(Some(30.0), Some(4300.0), 60.0),
+            "avg: 30% max: 999%"
+        );
+        assert_eq!(
+            load_pair(Some(70.2), None, 99.0),
+            "avg: 70% p99: 99%",
+            "a result saved before the slowest was recorded"
+        );
+        assert_eq!(load_pair(None, None, 40.0), "p99: 40%");
         assert_eq!(drops_text(92), "92 drops");
         assert_eq!(drops_text(0), "");
     }
@@ -939,11 +979,38 @@ mod tests {
             load_pct: Some(40.0),
             dropouts: 0,
             avg_load_pct: None,
+            max_load_pct: None,
             min_buffer_s: None,
+            first_stems_s: None,
             retried: false,
             fail: None,
             so_far: None,
         }
+    }
+
+    #[test]
+    fn only_a_finished_live_row_tells_its_wait_for_the_first_stems() {
+        let waited = |state| Row {
+            first_stems_s: Some(1.44),
+            ..row(state)
+        };
+        assert_eq!(
+            wait_text(&waited(State::Pass)).as_deref(),
+            Some("first stems 1.4 s")
+        );
+        assert_eq!(
+            wait_text(&waited(State::Fail)).as_deref(),
+            Some("first stems 1.4 s"),
+            "a starved row tells it too"
+        );
+        assert_eq!(wait_text(&waited(State::Running(0.4))), None);
+        assert_eq!(wait_text(&row(State::Pass)), None, "not measured");
+        let slowest = Row {
+            first_stems_s: Some(99.94),
+            ..row(State::Fail)
+        };
+        let text = wait_text(&slowest).unwrap();
+        assert!(text.chars().count() <= MAX_CHARS, "too long: {text}");
     }
 
     #[test]

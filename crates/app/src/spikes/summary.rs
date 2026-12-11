@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use fades_engine::{EDITOR, activity, callback_ring};
+use fades_engine::{EDITOR, activity, callback_ring, handover};
 
+use super::cores;
 use super::file::{Callback, Channel, SpikeFile};
 
 /// A callback's budget in µs.
@@ -103,6 +104,22 @@ fn slowest_kind(c: &Callback, split: bool) -> String {
     )
 }
 
+/// A channel's state in words, with its prepared keylock starts.
+pub fn describe_channel(ch: &Channel) -> String {
+    let mut text = describe_state(ch.state);
+    for (bit, word) in [
+        (handover::AWAITING, "start awaited"),
+        (handover::HANDED_OVER, "start handed over"),
+        (handover::IN_PLACE, "started in place"),
+    ] {
+        if ch.prep & bit != 0 {
+            text.push(' ');
+            text.push_str(word);
+        }
+    }
+    text
+}
+
 /// What a channel's state bits say, in words.
 pub fn describe_state(state: u16) -> String {
     if state & callback_ring::LIVE_INPUT != 0 {
@@ -119,7 +136,6 @@ pub fn describe_state(state: u16) -> String {
         (activity::GROWING, "live stems"),
         (activity::STREAMED, "streamed"),
         (activity::SCRATCHING, "scratching"),
-        (activity::WAITING, "layers starting"),
     ];
     let mut text: Vec<String> = words
         .iter()
@@ -221,6 +237,48 @@ pub fn line(name: &str, file: &SpikeFile) -> String {
 /// Slices of the timeline (µs).
 const SLICE_US: i64 = 100_000;
 
+/// The callbacks of `file` where a worker ran on the audio thread's core
+/// (`cores`): how many, those of them over the threshold, and all the
+/// callbacks over the threshold.
+fn one_core_counts(file: &SpikeFile) -> (usize, usize, usize) {
+    let usual = cores::usual_runs(file);
+    let (mut shared, mut shared_over, mut over) = (0, 0, 0);
+    for c in &file.callbacks {
+        let is_over = over_threshold(c, file);
+        let is_shared = cores::one_core(c, &usual).is_some();
+        shared += usize::from(is_shared);
+        shared_over += usize::from(is_shared && is_over);
+        over += usize::from(is_over);
+    }
+    (shared, shared_over, over)
+}
+
+/// The line that says whether the workers were in their work interval
+/// (`Callback::wg`): in how many callbacks every one recorded was a member,
+/// and in how many an instance did not open.
+fn workgroup_line(file: &SpikeFile) -> String {
+    let all = file.callbacks.len();
+    let member = file.callbacks.iter().filter(|c| c.wg & 0x0F != 0).count();
+    let failed = file.callbacks.iter().filter(|c| c.wg >> 4 != 0).count();
+    format!(
+        "work interval: workers in it in {member} of {all} callbacks, \
+         an instance did not open in {failed}"
+    )
+}
+
+/// The line that counts the callbacks with a worker on the audio thread's
+/// core.
+fn one_core_line(file: &SpikeFile) -> String {
+    let (shared, shared_over, over) = one_core_counts(file);
+    format!(
+        "one core: {shared} of {} callbacks had a worker on the audio thread's core \
+         (started {} us late or took the core), {shared_over} of the {over} over {} %",
+        file.callbacks.len(),
+        cores::LATE_US,
+        file.threshold_permille / 10
+    )
+}
+
 /// The timeline of one file: per tenth of a second the slowest callback,
 /// how many went over and the spans running; then the callbacks over.
 pub fn report(name: &str, file: &SpikeFile) -> String {
@@ -228,10 +286,12 @@ pub fn report(name: &str, file: &SpikeFile) -> String {
     if let Some(w) = worst(file) {
         let states: Vec<String> =
             w.ch.iter()
-                .map(|ch| format!("{}: {}", channel_name(ch), describe_state(ch.state)))
+                .map(|ch| format!("{}: {}", channel_name(ch), describe_channel(ch)))
                 .collect();
         let _ = writeln!(text, "decks at the worst: {}", states.join("; "));
     }
+    let _ = writeln!(text, "{}", one_core_line(file));
+    let _ = writeln!(text, "{}", workgroup_line(file));
     let first = file.callbacks.first().map_or(0, |c| c.t);
     let last = file.callbacks.last().map_or(0, |c| c.t);
     let mut from = first.div_euclid(SLICE_US) * SLICE_US;
@@ -313,12 +373,22 @@ pub fn across(files: &[(String, SpikeFile)]) -> String {
             *spans.entry(name).or_default() += 1;
         }
         for ch in &spike.ch {
-            let state = format!("{}: {}", channel_name(ch), describe_state(ch.state));
+            let state = format!("{}: {}", channel_name(ch), describe_channel(ch));
             *states.entry(state).or_default() += 1;
         }
         *parts.entry(slowest_kind(spike, split(file))).or_default() += 1;
     }
     let mut text = format!("== across {} spike files\n", files.len());
+    let (mut shared_over, mut over) = (0, 0);
+    for (_, file) in files {
+        let (_, s, o) = one_core_counts(file);
+        (shared_over, over) = (shared_over + s, over + o);
+    }
+    let _ = writeln!(
+        text,
+        "callbacks over the threshold with a worker on the audio thread's core: \
+         {shared_over} of {over}"
+    );
     for (title, counts) in [
         ("running when the spikes started", spans),
         ("slowest part of the spike's callback", parts),
@@ -370,6 +440,7 @@ mod tests {
                     wake: 2_197,
                     by: 1,
                     state: activity::PLAYING | activity::STEMS | activity::GROWING,
+                    prep: 0,
                     test: false,
                 },
             ],
@@ -487,6 +558,15 @@ mod tests {
         assert_eq!(describe_state(state), "playing stems 2 parked");
         assert_eq!(describe_state(activity::LOADED), "loaded");
         assert_eq!(describe_state(0), "empty");
+        let late = Channel {
+            state: activity::PLAYING,
+            prep: handover::AWAITING | handover::IN_PLACE,
+            ..Channel::default()
+        };
+        assert_eq!(
+            describe_channel(&late),
+            "playing start awaited started in place"
+        );
         assert_eq!(describe_state(callback_ring::SAMPLE_DECK), "sample deck");
     }
 
@@ -502,6 +582,26 @@ mod tests {
         ];
         let tally = across(&files);
         assert!(tally.contains("2 of 2  stems model"), "{tally}");
+        assert!(
+            tally.contains("worker on the audio thread's core: 2 of 2"),
+            "the spike's worker started 2197 us late: {tally}"
+        );
+        assert!(report.contains("one core: 1 of 3 callbacks"), "{report}");
         assert!(tally.contains("2 of 2  deck B on the worker"), "{tally}");
+        assert!(
+            report.contains("work interval: workers in it in 0 of 3 callbacks"),
+            "files from before it record none: {report}"
+        );
+    }
+
+    #[test]
+    fn the_work_interval_line_counts_members_and_instances_that_did_not_open() {
+        let mut file = spiked();
+        file.callbacks[0].wg = 0b0001;
+        file.callbacks[1].wg = 0b0001_0001;
+        assert_eq!(
+            workgroup_line(&file),
+            "work interval: workers in it in 2 of 3 callbacks, an instance did not open in 1"
+        );
     }
 }

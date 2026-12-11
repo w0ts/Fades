@@ -131,6 +131,7 @@ pub fn run(args: &[String]) -> i32 {
         with_stems: !args.no_stems,
         device: super::this_device(),
         timing: Timing::REAL,
+        long: None,
     };
     let mut handle = super::start(config, || {});
     let outcome = loop {
@@ -140,17 +141,28 @@ pub fn run(args: &[String]) -> i32 {
         std::thread::sleep(Duration::from_millis(100));
     };
     drop(running);
+    report(outcome)
+}
+
+/// Prints how the run ended; the exit code.
+fn report(outcome: Outcome) -> i32 {
     match outcome {
         Outcome::Stopped(why) => {
             eprintln!("device test: {}", why.text());
             1
+        }
+        // This entry never asks for the long row; were it given, its
+        // result is printed as it is.
+        Outcome::Long(result) => {
+            print_json(&serde_json::json!({ "long_row": result }));
+            0
         }
         Outcome::Finished(capability) => {
             let env = Env {
                 limited_memory: crate::memory::limited(),
             };
             let given = limits(&capability, env);
-            let report = serde_json::json!({
+            print_json(&serde_json::json!({
                 "result": *capability,
                 "limits": {
                     "keylock": format!("{:?}", given.keylock),
@@ -159,14 +171,17 @@ pub fn run(args: &[String]) -> i32 {
                     "stem_model": format!("{:?}", given.stem_model),
                     "reasons": given.reasons.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>(),
                 },
-            });
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&report).unwrap_or_default()
-            );
+            }));
             0
         }
     }
+}
+
+fn print_json(report: &serde_json::Value) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(report).unwrap_or_default()
+    );
 }
 
 #[cfg(test)]

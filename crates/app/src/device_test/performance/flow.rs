@@ -141,8 +141,12 @@ pub struct ScenarioRow {
     pub dropouts: u32,
     /// The callback's mean load, in percent; none: not recorded.
     pub avg_load_pct: Option<f32>,
+    /// The slowest callback's load, in percent; none: not recorded.
+    pub max_load_pct: Option<f32>,
     /// The least seconds of stems ready ahead of a playhead (live stems).
     pub min_buffer_s: Option<f32>,
+    /// How long the slowest deck waited for its first stems (live stems).
+    pub first_stems_s: Option<f32>,
     /// It failed once and ran again.
     pub retried: bool,
     /// The first rule a failed scenario broke.
@@ -159,7 +163,9 @@ impl ScenarioRow {
             load_pct: None,
             dropouts: 0,
             avg_load_pct: None,
+            max_load_pct: None,
             min_buffer_s: None,
+            first_stems_s: None,
             retried: false,
             fail: None,
             so_far: None,
@@ -225,7 +231,9 @@ pub fn rows_of(c: &Capability) -> (BenchState, Vec<ScenarioRow>) {
                     row.load_pct = Some(load_pct(r.headroom_pct));
                     row.dropouts = r.dropouts;
                     row.avg_load_pct = r.avg_load_pct;
+                    row.max_load_pct = r.max_load_pct;
                     row.min_buffer_s = r.min_stem_buffer_s;
+                    row.first_stems_s = r.first_stems_s;
                     row.retried = r.retried;
                 }
                 None => row.state = State::Skipped(status(&c.scenarios, s)),
@@ -407,7 +415,9 @@ impl Flow {
                     r.load_pct = Some(load_pct(result.headroom_pct));
                     r.dropouts = result.dropouts;
                     r.avg_load_pct = result.avg_load_pct;
+                    r.max_load_pct = result.max_load_pct;
                     r.min_buffer_s = result.min_stem_buffer_s;
+                    r.first_stems_s = result.first_stems_s;
                     r.retried = result.retried;
                     r.fail = *fail;
                     r.so_far = None;
@@ -628,6 +638,8 @@ mod tests {
                 keylock: top.keylock,
                 passed: true,
                 headroom_pct: 55.0,
+                min_stem_buffer_s: Some(2.4),
+                first_stems_s: Some(2.9),
                 ..ScenarioResult::default()
             }],
             ..Capability::default()
@@ -638,6 +650,10 @@ mod tests {
         let own = rows.iter().find(|r| r.scenario == top).unwrap();
         assert_eq!(own.state, State::Pass);
         assert!((own.load_pct.unwrap() - 45.0).abs() < 1e-4);
+        assert_eq!(
+            (own.min_buffer_s, own.first_stems_s),
+            (Some(2.4), Some(2.9))
+        );
         let cheap = scenario(2, StemMode::None, KeylockQuality::Light);
         let settled = rows.iter().find(|r| r.scenario == cheap).unwrap();
         assert_eq!(settled.state, State::Skipped(Some(true)));

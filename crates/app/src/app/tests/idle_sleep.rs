@@ -19,7 +19,7 @@ fn on_battery(name: &str) -> Harness {
 }
 
 /// A frame; how soon it asks for the next.
-fn frame_delay(h: &mut Harness) -> Duration {
+pub(super) fn frame_delay(h: &mut Harness) -> Duration {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, h.screen)),
         ..egui::RawInput::default()
@@ -82,6 +82,21 @@ fn on_the_charger_it_never_sleeps() {
     h.app.idle.advance(Duration::from_secs(3_600));
     h.frame();
     assert!(!h.app.idle.asleep());
+}
+
+#[test]
+fn a_running_performance_test_keeps_it_awake() {
+    let mut h = on_battery("idle-device-test");
+    h.app.device_test.run = Some(crate::device_test::Handle::silent());
+    h.frame();
+    h.app.idle.advance(IDLE_AFTER);
+    h.frame();
+    assert!(!h.app.idle.asleep(), "the test plays decks nobody touches");
+    h.app.device_test.run = None;
+    h.frame();
+    h.app.idle.advance(IDLE_AFTER);
+    h.frame();
+    assert!(h.app.idle.asleep(), "five quiet minutes after the test");
 }
 
 #[test]

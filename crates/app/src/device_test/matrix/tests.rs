@@ -30,6 +30,7 @@ fn good(s: Scenario) -> Measured {
         period_ms: 10.0,
         window_s: (s.stems == StemMode::Realtime).then_some(1.0),
         min_stem_buffer_s: (s.stems == StemMode::Realtime).then_some(4.0),
+        first_stems_s: (s.stems == StemMode::Realtime).then_some(1.4),
         hop_s: 7.8,
         ..Measured::default()
     }
@@ -314,6 +315,11 @@ fn stems_that_run_dry_fail_the_scenario_on_the_least_buffer() {
     let kept = done.results.iter().find(|r| r.scenario() == top).unwrap();
     assert!(!kept.passed);
     assert_eq!(kept.min_stem_buffer_s, Some(0.5));
+    assert_eq!(
+        kept.first_stems_s,
+        Some(1.4),
+        "the wait is kept, not judged"
+    );
     assert!(kept.avg_load_pct.is_some());
     assert!(said.iter().any(|u| matches!(
         u,

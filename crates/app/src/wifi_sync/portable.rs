@@ -235,6 +235,8 @@ pub(crate) const NEVER: &[&str] = &[
     "date_lists",
     "live_input",
     "timecode",
+    // The Diagnose recorder is switched on to study one device's audio.
+    "diagnose",
 ];
 
 /// Fields `Settings` reads but never writes (so they are not in its JSON):

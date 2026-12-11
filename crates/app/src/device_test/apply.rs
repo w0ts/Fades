@@ -309,7 +309,7 @@ mod tests {
             "only that one is the person's"
         );
         assert!(
-            effective(&Settings::default(), None).stems_on(3),
+            effective(&Settings::default(), None).stems_fit(3),
             "untested: nothing limited"
         );
     }

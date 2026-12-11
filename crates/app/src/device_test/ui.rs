@@ -318,8 +318,8 @@ impl Bar<'_> {
         let x = track.min.x + (self.width - segment) * (0.5 - 0.5 * (t * 3.0).cos());
         let sweep = Rect::from_min_size(Pos2::new(x, track.min.y), vec2(segment, BAR_H));
         ui.painter().rect_filled(sweep, 0.0, p.lit);
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(33));
+        // A running test draws calmly: its rows measure (`repaint`).
+        ui.ctx().request_repaint_after(crate::repaint::TEST_PAGE);
     }
 }
 

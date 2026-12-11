@@ -176,6 +176,10 @@ pub(crate) struct Flags {
     pub no_stems: bool,
     /// The analysis workers of before: half the threads, at least two.
     pub old_workers: bool,
+    /// The channel workers join no work interval
+    /// (`fades_engine::set_audio_workgroup`), to compare runs with and
+    /// without it.
+    pub no_workgroup: bool,
 }
 
 impl Flags {
@@ -196,6 +200,7 @@ impl Flags {
                 "no_midi_scan" => flags.no_midi_scan = true,
                 "no_stems" => flags.no_stems = true,
                 "old_workers" => flags.old_workers = true,
+                "no_workgroup" => flags.no_workgroup = true,
                 other => unknown.push(other.to_owned()),
             }
         }
@@ -212,6 +217,7 @@ impl Flags {
             (self.no_midi_scan, "no_midi_scan"),
             (self.no_stems, "no_stems"),
             (self.old_workers, "old_workers"),
+            (self.no_workgroup, "no_workgroup"),
         ];
         let on: Vec<&str> = all.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
         if on.is_empty() {
@@ -240,6 +246,10 @@ pub(crate) fn read_flags() {
     };
     if FLAGS.set(flags).is_err() {
         log::warn!("memory: the flags were read already");
+    }
+    // Read before the engine starts its workers.
+    if flags.no_workgroup {
+        fades_engine::set_audio_workgroup(false);
     }
     log::info!("memory: flags {}", flags.names());
     if !unknown.is_empty() {
@@ -426,19 +436,24 @@ mod tests {
 
     #[test]
     fn the_marker_names_the_switches_and_reports_what_it_does_not_know() {
-        let (flags, unknown) =
-            Flags::parse("# a run\nno_analysis\n  no_covers \n\nno_midi_scan\nno_such\n");
+        let (flags, unknown) = Flags::parse(
+            "# a run\nno_analysis\n  no_covers \n\nno_midi_scan\nno_such\nno_workgroup\n",
+        );
         assert_eq!(
             flags,
             Flags {
                 no_analysis: true,
                 no_covers: true,
                 no_midi_scan: true,
+                no_workgroup: true,
                 ..Flags::default()
             }
         );
         assert_eq!(unknown, ["no_such"]);
-        assert_eq!(flags.names(), "no_analysis no_covers no_midi_scan");
+        assert_eq!(
+            flags.names(),
+            "no_analysis no_covers no_midi_scan no_workgroup"
+        );
         assert_eq!(Flags::default().names(), "none");
     }
 

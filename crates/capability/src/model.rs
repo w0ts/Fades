@@ -356,6 +356,9 @@ pub struct ScenarioResult {
     /// The mean load of the callbacks, in percent; `None` in a file saved
     /// before it was recorded.
     pub avg_load_pct: Option<f32>,
+    /// The slowest callback's load, in percent of its time (over 100 when
+    /// it ran late); `None` in a file saved before it was recorded.
+    pub max_load_pct: Option<f32>,
     pub dropouts: u32,
     pub worst_ms: f32,
     /// Seconds one window of one deck took (realtime scenarios): for
@@ -364,6 +367,10 @@ pub struct ScenarioResult {
     /// The least seconds of ready stems ahead of a playhead (realtime
     /// scenarios); `None`: not measured.
     pub min_stem_buffer_s: Option<f32>,
+    /// Seconds the slowest deck waited from play to its first stems
+    /// (realtime scenarios), for information; `None`: not measured, or a
+    /// file saved before it was recorded.
+    pub first_stems_s: Option<f32>,
     /// The app's footprint at its highest during the scenario (MiB).
     pub footprint_mib: Option<u32>,
     /// The scenario failed once and was run again.
@@ -379,10 +386,12 @@ impl Default for ScenarioResult {
             passed: false,
             headroom_pct: 0.0,
             avg_load_pct: None,
+            max_load_pct: None,
             dropouts: 0,
             worst_ms: 0.0,
             window_s: None,
             min_stem_buffer_s: None,
+            first_stems_s: None,
             footprint_mib: None,
             retried: false,
         }
@@ -424,6 +433,16 @@ pub fn headroom_pct(p99_permille: u64) -> f32 {
 /// of its period.
 pub fn mean_load_pct(mean_permille: u64) -> f32 {
     (mean_permille as f32 / 10.0).clamp(0.0, 100.0)
+}
+
+/// The load of a callback that took `worst_ms` of its `period_ms`, in
+/// percent: over 100 when it ran late.
+pub fn max_load_pct(worst_ms: f32, period_ms: f32) -> f32 {
+    if period_ms > 0.0 {
+        (worst_ms / period_ms * 100.0).max(0.0)
+    } else {
+        0.0
+    }
 }
 
 /// The load in percent of a callback's time that a headroom leaves
@@ -532,5 +551,24 @@ mod tests {
         assert!((c.hop_s - 2.9).abs() < 1e-6);
         assert_eq!(c.audio, AudioResult::default());
         assert_eq!(c.backend, Backend::Unknown);
+    }
+
+    #[test]
+    fn the_wait_for_the_first_stems_survives_the_file_and_an_older_one_has_none() {
+        let live = ScenarioResult {
+            decks: 2,
+            stems: StemMode::Realtime,
+            min_stem_buffer_s: Some(2.4),
+            first_stems_s: Some(1.4),
+            ..ScenarioResult::default()
+        };
+        let text = serde_json::to_string(&live).unwrap();
+        let back: ScenarioResult = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, live);
+        let older: ScenarioResult =
+            serde_json::from_str(r#"{"decks": 2, "stems": "Realtime", "min_stem_buffer_s": 0.4}"#)
+                .unwrap();
+        assert_eq!(older.first_stems_s, None);
+        assert_eq!(older.min_stem_buffer_s, Some(0.4));
     }
 }

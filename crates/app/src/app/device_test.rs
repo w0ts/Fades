@@ -10,6 +10,7 @@ use fades_engine::{DECKS, EngineState};
 
 use crate::deck_view::DeckView;
 use crate::device_test::apply::{self, Idle};
+use crate::device_test::auto::AutoRun;
 use crate::device_test::matrix::timing::Timing;
 use crate::device_test::ui::{Action, Auto, Status};
 use crate::device_test::{self, Abort, Config, Handle, Mode, Models, Outcome};
@@ -35,9 +36,21 @@ pub(crate) struct DeviceTestState {
     pub(super) keylock_sent: fades_capability::KeylockQuality,
     effective: Effective,
     stopped: Option<Abort>,
-    frames: u32,
+    pub(super) frames: u32,
     /// Tracks separated in the background for decks that were stopped.
     idle_jobs: Vec<i64>,
+    /// The automatic run (`FADES_RUN_PERFORMANCE=1`).
+    pub(super) auto: AutoRun,
+    /// What starts a run: the runner's own thread, unless a test puts
+    /// another.
+    pub(super) starter: Starter,
+}
+
+/// Starts a test run with its config and what wakes the screen.
+pub(super) type Starter = fn(Config, Box<dyn Fn() + Send>) -> Handle;
+
+fn start_runner(config: Config, wake: Box<dyn Fn() + Send>) -> Handle {
+    device_test::start(config, wake)
 }
 
 impl DeviceTestState {
@@ -62,6 +75,13 @@ impl DeviceTestState {
             stopped: None,
             frames: 0,
             idle_jobs: Vec::new(),
+            // Tests never read the machine's environment.
+            auto: if persist {
+                AutoRun::from_env()
+            } else {
+                AutoRun::Off
+            },
+            starter: start_runner,
         }
     }
 
@@ -94,6 +114,7 @@ impl App {
         }
         self.follow_device_test(ctx, state);
         self.offer_performance(ctx, state);
+        self.run_automatic(ctx, state);
         self.separate_stopped_decks(state);
         if self.prefs.open {
             self.show_device_test(state);
@@ -172,7 +193,8 @@ impl App {
         let config = self.test_config();
         let wake = ctx.clone();
         self.device_test.stopped = None;
-        self.device_test.run = Some(device_test::start(config, move || wake.request_repaint()));
+        let run = (self.device_test.starter)(config, Box::new(move || wake.request_repaint()));
+        self.device_test.run = Some(run);
     }
 
     /// Whether the test runs the stem bench and the stem scenarios.
@@ -216,6 +238,8 @@ impl App {
             with_stems: self.test_with_stems(),
             device: device_test::this_device(),
             timing: Timing::REAL,
+            // The automatic run's long row, while it waits to start.
+            long: self.device_test.auto.long_row(),
         }
     }
 
@@ -227,7 +251,7 @@ impl App {
             return;
         };
         run.watch(env.deck_playing, env.engine_lost);
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        ctx.request_repaint_after(crate::repaint::TEST_PAGE);
         let outcome = run.poll();
         let updates = run.take_updates();
         self.follow_performance(&updates);
@@ -238,8 +262,12 @@ impl App {
     }
 
     /// The end of a test, when it came: a finished one is kept (with the
-    /// model its bench picked) and one that stopped keeps nothing.
+    /// model its bench picked); one that stopped and the long row keep
+    /// nothing.
     pub(super) fn finish_device_test(&mut self, outcome: Option<Outcome>) {
+        if let Some(outcome) = &outcome {
+            self.automatic_ended(outcome);
+        }
         match outcome {
             None => {}
             Some(Outcome::Stopped(why)) => {
@@ -252,6 +280,10 @@ impl App {
                 self.keep_result(*capability);
                 self.performance_ended(true);
             }
+            // The long row is only logged: nothing is kept, the tier and the
+            // model stay as they were; the grid's rows it did not run are
+            // skipped.
+            Some(Outcome::Long(_)) => self.performance_ended(false),
         }
     }
 
@@ -309,7 +341,8 @@ impl App {
         let enabled = self.settings.features.on(Feature::Stems) && self.settings.realtime_stems;
         let can_separate = self.browser.stem_jobs().has_model() && fades_separate::supported();
         for deck in 0..DECKS {
-            let live_off = !self.device_test.effective.stems_on(deck);
+            let others = self.browser.stem_jobs().live_others_count(deck);
+            let live_off = !self.device_test.effective.stems_fit(others);
             if !Idle::wanted(enabled, live_off, can_separate) {
                 continue;
             }
@@ -413,7 +446,7 @@ mod tests {
             app.update_device_test(&ctx, &state);
         }
         assert_eq!(app.settings.deck_count, 4);
-        assert!(app.device_test.effective().stems_on(3));
+        assert!(app.device_test.effective().stems_fit(3));
         assert!(!app.device_test.setup.open(), "tests are never asked");
     }
 
@@ -433,7 +466,7 @@ mod tests {
             "the choice is kept"
         );
         assert!(
-            !app.device_test.effective().stems_on(0),
+            !app.device_test.effective().stems_fit(0),
             "5.5 s a window: no live stems"
         );
         // The person sets the limit by hand: four decks again.
@@ -456,8 +489,14 @@ mod tests {
         assert!(!start.starts());
         app.settings.limits.live_stems_decks = fades_capability::Choice::Manual(2);
         app.update_device_test(&ctx, &state);
-        assert!(app.separation(1, Some(1), true).within_limit);
-        assert!(!app.separation(2, Some(1), true).within_limit);
+        // The limit counts decks at once: with nothing else separating,
+        // the third and fourth decks may have live stems too.
+        for deck in 0..fades_engine::DECKS {
+            assert!(
+                app.separation(deck, Some(1), true).within_limit,
+                "deck {deck}"
+            );
+        }
     }
 
     #[test]

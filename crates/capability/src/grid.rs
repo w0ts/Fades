@@ -91,6 +91,9 @@ pub struct Measured {
     /// The least seconds of ready stems any deck had ahead of its playhead
     /// once the stems had started (realtime); `None`: not measured.
     pub min_stem_buffer_s: Option<f32>,
+    /// How long the slowest deck waited from play to its first stems
+    /// (realtime): for information, not judged; `None`: not measured.
+    pub first_stems_s: Option<f32>,
 }
 
 /// Why a scenario failed.

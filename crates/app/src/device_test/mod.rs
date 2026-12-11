@@ -2,12 +2,14 @@
 //! as a grid of scenarios (`matrix`): decks x stem mode x keylock. Each
 //! scenario plays on a second engine the test builds and hands to the real
 //! one (`Command::Shadow`), which the real callback renders after its own
-//! blocks with its sound dropped. So the numbers come from the real callback
-//! on the device's own clock and the real period (`Stats` and its histogram,
-//! as deltas around the counted time), the decks are silent whatever the
-//! mixer is set to, and nothing the person loaded or set is touched. Only
-//! when there is no audio device the test renders that same engine itself,
-//! paced like a device (`Mode::Offline`), and says so in the result.
+//! blocks with its sound dropped (its first block, which applies the loads
+//! and starts the decks, the test renders itself before handing it over).
+//! So the numbers come from the real callback on the device's own clock and
+//! the real period (`Stats` and its histogram, as deltas around the counted
+//! time), the decks are silent whatever the mixer is set to, and nothing the
+//! person loaded or set is touched. Only when there is no audio device the
+//! test renders that same engine itself, paced like a device
+//! (`Mode::Offline`), and says so in the result.
 //!
 //! The memory is sampled through all of it (`memory`). The rules for when it
 //! may start and when it stops are `guard`; the limits it gives are the
@@ -15,6 +17,7 @@
 
 pub(crate) mod apply;
 pub(crate) mod audio;
+pub(crate) mod auto;
 pub(crate) mod cli;
 mod guard;
 pub(crate) mod matrix;
@@ -29,15 +32,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use fades_capability::{Capability, DeviceId, MeasuredIn, ModelWindow};
+use fades_capability::{Capability, DeviceId, MeasuredIn, ModelWindow, ScenarioResult};
 use fades_engine::load_hist::LoadHistogram;
-use fades_engine::{Command, CommandSender, Controller, Renderer, StatsReader};
+use fades_engine::{Command, CommandSender, Controller, Renderer, ShadowReturn, StatsReader};
 use fades_separate::{MODEL_RATE, Quality};
 
 pub(crate) use guard::{Abort, Busy, Env, Memory, Refusal, may_start};
 pub use matrix::Update;
 
 use audio::{PhaseStats, Snap};
+use matrix::long::LongRow;
 use matrix::timing::Timing;
 
 /// Where the audio load is measured.
@@ -95,6 +99,8 @@ pub struct Config {
     pub with_stems: bool,
     pub device: DeviceId,
     pub timing: Timing,
+    /// Instead of the grid, the long row (`FADES_RUN_PERFORMANCE=long`).
+    pub long: Option<LongRow>,
 }
 
 impl Config {
@@ -113,6 +119,9 @@ pub enum Outcome {
     Finished(Box<Capability>),
     /// Stopped: nothing is saved.
     Stopped(Abort),
+    /// The long row ended (none: no live stems here). Only logged, never
+    /// saved: it does not change the device's tier.
+    Long(Option<ScenarioResult>),
 }
 
 #[derive(Debug)]
@@ -136,14 +145,14 @@ pub(crate) struct Notifier {
 }
 
 impl Notifier {
-    /// Says `update`; the many progress ones are not sent more than every
-    /// 100 ms.
+    /// Says `update`; the many progress ones are not sent more often than
+    /// the page draws (`repaint::TEST_PAGE`).
     pub(crate) fn send(&self, update: Update) {
         if matches!(update, Update::Progress(..))
             && let Ok(mut last) = self.last.lock()
         {
             let now = Instant::now();
-            if last.is_some_and(|t| now.duration_since(t) < Duration::from_millis(100)) {
+            if last.is_some_and(|t| now.duration_since(t) < crate::repaint::TEST_PAGE) {
                 return;
             }
             *last = Some(now);
@@ -196,6 +205,21 @@ impl Handle {
     }
 }
 
+#[cfg(test)]
+impl Handle {
+    /// A test that runs and never says anything: for the app's wiring
+    /// tests, which only need one to be running.
+    pub(crate) fn silent() -> Self {
+        let (_, rx) = mpsc::channel();
+        Self {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            watching: Arc::new(Watching::default()),
+            updates: Vec::new(),
+        }
+    }
+}
+
 /// Starts the test on a thread of its own; `wake` asks the screen to draw.
 pub fn start(config: Config, wake: impl Fn() + Send + 'static) -> Handle {
     let (tx, rx) = mpsc::channel();
@@ -212,9 +236,13 @@ pub fn start(config: Config, wake: impl Fn() + Send + 'static) -> Handle {
                 wake: Box::new(wake),
                 last: std::sync::Mutex::new(None),
             };
-            let outcome = match matrix::lab::run_test(&config, &c, &w, &notify) {
-                Ok(capability) => Outcome::Finished(Box::new(capability)),
-                Err(abort) => Outcome::Stopped(abort),
+            let outcome = match config.long {
+                Some(row) => matrix::lab::run_long(&config, row, &c, &w, &notify)
+                    .map_or_else(Outcome::Stopped, Outcome::Long),
+                None => match matrix::lab::run_test(&config, &c, &w, &notify) {
+                    Ok(capability) => Outcome::Finished(Box::new(capability)),
+                    Err(abort) => Outcome::Stopped(abort),
+                },
             };
             drop(notify.tx.send(Message::Done(outcome)));
             (notify.wake)();
@@ -230,14 +258,31 @@ pub fn start(config: Config, wake: impl Fn() + Send + 'static) -> Handle {
     }
 }
 
+/// How long the stream may take to give the test engine back: it does at
+/// its next callback.
+const GIVE_BACK_PATIENCE: Duration = Duration::from_secs(2);
+
 /// The engine of the test, in the stream or on its own.
 enum Driver {
     Live {
         controller: Controller,
         pending: Option<Box<Renderer>>,
+        /// The device's period in frames: the length of the engine's first
+        /// block, rendered before the engine is handed over (`install`).
+        frames: usize,
         sender: CommandSender,
         stats: StatsReader,
         began: Snap,
+        /// Where the span running began (`Driver::span`), and the slowest
+        /// callback of the spans before it.
+        span: Snap,
+        worst_before: Duration,
+        /// The preparer's times, read while the engine is in the stream.
+        prepare: Option<fades_engine::PrepareTimes>,
+        /// Where the engine comes back once the stream takes it off, to be
+        /// freed here (`remove`): not by the app's frames, which do not run
+        /// while the screen is off.
+        back: ShadowReturn,
     },
     Offline {
         controller: Controller,
@@ -246,6 +291,7 @@ enum Driver {
         frames: usize,
         next: Instant,
         count: PhaseCount,
+        prepare: Option<fades_engine::PrepareTimes>,
     },
 }
 
@@ -256,9 +302,33 @@ struct PhaseCount {
     calls: u64,
     overruns: u32,
     worst: Duration,
+    /// Where the span running began, and its slowest callback.
+    span: Snap,
+    span_worst: Duration,
 }
 
 impl PhaseCount {
+    /// The counts so far as the stream's statistics have them.
+    fn snap(&self) -> Snap {
+        Snap {
+            stats: fades_engine::StatsSnapshot {
+                callbacks: self.calls,
+                overruns: u64::from(self.overruns),
+                ..fades_engine::StatsSnapshot::default()
+            },
+            hist: self.hist,
+        }
+    }
+
+    /// The span since the last one (or the phase's start); a new one begins.
+    fn span(&mut self) -> PhaseStats {
+        let now = self.snap();
+        let span = audio::between(&self.span, &now, self.span_worst);
+        self.span = now;
+        self.span_worst = Duration::ZERO;
+        span
+    }
+
     fn stats(&self) -> PhaseStats {
         PhaseStats {
             calls: self.calls,
@@ -272,14 +342,25 @@ impl PhaseCount {
 
 impl Driver {
     fn new(config: &Config) -> Self {
-        let (renderer, controller) = fades_engine::channel_for_device(config.rate, config.period);
+        let (mut renderer, controller) =
+            fades_engine::channel_for_device(config.rate, config.period);
+        if let Err(e) = renderer.prepare_off_thread() {
+            // Its decks start their keylock in place, as they did before.
+            log::warn!("device test: no keylock preparer thread: {e}");
+        }
+        let prepare = renderer.prepare_times();
         match &config.mode {
             Mode::Live { sender, stats } => Self::Live {
                 controller,
+                back: renderer.shadow_return(),
                 pending: Some(Box::new(renderer)),
+                frames: config.period as usize,
                 sender: sender.clone(),
                 stats: stats.clone(),
                 began: Snap::default(),
+                span: Snap::default(),
+                worst_before: Duration::ZERO,
+                prepare,
             },
             Mode::Offline => Self::Offline {
                 controller,
@@ -288,8 +369,31 @@ impl Driver {
                 frames: config.period as usize,
                 next: Instant::now(),
                 count: PhaseCount::default(),
+                prepare,
             },
         }
+    }
+
+    /// The preparer's start times and the blocks a start lands after, for
+    /// the run's log line.
+    fn prepare_note(&self) -> String {
+        let (Self::Live {
+            prepare, frames, ..
+        }
+        | Self::Offline {
+            prepare, frames, ..
+        }) = self;
+        prepare.as_ref().map_or_else(
+            || "no preparer".to_owned(),
+            |t| {
+                use fades_engine::KeylockEngine::{Fine, Light};
+                let each = [(Light, false), (Light, true), (Fine, false), (Fine, true)];
+                matrix::measure::prepare_text(
+                    each.map(|(e, stems)| t.worst_ns(e, stems)),
+                    each.map(|(e, stems)| t.lead(e, stems, *frames)),
+                )
+            },
+        )
     }
 
     fn controller(&mut self) -> &mut Controller {
@@ -318,13 +422,19 @@ impl Driver {
         }
     }
 
-    /// Hands the test's engine to the stream.
+    /// Hands the test's engine to the stream, its first block rendered
+    /// here (`Renderer::warm_up`): the loads and the decks' start, the
+    /// dearest block by far, are not the stream's callback's to do.
     fn install(&mut self) -> Result<(), Abort> {
         if let Self::Live {
-            pending, sender, ..
+            pending,
+            frames,
+            sender,
+            ..
         } = self
-            && let Some(shadow) = pending.take()
+            && let Some(mut shadow) = pending.take()
         {
+            shadow.warm_up(*frames);
             sender.send(Command::Shadow(Some(shadow))).map_err(|c| {
                 log::warn!("device test: the engine's queue is full: {c:?}");
                 Abort::Busy
@@ -333,12 +443,38 @@ impl Driver {
         Ok(())
     }
 
-    /// Takes it away again (the stream drops it off the audio thread).
+    /// Takes it away again and frees it here, once the stream has let go
+    /// of it: a scenario frees what it built before the next one builds.
     fn remove(&mut self) {
-        if let Self::Live { sender, .. } = self
-            && let Err(c) = sender.send(Command::Shadow(None))
-        {
+        let Self::Live {
+            sender,
+            back,
+            pending: None,
+            ..
+        } = self
+        else {
+            // Offline, or never handed over: it goes with the driver.
+            return;
+        };
+        if let Err(c) = sender.send(Command::Shadow(None)) {
             log::warn!("device test: could not take the test decks away: {c:?}");
+            return;
+        }
+        let began = Instant::now();
+        loop {
+            if let Some(engine) = back.take() {
+                drop(engine);
+                return;
+            }
+            if began.elapsed() >= GIVE_BACK_PATIENCE {
+                // The stream stopped: it is freed with the stream, or by the
+                // app's frames.
+                log::warn!(
+                    "device test: the stream did not give the test engine back within {GIVE_BACK_PATIENCE:?}"
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -352,10 +488,18 @@ impl Driver {
     /// Starts counting a phase.
     fn begin(&mut self) {
         match self {
-            Self::Live { stats, began, .. } => {
+            Self::Live {
+                stats,
+                began,
+                span,
+                worst_before,
+                ..
+            } => {
                 // The slowest callback is the one since this.
                 let _ = stats.take_worst();
                 *began = Self::snapshot(stats);
+                *span = *began;
+                *worst_before = Duration::ZERO;
             }
             Self::Offline { count, .. } => *count = PhaseCount::default(),
         }
@@ -364,18 +508,51 @@ impl Driver {
     /// What the phase counted so far, while it goes on.
     fn so_far(&self) -> PhaseStats {
         match self {
-            Self::Live { stats, began, .. } => {
-                audio::between(began, &Self::snapshot(stats), Duration::ZERO)
-            }
+            Self::Live {
+                stats,
+                began,
+                worst_before,
+                ..
+            } => audio::between(
+                began,
+                &Self::snapshot(stats),
+                stats.peek_worst().max(*worst_before),
+            ),
             Self::Offline { count, .. } => count.stats(),
+        }
+    }
+
+    /// What the phase counted since the last span (or its start); a new
+    /// span begins. The phase's own figures stay whole.
+    fn span(&mut self) -> PhaseStats {
+        match self {
+            Self::Live {
+                stats,
+                span,
+                worst_before,
+                ..
+            } => {
+                let worst = stats.take_worst();
+                *worst_before = (*worst_before).max(worst);
+                let now = Self::snapshot(stats);
+                let counted = audio::between(span, &now, worst);
+                *span = now;
+                counted
+            }
+            Self::Offline { count, .. } => count.span(),
         }
     }
 
     /// What the phase came to.
     fn end(&mut self) -> PhaseStats {
         match self {
-            Self::Live { stats, began, .. } => {
-                let worst = stats.take_worst();
+            Self::Live {
+                stats,
+                began,
+                worst_before,
+                ..
+            } => {
+                let worst = stats.take_worst().max(*worst_before);
                 audio::between(began, &Self::snapshot(stats), worst)
             }
             Self::Offline { count, .. } => count.stats(),
@@ -397,6 +574,7 @@ impl Driver {
                 frames,
                 next,
                 count,
+                ..
             } => {
                 let period = Duration::from_secs_f64(*frames as f64 / f64::from(*rate));
                 let mut out = vec![0.0f32; *frames * 2];
@@ -407,6 +585,7 @@ impl Driver {
                     let took = started.elapsed();
                     count.calls += 1;
                     count.worst = count.worst.max(took);
+                    count.span_worst = count.span_worst.max(took);
                     let load = (took.as_secs_f64() / period.as_secs_f64() * 1000.0) as u64;
                     count.hist.record(load);
                     if load > 1000 {
@@ -514,6 +693,41 @@ mod tests {
     }
 
     #[test]
+    fn a_span_counts_what_came_since_the_last_one_and_the_phase_stays_whole() {
+        let mut count = PhaseCount::default();
+        let record = |count: &mut PhaseCount, load: u64, ms: u64| {
+            count.hist.record(load);
+            count.calls += 1;
+            count.overruns += u32::from(load > 1000);
+            let took = Duration::from_millis(ms);
+            count.worst = count.worst.max(took);
+            count.span_worst = count.span_worst.max(took);
+        };
+        for _ in 0..100 {
+            record(&mut count, 300, 3);
+        }
+        record(&mut count, 1200, 12);
+        let first = count.span();
+        assert_eq!((first.calls, first.dropouts), (101, 1));
+        assert!((first.worst_ms - 12.0).abs() < 1e-3);
+        for _ in 0..50 {
+            record(&mut count, 500, 5);
+        }
+        let second = count.span();
+        assert_eq!((second.calls, second.dropouts), (50, 0), "only its own");
+        assert!((second.worst_ms - 5.0).abs() < 1e-3, "its own slowest");
+        assert!(second.mean_permille > first.mean_permille);
+        let phase = count.stats();
+        assert_eq!(
+            (phase.calls, phase.dropouts),
+            (151, 1),
+            "the phase is whole"
+        );
+        assert!((phase.worst_ms - 12.0).abs() < 1e-3);
+        assert_eq!(count.span().calls, 0, "nothing since");
+    }
+
+    #[test]
     fn the_handle_keeps_what_was_said_until_it_is_taken_and_hands_the_outcome_last() {
         let (tx, rx) = mpsc::channel();
         let mut h = Handle {
@@ -534,7 +748,7 @@ mod tests {
     }
 
     #[test]
-    fn progress_is_not_sent_more_than_ten_times_a_second_and_the_rest_always_is() {
+    fn progress_is_not_sent_more_often_than_the_page_draws_and_the_rest_always_is() {
         let (tx, rx) = mpsc::channel();
         let n = Notifier {
             tx,

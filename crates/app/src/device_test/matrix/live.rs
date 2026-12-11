@@ -23,27 +23,32 @@ use crate::streaming;
 /// How long the worker rests when no deck needs a window.
 const IDLE: Duration = Duration::from_millis(20);
 
+/// One window the worker ran: its whole turn (the cycle) and the time inside
+/// the model's run call, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct WindowTime {
+    pub cycle_s: f32,
+    pub model_s: f32,
+}
+
 /// The decks of the scenario and the jobs they share.
 pub struct Jobs {
     shared: Mutex<LiveShared>,
     decks: usize,
 }
 
-/// Where the live stems of `mix` go when they stream, by the app's own
-/// rule (the test's separator is loaded already); `coming`: bytes the other
-/// decks' stems still add in memory.
-fn stream_file(mix: &Track, coming: u64) -> Option<PathBuf> {
-    let available = crate::memory::available().map(|a| a.saturating_sub(coming));
-    let stream = streaming::live_stems_stream(
+/// Where the live stems of `mix` on `deck` go when they stream, by the
+/// app's own rule (the test's separator is loaded already); `coming`: bytes
+/// the other decks' stems still add in memory.
+fn stream_file(deck: usize, mix: &Track, coming: u64) -> Option<PathBuf> {
+    streaming::live_stems_target(
+        &streaming::dir(),
         streaming::forced(),
-        crate::memory::limited(),
-        available,
+        deck,
         mix.frames(),
+        coming,
         false,
-    );
-    stream
-        .then(|| streaming::live_stems_path(&streaming::dir()))
-        .flatten()
+    )
 }
 
 impl Jobs {
@@ -62,7 +67,7 @@ impl Jobs {
         let mut coming = 0;
         for (deck, mix) in mixes.iter().enumerate().take(decks) {
             audio::load_mix(controller, deck, fine, Arc::clone(mix));
-            let stream = stream_file(mix, coming);
+            let stream = stream_file(deck, mix, coming);
             if stream.is_none() {
                 coming += streaming::stems_to_come(mix.frames(), 0);
             }
@@ -103,10 +108,11 @@ impl Jobs {
         });
     }
 
-    /// Seconds of ready stems each deck has ahead of its playhead; `None`
-    /// for a deck with no job (not started yet, or finished: the worker drops
-    /// a finished job, so the watch tells the two apart).
-    pub fn buffers(&self, state: &EngineState) -> Vec<Option<f32>> {
+    /// Each deck's seconds of ready stems ahead of its playhead and blocks
+    /// ready in all; `None` for a deck with no job (not started yet, or
+    /// finished: the worker drops a finished job, so the watch tells the two
+    /// apart).
+    pub fn buffers(&self, state: &EngineState) -> Vec<Option<buffer::DeckReading>> {
         let growing: Vec<_> = {
             let Ok(shared) = self.shared.lock() else {
                 return vec![None; self.decks];
@@ -117,29 +123,41 @@ impl Jobs {
             .iter()
             .zip(&state.decks)
             .map(|(g, deck)| {
-                g.as_ref().map(|g| {
-                    buffer::lead_s(
+                g.as_ref().map(|g| buffer::DeckReading {
+                    lead_s: buffer::lead_s(
                         g.blocks(),
                         &|b| g.block_frames(b),
                         &|b| g.is_ready(b),
                         g.mix().sample_rate(),
                         deck.position_s,
-                    )
+                    ),
+                    ready_blocks: g.ready_blocks(),
                 })
             })
             .collect()
     }
 
-    /// The worker's loop: windows until `stop`, each timed (seconds) and
-    /// pushed on `windows`. Rests while no deck needs one.
-    pub fn serve(&self, separator: &mut Separator, stop: &AtomicBool, windows: &Mutex<Vec<f32>>) {
+    /// The worker's loop: windows until `stop`, each timed (its turn, and
+    /// the model's share of it: the separator's model time over the turn)
+    /// and pushed on `windows`. Rests while no deck needs one.
+    pub fn serve(
+        &self,
+        separator: &mut Separator,
+        stop: &AtomicBool,
+        windows: &Mutex<Vec<WindowTime>>,
+    ) {
         let mut worker = LiveWorker::default();
         while !stop.load(Ordering::Relaxed) {
             let (before, began) = (worker.windows_run(), Instant::now());
+            let model_before = fades_separate::busy_ns();
             let step = worker.step(&self.shared, separator);
             let ran = worker.windows_run() > before;
             if ran && let Ok(mut all) = windows.lock() {
-                all.push(began.elapsed().as_secs_f32());
+                let model_ns = fades_separate::busy_ns().saturating_sub(model_before);
+                all.push(WindowTime {
+                    cycle_s: began.elapsed().as_secs_f32(),
+                    model_s: Duration::from_nanos(model_ns).as_secs_f32(),
+                });
             }
             match step {
                 Step::Worked if ran => {}

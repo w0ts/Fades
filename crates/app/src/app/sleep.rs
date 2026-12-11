@@ -106,6 +106,11 @@ impl Idle {
         answer
     }
 
+    /// How long since the person last touched the app.
+    pub(crate) fn untouched(&self) -> Duration {
+        self.now().saturating_duration_since(self.last_input)
+    }
+
     /// A controller sent something.
     pub(crate) fn touch(&mut self) {
         self.last_input = self.now();
@@ -207,7 +212,8 @@ impl App {
         let state = looking.then(|| self.engine_state());
         let inputs = Inputs {
             now,
-            playing: state.as_ref().is_some_and(sound_playing),
+            // A Performance test plays decks of its own that no player sees.
+            playing: state.as_ref().is_some_and(sound_playing) || self.device_test.running(),
             peak: state.as_ref().map_or([0.0; 2], |s| s.mixer.master_peak),
             last_input: self.idle.last_input,
             on_battery,
