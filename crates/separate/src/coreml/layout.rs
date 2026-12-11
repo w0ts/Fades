@@ -43,24 +43,27 @@ fn contiguous_tail(shape: &[usize], strides: &[usize]) -> (usize, usize) {
 }
 
 /// The elements of an array of `shape` with `strides`, in row-major order,
-/// from `data` (the array's memory); `convert` turns each contiguous run of
-/// stored elements into floats, appended to the result.
+/// from `data` (the array's memory), in place of what `out` held (its
+/// memory is kept); `convert` turns each contiguous run of stored elements
+/// into floats, appended to `out`.
 fn gather_runs<T>(
     shape: &[usize],
     strides: &[usize],
     data: &[T],
+    out: &mut Vec<f32>,
     convert: impl Fn(&[T], &mut Vec<f32>),
-) -> Vec<f32> {
+) {
     let total: usize = shape.iter().product();
-    let mut out = Vec::with_capacity(total);
+    out.clear();
+    out.reserve(total);
     if total == 0 {
-        return out;
+        return;
     }
     let (outer, run) = contiguous_tail(shape, strides);
     let mut index = vec![0usize; outer];
     while out.len() < total {
         let offset: usize = index.iter().zip(strides).map(|(i, s)| i * s).sum();
-        convert(&data[offset..offset + run], &mut out);
+        convert(&data[offset..offset + run], out);
         for d in (0..outer).rev() {
             index[d] += 1;
             if index[d] < shape[d] {
@@ -69,21 +72,38 @@ fn gather_runs<T>(
             index[d] = 0;
         }
     }
-    out
 }
 
 /// The floats of an array of `shape` with `strides` over `data`, in
 /// row-major order.
+#[cfg(test)]
 pub fn gather_f32(shape: &[usize], strides: &[usize], data: &[f32]) -> Vec<f32> {
-    gather_runs(shape, strides, data, |run, out| out.extend_from_slice(run))
+    let mut out = Vec::new();
+    gather_f32_into(shape, strides, data, &mut out);
+    out
+}
+
+/// [`gather_f32`] into `out` (its memory kept).
+pub fn gather_f32_into(shape: &[usize], strides: &[usize], data: &[f32], out: &mut Vec<f32>) {
+    gather_runs(shape, strides, data, out, |run, out| {
+        out.extend_from_slice(run);
+    });
 }
 
 /// The half floats (bits) of an array of `shape` with `strides` over `data`,
 /// as floats in row-major order.
+#[cfg(test)]
 pub fn gather_half(shape: &[usize], strides: &[usize], data: &[u16]) -> Vec<f32> {
-    gather_runs(shape, strides, data, |run, out| {
+    let mut out = Vec::new();
+    gather_half_into(shape, strides, data, &mut out);
+    out
+}
+
+/// [`gather_half`] into `out` (its memory kept).
+pub fn gather_half_into(shape: &[usize], strides: &[usize], data: &[u16], out: &mut Vec<f32>) {
+    gather_runs(shape, strides, data, out, |run, out| {
         out.extend(run.iter().map(|&bits| half_to_f32(bits)));
-    })
+    });
 }
 
 /// An IEEE 754 half float's bits as a float, without branches (so a loop

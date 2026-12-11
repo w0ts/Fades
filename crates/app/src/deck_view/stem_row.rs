@@ -157,6 +157,20 @@ impl DeckView {
         true
     }
 
+    /// The stems being separated moved to another store (flash): the lanes
+    /// keep what they took in, the same blocks. False when the deck does
+    /// not show stems of that mix.
+    pub fn swap_growing(&mut self, growing: Arc<GrowingStems>) -> bool {
+        let Some(lanes) = self.loaded.as_mut().and_then(|l| l.growing.as_mut()) else {
+            return false;
+        };
+        if !Arc::ptr_eq(lanes.growing.mix_arc(), growing.mix_arc()) {
+            return false;
+        }
+        lanes.growing = growing;
+        true
+    }
+
     /// Lets go of the stems still being separated: the deck shows and plays
     /// the plain track again (`Command::Ungrow`). False when it had none.
     pub fn detach_growing(&mut self, out: &mut Vec<Command>) -> bool {

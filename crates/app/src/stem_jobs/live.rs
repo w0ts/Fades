@@ -5,15 +5,26 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use fades_engine::streamed::{self, Form, Layout, RawFile, SLOTS};
-use fades_engine::{GrowingStems, StemBlock, Streamed, Track};
-use fades_separate::{Progressive, Quality, Separator};
+use fades_engine::{GrowingStems, StemBlock, Track};
+use fades_separate::{Overlap, Progressive, Quality, Separator};
 
 use super::Finished;
 use super::governor::{Advice, Audio, Governor};
 use crate::realtime_stems::{self, Need};
+
+mod moving;
+#[cfg(test)]
+pub(crate) use moving::move_asked;
+use moving::on_flash;
+pub use moving::{MoveCandidate, Written, hint_switch, pick_move, switch_ready};
+mod overlap;
+use overlap::Turn;
+mod pacing;
+mod spacing;
+#[cfg(test)]
+mod stream_tests;
 
 /// A deck asking for realtime stems.
 #[derive(Debug, Clone)]
@@ -39,6 +50,10 @@ struct Sink {
     growing: Arc<GrowingStems>,
     playhead_s: f64,
     speed: f64,
+    /// When the playhead was given (pacing moves it on from there).
+    seen: Instant,
+    /// The stems on their way from memory to flash (`moving`).
+    moving: moving::Move,
 }
 
 #[derive(Debug)]
@@ -59,32 +74,26 @@ pub struct LiveShared {
     jobs: Vec<LiveJob>,
     next_id: u64,
     audio: Audio,
+    /// The worker's thread while it rests (`pacing`): a new deck or a jump
+    /// wakes it.
+    worker: Option<std::thread::Thread>,
 }
 
 /// The stems' store for `request`: its raw file when they stream and the
-/// file can be made, else memory.
+/// file can be made, else memory. The rule that sent them to flash said so
+/// and why (`streaming::live_stems_target`).
 fn growing_for(request: &LiveRequest) -> GrowingStems {
     let mix = &request.mix;
     let streamed = request.stream.as_ref().and_then(|path| {
-        let layout = Layout {
-            rate: mix.sample_rate(),
-            frames: mix.frames(),
-            layers: fades_engine::STEMS,
-            form: Form::Stems16,
-        };
-        let raw = RawFile::create(path.clone(), layout)
-            .map_err(|e| log::warn!("streaming: the live stems stay in memory: {e}"))
-            .ok()?;
-        let pool = Arc::new(Streamed::new(Arc::new(raw), 0..fades_engine::STEMS, SLOTS));
-        streamed::watch(&pool);
-        GrowingStems::streamed(Arc::clone(mix), pool)
+        on_flash(mix, path.clone())
+            .map_err(|e| {
+                log::warn!(
+                    "streaming: the live stems of deck {} stay in memory: {e}",
+                    request.deck
+                );
+            })
+            .ok()
     });
-    if streamed.is_some() {
-        log::info!(
-            "streaming: the live stems of deck {} play from flash",
-            request.deck
-        );
-    }
     streamed.unwrap_or_else(|| GrowingStems::new(Arc::clone(mix)))
 }
 
@@ -99,7 +108,10 @@ impl LiveShared {
             growing: Arc::clone(&growing),
             playhead_s: 0.0,
             speed: 0.0,
+            seen: Instant::now(),
+            moving: moving::Move::default(),
         };
+        self.wake();
         if let Some(job) = self.jobs.iter_mut().find(|j| j.track == request.track) {
             if let Some(other) = job.sinks.first() {
                 for b in 0..other.growing.blocks() {
@@ -134,11 +146,24 @@ impl LiveShared {
     }
 
     pub fn set_playhead(&mut self, deck: usize, playhead_s: f64, speed: f64) {
+        let mut jumped = false;
         for sink in self.jobs.iter_mut().flat_map(|j| &mut j.sinks) {
             if sink.deck == deck {
+                jumped |= realtime_stems::jumped(sink.playhead_s, playhead_s);
                 sink.playhead_s = playhead_s;
                 sink.speed = speed;
+                sink.seen = Instant::now();
             }
+        }
+        if jumped {
+            self.wake();
+        }
+    }
+
+    /// Wakes the worker when it rests (a deck may need stems now).
+    fn wake(&self) {
+        if let Some(worker) = &self.worker {
+            worker.unpark();
         }
     }
 
@@ -163,10 +188,20 @@ impl LiveShared {
 
     /// Whether a deck other than `deck` has stems separating.
     pub fn others(&self, deck: usize) -> bool {
-        self.jobs
-            .iter()
-            .flat_map(|j| &j.sinks)
-            .any(|s| s.deck != deck)
+        self.others_count(deck) > 0
+    }
+
+    /// How many decks other than `deck` have realtime stems separating.
+    pub fn others_count(&self, deck: usize) -> usize {
+        let mut seen = [false; fades_engine::DECKS];
+        for s in self.jobs.iter().flat_map(|j| &j.sinks) {
+            if s.deck != deck
+                && let Some(slot) = seen.get_mut(s.deck)
+            {
+                *slot = true;
+            }
+        }
+        seen.iter().filter(|&&s| s).count()
     }
 
     pub fn has_track(&self, track: i64) -> bool {
@@ -209,6 +244,17 @@ pub struct LiveWorker {
     governor: Governor,
     /// Windows the separator ran so far (the performance test counts them).
     ran: u64,
+    /// The windows on Core ML between steps (`overlap`).
+    pipe: overlap::Pipe,
+    /// Since when the separator rests while every deck is far ahead
+    /// (`pacing`); `None`: it is not paced.
+    paced: Option<Instant>,
+    /// When the audio was last near its limit (whether pacing may engage).
+    strain: pacing::Strain,
+    /// The spacing of the windows (`spacing`).
+    overlap: Overlap,
+    /// The separator's recent seconds per window; `None` before its first.
+    recent_window_s: Option<f64>,
 }
 
 /// What the worker takes from the shared state for one step.
@@ -216,6 +262,8 @@ struct Chosen {
     id: u64,
     playhead_s: f64,
     sinks: Vec<Arc<GrowingStems>>,
+    /// Seconds until its deck that needs stems first reaches their end.
+    deadline_s: f64,
 }
 
 impl LiveWorker {
@@ -226,15 +274,26 @@ impl LiveWorker {
 
     /// Runs one window of the job that needs it most.
     pub fn step(&mut self, shared: &Mutex<LiveShared>, separator: &mut Separator) -> Step {
+        // Between windows: no block is published while the stems move.
+        moving::move_asked(shared);
+        self.reopen_ahead(separator.overlaps());
         let Some(chosen) = self.choose(shared, separator.quality()) else {
+            self.unpace("no deck has realtime stems to come");
+            if self.pipe.has_pending() {
+                let turn = self.settle(shared, separator);
+                return self.close(shared, turn);
+            }
             self.governor.idle();
             return Step::Idle;
         };
+        if let Some(step) = self.pace(shared, separator) {
+            return step;
+        }
         let audio = shared.lock().map_or_else(|_| Audio::default(), |s| s.audio);
         let threads = fades_separate::threads_for_audio(audio.decks_playing, audio.keylock);
         match self
             .governor
-            .advise(std::time::Instant::now(), audio, threads)
+            .advise(std::time::Instant::now(), audio, threads, chosen.deadline_s)
         {
             Advice::Wait(left) => {
                 let ms = i64::try_from(left.as_millis()).unwrap_or(i64::MAX);
@@ -251,6 +310,15 @@ impl LiveWorker {
                     log::warn!("realtime stems: cannot change to {n} threads: {e}");
                 }
             }
+        }
+        if separator.overlaps() {
+            let turn = self.turn(shared, separator, chosen, overlap::OVERLAP);
+            return self.close(shared, turn);
+        }
+        if self.pipe.has_pending() {
+            // Core ML was given up with a window on its way.
+            let turn = self.settle(shared, separator);
+            return self.close(shared, turn);
         }
         let Some(run) = self.running.get_mut(&chosen.id) else {
             return Step::Idle;
@@ -277,11 +345,6 @@ impl LiveWorker {
             }
             let window = began.elapsed();
             run.working += window;
-            // The whole window, as the Performance test judges it.
-            fades_separate::note_window(
-                window,
-                Duration::from_secs_f32(crate::device_test::hop_s(separator.quality())),
-            );
             self.ran += 1;
             if let Some(line) = pace_line(run.job.windows_done(), run.job.windows(), run.working) {
                 log::info!("realtime stems: {line}");
@@ -289,16 +352,33 @@ impl LiveWorker {
             if first {
                 phase.end("stems: first window");
             }
-            self.governor.ran();
+            self.governor.ran(std::time::Instant::now());
             // The decks on the job now: one that joined while the window ran
             // gets the blocks it missed too.
             let sinks = current_sinks(shared, chosen.id).unwrap_or(chosen.sinks);
             publish(&mut run.job, &sinks);
+            // The whole window, as the Performance test judges it.
+            self.timed(window, separator.quality());
         }
-        if run.job.is_complete() {
+        if self
+            .running
+            .get(&chosen.id)
+            .is_some_and(|run| run.job.is_complete())
+        {
             return self.finish(shared, chosen.id);
         }
         Step::Worked
+    }
+
+    /// The step a turn on Core ML (`overlap`) comes to.
+    fn close(&mut self, shared: &Mutex<LiveShared>, turn: Turn) -> Step {
+        match turn {
+            Turn::Idle => Step::Idle,
+            Turn::Worked => Step::Worked,
+            Turn::Paused => Step::Paused,
+            Turn::Complete(id) => self.finish(shared, id),
+            Turn::Failed(id, error) => self.fail(shared, id, &error),
+        }
     }
 
     /// The job to serve, starting the separation of new ones (on the
@@ -365,7 +445,8 @@ impl LiveWorker {
                 options.push(Chosen {
                     id: job.id,
                     playhead_s: sink.playhead_s,
-                    sinks: job.sinks.iter().map(|s| Arc::clone(&s.growing)).collect(),
+                    deadline_s: need.deadline_s(),
+                    sinks: job.sinks.iter().flat_map(Sink::stores).collect(),
                 });
             }
         }
@@ -477,7 +558,7 @@ fn remove(shared: &Mutex<LiveShared>, id: u64) -> Option<LiveJob> {
 fn current_sinks(shared: &Mutex<LiveShared>, id: u64) -> Option<Vec<Arc<GrowingStems>>> {
     let shared = shared.lock().ok()?;
     let job = shared.jobs.iter().find(|j| j.id == id)?;
-    Some(job.sinks.iter().map(|s| Arc::clone(&s.growing)).collect())
+    Some(job.sinks.iter().flat_map(Sink::stores).collect())
 }
 
 /// Hands every block that is final to the decks that lack it (a deck that
@@ -575,6 +656,19 @@ mod tests {
         assert!(shared.growing(0).is_none() && shared.growing(1).is_some());
         shared.stop(1);
         assert!(!shared.has_work());
+    }
+
+    #[test]
+    fn the_other_decks_separating_are_counted_once_each() {
+        let mut shared = LiveShared::default();
+        assert_eq!(shared.others_count(2), 0, "a lone deck C is free to start");
+        shared.start(request(0, 7, &mix()));
+        shared.start(request(1, 7, &mix()));
+        shared.start(request(3, 9, &mix()));
+        assert_eq!(shared.others_count(2), 3);
+        assert_eq!(shared.others_count(3), 2, "its own deck is not counted");
+        shared.stop(0);
+        assert_eq!(shared.others_count(2), 2);
     }
 
     #[test]

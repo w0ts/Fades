@@ -156,43 +156,108 @@ fn requested_qos() -> Option<Qos> {
     }
 }
 
+/// The policy of the helper that does a window's processor steps beside
+/// the model's run of the next (the app's realtime jobs): the stems policy
+/// on the iPhone and iPad, utility on the Mac too, so it stays below the
+/// audio and its channel workers everywhere.
+pub const fn helper_qos(ios: bool, chosen: Option<Qos>) -> Qos {
+    if ios {
+        stem_qos(true, chosen)
+    } else {
+        Qos::Utility
+    }
+}
+
+/// The policy of the thread that runs the model (the stems worker, the
+/// Performance test's model thread): left in its own class on every system,
+/// at the low priority iOS gives it (`lower_current_priority`), unless the
+/// marker says otherwise. On the iPad the utility class slowed the graphics
+/// processor's model by 15 to 25 % in every row without making the audio
+/// faster, so only the threads that do processor work take it (`stem_qos`,
+/// `helper_qos`).
+pub const fn model_qos(ios: bool, chosen: Option<Qos>) -> Qos {
+    match chosen {
+        Some(qos) if ios => qos,
+        _ => Qos::Default,
+    }
+}
+
 /// Puts the calling thread at the stems policy (`stem_qos`): on iOS the
-/// quality of service, and the older low priority as well; elsewhere
-/// nothing. Returns what the system says the thread runs at afterwards
-/// (for the log; "unchanged" off iOS).
+/// quality of service; elsewhere nothing. Returns the class the system
+/// reads back for the thread afterwards (for the log; "unchanged" off Apple
+/// systems).
 pub fn lower_for_stems() -> &'static str {
-    let qos = stem_qos(cfg!(target_os = "ios"), requested_qos());
-    #[cfg(target_os = "ios")]
-    {
-        use objc2_foundation::{NSQualityOfService, NSThread};
-        let wanted = match qos {
-            Qos::Default => None,
-            Qos::Utility => Some(NSQualityOfService::Utility),
-            Qos::Background => Some(NSQualityOfService::Background),
-        };
-        let thread = NSThread::currentThread();
-        if let Some(wanted) = wanted {
-            thread.setQualityOfService(wanted);
+    apply_qos(stem_qos(cfg!(target_os = "ios"), requested_qos()))
+}
+
+/// Puts the calling thread at the model's policy (`model_qos`); the class
+/// read back afterwards ("unchanged" off Apple systems).
+pub fn lower_for_model() -> &'static str {
+    apply_qos(model_qos(cfg!(target_os = "ios"), requested_qos()))
+}
+
+/// Puts the calling thread at the helper's policy (`helper_qos`); the class
+/// read back afterwards ("unchanged" off Apple systems).
+pub fn lower_for_helper() -> &'static str {
+    apply_qos(helper_qos(cfg!(target_os = "ios"), requested_qos()))
+}
+
+impl Qos {
+    /// The system's class for it (`qos_class_t`); `None`: the thread is
+    /// left in its own.
+    const fn class(self) -> Option<u32> {
+        match self {
+            Self::Default => None,
+            Self::Utility => Some(QOS_CLASS_UTILITY),
+            Self::Background => Some(QOS_CLASS_BACKGROUND),
         }
+    }
+}
+
+/// `qos_class_t` values (`<sys/qos.h>`) the stems threads ask for.
+const QOS_CLASS_UTILITY: u32 = 0x11;
+const QOS_CLASS_BACKGROUND: u32 = 0x09;
+
+/// What the log calls a class read back from the system. "unspecified":
+/// the thread has none (its scheduling was set by hand).
+#[cfg(any(target_vendor = "apple", test))]
+const fn class_name(class: u32) -> &'static str {
+    const USER_INTERACTIVE: u32 = 0x21;
+    const USER_INITIATED: u32 = 0x19;
+    const DEFAULT: u32 = 0x15;
+    const UNSPECIFIED: u32 = 0x00;
+    match class {
+        USER_INTERACTIVE => "user-interactive",
+        USER_INITIATED => "user-initiated",
+        DEFAULT => "default",
+        QOS_CLASS_UTILITY => "utility",
+        QOS_CLASS_BACKGROUND => "background",
+        UNSPECIFIED => "unspecified",
+        _ => "unknown",
+    }
+}
+
+/// Asks the system for `qos` on the calling thread, which may be running
+/// already (Apple systems), and says the class it reads back afterwards.
+/// Where the class cannot be set (`Qos::Default`, or the system refuses),
+/// iOS lowers the thread's priority instead, as before; that priority opts
+/// the thread out of the classes, so it is never set after a class took.
+fn apply_qos(qos: Qos) -> &'static str {
+    let took = qos.class().is_some_and(crate::qos_ffi::set_self);
+    if !took {
         lower_current_priority();
-        let now = thread.qualityOfService();
-        return if now == NSQualityOfService::UserInteractive {
-            "user-interactive"
-        } else if now == NSQualityOfService::UserInitiated {
-            "user-initiated"
-        } else if now == NSQualityOfService::Utility {
-            "utility"
-        } else if now == NSQualityOfService::Background {
-            "background"
-        } else {
-            "default"
-        };
     }
-    #[cfg(not(target_os = "ios"))]
-    {
-        let _ = qos;
-        "unchanged"
-    }
+    read_back()
+}
+
+#[cfg(target_vendor = "apple")]
+fn read_back() -> &'static str {
+    class_name(crate::qos_ffi::current())
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn read_back() -> &'static str {
+    "unchanged"
 }
 
 /// The threads of the runtime's pool, started at a low priority.
@@ -302,6 +367,77 @@ mod tests {
         assert_eq!(stem_qos(true, None), Qos::Utility);
         assert_eq!(stem_qos(true, Some(Qos::Background)), Qos::Background);
         assert_eq!(stem_qos(true, Some(Qos::Default)), Qos::Default);
+    }
+
+    #[test]
+    fn the_model_thread_keeps_its_class_unless_the_marker_says_otherwise() {
+        assert_eq!(model_qos(false, None), Qos::Default);
+        assert_eq!(model_qos(false, Some(Qos::Utility)), Qos::Default);
+        assert_eq!(model_qos(true, None), Qos::Default, "not utility on iOS");
+        assert_eq!(model_qos(true, Some(Qos::Utility)), Qos::Utility);
+        assert_eq!(model_qos(true, Some(Qos::Background)), Qos::Background);
+        assert_eq!(
+            stem_qos(true, None),
+            Qos::Utility,
+            "the processor threads stay lowered"
+        );
+    }
+
+    #[test]
+    fn the_helper_runs_at_utility_on_the_mac_and_at_the_stems_policy_on_ios() {
+        assert_eq!(helper_qos(false, None), Qos::Utility);
+        assert_eq!(helper_qos(false, Some(Qos::Default)), Qos::Utility);
+        assert_eq!(helper_qos(true, None), Qos::Utility);
+        assert_eq!(helper_qos(true, Some(Qos::Background)), Qos::Background);
+    }
+
+    #[test]
+    fn the_classes_read_back_have_the_log_s_names() {
+        assert_eq!(class_name(0x21), "user-interactive");
+        assert_eq!(class_name(0x19), "user-initiated");
+        assert_eq!(class_name(0x15), "default");
+        assert_eq!(class_name(0x11), "utility");
+        assert_eq!(class_name(0x09), "background");
+        assert_eq!(class_name(0x00), "unspecified");
+        assert_eq!(class_name(0x42), "unknown");
+        assert_eq!(Qos::Utility.class().map(class_name), Some("utility"));
+        assert_eq!(Qos::Background.class().map(class_name), Some("background"));
+        assert_eq!(Qos::Default.class(), None);
+    }
+
+    /// The system itself: a running thread that asks for a class reads it
+    /// back (the setter of `NSThread` did not take on a running thread).
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_running_thread_reads_back_the_class_it_asked_for() {
+        let read = |qos: Qos| std::thread::spawn(move || apply_qos(qos)).join().unwrap();
+        assert_eq!(read(Qos::Utility), "utility");
+        assert_eq!(read(Qos::Background), "background");
+        let helper = std::thread::spawn(lower_for_helper).join().unwrap();
+        assert_eq!(helper, "utility", "the helper's policy on a computer");
+    }
+
+    /// A priority set by hand opts the thread out of the classes, and the
+    /// system then refuses one (why `apply_qos` never sets the priority
+    /// before the class); a thread it starts (the Performance test's model
+    /// thread) still takes its own.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_thread_lowered_by_hand_refuses_a_class_but_its_children_take_theirs() {
+        let (own, refused, child) = std::thread::spawn(|| {
+            let _ = objc2_foundation::NSThread::setThreadPriority_class(0.1);
+            let own = class_name(crate::qos_ffi::current());
+            let refused = !crate::qos_ffi::set_self(QOS_CLASS_UTILITY);
+            let child = std::thread::spawn(|| apply_qos(Qos::Utility))
+                .join()
+                .unwrap();
+            (own, refused, child)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(own, "unspecified");
+        assert!(refused);
+        assert_eq!(child, "utility");
     }
 
     #[test]

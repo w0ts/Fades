@@ -26,6 +26,8 @@ pub const BINS: usize = N / 2;
 const PAD: usize = HOP / 2 * 3;
 /// Frames dropped before the ones the model sees (and put back silent).
 const SKIP: usize = 2;
+/// Hops a frame covers.
+const COVER: usize = N / HOP;
 
 /// FFT plans and the window, made once per separator.
 pub struct Spectral {
@@ -54,28 +56,83 @@ fn hann(n: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Mirrors `x` by `before` and `after` samples, the edge sample not repeated.
-fn mirror(x: &[f32], before: usize, after: usize) -> Vec<f32> {
-    let last = x.len() - 1;
-    (0..before + x.len() + after)
-        .map(|i| {
-            let i = i as isize - before as isize;
-            let j = if i < 0 {
-                i.unsigned_abs()
-            } else if i as usize > last {
-                2 * last - i as usize
-            } else {
-                i as usize
-            };
-            x[j]
-        })
-        .collect()
+/// The bins of one frame (`BINS + 1`, as the transforms give and take
+/// them) and a cache line more. A channel's frames lie one after the other,
+/// so the spectrum, which holds each bin's frames side by side, is read or
+/// written in order while the frames stay in the cache; the padding keeps
+/// the same bin of neighbouring frames off the same places in it.
+type Bins = [Complex<f32>; BINS_STRIDE];
+const BINS_STRIDE: usize = BINS + 1 + 16;
+
+/// Room for the bins of `frames` frames, seen as `Bins` through
+/// `as_chunks_mut`.
+fn frame_bins(frames: usize) -> Vec<Complex<f32>> {
+    vec![Complex::new(0.0, 0.0); frames * BINS_STRIDE]
+}
+
+/// Where position `i` of a signal `len` samples long, mirrored at both ends
+/// (the edge sample not repeated), reads.
+fn mirror_index(i: isize, len: usize) -> usize {
+    let last = len - 1;
+    if i < 0 {
+        i.unsigned_abs()
+    } else if i as usize > last {
+        2 * last - i as usize
+    } else {
+        i as usize
+    }
+}
+
+/// A window extended as the spectrum wants it, read in place: mirrored by
+/// `PAD` before and `after` samples after, then by half a frame on each
+/// side.
+struct Extended<'a> {
+    x: &'a [f32],
+    /// Length after the first extension.
+    once: usize,
+}
+
+impl<'a> Extended<'a> {
+    fn new(x: &'a [f32], after: usize) -> Self {
+        Self {
+            x,
+            once: PAD + x.len() + after,
+        }
+    }
+
+    /// The index in the window of extended sample `e`.
+    fn source(&self, e: usize) -> usize {
+        let i = mirror_index(e as isize - (N / 2) as isize, self.once);
+        mirror_index(i as isize - PAD as isize, self.x.len())
+    }
+
+    /// The `N` extended samples from `start`, each times the window's
+    /// value, into `out`.
+    fn windowed(&self, start: usize, window: &[f32], out: &mut [f32]) {
+        let first = N / 2 + PAD;
+        if start >= first && start + N <= first + self.x.len() {
+            let x = &self.x[start - first..start - first + N];
+            for ((v, s), w) in out.iter_mut().zip(x).zip(window) {
+                *v = s * w;
+            }
+        } else {
+            for (j, (v, w)) in out.iter_mut().zip(window).enumerate() {
+                *v = self.x[self.source(start + j)] * w;
+            }
+        }
+    }
 }
 
 impl Spectral {
+    /// For the windows of `quality`'s model. `threads`: how many channels
+    /// are transformed at once (the values do not depend on it).
+    pub fn for_quality(threads: usize, quality: crate::Quality) -> Self {
+        Self::with_geometry(threads, quality.geometry())
+    }
+
     /// For a window of the size of the model in use. `threads`: how many
     /// channels are transformed at once.
-    pub fn with_geometry(threads: usize, geometry: Geometry) -> Self {
+    pub(crate) fn with_geometry(threads: usize, geometry: Geometry) -> Self {
         let mut planner = RealFftPlanner::<f32>::new();
         let window = hann(N);
         let envelope = (0..HOP)
@@ -91,7 +148,7 @@ impl Spectral {
         }
     }
 
-    pub fn geometry(&self) -> Geometry {
+    pub(crate) fn geometry(&self) -> Geometry {
         self.geometry
     }
 
@@ -134,32 +191,32 @@ impl Spectral {
         spec
     }
 
-    /// One channel: `out` is `[re/im][bin][frame]`.
+    /// One channel: `out` is `[re/im][bin][frame]`. Every frame is
+    /// transformed first, then the bins are written out bin by bin.
     fn channel_spectrum(&self, x: &[f32], out: &mut [f32]) {
         let frames = self.geometry.frames();
-        let once = mirror(x, PAD, PAD + frames * HOP - self.geometry.segment);
-        let ext = mirror(&once, N / 2, N / 2);
-        debug_assert_eq!(ext.len(), self.extended());
-        let scale = 1.0 / (N as f32).sqrt();
+        let ext = Extended::new(x, PAD + frames * HOP - self.geometry.segment);
+        debug_assert_eq!(ext.once + N, self.extended());
         let mut input = self.forward.make_input_vec();
-        let mut output = self.forward.make_output_vec();
         let mut scratch = self.forward.make_scratch_vec();
-        let (re, im) = out.split_at_mut(BINS * frames);
-        for t in 0..frames {
-            let start = (t + SKIP) * HOP;
-            for ((v, s), w) in input
-                .iter_mut()
-                .zip(&ext[start..start + N])
-                .zip(&self.window)
-            {
-                *v = s * w;
-            }
+        let mut room = frame_bins(frames);
+        let (bins, _) = room.as_chunks_mut::<BINS_STRIDE>();
+        for (t, output) in bins.iter_mut().enumerate() {
+            ext.windowed((t + SKIP) * HOP, &self.window, &mut input);
             self.forward
-                .process_with_scratch(&mut input, &mut output, &mut scratch)
+                .process_with_scratch(&mut input, &mut output[..=BINS], &mut scratch)
                 .expect("buffer sizes come from the plan");
-            for (f, z) in output[..BINS].iter().enumerate() {
-                re[f * frames + t] = z.re * scale;
-                im[f * frames + t] = z.im * scale;
+        }
+        let scale = 1.0 / (N as f32).sqrt();
+        let (re, im) = out.split_at_mut(BINS * frames);
+        for (f, (re, im)) in re
+            .chunks_exact_mut(frames)
+            .zip(im.chunks_exact_mut(frames))
+            .enumerate()
+        {
+            for ((r, i), output) in re.iter_mut().zip(im).zip(bins.iter()) {
+                *r = output[f].re * scale;
+                *i = output[f].im * scale;
             }
         }
     }
@@ -177,58 +234,140 @@ impl Spectral {
         let per = parts.div_ceil(self.threads);
         let _phase = crate::prep::Phase::begin("stems inverse");
         let started = std::time::Instant::now();
-        std::thread::scope(|s| {
-            for (outs, ins) in stems
-                .chunks_mut(per * segment)
-                .zip(spectra.chunks(per * 2 * BINS * frames))
-            {
-                s.spawn(move || {
-                    crate::threads::lower_for_stems();
-                    for (out, spec) in outs.chunks_mut(segment).zip(ins.chunks(2 * BINS * frames)) {
-                        self.add_channel_inverse(spec, out);
-                    }
-                });
+        let run = |outs: &mut [f32], ins: &[f32]| {
+            let mut buffers = InverseBuffers::new(self.inverse.as_ref(), frames);
+            for (out, spec) in outs.chunks_mut(segment).zip(ins.chunks(2 * BINS * frames)) {
+                self.add_channel_inverse(spec, out, &mut buffers);
             }
-        });
+        };
+        if self.threads == 1 {
+            // On the calling thread, at its priority.
+            run(stems, spectra);
+        } else {
+            std::thread::scope(|s| {
+                for (outs, ins) in stems
+                    .chunks_mut(per * segment)
+                    .zip(spectra.chunks(per * 2 * BINS * frames))
+                {
+                    s.spawn(move || {
+                        crate::threads::lower_for_stems();
+                        run(outs, ins);
+                    });
+                }
+            });
+        }
         crate::prep::record_inverse(started.elapsed());
     }
 
-    /// One channel: `spec` is `[re/im][bin][frame]`.
-    fn add_channel_inverse(&self, spec: &[f32], out: &mut [f32]) {
+    /// One channel: `spec` is `[re/im][bin][frame]`. Every frame's bins
+    /// are read first, bin by bin; the frames are then overlap-added in a
+    /// ring of the `COVER` hops a frame covers: once the last frame over a
+    /// hop is in, the hop is final and goes to `out`, so each sample gets
+    /// the same additions, in the same order, as in a sum the length of the
+    /// extended window.
+    fn add_channel_inverse(&self, spec: &[f32], out: &mut [f32], buffers: &mut InverseBuffers) {
         let frames = self.geometry.frames();
-        let (re, im) = spec.split_at(BINS * frames);
-        let mut input = self.inverse.make_input_vec();
-        let mut frame = self.inverse.make_output_vec();
-        let mut scratch = self.inverse.make_scratch_vec();
-        let mut sum = vec![0.0f32; self.extended()];
+        let first = N / 2 + PAD;
+        let kept = first..first + self.geometry.segment;
+        let InverseBuffers {
+            inputs,
+            frame,
+            scratch,
+            ring,
+        } = buffers;
+        let (inputs, _) = inputs.as_chunks_mut::<BINS_STRIDE>();
+        gather_frames(spec, frames, inputs);
+        ring.fill(0.0);
+        for hop in 0..self.extended() / HOP {
+            // The frame that starts at this hop, if any.
+            if let Some(t) = hop.checked_sub(SKIP).filter(|&t| t < frames) {
+                self.inverse
+                    .process_with_scratch(&mut inputs[t][..=BINS], frame, scratch)
+                    .expect("buffer sizes come from the plan");
+                self.overlap_add(frame, hop, ring);
+            }
+            // No frame after this one reaches the hop: it is final.
+            let at = hop % COVER * HOP;
+            let span = hop * HOP..(hop + 1) * HOP;
+            let (lo, hi) = (span.start.max(kept.start), span.end.min(kept.end));
+            if lo < hi {
+                let sums = &ring[at + lo - span.start..at + hi - span.start];
+                let envelope = &self.envelope[lo - span.start..hi - span.start];
+                for ((o, s), e) in out[lo - first..hi - first]
+                    .iter_mut()
+                    .zip(sums)
+                    .zip(envelope)
+                {
+                    *o += s / e;
+                }
+            }
+            ring[at..at + HOP].fill(0.0);
+        }
+    }
+
+    /// Adds the windowed `frame`, which starts at hop `hop`, to the ring.
+    fn overlap_add(&self, frame: &[f32], hop: usize, ring: &mut [f32]) {
         // realfft leaves the 1/N of the inverse out; the model's frames
         // carry 1/sqrt(N) from the forward side.
         let scale = 1.0 / (N as f32).sqrt();
-        for t in 0..frames {
-            for (f, z) in input[..BINS].iter_mut().enumerate() {
-                *z = Complex::new(re[f * frames + t], im[f * frames + t]);
-            }
-            input[0].im = 0.0;
-            input[BINS] = Complex::new(0.0, 0.0);
-            self.inverse
-                .process_with_scratch(&mut input, &mut frame, &mut scratch)
-                .expect("buffer sizes come from the plan");
-            let start = (t + SKIP) * HOP;
-            for ((acc, v), w) in sum[start..start + N]
+        for q in 0..COVER {
+            let at = (hop + q) % COVER * HOP;
+            let part = q * HOP..(q + 1) * HOP;
+            for ((acc, v), w) in ring[at..at + HOP]
                 .iter_mut()
-                .zip(&frame)
-                .zip(&self.window)
+                .zip(&frame[part.clone()])
+                .zip(&self.window[part])
             {
                 *acc += v * w * scale;
             }
         }
-        let first = N / 2 + PAD;
-        for (i, o) in out.iter_mut().enumerate() {
-            let n = first + i;
-            *o += sum[n] / self.envelope[n % HOP];
+    }
+}
+
+/// The buffers of the way back, made once per call and used for every
+/// channel.
+struct InverseBuffers {
+    /// Every frame's bins, as the inverse transform takes them.
+    inputs: Vec<Complex<f32>>,
+    frame: Vec<f32>,
+    scratch: Vec<Complex<f32>>,
+    /// The sums of the `COVER` hops a frame covers: hop `h` at `h % COVER`.
+    ring: Vec<f32>,
+}
+
+impl InverseBuffers {
+    fn new(inverse: &dyn ComplexToReal<f32>, frames: usize) -> Self {
+        Self {
+            inputs: frame_bins(frames),
+            frame: inverse.make_output_vec(),
+            scratch: inverse.make_scratch_vec(),
+            ring: vec![0.0; N],
         }
     }
 }
+
+/// One channel's spectrum (`[re/im][bin][frame]`, `frames` frames) as the
+/// inverse transform's inputs, one per frame: the top bin silent and the
+/// first bin's imaginary part zero.
+fn gather_frames(spec: &[f32], frames: usize, inputs: &mut [Bins]) {
+    let (re, im) = spec.split_at(BINS * frames);
+    for (f, (re, im)) in re
+        .chunks_exact(frames)
+        .zip(im.chunks_exact(frames))
+        .enumerate()
+    {
+        for ((input, &r), &i) in inputs.iter_mut().zip(re).zip(im) {
+            input[f] = Complex::new(r, i);
+        }
+    }
+    for input in inputs {
+        input[0].im = 0.0;
+        input[BINS] = Complex::new(0.0, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod reference;
 
 #[cfg(test)]
 mod tests {
@@ -258,10 +397,8 @@ mod tests {
 
     #[test]
     fn mirrors_without_repeating_the_edge() {
-        assert_eq!(
-            mirror(&[1.0, 2.0, 3.0], 2, 2),
-            [3.0, 2.0, 1.0, 2.0, 3.0, 2.0, 1.0]
-        );
+        let read: Vec<usize> = (-2..5).map(|i| mirror_index(i, 3)).collect();
+        assert_eq!(read, [2, 1, 0, 1, 2, 1, 0]);
     }
 
     #[test]

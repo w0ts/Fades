@@ -28,7 +28,10 @@ impl App {
     fn live_stems_may_start(&self, deck: usize) -> bool {
         self.settings.realtime_stems
             && self.settings.features.on(Feature::Stems)
-            && self.device_test.effective().stems_on(deck)
+            && self
+                .device_test
+                .effective()
+                .stems_fit(self.browser.stem_jobs().live_others_count(deck))
             && self.browser.stem_jobs().has_model()
             && fades_separate::supported()
     }
@@ -38,19 +41,14 @@ impl App {
     /// memory.
     pub(super) fn live_stems_file(&self, deck: usize, mix: &Track) -> Option<PathBuf> {
         let base = self.streaming.as_ref()?;
-        let coming = self.live_stems_to_come(deck);
-        let stream = streaming::live_stems_stream(
+        streaming::live_stems_target(
+            &base.dir,
             base.forced,
-            crate::memory::limited(),
-            crate::memory::available().map(|a| a.saturating_sub(coming)),
+            deck,
             mix.frames(),
+            self.live_stems_to_come(deck),
             !crate::stem_jobs::separator_loaded(),
-        );
-        if stream {
-            streaming::live_stems_path(&base.dir)
-        } else {
-            None
-        }
+        )
     }
 
     /// Bytes the live stems of decks other than `deck` still add in memory.

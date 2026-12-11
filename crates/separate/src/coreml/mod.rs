@@ -32,7 +32,8 @@ pub const MIN_TO_LOAD: u64 = 1536 << 20;
 
 /// Under this much memory left the windows wait (the model stays loaded:
 /// its own memory is already in the footprint, and a window adds only
-/// about 20 MiB), the same line as `realtime_stems::MIN_AVAILABLE`. Measured
+/// about 20 MiB); above the app's `realtime_stems::MIN_AVAILABLE` (500), so
+/// the app keeps the higher of the two for live stems. Measured
 /// on the iPhone: another part of the app (Fades Sync taking in a list of
 /// changes) took 1.4 GB for two seconds, 314 MiB were left, and the model
 /// was given up for good.
@@ -171,12 +172,13 @@ mod none {
             match *self {}
         }
 
-        pub fn predict(
+        pub fn predict_into(
             &mut self,
             _geometry: Geometry,
             _planar: &[f32],
             _spec: &[f32],
-        ) -> Result<Raw, String> {
+            _raw: &mut Raw,
+        ) -> Result<(), String> {
             match *self {}
         }
     }
@@ -190,7 +192,6 @@ mod backend {
     use super::settings::{self, Units};
     use super::{Inputs, LIMITED, choose, compiled_path, ffi, requested};
     use crate::chunks::Geometry;
-    use crate::device::is_finite;
     use crate::pipeline::Raw;
     use crate::probe::{available, footprint};
     use crate::quality::Quality;
@@ -277,28 +278,28 @@ mod backend {
         /// The model's output for one planar window, as `run_model` gives it.
         pub fn run(&mut self, spectral: &Spectral, planar: &[f32]) -> Result<Vec<f32>, String> {
             let spec = spectral.spectrum(planar);
-            let out = self.predict(spectral.geometry(), planar, &spec)?;
-            let mut stems = out.wave_stems;
-            spectral.add_inverse(&out.spec_stems, &mut stems);
-            if !is_finite(&stems) {
-                return Err("it returned values that are not numbers".into());
-            }
-            Ok(stems)
+            let mut raw = Raw::default();
+            self.predict_into(spectral.geometry(), planar, &spec, &mut raw)?;
+            crate::host::finish(spectral, &mut raw)?;
+            Ok(raw.wave_stems)
         }
 
         /// The model's raw output for a planar window and its spectrum
-        /// (what `run` makes sound of).
-        pub fn predict(
+        /// (what `run` makes sound of), into `raw` (its memory kept).
+        pub fn predict_into(
             &mut self,
             geometry: Geometry,
             planar: &[f32],
             spec: &[f32],
-        ) -> Result<Raw, String> {
+            raw: &mut Raw,
+        ) -> Result<(), String> {
             let started = Instant::now();
             let phase = crate::prep::Phase::begin("stems model");
-            let out = self.model.predict(
+            self.model.predict_into(
                 (planar, &[1, 2, geometry.segment]),
                 (spec, &[1, 4, BINS, geometry.frames()]),
+                &mut raw.spec_stems,
+                &mut raw.wave_stems,
             )?;
             drop(phase);
             let took = started.elapsed();
@@ -314,10 +315,7 @@ mod backend {
                     memory()
                 );
             }
-            Ok(Raw {
-                spec_stems: out.spec_stems,
-                wave_stems: out.wave_stems,
-            })
+            Ok(())
         }
     }
 }

@@ -114,9 +114,10 @@ impl Effective {
         }
     }
 
-    /// Whether `deck` (from 0) may have live stems.
-    pub fn stems_on(self, deck: usize) -> bool {
-        deck < usize::from(self.live_stems_decks)
+    /// Whether one more deck may have live stems while `others` decks
+    /// already separate: the limit counts decks at once, whichever they are.
+    pub fn stems_fit(self, others: usize) -> bool {
+        others < usize::from(self.live_stems_decks)
     }
 }
 
@@ -145,14 +146,14 @@ mod tests {
     fn untested_nothing_is_limited() {
         let e = Effective::of(&LimitChoices::default(), None);
         assert_eq!(e, Effective::default());
-        assert!(e.stems_on(3));
+        assert!(e.stems_fit(3));
     }
 
     #[test]
     fn auto_follows_the_test_and_manual_wins() {
         let auto = Effective::of(&LimitChoices::default(), Some(&tested()));
         assert_eq!((auto.max_decks, auto.live_stems_decks), (2, 0));
-        assert!(!auto.stems_on(0));
+        assert!(!auto.stems_fit(0));
         assert_eq!(auto.stem_model, None, "off: the preference decides");
         let mine = LimitChoices {
             max_decks: Choice::Manual(4),
@@ -162,7 +163,7 @@ mod tests {
         };
         let e = Effective::of(&mine, Some(&tested()));
         assert_eq!((e.max_decks, e.live_stems_decks), (4, 1));
-        assert!(e.stems_on(0) && !e.stems_on(1));
+        assert!(e.stems_fit(0) && !e.stems_fit(1));
         assert_eq!(e.stem_model, Some(StemModel::Short));
         assert_eq!(auto.keylock, KeylockQuality::Light, "the test picked Light");
         assert_eq!(effective_keylock(e), KeylockQuality::Fine, "mine wins");

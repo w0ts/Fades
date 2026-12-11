@@ -41,15 +41,7 @@ impl Geometry {
     }
 
     pub fn weight(self, i: usize) -> f32 {
-        let overlap = self.overlap();
-        let ramp = |k: usize| k as f32 / (overlap - 1) as f32;
-        if i < overlap {
-            ramp(i)
-        } else if i >= self.segment - overlap {
-            ramp(self.segment - 1 - i)
-        } else {
-            1.0
-        }
+        ramp_weight(self.segment, self.overlap(), self.overlap(), i)
     }
 
     /// The windows (of `count`) that cover `frame`: one, or two where they
@@ -93,6 +85,27 @@ impl Geometry {
         (first..done.len())
             .find(|&k| !done[k])
             .map_or(total, |k| (k * self.stride()).max(from))
+    }
+}
+
+/// The weight at sample `i` of a window of `segment` samples that fades in
+/// linearly over its first `fade_in` samples and out over its last
+/// `fade_out`: where two windows share `n` samples, the one's fade out and
+/// the other's fade in, both `n` long, add up to one.
+pub fn ramp_weight(segment: usize, fade_in: usize, fade_out: usize, i: usize) -> f32 {
+    let ramp = |k: usize, len: usize| {
+        if len < 2 {
+            1.0
+        } else {
+            k as f32 / (len - 1) as f32
+        }
+    };
+    if i < fade_in {
+        ramp(i, fade_in)
+    } else if i >= segment - fade_out {
+        ramp(segment - 1 - i, fade_out)
+    } else {
+        1.0
     }
 }
 
@@ -203,11 +216,85 @@ impl OverlapAdd {
     }
 
     pub fn add(&mut self, segment: &Range<usize>, output: impl Fn(usize, usize, usize) -> f32) {
+        let geometry = self.geometry;
+        self.add_weighted(segment, |i| geometry.weight(i), output);
+    }
+
+    /// [`Self::add`] with the window's own weights (`weight(i)` at its
+    /// sample `i`), for windows whose neighbours do not all overlap them by
+    /// the geometry's quarter (`plan::Plan`).
+    pub fn add_weighted(
+        &mut self,
+        segment: &Range<usize>,
+        weight: impl Fn(usize) -> f32,
+        output: impl Fn(usize, usize, usize) -> f32,
+    ) {
+        let channels = self.channels;
+        self.add_runs(segment, weight, |sums, t, i, weights| {
+            for (k, (frame, w)) in sums.chunks_exact_mut(channels).zip(weights).enumerate() {
+                for (c, sum) in frame.iter_mut().enumerate() {
+                    *sum += output(t, c, i + k) * w;
+                }
+            }
+        });
+    }
+
+    /// [`Self::add_weighted`] of an output laid out `[track][channel][len]`
+    /// (`planar`), bit for bit, read as slices so the loops become vector
+    /// code.
+    pub fn add_planar(
+        &mut self,
+        segment: &Range<usize>,
+        weight: impl Fn(usize) -> f32,
+        planar: &[f32],
+        len: usize,
+    ) {
+        let channels = self.channels;
+        assert!(planar.len() >= self.tracks * channels * len && segment.len() <= len);
+        self.add_runs(segment, weight, |sums, t, i, weights| {
+            let output = |c: usize| {
+                let start = (t * channels + c) * len + i;
+                &planar[start..start + weights.len()]
+            };
+            if channels == 2 {
+                // Stereo, both channels in one pass.
+                let (frames, _) = sums.as_chunks_mut::<2>();
+                for (([l, r], w), (x, y)) in frames
+                    .iter_mut()
+                    .zip(weights)
+                    .zip(output(0).iter().zip(output(1)))
+                {
+                    *l += x * w;
+                    *r += y * w;
+                }
+                return;
+            }
+            for c in 0..channels {
+                for ((frame, w), x) in sums.chunks_exact_mut(channels).zip(weights).zip(output(c)) {
+                    frame[c] += x * w;
+                }
+            }
+        });
+    }
+
+    /// The window's samples page by page: on each page, the weights of the
+    /// run of samples on it first, then `add_track(sums, track, i,
+    /// weights)` for each track, `sums` the track's sums of the run's
+    /// frames (`[frame][channel]`), `i` the run's first sample. Every sum
+    /// gets the one product it got sample by sample.
+    fn add_runs(
+        &mut self,
+        segment: &Range<usize>,
+        weight: impl Fn(usize) -> f32,
+        mut add_track: impl FnMut(&mut [f32], usize, usize, &[f32]),
+    ) {
         let (tracks, channels) = (self.tracks, self.channels);
-        for i in 0..segment.len() {
-            let w = self.geometry.weight(i);
+        let mut weights = Vec::with_capacity(PAGE.min(segment.len()));
+        let mut i = 0;
+        while i < segment.len() {
             let frame = segment.start + i;
             let p = frame / PAGE;
+            let run = (segment.len() - i).min((p + 1) * PAGE - frame);
             if matches!(self.pages[p], Page::Empty) {
                 let frames = self.page_frames(p);
                 self.pages[p] = Page::Live(PageData {
@@ -216,17 +303,25 @@ impl OverlapAdd {
                     weights: vec![0.0; frames],
                 });
             }
-            let Page::Live(page) = &mut self.pages[p] else {
-                // Handed on already: nothing will read these frames.
-                continue;
-            };
-            let f = frame - p * PAGE;
-            page.weights[f] += w;
-            for t in 0..tracks {
-                for c in 0..channels {
-                    page.sums[(t * page.frames + f) * channels + c] += output(t, c, i) * w;
+            // A page handed on already: nothing will read its frames.
+            if let Page::Live(page) = &mut self.pages[p] {
+                weights.clear();
+                weights.extend((i..i + run).map(&weight));
+                let first = frame - p * PAGE;
+                for (sum, w) in page.weights[first..first + run].iter_mut().zip(&weights) {
+                    *sum += w;
+                }
+                for t in 0..tracks {
+                    let start = (t * page.frames + first) * channels;
+                    add_track(
+                        &mut page.sums[start..start + run * channels],
+                        t,
+                        i,
+                        &weights,
+                    );
                 }
             }
+            i += run;
         }
     }
 
@@ -310,6 +405,9 @@ impl OverlapAdd {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod reference;
 
 #[cfg(test)]
 mod tests {

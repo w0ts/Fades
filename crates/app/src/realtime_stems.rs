@@ -7,6 +7,14 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+mod pace;
+pub use pace::{
+    DeckLead, PACE_LEAD_S, PACE_RECHECK, Pace, STRAIN_FOR, TIGHT_DECKS, Tight, jumped, least_ahead,
+    pace, playhead_now, tight,
+};
+mod spacing;
+pub use spacing::{Margin, demand, recent_window_s, spacing, spacing_line};
+
 /// What happens to realtime stems once the whole track is separated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Keep {
@@ -262,6 +270,21 @@ pub fn trim_cache(dir: &Path, limit: u64) {
             log::warn!("stem cache: cannot remove {}: {e}", path.display());
         }
     }
+}
+
+/// Removes every stem file from the cache, off the UI thread (a big cache
+/// takes a while), and says so when it is done.
+pub fn clear_cache_later() {
+    std::thread::spawn(|| {
+        let dir = cache_dir();
+        trim_cache(&dir, 0);
+        let left = cached_files(&dir).len();
+        if left == 0 {
+            crate::toast::info(crate::i18n::tr("Stem cache cleared."));
+        } else {
+            crate::toast::warning(crate::i18n::tr("Some stem files could not be removed."));
+        }
+    });
 }
 
 /// Marks a cached stem file as just used, so it is removed last.
@@ -606,6 +629,12 @@ mod tests {
         let left = cached_files(&dir);
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].bytes, 10, "the older file went");
+        trim_cache(&dir, 0);
+        assert!(
+            cached_files(&dir).is_empty(),
+            "a limit of nothing clears it"
+        );
+        assert!(dir.join("notes.txt").exists(), "other files stay");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

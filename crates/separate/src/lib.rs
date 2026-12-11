@@ -3,11 +3,14 @@ mod chunks;
 pub mod coreml;
 pub mod device;
 pub mod embed;
+mod host;
 mod model;
 mod pipeline;
+mod plan;
 mod prep;
 pub mod probe;
 mod progressive;
+mod qos_ffi;
 mod quality;
 mod runtime;
 mod spectral;
@@ -27,18 +30,22 @@ use ort::value::Tensor;
 pub use busy::{busy_ns, note_window, on_gpu as busy_on_gpu, stem_speed};
 pub use chunks::{OVERLAP, OverlapAdd, SEGMENT, segments, weight};
 pub use device::{Device, Gpu};
+pub use host::{Window, finish, prepare};
 pub use model::{Download, download, fetch, matches, model_file, model_size, stem_model, verify};
+pub use pipeline::{Failure, Raw};
+pub use plan::Overlap;
 pub use prep::set_phase_hook;
 pub use progressive::Progressive;
 pub use quality::{
     BEST_MIN_MEMORY, Preference, Quality, choose, preference, quality, resolve, set_preference,
 };
 pub use runtime::{MIN_MACOS, supported};
-use spectral::{BINS, Spectral};
+use spectral::BINS;
+pub use spectral::Spectral;
 pub use threads::{
     Cores, Qos, cores, for_device as threads_for_device, for_device_audio as threads_for_audio,
-    lower_current_priority, lower_for_stems, plan as thread_plan,
-    plan_for_audio as thread_plan_for_audio,
+    lower_current_priority, lower_for_helper, lower_for_model, lower_for_stems,
+    plan as thread_plan, plan_for_audio as thread_plan_for_audio,
 };
 
 pub const STEMS: usize = 4;
@@ -452,13 +459,51 @@ impl Separator {
         match backend.run(&self.spectral, planar) {
             Ok(stems) => Ok(Some(stems)),
             Err(why) => {
-                self.give_up_coreml(&why);
+                self.give_up_core_ml(&why);
                 Ok(None)
             }
         }
     }
 
-    fn give_up_coreml(&mut self, why: &str) {
+    /// Whether the windows run on Core ML directly, so the processor's
+    /// steps of one window can run beside the model's run of the next
+    /// (`predict`, `host`).
+    pub fn overlaps(&self) -> bool {
+        self.coreml.is_some()
+    }
+
+    /// The spectra of this separator's windows, on its threads.
+    pub fn spectral(&self) -> &Spectral {
+        &self.spectral
+    }
+
+    /// The model's raw output for a prepared window, into `raw` (its memory
+    /// kept). On Core ML only: a failure of the backend is told as
+    /// `Failure::Backend` and the caller gives Core ML up
+    /// (`give_up_core_ml`), the window is then run on the processor.
+    pub fn predict(&mut self, window: &Window, raw: &mut Raw) -> Result<(), Failure> {
+        self.predict_slices(&window.planar, &window.spec, raw)
+    }
+
+    fn predict_slices(
+        &mut self,
+        planar: &[f32],
+        spec: &[f32],
+        raw: &mut Raw,
+    ) -> Result<(), Failure> {
+        self.coreml_gate().map_err(Failure::Fatal)?;
+        let geometry = self.spectral.geometry();
+        let Some(backend) = self.coreml.as_mut() else {
+            return Err(Failure::Backend("Core ML is not there any more".into()));
+        };
+        let _busy = busy::Span::start(true);
+        backend
+            .predict_into(geometry, planar, spec, raw)
+            .map_err(Failure::Backend)
+    }
+
+    /// Core ML failed (`why`): the processor runs the windows from now on.
+    pub fn give_up_core_ml(&mut self, why: &str) {
         log::warn!("realtime stems: Core ML given up, using the processor from now on: {why}");
         self.coreml = None;
     }
@@ -561,20 +606,14 @@ impl Separator {
         before: &mut dyn FnMut(&mut Separator),
         progress: &mut dyn FnMut(usize),
     ) -> Result<usize, Error> {
-        use pipeline::{Failure, Hooks, Raw};
+        use pipeline::Hooks;
         // Its own spectra, on one thread: the helper is the only extra thread.
         let spectral = Spectral::with_geometry(1, self.quality.geometry());
         let mut predict =
             |sep: &mut Separator, planar: &[f32], spec: &[f32]| -> Result<Raw, Failure> {
-                sep.coreml_gate().map_err(Failure::Fatal)?;
-                let geometry = sep.spectral.geometry();
-                let Some(backend) = sep.coreml.as_mut() else {
-                    return Err(Failure::Backend("Core ML is not there any more".into()));
-                };
-                let _busy = busy::Span::start(true);
-                backend
-                    .predict(geometry, planar, spec)
-                    .map_err(Failure::Backend)
+                let mut raw = Raw::default();
+                sep.predict_slices(planar, spec, &mut raw)?;
+                Ok(raw)
             };
         let mut hooks = Hooks {
             before,
@@ -588,7 +627,7 @@ impl Separator {
                 done,
                 why: Failure::Backend(why),
             }) => {
-                self.give_up_coreml(&why);
+                self.give_up_core_ml(&why);
                 Ok(done)
             }
             Err(pipeline::Stopped {

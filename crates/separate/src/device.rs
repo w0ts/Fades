@@ -87,9 +87,13 @@ pub fn check_window(segment: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Whether a run's output can be used (no NaN or infinity).
+/// Whether a run's output can be used (no NaN or infinity). Checked a run
+/// of values at a time without stopping inside it, so each run becomes
+/// vector code.
 pub fn is_finite(output: &[f32]) -> bool {
-    output.iter().all(|v| v.is_finite())
+    output
+        .chunks(1024)
+        .all(|run| run.iter().fold(true, |finite, v| finite & v.is_finite()))
 }
 
 #[cfg(test)]
@@ -124,6 +128,10 @@ mod tests {
         assert!(match_db(&cpu, &nan).is_nan());
         assert_eq!(verdict(&cpu, &nan), Gpu::Failed);
         assert!(!is_finite(&nan) && is_finite(&cpu));
+        let mut late = vec![0.5; 5000];
+        assert!(is_finite(&late) && is_finite(&[]));
+        late[4321] = f32::NEG_INFINITY;
+        assert!(!is_finite(&late), "past the first run");
     }
 
     #[test]

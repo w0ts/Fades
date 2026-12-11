@@ -246,9 +246,63 @@ impl StemJobs {
         self.live.lock().ok()?.growing(deck)
     }
 
+    /// Asks the worker to move the live stems of `deck` from memory to a
+    /// raw file at `path` (`left`: the memory left now, for the log).
+    pub fn ask_live_move(&self, deck: usize, path: PathBuf, left: Option<u64>) -> bool {
+        self.live
+            .lock()
+            .is_ok_and(|mut l| l.ask_move(deck, path, left))
+    }
+
+    /// Whether some deck's live stems are on their way to flash.
+    pub fn live_moving(&self) -> bool {
+        self.live.lock().is_ok_and(|l| l.moving())
+    }
+
+    /// The live stems of `deck` written to flash, for the deck to switch to.
+    pub fn live_written(&self, deck: usize) -> Option<live::Written> {
+        self.live.lock().ok()?.written(deck)
+    }
+
+    /// Why the live stems of `deck` could not move to flash.
+    pub fn live_move_failed(&self, deck: usize) -> Option<String> {
+        self.live.lock().ok()?.move_failed(deck)
+    }
+
+    /// The deck plays its live stems from flash now.
+    pub fn settle_live_move(&self, deck: usize) {
+        if let Ok(mut live) = self.live.lock() {
+            live.settle_move(deck);
+        }
+    }
+
+    /// Realtime stems for a deck without waking the worker (tests: the
+    /// separator is not there, the test publishes the blocks).
+    #[cfg(test)]
+    pub fn start_live_unattended(&self, request: LiveRequest) -> Option<Arc<GrowingStems>> {
+        Some(self.live.lock().ok()?.start(request))
+    }
+
+    /// Writes the live stems asked to move to flash now, as the worker
+    /// does between two windows (tests).
+    #[cfg(test)]
+    pub fn move_live_now(&self) {
+        live::move_asked(&self.live);
+    }
+
     /// Decks other than `deck` with realtime stems separating.
     pub fn live_others(&self, deck: usize) -> bool {
         self.live.lock().is_ok_and(|l| l.others(deck))
+    }
+
+    /// How many decks other than `deck` have realtime stems separating.
+    pub fn live_others_count(&self, deck: usize) -> usize {
+        self.live.lock().map_or(0, |l| l.others_count(deck))
+    }
+
+    /// Whether a realtime separation runs (a deck's stems are being made).
+    pub fn live_running(&self) -> bool {
+        self.live.lock().is_ok_and(|l| l.has_work())
     }
 
     pub fn has_track(&self, track: i64) -> bool {
@@ -344,8 +398,9 @@ impl Drop for ClearOnPanic {
 impl Worker {
     fn run(self) {
         let _running = ClearOnPanic(Arc::clone(&self.running));
-        // The separation yields to the audio and the screen (iOS).
-        let qos = fades_separate::lower_for_stems();
+        // The separation yields to the audio and the screen (iOS); this
+        // thread runs the model, which keeps its class.
+        let qos = fades_separate::lower_for_model();
         log::info!("stems: the thread runs at quality of service {qos}");
         let mut separator = None;
         let mut live = LiveWorker::default();
@@ -532,6 +587,16 @@ fn quality_of(model: &Path) -> Quality {
 /// whole, and the realtime ones go on after it.
 fn yields_to_live(serial: bool) -> bool {
     !serial
+}
+
+/// The Performance test's thread that runs the model takes the stems
+/// worker's policy, as in play; the class read back is said once.
+pub(crate) fn lower_test_thread() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let qos = fades_separate::lower_for_model();
+    SAID.call_once(|| {
+        log::info!("performance test: the stems thread runs at quality of service {qos}");
+    });
 }
 
 /// Whether the separator is loaded (it then stays for the app's life): a

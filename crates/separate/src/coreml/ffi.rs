@@ -3,8 +3,8 @@
 //! unsafe code: the Objective-C bindings (`objc2-core-ml`) mark every call
 //! `unsafe`, and there is no safe binding to Core ML. The calls are plain
 //! Objective-C messages on objects this file creates and owns; what comes out
-//! is copied into `Vec`s, and everything that decides anything lives in the
-//! safe files next to it.
+//! is copied into `Vec`s (the caller's, kept from one window to the next),
+//! and everything that decides anything lives in the safe files next to it.
 
 #![allow(
     unsafe_code,
@@ -41,13 +41,6 @@ pub struct Model {
 // Core ML documents model predictions as safe to make from any thread.
 unsafe impl Send for Model {}
 
-/// What one window gives, each in row-major order.
-#[derive(Debug)]
-pub struct Output {
-    pub spec_stems: Vec<f32>,
-    pub wave_stems: Vec<f32>,
-}
-
 fn text(e: &objc2_foundation::NSError) -> String {
     e.localizedDescription().to_string()
 }
@@ -75,12 +68,16 @@ impl Model {
     }
 
     /// Runs one window: `mix` and `spec` with their shapes (what the ONNX
-    /// model takes as `mix` and `spec`).
-    pub fn predict(
+    /// model takes as `mix` and `spec`). The outputs go to `spec_stems` and
+    /// `wave_stems` in row-major order, in place of what they held (their
+    /// memory is kept, so buffers used again are not allocated again).
+    pub fn predict_into(
         &self,
         mix: (&[f32], &[usize]),
         spec: (&[f32], &[usize]),
-    ) -> Result<Output, String> {
+        spec_stems: &mut Vec<f32>,
+        wave_stems: &mut Vec<f32>,
+    ) -> Result<(), String> {
         let mix = input(mix.0, mix.1)?;
         let spec = input(spec.0, spec.1)?;
         // SAFETY: feature values and the dictionary are made here from the
@@ -105,10 +102,8 @@ impl Model {
                 .predictionFromFeatures_error(provider)
                 .map_err(|e| text(&e))?
         };
-        Ok(Output {
-            spec_stems: named(&out, "spec_stems")?,
-            wave_stems: named(&out, "wave_stems")?,
-        })
+        named(&out, "spec_stems", spec_stems)?;
+        named(&out, "wave_stems", wave_stems)
     }
 }
 
@@ -149,9 +144,13 @@ fn numbers_of(array: &NSArray<NSNumber>) -> Vec<usize> {
     array.iter().map(|n| n.as_isize().max(0) as usize).collect()
 }
 
-/// The output named `name`, copied to a row-major `Vec<f32>` whatever its
+/// The output named `name`, copied to `into` in row-major order whatever its
 /// element type and strides.
-fn named(out: &ProtocolObject<dyn MLFeatureProvider>, name: &str) -> Result<Vec<f32>, String> {
+fn named(
+    out: &ProtocolObject<dyn MLFeatureProvider>,
+    name: &str,
+    into: &mut Vec<f32>,
+) -> Result<(), String> {
     // SAFETY: reads an array of the provider that is alive here.
     let (array, shape, strides, kind) = unsafe {
         let value = out
@@ -175,30 +174,34 @@ fn named(out: &ProtocolObject<dyn MLFeatureProvider>, name: &str) -> Result<Vec<
         ));
     };
     let len = layout::span(&shape, &strides);
-    let copied = RefCell::new(None);
+    let copied = RefCell::new(false);
+    let into = RefCell::new(into);
     let handler = RcBlock::new(|bytes: NonNull<c_void>, size: isize| {
         let size = usize::try_from(size).unwrap_or(0);
         if size < len * width {
             return;
         }
+        let mut target = into.borrow_mut();
         // SAFETY: the block's buffer holds `size` bytes (checked against the
         // span of the array's own shape and strides) and is read only here,
         // inside the block, for the elements of that span.
-        let values = unsafe {
+        unsafe {
             if width == 4 {
                 let data = std::slice::from_raw_parts(bytes.as_ptr().cast::<f32>(), len);
-                layout::gather_f32(&shape, &strides, data)
+                layout::gather_f32_into(&shape, &strides, data, &mut target);
             } else {
                 let data = std::slice::from_raw_parts(bytes.as_ptr().cast::<u16>(), len);
-                layout::gather_half(&shape, &strides, data)
+                layout::gather_half_into(&shape, &strides, data, &mut target);
             }
-        };
-        *copied.borrow_mut() = Some(values);
+        }
+        *copied.borrow_mut() = true;
     });
     // SAFETY: the handler is called synchronously, before this returns.
     unsafe { array.getBytesWithHandler(&handler) };
     drop(handler);
-    copied
-        .into_inner()
-        .ok_or_else(|| format!("the output {name} could not be read"))
+    if copied.into_inner() {
+        Ok(())
+    } else {
+        Err(format!("the output {name} could not be read"))
+    }
 }

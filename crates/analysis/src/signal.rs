@@ -183,17 +183,22 @@ impl Resampler {
         first..last + 1
     }
 
+    /// Where output sample `n` reads: its first input index and the taps
+    /// from there on.
+    fn taps_at<'k>(&self, kernel: &'k Kernel, n: usize) -> (isize, &'k [f32]) {
+        let t = n as f64 / self.ratio;
+        let base = t.floor();
+        let phase = (((t - base) * PHASES as f64).round() as usize).min(PHASES);
+        (base as isize - self.half + 1, kernel.taps(phase))
+    }
+
     /// Output sample `n` of an input `len` samples long, read through `x`.
     pub fn at(&self, len: usize, n: usize, x: impl Fn(usize) -> f32) -> f32 {
         let Some(kernel) = &self.kernel else {
             return x(n);
         };
         let len = isize::try_from(len).expect("input size fits isize");
-        let t = n as f64 / self.ratio;
-        let base = t.floor();
-        let phase = (((t - base) * PHASES as f64).round() as usize).min(PHASES);
-        let taps = kernel.taps(phase);
-        let start = base as isize - self.half + 1;
+        let (start, taps) = self.taps_at(kernel, n);
         let mut acc = 0.0f32;
         for (k, &w) in taps.iter().enumerate() {
             let i = start + k as isize;
@@ -205,14 +210,65 @@ impl Resampler {
         acc
     }
 
+    /// Output samples `outputs` of `L` signals of an input `len` samples
+    /// long, at once: each value is the one [`Self::at`] gives, bit for bit
+    /// (the same products added in the same order), with the position and
+    /// taps worked out once for all `L`. `input[i - first]` holds input
+    /// sample `i` of every signal, for each `i` of `input_span(outputs)`
+    /// inside `0..len`. `out` gets the output frames in order.
+    pub fn frames_of<const L: usize>(
+        &self,
+        len: usize,
+        outputs: std::ops::Range<usize>,
+        input: &[[f32; L]],
+        first: usize,
+        mut out: impl FnMut([f32; L]),
+    ) {
+        let Some(kernel) = &self.kernel else {
+            for n in outputs {
+                out(input[n - first]);
+            }
+            return;
+        };
+        let len = isize::try_from(len).expect("input size fits isize");
+        for n in outputs {
+            let (start, taps) = self.taps_at(kernel, n);
+            let mut acc = [0.0f32; L];
+            let end = start + taps.len() as isize;
+            if start >= 0 && end <= len {
+                // Every tap inside the input: one run, no test per tap.
+                let run = &input[start as usize - first..end as usize - first];
+                for (x, &w) in run.iter().zip(taps) {
+                    for (a, x) in acc.iter_mut().zip(x) {
+                        *a += x * w;
+                    }
+                }
+            } else {
+                for (k, &w) in taps.iter().enumerate() {
+                    let i = start + k as isize;
+                    if (0..len).contains(&i) {
+                        let x = &input[i as usize - first];
+                        for (a, x) in acc.iter_mut().zip(x) {
+                            *a += x * w;
+                        }
+                    }
+                }
+            }
+            out(acc);
+        }
+    }
+
     /// Output frames `frames` of interleaved stereo `stereo`, interleaved;
     /// frames past the end of the output are left out.
     pub fn stereo_frames(&self, stereo: &[f32], frames: std::ops::Range<usize>) -> Vec<f32> {
-        let len = stereo.len() / 2;
-        let end = frames.end.min(self.output_len(len));
-        (frames.start.min(end)..end)
-            .flat_map(|n| [0, 1].map(|c| self.at(len, n, |i| stereo[2 * i + c])))
-            .collect()
+        let (input, _) = stereo.as_chunks::<2>();
+        let end = frames.end.min(self.output_len(input.len()));
+        let start = frames.start.min(end);
+        let mut out = Vec::with_capacity(2 * (end - start));
+        self.frames_of(input.len(), start..end, input, 0, |f| {
+            out.extend_from_slice(&f);
+        });
+        out
     }
 }
 

@@ -20,12 +20,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use crate::device::is_finite;
 use crate::spectral::Spectral;
 use crate::{Error, Progressive};
 
 /// What the model gave for one window, before the sound is made of it.
-#[derive(Debug)]
+/// The way back (`host::finish`) turns `wave_stems` into the stems.
+#[derive(Debug, Default)]
 pub struct Raw {
     /// `[stem][channel re/im][bin][frame]`.
     pub spec_stems: Vec<f32>,
@@ -98,11 +98,9 @@ fn helper(
                 let spec = spectral.spectrum(&planar);
                 drop(messages.send(Message::Ready(i, planar, spec)));
             }
-            Command::Finish(i, raw) => {
-                let mut stems = raw.wave_stems;
-                spectral.add_inverse(&raw.spec_stems, &mut stems);
-                if is_finite(&stems) {
-                    job.add(order[i], &stems);
+            Command::Finish(i, mut raw) => {
+                if crate::host::finish(spectral, &mut raw).is_ok() {
+                    job.add(order[i], &raw.wave_stems);
                     drop(messages.send(Message::Done));
                 } else {
                     failed = true;

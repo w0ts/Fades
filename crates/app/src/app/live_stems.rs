@@ -5,13 +5,14 @@
 use std::sync::Arc;
 
 use eframe::egui;
-use fades_engine::{Command, DECKS, DeckCommand, EngineState};
+use fades_engine::{Command, DECKS, DeckCommand, EngineState, STEMS};
 
 use crate::App;
 use crate::deck_informer::{Level, Notice};
 use crate::features::Feature;
 use crate::realtime_stems::{Held, Keep, Refresh, Start, holds_start, memory_tight, plain_reason};
 use crate::stem_jobs::LiveRequest;
+use crate::stem_jobs::live::{MoveCandidate, hint_switch, pick_move, switch_ready};
 
 /// Gigabytes, in bytes.
 const GB: u64 = 1_000_000_000;
@@ -20,8 +21,9 @@ impl App {
     pub(crate) fn update_live_stems(&mut self, ctx: &egui::Context, state: &EngineState) {
         let limited = crate::memory::limited();
         let available = crate::memory::available();
+        self.switch_moved_stems(state);
         if memory_tight(limited, available) {
-            self.shed_idle_stems(state, available);
+            self.relieve_memory(state, available);
         }
         for deck in 0..DECKS {
             self.follow_live_stems(deck, state);
@@ -90,18 +92,68 @@ impl App {
         new
     }
 
-    /// The system allows little more: the decks that do not play give their
-    /// growing stems back (they play the plain track again, and are not
-    /// separated again for this load), so the app is not stopped.
-    fn shed_idle_stems(&mut self, state: &EngineState, available: Option<u64>) {
+    /// The system allows little more: the live stems of one deck held in
+    /// memory move to flash (`live::pick_move`; one deck at a time, the
+    /// next once memory is still short after it). Only stems that cannot
+    /// go there (no flash, a write failed) are given back, on decks that do
+    /// not play, so the app is not stopped.
+    pub(super) fn relieve_memory(&mut self, state: &EngineState, available: Option<u64>) {
+        let jobs = self.browser.stem_jobs();
+        if jobs.live_moving() {
+            return;
+        }
+        let candidates: Vec<MoveCandidate> = (0..DECKS)
+            .filter(|&deck| jobs.live_move_failed(deck).is_none())
+            .filter_map(|deck| {
+                let g = jobs.live_growing(deck).filter(|g| g.streams().is_none())?;
+                Some(MoveCandidate {
+                    deck,
+                    playing: state.decks[deck].playing,
+                    bytes: (g.ready_blocks() * fades_engine::STEM_BLOCK * 2 * 2 * STEMS) as u64,
+                })
+            })
+            .collect();
+        let dir = self.streaming.as_ref().map(|s| s.dir.clone());
+        let no_flash = match (dir, pick_move(&candidates)) {
+            (Some(dir), Some(deck)) => match crate::streaming::live_stems_path(&dir) {
+                Some(path) => {
+                    if jobs.ask_live_move(deck, path, available) {
+                        return;
+                    }
+                    None
+                }
+                None => Some("no folder for them on flash"),
+            },
+            (None, Some(_)) => Some("they cannot go to flash here"),
+            (_, None) => None,
+        };
+        self.give_back_idle_stems(state, available, no_flash);
+    }
+
+    /// The decks that do not play and whose stems in memory cannot go to
+    /// flash (`no_flash`, or their move failed) give them back (they play
+    /// the plain track again, and are not separated again for this load).
+    fn give_back_idle_stems(
+        &mut self,
+        state: &EngineState,
+        available: Option<u64>,
+        no_flash: Option<&str>,
+    ) {
         for deck in 0..DECKS {
-            if state.decks[deck].playing || self.browser.stem_jobs().live_growing(deck).is_none() {
+            let jobs = self.browser.stem_jobs();
+            let in_memory = jobs
+                .live_growing(deck)
+                .is_some_and(|g| g.streams().is_none());
+            if state.decks[deck].playing || !in_memory {
                 continue;
             }
-            self.browser.stem_jobs().stop_live(deck);
+            let Some(why) = jobs.live_move_failed(deck).or(no_flash.map(str::to_owned)) else {
+                continue;
+            };
+            jobs.stop_live(deck);
             if self.decks[deck].detach_growing(&mut self.outbox) {
                 log::warn!(
-                    "memory: only {} MiB left: deck {deck} gives its realtime stems back",
+                    "memory: only {} MiB left: deck {deck} gives its realtime stems back ({why})",
                     available.unwrap_or(0) >> 20
                 );
                 self.decks[deck].notify(Notice::auto(
@@ -110,6 +162,44 @@ impl App {
                     "Stems were dropped on a deck that is not playing",
                 ));
             }
+        }
+    }
+
+    /// Decks whose live stems were written to flash switch to them once the
+    /// file holds where the deck plays (`live::switch_ready`): the engine
+    /// takes them in place of the ones in memory between two callbacks
+    /// (the same bits), and the ones in memory go back through its garbage.
+    fn switch_moved_stems(&mut self, state: &EngineState) {
+        for deck in 0..DECKS {
+            let Some(written) = self.browser.stem_jobs().live_written(deck) else {
+                continue;
+            };
+            let shown = self.decks[deck]
+                .growing()
+                .is_some_and(|g| Arc::ptr_eq(g, &written.from));
+            if !shown {
+                continue;
+            }
+            let d = &state.decks[deck];
+            let speed = if d.playing { d.tempo } else { 0.0 };
+            if !switch_ready(&written.from, &written.to, d.position_s, speed) {
+                hint_switch(&written.to, d.position_s, speed);
+                continue;
+            }
+            self.outbox.push(Command::Deck(
+                deck,
+                DeckCommand::Grow(Arc::clone(&written.to)),
+            ));
+            self.decks[deck].swap_growing(Arc::clone(&written.to));
+            self.browser.stem_jobs().settle_live_move(deck);
+            log::info!(
+                "streaming: memory is short ({} MiB left): the live stems of deck {deck} move \
+                 to flash ({} MiB written)",
+                written
+                    .left
+                    .map_or_else(|| "?".to_owned(), |a| (a >> 20).to_string()),
+                written.bytes >> 20
+            );
         }
     }
 
@@ -126,6 +216,12 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         waits
+    }
+
+    /// Whether a realtime separation or a Performance test runs: the
+    /// screen then draws less often (`repaint`).
+    pub(crate) fn separating(&self) -> bool {
+        self.browser.stem_jobs().live_running() || self.device_test.running()
     }
 
     /// Gives the worker the deck's playhead, or stops its job when the deck
@@ -222,7 +318,10 @@ impl App {
                     None => false,
                 },
             tried: mix.is_some_and(|m| jobs.tried(deck, m)),
-            within_limit: self.device_test.effective().stems_on(deck),
+            within_limit: self
+                .device_test
+                .effective()
+                .stems_fit(jobs.live_others_count(deck)),
         }
     }
 
