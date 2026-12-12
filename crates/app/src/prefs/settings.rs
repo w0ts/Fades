@@ -724,12 +724,10 @@ impl Settings {
         self.match_cards.unwrap_or(!phone)
     }
 
-    /// The library's border tab for the Next area's cards and the
-    /// favorites: with either showing it hides both, else it shows both.
-    pub(crate) fn toggle_library_bars(&mut self) {
-        let show = !(self.cards_shown(false) || self.show_favorites);
-        self.match_cards = Some(show);
-        self.show_favorites = show;
+    /// The library's border tab for the Next area's cards (a desktop's:
+    /// shown unless chosen otherwise).
+    pub(crate) fn toggle_cards(&mut self) {
+        self.match_cards = Some(!self.cards_shown(false));
     }
 
     pub fn exists() -> bool {

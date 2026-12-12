@@ -345,7 +345,10 @@ impl App {
                         .extend(commands.into_iter().map(Command::Preview));
                 }
                 BrowserAction::SaveLoop(from) => self.save_loop_from(from),
-                BrowserAction::ToggleBars => self.settings.toggle_library_bars(),
+                BrowserAction::ToggleCards => self.settings.toggle_cards(),
+                BrowserAction::ToggleFavorites => {
+                    self.settings.show_favorites = !self.settings.show_favorites;
+                }
                 BrowserAction::LoadMatch { deck, track, mode } => {
                     let how = mode.map_or(LoadAs::Primary, Into::into);
                     self.load_match(deck, track, how);

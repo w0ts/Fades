@@ -236,10 +236,12 @@ pub enum BrowserAction {
     /// The Track Editor opens with the track of this deck (its cover
     /// dropped on the editor).
     EditDeckInTrackEditor(usize),
+    /// The border tab that shows or hides the Next area's cards.
+    ToggleCards,
+    /// The border tab that shows or hides the favorites.
+    ToggleFavorites,
     /// The track of this deck (its title area dropped on a playlist) is
     /// added to the playlist.
-    /// The border tab that shows or hides the cards and the favorites.
-    ToggleBars,
     AddDeckToPlaylist {
         deck: usize,
         playlist: i64,
@@ -266,7 +268,7 @@ impl Default for Panes {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BorderDrawn {
-    pub tabs: Option<[egui::Rect; 2]>,
+    pub tabs: Option<[egui::Rect; 3]>,
     pub search: egui::Rect,
     pub list: egui::Rect,
 }

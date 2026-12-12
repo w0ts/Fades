@@ -1,6 +1,6 @@
 //! The buttons on the border between the library's left pane and its list:
-//! they cover neither side, fold the pane, and show or hide the cards and the
-//! favorites, as the settings then keep it.
+//! they cover neither side, fold the pane, and show or hide the cards and,
+//! apart, the favorites, as the settings then keep it.
 
 use eframe::egui::{self, Rect};
 
@@ -25,7 +25,7 @@ fn settle(h: &mut Harness) {
     }
 }
 
-fn tabs(h: &Harness) -> [Rect; 2] {
+fn tabs(h: &Harness) -> [Rect; 3] {
     h.app.browser.drawn.tabs.expect("the border tabs are drawn")
 }
 
@@ -50,15 +50,16 @@ fn clear_of_both_panes(h: &Harness) {
 }
 
 #[test]
-fn the_two_tabs_stand_apart() {
+fn the_three_tabs_stand_apart() {
     for screen in SIZES {
         let h = library("tabs-gap", screen);
-        let [fold, cards] = tabs(&h);
-        let gap = cards.top() - fold.bottom();
-        assert!(
-            (gap - crate::toolkit::button::TAB_GAP).abs() < 0.5,
-            "{screen:?}: {gap}"
-        );
+        for pair in tabs(&h).windows(2) {
+            let gap = pair[1].top() - pair[0].bottom();
+            assert!(
+                (gap - crate::toolkit::button::TAB_GAP).abs() < 0.5,
+                "{screen:?}: {gap}"
+            );
+        }
     }
 }
 
@@ -90,43 +91,65 @@ fn the_first_tab_folds_the_left_pane_and_brings_it_back() {
     }
 }
 
+/// How many favorites show in the list's column.
+fn favorites(h: &mut Harness) -> usize {
+    let rows = h.app.browser.drawn.list;
+    frame_with_texts(h)
+        .iter()
+        .filter(|(t, r)| t == "·" && rows.x_range().contains(r.center().x))
+        .count()
+}
+
 #[test]
-fn the_second_tab_hides_and_shows_the_cards_and_the_favorites() {
+fn the_second_tab_hides_and_shows_the_cards_alone() {
     for screen in SIZES {
-        let mut h = library("tabs-bars", screen);
+        let mut h = library("tabs-cards", screen);
         assert!(shows(&mut h, "Stats"), "{screen:?}");
-        let rows = h.app.browser.drawn.list;
-        let favorites = |h: &mut Harness| {
-            let texts = frame_with_texts(h);
-            texts
-                .iter()
-                .filter(|(t, r)| t == "·" && rows.x_range().contains(r.center().x))
-                .count()
-        };
         let before = favorites(&mut h);
         assert!(before > 0, "the favorites show");
 
         press(&mut h, 1);
         assert_eq!(h.app.settings.match_cards, Some(false));
-        assert!(!h.app.settings.show_favorites);
+        assert!(h.app.settings.show_favorites, "the favorites stay");
         assert!(!shows(&mut h, "Stats"), "no cards bar");
-        assert!(favorites(&mut h) < before, "no favorites");
+        assert_eq!(favorites(&mut h), before);
         clear_of_both_panes(&h);
 
         let saved = h.app.settings.to_json().expect("settings write");
         let (back, rejected) = crate::prefs::Settings::from_json(&saved);
         assert!(rejected.is_empty(), "{rejected:?}");
         assert_eq!(back.match_cards, Some(false));
-        assert!(!back.show_favorites);
-        let mut next = library("tabs-bars-next", screen);
+        let mut next = library("tabs-cards-next", screen);
         next.app.settings = back;
         settle(&mut next);
         assert!(!shows(&mut next, "Stats"), "as left");
 
         press(&mut h, 1);
         assert_eq!(h.app.settings.match_cards, Some(true));
-        assert!(h.app.settings.show_favorites);
         assert!(shows(&mut h, "Stats"));
+    }
+}
+
+#[test]
+fn the_third_tab_hides_and_shows_the_favorites_alone() {
+    for screen in SIZES {
+        let mut h = library("tabs-favorites", screen);
+        let before = favorites(&mut h);
+        assert!(before > 0, "{screen:?}: the favorites show");
+
+        press(&mut h, 2);
+        assert!(!h.app.settings.show_favorites);
+        assert_eq!(h.app.settings.match_cards, None, "the cards stay");
+        assert!(shows(&mut h, "Stats"), "the cards bar stays");
+        assert!(favorites(&mut h) < before, "no favorites");
+        clear_of_both_panes(&h);
+
+        let saved = h.app.settings.to_json().expect("settings write");
+        let (back, _) = crate::prefs::Settings::from_json(&saved);
+        assert!(!back.show_favorites, "kept");
+
+        press(&mut h, 2);
+        assert!(h.app.settings.show_favorites);
         assert_eq!(favorites(&mut h), before);
     }
 }
@@ -134,8 +157,8 @@ fn the_second_tab_hides_and_shows_the_cards_and_the_favorites() {
 #[test]
 fn the_border_still_drags_below_the_tabs() {
     let mut h = library("tabs-drag", SIZES[0]);
-    let [_, bars] = tabs(&h);
-    let from = egui::pos2(bars.center().x, bars.bottom() + 40.0);
+    let [.., last] = tabs(&h);
+    let from = egui::pos2(last.center().x, last.bottom() + 40.0);
     let to = from + egui::vec2(60.0, 0.0);
     let width = h.app.browser.kept_left_width();
     let button = |pos, pressed| egui::Event::PointerButton {
@@ -175,14 +198,11 @@ fn a_tree_encoder_opens_the_folded_pane_without_forgetting_the_fold() {
 }
 
 #[test]
-fn with_either_bar_showing_the_tab_hides_both() {
-    let mut s = crate::prefs::Settings {
-        match_cards: Some(false),
-        show_favorites: true,
-        ..crate::prefs::Settings::default()
-    };
-    s.toggle_library_bars();
-    assert_eq!((s.match_cards, s.show_favorites), (Some(false), false));
-    s.toggle_library_bars();
-    assert_eq!((s.match_cards, s.show_favorites), (Some(true), true));
+fn the_cards_tab_turns_the_default_off_then_on() {
+    let mut s = crate::prefs::Settings::default();
+    assert_eq!(s.match_cards, None, "shown on a desktop by default");
+    s.toggle_cards();
+    assert_eq!(s.match_cards, Some(false));
+    s.toggle_cards();
+    assert_eq!(s.match_cards, Some(true));
 }
