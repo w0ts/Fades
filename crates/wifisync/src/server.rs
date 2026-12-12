@@ -313,15 +313,12 @@ fn serve_request(
                     *lock(&shared.last_pull) =
                         Some((std::time::SystemTime::now(), name.to_owned()));
                 }
-                PullEnd::Refused => {
-                    shared.refused.fetch_add(1, Ordering::SeqCst);
-                }
+                // Counted by `refuse`, before the client hears it.
+                PullEnd::Refused => {}
             }
         }
         Message::File { uid, offset } => {
-            if let PullEnd::Refused = serve_file(shared, io, ctl, who, &uid, offset)? {
-                shared.refused.fetch_add(1, Ordering::SeqCst);
-            }
+            serve_file(shared, io, ctl, who, &uid, offset)?;
         }
         Message::Items { cat } => serve_item_list(shared, io, who, &cat)?,
         Message::Item { cat, name } => serve_item(shared, io, ctl, who, &cat, &name)?,
@@ -512,8 +509,10 @@ enum PullEnd {
     Refused,
 }
 
-/// Tells the client why nothing is given out now.
-fn refuse(io: &mut Box<dyn Io>, reason: &str) -> Result<PullEnd> {
+/// Tells the client why nothing is given out now. The refusal is counted
+/// first, so the stats already say so when the client hears it.
+fn refuse(shared: &Shared, io: &mut Box<dyn Io>, reason: &str) -> Result<PullEnd> {
+    shared.refused.fetch_add(1, Ordering::SeqCst);
     send(io, &Message::error("busy", reason))?;
     Ok(PullEnd::Refused)
 }
@@ -569,7 +568,7 @@ fn serve_pull(
             // so a deck started mid-pull ends it.
             if let Some(reason) = shared.options.gate.as_ref().and_then(Gate::check) {
                 note_refusal(shared, who, &reason);
-                return refuse(io, &reason);
+                return refuse(shared, io, &reason);
             }
             // A smart list's whole membership is one step of its own: the
             // cursor counts lists, not rows.
@@ -614,7 +613,7 @@ fn serve_file(
     let gate = || shared.options.gate.as_ref().and_then(Gate::check);
     if let Some(reason) = gate() {
         note_refusal(shared, who, &reason);
-        return refuse(io, &reason);
+        return refuse(shared, io, &reason);
     }
     let missing = |io: &mut Box<dyn Io>, text: &str| {
         send(io, &Message::error("not_found", text)).map(|()| PullEnd::Served)
@@ -690,8 +689,7 @@ fn serve_file(
         write_blob(io, chunk, false)
     });
     if let Some(reason) = refused {
-        send(io, &Message::error("busy", &reason))?;
-        return Ok(PullEnd::Refused);
+        return refuse(shared, io, &reason);
     }
     send(
         io,
@@ -720,8 +718,7 @@ fn item_source<'a>(shared: &'a Shared, who: &Who, cat: &str) -> Option<&'a Items
 fn serve_item_list(shared: &Shared, io: &mut Box<dyn Io>, who: &Who, cat: &str) -> Result<()> {
     if let Some(reason) = shared.options.gate.as_ref().and_then(Gate::check) {
         note_refusal(shared, who, &reason);
-        send(io, &Message::error("busy", &reason))?;
-        shared.refused.fetch_add(1, Ordering::SeqCst);
+        refuse(shared, io, &reason)?;
         return Ok(());
     }
     let Some(source) = item_source(shared, who, cat) else {
@@ -757,8 +754,7 @@ fn serve_item(
     let gate = || shared.options.gate.as_ref().and_then(Gate::check);
     if let Some(reason) = gate() {
         note_refusal(shared, who, &reason);
-        send(io, &Message::error("busy", &reason))?;
-        shared.refused.fetch_add(1, Ordering::SeqCst);
+        refuse(shared, io, &reason)?;
         return Ok(());
     }
     let missing =

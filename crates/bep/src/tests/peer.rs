@@ -598,6 +598,11 @@ fn early_exits(ctx: &Ctx, wire: &mut Wire<'_>) -> std::io::Result<bool> {
             .encode_to_vec(),
             false,
         )?;
+        // Takes what the client still sends until it hangs up: a socket
+        // closed with unread data is reset, and on Windows the client then
+        // loses the Close before it reads it.
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && wire.read_msg(Duration::from_millis(100)).is_ok() {}
         return Ok(true);
     }
     if ctx.opts.rogue == Rogue::Oversize {

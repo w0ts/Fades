@@ -228,10 +228,56 @@ fn bits_hash(x: &[f32]) -> u64 {
     })
 }
 
+/// What a deck that never reverses played before reverse learned to fade, on
+/// macOS arm64. Light's arithmetic is optimised in every build (the
+/// workspace's profile), so it rounds the same in debug. Fine stems start
+/// every layer together, as the track does: four quarters of the tone sound
+/// as the tone (they started by steps after a jump or a let-go before).
+const NEVER_REVERSES_MACOS_ARM64: [u64; 6] = [
+    0x156b_5525_34e6_55c8,
+    0x156b_5525_34e6_55c8,
+    0xb361_3e98_8ade_aae3,
+    0x36cd_7f02_437a_20f4,
+    0x64c3_1df3_c74e_b72d,
+    0x64c3_1df3_c74e_b72d,
+];
+
+/// The same on Windows `x86_64` (its compiler and maths library round
+/// differently).
+const NEVER_REVERSES_WINDOWS_X86_64: [u64; 6] = [
+    0xf374_1a08_5218_b490,
+    0xf374_1a08_5218_b490,
+    0x0764_5125_b014_63f1,
+    0x8794_e86e_4723_8619,
+    0x1251_80e5_91cf_ec81,
+    0x1251_80e5_91cf_ec81,
+];
+
+/// The hashes this platform keeps. Linux has none: it gives other bits on
+/// other machines, so there a second render must give the same bits.
+fn never_reverses_golden() -> Option<[u64; 6]> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(NEVER_REVERSES_MACOS_ARM64)
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
+        Some(NEVER_REVERSES_WINDOWS_X86_64)
+    } else {
+        None
+    }
+}
+
 /// A deck that never reverses plays exactly what it played before reverse
 /// learned to fade: jumps, loops, a scratch, keylock on both engines.
 #[test]
 fn a_deck_that_never_reverses_sounds_as_before() {
+    let hashes = never_reverses();
+    match never_reverses_golden() {
+        Some(golden) => assert_eq!(hashes, golden),
+        None => assert_eq!(hashes, never_reverses(), "a second render gives other bits"),
+    }
+}
+
+/// The hash of each case of `a_deck_that_never_reverses_sounds_as_before`.
+fn never_reverses() -> Vec<u64> {
     let mut hashes = Vec::new();
     for engine in [None, Some(KeylockEngine::Light), Some(KeylockEngine::Fine)] {
         for stems in [false, true] {
@@ -265,17 +311,5 @@ fn a_deck_that_never_reverses_sounds_as_before() {
             hashes.push(bits_hash(&out));
         }
     }
-    // Light's arithmetic is optimised in every build (the workspace's
-    // profile), so it rounds the same in debug. Fine stems start every layer
-    // together, as the track does: four quarters of the tone sound as the
-    // tone (they started by steps after a jump or a let-go before).
-    let expected = [
-        0x156b_5525_34e6_55c8,
-        0x156b_5525_34e6_55c8,
-        0xb361_3e98_8ade_aae3,
-        0x36cd_7f02_437a_20f4,
-        0x64c3_1df3_c74e_b72d,
-        0x64c3_1df3_c74e_b72d,
-    ];
-    assert_eq!(hashes, expected);
+    hashes
 }

@@ -380,7 +380,7 @@ fn stopping_ends_the_run_quickly_while_waiting_and_while_backing_off() {
     let started = Instant::now();
     let (result, _) = run_collect(&config, &cancel);
     handle.join().unwrap();
-    assert!(matches!(result, Err(Error::Cancelled)));
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
     assert!(started.elapsed() < Duration::from_secs(3));
 }
 

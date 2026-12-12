@@ -273,9 +273,21 @@ fn a_transfer_is_noted_in_the_one_received_and_the_one_sent_list_with_who_when_a
         matches!(status(s), Status::Done(_) | Status::Failed(_))
     });
     assert!(matches!(status(&sender), Status::Done(_)));
-    for _ in 0..5 {
+    // Each side notes the copy in its own time: wait for both notes.
+    let noted = |h: &mut Harness, name: &str| {
+        let lib = h.app.browser.library().unwrap();
+        lib.nodes()
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == name)
+            .map_or(0, |n| lib.entry_comments(n.id).unwrap().len())
+    };
+    let start = std::time::Instant::now();
+    while noted(&mut receiver, "Received") < 2 || noted(&mut sender, "Sent") < 2 {
+        assert!(start.elapsed() < super::WAIT, "timed out: both lists noted");
         sender.frame();
         receiver.frame();
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let lines = |h: &mut Harness, name: &str| {
         let lib = h.app.browser.library().unwrap();

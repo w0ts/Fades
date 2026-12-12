@@ -235,9 +235,12 @@ fn the_page_asks_about_a_request_itself_while_it_shows() {
         },
         &settings,
     );
-    h.app.sync.borrow_mut().scope.page_seen = Some(std::time::Instant::now());
-    h.frame();
-    h.frame();
+    // The page marks itself seen each time it draws; a slow frame on a busy
+    // machine must not make it look closed.
+    for _ in 0..2 {
+        h.app.sync.borrow_mut().scope.page_seen = Some(std::time::Instant::now());
+        h.frame();
+    }
     let host = h.app.sync.borrow();
     assert!(host.request_ask.is_none(), "no question over the app");
     assert_eq!(host.request().map(|r| r.id), Some(other), "still waiting");

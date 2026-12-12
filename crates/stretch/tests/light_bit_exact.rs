@@ -1,10 +1,13 @@
 //! Bit-for-bit check of the Light keylock engine (the vendored
 //! signalsmith-stretch): deterministic synthetic music goes through
 //! `Stretcher` at several tempos and transpositions in 256-frame blocks, and
-//! the output bits are hashed. The hashes hold for macOS arm64 and the release
-//! profile (the C++'s floating point depends on both); `FADES_PRINT_HASHES=1
-//! cargo test --release -p fades-stretch --test light_bit_exact -- --nocapture`
-//! prints them again. They must not change with a refactor (AGENTS.md).
+//! the output bits are hashed. The C++'s floating point depends on the
+//! platform and its compiler: there are hashes for macOS arm64 and Windows
+//! `x86_64`, which repeat on every machine of their kind. Elsewhere (Linux gives
+//! other bits on other machines) the check is that a second render gives the
+//! same bits. `FADES_PRINT_HASHES=1 cargo test -p fades-stretch --test
+//! light_bit_exact -- --nocapture` prints them again. They must not change
+//! with a refactor (AGENTS.md).
 
 use fades_stretch::Stretcher;
 
@@ -75,23 +78,52 @@ fn run(tempo: f64, semitones: f32, blocks: usize) -> u64 {
     hash
 }
 
-const CASES: [(f64, f32, u64); 5] = [
-    (1.0, 0.0, 0x920c_7c5f_7dd5_e65a),
-    (1.07, 0.0, 0xed3f_400d_ee30_bfd0),
-    (0.93, 0.0, 0x47b5_a5b5_a834_9f8d),
-    (1.0, 3.0, 0xa933_873f_06c3_ade7),
-    (1.25, 0.0, 0x18fd_8c0b_6c5e_5c2b),
+/// Tempo and transposition of each case.
+const CASES: [(f64, f32); 5] = [
+    (1.0, 0.0),
+    (1.07, 0.0),
+    (0.93, 0.0),
+    (1.0, 3.0),
+    (1.25, 0.0),
 ];
+
+const GOLDEN_MACOS_ARM64: [u64; 5] = [
+    0x920c_7c5f_7dd5_e65a,
+    0xed3f_400d_ee30_bfd0,
+    0x47b5_a5b5_a834_9f8d,
+    0xa933_873f_06c3_ade7,
+    0x18fd_8c0b_6c5e_5c2b,
+];
+
+const GOLDEN_WINDOWS_X86_64: [u64; 5] = [
+    0x6b6d_ce34_30cd_6d4b,
+    0x3984_6c2f_3211_f269,
+    0xb793_5097_551c_cec1,
+    0x97aa_1939_262e_6703,
+    0xdc6a_9bad_ae49_9b94,
+];
+
+/// The hashes this platform keeps, if it has some.
+fn golden() -> Option<[u64; 5]> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(GOLDEN_MACOS_ARM64)
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
+        Some(GOLDEN_WINDOWS_X86_64)
+    } else {
+        None
+    }
+}
 
 #[test]
 fn light_output_is_bit_for_bit_unchanged() {
     let print = std::env::var_os("FADES_PRINT_HASHES").is_some();
-    for (tempo, semitones, golden) in CASES {
+    for (i, (tempo, semitones)) in CASES.into_iter().enumerate() {
         let hash = run(tempo, semitones, 700);
         if print {
             println!("({tempo:?}, {semitones:?}, {hash:#018x}),");
-        } else {
-            assert_eq!(hash, golden, "tempo {tempo}, {semitones} semitones");
+            continue;
         }
+        let expected = golden().map_or_else(|| run(tempo, semitones, 700), |g| g[i]);
+        assert_eq!(hash, expected, "tempo {tempo}, {semitones} semitones");
     }
 }

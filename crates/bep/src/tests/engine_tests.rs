@@ -375,16 +375,21 @@ fn a_part_file_is_resumed_and_the_result_is_verified() {
 fn data_that_no_longer_matches_the_index_is_refused_then_fixed() {
     let (mut a, mut b) = (Side::new(), Side::new());
     let (fa, fb) = (a.folder(), b.folder());
+    // The file is there before a's engine starts, so the scanner's own
+    // first scan indexes it; a second scan in flight would see the change
+    // below before b asks for anything.
+    let first = bytes(300_000, 1);
+    a.write("moving.bin", &first);
     // a only rescans when a request finds the file moved under the index.
     a.start_engine(fa, Arc::new(ConflictCopyResolver), |mut c| {
         c.rescan_interval = Duration::from_secs(3600);
         c
     });
     b.start_engine(fb, Arc::new(ConflictCopyResolver), |c| c);
-    // Index a's file, then change it behind the engine's back (same size).
-    let first = bytes(300_000, 1);
-    a.write("moving.bin", &first);
-    a.engine().rescan("docs").unwrap();
+    eventually("a indexed the file", || {
+        a.saw(|e| matches!(e, SyncEvent::Scanned { .. }))
+    });
+    // Change it behind the engine's back (same size).
     let second = bytes(300_000, 2);
     a.write("moving.bin", &second);
     connect(&mut a, &mut b);

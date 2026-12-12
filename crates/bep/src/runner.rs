@@ -100,7 +100,14 @@ fn with_retries(
                     events(Event::Error(e.to_string()));
                 }
                 if stop {
-                    return Err(e);
+                    // Asked to stop while the attempt was failing (a
+                    // connection that takes long to be refused): it is
+                    // the stop that ends the run.
+                    return Err(if cancel.is_cancelled() {
+                        Error::Cancelled
+                    } else {
+                        e
+                    });
                 }
                 events(Event::Reconnecting {
                     attempt: attempts + 1,

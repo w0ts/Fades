@@ -598,7 +598,10 @@ impl Shared {
     /// device with the lower ID wins, so two devices that dial each other at
     /// the same moment agree on which to keep; with equal standing the newer
     /// one replaces the older (a stale connection). Returns the new
-    /// connection's number, or `None` when it lost.
+    /// connection's number, or `None` when it lost or when the peer was
+    /// removed while this connection was being set up (checked under the
+    /// registry lock, so `Node::remove_peer` either sees this connection and
+    /// closes it, or this check sees the peer gone).
     pub fn register(
         &self,
         peer: DeviceId,
@@ -609,6 +612,7 @@ impl Shared {
         let mine_is_lower = self.identity.device_id() < peer;
         let preferred = |dialled_by_us: bool| dialled_by_us == mine_is_lower;
         let mut registry = self.registry.lock().ok()?;
+        self.peer(peer)?;
         let mut upgraded = false;
         if let Some(old) = registry.get(&peer) {
             if old.relayed != relayed {

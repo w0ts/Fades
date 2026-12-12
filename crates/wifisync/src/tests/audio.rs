@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -601,12 +601,16 @@ fn a_stop_keeps_the_partial_file_and_the_next_run_finishes_it() {
 
 #[test]
 fn a_deck_playing_refuses_the_audio_before_and_during_a_transfer() {
+    // How many more times the gate says "quiet" before a deck plays: the
+    // server asks it before the file and before every chunk, so the deck
+    // starts at the moment the test picks, whatever the client has read.
     let dir = Scratch::new("gate");
     let (lib, songs) = library_of(dir.path(), &[CHUNK * 3]);
-    let playing = Arc::new(AtomicBool::new(true));
-    let deck = Arc::clone(&playing);
+    let quiet = Arc::new(AtomicUsize::new(0));
+    let left = Arc::clone(&quiet);
     let gate = Gate::new(move || {
-        deck.load(Ordering::SeqCst)
+        left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_err()
             .then(|| "a deck is playing".into())
     });
     let rig = start_gated(lib, Some(gate));
@@ -626,24 +630,22 @@ fn a_deck_playing_refuses_the_audio_before_and_during_a_transfer() {
     assert!(matches!(err, Error::Busy(_)), "{err}");
     assert!(pad.got.is_empty());
 
-    // A deck that starts after the first chunk ends it, with the partial kept.
-    playing.store(false, Ordering::SeqCst);
-    let deck = Arc::clone(&playing);
-    let opts = AudioOptions {
-        progress: AudioProgressFn::new(move |p| {
-            if p.file_bytes >= CHUNK as u64 {
-                deck.store(true, Ordering::SeqCst);
-            }
-        }),
-        ..options()
-    };
+    // A deck that starts after the first chunk ends it, with the partial
+    // kept: quiet before the file and before the first chunk, then playing.
+    quiet.store(2, Ordering::SeqCst);
     let err = client
-        .fetch_audio(&peer, &[songs[0].wanted()], inbox.path(), &mut pad, &opts)
+        .fetch_audio(
+            &peer,
+            &[songs[0].wanted()],
+            inbox.path(),
+            &mut pad,
+            &options(),
+        )
         .unwrap_err();
     assert!(matches!(err, Error::Busy(_)), "{err}");
     assert!(partial_path(inbox.path(), &songs[0].uid).exists());
     // Stopped: the next try, when the deck is quiet, finishes it.
-    playing.store(false, Ordering::SeqCst);
+    quiet.store(usize::MAX, Ordering::SeqCst);
     let report = client
         .fetch_audio(
             &peer,

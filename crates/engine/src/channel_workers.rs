@@ -519,6 +519,11 @@ impl ChannelWorkers {
         let Some(work) = &mut self.work[i] else {
             return;
         };
+        #[cfg(test)]
+        assert!(
+            tests::FAIL_IN_PLACE.load(std::sync::atomic::Ordering::Relaxed) != work.len,
+            "a channel's render fails in place"
+        );
         let started = self.shared.times.now();
         render(
             work.source,
@@ -821,6 +826,9 @@ mod tests {
     /// Channels rendering blocks of this many samples fail (`ChannelWork::run`);
     /// 0: none. Only the test that sets it renders blocks of that size.
     pub(super) static FAIL: AtomicUsize = AtomicUsize::new(0);
+    /// The same, for channels rendered in place on the audio thread
+    /// (`render_in_place`): what plays where no worker has real-time priority.
+    pub(super) static FAIL_IN_PLACE: AtomicUsize = AtomicUsize::new(0);
 
     const RATE: u32 = 48_000;
     const BLOCK: usize = 192;
@@ -970,14 +978,22 @@ mod tests {
         // Blocks of a size no other test renders: only these fail.
         const ODD: usize = 77;
         let (mut renderer, mut controller) = engine(1);
-        assert_side_by_side(started(&renderer), 1);
+        let now = started(&renderer);
+        assert_side_by_side(now, 1);
+        // Where the workers are up the failure is on one of them; where no
+        // worker has real-time priority every channel renders in place.
+        let fail = if matches!(now, ChannelThreads::Workers(_)) {
+            &FAIL
+        } else {
+            &FAIL_IN_PLACE
+        };
         let mut out = [0.0f32; 4 * ODD];
         renderer.render(&mut out, 4, Some((2, 3)));
-        FAIL.store(2 * ODD, Ordering::Relaxed);
+        fail.store(2 * ODD, Ordering::Relaxed);
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             renderer.render(&mut out, 4, Some((2, 3)));
         }));
-        FAIL.store(0, Ordering::Relaxed);
+        fail.store(0, Ordering::Relaxed);
         assert!(failed.is_err(), "the failure reaches the audio callback");
         let boxes = &renderer.channel_workers.work;
         assert!(

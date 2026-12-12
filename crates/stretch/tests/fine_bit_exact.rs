@@ -3,9 +3,12 @@
 //! transpositions with a tempo change in the middle, every output bit hashed.
 //! The golden hashes come from the vendored Rubber Band before the Fades
 //! patch set (`vendor/rubberband-sys/FADES-PATCHES.md`): the patches must not
-//! change one bit. They hold for macOS arm64 and the release profile (the C++
-//! floating point depends on both): `FADES_PRINT_HASHES=1 cargo test --release
-//! -p fades-stretch --test fine_bit_exact -- --nocapture` prints them again.
+//! change one bit. The C++ floating point depends on the platform and its
+//! compiler: there are hashes for macOS arm64 and Windows `x86_64`, which
+//! repeat on every machine of their kind. Elsewhere (Linux gives other bits
+//! on other machines) the check is that a second render gives the same bits.
+//! `FADES_PRINT_HASHES=1 cargo test -p fades-stretch --test fine_bit_exact
+//! -- --nocapture` prints them again.
 
 use fades_stretch::{Fine, Stretcher};
 
@@ -76,12 +79,30 @@ fn run(audio: &[[f32; 2]], tempo: f64, semitones: f32, tempo_after: f64) -> u64 
     hash
 }
 
-const GOLDEN: [u64; 4] = [
+const GOLDEN_MACOS_ARM64: [u64; 4] = [
     0xfca9_cfdb_1ef0_5f39,
     0x6c29_f665_a3e7_f09f,
     0x8f45_66f6_7fb3_7b0e,
     0xf02b_3ae3_a1e1_85e1,
 ];
+
+const GOLDEN_WINDOWS_X86_64: [u64; 4] = [
+    0x657f_a4cf_0cef_9c32,
+    0x2530_35d6_6823_a3a5,
+    0x386f_520b_1f48_a02e,
+    0x81f5_7531_28b1_8ad9,
+];
+
+/// The hashes this platform keeps, if it has some.
+fn golden() -> Option<[u64; 4]> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(GOLDEN_MACOS_ARM64)
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
+        Some(GOLDEN_WINDOWS_X86_64)
+    } else {
+        None
+    }
+}
 
 #[test]
 fn fine_renders_the_same_bits_as_before() {
@@ -92,12 +113,18 @@ fn fine_renders_the_same_bits_as_before() {
         (0.93, 3.0, 1.25),
         (1.25, -5.0, 1.25),
     ];
-    let hashes: Vec<u64> = scenarios
-        .iter()
-        .map(|&(tempo, semitones, after)| run(&audio, tempo, semitones, after))
-        .collect();
+    let render = || -> Vec<u64> {
+        scenarios
+            .iter()
+            .map(|&(tempo, semitones, after)| run(&audio, tempo, semitones, after))
+            .collect()
+    };
+    let hashes = render();
     if std::env::var("FADES_PRINT_HASHES").is_ok() {
         println!("{hashes:#018x?}");
     }
-    assert_eq!(hashes, GOLDEN, "Fine's output bits changed");
+    match golden() {
+        Some(golden) => assert_eq!(hashes, golden, "Fine's output bits changed"),
+        None => assert_eq!(hashes, render(), "Fine renders other bits a second time"),
+    }
 }

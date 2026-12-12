@@ -911,8 +911,12 @@ fn write_merged(
     pathsafe::refuse_links(&folder.cfg.path, &rel)?;
     let path = folder.cfg.path.join(&rel);
     let part = crate::blocks::part_path(&path);
-    fs::write(&part, bytes)?;
-    fs::File::open(&part)?.sync_all()?;
+    // Written and flushed through one handle with write access: Windows
+    // refuses to flush a file opened only for reading.
+    let mut file = fs::File::create(&part)?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&part, &path)?;
     folder.refresh_one(name, &engine.cancel)?;
     folder.with_db(|db| {

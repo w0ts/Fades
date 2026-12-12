@@ -145,38 +145,69 @@ fn choosing_the_same_setting_again_changes_nothing() {
     }
 }
 
-/// The steady sound of every setting, hashed bit for bit. The values were
-/// taken from the master section before switching faded: a setting that
-/// does not change must sound exactly as it did. They were recorded on
-/// macOS and hold on Linux; Windows' maths library (the sine of the test
+/// The steady sound of every setting, hashed bit for bit, as recorded on
+/// macOS arm64. A setting that does not change must sound exactly as it did.
+const STEADY_MACOS_ARM64: [u64; 9] = [
+    0x20d5_fa2c_d44c_f935,
+    0x20d5_fa2c_d44c_f935,
+    0x20d5_fa2c_d44c_f935,
+    0x0237_c9c0_bed9_7699,
+    0xbd90_904a_c5eb_41eb,
+    0x231f_ad6b_2594_d6eb,
+    0x643d_f04b_bfc0_3f8f,
+    0x9874_8636_61b9_2f99,
+    0x7677_772d_9e7c_fa1e,
+];
+
+/// The same on Windows `x86_64`: its maths library (the sine of the test
 /// signal, the limiters' `powf` and `log10`) rounds some results to the
-/// other neighbour, so there only the test above (same build, same maths)
-/// applies.
-#[cfg(not(windows))]
+/// other neighbour.
+const STEADY_WINDOWS_X86_64: [u64; 9] = [
+    0x5f6b_34a7_d9cf_e008,
+    0x5f6b_34a7_d9cf_e008,
+    0x5f6b_34a7_d9cf_e008,
+    0x024f_6c15_9c40_bee2,
+    0x5dff_a0ba_a914_aea3,
+    0x448f_c689_2f1a_b5f4,
+    0xf1af_3a4e_beab_5298,
+    0x11a9_ea23_4faa_2727,
+    0x0448_4af6_6f28_6e65,
+];
+
+/// The hashes this platform keeps. Linux has none: its maths library gives
+/// other bits on other machines, so there a second render must give the
+/// same bits.
+fn steady_golden() -> Option<[u64; 9]> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(STEADY_MACOS_ARM64)
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
+        Some(STEADY_WINDOWS_X86_64)
+    } else {
+        None
+    }
+}
+
 #[test]
 fn steady_settings_sound_as_before() {
     let input = signal(96_000, 110.0, 1.4, 0.3);
-    let mut got = Vec::new();
-    for dynamics in MODES {
-        for model in MODELS {
-            let (out, meters) = render(&mut mixer(dynamics, model), &input, &[]);
-            got.push(hash(&out, &meters));
+    let render_all = || {
+        let mut got = Vec::new();
+        for dynamics in MODES {
+            for model in MODELS {
+                let (out, meters) = render(&mut mixer(dynamics, model), &input, &[]);
+                got.push(hash(&out, &meters));
+            }
         }
+        got
+    };
+    let got = render_all();
+    if std::env::var_os("FADES_PRINT_HASHES").is_some() {
+        println!("{got:#018x?}");
     }
-    assert_eq!(
-        got,
-        [
-            0x20d5_fa2c_d44c_f935,
-            0x20d5_fa2c_d44c_f935,
-            0x20d5_fa2c_d44c_f935,
-            0x0237_c9c0_bed9_7699,
-            0xbd90_904a_c5eb_41eb,
-            0x231f_ad6b_2594_d6eb,
-            0x643d_f04b_bfc0_3f8f,
-            0x9874_8636_61b9_2f99,
-            0x7677_772d_9e7c_fa1e,
-        ]
-    );
+    match steady_golden() {
+        Some(golden) => assert_eq!(got, golden),
+        None => assert_eq!(got, render_all(), "a second render gives other bits"),
+    }
 }
 
 fn steps(out: &[[f32; 2]]) -> f32 {
