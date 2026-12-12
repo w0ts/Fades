@@ -21,14 +21,19 @@ pub struct Footprint {
 }
 
 /// `TASK_VM_INFO` in `<mach/task_info.h>`.
+#[cfg(target_vendor = "apple")]
 const TASK_VM_INFO: u32 = 22;
 /// The 8-byte word of `task_vm_info` that holds `resident_size` (offset 16),
 /// `phys_footprint` (offset 144) and `ledger_phys_footprint_peak` (offset 152).
+#[cfg(target_vendor = "apple")]
 const RESIDENT: usize = 2;
+#[cfg(target_vendor = "apple")]
 const PHYS_FOOTPRINT: usize = 18;
+#[cfg(target_vendor = "apple")]
 const PHYS_FOOTPRINT_PEAK: usize = 19;
 /// Room for the whole structure (it has grown over the years; the kernel
 /// takes only the size it knows, and answers with it) in 8-byte words.
+#[cfg(target_vendor = "apple")]
 const WORDS: usize = 64;
 
 #[cfg(target_vendor = "apple")]
@@ -44,8 +49,10 @@ unsafe extern "C" {
 }
 
 /// `RUSAGE_SELF`.
+#[cfg(target_vendor = "apple")]
 const RUSAGE_SELF: i32 = 0;
 /// `struct rusage` is two `timeval`s and fourteen longs: 144 bytes, 18 words.
+#[cfg(target_vendor = "apple")]
 const RUSAGE_WORDS: usize = 18;
 
 /// The processor time (user plus system) this process has used so far, in

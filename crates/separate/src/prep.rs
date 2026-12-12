@@ -53,12 +53,14 @@ pub fn record_inverse(took: Duration) {
 }
 
 /// The latest spectrum and way back, in seconds.
+#[cfg(any(test, target_os = "macos", target_os = "ios"))]
 pub fn latest() -> (f64, f64) {
     let seconds = |us: &AtomicU64| us.load(Ordering::Relaxed) as f64 / 1e6;
     (seconds(&SPECTRUM_US), seconds(&INVERSE_US))
 }
 
 /// "spectrum 0.012 s, inverse 0.009 s" for a log line.
+#[cfg(any(test, target_os = "macos", target_os = "ios"))]
 pub fn describe(spectrum: f64, inverse: f64) -> String {
     format!("spectrum {spectrum:.3} s, inverse {inverse:.3} s")
 }
