@@ -174,7 +174,7 @@ pub(crate) enum Done {
     /// Whether the wanted output device is there.
     Present(bool),
     /// The stream opened again, or why not.
-    Reopened(Result<fades_engine::Reopened, fades_engine::Error>),
+    Reopened(Box<Result<fades_engine::Reopened, fades_engine::Error>>),
     /// The streams are closed (the app sleeps).
     Slept,
     /// The new engine (or why there is none) and whether the device is

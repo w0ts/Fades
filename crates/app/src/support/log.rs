@@ -81,6 +81,7 @@ pub fn close() {
     *file = None;
 }
 
+#[cfg(target_os = "macos")]
 pub fn this_session() -> String {
     last_session(&fs::read_to_string(path()).unwrap_or_default()).to_owned()
 }

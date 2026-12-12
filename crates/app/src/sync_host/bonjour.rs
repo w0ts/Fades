@@ -24,9 +24,11 @@ pub(crate) const LOOKUP_WINDOW: Duration = Duration::from_secs(5);
 /// the node's hint lifetime (10 minutes) so its address does not expire.
 pub(crate) const REFRESH: Duration = Duration::from_secs(180);
 /// Wait before opening the connection to the system again after it broke.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
 pub(crate) const RETRY: Duration = Duration::from_secs(5);
 /// While access is refused, how often everything is started again, in case
 /// the person switched it on meanwhile.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
 pub(crate) const DENIED_RETRY: Duration = Duration::from_secs(30);
 
 const NO_ERROR: i32 = 0;
@@ -336,6 +338,7 @@ impl<H: Ord + Copy> Book<H> {
     }
 
     /// The connection broke; the caller closes it and starts again.
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
     pub fn broke(&mut self) {
         self.broken = true;
     }

@@ -44,6 +44,7 @@ impl App {
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) fn report_problem() {
         let body = github::issue_body(
             "**What happened:**\n\n\n**What I expected:**\n",

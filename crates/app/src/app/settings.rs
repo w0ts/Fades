@@ -392,7 +392,7 @@ impl App {
             // After a close (the app sleeps) nothing follows: the wake asks
             // for the reopen (`wake_audio`).
             Done::Present(false) | Done::Slept => {}
-            Done::Reopened(result) => self.audio_reopened(result),
+            Done::Reopened(result) => self.audio_reopened(*result),
             Done::Started(started) => self.finish_restart(*started),
         }
     }
@@ -415,7 +415,7 @@ impl App {
                     .audio_device
                     .worker
                     .submit("reopening the audio stream", move || {
-                        Done::Reopened(job.run())
+                        Done::Reopened(Box::new(job.run()))
                     });
                 if !sent {
                     log::error!("cannot hand the reopen to the audio device's thread");

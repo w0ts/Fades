@@ -51,11 +51,10 @@ fn system(_path: &Path) -> Option<u64> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix, not(target_os = "ios")))]
 mod tests {
     use super::*;
 
-    #[cfg(all(unix, not(target_os = "ios")))]
     #[test]
     fn the_df_line_gives_the_available_bytes() {
         let text = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
@@ -66,7 +65,6 @@ mod tests {
         assert_eq!(available_from_df(""), None);
     }
 
-    #[cfg(all(unix, not(target_os = "ios")))]
     #[test]
     fn the_system_says_something_for_a_folder_that_exists() {
         let free = free_bytes(&std::env::temp_dir()).expect("df should answer");
