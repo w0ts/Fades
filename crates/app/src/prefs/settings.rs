@@ -614,7 +614,7 @@ impl Default for Settings {
             auto_cue_level_db: crate::auto_cue::DEFAULT_LEVEL_DB,
             collections: crate::collections::Collections::default(),
             folder_scans: std::collections::BTreeMap::new(),
-            tags_serialization: 2,
+            tags_serialization: 0,
             retag: crate::retag::RetagSettings::default(),
             auto_analyze_import: true,
             auto_analyze_on_load: true,
