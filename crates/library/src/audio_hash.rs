@@ -161,4 +161,61 @@ mod tests {
         assert!(audio_hash(&dir.join("missing.mp3")).is_err());
         std::fs::remove_dir_all(dir).ok();
     }
+
+    /// Gives `path` a title and a long comment of another program's making.
+    fn edit_tags(path: &Path) -> Result<(), String> {
+        use lofty::config::WriteOptions;
+        use lofty::file::TaggedFileExt as _;
+        use lofty::tag::{Accessor as _, Tag, TagExt as _};
+        let mut file = lofty::read_from_path(path).map_err(|e| e.to_string())?;
+        let kind = file.primary_tag_type();
+        if file.primary_tag_mut().is_none() {
+            file.insert_tag(Tag::new(kind));
+        }
+        let tag = file.primary_tag_mut().ok_or("no tag")?;
+        tag.set_title("Edited elsewhere".into());
+        tag.set_comment("x".repeat(9_000));
+        tag.save_to_path(path, WriteOptions::default())
+            .map_err(|e| e.to_string())
+    }
+
+    /// The audio hash of copies of real files before and after their tags are edited.
+    /// The files in `FADES_AUDIO_HASH_DIR` are only read: the edits are made on copies.
+    #[test]
+    #[ignore = "needs FADES_AUDIO_HASH_DIR pointing to a folder of audio files"]
+    fn real_files_keep_their_audio_hash_through_tag_edits() {
+        let from = std::env::var("FADES_AUDIO_HASH_DIR").expect("FADES_AUDIO_HASH_DIR");
+        let dir = scratch("audio-hash-real");
+        let mut held = 0;
+        for entry in std::fs::read_dir(from).unwrap() {
+            let source = entry.unwrap().path();
+            let copy = dir.join(source.file_name().unwrap());
+            std::fs::copy(&source, &copy).unwrap();
+            let before = file_hashes(&copy).unwrap();
+            if let Err(why) = edit_tags(&copy) {
+                println!("{}: not edited: {why}", copy.display());
+                continue;
+            }
+            let after = file_hashes(&copy).unwrap();
+            println!(
+                "{}: whole {}, audio {}",
+                copy.display(),
+                if after.whole == before.whole {
+                    "same"
+                } else {
+                    "changed"
+                },
+                if after.audio == before.audio {
+                    "same"
+                } else {
+                    "CHANGED"
+                },
+            );
+            assert_ne!(after.whole, before.whole, "{}", copy.display());
+            assert_eq!(after.audio, before.audio, "{}", copy.display());
+            held += 1;
+        }
+        println!("{held} files kept their audio hash");
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
