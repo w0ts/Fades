@@ -174,7 +174,16 @@ fn counts(f: impl FnOnce()) -> (usize, usize) {
     )
 }
 
-#[test]
+/// Runs without the test harness (`harness = false` in `Cargo.toml`): the
+/// harness's own thread allocates right after it starts a test (its list of
+/// running tests, the channel it waits on), and the counts, taken on every
+/// thread, would take those in. Here the process's threads are this one and
+/// the engines' workers, all of them what the test measures.
+fn main() {
+    a_test_engine_handed_to_the_stream_allocates_and_frees_nothing_there();
+    println!("shadow_start: ok");
+}
+
 fn a_test_engine_handed_to_the_stream_allocates_and_frees_nothing_there() {
     assert_eq!(counts(|| drop(std::hint::black_box(vec![1u8]))), (1, 1));
     for warm in [false, true] {

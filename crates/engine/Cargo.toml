@@ -31,3 +31,10 @@ workspace = true
 fades-decode = { path = "../decode" }
 fades-stretch = { path = "../stretch", features = ["work-counters"] }
 fades-dsp = { path = "../dsp" }
+
+# Its counting allocator counts every thread of the process: without the
+# test harness, whose own thread allocates while the test starts, the only
+# threads are the test's own (see the test's header).
+[[test]]
+name = "shadow_start"
+harness = false
