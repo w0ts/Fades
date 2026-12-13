@@ -168,6 +168,11 @@ fn the_folders_section_adds_scans_and_removes_folders() {
     for part in ["Connected", "1 track", "Scanned Just now"] {
         assert!(summary.contains(part), "{part} in {summary}");
     }
+    // Its analysis reads the file, and a folder with a file open cannot be
+    // renamed on Windows: unplugging comes once it is done.
+    h.until("its track is analysed", |app| {
+        app.browser.running_tasks().is_empty()
+    });
     drive.unplug(&mut h);
     let summary = h.app.browser.folder_summary(&drive.folder, now);
     assert!(summary.contains("Drive not connected: USB"), "{summary}");

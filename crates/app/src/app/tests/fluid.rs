@@ -164,6 +164,11 @@ fn frame_time_while_a_track_loads() {
 #[test]
 fn an_idle_frame_sends_no_commands() {
     let mut h = four_playing("fluid-idle");
+    // The analysis of the track loaded still runs: its grid would be sent
+    // when it lands. Idle is once it has.
+    h.until("the decks are analysed", |app| {
+        (0..4).all(|d| !app.decks[d].is_analysing())
+    });
     for _ in 0..30 {
         h.frame();
     }

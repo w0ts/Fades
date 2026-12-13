@@ -29,6 +29,10 @@ impl std::fmt::Debug for Link {
     }
 }
 
+/// After a goodbye, how long the other side may stay silent before the
+/// connection is dropped without waiting for it to close.
+const CLOSE_QUIET: Duration = Duration::from_millis(400);
+
 fn is_timeout(kind: ErrorKind) -> bool {
     matches!(
         kind,
@@ -145,10 +149,13 @@ impl Link {
         }
     }
 
-    /// Says goodbye, then reads and drops what is still arriving for a
-    /// moment (until the other side closes): closing a socket with unread
-    /// data makes the system reset the connection, and the reset can erase
-    /// the goodbye before the other side has read it.
+    /// Says goodbye, then reads and drops what is still arriving until the
+    /// other side closes, or stays quiet for a moment: closing a socket with
+    /// unread data makes the system reset the connection, and the reset can
+    /// erase the goodbye before the other side has read it. The other side
+    /// reads the goodbye only after answering the requests sent before it,
+    /// so the wait goes on while those answers come (at most the receive
+    /// timeout in all).
     pub fn close(&mut self, reason: &str) {
         if self
             .send(&Message::Close(proto::Close {
@@ -158,10 +165,13 @@ impl Link {
         {
             return;
         }
-        let end = Instant::now() + Duration::from_millis(400);
-        while Instant::now() < end {
-            if self.fill().is_err() {
-                break;
+        let begun = Instant::now();
+        let mut quiet_since = begun;
+        while quiet_since.elapsed() < CLOSE_QUIET && begun.elapsed() < self.tuning.receive_timeout {
+            match self.fill() {
+                Ok(true) => quiet_since = Instant::now(),
+                Ok(false) => {}
+                Err(_) => break,
             }
             self.reader = FrameReader::new();
         }

@@ -38,7 +38,7 @@ pub mod transfer_lists;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub use history::{GuestPlay, HistoryEntry, HistorySession};
 pub use identity::{BurnOutcome, tag_uid_of};
@@ -643,8 +643,12 @@ impl Library {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection) -> Result<Self> {
         conn.busy_timeout(BUSY_WAIT)?;
+        // A transaction takes the write lock as it begins, waiting its turn
+        // as above: one that reads first and writes after cannot wait for a
+        // writer of another connection, and fails at once.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(history::SCHEMA)?;

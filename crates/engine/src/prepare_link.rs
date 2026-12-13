@@ -474,17 +474,19 @@ mod tests {
 
     const PATIENCE: Duration = Duration::from_secs(20);
 
-    /// Plays until no deck waits for its set.
-    fn settle(renderer: &mut crate::Renderer) {
+    /// Plays until no deck waits for its set; returns the start work done
+    /// on this (the audio) thread meanwhile.
+    fn settle(renderer: &mut crate::Renderer) -> u64 {
         let began = Instant::now();
+        let mut starts = 0;
         loop {
-            play(renderer, 1);
+            starts += play(renderer, 1);
             if renderer
                 .decks
                 .iter()
                 .all(|d| d.prepare_state() & fades_deck::handover::AWAITING == 0)
             {
-                return;
+                return starts;
             }
             assert!(began.elapsed() < PATIENCE, "a deck kept waiting");
         }
@@ -518,7 +520,9 @@ mod tests {
             &mut controller,
             Command::Deck(0, DeckCommand::Seek { seconds: 4.0 }),
         );
-        assert_eq!(play(&mut renderer, 30), 0, "seek");
+        // The jump lands as many blocks ahead as the preparer's measured
+        // time asks (more on a loaded machine): played until it has.
+        assert_eq!(settle(&mut renderer), 0, "seek");
         assert_eq!(fallbacks(&renderer), 0, "nothing in place");
         assert!(renderer.prepare_counts().0 > taken, "the seek's set taken");
         assert!(
