@@ -1033,6 +1033,48 @@ fn the_columns_controls_fit_on_a_phone_without_a_scroll() {
 }
 
 #[test]
+fn a_phones_tempo_box_shares_the_gears_row_and_its_meters_stand_under_master() {
+    use crate::features::Feature;
+    let insets = (
+        59.0 / crate::phone::PHONE_ZOOM,
+        21.0 / crate::phone::PHONE_ZOOM,
+    );
+    // Link and REC in the column: the gear starts a row with two cells free.
+    let mut h = phone_of("tempo-row", egui::vec2(874.0, 402.0));
+    h.app.settings.features = h
+        .app
+        .settings
+        .features
+        .with(Feature::ExternalSync, true)
+        .with(Feature::MixRecorder, true);
+    h.app.settings.clock_source_link = true;
+    settle(&mut h);
+    let texts = frame_with_insets(&mut h, insets.0, insets.1);
+    let column = |t: &(String, egui::Rect)| t.1.min.x > h.screen.x - 190.0 - insets.0;
+    let find = |label: &str| {
+        texts
+            .iter()
+            .find(|t| t.0.contains(label) && column(t))
+            .map(|t| t.1)
+    };
+    let tempo = find(".00").expect("the tempo box's number");
+    let auto = find("AUTO").expect("AUTO");
+    assert!(
+        tempo.bottom() < auto.top(),
+        "the tempo stands over AUTO, not beside it"
+    );
+    let gpu = find("GPU").expect("the GPU meter");
+    assert!(
+        gpu.top() > auto.bottom(),
+        "the meters stand under AUTO and MASTER"
+    );
+    assert!(
+        gpu.bottom() <= h.screen.y - crate::phone::test_metrics().edge + 1.0,
+        "the meters are on the screen: {gpu:?}"
+    );
+}
+
+#[test]
 fn a_phones_mixer_has_no_crossfader_and_a_tablets_keeps_it() {
     let mut p = phone("xf-phone");
     p.app.settings.show_crossfader = true;

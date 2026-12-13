@@ -953,7 +953,7 @@ impl App {
                         }
                     }
                     if phone {
-                        self.phone_status(ui, width);
+                        self.phone_foot(ui, width);
                     }
                     if way_out
                         && ui
@@ -966,7 +966,7 @@ impl App {
         });
     }
 
-    /// The two small meters of an iPad's column: the audio load and the
+    /// The two small meters of a touch screen's column: the audio load and the
     /// graphics processor. They move with the frames the screen draws
     /// anyway: they ask for none of their own.
     fn hub_meters(&mut self, ui: &mut Ui, width: f32) {
@@ -977,8 +977,23 @@ impl App {
             .map(|e| e.controller().stats().load_permille);
         self.prefs.meters.set_audio_load(load);
         self.prefs.meters.touch();
-        ui.add_space(Space::L);
-        crate::meters::column(ui, &self.prefs.meters.snapshot(), width);
+        // A phone's column is short: its meters go without the space over
+        // them and without their history lines.
+        let phone = crate::phone::on(ui.ctx());
+        if !phone {
+            ui.add_space(Space::L);
+        }
+        crate::meters::column(ui, &self.prefs.meters.snapshot(), width, phone);
+    }
+
+    /// A phone's column under AUTO and MASTER: the clock and the battery,
+    /// then the same two meters as an iPad's, each where it fits whole.
+    fn phone_foot(&mut self, ui: &mut Ui, width: f32) {
+        self.phone_status(ui, width);
+        let need = 2.0 * crate::toolkit::meter::COMPACT_HEIGHT + ui.spacing().item_spacing.y;
+        if status_fits(ui.clip_rect().bottom(), ui.cursor().top(), need) {
+            self.hub_meters(ui, width);
+        }
     }
 
     /// The clock and the battery under MASTER, small, in one row: the system's

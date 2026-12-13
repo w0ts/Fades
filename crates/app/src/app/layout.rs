@@ -25,6 +25,9 @@ const GLOBAL_TEMPO_WIDTH: f32 = 130.0;
 /// The tempo readout: a compact screen centred in its space.
 const TEMPO_SCREEN: egui::Vec2 = egui::vec2(120.0, 32.0);
 const GLOBAL_TEMPO_SIZE: f32 = 17.0;
+/// A phone's tempo box, in two cells of its toggles' group: two thirds of
+/// the number's size.
+const PHONE_TEMPO_SIZE: f32 = GLOBAL_TEMPO_SIZE * 2.0 / 3.0;
 const GLOBAL_ROW: f32 = 24.0;
 /// The MAIN knob with its meter, over the dynamics button.
 const MAIN_WIDTH: f32 = crate::mixer_view::DYNAMICS_WIDTH + 4.0;
@@ -695,7 +698,7 @@ impl App {
             egui::Sense::hover(),
         );
         let rect = egui::Rect::from_center_size(space.center(), TEMPO_SCREEN);
-        self.tempo_screen(ui, state, rect, t);
+        self.tempo_screen(ui, state, rect, t, GLOBAL_TEMPO_SIZE);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             // AUTO and MASTER together span the tempo box, edge to edge.
@@ -713,12 +716,13 @@ impl App {
         state: &EngineState,
         rect: egui::Rect,
         t: &theme::Theme,
+        font: f32,
     ) {
         let sync = state.sync;
         let clock = sync.master.is_none() && !sync.external;
         let id = ui.make_persistent_id("tempo box");
         if clock && ui.data(|d| d.get_temp::<String>(id)).is_some() {
-            self.tempo_typing(ui, id, rect);
+            self.tempo_typing(ui, id, rect, font);
             return;
         }
         let response = ui.interact(rect, id, egui::Sense::click_and_drag());
@@ -743,7 +747,7 @@ impl App {
             rect.center(),
             egui::Align2::CENTER_CENTER,
             format!("{bpm:.2}"),
-            FontId::monospace(GLOBAL_TEMPO_SIZE),
+            FontId::monospace(font),
             t.text,
         );
         crate::learn_mode::tag(ui, rect, fades_control::Action::MasterTap);
@@ -778,11 +782,11 @@ impl App {
 
     /// The clock's tempo typed into the tempo box: Enter or a click
     /// elsewhere sets it, Esc leaves it as it was.
-    fn tempo_typing(&mut self, ui: &mut Ui, id: egui::Id, rect: egui::Rect) {
+    fn tempo_typing(&mut self, ui: &mut Ui, id: egui::Id, rect: egui::Rect, font: f32) {
         let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
         let edit = egui::TextEdit::singleline(&mut text)
             .id(id.with("typing"))
-            .font(FontId::monospace(GLOBAL_TEMPO_SIZE))
+            .font(FontId::monospace(font))
             .align(egui::Align2::CENTER_CENTER)
             .margin(egui::Margin::ZERO)
             .desired_width(rect.width());
@@ -849,7 +853,7 @@ impl App {
         self.clock_extras(ui, state, t);
         section_break(ui);
         let (rect, _) = ui.allocate_exact_size(bar_tempo_size(ui), egui::Sense::hover());
-        self.tempo_screen(ui, state, rect, t);
+        self.tempo_screen(ui, state, rect, t, GLOBAL_TEMPO_SIZE);
         self.auto_and_master(ui, state, t);
     }
 
@@ -865,6 +869,7 @@ impl App {
         columns: f32,
     ) {
         let width = ui.available_width();
+        let phone = crate::phone::on(ui.ctx());
         ui.spacing_mut().item_spacing.x = PHONE_ROW_GAP;
         let across = |n: f32| ((width - (n - 1.0) * PHONE_ROW_GAP) / n).floor();
         crate::toolkit::button::fill_size(ui, vec2(across(columns), row), |ui| {
@@ -888,13 +893,22 @@ impl App {
                     }
                     self.hub_gear_button(ui, vec2(across(columns), row));
                 }
+                // A phone's tempo box takes two cells after the gear, its
+                // number smaller, instead of a row of its own.
+                if phone {
+                    let size = vec2(2.0 * across(columns) + PHONE_ROW_GAP, row);
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    self.tempo_screen(ui, state, rect, t, PHONE_TEMPO_SIZE);
+                }
             });
         });
         ui.add_space(gap);
-        crate::toolkit::button::fill_size(ui, vec2(width, row), |ui| {
-            let (rect, _) = ui.allocate_exact_size(bar_tempo_size(ui), egui::Sense::hover());
-            self.tempo_screen(ui, state, rect, t);
-        });
+        if !phone {
+            crate::toolkit::button::fill_size(ui, vec2(width, row), |ui| {
+                let (rect, _) = ui.allocate_exact_size(bar_tempo_size(ui), egui::Sense::hover());
+                self.tempo_screen(ui, state, rect, t, GLOBAL_TEMPO_SIZE);
+            });
+        }
         crate::toolkit::button::fill_size(ui, vec2(across(2.0), row), |ui| {
             ui.horizontal(|ui| self.auto_and_master(ui, state, t));
         });

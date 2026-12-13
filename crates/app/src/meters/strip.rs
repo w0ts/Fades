@@ -181,15 +181,21 @@ fn column_entries(series: &Series) -> [Entry; 2] {
 
 /// The audio load and the graphics processor, one over the other, `width`
 /// wide.
-pub fn column(ui: &mut Ui, series: &Series, width: f32) {
+/// With `compact` (a phone), each meter without its history line.
+pub fn column(ui: &mut Ui, series: &Series, width: f32, compact: bool) {
+    crate::toolkit::meter::warm(ui);
     for e in column_entries(series) {
-        Meter {
+        let meter = Meter {
             label: &e.label,
             text: &e.text,
             fraction: e.fraction,
             history: e.history.iter().copied(),
+        };
+        if compact {
+            meter.show_compact(ui, width);
+        } else {
+            meter.show(ui, width);
         }
-        .show(ui, width);
     }
 }
 

@@ -46,6 +46,9 @@ const BAR_HEIGHT: f32 = Space::L;
 const LINE_HEIGHT: f32 = Space::PAGE + Space::L;
 const LINE_WIDTH: f32 = 1.5;
 
+/// The height of a meter without its history line.
+pub const COMPACT_HEIGHT: f32 = Type::CAPTION + Space::XS + Space::S + BAR_HEIGHT;
+
 /// What a meter shows. `text` and `label` are already translated.
 pub struct Meter<'a, H: ExactSizeIterator<Item = f32>> {
     pub label: &'a str,
@@ -60,6 +63,36 @@ impl<H: ExactSizeIterator<Item = f32>> Meter<'_, H> {
     /// The height of a meter.
     pub const HEIGHT: f32 =
         Type::CAPTION + Space::XS + Space::S + BAR_HEIGHT + Space::S + LINE_HEIGHT;
+
+    /// Draws the label, the value and the bar only, where the history line
+    /// has no room (a phone's column).
+    pub fn show_compact(self, ui: &mut Ui, width: f32) {
+        let p = palette();
+        let head = Type::CAPTION + Space::XS;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, COMPACT_HEIGHT), Sense::hover());
+        let painter = ui.painter_at(rect);
+        let colour = Zone::of(self.fraction).colour(p);
+        painter.text(
+            rect.left_top(),
+            Align2::LEFT_TOP,
+            self.label,
+            sans(Type::CAPTION),
+            Ink::Dim.color(),
+        );
+        painter.text(
+            rect.right_top(),
+            Align2::RIGHT_TOP,
+            self.text,
+            digits(Type::CAPTION),
+            Ink::Text.color(),
+        );
+        let bar = Rect::from_min_size(
+            pos2(rect.left(), rect.top() + head + Space::S),
+            vec2(width, BAR_HEIGHT),
+        );
+        painter.rect_filled(bar, 1.0, p.well);
+        painter.rect_filled(filled(bar, self.fraction, true), 1.0, colour);
+    }
 
     /// Draws the meter in a slot of `width`.
     pub fn show(self, ui: &mut Ui, width: f32) {
@@ -99,6 +132,34 @@ impl<H: ExactSizeIterator<Item = f32>> Meter<'_, H> {
             painter.add(Shape::line(points, Stroke::new(LINE_WIDTH, colour)));
         }
     }
+}
+
+/// The characters a meter's value is made of.
+const VALUE_CHARS: &str = "0123456789 .,%\u{2014}-kMGB/s";
+/// The longest value, in characters.
+const VALUE_LEN: usize = 8;
+
+/// Makes the glyphs of every value a meter can show, once per screen scale,
+/// so they are not made one by one while the values move. A glyph is made
+/// for each quarter pixel it can start on, and where it starts follows its
+/// place in the value: each character is laid out at each place.
+pub fn warm(ui: &Ui) {
+    let id = ui.make_persistent_id("meter glyphs made");
+    let scale = ui.ctx().pixels_per_point();
+    if ui.data(|d| d.get_temp::<f32>(id)) == Some(scale) {
+        return;
+    }
+    for place in 0..VALUE_LEN {
+        for c in VALUE_CHARS.chars() {
+            // Only the glyphs it makes matter, not the layout itself.
+            drop(ui.painter().layout_no_wrap(
+                format!("{}{c}", " ".repeat(place)),
+                digits(Type::CAPTION),
+                Ink::Text.color(),
+            ));
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, scale));
 }
 
 /// Where the history's points lie in `rect`: the newest at the right
