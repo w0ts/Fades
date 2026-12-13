@@ -51,20 +51,20 @@ pub fn balance([low, mid, high]: [f32; 3]) -> Option<f32> {
     (low + mid + high > FLOOR).then(|| ((mid + high + FLOOR) / (low + FLOOR)).ln())
 }
 
-/// The furthest the hue leans either way, in turns (25 degrees).
-pub const LEAN: f32 = 25.0 / 360.0;
+/// The furthest the hue leans either way, in turns (45 degrees).
+pub const LEAN: f32 = 45.0 / 360.0;
 /// How far from the usual balance a column leans the whole way.
 const LEAN_SPAN: f32 = 0.8;
 /// The darkest a quiet column gets (of its value) and the greyest (of its
 /// saturation).
-const QUIET_VALUE: f32 = 0.4;
-const QUIET_SATURATION: f32 = 0.55;
+const QUIET_VALUE: f32 = 0.22;
+const QUIET_SATURATION: f32 = 0.4;
 /// The centre line's brightness: at least this much of the colour's own.
 const CENTRE_VALUE: f32 = 0.75;
 /// How light the centre line gets at the loudest.
-const CENTRE_LIGHT: f32 = 0.2;
+const CENTRE_LIGHT: f32 = 0.45;
 /// The peaks' shade, of the column's colour.
-const EDGE_VALUE: f32 = 0.42;
+const EDGE_VALUE: f32 = 0.3;
 /// Hues from here up to red turn the other way: a higher sound moves them
 /// down, toward violet.
 const VIOLET: f32 = 0.7;
