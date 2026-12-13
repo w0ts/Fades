@@ -33,6 +33,54 @@ impl StreamStart {
     pub fn untrimmed_lead_s(&self) -> f64 {
         f64::from(self.untrimmed_lead()) / f64::from(self.sample_rate)
     }
+
+    /// The lead as [`LEAD_FIELD`] records it.
+    pub fn lead_text(&self) -> String {
+        lead_text(self.untrimmed_lead(), self.sample_rate)
+    }
+}
+
+/// The hidden tag field of a file that took the place of another one with
+/// the music at the same times: the untrimmed lead of the file it replaced.
+/// Positions measured on that earlier file count that lead, not this file's
+/// own.
+pub const LEAD_FIELD: &str = "FADES_LEAD";
+
+/// A lead of `samples` at `sample_rate`, as [`LEAD_FIELD`] holds it
+/// (`2257@44100`).
+pub fn lead_text(samples: u32, sample_rate: u32) -> String {
+    format!("{samples}@{sample_rate}")
+}
+
+/// The (samples, sample rate) of a [`LEAD_FIELD`] value; `None` when it
+/// cannot be read.
+pub fn parse_lead(text: &str) -> Option<(u32, u32)> {
+    let (samples, rate) = text.trim().split_once('@')?;
+    let samples: u32 = samples.trim().parse().ok()?;
+    let rate: u32 = rate.trim().parse().ok().filter(|r| *r > 0)?;
+    Some((samples, rate))
+}
+
+/// The lead in seconds of a [`LEAD_FIELD`] value; `None` when it cannot be
+/// read.
+pub fn parse_lead_s(text: &str) -> Option<f64> {
+    parse_lead(text).map(|(samples, rate)| f64::from(samples) / f64::from(rate))
+}
+
+/// The start of the stream of the MP3 file at `path`, read past any `ID3v2`
+/// tag so that cover art is not read. `None` when it cannot be read.
+pub fn file_stream_start(path: &std::path::Path) -> Option<StreamStart> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = Vec::new();
+    file.by_ref()
+        .take(ID3_HEADER_LEN as u64)
+        .read_to_end(&mut head)
+        .ok()?;
+    file.seek(SeekFrom::Start(id3v2_len(&head) as u64)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(SCAN_LEN as u64).read_to_end(&mut bytes).ok()?;
+    stream_start(&bytes)
 }
 
 /// Reads the start of a Layer III stream from the first bytes of the file,
@@ -348,5 +396,37 @@ mod tests {
     fn non_mpeg_data_has_no_start() {
         assert_eq!(stream_start(b"fLaC\0\0\0\x22 not an mpeg stream"), None);
         assert_eq!(stream_start(&[]), None);
+    }
+
+    #[test]
+    fn a_lead_reads_back_from_its_text() {
+        let bytes = stream(&info_frame(*b"Lavc", 1105, 0, true), 4);
+        let text = stream_start(&bytes).unwrap().lead_text();
+        assert_eq!(text, "2257@44100");
+        let lead = parse_lead_s(&text).unwrap();
+        assert!((lead - 2257.0 / 44_100.0).abs() < 1e-12);
+        assert_eq!(parse_lead_s(" 0@44100 "), Some(0.0));
+        assert_eq!(parse_lead("2257@48000"), Some((2257, 48_000)));
+        for bad in ["", "2257", "x@44100", "2257@0", "-1@44100", "2257@y"] {
+            assert_eq!(parse_lead_s(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_files_start_is_read_past_a_large_tag() {
+        let dir = std::env::temp_dir().join(format!("fades-mpeg-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A tag far longer than the bytes scanned, as cover art makes it.
+        let size: usize = 3 * SCAN_LEN;
+        let mut bytes = b"ID3\x03\x00\x00".to_vec();
+        bytes.extend((0..4).rev().map(|i| ((size >> (7 * i)) & 0x7f) as u8));
+        bytes.extend(vec![0; size]);
+        bytes.extend(stream(&info_frame(*b"LAME", 1105, 0, true), 4));
+        let path = dir.join("a.mp3");
+        std::fs::write(&path, &bytes).unwrap();
+        let s = file_stream_start(&path).unwrap();
+        assert_eq!(s.untrimmed_lead(), 2257);
+        assert_eq!(file_stream_start(&dir.join("missing.mp3")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

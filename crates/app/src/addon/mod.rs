@@ -189,6 +189,10 @@ pub trait Host {
     fn loaded_tracks(&self) -> Vec<i64>;
     /// The file of track `id` changed: read it again and refresh the views.
     fn track_changed(&mut self, id: i64);
+    /// The audio of tracks `ids` was replaced by a better copy with the music at the
+    /// same times: read the files again, forget their stems, and analyse them again
+    /// (tempo and grid too; locked ones stay as they are).
+    fn audio_replaced(&mut self, ids: &[i64]);
     /// Tracks or playlists were added or changed: refresh the browser.
     fn library_changed(&mut self);
     /// A short message for the user.

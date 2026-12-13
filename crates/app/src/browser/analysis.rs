@@ -110,6 +110,13 @@ impl Browser {
         self.analyse(&[track], parts);
     }
 
+    /// Analyses tracks whose audio was replaced again, all of it: what was
+    /// measured on the old audio goes. Locked values stay.
+    pub fn reanalyse_replaced(&mut self, tracks: &[i64]) {
+        let parts = self.default_parts();
+        self.analyse(tracks, parts);
+    }
+
     pub fn collect_analysis(&mut self) -> Vec<AnalysedGrid> {
         self.collect_measures();
         self.collect_rescan();
