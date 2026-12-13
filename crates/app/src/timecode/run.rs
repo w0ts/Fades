@@ -180,7 +180,9 @@ pub struct DeckMonitor {
 pub struct Runtime {
     jobs: Option<Sender<Job>>,
     done: Option<Receiver<Done>>,
-    decks: [DeckRun; DECKS],
+    /// On the heap: the app is moved by value while it is built, and every
+    /// byte it holds inline is stack in each of those frames.
+    decks: Box<[DeckRun; DECKS]>,
     generation: u64,
 }
 
@@ -204,7 +206,7 @@ impl Runtime {
         Self {
             jobs: None,
             done: None,
-            decks: std::array::from_fn(|_| DeckRun::default()),
+            decks: Box::new(std::array::from_fn(|_| DeckRun::default())),
             generation: 0,
         }
     }
