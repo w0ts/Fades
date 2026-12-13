@@ -472,3 +472,47 @@ fn a_phones_preferences_keep_the_column_and_have_no_title_or_done() {
     assert!(drawn.iter().all(|(t, _)| t != "Done" && t != "Preferences"));
     assert!(in_column(&mut h, "AUTO").is_some(), "the column stays");
 }
+
+#[test]
+fn a_phones_controllers_page_stays_left_of_the_column() {
+    let mut h = short_phone("prefs-controllers");
+    h.app.prefs.open = true;
+    h.app.prefs.show_page(crate::prefs::Page::Controllers);
+    settle_with_insets(&mut h);
+    let column = h.app.hub_gear.left();
+    let drawn = texts(&mut h);
+    for name in ["Duplicate", "Restore default", "Delete"] {
+        let found = drawn.iter().find(|(t, _)| t == name);
+        assert!(found.is_some(), "{name} is drawn");
+        if let Some((_, at)) = found {
+            assert!(
+                at.right() < column,
+                "{name} {at:?} reaches the column at {column}"
+            );
+        }
+    }
+    assert!(
+        drawn.iter().any(|(t, _)| t == "Mapping"),
+        "the page is drawn"
+    );
+}
+
+#[test]
+fn a_four_deck_phones_column_scrolls_to_its_meters() {
+    let mut h = touched("four-meters", egui::vec2(874.0, 402.0));
+    h.app.settings.deck_count = 4;
+    settle_with_insets(&mut h);
+    let visible = |h: &mut Harness| {
+        let bottom = h.screen.y - insets().1;
+        texts(h)
+            .into_iter()
+            .any(|(t, r)| t == "GPU" && r.bottom() <= bottom)
+    };
+    assert!(
+        !visible(&mut h),
+        "this column is full: the meters start below"
+    );
+    let tempo = place(&mut h, "120.00").expect("the tempo box").center();
+    drag(&mut h, tempo, tempo - egui::vec2(0.0, 150.0));
+    assert!(visible(&mut h), "a drag brings the meters up");
+}

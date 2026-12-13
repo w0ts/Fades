@@ -163,24 +163,3 @@ fn the_phones_choice_is_its_own_and_the_ipads_saved_one_never_touches_it() {
     h.app.settings.deck_count = 2;
     assert_eq!(shown(&h, true), (0, 2));
 }
-
-#[test]
-fn the_clock_stands_whole_in_the_column_or_not_at_all() {
-    use crate::app::hub::status_fits;
-    assert!(status_fits(100.0, 70.0, 29.4));
-    assert!(!status_fits(100.0, 80.0, 29.4), "half cut: left out");
-    assert!(status_fits(100.0, 70.6, 29.4), "to the edge, whole");
-    for phone in PHONES {
-        let mut h = phone_of("four-clock", egui::vec2(phone.0, phone.1));
-        h.app.settings.deck_count = 4;
-        frames(&mut h);
-        for (t, r) in frames(&mut h) {
-            if t == "13:37" {
-                assert!(
-                    r.bottom() <= h.screen.y,
-                    "{phone:?}: the clock is cut {r:?}"
-                );
-            }
-        }
-    }
-}

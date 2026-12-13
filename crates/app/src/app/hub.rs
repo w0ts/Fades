@@ -986,13 +986,11 @@ impl App {
     }
 
     /// A phone's column under AUTO and MASTER: the clock and the battery,
-    /// then the same two meters as an iPad's, each where it fits whole.
+    /// then the same two meters as an iPad's; where they do not fit, the
+    /// column scrolls to them.
     fn phone_foot(&mut self, ui: &mut Ui, width: f32) {
         self.phone_status(ui, width);
-        let need = 2.0 * crate::toolkit::meter::COMPACT_HEIGHT + ui.spacing().item_spacing.y;
-        if status_fits(column_bottom(ui), ui.cursor().top(), need) {
-            self.hub_meters(ui, width);
-        }
+        self.hub_meters(ui, width);
     }
 
     /// The clock and the battery under MASTER, small, in one row: the system's
@@ -1028,17 +1026,6 @@ impl App {
                 .x
         };
         let both = clock.as_ref().map_or(0.0, wide) + battery.as_ref().map_or(0.0, wide);
-        // With the column full (six buttons on a short phone) the line would
-        // stand half cut at the foot: it shows where it fits whole, so after
-        // a scroll.
-        let need = if both + Space::L <= width {
-            size * 1.4
-        } else {
-            size * 2.8
-        };
-        if !status_fits(column_bottom(ui), ui.cursor().top(), need) {
-            return;
-        }
         if both + Space::L <= width {
             ui.allocate_ui_with_layout(
                 vec2(width, size * 1.4),
@@ -1871,19 +1858,6 @@ fn paint_library_foot(ui: &Ui, room: egui::Rect, foot: f32) {
     let x = screen.left()..=screen.right().min(right);
     let bar = egui::Rect::from_x_y_ranges(x, (room.bottom() - foot)..=room.bottom());
     ui.painter().rect_filled(bar, 0.0, t.surface);
-}
-
-/// The bottom of a scrolling column's visible area, as if it were not
-/// scrolled: what fits in it then does not change with the scroll (else
-/// scrolling down shows more, which makes the column longer as it moves).
-fn column_bottom(ui: &Ui) -> f32 {
-    ui.max_rect().top() + ui.clip_rect().height()
-}
-
-/// Whether a line `need` tall starting at `top` ends inside the visible
-/// area ending at `bottom`.
-pub(super) fn status_fits(bottom: f32, top: f32, need: f32) -> bool {
-    top + need <= bottom + 0.5
 }
 
 /// Whether the library has the phone's form: its buttons in the hub's column,

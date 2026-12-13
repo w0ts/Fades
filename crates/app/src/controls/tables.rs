@@ -175,7 +175,7 @@ impl Controls {
         let mut delete = false;
         let mut send = false;
         let sendable = active.and_then(|i| self.sync_key_of(i));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(tr("Mapping"));
             let title = active.map_or_else(|| "—".to_owned(), |i| self.set.tables[i].name.clone());
             let mut entries: Vec<Entry<Option<usize>>> = indices

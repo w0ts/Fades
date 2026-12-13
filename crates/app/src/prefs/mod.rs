@@ -459,6 +459,9 @@ impl Prefs {
                 let margin = Space::S;
                 let body = inner.shrink(margin);
                 ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                    // A page wider than its room is cut at the column, not
+                    // drawn over it.
+                    ui.shrink_clip_rect(inner);
                     ui.set_min_size(body.size());
                     let phone = crate::phone::on(ctx);
                     ui.horizontal(|ui| {

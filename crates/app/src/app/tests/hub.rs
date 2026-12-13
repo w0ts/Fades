@@ -801,11 +801,17 @@ fn every_phone_screen_fits_with_the_safe_area() {
                     // (The smallest screens scroll their controls: `Desktop
                     // layout`, which an iPhone has not, is reached by
                     // scrolling, under the six buttons of four decks.)
-                    !(high < 450.0 && t.starts_with("Desktop layout"))
-                        && !(name == "library"
-                            && (t.starts_with("Tagging")
-                                || t.starts_with("AUTO")
-                                || t.starts_with("Desktop layout")))
+                    // (The clock and the meters under the controls are
+                    // reached by scrolling when the column is full.)
+                    let foot = ["13:37", "Audio load", "GPU"]
+                        .iter()
+                        .any(|f| t.starts_with(f));
+                    let scrolled = high < 450.0 && t.starts_with("Desktop layout");
+                    let library = name == "library"
+                        && (t.starts_with("Tagging")
+                            || t.starts_with("AUTO")
+                            || t.starts_with("Desktop layout"));
+                    !(foot || scrolled || library)
                 })
                 .collect();
             assert!(
@@ -946,7 +952,8 @@ fn the_deck_tabs_are_as_wide_as_the_mixer_card_so_the_buttons_after_them_line_up
 const BUTTON_TEXT_INSET: f32 = 20.0;
 
 /// How far down the column's controls reach on a phone with the safe area:
-/// the lowest shape of the column above the way-out button (a desktop's).
+/// the lowest shape of the column above its foot (the clock, the meters and
+/// a desktop's way-out button, which a scroll reaches).
 fn column_bottom(h: &mut Harness, (left, bottom): (f32, f32)) -> f32 {
     fn rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
         match shape {
@@ -960,8 +967,9 @@ fn column_bottom(h: &mut Harness, (left, bottom): (f32, f32)) -> f32 {
     let texts = frame_with_insets(h, left, bottom);
     let way_out = texts
         .iter()
-        .find(|(t, _)| t == "Desktop layout")
-        .map_or(f32::MAX, |(_, r)| r.top());
+        .filter(|(t, _)| ["Desktop layout", "13:37", "Audio load"].contains(&t.as_str()))
+        .map(|(_, r)| r.top())
+        .fold(f32::MAX, f32::min);
     let mut audio = vec![0.0; 2 * 512];
     h.renderer.render(&mut audio, 2, None);
     let input = egui::RawInput {
@@ -1446,6 +1454,5 @@ fn the_phones_clock_and_battery_stand_under_master_in_the_column_and_the_safe_ar
             );
         }
         assert!(clock.right() <= battery.left(), "{w}x{high}: overlap");
-        find(crate::i18n::tr("Desktop layout"));
     }
 }
