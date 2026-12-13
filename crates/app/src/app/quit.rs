@@ -51,17 +51,46 @@ impl App {
         tasks
     }
 
-    pub(crate) fn guard_quit(&mut self, ctx: &Context, state: &EngineState) {
-        if self.quit != Quit::Confirmed
-            && ctx.input(|i| i.viewport().close_requested())
-            && let Some(text) = question(state, &self.running_tasks())
-        {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            if self.quit != Quit::Asking {
-                self.quit = Quit::Asking;
-                self.quit_ask = Some(Ask::yes_no("Quit", text, ()));
-            }
+    /// Holds back a close the question must answer first. `true`: held.
+    fn catch_close(&mut self, ctx: &Context, state: &EngineState) -> bool {
+        if self.quit == Quit::Confirmed || !ctx.input(|i| i.viewport().close_requested()) {
+            return false;
         }
+        let Some(text) = question(state, &self.running_tasks()) else {
+            return false;
+        };
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        if self.quit != Quit::Asking {
+            self.quit = Quit::Asking;
+            self.quit_ask = Some(Ask::yes_no("Quit", text, ()));
+        }
+        true
+    }
+
+    /// A close asked while the window is minimized or covered: no frame is
+    /// drawn then, so the close would go through unasked. It is held, and
+    /// the window comes back to show the question. Asleep, nothing plays:
+    /// the close goes through.
+    pub(crate) fn guard_hidden_quit(&mut self, ctx: &Context) {
+        let hidden_close = ctx.input(|i| {
+            let viewport = i.viewport();
+            viewport.visible() == Some(false) && viewport.close_requested()
+        });
+        if hidden_close && !self.idle.asleep() {
+            let state = self.engine_state();
+            self.ask_from_hidden(ctx, &state);
+        }
+    }
+
+    pub(crate) fn ask_from_hidden(&mut self, ctx: &Context, state: &EngineState) {
+        if self.catch_close(ctx, state) {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+    }
+
+    pub(crate) fn guard_quit(&mut self, ctx: &Context, state: &EngineState) {
+        self.catch_close(ctx, state);
         if self.quit != Quit::Asking {
             return;
         }

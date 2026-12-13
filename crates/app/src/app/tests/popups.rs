@@ -34,6 +34,51 @@ fn enter_gives_the_shared_question_its_primary_answer() {
     assert_eq!(h.app.quit, Quit::Confirmed, "Enter: Yes");
 }
 
+/// The window minimized, and a close asked for (the Quit item, the taskbar).
+fn hidden_close() -> egui::RawInput {
+    let mut input = egui::RawInput::default();
+    let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    root.minimized = Some(true);
+    root.events.push(egui::ViewportEvent::Close);
+    input
+}
+
+fn root_commands(output: &egui::LogicOutput) -> Vec<egui::ViewportCommand> {
+    output
+        .viewport_commands
+        .get(&egui::ViewportId::ROOT)
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_close_while_hidden_and_playing_asks_with_the_window_back() {
+    let mut h = Harness::new("popup-hidden-quit");
+    let mut state = fades_engine::EngineState::default();
+    state.decks[1].playing = true;
+    let app = &mut h.app;
+    let output = h
+        .ctx
+        .run_logic(&hidden_close(), |ctx| app.ask_from_hidden(ctx, &state));
+    let commands = root_commands(&output);
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+    assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+    assert_eq!(h.app.quit, Quit::Asking);
+    h.frame();
+    assert!(h.app.quit_ask.is_some(), "the shown window asks");
+}
+
+#[test]
+fn a_close_while_hidden_and_silent_goes_through() {
+    let mut h = Harness::new("popup-hidden-quit-silent");
+    let app = &mut h.app;
+    let output = h
+        .ctx
+        .run_logic(&hidden_close(), |ctx| app.guard_hidden_quit(ctx));
+    assert!(!root_commands(&output).contains(&egui::ViewportCommand::CancelClose));
+    assert_eq!(h.app.quit, Quit::Free);
+}
+
 #[test]
 fn the_tagging_page_draws_its_tabs_in_the_app() {
     let mut h = Harness::new("popup-tagging-tabs");

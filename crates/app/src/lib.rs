@@ -836,6 +836,11 @@ impl eframe::App for App {
         self.full_screen.sync(ui.ctx(), frame);
     }
 
+    /// Runs before each frame, and alone while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.guard_hidden_quit(ctx);
+    }
+
     /// Wheel scrolling without smoothing (`wheel`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let line = ctx.options(|o| o.input_options.line_scroll_speed);
