@@ -108,7 +108,7 @@ pub fn read(root: &Path, file: &Path) -> crate::Result<ExternalLibrary> {
 /// file's positions count what an MP3 starts with. Reads the start of the
 /// file.
 pub fn with_lead(track: &ExternalTrack) -> ExternalTrack {
-    let lead_s = crate::nml_io::untrimmed_lead_s(Path::new(&track.path));
+    let lead_s = crate::lead::collection_lead_s(Path::new(&track.path));
     let mut out = track.clone();
     if lead_s != 0.0 {
         for cue in &mut out.cues {

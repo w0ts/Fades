@@ -1,11 +1,9 @@
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fades_formats::mpeg;
 use fades_formats::nml::{Nml, Node as NmlNode};
 use fades_formats::xml::{self, Element};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -73,7 +71,7 @@ fn insert_entry(
     element: &Element,
     path: &str,
 ) -> Result<(i64, usize)> {
-    let lead_s = untrimmed_lead_s(&paths::local_path(&entry.location));
+    let lead_s = crate::lead::collection_lead_s(&paths::local_path(&entry.location));
     let t = entry_track(entry, path.to_owned(), lead_s);
     tx.execute(
         "INSERT INTO tracks (path, title, artist, album, genre, label, comment, key_text, musical_key, \
@@ -125,7 +123,7 @@ fn insert_entry(
 
 /// A collection file's entry as a track at `path`: its names, tempo, key,
 /// cues and grid, positions in seconds of our decoder (`lead_s`: what
-/// [`untrimmed_lead_s`] gives for its file). The one mapping of an entry,
+/// [`crate::lead::collection_lead_s`] gives for its file). The one mapping of an entry,
 /// for the import and for a guest drive's collection file.
 pub(crate) fn entry_track(
     entry: &fades_formats::nml::Entry,
@@ -507,39 +505,6 @@ fn store_extras(conn: &Connection, id: i64, entry: &Element) -> Result<()> {
     Ok(())
 }
 
-/// Seconds by which an NML position is later than ours in this file. Those
-/// positions count an MP3's header frame and encoder delay, which our decoder
-/// trims; other files and unreadable ones line up as they are.
-pub(crate) fn untrimmed_lead_s(path: &Path) -> f64 {
-    let is_mp3 = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
-    if !is_mp3 {
-        return 0.0;
-    }
-    read_prefix(path)
-        .and_then(|bytes| mpeg::stream_start(&bytes))
-        .map_or(0.0, |s| s.untrimmed_lead_s())
-}
-
-/// The first bytes of the audio, past any `ID3v2` tag so that cover art is
-/// not read.
-fn read_prefix(path: &Path) -> Option<Vec<u8>> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut head = Vec::new();
-    file.by_ref()
-        .take(mpeg::ID3_HEADER_LEN as u64)
-        .read_to_end(&mut head)
-        .ok()?;
-    file.seek(SeekFrom::Start(mpeg::id3v2_len(&head) as u64))
-        .ok()?;
-    let mut bytes = Vec::new();
-    file.take(mpeg::SCAN_LEN as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    Some(bytes)
-}
-
 pub fn backfill_extras(conn: &Connection) -> Result<()> {
     let rows: Vec<(i64, String)> = {
         let mut stmt = conn.prepare("SELECT id, nml_raw FROM tracks WHERE nml_raw IS NOT NULL")?;
@@ -651,29 +616,5 @@ mod tests {
         assert_eq!(a.len(), 32);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
-    }
-
-    #[test]
-    fn mp3_positions_move_back_by_the_header_frame() {
-        let mut frame = vec![0u8; 417];
-        frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
-        let mut info = frame.clone();
-        info[36..40].copy_from_slice(b"Info");
-        let mut bytes = b"ID3\x04\x00\x00\x00\x00\x00\x10".to_vec();
-        bytes.extend([0; 16]);
-        bytes.extend(&info);
-        for _ in 0..3 {
-            bytes.extend(&frame);
-        }
-        let dir = std::env::temp_dir().join(format!("fades-lead-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mp3 = dir.join("a.MP3");
-        let other = dir.join("a.wav");
-        std::fs::write(&mp3, &bytes).unwrap();
-        std::fs::write(&other, &bytes).unwrap();
-        assert!((untrimmed_lead_s(&mp3) - 1152.0 / 44_100.0).abs() < 1e-12);
-        assert_eq!(untrimmed_lead_s(&other), 0.0);
-        assert_eq!(untrimmed_lead_s(&dir.join("missing.mp3")), 0.0);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

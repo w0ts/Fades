@@ -42,6 +42,21 @@ impl Host for App {
         self.browser.refresh_track(id);
     }
 
+    fn audio_replaced(&mut self, ids: &[i64]) {
+        for &id in ids {
+            if let Some(library) = self.browser.library() {
+                let read = library
+                    .update_from_file(id)
+                    .and_then(|()| library.set_stem_hash(id, None));
+                if let Err(e) = read {
+                    log::warn!("add-on: cannot read track {id} again: {e}");
+                }
+            }
+            self.browser.refresh_track(id);
+        }
+        self.browser.reanalyse_replaced(ids);
+    }
+
     fn library_changed(&mut self) {
         self.browser.refresh();
     }

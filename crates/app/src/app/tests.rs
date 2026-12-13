@@ -1640,6 +1640,32 @@ fn background_analysis_writes_the_activity_diary() {
 }
 
 #[test]
+fn a_track_with_replaced_audio_is_analysed_again_and_forgets_its_stems() {
+    let mut h = Harness::new("audio-replaced");
+    let ids = h.tracks(&["Quiet"]);
+    h.frame();
+    let lib = h.app.browser.library().unwrap();
+    lib.set_stem_hash(ids[0], Some([1, 2, 3, 4])).unwrap();
+    let cues = lib.cues(ids[0]).unwrap();
+    crate::addon::Host::audio_replaced(&mut h.app, &ids);
+    let lib = h.app.browser.library().unwrap();
+    assert_eq!(lib.stem_hash(ids[0]).unwrap(), None);
+    assert_eq!(lib.cues(ids[0]).unwrap(), cues);
+    h.until("the analysis is done", |app| {
+        app.browser.activity.entries().count() >= 2
+    });
+    let texts: Vec<String> = h
+        .app
+        .browser
+        .activity
+        .entries()
+        .map(|e| e.text.clone())
+        .collect();
+    assert_eq!(texts[0], "Analysis queued: 1 track");
+    assert!(texts[1].starts_with("Analysed: "), "{texts:?}");
+}
+
+#[test]
 fn a_failed_audio_engine_asks_for_another_device() {
     let mut h = Harness::new("audio-failure");
     let error = "output device \"Gone\" not found".to_owned();

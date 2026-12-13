@@ -10,6 +10,7 @@ pub mod grid;
 mod history;
 mod id3_repair;
 pub mod identity;
+pub mod lead;
 pub mod library_file;
 pub mod maintenance;
 pub mod matching;
