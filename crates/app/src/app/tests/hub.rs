@@ -633,6 +633,24 @@ fn frame_with_insets(h: &mut Harness, left: f32, bottom: f32) -> Vec<(String, eg
     frame_with_input(h, (left, bottom), Vec::new())
 }
 
+/// `texts` without the meters' readings: the values beside "Audio load" and "GPU"
+/// follow what the machine measures, so they may change between two frames. The
+/// labels and every other text stay.
+fn without_live_readings(texts: Vec<(String, egui::Rect)>) -> Vec<(String, egui::Rect)> {
+    let rows: Vec<egui::Rangef> = texts
+        .iter()
+        .filter(|(t, _)| ["Audio load", "GPU"].contains(&t.as_str()))
+        .map(|(_, r)| r.y_range())
+        .collect();
+    texts
+        .into_iter()
+        .filter(|(t, r)| {
+            let label = ["Audio load", "GPU"].contains(&t.as_str());
+            label || !rows.iter().any(|row| row.contains(r.center().y))
+        })
+        .collect()
+}
+
 /// `frame_with_insets` with `events` (a finger) in the frame.
 fn frame_with_input(
     h: &mut Harness,
@@ -1337,9 +1355,9 @@ fn the_phones_main_screen_does_not_change_from_frame_to_frame() {
             for _ in 0..8 {
                 frame_with_insets(&mut h, left, bottom);
             }
-            let mut last = frame_with_insets(&mut h, left, bottom);
+            let mut last = without_live_readings(frame_with_insets(&mut h, left, bottom));
             for n in 0..12 {
-                let now = frame_with_insets(&mut h, left, bottom);
+                let now = without_live_readings(frame_with_insets(&mut h, left, bottom));
                 assert_eq!(now, last, "{w}x{high} {count} {cd}: frame {n} differs");
                 last = now;
             }
