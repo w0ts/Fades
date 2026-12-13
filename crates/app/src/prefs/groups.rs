@@ -31,10 +31,12 @@ pub enum Page {
     Controllers,
     /// The add-ons' own settings: only while one is plugged in.
     Addon,
+    /// The DVS decks: only while the DVS feature is on.
+    Dvs,
 }
 
 impl Page {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::General,
         Self::Audio,
         Self::Decks,
@@ -49,6 +51,7 @@ impl Page {
         Self::FadesSync,
         Self::Controllers,
         Self::Addon,
+        Self::Dvs,
     ];
 
     /// The page's title; the add-ons' page is named after the add-on.
@@ -67,6 +70,7 @@ impl Page {
             Self::Sync => "Link & MIDI Sync",
             Self::FadesSync => "Sync & Share",
             Self::Controllers => "Controllers",
+            Self::Dvs => "DVS",
             Self::Addon => {
                 return crate::addon::settings_title().unwrap_or_else(|| tr("Add-on").to_owned());
             }
@@ -101,6 +105,7 @@ impl Page {
             Self::FadesSync => &[Section::FadesSync, Section::FadesShare],
             Self::Controllers => &[Section::ControllerManager, Section::Native],
             Self::Addon => &[Section::Addon, Section::Updates],
+            Self::Dvs => &[Section::Dvs],
         }
     }
 

@@ -25,6 +25,7 @@ mod bottom;
 mod cue_menu;
 mod cue_panel;
 mod dvs;
+mod dvs_calibration;
 mod dvs_meter;
 mod dvs_rows;
 mod feed;
@@ -66,8 +67,13 @@ pub(crate) use dvs::DvsSetup;
 pub(crate) use dvs::{
     PANEL_SCOPE as DVS_PANEL_SCOPE, PANEL_WIDTH as DVS_PANEL_WIDTH, setup_panel as dvs_setup_panel,
 };
+pub(crate) use dvs_calibration::{correction_grid as dvs_correction_grid, slider as dvs_slider};
 #[cfg(test)]
 pub(crate) use dvs_rows::COLUMN_GAP as DVS_COLUMN_GAP;
+pub(crate) use dvs_rows::{
+    RowsView as DvsRowsView, deck_rows as dvs_deck_rows, label_width as dvs_label_width,
+    needle_rows as dvs_needle_rows, top_rows as dvs_top_rows,
+};
 pub(crate) use header::clock;
 pub(crate) use stem_row::{stem_colour, stem_name};
 use waveforms::OverviewKey;
@@ -507,6 +513,11 @@ pub enum DeckEvent {
     Dvs {
         deck: usize,
         setup: Box<(crate::timecode::DeckTimecode, Option<(u16, u16)>)>,
+    },
+    /// A DVS deck's input calibration asked for in its panel.
+    DvsCalibrate {
+        deck: usize,
+        action: crate::timecode::calibration::Calibrate,
     },
 }
 

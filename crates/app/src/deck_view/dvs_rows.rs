@@ -35,7 +35,7 @@ pub(crate) struct RowsView<'a> {
 
 /// The grids' labels: both grids' label columns are as wide as the widest,
 /// so the two line up.
-const LABELS: [&str; 8] = [
+const LABELS: [&str; 10] = [
     "Record",
     "Signal",
     "Speed",
@@ -44,6 +44,8 @@ const LABELS: [&str; 8] = [
     "Polarity",
     "Needle Lifted",
     "Needle Drop",
+    "Balance",
+    "Phase",
 ];
 
 /// The space between the label column and the value column.
@@ -104,39 +106,60 @@ pub(crate) fn top_rows(
 /// dropped needle.
 pub(crate) fn bottom_rows(ui: &mut Ui, deck: &mut DeckTimecode, d: usize) {
     grid(ui, "dvs grid below", d).show(ui, |ui| {
-        ui.label(tr("Input Level"));
-        crate::widgets::check(ui, &mut deck.phono, tr("Phono"))
-            .on_hover_text(tr("The turntable is plugged straight in, at phono level"));
-        ui.end_row();
-
-        ui.label(tr("Polarity"));
-        polarity_select(ui, &mut deck.invert, d);
-        ui.end_row();
-
-        ui.label(tr("Needle Lifted")).on_hover_text(tr(
-            "Every deck: plays on at its last speed, or stops, while the needle is up",
-        ));
-        ui.horizontal(|ui| {
-            crate::widgets::radio(ui, &mut deck.lost, Lost::Continue, "Play on");
-            crate::widgets::radio(ui, &mut deck.lost, Lost::Stop, "Stop");
-        });
-        ui.end_row();
-
-        ui.label(tr("Needle Drop")).on_hover_text(tr(
-            "Absolute mode, every deck: the record's time is the track's time, \
-             or the share of the record side is the share of the track",
-        ));
-        ui.horizontal(|ui| {
-            crate::widgets::radio(ui, &mut deck.needle_drop, NeedleDrop::Time, "Time");
-            crate::widgets::radio(
-                ui,
-                &mut deck.needle_drop,
-                NeedleDrop::WholeTrack,
-                "Whole track",
-            );
-        });
-        ui.end_row();
+        deck_cells(ui, deck, d);
+        needle_cells(ui, deck);
     });
+}
+
+/// The deck's own rows under the band (phono and polarity), in a grid of
+/// their own (the DVS page).
+pub(crate) fn deck_rows(ui: &mut Ui, deck: &mut DeckTimecode, d: usize) {
+    grid(ui, "dvs grid deck", d).show(ui, |ui| deck_cells(ui, deck, d));
+}
+
+/// The lifted and the dropped needle, every deck's, in a grid of their own
+/// (the DVS page).
+pub(crate) fn needle_rows(ui: &mut Ui, deck: &mut DeckTimecode) {
+    grid(ui, "dvs grid needle", 0).show(ui, |ui| needle_cells(ui, deck));
+}
+
+/// Phono and polarity, two rows of a grid.
+fn deck_cells(ui: &mut Ui, deck: &mut DeckTimecode, d: usize) {
+    ui.label(tr("Input Level"));
+    crate::widgets::check(ui, &mut deck.phono, tr("Phono"))
+        .on_hover_text(tr("The turntable is plugged straight in, at phono level"));
+    ui.end_row();
+
+    ui.label(tr("Polarity"));
+    polarity_select(ui, &mut deck.invert, d);
+    ui.end_row();
+}
+
+/// The lifted and the dropped needle, two rows of a grid.
+fn needle_cells(ui: &mut Ui, deck: &mut DeckTimecode) {
+    ui.label(tr("Needle Lifted")).on_hover_text(tr(
+        "Every deck: plays on at its last speed, or stops, while the needle is up",
+    ));
+    ui.horizontal(|ui| {
+        crate::widgets::radio(ui, &mut deck.lost, Lost::Continue, "Play on");
+        crate::widgets::radio(ui, &mut deck.lost, Lost::Stop, "Stop");
+    });
+    ui.end_row();
+
+    ui.label(tr("Needle Drop")).on_hover_text(tr(
+        "Absolute mode, every deck: the record's time is the track's time, \
+         or the share of the record side is the share of the track",
+    ));
+    ui.horizontal(|ui| {
+        crate::widgets::radio(ui, &mut deck.needle_drop, NeedleDrop::Time, "Time");
+        crate::widgets::radio(
+            ui,
+            &mut deck.needle_drop,
+            NeedleDrop::WholeTrack,
+            "Whole track",
+        );
+    });
+    ui.end_row();
 }
 
 /// The record list's shown text, short, and the long form for its hover.

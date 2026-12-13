@@ -106,7 +106,12 @@ fn band_layout(shapes: &[ClippedShape], scope: Rect, meter: Rect) {
         .collect();
     for (text, r) in &beside {
         if r.left() < values - 1.0 {
-            assert_eq!(text, "Signal", "only the label in the label column");
+            // The label, and Auto under it (`dvs_calibration`).
+            let below = text == "Auto" && r.top() > signal.bottom();
+            assert!(
+                text == "Signal" || below,
+                "{text}: only the label and Auto under it in the label column"
+            );
         } else {
             assert!(r.right() <= scope.left(), "{text} runs into the scope");
         }

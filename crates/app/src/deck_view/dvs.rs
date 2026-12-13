@@ -13,6 +13,7 @@ use eframe::egui::{self, RichText, Ui, text::LayoutJob};
 
 use super::{DeckEvent, DeckView};
 use crate::i18n::tr;
+use crate::timecode::calibration::Calibrate;
 use crate::timecode::{DeckMonitor, DeckTimecode};
 use crate::toolkit::{self, Icon};
 
@@ -35,6 +36,8 @@ pub(crate) struct DvsSetup {
     /// Each device input's peak now, for the input list's meters.
     pub peaks: Vec<f32>,
     pub monitor: DeckMonitor,
+    /// The input pair's correction (none without an input).
+    pub correction: fades_engine::timecode::Correction,
 }
 
 impl DvsSetup {
@@ -97,13 +100,15 @@ impl DeckView {
     /// transport row, where PLAY is on other decks); a click opens the
     /// setup. A change goes to the app as an event.
     pub(super) fn dvs_button(&mut self, ui: &mut Ui, size: egui::Vec2) {
-        let event = self.dvs_button_event(ui, size);
-        self.events.extend(event);
+        let events = self.dvs_button_event(ui, size);
+        self.events.extend(events);
     }
 
-    /// `dvs_button`, handing the change back instead of queueing it.
-    pub(super) fn dvs_button_event(&self, ui: &mut Ui, size: egui::Vec2) -> Option<DeckEvent> {
-        let setup = self.dvs.as_deref()?;
+    /// `dvs_button`, handing the changes back instead of queueing them.
+    pub(super) fn dvs_button_event(&self, ui: &mut Ui, size: egui::Vec2) -> Vec<DeckEvent> {
+        let Some(setup) = self.dvs.as_deref() else {
+            return Vec::new();
+        };
         let t = crate::theme::get(ui.ctx());
         let button = ui
             .add(
@@ -118,13 +123,20 @@ impl DeckView {
         let deck = self.index;
         crate::learn_mode::tag(ui, button.rect, fades_control::Action::TimecodeOn { deck });
         let mut edited = (setup.deck.clone(), setup.routing);
+        let mut calibrate = None;
         super::held_popup::held_popup(&button, |ui| {
-            setup_panel(ui, setup, self.index, &mut edited);
+            calibrate = setup_panel(ui, setup, self.index, &mut edited);
         });
-        ((&edited.0, edited.1) != (&setup.deck, setup.routing)).then(|| DeckEvent::Dvs {
+        let changed = (&edited.0, edited.1) != (&setup.deck, setup.routing);
+        let setup = changed.then(|| DeckEvent::Dvs {
             deck: self.index,
             setup: Box::new(edited),
-        })
+        });
+        let calibrate = calibrate.map(|action| DeckEvent::DvsCalibrate {
+            deck: self.index,
+            action,
+        });
+        setup.into_iter().chain(calibrate).collect()
     }
 
     /// What the deck says while it cannot read its record yet, painted on
@@ -162,13 +174,13 @@ const METER_GAP: f32 = 6.0;
 pub(crate) const PANEL_WIDTH: f32 = 360.0;
 
 /// The panel: the hint first while there is one, then every DVS setting
-/// of the deck, in a fixed width.
+/// of the deck, in a fixed width. A calibration asked for comes back.
 pub(crate) fn setup_panel(
     ui: &mut Ui,
     setup: &DvsSetup,
     d: usize,
     (deck, routing): &mut (DeckTimecode, Option<(u16, u16)>),
-) {
+) -> Option<Calibrate> {
     ui.set_width(PANEL_WIDTH);
     if let Some(hint) = setup.hint() {
         let t = crate::theme::get(ui.ctx());
@@ -182,9 +194,13 @@ pub(crate) fn setup_panel(
     };
     super::dvs_rows::top_rows(ui, deck, routing, d, view);
     ui.add_space(BAND_GAP);
-    signal_band(ui, setup, d);
+    let auto = signal_band(ui, setup, d);
+    let labels = super::dvs_rows::label_width(ui);
+    super::dvs_calibration::auto_line(ui, setup.monitor.auto, labels + super::dvs_rows::COLUMN_GAP);
+    let adjusted = super::dvs_calibration::adjust(ui, setup.correction, d, labels);
     ui.add_space(BAND_GAP);
     super::dvs_rows::bottom_rows(ui, deck, d);
+    auto.or(adjusted)
 }
 
 /// The space above and under the signal band.
@@ -197,8 +213,9 @@ const TEXT_GAP: f32 = 8.0;
 /// Signal label in the label column, on its first text line; in the value
 /// column what the decoder reads stacked on the left and, against the
 /// panel's edge, the input scope (left against right) and the pair's input
-/// meter, always shown, as tall as the band.
-fn signal_band(ui: &mut Ui, setup: &DvsSetup, d: usize) {
+/// meter, always shown, as tall as the band. Auto sits under the label.
+fn signal_band(ui: &mut Ui, setup: &DvsSetup, d: usize) -> Option<Calibrate> {
+    let mut auto = None;
     let t = crate::theme::get(ui.ctx());
     let spacing = ui.spacing().item_spacing.x;
     let labels = super::dvs_rows::label_width(ui);
@@ -212,6 +229,8 @@ fn signal_band(ui: &mut Ui, setup: &DvsSetup, d: usize) {
         ui.allocate_ui_with_layout(egui::vec2(labels, PANEL_SCOPE), column, |ui| {
             ui.set_width(labels);
             super::dvs_rows::signal_label(ui);
+            ui.add_space(Space::S);
+            auto = super::dvs_calibration::auto_button(ui, setup.monitor.auto);
         });
         ui.add_space(super::dvs_rows::COLUMN_GAP);
         let side = egui::Layout::right_to_left(egui::Align::Min);
@@ -229,6 +248,7 @@ fn signal_band(ui: &mut Ui, setup: &DvsSetup, d: usize) {
             });
         });
     });
+    auto
 }
 
 #[cfg(test)]

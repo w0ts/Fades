@@ -48,7 +48,7 @@ fn the_audio_page_has_no_eq_filter_or_limiter_rows_with_an_external_mixer() {
 
 #[test]
 fn the_mixer_section_is_on_the_mixer_and_fx_page() {
-    assert_eq!(Page::ALL.len(), 14);
+    assert_eq!(Page::ALL.len(), 15, "with the DVS page");
     assert!(Page::ALL.iter().all(|p| p.title() != "Mixer"));
     assert_eq!(
         Page::Audio.sections(),

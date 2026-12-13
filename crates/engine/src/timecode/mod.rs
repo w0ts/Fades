@@ -9,8 +9,11 @@
 //! never freed on the audio thread.
 
 pub mod band;
+pub mod correction;
 mod drive;
+pub mod estimate;
 pub mod policy;
+pub mod tuning;
 
 use std::sync::Arc;
 
@@ -21,8 +24,11 @@ pub use fades_timecode::{
 use fades_timecode::{Output, Timecoder};
 
 pub use band::Margin;
+pub use correction::Correction;
+pub use estimate::{Estimate, Estimator};
 use policy::{DeckView, Drive, Policy, Reading, Settings};
 pub use policy::{LostSignal, Mode, NeedleMap, needle_to_track};
+pub use tuning::Tuning;
 
 /// How strong the record's signal is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -49,6 +55,11 @@ pub struct DeckTimecode {
     pub margin: Margin,
     /// Where a needle position puts an absolute deck.
     pub needle: NeedleMap,
+    /// The input pair's correction, applied before the decoder and the
+    /// scope's tap.
+    pub correction: Correction,
+    /// The policy's times, every deck's.
+    pub tuning: Tuning,
 }
 
 impl Default for DeckTimecode {
@@ -58,6 +69,8 @@ impl Default for DeckTimecode {
             lost: LostSignal::Continue,
             margin: Margin::default(),
             needle: NeedleMap::Time,
+            correction: Correction::NONE,
+            tuning: Tuning::default(),
         }
     }
 }
@@ -183,6 +196,7 @@ impl TimecodeDeck {
             needle: settings.needle,
             carrier_hz,
             margin: settings.margin,
+            tuning: settings.tuning,
         }
     }
 
@@ -234,8 +248,8 @@ impl TimecodeDeck {
         self.policy.status().speed
     }
 
-    /// The input pair's block, planar for the decoder and interleaved for
-    /// the scope.
+    /// The input pair's block, corrected (`correction`), planar for the
+    /// decoder and interleaved for the scope.
     pub(crate) fn read_input(&mut self, feed: Option<&crate::input::InputFeed>, frames: usize) {
         let frames = frames.min(self.left.len());
         let (left, right) = (&mut self.left[..frames], &mut self.right[..frames]);
@@ -244,6 +258,9 @@ impl TimecodeDeck {
         } else {
             left.fill(0.0);
             right.fill(0.0);
+        }
+        if !self.settings.correction.is_none() {
+            self.settings.correction.matrix().apply(left, right);
         }
         for ((frame, l), r) in self.stereo[..2 * frames]
             .as_chunks_mut::<2>()

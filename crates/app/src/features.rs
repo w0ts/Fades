@@ -84,7 +84,7 @@ impl Feature {
     pub fn hint(self) -> Option<&'static str> {
         (self == Self::Timecode).then_some(
             "A deck turns DVS from its right-click menu (Deck type: DVS). \
-             Its settings are under the deck's DVS button.",
+             Its settings are under the deck's DVS button and on the DVS page.",
         )
     }
 
@@ -96,7 +96,8 @@ impl Feature {
             Self::LoopRecorder => &[Section::LoopRecorder],
             Self::MixRecorder => &[Section::MixRecorder],
             Self::ExternalSync => &[Section::ExternalSync],
-            Self::Stems | Self::ControllerScreens | Self::LiveKey | Self::Timecode => &[],
+            Self::Timecode => &[Section::Dvs],
+            Self::Stems | Self::ControllerScreens | Self::LiveKey => &[],
         }
     }
 

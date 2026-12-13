@@ -21,6 +21,7 @@ pub(crate) fn screen_inner(full: egui::Rect, insets: egui::epaint::MarginF32) ->
     )
 }
 
+mod dvs;
 #[cfg(test)]
 mod dvs_tests;
 mod effects;
@@ -102,10 +103,13 @@ pub enum Section {
     Performance,
     /// The look of the app on this device.
     General,
+    /// The DVS decks: their tuning, the inputs' calibration, each deck's
+    /// own settings.
+    Dvs,
 }
 
 impl Section {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 29] = [
         Self::AudioSetup,
         Self::OutputRouting,
         Self::InputRouting,
@@ -134,6 +138,7 @@ impl Section {
         Self::Addon,
         Self::Performance,
         Self::General,
+        Self::Dvs,
     ];
 
     /// The page's title; the native controller's page is named after the model.
@@ -174,6 +179,7 @@ impl Section {
             Self::Addon => "Add-on",
             Self::Performance => "Performance",
             Self::General => "General",
+            Self::Dvs => "DVS",
         })
     }
 }
@@ -623,6 +629,7 @@ impl Prefs {
             Section::AudioSetup => restart = self.audio_setup(ui, s, audio),
             Section::OutputRouting => restart = output_routing(ui, s, audio),
             Section::InputRouting => input_routing(ui, s, audio),
+            Section::Dvs => dvs::section(ui, s, audio.map_or(0, |a| a.inputs)),
             Section::Transport => {
                 transport(ui, s, controls.native_connected(fades_control::s4mk3::NAME));
             }

@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use fades_engine::timecode::{self as engine, Detection, Detector, Format, Table, TimecodeState};
 use fades_engine::{Command, DECKS, EngineState};
 
+use super::calibration::{AutoView, Measure, Step, cycles_per_frame};
 use super::scope::Scope;
 use super::stability::{PitchHistory, Stability};
 use super::{Key, Mode, Record, decoder_config, wanted};
@@ -156,6 +157,9 @@ struct DeckRun {
     /// lock alone does not stop it before, as the first guess (Traktor A
     /// at 33) also locks onto a record at 45 rpm, at the wrong speed.
     named: bool,
+    /// Auto measuring the input, and what the panel says of it.
+    measure: Option<Measure>,
+    auto: AutoView,
 }
 
 /// What a DVS deck's panel shows of its signal.
@@ -168,6 +172,8 @@ pub struct DeckMonitor {
     pub points: Vec<[f32; 2]>,
     /// How steady the record's speed is lately, while it is read.
     pub stability: Option<Stability>,
+    /// Auto: measuring, done or refused.
+    pub auto: AutoView,
 }
 
 /// The timecode decks' run-time state, kept in the app.
@@ -210,6 +216,7 @@ impl Runtime {
             deck.settings = None;
             deck.state = None;
             deck.named = false;
+            deck.measure = None;
         }
     }
 
@@ -253,6 +260,10 @@ impl Runtime {
     ) {
         let now = self.decks[d].wanted.map(|(k, _)| k);
         if key != now {
+            // Another decoder or input: a measure under way stops.
+            if self.decks[d].measure.take().is_some() {
+                self.decks[d].auto = AutoView::Idle;
+            }
             match key {
                 None => {
                     self.decks[d].wanted = None;
@@ -322,6 +333,7 @@ impl Runtime {
             state: run.state,
             points: run.scope.points().to_vec(),
             stability: run.pitches.stability(),
+            auto: run.auto,
         }
     }
 }
@@ -351,10 +363,18 @@ impl App {
                 self.settings.input_routing.decks[d],
                 rate,
             );
-            let settings = deck.engine(
-                self.settings.timecode.needle_drop,
-                self.settings.timecode.lost,
-            );
+            let settings = engine::DeckTimecode {
+                correction: self
+                    .settings
+                    .timecode
+                    .calibrations
+                    .get(self.settings.input_routing.decks[d]),
+                tuning: self.settings.timecode.tuning.engine(),
+                ..deck.engine(
+                    self.settings.timecode.needle_drop,
+                    self.settings.timecode.lost,
+                )
+            };
             self.timecode.steer(d, key, settings, &mut self.outbox);
         }
         for (d, detection) in self.timecode.receive(&mut self.outbox) {
@@ -364,6 +384,7 @@ impl App {
             self.take_detection(d, detection);
         }
         self.feed_timecode_inputs(state, rate);
+        self.step_auto(state);
         let now = std::time::Instant::now();
         for d in 0..DECKS {
             // A DVS deck shows its mode button from the start, before an
@@ -389,15 +410,16 @@ impl App {
             let dvs = self.deck_type(d) == crate::status::DeckType::Timecode;
             self.decks[d].dvs = dvs.then(|| {
                 Box::new(crate::deck_view::DvsSetup {
-                    deck: super::DeckTimecode {
-                        needle_drop: self.settings.timecode.needle_drop,
-                        lost: self.settings.timecode.lost,
-                        ..self.settings.timecode.decks[d].clone()
-                    },
+                    deck: self.settings.timecode.panel(d),
                     routing: self.settings.input_routing.decks[d],
                     inputs,
                     peaks: self.mixer.input_peaks.clone(),
                     monitor: self.timecode.deck_monitor(d),
+                    correction: self
+                        .settings
+                        .timecode
+                        .calibrations
+                        .get(self.settings.input_routing.decks[d]),
                 })
             });
         }
@@ -413,17 +435,7 @@ impl App {
         if d >= DECKS {
             return;
         }
-        let on = self.settings.timecode.decks[d].on;
-        // The needle drop and needle lifted settings are every deck's: the
-        // panel shows them.
-        self.settings.timecode.needle_drop = deck.needle_drop;
-        self.settings.timecode.lost = deck.lost;
-        self.settings.timecode.decks[d] = super::DeckTimecode {
-            on,
-            needle_drop: super::NeedleDrop::default(),
-            lost: super::Lost::default(),
-            ..deck
-        };
+        self.settings.timecode.take_panel(d, deck);
         self.settings.input_routing.decks[d] = routing;
     }
 
@@ -461,10 +473,25 @@ impl App {
             let locked = state.timecode[d].is_some_and(|s| s.signal == engine::Signal::Ok);
             let named = self.timecode.decks[d].named;
             let detect = deck.record() == Record::Detect && !(locked && named);
-            let scope = &mut self.timecode.decks[d].scope;
+            let run = &mut self.timecode.decks[d];
+            // What Auto measures: the input as it came, the record's tone
+            // at the speed read.
+            let tone = run
+                .wanted
+                .zip(state.timecode[d])
+                .zip(rate)
+                .map(|((key, s), rate)| {
+                    let (format, rpm_45) = (s.format.unwrap_or(key.0.format), key.0.rpm_45);
+                    cycles_per_frame(format, rpm_45, s.pitch, rate)
+                });
+            let applied = run.settings.map_or_else(Default::default, |s| s.correction);
+            let (scope, measure) = (&mut run.scope, &mut run.measure);
             let mut frames = Vec::new();
             engine.controller().read_live_input(d, |s| {
                 scope.feed(s);
+                if let (Some(measure), Some(tone)) = (measure.as_mut(), tone) {
+                    measure.feed(s, applied, tone);
+                }
                 if detect {
                     frames.extend_from_slice(s);
                 }
@@ -479,6 +506,81 @@ impl App {
                     routing,
                     frames,
                 });
+            }
+        }
+    }
+
+    /// A calibration asked for in deck `d`'s DVS panel.
+    pub(crate) fn calibrate_dvs(&mut self, d: usize, action: super::calibration::Calibrate) {
+        match action {
+            super::calibration::Calibrate::Auto => self.start_auto(d),
+            super::calibration::Calibrate::Set(correction) => self.set_calibration(d, correction),
+        }
+    }
+
+    /// Auto on deck `d`: measures its input while the record plays (the
+    /// next frames say whether it can).
+    pub(crate) fn start_auto(&mut self, d: usize) {
+        let rate = self.engine.as_ref().ok().map(|e| e.info().sample_rate);
+        let Some(run) = self.timecode.decks.get_mut(d) else {
+            return;
+        };
+        let input = run.wanted.map(|(key, _)| key.routing);
+        if let (Some(input), Some(rate)) = (input, rate) {
+            run.measure = Some(Measure::new(input, rate));
+            run.auto = AutoView::Measuring(0.0);
+        } else {
+            run.measure = None;
+            run.auto = AutoView::Refused(super::calibration::Refusal::NoSignal);
+        }
+    }
+
+    /// A correction set by hand for deck `d`'s input (none: reset). Stops
+    /// Auto there.
+    pub(crate) fn set_calibration(
+        &mut self,
+        d: usize,
+        correction: fades_engine::timecode::Correction,
+    ) {
+        let Some(input) = self.settings.input_routing.decks.get(d).copied().flatten() else {
+            return;
+        };
+        if let Some(run) = self.timecode.decks.get_mut(d) {
+            run.measure = None;
+            run.auto = AutoView::Idle;
+        }
+        self.settings.timecode.calibrations =
+            self.settings.timecode.calibrations.with(input, correction);
+    }
+
+    /// Each measuring deck after its input was fed: stored once measured,
+    /// stopped when the signal is not readable.
+    fn step_auto(&mut self, state: &EngineState) {
+        for d in 0..DECKS {
+            let run = &mut self.timecode.decks[d];
+            let Some(measure) = &run.measure else {
+                continue;
+            };
+            let reading = state.timecode[d].filter(|_| run.wanted.is_some());
+            match measure.step(reading.as_ref()) {
+                Step::Measuring => run.auto = AutoView::Measuring(measure.progress()),
+                Step::Refused(why) => {
+                    run.auto = AutoView::Refused(why);
+                    run.measure = None;
+                }
+                Step::Done(correction) => {
+                    let input = measure.input;
+                    run.auto = AutoView::Done;
+                    run.measure = None;
+                    log::info!(
+                        "deck {}: input calibrated, balance {:+.1} dB, phase {:+.1}°",
+                        d + 1,
+                        correction.balance_db,
+                        correction.phase_deg
+                    );
+                    self.settings.timecode.calibrations =
+                        self.settings.timecode.calibrations.with(input, correction);
+                }
             }
         }
     }

@@ -1,5 +1,8 @@
-//! DVS in Preferences: only its feature switch, the first one of the
-//! Features section on the General page; every DVS word finds that row. The deck's settings live under its DVS button.
+//! DVS in Preferences: its feature switch, the first one of the Features
+//! section on the General page (every DVS word finds that row), and the DVS
+//! page, shown while the feature is on: the tuning every deck shares, each
+//! input's calibration and each DVS deck's settings (also under the deck's
+//! DVS button). The Decks page has no DVS rows.
 
 use eframe::egui;
 
@@ -157,4 +160,39 @@ fn the_library_page_holds_the_bpm_range_and_the_automatic_cues_and_the_decks_pag
         "{titles:?}"
     );
     assert!(Page::shown(None, &s.features).contains(&Page::Library));
+}
+
+#[test]
+fn the_dvs_page_is_listed_only_with_the_feature_on_and_its_words_find_it() {
+    let s = Settings::default();
+    assert!(Page::shown(None, &s.features).contains(&Page::Dvs));
+    let off = s.features.with(Feature::Timecode, false);
+    assert!(!Page::shown(None, &off).contains(&Page::Dvs));
+    for (q, row) in [
+        ("knock", "Knock Tolerance"),
+        ("smoothing", "Smoothing"),
+        ("lift", "Needle Lift"),
+        ("calibration", "Calibration"),
+    ] {
+        let found = found(&s, q);
+        assert!(
+            found.contains(&(Section::Dvs, row.to_owned())),
+            "{q}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn the_dvs_page_has_its_three_parts() {
+    let mut s = Settings::default();
+    let titles = page_titles(Page::Dvs, &mut s, None);
+    for row in [
+        "DVS",
+        "Every Deck",
+        "Knock Tolerance",
+        "Calibration",
+        "Decks",
+    ] {
+        assert!(titles.iter().any(|t| t == row), "{row}: {titles:?}");
+    }
 }
