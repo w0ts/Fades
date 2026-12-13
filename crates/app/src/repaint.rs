@@ -161,18 +161,25 @@ mod tests {
         assert!(SEPARATING_IDLE >= IDLE);
     }
 
-    /// The delay a frame asks for after `work` of its own, before and
-    /// after it asks for moving content.
-    fn delay(separating: bool, work: Duration) -> Duration {
+    /// The delay a frame asks for after `work` of its own, when it asks for
+    /// moving content, and how long that frame took from its start to its
+    /// request.
+    fn delay(separating: bool, work: Duration) -> (Duration, Duration) {
         let ctx = egui::Context::default();
         let frame = || {
+            let mut took = Duration::ZERO;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let start = std::time::Instant::now();
                 set_frame(ui.ctx(), separating);
                 std::thread::sleep(work);
                 moving(ui.ctx());
+                took = start.elapsed();
             });
             out.textures_delta.clear();
-            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+            (
+                out.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+                took,
+            )
         };
         // A new context asks for its first few frames itself.
         for _ in 0..4 {
@@ -183,12 +190,18 @@ mod tests {
 
     #[test]
     fn moving_content_follows_the_frame_s_pace_from_the_frame_s_start() {
-        assert_eq!(delay(false, Duration::ZERO), Duration::ZERO);
+        assert_eq!(delay(false, Duration::ZERO).0, Duration::ZERO);
         let ms = Duration::from_millis;
-        let quick = delay(true, Duration::ZERO);
-        assert!(quick <= SEPARATING_FRAME && quick > ms(25), "{quick:?}");
+        // The frame asks for what is left of its pace once its own time is
+        // counted: the two add up to the pace (to a millisecond).
+        let (quick, took) = delay(true, Duration::ZERO);
+        assert!(quick <= SEPARATING_FRAME, "{quick:?}");
+        assert!(
+            quick + took + ms(1) >= SEPARATING_FRAME,
+            "{quick:?} + {took:?}"
+        );
         // A frame that worked 12 ms asks for what is left of the 30.
-        let worked = delay(true, ms(12));
+        let (worked, _) = delay(true, ms(12));
         assert!(worked <= ms(18), "{worked:?}");
         assert!(worked > Duration::ZERO, "never two frames at once");
     }
