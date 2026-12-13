@@ -426,6 +426,7 @@ impl App {
                 DeckEvent::CueRename { deck, name } => self.rename_cue(deck, &name),
                 DeckEvent::Layout(edit) => self.apply_layout_edit(edit),
                 DeckEvent::Dvs { deck, setup } => self.apply_dvs_setup(deck, *setup),
+                DeckEvent::DvsCalibrate { deck, action } => self.calibrate_dvs(deck, action),
                 DeckEvent::Duplicate { deck, from } => {
                     let source = self.engine_state().decks[from];
                     if source.loaded {

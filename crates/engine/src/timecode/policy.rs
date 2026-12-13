@@ -22,6 +22,7 @@
 //!   inside the margin (`band`), and follows it beyond.
 
 use super::band::{Band, Margin, Verdict};
+use super::tuning::Tuning;
 
 /// What the record controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -69,10 +70,11 @@ pub fn needle_to_track(
 
 /// Whether the code coming back at `record_s` after `off_s` seconds
 /// without it is the needle put down elsewhere by the User: it was in the
-/// air long enough (`NEEDLE_LIFT_S`) and came down far enough
-/// (`NEEDLE_MOVE_S`) from `lifted_at`, its last read (none: a first read).
-pub fn lifted_elsewhere(off_s: f64, lifted_at: Option<f64>, record_s: f64) -> bool {
-    off_s >= NEEDLE_LIFT_S && lifted_at.is_none_or(|at| (record_s - at).abs() >= NEEDLE_MOVE_S)
+/// air long enough (`Tuning::needle_lift_s`) and came down far enough
+/// (`Tuning::needle_move_s`) from `lifted_at`, its last read (none: a
+/// first read).
+pub fn lifted_elsewhere(off_s: f64, lifted_at: Option<f64>, record_s: f64, t: &Tuning) -> bool {
+    off_s >= t.needle_lift_s && lifted_at.is_none_or(|at| (record_s - at).abs() >= t.needle_move_s)
 }
 
 /// Whether `map` places the deck by shares for a track of `end_s`.
@@ -116,8 +118,8 @@ const ROLL_AFTER_S: f64 = 0.03;
 const ROLL_OUT: (f64, f64) = (0.4, 2.5);
 /// ...or more than this share away from the 10 ms average.
 const ROLL_JUMP: f64 = 0.05;
-const SLOW_S: f64 = 0.03;
-const FAST_S: f64 = 0.01;
+pub(crate) const SLOW_S: f64 = 0.03;
+pub(crate) const FAST_S: f64 = 0.01;
 /// The last good speed holds this long after the signal goes.
 pub const GRACE_S: f64 = 0.2;
 /// Under this speed when the signal went, the platter had stopped.
@@ -172,6 +174,8 @@ pub struct Settings {
     pub carrier_hz: f64,
     /// The sync margin.
     pub margin: Margin,
+    /// The tunable times, every deck's.
+    pub tuning: Tuning,
 }
 
 /// The decoder's reading after a block.
@@ -239,6 +243,8 @@ pub struct Drive {
 pub struct Policy {
     /// The mode the User chose: the policy never changes it.
     mode: Mode,
+    /// The settings' tuning, taken at each step.
+    tuning: Tuning,
     handling: bool,
     /// The last trusted speed, and its 10 ms and 30 ms averages.
     speed: f64,
@@ -307,6 +313,7 @@ impl Policy {
     pub fn new(settings: &Settings) -> Self {
         Policy {
             mode: settings.mode,
+            tuning: settings.tuning,
             handling: true,
             speed: 0.0,
             fast: 0.0,
@@ -344,6 +351,7 @@ impl Policy {
     #[must_use]
     pub fn step(self, r: &Reading, deck: &DeckView, s: &Settings, dt: f64) -> (Policy, Drive) {
         let mut p = self;
+        p.tuning = s.tuning;
         if s.mode != p.mode || p.track != Some(deck.track) {
             p.mode = s.mode;
             p.track = Some(deck.track);
@@ -408,8 +416,8 @@ impl Policy {
             return;
         };
         if self.off_s > 0.0 {
-            self.put_down_at =
-                lifted_elsewhere(self.off_s, self.last_read, record_s).then_some(record_s);
+            self.put_down_at = lifted_elsewhere(self.off_s, self.last_read, record_s, &self.tuning)
+                .then_some(record_s);
             self.off_s = 0.0;
         }
         self.last_read = Some(record_s);
@@ -423,8 +431,8 @@ impl Policy {
         self.lost_s = 0.0;
         self.coasting = false;
         self.speed = speed;
-        self.fast = toward(self.fast, speed, dt, FAST_S);
-        self.slow = toward(self.slow, speed, dt, SLOW_S);
+        self.fast = toward(self.fast, speed, dt, self.tuning.fast_s);
+        self.slow = toward(self.slow, speed, dt, self.tuning.slow_s);
         let share = |avg: f64| (speed / avg - 1.0).abs();
         if self.handling {
             let steady = within(speed, ROLL_IN) && share(self.slow) < ROLL_STEADY;
@@ -649,6 +657,7 @@ mod tests {
             needle: NeedleMap::Time,
             carrier_hz: 2000.0,
             margin: Margin::default(),
+            tuning: Tuning::default(),
         }
     }
 
@@ -992,15 +1001,20 @@ mod tests {
 
     #[test]
     fn a_lift_counts_when_long_enough_and_far_enough() {
-        assert!(lifted_elsewhere(0.5, Some(10.0), 30.0));
+        let t = &Tuning::default();
+        assert!(lifted_elsewhere(0.5, Some(10.0), 30.0, t));
         assert!(lifted_elsewhere(
             NEEDLE_LIFT_S,
             Some(10.0),
-            10.0 - NEEDLE_MOVE_S
+            10.0 - NEEDLE_MOVE_S,
+            t
         ));
-        assert!(!lifted_elsewhere(0.2, Some(10.0), 30.0), "too short");
-        assert!(!lifted_elsewhere(2.0, Some(10.0), 11.8), "the same groove");
-        assert!(lifted_elsewhere(0.5, None, 10.0), "no read before");
+        assert!(!lifted_elsewhere(0.2, Some(10.0), 30.0, t), "too short");
+        assert!(
+            !lifted_elsewhere(2.0, Some(10.0), 11.8, t),
+            "the same groove"
+        );
+        assert!(lifted_elsewhere(0.5, None, 10.0, t), "no read before");
     }
 
     #[test]

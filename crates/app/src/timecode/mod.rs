@@ -5,10 +5,12 @@
 //! worker that builds the record's table off the UI thread, and the
 //! monitoring (lock lamp, quality, X/Y scope).
 
+pub(crate) mod calibration;
 mod diagnose;
 mod run;
 pub(crate) mod scope;
 pub(crate) mod stability;
+pub(crate) mod tuning;
 
 #[cfg(test)]
 mod tests;
@@ -238,6 +240,10 @@ pub struct TimecodeSettings {
     pub needle_drop: NeedleDrop,
     /// What a deck does when the needle is lifted, for every deck.
     pub lost: Lost,
+    /// Each turntable input's calibration (Auto or set by hand).
+    pub calibrations: calibration::Calibrations,
+    /// How every deck reads its record (the DVS page).
+    pub tuning: tuning::DvsTuning,
 }
 
 /// `TimecodeSettings` as files hold it, earlier ones included: those kept
@@ -251,17 +257,26 @@ struct TimecodeFile {
     needle_drop: NeedleDrop,
     #[serde(deserialize_with = "tolerant_value")]
     lost: Option<Lost>,
+    calibrations: calibration::Calibrations,
+    #[serde(deserialize_with = "tolerant_fields")]
+    tuning: tuning::DvsTuning,
 }
 
 impl Default for TimecodeFile {
     fn default() -> Self {
         let TimecodeSettings {
-            decks, needle_drop, ..
+            decks,
+            needle_drop,
+            calibrations,
+            tuning,
+            ..
         } = TimecodeSettings::default();
         Self {
             decks,
             needle_drop,
             lost: None,
+            calibrations,
+            tuning,
         }
     }
 }
@@ -283,6 +298,8 @@ impl From<TimecodeFile> for TimecodeSettings {
             }),
             needle_drop: file.needle_drop,
             lost,
+            calibrations: file.calibrations,
+            tuning: file.tuning,
         }
     }
 }
@@ -293,6 +310,40 @@ fn tolerant_value<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
 ) -> Result<T, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// An object read field by field (`tolerant`).
+fn tolerant_fields<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(tolerant(serde_json::Value::deserialize(d)?))
+}
+
+impl TimecodeSettings {
+    /// Deck `d`'s settings as its DVS panel and the DVS page edit them:
+    /// with the needle drop and needle lifted settings, every deck's,
+    /// copied in.
+    pub fn panel(&self, d: usize) -> DeckTimecode {
+        DeckTimecode {
+            needle_drop: self.needle_drop,
+            lost: self.lost,
+            ..self.decks[d].clone()
+        }
+    }
+
+    /// A panel's edit of deck `d` taken back: the needle settings go to
+    /// every deck; whether the deck is DVS stays the deck type's.
+    pub fn take_panel(&mut self, d: usize, deck: DeckTimecode) {
+        let on = self.decks[d].on;
+        self.needle_drop = deck.needle_drop;
+        self.lost = deck.lost;
+        self.decks[d] = DeckTimecode {
+            on,
+            needle_drop: NeedleDrop::default(),
+            lost: Lost::default(),
+            ..deck
+        };
+    }
 }
 
 /// Each deck read field by field; missing decks are off.
