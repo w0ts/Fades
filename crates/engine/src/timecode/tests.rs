@@ -18,8 +18,17 @@ const FORMAT: Format = Format::TraktorA;
 const PAIR: (u16, u16) = (2, 3);
 
 fn table() -> Arc<Table> {
-    static TABLE: OnceLock<Arc<Table>> = OnceLock::new();
-    TABLE.get_or_init(|| Arc::new(Table::build(FORMAT))).clone()
+    table_of(FORMAT)
+}
+
+/// `format`'s table, built once per test run.
+fn table_of(format: Format) -> Arc<Table> {
+    static TABLES: [OnceLock<Arc<Table>>; Format::ALL.len()] =
+        [const { OnceLock::new() }; Format::ALL.len()];
+    let i = Format::ALL.iter().position(|f| *f == format).unwrap();
+    TABLES[i]
+        .get_or_init(|| Arc::new(Table::build(format)))
+        .clone()
 }
 
 /// An engine with a track on deck 0 under a record's control, and the
@@ -35,6 +44,8 @@ pub(crate) struct Rig {
     pub silent: bool,
     /// The record's reference speed (1 at 33 rpm, 1.35 at 45 rpm).
     speed: f64,
+    /// The record's carrier at its reference speed, in Hz.
+    resolution: f64,
 }
 
 impl Rig {
@@ -44,6 +55,11 @@ impl Rig {
 
     /// A record at 45 rpm (`rpm_45`) or 33 rpm, its decoder set to match.
     pub fn at_rpm(settings: DeckTimecode, rpm_45: bool) -> Self {
+        Self::of(FORMAT, settings, rpm_45)
+    }
+
+    /// The record `format` at 45 rpm (`rpm_45`) or 33 rpm.
+    pub fn of(format: Format, settings: DeckTimecode, rpm_45: bool) -> Self {
         let (mut renderer, mut controller) = channel(RATE);
         let (producer, consumer) = rtrb::RingBuffer::<f32>::new(BLOCK * 4 * 16);
         renderer.set_input(Some(InputFeed::new(consumer, 4, MAX_BLOCK_FRAMES)));
@@ -57,15 +73,16 @@ impl Rig {
         controller
             .send(Command::Deck(0, DeckCommand::Load(track)))
             .unwrap();
-        let config = decoder_config(FORMAT, RATE, rpm_45, false);
-        let deck = TimecodeDeck::for_engine(table(), config, PAIR, settings);
+        let config = decoder_config(format, RATE, rpm_45, false);
+        let deck = TimecodeDeck::for_engine(table_of(format), config, PAIR, settings);
         controller.send(Command::Timecode(0, Some(deck))).unwrap();
         Rig {
             speed: config.speed,
+            resolution: f64::from(format.definition().resolution),
             renderer,
             controller,
             producer,
-            generator: Generator::new(FORMAT, 0, 400_000),
+            generator: Generator::new(format, 0, 400_000),
             cycles: 100_000.0,
             silent: false,
         }
@@ -74,13 +91,27 @@ impl Rig {
     /// One block with the record at `pitch`; `deliver` false leaves the
     /// block out of the input (a gap).
     pub fn block(&mut self, pitch: f64, deliver: bool) {
-        let step = pitch * self.speed * f64::from(FORMAT.definition().resolution) / f64::from(RATE);
-        for _ in 0..BLOCK {
-            let (l, r) = if self.silent {
+        let silent = self.silent;
+        self.block_of(pitch, deliver, |generator, cycles| {
+            if silent {
                 (0.0, 0.0)
             } else {
-                self.generator.frame(self.cycles)
-            };
+                generator.frame(cycles)
+            }
+        });
+    }
+
+    /// One block with the record at `pitch`, each frame made by `frame`
+    /// from the generator and the needle's place (in cycles).
+    pub fn block_of(
+        &mut self,
+        pitch: f64,
+        deliver: bool,
+        mut frame: impl FnMut(&Generator, f64) -> (f32, f32),
+    ) {
+        let step = pitch * self.speed * self.resolution / f64::from(RATE);
+        for _ in 0..BLOCK {
+            let (l, r) = frame(&self.generator, self.cycles);
             self.cycles += step;
             if deliver {
                 for v in [0.0, 0.0, l, r] {
@@ -117,6 +148,9 @@ impl Rig {
         self.controller.state().timecode[0].expect("a timecode deck")
     }
 }
+
+mod knock;
+mod needle;
 
 #[test]
 fn the_deck_moves_with_the_record_at_its_speed() {

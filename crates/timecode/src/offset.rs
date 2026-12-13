@@ -42,6 +42,10 @@ const MASK: u128 = (1 << BITS) - 1;
 /// The verified bits a misread halves, at most: one miss keeps the lock
 /// (twice `VALID_BITS` is left), two close together lose it.
 const CONFIDENCE_CAP: u32 = 4 * crate::VALID_BITS;
+/// No bit for this long (the needle lifted, or the record held still)
+/// unlocks: the needle may come down anywhere, and a register kept locked
+/// would read the old place on for a few bits first.
+const GAP_S: f64 = 0.05;
 
 /// One zero crossing of the difference tone: the mean tone there, and
 /// whether the difference rose through zero.
@@ -80,6 +84,12 @@ impl Reader {
     /// what a reader gets when no step reaches its threshold, never a lock.
     pub(crate) fn locked(&self) -> bool {
         self.valid_counter > crate::VALID_BITS && self.bitstream != 0
+    }
+
+    /// Forgets the bits read and the last level (the average step stays).
+    fn unlock(&mut self) {
+        self.last_level = None;
+        self.valid_counter = 0;
     }
 
     /// The level of one cycle, with the tone's amplitude now.
@@ -150,6 +160,8 @@ pub(crate) struct Offset {
     detect: bool,
     /// Samples since a bit was read.
     pub(crate) ticker: u32,
+    /// Samples without a bit that unlock (`GAP_S`).
+    gap: u32,
 }
 
 impl Offset {
@@ -178,6 +190,7 @@ impl Offset {
             active: usize::from(invert == Some(true)),
             detect: invert.is_none(),
             ticker: 0,
+            gap: (GAP_S / dt) as u32,
         }
     }
 
@@ -223,6 +236,11 @@ impl Offset {
         }
         self.pitch.observe(moved);
         self.ticker = self.ticker.saturating_add(1);
+        if self.ticker == self.gap {
+            for reader in &mut self.readers {
+                reader.unlock();
+            }
+        }
     }
 
     /// A crossing of the difference tone: the one before it now has both
@@ -344,6 +362,46 @@ mod tests {
         }
         assert!(reader.valid_counter > 900);
         assert!(!reader.locked());
+    }
+
+    #[test]
+    fn a_needle_put_down_elsewhere_never_reads_the_old_place() {
+        use crate::{Config, Format, Generator, Timecoder};
+        use std::sync::Arc;
+        for format in [Format::TraktorMk2A, Format::TraktorMk2B] {
+            let generator = Generator::new(format, 0, 200_000);
+            let mut decoder = Timecoder::new(Arc::new(Table::build(format)), Config::new(48_000));
+            // 2500 cycles a second: a cycle each 19.2 samples.
+            let mut run = |from: f64, ms: u32, silent: bool| {
+                let (left, right): (Vec<f32>, Vec<f32>) = (0..ms * 48)
+                    .map(|n| {
+                        if silent {
+                            (0.0, 0.0)
+                        } else {
+                            generator.frame(from + f64::from(n) / 19.2)
+                        }
+                    })
+                    .unzip();
+                decoder.process(&left, &right).position
+            };
+            let read = run(100_000.0, 500, false).expect("locked");
+            assert!(
+                (f64::from(read.cycle) - 101_250.0).abs() < 200.0,
+                "{read:?}"
+            );
+            assert_eq!(run(0.0, 100, true), None, "{format:?}: lifted");
+            // Put down 50 000 cycles back: each millisecond the position is
+            // unknown or the new place, never the old one.
+            for ms in 0..20 {
+                let from = 50_000.0 + f64::from(ms) * 2.5;
+                if let Some(p) = run(from, 1, false) {
+                    assert!(
+                        (f64::from(p.cycle) - from).abs() < 200.0,
+                        "{format:?} at {ms} ms: {p:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
