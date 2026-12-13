@@ -165,7 +165,7 @@ const DROP_AGREE_S: f64 = 0.01;
 /// hand on the record is seen first in the code it still reads, so a
 /// touch is followed at once; once the platter is handled, there is no
 /// hold.
-const KNOCK_HOLD_S: f64 = 0.5;
+pub const KNOCK_HOLD_S: f64 = 0.5;
 /// ...and the hold ends once this many bits in a row match the code
 /// again: the code read back coherently (a hand turning the record
 /// around), not a shaken needle, whose noise matched at most 9 in a row
@@ -488,7 +488,11 @@ impl Policy {
     /// block: for `KNOCK_HOLD_S` from the last fresh read while rolling.
     fn hold(&mut self, shaken: bool, fresh: bool, dt: f64) -> bool {
         if fresh {
-            self.hold_s = if self.handling { 0.0 } else { KNOCK_HOLD_S };
+            self.hold_s = if self.handling {
+                0.0
+            } else {
+                self.tuning.knock_hold_s
+            };
             return false;
         }
         if !shaken || self.handling || self.hold_s <= 0.0 {

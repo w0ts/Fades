@@ -3,11 +3,7 @@
 //! policy's own constants, so a deck at the defaults behaves exactly as
 //! before they could be tuned.
 
-use super::policy::{FAST_S, NEEDLE_LIFT_S, NEEDLE_MOVE_S, SLOW_S};
-
-/// How long a knock on the deck (the code shaken off for a moment while
-/// the record plays on) is bridged at the last speed, by default.
-pub const KNOCK_HOLD_S: f64 = 0.5;
+use super::policy::{FAST_S, KNOCK_HOLD_S, NEEDLE_LIFT_S, NEEDLE_MOVE_S, SLOW_S};
 
 /// The policy's tunable times.
 #[derive(Debug, Clone, Copy, PartialEq)]
