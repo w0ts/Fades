@@ -43,6 +43,7 @@ mod follow;
 pub(crate) use files::reveal;
 mod guests;
 pub use guests::GuestLoad;
+mod discard;
 mod inline;
 mod lit;
 mod matches;
@@ -743,6 +744,11 @@ impl Browser {
     /// between them.
     pub(crate) fn pace_background(&self, paced: bool) {
         self.rescan.pace().set(paced);
+    }
+
+    /// The pace every background worker follows (shared with Fades Share).
+    pub(crate) fn background_pace(&self) -> crate::background_pace::Pace {
+        self.rescan.pace()
     }
 
     /// Whether the background is paced (sound playing).

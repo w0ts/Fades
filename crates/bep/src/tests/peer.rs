@@ -311,6 +311,7 @@ impl Wire<'_> {
             client_version: "0".into(),
             num_connections: 1,
             timestamp: 1,
+            role: String::new(),
         };
         let body = hello.encode_to_vec();
         let mut out = vec![0x2E, 0xA7, 0xD9, 0x0B];

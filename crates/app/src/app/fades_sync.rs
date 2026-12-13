@@ -14,9 +14,8 @@ use crate::controls::sync::{Replaced, TableItem};
 use crate::i18n::tr;
 use crate::kits::sync as kit_sync;
 use crate::modal::{self, Ask};
-use crate::sync_host::guests::Role;
 use crate::sync_host::pending::Answer;
-use crate::sync_host::{guest_folders, items, texts};
+use crate::sync_host::{guest_folders, items, roles, texts};
 use crate::wifi_sync::portable;
 use crate::wifi_sync::things::backup::{self, Before};
 
@@ -37,6 +36,9 @@ fn target(change: &Change) -> (&str, String) {
 impl App {
     pub(crate) fn tick_fades_sync(&mut self, ctx: &eframe::egui::Context) {
         let name = self.settings.wifi_sync.name.clone();
+        self.sync
+            .borrow_mut()
+            .use_pace(&self.browser.background_pace());
         let outcome = self
             .sync
             .borrow_mut()
@@ -45,6 +47,11 @@ impl App {
         // person gave it no name.
         if let Some(named) = self.sync.borrow().learned_names(&self.settings.fades_sync) {
             self.settings.fades_sync = named;
+        }
+        // How each device lists this one, as it said: kept (and saved), so
+        // a difference holds before it connects again.
+        if let Some(said) = self.sync.borrow().learned_roles(&self.settings.fades_sync) {
+            self.settings.fades_sync = said;
         }
         let told = self
             .sync
@@ -191,12 +198,12 @@ impl App {
             return;
         }
         let mut slot = host.request_ask.take().or_else(|| {
+            let ask = roles::accept_choices(request.said).iter().fold(
+                Ask::new("Fades Sync", texts::request_question(&request)).cancel("Ignore for now"),
+                |ask, role| ask.button(texts::accept_label(*role), Answer::Accept(*role)),
+            );
             Some(
-                Ask::new("Fades Sync", texts::request_question(&request))
-                    .cancel("Ignore for now")
-                    .button("Accept as my own device", Answer::Accept(Role::Me))
-                    .button("Accept as someone else's", Answer::Accept(Role::Someone))
-                    .danger("Reject", Answer::Reject)
+                ask.danger("Reject", Answer::Reject)
                     .order(eframe::egui::Order::Tooltip),
             )
         });

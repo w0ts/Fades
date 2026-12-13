@@ -40,6 +40,14 @@ pub struct SyncDevice {
     /// Whether the audio files come with the records ("Music: None" leaves
     /// them).
     pub audio_files: AudioFiles,
+    /// How it lists this device, as it said when it connected (`None`: not
+    /// known yet, or an earlier version). When it says someone else's, it
+    /// is treated as someone else's here too (see `roles`).
+    #[serde(
+        deserialize_with = "super::guests::readable_role",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub peer_role: Option<super::guests::Role>,
 }
 
 /// Whether the audio files of what this device gets come with the records.

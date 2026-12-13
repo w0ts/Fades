@@ -25,6 +25,8 @@ pub(crate) struct Request {
     /// Where it connected from.
     pub address: String,
     pub at: SystemTime,
+    /// How it lists this device, as its greeting said (`None`: not said).
+    pub said: Option<Role>,
 }
 
 /// The person's answer.
@@ -64,6 +66,9 @@ impl Requests {
                 slot.name = request.name;
             }
             slot.address = request.address;
+            if request.said.is_some() {
+                slot.said = request.said;
+            }
             return false;
         }
         if self.waiting.len() >= MAX_WAITING {
@@ -97,6 +102,13 @@ impl Requests {
         let Some(at) = self.waiting.iter().position(|r| r.id == id) else {
             return Ok(None);
         };
+        if let Answer::Accept(role) = answer
+            && !super::roles::accept_choices(self.waiting[at].said).contains(&role)
+        {
+            return Err(
+                "It lists this device as someone else's: accept it as someone else's.".to_owned(),
+            );
+        }
         let request = self.waiting.remove(at);
         match answer {
             Answer::Accept(role) => settings.with_role(role, id, &request.name, own).map(Some),
@@ -129,6 +141,7 @@ mod tests {
             name: name.to_owned(),
             address: "192.168.1.9:50000".to_owned(),
             at: SystemTime::UNIX_EPOCH,
+            said: None,
         }
     }
 
@@ -243,5 +256,28 @@ mod tests {
         let before = s.with_accepted(id(2), "iPad", id(1)).expect("accepted");
         assert_eq!(next, before, "the same settings, field for field");
         assert_eq!(next.guests.len(), 0);
+    }
+
+    #[test]
+    fn a_device_that_lists_this_one_as_someone_elses_is_not_accepted_as_my_own() {
+        let s = SyncSettings::default();
+        let mut r = Requests::default();
+        r.heard(asked(2, "Salim"), &s, id(1));
+        let said = Request {
+            said: Some(Role::Someone),
+            ..asked(2, "Salim")
+        };
+        assert!(!r.heard(said, &s, id(1)), "the same question, refreshed");
+        assert_eq!(r.first().and_then(|q| q.said), Some(Role::Someone));
+        assert!(
+            r.answer(id(2), Answer::Accept(Role::Me), &s, id(1))
+                .is_err()
+        );
+        assert!(r.first().is_some(), "still waiting for an answer");
+        let next = r
+            .answer(id(2), Answer::Accept(Role::Someone), &s, id(1))
+            .expect("ok")
+            .expect("settings");
+        assert!(next.devices.is_empty() && next.guests.len() == 1);
     }
 }

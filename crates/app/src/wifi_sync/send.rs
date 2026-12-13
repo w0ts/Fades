@@ -87,8 +87,6 @@ pub(crate) enum Status {
     Offering(String),
     /// Delivered: waiting for the other person's answer.
     Waiting(String),
-    /// Waiting, and a request was refused here for this reason (a deck is playing).
-    Held(String),
     /// Accepted: the other device is copying.
     Accepted(String),
     Declined(String),
@@ -103,7 +101,7 @@ impl Status {
     pub fn live(&self) -> bool {
         matches!(
             self,
-            Self::Offering(_) | Self::Waiting(_) | Self::Held(_) | Self::Accepted(_)
+            Self::Offering(_) | Self::Waiting(_) | Self::Accepted(_)
         )
     }
 }
@@ -115,11 +113,6 @@ pub(crate) fn status_text(status: &Status) -> String {
         Status::Choose => tr("Choose the device to send to.").to_owned(),
         Status::Offering(name) => format!("{} {name}…", tr("Sending the offer to")),
         Status::Waiting(name) => format!("{} {name}…", tr("Waiting for the answer of")),
-        Status::Held(reason) => format!(
-            "{} {}",
-            tr("Accepted, but it waits here:"),
-            tr_or_text(reason)
-        ),
         Status::Accepted(name) => format!("{} {name}…", tr("Accepted. Copying to")),
         Status::Declined(name) => with("Declined by", name),
         Status::Done(name) => format!("{} {name}.", tr("Done: it is on")),
@@ -129,10 +122,6 @@ pub(crate) fn status_text(status: &Status) -> String {
         }
         Status::Cancelled => tr("The offer was cancelled.").to_owned(),
     }
-}
-
-fn tr_or_text(text: &str) -> String {
-    tr(text).to_owned()
 }
 
 /// What the screen draws of an open "Send to…".
@@ -466,10 +455,7 @@ impl WifiSync {
         match view.state {
             OutState::Waiting if delivered.is_none() => Status::Offering(to.clone()),
             OutState::Waiting => Status::Waiting(to.clone()),
-            OutState::Accepted => match view.busy {
-                Some(reason) => Status::Held(reason),
-                None => Status::Accepted(to.clone()),
-            },
+            OutState::Accepted => Status::Accepted(to.clone()),
             OutState::Declined => Status::Declined(to.clone()),
             OutState::Done => Status::Done(to.clone()),
             OutState::Failed(why) => Status::Failed(why),
@@ -684,7 +670,6 @@ mod tests {
             Status::Choose,
             Status::Offering("Mac".into()),
             Status::Waiting("Mac".into()),
-            Status::Held("A deck is playing here.".into()),
             Status::Accepted("Mac".into()),
             Status::Declined("Mac".into()),
             Status::Done("Mac".into()),
@@ -695,10 +680,6 @@ mod tests {
             assert_ne!(status_text(&status), "");
         }
         assert!(status_text(&Status::Declined("Mac".into())).contains("Declined by Mac"));
-        assert!(
-            status_text(&Status::Held("A deck is playing on this computer".into()))
-                .contains("deck is playing")
-        );
         assert!(Status::Waiting("x".into()).live() && Status::Accepted("x".into()).live());
         assert!(!Status::Declined("x".into()).live() && !Status::Done("x".into()).live());
         assert!(!Status::Choose.live() && !Status::Expired.live());

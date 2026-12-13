@@ -171,6 +171,13 @@ pub enum NodeEvent {
         peer: DeviceId,
         reason: String,
     },
+    /// A device greeted us, saying how it lists this one (the application's
+    /// word; empty: it says nothing). Sent before `Connected`, and before
+    /// `PendingDevice` for a device outside the peer table.
+    Greeted {
+        peer: DeviceId,
+        role: String,
+    },
     /// A device that is not in the peer table connected and greeted us. The
     /// connection was closed after the greeting: it got a greeting without
     /// our device name, and nothing else. Adding it to the peer table (for
@@ -293,6 +300,12 @@ impl NodeEvent {
             }
             Self::LocalAccess { how, denied: false } => {
                 format!("Local network access is allowed ({how})")
+            }
+            Self::Greeted { peer, role } if role.is_empty() => {
+                format!("{} greeted this device", peer.short_text())
+            }
+            Self::Greeted { peer, role } => {
+                format!("{} lists this device as: {role}", peer.short_text())
             }
             Self::Upgraded { peer } => format!(
                 "Connection to {} moved from a relay to a direct path",

@@ -8,7 +8,7 @@ use crate::sync_host::guests::Access;
 /// The track Sam brings (identities are 32 hex digits).
 const NEW: &str = "0123456789abcdef0123456789abcdef";
 
-fn query(side: &Side, sql: &str) -> Vec<String> {
+pub(super) fn query(side: &Side, sql: &str) -> Vec<String> {
     let mut lib = side.lib.lock().expect("lock");
     let Ok(mut stmt) = lib.sync_connection().prepare(sql) else {
         return Vec::new();
@@ -20,7 +20,7 @@ fn query(side: &Side, sql: &str) -> Vec<String> {
 }
 
 /// The titles in the playlist `name`, in order.
-fn entries(side: &Side, name: &str) -> Vec<String> {
+pub(super) fn entries(side: &Side, name: &str) -> Vec<String> {
     query(
         side,
         &format!(
@@ -39,7 +39,7 @@ fn path_of(side: &Side, uid: &str) -> String {
 }
 
 /// Makes a playlist of `tracks` and gives its sync key.
-fn playlist(side: &Side, name: &str, tracks: &[i64]) -> String {
+pub(super) fn playlist(side: &Side, name: &str, tracks: &[i64]) -> String {
     let mut lib = side.lib.lock().expect("lock");
     let list = lib
         .create_node(None, fades_library::NodeKind::Playlist, name, None)
@@ -51,12 +51,12 @@ fn playlist(side: &Side, name: &str, tracks: &[i64]) -> String {
 }
 
 /// What `side` is asked about now.
-fn question_of(side: &Side) -> Option<String> {
+pub(super) fn question_of(side: &Side) -> Option<String> {
     let offer = side.host.offer(&side.settings)?;
     Some(format!("{} shares {}", offer.from, offer.name))
 }
 
-fn answer(side: &mut Side, yes: bool) {
+pub(super) fn answer(side: &mut Side, yes: bool) {
     let o = side.host.offer(&side.settings).expect("a question");
     side.settings = side.settings.with_answer(&o.host, &o.list, o.since, yes);
 }

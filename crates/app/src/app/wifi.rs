@@ -15,10 +15,13 @@ impl App {
     pub(crate) fn tick_wifi_sync(&mut self, ctx: &egui::Context) {
         self.tick_backup(ctx);
         self.tick_fades_sync(ctx);
-        // A deck that plays, a timecode record included: sync waits.
+        // A deck that plays, a timecode record included: a full sync waits.
         let playing = self.playing.contains(&true);
         // Fades Sync has a device to sync with: every track needs its identity.
         let identify = !self.settings.fades_sync.active().is_empty();
+        self.wifi
+            .borrow_mut()
+            .use_pace(&self.browser.background_pace());
         let outcome = self.wifi.borrow_mut().tick(
             &self.settings.wifi_sync,
             playing,

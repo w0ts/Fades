@@ -20,7 +20,7 @@ use fades_library::{CuePoint, Library, TrackRow};
 
 use super::{Browser, Source};
 use crate::i18n::tr;
-use crate::widgets;
+use crate::widgets::{self, StyledMenu};
 
 /// How many rows are read from the pulled tables at a time.
 const PAGE: usize = 5000;
@@ -88,6 +88,11 @@ impl RemoteState {
 
     pub fn has(&self, device: &str) -> bool {
         self.computers.iter().any(|c| c.id == device)
+    }
+
+    /// A person that shared playlists with this device.
+    pub fn is_received(&self, device: &str) -> bool {
+        self.computers.iter().any(|c| c.id == device && c.received)
     }
 }
 
@@ -373,6 +378,9 @@ impl Browser {
                 let entry = widgets::tree_item(ui, selected, format!("{icon} {}", node.name));
                 if entry.clicked() {
                     self.show_remote(device, Some(&node.key));
+                }
+                if self.remote.is_received(device) {
+                    entry.styled_menu(|ui| self.received_menu(ui, device, &node.key, &node.name));
                 }
             }
         }

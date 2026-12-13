@@ -354,7 +354,19 @@ mod tests {
             client_version: "v".into(),
             num_connections: 1,
             timestamp: 5,
+            role: "someone".into(),
         };
+        // An older greeting has no role: it reads as saying nothing.
+        let old = proto::Hello {
+            role: String::new(),
+            ..hello.clone()
+        };
+        let mut reader = FrameReader::new();
+        reader.push(&encode_hello(&old).unwrap());
+        assert_eq!(
+            reader.next_hello().unwrap().map(|h| h.role),
+            Some(String::new())
+        );
         let mut bytes = encode_hello(&hello).unwrap();
         assert_eq!(&bytes[..4], &[0x2E, 0xA7, 0xD9, 0x0B]);
         // An unknown field (number 99, varint 1) appended inside the Hello.

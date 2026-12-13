@@ -6,8 +6,10 @@
 //! worker only reads files, it never writes to them. Only tracks without an
 //! identity are read, so a pass stopped half way goes on where it was.
 //!
-//! One worker thread. It never runs while a deck plays, it reads one file at
-//! a time with a pause between files, and it stores each result as it goes,
+//! One worker thread at the lowest priority. While sound plays it follows
+//! the background's pace (`background_pace`): one file at a time among the
+//! other background work. It reads one file at a time with a pause between
+//! files, and it stores each result as it goes,
 //! so closing the app loses nothing. It has a library handle of its own (a
 //! second connection to the same file) so reading a file never holds the
 //! app's library.
@@ -20,6 +22,7 @@ use std::time::Duration;
 use fades_library::Library;
 
 use super::LibrarySource;
+use crate::background_pace::{self, Pace};
 
 /// Files taken per round before the deck and the stop flag are looked at again.
 const ROUND: usize = 4;
@@ -28,7 +31,7 @@ const ROUND: usize = 4;
 pub(crate) struct Timing {
     /// Between two files.
     pub between_files: Duration,
-    /// While a deck plays.
+    /// While the background is paced, before the next file.
     pub paused: Duration,
     /// After a pass that identified everything it could and found nothing missing.
     pub idle: Duration,
@@ -117,19 +120,18 @@ impl Handle {
 }
 
 impl Hasher {
-    /// Starts the worker; `playing` is true while a deck plays.
-    pub fn start(
-        source: &LibrarySource,
-        playing: Arc<AtomicBool>,
-        timing: Timing,
-    ) -> Result<Self, String> {
+    /// Starts the worker, at the background's `pace`.
+    pub fn start(source: &LibrarySource, pace: Pace, timing: Timing) -> Result<Self, String> {
         let mut handle = Handle::open(source)?;
         let stop = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(Progress::default());
         let worker = (Arc::clone(&stop), Arc::clone(&progress));
         let thread = std::thread::Builder::new()
             .name("wifisync-identify".into())
-            .spawn(move || run(&mut handle, &worker.0, &worker.1, &playing, timing))
+            .spawn(move || {
+                background_pace::lowest_priority();
+                run(&mut handle, &worker.0, &worker.1, &pace, timing);
+            })
             .map_err(|e| e.to_string())?;
         Ok(Self {
             stop,
@@ -185,22 +187,10 @@ fn work(handle: &mut Handle, id: i64, pass: &mut Pass) {
     }
 }
 
-fn run(
-    handle: &mut Handle,
-    stop: &AtomicBool,
-    progress: &Progress,
-    playing: &AtomicBool,
-    timing: Timing,
-) {
+fn run(handle: &mut Handle, stop: &AtomicBool, progress: &Progress, pace: &Pace, timing: Timing) {
     let mut pass = Pass::default();
     count(handle, progress);
     while !stop.load(Ordering::Relaxed) {
-        let deck = playing.load(Ordering::Relaxed);
-        progress.paused.store(deck, Ordering::Relaxed);
-        if deck {
-            nap(timing.paused, stop);
-            continue;
-        }
         let ids = handle
             .with(|lib| lib.tracks_missing_uid(pass.after, ROUND))
             .unwrap_or_default();
@@ -221,13 +211,25 @@ fn run(
             continue;
         }
         for id in ids {
-            if stop.load(Ordering::Relaxed) || playing.load(Ordering::Relaxed) {
+            if stop.load(Ordering::Relaxed) {
                 break;
             }
-            // The next round continues after the last one tried, so a file
-            // that cannot be read is not asked again in this pass.
+            let paced = pace.is_paced();
+            progress.paused.store(paced, Ordering::Relaxed);
+            // One file per turn while paced; the next round continues after
+            // the last one tried, so a file that cannot be read is not asked
+            // again in this pass.
+            let turn = pace.turn();
             work(handle, id, &mut pass);
-            nap(timing.between_files, stop);
+            drop(turn);
+            nap(
+                if paced {
+                    timing.paused
+                } else {
+                    timing.between_files
+                },
+                stop,
+            );
         }
         count(handle, progress);
     }
@@ -281,9 +283,12 @@ mod tests {
     #[test]
     fn every_readable_track_gets_its_identity_and_the_unreadable_are_counted() {
         let (lib, dir) = library("all", 9, 2);
-        let playing = Arc::new(AtomicBool::new(false));
-        let mut hasher =
-            Hasher::start(&LibrarySource::Shared(Arc::clone(&lib)), playing, FAST).unwrap();
+        let mut hasher = Hasher::start(
+            &LibrarySource::Shared(Arc::clone(&lib)),
+            Pace::default(),
+            FAST,
+        )
+        .unwrap();
         wait_for("the pass", || {
             let p = hasher.progress.snapshot();
             p.identified == 9 && p.unreadable == 2
@@ -301,26 +306,27 @@ mod tests {
     }
 
     #[test]
-    fn a_playing_deck_pauses_the_work_and_the_end_of_the_set_resumes_it() {
+    fn while_sound_plays_the_work_waits_its_turn_and_goes_on() {
         let (lib, dir) = library("pause", 6, 0);
-        let playing = Arc::new(AtomicBool::new(true));
-        let mut hasher = Hasher::start(
-            &LibrarySource::Shared(Arc::clone(&lib)),
-            Arc::clone(&playing),
-            FAST,
-        )
-        .unwrap();
-        wait_for("the pause to show", || hasher.progress.snapshot().paused);
+        let pace = Pace::default();
+        pace.set(true);
+        // Other background work holds the one turn: no file is read.
+        let other = pace.turn();
+        let mut hasher =
+            Hasher::start(&LibrarySource::Shared(Arc::clone(&lib)), pace.clone(), FAST).unwrap();
+        wait_for("the pace to show", || hasher.progress.snapshot().paused);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(
             lib.lock().unwrap().uid_coverage().unwrap(),
             (0, 6),
-            "nothing read during a set"
+            "nothing read while another track has the turn"
         );
-
-        playing.store(false, Ordering::Relaxed);
-        wait_for("the resume", || hasher.progress.snapshot().identified == 6);
-        assert!(!hasher.progress.snapshot().paused);
+        // Its turn comes during the set: the work goes on, one at a time.
+        drop(other);
+        wait_for("the work during the set", || {
+            hasher.progress.snapshot().identified == 6
+        });
+        assert!(pace.is_paced(), "still during the set");
         hasher.stop();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -330,7 +336,7 @@ mod tests {
         let (lib, dir) = library("later", 2, 0);
         let mut hasher = Hasher::start(
             &LibrarySource::Shared(Arc::clone(&lib)),
-            Arc::new(AtomicBool::new(false)),
+            Pace::default(),
             FAST,
         )
         .unwrap();
@@ -355,12 +361,7 @@ mod tests {
             idle: Duration::from_secs(60),
             ..FAST
         };
-        let mut hasher = Hasher::start(
-            &LibrarySource::Shared(lib),
-            Arc::new(AtomicBool::new(false)),
-            slow,
-        )
-        .unwrap();
+        let mut hasher = Hasher::start(&LibrarySource::Shared(lib), Pace::default(), slow).unwrap();
         wait_for("the pass", || hasher.progress.snapshot().identified == 3);
         let begun = std::time::Instant::now();
         hasher.stop();
@@ -418,7 +419,7 @@ mod tests {
             .collect();
         let mut hasher = Hasher::start(
             &LibrarySource::Shared(Arc::clone(&lib)),
-            Arc::new(AtomicBool::new(false)),
+            Pace::default(),
             FAST,
         )
         .unwrap();

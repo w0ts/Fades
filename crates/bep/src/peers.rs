@@ -17,6 +17,9 @@ pub struct Peer {
     /// discovery (when it is switched on). Only the `host:port` forms are
     /// dialled when discovery is off.
     pub addresses: Vec<String>,
+    /// How this node lists the peer, told in the greeting (the
+    /// application's word; empty: nothing is said).
+    pub role: String,
 }
 
 impl Peer {
@@ -26,7 +29,15 @@ impl Peer {
             device_id,
             name: name.into(),
             addresses: Vec::new(),
+            role: String::new(),
         }
+    }
+
+    /// The peer with the word its greeting tells about how it is listed.
+    #[must_use]
+    pub fn with_role(mut self, role: impl Into<String>) -> Self {
+        self.role = role.into();
+        self
     }
 
     #[must_use]

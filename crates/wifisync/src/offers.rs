@@ -152,8 +152,6 @@ struct OutEntry {
     to: Fingerprint,
     at: Instant,
     state: OutState,
-    /// Said while a request was refused (a deck is playing here).
-    busy: Option<String>,
 }
 
 /// The sender's side of one offer, for the screen.
@@ -163,7 +161,6 @@ pub struct OutView {
     pub kind: Kind,
     pub to: Fingerprint,
     pub state: OutState,
-    pub busy: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -207,7 +204,6 @@ impl Outgoing {
             to,
             at: now,
             state: OutState::Waiting,
-            busy: None,
         });
         (id, token)
     }
@@ -264,15 +260,7 @@ impl Outgoing {
             "failed" => e.state = OutState::Failed(clean_text(reason)),
             _ => return false,
         }
-        e.busy = None;
         true
-    }
-
-    /// A request on this offer was refused for a reason worth telling.
-    pub fn note_busy(&self, token: &str, reason: &str) {
-        if let Some(e) = self.inner().entries.iter_mut().find(|e| e.token == token) {
-            e.busy = Some(reason.to_owned());
-        }
     }
 
     /// The sender cancels: the token stops working at once.
@@ -312,7 +300,6 @@ impl Outgoing {
                 kind: e.scope.kind(),
                 to: e.to,
                 state: e.state.clone(),
-                busy: e.busy.clone(),
             })
             .collect()
     }

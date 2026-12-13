@@ -107,7 +107,11 @@ impl Session<'_> {
                 let cc = self.remote.clone();
                 self.update_common(conn, &cc)?;
             }
-            if let Some(message) = conn.recv(SLICE)? {
+            let message = conn.recv(SLICE)?;
+            // Serving, pulling and merging go at the application's pace;
+            // waiting for the next message does not hold a turn.
+            let _turn = self.engine.turn();
+            if let Some(message) = message {
                 self.on_message(conn, message)?;
             }
             self.tick(conn)?;

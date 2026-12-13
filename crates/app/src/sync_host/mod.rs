@@ -34,6 +34,7 @@ pub(crate) mod offers;
 pub(crate) mod peers;
 pub(crate) mod pending;
 pub(crate) mod reach;
+pub(crate) mod roles;
 pub(crate) mod schedule;
 pub(crate) mod scope;
 pub(crate) mod scope_edit;
@@ -217,7 +218,11 @@ fn peer_of(d: &SyncDevice) -> Option<Peer> {
     } else {
         vec![typed.to_owned(), fades_bep::peers::DYNAMIC.to_owned()]
     };
-    Some(Peer::new(id, d.name.clone()).with_addresses(addresses))
+    Some(
+        Peer::new(id, d.name.clone())
+            .with_addresses(addresses)
+            .with_role(guests::Role::Me.word()),
+    )
 }
 
 /// The node's peer for someone else's device (same rules as [`peer_of`]).
@@ -228,6 +233,7 @@ fn guest_peer(g: &guests::Guest) -> Option<Peer> {
         address: g.address.clone(),
         ..SyncDevice::default()
     })
+    .map(|p| p.with_role(guests::Role::Someone.word()))
 }
 
 /// The engine and the node, while devices are listed.
@@ -289,6 +295,9 @@ pub(crate) struct DeviceView {
     pub guest: Option<guests::Guest>,
     /// What a guest shares with this device, with what was said to each.
     pub theirs: Vec<offers::Theirs>,
+    /// The role picked here when the other device says another one (see
+    /// `roles`); `None` when they agree or it has not said.
+    pub roles_differ: Option<guests::Role>,
 }
 
 /// Everything the screen draws, taken at once.
@@ -407,8 +416,9 @@ pub(crate) struct SyncHost {
     /// The device ID typed in the Add device dialog (open while
     /// `scope.adding`), and what the last action of the screen has to say.
     pub typed_id: String,
-    /// Whose device the Add device dialog adds.
-    pub add_as: guests::Role,
+    /// Whose device the Add device dialog adds: none until the person
+    /// picks one.
+    pub add_as: Option<guests::Role>,
     pub notice: Option<String>,
     /// The question before a large removal, while it is on show.
     pub ask: Option<crate::modal::Ask<()>>,
@@ -417,6 +427,11 @@ pub(crate) struct SyncHost {
     pub scope: scope_edit::Picker,
     /// Devices that asked to connect, waiting for an answer.
     requests: pending::Requests,
+    /// How each device that greeted this one lists it.
+    roles_heard: std::collections::BTreeMap<DeviceId, guests::Role>,
+    /// The background's pace (the browser's): during a set the engine and
+    /// the rounds take one turn at a time, at the lowest priority.
+    pace: crate::background_pace::Pace,
     /// The devices heard nearby while the Add device dialog is open, and the
     /// browse that hears them (see `nearby_follow`).
     nearby: nearby::Nearby,
@@ -489,11 +504,13 @@ impl SyncHost {
             standins: Standins::Idle,
             arrived: Vec::new(),
             typed_id: String::new(),
-            add_as: guests::Role::default(),
+            add_as: None,
             notice: None,
             ask: None,
             scope: scope_edit::Picker::default(),
             requests: pending::Requests::default(),
+            roles_heard: std::collections::BTreeMap::new(),
+            pace: crate::background_pace::Pace::default(),
             nearby: nearby::Nearby::default(),
             nearby_browse: None,
             nearby_transport: nearby_browse::default_transport(),
@@ -677,8 +694,24 @@ impl SyncHost {
         Ok(lib)
     }
 
+    /// Follows the background's pace (the app hands the browser's in once a
+    /// frame, before `tick`): the engine and the rounds started from then on
+    /// keep going during a set, one turn at a time.
+    pub fn use_pace(&mut self, pace: &crate::background_pace::Pace) {
+        self.pace = pace.clone();
+    }
+
+    /// A turn of the background's pace for the engine and the rounds.
+    fn pacer(&self) -> fades_bep::pace::Pacer {
+        let pace = self.pace.clone();
+        fades_bep::pace::Pacer::new(move || crate::background_pace::low_turn(&pace))
+    }
+
     /// One frame: follows the settings, takes the events, ends rounds.
     pub fn tick(&mut self, settings: &SyncSettings, name: &str, now: Instant) -> Outcome {
+        // Where the roles differ, the device is followed as someone else's.
+        let agreed = settings.agreed();
+        let settings = agreed.as_ref();
         let name = self.name_for(name);
         self.follow(settings, &name);
         self.requests.settle(settings);
@@ -785,9 +818,11 @@ impl SyncHost {
             identity.device_id(),
             Arc::new(FileState::new(dir.join("state"))),
             Arc::new(PolicyResolver),
-            EngineConfig::new(spec.name.clone()).on_event(move |e| {
-                let _ = tx.send(e);
-            }),
+            EngineConfig::new(spec.name.clone())
+                .on_event(move |e| {
+                    let _ = tx.send(e);
+                })
+                .with_pacer(self.pacer()),
         );
         let wanted = shares::configs(settings, &dir, identity.device_id(), &self.audio);
         for folder in &wanted {
@@ -885,12 +920,16 @@ impl SyncHost {
         let Some(running) = &mut self.running else {
             return;
         };
-        let same = |a: &Peer, b: &Peer| a.device_id == b.device_id && a.addresses == b.addresses;
-        for gone in running
-            .peers
-            .iter()
-            .filter(|p| !active.iter().any(|a| a.device_id == p.device_id))
-        {
+        let same = |a: &Peer, b: &Peer| {
+            a.device_id == b.device_id && a.addresses == b.addresses && a.role == b.role
+        };
+        // Gone, or listed in another role: the connection ends, so the next
+        // greeting tells the other side the new role.
+        for gone in running.peers.iter().filter(|p| {
+            !active
+                .iter()
+                .any(|a| a.device_id == p.device_id && a.role == p.role)
+        }) {
             running.node.remove_peer(gone.device_id);
         }
         for peer in active
@@ -968,6 +1007,7 @@ impl SyncHost {
             self.peers.save_seen(&path);
         }
         self.reach.take(event, wall);
+        self.heard_role(event);
         if let (
             NodeEvent::PendingDevice {
                 device,
@@ -982,6 +1022,7 @@ impl SyncHost {
                 name: name.clone(),
                 address: address.clone(),
                 at: wall,
+                said: self.roles_heard.get(device).copied(),
             };
             self.requests.heard(request, settings, own);
         }
@@ -1084,6 +1125,8 @@ impl SyncHost {
         collections: &crate::collections::Collections,
         name: &str,
     ) {
+        let agreed = settings.agreed();
+        let settings = agreed.as_ref();
         let Some(running) = &self.running else {
             self.schedule.finished();
             return;
@@ -1134,7 +1177,9 @@ impl SyncHost {
         };
         let store: Option<Arc<dyn SettingsStore>> = (settings.any_settings() && !chosen.is_empty())
             .then(|| Arc::clone(&snapshot) as Arc<dyn SettingsStore>);
-        let data = Arc::new(SyncData::new(config, library, Arc::new(transport), store));
+        let data = Arc::new(
+            SyncData::new(config, library, Arc::new(transport), store).with_pacer(self.pacer()),
+        );
         let (tx, rx) = channel();
         let options = RunOptions {
             confirmed: std::mem::take(&mut self.confirmed),
@@ -1284,6 +1329,28 @@ impl SyncHost {
     #[cfg(test)]
     pub fn hear(&mut self, event: &NodeEvent) {
         self.peers.node_event(event, SystemTime::now());
+        self.heard_role(event);
+    }
+
+    /// A greeting says how the device lists this one: kept (a greeting that
+    /// says nothing, from an earlier version, changes nothing).
+    fn heard_role(&mut self, event: &NodeEvent) {
+        if let NodeEvent::Greeted { peer, role } = event
+            && let Some(role) = guests::Role::from_word(role)
+        {
+            self.roles_heard.insert(*peer, role);
+        }
+    }
+
+    /// The settings with how the devices that greeted this one list it
+    /// (see `roles`); `None` when nothing changes. The app puts them in, as
+    /// for the learned names.
+    pub fn learned_roles(&self, settings: &SyncSettings) -> Option<SyncSettings> {
+        settings.with_peer_roles(|id| {
+            DeviceId::parse(id)
+                .ok()
+                .and_then(|id| self.roles_heard.get(&id).copied())
+        })
     }
 
     /// Device `id`'s list of playlists and collections, as if it had come
@@ -1414,7 +1481,9 @@ impl SyncHost {
             return None;
         }
         let dir = self.config.dir.clone()?;
+        // A device whose roles differ is offered from like a guest.
         let read: Vec<(String, Vec<ManifestList>)> = settings
+            .agreed()
             .listed_guests()
             .filter_map(|g| {
                 let host = DeviceId::parse(&g.id).ok()?;
@@ -1449,7 +1518,7 @@ impl SyncHost {
 
     /// The next thing a guest offers that waits for a yes or no.
     pub fn offer(&self, settings: &SyncSettings) -> Option<offers::Offer> {
-        offers::waiting(settings, &self.offered)
+        offers::waiting(&settings.agreed(), &self.offered)
     }
 
     /// One listed device (an own one or a guest) as the screen shows it.
@@ -1477,6 +1546,7 @@ impl SyncHost {
         });
         DeviceView {
             theirs,
+            roles_differ: None,
             id: id.to_owned(),
             name,
             paused,
@@ -1496,6 +1566,10 @@ impl SyncHost {
                 .chain(settings.listed_guests().map(|g| {
                     self.device_view((&g.id, &g.name, g.paused, &g.address), Some(g.clone()))
                 }))
+                .map(|d| DeviceView {
+                    roles_differ: settings.roles_differ(&d.id),
+                    ..d
+                })
                 .collect::<Vec<DeviceView>>();
         let connected = devices
             .iter()

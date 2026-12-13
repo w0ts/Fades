@@ -9,8 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use fades_library::Library;
 use fades_wifisync::{
-    Gate, Identity, Inbox, Items, Outgoing, Pins, Server, ServerOptions, StopFlag,
+    Gate, Identity, Inbox, Items, Outgoing, Pacer, Pins, Server, ServerOptions, StopFlag,
 };
+
+use crate::background_pace::{self, Pace};
 
 use super::transport::{Announcement, Transport};
 use super::{Config, LibrarySource, rules};
@@ -36,6 +38,7 @@ impl Host {
         identity: &Identity,
         name: &str,
         playing: &Arc<AtomicBool>,
+        pace: &Pace,
         shared: Shared,
     ) -> Result<Self, String> {
         let library = match &config.library {
@@ -45,12 +48,18 @@ impl Host {
             LibrarySource::Shared(shared) => Arc::clone(shared),
         };
         let deck = Arc::clone(playing);
+        let pace = pace.clone();
         let options = ServerOptions {
             name: name.to_owned(),
             bind: config.bind,
+            // Only a full sync of one of the person's devices waits for the set.
             gate: Some(Gate::new(move || {
                 rules::refusal_reason(deck.load(Ordering::Relaxed))
             })),
+            // What was shared goes during the set too, as background work:
+            // one turn among the analysis, the measures and the rescan, at
+            // the lowest priority while it plays.
+            pacer: Some(Pacer::new(move || background_pace::low_turn(&pace))),
             outgoing: shared.outgoing,
             inbox: shared.inbox,
             items: Some(shared.items),

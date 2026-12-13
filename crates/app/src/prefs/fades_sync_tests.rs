@@ -14,6 +14,8 @@ use super::Settings;
 use crate::sync_host::settings::Music;
 use crate::sync_host::{Config, Handle, SyncHost};
 
+mod roles;
+
 const PHONE: egui::Vec2 = egui::vec2(390.0, 4000.0);
 const FULL: egui::Vec2 = egui::vec2(1600.0, 4000.0);
 
@@ -461,6 +463,7 @@ fn the_add_dialog_adds_with_enter_and_closes_with_escape() {
         assert!(!p.handle.borrow().scope.adding, "closed");
         assert!(p.s.fades_sync.devices.is_empty(), "nothing added");
         p.click("Add a device by its device ID.");
+        p.click("My own device");
         let id = fades_bep::DeviceId::from_bytes([9; 32]).to_string();
         p.handle.borrow_mut().typed_id.clone_from(&id);
         p.frames(2);
@@ -473,8 +476,8 @@ fn the_add_dialog_adds_with_enter_and_closes_with_escape() {
     }
 }
 
-/// The dialog asks whose device it is, my own unless said otherwise (again
-/// at every opening); typed, pasted and scanned IDs are added in that role.
+/// The dialog asks whose device it is, nothing picked (again at every
+/// opening); typed, pasted and scanned IDs are added in the role picked.
 #[test]
 fn the_add_dialog_adds_someone_elses_device_with_nothing_shared() {
     for size in [PHONE, FULL] {
@@ -482,14 +485,14 @@ fn the_add_dialog_adds_someone_elses_device_with_nothing_shared() {
         let chosen = |p: &Page, t: &str| p.node(t).and_then(|n| n.on);
         let id = fades_bep::DeviceId::from_bytes([9; 32]).to_string();
         p.click("Add a device by its device ID.");
-        assert_eq!(chosen(&p, "My own device"), Some(true), "{:?}", p.texts());
+        assert_eq!(chosen(&p, "My own device"), Some(false), "{:?}", p.texts());
         assert_eq!(chosen(&p, "Someone else's"), Some(false));
         p.click("Someone else's");
         assert_eq!(chosen(&p, "Someone else's"), Some(true));
         assert!(p.shows("It gets nothing until you tick"), "{:?}", p.texts());
         p.key(egui::Key::Escape);
         p.click("Add a device by its device ID.");
-        assert_eq!(chosen(&p, "My own device"), Some(true), "my own again");
+        assert_eq!(chosen(&p, "Someone else's"), Some(false), "none again");
         p.click("Someone else's");
         // What Paste ID and a scan do: they fill the field.
         p.handle.borrow_mut().paste_id(&id);
@@ -602,6 +605,19 @@ fn the_add_dialog_lists_nearby_devices_and_a_tap_adds_one() {
     );
     assert!(top(&p, "NEARBY") < top(&p, "Studio iPad"));
 
+    let at = p
+        .nodes
+        .iter()
+        .find(|n| n.text.contains("Studio iPad"))
+        .expect("row")
+        .rect
+        .center();
+    // Whose device it is comes first: a tap before it adds nothing.
+    p.click_at(at);
+    assert!(p.handle.borrow().scope.adding, "still open");
+    assert!(p.s.fades_sync.devices.is_empty() && p.s.fades_sync.guests.is_empty());
+    assert!(p.shows("Choose whose device it is."), "{:?}", p.texts());
+    p.click("My own device");
     let at = p
         .nodes
         .iter()

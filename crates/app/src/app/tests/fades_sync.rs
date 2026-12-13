@@ -332,3 +332,37 @@ fn link_sends_its_discovery_to_the_devices_connected_on_the_network() {
     assert!(shown(&h).is_empty(), "gone with its connection");
     h.app.link.enable(false);
 }
+
+/// A connected device says how it lists this one: the app keeps it in the
+/// settings (so saved), and one of own devices that says someone else's
+/// takes nothing of the library from then on.
+#[test]
+fn how_a_device_lists_this_one_is_kept_in_the_settings() {
+    use crate::sync_host::guests::Role;
+
+    let mut h = Harness::new("fades-sync-roles");
+    let own = h.app.sync.borrow().device_id().expect("id");
+    let other = fades_bep::DeviceId::from_bytes([9; 32]);
+    h.app.settings.fades_sync = h
+        .app
+        .settings
+        .fades_sync
+        .with_device(&other.to_string(), own)
+        .expect("added")
+        .with_music(crate::sync_host::settings::Music::All);
+    assert_eq!(h.app.settings.fades_sync.agreed().active().len(), 1);
+    h.app
+        .sync
+        .borrow_mut()
+        .hear(&fades_bep::NodeEvent::Greeted {
+            peer: other,
+            role: Role::Someone.word().into(),
+        });
+    h.frame();
+    let s = &h.app.settings.fades_sync;
+    assert_eq!(s.devices[0].peer_role, Some(Role::Someone));
+    assert_eq!(s.roles_differ(&other.to_string()), Some(Role::Me));
+    assert!(s.agreed().active().is_empty(), "nothing of the library");
+    let view = h.app.sync.borrow().view(s);
+    assert_eq!(view.devices[0].roles_differ, Some(Role::Me));
+}
