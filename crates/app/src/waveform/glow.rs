@@ -51,20 +51,21 @@ pub fn balance([low, mid, high]: [f32; 3]) -> Option<f32> {
     (low + mid + high > FLOOR).then(|| ((mid + high + FLOOR) / (low + FLOOR)).ln())
 }
 
-/// The furthest the hue leans either way, in turns (45 degrees).
-pub const LEAN: f32 = 45.0 / 360.0;
+/// The furthest the hue leans either way, in turns (80 degrees).
+pub const LEAN: f32 = 80.0 / 360.0;
 /// How far from the usual balance a column leans the whole way.
-const LEAN_SPAN: f32 = 0.8;
+const LEAN_SPAN: f32 = 0.45;
 /// The darkest a quiet column gets (of its value) and the greyest (of its
 /// saturation).
-const QUIET_VALUE: f32 = 0.22;
-const QUIET_SATURATION: f32 = 0.4;
+const QUIET_VALUE: f32 = 0.15;
+const QUIET_SATURATION: f32 = 0.35;
 /// The centre line's brightness: at least this much of the colour's own.
 const CENTRE_VALUE: f32 = 0.75;
-/// How light the centre line gets at the loudest.
-const CENTRE_LIGHT: f32 = 0.45;
-/// The peaks' shade, of the column's colour.
-const EDGE_VALUE: f32 = 0.3;
+/// How light the centre line gets at the loudest: near white on the hits.
+const CENTRE_LIGHT: f32 = 0.8;
+/// The peaks' shade, of the column's colour: kept bright so thin lanes
+/// still show their colour.
+const EDGE_VALUE: f32 = 0.7;
 /// Hues from here up to red turn the other way: a higher sound moves them
 /// down, toward violet.
 const VIOLET: f32 = 0.7;
@@ -75,7 +76,7 @@ pub fn intensity(level: f32, reference: Reference) -> f32 {
     if reference.peak <= 0.0 {
         return 1.0;
     }
-    (level / reference.peak).clamp(0.0, 1.0).sqrt()
+    (level / reference.peak).clamp(0.0, 1.0)
 }
 
 /// How far, -1 (lower) to 1 (higher), a column's balance is from the
@@ -137,7 +138,7 @@ pub fn colours(
     let leaned = tint(colour, lean(balance, reference));
     let centre = lighten(
         shade(leaned, CENTRE_VALUE + (1.0 - CENTRE_VALUE) * loud),
-        CENTRE_LIGHT * loud,
+        CENTRE_LIGHT * loud * loud,
     );
     let (hue, sat, val) = hsv(shade(leaned, loud));
     let edge = from_hsv((hue, sat, val * EDGE_VALUE), colour.a());

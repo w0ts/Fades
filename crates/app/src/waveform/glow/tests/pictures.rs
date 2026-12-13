@@ -7,7 +7,7 @@ use fades_decode::Track;
 use crate::waveform::{self, Peaks, WaveLook, WaveMode, WavePalette, WaveStyle};
 
 /// A deck's waveform in points, and the screen's pixels per point.
-const SIZE: (f32, f32) = (560.0, 110.0);
+const SIZE: (f32, f32) = (560.0, 60.0);
 const PPP: f32 = 2.0;
 /// The seconds shown, the playhead in the middle.
 const SPAN_S: f64 = 12.0;
