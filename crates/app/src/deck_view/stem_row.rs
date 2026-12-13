@@ -12,6 +12,9 @@ use crate::toolkit::{self, palette};
 use crate::waveform::Peaks;
 use crate::{theme, waveform};
 
+/// How much taller than its lane a stem's wave is drawn.
+const LANE_GAIN: f32 = 2.0;
+
 /// The lanes of stems still being separated: their outlines grow block by
 /// block, the rest of the lane stays grey.
 pub(super) struct GrowingLanes {
@@ -536,7 +539,14 @@ impl DeckView {
         if let Some(peaks) = peaks {
             let style = self.lane_style(stem, colour, t.text_faint);
             for &(x0, x1) in &drawn {
-                let part = egui::Rect::from_x_y_ranges(x0..=x1, rect.y_range());
+                // Drawn taller than the lane: a stem is much quieter than
+                // the mix, so at its own level its wave would stay a sliver;
+                // the loudest peaks are cut at the lane's edges.
+                let tall = egui::Rect::from_center_size(
+                    rect.center(),
+                    egui::vec2(rect.width(), rect.height() * LANE_GAIN),
+                );
+                let part = egui::Rect::from_x_y_ranges(x0..=x1, tall.y_range());
                 let at = |x| waveform::time_at(rect, window, egui::pos2(x, rect.top()));
                 let seconds = (at(x0), at(x1));
                 waveform::paint(&painter, part, peaks, seconds, position_s, &style);
