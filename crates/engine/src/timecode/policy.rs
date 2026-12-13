@@ -15,6 +15,10 @@
 //!   jump made in the app puts the deck back at the needle, and near the
 //!   label the needle's position is not followed (the deck plays on by
 //!   the record's motion).
+//! - **Knocks**: a rolling record whose code stops verifying while bits
+//!   still arrive (the needle shaken, or skating across grooves) plays on
+//!   at its speed for up to `KNOCK_HOLD_S`, and the jump it lands with is a
+//!   skip, not a needle drop.
 //! - **Lost signal**: the last speed holds for a grace time; then a platter
 //!   that was stopping stops, and a lifted needle either lets the deck play
 //!   on at its last speed (Continue, shown as internal) or stops it.
@@ -151,6 +155,26 @@ pub const NEEDLE_MOVE_S: f64 = 2.0;
 const DROP_CONFIRM_S: f64 = 0.02;
 /// ...within this much.
 const DROP_AGREE_S: f64 = 0.01;
+/// A rolling record whose code stops verifying while its bits still
+/// arrive plays on at its speed for up to this long: the needle is shaken
+/// (a knock on the deck or the table) or skates across grooves, and the
+/// speeds read meanwhile are the shock's, not the platter's. Measured on
+/// the User's recording of knocks: the code went for 0.05 to 0.48 s. A
+/// hand on the record is seen first in the code it still reads, so a
+/// touch is followed at once; once the platter is handled, there is no
+/// hold.
+const KNOCK_HOLD_S: f64 = 0.5;
+/// ...and the hold ends once this many bits in a row match the code
+/// again: the code read back coherently (a hand turning the record
+/// around), not a shaken needle, whose noise matched at most 9 in a row
+/// in the User's recording.
+const CODE_BACK_BITS: u32 = 8;
+/// The needle is in the air while no bits arrive, or while the input is
+/// under this share of its level when the code reads (a lifted needle
+/// picks up only hum and noise)...
+const LIFT_QUIET: f64 = 0.25;
+/// ...that level followed over this long.
+const PLAY_LEVEL_S: f64 = 0.5;
 /// The deck spreads a nudge over 80 ms: the next one waits.
 const NUDGE_WAIT_S: f64 = 0.1;
 /// A jump made in the app lands after its fade: for this long the needle
@@ -184,6 +208,12 @@ pub struct Reading {
     pub since_last_bit: f64,
     /// The needle's position on the record now, in seconds, when locked.
     pub record_s: Option<f64>,
+    /// Seconds since that position was read (0 without one).
+    pub read_age_s: f64,
+    /// Bits in a row that matched the code.
+    pub valid_bits: u32,
+    /// The input's level (0 to 1).
+    pub level: f64,
     /// The needle is past the record's safe area.
     pub past_safe: bool,
 }
@@ -264,8 +294,14 @@ pub struct Policy {
     /// Time left in which the deck is put back at the needle after a jump
     /// made in the app.
     refollow_s: f64,
-    /// How long the code has been missing (no locked read) so far.
+    /// How long the code has been missing (no bits at all: the needle in
+    /// the air) so far.
     off_s: f64,
+    /// Time left in which a rolling record that lost its code plays on at
+    /// its speed (`KNOCK_HOLD_S`).
+    hold_s: f64,
+    /// The input's level while the code reads (0 before the first read).
+    play_level: f64,
     /// The last locked read: where the needle was before the code went.
     last_read: Option<f64>,
     /// Where the code came back after a lift (`NEEDLE_LIFT_S`), at least
@@ -323,6 +359,8 @@ impl Policy {
             track: None,
             refollow_s: 0.0,
             off_s: 0.0,
+            hold_s: 0.0,
+            play_level: 0.0,
             last_read: None,
             put_down_at: None,
             skip_s: 0.0,
@@ -377,8 +415,13 @@ impl Policy {
         let good = r.since_last_bit < missing;
         p.good_s = if good { p.good_s + dt } else { 0.0 };
         let trusted = good && (p.lost_s == 0.0 || p.good_s >= RECOVER_S);
-        p.watch_lift(r.record_s.filter(|_| trusted), dt);
-        let motion = if trusted {
+        let fresh = trusted && r.record_s.is_some() && r.read_age_s < missing;
+        let in_air = !good || p.quiet(r.level, fresh, dt);
+        p.watch_lift(r.record_s.filter(|_| trusted), in_air, dt);
+        let held = p.hold(trusted && r.valid_bits < CODE_BACK_BITS, fresh, dt);
+        let motion = if held {
+            p.motion(dt)
+        } else if trusted {
             p.follow(r.pitch, dt)
         } else {
             p.lose(s, dt)
@@ -390,7 +433,7 @@ impl Policy {
             motion
         };
         p.record_expect = p.record_expect.map(|e| e + p.speed * dt);
-        let (motion, correction) = if trusted && p.mode == Mode::Absolute && !r.past_safe {
+        let (motion, correction) = if trusted && !held && p.mode == Mode::Absolute && !r.past_safe {
             p.correct(motion, r, deck, s, dt)
         } else {
             p.candidate = None;
@@ -400,11 +443,28 @@ impl Policy {
         (p, Drive { motion, correction })
     }
 
-    /// Times how long the code is missing and, at the first read after,
-    /// notes whether that was the needle lifted and put down elsewhere.
-    fn watch_lift(&mut self, read: Option<f64>, dt: f64) {
+    /// Whether the input is quiet: under `LIFT_QUIET` of its level while
+    /// the code read (kept from the fresh reads, `fresh`).
+    fn quiet(&mut self, level: f64, fresh: bool, dt: f64) -> bool {
+        if fresh {
+            self.play_level = if self.play_level > 0.0 {
+                toward(self.play_level, level, dt, PLAY_LEVEL_S)
+            } else {
+                level
+            };
+        }
+        level < LIFT_QUIET * self.play_level
+    }
+
+    /// Times how long the needle is in the air (`in_air`: no bits, or only
+    /// the noise of a quiet input; a loud signal that does not verify is a
+    /// shaken needle, not a lifted one) and, at the first read after, notes
+    /// whether that was the needle lifted and put down elsewhere.
+    fn watch_lift(&mut self, read: Option<f64>, in_air: bool, dt: f64) {
         let Some(record_s) = read else {
-            self.off_s += dt;
+            if in_air {
+                self.off_s += dt;
+            }
             return;
         };
         if self.off_s > 0.0 {
@@ -413,6 +473,21 @@ impl Policy {
             self.off_s = 0.0;
         }
         self.last_read = Some(record_s);
+    }
+
+    /// Whether a rolling record that lost its code (bits arrive but do not
+    /// match it, `shaken`; no `fresh` read) plays on at its speed this
+    /// block: for `KNOCK_HOLD_S` from the last fresh read while rolling.
+    fn hold(&mut self, shaken: bool, fresh: bool, dt: f64) -> bool {
+        if fresh {
+            self.hold_s = if self.handling { 0.0 } else { KNOCK_HOLD_S };
+            return false;
+        }
+        if !shaken || self.handling || self.hold_s <= 0.0 {
+            return false;
+        }
+        self.hold_s -= dt;
+        true
     }
 
     /// A trusted reading: Roll or Handle, with hysteresis.
@@ -657,6 +732,9 @@ mod tests {
             pitch,
             since_last_bit: 0.0002,
             record_s: None,
+            read_age_s: 0.0,
+            valid_bits: 0,
+            level: 0.1,
             past_safe: false,
         }
     }
@@ -683,6 +761,46 @@ mod tests {
             (*p, drive) = p.step(r, &deck(), s, DT);
         }
         drive
+    }
+
+    #[test]
+    fn a_rolling_record_that_loses_its_code_plays_on_for_the_hold() {
+        let s = settings(Mode::Relative);
+        let mut p = Policy::new(&s);
+        run(&mut p, &locked(1.0, 30.0), &s, 20);
+        // A knock: bits arrive, the code does not verify, the speeds are
+        // noise.
+        let hold = (KNOCK_HOLD_S / DT) as usize;
+        for (i, pitch) in [0.3, -0.3, 0.05, 1.3].iter().cycle().take(hold).enumerate() {
+            let drive = run(&mut p, &reading(*pitch), &s, 1);
+            assert_eq!(drive.motion, Motion::Roll { speed: 1.0 }, "block {i}");
+        }
+        // Past the hold, the readings are followed.
+        let drive = run(&mut p, &reading(0.3), &s, 2);
+        assert!(matches!(drive.motion, Motion::Handle { .. }), "{drive:?}");
+        // A code read again arms the hold again; one that stopped
+        // advancing (read long ago) is not a fresh read.
+        run(&mut p, &locked(1.0, 31.0), &s, 20);
+        let stale = Reading {
+            read_age_s: 0.05,
+            ..locked(0.3, 31.0)
+        };
+        let drive = run(&mut p, &stale, &s, 1);
+        assert_eq!(drive.motion, Motion::Roll { speed: 1.0 });
+    }
+
+    #[test]
+    fn a_handled_record_follows_its_speeds_without_the_code() {
+        let s = settings(Mode::Relative);
+        let mut p = Policy::new(&s);
+        run(&mut p, &locked(1.0, 30.0), &s, 20);
+        // The hand slows it, read in the code: handled from there on.
+        run(&mut p, &locked(0.3, 30.1), &s, 2);
+        let drive = run(&mut p, &reading(-0.5), &s, 1);
+        assert!(
+            matches!(drive.motion, Motion::Handle { delta_s } if (delta_s + 0.5 * DT).abs() < 1e-12),
+            "{drive:?}"
+        );
     }
 
     #[test]

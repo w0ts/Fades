@@ -278,6 +278,9 @@ impl TimecodeDeck {
             record_s: out
                 .position
                 .map(|p| self.record_time(p.cycle) + trail + out.pitch * p.age),
+            read_age_s: out.position.map_or(0.0, |p| p.age),
+            valid_bits: out.valid_bits,
+            level: out.level,
             past_safe: out.position.is_some_and(|p| p.past_safe),
         };
         let settings = Self::policy_settings(&self.settings, self.carrier_hz, self.format);

@@ -297,6 +297,117 @@ fn traces_the_absolute_mode_through_a_recording() {
     );
 }
 
+/// Every block of a recording through the engine, written as CSV to
+/// `FADES_TIMECODE_CSV`: what the decoder read and what the deck did, to
+/// see what shocks to the turntable (knocks, a needle jumping) make the
+/// deck do. `FADES_TIMECODE_MODE`: `relative` (default) or `absolute`;
+/// the record from `FADES_TIMECODE_FORMAT` (default `traktor_a`) and
+/// `FADES_TIMECODE_RPM45=1`.
+#[test]
+#[ignore = "needs a recording: FADES_TIMECODE_WAV=/path/to/recording.wav"]
+fn traces_every_block_of_a_recording() {
+    use fades_engine::timecode::Mode;
+    use std::io::Write;
+    let (Ok(path), Ok(csv)) = (
+        std::env::var("FADES_TIMECODE_WAV"),
+        std::env::var("FADES_TIMECODE_CSV"),
+    ) else {
+        eprintln!("FADES_TIMECODE_WAV or FADES_TIMECODE_CSV is not set");
+        return;
+    };
+    let pair = wav::channels_from_env("FADES_TIMECODE_PAIR");
+    let format = std::env::var("FADES_TIMECODE_FORMAT")
+        .ok()
+        .and_then(|n| Format::from_name(&n))
+        .unwrap_or(Format::TraktorA);
+    let rpm_45 = std::env::var("FADES_TIMECODE_RPM45").is_ok_and(|v| v == "1");
+    let mode = match std::env::var("FADES_TIMECODE_MODE").as_deref() {
+        Ok("absolute") => Mode::Absolute,
+        _ => Mode::Relative,
+    };
+    let block: usize = env_or("FADES_TIMECODE_BLOCK", 512);
+    let seconds: f64 = env_or("FADES_TIMECODE_SECONDS", 120.0);
+
+    let bytes = head(&path, 0.0, seconds);
+    let count = usize::from(u16::from_le_bytes([bytes[22], bytes[23]]));
+    let file = wav::read_wav(&bytes, &pair);
+    drop(bytes);
+    let rate = file.rate;
+    let (left, right) = (&file.channels[0], &file.channels[1]);
+    let (mut renderer, mut controller) = channel(rate);
+    let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(block * count * 16);
+    renderer.set_input(Some(fades_engine::input::InputFeed::new(
+        consumer, count, 4096,
+    )));
+    let track_s = seconds + 60.0;
+    let tone: Vec<f32> = (0..(track_s * f64::from(rate)) as usize)
+        .flat_map(|i| {
+            let v = (i as f32 * 0.01).sin() * 0.1;
+            [v, v]
+        })
+        .collect();
+    controller
+        .send(Command::Deck(
+            0,
+            DeckCommand::Load(Arc::new(Track::from_stereo(rate, tone))),
+        ))
+        .unwrap();
+    let settings = DeckTimecode {
+        mode,
+        ..DeckTimecode::default()
+    };
+    let routing = (pair[0] as u16, pair[1] as u16);
+    let deck = TimecodeDeck::for_engine(
+        Arc::new(Table::build(format)),
+        decoder_config(format, rate, rpm_45, false),
+        routing,
+        settings,
+    );
+    controller.send(Command::Timecode(0, Some(deck))).unwrap();
+
+    let mut out_file = std::io::BufWriter::new(std::fs::File::create(&csv).expect("create csv"));
+    writeln!(
+        out_file,
+        "t,signal,pitch,record_s,position_s,tempo,playing,scratching,rolling,coasting,jumps"
+    )
+    .unwrap();
+    let mut out = vec![0.0f32; 2 * block];
+    let mut interleaved = vec![0.0f32; block * count];
+    for start in (0..left.len()).step_by(block) {
+        let n = block.min(left.len() - start);
+        interleaved.fill(0.0);
+        for i in 0..n {
+            interleaved[i * count + pair[0]] = left[start + i];
+            interleaved[i * count + pair[1]] = right[start + i];
+        }
+        for &v in &interleaved[..n * count] {
+            producer.push(v).expect("the input ring has room");
+        }
+        renderer.render(&mut out[..2 * n], 2, None);
+        controller.collect_garbage();
+        let state = controller.state();
+        let tc = state.timecode[0].expect("the timecode deck runs");
+        let deck = &state.decks[0];
+        writeln!(
+            out_file,
+            "{:.5},{:?},{:.5},{},{:.5},{:.5},{},{},{},{},{}",
+            (start + n) as f64 / f64::from(rate),
+            tc.signal,
+            tc.pitch,
+            tc.record_s.map_or(String::new(), |s| format!("{s:.4}")),
+            deck.position_s,
+            deck.tempo,
+            u8::from(deck.playing),
+            u8::from(deck.scratching),
+            u8::from(tc.rolling),
+            u8::from(tc.coasting),
+            deck.jumps,
+        )
+        .unwrap();
+    }
+    println!("{path}: {format:?} {mode:?}, blocks of {block}: written to {csv}");
+}
+
 #[test]
 #[ignore = "needs a recording: FADES_TIMECODE_WAV=/path/to/recording.wav"]
 #[allow(clippy::too_many_lines)] // one run, printed as it goes
