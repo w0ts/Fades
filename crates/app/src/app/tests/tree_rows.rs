@@ -175,3 +175,19 @@ fn the_pluses_sit_at_the_right_end_of_their_rows() {
         );
     }
 }
+
+#[test]
+fn a_right_click_on_a_playlist_folder_offers_rename() {
+    let mut h = themed("tree-rows-folder-menu");
+    setup(&mut h);
+    let shapes = pane(&mut h);
+    let sets = row(&h, &shapes, "📁 Sets").0;
+    click(&mut h, sets.center(), egui::PointerButton::Secondary);
+    let shapes = frame_with(&mut h, Vec::new());
+    let whole = Rect::from_min_size(Pos2::ZERO, h.screen);
+    let mut found = Vec::new();
+    for s in &shapes {
+        walk(&s.shape, "Rename", whole, &mut found);
+    }
+    assert_eq!(found.len(), 1, "the folder menu offers Rename: {found:?}");
+}

@@ -938,7 +938,9 @@ impl Browser {
                     let header = self.group(ui, &title, ("node", node.id), group, |b, ui| {
                         b.subtree(ui, Some(node.id));
                     });
-                    let response = header.interact(egui::Sense::drag());
+                    // The row is dragged to move the folder; the header's own
+                    // clicks (the right click of the menu among them) stay.
+                    let response = header.interact(egui::Sense::drag()).union(header);
                     response.dnd_set_drag_payload(NodeDrag(node.id));
                     if let Some(drag) = crate::widgets::released::<NodeDrag>(&response) {
                         self.move_node(drag.0, Some(node.id));
