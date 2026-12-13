@@ -14,6 +14,7 @@ mod auto_cue;
 mod auto_gain;
 mod automatic_cues;
 mod automation;
+mod background_pace;
 mod bounded;
 mod browser;
 #[cfg(any(target_os = "ios", test))]
@@ -349,6 +350,8 @@ struct App {
     loop_capture: Option<app::LoopCopyFor>,
     motor_decks: [bool; DECKS],
     playing: [bool; DECKS],
+    /// When sound was last heard playing (`background_pace::paced`).
+    last_sound: Option<Instant>,
     watch: [Option<track_store::Watch>; DECKS],
     decks_bottom: f32,
     /// The compact hub's open panel (`hub`).
@@ -614,6 +617,7 @@ impl App {
             loop_capture: None,
             motor_decks: [false; DECKS],
             playing: [false; DECKS],
+            last_sound: None,
             watch: std::array::from_fn(|_| None),
             decks_bottom: 0.0,
             hub_slide: None,
@@ -995,6 +999,7 @@ impl App {
             self.settings.keep_screen_awake || busy,
             self.playing.contains(&true) || busy,
         );
+        self.pace_background(&state);
         self.tick_wifi_sync(&ctx);
         for (deck, playing) in self.decks.iter_mut().zip(self.playing) {
             if !playing {

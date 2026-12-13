@@ -60,6 +60,8 @@ pub struct MeasureQueue {
     pub sound: crate::sound_model::Shared,
     /// The worker waits here, before its next track, while the app sleeps.
     pub(crate) hold: crate::idle_sleep::Hold,
+    /// One track at a time while sound plays (shared with the other queues).
+    pub(crate) pace: crate::background_pace::Pace,
 }
 
 impl Default for MeasureQueue {
@@ -74,6 +76,7 @@ impl Default for MeasureQueue {
             library_read: false,
             sound: Arc::default(),
             hold: crate::idle_sleep::Hold::default(),
+            pace: crate::background_pace::Pace::default(),
         }
     }
 }
@@ -174,21 +177,24 @@ impl MeasureQueue {
     }
 
     fn spawn(&self, wake: eframe::egui::Context) {
-        let (shared, done, model, hold) = (
+        let (shared, done, model, hold, pace) = (
             Arc::clone(&self.shared),
             self.done_tx.clone(),
             Arc::clone(&self.sound),
             self.hold.clone(),
+            self.pace.clone(),
         );
         let spawned = std::thread::Builder::new()
             .name("measures".into())
             .spawn(move || {
+                crate::background_pace::lowest_priority();
                 loop {
                     hold.wait();
                     // One track at a time already: wait while the system is
                     // short, and while a deck loads (its decode and its
                     // analysis come first).
                     crate::memory::wait_for_quiet(|| false);
+                    let _turn = pace.turn();
                     let job = shared.lock().ok().and_then(|mut s| {
                         let job = s.jobs.pop_front();
                         s.running = job.is_some();

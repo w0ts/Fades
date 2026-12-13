@@ -589,6 +589,9 @@ impl Browser {
 
     /// Reads the library and shows the collection.
     fn opened(mut self) -> Self {
+        let pace = self.rescan.pace();
+        self.analysis.pace = pace.clone();
+        self.measures.pace = pace;
         self.refresh();
         self.show(Source::Collection);
         self
@@ -733,6 +736,19 @@ impl Browser {
         self.measures.hold.set(asleep);
         self.rescan.hold(asleep);
         self.stem_jobs.hold.set(asleep);
+    }
+
+    /// While sound plays (and for `background_pace::GRACE` after) the
+    /// analysis, the measures and the rescan take one track at a time
+    /// between them.
+    pub(crate) fn pace_background(&self, paced: bool) {
+        self.rescan.pace().set(paced);
+    }
+
+    /// Whether the background is paced (sound playing).
+    #[cfg(test)]
+    pub(crate) fn background_paced(&self) -> bool {
+        self.rescan.pace().is_paced()
     }
 
     /// Whether the background work is held (the sleeping app).

@@ -10,6 +10,7 @@ use crate::App;
 mod audio_device;
 mod auto_box;
 mod automix;
+mod background_pace;
 mod backup;
 mod big_view_key;
 mod busy_model;

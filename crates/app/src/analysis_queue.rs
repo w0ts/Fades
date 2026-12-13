@@ -57,6 +57,8 @@ pub struct AnalysisQueue {
     running: Arc<Mutex<usize>>,
     /// Workers wait here, before their next track, while the app sleeps.
     pub(crate) hold: crate::idle_sleep::Hold,
+    /// One track at a time while sound plays (shared with the other queues).
+    pub(crate) pace: crate::background_pace::Pace,
     pub sound: crate::sound_model::Shared,
     pub total: usize,
     pub finished: usize,
@@ -81,6 +83,7 @@ impl Default for AnalysisQueue {
             cancel: Arc::default(),
             running: Arc::default(),
             hold: crate::idle_sleep::Hold::default(),
+            pace: crate::background_pace::Pace::default(),
             sound: Arc::default(),
             total: 0,
             finished: 0,
@@ -151,13 +154,14 @@ impl AnalysisQueue {
     }
 
     fn spawn(&self, wake: eframe::egui::Context) {
-        let (jobs, done, cancel, running, model, hold) = (
+        let (jobs, done, cancel, running, model, hold, pace) = (
             Arc::clone(&self.jobs),
             self.done_tx.clone(),
             Arc::clone(&self.cancel),
             Arc::clone(&self.running),
             Arc::clone(&self.sound),
             self.hold.clone(),
+            self.pace.clone(),
         );
         if let Ok(mut r) = running.lock() {
             *r += 1;
@@ -165,6 +169,7 @@ impl AnalysisQueue {
         let spawned = std::thread::Builder::new()
             .name("analysis".into())
             .spawn(move || {
+                crate::background_pace::lowest_priority();
                 loop {
                     hold.wait();
                     if cancel.load(Ordering::Relaxed) {
@@ -173,6 +178,7 @@ impl AnalysisQueue {
                     if !crate::memory::wait_for_room(|| cancel.load(Ordering::Relaxed)) {
                         break;
                     }
+                    let _turn = pace.turn();
                     let job = jobs.lock().ok().and_then(|mut j| j.pop());
                     let Some((track, path, parts, tempo)) = job else {
                         break;

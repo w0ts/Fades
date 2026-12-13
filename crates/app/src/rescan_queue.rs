@@ -53,6 +53,8 @@ struct Shared {
     limit: usize,
     /// Readers wait here, before their next file, while the app sleeps.
     hold: crate::idle_sleep::Hold,
+    /// One file at a time while sound plays (shared with the other queues).
+    pace: crate::background_pace::Pace,
 }
 
 impl Shared {
@@ -63,6 +65,7 @@ impl Shared {
             active: AtomicUsize::new(0),
             limit: limit.max(1),
             hold: crate::idle_sleep::Hold::default(),
+            pace: crate::background_pace::Pace::default(),
         }
     }
 
@@ -105,14 +108,17 @@ impl Shared {
 /// One reader: takes files until none wait. Leaving, it looks once more,
 /// so files added while it was leaving are never left behind.
 fn read_files(shared: &Shared, tx: &Sender<Finished>, wake: &eframe::egui::Context) {
+    crate::background_pace::lowest_priority();
     loop {
         // Waiting before taking a file: a file taken is read.
         while let Some((job, quick)) = {
             shared.hold.wait();
             shared.next()
         } {
+            let turn = shared.pace.turn();
             let outcome =
                 crate::support::crash::job(|| Ok(process(&job, quick))).unwrap_or(Outcome::Failed);
+            drop(turn);
             if tx.send((job.track, outcome)).is_err() {
                 shared.release();
                 return;
@@ -174,6 +180,11 @@ impl RescanQueue {
                 self.shared.release();
             }
         }
+    }
+
+    /// The pace its readers keep; the other background queues share it.
+    pub(crate) fn pace(&self) -> crate::background_pace::Pace {
+        self.shared.pace.clone()
     }
 
     /// Readers wait before their next file while `held`.

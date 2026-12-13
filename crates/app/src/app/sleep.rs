@@ -194,6 +194,19 @@ fn pointer_events(events: &[egui::Event]) -> Vec<egui::Event> {
 }
 
 impl App {
+    /// Paces the background work (`background_pace`): one track at a time
+    /// while sound plays or a Performance test runs, and for a few seconds
+    /// after.
+    pub(crate) fn pace_background(&mut self, state: &EngineState) {
+        let now = Instant::now();
+        let playing = sound_playing(state) || self.device_test.running();
+        if playing {
+            self.last_sound = Some(now);
+        }
+        self.browser
+            .pace_background(crate::background_pace::paced(playing, self.last_sound, now));
+    }
+
     /// The first step of a frame. Takes note of the input, asks the rule,
     /// sleeps or wakes as it says. `true`: the app sleeps and the quiet
     /// screen was drawn, so the frame ends here.
