@@ -1019,20 +1019,6 @@ impl Browser {
         }
     }
 
-    /// Adds `tracks` (ids as a drag carries them) to playlist `node`.
-    pub(crate) fn add_tracks_to_playlist(&mut self, node: i64, tracks: &[i64]) {
-        if self.shared.entries_locked(node) {
-            self.say_locked(node);
-            return;
-        }
-        let tracks: Vec<i64> = tracks.iter().filter_map(|&id| self.resolve(id)).collect();
-        let result = self.with_lib(|lib| lib.add_to_playlist(node, &tracks));
-        Self::report(result);
-        if self.source == Source::Node(node) {
-            self.recompute();
-        }
-    }
-
     pub(super) fn move_node(&mut self, id: i64, parent: Option<i64>) {
         if id == parent.unwrap_or(-1) {
             return;

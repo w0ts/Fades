@@ -58,6 +58,8 @@ pub(super) enum Entry {
         mode: Option<LoadMode>,
     },
     Preview,
+    /// Opens the picker of the playlist to add the tracks to.
+    AddToPlaylist,
     GenerateStems,
     DeleteStems,
     RemoveFromPlaylist(i64),
@@ -106,7 +108,7 @@ pub(super) enum Flow {
     Across,
 }
 
-/// A part of a column, under its own caption.
+/// A part of a column: buttons under their own caption.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Part {
     Group {
@@ -114,8 +116,6 @@ pub(super) enum Part {
         flow: Flow,
         entries: Vec<Entry>,
     },
-    /// The playlists to add the tracks to: a scrolling list.
-    Playlists,
 }
 
 fn down(caption: &'static str, entries: Vec<Entry>) -> Part {
@@ -161,7 +161,6 @@ pub(super) fn columns(f: Facts) -> Vec<Vec<Part>> {
     }
     let columns = [
         load_column(f),
-        vec![Part::Playlists, lists_group(f)],
         analysis_column(f),
         vec![
             down(
@@ -207,6 +206,8 @@ fn load_column(f: Facts) -> Vec<Part> {
         vec![across("Load", decks(None).collect())]
     };
     column.push(down("Play", vec![Entry::Preview]));
+    column.push(down("Playlists", vec![Entry::AddToPlaylist]));
+    column.push(lists_group(f));
     let one = f.count == 1;
     let stems = [
         (one && f.can_generate_stems).then_some(Entry::GenerateStems),
@@ -304,6 +305,7 @@ impl Entry {
             Self::Tagging(menu) => return Effect::Tagging(menu),
             Self::TrackEditor => return Effect::TrackEditor,
             Self::Preview => Pending::Preview(id),
+            Self::AddToPlaylist => Pending::PickPlaylist,
             Self::GenerateStems => Pending::GenerateStems(id),
             Self::DeleteStems => Pending::DeleteStems(id),
             Self::RemoveFromPlaylist(list) | Self::RemoveFromLoops(list) => {
@@ -345,6 +347,7 @@ impl Entry {
             Self::TrackEditor => "Edit in Track Editor",
             Self::Color(_) | Self::Rate(_) => return String::new(),
             Self::Preview => "Preview",
+            Self::AddToPlaylist => "Add to playlist…",
             Self::GenerateStems => "Generate",
             Self::DeleteStems => "Delete stems",
             Self::Consolidate(_) => "Consolidate",
@@ -404,6 +407,7 @@ impl Entry {
                 return names.get(usize::from(value)).map(|&n| n.to_owned());
             }
             Self::Preview => "Preview (headphones)",
+            Self::AddToPlaylist => "Pick a playlist to add the tracks to",
             Self::GenerateStems => "Generate Stems",
             Self::DeleteStems => "Delete Associated Stems",
             Self::Consolidate(_) => "Make the order shown the playlist's order",
@@ -464,9 +468,6 @@ pub(super) fn matching<'a>(playlists: &'a [(i64, String)], query: &str) -> Vec<&
         .collect()
 }
 
-/// More playlists than this get a search field.
-pub(super) const SEARCH_FROM: usize = 10;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,10 +476,7 @@ mod tests {
         columns(f)
             .into_iter()
             .flatten()
-            .flat_map(|part| match part {
-                Part::Group { entries, .. } => entries,
-                Part::Playlists => Vec::new(),
-            })
+            .flat_map(|Part::Group { entries, .. }| entries)
             .collect()
     }
 
@@ -504,6 +502,7 @@ mod tests {
                 mode: None,
             },
             Entry::Preview,
+            Entry::AddToPlaylist,
             Entry::ResetPlayed,
             Entry::SendTo,
             Entry::Analyse { special: false },
@@ -541,9 +540,12 @@ mod tests {
         assert!(!all.contains(&Entry::GenerateStems));
         assert!(!all.contains(&Entry::FullRescan));
         let parts = columns(one());
-        assert_eq!(parts.len(), 5, "five columns");
+        assert_eq!(parts.len(), 4, "four columns, none listing the playlists");
         assert!(parts.iter().all(|column| !column.is_empty()));
-        assert_eq!(parts[1][0], Part::Playlists, "the playlists to add to");
+        assert!(
+            parts[0].contains(&down("Playlists", vec![Entry::AddToPlaylist])),
+            "one button to add to a playlist, in the first column"
+        );
     }
 
     #[test]
@@ -665,6 +667,7 @@ mod tests {
         );
         for (entry, pending) in [
             (Entry::Preview, Pending::Preview(id)),
+            (Entry::AddToPlaylist, Pending::PickPlaylist),
             (Entry::GenerateStems, Pending::GenerateStems(id)),
             (Entry::DeleteStems, Pending::DeleteStems(id)),
             (Entry::RemoveFromPlaylist(4), Pending::RemoveFrom(4)),
@@ -724,12 +727,7 @@ mod tests {
             !entries(several).contains(&Entry::TrackEditor),
             "one at a time"
         );
-        assert!(
-            !columns(guest)
-                .iter()
-                .flatten()
-                .any(|p| *p == Part::Playlists)
-        );
+        assert!(!entries(guest).contains(&Entry::AddToPlaylist));
         let played = Facts {
             list: List::GuestPlayed(4),
             ..guest

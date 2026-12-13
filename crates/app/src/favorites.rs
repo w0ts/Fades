@@ -48,7 +48,8 @@ pub enum Target {
     },
 }
 
-pub fn node_path(nodes: &[Node], id: i64) -> Option<String> {
+/// The names of node `id` and its folders, the top folder first.
+fn node_names(nodes: &[Node], id: i64) -> Option<Vec<&str>> {
     let mut names = Vec::new();
     let mut at = Some(id);
     while let Some(i) = at {
@@ -57,7 +58,16 @@ pub fn node_path(nodes: &[Node], id: i64) -> Option<String> {
         at = node.parent;
     }
     names.reverse();
-    Some(format!("$PLAYLIST/t{}", names.join("/t")))
+    Some(names)
+}
+
+pub fn node_path(nodes: &[Node], id: i64) -> Option<String> {
+    node_names(nodes, id).map(|names| format!("$PLAYLIST/t{}", names.join("/t")))
+}
+
+/// Node `id` as the user reads it: its folders and its name, "Folder / List".
+pub fn shown_path(nodes: &[Node], id: i64) -> Option<String> {
+    node_names(nodes, id).map(|names| names.join(" / "))
 }
 
 pub fn retarget(slots: &mut [String], old: &str, new: &str) {
@@ -218,6 +228,9 @@ mod tests {
         );
         assert_eq!(resolve(&nodes, "$PLAYLIST/tGigs"), Some(Target::Node(2)));
         assert_eq!(resolve(&nodes, "$PLAYLIST/tMissing"), None);
+        assert_eq!(shown_path(&nodes, 3).as_deref(), Some("Gigs / Peak"));
+        assert_eq!(shown_path(&nodes, 1).as_deref(), Some("Preparation"));
+        assert_eq!(shown_path(&nodes, 9), None);
         assert_eq!(resolve(&nodes, "$HISTORY"), Some(Target::History));
         assert_eq!(resolve(&nodes, "$RECORDER"), Some(Target::Recordings));
         assert_eq!(resolve(&nodes, ""), None);

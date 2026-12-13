@@ -51,6 +51,8 @@ mod playlist_notes;
 mod rating_popup;
 mod remote;
 pub(crate) use remote::LoadOf;
+mod add_to_list;
+mod add_to_list_view;
 mod rescan;
 mod retag;
 mod retag_fill;
@@ -388,6 +390,8 @@ pub struct Browser {
     keys: KeyView,
     editing: Option<TrackEdit>,
     found_in: Option<(i64, Vec<i64>)>,
+    /// "Add to playlist…" open: the picker of the playlist.
+    add_picker: Option<add_to_list_view::Picker>,
     preview: Preview,
     preview_state: fades_engine::DeckState,
     loaded: Vec<i64>,
@@ -549,6 +553,7 @@ impl Browser {
             keys: KeyView::default(),
             editing: None,
             found_in: None,
+            add_picker: None,
             preview: Preview::default(),
             preview_state: fades_engine::DeckState::default(),
             analysis: AnalysisQueue::default(),
@@ -1192,6 +1197,7 @@ impl Browser {
         self.stem_model_dialog(ctx);
         self.edit_dialog(ctx);
         self.found_in_dialog(ctx);
+        self.playlist_picker(ctx);
         self.retag_windows(ctx);
     }
 
@@ -1234,7 +1240,9 @@ impl Browser {
         playing: [bool; 4],
         actions: &mut Vec<BrowserAction>,
     ) {
-        if ui.ctx().text_edit_focused() || self.view.is_empty() {
+        // The browser's open question keeps Enter (its primary) and the
+        // arrows: they do not reach the list under it.
+        if ui.ctx().text_edit_focused() || self.view.is_empty() || self.ask.is_some() {
             return;
         }
         let none = egui::Modifiers::NONE;
