@@ -40,17 +40,15 @@ fn settings_files_from_before_load_and_a_bad_field_falls_back() {
 }
 
 #[test]
-fn writing_identities_is_on_by_default_and_an_older_file_without_it_reads_as_on() {
-    assert!(WifiSyncSettings::default().burn_identity.0);
-    let older: WifiSyncSettings =
-        serde_json::from_str(r#"{"enabled":true,"name":"Studio"}"#).unwrap();
-    assert!(
-        older.burn_identity.0,
-        "tolerant: a missing field is the default"
-    );
-    let off: WifiSyncSettings = serde_json::from_str(r#"{"burn_identity":false}"#).unwrap();
-    assert!(!off.burn_identity.0);
-    let again: WifiSyncSettings =
-        serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
-    assert!(!again.burn_identity.0, "off is kept");
+fn a_settings_file_that_still_says_to_write_identities_reads_with_the_rest_kept() {
+    use crate::prefs::Settings;
+    for value in ["true", "false"] {
+        let (read, _) = Settings::from_json(&format!(
+            r#"{{"wifi_sync": {{"name": "Studio", "receive_hours": 12, "burn_identity": {value}}}}}"#
+        ));
+        assert_eq!(read.wifi_sync.name, "Studio", "{value}");
+        assert_eq!(read.wifi_sync.receive_hours, 12, "{value}");
+        let saved = serde_json::to_string(&read.wifi_sync).unwrap();
+        assert!(!saved.contains("burn_identity"), "not written back");
+    }
 }

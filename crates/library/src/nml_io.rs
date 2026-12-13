@@ -71,7 +71,7 @@ fn insert_entry(
     element: &Element,
     path: &str,
 ) -> Result<(i64, usize)> {
-    let lead_s = crate::lead::collection_lead_s(&paths::local_path(&entry.location));
+    let lead_s = crate::lead::collection_lead_s(Some(&**tx), &paths::local_path(&entry.location));
     let t = entry_track(entry, path.to_owned(), lead_s);
     tx.execute(
         "INSERT INTO tracks (path, title, artist, album, genre, label, comment, key_text, musical_key, \
@@ -123,7 +123,7 @@ fn insert_entry(
 
 /// A collection file's entry as a track at `path`: its names, tempo, key,
 /// cues and grid, positions in seconds of our decoder (`lead_s`: what
-/// [`crate::lead::collection_lead_s`] gives for its file). The one mapping of an entry,
+/// `Library::collection_lead_s` gives for its file). The one mapping of an entry,
 /// for the import and for a guest drive's collection file.
 pub(crate) fn entry_track(
     entry: &fades_formats::nml::Entry,

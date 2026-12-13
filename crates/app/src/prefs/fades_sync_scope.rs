@@ -1,6 +1,6 @@
 //! What to sync, on the Fades Sync page: ONE list for this device, applied
-//! to every other device (the receiver chooses what comes to it): the
-//! identity in the tags, mappings, kits, preferences, and at the bottom
+//! to every other device (the receiver chooses what comes to it):
+//! mappings, kits, preferences, and at the bottom
 //! Music, a dropdown: None (to begin with) / All / Some. With Some the other
 //! devices' playlists, folders and collections show inline, to tick. Nothing
 //! syncs until the Sync checkbox is ticked; after that a
@@ -32,12 +32,6 @@ pub(super) fn what(ui: &mut Ui, s: &mut Settings, handle: &Handle) {
 }
 
 fn switches(ui: &mut Ui, s: &mut Settings) {
-    search::check_with(
-        ui,
-        &mut s.wifi_sync.burn_identity.0,
-        "Write an identity into my tracks' tags",
-        "identity id uid fingerprint hidden field tags id3 write files",
-    );
     let f = &mut s.fades_sync;
     search::check_with(
         ui,

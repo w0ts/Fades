@@ -383,3 +383,14 @@ The first identity of a track, the hash of its audio file's bytes, goes stale at
 - **Tag edits:** the app writes tags only through `fades_library::tags::write`, which keeps unknown frames/atoms/comments; a test checks `FADES_UID` survives it for mp3, wav, flac, opus and m4a.
 
 Not verified: real files from a library (tags with odd layouts, very large files, network drives), Vorbis (`.ogg`) files (same code as opus, no fixture), aac/alac in other containers, a real iPad or computer, and the app's other tag writers running at the same moment as a burn (the check for a file written meanwhile narrows the window, it does not remove it).
+
+## Identity from the audio only, nothing written (2026-12-13)
+
+Burning is gone: every write changed the file's bytes and modification time, so backups copied the file again and any hash of the whole file changed. Fades no longer writes identities into files, and the setting `wifi_sync.burn_identity` and its checkbox are gone (a settings file that still has the field, true or false, reads as before, the rest kept).
+
+- **The identity is the hash of the file's audio only** (`fades_library::audio_hash`, the spans from `fades_formats::payload`): MP3 without its `ID3v2`, `ID3v1`, APE, Lyrics3 and appended tags and without the Xing/Info/VBRI header frame (no music in it, and header-fixing tools rewrite it); FLAC frames after the metadata blocks; Ogg packets without the comment header and without the page framing (page numbers and checksums move when the comment header changes size); MP4 `mdat` payloads; the WAV `data` and AIFF `SSND` chunks. Other formats: the whole file, as before. Tag edits (ours or another program's) leave it as it is, and two copies of the same audio with different tags have the same identity.
+- **Kept from earlier versions:** a `FADES_UID` already in a file is still read and kept (never written). A whole-file hash stored in a library stays the track's identity while the file is unchanged; `uid_still_holds` accepts a file whose audio hash or whole-file hash is the identity. When neither matches (the file was written to since), the track takes its audio hash and the old identity goes to `uid_aliases`, so a device that still lists it is told "changed" and the next listing carries the new one. No pass re-keys the library: the iPad's copies and friends' lists keep matching the identities they have.
+- **Receiver (`audio::finish`):** the wanted identity must be the whole-file hash of the received bytes, the audio hash of the received `.part` file, or its `FADES_UID`.
+- **The pass (`wifi_sync/hasher.rs`)** only reads: tracks without an identity get their audio hash.
+
+Not verified: a real iPad or friend's device. Known gap: a track identified by an earlier version (whole-file hash) and the same audio identified by this one on another device (audio hash) do not match until the first file is written to.

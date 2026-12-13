@@ -1,3 +1,4 @@
+pub mod audio_hash;
 pub mod automatic_cues;
 pub mod backup;
 pub mod clock;
@@ -34,6 +35,8 @@ pub mod suggest;
 pub mod sync_access;
 pub mod tags;
 mod tempo_fold;
+#[cfg(test)]
+mod test_files;
 pub mod transfer_lists;
 
 use std::fmt::Write as _;
@@ -41,8 +44,9 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+pub use audio_hash::{FileHashes, audio_hash, file_hashes};
 pub use history::{GuestPlay, HistoryEntry, HistorySession};
-pub use identity::{BurnOutcome, tag_uid_of};
+pub use identity::tag_uid_of;
 pub use sample_deck::SampleSetRow;
 pub use smart::Query;
 
@@ -387,7 +391,8 @@ const ADDED_COLUMNS: [(&str, &str); 22] = [
     ("grid_map", "TEXT"),
     ("analysis_version", "INTEGER"),
     ("uid", "TEXT"),
-    // Whether the identity is written into the file's tags (`identity`).
+    // Where the identity came from: `burned` when read from the tags of a
+    // file an earlier version wrote it into (`identity`), else a hash.
     ("uid_burn", "TEXT"),
 ];
 
@@ -509,6 +514,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     conn.execute_batch("CREATE INDEX IF NOT EXISTS tracks_uid ON tracks(uid)")?;
     identity::migrate(conn)?;
+    lead::migrate(conn)?;
     if added {
         nml_io::backfill_extras(conn)?;
     }
@@ -1061,12 +1067,13 @@ impl Library {
         }))
     }
 
-    /// The track's identity across devices: the one burned into its file's
-    /// tags (`identity`) when it has one, else the hash of its audio file's
-    /// bytes (`storage::file_hash`), as text. Worked out the first time it
-    /// is asked for (a stem hash already taken is the same value) and kept;
-    /// `None` when the file cannot be read. The path may carry the `#<n>`
-    /// of a duplicate import.
+    /// The track's identity across devices (`identity`): the one an earlier
+    /// version wrote into its file's tags when it has one, else the hash of
+    /// its file's audio (`audio_hash`), as text. Worked out the first time it
+    /// is asked for and kept (an identity stored by an earlier version, the
+    /// hash of the whole file, is kept too); `None` when the file cannot be
+    /// read. Never writes to the file. The path may carry the `#<n>` of a
+    /// duplicate import.
     pub fn track_uid(&mut self, id: i64) -> Result<Option<String>> {
         let row: Option<(String, Option<String>)> = self
             .conn
@@ -1088,15 +1095,12 @@ impl Library {
             )?;
             return Ok(Some(burned));
         }
-        let hash = match self.stem_hash(id)? {
-            Some(hash) => hash,
-            None => match storage::file_hash(Path::new(drives::file_part(&path))) {
-                Ok(hash) => hash,
-                Err(e) => {
-                    log::debug!("uid: cannot read {path}: {e}");
-                    return Ok(None);
-                }
-            },
+        let hash = match audio_hash::audio_hash(Path::new(drives::file_part(&path))) {
+            Ok(hash) => hash,
+            Err(e) => {
+                log::debug!("uid: cannot read {path}: {e}");
+                return Ok(None);
+            }
         };
         let uid = storage::hash_text(hash);
         self.conn
@@ -1104,8 +1108,8 @@ impl Library {
         Ok(Some(uid))
     }
 
-    /// The local track with this identity (or one it had before its
-    /// identity was burned into its file), if one has been worked out.
+    /// The local track with this identity (or one it went by before, an
+    /// alias), if one has been worked out.
     pub fn track_by_uid(&self, uid: &str) -> Result<Option<i64>> {
         Ok(self
             .conn

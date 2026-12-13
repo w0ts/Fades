@@ -48,9 +48,8 @@ fn desktop(tracks: usize) -> (Library, usize, usize, usize) {
         .collect();
     let mut cues = 0;
     for (n, &id) in ids.iter().enumerate() {
-        lib.set_stem_hash(id, Some([u32::try_from(n).unwrap(), 7, 8, 9]))
-            .unwrap();
-        lib.track_uid(id).unwrap().unwrap();
+        let uid = fades_library::storage::hash_text([u32::try_from(n).unwrap(), 7, 8, 9]);
+        assert!(lib.set_track_uid(id, &uid).unwrap());
         lib.set_rating(id, u8::try_from(n % 6).unwrap()).unwrap();
         let wanted = 1 + n % 2;
         let list: Vec<CuePoint> = (0..wanted)
@@ -292,8 +291,8 @@ fn a_full_loopback_pull_of_thousands_of_rows_matches_the_desktop() {
         .flatten()
         .collect();
     for (id, n) in owned.iter().zip([5u32, 6]) {
-        pad.set_stem_hash(*id, Some([n, 7, 8, 9])).unwrap();
-        pad.track_uid(*id).unwrap();
+        pad.set_track_uid(*id, &fades_library::storage::hash_text([n, 7, 8, 9]))
+            .unwrap();
     }
 
     let started = std::time::Instant::now();

@@ -29,10 +29,6 @@ pub(super) fn app_on_file_with(name: &str, adjust: impl FnOnce(&mut Config)) -> 
     static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut h = Harness::new(&format!("{name}-{n}"));
-    // The devices of these tests may hold the same audio with no tag
-    // carrying an identity between them: they match by the hash of the
-    // bytes, so nothing is written into files.
-    h.app.settings.wifi_sync.burn_identity.0 = false;
     let db = h.dir.join("library.db");
     h.app.browser = Browser::in_file(&db);
     let mut config = Config {

@@ -960,7 +960,10 @@ mod tests {
     fn give_uids(lib: &mut Library, ids: &[i64]) {
         for &id in ids {
             let n = u32::try_from(id).unwrap();
-            lib.set_stem_hash(id, Some([n, 1, 2, 3])).unwrap();
+            assert!(
+                lib.set_track_uid(id, &crate::storage::hash_text([n, 1, 2, 3]))
+                    .unwrap()
+            );
             assert!(lib.track_uid(id).unwrap().is_some());
         }
     }
@@ -1021,9 +1024,8 @@ mod tests {
 
         // The tablet owns one of the same files (same uid) and four others.
         let (mut pad, pad_ids) = library_with(1);
-        pad.set_stem_hash(pad_ids[0], Some([u32::try_from(ids[0]).unwrap(), 1, 2, 3]))
-            .unwrap();
-        pad.track_uid(pad_ids[0]).unwrap();
+        let shared = crate::storage::hash_text([u32::try_from(ids[0]).unwrap(), 1, 2, 3]);
+        assert!(pad.set_track_uid(pad_ids[0], &shared).unwrap());
 
         pad.remote_begin("mac", "Studio Mac", true).unwrap();
         for table in Table::ALL {

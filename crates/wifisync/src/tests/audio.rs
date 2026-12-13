@@ -412,43 +412,54 @@ fn tiny_flac() -> Vec<u8> {
     out
 }
 
-/// A library of one real FLAC file whose identity is burned into its tags.
-fn burned_song(dir: &Path) -> (Library, i64, PathBuf, String) {
-    let path = dir.join("Burned - Song.flac");
+/// A library of one real FLAC file and its track.
+fn tagged_song(dir: &Path) -> (Library, i64, PathBuf) {
+    let path = dir.join("Tagged - Song.flac");
     std::fs::write(&path, tiny_flac()).unwrap();
     let mut lib = Library::open_in_memory().unwrap();
     let id = lib
         .add_read_files(vec![(path.clone(), FileFacts::default())])
         .unwrap()[0]
         .unwrap();
-    let hash = lib.track_uid(id).unwrap().unwrap();
-    let fades_library::BurnOutcome::Burned(uid) = lib.burn_uid(id).unwrap() else {
-        panic!("the file should take an identity");
-    };
-    assert_ne!(uid, hash);
-    (lib, id, path, hash)
+    (lib, id, path)
 }
 
-#[test]
-fn a_burned_file_is_accepted_after_its_tags_were_edited_on_the_computer() {
-    let dir = Scratch::new("burned");
-    let (mut lib, id, path, _) = burned_song(dir.path());
-    let uid = lib.track_uid(id).unwrap().unwrap();
-    // Listed with the burned identity, then edited: the bytes are not the
-    // ones any hash was taken from.
+/// Writes the track's tags into its file with a new title.
+fn edit_tags(lib: &mut Library, id: i64) {
     lib.set_text(id, fades_library::TextField::Title, "Edited later")
         .unwrap();
     lib.write_tags(id, fades_formats::nml::KeyNotation::OpenKey)
         .unwrap();
+}
+
+/// A track whose identity is the hash of every byte of its file, as earlier
+/// versions stored it; its file is then edited. Gives that identity.
+fn whole_file_song(dir: &Path) -> (Library, PathBuf, String) {
+    let (mut lib, id, path) = tagged_song(dir);
+    let whole =
+        fades_library::storage::hash_text(fades_library::storage::file_hash(&path).unwrap());
+    assert!(lib.set_track_uid(id, &whole).unwrap());
+    edit_tags(&mut lib, id);
+    (lib, path, whole)
+}
+
+#[test]
+fn a_file_is_accepted_after_its_tags_were_edited_on_the_computer() {
+    let dir = Scratch::new("edited");
+    let (mut lib, id, path) = tagged_song(dir.path());
+    let uid = lib.track_uid(id).unwrap().unwrap();
+    // Listed with its identity, then edited: the bytes are not the ones
+    // listed, the audio is.
+    edit_tags(&mut lib, id);
     let bytes = std::fs::read(&path).unwrap();
     let rig = start_gated(lib, None);
     let client = paired_client(&rig);
-    let inbox = Scratch::new("burned-in");
+    let inbox = Scratch::new("edited-in");
     let mut pad = Pad::default();
     let wanted = Wanted {
         uid: uid.clone(),
         size: bytes.len() as u64,
-        label: "Burned - Song.flac".into(),
+        label: "Tagged - Song.flac".into(),
     };
     let report = client
         .fetch_audio(
@@ -464,18 +475,18 @@ fn a_burned_file_is_accepted_after_its_tags_were_edited_on_the_computer() {
 }
 
 #[test]
-fn the_old_hash_identity_of_a_burned_file_is_refused_as_edited() {
-    let dir = Scratch::new("burned-old");
-    let (lib, _, path, hash) = burned_song(dir.path());
+fn an_earlier_whole_file_identity_of_an_edited_file_is_refused_as_edited() {
+    let dir = Scratch::new("whole-old");
+    let (lib, path, hash) = whole_file_song(dir.path());
     let size = std::fs::metadata(&path).unwrap().len();
     let rig = start_gated(lib, None);
     let client = paired_client(&rig);
-    let inbox = Scratch::new("burned-old-in");
+    let inbox = Scratch::new("whole-old-in");
     let mut pad = Pad::default();
     let wanted = Wanted {
         uid: hash,
         size,
-        label: "Burned - Song.flac".into(),
+        label: "Tagged - Song.flac".into(),
     };
     let report = client
         .fetch_audio(
@@ -494,12 +505,12 @@ fn the_old_hash_identity_of_a_burned_file_is_refused_as_edited() {
 #[test]
 fn an_identity_no_track_has_is_not_served() {
     // Nothing is served for an identity that is neither a track's nor an old one of it.
-    let dir = Scratch::new("burned-wrong");
-    let (lib, _, path, _) = burned_song(dir.path());
+    let dir = Scratch::new("unknown-uid");
+    let (lib, _, path) = tagged_song(dir.path());
     let size = std::fs::metadata(&path).unwrap().len();
     let rig = start_gated(lib, None);
     let client = paired_client(&rig);
-    let inbox = Scratch::new("burned-wrong-in");
+    let inbox = Scratch::new("unknown-uid-in");
     let mut pad = Pad::default();
     let wanted = Wanted {
         uid: "0123456789abcdef0123456789abcdef".into(),

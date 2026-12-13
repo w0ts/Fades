@@ -256,7 +256,7 @@ pub fn write_group(tx: &Transaction<'_>, id: i64, group: &str, value: &Value) ->
 }
 
 /// The local row of a track identity (a real file's row before a stand-in),
-/// following identities the track had before it was burned.
+/// following identities the track went by before (aliases).
 pub fn find(conn: &Connection, uid: &str) -> Result<Option<i64>> {
     Ok(conn
         .query_row(

@@ -2,11 +2,9 @@
 //! the background, while sync is on. A track without an identity is not sent
 //! to the other device, so this is what fills the iPad's view of the library.
 //!
-//! The identity is written into the file's own tags (`Library::burn_uid`)
-//! while the setting `burn_identity` is on, at a few files a second at most;
-//! a file that cannot be written (or with the setting off) gets the hash of
-//! its audio bytes instead (`Library::track_uid`). Only tracks not burned
-//! yet are touched, so a pass stopped half way goes on where it was.
+//! The identity is the hash of the file's audio (`Library::track_uid`); the
+//! worker only reads files, it never writes to them. Only tracks without an
+//! identity are read, so a pass stopped half way goes on where it was.
 //!
 //! One worker thread. It never runs while a deck plays, it reads one file at
 //! a time with a pause between files, and it stores each result as it goes,
@@ -19,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use fades_library::{BurnOutcome, Library};
+use fades_library::Library;
 
 use super::LibrarySource;
 
@@ -30,9 +28,6 @@ const ROUND: usize = 4;
 pub(crate) struct Timing {
     /// Between two files.
     pub between_files: Duration,
-    /// After a file was written to: at most a few a second, so a library of
-    /// thousands does not hammer the disk.
-    pub between_burns: Duration,
     /// While a deck plays.
     pub paused: Duration,
     /// After a pass that identified everything it could and found nothing missing.
@@ -44,7 +39,6 @@ pub(crate) struct Timing {
 impl Timing {
     pub const USER: Self = Self {
         between_files: Duration::from_millis(25),
-        between_burns: Duration::from_millis(250),
         paused: Duration::from_millis(500),
         idle: Duration::from_secs(10),
         retry: Duration::from_secs(120),
@@ -127,7 +121,6 @@ impl Hasher {
     pub fn start(
         source: &LibrarySource,
         playing: Arc<AtomicBool>,
-        burn: Arc<AtomicBool>,
         timing: Timing,
     ) -> Result<Self, String> {
         let mut handle = Handle::open(source)?;
@@ -136,7 +129,7 @@ impl Hasher {
         let worker = (Arc::clone(&stop), Arc::clone(&progress));
         let thread = std::thread::Builder::new()
             .name("wifisync-identify".into())
-            .spawn(move || run(&mut handle, &worker.0, &worker.1, &playing, &burn, timing))
+            .spawn(move || run(&mut handle, &worker.0, &worker.1, &playing, timing))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             stop,
@@ -177,51 +170,19 @@ fn count(handle: &mut Handle, progress: &Progress) {
     }
 }
 
-/// What one pass does: where it is in each list, and what went wrong.
+/// What one pass does: where it is, and what it could not read.
 #[derive(Default)]
 struct Pass {
-    after_burn: i64,
-    after_hash: i64,
+    after: i64,
     unreadable: usize,
-    /// Something not written this time (to try again later).
-    retry: bool,
 }
 
-/// The next few tracks to work on, and whether they are to be burned (else
-/// only hashed). Burning takes the tracks not burned yet; what it leaves
-/// without any identity (a file that could not be read) is hashed after.
-fn next_batch(handle: &mut Handle, burning: bool, pass: &Pass) -> (Vec<i64>, bool) {
-    if burning {
-        let ids = handle
-            .with(|lib| lib.tracks_to_burn(pass.after_burn, ROUND))
-            .unwrap_or_default();
-        if !ids.is_empty() {
-            return (ids, true);
-        }
-    }
-    let ids = handle
-        .with(|lib| lib.tracks_missing_uid(pass.after_hash, ROUND))
-        .unwrap_or_default();
-    (ids, false)
-}
-
-/// Works on one track; whether a file was written to.
-fn work(handle: &mut Handle, id: i64, burn: bool, pass: &mut Pass) -> bool {
-    let mut wrote = false;
-    if burn {
-        pass.after_burn = id;
-        match handle.with(|lib| lib.burn_uid(id)) {
-            Ok(BurnOutcome::Burned(_)) => wrote = true,
-            Ok(BurnOutcome::AlreadyHad | BurnOutcome::Unsupported) => {}
-            Ok(BurnOutcome::Failed(_)) | Err(_) => pass.retry = true,
-        }
-    }
-    pass.after_hash = pass.after_hash.max(id);
-    // A track that was not burned keeps (or gets) the identity of its bytes.
+/// Works on one track: reads its file for its identity.
+fn work(handle: &mut Handle, id: i64, pass: &mut Pass) {
+    pass.after = pass.after.max(id);
     if !matches!(handle.with(|lib| lib.track_uid(id)), Ok(Some(_))) {
         pass.unreadable += 1;
     }
-    wrote
 }
 
 fn run(
@@ -229,7 +190,6 @@ fn run(
     stop: &AtomicBool,
     progress: &Progress,
     playing: &AtomicBool,
-    burn: &AtomicBool,
     timing: Timing,
 ) {
     let mut pass = Pass::default();
@@ -241,15 +201,17 @@ fn run(
             nap(timing.paused, stop);
             continue;
         }
-        let (ids, burning) = next_batch(handle, burn.load(Ordering::Relaxed), &pass);
+        let ids = handle
+            .with(|lib| lib.tracks_missing_uid(pass.after, ROUND))
+            .unwrap_or_default();
         if ids.is_empty() {
-            // The pass is over: what is left could not be read or written.
+            // The pass is over: what is left could not be read.
             progress
                 .unreadable
                 .store(pass.unreadable, Ordering::Relaxed);
             count(handle, progress);
             progress.passes.fetch_add(1, Ordering::Relaxed);
-            let wait = if pass.unreadable > 0 || pass.retry {
+            let wait = if pass.unreadable > 0 {
                 timing.retry
             } else {
                 timing.idle
@@ -264,15 +226,8 @@ fn run(
             }
             // The next round continues after the last one tried, so a file
             // that cannot be read is not asked again in this pass.
-            let wrote = work(handle, id, burning, &mut pass);
-            nap(
-                if wrote {
-                    timing.between_burns
-                } else {
-                    timing.between_files
-                },
-                stop,
-            );
+            work(handle, id, &mut pass);
+            nap(timing.between_files, stop);
         }
         count(handle, progress);
     }
@@ -288,7 +243,6 @@ mod tests {
 
     const FAST: Timing = Timing {
         between_files: Duration::from_millis(1),
-        between_burns: Duration::from_millis(1),
         paused: Duration::from_millis(5),
         idle: Duration::from_millis(20),
         retry: Duration::from_millis(20),
@@ -328,13 +282,8 @@ mod tests {
     fn every_readable_track_gets_its_identity_and_the_unreadable_are_counted() {
         let (lib, dir) = library("all", 9, 2);
         let playing = Arc::new(AtomicBool::new(false));
-        let mut hasher = Hasher::start(
-            &LibrarySource::Shared(Arc::clone(&lib)),
-            playing,
-            Arc::new(AtomicBool::new(false)),
-            FAST,
-        )
-        .unwrap();
+        let mut hasher =
+            Hasher::start(&LibrarySource::Shared(Arc::clone(&lib)), playing, FAST).unwrap();
         wait_for("the pass", || {
             let p = hasher.progress.snapshot();
             p.identified == 9 && p.unreadable == 2
@@ -358,7 +307,6 @@ mod tests {
         let mut hasher = Hasher::start(
             &LibrarySource::Shared(Arc::clone(&lib)),
             Arc::clone(&playing),
-            Arc::new(AtomicBool::new(false)),
             FAST,
         )
         .unwrap();
@@ -382,7 +330,6 @@ mod tests {
         let (lib, dir) = library("later", 2, 0);
         let mut hasher = Hasher::start(
             &LibrarySource::Shared(Arc::clone(&lib)),
-            Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
             FAST,
         )
@@ -411,7 +358,6 @@ mod tests {
         let mut hasher = Hasher::start(
             &LibrarySource::Shared(lib),
             Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
             slow,
         )
         .unwrap();
@@ -439,7 +385,7 @@ mod tests {
     /// `flacs` real FLAC files and one that is not audio, in a library.
     fn flac_library(name: &str, flacs: u8) -> (Arc<Mutex<Library>>, PathBuf, Vec<PathBuf>) {
         let dir =
-            std::env::temp_dir().join(format!("fades-wifi-burn-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("fades-wifi-files-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut files = Vec::new();
@@ -463,35 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn with_the_setting_on_identities_are_burned_and_unwritable_files_are_hashed() {
-        let (lib, dir, files) = flac_library("on", 5);
-        let mut hasher = Hasher::start(
-            &LibrarySource::Shared(Arc::clone(&lib)),
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(true)),
-            FAST,
-        )
-        .unwrap();
-        wait_for("the pass", || {
-            let p = hasher.progress.snapshot();
-            p.identified == 6 && p.complete()
-        });
-        for file in &files[..5] {
-            assert!(fades_library::tag_uid_of(file).is_some(), "{file:?}");
-        }
-        assert_eq!(fades_library::tag_uid_of(&files[5]), None);
-        let lib = lib.lock().unwrap();
-        assert_eq!(lib.tracks_to_burn(0, 10).unwrap(), Vec::<i64>::new());
-        assert_eq!(lib.uid_coverage().unwrap(), (6, 6));
-        let id = lib.track_by_uid(&fades_library::tag_uid_of(&files[0]).unwrap());
-        assert!(id.unwrap().is_some());
-        drop(lib);
-        hasher.stop();
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn with_the_setting_off_no_file_is_ever_touched() {
+    fn no_file_is_ever_written_to() {
         let (lib, dir, files) = flac_library("off", 4);
         let before: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
         let mtimes: Vec<_> = files
@@ -500,7 +418,6 @@ mod tests {
             .collect();
         let mut hasher = Hasher::start(
             &LibrarySource::Shared(Arc::clone(&lib)),
-            Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
             FAST,
         )
@@ -515,28 +432,6 @@ mod tests {
             );
             assert_eq!(fades_library::tag_uid_of(file), None);
         }
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_playing_deck_stops_the_writing_too() {
-        let (lib, dir, files) = flac_library("deck", 3);
-        let playing = Arc::new(AtomicBool::new(true));
-        let mut hasher = Hasher::start(
-            &LibrarySource::Shared(Arc::clone(&lib)),
-            Arc::clone(&playing),
-            Arc::new(AtomicBool::new(true)),
-            FAST,
-        )
-        .unwrap();
-        wait_for("the pause to show", || hasher.progress.snapshot().paused);
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(files.iter().all(|f| fades_library::tag_uid_of(f).is_none()));
-        playing.store(false, Ordering::Relaxed);
-        wait_for("the writing", || {
-            fades_library::tag_uid_of(&files[0]).is_some()
-        });
-        hasher.stop();
         let _ = std::fs::remove_dir_all(dir);
     }
 }

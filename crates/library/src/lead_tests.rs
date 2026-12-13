@@ -1,10 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use fades_formats::mpeg::LEAD_FIELD;
-use lofty::TextEncoding;
-use lofty::id3::v2::{ExtendedTextFrame, Frame, Id3v2Tag};
-use lofty::mpeg::MpegFile;
-
 use super::*;
 use crate::paths;
 
@@ -17,12 +12,13 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Silent MPEG-1 Layer III audio after an Info frame, with an `ID3v2` tag
-/// holding `recorded` as the lead field when given.
-fn mp3(dir: &Path, name: &str, recorded: Option<&str>) -> PathBuf {
-    let mut frame = vec![0u8; 417];
+/// Silent MPEG-1 Layer III audio after an Info frame, `fill` in its frames
+/// (files of other audio differ in it).
+fn mp3_of(dir: &Path, name: &str, fill: u8) -> PathBuf {
+    let mut frame = vec![fill; 417];
     frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
-    let mut info = frame.clone();
+    let mut info = vec![0u8; 417];
+    info[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
     info[36..40].copy_from_slice(b"Info");
     let mut bytes = info;
     for _ in 0..40 {
@@ -30,36 +26,67 @@ fn mp3(dir: &Path, name: &str, recorded: Option<&str>) -> PathBuf {
     }
     let path = dir.join(name);
     std::fs::write(&path, &bytes).unwrap();
-    if let Some(text) = recorded {
-        crate::tags::edit::<MpegFile>(&path, |f| {
-            let mut tag = Id3v2Tag::default();
-            tag.insert(Frame::UserText(ExtendedTextFrame::new(
-                TextEncoding::Latin1,
-                LEAD_FIELD,
-                text.to_owned(),
-            )));
-            f.set_id3v2(tag);
-        })
-        .unwrap();
-    }
     path
 }
 
+fn mp3(dir: &Path, name: &str) -> PathBuf {
+    mp3_of(dir, name, 0)
+}
+
+fn record(lib: &mut Library, file: &Path, lead: &str) {
+    lib.record_lead(&AudioKey::of(file).unwrap(), lead).unwrap();
+}
+
 #[test]
-fn an_mp3s_own_lead_counts_unless_it_records_another() {
+fn an_mp3s_own_lead_counts_unless_the_library_records_another() {
     let dir = temp_dir("own");
-    let plain = mp3(&dir, "a.MP3", None);
-    assert!((collection_lead_s(&plain) - OWN_LEAD_S).abs() < 1e-12);
-    let replaced = mp3(&dir, "b.mp3", Some("0@44100"));
-    assert_eq!(recorded_lead_text(&replaced).as_deref(), Some("0@44100"));
-    assert_eq!(collection_lead_s(&replaced), 0.0);
-    let longer = mp3(&dir, "c.mp3", Some("2257@44100"));
-    assert!((collection_lead_s(&longer) - 2257.0 / 44_100.0).abs() < 1e-12);
-    let unreadable = mp3(&dir, "d.mp3", Some("soon"));
-    assert!((collection_lead_s(&unreadable) - OWN_LEAD_S).abs() < 1e-12);
+    let mut lib = Library::open_in_memory().unwrap();
+    let plain = mp3_of(&dir, "a.MP3", 1);
+    assert!((lib.collection_lead_s(&plain) - OWN_LEAD_S).abs() < 1e-12);
+    let replaced = mp3_of(&dir, "b.mp3", 2);
+    let bytes = std::fs::read(&replaced).unwrap();
+    record(&mut lib, &replaced, "0@44100");
+    assert_eq!(
+        std::fs::read(&replaced).unwrap(),
+        bytes,
+        "the file is untouched"
+    );
+    assert_eq!(lib.recorded_lead_at(&replaced).as_deref(), Some("0@44100"));
+    assert_eq!(lib.collection_lead_s(&replaced), 0.0);
+    assert!(
+        (lib.collection_lead_s(&plain) - OWN_LEAD_S).abs() < 1e-12,
+        "other audio of the same length has no record"
+    );
+    assert!(
+        (collection_lead_s(None, &replaced) - OWN_LEAD_S).abs() < 1e-12,
+        "no library, no record"
+    );
+    let longer = mp3_of(&dir, "c.mp3", 3);
+    record(&mut lib, &longer, "2257@44100");
+    assert!((lib.collection_lead_s(&longer) - 2257.0 / 44_100.0).abs() < 1e-12);
+    let key = AudioKey::of(&longer).unwrap();
+    assert!(lib.record_lead(&key, "soon").is_err());
+    assert_eq!(lib.recorded_lead(&key).as_deref(), Some("2257@44100"));
     std::fs::copy(&plain, dir.join("a.wav")).unwrap();
-    assert_eq!(collection_lead_s(&dir.join("a.wav")), 0.0);
-    assert_eq!(collection_lead_s(&dir.join("missing.mp3")), 0.0);
+    assert_eq!(lib.collection_lead_s(&dir.join("a.wav")), 0.0);
+    assert_eq!(lib.collection_lead_s(&dir.join("missing.mp3")), 0.0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_record_follows_the_audio_through_a_rename_and_tag_edits() {
+    let dir = temp_dir("follow");
+    let mut lib = Library::open_in_memory().unwrap();
+    let file = mp3(&dir, "a.mp3");
+    record(&mut lib, &file, "0@44100");
+    let moved = dir.join("Renamed.mp3");
+    std::fs::rename(&file, &moved).unwrap();
+    let id = lib.add_file(&moved).unwrap();
+    lib.set_text(id, crate::TextField::Title, "Edited").unwrap();
+    lib.write_tags(id, fades_formats::nml::KeyNotation::OpenKey)
+        .unwrap();
+    assert_eq!(lib.recorded_lead_at(&moved).as_deref(), Some("0@44100"));
+    assert_eq!(lib.collection_lead_s(&moved), 0.0);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -100,10 +127,11 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 #[test]
-fn the_import_takes_off_the_lead_the_file_records() {
+fn the_import_takes_off_the_lead_the_library_records_for_the_file() {
     let dir = temp_dir("import");
-    let file = mp3(&dir, "a.mp3", Some("0@44100"));
+    let file = mp3(&dir, "a.mp3");
     let mut lib = Library::open_in_memory().unwrap();
+    record(&mut lib, &file, "0@44100");
     lib.import_nml(collection(&dir, &file)).unwrap();
     let (anchor, cues) = positions(&lib);
     assert!(close(anchor, 1.0), "{anchor}");
@@ -114,7 +142,7 @@ fn the_import_takes_off_the_lead_the_file_records() {
 #[test]
 fn imported_positions_move_to_the_earlier_files_lead_once() {
     let dir = temp_dir("shift");
-    let file = mp3(&dir, "a.mp3", None);
+    let file = mp3(&dir, "a.mp3");
     let mut lib = Library::open_in_memory().unwrap();
     let nml = collection(&dir, &file);
     lib.import_nml(&nml).unwrap();
@@ -164,7 +192,7 @@ fn imported_positions_move_to_the_earlier_files_lead_once() {
 #[test]
 fn positions_set_here_stay_where_they_are() {
     let dir = temp_dir("kept");
-    let file = mp3(&dir, "a.mp3", None);
+    let file = mp3(&dir, "a.mp3");
     let mut lib = Library::open_in_memory().unwrap();
     let nml = collection(&dir, &file);
     lib.import_nml(&nml).unwrap();

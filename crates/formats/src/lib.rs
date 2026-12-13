@@ -5,6 +5,7 @@ pub mod interop;
 pub mod mpeg;
 pub mod music_library;
 pub mod nml;
+pub mod payload;
 pub mod stem;
 pub mod tempo;
 pub mod transients;

@@ -442,7 +442,8 @@ impl Browser {
                 track = with_marks(Some(Program::Serato), &track);
             }
             Some(GuestKind::CollectionFile(_)) => {
-                track = fades_library::outside::collection_file::with_lead(&track);
+                let lib = self.lib.as_ref().ok();
+                track = fades_library::outside::collection_file::with_lead(lib, &track);
             }
             Some(GuestKind::OneLibrary) if track.cues.is_empty() && track.grid.is_none() => {
                 // Its cues and grid have not come (yet): read them now.
