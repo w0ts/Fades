@@ -59,7 +59,8 @@ pub(crate) type Handle = Rc<RefCell<WifiSync>>;
 /// by and the Receive timer. Everything secret is in `wifi-sync.json`
 /// (`store`). (The fields of the earlier own-device sync, `enabled` and
 /// `sync_*`, are gone: Fades Sync has settings of its own, and a file that
-/// still has them reads as before, the rest of it kept.)
+/// still has them reads as before, the rest of it kept. So does one with
+/// `burn_identity`: identities are no longer written into the files.)
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WifiSyncSettings {
@@ -73,24 +74,6 @@ pub struct WifiSyncSettings {
     pub receive_until: u64,
     /// The hours the next time Receive is turned on lasts: 1 or 12.
     pub receive_hours: u8,
-    /// Whether the background identity pass writes each track's identity
-    /// into its file's tags (`fades_library::identity`), so it survives tag
-    /// edits. On unless turned off; off, sync never modifies an audio file
-    /// and tracks are identified by a hash of their content. (Kept here, its
-    /// old place in the file; the switch is on the Fades Sync page.)
-    pub burn_identity: OnUnlessOff,
-}
-
-/// A switch that is on until it is turned off (a settings file without it
-/// reads as on). A type of its own, saved as a plain boolean.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct OnUnlessOff(pub bool);
-
-impl Default for OnUnlessOff {
-    fn default() -> Self {
-        Self(true)
-    }
 }
 
 /// Where the library is: the app's file (each worker opens a connection of
@@ -164,7 +147,6 @@ impl Config {
             device_name: "Test device".to_owned(),
             timing: hasher::Timing {
                 between_files: std::time::Duration::from_millis(1),
-                between_burns: std::time::Duration::from_millis(1),
                 paused: std::time::Duration::from_millis(5),
                 idle: std::time::Duration::from_millis(20),
                 retry: std::time::Duration::from_millis(20),
@@ -269,9 +251,6 @@ pub(crate) struct WifiSync {
     store: Store,
     /// True while a deck plays: sync is refused and hashing waits.
     playing: Arc<AtomicBool>,
-    /// Whether the identity worker writes identities into the files' tags
-    /// (the setting `burn_identity`; never on the iPad).
-    burn: Arc<AtomicBool>,
     host: Option<host::Host>,
     hasher: Option<hasher::Hasher>,
     tablet: tablet::Tablet,
@@ -319,7 +298,6 @@ impl WifiSync {
             config,
             store,
             playing: Arc::new(AtomicBool::new(false)),
-            burn: Arc::new(AtomicBool::new(false)),
             host: None,
             hasher: None,
             tablet: tablet::Tablet::default(),
@@ -394,8 +372,7 @@ impl WifiSync {
 
     /// One frame: follows the Receive switch and the name, keeps the files,
     /// takes what the workers finished. `identify`: Fades Sync has a device
-    /// to sync with, so every track is given its identity (and, while the
-    /// setting says so, has it written into its tags).
+    /// to sync with, so every track is given its identity.
     pub fn tick(
         &mut self,
         settings: &WifiSyncSettings,
@@ -404,10 +381,6 @@ impl WifiSync {
         now: Instant,
     ) -> Outcome {
         self.playing.store(deck_playing, Ordering::Relaxed);
-        self.burn.store(
-            settings.burn_identity.0 && !self.config.ios,
-            Ordering::Relaxed,
-        );
         self.identify = identify;
         let now_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -508,7 +481,6 @@ impl WifiSync {
             match hasher::Hasher::start(
                 &self.config.library,
                 Arc::clone(&self.playing),
-                Arc::clone(&self.burn),
                 self.config.timing,
             ) {
                 Ok(hasher) => self.hasher = Some(hasher),

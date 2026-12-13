@@ -7,56 +7,135 @@
 //! A file can take the place of another one with the music at the same
 //! times (a better copy of the same recording). The collection's positions
 //! were measured on the earlier file and count its lead, not the new one's.
-//! Such a file records the earlier lead in its tags ([`LEAD_FIELD`]), and
-//! that lead is the one taken off.
+//! The library records that earlier lead for the new file (`recorded_leads`),
+//! keyed by the hash of the new file's audio ([`AudioKey`]), so the record
+//! follows the file through moves, renames and tag edits, and the file itself
+//! is never written to. That lead is the one taken off.
 
 use std::path::Path;
 
-use fades_formats::mpeg::{self, LEAD_FIELD};
+use fades_formats::mpeg;
 use fades_formats::nml::Entry;
-use lofty::file::AudioFile as _;
-use lofty::id3::v2::Frame;
-use lofty::mpeg::MpegFile;
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::{Library, Result};
 
 /// Two positions this close are the same one.
 const SAME_S: f64 = 1e-6;
 
+pub(crate) fn migrate(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS recorded_leads (
+             audio_uid TEXT PRIMARY KEY,
+             audio_len INTEGER NOT NULL,
+             lead TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS recorded_leads_len ON recorded_leads(audio_len);",
+    )?;
+    Ok(())
+}
+
 fn is_mp3(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
 }
 
+/// What a lead is recorded under: the hash of a file's audio
+/// (`audio_hash`), as text, and how many bytes of audio it has (cheap to
+/// read, so that only a file that may have a record is hashed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioKey {
+    pub uid: String,
+    pub len: u64,
+}
+
+impl AudioKey {
+    /// The key of the file at `path` (reads all its audio).
+    pub fn of(path: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            uid: crate::storage::hash_text(crate::audio_hash::audio_hash(path)?),
+            len: crate::audio_hash::audio_len(path)?,
+        })
+    }
+}
+
+fn len_param(len: u64) -> i64 {
+    i64::try_from(len).unwrap_or(i64::MAX)
+}
+
 /// Seconds by which a collection file's positions for the file at `path` are
-/// later than ours: the lead the file records for the file it replaced, else
-/// its own. Files other than MP3 and unreadable ones line up as they are.
-pub fn collection_lead_s(path: &Path) -> f64 {
+/// later than ours: the lead recorded for the file it replaced, else its
+/// own. Files other than MP3 and unreadable ones line up as they are.
+pub(crate) fn collection_lead_s(conn: Option<&Connection>, path: &Path) -> f64 {
     if !is_mp3(path) {
         return 0.0;
     }
     let Some(own) = mpeg::file_stream_start(path) else {
         return 0.0;
     };
-    recorded_lead_s(path).unwrap_or_else(|| own.untrimmed_lead_s())
+    conn.and_then(|conn| recorded_lead_text(conn, path))
+        .and_then(|t| mpeg::parse_lead_s(&t))
+        .unwrap_or_else(|| own.untrimmed_lead_s())
 }
 
-/// The lead recorded in the file's [`LEAD_FIELD`], in seconds; `None` when it
-/// has none (or it cannot be read).
-pub fn recorded_lead_s(path: &Path) -> Option<f64> {
-    recorded_lead_text(path).and_then(|t| mpeg::parse_lead_s(&t))
+/// The lead recorded for the file at `path`, as written; `None` without one.
+/// Hashes the file only when a record with its length of audio exists.
+fn recorded_lead_text(conn: &Connection, path: &Path) -> Option<String> {
+    let len = crate::audio_hash::audio_len(path).ok()?;
+    let any: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM recorded_leads WHERE audio_len = ?1 LIMIT 1",
+            [len_param(len)],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()?;
+    any?;
+    let key = AudioKey::of(path).ok()?;
+    lead_of(conn, &key)
 }
 
-/// The value of the MP3's [`LEAD_FIELD`] as written.
-pub fn recorded_lead_text(path: &Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let options = crate::tags::parse_options().read_properties(false);
-    let audio = MpegFile::read_from(&mut file, options).ok()?;
-    audio.id3v2()?.into_iter().find_map(|frame| match frame {
-        Frame::UserText(f) if f.description == LEAD_FIELD => Some(f.content.trim().to_owned()),
-        _ => None,
-    })
+fn lead_of(conn: &Connection, key: &AudioKey) -> Option<String> {
+    conn.query_row(
+        "SELECT lead FROM recorded_leads WHERE audio_uid = ?1",
+        [&key.uid],
+        |r| r.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+impl Library {
+    /// [`collection_lead_s`] for the file at `path`.
+    pub fn collection_lead_s(&self, path: &Path) -> f64 {
+        collection_lead_s(Some(&self.conn), path)
+    }
+
+    /// The lead recorded for the file at `path`; `None` without one (or
+    /// when it cannot be read).
+    pub fn recorded_lead_at(&self, path: &Path) -> Option<String> {
+        recorded_lead_text(&self.conn, path)
+    }
+
+    /// The lead recorded for the audio `key`.
+    pub fn recorded_lead(&self, key: &AudioKey) -> Option<String> {
+        lead_of(&self.conn, key)
+    }
+
+    /// Records `lead` (a `mpeg::lead_text` value) as the lead the
+    /// collection's positions count for the audio `key`: the file with that
+    /// audio replaced one whose lead it was. Replaces an earlier record.
+    pub fn record_lead(&mut self, key: &AudioKey, lead: &str) -> Result<()> {
+        if mpeg::parse_lead_s(lead).is_none() {
+            return Err(crate::Error::Invalid(format!("not a lead: {lead}")));
+        }
+        self.conn.execute(
+            "INSERT OR REPLACE INTO recorded_leads (audio_uid, audio_len, lead) VALUES (?1, ?2, ?3)",
+            params![key.uid, len_param(key.len), lead.trim()],
+        )?;
+        Ok(())
+    }
 }
 
 /// What [`Library::shift_imported_positions`] found for one track.

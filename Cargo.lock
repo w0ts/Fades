@@ -2072,7 +2072,6 @@ dependencies = [
  "lofty",
  "log",
  "pbkdf2",
- "rand",
  "regex",
  "rusqlite",
  "serde",

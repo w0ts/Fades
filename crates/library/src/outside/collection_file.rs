@@ -107,8 +107,11 @@ pub fn read(root: &Path, file: &Path) -> crate::Result<ExternalLibrary> {
 /// `track` with its cues and grid moved to where our decoder has them: the
 /// file's positions count what an MP3 starts with. Reads the start of the
 /// file.
-pub fn with_lead(track: &ExternalTrack) -> ExternalTrack {
-    let lead_s = crate::lead::collection_lead_s(Path::new(&track.path));
+pub fn with_lead(lib: Option<&crate::Library>, track: &ExternalTrack) -> ExternalTrack {
+    let lead_s = match lib {
+        Some(lib) => lib.collection_lead_s(Path::new(&track.path)),
+        None => crate::lead::collection_lead_s(None, Path::new(&track.path)),
+    };
     let mut out = track.clone();
     if lead_s != 0.0 {
         for cue in &mut out.cues {
@@ -320,7 +323,7 @@ mod tests {
                 }
             ]
         );
-        assert_eq!(with_lead(opener), *opener, "a WAV starts where it is");
+        assert_eq!(with_lead(None, opener), *opener, "a WAV starts where it is");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

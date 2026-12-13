@@ -35,15 +35,17 @@ impl Library {
     }
 
     /// Whether `file`, the audio of the track with identity `uid`, is still
-    /// the file that identity was taken from. A burned identity is checked
-    /// in the file's tags (cheap: nothing is hashed); one that differs
-    /// there is replaced by the file's, and `false`. An identity that is
-    /// the old content hash of a track that has a burned one now is out of
-    /// date: `false`. Otherwise (no identity in the file) the bytes are
-    /// hashed: when the file was written to since (its tags, say) the
-    /// identity is worked out again and kept, so the next listing carries
-    /// the right one, and `false`. A file that cannot be read counts as
-    /// still the same.
+    /// the file that identity was taken from. An identity in the file's tags
+    /// (written by an earlier version) is checked there (cheap: nothing is
+    /// hashed); one that differs there is replaced by the file's, and
+    /// `false`. An old identity of a track that goes by another one now is
+    /// out of date: `false`. Otherwise the file is hashed: `uid` holds when
+    /// it is the hash of its audio, or of all its bytes (the identity
+    /// earlier versions stored, kept while the file is unchanged). When
+    /// neither, the file was written to since (its tags, say): the track
+    /// takes the audio hash, the old identity kept as an alias, so the next
+    /// listing carries the right one, and `false`. A file that cannot be
+    /// read counts as still the same.
     pub fn uid_still_holds(&mut self, uid: &str, file: &std::path::Path) -> Result<bool> {
         if let Some(burned) = crate::identity::tag_uid_of(file) {
             if burned == uid {
@@ -58,17 +60,23 @@ impl Library {
         if self.is_replaced_uid(uid)? {
             return Ok(false);
         }
-        let Ok(hash) = crate::storage::file_hash(file) else {
+        let Ok(hashes) = crate::audio_hash::file_hashes(file) else {
             return Ok(true);
         };
-        let now = crate::storage::hash_text(hash);
-        if now == uid {
+        let audio = crate::storage::hash_text(hashes.audio);
+        if audio == uid || crate::storage::hash_text(hashes.whole) == uid {
             return Ok(true);
         }
-        self.conn.execute(
-            "UPDATE tracks SET uid = ?2, uid_burn = NULL WHERE uid = ?1",
-            params![uid, now],
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO uid_aliases (old_uid, track_id) SELECT ?1, id FROM tracks WHERE uid = ?1",
+            [uid],
         )?;
+        tx.execute(
+            "UPDATE tracks SET uid = ?2, uid_burn = NULL WHERE uid = ?1",
+            params![uid, audio],
+        )?;
+        tx.commit()?;
         Ok(false)
     }
 
@@ -182,6 +190,10 @@ mod tests {
         let fresh = lib.track_uid(id).unwrap().unwrap();
         assert_ne!(fresh, uid);
         assert!(lib.uid_still_holds(&fresh, &song).unwrap());
+        // The old identity still finds the track, and is told it is out of date.
+        assert_eq!(lib.track_by_uid(&uid).unwrap(), Some(id));
+        assert!(!lib.uid_still_holds(&uid, &song).unwrap());
+        assert_eq!(lib.track_uid(id).unwrap(), Some(fresh));
         std::fs::remove_dir_all(&dir).ok();
     }
 

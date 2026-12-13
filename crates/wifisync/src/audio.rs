@@ -517,11 +517,17 @@ fn finish(rx: Receiving, at: &Landing<'_>, sha256: &str) -> Result<Fetched> {
             reason: "the file did not arrive intact",
         });
     }
-    // The identity is the hash of the bytes (an identity taken before tags
-    // were written), or the one burned into the file's own tags, which
-    // stays whatever the tags are edited to.
+    // The identity is the hash of the file's audio, which stays whatever
+    // the tags are edited to; or, from an earlier version, the hash of all
+    // the bytes or the identity written into the file's own tags.
+    let wanted = Some(at.item.uid.as_str());
     let identified = hash_text(uid.finish()) == at.item.uid
-        || fades_library::tag_uid_of(at.part).as_deref() == Some(at.item.uid.as_str());
+        || fades_library::audio_hash(at.part)
+            .ok()
+            .map(hash_text)
+            .as_deref()
+            == wanted
+        || fades_library::tag_uid_of(at.part).as_deref() == wanted;
     if !identified {
         std::fs::remove_file(at.part).ok();
         return Ok(Fetched::Mismatch {

@@ -879,14 +879,17 @@ fn a_track_has_one_identity_taken_from_its_bytes_and_kept() {
         lib.track_uid(ids[2]).unwrap().as_deref(),
         Some(uids[2].as_str())
     );
-    // A stem hash taken already is the same value, without reading the file.
+    // A stem hash (of the whole file) is not the identity: that is the
+    // hash of the audio.
     let d = dir.join("d.wav");
     std::fs::write(&d, b"RIFF d").unwrap();
     let id = lib.add_file(&d).unwrap();
     lib.set_stem_hash(id, Some([1, 2, 3, 4])).unwrap();
     assert_eq!(
-        lib.track_uid(id).unwrap().as_deref(),
-        Some("00000001000000020000000300000004")
+        lib.track_uid(id).unwrap(),
+        Some(storage::hash_text(
+            crate::audio_hash::audio_hash(&d).unwrap()
+        ))
     );
     // Unreadable and unknown tracks have none.
     let gone = dir.join("gone.wav");

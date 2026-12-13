@@ -34,25 +34,19 @@ impl StreamStart {
         f64::from(self.untrimmed_lead()) / f64::from(self.sample_rate)
     }
 
-    /// The lead as [`LEAD_FIELD`] records it.
+    /// The lead as text ([`lead_text`]).
     pub fn lead_text(&self) -> String {
         lead_text(self.untrimmed_lead(), self.sample_rate)
     }
 }
 
-/// The hidden tag field of a file that took the place of another one with
-/// the music at the same times: the untrimmed lead of the file it replaced.
-/// Positions measured on that earlier file count that lead, not this file's
-/// own.
-pub const LEAD_FIELD: &str = "FADES_LEAD";
-
-/// A lead of `samples` at `sample_rate`, as [`LEAD_FIELD`] holds it
-/// (`2257@44100`).
+/// A lead of `samples` at `sample_rate` as text (`2257@44100`): how the
+/// library records the lead a replacement file's positions count.
 pub fn lead_text(samples: u32, sample_rate: u32) -> String {
     format!("{samples}@{sample_rate}")
 }
 
-/// The (samples, sample rate) of a [`LEAD_FIELD`] value; `None` when it
+/// The (samples, sample rate) of a [`lead_text`] value; `None` when it
 /// cannot be read.
 pub fn parse_lead(text: &str) -> Option<(u32, u32)> {
     let (samples, rate) = text.trim().split_once('@')?;
@@ -61,7 +55,7 @@ pub fn parse_lead(text: &str) -> Option<(u32, u32)> {
     Some((samples, rate))
 }
 
-/// The lead in seconds of a [`LEAD_FIELD`] value; `None` when it cannot be
+/// The lead in seconds of a [`lead_text`] value; `None` when it cannot be
 /// read.
 pub fn parse_lead_s(text: &str) -> Option<f64> {
     parse_lead(text).map(|(samples, rate)| f64::from(samples) / f64::from(rate))
@@ -95,6 +89,17 @@ pub fn stream_start(bytes: &[u8]) -> Option<StreamStart> {
         header_frame: if delay.is_some() { header.samples } else { 0 },
         encoder_delay: delay.unwrap_or(0),
     })
+}
+
+/// Where the music of a Layer III stream starts in `bytes` (the start of the
+/// stream, past any `ID3v2` tag): the offset of its first frame, and the
+/// length of the header frame found there (a Xing/Info/VBRI frame, which holds
+/// no music), 0 without one. `None` when no Layer III frame is found.
+pub fn music_start(bytes: &[u8]) -> Option<(usize, usize)> {
+    let (at, header) = first_frame(bytes, 0)?;
+    let frame = &bytes[at..at + header.frame_len];
+    let tagged = info_tag(frame, &header).is_some() || vbri_tag(frame, &header);
+    Some((at, if tagged { header.frame_len } else { 0 }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -390,6 +395,16 @@ mod tests {
             (s.sample_rate, s.header_frame, s.encoder_delay),
             (22_050, 576, 0)
         );
+    }
+
+    #[test]
+    fn the_music_starts_after_junk_and_the_header_frame() {
+        let tagged = stream(&info_frame(*b"LAME", 1105, 0, true), 4);
+        assert_eq!(music_start(&tagged), Some((0, 417)));
+        let mut junk = vec![0u8; 7];
+        junk.extend(stream(&[], 4));
+        assert_eq!(music_start(&junk), Some((7, 0)));
+        assert_eq!(music_start(b"fLaC not an mpeg stream"), None);
     }
 
     #[test]
