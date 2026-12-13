@@ -22,6 +22,9 @@ struct Button<T> {
     label: String,
     answer: Option<T>,
     danger: bool,
+    /// Never the primary: it sits on the footer's left and only a click
+    /// gives it.
+    side: bool,
 }
 
 impl<T> Ask<T> {
@@ -58,7 +61,19 @@ impl<T> Ask<T> {
             label: label.to_owned(),
             answer,
             danger,
+            side: false,
         });
+        self
+    }
+
+    /// An answer that is never the primary, even as the only one: it sits
+    /// on the footer's left and Enter does not give it.
+    #[must_use]
+    pub fn side(mut self, label: &str, answer: T) -> Self {
+        self = self.push(label, Some(answer), false);
+        if let Some(button) = self.buttons.last_mut() {
+            button.side = true;
+        }
         self
     }
 
@@ -85,7 +100,9 @@ impl<T> Ask<T> {
 
     /// The button Enter presses: the first that is not a cancel.
     fn primary(&self) -> Option<usize> {
-        self.buttons.iter().position(|b| b.answer.is_some())
+        self.buttons
+            .iter()
+            .position(|b| b.answer.is_some() && !b.side)
     }
 
     /// The popup, and which button each of its extras is.
@@ -205,6 +222,21 @@ mod tests {
             .cancel("Cancel")
             .danger("Delete", ());
         assert_eq!(delete.primary(), Some(1), "a red answer is still Enter's");
+    }
+
+    #[test]
+    fn a_side_answer_is_never_the_primary() {
+        let ask = Ask::new("Add", "Some are there")
+            .cancel("Cancel")
+            .button("Skip those", 1)
+            .side("Add anyway", 2);
+        assert_eq!(ask.primary(), Some(1));
+        assert_eq!(ask.popup().1, [2], "on the left");
+        let alone = Ask::new("Add", "All are there")
+            .cancel("Cancel")
+            .side("Add anyway", 2);
+        assert_eq!(alone.primary(), None, "Enter gives nothing");
+        assert_eq!(alone.answer(1), Some(2), "a click still does");
     }
 
     fn frame(

@@ -382,7 +382,10 @@ impl Browser {
         }
         let tracks: Vec<i64> = tracks.iter().filter_map(|&id| self.resolve(id)).collect();
         let result = match target {
-            Some(Source::Node(id)) => self.with_lib(|lib| lib.add_to_playlist(*id, &tracks)),
+            Some(Source::Node(id)) => {
+                self.add_to_list(*id, tracks);
+                Ok(())
+            }
             Some(_) => Ok(()),
             None => {
                 let created = self.with_lib_value(|lib| {

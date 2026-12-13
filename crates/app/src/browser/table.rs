@@ -24,7 +24,8 @@ pub(super) enum Pending {
     /// A tap on a track of a touch screen: its card opens.
     OpenCard(i64),
     SelectAll,
-    AddTo(i64),
+    /// "Add to playlist…": opens the picker of the playlist.
+    PickPlaylist,
     RemoveFrom(i64),
     Consolidate(i64),
     MoveEntries(i64, Vec<usize>, usize),
@@ -257,12 +258,6 @@ impl Browser {
         // A playlist shared read only offers no editing: no adding,
         // removing or reordering.
         let in_playlist = in_playlist.filter(|&n| !self.shared.entries_locked(n));
-        let playlists: Vec<(i64, String)> = self
-            .nodes
-            .iter()
-            .filter(|n| n.kind == NodeKind::Playlist && !self.shared.entries_locked(n.id))
-            .map(|n| (n.id, n.name.clone()))
-            .collect();
         let reorderable =
             in_playlist.filter(|_| self.sort.is_empty() && self.search.trim().is_empty());
         let mut pending: Vec<Pending> = Vec::new();
@@ -463,7 +458,6 @@ impl Browser {
                             path: &path,
                             rating,
                             color,
-                            playlists: &playlists,
                         };
                         let mut out = track_menu_view::Out {
                             pending: &mut pending,
@@ -654,10 +648,7 @@ impl Browser {
                 return;
             }
             Pending::SendTracks => return self.send_selection(),
-            Pending::AddTo(node) => {
-                let tracks = self.resolve_selection();
-                self.with_lib(|lib| lib.add_to_playlist(node, &tracks))
-            }
+            Pending::PickPlaylist => return self.open_playlist_picker(),
             Pending::Color(_) | Pending::Rate(_) | Pending::RateTrack(..) | Pending::Lock(_) => {
                 return self.edit_selection(&pending);
             }

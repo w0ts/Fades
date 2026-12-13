@@ -36,6 +36,8 @@ pub(super) enum BrowserAsk {
     /// Takes a music folder off the list; `true` removes its tracks too.
     RemoveFolder(PathBuf, bool),
     SyncSongInfo,
+    /// Adds the tracks to the playlist (asked: it held some of them).
+    AddTracks(i64, Vec<i64>),
 }
 
 impl Browser {
@@ -96,6 +98,7 @@ impl Browser {
             }
             BrowserAsk::Rescan(tracks, quick) => self.rescan(&tracks, quick),
             BrowserAsk::RemoveFolder(folder, tracks) => self.remove_music_folder(&folder, tracks),
+            BrowserAsk::AddTracks(node, tracks) => self.add_now(node, &tracks),
         }
     }
 
@@ -157,9 +160,7 @@ impl Browser {
                     popup::hint(ui, "Click a playlist to show the track in it.");
                 }
                 for id in &lists {
-                    let path = crate::favorites::node_path(&self.nodes, *id).map_or_default(|p| {
-                        p.trim_start_matches("$PLAYLIST/t").replace("/t", " / ")
-                    });
+                    let path = crate::favorites::shown_path(&self.nodes, *id).unwrap_or_default();
                     if ui.selectable_label(false, path).clicked() {
                         chosen = Some(*id);
                     }
