@@ -88,8 +88,7 @@ fn profile() -> Settings {
 /// The app started with `settings`, as at a launch, with the app's fonts
 /// and spacing.
 fn started(settings: Settings, name: &str) -> Harness {
-    let dir = std::env::temp_dir().join(format!("fades-app-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("the test folder");
+    let dir = super::TestDir::fresh(name);
     let settings = Settings {
         recordings_dir: dir.join("Recordings"),
         stems_dir: dir.join("Stems"),

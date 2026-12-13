@@ -85,19 +85,53 @@ mod wifi_send;
 mod wifi_share;
 mod zoom_buttons;
 
+/// A test's own folder, empty when the test starts and gone when it ends.
+struct TestDir(PathBuf);
+
+impl TestDir {
+    /// The folder of test `name` in this process. A process id comes back
+    /// (quickly on Windows), so what an earlier process left under the same
+    /// name is cleared first: a test never starts on another's files.
+    fn fresh(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("fades-app-{name}-{}", std::process::id()));
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("a leftover test folder {} stays: {e}", dir.display()),
+        }
+        std::fs::create_dir_all(&dir).expect("the test folder");
+        Self(dir)
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 struct Harness {
     app: App,
     renderer: Renderer,
     ctx: egui::Context,
-    dir: PathBuf,
+    /// After `app`: dropped once the app has closed its files (Windows
+    /// cannot delete a file that is open).
+    dir: TestDir,
     /// The window's size.
     screen: egui::Vec2,
 }
 
 impl Harness {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("fades-app-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::fresh(name);
         let (mut app, renderer) = App::offline();
         app.settings.recordings_dir = dir.join("Recordings");
         app.settings.stems_dir = dir.join("Stems");
@@ -205,12 +239,6 @@ impl Harness {
     fn tracks(&mut self, names: &[&str]) -> Vec<i64> {
         let files: Vec<PathBuf> = names.iter().map(|n| silent_wav(&self.dir, n)).collect();
         self.app.browser.add_files(&files)
-    }
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

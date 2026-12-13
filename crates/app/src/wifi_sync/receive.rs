@@ -9,12 +9,13 @@
 //! the app puts in as an unused table, with the Accept press as the consent
 //! to import). Then the sender is told how it went.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fades_wifisync::{Fingerprint, Incoming, Kind, Peer};
 
 use super::audio::{self, Space, size_text};
 use super::fetch::FetchJob;
+use super::hasher::HashProgress;
 use super::rules::group_digits;
 use super::send::answer_in_background;
 use super::things::ReceiveJob;
@@ -26,10 +27,27 @@ use crate::i18n::tr;
 enum Stage {
     /// The playlists' rows; `pulled` is the count of finished pulls when it began.
     Rows { pulled: u64 },
+    /// The rows are in; the audio waits until this device's own tracks have
+    /// their identity, so audio that is here already is not copied again.
+    /// `passes`: the identity worker's finished passes when the rows came in.
+    Identifying { since: Instant, passes: usize },
     /// The audio files.
     Audio { fetched: u64 },
     /// The mapping table (the things worker ends it).
     Mapping,
+}
+
+/// The longest the audio of an accepted offer waits for this device's own
+/// tracks to be identified; then it is planned with what is known. (The
+/// offer itself lasts ten minutes from when it was made.)
+const IDENTIFY_WAIT: Duration = Duration::from_secs(120);
+
+/// Whether the audio of an accepted offer may be planned now: the identity
+/// worker finished a pass after the rows came in (it had `passes_at`
+/// then), or no worker runs, or it waits for a deck that plays, or the wait
+/// is over.
+fn identities_ready(progress: Option<HashProgress>, passes_at: usize, waited: Duration) -> bool {
+    waited >= IDENTIFY_WAIT || progress.is_none_or(|p| p.paused || p.passes > passes_at)
 }
 
 /// The offer being taken now.
@@ -170,6 +188,10 @@ impl WifiSync {
             .insert(hex, format!("{}:{}", offer.host, offer.port));
         self.keep_dirty = true;
         self.save_if_changed();
+        // What arrives is matched against this device's own audio by
+        // identity: the worker that gives the tracks theirs starts now, so
+        // the audio waits for it even when the rows come in at once.
+        self.follow_hasher();
         job.computers.add(offer.from, &offer.from_name);
         job.givers.insert(offer.from.to_hex());
         job.token = Some(offer.token.clone());
@@ -260,7 +282,7 @@ impl WifiSync {
 
     /// Moves an accepted offer along when a step ended: the rows are
     /// in, so the audio comes next; whatever ended last tells the sender.
-    pub(super) fn follow_receiving(&mut self, settings: &WifiSyncSettings) {
+    pub(super) fn follow_receiving(&mut self, settings: &WifiSyncSettings, now: Instant) {
         let Some(mut receiving) = self.receiving.take() else {
             return;
         };
@@ -268,11 +290,25 @@ impl WifiSync {
         let failed = matches!(state.phase, super::Phase::Failed(_));
         let next = match receiving.stage.clone() {
             Stage::Rows { pulled } if state.pulled != pulled => {
-                if receiving.audio {
-                    self.start_received_audio(settings, &receiving, state.fetched)
-                } else {
+                if !receiving.audio {
                     None
+                } else if self.tracks_missing_identity() {
+                    Some(Stage::Identifying {
+                        since: now,
+                        passes: self.hashing().map_or(0, |p| p.passes),
+                    })
+                } else {
+                    self.start_received_audio(settings, &receiving, state.fetched)
                 }
+            }
+            Stage::Identifying { since, passes }
+                if identities_ready(
+                    self.hashing(),
+                    passes,
+                    now.saturating_duration_since(since),
+                ) =>
+            {
+                self.start_received_audio(settings, &receiving, state.fetched)
             }
             Stage::Rows { .. } if failed && !self.tablet.busy() => None,
             Stage::Audio { fetched } if state.fetched != fetched => None,
@@ -283,6 +319,16 @@ impl WifiSync {
             receiving.stage = stage;
             self.receiving = Some(receiving);
         }
+    }
+
+    /// Some track of this device has no identity yet. (A library that cannot
+    /// be read counts as none: planning the audio then says so.)
+    fn tracks_missing_identity(&self) -> bool {
+        self.with_library(|lib| {
+            lib.tracks_missing_uid(0, 1)
+                .is_ok_and(|ids| !ids.is_empty())
+        })
+        .unwrap_or(false)
     }
 
     /// The rows of an accepted playlist offer are in: brings the audio of
@@ -370,6 +416,43 @@ mod tests {
             audio,
             at: Instant::now(),
         }
+    }
+
+    #[test]
+    fn the_audio_waits_for_a_pass_of_the_identity_worker_that_ends_after_the_rows() {
+        let at = |passes, paused| {
+            Some(HashProgress {
+                paused,
+                passes,
+                ..HashProgress::default()
+            })
+        };
+        let soon = Duration::from_secs(1);
+        assert!(
+            !identities_ready(at(0, false), 0, soon),
+            "first pass running"
+        );
+        assert!(
+            !identities_ready(at(3, false), 3, soon),
+            "a pass that began before"
+        );
+        assert!(
+            identities_ready(at(1, false), 0, soon),
+            "a pass ended since"
+        );
+        assert!(identities_ready(at(4, false), 3, soon));
+        assert!(
+            identities_ready(None, 0, soon),
+            "no worker: nothing to wait for"
+        );
+        assert!(
+            identities_ready(at(0, true), 0, soon),
+            "a deck plays: no wait"
+        );
+        assert!(
+            identities_ready(at(0, false), 0, IDENTIFY_WAIT),
+            "waited long enough"
+        );
     }
 
     #[test]

@@ -13,8 +13,8 @@ use fades_wifisync::Fingerprint;
 use fades_wifisync::discovery::Found;
 
 use super::wifi_share::{
-    all_identified, app_on_file, identify_tracks, owner_with_playlists, playlist_of, pump,
-    track_named,
+    all_identified, app_on_file, app_on_file_with, identify_tracks, owner_with_playlists,
+    playlist_of, pump, track_named,
 };
 use super::wifi_share::{controls_with, things_phase};
 use super::{Harness, RATE, write_wav};
@@ -259,6 +259,39 @@ fn nothing_is_taken_before_accept_and_accept_brings_exactly_the_playlist_with_it
     // The token is spent: the same offer cannot be taken again, and the
     // sender holds nothing open.
     assert!(!sender.app.wifi.borrow().send_view().unwrap().status.live());
+}
+
+#[test]
+fn audio_that_is_here_is_not_copied_again_while_the_receiver_still_identifies_its_tracks() {
+    let mut sender = sender_of_shared();
+    // The receiver identifies its tracks slowly, and Alpha, which it
+    // already has, comes last: the rows are in long before it is known.
+    let mut receiver = app_on_file_with("send-slow-identity", |config| {
+        config.timing.between_files = std::time::Duration::from_millis(100);
+    });
+    receive_on(&mut receiver);
+    let mut files: Vec<_> = (1..=5)
+        .map(|n| super::wav_from(&receiver.dir, &format!("Other {n}"), Some(1000 + n * 100)))
+        .collect();
+    files.push(super::wav_from(&receiver.dir, "Alpha", Some(100)));
+    receiver.app.browser.add_files(&files);
+    send(&mut sender, &receiver).unwrap();
+    offer_arrives(&mut sender, &mut receiver);
+    accept(&mut receiver);
+    pump(&mut sender, &mut receiver, "the copy", |s, _| {
+        matches!(status(s), Status::Done(_) | Status::Failed(_))
+    });
+    assert!(
+        matches!(status(&sender), Status::Done(_)),
+        "{:?}",
+        status(&sender)
+    );
+    let folder = receiver.dir.join("Imported").join("Received from Sam");
+    let copied: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(copied.len(), 1, "only Beta is copied: {copied:?}");
 }
 
 #[test]

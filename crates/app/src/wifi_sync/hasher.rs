@@ -59,6 +59,8 @@ pub(crate) struct Progress {
     /// Files the last pass could not read.
     pub unreadable: AtomicUsize,
     pub paused: AtomicBool,
+    /// Passes over the whole library finished since the worker started.
+    pub passes: AtomicUsize,
 }
 
 impl Progress {
@@ -68,6 +70,7 @@ impl Progress {
             total: self.total.load(Ordering::Relaxed),
             unreadable: self.unreadable.load(Ordering::Relaxed),
             paused: self.paused.load(Ordering::Relaxed),
+            passes: self.passes.load(Ordering::Relaxed),
         }
     }
 }
@@ -78,6 +81,7 @@ pub(crate) struct HashProgress {
     pub total: usize,
     pub unreadable: usize,
     pub paused: bool,
+    pub passes: usize,
 }
 
 impl HashProgress {
@@ -244,6 +248,7 @@ fn run(
                 .unreadable
                 .store(pass.unreadable, Ordering::Relaxed);
             count(handle, progress);
+            progress.passes.fetch_add(1, Ordering::Relaxed);
             let wait = if pass.unreadable > 0 || pass.retry {
                 timing.retry
             } else {

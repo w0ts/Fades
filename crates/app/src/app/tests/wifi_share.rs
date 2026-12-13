@@ -20,6 +20,11 @@ use crate::wifi_sync::{Config, LibrarySource, WifiSync};
 /// An app whose browser and sync workers share one library file, with
 /// plenty of room for audio.
 pub(super) fn app_on_file(name: &str) -> Harness {
+    app_on_file_with(name, |_| {})
+}
+
+/// [`app_on_file`] with its sync workers' wiring changed by `adjust`.
+pub(super) fn app_on_file_with(name: &str, adjust: impl FnOnce(&mut Config)) -> Harness {
     // A folder of its own: the tests run side by side.
     static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -30,12 +35,14 @@ pub(super) fn app_on_file(name: &str) -> Harness {
     h.app.settings.wifi_sync.burn_identity.0 = false;
     let db = h.dir.join("library.db");
     h.app.browser = Browser::in_file(&db);
-    *h.app.wifi.borrow_mut() = WifiSync::new(Config {
+    let mut config = Config {
         library: LibrarySource::File(db),
         audio_dir: Some(h.dir.join("Imported")),
         free_space: |_| Some(10_000_000_000),
         ..Config::offline()
-    });
+    };
+    adjust(&mut config);
+    *h.app.wifi.borrow_mut() = WifiSync::new(config);
     h
 }
 

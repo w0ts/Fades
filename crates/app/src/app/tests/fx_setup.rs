@@ -49,8 +49,7 @@ fn restarted(h: &mut Harness, name: &str) -> Harness {
 }
 
 fn started(settings: Settings, name: &str) -> Harness {
-    let dir = std::env::temp_dir().join(format!("fades-app-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("the test folder");
+    let dir = super::TestDir::fresh(name);
     let (engine, renderer) = fades_engine::Engine::offline(44_100);
     let mut app = App::build(
         settings,

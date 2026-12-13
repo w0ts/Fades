@@ -44,8 +44,6 @@ pub(crate) mod things;
 pub(crate) mod timer;
 mod transport;
 
-#[cfg(test)]
-pub(crate) use hasher::HashProgress;
 pub(crate) use receive::ReceiveView;
 pub(crate) use tablet::Phase;
 
@@ -369,9 +367,8 @@ impl WifiSync {
             .map(fades_wifisync::Identity::fingerprint)
     }
 
-    /// How far giving every track its identity is (tests).
-    #[cfg(test)]
-    pub fn hashing(&self) -> Option<HashProgress> {
+    /// How far giving every track its identity is, while the worker runs.
+    pub(crate) fn hashing(&self) -> Option<hasher::HashProgress> {
         self.hasher.as_ref().map(|h| h.progress.snapshot())
     }
 
@@ -434,7 +431,7 @@ impl WifiSync {
         if let Some(host) = &mut self.host {
             host.announce(&self.config, &name, receiving);
         }
-        self.follow_receiving(settings);
+        self.follow_receiving(settings, now);
         let lists_changed = self.follow_sent();
         self.sync_blocked();
         self.follow_hasher();
