@@ -454,8 +454,11 @@ fn closing_the_send_popup_cancels_an_offer_nobody_answered() {
     assert!(!receiver.dir.join("Imported").exists());
 }
 
+/// A deck plays on the sender: what it shares still goes, at the
+/// background's pace (one turn among the background work), and the
+/// receiver gets it during the set.
 #[test]
-fn a_deck_playing_on_the_sender_holds_the_offer_and_the_sender_says_so() {
+fn a_deck_playing_on_the_sender_still_serves_the_shared_playlist() {
     let mut sender = app_on_file("send-deck");
     sender.app.settings.wifi_sync.name = "Sam".to_owned();
     let long = write_wav(&sender.dir, "Long", &vec![3000i16; 2 * RATE as usize * 120]);
@@ -469,6 +472,7 @@ fn a_deck_playing_on_the_sender_holds_the_offer_and_the_sender_says_so() {
     sender.press(Action::PlayPause { deck: 0 });
     sender.until_engine("deck A plays", |s| s.decks[0].playing);
     sender.frame();
+    assert!(sender.app.browser.background_paced(), "the set paces it");
     let node = node_of(&mut sender, "Set");
     sender.app.wifi.borrow_mut().begin_send_playlist(node);
 
@@ -477,18 +481,23 @@ fn a_deck_playing_on_the_sender_holds_the_offer_and_the_sender_says_so() {
     send(&mut sender, &receiver).unwrap();
     offer_arrives(&mut sender, &mut receiver);
     accept(&mut receiver);
-    pump(&mut sender, &mut receiver, "the refused take", |s, _| {
-        matches!(
-            status(s),
-            Status::Held(_) | Status::Failed(_) | Status::Done(_)
-        )
-    });
-    let text = crate::wifi_sync::send::status_text(&status(&sender)).to_lowercase();
-    assert!(text.contains("deck"), "the sender's popup says why: {text}");
-    assert!(
-        receiver.app.browser.received().is_empty(),
-        "nothing was served"
+    pump(
+        &mut sender,
+        &mut receiver,
+        "the copy during the set",
+        |s, _| matches!(status(s), Status::Done(_) | Status::Failed(_)),
     );
+    assert!(
+        matches!(status(&sender), Status::Done(_)),
+        "{}",
+        crate::wifi_sync::send::status_text(&status(&sender))
+    );
+    assert!(
+        sender.app.engine_state().decks[0].playing,
+        "the deck kept playing"
+    );
+    receiver.frame();
+    assert_eq!(receiver.app.browser.received().len(), 1, "it arrived");
 }
 
 /// The sender with a mapping table "Shared one" and the popup open on it.

@@ -19,6 +19,7 @@ use crate::sync_host::nearby::Device;
 use crate::sync_host::nearby_follow::NearbyView;
 use crate::sync_host::peers::Link;
 use crate::sync_host::pending::{Answer, Request};
+use crate::sync_host::roles;
 use crate::sync_host::settings::parse_device;
 use crate::sync_host::{DeviceView, Handle, SyncHost, View, texts};
 use crate::toolkit::Button;
@@ -40,7 +41,7 @@ pub(super) fn area(ui: &mut Ui, s: &mut Settings, handle: &Handle, view: &View) 
         if crate::toolkit::add_button(ui, "Add a device by its device ID.").clicked() {
             let mut host = handle.borrow_mut();
             host.scope.adding = true;
-            host.add_as = Role::default();
+            host.add_as = None;
             host.notice = None;
         }
     });
@@ -112,18 +113,17 @@ fn request_card(ui: &mut Ui, s: &mut Settings, handle: &Handle, request: &Reques
             state_dot(ui, true);
             ui.label(RichText::new(texts::request_title(request)).strong());
         });
+        if request.said == Some(Role::Someone) {
+            text::note(ui, tr("It lists this device as someone else's."));
+        }
         ui.horizontal_wrapped(|ui| {
-            if text_button(ui, "Accept as my own device")
-                .on_hover_text(tr(Role::Me.explains()))
-                .clicked()
-            {
-                answer = Some(Answer::Accept(Role::Me));
-            }
-            if text_button(ui, "Accept as someone else's")
-                .on_hover_text(tr(Role::Someone.explains()))
-                .clicked()
-            {
-                answer = Some(Answer::Accept(Role::Someone));
+            for role in roles::accept_choices(request.said) {
+                if text_button(ui, texts::accept_label(*role))
+                    .on_hover_text(tr(role.explains()))
+                    .clicked()
+                {
+                    answer = Some(Answer::Accept(*role));
+                }
             }
             if text_button(ui, "Reject")
                 .on_hover_text(tr(
@@ -143,6 +143,31 @@ fn request_card(ui: &mut Ui, s: &mut Settings, handle: &Handle, request: &Reques
         if let Some(next) = next {
             s.fades_sync = next;
         }
+    }
+}
+
+/// When the roles differ: what the other side says, and on one of own
+/// devices the one button that makes it someone else's here too.
+fn roles_row(ui: &mut Ui, s: &mut Settings, handle: &Handle, d: &DeviceView, name: &str) {
+    let Some(here) = d.roles_differ else {
+        return;
+    };
+    ui.add(
+        egui::Label::new(crate::toolkit::ink::rich(
+            tr(texts::roles_differ(here)),
+            Ink::Danger,
+        ))
+        .wrap(),
+    );
+    if here == Role::Me
+        && text_button(ui, "Make someone else's")
+            .on_hover_text(tr(Role::Someone.explains()))
+            .clicked()
+    {
+        s.fades_sync = s.fades_sync.with_role_matched(&d.id);
+        handle
+            .borrow_mut()
+            .note(format!("{} {name}", tr("Made someone else's:")));
     }
 }
 
@@ -169,6 +194,8 @@ fn device_card(
             texts::connection(d),
             texts::guest_line(d)
         )
+    } else if d.roles_differ.is_some() {
+        format!("{} · {}", tr("Roles differ"), texts::connection(d))
     } else {
         format!(
             "{} · {}",
@@ -176,7 +203,9 @@ fn device_card(
             texts::device_line(d, chosen, audio, syncing, now)
         )
     };
-    let ink = if d.guest.is_some() {
+    let ink = if d.roles_differ.is_some() {
+        Ink::Danger
+    } else if d.guest.is_some() {
         guest_ink(d)
     } else {
         status_ink(d, chosen, syncing, audio.is_some())
@@ -194,6 +223,7 @@ fn device_card(
             let next = if open { String::new() } else { d.id.clone() };
             ui.ctx().data_mut(|m| m.insert_temp(open_id(), next));
         }
+        roles_row(ui, s, handle, d, &name);
         if open {
             ui.add_space(Space::S);
             details(ui, s, d, now);
@@ -477,24 +507,27 @@ fn id_buttons(ui: &mut Ui, host: &mut SyncHost) {
 
 /// Whose device is being added, above the ways to add one: a nearby row
 /// adds at a tap, so the choice comes first.
-fn role_choice(ui: &mut Ui, chosen: &mut Role) {
+fn role_choice(ui: &mut Ui, chosen: &mut Option<Role>) {
     ui.horizontal_wrapped(|ui| {
         for (role, label) in [
             (Role::Me, "My own device"),
             (Role::Someone, "Someone else's"),
         ] {
-            let on = *chosen == role;
+            let on = *chosen == Some(role);
             let button = ui.add(Button::new(tr(label)).lit(on));
             button.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, tr(label))
             });
             if button.clicked() {
-                *chosen = role;
+                *chosen = Some(role);
             }
         }
     });
-    popup::hint(ui, chosen.explains());
+    popup::hint(ui, chosen.map_or(CHOOSE_ROLE, Role::explains));
 }
+
+/// What the Add device dialog says until whose device it is was picked.
+const CHOOSE_ROLE: &str = "Choose whose device it is.";
 
 /// The Add device dialog, while open: whose device it is, and its ID (typed,
 /// pasted, scanned on iOS, or picked nearby); Add device (Enter) lists it,
@@ -505,7 +538,7 @@ pub(super) fn add_dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle)
         return;
     }
     take_id(ctx, &mut host);
-    let ready = !host.typed_id.trim().is_empty();
+    let ready = !host.typed_id.trim().is_empty() && host.add_as.is_some();
     let ios = cfg!(target_os = "ios");
     let error = host.notice.clone().unwrap_or_default();
     let nearby = host.nearby_view(&s.fades_sync);
@@ -566,16 +599,17 @@ fn add(s: &mut Settings, host: &mut SyncHost) {
         .device_id()
         .ok_or_else(|| tr("This device has no ID yet.").to_owned())
         .and_then(|own| {
+            let role = host.add_as.ok_or_else(|| CHOOSE_ROLE.to_owned())?;
             let id = parse_device(&host.typed_id)?;
-            s.fades_sync.with_role(host.add_as, id, "", own)
+            s.fades_sync.with_role(role, id, "", own)
         });
     match added {
         Ok(next) => {
             s.fades_sync = next;
             let short: String = host.typed_id.trim().chars().take(7).collect();
             let said = match host.add_as {
-                Role::Me => "Added",
-                Role::Someone => "Added as someone else's:",
+                Some(Role::Someone) => "Added as someone else's:",
+                _ => "Added",
             };
             host.note(format!("{} {short}", tr(said)));
             host.typed_id.clear();

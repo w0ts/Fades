@@ -15,7 +15,7 @@ use crate::session::SLICE;
 use crate::tls::Io;
 use crate::{Error, Result};
 
-fn hello(shared: &Shared) -> proto::Hello {
+fn hello(shared: &Shared, role: &str) -> proto::Hello {
     proto::Hello {
         device_name: shared.device_name.clone(),
         client_name: "Fades".into(),
@@ -24,6 +24,7 @@ fn hello(shared: &Shared) -> proto::Hello {
         timestamp: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as i64),
+        role: role.to_owned(),
     }
 }
 
@@ -136,7 +137,11 @@ pub(crate) fn establish(
     by_us: bool,
 ) -> Result<Option<Established>> {
     let mut link = Link::new(io, shared.cancel.clone(), shared.tuning.clone());
-    let theirs = link.hello(&hello(shared))?;
+    let theirs = link.hello(&hello(shared, &peer.role))?;
+    shared.emit(NodeEvent::Greeted {
+        peer: peer.device_id,
+        role: theirs.role.clone(),
+    });
     let remote_name = if theirs.device_name.is_empty() {
         theirs.client_name
     } else {
@@ -239,11 +244,17 @@ pub(crate) fn refuse_unknown(
     // Like the official program: an unknown device is not told our name.
     let anonymous = proto::Hello {
         device_name: String::new(),
-        ..hello(shared)
+        ..hello(shared, "")
     };
     let name = match link.hello(&anonymous) {
         Ok(theirs) => {
             link.close(NOT_ACCEPTED);
+            if !shared.stopping() {
+                shared.emit(NodeEvent::Greeted {
+                    peer: device,
+                    role: theirs.role.clone(),
+                });
+            }
             theirs
                 .device_name
                 .chars()

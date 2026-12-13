@@ -106,6 +106,7 @@ pub(crate) fn our_hello(config: &Config) -> proto::Hello {
         timestamp: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as i64),
+        role: String::new(),
     }
 }
 

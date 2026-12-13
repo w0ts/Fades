@@ -265,6 +265,29 @@ pub struct SyncData {
     library: Arc<Mutex<Library>>,
     transport: Arc<dyn SyncTransport>,
     settings: Option<Arc<dyn SettingsStore>>,
+    /// Taken before every step that holds the library (see `lock`).
+    pacer: Option<fades_bep::pace::Pacer>,
+}
+
+/// The library, held for one step of a round at the application's pace:
+/// the turn is taken before the library is locked and given back after.
+struct Held<'a> {
+    // Dropped first: the library is free before the turn goes back.
+    lib: std::sync::MutexGuard<'a, Library>,
+    _turn: Option<Box<dyn std::any::Any>>,
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = Library;
+    fn deref(&self) -> &Library {
+        &self.lib
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Library {
+        &mut self.lib
+    }
 }
 
 impl std::fmt::Debug for SyncData {
@@ -319,13 +342,25 @@ impl SyncData {
             library,
             transport,
             settings,
+            pacer: None,
         }
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Library>> {
-        self.library
+    /// The round with every step that holds the library taken at the pace
+    /// of `pacer` (waiting for the other devices holds no turn).
+    #[must_use]
+    pub fn with_pacer(mut self, pacer: fades_bep::pace::Pacer) -> Self {
+        self.pacer = Some(pacer);
+        self
+    }
+
+    fn lock(&self) -> Result<Held<'_>> {
+        let turn = fades_bep::pace::turn(self.pacer.as_ref());
+        let lib = self
+            .library
             .lock()
-            .map_err(|_| Error::Invalid("the library lock is poisoned".into()))
+            .map_err(|_| Error::Invalid("the library lock is poisoned".into()))?;
+        Ok(Held { lib, _turn: turn })
     }
 
     /// One round on the calling thread: export, publish, wait, import.

@@ -220,6 +220,9 @@ pub struct EngineConfig {
     /// compressed). Costs CPU on both sides; worth it on slow links.
     pub compress_data: bool,
     pub on_event: Option<Listener>,
+    /// Taken before each piece of work: a folder's scan, a message of a
+    /// peer and what follows it (see `pace`). `None`: never paced.
+    pub pacer: Option<crate::pace::Pacer>,
 }
 
 impl EngineConfig {
@@ -234,7 +237,15 @@ impl EngineConfig {
             retry_after: Duration::from_secs(5),
             compress_data: false,
             on_event: None,
+            pacer: None,
         }
+    }
+
+    /// The engine with its work taken at the pace of `pacer`.
+    #[must_use]
+    pub fn with_pacer(mut self, pacer: crate::pace::Pacer) -> Self {
+        self.pacer = Some(pacer);
+        self
     }
 
     #[must_use]
@@ -529,7 +540,10 @@ impl SyncEngine {
             if !due || folder.cfg.kind == proto::FolderType::ReceiveOnly {
                 continue;
             }
-            if let Err(e) = self.scan_folder(&folder) {
+            let turn = self.turn();
+            let scanned = self.scan_folder(&folder);
+            drop(turn);
+            if let Err(e) = scanned {
                 if !matches!(e, Error::Cancelled) {
                     self.emit(SyncEvent::FolderError {
                         folder: folder.cfg.id.clone(),
@@ -542,6 +556,11 @@ impl SyncEngine {
             }
             let _ = folder.save(self.store.as_ref(), self.cfg.save_gap, false);
         }
+    }
+
+    /// A turn of the application's pace, held for one piece of work.
+    pub(crate) fn turn(&self) -> Option<Box<dyn std::any::Any>> {
+        crate::pace::turn(self.cfg.pacer.as_ref())
     }
 
     /// Writes every changed index out now.

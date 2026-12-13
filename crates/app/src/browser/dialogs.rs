@@ -36,6 +36,8 @@ pub(super) enum BrowserAsk {
     /// Takes a music folder off the list; `true` removes its tracks too.
     RemoveFolder(PathBuf, bool),
     SyncSongInfo,
+    /// Discards a received playlist: device, playlist key.
+    Discard(String, String),
 }
 
 impl Browser {
@@ -96,6 +98,7 @@ impl Browser {
             }
             BrowserAsk::Rescan(tracks, quick) => self.rescan(&tracks, quick),
             BrowserAsk::RemoveFolder(folder, tracks) => self.remove_music_folder(&folder, tracks),
+            BrowserAsk::Discard(device, key) => self.discard_received(&device, &key),
         }
     }
 

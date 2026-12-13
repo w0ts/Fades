@@ -10,6 +10,8 @@ use fades_library::Library;
 use super::settings::Music;
 use super::*;
 
+mod pace;
+mod roles;
 mod share;
 
 struct Side {
@@ -58,6 +60,9 @@ impl Side {
 
     fn tick(&mut self) -> Outcome {
         let out = self.host.tick(&self.settings, "", Instant::now());
+        if let Some(next) = self.host.learned_roles(&self.settings) {
+            self.settings = next;
+        }
         if let Some(next) = self.host.follow_offers(&self.settings, Instant::now()) {
             self.settings = next;
         }

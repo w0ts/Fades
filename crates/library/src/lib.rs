@@ -24,6 +24,7 @@ pub mod playlist_notes;
 pub mod playlists;
 pub mod remote;
 mod remote_audio;
+mod remote_discard;
 mod remote_share;
 pub mod retag;
 pub mod sample_deck;

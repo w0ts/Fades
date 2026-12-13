@@ -39,7 +39,6 @@ impl Pace {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn is_paced(&self) -> bool {
         let (state, _) = &*self.0;
         state.lock().unwrap_or_else(PoisonError::into_inner).paced
@@ -78,6 +77,36 @@ pub(crate) fn lowest_priority() {
         thread_priority::set_current_thread_priority(thread_priority::ThreadPriority::Min)
     {
         log::debug!("background: priority not lowered: {e:?}");
+    }
+}
+
+/// A turn of `pace` for work that keeps going during a set (sharing, Fades
+/// Sync): at once while not paced; while paced it waits for the one turn
+/// and its thread runs at the lowest priority until the turn ends, then
+/// gets its own priority back (full speed after the set).
+pub(crate) fn low_turn(pace: &Pace) -> Box<dyn std::any::Any> {
+    let lowered = pace.is_paced().then(Lowered::now).flatten();
+    Box::new((lowered, pace.turn()))
+}
+
+/// The calling thread's priority before it was lowered, put back on drop.
+struct Lowered(thread_priority::ThreadPriority);
+
+impl Lowered {
+    fn now() -> Option<Self> {
+        let was = thread_priority::get_current_thread_priority()
+            .map_err(|e| log::debug!("background: priority not read: {e:?}"))
+            .ok()?;
+        lowest_priority();
+        Some(Self(was))
+    }
+}
+
+impl Drop for Lowered {
+    fn drop(&mut self) {
+        if let Err(e) = thread_priority::set_current_thread_priority(self.0) {
+            log::debug!("background: priority not given back: {e:?}");
+        }
     }
 }
 
@@ -126,6 +155,24 @@ mod tests {
         assert_eq!(most_at_once(&pace, 4), 1);
         pace.set(false);
         assert!(most_at_once(&pace, 4) > 1);
+    }
+
+    #[test]
+    fn a_low_turn_waits_only_while_paced() {
+        let pace = Pace::default();
+        let free = low_turn(&pace);
+        let other = pace.clone();
+        let quiet = std::thread::spawn(move || drop(low_turn(&other)));
+        quiet.join().unwrap();
+        drop(free);
+        pace.set(true);
+        let held = low_turn(&pace);
+        let other = pace.clone();
+        let waiting = std::thread::spawn(move || drop(low_turn(&other)));
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!waiting.is_finished(), "one turn at a time during the set");
+        drop(held);
+        waiting.join().unwrap();
     }
 
     #[test]

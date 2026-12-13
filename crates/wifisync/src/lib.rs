@@ -42,7 +42,7 @@ pub use offers::{
 };
 pub use pairing::{PairError, PairingPayload, QrMatrix};
 pub use pins::Pins;
-pub use server::{Gate, Server, ServerOptions, ServerStats};
+pub use server::{Gate, Pacer, Server, ServerOptions, ServerStats};
 pub use stop::StopFlag;
 
 #[cfg(test)]

@@ -21,7 +21,11 @@ fn an_unknown_device_is_asked_about_and_gets_nothing_until_added() {
     let port = a.listen_port().unwrap();
     let mut cb = config(
         idb,
-        vec![Peer::new(a_id, "a").with_addresses(vec![local(port)])],
+        vec![
+            Peer::new(a_id, "a")
+                .with_addresses(vec![local(port)])
+                .with_role("someone"),
+        ],
     );
     cb.device_name = "Studio\u{7} Mac".into();
     cb.listen_port = None;
@@ -31,6 +35,14 @@ fn an_unknown_device_is_asked_about_and_gets_nothing_until_added() {
         matches!(e, NodeEvent::PendingDevice { device, name, address }
             if *device == b_id && name == "Studio Mac" && address.starts_with("127.0.0.1:"))
     });
+    // How B lists A came with its greeting, before the request.
+    let greeted = log_a.iter().position(
+        |e| matches!(e, NodeEvent::Greeted { peer, role } if *peer == b_id && role == "someone"),
+    );
+    let asked = log_a
+        .iter()
+        .position(|e| matches!(e, NodeEvent::PendingDevice { .. }));
+    assert!(greeted.is_some() && greeted < asked, "{log_a:?}");
     let mut log_b = Vec::new();
     wait_event(
         &b,

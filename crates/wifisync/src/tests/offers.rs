@@ -18,7 +18,7 @@ use crate::client::{Client, Peer};
 use crate::identity::Identity;
 use crate::offers::{Inbox, OutState, Outgoing, RawOffer, Scope, new_token};
 use crate::pins::Pins;
-use crate::server::{Gate, Server, ServerOptions};
+use crate::server::{Gate, Pacer, Server, ServerOptions};
 use crate::stop::StopFlag;
 use crate::wire::{Message, read_message, write_message};
 use crate::{Error, Fingerprint};
@@ -108,6 +108,8 @@ struct Node {
     inbox: Inbox,
     deck: Arc<AtomicBool>,
     devices: Arc<AtomicBool>,
+    /// Requests of offers served at the app's pace.
+    paced: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 fn node(name: &str, lib: Library) -> Node {
@@ -117,7 +119,13 @@ fn node(name: &str, lib: Library) -> Node {
     let deck = Arc::new(AtomicBool::new(false));
     let devices = Arc::new(AtomicBool::new(true));
     let flag = Arc::clone(&deck);
+    let paced = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let turns = Arc::clone(&paced);
     let options = ServerOptions {
+        pacer: Some(Pacer::new(move || {
+            turns.fetch_add(1, Ordering::SeqCst);
+            Box::new(())
+        })),
         name: name.into(),
         bind: SocketAddr::from(([127, 0, 0, 1], 0)),
         idle: Duration::from_secs(10),
@@ -146,6 +154,7 @@ fn node(name: &str, lib: Library) -> Node {
         inbox,
         deck,
         devices,
+        paced,
     }
 }
 
@@ -552,18 +561,25 @@ fn an_offer_names_no_path_and_a_bad_one_never_reaches_the_queue() {
 }
 
 #[test]
-fn a_deck_playing_on_the_sender_refuses_the_offer_and_the_sender_can_say_so() {
+fn a_deck_playing_on_the_sender_still_serves_the_offer_at_its_pace() {
     let w = world("deck");
     let token = w.offer(Scope::Playlists(vec![w.info.shared.clone()]));
     let taker = w.taker(&token);
     w.sender.deck.store(true, Ordering::SeqCst);
     let mut tablet = Library::open_in_memory().unwrap();
     let result = taker.pull(&w.sender.peer(), &mut tablet, &quick());
-    assert!(matches!(result, Err(Error::Busy(_))), "{result:?}");
-    let views = w.sender.outgoing.views(Instant::now());
-    assert_eq!(views[0].busy.as_deref(), Some("a deck is playing"));
-    w.sender.deck.store(false, Ordering::SeqCst);
-    assert!(taker.pull(&w.sender.peer(), &mut tablet, &quick()).is_ok());
+    assert!(result.is_ok(), "shared during the set: {result:?}");
+    assert!(
+        w.sender.paced.load(Ordering::SeqCst) >= 1,
+        "at the app's pace"
+    );
+    // One of the owner's devices still waits for the set.
+    let device = new_client(Pins::new());
+    let code = w.sender.server.offer_pairing("127.0.0.1");
+    device.pair(&code).unwrap();
+    let mut whole = Library::open_in_memory().unwrap();
+    let full = device.pull(&w.sender.peer(), &mut whole, &quick());
+    assert!(matches!(full, Err(Error::Busy(_))), "{full:?}");
 }
 
 #[test]

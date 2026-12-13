@@ -23,6 +23,7 @@ mod contrast;
 mod cues;
 mod deck_drag;
 mod direct;
+mod discard_received;
 mod drop_on_deck;
 mod dvs_deck;
 mod dvs_meter;

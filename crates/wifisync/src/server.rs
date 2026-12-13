@@ -27,8 +27,10 @@ use crate::{Error, Result};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const ACCEPT_POLL: Duration = Duration::from_millis(25);
 
-/// Asked before a library is given out, and again before every batch:
-/// `Some(reason)` refuses the sync with that text (a deck is playing).
+/// Asked before a library is given out to one of the owner's devices, and
+/// again before every batch: `Some(reason)` refuses the sync with that text
+/// (a deck is playing). What was offered (a track, a playlist, a table) is
+/// never refused by it: see [`Pacer`].
 #[derive(Clone)]
 pub struct Gate(Arc<dyn Fn() -> Option<String> + Send + Sync>);
 
@@ -39,6 +41,28 @@ impl Gate {
 
     fn check(&self) -> Option<String> {
         (self.0)()
+    }
+}
+
+/// Taken before a request of an offer is served and held until it ends
+/// (the value it returns is dropped then): the app makes what it offered
+/// wait its turn behind its own background work while a set plays.
+#[derive(Clone)]
+pub struct Pacer(Arc<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>);
+
+impl Pacer {
+    pub fn new(f: impl Fn() -> Box<dyn std::any::Any> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    fn take(&self) -> Box<dyn std::any::Any> {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for Pacer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pacer(..)")
     }
 }
 
@@ -67,8 +91,11 @@ pub struct ServerStats {
 pub struct ServerOptions {
     /// The name this device shows to the other side.
     pub name: String,
-    /// Refuses a sync while it returns a reason; `None` always allows.
+    /// Refuses a full sync of an owner's device while it returns a reason;
+    /// `None` always allows.
     pub gate: Option<Gate>,
+    /// Paces what is served of an offer; `None` serves it at once.
+    pub pacer: Option<Pacer>,
     /// Where to listen; port 0 lets the system pick one (see `Server::addr`).
     pub bind: SocketAddr,
     /// Connections served at once; more are dropped at once.
@@ -93,6 +120,7 @@ impl Default for ServerOptions {
         Self {
             name: "Fades".into(),
             gate: None,
+            pacer: None,
             bind: SocketAddr::from(([0, 0, 0, 0], 0)),
             max_connections: 4,
             idle: Duration::from_secs(30),
@@ -305,6 +333,11 @@ fn serve_request(
     name: &str,
     request: Message,
 ) -> Result<()> {
+    // What was offered goes at the app's pace; held to the end of the request.
+    let _turn = match who {
+        Who::Offer { .. } => shared.options.pacer.as_ref().map(Pacer::take),
+        Who::Device => None,
+    };
     match request {
         Message::Pull { cursors, batch } => {
             match serve_pull(shared, io, ctl, who, &cursors, batch)? {
@@ -454,7 +487,7 @@ fn who_of(shared: &Shared, peer: &Fingerprint, bound: &Mutex<Option<String>>) ->
             .options
             .outgoing
             .scope_for(&token, peer, Instant::now())?;
-        return Some(Who::Offer { token, scope });
+        return Some(Who::Offer { scope });
     }
     (shared.options.devices.load(Ordering::SeqCst) && shared.pins.contains(peer))
         .then_some(Who::Device)
@@ -464,7 +497,7 @@ fn who_of(shared: &Shared, peer: &Fingerprint, bound: &Mutex<Option<String>>) ->
 #[derive(Clone)]
 enum Who {
     Device,
-    Offer { token: String, scope: Scope },
+    Offer { scope: Scope },
 }
 
 fn unpaired(io: &mut Box<dyn Io>) -> Result<()> {
@@ -517,11 +550,12 @@ fn refuse(shared: &Shared, io: &mut Box<dyn Io>, reason: &str) -> Result<PullEnd
     Ok(PullEnd::Refused)
 }
 
-/// Says on the offer why a request was refused (a deck is playing here), so
-/// the sender's screen can tell.
-fn note_refusal(shared: &Shared, who: &Who, reason: &str) {
-    if let Who::Offer { token, .. } = who {
-        shared.options.outgoing.note_busy(token, reason);
+/// Why `who` is refused now: only a full sync of one of the owner's devices
+/// waits for the set (the gate); what was offered is served.
+fn gate_for(shared: &Shared, who: &Who) -> Option<String> {
+    match who {
+        Who::Device => shared.options.gate.as_ref().and_then(Gate::check),
+        Who::Offer { .. } => None,
     }
 }
 
@@ -566,8 +600,7 @@ fn serve_pull(
             }
             // Sync is never to run during a set: asked before every batch,
             // so a deck started mid-pull ends it.
-            if let Some(reason) = shared.options.gate.as_ref().and_then(Gate::check) {
-                note_refusal(shared, who, &reason);
+            if let Some(reason) = gate_for(shared, who) {
                 return refuse(shared, io, &reason);
             }
             // A smart list's whole membership is one step of its own: the
@@ -610,9 +643,8 @@ fn serve_file(
     uid: &str,
     offset: u64,
 ) -> Result<PullEnd> {
-    let gate = || shared.options.gate.as_ref().and_then(Gate::check);
+    let gate = || gate_for(shared, who);
     if let Some(reason) = gate() {
-        note_refusal(shared, who, &reason);
         return refuse(shared, io, &reason);
     }
     let missing = |io: &mut Box<dyn Io>, text: &str| {
@@ -682,7 +714,6 @@ fn serve_file(
             return Err(Error::Stopped);
         }
         if let Some(reason) = gate() {
-            note_refusal(shared, who, &reason);
             refused = Some(reason);
             return Err(Error::Stopped);
         }
@@ -716,8 +747,7 @@ fn item_source<'a>(shared: &'a Shared, who: &Who, cat: &str) -> Option<&'a Items
 }
 
 fn serve_item_list(shared: &Shared, io: &mut Box<dyn Io>, who: &Who, cat: &str) -> Result<()> {
-    if let Some(reason) = shared.options.gate.as_ref().and_then(Gate::check) {
-        note_refusal(shared, who, &reason);
+    if let Some(reason) = gate_for(shared, who) {
         refuse(shared, io, &reason)?;
         return Ok(());
     }
@@ -751,9 +781,7 @@ fn serve_item(
     cat: &str,
     name: &str,
 ) -> Result<()> {
-    let gate = || shared.options.gate.as_ref().and_then(Gate::check);
-    if let Some(reason) = gate() {
-        note_refusal(shared, who, &reason);
+    if let Some(reason) = gate_for(shared, who) {
         refuse(shared, io, &reason)?;
         return Ok(());
     }

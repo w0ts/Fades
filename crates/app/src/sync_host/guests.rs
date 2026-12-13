@@ -8,19 +8,21 @@
 //!
 //! A guest gets nothing until a playlist is ticked for it, and then only
 //! that playlist with its tracks (see `syncdata::share_export`). The role is
-//! chosen once, when the device is added or accepted; it is not switched
-//! later (the device is removed and added again to change it).
+//! chosen when the device is added or accepted. Each side tells the other
+//! the role it picked (see `roles`): one of own devices whose other side
+//! says "someone else's" is treated as someone else's, and can be switched
+//! to it from its card.
 
 use fades_bep::DeviceId;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::settings::{SyncSettings, clean_name};
 
-/// Which kind of device a new one is, chosen when it is added or accepted.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Which kind of device a new one is, chosen when it is added or accepted
+/// (never by default: the person picks it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {
     /// One of this person's own devices: the library is shared both ways.
-    #[default]
     Me,
     /// Someone else's: only the ticked playlists, one way.
     Someone,
@@ -34,6 +36,37 @@ impl Role {
             Self::Someone => "It gets nothing until you tick the playlists to share with it.",
         }
     }
+
+    /// The word kept in the settings and told to the other device.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Me => "me",
+            Self::Someone => "someone",
+        }
+    }
+
+    /// The role a word names; any other word (empty, a later version's)
+    /// names none.
+    pub(crate) fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "me" => Some(Self::Me),
+            "someone" => Some(Self::Someone),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for Role {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.word())
+    }
+}
+
+/// How the other device lists this one, as kept: anything unreadable reads
+/// as not known (never as one of its own).
+pub(crate) fn readable_role<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Role>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_str().and_then(Role::from_word))
 }
 
 /// What a guest may do with a shared playlist.
@@ -196,6 +229,13 @@ pub struct Guest {
     pub fetched: Fetched,
     /// What it has been told so far.
     pub told: Told,
+    /// How it lists this device, as it said when it connected (`None`: not
+    /// known yet, or an earlier version).
+    #[serde(
+        deserialize_with = "readable_role",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub peer_role: Option<Role>,
 }
 
 impl Guest {
@@ -373,9 +413,15 @@ impl SyncSettings {
     }
 
     /// The settings with the person's answer about the list `list` that
-    /// guest `id` shares with this device (shared at `since`).
+    /// guest `id` shares with this device (shared at `since`). One of own
+    /// devices that lists this one as someone else's is made someone else's
+    /// here first: its shares are answered like any guest's.
     pub(crate) fn with_answer(&self, id: &str, list: &str, since: u64, accepted: bool) -> Self {
-        let mut next = self.clone();
+        let mut next = if self.roles_differ(id) == Some(Role::Me) {
+            self.with_role_matched(id)
+        } else {
+            self.clone()
+        };
         for g in next.guests.iter_mut().filter(|g| g.id == id) {
             g.answers.retain(|a| a.list != list);
             g.answers.push(Answered {
@@ -549,7 +595,7 @@ mod tests {
     fn a_device_added_by_hand_is_listed_in_the_chosen_role() {
         let two = id(2).to_string();
         let s = SyncSettings::default().with_refused(id(2), "Sam");
-        let mine = s.with_role(Role::default(), id(2), "", id(1)).expect("me");
+        let mine = s.with_role(Role::Me, id(2), "", id(1)).expect("me");
         let by_id = s.with_device(&two, id(1)).expect("as before");
         assert_eq!(mine.devices, by_id.devices, "my own: as it always was");
         assert!(mine.guests.is_empty() && mine.refused.is_empty());

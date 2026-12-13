@@ -267,13 +267,33 @@ pub(crate) fn request_title(request: &super::pending::Request) -> String {
 
 /// The question about a device that asked to connect.
 pub(crate) fn request_question(request: &super::pending::Request) -> String {
-    format!(
-        "{}. {}",
-        request_title(request),
-        tr(
-            "Choose what it is. One of your own devices syncs with this one what you chose under What to sync. Someone else's gets nothing until you tick the playlists to share with it. It gets nothing until you accept."
-        )
-    )
+    let what = if request.said == Some(super::guests::Role::Someone) {
+        "It lists this device as someone else's, so it can only be someone else's here. It gets nothing until you tick the playlists to share with it."
+    } else {
+        "Choose what it is. One of your own devices syncs with this one what you chose under What to sync. Someone else's gets nothing until you tick the playlists to share with it. It gets nothing until you accept."
+    };
+    format!("{}. {}", request_title(request), tr(what))
+}
+
+/// The words of the button that accepts a device in `role`.
+pub(crate) fn accept_label(role: super::guests::Role) -> &'static str {
+    match role {
+        super::guests::Role::Me => "Accept as my own device",
+        super::guests::Role::Someone => "Accept as someone else's",
+    }
+}
+
+/// What a card says when the roles differ (see `roles`): `here` is the
+/// role picked on this device.
+pub(crate) fn roles_differ(here: super::guests::Role) -> &'static str {
+    match here {
+        super::guests::Role::Me => {
+            "Roles differ: it lists this device as someone else's. Only the playlists it shares come, after you accept them."
+        }
+        super::guests::Role::Someone => {
+            "Roles differ: it lists this device as its own. Nothing of its library comes."
+        }
+    }
 }
 
 #[cfg(test)]
@@ -299,6 +319,7 @@ mod tests {
             why: Vec::new(),
             guest: None,
             theirs: Vec::new(),
+            roles_differ: None,
         }
     }
 
@@ -457,8 +478,18 @@ mod tests {
             name: "iPad".into(),
             address: String::new(),
             at: SystemTime::UNIX_EPOCH,
+            said: None,
         };
         let text = request_question(&request);
+        assert!(text.contains("Choose what it is"), "{text}");
+        let someone = crate::sync_host::pending::Request {
+            said: Some(crate::sync_host::guests::Role::Someone),
+            ..request.clone()
+        };
+        assert!(
+            request_question(&someone).contains("can only be someone else's"),
+            "the other side's choice is said"
+        );
         assert!(
             text.starts_with(&format!("iPad ({}) wants to connect.", id.short_text())),
             "{text}"

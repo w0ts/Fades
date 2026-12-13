@@ -249,8 +249,11 @@ struct Failed {
 pub(crate) struct WifiSync {
     config: Config,
     store: Store,
-    /// True while a deck plays: sync is refused and hashing waits.
+    /// True while a deck plays: a full sync is refused.
     playing: Arc<AtomicBool>,
+    /// The background's pace (the browser's): what was shared and the
+    /// identities go one track at a time while sound plays.
+    pace: crate::background_pace::Pace,
     host: Option<host::Host>,
     hasher: Option<hasher::Hasher>,
     tablet: tablet::Tablet,
@@ -298,6 +301,7 @@ impl WifiSync {
             config,
             store,
             playing: Arc::new(AtomicBool::new(false)),
+            pace: crate::background_pace::Pace::default(),
             host: None,
             hasher: None,
             tablet: tablet::Tablet::default(),
@@ -368,6 +372,12 @@ impl WifiSync {
         } else {
             own.to_owned()
         }
+    }
+
+    /// Follows the background's pace (the app hands the browser's in, once
+    /// a frame, before `tick`): the workers started from then on use it.
+    pub fn use_pace(&mut self, pace: &crate::background_pace::Pace) {
+        self.pace = pace.clone();
     }
 
     /// One frame: follows the Receive switch and the name, keeps the files,
@@ -450,6 +460,7 @@ impl WifiSync {
             &identity,
             name,
             &self.playing,
+            &self.pace,
             host::Shared {
                 outgoing: self.outgoing.clone(),
                 inbox: self.inbox.clone(),
@@ -478,11 +489,8 @@ impl WifiSync {
             self.hasher = None;
             self.failed.hasher = false;
         } else if self.hasher.is_none() && !self.failed.hasher {
-            match hasher::Hasher::start(
-                &self.config.library,
-                Arc::clone(&self.playing),
-                self.config.timing,
-            ) {
+            match hasher::Hasher::start(&self.config.library, self.pace.clone(), self.config.timing)
+            {
                 Ok(hasher) => self.hasher = Some(hasher),
                 Err(e) => {
                     log::warn!("wifi sync: tracks are not identified: {e}");

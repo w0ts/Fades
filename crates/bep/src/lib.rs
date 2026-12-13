@@ -50,6 +50,7 @@ pub mod node;
 pub(crate) mod node_conn;
 pub(crate) mod node_local;
 pub(crate) mod node_net;
+pub mod pace;
 pub(crate) mod pathsafe;
 pub mod peers;
 pub mod proto;

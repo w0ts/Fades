@@ -8,12 +8,14 @@ use fades_wifisync::Error;
 
 use crate::i18n::tr;
 
-/// Why a desktop refuses to give out its library right now: sync is never to
-/// run during a set.
+/// Why a desktop refuses to give its whole library to one of the person's
+/// devices right now: a full sync never runs during a set. (What was
+/// shared, a track or a playlist, is served during the set at the
+/// background's pace: see `host`.) Nothing retries by itself, so the text
+/// says to sync again.
 pub(crate) fn refusal_reason(deck_playing: bool) -> Option<String> {
-    deck_playing.then(|| {
-        tr("A deck is playing on the computer. Sync waits until the set is over.").to_owned()
-    })
+    deck_playing
+        .then(|| tr("A deck is playing on the computer. Sync again after the set.").to_owned())
 }
 
 /// 21336 as "21,336".
@@ -152,7 +154,10 @@ mod tests {
 
     #[test]
     fn a_deck_playing_refuses_and_a_quiet_deck_allows() {
-        assert!(refusal_reason(true).unwrap().contains("deck is playing"));
+        let said = refusal_reason(true).unwrap();
+        assert!(said.contains("deck is playing"));
+        // Nothing starts by itself after the set: it never says it waits.
+        assert!(!said.contains("waits") && said.contains("again"), "{said}");
         assert_eq!(refusal_reason(false), None);
     }
 

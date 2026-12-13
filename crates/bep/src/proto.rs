@@ -16,6 +16,11 @@ pub struct Hello {
     pub num_connections: i32,
     #[prost(int64, tag = "5")]
     pub timestamp: i64,
+    /// How the sender lists the receiver, in the application's own word
+    /// (empty: it does not say). Not in the public specification: other
+    /// programs skip it.
+    #[prost(string, tag = "1001")]
+    pub role: String,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
