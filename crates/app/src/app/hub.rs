@@ -859,9 +859,8 @@ impl App {
             (BUTTON_HEIGHT, GAP)
         };
         let size = vec2(width, button);
-        // Preferences stop here and leave the column as the way back (not on
-        // a phone, whose screen they need whole).
-        self.hub_column_left = (!phone).then(|| ui.cursor().left());
+        // Preferences stop here and leave the column as the way back.
+        self.hub_column_left = Some(ui.cursor().left());
         let side = main_side(self.settings.hub_main, self.hub_slide);
         let on_main = side && self.hub_slide.is_none();
         // The main screen's own two buttons, where its tabs would be.
@@ -991,7 +990,7 @@ impl App {
     fn phone_foot(&mut self, ui: &mut Ui, width: f32) {
         self.phone_status(ui, width);
         let need = 2.0 * crate::toolkit::meter::COMPACT_HEIGHT + ui.spacing().item_spacing.y;
-        if status_fits(ui.clip_rect().bottom(), ui.cursor().top(), need) {
+        if status_fits(column_bottom(ui), ui.cursor().top(), need) {
             self.hub_meters(ui, width);
         }
     }
@@ -1037,7 +1036,7 @@ impl App {
         } else {
             size * 2.8
         };
-        if !status_fits(ui.clip_rect().bottom(), ui.cursor().top(), need) {
+        if !status_fits(column_bottom(ui), ui.cursor().top(), need) {
             return;
         }
         if both + Space::L <= width {
@@ -1872,6 +1871,13 @@ fn paint_library_foot(ui: &Ui, room: egui::Rect, foot: f32) {
     let x = screen.left()..=screen.right().min(right);
     let bar = egui::Rect::from_x_y_ranges(x, (room.bottom() - foot)..=room.bottom());
     ui.painter().rect_filled(bar, 0.0, t.surface);
+}
+
+/// The bottom of a scrolling column's visible area, as if it were not
+/// scrolled: what fits in it then does not change with the scroll (else
+/// scrolling down shows more, which makes the column longer as it moves).
+fn column_bottom(ui: &Ui) -> f32 {
+    ui.max_rect().top() + ui.clip_rect().height()
 }
 
 /// Whether a line `need` tall starting at `top` ends inside the visible

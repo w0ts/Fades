@@ -725,7 +725,14 @@ impl App {
             self.tempo_typing(ui, id, rect, font);
             return;
         }
-        let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+        // On a phone the box stands in a column that scrolls: a finger's
+        // drag there scrolls it and does not move the tempo.
+        let sense = if crate::phone::on(ui.ctx()) {
+            egui::Sense::click()
+        } else {
+            egui::Sense::click_and_drag()
+        };
+        let response = ui.interact(rect, id, sense);
         let bpm = if clock {
             self.clock_bpm
         } else {

@@ -1102,35 +1102,29 @@ fn a_phones_mixer_has_no_crossfader_and_a_tablets_keeps_it() {
 }
 
 #[test]
-fn the_preferences_screen_has_a_done_in_its_bar_and_no_back_button() {
+fn a_phones_preferences_stop_at_the_column_whose_gear_closes_them() {
     let mut h = phone("hub-prefs-done");
     h.app.prefs.open = true;
     h.frame();
     let texts = frame_with_texts(&mut h);
-    let done = texts
-        .iter()
-        .find(|(t, _)| t == "Done")
-        .expect("Done is drawn")
-        .1;
-    // Preferences open on Audio: its heading, above its row in the list.
+    assert!(texts.iter().all(|(t, _)| t != "Done" && t != "Preferences"));
+    // Preferences open on Audio: its heading, left of the column.
     let heading = texts
         .iter()
         .filter(|(t, _)| t == "Audio")
         .map(|(_, r)| *r)
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .expect("the page heading is drawn");
-    assert!(
-        done.min.y < heading.max.y,
-        "Done floats over the top, on no line of its own: {done:?} vs {heading:?}"
-    );
+    let gear = h.app.hub_gear;
+    assert!(gear.is_positive(), "the column's gear is drawn");
+    assert!(heading.right() < gear.left());
     assert!(
         h.app.hub_back == egui::Rect::NOTHING,
         "no back button drawn"
     );
-    let at = done.center();
-    click(&mut h, at, egui::PointerButton::Primary);
+    click(&mut h, gear.center(), egui::PointerButton::Primary);
     h.frame();
-    assert!(!h.app.prefs.open, "Done closes the screen");
+    assert!(!h.app.prefs.open, "the gear closes the screen");
 }
 
 #[test]
@@ -1368,7 +1362,7 @@ fn two_decks_on_main_reach_down_to_the_home_indicators_bar() {
 }
 
 #[test]
-fn the_preferences_screen_covers_the_window_and_keeps_its_bar_in_the_safe_area() {
+fn the_preferences_screen_stops_at_the_column_and_keeps_its_pages_in_the_safe_area() {
     let mut h = phone("hub-prefs-full");
     h.app.prefs.open = true;
     let (left, bottom) = (44.0, 20.0);
@@ -1386,23 +1380,19 @@ fn the_preferences_screen_covers_the_window_and_keeps_its_bar_in_the_safe_area()
     );
     assert_eq!(inner.min.x, left);
     assert_eq!(inner.max.y, full.max.y - bottom);
-    for name in ["Preferences", "Done"] {
-        let at = texts
-            .iter()
-            .find(|(t, _)| t == name)
-            .unwrap_or_else(|| panic!("{name} is drawn"))
-            .1;
-        assert!(inner.contains_rect(at), "{name} {at:?} is inside {inner:?}");
-    }
-    let done = texts.iter().find(|(t, _)| t == "Done").expect("Done").1;
-    assert!(done.center().x > inner.center().x, "Done is at the right");
-    let zoom = h.ctx.zoom_factor();
-    let bar = crate::phone::TOUCH_TARGET / zoom;
-    assert!(bar * zoom >= 44.0 - 0.01, "a finger tall");
-    let at = done.center();
-    click(&mut h, at, egui::PointerButton::Primary);
-    frame_with_insets(&mut h, left, bottom);
-    assert!(!h.app.prefs.open, "Done closes the screen");
+    let heading = texts
+        .iter()
+        .find(|(t, _)| t == "Audio")
+        .expect("the page heading is drawn")
+        .1;
+    assert!(
+        inner.contains_rect(heading),
+        "{heading:?} is inside {inner:?}"
+    );
+    assert!(
+        heading.right() < h.app.hub_gear.left(),
+        "it stops at the column"
+    );
 }
 
 #[test]

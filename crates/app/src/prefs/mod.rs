@@ -423,7 +423,8 @@ impl Prefs {
     /// in the safe area too; the bar and the pages stay inside the safe
     /// area. Done at the top right (a finger tall) and the swipe in from
     /// the left edge (`App::back_requested`) leave it. With `beside` set it
-    /// stops at the column of buttons, which takes Done's place.
+    /// stops at the column of buttons, which takes Done's place; on a phone
+    /// the title goes too, for the room.
     pub fn screen(
         &mut self,
         ctx: &egui::Context,
@@ -459,7 +460,11 @@ impl Prefs {
                 let body = inner.shrink(margin);
                 ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                     ui.set_min_size(body.size());
+                    let phone = crate::phone::on(ctx);
                     ui.horizontal(|ui| {
+                        if phone && self.beside.is_some() {
+                            return;
+                        }
                         ui.set_min_height(touch);
                         ui.heading(tr("Preferences"));
                         if self.beside.is_some() {
@@ -475,7 +480,9 @@ impl Prefs {
                             }
                         });
                     });
-                    ui.add_space(Space::S);
+                    if !(phone && self.beside.is_some()) {
+                        ui.add_space(Space::S);
+                    }
                     changes = self.contents(ui, ctx, settings, audio, controls, kits);
                 });
             });

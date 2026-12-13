@@ -401,3 +401,74 @@ fn on_a_phones_main_the_two_big_waves_stand_between_the_two_decks() {
         );
     }
 }
+
+/// The top of the text `label` in the phone's right column.
+fn in_column(h: &mut Harness, label: &str) -> Option<f32> {
+    let edge = h.screen.x - 190.0 - insets().0;
+    texts(h)
+        .into_iter()
+        .find(|(t, r)| t == label && r.min.x > edge)
+        .map(|(_, r)| r.top())
+}
+
+/// A phone too short for its column, with Link and REC in it.
+fn short_phone(name: &str) -> Harness {
+    use crate::features::Feature;
+    let mut h = touched(name, egui::vec2(812.0, 300.0));
+    h.app.settings.features = h
+        .app
+        .settings
+        .features
+        .with(Feature::ExternalSync, true)
+        .with(Feature::MixRecorder, true);
+    h.app.settings.clock_source_link = true;
+    settle_with_insets(&mut h);
+    h
+}
+
+/// A finger dragged from `from` to `to` in eight steps.
+fn drag(h: &mut Harness, from: egui::Pos2, to: egui::Pos2) {
+    let steps: Vec<egui::Pos2> = (1..=8).map(|i| from.lerp(to, i as f32 / 8.0)).collect();
+    finger(h, from, &steps);
+    // Let it come to rest.
+    for _ in 0..60 {
+        texts(h);
+    }
+}
+
+#[test]
+fn a_finger_on_the_tempo_scrolls_a_phones_column_every_time_and_keeps_the_tempo() {
+    let mut h = short_phone("column-scroll");
+    let bpm = h.app.clock_bpm;
+    let rest = in_column(&mut h, "AUTO").expect("AUTO");
+    for round in 0..3 {
+        let tempo = place(&mut h, "120.00").expect("the tempo box").center();
+        drag(&mut h, tempo, tempo - egui::vec2(0.0, 150.0));
+        let up = in_column(&mut h, "AUTO").expect("AUTO");
+        assert!(
+            up < rest - 20.0,
+            "round {round}: no scroll up ({rest} -> {up})"
+        );
+        let at = egui::pos2(tempo.x, h.screen.y * 0.6);
+        drag(&mut h, at, at + egui::vec2(0.0, 150.0));
+        let down = in_column(&mut h, "AUTO").expect("AUTO");
+        assert!(
+            (down - rest).abs() < 1.0,
+            "round {round}: not back ({rest} -> {down})"
+        );
+    }
+    assert!(
+        (h.app.clock_bpm - bpm).abs() < f64::EPSILON,
+        "the tempo moved"
+    );
+}
+
+#[test]
+fn a_phones_preferences_keep_the_column_and_have_no_title_or_done() {
+    let mut h = short_phone("prefs-column");
+    h.app.prefs.open = true;
+    settle_with_insets(&mut h);
+    let drawn = texts(&mut h);
+    assert!(drawn.iter().all(|(t, _)| t != "Done" && t != "Preferences"));
+    assert!(in_column(&mut h, "AUTO").is_some(), "the column stays");
+}
