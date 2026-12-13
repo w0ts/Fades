@@ -457,20 +457,41 @@ fn closing_the_send_popup_cancels_an_offer_nobody_answered() {
 /// A deck plays on the sender: what it shares still goes, at the
 /// background's pace (one turn among the background work), and the
 /// receiver gets it during the set.
+///
+/// The track is short and the deck loops it whole: the set lasts as long as
+/// the copy takes, however slow the machine, while the work waited for (the
+/// track's measures, which hold the turn first, then its copy) stays small.
 #[test]
 fn a_deck_playing_on_the_sender_still_serves_the_shared_playlist() {
+    use fades_engine::{Command, DeckCommand, LoopRange};
+
+    const SECONDS: usize = 10;
     let mut sender = app_on_file("send-deck");
     sender.app.settings.wifi_sync.name = "Sam".to_owned();
-    let long = write_wav(&sender.dir, "Long", &vec![3000i16; 2 * RATE as usize * 120]);
-    sender.app.browser.add_files(&[long]);
+    let played = write_wav(
+        &sender.dir,
+        "Played",
+        &vec![3000i16; 2 * RATE as usize * SECONDS],
+    );
+    sender.app.browser.add_files(&[played]);
     identify_tracks(&mut sender);
     sender.until("every track is identified", all_identified);
-    playlist_of(&mut sender, "Set", &["Long"]);
-    let track = track_named(&mut sender, "Long");
+    playlist_of(&mut sender, "Set", &["Played"]);
+    let track = track_named(&mut sender, "Played");
     sender.app.load_from_library(0, track);
     sender.until_engine("deck A loads", |s| s.decks[0].loaded);
     sender.press(Action::PlayPause { deck: 0 });
     sender.until_engine("deck A plays", |s| s.decks[0].playing);
+    sender.app.outbox.push(Command::Deck(
+        0,
+        DeckCommand::SetLoop(Some(LoopRange {
+            start_s: 0.0,
+            end_s: SECONDS as f64,
+            active: true,
+        })),
+    ));
+    sender.app.flush();
+    sender.until_engine("deck A loops", |s| s.decks[0].loop_active);
     sender.frame();
     assert!(sender.app.browser.background_paced(), "the set paces it");
     let node = node_of(&mut sender, "Set");
