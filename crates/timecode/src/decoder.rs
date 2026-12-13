@@ -46,6 +46,7 @@ use std::sync::Arc;
 
 use crate::format::{Definition, SWITCH_PHASE, SWITCH_POLARITY, SWITCH_PRIMARY, fwd, rev};
 use crate::lut::Table;
+use crate::offset::Offset;
 use crate::pitch::Pitch;
 use crate::upsample::{MAX_FACTOR, Upsample, Upsampler};
 
@@ -289,6 +290,9 @@ pub struct Timecoder {
     /// Samples since a bit was read.
     timecode_ticker: u32,
     upsamplers: [Upsampler; 2],
+    /// The reading of a timecode whose bits ride on an offset (added for
+    /// Fades); the fields above then stay unused.
+    offset: Option<Offset>,
 }
 
 impl Timecoder {
@@ -327,6 +331,15 @@ impl Timecoder {
                 Upsampler::new(config.upsample),
                 Upsampler::new(config.upsample),
             ],
+            offset: def.offset().then(|| {
+                Offset::new(
+                    dt,
+                    factor as f64,
+                    def.resolution,
+                    config.phono,
+                    config.invert,
+                )
+            }),
         }
     }
 
@@ -356,6 +369,17 @@ impl Timecoder {
 
     /// The state now.
     pub fn output(&self) -> Output {
+        if let Some(offset) = &self.offset {
+            return Output {
+                pitch: self.pitch(),
+                forwards: offset.forwards,
+                position: self.position(),
+                valid_bits: offset.readers[offset.active].valid_counter,
+                level: offset.amplitude(),
+                since_last_bit: f64::from(offset.ticker) * self.dt,
+                inverted: offset.active == 1,
+            };
+        }
         let reader = &self.readers[self.active];
         Output {
             pitch: self.pitch(),
@@ -370,21 +394,26 @@ impl Timecoder {
 
     /// The pitch relative to the reference speed.
     pub fn pitch(&self) -> f64 {
-        self.pitch.current() / self.speed
+        let pitch = self.offset.as_ref().map_or(&self.pitch, |o| &o.pitch);
+        pitch.current() / self.speed
     }
 
     /// The last known position, if enough bits have been verified and the
     /// value is on the record.
     pub fn position(&self) -> Option<Position> {
-        let reader = &self.readers[self.active];
-        if !reader.locked() {
-            return None;
-        }
-        let cycle = self.table.lookup(reader.bitstream)?;
+        let (cycle, ticker) = if let Some(offset) = &self.offset {
+            (offset.position(&self.table)?, offset.ticker)
+        } else {
+            let reader = &self.readers[self.active];
+            if !reader.locked() {
+                return None;
+            }
+            (self.table.lookup(reader.bitstream)?, self.timecode_ticker)
+        };
         Some(Position {
             cycle,
             seconds: f64::from(cycle) / f64::from(self.def.resolution),
-            age: f64::from(self.timecode_ticker) * self.dt,
+            age: f64::from(ticker) * self.dt,
             past_safe: cycle > self.def.safe,
         })
     }
@@ -393,14 +422,22 @@ impl Timecoder {
     fn submit(&mut self, left: f32, right: f32) {
         let factor = self.upsamplers[0].factor();
         if factor == 1 {
-            self.submit_fixed(to_fixed(left), to_fixed(right));
+            self.submit_one(left, right);
             return;
         }
         let (mut l, mut r) = ([0.0; MAX_FACTOR], [0.0; MAX_FACTOR]);
         self.upsamplers[0].push(left, &mut l);
         self.upsamplers[1].push(right, &mut r);
         for (&l, &r) in l.iter().zip(&r).take(factor) {
-            self.submit_fixed(to_fixed(l), to_fixed(r));
+            self.submit_one(l, r);
+        }
+    }
+
+    /// One frame at the decoder's rate, to the reading of its format.
+    fn submit_one(&mut self, left: f32, right: f32) {
+        match &mut self.offset {
+            Some(offset) => offset.sample(left, right),
+            None => self.submit_fixed(to_fixed(left), to_fixed(right)),
         }
     }
 

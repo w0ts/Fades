@@ -29,6 +29,9 @@ pub(crate) const SWITCH_PHASE: u8 = 0x1;
 pub(crate) const SWITCH_PRIMARY: u8 = 0x2;
 /// Read bit values in negative (not positive).
 pub(crate) const SWITCH_POLARITY: u8 = 0x4;
+/// The bits ride on an offset common to both tones, not on the peaks, and
+/// come from the 110-bit register (`long_code.rs`). Added for Fades.
+pub(crate) const SWITCH_OFFSET: u8 = 0x8;
 
 /// One timecode: how its bits are generated and read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +47,9 @@ pub struct Definition {
     pub(crate) flags: u8,
     /// Shift register value at timecode zero.
     pub seed: u32,
+    /// The 110-bit register's value at timecode zero, for an offset
+    /// timecode (`seed` and `taps` are then unused).
+    pub long_seed: u128,
     /// Central taps, excluding the end taps.
     pub taps: u32,
     /// Length of the timecode, in cycles.
@@ -68,6 +74,11 @@ impl Definition {
         self.flags & SWITCH_PHASE != 0
     }
 
+    /// The bits ride on an offset of both tones (the 110-bit register).
+    pub fn offset(&self) -> bool {
+        self.flags & SWITCH_OFFSET != 0
+    }
+
     /// The mask of a `bits`-wide value.
     pub(crate) fn mask(&self) -> u32 {
         (1 << self.bits) - 1
@@ -86,11 +97,13 @@ pub enum Format {
     Mixvibes7Inch,
     PioneerA,
     PioneerB,
+    TraktorMk2A,
+    TraktorMk2B,
 }
 
 impl Format {
     /// Every format, in the order of the definition table.
-    pub const ALL: [Format; 9] = [
+    pub const ALL: [Format; 11] = [
         Format::Serato2A,
         Format::Serato2B,
         Format::SeratoCd,
@@ -100,6 +113,8 @@ impl Format {
         Format::Mixvibes7Inch,
         Format::PioneerA,
         Format::PioneerB,
+        Format::TraktorMk2A,
+        Format::TraktorMk2B,
     ];
 
     /// The definition of this format.
@@ -115,7 +130,7 @@ impl Format {
     }
 }
 
-static TIMECODES: [Definition; 9] = [
+static TIMECODES: [Definition; 11] = [
     Definition {
         name: "serato_2a",
         description: "Serato 2nd Ed., side A",
@@ -123,6 +138,7 @@ static TIMECODES: [Definition; 9] = [
         flags: 0,
         bits: 20,
         seed: 0x59017,
+        long_seed: 0,
         taps: 0x361e4,
         length: 712_000,
         safe: 707_000,
@@ -134,6 +150,7 @@ static TIMECODES: [Definition; 9] = [
         flags: 0,
         bits: 20,
         seed: 0x8f3c6,
+        long_seed: 0,
         taps: 0x4f0d8, // reverse of side A
         length: 922_000,
         safe: 917_000,
@@ -145,6 +162,7 @@ static TIMECODES: [Definition; 9] = [
         flags: 0,
         bits: 20,
         seed: 0xd8b40,
+        long_seed: 0,
         taps: 0x34d54,
         length: 950_000,
         safe: 940_000,
@@ -156,6 +174,7 @@ static TIMECODES: [Definition; 9] = [
         flags: SWITCH_PRIMARY | SWITCH_POLARITY | SWITCH_PHASE,
         bits: 23,
         seed: 0x0013_4503,
+        long_seed: 0,
         taps: 0x0004_1040,
         length: 1_500_000,
         safe: 1_480_000,
@@ -167,6 +186,7 @@ static TIMECODES: [Definition; 9] = [
         flags: SWITCH_PRIMARY | SWITCH_POLARITY | SWITCH_PHASE,
         bits: 23,
         seed: 0x0032_066c,
+        long_seed: 0,
         taps: 0x0004_1040, // same as side A
         length: 2_110_000,
         safe: 2_090_000,
@@ -178,6 +198,7 @@ static TIMECODES: [Definition; 9] = [
         flags: SWITCH_PHASE,
         bits: 20,
         seed: 0x22c90,
+        long_seed: 0,
         taps: 0x00008,
         length: 950_000,
         safe: 923_000,
@@ -189,6 +210,7 @@ static TIMECODES: [Definition; 9] = [
         flags: SWITCH_PHASE,
         bits: 20,
         seed: 0x22c90,
+        long_seed: 0,
         taps: 0x00008,
         length: 312_000,
         safe: 310_000,
@@ -200,6 +222,7 @@ static TIMECODES: [Definition; 9] = [
         flags: SWITCH_POLARITY,
         bits: 20,
         seed: 0x78370,
+        long_seed: 0,
         taps: 0x7933a,
         length: 635_000,
         safe: 614_000,
@@ -211,9 +234,42 @@ static TIMECODES: [Definition; 9] = [
         flags: SWITCH_POLARITY,
         bits: 20,
         seed: 0xf7012,
+        long_seed: 0,
         taps: 0x2ef1c,
         length: 918_500,
         safe: 913_000,
+    },
+    // Added for Fades: the two sides of the record whose bits ride on an
+    // offset. One sequence: side B's code starts 2 273 815 cycles after
+    // side A's seed.
+    // Side A's seed is the sparsest state of its stretch, taken as its
+    // start; side B's start is 4 s before the first bit recorded. The
+    // lengths reach past what was recorded (A at least 1.79 M cycles, B at
+    // least 2.27 M) and keep A's table short of B's start; `safe` is where
+    // the recording of side A ended, B's an estimate.
+    Definition {
+        name: "traktor_mk2_a",
+        description: "Traktor Scratch MK2, side A",
+        resolution: 2500,
+        flags: SWITCH_OFFSET,
+        bits: crate::long_code::BITS,
+        seed: 0,
+        long_seed: 0x1c00_0000_0000_0038_000f_8000,
+        taps: 0,
+        length: 2_250_000,
+        safe: 1_780_000,
+    },
+    Definition {
+        name: "traktor_mk2_b",
+        description: "Traktor Scratch MK2, side B",
+        resolution: 2500,
+        flags: SWITCH_OFFSET,
+        bits: crate::long_code::BITS,
+        seed: 0,
+        long_seed: 0x3f8f_8300_3fc0_0c03_1f3f_ff83_e3e7,
+        taps: 0,
+        length: 2_700_000,
+        safe: 2_550_000,
     },
 ];
 
@@ -251,7 +307,7 @@ mod tests {
 
     #[test]
     fn reverse_undoes_forward() {
-        for f in Format::ALL {
+        for f in Format::ALL.into_iter().filter(|f| !f.definition().offset()) {
             let def = f.definition();
             let mut code = def.seed;
             for _ in 0..10_000 {

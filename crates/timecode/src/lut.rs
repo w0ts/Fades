@@ -25,6 +25,7 @@
 //! without allocating.
 
 use crate::format::{Definition, Format, fwd, rev};
+use crate::long_code::LongTable;
 
 /// The number of bits that form the hash, which sets the size of the hash
 /// table and so the amount of chaining.
@@ -90,7 +91,14 @@ impl Lut {
 #[derive(Debug)]
 pub struct Table {
     def: &'static Definition,
-    lut: Lut,
+    codes: Codes,
+}
+
+/// The positions of a format's values, by the width of its register.
+#[derive(Debug)]
+enum Codes {
+    Short(Lut),
+    Long(LongTable),
 }
 
 impl Table {
@@ -98,6 +106,10 @@ impl Table {
     /// seed, for the length of the record.
     pub fn build(format: Format) -> Self {
         let def = format.definition();
+        if def.offset() {
+            let codes = Codes::Long(LongTable::build(def.long_seed, def.length));
+            return Table { def, codes };
+        }
         let mut lut = Lut::with_capacity(def.length as usize);
         // One bit per possible value, to check that the sequence does not
         // wrap within the record.
@@ -113,7 +125,10 @@ impl Table {
             assert_eq!(rev(next, def), current, "shift register asymmetry");
             current = next;
         }
-        Table { def, lut }
+        Table {
+            def,
+            codes: Codes::Short(lut),
+        }
     }
 
     /// The definition this table was built for.
@@ -121,8 +136,20 @@ impl Table {
         self.def
     }
 
+    /// The position of a value of a register of up to 32 bits.
     pub(crate) fn lookup(&self, timecode: u32) -> Option<u32> {
-        self.lut.lookup(timecode)
+        match &self.codes {
+            Codes::Short(lut) => lut.lookup(timecode),
+            Codes::Long(_) => None,
+        }
+    }
+
+    /// The position of a value of the 110-bit register.
+    pub(crate) fn lookup_long(&self, state: u128) -> Option<u32> {
+        match &self.codes {
+            Codes::Long(table) => table.lookup(state),
+            Codes::Short(_) => None,
+        }
     }
 }
 

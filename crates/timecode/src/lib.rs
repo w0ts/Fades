@@ -43,7 +43,9 @@ mod decoder;
 mod detect;
 mod format;
 mod generator;
+mod long_code;
 mod lut;
+mod offset;
 mod pitch;
 mod upsample;
 

@@ -18,7 +18,8 @@ const NOISE: f64 = 0.01;
 
 /// One table per format, shared by every test.
 fn table(format: Format) -> Arc<Table> {
-    static TABLES: [OnceLock<Arc<Table>>; 9] = [const { OnceLock::new() }; 9];
+    static TABLES: [OnceLock<Arc<Table>>; Format::ALL.len()] =
+        [const { OnceLock::new() }; Format::ALL.len()];
     TABLES[format as usize]
         .get_or_init(|| Arc::new(Table::build(format)))
         .clone()
@@ -556,4 +557,80 @@ fn the_traktor_sides_are_apart_on_one_sequence_and_a_is_the_short_side() {
         "side A's table stops before side B's code comes round again"
     );
     assert!(a.length < b.length, "side A is the short side");
+}
+
+/// The two sides of the offset record carry one sequence of the 110-bit
+/// register: side B's code starts 2 273 815 cycles after side A's seed
+/// (measured on recordings of both sides), and side A's table stops before
+/// it, so a side is never read as the other.
+#[test]
+fn the_offset_record_sides_are_apart_on_one_sequence() {
+    const B_AFTER_A: u32 = 2_273_815;
+    let (a, b) = (
+        Format::TraktorMk2A.definition(),
+        Format::TraktorMk2B.definition(),
+    );
+    let mut state = a.long_seed;
+    for _ in 0..B_AFTER_A {
+        state = crate::long_code::fwd(state);
+    }
+    assert_eq!(state, b.long_seed, "side B's seed on side A's sequence");
+    assert!(a.length < B_AFTER_A, "side A's table stops before side B");
+    assert_eq!(table(Format::TraktorMk2A).lookup_long(b.long_seed), None);
+    assert_eq!(table(Format::TraktorMk2B).lookup_long(b.long_seed), Some(0));
+}
+
+#[test]
+fn an_inverted_offset_record_reads_when_set_or_detected() {
+    let format = Format::TraktorMk2B;
+    let motion = play(format, 9000.0, 1.0, 0.0);
+    let read = |invert_input: bool, invert: Option<bool>| {
+        let mut config = Config::new(44_100);
+        config.invert = invert;
+        let setup = Setup {
+            config,
+            invert_input,
+            ..Setup::default()
+        };
+        run_with(format, &motion, 1.5, NOISE, &setup)
+    };
+    let set = read(true, Some(true));
+    assert!(lock_share(&set).0 > 0.95);
+    assert!(set.last().unwrap().out.inverted);
+    let detected = read(true, None);
+    assert!(lock_share(&detected).0 > 0.95);
+    assert!(detected.last().unwrap().out.inverted);
+    let plain = read(false, None);
+    assert!(lock_share(&plain).0 > 0.95);
+    assert!(!plain.last().unwrap().out.inverted);
+    assert_eq!(
+        lock_share(&read(true, Some(false))).1,
+        None,
+        "wrong polarity"
+    );
+}
+
+/// The offset record at 33 rpm (2500 Hz) and the other Traktor record at
+/// 45 (2700 Hz) are close in pitch: neither decoder locks on the other.
+#[test]
+fn the_offset_record_and_the_older_one_at_45_are_told_apart() {
+    for (played, decoder, pitch) in [
+        (Format::TraktorMk2A, Format::TraktorA, 1.0),
+        (Format::TraktorA, Format::TraktorMk2A, crate::SPEED_45),
+    ] {
+        let def = played.definition();
+        let generator = Generator::new(played, 1000, 1000 + 4 * def.resolution * 2);
+        let (left, right): (Vec<f32>, Vec<f32>) = (0..48_000)
+            .map(|n| {
+                generator
+                    .frame(2000.0 + f64::from(n) * pitch * f64::from(def.resolution) / 48_000.0)
+            })
+            .unzip();
+        let mut tc = Timecoder::new(table(decoder), Config::new(48_000));
+        let ever = left
+            .chunks(BLOCK)
+            .zip(right.chunks(BLOCK))
+            .any(|(l, r)| tc.process(l, r).position.is_some());
+        assert!(!ever, "{} read as {}", def.name, decoder.definition().name);
+    }
 }

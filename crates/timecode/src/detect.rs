@@ -143,7 +143,8 @@ impl Detector {
         // lock where the short one ends: the longer names them.
         let same_code = |a: Format, b: Format| {
             let (a, b) = (a.definition(), b.definition());
-            (a.seed, a.taps, a.bits, a.resolution) == (b.seed, b.taps, b.bits, b.resolution)
+            (a.seed, a.long_seed, a.taps, a.bits, a.resolution)
+                == (b.seed, b.long_seed, b.taps, b.bits, b.resolution)
         };
         let longer_locked = |f: Format| {
             locked.iter().any(|&(g, _, _)| {
