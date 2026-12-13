@@ -304,7 +304,8 @@ fn waveform_band(
     let per_px = (to_s - from_s) / f64::from(x1 - x0);
     for x in x0..x1 {
         let t0 = from_s + f64::from(x - x0) * per_px;
-        for (top, bottom, c) in waveform::column(peaks, style, t0, t0 + per_px) {
+        for layer in waveform::column(peaks, style, t0, t0 + per_px) {
+            let (top, bottom, c) = (layer.top, layer.bottom, layer.centre);
             let c = if t0 < position_s {
                 c.gamma_multiply(PLAYED_DIM)
             } else {

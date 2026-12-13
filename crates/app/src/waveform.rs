@@ -168,6 +168,7 @@ impl WaveLook {
 }
 
 mod fine;
+pub mod glow;
 mod palette;
 mod spans;
 pub mod spectro;
@@ -191,6 +192,8 @@ pub struct Peaks {
     bands: Vec<[f32; 3]>,
     band_max: Vec<[f32; 3]>,
     bin_s: f64,
+    /// What the single-colour look compares each column with.
+    glow: glow::Reference,
     pub density: crate::density::Density,
 }
 
@@ -201,10 +204,13 @@ impl Peaks {
         std::thread::scope(|scope| {
             let density = scope.spawn(|| crate::density::Density::compute(track));
             let (bins, bands, band_max) = Self::outline(track);
+            let levels = bins.iter().map(|&(lo, hi)| hi.max(-lo));
+            let glow = glow::Reference::of(levels.zip(bands.iter().copied()));
             Self {
                 bins,
                 bands,
                 band_max,
+                glow,
                 bin_s: FRAMES_PER_BIN as f64 / f64::from(track.sample_rate()),
                 density: density
                     .join()
@@ -259,12 +265,14 @@ impl Peaks {
             bands: vec![[0.0; 3]; bins],
             band_max: vec![[0.0; 3]; bins],
             bin_s: FRAMES_PER_BIN as f64 / f64::from(rate),
+            glow: glow::Reference::default(),
             density: crate::density::Density::compute(&Track::from_stereo(rate, Vec::new())),
         }
     }
 
     /// The outline of `stereo`, which starts at frame `first` (a multiple of
-    /// `FRAMES_PER_BIN`).
+    /// `FRAMES_PER_BIN`). The loudest level so far grows with it; the
+    /// bands (and so the usual balance) stay unknown.
     pub fn fill(&mut self, first: usize, stereo: &[f32]) {
         let start = (first / FRAMES_PER_BIN).min(self.bins.len());
         for (bin, chunk) in self.bins[start..]
@@ -279,6 +287,7 @@ impl Peaks {
                     let s = l.midpoint(r);
                     (lo.min(s), hi.max(s))
                 });
+            self.glow = self.glow.louder(bin.1.max(-bin.0));
         }
     }
 
@@ -379,22 +388,66 @@ pub(crate) fn vivid(colour: Color32) -> Color32 {
 pub const PLAYED_DIM: f32 = 0.45;
 const BAND_SCALE: [f32; 3] = [1.0, 0.8, 0.6];
 
-pub fn column(peaks: &Peaks, style: &WaveStyle, t0: f64, t1: f64) -> Vec<(f32, f32, Color32)> {
+/// One part of a waveform's column, from `top` to `bottom` (-1..1, up from
+/// the centre line): `centre` at the centre line, fading to `edge` at its
+/// ends (the same colour for a solid part).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layer {
+    pub top: f32,
+    pub bottom: f32,
+    pub centre: Color32,
+    pub edge: Color32,
+}
+
+impl Layer {
+    pub fn solid(top: f32, bottom: f32, colour: Color32) -> Self {
+        Self {
+            top,
+            bottom,
+            centre: colour,
+            edge: colour,
+        }
+    }
+
+    /// The same part from `top` to `bottom`.
+    #[must_use]
+    pub fn spanning(self, top: f32, bottom: f32) -> Self {
+        Self {
+            top,
+            bottom,
+            ..self
+        }
+    }
+
+    /// Both colours dimmed by `factor`.
+    #[must_use]
+    pub fn dimmed(self, factor: f32) -> Self {
+        Self {
+            centre: self.centre.gamma_multiply(factor),
+            edge: self.edge.gamma_multiply(factor),
+            ..self
+        }
+    }
+}
+
+pub fn column(peaks: &Peaks, style: &WaveStyle, t0: f64, t1: f64) -> Vec<Layer> {
     let (lo, hi) = peaks.range(t0, t1);
     layers(
         style,
-        peaks.band_peaks(t0, t1),
-        peaks.bands(t0, t1),
+        (peaks.band_peaks(t0, t1), peaks.bands(t0, t1)),
         (lo, hi),
+        peaks.glow,
     )
 }
 
+/// A column's layers in `style`; `reference`: the track's, for the
+/// single-colour look ([`glow`]).
 fn layers(
     style: &WaveStyle,
-    [low, mids, high]: [f32; 3],
-    mean_bands: [f32; 3],
+    ([low, mids, high], mean_bands): ([f32; 3], [f32; 3]),
     (lo, hi): (f32, f32),
-) -> Vec<(f32, f32, Color32)> {
+    reference: glow::Reference,
+) -> Vec<Layer> {
     match style.mode {
         WaveMode::ThreeBand | WaveMode::Stems => {
             let mut layers: [(f32, Color32); 3] = std::array::from_fn(|b| {
@@ -405,21 +458,30 @@ fn layers(
             layers
                 .into_iter()
                 .filter(|(h, _)| *h > 0.002)
-                .map(|(h, c)| (h, -h, c))
+                .map(|(h, c)| Layer::solid(h, -h, c))
                 .collect()
         }
-        WaveMode::Spectrum | WaveMode::Mono | WaveMode::Spectrogram | WaveMode::FullSpectrogram => {
+        WaveMode::Mono => {
             if hi <= lo {
                 return Vec::new();
             }
-            let c = if style.mode == WaveMode::Mono {
-                style.colors[1]
-            } else {
-                // Full-bright hue, a little dimmer where the track is quiet.
-                let colour = vivid(spectral_color(style.colors, mean_bands));
-                colour.gamma_multiply((hi.max(-lo) * 1.5).clamp(0.65, 1.0))
-            };
-            vec![(hi, lo, c)]
+            let level = (hi.max(-lo), glow::balance(mean_bands));
+            let (centre, edge) = glow::colours(style.colors[1], level, reference);
+            vec![Layer {
+                top: hi,
+                bottom: lo,
+                centre,
+                edge,
+            }]
+        }
+        WaveMode::Spectrum | WaveMode::Spectrogram | WaveMode::FullSpectrogram => {
+            if hi <= lo {
+                return Vec::new();
+            }
+            // Full-bright hue, a little dimmer where the track is quiet.
+            let colour = vivid(spectral_color(style.colors, mean_bands));
+            let c = colour.gamma_multiply((hi.max(-lo) * 1.5).clamp(0.65, 1.0));
+            vec![Layer::solid(hi, lo, c)]
         }
     }
 }
@@ -448,17 +510,17 @@ pub fn sample_range(audio: &Track, from_s: f64, to_s: f64) -> Option<(f32, f32)>
 /// made as fine as the samples' outline `fine`: the outline itself where
 /// the style draws it, else the bands scaled to it.
 fn refined(
-    layers: Vec<(f32, f32, Color32)>,
+    layers: Vec<Layer>,
     mode: WaveMode,
     coarse: (f32, f32),
     (lo, hi): (f32, f32),
-) -> Vec<(f32, f32, Color32)> {
+) -> Vec<Layer> {
     match mode {
         WaveMode::Spectrum | WaveMode::Mono | WaveMode::Spectrogram | WaveMode::FullSpectrogram => {
             layers
                 .into_iter()
                 .filter(|_| hi > lo)
-                .map(|(_, _, c)| (hi, lo, c))
+                .map(|layer| layer.spanning(hi, lo))
                 .collect()
         }
         WaveMode::ThreeBand | WaveMode::Stems => {
@@ -469,7 +531,7 @@ fn refined(
             let scale = (hi.max(-lo) / coarse).min(1.0);
             layers
                 .into_iter()
-                .map(|(top, bottom, c)| (top * scale, bottom * scale, c))
+                .map(|layer| layer.spanning(layer.top * scale, layer.bottom * scale))
                 .collect()
         }
     }
@@ -483,7 +545,7 @@ fn fine_column<F: Fine + ?Sized>(
     style: &WaveStyle,
     t0: f64,
     t1: f64,
-) -> Vec<(f32, f32, Color32)> {
+) -> Vec<Layer> {
     let layers = column(peaks, style, t0, t1);
     if t1 - t0 >= peaks.bin_s {
         return layers;
@@ -530,20 +592,20 @@ fn paint_columns(
     rect: Rect,
     (from_s, to_s): (f64, f64),
     position_s: f64,
-    layers: impl Fn(f64, f64) -> Vec<(f32, f32, Color32)>,
+    layers: impl Fn(f64, f64) -> Vec<Layer>,
 ) {
     let mid = rect.center().y;
     let half = rect.height() * 0.48;
     let ppp = painter.ctx().pixels_per_point();
     let mut spans = Spans::new(ppp);
     for (x, t0, t1) in columns(rect, (from_s, to_s), ppp) {
-        for (top, bottom, c) in layers(t0, t1) {
-            let c = if t0 < position_s {
-                c.gamma_multiply(PLAYED_DIM)
+        for layer in layers(t0, t1) {
+            let layer = if t0 < position_s {
+                layer.dimmed(PLAYED_DIM)
             } else {
-                c
+                layer
             };
-            spans.line(x, (mid - top * half, mid - bottom * half), c);
+            spans.layer(x, (mid, half), layer);
         }
     }
     spans.paint(painter);
@@ -650,8 +712,13 @@ pub fn paint_stems(
                 spans.line(x, (mid + from * half, mid + to * half), colour);
             }
         } else {
-            for (top, bottom, c) in column(mix, fallback, t0, t1) {
-                spans.line(x, (mid - top * half, mid - bottom * half), played(c));
+            for layer in column(mix, fallback, t0, t1) {
+                let layer = if t0 < position_s {
+                    layer.dimmed(PLAYED_DIM)
+                } else {
+                    layer
+                };
+                spans.layer(x, (mid, half), layer);
             }
         }
     }
@@ -673,43 +740,68 @@ pub fn paint_overview(
     let half = rect.height() * 0.48;
     let width = rect.width().max(1.0);
     let mut spans = Spans::new(painter.ctx().pixels_per_point());
+    // Only the single-colour look compares its columns with the track's.
+    let reference = if style.mode == WaveMode::Mono {
+        overview_reference(overview, columns)
+    } else {
+        glow::Reference::default()
+    };
     let mut x = rect.left();
     while x < rect.right() {
         let f = (x - rect.left()) / width;
         let c = ((f * columns as f32) as usize).min(columns - 1);
-        for (top, bottom, colour) in overview_column(overview, c, style) {
-            let colour = if played.is_some_and(|p| f < p) {
-                colour.gamma_multiply(PLAYED_DIM)
+        for layer in overview_column(overview, c, style, reference) {
+            let layer = if played.is_some_and(|p| f < p) {
+                layer.dimmed(PLAYED_DIM)
             } else {
-                colour
+                layer
             };
-            spans.line(x, (mid - top * half, mid - bottom * half), colour);
+            spans.layer(x, (mid, half), layer);
         }
         x += 1.0;
     }
     spans.paint(painter);
 }
 
-fn overview_column(overview: &[u8], c: usize, style: &WaveStyle) -> Vec<(f32, f32, Color32)> {
+/// An overview's column `c`: its level, band peaks and band means (the
+/// peaks again in an overview of the earlier kind, which kept no means).
+fn overview_facts(overview: &[u8], c: usize) -> (f32, [f32; 3], [f32; 3]) {
     let stride = overview_stride(overview);
     let at = |i: usize| f32::from(overview[stride * c + i]) / 255.0;
-    let amp = at(0);
     let peaks = [at(1), at(2), at(3)];
-    if stride == OLD_OVERVIEW_STRIDE {
-        return layers(style, peaks, peaks, (-amp, amp));
-    }
-    let means = [at(4), at(5), at(6)];
-    if style.mode.without_spectrogram() != WaveMode::Spectrum {
-        return layers(style, peaks, means, (-amp, amp));
+    let means = if stride == OLD_OVERVIEW_STRIDE {
+        peaks
+    } else {
+        [at(4), at(5), at(6)]
+    };
+    (at(0), peaks, means)
+}
+
+/// The track's loudest level and usual balance, from its overview's
+/// `columns` columns.
+fn overview_reference(overview: &[u8], columns: usize) -> glow::Reference {
+    glow::Reference::of((0..columns).map(|c| {
+        let (amp, _, means) = overview_facts(overview, c);
+        (amp, means)
+    }))
+}
+
+fn overview_column(
+    overview: &[u8],
+    c: usize,
+    style: &WaveStyle,
+    reference: glow::Reference,
+) -> Vec<Layer> {
+    let (amp, peaks, means) = overview_facts(overview, c);
+    let old = overview_stride(overview) == OLD_OVERVIEW_STRIDE;
+    if old || style.mode.without_spectrogram() != WaveMode::Spectrum {
+        return layers(style, (peaks, means), (-amp, amp), reference);
     }
     if amp <= 0.0 {
         return Vec::new();
     }
-    vec![(
-        amp,
-        -amp,
-        crate::density::band_colour(means, style.colors, style.direct),
-    )]
+    let colour = crate::density::band_colour(means, style.colors, style.direct);
+    vec![Layer::solid(amp, -amp, colour)]
 }
 
 /// The density picture of `window` in `rect`, a screen pixel per column.
@@ -1263,7 +1355,7 @@ mod tests {
                         [r, g, b]
                     })
                     .unwrap();
-                let small = overview_column(&o, c, &style)[0].2;
+                let small = overview_column(&o, c, &style, glow::Reference::default())[0].centre;
                 let small = [small.r(), small.g(), small.b()];
                 assert!(
                     deck.iter().zip(small).all(|(x, y)| x.abs_diff(y) <= 24),
@@ -1378,8 +1470,18 @@ mod tests {
         };
         let levels = [0.6, 0.3, 0.1];
         assert_eq!(
-            layers(&style(WaveMode::Stems), levels, levels, (-0.6, 0.6)),
-            layers(&style(WaveMode::ThreeBand), levels, levels, (-0.6, 0.6))
+            layers(
+                &style(WaveMode::Stems),
+                (levels, levels),
+                (-0.6, 0.6),
+                glow::Reference::default()
+            ),
+            layers(
+                &style(WaveMode::ThreeBand),
+                (levels, levels),
+                (-0.6, 0.6),
+                glow::Reference::default()
+            )
         );
         assert!(WaveMode::ALL.contains(&WaveMode::Stems));
     }
@@ -1537,10 +1639,7 @@ mod tests {
             assert!(!click.is_empty(), "{mode:?}");
             let after = fine_column((&peaks, &audio), &style, 0.5, 0.6);
             assert!(
-                after
-                    .iter()
-                    .all(|&(top, bottom, _)| top == 0.0 && bottom == 0.0)
-                    || after.is_empty(),
+                after.iter().all(|l| l.top == 0.0 && l.bottom == 0.0) || after.is_empty(),
                 "{mode:?}: {after:?}"
             );
             assert!(
@@ -1552,7 +1651,10 @@ mod tests {
 
     #[test]
     fn refining_keeps_the_bands_within_the_bins() {
-        let layers = vec![(0.6, -0.6, Color32::RED), (0.3, -0.3, Color32::GREEN)];
+        let layers = vec![
+            Layer::solid(0.6, -0.6, Color32::RED),
+            Layer::solid(0.3, -0.3, Color32::GREEN),
+        ];
         let half = refined(
             layers.clone(),
             WaveMode::ThreeBand,
@@ -1561,7 +1663,10 @@ mod tests {
         );
         assert_eq!(
             half,
-            vec![(0.3, -0.3, Color32::RED), (0.15, -0.15, Color32::GREEN)]
+            vec![
+                Layer::solid(0.3, -0.3, Color32::RED),
+                Layer::solid(0.15, -0.15, Color32::GREEN)
+            ]
         );
         assert_eq!(
             refined(layers.clone(), WaveMode::ThreeBand, (0.0, 0.0), (0.0, 0.5)),
@@ -1569,12 +1674,12 @@ mod tests {
             "silent bins: as they are"
         );
         let outline = refined(
-            vec![(0.8, -0.8, Color32::RED)],
+            vec![Layer::solid(0.8, -0.8, Color32::RED)],
             WaveMode::Mono,
             (-0.8, 0.8),
             (-0.1, 0.3),
         );
-        assert_eq!(outline, vec![(0.3, -0.1, Color32::RED)]);
+        assert_eq!(outline, vec![Layer::solid(0.3, -0.1, Color32::RED)]);
         assert_eq!(
             refined(outline, WaveMode::Spectrum, (-0.8, 0.8), (0.0, 0.0)),
             Vec::new(),

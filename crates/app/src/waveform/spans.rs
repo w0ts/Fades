@@ -84,6 +84,43 @@ impl Spans {
         }
     }
 
+    /// A column's `layer` at `x`, on a waveform whose centre line is at
+    /// `mid` and whose full level is `half` points from it.
+    pub fn layer(&mut self, x: f32, (mid, half): (f32, f32), layer: super::Layer) {
+        let ys = (mid - layer.top * half, mid - layer.bottom * half);
+        if layer.centre == layer.edge {
+            self.line(x, ys, layer.centre);
+        } else {
+            self.shaded_line(x, ys, mid, (layer.centre, layer.edge));
+        }
+    }
+
+    /// As [`Self::line`], its colour `centre` at `y_centre` fading to `edge`
+    /// at both ends: the same pixels, two rectangles of the mesh instead of
+    /// one.
+    fn shaded_line(
+        &mut self,
+        x: f32,
+        ys: (f32, f32),
+        y_centre: f32,
+        (centre, edge): (Color32, Color32),
+    ) {
+        let Some(rect) = line_pixels(x, ys, WIDTH, self.pixels_per_point) else {
+            return;
+        };
+        let mid = y_centre.clamp(rect.top(), rect.bottom());
+        let mesh = &mut self.mesh;
+        let first = u32::try_from(mesh.vertices.len()).unwrap_or(u32::MAX);
+        for (y, colour) in [(rect.top(), edge), (mid, centre), (rect.bottom(), edge)] {
+            mesh.colored_vertex(pos2(rect.left(), y), colour);
+            mesh.colored_vertex(pos2(rect.right(), y), colour);
+        }
+        for row in [first, first + 2] {
+            mesh.add_triangle(row, row + 1, row + 2);
+            mesh.add_triangle(row + 1, row + 2, row + 3);
+        }
+    }
+
     /// Draws the columns with `painter`, above what it drew before.
     pub fn paint(self, painter: &Painter) {
         if !self.mesh.is_empty() {

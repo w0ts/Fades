@@ -150,7 +150,7 @@ mod tests {
         assert!(before >= bin_start, "the same bin");
         let spike = fine_column((&peaks, &fine), &style, at(CLICK), at(CLICK + 8));
         assert_eq!(spike.len(), 1);
-        assert!((spike[0].0 - 0.8).abs() < 1e-3, "{spike:?}");
+        assert!((spike[0].top - 0.8).abs() < 1e-3, "{spike:?}");
         let beside = fine_column((&peaks, &fine), &style, at(before), at(before + 8));
         assert!(beside.is_empty(), "silent beside the click: {beside:?}");
         let coarse = column(&peaks, &style, at(before), at(before + 8));
