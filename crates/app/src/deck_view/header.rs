@@ -551,7 +551,7 @@ impl DeckView {
         self.layout_popup(&response, Area::Header);
     }
 
-    /// Beats and time to the next cue, or the track's length when no cue
+    /// Bars and time to the next cue, or the track's length when no cue
     /// is ahead.
     fn next_cue_line(&self, ui: &mut Ui, state: &DeckState, (size, t): (f32, &theme::Theme)) {
         let cues = self.cues().into_iter().flat_map(CueList::cues);
@@ -559,7 +559,7 @@ impl DeckView {
         match crate::next_cue::distance(ahead, state.position_s, self.grid(state), state.tempo) {
             Some(d) => {
                 ui.add(egui::Label::new(mono(&crate::next_cue::text(d), size, t.cue)).extend())
-                    .on_hover_text(crate::i18n::tr("Beats and time to the next cue"));
+                    .on_hover_text(crate::i18n::tr("Bars and time to the next cue"));
             }
             None => readout(ui, &clock(state.duration_s), size, t.text_dim),
         }

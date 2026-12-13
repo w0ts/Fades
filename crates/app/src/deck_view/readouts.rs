@@ -16,7 +16,7 @@ pub enum Readout {
     TimeElapsed,
     /// Beats left to the end of the track (its time without a grid).
     BeatsToEnd,
-    /// Beats and time to the next cue.
+    /// Bars (and time) to the next cue.
     NextCue,
     Key,
 }
