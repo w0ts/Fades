@@ -301,6 +301,7 @@ impl Browser {
                             };
                             self.activity
                                 .push(crate::activity::Level::Done, format!("{} {name}", tr(done)));
+                            self.find_section_map_from_stems(track);
                         }
                         Err(e) if e == "cancelled" => self.activity.push(
                             crate::activity::Level::Info,

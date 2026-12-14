@@ -54,6 +54,7 @@ pub(crate) const PORTABLE: [PageDef; 7] = [
             "auto_cue_level_db",
             "fill_hotcues",
             "deck_tint",
+            "tint_by_section",
             "wave_mode",
             "overview_wave_mode",
             "wave_palette",

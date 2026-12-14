@@ -53,6 +53,9 @@ pub(crate) fn migrate(conn: &rusqlite::Connection) -> Result<()> {
 pub const DROP: &str = "drop";
 /// Where a break starts: the bass goes out.
 pub const BREAK: &str = "break";
+/// Where a part of the track's section map starts; the name holds the
+/// part's kind (`fades_analysis::section_map::PartKind::key`).
+pub const SECTION: &str = "section";
 
 /// Every section cue's name (a hotcue the app set at a drop or a break)
 /// starts with this, so a later run can tell them from the user's own.

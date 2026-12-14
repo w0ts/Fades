@@ -9,7 +9,8 @@
 //! The positions come from the track's automatic cues when they were found
 //! on its grid as it is now (`crate::automatic_cues`); otherwise the
 //! detection runs on a worker thread ([`SectionJobs`]) and keeps what it
-//! finds as the track's automatic cues.
+//! finds as the track's automatic cues, with the track's section map
+//! (`crate::track_sections`), from its stems when it has them.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -213,6 +214,9 @@ pub enum Purpose {
     Store,
     /// Keep them and fill the track's empty hotcue slots ([`fill`]).
     Fill,
+    /// Only add the section map to the track's stored cues: the drops and
+    /// breaks already kept for its grid stay.
+    Map,
 }
 
 /// What the detection found in one track.
@@ -222,6 +226,9 @@ pub struct Found {
     pub grid: TempoMap,
     /// Every change found, scored: more than the hotcue slots hold.
     pub sections: Result<Vec<Candidate>, String>,
+    /// The track's section map; empty when read from the library (it is
+    /// there already) or when the track is too short for one.
+    pub map: crate::track_sections::FoundMap,
     pub purpose: Purpose,
     /// Read from the library's automatic cues instead of the audio.
     pub from_store: bool,
@@ -252,21 +259,28 @@ impl SectionJobs {
         self.ready.push(found);
     }
 
-    pub fn add(&mut self, jobs: Vec<Job>, purpose: Purpose, wake: &eframe::egui::Context) {
+    /// Looks at `jobs`, each with the file of its stems when it has some
+    /// (`stems`, in the same order).
+    pub fn add(
+        &mut self,
+        jobs: Vec<Job>,
+        stems: Vec<Option<PathBuf>>,
+        purpose: Purpose,
+        wake: &eframe::egui::Context,
+    ) {
         let (tx, rx) = mpsc::channel();
         let wake = wake.clone();
         let spawned = std::thread::Builder::new()
             .name("section cues".into())
             .spawn(move || {
-                for (track, path, grid) in jobs {
-                    let sections = match fades_decode::decode_file(&path) {
-                        Ok(t) => Ok(sections::find_all(&t, &grid)),
-                        Err(e) => Err(e.to_string()),
-                    };
+                let stems = stems.into_iter().chain(std::iter::repeat(None));
+                for ((track, path, grid), stems) in jobs.into_iter().zip(stems) {
+                    let (sections, map) = look(&path, stems.as_deref(), &grid);
                     let found = Found {
                         track,
                         grid,
                         sections,
+                        map,
                         purpose,
                         from_store: false,
                     };
@@ -296,6 +310,37 @@ impl SectionJobs {
         });
         found
     }
+}
+
+/// The drops and breaks of the track at `path` and its section map, from
+/// the stems at `stems` when they read (else from the mix).
+fn look(
+    path: &std::path::Path,
+    stems: Option<&std::path::Path>,
+    grid: &TempoMap,
+) -> (
+    Result<Vec<Candidate>, String>,
+    crate::track_sections::FoundMap,
+) {
+    let mix = match fades_decode::decode_file(path) {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                Err(e.to_string()),
+                crate::track_sections::FoundMap::default(),
+            );
+        }
+    };
+    let changes = sections::find_all(&mix, grid);
+    let stems = stems.and_then(|file| match fades_decode::decode_stems(file) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            log::warn!("section map: cannot read the stems {}: {e}", file.display());
+            None
+        }
+    });
+    let map = crate::track_sections::find(&mix, stems.as_deref(), grid);
+    (Ok(changes), map)
 }
 
 #[cfg(test)]

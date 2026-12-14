@@ -1072,7 +1072,9 @@ fn hotcue_kind(kind: CueKind) -> HotcueKind {
         CueKind::Grid => HotcueKind::Grid,
         CueKind::Loop => HotcueKind::Loop,
         // Drop and break are our own types: plain cues to the controllers.
-        CueKind::Cue | CueKind::Drop | CueKind::Break | CueKind::Other(_) => HotcueKind::Cue,
+        CueKind::Cue | CueKind::Drop | CueKind::Break | CueKind::Section | CueKind::Other(_) => {
+            HotcueKind::Cue
+        }
     }
 }
 

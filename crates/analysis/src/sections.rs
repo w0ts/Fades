@@ -13,7 +13,7 @@ use crate::stft::Stft;
 use fades_formats::tempo::{Beats, TempoMap};
 
 const FFT: usize = 2048;
-const HOP: usize = 1024;
+pub(crate) const HOP: usize = 1024;
 const LOW_HZ: f32 = 30.0;
 const HIGH_HZ: f32 = 150.0;
 /// Shortest track worth looking at.
@@ -116,7 +116,7 @@ fn low_end(mono: &[f32]) -> Vec<f32> {
 /// Bar boundaries on the grid, from the first bar line at or after zero to
 /// the first at or after the end. With one tempo, whole bars from the
 /// anchor as always; otherwise each bar where the map puts it.
-fn bar_bounds(map: &TempoMap, duration: f64) -> Vec<f64> {
+pub(crate) fn bar_bounds(map: &TempoMap, duration: f64) -> Vec<f64> {
     if map.is_constant() {
         let bar = map.period_at(0.0) * 4.0;
         let first = map.first_bar_s().rem_euclid(bar);
@@ -136,22 +136,27 @@ fn bar_bounds(map: &TempoMap, duration: f64) -> Vec<f64> {
 }
 
 /// The mean frame level of each bar, scaled so the loudest bar is 1.
-fn bar_energy(frames: &[f32], bounds: &[f64]) -> Vec<f32> {
+pub(crate) fn bar_energy(frames: &[f32], bounds: &[f64]) -> Vec<f32> {
+    let energy = bar_means(frames, bounds);
+    let top = energy.iter().copied().fold(0.0f32, f32::max) + 1e-8;
+    energy.iter().map(|e| e / top).collect()
+}
+
+/// The mean frame level of each bar, as it is.
+pub(crate) fn bar_means(frames: &[f32], bounds: &[f64]) -> Vec<f32> {
     if frames.is_empty() {
         return Vec::new();
     }
     let frame_of =
         |t: f64| ((t * f64::from(ANALYSIS_RATE) / HOP as f64) as usize).min(frames.len() - 1);
-    let energy: Vec<f32> = bounds
+    bounds
         .windows(2)
         .map(|w| {
             let from = frame_of(w[0]);
             let to = frame_of(w[1]).max(from + 1).min(frames.len());
             frames[from..to].iter().sum::<f32>() / (to - from) as f32
         })
-        .collect();
-    let top = energy.iter().copied().fold(0.0f32, f32::max) + 1e-8;
-    energy.iter().map(|e| e / top).collect()
+        .collect()
 }
 
 /// The section changes in a series of bar levels starting at `bounds`.

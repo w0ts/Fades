@@ -296,9 +296,10 @@ impl Loudness {
 }
 
 /// A cue point's type. Codes 0 to 5 are the collection file's own
-/// (`CUE_V2` `TYPE`); `Drop` and `Break` are Fades' own types, stored
-/// with codes of their own ([`CueKind::DROP`], [`CueKind::BREAK`]) far from
-/// the file's, so they never collide with them. Anything else is kept as
+/// (`CUE_V2` `TYPE`); `Drop`, `Break` and `Section` are Fades' own types,
+/// stored with codes of their own ([`CueKind::DROP`], [`CueKind::BREAK`],
+/// [`CueKind::SECTION`]) far from the file's, so they never collide with
+/// them. Anything else is kept as
 /// `Other` and shows as a plain cue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CueKind {
@@ -312,6 +313,9 @@ pub enum CueKind {
     Drop,
     /// Where a break starts (the bass goes out).
     Break,
+    /// Where a part of the track starts (intro, drop…): its name says
+    /// which.
+    Section,
     Other(i32),
 }
 
@@ -320,6 +324,12 @@ impl CueKind {
     pub const DROP: i32 = 100;
     /// The stored code of [`CueKind::Break`].
     pub const BREAK: i32 = 101;
+    /// The stored code of [`CueKind::Section`].
+    pub const SECTION: i32 = 102;
+    /// The stored code of a section the user removed: no cue, only a mark
+    /// that keeps the analysis's section there hidden. It reads as
+    /// `Other(103)`.
+    pub const NO_SECTION: i32 = 103;
 }
 
 impl From<i32> for CueKind {
@@ -333,6 +343,7 @@ impl From<i32> for CueKind {
             5 => Self::Loop,
             Self::DROP => Self::Drop,
             Self::BREAK => Self::Break,
+            Self::SECTION => Self::Section,
             other => Self::Other(other),
         }
     }
@@ -349,6 +360,7 @@ impl From<CueKind> for i32 {
             CueKind::Loop => 5,
             CueKind::Drop => CueKind::DROP,
             CueKind::Break => CueKind::BREAK,
+            CueKind::Section => CueKind::SECTION,
             CueKind::Other(v) => v,
         }
     }
@@ -658,6 +670,13 @@ mod tests {
         assert_eq!(CueKind::from(5), CueKind::Loop);
         assert_eq!(CueKind::from(CueKind::DROP), CueKind::Drop);
         assert_eq!(CueKind::from(CueKind::BREAK), CueKind::Break);
+        assert_eq!(CueKind::from(CueKind::SECTION), CueKind::Section);
+        assert_eq!(i32::from(CueKind::Section), 102);
+        assert_eq!(
+            CueKind::from(CueKind::NO_SECTION),
+            CueKind::Other(103),
+            "a removed section's mark is no type of its own"
+        );
     }
 
     #[test]

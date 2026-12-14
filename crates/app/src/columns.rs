@@ -483,7 +483,7 @@ pub fn cue_marks(cues: &[fades_library::CuePoint], duration_s: Option<f64>) -> V
         return Vec::new();
     };
     cues.iter()
-        .filter(|c| !c.is_beatgrid())
+        .filter(|c| !c.is_hidden())
         .map(|c| CueMark {
             at: (c.start_s / length).clamp(0.0, 1.0) as f32,
             len: (c.len_s.max(0.0) / length).min(1.0) as f32,

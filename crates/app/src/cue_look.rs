@@ -6,22 +6,29 @@
 use std::borrow::Cow;
 
 use fades_engine::CueKind;
+use fades_library::CuePoint;
 
 use crate::cue_list::CueList;
 use crate::i18n::tr;
 use crate::track_store::HotcueSet;
 
 /// The types the cue menu offers, in its order. A grid marker shows as one,
-/// but is never offered.
-pub const OFFERED: [CueKind; 7] = [
+/// but is never offered; nor are drops and breaks, which are kinds of
+/// section now: cues of those types made before still show and keep them.
+pub const OFFERED: [CueKind; 6] = [
     CueKind::Cue,
     CueKind::Loop,
     CueKind::Load,
     CueKind::FadeIn,
     CueKind::FadeOut,
-    CueKind::Drop,
-    CueKind::Break,
+    CueKind::Section,
 ];
+
+/// The types shown but not offered: a cue that has one shows it first in
+/// its menu.
+pub fn only_shown(kind: CueKind) -> bool {
+    matches!(kind, CueKind::Grid | CueKind::Drop | CueKind::Break)
+}
 
 /// The type's name, as the cue menu and the cue list give it.
 pub fn type_name(kind: CueKind) -> &'static str {
@@ -43,6 +50,7 @@ pub fn type_word(kind: CueKind) -> &'static str {
         CueKind::Grid => tr("Grid"),
         CueKind::Drop => tr("Drop"),
         CueKind::Break => tr("Break"),
+        CueKind::Section => tr("Section"),
     }
 }
 
@@ -123,6 +131,8 @@ pub enum Shape {
     Grid,
     /// A triangle pointing down: the bass drops in.
     Drop,
+    /// A step, wider at its foot: a part of the track starts.
+    Section,
     /// A diamond: the bass steps out.
     Break,
 }
@@ -130,6 +140,7 @@ pub enum Shape {
 pub fn shape(kind: CueKind) -> Shape {
     match kind {
         CueKind::Cue | CueKind::Other(_) => Shape::Flag,
+        CueKind::Section => Shape::Section,
         CueKind::Loop => Shape::Loop,
         CueKind::Load => Shape::Load,
         CueKind::FadeIn => Shape::FadeIn,
@@ -174,7 +185,8 @@ pub fn marks(list: Option<&CueList>, hotcues: &HotcueSet) -> Vec<Mark> {
         })
         .collect();
     let memory = list.into_iter().flat_map(CueList::entries);
-    marks.extend(memory.filter(|(_, c)| c.hotcue.is_none()).map(|(id, c)| {
+    let shown = |c: &CuePoint| c.hotcue.is_none() && c.kind != CuePoint::NO_SECTION;
+    marks.extend(memory.filter(|(_, c)| shown(c)).map(|(id, c)| {
         let kind = CueKind::from(c.kind);
         Mark {
             id: Some(id),
@@ -233,7 +245,11 @@ mod tests {
         assert_eq!(type_name(CueKind::Load), "Load point");
         assert_eq!(type_name(CueKind::Grid), "Grid marker");
         assert_eq!(type_name(CueKind::FadeIn), "Fade in");
-        assert!(!OFFERED.contains(&CueKind::Grid), "shown, never offered");
+        for kind in [CueKind::Grid, CueKind::Drop, CueKind::Break] {
+            assert!(!OFFERED.contains(&kind), "shown, never offered");
+            assert!(only_shown(kind));
+        }
+        assert!(OFFERED.iter().all(|&k| !only_shown(k)));
         assert_eq!(pad_column(Some(0)), "1");
         assert_eq!(pad_column(Some(7)), "8");
         assert_eq!(pad_column(None), "–");
@@ -283,10 +299,11 @@ mod tests {
                 Shape::Load,
                 Shape::FadeIn,
                 Shape::FadeOut,
-                Shape::Drop,
-                Shape::Break
+                Shape::Section
             ]
         );
+        assert_eq!(shape(CueKind::Drop), Shape::Drop, "still shown");
+        assert_eq!(shape(CueKind::Break), Shape::Break);
         assert_eq!(shape(CueKind::Grid), Shape::Grid);
     }
 

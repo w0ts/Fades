@@ -57,6 +57,23 @@ impl Browser {
         }
     }
 
+    /// What to keep of a track's look (its changes `all` and its map): a map alone
+    /// joins the drops and breaks already kept for the track's grid.
+    fn kept_with_map(
+        &self,
+        (track, purpose, grid): (i64, Purpose, &fades_formats::tempo::TempoMap),
+        map: &crate::track_sections::FoundMap,
+        all: &[fades_analysis::sections::Candidate],
+    ) -> fades_library::automatic_cues::AutomaticCues {
+        let stored = (purpose == Purpose::Map)
+            .then(|| self.lib.as_ref().ok())
+            .flatten()
+            .and_then(|lib| lib.automatic_cues(track).ok().flatten())
+            .filter(|s| automatic_cues::fresh(s, grid));
+        let kept = stored.unwrap_or_else(|| automatic_cues::from_found(grid, all));
+        crate::track_sections::with_map(kept, map)
+    }
+
     /// Stores the cues of the tracks finished since the last call. Returns
     /// each changed track with its new cues, for the decks holding it.
     pub fn collect_section_cues(&mut self) -> Vec<(i64, Vec<CuePoint>)> {
@@ -78,12 +95,13 @@ impl Browser {
                 }
             };
             if !found.from_store {
-                let kept = automatic_cues::from_found(&found.grid, &all);
+                let kept =
+                    self.kept_with_map((found.track, found.purpose, &found.grid), &found.map, &all);
                 self.store_automatic_cues(found.track, &kept);
             }
             match found.purpose {
                 Purpose::Hotcues => {}
-                Purpose::Store => continue,
+                Purpose::Store | Purpose::Map => continue,
                 Purpose::Fill => {
                     let sections = automatic_cues::for_hotcues(&all, &found.grid);
                     if let Some(cues) = self.fill_hotcues_of(found.track, &sections) {

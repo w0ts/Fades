@@ -174,9 +174,13 @@ fn a_right_click_on_a_pad_opens_the_cue_s_menu_and_deletes_nothing() {
     let whole = Rect::from_min_size(Pos2::ZERO, h.screen);
     // Every choice at once, no submenus: the captions, each type, the
     // memory cue and delete.
-    let items = ["NAME", "TYPE", "PAD", "Fade out", "Break"];
+    let items = ["NAME", "TYPE", "PAD", "Fade out", "Section"];
     for item in items.into_iter().chain(["None (memory cue)", "Delete"]) {
         assert_eq!(text_at(&shapes, item, whole).len(), 1, "{item}");
+    }
+    // Drops and breaks are kinds of section now, not types to give a cue.
+    for gone in ["Drop", "Break"] {
+        assert_eq!(text_at(&shapes, gone, whole).len(), 0, "{gone}");
     }
     assert_eq!(
         stored(&h, track).len(),

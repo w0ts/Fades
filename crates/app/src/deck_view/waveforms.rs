@@ -194,7 +194,8 @@ impl DeckView {
         let radius = if parallel { 0.0 } else { 6.0 };
         painter.rect_filled(rect, radius, t.well);
         let style = waveform::WaveStyle::get(ui.ctx());
-        let marks = cue_look::marks(self.cues(), &state.hotcues);
+        let marks = without_sections(cue_look::marks(self.cues(), &state.hotcues));
+        let starts = self.section_starts();
         let mut menu = None;
         let peaks = self
             .loaded
@@ -208,13 +209,16 @@ impl DeckView {
                     waveform::marker(&painter, rect, x, t.accent.gamma_multiply(0.8), 1.5);
                 }
             }
-            let drawn = self
-                .spectro_sources(ui.ctx(), style.mode)
-                .is_some_and(|sources| {
-                    let id = self.spectro_id(if parallel { "strip" } else { "deck" });
-                    let shown = (window, state.position_s);
-                    waveform::spectro::paint(&painter, rect, sources, shown, &style, id)
-                });
+            let tinted =
+                Self::paint_tinted(&painter, (rect, window), (peaks, state.position_s), &starts);
+            let drawn = tinted
+                || self
+                    .spectro_sources(ui.ctx(), style.mode)
+                    .is_some_and(|sources| {
+                        let id = self.spectro_id(if parallel { "strip" } else { "deck" });
+                        let shown = (window, state.position_s);
+                        waveform::spectro::paint(&painter, rect, sources, shown, &style, id)
+                    });
             if !drawn {
                 // A spectrogram mode draws as Spectrum until its
                 // spectrogram is there.
@@ -236,9 +240,13 @@ impl DeckView {
                 waveform::loop_in(&painter, rect, window, start);
             }
             self.paint_grid(&painter, (rect, window), state);
+            self.bar_numbers(&painter, (rect, window), state, &starts);
             Self::cue_marker(&painter, rect, window, state, &t);
             self.automatic_marks(ui, (rect, window), "zoom", out);
             menu = self.cue_marks(ui, (rect, window), (&marks, true), out);
+            if let Some(section) = self.section_marks(ui, (rect, window), &starts, out) {
+                menu = Some(section);
+            }
             slip_marker(&painter, rect, window, state, 3.0, &t);
             if response.clicked()
                 && let Some(pos) = response.interact_pointer_pos()
@@ -397,7 +405,8 @@ impl DeckView {
         let style = wanted.without_spectrogram();
         let mut seek = None;
         let mut save = false;
-        let marks = cue_look::marks(self.cues(), &state.hotcues);
+        let marks = without_sections(cue_look::marks(self.cues(), &state.hotcues));
+        let starts = self.section_starts();
         let mut menu = None;
         let peaks = self
             .loaded
@@ -473,13 +482,21 @@ impl DeckView {
             }
             let key_width = if micro { 0.0 } else { KEY_CONTROL };
             let strip = (ui.available_width() - key_width - 4.0).max(40.0);
-            let (rect, response) =
+            let (whole_rect, response) =
                 ui.allocate_exact_size(vec2(strip, tall), Sense::click_and_drag());
             if micro {
-                drawn.1 = Some(rect);
+                drawn.1 = Some(whole_rect);
+            }
+            ui.painter_at(whole_rect)
+                .rect_filled(whole_rect, 0.0, t.well);
+            // The sections' strip takes the foot of the row; the waveform
+            // the rest.
+            let with_strip = !starts.is_empty() && state.duration_s > 0.0;
+            let (rect, under) = waveform::sections::split(whole_rect, with_strip);
+            if let Some(under) = under {
+                Self::section_strip(&ui.painter_at(under), under, state.duration_s, &starts);
             }
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, t.well);
             if let Some(peaks) = peaks.filter(|_| state.duration_s > 0.0) {
                 let whole = (0.0, state.duration_s);
                 let spectrogram =
@@ -851,6 +868,14 @@ impl DeckView {
         }
         menu
     }
+}
+
+/// The cue marks apart from section starts, which show as sections.
+fn without_sections(marks: Vec<cue_look::Mark>) -> Vec<cue_look::Mark> {
+    marks
+        .into_iter()
+        .filter(|m| m.kind != fades_engine::CueKind::Section)
+        .collect()
 }
 
 /// What a zoomed waveform of that kind senses: the strips above the decks

@@ -1,5 +1,6 @@
 use fades_control::{Action, Trigger};
 use fades_engine::{Command, CueKind, DECKS, DeckCommand, DeckState, EngineState, SLOTS};
+use fades_library::CuePoint;
 
 use crate::App;
 use crate::cue_list::{self, CueEdit, CueList};
@@ -108,6 +109,7 @@ impl App {
         if d >= SLOTS {
             return;
         }
+        let mark = self.section_left_behind(d, id, edit);
         let state = self.engine_state();
         let s = &state.decks[d];
         let loop_beats = self.view(d).loop_beats();
@@ -118,9 +120,27 @@ impl App {
         let len = cues
             .get(id)
             .and_then(|c| cue_list::loop_length(s, grid.as_ref(), c.start_s, loop_beats));
-        if cues.apply(id, edit, len) {
+        // A section taken off a found one leaves the mark that keeps the
+        // found one hidden, in the same undo step.
+        let marked = mark.map(|m| cues.add(m)).is_some();
+        if cues.apply(id, edit, len) || marked {
             self.cues_changed(d, s, false);
         }
+    }
+
+    /// The mark `edit` of cue `id` leaves behind on deck `d`
+    /// (`track_sections::left_behind`).
+    fn section_left_behind(&self, d: usize, id: u32, edit: &CueEdit) -> Option<CuePoint> {
+        let view = self.view(d);
+        let list = view.cues()?;
+        let cue = list.get(id)?;
+        let all: Vec<CuePoint> = list.cues().cloned().collect();
+        crate::track_sections::left_behind(
+            cue,
+            edit,
+            &view.automatic.cues,
+            (&all, view.section_near_s()),
+        )
     }
 
     pub(crate) fn pick_cue(&mut self, deck: usize, index: usize) {

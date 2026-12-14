@@ -161,6 +161,32 @@ pub const DROP_TYPE: Color32 = rgb(0xAA4946);
 /// A dusty ochre: where the bass goes out. Pads light yellow.
 pub const BREAK_TYPE: Color32 = rgb(0xB0A75A);
 
+/// A pale grey: where a part of the track starts. On the waveforms a
+/// section shows in its part's colour ([`section`]).
+pub const SECTION_TYPE: Color32 = rgb(0xD8D8E0);
+
+/// The colour of each kind of part of a track (intro, drop…), wherever
+/// sections show: their markers, the strip under the overview and the
+/// tinted waveform. Muted, so the waveform's own detail still reads over
+/// them; a drop and a break keep their cue types' colours. A section
+/// named by the user with a word of their own is pale grey.
+pub fn section(kind: Option<fades_analysis::section_map::PartKind>) -> Color32 {
+    use fades_analysis::section_map::PartKind;
+    match kind {
+        None => SECTION_TYPE,
+        Some(PartKind::Intro) => rgb(0x5B7FA6),
+        Some(PartKind::Groove) => rgb(0x4F9A7A),
+        Some(PartKind::Build) => rgb(0xC08A3E),
+        Some(PartKind::Drop) => DROP_TYPE,
+        Some(PartKind::Down) => rgb(0x7466B8),
+        Some(PartKind::Break) => BREAK_TYPE,
+        Some(PartKind::Vocal) => rgb(0xB06A9A),
+        Some(PartKind::Chorus) => rgb(0xD8609A),
+        Some(PartKind::Bridge) => rgb(0x3FA7B0),
+        Some(PartKind::Outro) => rgb(0x6E7A88),
+    }
+}
+
 /// A cue point's colour, by its type.
 pub fn cue_type(kind: CueKind) -> Color32 {
     match kind {
@@ -172,6 +198,7 @@ pub fn cue_type(kind: CueKind) -> Color32 {
         CueKind::Grid => GRID_TYPE,
         CueKind::Drop => DROP_TYPE,
         CueKind::Break => BREAK_TYPE,
+        CueKind::Section => SECTION_TYPE,
     }
 }
 

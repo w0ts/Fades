@@ -362,6 +362,8 @@ pub struct Browser {
     section_jobs: crate::section_cues::SectionJobs,
     /// Tracks whose automatic cues changed since the app last asked.
     automatic_changed: Vec<i64>,
+    /// The tracks whose section map was looked for this session.
+    maps_asked: std::collections::HashSet<i64>,
     pub(crate) auto_button: auto_button::AutoButton,
     /// Measures for matching, taken in the background.
     measures: crate::measure_queue::MeasureQueue,
@@ -575,6 +577,7 @@ impl Browser {
             file_hashes: file_hash::FileHashes::default(),
             section_jobs: crate::section_cues::SectionJobs::default(),
             automatic_changed: Vec::new(),
+            maps_asked: std::collections::HashSet::new(),
             auto_button: auto_button::AutoButton::default(),
             measures: crate::measure_queue::MeasureQueue::default(),
             measures_rows: 0,

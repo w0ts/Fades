@@ -154,6 +154,9 @@ pub fn hotcue_point(cue: &AutomaticCue) -> HotcuePoint {
 pub enum Request {
     /// Copy cue `n` of the deck's list into the first free hotcue slot.
     MakeHotcue(usize),
+    /// Make the found section map the track's own section cues and open
+    /// the menu of section `n` of the map shown (`track_sections::starts`).
+    EditSection(usize),
 }
 
 /// The automatic cues a deck shows.

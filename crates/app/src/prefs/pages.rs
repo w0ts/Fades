@@ -1042,6 +1042,7 @@ pub(super) fn general(ui: &mut Ui, s: &mut Settings) {
         &mut s.deck_tint,
         "Tint the decks and the mixer strips with their deck colour",
     );
+    search::check(ui, &mut s.tint_by_section, "Tint the waveform by section");
 }
 
 pub(super) fn external_sync(ui: &mut Ui, s: &mut Settings) {

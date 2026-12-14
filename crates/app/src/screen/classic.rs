@@ -52,7 +52,7 @@ fn hotcue_color(kind: CueKind, t: &Theme) -> Color32 {
         CueKind::FadeIn | CueKind::FadeOut => t.master,
         CueKind::Load => t.cue,
         CueKind::Loop => t.play,
-        CueKind::Drop | CueKind::Break => crate::theme::cue_type(kind),
+        CueKind::Drop | CueKind::Break | CueKind::Section => crate::theme::cue_type(kind),
     }
 }
 

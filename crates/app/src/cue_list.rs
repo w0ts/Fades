@@ -67,6 +67,9 @@ pub enum CueEdit {
     Delete,
     /// Moved to start at these seconds (never before the start).
     MoveTo(f64),
+    /// Every section the user removed comes back: the track's removed
+    /// marks go (whichever cue's menu asked).
+    RestoreSections,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -142,7 +145,7 @@ impl CueList {
 
     pub fn navigate(&mut self, forward: bool, position_s: f64) -> Option<HotcuePoint> {
         let selectable: Vec<usize> = (0..self.cues.len())
-            .filter(|&i| self.cues[i].1.kind != CuePoint::GRID)
+            .filter(|&i| !matches!(self.cues[i].1.kind, CuePoint::GRID | CuePoint::NO_SECTION))
             .collect();
         let first = *selectable.first()?;
         let last = *selectable.last()?;
@@ -319,7 +322,15 @@ impl CueList {
             CueEdit::Pad(slot) => self.set_slot(id, *slot),
             CueEdit::Delete => self.delete(id),
             CueEdit::MoveTo(start_s) => self.move_to(id, *start_s),
+            CueEdit::RestoreSections => self.restore_sections(),
         }
+    }
+
+    /// Takes every removed-section mark out: whether there was one.
+    fn restore_sections(&mut self) -> bool {
+        let before = self.cues.len();
+        self.cues.retain(|(_, c)| c.kind != CuePoint::NO_SECTION);
+        self.cues.len() != before
     }
 
     fn move_to(&mut self, id: u32, start_s: f64) -> bool {
@@ -348,6 +359,11 @@ impl CueList {
         self.cues.iter().position(|(i, _)| *i == id)
     }
 
+    /// Adds `cue` to the list, in time order: its id.
+    pub fn add(&mut self, cue: CuePoint) -> u32 {
+        self.insert(cue)
+    }
+
     fn insert(&mut self, cue: CuePoint) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
@@ -362,7 +378,14 @@ impl CueList {
 
     fn auto_map(&mut self) {
         for i in 0..self.cues.len() {
-            if self.cues[i].1.hotcue.is_some() || self.cues[i].1.kind == CuePoint::GRID {
+            // Grid markers, section starts and removed sections never go
+            // on a pad by themselves.
+            let kind = self.cues[i].1.kind;
+            if self.cues[i].1.hotcue.is_some()
+                || kind == CuePoint::GRID
+                || kind == CuePoint::SECTION
+                || kind == CuePoint::NO_SECTION
+            {
                 continue;
             }
             let free =
@@ -373,12 +396,12 @@ impl CueList {
     }
 }
 
-/// The cue a hotcue point becomes: a loop, a drop or a break keeps its
-/// type, anything else is a plain cue.
+/// The cue a hotcue point becomes: a loop, a drop, a break or a section
+/// start keeps its type, anything else is a plain cue.
 fn new_cue(active: HotcuePoint) -> CuePoint {
     let looping = active.kind == CueKind::Loop;
     let kind = match active.kind {
-        CueKind::Loop | CueKind::Drop | CueKind::Break => active.kind,
+        CueKind::Loop | CueKind::Drop | CueKind::Break | CueKind::Section => active.kind,
         _ => CueKind::Cue,
     };
     CuePoint {
@@ -446,6 +469,27 @@ mod tests {
         assert_eq!(starts(&list)[0], 0.0, "never before the start");
         assert!(!list.apply(id, &CueEdit::MoveTo(f64::NAN), None));
         assert!(!list.apply(999, &CueEdit::MoveTo(3.0), None));
+    }
+
+    #[test]
+    fn restoring_sections_takes_only_the_removed_marks_out() {
+        let gone = CuePoint {
+            kind: CuePoint::NO_SECTION,
+            ..cue(CuePoint::SECTION, 4.0, None)
+        };
+        let mut list = CueList::new(&[
+            cue(CuePoint::SECTION, 2.0, None),
+            gone.clone(),
+            cue(CuePoint::CUE, 6.0, Some(0)),
+            CuePoint {
+                start_s: 9.0,
+                ..gone
+            },
+        ]);
+        assert!(list.apply(0, &CueEdit::RestoreSections, None));
+        let kinds: Vec<i32> = list.cues().map(|c| c.kind).collect();
+        assert_eq!(kinds, [CuePoint::SECTION, CuePoint::CUE]);
+        assert!(!list.apply(0, &CueEdit::RestoreSections, None), "none left");
     }
 
     #[test]

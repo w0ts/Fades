@@ -170,10 +170,12 @@ impl WaveLook {
 mod fine;
 pub mod glow;
 mod palette;
+pub mod sections;
 mod spans;
 pub mod spectro;
 pub use fine::{Fine, FineOutline};
 pub use palette::{PaletteChoice, WavePalette, paint_swatch};
+pub use sections::{section_tint, set_section_tint};
 use spans::Spans;
 
 const LOW_HZ: f32 = 200.0;
@@ -1119,6 +1121,16 @@ pub fn paint_tag(
             Some(vec![pos2(l, t), pos2(r, t), pos2(tag.center().x, b)]),
             (0.5, 0.32),
         ),
+        Shape::Section => {
+            let inset = tag.width() / 4.0;
+            let step = vec![
+                pos2(l + inset, t),
+                pos2(r - inset, t),
+                pos2(r, b),
+                pos2(l, b),
+            ];
+            (Some(step), (0.5, 0.6))
+        }
         Shape::Break => {
             let middle = tag.center();
             let diamond = vec![

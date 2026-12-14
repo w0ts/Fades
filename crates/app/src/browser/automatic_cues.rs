@@ -54,8 +54,53 @@ impl Browser {
         }
     }
 
-    /// Runs `jobs`: a track whose automatic cues were found on its grid as
-    /// it is now is answered from them; the others are looked at.
+    /// Looks at the section map of a loaded track, once a session: one is
+    /// found when its stored cues have none (tracks analysed before section
+    /// maps, or outside the decks), and found again from its stems when the
+    /// stored one came from the mix but stems are there now (made, synced,
+    /// shared or put beside the track since).
+    pub(crate) fn find_section_map(&mut self, track: i64, stored: &[AutomaticCue]) {
+        if track <= 0 || self.maps_asked.contains(&track) {
+            return;
+        }
+        if !stored.iter().any(crate::track_sections::is_section) {
+            self.maps_asked.insert(track);
+            if let Some(job) = self.section_job(track) {
+                self.queue_sections(vec![job], Purpose::Map);
+            }
+        } else if !crate::track_sections::map_from_stems(stored) {
+            self.find_section_map_from_stems(track);
+        }
+    }
+
+    /// Looks for `track`'s section map again from its stems, when it has
+    /// some now, which give the finer map: the found map is replaced, the
+    /// user's own sections (cues and removed marks) stay as they are.
+    pub(crate) fn find_section_map_from_stems(&mut self, track: i64) {
+        let Some(ctx) = self.ctx.clone() else { return };
+        self.maps_asked.insert(track);
+        // Looked for afresh: stems may have come since the last look.
+        self.generated.borrow_mut().remove(&track);
+        let Some(stems) = self.stems_path(track) else {
+            return;
+        };
+        if let Some(job) = self.section_job(track) {
+            self.section_jobs
+                .add(vec![job], vec![Some(stems)], Purpose::Map, &ctx);
+        }
+    }
+
+    /// The section job of `track`: its file and its stored grid.
+    fn section_job(&self, track: i64) -> Option<Job> {
+        let row = self.row_or_library(track)?;
+        let grid = fades_library::grid::track_map(&row, &[])?;
+        let file = fades_library::paths::local_file(&row.path)?;
+        Some((track, file, grid))
+    }
+
+    /// Runs `jobs`: a track whose automatic cues (and, for a map, its
+    /// section map) were found on its grid as it is now is answered from
+    /// them; the others are looked at, from their stems when they have some.
     pub(super) fn queue_sections(&mut self, jobs: Vec<Job>, purpose: Purpose) {
         let Some(ctx) = self.ctx.clone() else { return };
         let mut look = Vec::new();
@@ -65,7 +110,10 @@ impl Browser {
                 .as_ref()
                 .ok()
                 .and_then(|lib| lib.automatic_cues(track).ok().flatten())
-                .filter(|found| automatic_cues::fresh(found, &grid));
+                .filter(|found| {
+                    automatic_cues::fresh(found, &grid)
+                        && (purpose != Purpose::Map || crate::track_sections::has_map(found))
+                });
             match stored {
                 Some(found) => {
                     let sections = automatic_cues::candidates(&found);
@@ -73,6 +121,7 @@ impl Browser {
                         track,
                         grid,
                         sections: Ok(sections),
+                        map: crate::track_sections::FoundMap::default(),
                         purpose,
                         from_store: true,
                     });
@@ -81,7 +130,11 @@ impl Browser {
             }
         }
         if !look.is_empty() {
-            self.section_jobs.add(look, purpose, &ctx);
+            let stems = look
+                .iter()
+                .map(|(track, _, _)| self.stems_path(*track))
+                .collect();
+            self.section_jobs.add(look, stems, purpose, &ctx);
         }
         ctx.request_repaint();
     }

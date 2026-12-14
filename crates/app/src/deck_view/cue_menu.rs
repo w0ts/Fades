@@ -1,6 +1,6 @@
 //! The menu of one cue point, the same from a hotcue pad, a mark on the
 //! waveforms and a row of the cue list: its name, its type, the pad it is
-//! on, delete. Like the app's other right-click panels it shows every
+//! on, delete; for a section start also the kinds of part it can name. Like the app's other right-click panels it shows every
 //! choice at once, in columns side by side, one button with an icon per
 //! choice, no submenus. Each choice is one edit (one undo step); a name
 //! typed in is taken on Enter or when the menu closes (Escape drops it).
@@ -9,6 +9,7 @@ use eframe::egui::{
     self, Align, Align2, Id, Key, Layout, Popup, PopupAnchor, PopupCloseBehavior, PopupKind, Pos2,
     Rect, Response, TextEdit, Ui, pos2, vec2,
 };
+use fades_analysis::section_map::PartKind;
 use fades_engine::{CueKind, HOTCUES};
 use fades_library::CuePoint;
 
@@ -28,6 +29,13 @@ pub(super) struct CueMenu {
     name: String,
     /// The name the cue had, or the one last taken.
     taken: String,
+    /// Asked for by the app, to open at the next frame.
+    asked: bool,
+    /// The cue was made only for this menu (a found section): it goes
+    /// again unless the menu edits it.
+    provisional: bool,
+    /// Whether the menu made an edit.
+    edited: bool,
 }
 
 impl DeckView {
@@ -45,6 +53,12 @@ impl DeckView {
             at,
             name: cue.name.clone(),
             taken: cue.name.clone(),
+            asked: false,
+            provisional: self
+                .cue_menu
+                .as_ref()
+                .is_some_and(|m| m.id == id && m.provisional),
+            edited: false,
         });
         Popup::open_id(ctx, self.cue_menu_id());
     }
@@ -75,8 +89,29 @@ impl DeckView {
         Id::unique(("cue menu", self.index))
     }
 
+    /// Opens the menu of section cue `id`, made for it from a found
+    /// section, at the next frame: the cue goes again unless the menu edits
+    /// it.
+    pub(crate) fn ask_section_menu(&mut self, id: u32) {
+        let Some(cue) = self.cues().and_then(|l| l.get(id)) else {
+            return;
+        };
+        self.cue_menu = Some(CueMenu {
+            id,
+            at: Pos2::ZERO,
+            name: cue.name.clone(),
+            taken: cue.name.clone(),
+            asked: true,
+            provisional: true,
+            edited: false,
+        });
+    }
+
     /// Draws the open cue menu over the deck.
     pub(super) fn cue_menu(&mut self, ui: &Ui) {
+        if let Some(id) = self.cue_menu.as_ref().filter(|m| m.asked).map(|m| m.id) {
+            self.open_cue_menu(ui.ctx(), id);
+        }
         let Some(mut menu) = self.cue_menu.take() else {
             return;
         };
@@ -87,6 +122,11 @@ impl DeckView {
         };
         let mut edit = None;
         let mut entered = false;
+        let restorable = self
+            .cues()
+            .is_some_and(|l| l.cues().any(|c| c.kind == CuePoint::NO_SECTION));
+        let note = (cue.kind == CuePoint::SECTION && !self.has_stem_file())
+            .then(|| tr("Stems give a finer map of the sections."));
         let shown = Popup::new(
             popup,
             ui.ctx().clone(),
@@ -98,7 +138,9 @@ impl DeckView {
         .style(egui::containers::menu::menu_style)
         .open_memory(None)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| entered = contents(ui, &cue, &mut menu.name, &mut edit));
+        .show(|ui| {
+            entered = contents(ui, (&cue, note, restorable), &mut menu.name, &mut edit);
+        });
         let closing = shown.as_ref().is_none_or(|s| s.response.should_close());
         // Escape closes the menu and drops the name typed.
         let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
@@ -107,14 +149,33 @@ impl DeckView {
             self.cue_edits
                 .push((menu.id, CueEdit::Rename(name.clone())));
             menu.taken = name;
+            menu.edited = true;
         }
         if let Some(edit) = edit {
+            // Bringing the removed sections back is no edit of this cue: a
+            // cue made only for the menu still goes when it closes.
+            menu.edited |= edit != CueEdit::RestoreSections;
             self.cue_edits.push((menu.id, edit));
         }
         if entered {
             Popup::close_id(ui.ctx(), popup);
-        } else if !closing {
+        }
+        if entered || closing {
+            self.drop_unused(&menu);
+        } else {
             self.cue_menu = Some(menu);
+        }
+    }
+
+    /// Takes the cue made only for `menu` out of the list again when the
+    /// menu closed without an edit: the found section stays the
+    /// analysis's.
+    fn drop_unused(&mut self, menu: &CueMenu) {
+        if menu.provisional
+            && !menu.edited
+            && let Some(cues) = self.cues_mut()
+        {
+            cues.delete(menu.id);
         }
     }
 }
@@ -126,6 +187,11 @@ enum Choice {
     Type(CueKind),
     /// Puts the cue on this pad; `None` makes it a memory cue.
     Pad(Option<usize>),
+    /// Names a section start after this kind of part.
+    Part(PartKind),
+    /// Brings back every found section the user removed on the track;
+    /// shown greyed when the track has none removed (`false`).
+    Restore(bool),
     Delete,
 }
 
@@ -158,6 +224,8 @@ enum Mark {
     /// The type's own tag, in its colour, as the pads, the marks and the
     /// cue list show it.
     Tag(CueKind),
+    /// A square in the part's colour, as its sections show it.
+    Swatch(PartKind),
 }
 
 /// The width of the name field's column.
@@ -178,16 +246,16 @@ fn group(caption: Option<&'static str>, flow: Flow, choices: Vec<Choice>) -> Par
 }
 
 /// The menu's columns, left to right, for a cue of type `kind`: its name
-/// and delete, its type, its pad. A grid marker's type shows first, lit
-/// but off: it is not offered.
-fn columns(kind: CueKind) -> Vec<Vec<Part>> {
-    let grid = (kind == CueKind::Grid).then_some(Choice::Type(CueKind::Grid));
-    let types = grid
+/// and delete, its type, its pad. A type that is shown but not offered (a
+/// grid marker, an earlier drop or break) shows first, lit.
+fn columns(kind: CueKind, restorable: bool) -> Vec<Vec<Part>> {
+    let own = cue_look::only_shown(kind).then_some(Choice::Type(kind));
+    let types = own
         .into_iter()
         .chain(cue_look::OFFERED.map(Choice::Type))
         .collect();
     let pads = (0..HOTCUES).map(|slot| Choice::Pad(Some(slot))).collect();
-    vec![
+    let mut columns = vec![
         vec![
             Part::Name,
             group(Some("Cue"), Flow::Down, vec![Choice::Delete]),
@@ -197,7 +265,22 @@ fn columns(kind: CueKind) -> Vec<Vec<Part>> {
             group(Some("Pad"), Flow::Down, vec![Choice::Pad(None)]),
             group(None, Flow::Across, pads),
         ],
-    ]
+    ];
+    if kind == CueKind::Section {
+        let parts = PartKind::ALL.map(Choice::Part).to_vec();
+        columns.insert(
+            2,
+            vec![
+                group(Some("Part"), Flow::Down, parts),
+                group(
+                    Some("Sections"),
+                    Flow::Down,
+                    vec![Choice::Restore(restorable)],
+                ),
+            ],
+        );
+    }
+    columns
 }
 
 impl Choice {
@@ -206,6 +289,8 @@ impl Choice {
             Self::Type(kind) => cue_look::type_name(kind).to_owned(),
             Self::Pad(None) => tr("None (memory cue)").to_owned(),
             Self::Pad(Some(slot)) => (slot + 1).to_string(),
+            Self::Part(kind) => crate::track_sections::word(kind).to_owned(),
+            Self::Restore(_) => tr("Restore found sections").to_owned(),
             Self::Delete => tr("Delete").to_owned(),
         }
     }
@@ -216,6 +301,8 @@ impl Choice {
             Self::Type(kind) => Some(Mark::Tag(kind)),
             Self::Pad(None) => Some(Mark::Icon(Icon::Off)),
             Self::Pad(Some(_)) => None,
+            Self::Part(kind) => Some(Mark::Swatch(kind)),
+            Self::Restore(_) => Some(Mark::Icon(Icon::Undo)),
             Self::Delete => Some(Mark::Icon(Icon::Trash)),
         }
     }
@@ -225,7 +312,15 @@ impl Choice {
         match self {
             Self::Type(k) => k == kind,
             Self::Pad(p) => p == pad,
-            Self::Delete => false,
+            Self::Part(_) | Self::Restore(_) | Self::Delete => false,
+        }
+    }
+
+    /// Whether it is what `cue` is now: a part lights by the cue's name.
+    fn lit_for(self, cue: &CuePoint) -> bool {
+        match self {
+            Self::Part(kind) => PartKind::from_key(&cue.name) == Some(kind),
+            _ => self.lit(CueKind::from(cue.kind), cue.hotcue.map(usize::from)),
         }
     }
 
@@ -235,6 +330,10 @@ impl Choice {
             Self::Type(CueKind::Grid) => None,
             Self::Type(kind) => Some(CueEdit::Type(kind)),
             Self::Pad(pad) => Some(CueEdit::Pad(pad)),
+            Self::Part(kind) => Some(CueEdit::Rename(
+                crate::track_sections::word(kind).to_owned(),
+            )),
+            Self::Restore(restorable) => restorable.then_some(CueEdit::RestoreSections),
             Self::Delete => Some(CueEdit::Delete),
         }
     }
@@ -242,17 +341,26 @@ impl Choice {
 
 /// The menu for `cue`, its columns side by side with a line between them:
 /// whether Enter took the `name` typed.
-fn contents(ui: &mut Ui, cue: &CuePoint, name: &mut String, edit: &mut Option<CueEdit>) -> bool {
+/// The menu's columns, then `note` under them, if any.
+fn contents(
+    ui: &mut Ui,
+    (cue, note, restorable): (&CuePoint, Option<&str>, bool),
+    name: &mut String,
+    edit: &mut Option<CueEdit>,
+) -> bool {
     let kind = CueKind::from(cue.kind);
     let mut entered = false;
     ui.horizontal_top(|ui| {
-        for (n, column) in columns(kind).iter().enumerate() {
+        for (n, column) in columns(kind, restorable).iter().enumerate() {
             if n > 0 {
                 ui.separator();
             }
             ui.vertical(|ui| entered |= show_column(ui, column, cue, name, edit));
         }
     });
+    if let Some(note) = note {
+        toolkit::text::hint(ui, note);
+    }
     entered
 }
 
@@ -334,11 +442,13 @@ fn choice_button(
     edit: &mut Option<CueEdit>,
 ) {
     let label = choice.label();
-    let lit = choice.lit(CueKind::from(cue.kind), cue.hotcue.map(usize::from));
+    let lit = choice.lit_for(cue);
     let size = vec2(width, ROW);
     let clicked = ui
         .add_enabled_ui(choice.edit().is_some(), |ui| match choice.mark() {
-            Some(Mark::Tag(kind)) => tag_button(ui, kind, &label, lit, size),
+            Some(mark @ (Mark::Tag(_) | Mark::Swatch(_))) => {
+                tag_button(ui, mark, &label, lit, size)
+            }
             Some(Mark::Icon(icon)) => ui.add(
                 toolkit::Button::icon_text(icon, &label)
                     .lit(lit)
@@ -360,9 +470,9 @@ fn choice_button(
     }
 }
 
-/// A button with a type's tag where an icon goes, then `label`, in the
-/// ink a toolkit button gives its text.
-fn tag_button(ui: &mut Ui, kind: CueKind, label: &str, lit: bool, size: egui::Vec2) -> Response {
+/// A button with a type's tag (or a part's swatch) where an icon goes,
+/// then `label`, in the ink a toolkit button gives its text.
+fn tag_button(ui: &mut Ui, mark: Mark, label: &str, lit: bool, size: egui::Vec2) -> Response {
     let response = ui.add(toolkit::Button::new("").lit(lit).size(size));
     let p = toolkit::palette();
     let hovered = response.hovered();
@@ -380,7 +490,13 @@ fn tag_button(ui: &mut Ui, kind: CueKind, label: &str, lit: bool, size: egui::Ve
     let at = pos2(rect.left() + PADDING + ICON_HALF, rect.center().y);
     let painter = ui.painter_at(rect);
     let tag = Rect::from_center_size(at, vec2(TAG, TAG));
-    waveform::paint_tag(&painter, tag, (kind, None), theme::cue_type(kind));
+    match mark {
+        Mark::Tag(kind) => waveform::paint_tag(&painter, tag, (kind, None), theme::cue_type(kind)),
+        Mark::Swatch(kind) => {
+            painter.rect_filled(tag, 0.0, theme::section(Some(kind)));
+        }
+        Mark::Icon(_) => {}
+    }
     let after = pos2(at.x + ICON_HALF + ICON_GAP, at.y);
     painter.text(after, Align2::LEFT_CENTER, label, toolkit::sans(TEXT), ink);
     response
@@ -428,7 +544,7 @@ mod tests {
 
     #[test]
     fn every_choice_shows_at_once_in_three_columns() {
-        let columns = columns(CueKind::Cue);
+        let columns = columns(CueKind::Cue, true);
         assert_eq!(columns.len(), 3, "name, type, pad");
         assert_eq!(columns[0][0], Part::Name);
         assert_eq!(choices(&columns[0]), [Choice::Delete]);
@@ -442,8 +558,74 @@ mod tests {
     }
 
     #[test]
+    fn a_section_start_offers_every_kind_of_part_as_its_name() {
+        let columns = columns(CueKind::Section, true);
+        assert_eq!(columns.len(), 4, "name, type, part, pad");
+        let parts: Vec<Choice> = choices(&columns[2])
+            .into_iter()
+            .filter(|c| matches!(c, Choice::Part(_)))
+            .collect();
+        assert_eq!(parts.len(), PartKind::ALL.len());
+        assert_eq!(
+            Choice::Part(PartKind::Drop).edit(),
+            Some(CueEdit::Rename("Drop".into()))
+        );
+        let cue = CuePoint {
+            kind: CuePoint::SECTION,
+            name: "drop".into(),
+            start_s: 0.0,
+            len_s: 0.0,
+            hotcue: None,
+            display_order: 0,
+            repeats: -1,
+            color: None,
+        };
+        assert!(Choice::Part(PartKind::Drop).lit_for(&cue));
+        assert!(!Choice::Part(PartKind::Intro).lit_for(&cue));
+        assert!(Choice::Type(CueKind::Section).lit_for(&cue));
+        assert!(parts.iter().all(|c| c.mark().is_some()));
+    }
+
+    #[test]
+    fn an_earlier_drop_cue_shows_its_type_though_new_cues_cannot_take_it() {
+        let types = choices(&columns(CueKind::Drop, true)[1]);
+        assert_eq!(types[0], Choice::Type(CueKind::Drop));
+        assert!(types[0].lit(CueKind::Drop, None));
+        assert_eq!(types.len(), cue_look::OFFERED.len() + 1);
+        let offered = choices(&columns(CueKind::Cue, true)[1]);
+        assert!(!offered.contains(&Choice::Type(CueKind::Drop)));
+        assert!(!offered.contains(&Choice::Type(CueKind::Break)));
+    }
+
+    #[test]
+    fn a_section_menu_can_bring_the_removed_sections_back() {
+        let all: Vec<Choice> = columns(CueKind::Section, true)
+            .iter()
+            .flat_map(|c| choices(c))
+            .collect();
+        assert!(all.contains(&Choice::Restore(true)));
+        assert_eq!(Choice::Restore(true).edit(), Some(CueEdit::RestoreSections));
+        // Nothing removed on the track: shown, greyed (no edit to make).
+        let greyed: Vec<Choice> = columns(CueKind::Section, false)
+            .iter()
+            .flat_map(|c| choices(c))
+            .collect();
+        assert!(greyed.contains(&Choice::Restore(false)));
+        assert_eq!(Choice::Restore(false).edit(), None);
+        assert!(Choice::Restore(false).mark().is_some());
+        let plain: Vec<Choice> = columns(CueKind::Cue, true)
+            .iter()
+            .flat_map(|c| choices(c))
+            .collect();
+        assert!(
+            plain.iter().all(|c| !matches!(c, Choice::Restore(_))),
+            "only on a section"
+        );
+    }
+
+    #[test]
     fn a_grid_marker_shows_its_type_but_cannot_pick_it_back() {
-        let types = choices(&columns(CueKind::Grid)[1]);
+        let types = choices(&columns(CueKind::Grid, true)[1]);
         assert_eq!(types[0], Choice::Type(CueKind::Grid));
         assert!(types[0].lit(CueKind::Grid, None));
         assert_eq!(types[0].edit(), None);
@@ -452,7 +634,7 @@ mod tests {
 
     #[test]
     fn every_button_but_a_pad_number_has_an_icon() {
-        for choice in columns(CueKind::Loop).iter().flat_map(|c| choices(c)) {
+        for choice in columns(CueKind::Loop, true).iter().flat_map(|c| choices(c)) {
             let number = matches!(choice, Choice::Pad(Some(_)));
             assert_eq!(choice.mark().is_none(), number, "{choice:?}");
         }

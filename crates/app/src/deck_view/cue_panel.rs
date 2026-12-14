@@ -37,7 +37,7 @@ impl DeckView {
             let entries = list
                 .entries()
                 .enumerate()
-                .filter(|(_, (_, c))| c.kind != CuePoint::GRID)
+                .filter(|(_, (_, c))| c.kind != CuePoint::GRID && c.kind != CuePoint::NO_SECTION)
                 .map(|(i, (id, c))| (i, id, c.clone()))
                 .collect();
             (entries, list.selected())

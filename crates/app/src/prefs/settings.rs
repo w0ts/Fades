@@ -487,6 +487,9 @@ pub struct Settings {
     pub fill_hotcues: bool,
     /// Each deck card takes a wash of its deck colour.
     pub deck_tint: bool,
+    /// The big waveforms take the colour of the track's section they show
+    /// instead of the chosen style.
+    pub tint_by_section: bool,
     /// Each live input deck's trim and what its view shows.
     pub live_input: crate::live_input::LiveInputSettings,
     /// Each deck's timecode control (records on turntables).
@@ -652,6 +655,7 @@ impl Default for Settings {
             date_lists: None,
             fill_hotcues: true,
             deck_tint: true,
+            tint_by_section: false,
             live_input: crate::live_input::LiveInputSettings::default(),
             timecode: crate::timecode::TimecodeSettings::default(),
         }

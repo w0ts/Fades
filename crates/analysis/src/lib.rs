@@ -9,6 +9,7 @@ pub mod measures;
 pub mod onset;
 mod peaks;
 pub mod refit;
+pub mod section_map;
 pub mod sections;
 pub mod signal;
 pub mod spectrogram;

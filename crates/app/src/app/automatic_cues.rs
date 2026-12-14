@@ -24,14 +24,34 @@ impl App {
             let track = self.decks[deck].track_id();
             if self.decks[deck].automatic.stale(track) {
                 let cues = track.map_or_else(Vec::new, |t| self.browser.automatic_cues(t));
+                if let Some(t) = track {
+                    self.browser.find_section_map(t, &cues);
+                }
                 self.decks[deck].automatic.set(track, cues);
             }
             for request in self.decks[deck].automatic.take_requests() {
                 match request {
                     Request::MakeHotcue(index) => self.make_hotcue(deck, index),
+                    Request::EditSection(index) => self.edit_found_section(deck, index),
                 }
             }
         }
+    }
+
+    /// Opens the menu of section `index` of `deck`'s map, a found section:
+    /// it becomes a section cue for the menu, which keeps it only if the
+    /// user edits it.
+    pub(crate) fn edit_found_section(&mut self, deck: usize, index: usize) {
+        let shown = self.decks[deck].section_starts();
+        let Some(section) = shown.get(index).filter(|s| s.cue.is_none()) else {
+            return;
+        };
+        let cue = crate::track_sections::as_cue(section);
+        let Some(cues) = self.decks[deck].cues_mut() else {
+            return;
+        };
+        let id = cues.add(cue);
+        self.decks[deck].ask_section_menu(id);
     }
 
     /// Copies automatic cue `index` of `deck` into the first free hotcue

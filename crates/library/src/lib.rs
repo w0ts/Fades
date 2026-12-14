@@ -213,9 +213,18 @@ impl CuePoint {
     /// (`fades_formats::nml::CueKind`).
     pub const DROP: i32 = fades_formats::nml::CueKind::DROP;
     pub const BREAK: i32 = fades_formats::nml::CueKind::BREAK;
+    pub const SECTION: i32 = fades_formats::nml::CueKind::SECTION;
+    /// A section the user removed (`fades_formats::nml::CueKind::NO_SECTION`).
+    pub const NO_SECTION: i32 = fades_formats::nml::CueKind::NO_SECTION;
 
     pub fn is_beatgrid(&self) -> bool {
         self.kind == Self::GRID && self.hotcue.is_none()
+    }
+
+    /// A mark kept among the cues but never shown as one: the beatgrid
+    /// anchor, a section the user removed.
+    pub fn is_hidden(&self) -> bool {
+        self.is_beatgrid() || self.kind == Self::NO_SECTION
     }
 }
 

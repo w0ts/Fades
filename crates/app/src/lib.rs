@@ -153,6 +153,7 @@ pub use toolkit::ink;
 mod track_edit;
 mod track_editor;
 mod track_end;
+mod track_sections;
 mod track_store;
 #[cfg(test)]
 mod ui_scan;
@@ -969,6 +970,7 @@ impl App {
         }
         self.settings.wave_style(&theme::get(&ctx)).set(&ctx);
         waveform::WaveStyle::set_overview_mode(&ctx, self.settings.overview_wave_mode);
+        waveform::set_section_tint(&ctx, self.settings.tint_by_section);
         waveform::PaletteChoice {
             palette: self.settings.wave_palette,
             custom: self.settings.wave_custom,

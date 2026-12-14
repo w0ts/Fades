@@ -1,7 +1,8 @@
 //! The analysis's automatic cues on a deck's waveforms: a dotted line and a
 //! small hollow mark at the bottom, quieter than the hotcues (solid line,
 //! numbered tag at the top). Click a mark to jump to it; right-click it to
-//! make it a hotcue.
+//! make it a hotcue. A track with a section map shows its sections instead
+//! (`deck_view/sections.rs`).
 
 use crate::widgets::StyledMenu;
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, pos2, vec2};
@@ -28,7 +29,14 @@ impl DeckView {
         salt: &str,
         out: &mut Vec<Command>,
     ) {
-        if self.automatic.cues.is_empty() {
+        // A track with a section map shows its sections instead.
+        if self.automatic.cues.is_empty()
+            || self
+                .automatic
+                .cues
+                .iter()
+                .any(crate::track_sections::is_section)
+        {
             return;
         }
         let color = theme::get(ui.ctx()).text_dim.gamma_multiply(0.6);

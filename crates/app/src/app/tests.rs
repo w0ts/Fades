@@ -86,6 +86,7 @@ mod tempo_fold;
 mod timecode;
 mod title_bar;
 mod track_editor;
+mod track_sections;
 mod tree_rows;
 mod undo;
 mod wake_up;

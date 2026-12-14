@@ -44,6 +44,7 @@ mod parts;
 mod prepare;
 mod readouts;
 mod scrub;
+mod sections;
 mod stem_row;
 pub(crate) mod stream_load;
 pub(crate) mod strip;

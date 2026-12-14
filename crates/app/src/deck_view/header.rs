@@ -105,6 +105,9 @@ fn phase_line(ui: &Ui, rect: Rect, phase: f32, t: &theme::Theme) {
     }
 }
 
+/// The size of the bars to the next section beside the time left.
+const SECTION_AHEAD: f32 = crate::toolkit::Type::BODY;
+
 fn readout(ui: &mut Ui, text: &str, size: f32, color: egui::Color32) {
     ui.add(egui::Label::new(mono(text, size, color)).extend());
 }
@@ -499,7 +502,24 @@ impl DeckView {
                 let remaining = (state.duration_s - state.position_s).max(0.0);
                 let warn = crate::track_end::warning(state, self.end_warning_s);
                 let color = if warn { t.danger } else { color };
-                readout(ui, &format!("-{}", clock(remaining)), size, color);
+                let time = format!("-{}", clock(remaining));
+                match self.section_ahead(ui, state) {
+                    // The bars to the next section stand left of the time,
+                    // on its line.
+                    Some((ahead, ink)) => {
+                        let line = ui.fonts_mut(|f| f.row_height(&egui::FontId::monospace(size)));
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), line),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
+                                readout(ui, &time, size, color);
+                                ui.add(egui::Label::new(mono(&ahead, SECTION_AHEAD, ink)).extend())
+                                    .on_hover_text(tr("Bars to the next section"));
+                            },
+                        );
+                    }
+                    None => readout(ui, &time, size, color),
+                }
             }
             Readout::TimeElapsed => readout(ui, &clock(state.position_s.max(0.0)), size, color),
             Readout::BeatsToEnd => {
@@ -555,7 +575,9 @@ impl DeckView {
     /// is ahead.
     fn next_cue_line(&self, ui: &mut Ui, state: &DeckState, (size, t): (f32, &theme::Theme)) {
         let cues = self.cues().into_iter().flat_map(CueList::cues);
-        let ahead = cues.filter(|c| c.kind != CuePoint::GRID).map(|c| c.start_s);
+        let ahead = cues
+            .filter(|c| c.kind != CuePoint::GRID && c.kind != CuePoint::NO_SECTION)
+            .map(|c| c.start_s);
         match crate::next_cue::distance(ahead, state.position_s, self.grid(state), state.tempo) {
             Some(d) => {
                 ui.add(egui::Label::new(mono(&crate::next_cue::text(d), size, t.cue)).extend())
