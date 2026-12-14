@@ -2,6 +2,8 @@
 
 use std::collections::VecDeque;
 
+use fades_deck::{Command as DeckCommand, CueLanding};
+
 use super::{JournalEntry, Origin, Sent, SetEvent};
 
 /// A recorded move: the frame it took effect on, counted from the
@@ -26,6 +28,9 @@ pub struct Joiner {
     /// (frame, through), oldest first.
     marks: VecDeque<(u64, u64)>,
     sent: VecDeque<Sent>,
+    /// What cue presses did (seq, deck, landing), oldest first: kept in
+    /// place of the press.
+    landed: VecDeque<(u64, usize, CueLanding)>,
     /// The latest count's frame.
     latest: u64,
 }
@@ -48,6 +53,10 @@ impl Joiner {
             }
             JournalEntry::Applied { frame, through } | JournalEntry::Ended { frame, through } => {
                 (frame, through)
+            }
+            JournalEntry::Landed { seq, deck, landing } => {
+                self.landed.push_back((seq, deck, landing));
+                return;
             }
         };
         self.latest = self.latest.max(frame);
@@ -74,7 +83,7 @@ impl Joiner {
             let Some(sent) = self.sent.pop_front() else {
                 return;
             };
-            if let Some(event) = sent.event {
+            if let Some(event) = sent.event.map(|e| self.landed_in_place(seq, e)) {
                 out.push(Stamped {
                     frame: frame.saturating_sub(start),
                     seq,
@@ -83,6 +92,22 @@ impl Joiner {
                     note: sent.note,
                 });
             }
+        }
+    }
+
+    /// `event`, the command numbered `seq`, or where it landed if it was
+    /// a cue press. Landings come in the order of their commands, each
+    /// before the count that covers it.
+    fn landed_in_place(&mut self, seq: u64, event: SetEvent) -> SetEvent {
+        while self.landed.front().is_some_and(|&(s, ..)| s < seq) {
+            self.landed.pop_front();
+        }
+        match self.landed.front() {
+            Some(&(s, deck, landing)) if s == seq => {
+                self.landed.pop_front();
+                SetEvent::Deck(deck, DeckCommand::Landed(landing))
+            }
+            _ => event,
         }
     }
 

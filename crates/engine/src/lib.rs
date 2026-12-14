@@ -6,10 +6,10 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, SampleFormat, StreamConfig, SupportedBufferSize};
 use fades_deck::Deck;
 pub use fades_deck::{
-    Command as DeckCommand, CueKind, DeckState, FineKeylock, FreezeView, Grid, GridSummary,
-    GrowingStems, GrowingTrack, HOTCUES, HotcuePoint, Keylock, KeylockEngine, KeylockRange,
-    LoopEdge, LoopRange, MAX_KEY_ADJUST, MAX_TEMPO, MIN_TEMPO, Material, STEMS, StemBlock, Stems,
-    Track, activity,
+    Command as DeckCommand, CueKind, CueLanding, CueMove, DeckState, FineKeylock, FreezeView, Grid,
+    GridSummary, GrowingStems, GrowingTrack, HOTCUES, HotcuePoint, Keylock, KeylockEngine,
+    KeylockRange, LoopEdge, LoopRange, MAX_KEY_ADJUST, MAX_TEMPO, MIN_TEMPO, Material, STEMS,
+    StemBlock, Stems, Track, activity,
     freeze::{SLICE_SIZES, SLICES},
     growing::BLOCK as STEM_BLOCK,
     handover, prepare,
@@ -1142,7 +1142,27 @@ impl Renderer {
                     Err(_) => return,
                 }
             };
+            self.note_landing(&command);
             self.apply(command);
+        }
+    }
+
+    /// A cue press from the queue, while a set is recorded: what it does
+    /// with the deck's cues goes to the journal, just before it is carried
+    /// out (a set's playback lands where the press landed).
+    fn note_landing(&mut self, command: &Command) {
+        let Some(journal) = &mut self.journal else {
+            return;
+        };
+        let Command::Deck(deck, c) = command else {
+            return;
+        };
+        if let Some(landing) = self.decks.get(*deck).and_then(|d| d.landing(c)) {
+            journal.push(journal::JournalEntry::Landed {
+                seq: self.applied,
+                deck: *deck,
+                landing,
+            });
         }
     }
 

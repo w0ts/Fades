@@ -109,6 +109,13 @@ fn renders_without_allocating(record: bool) {
                 },
             ),
             Command::Mixer(MixerCommand::Filter(1, 0.7)),
+            // Cue presses: recorded as where they landed.
+            Command::Deck(1, DeckCommand::Hotcue(2)),
+            Command::Deck(1, DeckCommand::Hotcue(2)),
+            Command::Deck(1, DeckCommand::CueDown),
+            Command::Deck(1, DeckCommand::CueUp),
+            Command::Deck(1, DeckCommand::CupDown),
+            Command::Deck(1, DeckCommand::CupUp),
         ]);
         for (slot, kind) in [EffectKind::Delay, EffectKind::Reverb, EffectKind::LoFi]
             .into_iter()
@@ -275,6 +282,16 @@ fn renders_without_allocating(record: bool) {
         assert_eq!(capture.dropped(), 0);
         // Everything but the editor deck's own commands and its click.
         assert_eq!(out.len(), sent - 3);
+        let landed = out
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s.event,
+                    fades_engine::journal::SetEvent::Deck(1, DeckCommand::Landed(_))
+                )
+            })
+            .count();
+        assert_eq!(landed, 6, "the cue presses landed");
     }
 }
 
