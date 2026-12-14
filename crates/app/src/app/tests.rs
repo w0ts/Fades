@@ -7,6 +7,7 @@ use fades_engine::{KeylockEngine, Renderer, SLOTS};
 
 use crate::App;
 
+mod about;
 mod add_to_list;
 mod audio_device;
 mod auto_box;

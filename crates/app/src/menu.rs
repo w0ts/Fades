@@ -2,10 +2,11 @@ use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui;
 use muda::accelerator::{Accelerator, Code, Modifiers};
-use muda::{AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuCommand {
+    About,
     Preferences,
     Undo,
     Redo,
@@ -21,6 +22,7 @@ pub enum MenuCommand {
     ToggleFullScreen,
 }
 
+const ABOUT: &str = "about";
 const PREFERENCES: &str = "preferences";
 const QUIT: &str = "quit";
 const UNDO: &str = "edit.undo";
@@ -76,15 +78,9 @@ impl AppMenu {
         let cmd = |code| Some(Accelerator::new(Modifiers::META, code));
         let menu = Menu::new();
 
-        let about = PredefinedMenuItem::about(
-            None,
-            Some(AboutMetadata {
-                name: Some("Fades".into()),
-                version: Some(crate::support::version().into()),
-                license: Some(env!("CARGO_PKG_LICENSE").into()),
-                ..AboutMetadata::default()
-            }),
-        );
+        // The app's own About box (icon, version, build day, website): the
+        // system's panel has no link and shows the bundle's icon only.
+        let about = MenuItem::with_id(ABOUT, "About Fades", true, None);
         let preferences = MenuItem::with_id(PREFERENCES, "Preferences…", true, cmd(Code::Comma));
         let services = PredefinedMenuItem::services(None);
         let hide = PredefinedMenuItem::hide(None);
@@ -168,7 +164,7 @@ impl AppMenu {
             &reset_settings,
         ])?;
         let titled = vec![
-            (Titled::Predefined(about), "About Fades"),
+            (Titled::Item(about), "About Fades"),
             (Titled::Item(preferences), "Preferences…"),
             (Titled::Predefined(services), "Services"),
             (Titled::Predefined(hide), "Hide Fades"),
@@ -204,6 +200,7 @@ impl AppMenu {
         let wake = ctx.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             let command = match event.id().0.as_str() {
+                ABOUT => MenuCommand::About,
                 PREFERENCES => MenuCommand::Preferences,
                 UNDO => MenuCommand::Undo,
                 REDO => MenuCommand::Redo,

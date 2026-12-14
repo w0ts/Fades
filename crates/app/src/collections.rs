@@ -11,7 +11,7 @@
 //! browser keeps a copy.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -225,6 +225,25 @@ impl Collections {
     /// Every collection's folders, each once.
     pub fn all_folders(&self) -> Vec<PathBuf> {
         folders_of(self.list.iter())
+    }
+
+    /// The same collections with each folder (and folder for receiving)
+    /// that `moved` gives a new place for at that place.
+    pub fn with_folders_moved(&self, moved: impl Fn(&Path) -> Option<PathBuf>) -> Self {
+        let place = |p: &PathBuf| moved(p).unwrap_or_else(|| p.clone());
+        let list = self
+            .list
+            .iter()
+            .map(|c| Collection {
+                name: c.name.clone(),
+                folders: c.folders.iter().map(place).collect(),
+                receive: c.receive.as_ref().map(place),
+            })
+            .collect();
+        Self {
+            list,
+            ..self.clone()
+        }
     }
 
     /// The collection a folder added without naming one joins (a folder

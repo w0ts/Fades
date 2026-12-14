@@ -92,6 +92,13 @@ pub fn music() -> PathBuf {
     }
 }
 
+/// The default music folder under the app's earlier name, which
+/// `music_move` moves to [`music`] once.
+#[cfg(not(target_os = "ios"))]
+pub fn earlier_music() -> PathBuf {
+    user_music().join(EARLIER_APP)
+}
+
 /// The default folder for recordings. On iOS the only one: it is inside the
 /// app's folder, which the Files app shows.
 pub fn recordings() -> PathBuf {

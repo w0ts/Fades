@@ -1,3 +1,4 @@
+mod about;
 mod audio_offer;
 mod auto_performance;
 mod automatic_cues;
@@ -55,6 +56,7 @@ mod wifi_popups;
 mod wifi_things;
 mod window_move;
 
+pub(crate) use about::About;
 pub(crate) use audio_offer::AudioOffer;
 pub(crate) use automation::Automation;
 pub(crate) use device_test::DeviceTestState;
