@@ -209,6 +209,14 @@ pub fn asked_for(cues: &[CuePoint]) -> Vec<FilledSlot> {
     filled(cues, is_auto).collect()
 }
 
+/// What to remember before the user moves a pad to another: a track
+/// never filled (`memory` empty) remembers its auto hotcues where they are
+/// now, so the one moved stops counting as [`untouched`] and the pad it
+/// left as taken back. `None`: the memory stays as it is.
+pub fn before_move(cues: &[CuePoint], memory: &[FilledSlot]) -> Option<Vec<FilledSlot>> {
+    (memory.is_empty() && cues.iter().any(is_auto)).then(|| asked_for(cues))
+}
+
 fn beat_s(bpm: f64) -> f64 {
     if bpm > 0.0 { 60.0 / bpm } else { 0.0 }
 }

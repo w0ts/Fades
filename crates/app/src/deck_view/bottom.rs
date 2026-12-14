@@ -13,7 +13,7 @@ use crate::i18n::tr;
 use crate::section_cues;
 use crate::toolkit::{self, Icon, Lit, palette};
 
-use super::{ARROW, DeckEvent, DeckView, Perform, SIZE_BUTTON, SIZES};
+use super::{ARROW, DeckEvent, DeckView, Perform, SIZE_BUTTON, SIZES, pad_drag};
 use fades_control::Action;
 
 /// The height of the pad row's buttons: the pads, the pickers, the tabs.
@@ -392,18 +392,29 @@ impl DeckView {
         let name = listed.map_or("", |(_, c)| c.name.as_str());
         let fill = set.map(|h| cue_look::colour(h.kind, name));
         let text = pad_text(ui, set.map(|h| (name, h.kind)), slot, width);
+        let italic = set.is_some() && listed.is_some_and(|(_, c)| section_cues::is_auto(c));
+        // A pad with a cue in the deck's list drags it to another pad.
+        let movable = set.is_some() && menu.is_some();
         let pad = toolkit::Button::new(&text)
             .lit(fill.is_some())
             .color(fill.unwrap_or(palette().control))
             .size(vec2(width, self.pad_height()))
             .text_size(PAD_TEXT)
-            .italic(set.is_some() && listed.is_some_and(|(_, c)| section_cues::is_auto(c)));
+            .italic(italic)
+            .sense(pad_drag::pad_sense(movable));
         let hint = if set.is_some() {
-            tr("Click: jump · Right-click: name, type, pad or delete")
+            tr("Click: jump · Drag: to another pad · Right-click: name, type, pad or delete")
         } else {
             tr("Click: set a hotcue here")
         };
         let response = ui.add(pad).on_hover_text(hint);
+        let face = fill.filter(|_| movable).map(|fill| pad_drag::PadFace {
+            text: &text,
+            text_size: PAD_TEXT,
+            fill,
+            italic,
+        });
+        self.pad_drag(ui, &response, slot, face);
         let deck = self.index;
         crate::learn_mode::tag(ui, response.rect, Action::Hotcue { deck, slot });
         if response.clicked() {

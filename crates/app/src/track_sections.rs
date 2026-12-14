@@ -223,7 +223,10 @@ pub fn left_behind(
             CueEdit::Delete => true,
             CueEdit::MoveTo(to) => !near(*to, cue.start_s),
             CueEdit::Type(kind) => *kind != CueKind::Section,
-            CueEdit::Rename(_) | CueEdit::Pad(_) | CueEdit::RestoreSections => false,
+            CueEdit::Rename(_)
+            | CueEdit::Pad(_)
+            | CueEdit::MovePad(_)
+            | CueEdit::RestoreSections => false,
         };
     if !leaves {
         return None;

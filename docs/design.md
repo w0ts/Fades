@@ -595,7 +595,10 @@ shrinks both rows' buttons and gaps together; the edge stays shared.
   remix slot button 1 for Freeze and 2 for Move) shows here. A deck starts
   on Hot cues; a controller with pad modes gives its own mode when it comes.
 - **Pads** of the mode: the hot cues (in Hot cues + stems the deck's stems
-  on pads 5–8 when it has stems); beat jumps back on 1–4 and forward on 5–8;
+  on pads 5–8 when it has stems; a set hot cue pad dragged onto another
+  moves its cue there, swapping with the cue that pad had: a copy of the
+  pad follows the pointer and the pad it would land on gets a 2 px `text`
+  outline; a click still plays it); beat jumps back on 1–4 and forward on 5–8;
   loop sizes; in **Freeze** the eight slices (lit while held, half lit the
   slice playing) with the slice size list (a 36 × 24 px text button
   opening its list) right of the pad mode picker, shown only there; in **Move** steps of 1/4, 1/8, 1/16 and 1/32 beat
