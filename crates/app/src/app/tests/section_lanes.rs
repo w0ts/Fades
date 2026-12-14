@@ -85,7 +85,7 @@ fn the_track_editor_has_a_section_lane_and_a_cue_lane() {
 
 /// The whole window as drawn by the next frame, at the context's pixels
 /// per point: the textures kept since the harness began.
-fn picture(h: &mut Harness) -> image::RgbaImage {
+pub(super) fn picture(h: &mut Harness) -> image::RgbaImage {
     let shapes = frame_with(h, Vec::new());
     let ppp = h.ctx.pixels_per_point();
     let prims = h.ctx.tessellate(shapes, ppp);
@@ -97,7 +97,7 @@ fn picture(h: &mut Harness) -> image::RgbaImage {
 }
 
 /// `whole` cut to `rect` (points) at `ppp` pixels per point.
-fn cut(whole: &image::RgbaImage, rect: Rect, ppp: f32) -> image::RgbaImage {
+pub(super) fn cut(whole: &image::RgbaImage, rect: Rect, ppp: f32) -> image::RgbaImage {
     let at = |v: f32| (v * ppp).max(0.0) as u32;
     let (x, y) = (at(rect.left()), at(rect.top()));
     let w = at(rect.width()).min(whole.width() - x);

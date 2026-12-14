@@ -132,7 +132,7 @@ impl DeckView {
     /// The strip of section blocks in `strip`, which shows the seconds of
     /// `window` (the whole track under the overview) of a track
     /// `duration_s` long.
-    pub(super) fn section_strip(
+    pub(crate) fn section_strip(
         painter: &egui::Painter,
         (strip, window): (Rect, (f64, f64)),
         duration_s: f64,

@@ -34,6 +34,7 @@ mod dvs_page;
 mod dvs_popup;
 mod dvs_tempo;
 mod dvs_transport;
+mod editor_zoom;
 mod external_mixer;
 mod fades_sync;
 mod fluid;
