@@ -181,6 +181,15 @@ impl std::fmt::Debug for ChannelFx {
 }
 
 impl ChannelFx {
+    /// Starts the effects' noise again from `seed`: a set recording and
+    /// its playback start from the same one.
+    pub fn reseed(&mut self, seed: u32) {
+        self.noise = crate::seeded(seed, 0x1234_5678);
+        for colour in self.colors.iter_mut().flatten() {
+            colour.reseed(seed);
+        }
+    }
+
     pub fn new(sample_rate: u32) -> Self {
         let rate = f64::from(sample_rate);
         let base = |kind| match kind {

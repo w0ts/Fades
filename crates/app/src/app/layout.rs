@@ -282,6 +282,10 @@ impl App {
             if self.master_in_bar() && self.settings.features.on(Feature::MixRecorder) {
                 self.rec_button(ui, t);
             }
+            // SET beside REC; it never starts REC.
+            if self.master_in_bar() {
+                self.set_button(ui, t, false);
+            }
             ui.min_rect().width()
         });
         let others = between + right.inner;
@@ -604,6 +608,7 @@ impl App {
             if self.settings.features.on(Feature::MixRecorder) {
                 self.rec_button(ui, t);
             }
+            self.set_button(ui, t, false);
         });
         let external = self.settings.features.on(Feature::ExternalSync);
         let second = ui.horizontal(|ui| {
@@ -898,6 +903,7 @@ impl App {
                     if self.phone_rec_in_column() {
                         self.rec_button_sized(ui, t, true);
                     }
+                    self.set_button(ui, t, true);
                     self.hub_gear_button(ui, vec2(across(columns), row));
                 }
                 // A phone's tempo box takes two cells after the gear, its

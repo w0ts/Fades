@@ -64,6 +64,19 @@ impl Group {
 
     /// The clock at the start of the block being rendered: where a
     /// stretcher's first processed frame sits.
+    /// The clock: frames counted so far (`advance`).
+    pub fn clock(&self) -> u64 {
+        self.clock.load(Ordering::Relaxed)
+    }
+
+    /// Sets the clock, between blocks: a set played back puts it where it
+    /// stood when the set was recorded, so that the stretchers' work falls
+    /// where it fell.
+    pub fn set_clock(&self, clock: u64) {
+        self.clock.store(clock, Ordering::Relaxed);
+        self.block.store(0, Ordering::Relaxed);
+    }
+
     pub(crate) fn block_start(&self) -> u64 {
         self.clock
             .load(Ordering::Relaxed)

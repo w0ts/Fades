@@ -452,6 +452,27 @@ impl LoadRequest {
     }
 }
 
+/// Where the deck stands, as the app sets it each frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Standing {
+    /// The deck has the focus.
+    pub focused: bool,
+    /// How the deck stands while a set plays.
+    pub set_play: DeckPlay,
+}
+
+/// How a deck stands while a set plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeckPlay {
+    /// No set plays.
+    #[default]
+    Own,
+    /// The set plays it: the User may take it.
+    Played,
+    /// The User took it: back to the set at its next load on it.
+    Taken,
+}
+
 pub enum DeckEvent {
     /// Taps on the beat, with the onsets their grid is fitted to.
     TapGrid {
@@ -478,6 +499,8 @@ pub enum DeckEvent {
     },
     /// The deck's letter was tapped on the compact hub: its full screen opens.
     OpenDeck(usize),
+    /// TAKE while a set plays the deck: the User plays it from here.
+    TakeDeck(usize),
     Duplicate {
         deck: usize,
         from: usize,
@@ -617,7 +640,7 @@ pub struct DeckView {
     /// The phase against the master once it holds still: what the grid
     /// panel's FIX moves the grid by.
     pub phase_fix: Option<f64>,
-    pub focused: bool,
+    pub standing: Standing,
     move_mode: MoveMode,
     move_size: MoveSize,
     move_held: Option<(i32, std::time::Instant, u32)>,
@@ -781,7 +804,7 @@ impl DeckView {
             split: heights::Split::default(),
             tick: false,
             phase_fix: None,
-            focused: false,
+            standing: Standing::default(),
             move_mode: crate::status::DeckStatus::default().move_mode,
             move_size: crate::status::DeckStatus::default().move_size,
             move_held: None,

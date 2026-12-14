@@ -6,7 +6,7 @@ use fades_engine::{Command, DECKS, DeckCommand, DeckState, EngineState, Grid};
 use fades_formats::tempo::TempoMap;
 
 use crate::browser::{AnalysedGrid, BrowserAction};
-use crate::deck_view::{DeckEvent, LayoutEdit, LoadRequest, Tapped};
+use crate::deck_view::{DeckEvent, DeckPlay, LayoutEdit, LoadRequest, Tapped};
 use crate::features::Feature;
 use crate::grid_edit::{self, GridEdit};
 use crate::load_resets::{self, LoadSource};
@@ -366,6 +366,8 @@ impl App {
                         self.browser.add_tracks_to_playlist(playlist, &[track]);
                     }
                 }
+                BrowserAction::OpenPerformanceSet(path) => self.play_set(&path),
+                BrowserAction::DeletePerformanceSet(path) => self.ask_delete_set(path),
             }
         }
     }
@@ -390,6 +392,7 @@ impl App {
                     onsets,
                 } => self.apply_tapped_grid(deck, &tapped, &onsets),
                 DeckEvent::OpenDeck(deck) => self.hub_slide = Some(crate::hub::Slide::Deck(deck)),
+                DeckEvent::TakeDeck(deck) => self.take_deck(deck),
                 DeckEvent::OpenLibrary(deck) => self.open_library_for(deck),
                 DeckEvent::LoadFrom { deck, from } => self.load_from_deck(deck, from),
                 DeckEvent::Overview { track_id, overview } => {
@@ -588,9 +591,12 @@ impl App {
         self.update_automation(ctx, state);
         self.update_housekeeping(state);
         self.update_drives(ctx);
+        let plays: [DeckPlay; DECKS] = std::array::from_fn(|d| self.deck_play(d));
+        self.mixer.set_plays = self.set_takeover();
         for (d, (view, &tick)) in self.decks.iter_mut().zip(&state.ticks).enumerate() {
             view.tick = tick;
-            view.focused = d == self.focus.deck;
+            view.standing.focused = d == self.focus.deck;
+            view.standing.set_play = plays.get(d).copied().unwrap_or_default();
         }
         let features = &self.settings.features;
         self.fx

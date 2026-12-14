@@ -10,7 +10,7 @@
 
 pub mod band;
 pub mod correction;
-mod drive;
+pub(crate) mod drive;
 pub mod estimate;
 pub mod policy;
 pub mod tuning;
@@ -29,6 +29,18 @@ pub use estimate::{Estimate, Estimator};
 use policy::{DeckView, Drive, Policy, Reading, Settings};
 pub use policy::{LostSignal, Mode, NeedleMap, needle_to_track};
 pub use tuning::Tuning;
+
+/// What a record holds of its deck between blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Hand {
+    /// The record started the deck's scratch.
+    pub scratching: bool,
+    /// The scratch began while the deck played: a hand's move on a playing
+    /// record, kept when let go (a start from standstill is not one).
+    pub nudging: bool,
+    /// The record bent the deck's sync.
+    pub bent: bool,
+}
 
 /// How strong the record's signal is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -126,13 +138,8 @@ pub struct TimecodeDeck {
     trail_s: f64,
     quality: f64,
     out: Option<Output>,
-    /// This deck started the deck's scratch.
-    scratching: bool,
-    /// The scratch began while the deck played: a hand's move on a playing
-    /// record, kept when let go (a start from standstill is not one).
-    nudging: bool,
-    /// This deck bent the deck's sync.
-    bent: bool,
+    /// What the record's hand holds of the deck.
+    pub(crate) hand: Hand,
     /// The jumps made in the app since the last block.
     user_jumps: u32,
 }
@@ -166,9 +173,7 @@ impl TimecodeDeck {
             trail_s,
             quality: 0.0,
             out: None,
-            scratching: false,
-            nudging: false,
-            bent: false,
+            hand: Hand::default(),
             user_jumps: 0,
         })
     }
@@ -211,30 +216,6 @@ impl TimecodeDeck {
 
     pub(crate) fn set_settings(&mut self, settings: DeckTimecode) {
         self.settings = settings;
-    }
-
-    pub(crate) fn scratching(&self) -> bool {
-        self.scratching
-    }
-
-    pub(crate) fn set_scratching(&mut self, on: bool) {
-        self.scratching = on;
-    }
-
-    pub(crate) fn nudging(&self) -> bool {
-        self.nudging
-    }
-
-    pub(crate) fn set_nudging(&mut self, on: bool) {
-        self.nudging = on;
-    }
-
-    pub(crate) fn bent(&self) -> bool {
-        self.bent
-    }
-
-    pub(crate) fn set_bent(&mut self, on: bool) {
-        self.bent = on;
     }
 
     /// A command from the app made the deck jump: the policy hears it

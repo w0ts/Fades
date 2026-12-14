@@ -150,8 +150,12 @@ impl Hub {
             return None;
         };
         let commands = route.target.commands(v);
+        // A controller's move: the User's.
         sender
-            .send_all(commands.iter().map(|c| c.command()).collect())
+            .send_all_from(
+                fades_engine::journal::Origin::Gesture,
+                commands.iter().map(|c| c.command()).collect(),
+            )
             .then_some(commands)
     }
 }

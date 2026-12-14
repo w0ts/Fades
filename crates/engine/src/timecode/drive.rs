@@ -4,8 +4,9 @@
 use fades_deck::{Command as DeckCommand, Deck};
 use fades_sync::Command as SyncCommand;
 
-use super::TimecodeDeck;
 use super::policy::{Correction, DeckView, Drive, Motion};
+use super::{Hand, TimecodeDeck};
+use crate::outside::DriveMove;
 use crate::{Command, DECKS, Garbage, Renderer};
 
 /// Under this speed a platter counts as stopped when its deck is let go.
@@ -63,60 +64,111 @@ impl Renderer {
             self.sync.handle(SyncCommand::SetSync(ch, on));
         }
         if let Some(old) = old {
-            let target = &mut self.decks[ch];
-            if old.scratching() {
-                drop(target.handle(DeckCommand::ScratchEnd));
-                if old.speed().abs() < STOPPED {
-                    drop(target.handle(DeckCommand::Pause));
-                }
-            }
-            if old.bent() {
-                self.sync.handle(SyncCommand::Bend(ch, 1.0));
-            }
+            let_go_record(
+                old.hand,
+                old.speed(),
+                &mut self.decks[ch],
+                &mut self.sync,
+                ch,
+            );
             drop(self.garbage.push(Garbage::Timecode(old)));
         }
     }
 
     /// Runs every timecode deck on the block the input feed delivered.
+    /// While a set plays, a deck's record is read but the set's drive
+    /// moves the deck (`outside`), unless the deck was taken over.
     pub(crate) fn drive_timecode(&mut self, frames: usize) {
         let dt = frames as f64 / f64::from(self.sample_rate);
         let sync = self.sync.state();
         for ch in 0..DECKS {
-            let Some(tc) = self.timecode[ch].as_deref_mut() else {
-                continue;
-            };
-            tc.read_input(self.input.as_ref(), frames);
-            let deck = &mut self.decks[ch];
-            let state = deck.state();
-            let view = DeckView {
-                position_s: deck.position_s(),
-                end_s: state.loaded.then_some(state.duration_s),
-                track: state.generation,
-                user_jumped: false,
-                synced: sync.synced[ch] && sync.master != Some(ch),
-            };
-            // A jog that holds the deck (a scratch this deck did not
-            // start) has it until it lets go.
-            let jog = state.scratching && !tc.scratching();
-            let drive = tc.step(frames, &view, dt);
-            if !jog {
-                apply(tc, deck, &mut self.sync, ch, drive, state.scratching);
+            let replayed = self.replays_deck(ch);
+            let mut recorded = None;
+            let mut step = None;
+            if let Some(tc) = self.timecode[ch].as_deref_mut() {
+                tc.read_input(self.input.as_ref(), frames);
+                let deck = &mut self.decks[ch];
+                let state = deck.state();
+                let view = DeckView {
+                    position_s: deck.position_s(),
+                    end_s: state.loaded.then_some(state.duration_s),
+                    track: state.generation,
+                    user_jumped: false,
+                    synced: sync.synced[ch] && sync.master != Some(ch),
+                };
+                // A jog that holds the deck (a scratch this deck did not
+                // start) has it until it lets go.
+                let jog = state.scratching && !tc.hand.scratching;
+                let drive = tc.step(frames, &view, dt);
+                let rate = if state.playing { state.tempo } else { 0.0 };
+                step = Some(crate::outside::in_step(tc.speed(), rate));
+                if !replayed {
+                    let (hand, speed) = (tc.hand, tc.speed());
+                    if !jog {
+                        apply(
+                            &mut tc.hand,
+                            speed,
+                            deck,
+                            &mut self.sync,
+                            ch,
+                            drive,
+                            state.scratching,
+                        );
+                    }
+                    recorded = Some(DriveMove {
+                        drive: (!jog).then_some(drive),
+                        hand,
+                        speed,
+                    });
+                }
+                self.live_taps.process(ch, tc.stereo_mut(frames));
             }
-            self.live_taps.process(ch, tc.stereo_mut(frames));
+            if let Some(m) = recorded {
+                self.journal_drive(ch, m);
+            }
+            if let Some(in_step) = step {
+                self.watch_take(ch, in_step, frames);
+            }
+            if replayed {
+                self.replay_drive(ch);
+            }
         }
     }
 }
 
-/// Applies a drive to the deck (and to sync, for a synced deck).
-fn apply(
-    tc: &mut TimecodeDeck,
+/// A record let go of its deck (taken off, or its replay ended): its
+/// scratch ends (a platter standing still pauses the deck) and its bend of
+/// sync is undone.
+pub(crate) fn let_go_record(
+    hand: Hand,
+    speed: f64,
+    deck: &mut Deck,
+    sync: &mut fades_sync::Sync,
+    ch: usize,
+) {
+    if hand.scratching {
+        drop(deck.handle(DeckCommand::ScratchEnd));
+        if speed.abs() < STOPPED {
+            drop(deck.handle(DeckCommand::Pause));
+        }
+    }
+    if hand.bent {
+        sync.handle(SyncCommand::Bend(ch, 1.0));
+    }
+}
+
+/// Applies a drive to the deck (and to sync, for a synced deck); `speed`
+/// is the record's last trusted speed.
+pub(crate) fn apply(
+    hand: &mut Hand,
+    speed: f64,
     deck: &mut Deck,
     sync: &mut fades_sync::Sync,
     ch: usize,
     drive: Drive,
     deck_scratching: bool,
 ) {
-    let mut scratching = tc.scratching() && deck_scratching;
+    let mut scratching = hand.scratching && deck_scratching;
     match drive.correction {
         Correction::Seek(seconds) => {
             if scratching {
@@ -136,16 +188,16 @@ fn apply(
             }
             // The needle put down on a turning record is not a hand's
             // nudge: the let-go that follows keeps the clock's phase.
-            tc.set_nudging(false);
+            hand.nudging = false;
         }
         Correction::Nudge(seconds) => drop(deck.handle(DeckCommand::Nudge(seconds))),
         Correction::None => {}
     }
-    if matches!(drive.motion, Motion::Handle { .. }) && stood_still(tc.speed()) {
+    if matches!(drive.motion, Motion::Handle { .. }) && stood_still(speed) {
         // The platter stopped under the hand: what follows is a start.
-        tc.set_nudging(false);
+        hand.nudging = false;
     }
-    let nudging = tc.nudging();
+    let nudging = hand.nudging;
     let let_go = |deck: &mut Deck, sync: &mut fades_sync::Sync, scratching: &mut bool| {
         if std::mem::take(scratching) {
             drop(deck.handle(DeckCommand::ScratchEnd));
@@ -159,26 +211,26 @@ fn apply(
             let_go(deck, sync, &mut scratching);
             deck.set_tempo(speed);
             start(deck);
-            if tc.bent() {
+            if hand.bent {
                 sync.handle(SyncCommand::Bend(ch, 1.0));
-                tc.set_bent(false);
+                hand.bent = false;
             }
         }
         Motion::Synced { bend } => {
             let_go(deck, sync, &mut scratching);
             start(deck);
             let bent = (bend - 1.0).abs() > f64::EPSILON;
-            if bent || tc.bent() {
+            if bent || hand.bent {
                 sync.handle(SyncCommand::Bend(ch, bend));
             }
-            if bent && !tc.bent() {
+            if bent && !hand.bent {
                 sync.handle(SyncCommand::ReleasePhase(ch));
             }
-            tc.set_bent(bent);
+            hand.bent = bent;
         }
         Motion::Handle { delta_s } => {
             if !scratching {
-                tc.set_nudging(deck.is_playing());
+                hand.nudging = deck.is_playing();
                 drop(deck.handle(DeckCommand::ScratchStart));
                 scratching = true;
             }
@@ -186,7 +238,7 @@ fn apply(
         }
         Motion::Free => let_go(deck, sync, &mut scratching),
     }
-    tc.set_scratching(scratching);
+    hand.scratching = scratching;
 }
 
 /// The rolling record plays the deck. Not at the track's end: play there
@@ -202,7 +254,7 @@ fn start(deck: &mut Deck) {
 /// takes it over (the User may switch it on again to sync a record), and
 /// goes back to the default, on, when the record is taken off. Replacing
 /// one record by another leaves SYNC as the User has it.
-fn sync_on_change(was: bool, now: bool) -> Option<bool> {
+pub(crate) fn sync_on_change(was: bool, now: bool) -> Option<bool> {
     (was != now).then_some(!now)
 }
 

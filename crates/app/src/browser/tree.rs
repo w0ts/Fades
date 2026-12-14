@@ -2,7 +2,7 @@ use crate::toolkit::Space;
 use crate::toolkit::button::TAB;
 use crate::toolkit::text;
 use crate::widgets::StyledMenu;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, RichText, Ui};
 use fades_library::{Node, NodeKind};
@@ -35,10 +35,12 @@ pub enum TreeNode {
     Folders,
     Tagging,
     TrackEditor,
+    /// The recorded sets (`.fset`).
+    Sets,
 }
 
 impl TreeNode {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Music,
         Self::SampleSets,
         Self::Recordings,
@@ -49,6 +51,7 @@ impl TreeNode {
         Self::Folders,
         Self::Tagging,
         Self::TrackEditor,
+        Self::Sets,
     ];
 
     /// A saved list of nodes, read name by name: a name this version does
@@ -74,6 +77,7 @@ impl TreeNode {
             Self::Folders => "Folders",
             Self::Tagging => "Tagging",
             Self::TrackEditor => "Track Editor",
+            Self::Sets => "Sets",
         }
     }
 
@@ -103,6 +107,24 @@ pub(super) fn mark_cursor(ui: &Ui, rect: egui::Rect) {
         egui::Stroke::new(1.0, t.accent),
         egui::StrokeKind::Inside,
     );
+}
+
+/// A recorded set's row: its title, length and tracks, and how many of
+/// them are missing.
+pub(super) fn performance_set_label(set: &super::SetListing) -> String {
+    let secs = set.length_s.max(0.0) as u64;
+    let length = format!("{}:{:02}", secs / 60, secs % 60);
+    let tracks = format!("{} {}", set.tracks, tr("tracks"));
+    if set.missing == 0 {
+        format!("{} · {length} · {tracks}", set.title)
+    } else {
+        format!(
+            "{} · {length} · {tracks} · {} {}",
+            set.title,
+            set.missing,
+            tr("missing")
+        )
+    }
 }
 
 pub(super) fn set_label(set: &fades_formats::nml::SampleSet) -> String {
@@ -143,6 +165,9 @@ impl Browser {
         }
         if self.shown(TreeNode::Recordings) {
             self.recordings_node(ui);
+        }
+        if self.shown(TreeNode::Sets) {
+            self.performance_sets_node(ui);
         }
         if self.shown(TreeNode::Loops) {
             self.loops_node(ui);
@@ -605,6 +630,39 @@ impl Browser {
                 BrowserAsk::DeleteSets(vec![id]),
             ));
         }
+    }
+
+    /// Sets: the recorded sets, each opened for playback by a click.
+    fn performance_sets_node(&mut self, ui: &mut Ui) {
+        let rows: Vec<(PathBuf, String)> = self
+            .performance_sets
+            .iter()
+            .map(|s| (s.path.clone(), performance_set_label(s)))
+            .collect();
+        self.group(ui, tr("Sets"), "performance-sets", Group::Sets, |b, ui| {
+            if rows.is_empty() {
+                text::note(ui, tr("No recorded sets yet"));
+            }
+            for (path, label) in rows {
+                let response = crate::widgets::tree_item(ui, false, &label);
+                if response.clicked() {
+                    b.tree_actions
+                        .push(BrowserAction::OpenPerformanceSet(path.clone()));
+                }
+                response.styled_menu(|ui| {
+                    if crate::widgets::menu_item(ui, tr("Open")).clicked() {
+                        b.tree_actions
+                            .push(BrowserAction::OpenPerformanceSet(path.clone()));
+                        ui.close();
+                    }
+                    if crate::widgets::menu_item(ui, tr("Delete")).clicked() {
+                        b.tree_actions
+                            .push(BrowserAction::DeletePerformanceSet(path.clone()));
+                        ui.close();
+                    }
+                });
+            }
+        });
     }
 
     fn recordings_node(&mut self, ui: &mut Ui) {

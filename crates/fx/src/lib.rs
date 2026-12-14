@@ -191,7 +191,21 @@ pub enum Retired {
     Patterns([Box<DrumMachine>; CHANNELS]),
 }
 
+/// A noise generator's state from `seed`, different per `salt` and never
+/// zero (a zero state would stay zero).
+pub fn seeded(seed: u32, salt: u32) -> u32 {
+    let state = seed.wrapping_mul(0x9e37_79b9) ^ salt;
+    if state == 0 { salt | 1 } else { state }
+}
+
 impl Rack {
+    /// Starts every channel's mixer FX noise again from `seed`.
+    pub fn reseed(&mut self, seed: u32) {
+        for (channel, fx) in self.mixer_fx.iter_mut().enumerate() {
+            fx.reseed(seed.wrapping_add(channel as u32));
+        }
+    }
+
     pub fn new(sample_rate: u32) -> Self {
         let rate = f64::from(sample_rate);
         let smooth = |v| Smoothed::new(v, 0.01, rate);

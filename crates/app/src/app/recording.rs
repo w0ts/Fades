@@ -6,13 +6,18 @@ use crate::recorder::Options;
 use crate::{App, theme, widgets};
 
 impl App {
+    /// Where recordings go (the app's own folder on iPad).
+    pub(crate) fn recordings_dir(&self) -> std::path::PathBuf {
+        if cfg!(target_os = "ios") {
+            crate::dirs::recordings()
+        } else {
+            self.settings.recordings_dir.clone()
+        }
+    }
+
     fn recorder_options(&self) -> Options {
         Options {
-            dir: if cfg!(target_os = "ios") {
-                crate::dirs::recordings()
-            } else {
-                self.settings.recordings_dir.clone()
-            },
+            dir: self.recordings_dir(),
             // No prefix and no splitting of its own: a file only ends at the
             // WAV size limit.
             prefix: String::new(),
@@ -160,7 +165,7 @@ fn tr_clock(seconds: f64) -> String {
 
 /// Seconds recorded as hours, minutes and seconds.
 /// M:SS for the first hour, then H:MM.
-fn clock_text(seconds: f64) -> String {
+pub(super) fn clock_text(seconds: f64) -> String {
     let secs = seconds as u64;
     if secs < 3600 {
         format!("{}:{:02}", secs / 60, secs % 60)

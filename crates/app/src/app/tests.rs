@@ -81,6 +81,11 @@ mod row_edges;
 mod s4mk2;
 mod scrub;
 mod section_lanes;
+mod set_capture;
+mod set_playback;
+mod set_playback_outside;
+mod set_playback_take;
+mod set_recording;
 mod shared_lists;
 mod start_synced;
 mod status_row;
@@ -169,6 +174,11 @@ impl Harness {
     fn frame(&mut self) {
         let mut out = vec![0.0; 2 * 512];
         self.renderer.render(&mut out, 2, None);
+        self.ui_frame();
+    }
+
+    /// A frame of the interface alone, the audio left to the test.
+    fn ui_frame(&mut self) {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
             ..egui::RawInput::default()
@@ -1042,7 +1052,7 @@ fn focus_actions_move_the_focus_and_the_deck_marks_follow() {
     h.app.execute(Action::FocusToggle, Trigger::Press, &state);
     assert_eq!(h.app.focus.deck, 2);
     h.frame();
-    assert!(h.app.decks[2].focused && !h.app.decks[0].focused);
+    assert!(h.app.decks[2].standing.focused && !h.app.decks[0].standing.focused);
 }
 
 #[test]

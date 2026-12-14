@@ -6,6 +6,7 @@ use fades_formats::nml::{KeyNotation, MusicalKey};
 
 use fades_library::CuePoint;
 
+use super::DeckPlay;
 use crate::covers;
 use crate::cue_list::CueList;
 use crate::deck_informer::{self, Level, Show};
@@ -337,15 +338,20 @@ impl DeckView {
                                     (false, _) => 40.0,
                                 })
                                 .strong()
-                                .color(t.deck_ink(self.index)),
+                                .color(match self.standing.set_play {
+                                    // The set plays it: the set's colour.
+                                    DeckPlay::Played => t.mix,
+                                    _ => t.deck_ink(self.index),
+                                }),
                         )
                         .sense(Sense::click()),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(if self.touch_hub {
-                        tr("Open this deck's full screen")
-                    } else {
-                        tr("Deck size: click for the next one")
+                    .on_hover_text(match self.standing.set_play {
+                        DeckPlay::Played => tr("The set plays this deck: touch it or TAKE to play it"),
+                        DeckPlay::Taken => tr("Taken from the set: back to the set at its next load here"),
+                        DeckPlay::Own if self.touch_hub => tr("Open this deck's full screen"),
+                        DeckPlay::Own => tr("Deck size: click for the next one"),
                     });
                 if letter.clicked() {
                     if self.touch_hub {
@@ -355,8 +361,15 @@ impl DeckView {
                     }
                 }
                 self.layout_popup(&letter, Area::Header);
+                if self.standing.set_play == DeckPlay::Played
+                    && crate::widgets::toggle(ui, tr("TAKE"), false, t.mix)
+                        .on_hover_text(tr("Play this deck from where the set has it (a record on it goes on from here)"))
+                        .clicked()
+                {
+                    self.events.push(DeckEvent::TakeDeck(self.index));
+                }
                 let (rect, mark) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::click());
-                let fill = if self.focused { t.accent } else { t.border };
+                let fill = if self.standing.focused { t.accent } else { t.border };
                 ui.painter().rect_filled(rect, 2.0, fill);
                 if mark
                     .on_hover_text(tr("Deck focus: click to focus this deck"))

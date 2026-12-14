@@ -2,6 +2,7 @@ use crate::toolkit::Space;
 use crate::widgets::StyledMenu;
 use eframe::egui::{self, Ui};
 use fades_control::{Action, StemPart, Trigger};
+use fades_engine::takeover::Key;
 use fades_engine::{
     Assign, Band, ChannelState, Command, Dynamics, EngineState, FilterSetting, FxCommand,
     MAX_KEY_ADJUST, MIXER_FX_SLOTS, MixerCommand, MixerFx, MixerState, eq_gain, fader_gain,
@@ -263,6 +264,9 @@ impl Default for HardwareMain {
 }
 
 pub struct MixerView {
+    /// While a set plays: the controls the User took from it. A control
+    /// the set plays shows the set's colour.
+    pub(crate) set_plays: Option<std::sync::Arc<fades_engine::takeover::Mask>>,
     channels: [ChannelControls; 4],
     crossfader: f32,
     curve: f32,
@@ -378,6 +382,7 @@ impl MixerView {
         channels[2].assign = Assign::A;
         channels[3].assign = Assign::B;
         Self {
+            set_plays: None,
             channels,
             crossfader: defaults.crossfader,
             curve: defaults.crossfader_curve,
@@ -730,10 +735,14 @@ impl MixerView {
             let strips = ui.min_rect().width();
             ui.add_space(Space::XS);
             ui.horizontal(|ui| {
-                let fader = Fader::new(&mut self.crossfader, 0.0..=1.0, 0.5, strips - 8.0)
+                let played = set_plays(self.set_plays.as_deref(), Key::Crossfader);
+                let mut fader = Fader::new(&mut self.crossfader, 0.0..=1.0, 0.5, strips - 8.0)
                     .readout(|v| format!("< {:.0} · {:.0} >", (1.0 - v) * 100.0, v * 100.0))
                     .horizontal()
                     .no_ticks();
+                if played {
+                    fader = fader.lit(crate::theme::get(ui.ctx()).mix);
+                }
                 let xf = ui.add_enabled(!self.lock.channel, fader);
                 crate::learn_mode::tag(ui, xf.rect, Action::Crossfader);
                 if xf.changed() {
@@ -1078,6 +1087,33 @@ impl MixerView {
             compressor: self.dynamics.compresses(),
             color_parameter: self.color_parameter,
             compressor_amount: self.compressor_amount,
+        }
+    }
+
+    /// Shows a move the mixer did not make itself (a set playing back).
+    pub fn reflect(&mut self, command: &MixerCommand) {
+        let channel = |c: usize| c < 4;
+        match *command {
+            MixerCommand::Gain(c, db) if channel(c) => self.channels[c].gain = gain_knob(db),
+            MixerCommand::Eq(c, band, v) if channel(c) => {
+                if let Some(n) = BANDS.iter().position(|b| *b == band) {
+                    self.channels[c].eq[n] = v;
+                    self.channels[c].kill[n] = false;
+                }
+            }
+            MixerCommand::Fader(c, v) if channel(c) => self.channels[c].fader = v,
+            MixerCommand::Cue(c, on) if channel(c) => self.channels[c].cue = on,
+            MixerCommand::Assign(c, a) if channel(c) => self.channels[c].assign = a,
+            MixerCommand::Balance(c, v) if channel(c) => self.channels[c].balance = v,
+            MixerCommand::Mute(c, on) if channel(c) => self.channels[c].mute = on,
+            MixerCommand::Crossfader(v) => self.crossfader = v,
+            MixerCommand::CrossfaderCurve(v) => self.curve = v,
+            MixerCommand::MasterBalance(v) => self.master_balance = v,
+            MixerCommand::CueMix(v) => self.cue_mix = v,
+            MixerCommand::CueVolume(v) => self.cue_volume = v,
+            MixerCommand::CompressorAmount(v) => self.compressor_amount = v,
+            MixerCommand::Dynamics(d) => self.dynamics = d,
+            _ => {}
         }
     }
 
@@ -1445,12 +1481,17 @@ impl MixerView {
         send: &mut impl FnMut(MixerCommand),
     ) {
         let lock = self.lock;
+        let lit = if set_plays(self.set_plays.as_deref(), Key::Fader(i)) {
+            crate::theme::get(ui.ctx()).mix
+        } else {
+            palette().lit
+        };
         let c = &mut self.channels[i];
         let moved = ui
             .add_enabled_ui(!lock.channel, |ui| {
                 let f = Fader::new(&mut c.fader, 0.0..=1.0, 1.0, length)
                     .readout(|v| value::gain(fader_gain(v)))
-                    .lit(palette().lit)
+                    .lit(lit)
                     .no_ticks();
                 let fader = ui.add(f);
                 crate::learn_mode::tag(ui, fader.rect, Action::Volume { channel: i });
@@ -2066,6 +2107,11 @@ fn fx_knob(
     let open = (pick.clicked() || pick.secondary_clicked()).then_some(egui::SetOpenCommand::Toggle);
     egui::Popup::menu(&pick).open_memory(open).show(&mut list);
     ((moved, dot), picked, knob)
+}
+
+/// Whether a set plays `key` now (it plays, and the User did not take it).
+fn set_plays(mask: Option<&fades_engine::takeover::Mask>, key: Key) -> bool {
+    mask.is_some_and(|m| !m.taken(key))
 }
 
 /// A mixer knob, its name under it.

@@ -2,6 +2,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
 
+use fades_engine::journal::Capture;
 use fades_engine::{
     Assign, Band, ClickSound, Command, DeckCommand, DrumMachine, EDITOR, EffectKind, FxCommand,
     FxMode, Grid, MixerCommand, MixerFx, StemCommand, StemControls, StemMaster, StemMasterSettings,
@@ -39,8 +40,19 @@ fn allocations() -> usize {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn audio_callback_does_not_allocate() {
+    renders_without_allocating(false);
+}
+
+/// The same with a set recording capturing: the numbering and the tap on
+/// the writers' side, the count and the journal on the audio thread.
+#[test]
+fn audio_callback_does_not_allocate_while_a_set_is_recorded() {
+    renders_without_allocating(true);
+}
+
+#[allow(clippy::too_many_lines)]
+fn renders_without_allocating(record: bool) {
     let rate = 44_100u32;
     let samples: Vec<f32> = (0..rate * 30)
         .flat_map(|i| [(i as f32 * 0.02).sin(), (i as f32 * 0.03).sin()])
@@ -244,6 +256,8 @@ fn audio_callback_does_not_allocate() {
     }
     controller.collect_garbage();
     let commands = build(false);
+    let mut capture = record.then(|| Capture::start(&controller.command_sender()).unwrap());
+    let sent = commands.len();
 
     let before = allocations();
     controller.send(Command::RecordTap(Some(tap))).unwrap();
@@ -255,6 +269,13 @@ fn audio_callback_does_not_allocate() {
         }
     }
     assert_eq!(allocations() - before, 0, "the audio callback allocated");
+    if let Some(capture) = &mut capture {
+        let mut out = Vec::new();
+        capture.drain(&mut out);
+        assert_eq!(capture.dropped(), 0);
+        // Everything but the editor deck's own commands and its click.
+        assert_eq!(out.len(), sent - 3);
+    }
 }
 
 #[test]
@@ -350,6 +371,8 @@ fn timecode_decks_do_not_allocate() {
     controller.collect_garbage();
     let replacement = deck(config, Mode::Relative);
     let silence = vec![0.0f32; 4 * rate as usize / 2];
+    // A set recording takes the records' drives meanwhile.
+    let mut capture = Capture::start(&controller.command_sender()).unwrap();
     let before = allocations();
     controller
         .send(Command::Timecode(0, Some(replacement)))
@@ -364,6 +387,65 @@ fn timecode_decks_do_not_allocate() {
     render(&mut producer, rest);
     assert_eq!(allocations() - before, 0, "a timecode deck allocated");
     assert!(controller.state().timecode[0].is_some());
+    let (mut moves, mut drives) = (Vec::new(), Vec::new());
+    capture.drain(&mut moves);
+    capture.drain_outside(&mut drives);
+    assert_eq!(capture.dropped(), 0);
+    assert!(drives.len() > 100, "the drives were recorded");
+    // A playback replays them in the records' place.
+    let (lane, marks) = lane_of(&drives, rate, block);
+    controller.send(Command::Lane(Some(lane))).unwrap();
+    render(&mut producer, rest);
+    controller.collect_garbage();
+    let before = allocations();
+    render(&mut producer, rest);
+    render(&mut producer, rest);
+    assert_eq!(allocations() - before, 0, "a replayed record allocated");
+    // The User takes the deck and a fader over: the lane leaves the set's
+    // moves for them aside, without allocating either.
+    take_over(&controller.command_sender(), &marks);
+    let before = allocations();
+    render(&mut producer, rest);
+    render(&mut producer, rest);
+    assert_eq!(allocations() - before, 0, "a take allocated");
+    assert!(marks.mask().taken(fades_engine::takeover::Key::Fader(1)));
+}
+
+/// A gesture on channel 1's fader takes it (the sender marks it), and deck
+/// 0 is taken as its record does.
+fn take_over(sender: &fades_engine::CommandSender, marks: &fades_engine::LaneMarks) {
+    sender.set_takeover(Some(marks.mask()));
+    let fader = Command::Mixer(fades_engine::MixerCommand::Fader(1, 0.5));
+    let gesture = fades_engine::journal::Origin::Gesture;
+    sender.send_from(gesture, fader).unwrap();
+    marks.mask().take(fades_engine::takeover::Key::Deck(0));
+}
+
+/// A lane replaying `drives` (deck 0's record taken first), three moves a
+/// block.
+fn lane_of(
+    drives: &[fades_engine::journal::Stamped],
+    rate: u32,
+    block: usize,
+) -> (Box<fades_engine::Lane>, fades_engine::LaneMarks) {
+    let (mut writer, marks, lane) = fades_engine::lane(None);
+    let replays = drives
+        .iter()
+        .filter_map(|m| fades_engine::journal::replay::command(&m.event, rate));
+    let first = Command::Replay(fades_engine::ReplayMove::Timecode(0, true));
+    for (i, command) in std::iter::once(first)
+        .chain(replays)
+        .take(fades_engine::LANE_CAPACITY)
+        .enumerate()
+    {
+        let entry = fades_engine::LaneEntry {
+            frame: (i / 3 * block) as u64,
+            command,
+            hold: true,
+        };
+        assert!(writer.push(entry).is_ok());
+    }
+    (lane, marks)
 }
 
 /// The controllers' direct path: another thread pushes mixer and mixer FX

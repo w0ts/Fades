@@ -67,6 +67,7 @@ fn tree_encoder_steps_through_the_tree_from_top_to_bottom() {
             Stop::Group(Group::Caption("collections")),
             Stop::Group(Group::SampleSets),
             Stop::Source(Source::Recordings),
+            Stop::Group(Group::Sets),
             Stop::Source(Source::Loops),
             Stop::Source(Source::History(7)),
             Stop::Group(Group::Caption("playlists")),
@@ -92,7 +93,7 @@ fn tree_encoder_steps_through_the_tree_from_top_to_bottom() {
         "on the group header"
     );
     assert_eq!(b.source, Source::Collection, "the list shown stays");
-    b.move_source(6);
+    b.move_source(7);
     assert_eq!(b.source, Source::Node(inner));
     assert_eq!(b.tree_cursor, None);
     b.move_source(3);
@@ -107,7 +108,7 @@ fn tree_encoder_steps_through_the_tree_from_top_to_bottom() {
     assert!(b.retag.page && !b.editor_page.open, "one page at a time");
     b.move_source(-1);
     assert!(!b.retag.page, "a source closes the page");
-    b.move_source(-12);
+    b.move_source(-13);
     assert!(b.suggestions.open, "the top stop is the Next row");
     b.move_source(1);
     assert!(!b.suggestions.open);
@@ -131,6 +132,7 @@ fn encoder_push_opens_and_closes_the_group_it_is_on() {
     b.set_hidden_nodes(&[
         TreeNode::SampleSets,
         TreeNode::Recordings,
+        TreeNode::Sets,
         TreeNode::Loops,
         TreeNode::History,
     ]);

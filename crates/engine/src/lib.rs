@@ -29,6 +29,7 @@ pub use fades_mixer::stem_master::{
 };
 pub use fades_mixer::stem_strip::StemControls;
 use fades_mixer::stem_strip::StemStrip;
+pub use fades_mixer::transparent_limiter::EPS as LIMITER_OFFSET;
 pub use fades_mixer::{
     Assign, Band, ChannelState, Command as MixerCommand, DEFAULT_HEADROOM_DB, Dynamics, EqModel,
     FilterModel, FilterSetting, LimiterModel, MixerState, crossfader_gains, eq_gain, fader_gain,
@@ -49,11 +50,16 @@ mod channel_workers;
 mod heard;
 pub mod input;
 pub mod input_meter;
+pub mod journal;
+mod lane;
+pub use lane::{FreshSound, LANE_CAPACITY, Lane, LaneEntry, LaneMarks, LaneWriter, lane};
 pub mod live_tap;
 mod load_fade;
 pub mod load_hist;
 pub mod loop_recorder;
 mod metronome;
+mod outside;
+pub use outside::{ClockMove, DriveMove, Outside, OutsideMove, ReplayMove};
 mod midi_clock;
 mod prepare_link;
 pub use prepare_link::PrepareTimes;
@@ -63,6 +69,7 @@ mod shadow_return;
 pub use shadow_return::ShadowReturn;
 mod silent_start;
 mod stream_guard;
+pub mod takeover;
 pub mod timecode;
 mod warm_up;
 mod worker_times;
@@ -208,6 +215,23 @@ pub enum Command {
     /// loaded is touched. `None` takes it away; the one replaced goes to be
     /// freed.
     Shadow(Option<Box<Renderer>>),
+    /// A set recording's journal goes in, or comes off (`None`); the one
+    /// replaced goes to be freed (`journal`).
+    Journal(Option<Box<journal::Journal>>),
+    /// The noise of the mixer FX and the sample decks' random picks start
+    /// again from this seed: a set recording and its playback start alike.
+    Reseed(u32),
+    /// A set's playback lane goes in, or comes off (`None`): the one
+    /// replaced goes to be freed (`lane`).
+    Lane(Option<Box<Lane>>),
+    /// A set's playback plays what came from outside when it was recorded
+    /// (a record's drive, an outside clock): only ever in a lane.
+    Replay(ReplayMove),
+    /// The User took this control of a set's playback over: the set's
+    /// moves for it are left aside from here (`takeover`).
+    Take(takeover::Key),
+    /// The control goes back to the set's playback.
+    GiveBack(takeover::Key),
 }
 
 #[derive(Debug)]
@@ -253,6 +277,10 @@ pub enum Garbage {
     /// The way back of a shadow engine that went back to whoever handed it
     /// over (`Renderer::shadow_return`), now empty.
     ShadowWay(rtrb::Producer<Box<Renderer>>),
+    /// A set recording's journal taken off.
+    Journal(Box<journal::Journal>),
+    /// A set's playback lane taken off, with what it still held.
+    Lane(Box<Lane>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -277,6 +305,9 @@ pub struct EngineState {
     pub editor_click: Option<ClickSound>,
     /// Each player deck's timecode control, when on.
     pub timecode: [Option<timecode::TimecodeState>; DECKS],
+    /// How many commands from the queue the audio thread took (compare
+    /// with `CommandSender::sent`: all it was sent is in this state).
+    pub applied: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,39 +493,157 @@ pub struct Renderer {
     /// Prepares the player decks' keylock starts off the audio thread
     /// (`prepare_link`); without it they start in place.
     prepare: Option<prepare_link::PrepareLink>,
+    /// The frames rendered since the renderer was built: the clock a set
+    /// recording stamps its moves with.
+    frames: u64,
+    /// The commands carried out, ever (the writers number them the same way).
+    applied: u64,
+    /// The count the journal was last told.
+    journaled: u64,
+    /// The renderer's frame the block being rendered starts at.
+    block_frame: u64,
+    /// Records' drives and the outside clock, written and replayed.
+    outside: outside::OutsideState,
+    journal: Option<Box<journal::Journal>>,
+    /// The frame the journal's next checkpoint is due at.
+    next_checkpoint: u64,
+    /// A set playing back (`lane`).
+    lane: Option<Box<Lane>>,
 }
 
 /// The writing end of the engine's one command queue, shared: the
 /// interface thread and the controller router push into the same queue, so
 /// the audio thread takes every command in one order (a value never lands
 /// before an older one). The lock is the writers' only: the audio thread
-/// pops without it.
+/// pops without it. Each command pushed is numbered (the audio thread
+/// counts them the same way); while a set recording captures, each also
+/// goes to its tap (`journal`).
 #[derive(Debug, Clone)]
-pub struct CommandSender(Arc<Mutex<rtrb::Producer<Command>>>);
+pub struct CommandSender(Arc<Mutex<Writer>>);
+
+#[derive(Debug)]
+struct Writer {
+    queue: rtrb::Producer<Command>,
+    /// How many commands were pushed, ever.
+    sent: u64,
+    tap: Option<journal::Tap>,
+    /// While a set plays: the controls taken over. A gesture on one not
+    /// taken yet goes in behind a `Command::Take` for it.
+    takeover: Option<Arc<takeover::Mask>>,
+}
+
+impl Writer {
+    #[allow(clippy::result_large_err)] // reason: the command goes back to its sender
+    fn push(
+        &mut self,
+        origin: journal::Origin,
+        command: Command,
+        note: u64,
+    ) -> Result<(), Command> {
+        if origin == journal::Origin::Gesture
+            && let Some(mask) = &self.takeover
+            && let Some(key) = takeover::key_of(&command)
+            && !mask.taken(key)
+        {
+            if self.queue.slots() < 2 {
+                return Err(command);
+            }
+            self.push_one(origin, Command::Take(key), 0)?;
+        }
+        self.push_one(origin, command, note)
+    }
+
+    #[allow(clippy::result_large_err)] // reason: the command goes back to its sender
+    fn push_one(
+        &mut self,
+        origin: journal::Origin,
+        command: Command,
+        note: u64,
+    ) -> Result<(), Command> {
+        let event = self.tap.as_ref().and_then(|_| journal::project(&command));
+        self.queue.push(command).map_err(|e| match e {
+            rtrb::PushError::Full(command) => command,
+        })?;
+        self.sent += 1;
+        if let Some(tap) = &mut self.tap {
+            tap.push(journal::Sent {
+                seq: self.sent,
+                origin,
+                event,
+                note,
+            });
+        }
+        Ok(())
+    }
+}
 
 impl CommandSender {
-    fn producer(&self) -> std::sync::MutexGuard<'_, rtrb::Producer<Command>> {
+    fn new(queue: rtrb::Producer<Command>) -> Self {
+        Self(Arc::new(Mutex::new(Writer {
+            queue,
+            sent: 0,
+            tap: None,
+            takeover: None,
+        })))
+    }
+
+    /// While a set plays, the controls taken over (`None` once it ended):
+    /// the User's gestures take what they move.
+    pub fn set_takeover(&self, mask: Option<Arc<takeover::Mask>>) {
+        self.writer().takeover = mask;
+    }
+
+    fn writer(&self) -> std::sync::MutexGuard<'_, Writer> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// How many commands were sent, ever (see `EngineState::applied`).
+    pub fn sent(&self) -> u64 {
+        self.writer().sent
+    }
+
+    /// Sends `command` as the app's own ([`journal::Origin::App`]).
     #[allow(clippy::result_large_err)]
     pub fn send(&self, command: Command) -> Result<(), Command> {
-        self.producer().push(command).map_err(|e| match e {
-            rtrb::PushError::Full(command) => command,
-        })
+        self.send_from(journal::Origin::App, command)
+    }
+
+    /// Sends `command`, from `origin`.
+    #[allow(clippy::result_large_err)] // reason: a refused command goes back whole to its sender
+    pub fn send_from(&self, origin: journal::Origin, command: Command) -> Result<(), Command> {
+        self.writer().push(origin, command, 0)
+    }
+
+    /// `send_from` with a note the set recording keeps beside the move
+    /// (which track a load was: the recording's own number for it).
+    #[allow(clippy::result_large_err)] // reason: a refused command goes back whole to its sender
+    pub fn send_noted(
+        &self,
+        origin: journal::Origin,
+        command: Command,
+        note: u64,
+    ) -> Result<(), Command> {
+        self.writer().push(origin, command, note)
     }
 
     /// Pushes all of `commands` together, or none of them when the queue
     /// lacks the room; returns whether they went.
     pub fn send_all(&self, commands: Vec<Command>) -> bool {
-        let mut producer = self.producer();
-        if producer.slots() < commands.len() {
+        self.send_all_from(journal::Origin::App, commands)
+    }
+
+    /// `send_all`, from `origin`.
+    pub fn send_all_from(&self, origin: journal::Origin, commands: Vec<Command>) -> bool {
+        let mut writer = self.writer();
+        // A gesture may go in behind a take.
+        let room = if writer.takeover.is_some() { 2 } else { 1 };
+        if writer.queue.slots() < room * commands.len() {
             return false;
         }
         for command in commands {
-            if producer.push(command).is_err() {
+            if writer.push(origin, command, 0).is_err() {
                 return false;
             }
         }
@@ -503,12 +652,52 @@ impl CommandSender {
 
     /// How many more commands the queue takes now.
     pub fn free_slots(&self) -> usize {
-        self.producer().slots()
+        self.writer().queue.slots()
     }
 
     /// Whether `other` writes into the same queue.
     pub fn same_queue(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Sends `journal` (a `Command::Journal`) and opens `tap` behind it, in
+    /// one step under the lock.
+    /// `then`, when given, goes right behind, the recording's first move.
+    fn open_tap(
+        &self,
+        journal: Command,
+        tap: journal::Tap,
+        then: Option<Command>,
+    ) -> Result<(), journal::CaptureError> {
+        let mut writer = self.writer();
+        if writer.tap.is_some() {
+            return Err(journal::CaptureError::Running);
+        }
+        if writer.queue.slots() < 2 {
+            return Err(journal::CaptureError::QueueFull);
+        }
+        writer
+            .push(journal::Origin::App, journal, 0)
+            .map_err(|_| journal::CaptureError::QueueFull)?;
+        writer.tap = Some(tap);
+        if let Some(then) = then {
+            // Room was checked above.
+            drop(writer.push(journal::Origin::App, then, 0));
+        }
+        Ok(())
+    }
+
+    /// Closes the tap and sends `journal` (a `Command::Journal(None)`)
+    /// behind the last command numbered, in one step.
+    fn close_tap(&self, journal: Command) -> Result<(), journal::CaptureError> {
+        let mut writer = self.writer();
+        let tap = writer.tap.take();
+        if let Err(back) = writer.push(journal::Origin::App, journal, 0) {
+            drop(back);
+            writer.tap = tap;
+            return Err(journal::CaptureError::QueueFull);
+        }
+        Ok(())
     }
 }
 
@@ -517,7 +706,7 @@ pub struct Controller {
     commands: CommandSender,
     sample_rate: u32,
     /// The keylock engine last asked for on each deck.
-    keylock: [KeylockEngine; SLOTS],
+    keylock: [Option<KeylockEngine>; SLOTS],
     garbage: rtrb::Consumer<Garbage>,
     state: triple_buffer::Output<EngineState>,
     stats: Arc<Stats>,
@@ -641,11 +830,19 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
         channels_ns: 0,
         nested_ns: 0,
         prepare: None,
+        frames: 0,
+        applied: 0,
+        journaled: 0,
+        block_frame: 0,
+        outside: outside::OutsideState::default(),
+        journal: None,
+        next_checkpoint: 0,
+        lane: None,
     };
     let controller = Controller {
-        commands: CommandSender(Arc::new(Mutex::new(cmd_tx))),
+        commands: CommandSender::new(cmd_tx),
         sample_rate,
-        keylock: [KeylockEngine::Light; SLOTS],
+        keylock: [Some(KeylockEngine::Light); SLOTS],
         garbage: gc_rx,
         state: state_out,
         stats,
@@ -724,7 +921,8 @@ impl Renderer {
         // The one load the Diagnose switch costs when it is off.
         self.diagnosing = callback_ring::enabled();
         self.nested_ns = 0;
-        self.drain_commands(false);
+        self.take_commands(false);
+        self.take_lane(0);
         if channels == 0 {
             return;
         }
@@ -733,11 +931,22 @@ impl Renderer {
             let frames = block.len() / channels;
             self.block_start =
                 started + Duration::from_secs_f64(done as f64 / f64::from(self.sample_rate));
+            // A set's moves of a later block of this callback (its records'
+            // drives) come in at that block.
+            if done > 0 {
+                self.take_lane(done as u64);
+            }
+            self.block_frame = self.frames + done as u64;
             done += frames;
             self.render_block(frames);
             self.render_shadow(frames);
             if self.held.is_some() {
                 self.held_frames += frames;
+            }
+            if let Some(lane) = &mut self.lane
+                && lane.holding()
+            {
+                lane.held_frames += frames;
             }
             if let Outputs::External(pairs) = self.outputs {
                 self.write_external(block, channels, &pairs);
@@ -770,6 +979,7 @@ impl Renderer {
         }
         self.retire_keylocks();
         self.publish();
+        self.frames += done as u64;
         self.note_stall(started, out.len() / channels);
         let took = started.elapsed();
         self.record_timing(took, out.len() / channels);
@@ -835,9 +1045,66 @@ impl Renderer {
     /// and the state is published for the screen. The queue never fills up
     /// and no load is lost.
     pub fn drain_idle(&mut self) {
-        self.drain_commands(true);
+        self.take_commands(true);
         self.retire_keylocks();
         self.publish();
+    }
+
+    /// Carries out the waiting commands and tells the journal, if one is
+    /// in, how many were carried out by this callback's first frame.
+    fn take_commands(&mut self, idle: bool) {
+        self.drain_commands(idle);
+        if self.journaled != self.applied {
+            self.journaled = self.applied;
+            if let Some(journal) = &mut self.journal {
+                journal.push(journal::JournalEntry::Applied {
+                    frame: self.frames,
+                    through: self.applied,
+                });
+            }
+        }
+        if self.journal.is_some() && self.frames >= self.next_checkpoint {
+            self.push_checkpoint();
+        }
+    }
+
+    /// The decks and the clock now, to the journal; the next one a second
+    /// later.
+    fn push_checkpoint(&mut self) {
+        let checkpoint = lane::checkpoint(self, self.frames);
+        self.next_checkpoint = self.frames + u64::from(self.sample_rate);
+        if let Some(journal) = &mut self.journal {
+            journal.checkpoint(checkpoint);
+        }
+    }
+
+    fn reseed(&mut self, seed: u32) {
+        self.fx.reseed(seed);
+        for (i, deck) in self.sample_deck.iter_mut().enumerate() {
+            if let Some(deck) = deck {
+                deck.reseed(seed.wrapping_add(i as u32));
+            }
+        }
+    }
+
+    /// Puts a set recording's journal in, or takes it off: each says from
+    /// which frame and command it counts.
+    fn set_journal(&mut self, journal: Option<Box<journal::Journal>>) {
+        let (frame, through) = (self.frames, self.applied);
+        if let Some(mut old) = std::mem::replace(&mut self.journal, journal) {
+            old.push(journal::JournalEntry::Ended { frame, through });
+            drop(self.garbage.push(Garbage::Journal(old)));
+        }
+        if let Some(new) = &mut self.journal {
+            new.push(journal::JournalEntry::Started {
+                frame,
+                through,
+                rate: self.sample_rate,
+            });
+            self.push_checkpoint();
+            self.outside.start_writing();
+        }
+        self.journaled = through;
     }
 
     fn drain_commands(&mut self, idle: bool) {
@@ -850,87 +1117,110 @@ impl Renderer {
         };
         self.held_frames = 0;
         loop {
+            // A load is counted when it is taken off the queue, held or
+            // not: its fade starts there, and a set's playback holds it the
+            // same way from that frame.
             let command = if let Some(c) = released.take() {
                 c
             } else {
                 match self.commands.pop() {
                     Ok(c) if !idle && self.fade_out_first(&c) => {
+                        self.applied += 1;
                         self.held = Some(c);
                         return;
                     }
-                    Ok(c) => c,
+                    Ok(c) => {
+                        self.applied += 1;
+                        c
+                    }
                     Err(_) => return,
                 }
             };
-            match command {
-                Command::Deck(i, command) => self.deck_command(i, command),
-                Command::Keylock(i, keylock) => {
-                    if let Some(deck) = self.decks.get_mut(i) {
-                        deck.set_keylock_engine(keylock);
-                    }
-                    self.retire_keylocks();
+            self.apply(command);
+        }
+    }
+
+    /// Carries out one command, from the queue or a set's playback.
+    fn apply(&mut self, command: Command) {
+        match command {
+            Command::Deck(i, command) => self.deck_command(i, command),
+            Command::Keylock(i, keylock) => {
+                if let Some(deck) = self.decks.get_mut(i) {
+                    deck.set_keylock_engine(keylock);
                 }
-                Command::Preview(command) => {
-                    let old = self.preview.handle(command);
-                    let grid = self.preview.take_retired_grid();
-                    self.retire(old, grid);
+                self.retire_keylocks();
+            }
+            Command::Preview(command) => {
+                let old = self.preview.handle(command);
+                let grid = self.preview.take_retired_grid();
+                self.retire(old, grid);
+            }
+            Command::Mixer(command) => self.mixer.handle(command),
+            Command::Sync(command) => self.sync.handle(command),
+            Command::Fx(command) => {
+                if let Some(old) = self.fx.handle(command) {
+                    drop(self.garbage.push(Garbage::Effects(old)));
                 }
-                Command::Mixer(command) => self.mixer.handle(command),
-                Command::Sync(command) => self.sync.handle(command),
-                Command::Fx(command) => {
-                    if let Some(old) = self.fx.handle(command) {
-                        drop(self.garbage.push(Garbage::Effects(old)));
-                    }
+            }
+            Command::DeckTick(i, on) => {
+                if let Some(tick) = self.ticks.get_mut(i) {
+                    *tick = on;
                 }
-                Command::DeckTick(i, on) => {
-                    if let Some(tick) = self.ticks.get_mut(i) {
-                        *tick = on;
-                    }
+            }
+            Command::MasterTick(on) => self.master_tick = on,
+            Command::LinkTimeline(tl) => self.link_timeline = tl,
+            Command::Shadow(shadow) => {
+                if let Some(old) = std::mem::replace(&mut self.shadow, shadow) {
+                    self.retire_shadow(old);
                 }
-                Command::MasterTick(on) => self.master_tick = on,
-                Command::LinkTimeline(tl) => self.link_timeline = tl,
-                Command::Shadow(shadow) => {
-                    if let Some(old) = std::mem::replace(&mut self.shadow, shadow) {
-                        self.retire_shadow(old);
-                    }
+            }
+            c
+            @ (Command::LiveInput(..) | Command::Timecode(..) | Command::TimecodeSettings(..)) => {
+                self.deck_input_command(c);
+            }
+            Command::LiveGain(ch, gain) => self.live_taps.set_gain(ch, gain),
+            Command::Microphone(mic) => self.microphone = mic,
+            Command::SendInput(send) => self.send_input = send,
+            Command::RecordSource(source) => self.record_source = source,
+            Command::Outputs(outputs) => self.outputs = outputs,
+            Command::LoopRecorder(c) => {
+                let s = self.sync.state();
+                self.loop_recorder.handle(
+                    c,
+                    loop_recorder::Clock {
+                        bpm: s.clock_bpm,
+                        beat: s.clock_beat,
+                    },
+                );
+            }
+            Command::LoopRecorderCopy(mut copy) => {
+                self.loop_recorder.copy_into(&mut copy);
+                drop(self.garbage.push(Garbage::LoopCopy(copy)));
+            }
+            Command::Stem(i, command) => self.stem_command(i, command),
+            Command::RecordTap(tap) => {
+                self.record_dropped = 0;
+                if let Some(old) = std::mem::replace(&mut self.record, tap) {
+                    drop(self.garbage.push(Garbage::RecordTap(old)));
                 }
-                c @ (Command::LiveInput(..)
-                | Command::Timecode(..)
-                | Command::TimecodeSettings(..)) => self.deck_input_command(c),
-                Command::LiveGain(ch, gain) => self.live_taps.set_gain(ch, gain),
-                Command::Microphone(mic) => self.microphone = mic,
-                Command::SendInput(send) => self.send_input = send,
-                Command::RecordSource(source) => self.record_source = source,
-                Command::Outputs(outputs) => self.outputs = outputs,
-                Command::LoopRecorder(c) => {
-                    let s = self.sync.state();
-                    self.loop_recorder.handle(
-                        c,
-                        loop_recorder::Clock {
-                            bpm: s.clock_bpm,
-                            beat: s.clock_beat,
-                        },
-                    );
+            }
+            Command::KeyTap(tap) => {
+                if let Some(old) = std::mem::replace(&mut self.key_tap, tap) {
+                    drop(self.garbage.push(Garbage::RecordTap(old)));
                 }
-                Command::LoopRecorderCopy(mut copy) => {
-                    self.loop_recorder.copy_into(&mut copy);
-                    drop(self.garbage.push(Garbage::LoopCopy(copy)));
+            }
+            Command::MidiClock(command) => self.midi_clock_command(command),
+            Command::SampleDeck(i, command) => self.sample_command(i, command),
+            Command::EditorClick(sound) => self.editor_clicks.set(sound),
+            Command::Journal(journal) => self.set_journal(journal),
+            Command::Reseed(seed) => self.reseed(seed),
+            Command::Lane(lane) => self.set_lane(lane),
+            Command::Replay(m) => self.replay(m),
+            Command::Take(key) => self.take_over(key),
+            Command::GiveBack(key) => {
+                if let Some(lane) = &self.lane {
+                    lane.mask.give_back(key);
                 }
-                Command::Stem(i, command) => self.stem_command(i, command),
-                Command::RecordTap(tap) => {
-                    self.record_dropped = 0;
-                    if let Some(old) = std::mem::replace(&mut self.record, tap) {
-                        drop(self.garbage.push(Garbage::RecordTap(old)));
-                    }
-                }
-                Command::KeyTap(tap) => {
-                    if let Some(old) = std::mem::replace(&mut self.key_tap, tap) {
-                        drop(self.garbage.push(Garbage::RecordTap(old)));
-                    }
-                }
-                Command::MidiClock(command) => self.midi_clock_command(command),
-                Command::SampleDeck(i, command) => self.sample_command(i, command),
-                Command::EditorClick(sound) => self.editor_clicks.set(sound),
             }
         }
     }
@@ -943,6 +1233,16 @@ impl Renderer {
         }
         // A load's cue placing the new track is not a jump.
         let placing = matches!(command, DeckCommand::RestoreCues { .. });
+        if matches!(
+            command,
+            DeckCommand::Load(_)
+                | DeckCommand::LoadStems(_)
+                | DeckCommand::LoadPartial(_)
+                | DeckCommand::LoadStreamed(_)
+                | DeckCommand::Unload
+        ) {
+            self.new_track(i);
+        }
         if let Some(deck) = self.decks.get_mut(i) {
             let asked = deck.jump_requests();
             let old = deck.handle(command);
@@ -999,16 +1299,29 @@ impl Renderer {
         i64::try_from(at.saturating_duration_since(self.epoch).as_micros()).unwrap_or(i64::MAX)
     }
 
-    fn follow_link(&mut self, frames: usize) {
+    /// The Link session's phase for this block, while a timeline is in.
+    fn link_phase(&mut self, frames: usize) -> Option<f64> {
         let Some(tl) = self.link_timeline else {
             self.link_clock_us = None;
-            return;
+            return None;
         };
         let start = fades_link::micros_at(self.block_start);
         let (latency, block) = (self.output_latency_us, self.block_us(frames));
         self.link_clock_us = Some(heard::heard_us(start, latency));
         let at = heard::follow_us(start, latency, block);
-        self.sync.follow_link(fades_link::phase_at(&tl, at, 1.0));
+        Some(fades_link::phase_at(&tl, at, 1.0))
+    }
+
+    /// The sync follows the outside clocks: as read, or as a set's
+    /// playback had them (`outside`).
+    fn follow_outside_clock(&mut self, frames: usize) {
+        let (tempo, beat) = self.receive_midi_clock(frames);
+        let link = self.link_phase(frames);
+        let clock = self.outside_clock(ClockMove { tempo, beat, link });
+        self.sync.follow_external(clock.tempo, clock.beat);
+        if let Some(phase) = clock.link {
+            self.sync.follow_link(phase);
+        }
     }
 
     fn block_us(&self, frames: usize) -> i64 {
@@ -1045,7 +1358,8 @@ impl Renderer {
         self.output_latency_us = i64::try_from(latency.as_micros()).unwrap_or(0);
     }
 
-    fn receive_midi_clock(&mut self, frames: usize) {
+    /// The MIDI clock in's tempo and beat for this block.
+    fn receive_midi_clock(&mut self, frames: usize) -> (Option<f64>, Option<f64>) {
         while let Some(m) = self
             .midi_clock_input
             .as_mut()
@@ -1057,7 +1371,7 @@ impl Renderer {
         let start = self.micros(self.block_start);
         let at = heard::follow_us(start, self.output_latency_us, self.block_us(frames));
         let beat = self.midi_clock_in.beat_at(at);
-        self.sync.follow_external(self.midi_clock_in.tempo(), beat);
+        (self.midi_clock_in.tempo(), beat)
     }
 
     /// Sends the block's MIDI clock, each message for when its audio is
@@ -1228,8 +1542,7 @@ impl Renderer {
         let mixer = self.mixer.state();
         let on_air: [bool; SLOTS] =
             std::array::from_fn(|i| on_air(&mixer.channels[i], mixer.crossfader));
-        self.receive_midi_clock(frames);
-        self.follow_link(frames);
+        self.follow_outside_clock(frames);
         let leads: [Option<fades_sync::Lead>; SLOTS] = std::array::from_fn(|i| {
             self.sample_deck[i].as_ref().map(|r| fades_sync::Lead {
                 loaded: r.has_audio(),
@@ -1591,6 +1904,7 @@ impl Renderer {
             link_clock_us: self.link_clock_us,
             editor_click: self.editor_clicks.sound(),
             timecode: std::array::from_fn(|i| self.timecode[i].as_ref().map(|t| t.state())),
+            applied: self.applied,
         };
         self.state.write(state);
     }
@@ -1667,6 +1981,14 @@ impl Renderer {
     }
 }
 
+/// A deck's keylock engine of this kind, built (off the audio thread).
+pub fn keylock_of(engine: KeylockEngine, sample_rate: u32) -> Keylock {
+    match engine {
+        KeylockEngine::Light => Keylock::Light,
+        KeylockEngine::Fine => Keylock::Fine(FineKeylock::new(sample_rate, STEMS + 1)),
+    }
+}
+
 /// A gap between two callbacks of `block` each that counts as a stall.
 fn stalled_after(block: Duration) -> Duration {
     (4 * block).max(Duration::from_millis(50))
@@ -1676,6 +1998,23 @@ impl Controller {
     #[allow(clippy::result_large_err)]
     pub fn send(&mut self, command: Command) -> Result<(), Command> {
         self.commands.send(command)
+    }
+
+    /// `send`, from `origin` (a set recording keeps who sent what).
+    #[allow(clippy::result_large_err)] // reason: a refused command goes back whole to its sender
+    pub fn send_from(&mut self, origin: journal::Origin, command: Command) -> Result<(), Command> {
+        self.commands.send_from(origin, command)
+    }
+
+    /// `send_from` with a note a set recording keeps beside the move.
+    #[allow(clippy::result_large_err)] // reason: a refused command goes back whole to its sender
+    pub fn send_noted(
+        &mut self,
+        origin: journal::Origin,
+        command: Command,
+        note: u64,
+    ) -> Result<(), Command> {
+        self.commands.send_noted(origin, command, note)
     }
 
     /// A handle onto the same command queue, for another thread.
@@ -1693,15 +2032,17 @@ impl Controller {
     /// garbage queue once Light replaces them.
     pub fn keylock_command(&mut self, deck: usize, engine: KeylockEngine) -> Option<Command> {
         let asked = self.keylock.get_mut(deck)?;
-        if *asked == engine {
+        if *asked == Some(engine) {
             return None;
         }
-        *asked = engine;
-        let keylock = match engine {
-            KeylockEngine::Light => Keylock::Light,
-            KeylockEngine::Fine => Keylock::Fine(FineKeylock::new(self.sample_rate, STEMS + 1)),
-        };
-        Some(Command::Keylock(deck, keylock))
+        *asked = Some(engine);
+        Some(Command::Keylock(deck, keylock_of(engine, self.sample_rate)))
+    }
+
+    /// The keylock engines sent last are forgotten: the next ask sends
+    /// one whatever it is (a set's playback changed them behind the app).
+    pub fn forget_keylocks(&mut self) {
+        self.keylock = [None; SLOTS];
     }
 
     pub fn stats(&self) -> StatsSnapshot {

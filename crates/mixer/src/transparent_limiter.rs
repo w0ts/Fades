@@ -7,7 +7,9 @@ const ENV_RISE_S: f32 = 0.014;
 const ENV_FALL_S: f32 = 0.003;
 const RELEASE_S: f32 = 0.035;
 const SMOOTH_S: f32 = 0.0006;
-const EPS: f32 = 1e-12;
+/// Added to the input against denormals: a running limiter holds it in its
+/// lookahead, a fresh one starts without it.
+pub const EPS: f32 = 1e-12;
 const FLOOR_DB: f32 = -100.0;
 
 fn coef(t: f32, rate: f32) -> f32 {

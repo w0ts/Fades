@@ -47,6 +47,7 @@ impl App {
             controls.map(source, event)
         };
         let mark = self.outbox.len();
+        self.gestures.begin(mark);
         for &(action, trigger) in &triggers {
             if source == crate::controls::KEYBOARD
                 && action == Action::RecordStop
@@ -58,6 +59,7 @@ impl App {
             }
             self.execute(action, trigger, state);
         }
+        self.gestures.end(self.outbox.len());
         let targets = targets(&self.mixer, &self.settings.features);
         let Some(controls) = &mut self.controls else {
             return;
@@ -73,6 +75,7 @@ impl App {
         );
         if sent {
             self.outbox.truncate(mark);
+            self.gestures.truncate(mark);
         }
     }
 

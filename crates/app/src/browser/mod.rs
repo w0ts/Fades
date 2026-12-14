@@ -253,6 +253,21 @@ pub enum BrowserAction {
         deck: usize,
         playlist: i64,
     },
+    /// A recorded set (`.fset`) opens for playback.
+    OpenPerformanceSet(PathBuf),
+    /// A recorded set is to be deleted (the app asks first).
+    DeletePerformanceSet(PathBuf),
+}
+
+/// A recorded set as the tree lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetListing {
+    pub path: PathBuf,
+    pub title: String,
+    pub length_s: f64,
+    pub tracks: usize,
+    /// Tracks not found in the library.
+    pub missing: usize,
 }
 
 /// Which optional parts of the browser show.
@@ -419,6 +434,8 @@ pub struct Browser {
     preview_state: fades_engine::DeckState,
     loaded: Vec<i64>,
     sets: Vec<fades_library::SampleSetRow>,
+    /// The recorded sets, listed under Sets.
+    performance_sets: Vec<SetListing>,
     sample_decks: [bool; 4],
     deleting: Option<(Vec<i64>, bool)>,
     /// The clean-up of imported tracks asked for: how many months old.
@@ -521,6 +538,7 @@ impl Browser {
             histories: Vec::new(),
             current_history: None,
             sets: Vec::new(),
+            performance_sets: Vec::new(),
             sample_decks: [false; 4],
             history_positions: Vec::new(),
             played: HashSet::new(),
@@ -855,6 +873,16 @@ impl Browser {
 
     pub(crate) fn library_track(&self, id: i64) -> Option<TrackRow> {
         self.lib.as_ref().ok()?.track(id).ok()?
+    }
+
+    /// The recorded sets the tree lists under Sets.
+    pub(crate) fn set_performance_sets(&mut self, sets: Vec<SetListing>) {
+        self.performance_sets = sets;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn performance_sets(&self) -> &[SetListing] {
+        &self.performance_sets
     }
 
     pub(crate) fn library_sets(&self) -> Vec<fades_library::SampleSetRow> {

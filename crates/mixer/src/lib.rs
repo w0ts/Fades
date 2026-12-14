@@ -46,7 +46,7 @@ const FILTER_MODE_S: f64 = 0.01;
 /// How long the closing gain at the ends of the filter knob takes to follow.
 const FILTER_END_S: f64 = 0.005;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Band {
     Low = 0,
     Mid = 1,
