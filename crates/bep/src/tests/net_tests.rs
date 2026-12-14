@@ -253,24 +253,26 @@ fn a_dialer_refuses_a_device_with_the_wrong_id() {
 fn two_nodes_dialling_each_other_keep_one_connection() {
     let (ida, idb) = (Identity::generate().unwrap(), Identity::generate().unwrap());
     let (a_id, b_id) = (ida.device_id(), idb.device_id());
-    let (pa, pb) = (free_port(), free_port());
-    let mut ca = config(
-        ida,
-        vec![Peer::new(b_id, "b").with_addresses(vec![local(pb)])],
-    );
-    ca.listen_port = Some(pa);
-    let mut cb = config(
-        idb,
-        vec![Peer::new(a_id, "a").with_addresses(vec![local(pa)])],
-    );
-    cb.listen_port = Some(pb);
+    // Each listens where the system says (a port picked beforehand could be
+    // taken by a test running beside); a learns b's once b runs, and then
+    // both dial.
+    let mut ca = config(ida, vec![Peer::new(b_id, "b")]);
+    ca.listen_port = Some(0);
     let (ha, hb) = (Recorder::arc(), Recorder::arc());
     let a = start(ca, &ha);
+    let mut cb = config(
+        idb,
+        vec![Peer::new(a_id, "a").with_addresses(vec![local(a.listen_port().unwrap())])],
+    );
+    cb.listen_port = Some(0);
     let b = start(cb, &hb);
+    a.add_peer(Peer::new(b_id, "b").with_addresses(vec![local(b.listen_port().unwrap())]))
+        .unwrap();
     wait_until(|| a.connected_peers().len() == 1 && b.connected_peers().len() == 1);
     // Let any losing connection finish, then the pair must be stable.
     std::thread::sleep(Duration::from_millis(1200));
-    while a.events().try_recv().is_ok() {}
+    let early_a: Vec<_> = std::iter::from_fn(|| a.events().try_recv().ok()).collect();
+    let early_b: Vec<_> = std::iter::from_fn(|| b.events().try_recv().ok()).collect();
     std::thread::sleep(Duration::from_millis(800));
     let late: Vec<_> = std::iter::from_fn(|| a.events().try_recv().ok()).collect();
     assert!(
@@ -285,8 +287,21 @@ fn two_nodes_dialling_each_other_keep_one_connection() {
         (1, 1)
     );
     // The kept connection is the one dialled by the lower device ID, seen
-    // from both ends.
+    // from both ends. A node does not dial a peer it is connected to already:
+    // on a loaded machine the higher ID's dial can land before the lower one
+    // dials at all, and then that one connection is the one kept.
     let lower_is_a = a_id < b_id;
+    let dialled = |events: &[NodeEvent], peer: DeviceId| {
+        events
+            .iter()
+            .any(|e| matches!(e, NodeEvent::Dialing { peer: p, .. } if *p == peer))
+    };
+    let lower_dialled = if lower_is_a {
+        dialled(&early_a, b_id)
+    } else {
+        dialled(&early_b, a_id)
+    };
+    let dialler_is_a = lower_is_a == lower_dialled;
     // (Handler threads may start in another order than the connections were
     // registered, so look for the kept connection among all that ran.)
     // A handler thread can start late on a loaded machine: wait for it, and
@@ -295,11 +310,11 @@ fn two_nodes_dialling_each_other_keep_one_connection() {
     let kept_on_a = || {
         let seen = ha.seen.lock().unwrap();
         seen.iter()
-            .any(|s| incoming(s) != lower_is_a && s.peer == b_id)
+            .any(|s| incoming(s) != dialler_is_a && s.peer == b_id)
     };
     let kept_on_b = || {
         let seen = hb.seen.lock().unwrap();
-        seen.iter().any(|s| incoming(s) == lower_is_a)
+        seen.iter().any(|s| incoming(s) == dialler_is_a)
     };
     let end = std::time::Instant::now() + Duration::from_secs(5);
     while !(kept_on_a() && kept_on_b()) && std::time::Instant::now() < end {
@@ -307,7 +322,7 @@ fn two_nodes_dialling_each_other_keep_one_connection() {
     }
     assert!(
         kept_on_a() && kept_on_b(),
-        "kept connection not the lower ID's (lower is a: {lower_is_a}); a saw {:?}, b saw {:?}",
+        "kept connection not the expected one (lower is a: {lower_is_a}, the lower dialled: {lower_dialled}); a saw {:?}, b saw {:?}",
         ha.seen.lock().unwrap(),
         hb.seen.lock().unwrap()
     );

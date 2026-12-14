@@ -589,17 +589,18 @@ fn peers_can_be_added_and_removed_while_the_node_runs() {
     let (ida, idb) = (Identity::generate().unwrap(), Identity::generate().unwrap());
     let (a_id, b_id) = (ida.device_id(), idb.device_id());
     let (ha, hb) = (Recorder::arc(), Recorder::arc());
-    let pa = super::net_tests::free_port();
+    // a listens where the system says (a port picked beforehand could be
+    // taken by a test running beside), and b dials it there.
+    let mut ca = config(ida, Vec::new());
+    ca.listen_port = Some(0);
+    let a = start(ca, &ha);
     let b = start(
         config(
             idb,
-            vec![Peer::new(a_id, "a").with_addresses(vec![local(pa)])],
+            vec![Peer::new(a_id, "a").with_addresses(vec![local(a.listen_port().unwrap())])],
         ),
         &hb,
     );
-    let mut ca = config(ida, Vec::new());
-    ca.listen_port = Some(pa);
-    let a = start(ca, &ha);
     assert_eq!(a.connected_peers().len(), 0);
     assert!(a.add_peer(Peer::new(a_id, "self")).is_err());
     a.add_peer(Peer::new(b_id, "b").with_addresses(vec![local(b.listen_port().unwrap())]))

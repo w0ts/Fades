@@ -35,9 +35,9 @@ struct Side {
     dir: TempDir,
     identity: Identity,
     id: DeviceId,
-    port: u16,
-    /// Keeps the port ours until the node binds it.
-    hold: Option<std::net::TcpListener>,
+    /// The port the node listens on, once it runs (the system picks it:
+    /// a port picked beforehand could be taken by a test running beside).
+    port: Option<u16>,
     store: Arc<dyn StateStore>,
     events: Arc<Mutex<Vec<SyncEvent>>>,
     engine: Option<Arc<SyncEngine>>,
@@ -56,13 +56,11 @@ fn quick() -> impl Fn(EngineConfig) -> EngineConfig {
 impl Side {
     fn new() -> Self {
         let identity = Identity::generate().unwrap();
-        let hold = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         Self {
             dir: TempDir::new().unwrap(),
             id: identity.device_id(),
             identity,
-            port: hold.local_addr().unwrap().port(),
-            hold: Some(hold),
+            port: None,
             store: Arc::new(MemoryState::default()),
             events: Arc::new(Mutex::new(Vec::new())),
             engine: None,
@@ -108,16 +106,19 @@ impl Side {
         FolderConfig::new("docs", self.root())
     }
 
+    /// `other` as this side's peer, at its port when its node runs already.
+    fn other(other: &Side) -> Peer {
+        Peer::new(other.id, "other").with_addresses(other.port.map(local).into_iter().collect())
+    }
+
     fn start_node(&mut self, other: &Side) {
         let engine = Arc::clone(self.engine.as_ref().unwrap());
-        let mut c = config(
-            self.identity.clone(),
-            vec![Peer::new(other.id, "other").with_addresses(vec![local(other.port)])],
-        );
-        c.listen_port = Some(self.port);
-        self.hold = None;
+        let mut c = config(self.identity.clone(), vec![Self::other(other)]);
+        c.listen_port = Some(0);
         c.folders = Vec::new();
-        self.node = Some(Node::start(c, engine as Arc<dyn ConnectionHandler>).unwrap());
+        let node = Node::start(c, engine as Arc<dyn ConnectionHandler>).unwrap();
+        self.port = node.listen_port();
+        self.node = Some(node);
     }
 
     fn stop(&mut self) {
@@ -160,9 +161,11 @@ fn pair(a: FolderType, b: FolderType) -> (Side, Side) {
     (sa, sb)
 }
 
+/// Starts both nodes; the first learns the second's port once it runs.
 fn connect(a: &mut Side, b: &mut Side) {
     a.start_node(b);
     b.start_node(a);
+    a.node.as_ref().unwrap().add_peer(Side::other(b)).unwrap();
 }
 
 fn bytes(len: usize, seed: u8) -> Vec<u8> {
@@ -690,8 +693,7 @@ fn a_peer_cannot_request_blocks_of_a_folder_not_offered_to_it() {
         a.identity.clone(),
         vec![Peer::new(peer.id, "p").with_addresses(vec![peer.addr.clone()])],
     );
-    c.listen_port = Some(a.port);
-    a.hold = None;
+    c.listen_port = Some(0);
     c.folders = Vec::new();
     a.node = Some(Node::start(c, engine as Arc<dyn ConnectionHandler>).unwrap());
     eventually("both requests answered", || {
