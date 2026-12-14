@@ -134,8 +134,26 @@ pub fn available() -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// Set in the child process that measures alone.
+    const ALONE: &str = "FADES_FOOTPRINT_ALONE";
+
     #[test]
     fn the_footprint_is_read_and_grows_with_touched_memory() {
+        // The footprint is the whole process's: tests running beside this
+        // one allocate and free at the same time. So it measures in a copy
+        // of this test binary that runs this test only.
+        if std::env::var_os(ALONE).is_none() {
+            let exe = std::env::current_exe().expect("the test binary");
+            let name =
+                "probe::footprint::tests::the_footprint_is_read_and_grows_with_touched_memory";
+            let status = std::process::Command::new(exe)
+                .args(["--exact", name, "--test-threads=1"])
+                .env(ALONE, "1")
+                .status()
+                .expect("the test binary runs again");
+            assert!(status.success(), "the footprint measured alone");
+            return;
+        }
         let before = read().expect("task_info works on this process");
         assert!(before.current > 0 && before.peak >= before.current);
         // The footprint is of the order of the resident size.
