@@ -8,6 +8,7 @@ pub mod energy;
 pub mod exchange;
 pub mod external;
 pub mod grid;
+pub mod grid_versions;
 mod history;
 mod id3_repair;
 pub mod identity;
@@ -667,6 +668,7 @@ impl Library {
         conn.execute_batch(measures::SCHEMA)?;
         conn.execute_batch(automatic_cues::SCHEMA)?;
         automatic_cues::migrate(&conn)?;
+        conn.execute_batch(grid_versions::SCHEMA)?;
         retag::store::rename_earlier_table(&conn)?;
         conn.execute_batch(retag::store::SCHEMA)?;
         migrate(&conn)?;
