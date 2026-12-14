@@ -1,16 +1,24 @@
-//! A track's structure as the automatic transition reads it: its drops and
-//! breaks (the automatic cues), where its sound starts and where its music
-//! ends (a faded tail counts as outro). Everything is in bars on the
-//! track's own grid: bar `b` starts at beat `4 b`.
+//! A track's structure as the automatic transition reads it: its section
+//! map (the section starts the deck shows, the user's edits included),
+//! where its sound starts and where its music ends (a faded tail counts as
+//! outro). Everything is in bars on the track's own grid: bar `b` starts at
+//! beat `4 b`.
+//!
+//! What counts is whether the bass plays in a section ([`bass`]): full
+//! parts have it, the others do not. A section of the user's with a name
+//! of its own has no kind; the app gives it the kind of the found section
+//! it hides when there is one (`track_sections::standing_for`). Without
+//! one its bass is unknown: it is a section change (the room before the
+//! landing ends there, and a map ending on it lands there), but never the
+//! incoming track's drop nor the place the outgoing one's bass goes out.
 //!
 //! Pure rules; `app/automation/shapes.rs` reads them off the decks.
 
-/// A drop or break weaker than this is a small change, not a section.
-pub const MIN_STRENGTH: f32 = 0.3;
-/// Sections come in phrases of this many bars from the grid's first beat.
+use fades_analysis::section_map::PartKind;
+
+/// The transition starts on phrases of this many bars from the grid's
+/// first beat when it cannot start where it is planned.
 pub const PHRASE_BARS: f64 = 8.0;
-/// A change this close to a phrase line is taken as on it.
-pub const SNAP_BARS: f64 = 1.0;
 /// The track's loud level: the bar level this share of bars stay under.
 const LOUD_RANK: f64 = 0.75;
 /// The music ends after the last bar at or above this share of the loud
@@ -21,28 +29,55 @@ const SOUND_SHARE: f32 = 0.25;
 /// Two bar positions closer than this are the same.
 const SAME_BAR: f64 = 1e-6;
 
-/// One drop or break the analysis found, in bars.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Found {
-    pub bar: f64,
-    /// A drop (the bass comes in), else a break (the bass goes out).
-    pub drop: bool,
-    pub strength: f32,
+/// Whether the bass plays in a section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bass {
+    In,
+    Out,
+    /// A section of the user's named after no kind, hiding no found one.
+    Unknown,
 }
 
-/// A section change that counts: strong enough, snapped to its phrase.
+/// The bass of a section of `kind`: in for the full parts (groove, drop,
+/// vocal, chorus, bridge), out for the others (intro, build, down, break,
+/// outro), unknown without a kind.
+pub fn bass(kind: Option<PartKind>) -> Bass {
+    match kind {
+        Some(
+            PartKind::Groove
+            | PartKind::Drop
+            | PartKind::Vocal
+            | PartKind::Chorus
+            | PartKind::Bridge,
+        ) => Bass::In,
+        Some(
+            PartKind::Intro | PartKind::Build | PartKind::Down | PartKind::Break | PartKind::Outro,
+        ) => Bass::Out,
+        None => Bass::Unknown,
+    }
+}
+
+/// One section start, in bars, with the kind it stands for.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Change {
+pub struct Start {
     pub bar: f64,
-    pub drop: bool,
+    pub kind: Option<PartKind>,
+}
+
+impl Start {
+    pub fn bass(self) -> Bass {
+        bass(self.kind)
+    }
 }
 
 /// A track's structure.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shape {
-    /// The changes that count, in time order, between the first sound and
-    /// the music's end.
-    pub changes: Vec<Change>,
+    /// The section starts between the first sound and the music's end, on
+    /// their bars, in time order.
+    pub changes: Vec<Start>,
+    /// The section under way at the first sound has the bass: no intro.
+    pub bass_from_sound: bool,
     /// The first bar with sound.
     pub first_sound: f64,
     /// Where the music ends: after its last loud bar.
@@ -51,7 +86,8 @@ pub struct Shape {
     pub end: f64,
 }
 
-/// The incoming track's intro: from its first sound to its first drop.
+/// The incoming track's intro: from its first sound to its first section
+/// with the bass.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Intro {
     pub from: f64,
@@ -69,10 +105,11 @@ impl Intro {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Landing {
     pub bar: f64,
-    /// Its outro has no bass: `bar` is its last break.
+    /// Its bass is out from `bar`.
     pub bassless: bool,
     /// The section change before the landing: the transition fits after it.
     pub room_from: f64,
+    pub why: &'static str,
 }
 
 impl Landing {
@@ -82,39 +119,48 @@ impl Landing {
 }
 
 impl Shape {
-    /// The structure from what the analysis found, the peak level of each
-    /// bar from bar 0, and the bar where the audio ends.
-    pub fn new(found: &[Found], levels: &[f32], end: f64) -> Self {
+    /// The structure from the section starts, the peak level of each bar
+    /// from bar 0, and the bar where the audio ends. A start is taken on
+    /// its nearest bar; of two on the same bar the later one wins.
+    pub fn new(starts: &[Start], levels: &[f32], end: f64) -> Self {
         let first_sound = first_sound(levels);
         let music_end = music_end(levels, end);
-        let mut found: Vec<Found> = found
+        let mut starts: Vec<Start> = starts
             .iter()
-            .filter(|f| f.strength >= MIN_STRENGTH && f.bar.is_finite())
+            .filter(|s| s.bar.is_finite())
             .copied()
             .collect();
-        found.sort_by(|a, b| a.bar.total_cmp(&b.bar));
-        let mut changes: Vec<Change> = Vec::new();
-        for f in found {
-            let bar = snap(f.bar);
-            if bar <= first_sound + SAME_BAR || bar >= music_end - SAME_BAR {
-                continue;
-            }
+        starts.sort_by(|a, b| a.bar.total_cmp(&b.bar));
+        let starts = starts.into_iter().map(|s| Start {
+            bar: s.bar.round(),
+            kind: s.kind,
+        });
+        let (before, after): (Vec<Start>, Vec<Start>) =
+            starts.partition(|s| s.bar <= first_sound + SAME_BAR);
+        let bass_from_sound = before.last().is_some_and(|s| s.bass() == Bass::In);
+        let mut changes: Vec<Start> = Vec::new();
+        for s in after.into_iter().filter(|s| s.bar < music_end - SAME_BAR) {
             match changes.last_mut() {
-                Some(last) if (last.bar - bar).abs() < SAME_BAR => last.drop = f.drop,
-                _ => changes.push(Change { bar, drop: f.drop }),
+                Some(last) if (last.bar - s.bar).abs() < SAME_BAR => *last = s,
+                _ => changes.push(s),
             }
         }
         Self {
             changes,
+            bass_from_sound,
             first_sound,
             music_end,
             end,
         }
     }
 
-    /// From the first sound to the first drop, when there is one.
+    /// From the first sound to the first section with the bass, when the
+    /// bass is not there from the first sound.
     pub fn intro(&self) -> Option<Intro> {
-        let drop = self.changes.iter().find(|c| c.drop)?;
+        if self.bass_from_sound {
+            return None;
+        }
+        let drop = self.changes.iter().find(|c| c.bass() == Bass::In)?;
         Some(Intro {
             from: self.first_sound,
             drop: drop.bar,
@@ -122,14 +168,26 @@ impl Shape {
         .filter(|i| i.bars() > 0.0)
     }
 
-    /// The landing point: the last break when the track ends on one (its
-    /// outro has no bass), else the end of its music.
+    /// The landing point: the start of its last section when the bass is
+    /// out there (down, break, outro…); else the start of its outro; else
+    /// the start of its last section when its bass is unknown; else, the
+    /// bass playing to the end, the end of its music. `None` without a
+    /// section change.
     pub fn landing(&self) -> Option<Landing> {
         let last = self.changes.last()?;
-        let (bar, bassless) = if last.drop {
-            (self.music_end, false)
-        } else {
-            (last.bar, true)
+        let outro = self
+            .changes
+            .iter()
+            .rev()
+            .find(|c| c.kind == Some(PartKind::Outro));
+        let (bar, bassless, why) = match (last.bass(), outro) {
+            (Bass::Out, _) if last.kind == Some(PartKind::Outro) => {
+                (last.bar, true, "lands on its outro")
+            }
+            (Bass::Out, _) => (last.bar, true, "lands where its bass goes out"),
+            (_, Some(outro)) => (outro.bar, true, "lands on its outro"),
+            (Bass::Unknown, None) => (last.bar, false, "lands on its last section change"),
+            (Bass::In, None) => (self.music_end, false, "lands where its music ends"),
         };
         let room_from = self
             .changes
@@ -141,19 +199,9 @@ impl Shape {
             bar,
             bassless,
             room_from,
+            why,
         })
         .filter(|l| l.room() > 0.0)
-    }
-}
-
-/// `bar` on its phrase line when it lies within [`SNAP_BARS`] of one, else
-/// on its nearest bar.
-pub fn snap(bar: f64) -> f64 {
-    let line = (bar / PHRASE_BARS).round() * PHRASE_BARS;
-    if (bar - line).abs() <= SNAP_BARS + SAME_BAR {
-        line
-    } else {
-        bar.round()
     }
 }
 
@@ -196,28 +244,35 @@ pub fn first_sound(levels: &[f32]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use PartKind::{Break, Build, Down, Drop, Groove, Intro as In, Outro};
 
-    fn found(at: &[(f64, bool, f32)]) -> Vec<Found> {
-        at.iter()
-            .map(|&(bar, drop, strength)| Found {
-                bar,
-                drop,
-                strength,
-            })
-            .collect()
+    fn map(at: &[(f64, Option<PartKind>)]) -> Vec<Start> {
+        at.iter().map(|&(bar, kind)| Start { bar, kind }).collect()
     }
 
     fn flat(bars: usize) -> Vec<f32> {
         vec![0.8; bars]
     }
 
+    fn shape(at: &[(f64, Option<PartKind>)]) -> Shape {
+        Shape::new(&map(at), &flat(128), 128.0)
+    }
+
     #[test]
-    fn changes_near_a_phrase_line_snap_to_it() {
-        assert!((snap(33.0) - 32.0).abs() < 1e-9);
-        assert!((snap(31.0) - 32.0).abs() < 1e-9);
-        assert!((snap(30.0) - 30.0).abs() < 1e-9, "two bars off: kept");
-        assert!((snap(29.6) - 30.0).abs() < 1e-9, "on its nearest bar");
-        assert!((snap(-0.5)).abs() < 1e-9);
+    fn full_parts_have_the_bass_the_others_not_and_a_free_name_is_unknown() {
+        for kind in [
+            Groove,
+            Drop,
+            PartKind::Vocal,
+            PartKind::Chorus,
+            PartKind::Bridge,
+        ] {
+            assert_eq!(bass(Some(kind)), Bass::In, "{kind:?}");
+        }
+        for kind in [In, Build, Down, Break, Outro] {
+            assert_eq!(bass(Some(kind)), Bass::Out, "{kind:?}");
+        }
+        assert_eq!(bass(None), Bass::Unknown);
     }
 
     #[test]
@@ -243,61 +298,101 @@ mod tests {
     }
 
     #[test]
-    fn weak_changes_and_those_outside_the_music_do_not_count() {
-        let all = found(&[
-            (16.0, true, 0.2),
-            (32.0, true, 0.9),
-            (0.0, true, 1.0),
-            (130.0, false, 1.0),
+    fn starts_go_on_their_bar_and_those_outside_the_music_do_not_count() {
+        let s = shape(&[
+            (0.0, Some(In)),
+            (32.4, Some(Drop)),
+            (33.0, None),
+            (130.0, Some(Outro)),
         ]);
-        let shape = Shape::new(&all, &flat(128), 128.0);
         assert_eq!(
-            shape.changes,
-            [Change {
-                bar: 32.0,
-                drop: true
-            }]
+            s.changes,
+            map(&[(32.0, Some(Drop)), (33.0, None)]),
+            "never moved to a phrase line: the bars the deck shows"
         );
-        assert_eq!(shape.intro().map(Intro::bars), Some(32.0));
+        assert_eq!(s.intro().map(Intro::bars), Some(32.0));
+        let same_bar = shape(&[(16.2, Some(Build)), (15.9, Some(Drop))]);
+        assert_eq!(same_bar.changes, map(&[(16.0, Some(Build))]), "the later");
     }
 
     #[test]
-    fn a_bassless_outro_lands_on_its_last_break() {
-        let all = found(&[
-            (16.0, true, 1.0),
-            (64.0, false, 1.0),
-            (80.0, true, 1.0),
-            (112.0, false, 0.8),
+    fn the_intro_runs_to_the_first_part_with_the_bass() {
+        let s = shape(&[
+            (0.0, Some(In)),
+            (8.0, None),
+            (16.0, Some(Build)),
+            (24.0, Some(Groove)),
         ]);
-        let landing = Shape::new(&all, &flat(128), 128.0).landing().unwrap();
-        assert!(landing.bassless);
-        assert!((landing.bar - 112.0).abs() < 1e-9);
-        assert!((landing.room() - 32.0).abs() < 1e-9, "after the last drop");
+        let intro = s.intro().unwrap();
+        assert!((intro.from - 0.0).abs() < 1e-9 && (intro.drop - 24.0).abs() < 1e-9);
+        let mut levels = flat(128);
+        levels[..4].fill(0.0);
+        let late = Shape::new(&map(&[(0.0, Some(In)), (16.0, Some(Drop))]), &levels, 128.0);
+        assert_eq!(late.intro().map(Intro::bars), Some(12.0), "from the sound");
+        let straight_in = shape(&[(0.0, Some(Groove)), (32.0, Some(Down)), (48.0, Some(Drop))]);
+        assert_eq!(straight_in.intro(), None, "the bass from the first bar");
     }
 
     #[test]
-    fn an_outro_with_bass_lands_where_the_music_ends() {
-        let all = found(&[(16.0, true, 1.0), (64.0, false, 1.0), (97.0, true, 1.0)]);
+    fn a_track_ending_without_its_bass_lands_where_it_goes_out() {
+        let down = shape(&[
+            (0.0, Some(In)),
+            (16.0, Some(Drop)),
+            (64.0, Some(Down)),
+            (80.0, Some(Drop)),
+            (112.0, Some(Break)),
+        ]);
+        let l = down.landing().unwrap();
+        assert!(l.bassless && (l.bar - 112.0).abs() < 1e-9, "{l:?}");
+        assert!((l.room() - 32.0).abs() < 1e-9, "after the last drop");
+        assert_eq!(l.why, "lands where its bass goes out");
+        let outro = shape(&[(16.0, Some(Drop)), (104.0, Some(Outro))]);
+        let l = outro.landing().unwrap();
+        assert!((l.bar - 104.0).abs() < 1e-9 && l.bassless);
+        assert_eq!(l.why, "lands on its outro");
+    }
+
+    #[test]
+    fn an_outro_followed_by_more_still_takes_the_drop() {
+        let s = shape(&[(16.0, Some(Drop)), (96.0, Some(Outro)), (112.0, None)]);
+        let l = s.landing().unwrap();
+        assert!((l.bar - 96.0).abs() < 1e-9 && l.bassless, "{l:?}");
+        assert!((l.room_from - 16.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_last_section_of_unknown_bass_takes_the_drop() {
+        let s = shape(&[(16.0, None), (64.0, None), (96.0, None)]);
+        let l = s.landing().unwrap();
+        assert!((l.bar - 96.0).abs() < 1e-9 && !l.bassless, "{l:?}");
+        assert!((l.room_from - 64.0).abs() < 1e-9);
+        assert_eq!(l.why, "lands on its last section change");
+        assert_eq!(s.intro(), None, "no part with the bass: no intro");
+    }
+
+    #[test]
+    fn a_track_ending_with_its_bass_lands_where_its_music_ends() {
         let mut levels = flat(128);
         levels[120..].fill(0.1);
-        let shape = Shape::new(&all, &levels, 128.0);
-        let landing = shape.landing().unwrap();
-        assert!(!landing.bassless);
-        assert!(
-            (landing.bar - 120.0).abs() < 1e-9,
-            "the faded tail is outro"
+        let s = Shape::new(
+            &map(&[(16.0, Some(Drop)), (64.0, Some(Down)), (96.0, Some(Drop))]),
+            &levels,
+            128.0,
         );
-        assert!((landing.room_from - 96.0).abs() < 1e-9, "snapped");
+        let l = s.landing().unwrap();
+        assert!(!l.bassless);
+        assert!((l.bar - 120.0).abs() < 1e-9, "the faded tail is outro");
+        assert!((l.room_from - 96.0).abs() < 1e-9);
     }
 
     #[test]
-    fn a_track_without_sections_has_no_intro_nor_landing() {
-        let shape = Shape::new(&[], &flat(64), 64.0);
-        assert_eq!(shape.changes, []);
-        assert_eq!(shape.intro(), None);
-        assert_eq!(shape.landing(), None);
-        let breaks_only = Shape::new(&found(&[(32.0, false, 1.0)]), &flat(64), 64.0);
-        assert_eq!(breaks_only.intro(), None, "no drop: no intro");
-        assert!(breaks_only.landing().is_some_and(|l| l.bassless));
+    fn a_track_without_a_map_has_no_intro_nor_landing() {
+        let s = Shape::new(&[], &flat(64), 64.0);
+        assert_eq!(s.changes, []);
+        assert_eq!(s.intro(), None);
+        assert_eq!(s.landing(), None);
+        assert!((s.music_end - 64.0).abs() < 1e-9 && s.first_sound.abs() < 1e-9);
+        let one_part = shape(&[(0.0, Some(Groove))]);
+        assert_eq!((one_part.intro(), one_part.landing()), (None, None));
     }
 }

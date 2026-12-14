@@ -1,15 +1,15 @@
 //! The decks as the automatic mix reads them: each track's structure (its
-//! drops and breaks, the level of each bar), its mix-out cue, its bar now,
-//! and the channels a transition mixes out.
+//! section map as the deck shows it, the level of each bar), its mix-out
+//! cue, its bar now, and the channels a transition mixes out.
 
+use fades_analysis::section_map::PartKind;
 use fades_engine::{DECKS, EngineState, Grid};
 use fades_library::CuePoint;
-use fades_library::automatic_cues as stored;
 
-use crate::App;
-use crate::automation::shape::{Found, Shape};
+use crate::automation::shape::{Shape, Start};
 use crate::automation::transition::Channel;
 use crate::automation::{self as auto, DeckLook, Next, ON_AIR_FADER};
+use crate::{App, track_sections};
 
 impl App {
     /// Deck `d`'s grid: the one the deck plays on, else a steady one at
@@ -51,26 +51,34 @@ impl App {
                 })
                 .collect()
         });
-        let fresh = !view.automatic.stale(view.track_id());
-        let found: Vec<Found> = view
-            .automatic
-            .cues
-            .iter()
-            .filter(|_| fresh)
-            .filter_map(|c| {
-                let drop = match c.kind.as_str() {
-                    stored::DROP => true,
-                    stored::BREAK => false,
-                    _ => return None,
-                };
-                Some(Found {
-                    bar: bar(c.start_s),
-                    drop,
-                    strength: c.strength,
-                })
+        let starts: Vec<Start> = self
+            .deck_sections(d)
+            .into_iter()
+            .map(|(start_s, kind)| Start {
+                bar: bar(start_s),
+                kind,
             })
             .collect();
-        Some((Shape::new(&found, &levels, end), grid))
+        Some((Shape::new(&starts, &levels, end), grid))
+    }
+
+    /// Deck `d`'s section starts as the deck shows them, the user's edits
+    /// included, in seconds, each with the kind it stands for
+    /// (`track_sections::standing_for`); none until the deck has read its
+    /// track's found map.
+    pub(super) fn deck_sections(&self, d: usize) -> Vec<(f64, Option<PartKind>)> {
+        let view = &self.decks[d];
+        if view.automatic.stale(view.track_id()) {
+            return Vec::new();
+        }
+        let near_s = view.section_near_s();
+        view.section_starts()
+            .iter()
+            .map(|s| {
+                let kind = track_sections::standing_for(s, &view.automatic.cues, near_s);
+                (s.start_s, kind)
+            })
+            .collect()
     }
 
     /// Deck `d`'s mix-out cue in seconds: its fade out cue, else its last

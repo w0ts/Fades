@@ -1,10 +1,12 @@
 //! Where and how the automatic transition runs, from both tracks'
-//! structure: the incoming track's first drop lands on the outgoing
-//! track's landing point (its last break when its outro has no bass, else
-//! the end of its music), where the bass swaps. The length comes from the
-//! incoming intro and the room in the outgoing outro; the style from a rule
-//! (or the one forced in Preferences ▸ Next). A track without drops or
-//! breaks gets the plain two-phase fade, placed so it ends with the music.
+//! section maps (`shape`): the incoming track's first section with the
+//! bass lands on the outgoing track's landing point (where its bass goes
+//! out for good, else its outro, else its last section change of unknown
+//! bass, else the end of its music), where the bass swaps. The length
+//! comes from the incoming intro and the room after the outgoing track's
+//! section change before the landing; the style from a rule (or the one
+//! forced in Preferences ▸ Next). A track without a section map gets the
+//! plain two-phase fade, placed so it ends with the music.
 //!
 //! All positions of the plan are bars of the outgoing track, except
 //! `cue_bar`, a bar of the incoming one.
@@ -230,14 +232,7 @@ fn place(
         return (cue.round() + lead, "from its mix-out cue");
     }
     match landing {
-        Some(l) if style != Style::Fade => (
-            l.bar,
-            if l.bassless {
-                "lands on its last break"
-            } else {
-                "lands where its music ends"
-            },
-        ),
+        Some(l) if style != Style::Fade => (l.bar, l.why),
         _ => ((out.shape.music_end - tail).floor(), "ends with its music"),
     }
 }

@@ -1,9 +1,11 @@
 //! The automatic transition wired: Auto DJ starts it on the planned bar, a
-//! load by hand stops it, a track without drops or breaks falls back to
-//! the fade, and older settings still read.
+//! load by hand stops it, the section maps (the user's edits included)
+//! place it, a track without a map falls back to the fade, and older
+//! settings still read.
 
 use std::time::{Duration, Instant};
 
+use fades_analysis::section_map::PartKind;
 use fades_control::{Action, Trigger};
 use fades_engine::{Command, DeckCommand, SyncCommand};
 use fades_library::automatic_cues::{AutomaticCue, AutomaticCues};
@@ -13,13 +15,14 @@ use crate::automation::span::MixMark;
 use crate::automation::{Mode, Style};
 use crate::browser::auto_button::AutoRequest;
 use crate::collections::CollectionAction;
+use crate::cue_list::CueEdit;
 
 /// 40 s of steady sound: 20 bars at 120 BPM.
 const LENGTH_S: u32 = 40;
 
-/// Tracks of steady sound at 120 BPM from 0 s, analysed, with drops (and
-/// breaks) at the given seconds.
-fn tracks(h: &mut Harness, names: &[(&str, &[(f64, &str)])]) -> Vec<i64> {
+/// Tracks of steady sound at 120 BPM from 0 s, analysed, with a found
+/// section map: the kind starting at each of the given seconds.
+fn tracks(h: &mut Harness, names: &[(&str, &[(f64, PartKind)])]) -> Vec<i64> {
     let samples = vec![6000i16; 2 * (RATE * LENGTH_S) as usize];
     let files: Vec<_> = names
         .iter()
@@ -50,9 +53,9 @@ fn tracks(h: &mut Harness, names: &[(&str, &[(f64, &str)])]) -> Vec<i64> {
                 .iter()
                 .map(|&(start_s, kind)| AutomaticCue {
                     start_s,
-                    kind: kind.into(),
-                    name: None,
-                    strength: 1.0,
+                    kind: crate::track_sections::SECTION.into(),
+                    name: Some(kind.key().into()),
+                    strength: 0.0,
                 })
                 .collect(),
         };
@@ -84,31 +87,118 @@ fn bar_of_a(h: &mut Harness) -> f64 {
     h.app.engine_state().decks[0].position_s / 2.0
 }
 
-/// A ends on a break at bar 12 (24 s) after a drop at bar 4; B and C drop
-/// at bar 4 (8 s).
+/// An intro, then a drop at bar 4 (8 s).
+const DROP_AT_4: &[(f64, PartKind)] = &[(0.0, PartKind::Intro), (8.0, PartKind::Drop)];
+
+/// A's outro starts at bar 12 (24 s) after a drop at bar 4; B and C drop
+/// at bar 4.
 fn auto_dj_waiting(name: &str) -> (Harness, Vec<i64>) {
-    let mut h = Harness::new(name);
-    let ids = tracks(
-        &mut h,
+    auto_dj_out_of(
+        name,
         &[
-            ("A", &[(8.0, "drop"), (24.0, "break")]),
-            ("B", &[(8.0, "drop")]),
-            ("C", &[(8.0, "drop")]),
+            (0.0, PartKind::Intro),
+            (8.0, PartKind::Drop),
+            (24.0, PartKind::Outro),
         ],
-    );
-    play_on_a(&mut h, ids[0], 10.0);
-    h.app.automation_request(AutoRequest::Choose(Mode::AutoDj));
-    h.until("Auto DJ plans the transition", |app| {
-        app.automix_plan().is_some()
+        10.0,
+    )
+}
+
+/// Auto DJ waiting to mix B or C (both [`DROP_AT_4`]) out of A, with the
+/// map `a`, playing from `from_s`.
+fn auto_dj_out_of(name: &str, a: &[(f64, PartKind)], from_s: f64) -> (Harness, Vec<i64>) {
+    let (mut h, ids) = a_playing(name, a, from_s);
+    start_auto_dj(&mut h);
+    (h, ids)
+}
+
+/// A playing from `from_s` with the map `a` shown on its deck; B and C
+/// ([`DROP_AT_4`]) in the library.
+fn a_playing(name: &str, a: &[(f64, PartKind)], from_s: f64) -> (Harness, Vec<i64>) {
+    let mut h = Harness::new(name);
+    let ids = tracks(&mut h, &[("A", a), ("B", DROP_AT_4), ("C", DROP_AT_4)]);
+    play_on_a(&mut h, ids[0], from_s);
+    let parts = a.len();
+    h.until("deck A shows its map", move |app| {
+        app.decks[0].section_starts().len() == parts
     });
     (h, ids)
+}
+
+/// Auto DJ on, until it has planned the transition and B's map is read.
+fn start_auto_dj(h: &mut Harness) {
+    h.app.automation_request(AutoRequest::Choose(Mode::AutoDj));
+    h.until("Auto DJ plans the transition", |app| {
+        app.automix_plan().is_some() && app.decks[1].section_starts().len() == DROP_AT_4.len()
+    });
+    h.frame();
+}
+
+/// The user moves the found section shown at `index` on deck A to `to_s`,
+/// through its menu.
+fn move_found(h: &mut Harness, index: usize, to_s: f64) {
+    h.app.edit_found_section(0, index);
+    let id = h.app.decks[0].section_starts()[index]
+        .cue
+        .expect("a cue for its menu");
+    h.app.edit_cue(0, id, &CueEdit::MoveTo(to_s));
+    h.frame();
+}
+
+#[test]
+fn the_section_map_with_the_users_moved_down_decides_where_the_drop_lands() {
+    // A's found down at bar 16 (32 s); the user moves it to bar 12.
+    let (mut h, _) = a_playing(
+        "automix-moved-down",
+        &[
+            (0.0, PartKind::Intro),
+            (8.0, PartKind::Drop),
+            (32.0, PartKind::Down),
+        ],
+        2.0,
+    );
+    move_found(&mut h, 2, 24.0);
+    start_auto_dj(&mut h);
+    let plan = h.app.automix_plan().unwrap();
+    // B's 4 bars of intro, 8 of room after A's drop: the drop swap.
+    assert_eq!((plan.style, plan.bars), (Style::DropSwap, 4), "{plan:?}");
+    assert!((plan.swap - 12.0).abs() < 1e-9, "{plan:?}");
+    assert!((plan.start - 8.0).abs() < 1e-9, "{plan:?}");
+    assert_eq!(plan.why, "lands where its bass goes out");
+}
+
+#[test]
+fn moving_the_outgoing_tracks_outro_while_waiting_plans_again() {
+    let (mut h, _) = auto_dj_out_of(
+        "automix-edit-outro",
+        &[
+            (0.0, PartKind::Intro),
+            (8.0, PartKind::Drop),
+            (32.0, PartKind::Outro),
+        ],
+        2.0,
+    );
+    let was = h.app.automix_plan().unwrap();
+    assert!(
+        (was.swap - 16.0).abs() < 1e-9,
+        "on the found outro: {was:?}"
+    );
+    assert_eq!(was.why, "lands on its outro");
+    move_found(&mut h, 2, 24.0);
+    h.until("planned again on the moved outro", |app| {
+        app.automix_plan()
+            .is_some_and(|p| (p.swap - 12.0).abs() < 1e-9)
+    });
+    let plan = h.app.automix_plan().unwrap();
+    assert!((plan.start - 8.0).abs() < 1e-9, "{plan:?}");
+    assert!(!h.app.engine_state().decks[1].playing, "still waiting");
 }
 
 #[test]
 fn auto_dj_starts_the_transition_on_the_planned_bar() {
     let (mut h, _) = auto_dj_waiting("automix-planned");
     let plan = h.app.automix_plan().unwrap();
-    // 4 bars of intro, 8 of room: the drop swap, B's drop on A's break.
+    // 4 bars of intro, 8 of room: the drop swap, B's drop on A's outro.
     assert_eq!((plan.style, plan.bars), (Style::DropSwap, 4), "{plan:?}");
     assert!((plan.swap - 12.0).abs() < 1e-9, "{plan:?}");
     assert!((plan.start - 8.0).abs() < 1e-9, "{plan:?}");
@@ -342,14 +432,10 @@ fn a_track_without_sections_falls_back_to_the_fade_on_the_phrase() {
         "on a phrase: {plan:?}"
     );
     assert!(plan.start >= bar_of_a(&mut h), "{plan:?}");
-    assert!(
-        h.app.sections_asked(ids[0]),
-        "A's drops and breaks looked for"
-    );
-    h.until(
-        "B's drops and breaks looked for once it has loaded",
-        |app| app.sections_asked(ids[1]),
-    );
+    assert!(h.app.sections_asked(ids[0]), "A's section map looked for");
+    h.until("B's section map looked for once it has loaded", |app| {
+        app.sections_asked(ids[1])
+    });
 }
 
 #[test]

@@ -1,8 +1,9 @@
 //! The `AutoMix` transition wired: planned from the decks' structure when
 //! the incoming track has loaded, planned again while it waits if either
-//! track's drops and breaks arrive, then run bar by bar on the outgoing
-//! deck. The rules are in `crate::automation::{plan, transition}`.
+//! track's section map arrives or is edited, then run bar by bar on the
+//! outgoing deck. The rules are in `crate::automation::{plan, transition}`.
 
+use fades_analysis::section_map::PartKind;
 use fades_control::Action;
 use fades_engine::{Command, DeckCommand, EngineState};
 
@@ -19,10 +20,11 @@ const JUMP_BARS: f64 = 2.0;
 const END_S: f64 = 0.1;
 
 /// What a plan was made from.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Inputs {
-    /// How many drops and breaks each deck had.
-    known: (usize, usize),
+    /// Each deck's section starts and kinds (`App::deck_sections`):
+    /// incoming, then outgoing.
+    sections: [Vec<(f64, Option<PartKind>)>; 2],
     /// The outgoing track's mix-out cue, in its bars.
     cue: Option<f64>,
     setup: Setup,
@@ -120,7 +122,6 @@ impl App {
 
     /// What a plan onto `deck` out of `out` is made from, now.
     fn inputs(&self, deck: usize, out: Option<usize>, state: &EngineState) -> Inputs {
-        let count = |d: usize| self.decks[d].automatic.cues.len();
         let track = |d: usize| {
             let s = &state.decks[d];
             let grid = self.decks[d].grid(s)?;
@@ -128,7 +129,10 @@ impl App {
             Some((grid.beat_at(0.0), grid.beat_at(s.duration_s), levels))
         };
         Inputs {
-            known: (count(deck), out.map_or(0, count)),
+            sections: [
+                self.deck_sections(deck),
+                out.map_or_else(Vec::new, |out| self.deck_sections(out)),
+            ],
             cue: out.and_then(|out| {
                 let grid = self.decks[out].grid(&state.decks[out])?;
                 self.mix_cue_bar(out, grid, state)
@@ -194,7 +198,8 @@ impl App {
     }
 
     /// Plans again while the incoming track waits, once either deck's
-    /// drops and breaks have changed (found in the background); for Auto
+    /// section map has changed (found in the background, or edited by the
+    /// user); for Auto
     /// DJ, whose plan waits for long, also when anything else the plan was
     /// made from has, or the outgoing track was moved.
     fn replan_if_changed(&mut self, state: &EngineState) {
@@ -213,7 +218,7 @@ impl App {
         let changed = if mixing.planned() {
             inputs != mixing.inputs || moved_to.is_some()
         } else {
-            inputs.known != mixing.inputs.known
+            inputs.sections != mixing.inputs.sections
         };
         let timing = mixing.timing;
         let plan = out

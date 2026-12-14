@@ -2,9 +2,9 @@
 //! breaks of a track and keeps them in the library
 //! (`fades_library::automatic_cues`), apart from the user's hotcues and
 //! with no limit on how many, with the track's section map
-//! (`crate::track_sections`). The automatic mixing reads the drops and
-//! breaks; the section cues on the pads come from the map
-//! (`crate::section_cues`).
+//! (`crate::track_sections`). The automatic mixing and the section cues
+//! on the pads read the map (`crate::automation::shape`,
+//! `crate::section_cues`).
 //!
 //! The rules here are pure; the wiring is in `app/automatic_cues.rs` and
 //! `browser/automatic_cues.rs`.

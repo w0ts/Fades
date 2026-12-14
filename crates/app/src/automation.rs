@@ -72,7 +72,7 @@ impl Mode {
             Self::AutoMix => &[
                 "As Play + Cue",
                 "Mixes in at the next phrase, drop on a bar line",
-                "Length and style from drops and breaks, or Preferences",
+                "Length and style from the section maps, or Preferences",
             ],
             Self::AutoDj => &[
                 "Loads the next track at once",
@@ -95,7 +95,7 @@ pub const RAMP_BARS: [u32; 5] = [2, 4, 8, 16, 32];
 pub struct AutomationSettings {
     pub mode: Mode,
     /// The transition's length, in bars, when it is not automatic (and for
-    /// tracks without drops or breaks: each phase of the fade).
+    /// tracks without a section map: each phase of the fade).
     pub ramp_bars: u32,
     /// The length from the tracks' structure (read as on from files saved
     /// before it existed).
