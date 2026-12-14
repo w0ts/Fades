@@ -638,6 +638,26 @@ impl App {
                 if let Some(map) = track_store::analysed_grid(g, old.as_ref()) {
                     self.set_deck_grid(deck, &map);
                 }
+                // A stored map: a cue edit keeps it as it is instead of
+                // building the grid again from its tempo and first beat.
+                if g.map.is_some() {
+                    self.view_mut(deck).set_grid_stored();
+                }
+            }
+            // The stored map took the grid-marker cues in (as `write_grid`):
+            // the decks drop them from their cues.
+            let marked = Self::slots().any(|d| {
+                self.view(d).track_id() == Some(g.track)
+                    && self
+                        .view(d)
+                        .cues()
+                        .is_some_and(|c| c.cues().any(|c| c.kind == fades_library::CuePoint::GRID))
+            });
+            if g.map.is_some()
+                && marked
+                && let Some(cues) = self.browser.library().and_then(|l| l.cues(g.track).ok())
+            {
+                self.give_cues(g.track, &cues);
             }
         }
     }
