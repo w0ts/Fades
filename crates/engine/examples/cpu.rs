@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fades_engine::{
-    Band, Command, DeckCommand, EffectKind, FxCommand, Grid, MixerCommand, SyncCommand, Track,
-    channel, create_effect,
+    Band, Command, Controller, DeckCommand, EffectKind, FxCommand, Grid, MixerCommand, Renderer,
+    SyncCommand, Track, channel, create_effect,
 };
 
 fn main() {
@@ -71,17 +71,11 @@ fn main() {
         }
     }
     let block = 256;
-    let mut out = vec![0.0f32; 4 * block];
     let seconds = 30;
     let blocks = rate as usize * seconds / block;
-    let started = Instant::now();
-    let mut worst = 0.0f64;
-    for _ in 0..blocks {
-        let t = Instant::now();
-        renderer.render(&mut out, 4, Some((2, 3)));
-        worst = worst.max(t.elapsed().as_secs_f64());
-    }
-    let elapsed = started.elapsed().as_secs_f64();
+    // `--record`: with a set recording capturing.
+    let record = std::env::args().any(|a| a == "--record");
+    let (elapsed, worst) = measure(&mut renderer, &mut controller, blocks, block, record);
     let budget = block as f64 / f64::from(rate);
     println!(
         "{seconds} s of audio in {elapsed:.2} s: average load {:.1} %, worst block {:.1} % of its {:.1} ms budget",
@@ -89,4 +83,47 @@ fn main() {
         100.0 * worst / budget,
         budget * 1e3
     );
+}
+
+/// Renders `blocks` blocks of `block` frames; the time they took and the
+/// slowest one. With `record`, a set recording captures, a fader moves
+/// every block, and the capture's rings are emptied between blocks,
+/// outside the timing.
+fn measure(
+    renderer: &mut Renderer,
+    controller: &mut Controller,
+    blocks: usize,
+    block: usize,
+    record: bool,
+) -> (f64, f64) {
+    let mut capture = record.then(|| {
+        fades_engine::journal::Capture::start(&controller.command_sender()).expect("capture starts")
+    });
+    let mut moves = Vec::new();
+    let mut out = vec![0.0f32; 4 * block];
+    let started = Instant::now();
+    let mut worst = 0.0f64;
+    let mut timed = 0.0f64;
+    for i in 0..blocks {
+        if let Some(capture) = &mut capture {
+            controller
+                .send(Command::Mixer(MixerCommand::Fader(
+                    i % 4,
+                    (i % 100) as f32 / 100.0,
+                )))
+                .expect("queue room");
+            capture.drain(&mut moves);
+        }
+        let t = Instant::now();
+        renderer.render(&mut out, 4, Some((2, 3)));
+        let took = t.elapsed().as_secs_f64();
+        timed += took;
+        worst = worst.max(took);
+    }
+    let elapsed = if record {
+        timed
+    } else {
+        started.elapsed().as_secs_f64()
+    };
+    (elapsed, worst)
 }

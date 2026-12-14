@@ -268,7 +268,9 @@ fn a_load_refused_by_a_full_queue_is_kept_and_sent_when_there_is_room() {
     while sender.send(Command::DeckTick(0, false)).is_ok() {}
     load_steady(&mut h, 0, "c.wav");
     h.until("the load waits in the app", |app| {
-        app.backlog.iter().any(crate::command_backlog::is_load)
+        app.backlog
+            .iter()
+            .any(|(_, c)| crate::command_backlog::is_load(c))
     });
     let mut out = vec![0.0; 2 * 512];
     let start = Instant::now();

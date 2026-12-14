@@ -28,19 +28,23 @@ pub(crate) fn is_load(command: &Command) -> bool {
     )
 }
 
-/// Keeps at most `cap` of `waiting`, in order: the loads stay whatever the
-/// count, the oldest others go first. Returns what is kept and how many
-/// went.
-pub(crate) fn trim(waiting: Vec<Command>, cap: usize) -> (Vec<Command>, usize) {
+/// Keeps at most `cap` of `waiting` (each holding the `command` it waits
+/// to send), in order: the loads stay whatever the count, the oldest
+/// others go first. Returns what is kept and how many went.
+pub(crate) fn trim<T>(
+    waiting: Vec<T>,
+    cap: usize,
+    command: impl Fn(&T) -> &Command,
+) -> (Vec<T>, usize) {
     let excess = waiting.len().saturating_sub(cap);
     if excess == 0 {
         return (waiting, 0);
     }
     let mut to_drop = excess;
-    let kept: Vec<Command> = waiting
+    let kept: Vec<T> = waiting
         .into_iter()
-        .filter(|c| {
-            if to_drop > 0 && !is_load(c) {
+        .filter(|w| {
+            if to_drop > 0 && !is_load(command(w)) {
                 to_drop -= 1;
                 false
             } else {
@@ -111,14 +115,14 @@ mod tests {
 
     #[test]
     fn under_the_cap_nothing_goes() {
-        let (kept, gone) = trim(vec![refresh(0), unload(1)], 2);
+        let (kept, gone) = trim(vec![refresh(0), unload(1)], 2, |c| c);
         assert_eq!((kept.len(), gone), (2, 0));
     }
 
     #[test]
     fn over_the_cap_the_oldest_refreshes_go_and_loads_stay_in_order() {
         let waiting = vec![refresh(0), unload(0), refresh(1), unload(1), refresh(2)];
-        let (kept, gone) = trim(waiting, 3);
+        let (kept, gone) = trim(waiting, 3, |c| c);
         assert_eq!(gone, 2);
         assert!(matches!(kept[0], Command::Deck(0, DeckCommand::Unload)));
         assert!(matches!(kept[1], Command::Deck(1, DeckCommand::Unload)));
@@ -127,7 +131,7 @@ mod tests {
 
     #[test]
     fn loads_alone_are_never_dropped_even_over_the_cap() {
-        let (kept, gone) = trim(vec![unload(0), unload(1), unload(0)], 1);
+        let (kept, gone) = trim(vec![unload(0), unload(1), unload(0)], 1, |c| c);
         assert_eq!((kept.len(), gone), (3, 0));
     }
 

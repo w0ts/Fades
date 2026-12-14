@@ -2,6 +2,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
 
+use fades_engine::journal::Capture;
 use fades_engine::{
     Assign, Band, ClickSound, Command, DeckCommand, DrumMachine, EDITOR, EffectKind, FxCommand,
     FxMode, Grid, MixerCommand, MixerFx, StemCommand, StemControls, StemMaster, StemMasterSettings,
@@ -39,8 +40,19 @@ fn allocations() -> usize {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn audio_callback_does_not_allocate() {
+    renders_without_allocating(false);
+}
+
+/// The same with a set recording capturing: the numbering and the tap on
+/// the writers' side, the count and the journal on the audio thread.
+#[test]
+fn audio_callback_does_not_allocate_while_a_set_is_recorded() {
+    renders_without_allocating(true);
+}
+
+#[allow(clippy::too_many_lines)]
+fn renders_without_allocating(record: bool) {
     let rate = 44_100u32;
     let samples: Vec<f32> = (0..rate * 30)
         .flat_map(|i| [(i as f32 * 0.02).sin(), (i as f32 * 0.03).sin()])
@@ -244,6 +256,8 @@ fn audio_callback_does_not_allocate() {
     }
     controller.collect_garbage();
     let commands = build(false);
+    let mut capture = record.then(|| Capture::start(&controller.command_sender()).unwrap());
+    let sent = commands.len();
 
     let before = allocations();
     controller.send(Command::RecordTap(Some(tap))).unwrap();
@@ -255,6 +269,13 @@ fn audio_callback_does_not_allocate() {
         }
     }
     assert_eq!(allocations() - before, 0, "the audio callback allocated");
+    if let Some(capture) = &mut capture {
+        let mut out = Vec::new();
+        capture.drain(&mut out);
+        assert_eq!(capture.dropped(), 0);
+        // Everything but the editor deck's own commands and its click.
+        assert_eq!(out.len(), sent - 3);
+    }
 }
 
 #[test]

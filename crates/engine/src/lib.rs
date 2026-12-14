@@ -49,6 +49,7 @@ mod channel_workers;
 mod heard;
 pub mod input;
 pub mod input_meter;
+pub mod journal;
 pub mod live_tap;
 mod load_fade;
 pub mod load_hist;
@@ -208,6 +209,9 @@ pub enum Command {
     /// loaded is touched. `None` takes it away; the one replaced goes to be
     /// freed.
     Shadow(Option<Box<Renderer>>),
+    /// A set recording's journal goes in, or comes off (`None`); the one
+    /// replaced goes to be freed (`journal`).
+    Journal(Option<Box<journal::Journal>>),
 }
 
 #[derive(Debug)]
@@ -253,6 +257,8 @@ pub enum Garbage {
     /// The way back of a shadow engine that went back to whoever handed it
     /// over (`Renderer::shadow_return`), now empty.
     ShadowWay(rtrb::Producer<Box<Renderer>>),
+    /// A set recording's journal taken off.
+    Journal(Box<journal::Journal>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -462,39 +468,94 @@ pub struct Renderer {
     /// Prepares the player decks' keylock starts off the audio thread
     /// (`prepare_link`); without it they start in place.
     prepare: Option<prepare_link::PrepareLink>,
+    /// The frames rendered since the renderer was built: the clock a set
+    /// recording stamps its moves with.
+    frames: u64,
+    /// The commands carried out, ever (the writers number them the same way).
+    applied: u64,
+    /// The count the journal was last told.
+    journaled: u64,
+    journal: Option<Box<journal::Journal>>,
 }
 
 /// The writing end of the engine's one command queue, shared: the
 /// interface thread and the controller router push into the same queue, so
 /// the audio thread takes every command in one order (a value never lands
 /// before an older one). The lock is the writers' only: the audio thread
-/// pops without it.
+/// pops without it. Each command pushed is numbered (the audio thread
+/// counts them the same way); while a set recording captures, each also
+/// goes to its tap (`journal`).
 #[derive(Debug, Clone)]
-pub struct CommandSender(Arc<Mutex<rtrb::Producer<Command>>>);
+pub struct CommandSender(Arc<Mutex<Writer>>);
+
+#[derive(Debug)]
+struct Writer {
+    queue: rtrb::Producer<Command>,
+    /// How many commands were pushed, ever.
+    sent: u64,
+    tap: Option<journal::Tap>,
+}
+
+impl Writer {
+    #[allow(clippy::result_large_err)] // reason: the command goes back to its sender
+    fn push(&mut self, origin: journal::Origin, command: Command) -> Result<(), Command> {
+        let event = self.tap.as_ref().and_then(|_| journal::project(&command));
+        self.queue.push(command).map_err(|e| match e {
+            rtrb::PushError::Full(command) => command,
+        })?;
+        self.sent += 1;
+        if let Some(tap) = &mut self.tap {
+            tap.push(journal::Sent {
+                seq: self.sent,
+                origin,
+                event,
+            });
+        }
+        Ok(())
+    }
+}
 
 impl CommandSender {
-    fn producer(&self) -> std::sync::MutexGuard<'_, rtrb::Producer<Command>> {
+    fn new(queue: rtrb::Producer<Command>) -> Self {
+        Self(Arc::new(Mutex::new(Writer {
+            queue,
+            sent: 0,
+            tap: None,
+        })))
+    }
+
+    fn writer(&self) -> std::sync::MutexGuard<'_, Writer> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Sends `command` as the app's own ([`journal::Origin::App`]).
     #[allow(clippy::result_large_err)]
     pub fn send(&self, command: Command) -> Result<(), Command> {
-        self.producer().push(command).map_err(|e| match e {
-            rtrb::PushError::Full(command) => command,
-        })
+        self.send_from(journal::Origin::App, command)
+    }
+
+    /// Sends `command`, from `origin`.
+    #[allow(clippy::result_large_err)] // reason: a refused command goes back whole to its sender
+    pub fn send_from(&self, origin: journal::Origin, command: Command) -> Result<(), Command> {
+        self.writer().push(origin, command)
     }
 
     /// Pushes all of `commands` together, or none of them when the queue
     /// lacks the room; returns whether they went.
     pub fn send_all(&self, commands: Vec<Command>) -> bool {
-        let mut producer = self.producer();
-        if producer.slots() < commands.len() {
+        self.send_all_from(journal::Origin::App, commands)
+    }
+
+    /// `send_all`, from `origin`.
+    pub fn send_all_from(&self, origin: journal::Origin, commands: Vec<Command>) -> bool {
+        let mut writer = self.writer();
+        if writer.queue.slots() < commands.len() {
             return false;
         }
         for command in commands {
-            if producer.push(command).is_err() {
+            if writer.push(origin, command).is_err() {
                 return false;
             }
         }
@@ -503,12 +564,39 @@ impl CommandSender {
 
     /// How many more commands the queue takes now.
     pub fn free_slots(&self) -> usize {
-        self.producer().slots()
+        self.writer().queue.slots()
     }
 
     /// Whether `other` writes into the same queue.
     pub fn same_queue(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Sends `journal` (a `Command::Journal`) and opens `tap` behind it, in
+    /// one step under the lock.
+    fn open_tap(&self, journal: Command, tap: journal::Tap) -> Result<(), journal::CaptureError> {
+        let mut writer = self.writer();
+        if writer.tap.is_some() {
+            return Err(journal::CaptureError::Running);
+        }
+        writer
+            .push(journal::Origin::App, journal)
+            .map_err(|_| journal::CaptureError::QueueFull)?;
+        writer.tap = Some(tap);
+        Ok(())
+    }
+
+    /// Closes the tap and sends `journal` (a `Command::Journal(None)`)
+    /// behind the last command numbered, in one step.
+    fn close_tap(&self, journal: Command) -> Result<(), journal::CaptureError> {
+        let mut writer = self.writer();
+        let tap = writer.tap.take();
+        if let Err(back) = writer.push(journal::Origin::App, journal) {
+            drop(back);
+            writer.tap = tap;
+            return Err(journal::CaptureError::QueueFull);
+        }
+        Ok(())
     }
 }
 
@@ -641,9 +729,13 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
         channels_ns: 0,
         nested_ns: 0,
         prepare: None,
+        frames: 0,
+        applied: 0,
+        journaled: 0,
+        journal: None,
     };
     let controller = Controller {
-        commands: CommandSender(Arc::new(Mutex::new(cmd_tx))),
+        commands: CommandSender::new(cmd_tx),
         sample_rate,
         keylock: [KeylockEngine::Light; SLOTS],
         garbage: gc_rx,
@@ -724,7 +816,7 @@ impl Renderer {
         // The one load the Diagnose switch costs when it is off.
         self.diagnosing = callback_ring::enabled();
         self.nested_ns = 0;
-        self.drain_commands(false);
+        self.take_commands(false);
         if channels == 0 {
             return;
         }
@@ -770,6 +862,7 @@ impl Renderer {
         }
         self.retire_keylocks();
         self.publish();
+        self.frames += done as u64;
         self.note_stall(started, out.len() / channels);
         let took = started.elapsed();
         self.record_timing(took, out.len() / channels);
@@ -835,9 +928,42 @@ impl Renderer {
     /// and the state is published for the screen. The queue never fills up
     /// and no load is lost.
     pub fn drain_idle(&mut self) {
-        self.drain_commands(true);
+        self.take_commands(true);
         self.retire_keylocks();
         self.publish();
+    }
+
+    /// Carries out the waiting commands and tells the journal, if one is
+    /// in, how many were carried out by this callback's first frame.
+    fn take_commands(&mut self, idle: bool) {
+        self.drain_commands(idle);
+        if self.journaled != self.applied {
+            self.journaled = self.applied;
+            if let Some(journal) = &mut self.journal {
+                journal.push(journal::JournalEntry::Applied {
+                    frame: self.frames,
+                    through: self.applied,
+                });
+            }
+        }
+    }
+
+    /// Puts a set recording's journal in, or takes it off: each says from
+    /// which frame and command it counts.
+    fn set_journal(&mut self, journal: Option<Box<journal::Journal>>) {
+        let (frame, through) = (self.frames, self.applied);
+        if let Some(mut old) = std::mem::replace(&mut self.journal, journal) {
+            old.push(journal::JournalEntry::Ended { frame, through });
+            drop(self.garbage.push(Garbage::Journal(old)));
+        }
+        if let Some(new) = &mut self.journal {
+            new.push(journal::JournalEntry::Started {
+                frame,
+                through,
+                rate: self.sample_rate,
+            });
+        }
+        self.journaled = through;
     }
 
     fn drain_commands(&mut self, idle: bool) {
@@ -862,6 +988,7 @@ impl Renderer {
                     Err(_) => return,
                 }
             };
+            self.applied += 1;
             match command {
                 Command::Deck(i, command) => self.deck_command(i, command),
                 Command::Keylock(i, keylock) => {
@@ -931,6 +1058,7 @@ impl Renderer {
                 Command::MidiClock(command) => self.midi_clock_command(command),
                 Command::SampleDeck(i, command) => self.sample_command(i, command),
                 Command::EditorClick(sound) => self.editor_clicks.set(sound),
+                Command::Journal(journal) => self.set_journal(journal),
             }
         }
     }
@@ -1676,6 +1804,12 @@ impl Controller {
     #[allow(clippy::result_large_err)]
     pub fn send(&mut self, command: Command) -> Result<(), Command> {
         self.commands.send(command)
+    }
+
+    /// `send`, from `origin` (a set recording keeps who sent what).
+    #[allow(clippy::result_large_err)] // reason: a refused command goes back whole to its sender
+    pub fn send_from(&mut self, origin: journal::Origin, command: Command) -> Result<(), Command> {
+        self.commands.send_from(origin, command)
     }
 
     /// A handle onto the same command queue, for another thread.

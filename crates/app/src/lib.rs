@@ -97,6 +97,7 @@ mod music_api;
 mod music_folders;
 mod native_dialog;
 mod next_cue;
+mod outbox_origin;
 mod pad_move;
 mod palette_editor;
 mod phone;
@@ -175,6 +176,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use eframe::egui::{self, CentralPanel, Panel, Ui};
+use fades_engine::journal::Origin;
 use fades_engine::{Command, DECKS, Engine, EngineState, FX_UNITS};
 
 use app::{BROWSER_MIN, GAP, History};
@@ -323,9 +325,12 @@ struct App {
     /// Where the phone hub's clock and battery come from (fixed in the tests).
     status_source: status_bar::Source,
     outbox: Vec<Command>,
-    /// Commands the engine's queue had no room for, sent first at the next
-    /// flush (`command_backlog`), and the log of the burst of refusals.
-    backlog: Vec<Command>,
+    /// Which of the outbox's commands came from a gesture (`outbox_origin`).
+    gestures: outbox_origin::Gestures,
+    /// Commands the engine's queue had no room for, with who sent them,
+    /// sent first at the next flush (`command_backlog`), and the log of
+    /// the burst of refusals.
+    backlog: Vec<(Origin, Command)>,
     queue_burst: command_backlog::Burst,
     /// The decks' tempo, key, sync and scratching as the screen sees them,
     /// for the log (`deck_watch`).
@@ -573,6 +578,7 @@ impl App {
             }),
             editor: track_editor::TrackEditor::default(),
             outbox,
+            gestures: outbox_origin::Gestures::default(),
             backlog: Vec::new(),
             queue_burst: command_backlog::Burst::default(),
             deck_watch: deck_watch::DeckWatch::default(),
@@ -762,6 +768,7 @@ impl App {
     }
 
     fn flush(&mut self) {
+        let origins = self.gestures.take(self.outbox.len());
         let Ok(engine) = &mut self.engine else {
             self.outbox.clear();
             self.backlog.clear();
@@ -769,20 +776,20 @@ impl App {
         };
         self.deck_watch.note(&self.outbox, Instant::now());
         let mut pending = std::mem::take(&mut self.backlog);
-        pending.append(&mut self.outbox);
+        pending.extend(origins.into_iter().zip(self.outbox.drain(..)));
         let mut pending = pending.into_iter();
         let mut stuck = Vec::new();
-        for command in pending.by_ref() {
-            if let Err(command) = engine.controller().send(command) {
+        for (origin, command) in pending.by_ref() {
+            if let Err(command) = engine.controller().send_from(origin, command) {
                 // The queue is full: this one and all behind it wait, so
                 // their order holds.
-                stuck.push(command);
+                stuck.push((origin, command));
                 break;
             }
         }
         stuck.extend(pending);
-        let (kept, dropped) = command_backlog::trim(stuck, command_backlog::CAP);
-        let load = kept.iter().any(command_backlog::is_load);
+        let (kept, dropped) = command_backlog::trim(stuck, command_backlog::CAP, |(_, c)| c);
+        let load = kept.iter().any(|(_, c)| command_backlog::is_load(c));
         let report = self.queue_burst.note(kept.len(), load, dropped);
         self.backlog = kept;
         match report {
@@ -985,6 +992,8 @@ impl App {
         let mut events = Vec::new();
         for deck in 0..DECKS {
             events.extend(self.decks[deck].poll(&mut self.outbox));
+            // What the User dropped or edited on the deck: gestures.
+            self.gestures.begin(self.outbox.len());
             if let Some(path) = self.decks[deck].pending_open.take() {
                 self.open_file(deck, path);
             }
@@ -998,12 +1007,15 @@ impl App {
             for (id, edit) in self.decks[deck].take_cue_edits() {
                 self.edit_cue(deck, id, &edit);
             }
+            self.gestures.end(self.outbox.len());
         }
         events.extend(self.editor.view.poll(&mut self.outbox));
         self.poll_sample_deck();
         self.handle_deck_events(events);
         self.watchdog_phase(watchdog::Phase::Input);
+        self.gestures.begin(self.outbox.len());
         self.handle_input(&ctx);
+        self.gestures.end(self.outbox.len());
         self.flush();
         let mut loop_copy = None;
         if let Ok(engine) = &mut self.engine {
@@ -1087,6 +1099,8 @@ impl App {
         }
 
         self.watchdog_phase(watchdog::Phase::Panels);
+        // The drawing pass: what its controls send is the User's.
+        self.gestures.begin(self.outbox.len());
         let t = theme::get(&ctx);
         let bar = egui::Frame::new()
             .fill(t.surface)
@@ -1183,10 +1197,12 @@ impl App {
                     });
                 });
         }
+        self.gestures.end(self.outbox.len());
         self.watchdog_phase(watchdog::Phase::Background);
         self.background_work(ui.ctx(), &state);
         self.track_played_state(&state);
         self.watchdog_phase(watchdog::Phase::Windows);
+        self.gestures.begin(self.outbox.len());
         self.preferences(&ctx);
         self.addon_frame(&ctx);
         self.crash_prompt(&ctx);
@@ -1206,6 +1222,7 @@ impl App {
             let targets = learn_mode::take_targets(&ctx);
             learn_mode::overlay::show(&ctx, controls, &mut self.learn_view, &targets);
         }
+        self.gestures.end(self.outbox.len());
         self.flush_with_controls();
         escape::end(&ctx);
 
