@@ -165,8 +165,9 @@ impl Preview {
                 && state.duration_s > 0.0
             {
                 let whole = (0.0, state.duration_s);
-                // The whole track has no spectrogram view: Spectrum instead.
-                let style = WaveStyle::get(ui.ctx()).without_spectrogram();
+                // The decks' overview look; the whole track has no
+                // spectrogram view: Spectrum instead.
+                let style = WaveStyle::overview(ui.ctx()).without_spectrogram();
                 if style.mode == waveform::WaveMode::Spectrum {
                     let key = (rect.width().round() as u32, style.colors, style.direct);
                     let texture = match &loaded.texture {
