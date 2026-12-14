@@ -3,9 +3,12 @@
 //! master section (main knob, dynamics, meter) and the right side (REC,
 //! "?", the layout, full screen) on the second.
 
-/// One row of the bar: as tall as its tallest controls, the tempo screen,
-/// the master meter and the main knob.
-pub(crate) const ROW: f32 = 32.0;
+/// One row of the bar: as tall as its buttons, which the tempo box, the
+/// master meter and the main knob match.
+pub(crate) const ROW: f32 = crate::widgets::TOGGLE_HEIGHT;
+/// The bar's room above and below its rows: one row and this room make the
+/// bar as tall as the macOS title bar the User picked, 28 points.
+pub(crate) const MARGIN: i8 = 3;
 /// The room between the bar's two rows.
 pub(crate) const ROW_GAP: f32 = 4.0;
 
@@ -61,6 +64,12 @@ mod tests {
         master: 347.0,
         others: 334.0,
     };
+
+    #[test]
+    fn one_row_makes_the_bar_28_points_tall_with_22_point_buttons() {
+        assert!((ROW - 22.0).abs() < f32::EPSILON);
+        assert!((height(1) + 2.0 * f32::from(MARGIN) - 28.0).abs() < f32::EPSILON);
+    }
 
     #[test]
     fn a_wide_bar_is_one_row() {

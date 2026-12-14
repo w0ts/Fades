@@ -2,8 +2,9 @@
 //! itself rather than taking the system's full screen: on a screen with a
 //! camera housing, the system keeps a black band the menu bar's height above
 //! a full-screen window, while a window that covers the screen reaches the
-//! top edge. The band the housing takes is kept clear of controls and drawn
-//! in the bar's colour.
+//! top edge. The bar then takes the strip beside the housing, its groups
+//! left and right of it (`super::notch`); when they do not fit there, the
+//! band is kept clear of controls and drawn in the bar's colour.
 
 use eframe::egui;
 
@@ -15,6 +16,8 @@ pub(crate) struct FullScreen {
     /// The band at the screen's top that a camera housing takes, in points,
     /// while the app covers the screen.
     top_band: f32,
+    /// The camera housing, in points, while the app covers a screen with one.
+    notch: Option<super::notch::Notch>,
     switch: bool,
 }
 
@@ -27,6 +30,20 @@ impl FullScreen {
     /// The room the app's bar leaves at its top for the camera housing.
     pub(crate) fn top_band(&self) -> f32 {
         self.top_band
+    }
+
+    /// The camera housing the app's bar works around, while the app covers
+    /// a screen with one.
+    pub(crate) fn notch(&self) -> Option<super::notch::Notch> {
+        self.notch
+    }
+
+    /// Covers a screen with `notch`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn cover_for_test(&mut self, notch: super::notch::Notch) {
+        self.on = true;
+        self.top_band = notch.height;
+        self.notch = Some(notch);
     }
 
     /// Asks to switch full screen on or off at the end of the frame.
@@ -53,13 +70,17 @@ impl FullScreen {
             if cover {
                 // Measured before covering, while the window's screen is
                 // the main one.
-                self.top_band = camera_band() / ctx.zoom_factor();
+                let zoom = ctx.zoom_factor();
+                let (band, notch) = camera_housing();
+                self.top_band = band / zoom;
+                self.notch = notch.map(|n| n.zoomed(zoom));
             }
             window.set_simple_fullscreen(cover);
         }
         let covering = window.simple_fullscreen();
         if !covering {
             self.top_band = 0.0;
+            self.notch = None;
         }
         self.on = system || covering;
     }
@@ -77,15 +98,23 @@ impl FullScreen {
 }
 
 /// The main screen's top band out of the system's safe area (the camera
-/// housing and the menu bar beside it), in the system's points; 0 on a
-/// screen without a housing.
+/// housing and the strip beside it), in the system's points, 0 on a screen
+/// without a housing; and the housing itself, from the strip's free parts
+/// left and right of it.
 #[cfg(target_os = "macos")]
-fn camera_band() -> f32 {
+fn camera_housing() -> (f32, Option<super::notch::Notch>) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSScreen;
-    MainThreadMarker::new()
-        .and_then(NSScreen::mainScreen)
-        .map_or(0.0, |screen| screen.safeAreaInsets().top as f32)
+    let Some(screen) = MainThreadMarker::new().and_then(NSScreen::mainScreen) else {
+        return (0.0, None);
+    };
+    let band = screen.safeAreaInsets().top as f32;
+    let free = (
+        screen.auxiliaryTopLeftArea().size.width as f32,
+        screen.auxiliaryTopRightArea().size.width as f32,
+    );
+    let width = screen.frame().size.width as f32;
+    (band, super::notch::Notch::of_screen(width, free, band))
 }
 
 /// The room the app's bar keeps on its left for the window buttons: none
@@ -107,6 +136,7 @@ mod tests {
         let full = FullScreen::default();
         assert!(!full.is_on());
         assert!(full.top_band().abs() < f32::EPSILON);
+        assert_eq!(full.notch(), None);
     }
 
     #[test]

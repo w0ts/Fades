@@ -106,13 +106,15 @@ fn visible_width(ui: &Ui) -> f32 {
 
 /// The master meter's length in the app's bar.
 const BAR_METER: f32 = 240.0;
-/// How thick each of the master meter's two bars and the gain reduction line
-/// are in the app's bar: the three, with a point between each, fill the
-/// bar's height (the tempo screen's).
-const BAR_THICKNESS: f32 = (TEMPO_SCREEN.y - 2.0) / 3.0;
-/// One row of the app's bar: as tall as its tallest controls, the master
-/// meter and the main knob (30 points and no caption).
-const BAR_ROW: f32 = bar_rows::ROW;
+/// How thick the gain reduction line between the master meter's two bars is
+/// in the app's bar: thin, but wide enough to grab its threshold mark.
+const BAR_DYNAMICS_LINE: f32 = 4.0;
+/// How thick each of the master meter's two bars is in the app's bar: the
+/// two and the gain reduction line, a point apart, fill a button's height.
+const BAR_THICKNESS: f32 = (widgets::TOGGLE_HEIGHT - BAR_DYNAMICS_LINE - 2.0) / 2.0;
+/// The main knob's dial in the app's bar: with the room a knob without a
+/// caption keeps under it, as tall as a button.
+const BAR_KNOB: f32 = widgets::TOGGLE_HEIGHT - crate::toolkit::knob::Caption::None.size().1;
 /// Room for the window buttons, which sit in the app's bar on macOS.
 const WINDOW_BUTTONS: f32 = 72.0;
 
@@ -197,14 +199,25 @@ impl App {
     pub(crate) fn top_bar_in(&mut self, ui: &mut Ui, state: &EngineState, contained: bool) {
         let t = theme::get(ui.ctx());
         let full = contained || self.full_screen.is_on();
+        let left = ui.cursor().left();
+        let span = (left, left + ui.available_width());
+        let spacing = ui.spacing().item_spacing.x;
+        // Covering a screen with a camera housing: the bar takes the strip
+        // beside it when its groups fit there.
+        let around = self
+            .full_screen
+            .notch()
+            .filter(|_| !contained && self.master_in_bar())
+            .and_then(|notch| super::notch::around(span, notch, self.bar_widths, spacing));
+        if let Some(around) = around {
+            self.bar_around_notch(ui, state, &t, around);
+            return;
+        }
         ui.add_space(if contained {
             0.0
         } else {
             self.full_screen.top_band()
         });
-        let left = ui.cursor().left();
-        let span = (left, left + ui.available_width());
-        let spacing = ui.spacing().item_spacing.x;
         let at = left + super::full_screen::window_buttons_room(full, WINDOW_BUTTONS);
         let rows = if self.master_in_bar() {
             bar_rows::rows(span, at, self.bar_widths, spacing)
@@ -225,7 +238,7 @@ impl App {
         let size = vec2(ui.available_width(), height);
         ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
             ui.set_min_height(height);
-            let row = vec2(ui.available_width(), BAR_ROW);
+            let row = vec2(ui.available_width(), bar_rows::ROW);
             ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
                 ui.add_space(super::full_screen::window_buttons_room(
                     full,
@@ -237,7 +250,9 @@ impl App {
                     BarPart::Tools
                 };
                 if self.master_in_bar() {
-                    self.centred_master_row(ui, state, &t, part, !contained);
+                    let bar = ui.max_rect();
+                    let area = (bar.left(), bar.right());
+                    self.centred_master_row(ui, state, &t, (part, area), !contained);
                 }
                 if rows == 1 {
                     self.bar_right(ui, state, &t);
@@ -246,10 +261,38 @@ impl App {
             if rows == 2 {
                 ui.add_space(bar_rows::ROW_GAP - ui.spacing().item_spacing.y);
                 ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
-                    self.centred_master_row(ui, state, &t, BarPart::Master, !contained);
+                    let bar = ui.max_rect();
+                    let area = (bar.left(), bar.right());
+                    self.centred_master_row(ui, state, &t, (BarPart::Master, area), !contained);
                     self.bar_right(ui, state, &t);
                 });
             }
+        });
+    }
+
+    /// The bar in the strip beside a camera housing, in one row as tall as
+    /// the strip: the tools left of the housing, the master section and the
+    /// right side right of it.
+    fn bar_around_notch(
+        &mut self,
+        ui: &mut Ui,
+        state: &EngineState,
+        t: &theme::Theme,
+        around: super::notch::Around,
+    ) {
+        if self.bar_rows != 1 {
+            self.bar_rows = 1;
+            ui.ctx().request_repaint();
+        }
+        let grab = window_grab(ui, false, around.row);
+        widgets::panel_menu(&grab, |ui| self.panels_menu(ui));
+        let row = vec2(ui.available_width(), around.row);
+        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_height(around.row);
+            self.centred_master_row(ui, state, t, (BarPart::Tools, around.tools), true);
+            ui.add_space((around.rest.0 - ui.cursor().left()).max(0.0));
+            self.centred_master_row(ui, state, t, (BarPart::Master, around.rest), true);
+            self.bar_right(ui, state, t);
         });
     }
 
@@ -269,7 +312,12 @@ impl App {
         let between = ui.cursor().left() - after_row;
         let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             self.fullscreen_button(ui, t.accent);
-            self.layout_selector(ui);
+            // As tall as the bar's buttons, its text centred in them.
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = widgets::TOGGLE_HEIGHT;
+                ui.spacing_mut().button_padding.y = 0.0;
+                self.layout_selector(ui);
+            });
             if widgets::toggle(ui, "?", self.settings.show_tooltips, t.accent)
                 .on_hover_text(tr("Show tooltips"))
                 .clicked()
@@ -292,18 +340,18 @@ impl App {
         remember(ui, &mut self.bar_widths.others, others);
     }
 
-    /// The master section's `part`, centred in the bar from its width at
-    /// the last frame (one more frame is drawn when that width changes),
-    /// clear of the bar's right side.
+    /// The master section's `part`, centred in `area` (across the bar,
+    /// or a side of a camera housing) from its width at the last frame (one
+    /// more frame is drawn when that width changes), clear of the bar's
+    /// right side.
     fn centred_master_row(
         &mut self,
         ui: &mut Ui,
         state: &EngineState,
         t: &theme::Theme,
-        part: BarPart,
+        (part, area): (BarPart, (f32, f32)),
         icons: bool,
     ) {
-        let bar = ui.max_rect();
         let at = ui.cursor().left();
         let spacing = ui.spacing().item_spacing.x;
         let last = if part == BarPart::Tools {
@@ -316,7 +364,7 @@ impl App {
         } else {
             self.bar_widths.others
         };
-        let gap = bar_rows::centred_gap((bar.left(), bar.right()), at, last, (right_side, spacing));
+        let gap = bar_rows::centred_gap(area, at, last, (right_side, spacing));
         ui.add_space(gap);
         let from = ui.cursor().left();
         if part != BarPart::Master {
@@ -341,14 +389,14 @@ impl App {
         let row = (ui.cursor().left() - from - spacing).max(0.0);
         if self.settings.features.on(Feature::LiveKey) {
             let fits = super::live_key::readout_fits(
-                (bar.left(), bar.right()),
+                area,
                 at,
                 (row, Self::live_key_width(ui)),
                 spacing,
                 self.bar_widths.others,
             );
             if fits {
-                self.live_key_readout(ui, TEMPO_SCREEN.y);
+                self.live_key_readout(ui, bar_rows::ROW);
             }
         }
         let width = (ui.cursor().left() - from - spacing).max(0.0);
@@ -551,7 +599,10 @@ impl App {
                                 ui.spacing_mut().item_spacing.y = 1.0;
                                 self.mixer.main_volume(
                                     ui,
-                                    crate::toolkit::knob::Caption::Full,
+                                    (
+                                        crate::toolkit::knob::Caption::Full,
+                                        crate::toolkit::knob::DIAMETER,
+                                    ),
                                     &mut self.outbox,
                                 );
                                 if !self.mixer.external() {
@@ -931,15 +982,26 @@ impl App {
     /// bar's right side): MAIN and the dynamics button, then the master
     /// meter over the dynamics line.
     pub(super) fn master_group(&mut self, ui: &mut Ui, state: &EngineState) {
-        self.mixer
-            .main_volume(ui, crate::toolkit::knob::Caption::None, &mut self.outbox);
+        // In a space a button's height, centred on the row like the buttons.
+        let knob = vec2(
+            crate::toolkit::knob::width(BAR_KNOB),
+            widgets::TOGGLE_HEIGHT,
+        );
+        ui.allocate_ui_with_layout(knob, Layout::left_to_right(Align::Center), |ui| {
+            self.mixer.main_volume(
+                ui,
+                (crate::toolkit::knob::Caption::None, BAR_KNOB),
+                &mut self.outbox,
+            );
+        });
         if self.mixer.external() {
             return;
         }
         self.mixer
             .dynamics(ui, &state.mixer, widgets::TOGGLE_HEIGHT, &mut self.outbox);
-        ui.vertical(|ui| {
-            self.master_meter(ui, state, BAR_METER, (BAR_THICKNESS, BAR_THICKNESS));
+        let meter = vec2(BAR_METER, widgets::TOGGLE_HEIGHT);
+        ui.allocate_ui_with_layout(meter, Layout::top_down(Align::Min), |ui| {
+            self.master_meter(ui, state, BAR_METER, (BAR_THICKNESS, BAR_DYNAMICS_LINE));
         });
     }
 
