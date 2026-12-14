@@ -19,7 +19,6 @@ use crate::grid_edit::GridEdit;
 use crate::theme;
 use crate::waveform::{self, Peaks};
 
-mod automatic_cues;
 mod big_view;
 mod bottom;
 mod cue_menu;

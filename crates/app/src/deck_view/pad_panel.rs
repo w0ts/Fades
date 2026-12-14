@@ -80,7 +80,7 @@ impl DeckView {
                     Some((slot, h)) => {
                         let name = listed.map_or("", |(_, c)| c.name.as_str());
                         let text = super::bottom::pad_text(ui, Some((name, h.kind)), slot, width);
-                        (text, Some(theme::cue_type(h.kind)))
+                        (text, Some(crate::cue_look::colour(h.kind, name)))
                     }
                     None => (pad.text.clone(), pad.lit.then_some(palette().lit)),
                 };

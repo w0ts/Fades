@@ -447,7 +447,7 @@ impl Entry {
                 "The beat grid from the track's drums and bass, separated first if it has no stems. Kept only when it sits clearly tighter; the grid it had stays in the Track Editor to go back to"
             }
             Self::SectionCues => {
-                "Hotcues where the drops and breaks start. Tracks with hotcues of their own are left alone"
+                "Hotcues where the track's sections start, each named and coloured like its section. Tracks with hotcues of their own are left alone"
             }
             Self::Lock(true) => "Lock analysis",
             Self::Lock(false) => "Unlock analysis",

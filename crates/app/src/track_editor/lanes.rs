@@ -309,18 +309,14 @@ impl TrackEditor {
                     painter.add(egui::Shape::convex_polygon(points, t.accent, Stroke::NONE));
                 }
                 Mark::Cue(id) => {
-                    let kind = self
+                    let colour = self
                         .view
                         .cues()
                         .and_then(|c| c.get(id))
-                        .map_or(fades_engine::CueKind::Cue, |c| {
-                            fades_engine::CueKind::from(c.kind)
+                        .map_or(theme::cue_type(fades_engine::CueKind::Cue), |c| {
+                            crate::cue_look::colour(fades_engine::CueKind::from(c.kind), &c.name)
                         });
-                    painter.circle_filled(
-                        pos2(x, strip.bottom() - 5.0),
-                        4.0,
-                        theme::cue_type(kind),
-                    );
+                    painter.circle_filled(pos2(x, strip.bottom() - 5.0), 4.0, colour);
                 }
             }
         }
@@ -419,7 +415,7 @@ impl TrackEditor {
         }
         if let Some(cues) = self.view.cues() {
             for (_, c) in cues.entries() {
-                let colour = theme::cue_type(fades_engine::CueKind::from(c.kind));
+                let colour = crate::cue_look::colour(fades_engine::CueKind::from(c.kind), &c.name);
                 waveform::marker(painter, lane.rect, lane.x(c.start_s), colour, 1.0);
             }
         }

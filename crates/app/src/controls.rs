@@ -555,6 +555,15 @@ impl Controls {
             deck.live = live;
             deck.load_refused = refused;
         }
+        for (deck, listed) in feedback.decks.iter_mut().zip(app.hotcue_colours) {
+            for ((colour, set), listed) in
+                deck.hotcue_colours.iter_mut().zip(deck.hotcues).zip(listed)
+            {
+                if let Some(listed) = listed.filter(|_| set != HotcueKind::Empty) {
+                    *colour = listed;
+                }
+            }
+        }
         feedback.microphone = app.microphone;
         feedback.snap = snap;
         feedback.audio_overloaded = app.audio_overloaded;
@@ -1007,6 +1016,10 @@ pub struct AppFeedback {
     pub s4: fades_control::s4_options::S4Options,
     /// Per deck, whether the app refuses a load onto it now.
     pub load_refused: [bool; DECKS],
+    /// Per deck, each hotcue pad's colour from the deck's cue list
+    /// (`cue_look::colour`: a section start lights in its part's colour);
+    /// `None` where the list has none, which keeps the type's colour.
+    pub hotcue_colours: [[Option<[u8; 3]>; fades_engine::HOTCUES]; DECKS],
 }
 
 const PORT_CHECK: std::time::Duration = std::time::Duration::from_secs(2);

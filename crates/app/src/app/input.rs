@@ -944,6 +944,7 @@ impl App {
                     tempo_fader_relative: self.settings.tempo_fader_relative,
                     s4: self.settings.s4,
                     load_refused,
+                    hotcue_colours: std::array::from_fn(|d| self.decks[d].hotcue_colours()),
                 },
             );
             if let Some(due) = controls.output_due() {

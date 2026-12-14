@@ -5,7 +5,7 @@ use fades_engine::{CueKind, DeckState};
 use fades_library::CuePoint;
 
 use crate::i18n::tr;
-use crate::{cue_look, section_cues, theme, toolkit, waveform};
+use crate::{cue_look, section_cues, toolkit, waveform};
 
 use super::{DeckEvent, DeckView};
 use crate::select::select;
@@ -218,7 +218,12 @@ fn cue_row(ui: &mut Ui, cue: &CuePoint, selected: bool) -> Response {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let mid = rect.center().y;
     let tag = Rect::from_center_size(pos2(rect.left() + 9.0, mid), vec2(10.0, 10.0));
-    waveform::paint_tag(&painter, tag, (kind, None), theme::cue_type(kind));
+    waveform::paint_tag(
+        &painter,
+        tag,
+        (kind, None),
+        cue_look::colour(kind, &cue.name),
+    );
     let pad_at = pos2(rect.right() - 4.0, mid);
     painter.text(
         pad_at,

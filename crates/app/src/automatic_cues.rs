@@ -1,25 +1,23 @@
 //! Automatic cues on the app's side: every analysis marks the drops and
 //! breaks of a track and keeps them in the library
 //! (`fades_library::automatic_cues`), apart from the user's hotcues and
-//! with no limit on how many. The decks show them as quiet markers; the user
-//! jumps to one or makes it a hotcue. "Set Section Cues" and the library
-//! tools pick their hotcues from them instead of looking again.
+//! with no limit on how many, with the track's section map
+//! (`crate::track_sections`). The automatic mixing reads the drops and
+//! breaks; the section cues on the pads come from the map
+//! (`crate::section_cues`).
 //!
-//! The rules here are pure; the drawing is in `deck_view/automatic_cues.rs`,
-//! the wiring in `app/automatic_cues.rs` and `browser/automatic_cues.rs`.
+//! The rules here are pure; the wiring is in `app/automatic_cues.rs` and
+//! `browser/automatic_cues.rs`.
 
 use std::cell::RefCell;
 
-use fades_analysis::sections::{self, Candidate, Section, SectionKind};
+use fades_analysis::sections::{self, Candidate, SectionKind};
 use fades_analysis::tempo::Beatgrid;
 use fades_decode::Track;
-use fades_engine::{CueKind, HOTCUES, HotcuePoint};
 use fades_formats::tempo::{Beats, TempoMap};
 use fades_library::automatic_cues::{self as stored, AutomaticCue, AutomaticCues};
 
 use crate::automation::span::MixMark;
-use crate::i18n::tr;
-use crate::track_store::HotcueSet;
 
 /// Two grids closer than this (BPM and seconds) are the same grid.
 const SAME_GRID: f64 = 1e-6;
@@ -96,64 +94,10 @@ pub fn fresh(found: &AutomaticCues, map: &TempoMap) -> bool {
         })
 }
 
-/// The ones that fit in the hotcue slots, chosen as the section finder
-/// chooses (a break with the drop after it first, then the clearest); bars
-/// at the main tempo.
-pub fn for_hotcues(all: &[Candidate], map: &TempoMap) -> Vec<Section> {
-    let last = map.anchors().last().map_or(0.0, |a| a.time_s);
-    let bar_s = 60.0 / map.main_bpm(last) * 4.0;
-    sections::pick(all.to_vec(), HOTCUES, bar_s)
-        .into_iter()
-        .map(Section::from)
-        .collect()
-}
-
-/// How a cue reads: its name, else its kind.
-pub fn label(cue: &AutomaticCue) -> String {
-    if let Some(name) = cue.name.as_deref().filter(|n| !n.trim().is_empty()) {
-        return name.to_owned();
-    }
-    match cue.kind.as_str() {
-        stored::DROP => tr("Drop").to_owned(),
-        stored::BREAK => tr("Break").to_owned(),
-        other => {
-            let mut chars = other.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(chars).collect()
-            })
-        }
-    }
-}
-
-/// The first free hotcue slot.
-pub fn free_slot(hotcues: &HotcueSet) -> Option<usize> {
-    hotcues.iter().position(Option::is_none)
-}
-
-/// The type a hotcue made from an automatic cue takes: a drop or a break
-/// as found, a plain cue for kinds of a later version.
-pub fn cue_kind(cue: &AutomaticCue) -> CueKind {
-    match cue.kind.as_str() {
-        stored::DROP => CueKind::Drop,
-        stored::BREAK => CueKind::Break,
-        _ => CueKind::Cue,
-    }
-}
-
-/// The hotcue an automatic cue becomes, of its type.
-pub fn hotcue_point(cue: &AutomaticCue) -> HotcuePoint {
-    HotcuePoint {
-        start_s: cue.start_s,
-        kind: cue_kind(cue),
-        loop_s: None,
-    }
-}
-
-/// What the user asked of a marker on a deck, for the app to carry out.
+/// What the user asked of a section's tag on a deck, for the app to carry
+/// out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
-    /// Copy cue `n` of the deck's list into the first free hotcue slot.
-    MakeHotcue(usize),
     /// Make the found section map the track's own section cues and open
     /// the menu of section `n` of the map shown (`track_sections::starts`).
     EditSection(usize),
@@ -261,66 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn hotcues_take_at_most_the_slots_and_keep_a_break_with_its_drop() {
-        let mut at: Vec<(f64, SectionKind, f32)> = (0..12)
-            .map(|i| (f64::from(i) * 40.0, SectionKind::Drop, 0.2))
-            .collect();
-        // A clear break and the drop 32 bars (64 s) later.
-        at.push((500.0, SectionKind::Break, 0.9));
-        at.push((564.0, SectionKind::Drop, 0.9));
-        let picked = for_hotcues(&found(&at), &grid());
-        assert_eq!(picked.len(), HOTCUES);
-        assert!(picked.iter().any(|s| (s.time_s - 500.0).abs() < 1e-9));
-        assert!(picked.iter().any(|s| (s.time_s - 564.0).abs() < 1e-9));
-        assert!(picked.windows(2).all(|w| w[0].time_s < w[1].time_s));
-    }
-
-    #[test]
-    fn a_cue_reads_by_its_name_else_its_kind() {
-        let mut cue = AutomaticCue {
-            start_s: 1.0,
-            kind: "drop".into(),
-            name: None,
-            strength: 0.0,
-        };
-        assert_eq!(label(&cue), "Drop");
-        cue.kind = "riser".into();
-        assert_eq!(label(&cue), "Riser");
-        cue.name = Some("Vocal in".into());
-        assert_eq!(label(&cue), "Vocal in");
-    }
-
-    #[test]
-    fn a_hotcue_goes_to_the_first_free_slot() {
-        let point = hotcue_point(&AutomaticCue {
-            start_s: 12.5,
-            kind: "break".into(),
-            name: None,
-            strength: 0.0,
-        });
-        assert_eq!((point.start_s, point.kind), (12.5, CueKind::Break));
-        let drop = AutomaticCue {
-            start_s: 1.0,
-            kind: "drop".into(),
-            name: None,
-            strength: 0.0,
-        };
-        assert_eq!(hotcue_point(&drop).kind, CueKind::Drop);
-        let later = AutomaticCue {
-            kind: "riser".into(),
-            ..drop
-        };
-        assert_eq!(hotcue_point(&later).kind, CueKind::Cue, "a later kind");
-        let mut set: HotcueSet = [None; HOTCUES];
-        assert_eq!(free_slot(&set), Some(0));
-        set[0] = Some(point);
-        set[1] = Some(point);
-        assert_eq!(free_slot(&set), Some(2));
-        let full: HotcueSet = [Some(point); HOTCUES];
-        assert_eq!(free_slot(&full), None);
-    }
-
-    #[test]
     fn on_a_changing_tempo_the_cues_land_on_the_map_s_bars() {
         // 32 bars at 120 BPM, then 32 at 128; the bass stops for bars 17
         // to 24 and 41 to 48.
@@ -383,10 +267,10 @@ mod tests {
         assert!(marks.stale(Some(5)));
         marks.forget();
         assert!(marks.stale(Some(4)));
-        marks.ask(Request::MakeHotcue(2));
-        assert_eq!(marks.take_requests(), [Request::MakeHotcue(2)]);
+        marks.ask(Request::EditSection(2));
+        assert_eq!(marks.take_requests(), [Request::EditSection(2)]);
         assert_eq!(marks.take_requests(), []);
-        marks.ask(Request::MakeHotcue(1));
+        marks.ask(Request::EditSection(1));
         marks.set(Some(5), Vec::new());
         assert!(marks.take_requests().is_empty(), "a new track drops them");
     }

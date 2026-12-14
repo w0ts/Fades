@@ -1,10 +1,12 @@
 //! How a cue point looks wherever it shows (pads, waveform marks, the
 //! browser's preview, the cue list): the words for its type, the label its
-//! pad and row show, and the shape of its mark. Its colour is its type's
-//! (`theme::cue_type`).
+//! pad and row show, and the shape of its mark. Its colour is its type's,
+//! a section start's its part's ([`colour`]).
 
 use std::borrow::Cow;
 
+use eframe::egui::Color32;
+use fades_analysis::section_map::PartKind;
 use fades_engine::CueKind;
 use fades_library::CuePoint;
 
@@ -61,6 +63,33 @@ pub fn shown_name(name: &str) -> Cow<'_, str> {
         Some(rest) => Cow::Owned(format!("{rest} {}", tr("(auto)"))),
         None => Cow::Borrowed(name),
     }
+}
+
+/// A cue's colour wherever it shows (pads, marks, the cue list, the
+/// controllers' pad lights): its type's (`theme::cue_type`); a section
+/// start's is its part's, by its name, as the deck's sections show it
+/// (`theme::section`).
+pub fn colour(kind: CueKind, name: &str) -> Color32 {
+    if kind == CueKind::Section {
+        crate::theme::section(part_named(name))
+    } else {
+        crate::theme::cue_type(kind)
+    }
+}
+
+/// [`colour`] as the controllers take it.
+pub fn colour_rgb(kind: CueKind, name: &str) -> [u8; 3] {
+    let [r, g, b, _] = colour(kind, name).to_array();
+    [r, g, b]
+}
+
+/// The part a section cue's name stands for, a filled pad's "auto: " left
+/// aside; `None` for a name of the user's own.
+pub fn part_named(name: &str) -> Option<PartKind> {
+    PartKind::from_key(
+        name.strip_prefix(crate::section_cues::PREFIX)
+            .unwrap_or(name),
+    )
 }
 
 /// What a cue's pad and row say: its name, or its type's word when it has
@@ -201,6 +230,15 @@ pub fn marks(list: Option<&CueList>, hotcues: &HotcueSet) -> Vec<Mark> {
     marks
 }
 
+/// The marks apart from the section starts off the pads, which show as
+/// sections; a section start on a pad keeps its numbered tag.
+pub fn without_sections(marks: Vec<Mark>) -> Vec<Mark> {
+    marks
+        .into_iter()
+        .filter(|m| m.kind != CueKind::Section || m.pad.is_some())
+        .collect()
+}
+
 /// The room for each mark's name on a waveform: it starts `start` past
 /// the mark's line and stops `gap` before the next mark's line (or
 /// `right`). `xs` are the marks' lines, left to right.
@@ -289,6 +327,28 @@ mod tests {
     }
 
     #[test]
+    fn a_section_start_takes_its_part_s_colour_and_the_rest_their_type_s() {
+        use crate::theme;
+        assert_eq!(
+            colour(CueKind::Section, "auto: Build"),
+            theme::section(Some(PartKind::Build))
+        );
+        assert_eq!(
+            colour(CueKind::Section, "Intro"),
+            theme::section(Some(PartKind::Intro))
+        );
+        assert_eq!(colour(CueKind::Section, "Horns"), theme::SECTION_TYPE);
+        assert_eq!(colour(CueKind::Drop, "auto: Drop"), theme::DROP_TYPE);
+        assert_eq!(colour(CueKind::Loop, "Intro"), theme::LOOP_TYPE);
+        assert_eq!(
+            colour_rgb(CueKind::Cue, ""),
+            theme::cue_type_rgb(CueKind::Cue)
+        );
+        assert_eq!(part_named("auto: Outro"), Some(PartKind::Outro));
+        assert_eq!(part_named("Auto: Outro"), None);
+    }
+
+    #[test]
     fn each_type_has_a_shape_of_its_own() {
         let shapes: Vec<Shape> = OFFERED.iter().map(|&k| shape(k)).collect();
         assert_eq!(
@@ -338,6 +398,20 @@ mod tests {
         assert!(marks[1].id.is_some() && marks[3].id.is_some());
         assert_eq!(marks[2].id, None, "not in the list");
         assert_eq!(super::marks(None, &hotcues).len(), 3, "no list");
+    }
+
+    #[test]
+    fn section_starts_show_as_marks_only_on_a_pad() {
+        let list = CueList::new(&[
+            cue(CuePoint::SECTION, 2.0, None, "Intro"),
+            cue(CuePoint::SECTION, 4.0, Some(0), "auto: Drop"),
+            cue(CuePoint::CUE, 6.0, None, ""),
+        ]);
+        let shown: Vec<f64> = without_sections(marks(Some(&list), &list.hotcues()))
+            .iter()
+            .map(|m| m.start_s)
+            .collect();
+        assert_eq!(shown, [4.0, 6.0]);
     }
 
     #[test]

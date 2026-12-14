@@ -139,6 +139,36 @@ fn a_removed_mark_keeps_the_found_section_near_it_hidden() {
 }
 
 #[test]
+fn a_pad_filled_from_the_map_is_not_a_section_of_the_users() {
+    let pad = CuePoint {
+        hotcue: Some(0),
+        ..section(32.5, "auto: Drop")
+    };
+    let map = found(&[(0.0, "intro"), (32.0, "groove")]);
+    let list = CueList::new(std::slice::from_ref(&pad));
+    let names: Vec<String> = starts(Some(&list), &map, NEAR)
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, ["Intro", "Groove"], "the map stays the analysis's");
+    assert_eq!(
+        left_behind(&pad, &CueEdit::Delete, &map, (&[], NEAR)),
+        None,
+        "deleting the pad hides nothing"
+    );
+    let renamed = CuePoint {
+        name: "Big drop".into(),
+        ..pad
+    };
+    let list = CueList::new(&[renamed]);
+    let names: Vec<String> = starts(Some(&list), &map, NEAR)
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, ["Intro", "Big drop"], "renamed, it is the user's");
+}
+
+#[test]
 fn a_found_section_opened_becomes_a_cue_with_its_start_and_name() {
     let shown = starts_of(&found(&[(16.0, "drop")]));
     let made = as_cue(&shown[0]);

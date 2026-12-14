@@ -132,6 +132,13 @@ pub struct Section {
     pub cue: Option<u32>,
 }
 
+/// Whether `cue` is a section of the user's own: a section cue, but not
+/// one of the pads the app filled from the map (`section_cues::is_auto`),
+/// which only mirror it.
+fn is_own_section(cue: &CuePoint) -> bool {
+    cue.kind == CuePoint::SECTION && !crate::section_cues::is_auto(cue)
+}
+
 /// The section starts of a track, in time order: its section cues, and the
 /// sections the analysis found (`found`) that are not within `near_s` of a
 /// section cue or of a removed section's mark.
@@ -139,12 +146,12 @@ pub fn starts(list: Option<&CueList>, found: &[AutomaticCue], near_s: f64) -> Ve
     let cues: Vec<(u32, &CuePoint)> = list.into_iter().flat_map(CueList::entries).collect();
     let taken: Vec<f64> = cues
         .iter()
-        .filter(|(_, c)| c.kind == CuePoint::SECTION || c.kind == CuePoint::NO_SECTION)
+        .filter(|(_, c)| is_own_section(c) || c.kind == CuePoint::NO_SECTION)
         .map(|(_, c)| c.start_s)
         .collect();
     let own = cues
         .iter()
-        .filter(|(_, c)| c.kind == CuePoint::SECTION)
+        .filter(|(_, c)| is_own_section(c))
         .map(|&(id, c)| {
             let name = if c.name.trim().is_empty() {
                 tr("Section").to_owned()
@@ -202,7 +209,7 @@ fn section_cue(start_s: f64, name: &str) -> CuePoint {
 /// cue `cue` away from a found section (deletes it, moves it more than
 /// `near_s` away, or makes it another type), the mark that keeps that found
 /// section hidden; none when `cues` (the track's cues) already hold one
-/// there.
+/// there, nor for a pad filled from the map.
 pub fn left_behind(
     cue: &CuePoint,
     edit: &crate::cue_list::CueEdit,
@@ -211,7 +218,7 @@ pub fn left_behind(
 ) -> Option<CuePoint> {
     use crate::cue_list::CueEdit;
     let near = |a: f64, b: f64| (a - b).abs() < near_s;
-    let leaves = cue.kind == CuePoint::SECTION
+    let leaves = is_own_section(cue)
         && match edit {
             CueEdit::Delete => true,
             CueEdit::MoveTo(to) => !near(*to, cue.start_s),

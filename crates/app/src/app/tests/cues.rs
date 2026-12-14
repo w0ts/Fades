@@ -312,11 +312,13 @@ fn an_auto_hotcue_s_pad_reads_slanted_until_the_user_renames_it() {
     let mut h = Harness::new("cues-auto-slant");
     h.app.settings.fill_hotcues = false;
     let track = loaded(&mut h);
-    let found = [fades_analysis::sections::Section {
-        time_s: 1.0,
-        kind: fades_analysis::sections::SectionKind::Drop,
+    let found = [crate::track_sections::Section {
+        start_s: 1.0,
+        name: "Drop".into(),
+        kind: Some(fades_analysis::section_map::PartKind::Drop),
+        cue: None,
     }];
-    let cues = crate::section_cues::plan(&[], &found, 120.0).expect("a new cue");
+    let cues = crate::section_cues::plan(&[], &found, 120.0, &[]).expect("a new cue");
     h.app.apply_section_cues(&[(track, cues)]);
     engine_follows(&mut h);
     h.press(Action::Hotcue { deck: 0, slot: 1 });

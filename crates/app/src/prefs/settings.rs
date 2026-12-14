@@ -482,8 +482,9 @@ pub struct Settings {
     /// an add-on can take them over; the app itself no longer reads them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date_lists: Option<serde_json::Value>,
-    /// Empty hotcue slots 1–8 filled with the track's section cues on
-    /// their own, after each analysis and on load.
+    /// Empty hotcue slots 1–8 filled with the starts of the track's
+    /// sections on their own, after each analysis, on load and when its
+    /// section map is found again (`crate::section_cues`).
     pub fill_hotcues: bool,
     /// Each deck card takes a wash of its deck colour.
     pub deck_tint: bool,

@@ -150,7 +150,7 @@ fn the_general_page_keeps_the_screen_on_and_is_the_first_page() {
 fn the_library_page_holds_the_bpm_range_and_the_automatic_cues_and_the_decks_page_not() {
     let mut s = Settings::default();
     let titles = page_titles(Page::Library, &mut s, None);
-    for row in ["BPM range", "Fill empty hotcues 1–8 with section cues"] {
+    for row in ["BPM range", "Fill empty hotcues 1–8 with section starts"] {
         assert_eq!(titles.iter().filter(|t| *t == row).count(), 1, "{titles:?}");
     }
     let titles = page_titles(Page::Decks, &mut s, None);

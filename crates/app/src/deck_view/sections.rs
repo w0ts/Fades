@@ -8,13 +8,13 @@
 //! it; the rest of the map stays the analysis's.
 
 use eframe::egui::{self, Rect, Sense, Ui};
-use fades_engine::{Command, DeckCommand, DeckState, Grid};
+use fades_engine::{Command, CueKind, DeckCommand, DeckState, Grid, HOTCUES};
 
 use super::DeckView;
 use crate::automatic_cues::Request;
 use crate::track_sections::{self, Section};
 use crate::waveform::{self, sections as paint};
-use crate::{theme, toolkit};
+use crate::{cue_look, theme, toolkit};
 
 /// A beat's length when the deck has no grid: 120 BPM.
 const DEFAULT_BEAT_S: f64 = 0.5;
@@ -24,6 +24,16 @@ impl DeckView {
     /// found sections they leave standing (`track_sections::starts`).
     pub(crate) fn section_starts(&self) -> Vec<Section> {
         track_sections::starts(self.cues(), &self.automatic.cues, self.section_near_s())
+    }
+
+    /// Each hotcue pad's colour as its cue in the deck's list shows
+    /// (`cue_look::colour`: a section start's is its part's), for the
+    /// controllers' pad lights; `None` for a slot the list has no cue on.
+    pub(crate) fn hotcue_colours(&self) -> [Option<[u8; 3]>; HOTCUES] {
+        std::array::from_fn(|slot| {
+            let (_, c) = self.cues()?.on_slot(slot)?;
+            Some(cue_look::colour_rgb(CueKind::from(c.kind), &c.name))
+        })
     }
 
     /// How near a found section yields to one of the user's: a bar of the

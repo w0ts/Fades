@@ -276,8 +276,7 @@ impl DeckView {
     /// Over a big waveform of `window` in `rect`, whichever way it is drawn
     /// (the one waveform or the stem lanes together): the loop, the mix
     /// marks, the grid, the bar numbers within their sections (`starts`),
-    /// the cue point, the automatic marks, the cue and section tags and the
-    /// slip marker. The cue whose menu a right-click asks for.
+    /// the cue point, the cue and section tags and the slip marker. The cue whose menu a right-click asks for.
     pub(super) fn big_marks(
         &self,
         ui: &Ui,
@@ -298,8 +297,7 @@ impl DeckView {
         self.paint_grid(&painter, (rect, window), state);
         self.bar_numbers(&painter, (rect, window), state, starts);
         Self::cue_marker(&painter, rect, window, state, &t);
-        self.automatic_marks(ui, (rect, window), "zoom", out);
-        let marks = without_sections(cue_look::marks(self.cues(), &state.hotcues));
+        let marks = cue_look::without_sections(cue_look::marks(self.cues(), &state.hotcues));
         let cue = self.cue_marks(ui, (rect, window), (&marks, true), out);
         let section = self.section_marks(ui, (rect, window), starts, out);
         slip_marker(&painter, rect, window, state, 3.0, &t);
@@ -316,7 +314,7 @@ impl DeckView {
             [None; fades_engine::HOTCUES],
             crate::cue_list::CueList::hotcues,
         );
-        let marks = without_sections(cue_look::marks(self.cues(), &hotcues));
+        let marks = cue_look::without_sections(cue_look::marks(self.cues(), &hotcues));
         // A right-click's cue menu belongs to the decks; here the lane
         // only shows the cues and goes to them.
         self.cue_marks(ui, (rect, window), (&marks, true), out);
@@ -437,7 +435,7 @@ impl DeckView {
         let style = wanted.without_spectrogram();
         let mut seek = None;
         let mut save = false;
-        let marks = without_sections(cue_look::marks(self.cues(), &state.hotcues));
+        let marks = cue_look::without_sections(cue_look::marks(self.cues(), &state.hotcues));
         let starts = self.section_starts();
         let mut menu = None;
         let peaks = self
@@ -590,7 +588,6 @@ impl DeckView {
                 }
                 self.paint_tempo_jumps(&painter, (rect, whole), state);
                 Self::cue_marker(&painter, rect, whole, state, &t);
-                self.automatic_marks(ui, (rect, whole), "overview", out);
                 menu = self.cue_marks(ui, (rect, whole), (&marks, false), out);
                 slip_marker(&painter, rect, whole, state, 1.0, &t);
                 waveform::marker(
@@ -867,7 +864,7 @@ impl DeckView {
         let mut seek = None;
         let mut menu = None;
         for (n, mark) in marks.iter().enumerate() {
-            let colour = theme::cue_type(mark.kind);
+            let colour = cue_look::colour(mark.kind, &mark.name);
             let at = waveform::CueAt {
                 start_s: mark.start_s,
                 len_s: mark.len_s,
@@ -877,7 +874,9 @@ impl DeckView {
             let Some(tag) = waveform::cue_point(&painter, rect, window, at, colour) else {
                 continue;
             };
-            if names && !mark.name.trim().is_empty() {
+            // A section start's name is on its section's tag already.
+            if names && !mark.name.trim().is_empty() && mark.kind != fades_engine::CueKind::Section
+            {
                 let name = cue_look::shown_name(&mark.name);
                 waveform::cue_name(&painter, tag, &name, rooms[n], colour);
             }
@@ -906,14 +905,6 @@ impl DeckView {
         }
         menu
     }
-}
-
-/// The cue marks apart from section starts, which show as sections.
-fn without_sections(marks: Vec<cue_look::Mark>) -> Vec<cue_look::Mark> {
-    marks
-        .into_iter()
-        .filter(|m| m.kind != fades_engine::CueKind::Section)
-        .collect()
 }
 
 /// What a zoomed waveform of that kind senses: the strips above the decks

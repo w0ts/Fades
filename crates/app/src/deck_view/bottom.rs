@@ -11,7 +11,6 @@ use fades_engine::{Command, CueKind, DeckCommand, DeckState, HOTCUES};
 use crate::cue_look;
 use crate::i18n::tr;
 use crate::section_cues;
-use crate::theme;
 use crate::toolkit::{self, Icon, Lit, palette};
 
 use super::{ARROW, DeckEvent, DeckView, Perform, SIZE_BUTTON, SIZES};
@@ -391,7 +390,7 @@ impl DeckView {
         let listed = self.cues().and_then(|l| l.on_slot(slot));
         let menu = listed.map(|(id, _)| id);
         let name = listed.map_or("", |(_, c)| c.name.as_str());
-        let fill = set.map(|h| theme::cue_type(h.kind));
+        let fill = set.map(|h| cue_look::colour(h.kind, name));
         let text = pad_text(ui, set.map(|h| (name, h.kind)), slot, width);
         let pad = toolkit::Button::new(&text)
             .lit(fill.is_some())

@@ -74,12 +74,14 @@ fn loaded_with_map(h: &mut Harness) -> i64 {
     id
 }
 
+/// The track's sections of the user's own as stored (the pads filled from
+/// the map left aside).
 fn section_cues(h: &Harness, id: i64) -> Vec<(f64, String)> {
     h.app
         .browser
         .library_cues(id)
         .into_iter()
-        .filter(|c| c.kind == CuePoint::SECTION)
+        .filter(|c| c.kind == CuePoint::SECTION && !crate::section_cues::is_auto(c))
         .map(|c| (c.start_s, c.name))
         .collect()
 }

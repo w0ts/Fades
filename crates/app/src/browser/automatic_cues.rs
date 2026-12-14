@@ -1,6 +1,6 @@
 //! The browser's side of automatic cues: keeping what an analysis found in
-//! the library, and giving the section-cue runs the stored cues instead of
-//! looking at the audio again (rules in `crate::automatic_cues`).
+//! the library, and giving the section-cue runs the stored cues and map
+//! instead of looking at the audio again (rules in `crate::automatic_cues`).
 
 use fades_library::automatic_cues::{AutomaticCue, AutomaticCues};
 
@@ -98,9 +98,10 @@ impl Browser {
         Some((track, file, grid))
     }
 
-    /// Runs `jobs`: a track whose automatic cues (and, for a map, its
-    /// section map) were found on its grid as it is now is answered from
-    /// them; the others are looked at, from their stems when they have some.
+    /// Runs `jobs`: a track whose automatic cues (and, unless only they are
+    /// wanted, its section map, which the pads come from) were found on its
+    /// grid as it is now is answered from them; the others are looked at,
+    /// from their stems when they have some.
     pub(super) fn queue_sections(&mut self, jobs: Vec<Job>, purpose: Purpose) {
         let Some(ctx) = self.ctx.clone() else { return };
         let mut look = Vec::new();
@@ -112,7 +113,7 @@ impl Browser {
                 .and_then(|lib| lib.automatic_cues(track).ok().flatten())
                 .filter(|found| {
                     automatic_cues::fresh(found, &grid)
-                        && (purpose != Purpose::Map || crate::track_sections::has_map(found))
+                        && (purpose == Purpose::Store || crate::track_sections::has_map(found))
                 });
             match stored {
                 Some(found) => {

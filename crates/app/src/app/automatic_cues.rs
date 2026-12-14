@@ -1,17 +1,17 @@
-//! The app's side of automatic cues: each deck, and the Track Editor's, shows the ones of its track
-//! (read from the library when the track changes or the analysis finds new
-//! ones), and a marker's "Make Hotcue" lands in the first free slot. The
-//! rules live in `crate::automatic_cues`.
+//! The app's side of automatic cues: each deck, and the Track Editor's,
+//! keeps the ones of its track (read from the library when the track
+//! changes or the analysis finds new ones): its section map and the drops
+//! and breaks the automatic mixing reads. The rules live in
+//! `crate::automatic_cues`.
 
 use fades_engine::{DECKS, EDITOR};
 
 use crate::App;
-use crate::automatic_cues::{self, Request};
-use crate::i18n::tr;
+use crate::automatic_cues::Request;
 
 impl App {
     /// Every frame: the decks' automatic cues kept up to date with the
-    /// library, and what the user asked of a marker done.
+    /// library, and what the user asked of a section's tag done.
     pub(crate) fn update_automatic_cues(&mut self) {
         for track in self.browser.take_automatic_changed() {
             for deck in (0..DECKS).chain([EDITOR]) {
@@ -31,10 +31,8 @@ impl App {
                 self.view_mut(deck).automatic.set(track, cues);
             }
             for request in self.view_mut(deck).automatic.take_requests() {
-                match request {
-                    Request::MakeHotcue(index) => self.make_hotcue(deck, index),
-                    Request::EditSection(index) => self.edit_found_section(deck, index),
-                }
+                let Request::EditSection(index) = request;
+                self.edit_found_section(deck, index);
             }
         }
     }
@@ -53,25 +51,5 @@ impl App {
         };
         let id = cues.add(cue);
         self.view_mut(deck).ask_section_menu(id);
-    }
-
-    /// Copies automatic cue `index` of `deck` into the first free hotcue
-    /// slot, named after it. The user's hotcues are never replaced.
-    pub(crate) fn make_hotcue(&mut self, deck: usize, index: usize) {
-        let Some(cue) = self.view(deck).automatic.cues.get(index).cloned() else {
-            return;
-        };
-        let Some(cues) = self.view_mut(deck).cues_mut() else {
-            return;
-        };
-        let Some(slot) = automatic_cues::free_slot(&cues.hotcues()) else {
-            crate::toast::warning(tr("Every hotcue slot is taken: delete one first."));
-            return;
-        };
-        cues.map_hotcue(automatic_cues::hotcue_point(&cue), slot);
-        cues.rename_selected(&automatic_cues::label(&cue));
-        let hotcues = cues.hotcues();
-        self.send_hotcues(deck, hotcues);
-        self.save_cues(deck);
     }
 }

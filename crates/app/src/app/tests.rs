@@ -347,11 +347,13 @@ fn section_cues_reach_the_deck_holding_the_track() {
     h.app.load_from_library(0, id);
     h.until("deck A loads", |app| app.decks[0].track_id() == Some(id));
     h.until_engine("the engine has the track", |state| state.decks[0].loaded);
-    let found = [fades_analysis::sections::Section {
-        time_s: 1.0,
-        kind: fades_analysis::sections::SectionKind::Drop,
+    let found = [crate::track_sections::Section {
+        start_s: 1.0,
+        name: "Drop".into(),
+        kind: Some(fades_analysis::section_map::PartKind::Drop),
+        cue: None,
     }];
-    let cues = crate::section_cues::plan(&[], &found, 120.0).expect("a new cue");
+    let cues = crate::section_cues::plan(&[], &found, 120.0, &[]).expect("a new cue");
     h.app.apply_section_cues(&[(id, cues)]);
     h.frame();
     assert_eq!(
@@ -2862,12 +2864,12 @@ fn store_automatic_cues(h: &mut Harness, id: i64) -> Vec<f64> {
 }
 
 #[test]
-fn automatic_cues_show_on_the_deck_and_one_becomes_a_hotcue() {
+fn automatic_cues_reach_the_deck_and_write_no_hotcue() {
     let mut h = Harness::new("automatic-cues");
     // By hand here: the empty slots stay empty.
     h.app.settings.fill_hotcues = false;
     let id = h.tracks(&["A"])[0];
-    let starts = store_automatic_cues(&mut h, id);
+    store_automatic_cues(&mut h, id);
     h.app.load_from_library(0, id);
     h.until("deck A loads", |app| app.decks[0].track_id() == Some(id));
     h.until_engine("the engine has the track", |state| state.decks[0].loaded);
@@ -2882,37 +2884,15 @@ fn automatic_cues_show_on_the_deck_and_one_becomes_a_hotcue() {
             .all(|c| c.hotcue.is_none()),
         "no hotcue was written"
     );
-    h.press(Action::Hotcue { deck: 0, slot: 0 });
-    h.until("the user's hotcue is stored", |app| {
-        app.browser
-            .library_cues(id)
-            .iter()
-            .any(|c| c.hotcue == Some(0))
-    });
-    h.app.make_hotcue(0, 3);
-    h.frame();
-    let cues = h.app.browser.library_cues(id);
-    let made = cues
-        .iter()
-        .find(|c| c.hotcue == Some(1))
-        .expect("the next free slot");
-    assert_eq!((made.start_s, made.name.as_str()), (starts[3], "Drop"));
-    assert!(
-        cues.iter()
-            .any(|c| c.hotcue == Some(0) && !starts.contains(&c.start_s)),
-        "the user's hotcue stays"
-    );
-    h.until_engine("the engine has the new hotcue", |state| {
-        state.decks[0].hotcues[1].is_some_and(|p| (p.start_s - starts[3]).abs() < 1e-9)
-    });
     let kept = h.app.browser.automatic_cues(id);
     assert_eq!(kept.len(), 10, "the automatic cues stay as they are");
 }
 
-/// A 480 BPM grid (a beat is an eighth of a second), a break, a drop and a
-/// break found on it, and a hotcue of the user's own in slot 2.
+/// A 480 BPM grid (a beat is an eighth of a second), a section map found
+/// on it (intro, build, drop), the drops and breaks found with it, and a
+/// hotcue of the user's own in slot 2.
 fn track_with_sections(h: &mut Harness, id: i64) {
-    use fades_library::automatic_cues::{AutomaticCue, AutomaticCues, BREAK, DROP};
+    use fades_library::automatic_cues::{AutomaticCue, AutomaticCues, BREAK, DROP, SECTION};
     let lib = h.app.browser.library().unwrap();
     let grid = fades_library::AnalysisUpdate {
         bpm: Some(480.0),
@@ -2920,16 +2900,22 @@ fn track_with_sections(h: &mut Harness, id: i64) {
         ..fades_library::AnalysisUpdate::default()
     };
     lib.save_analysis(id, &grid).unwrap();
-    let cue = |start_s: f64, kind: &str| AutomaticCue {
+    let cue = |start_s: f64, kind: &str, name: Option<&str>| AutomaticCue {
         start_s,
         kind: kind.into(),
-        name: None,
-        strength: 0.5,
+        name: name.map(str::to_owned),
+        strength: 0.0,
     };
     let found = AutomaticCues {
         grid: Some((480.0, 0.0)),
         map: None,
-        cues: vec![cue(0.2, BREAK), cue(0.5, DROP), cue(0.8, BREAK)],
+        cues: vec![
+            cue(0.2, SECTION, Some("intro")),
+            cue(0.3, BREAK, None),
+            cue(0.5, SECTION, Some("build")),
+            cue(0.6, DROP, None),
+            cue(0.8, SECTION, Some("drop")),
+        ],
     };
     lib.save_automatic_cues(id, &found).unwrap();
     let mine = fades_library::CuePoint {
@@ -2958,8 +2944,15 @@ fn stored_hotcues(app: &App, id: i64) -> Vec<(u8, String, f64)> {
     out
 }
 
+fn named(slots: &[(u8, &str, f64)]) -> Vec<(u8, String, f64)> {
+    slots
+        .iter()
+        .map(|&(s, n, t)| (s, n.to_owned(), t))
+        .collect()
+}
+
 #[test]
-fn empty_hotcue_slots_fill_with_section_cues_on_load() {
+fn empty_hotcue_slots_fill_with_section_starts_on_load() {
     let mut h = Harness::new("fill-hotcues");
     // A chosen tempo range: the 480 BPM test grid is not halved at start.
     h.app.settings.bpm_range_mode = 8;
@@ -2971,19 +2964,24 @@ fn empty_hotcue_slots_fill_with_section_cues_on_load() {
     h.until("the section cues are stored", |app| {
         stored_hotcues(app, ids[0]).len() == 4
     });
-    let names: Vec<(u8, String, f64)> = [
-        (0, "auto: Break", 0.2),
-        (1, "Mine", 0.0),
-        (2, "auto: Drop", 0.5),
-        (3, "auto: Break", 0.8),
-    ]
-    .into_iter()
-    .map(|(s, n, t)| (s, n.to_owned(), t))
-    .collect();
     assert_eq!(
         stored_hotcues(&h.app, ids[0]),
-        names,
+        named(&[
+            (0, "auto: Intro", 0.2),
+            (1, "Mine", 0.0),
+            (2, "auto: Build", 0.5),
+            (3, "auto: Drop", 0.8),
+        ]),
         "the user's slot 2 stays"
+    );
+    assert!(
+        h.app
+            .browser
+            .library_cues(ids[0])
+            .iter()
+            .filter(|c| c.name.starts_with("auto: "))
+            .all(|c| c.kind == fades_library::CuePoint::SECTION),
+        "typed as section starts"
     );
     h.until_engine("the deck has them", |state| {
         state.decks[0].hotcues[2].is_some_and(|p| (p.start_s - 0.5).abs() < 1e-9)
@@ -3011,10 +3009,74 @@ fn empty_hotcue_slots_fill_with_section_cues_on_load() {
     for _ in 0..10 {
         h.frame();
     }
+    assert_eq!(stored_hotcues(&h.app, ids[1]), named(&[(1, "Mine", 0.0)]));
+}
+
+#[test]
+fn old_drop_and_break_pads_turn_into_section_starts_on_load() {
+    use fades_library::CuePoint;
+    use fades_library::automatic_cues::FilledSlot;
+    let mut h = Harness::new("old-auto-pads");
+    h.app.settings.bpm_range_mode = 8;
+    let id = h.tracks(&["A"])[0];
+    track_with_sections(&mut h, id);
+    let pad = |name: &str, kind: i32, start_s: f64, slot: u8| CuePoint {
+        kind,
+        name: name.into(),
+        start_s,
+        len_s: 0.0,
+        hotcue: Some(slot),
+        display_order: i32::from(slot),
+        repeats: -1,
+        color: None,
+    };
+    // What an earlier version left: a break and a drop where it found them,
+    // a drop the user renamed and a break the user moved.
+    let old = [
+        pad("auto: Break", CuePoint::BREAK, 0.3, 0),
+        pad("auto: Drop", CuePoint::DROP, 0.6, 2),
+        pad("Big drop", CuePoint::DROP, 0.95, 4),
+        pad("auto: Break", CuePoint::BREAK, 0.05, 5),
+    ];
+    let filled = |slot: u8, start_s: f64| FilledSlot {
+        slot,
+        start_s: Some(start_s),
+        taken_back: false,
+    };
+    let lib = h.app.browser.library().unwrap();
+    lib.save_cues(id, &old).unwrap();
+    lib.save_filled_slots(
+        id,
+        &[
+            filled(0, 0.3),
+            filled(2, 0.6),
+            filled(4, 0.95),
+            filled(5, 0.35),
+        ],
+    )
+    .unwrap();
+    h.app.browser.refresh_track(id);
+    h.app.load_from_library(0, id);
+    h.until("the old pads are swapped", |app| {
+        stored_hotcues(app, id).iter().any(|c| c.1 == "auto: Intro")
+    });
     assert_eq!(
-        stored_hotcues(&h.app, ids[1]),
-        [(1, "Mine".to_owned(), 0.0)]
+        stored_hotcues(&h.app, id),
+        named(&[
+            (0, "auto: Intro", 0.2),
+            (1, "auto: Build", 0.5),
+            (2, "auto: Drop", 0.8),
+            (4, "Big drop", 0.95),
+            (5, "auto: Break", 0.05),
+        ]),
+        "renamed and moved, they are the user's"
     );
+    h.until("the deck has the new pads", |app| {
+        app.decks[0]
+            .cues()
+            .and_then(|c| c.on_slot(0))
+            .is_some_and(|(_, c)| c.name == "auto: Intro")
+    });
 }
 
 #[test]

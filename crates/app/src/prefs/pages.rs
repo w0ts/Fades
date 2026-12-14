@@ -252,14 +252,17 @@ pub(super) fn analysis(ui: &mut Ui, s: &mut Settings) {
     search::check(
         ui,
         &mut s.fill_hotcues,
-        "Fill empty hotcues 1–8 with section cues",
+        "Fill empty hotcues 1–8 with section starts",
     );
     text::note(
         ui,
         tr(
-            "After each analysis and on load, the hotcue slots you have not set get the \
-             track's drops and breaks. Your own hotcues are never changed, and a slot you \
-             clear stays empty.",
+            "After each analysis, on load and when the track's sections are found again, \
+             the hotcue slots you have not set get the starts of its sections (intro, build, \
+             drop, break…) in order, each named and coloured like its section; with more \
+             sections than free slots, repeats give way first. Your own hotcues are never \
+             changed, a section cue you rename or move becomes yours, and a slot you clear \
+             stays empty.",
         ),
     );
 }
