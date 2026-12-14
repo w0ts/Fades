@@ -22,15 +22,17 @@
       <dt>What does it cost?</dt>
       <dd>Nothing. Fades is free software under the GPL-3.0: free to use, to read and to change.</dd>
       <dt>Which systems does it run on?</dt>
-      <dd>macOS 12 or later (stems and the similarity model need macOS 13.4 or later), and 64-bit Windows and Linux on x86-64. Sound goes out through CoreAudio, WASAPI or ALSA. The files and steps for each: <a href="install.html">Install</a>.</dd>
+      <dd>macOS 12 or later (stems and the similarity model need macOS 13.4 or later), and 64-bit Windows and Linux on x86-64. Sound goes out through CoreAudio, WASAPI or ALSA. The files and steps for each: <a href="install.html">Install</a>. Fades also runs on iPad and iPhone; it is not in the App Store, and installs are given out by hand. Sample decks, the drum machine and the loop recorder are on computers only.</dd>
+      <dt>Does Fades change my music files?</dt>
+      <dd>No. It never writes tags or anything else into your music files, and it recognises each track without touching the audio. The library itself is backed up as compressed archives, and old backups are cleared.</dd>
       <dt>Do stems need a graphics card or a connection?</dt>
       <dd>No graphics card. The first time you choose <b>Generate Stems</b>, Fades asks before downloading the separation model (about 85 MB) from this project's releases on GitHub and checks it; after that it works offline, and each result is kept for the next time.</dd>
       <dt>Can I bring my library from other DJ software?</dt>
       <dd>Yes. Fades imports collections, history and keyboard and controller mappings from other DJ software, and browses the libraries of several other DJ apps. It only reads them: it never saves into another DJ app's data folder.</dd>
       <dt>Which controllers work?</dt>
-      <dd>Fifteen controllers have built-in drivers, 36 more have MIDI profiles, and any MIDI device can be mapped with MIDI learn, from the screen and with scripts when a plain mapping is not enough: <a href="controllers.html">Controllers</a>. Turntables with timecode records can drive the decks: <a href="features.html#timecode">Timecode records</a>.</dd>
+      <dd>Fifteen controllers have built-in drivers, 36 more have MIDI profiles, and any MIDI device can be mapped with MIDI learn, from the screen and with scripts when a plain mapping is not enough: <a href="controllers.html">Controllers</a>. Turntables with timecode records and CDs can drive the decks too.</dd>
       <dt>Does Fades send anything about me?</dt>
-      <dd>No usage statistics, ever. It goes online only to look for a newer release on GitHub at start, to download a model or a new version once you agree to it, and to look your tracks up on Discogs when you ask it to. Sharing the tempo with other apps stays on your own network. Reports of problems open in your browser, and nothing is sent until you send them.</dd>
+      <dd>No usage statistics, ever. It goes online only to look for a newer release on GitHub at start, to download a model or a new version once you agree to it, and to look your tracks up on Discogs when you ask it to. Sharing the tempo with other apps (Ableton Link) stays on your own network. Reports of problems open in your browser, and nothing is sent until you send them.</dd>
     </dl>
   </section>
 
@@ -50,7 +52,7 @@
         <tr><td><code>Covers/</code></td><td>Pictures you chose as a track's cover</td></tr>
         <tr><td><code>models/</code></td><td>The stem separation model and the similarity model, once downloaded (on macOS also the copy compiled for the graphics processor)</td></tr>
         <tr><td><code>stem-cache/</code></td><td>Stems made while playing, up to the size set in Preferences; the ones used longest ago go first</td></tr>
-        <tr><td><code>Backup/</code></td><td>Library backups</td></tr>
+        <tr><td><code>Backup/</code></td><td>Library backups, as compressed archives; old ones are cleared</td></tr>
         <tr><td><code>Logs/Fades.log</code></td><td>The session log</td></tr>
         <tr><td><code>Crashlogs/last-crash.txt</code></td><td>The report of the last unclean exit</td></tr>
       </tbody>
@@ -62,7 +64,7 @@
         <tr><td><code>Stems/</code></td><td>Stems made with <b>Generate Stems</b>, or saved while playing (<code>.fstem</code>, Opus audio); they can also go beside each track</td></tr>
         <tr><td><code>Samples/</code></td><td>Captured samples and loops</td></tr>
         <tr><td><code>Sample Sets/</code></td><td>Exported sample sets, one folder with a <code>set.json</code> each</td></tr>
-        <tr><td><code>Recordings/</code></td><td>Mix recordings (WAV)</td></tr>
+        <tr><td><code>Recordings/</code></td><td>Mix recordings (WAV), and recorded sets in <code>Sets/</code></td></tr>
       </tbody>
     </table></div>
   </section>

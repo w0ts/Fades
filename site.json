@@ -4,15 +4,12 @@
     {"href": "", "label": "About"},
     {"href": "install.html", "label": "Installer"},
     {"href": "help.html", "label": "Manual"},
-    {"href": "features.html", "label": "Features"},
     {"href": "controllers.html", "label": "Controllers"}
   ],
   "build": [
-    {"copy": "web/", "why": "the user pages, one per tab (the README is for developers; site/ is a separate Astro site, not published here); the w0ts header and the tabs go into <!--w0ts:header-->"},
+    {"copy": "web/", "why": "the user pages, one per tab (the README is for developers); the w0ts header and the tabs go into <!--w0ts:header-->"},
     {"copy": "docs/screenshot.png", "to": "img/", "why": "the About page's screenshot: the app with two tracks loaded"},
-    {"copy": ["docs/images/stems.webp", "docs/images/effects.webp", "docs/images/drum-machine.webp", "docs/images/drum-machine-patterns.webp",
-              "docs/images/sample-decks.webp", "docs/images/loop-recorder.webp", "docs/images/save-as-loop.webp", "docs/images/saved-loops.webp",
-              "docs/images/s4-screens.webp"], "to": "img/",
-     "why": "the close-ups of the Features and Controllers pages; only these: the others in docs/images show the earlier name"}
+    {"copy": "docs/images/s4-screens.webp", "to": "img/",
+     "why": "the close-up of the Controllers page; only this one: the others in docs/images show the earlier name or belong to no page"}
   ]
 }

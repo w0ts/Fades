@@ -17,15 +17,16 @@
 
   <section>
     <h2>Download</h2>
-    <p>Fades 0.0.1 is the first release. Every build is on the <a href="https://github.com/w0ts/Fades/releases">releases page</a>, the newest under <a href="https://github.com/w0ts/Fades/releases/latest">Latest release</a>; each file comes with a <code>.sha256</code> file to check it against. Fades also builds from source (<a href="https://github.com/w0ts/Fades#building">Building</a>, in the repository).</p>
+    <p>Every build is on the <a href="https://github.com/w0ts/Fades/releases">releases page</a>, the newest under <a href="https://github.com/w0ts/Fades/releases/latest">Latest release</a>; each file comes with a <code>.sha256</code> file to check it against. Fades also builds from source (<a href="https://github.com/w0ts/Fades#building">Building</a>, in the repository).</p>
     <div class="table-wrap"><table>
       <thead><tr><th>System</th><th>File</th><th>Needs</th></tr></thead>
       <tbody>
-        <tr><td>macOS</td><td><a href="https://github.com/w0ts/Fades/releases/download/v0.0.1/Fades_0.0.1_apple_universal.dmg"><code>Fades_0.0.1_apple_universal.dmg</code></a>, one disk image for Apple Silicon and Intel</td><td>macOS 12 or later; stems and the similarity model need macOS 13.4 or later</td></tr>
-        <tr><td>Windows</td><td><a href="https://github.com/w0ts/Fades/releases/download/v0.0.1/Fades_0.0.1_windows_x86_64.exe"><code>Fades_0.0.1_windows_x86_64.exe</code></a>, an installer</td><td>64-bit Windows on an x86-64 processor</td></tr>
-        <tr><td>Linux</td><td><a href="https://github.com/w0ts/Fades/releases/download/v0.0.1/Fades_0.0.1_linux_x86_64.deb"><code>Fades_0.0.1_linux_x86_64.deb</code></a> or <a href="https://github.com/w0ts/Fades/releases/download/v0.0.1/Fades_0.0.1_linux_x86_64.AppImage"><code>Fades_0.0.1_linux_x86_64.AppImage</code></a></td><td>x86-64 and ALSA for audio; the builds are made on Ubuntu 24.04</td></tr>
+        <tr><td>macOS</td><td><a href="https://github.com/w0ts/Fades/releases/latest"><code>Fades_X.Y.Z_apple_universal.dmg</code></a>, one disk image for Apple Silicon and Intel</td><td>macOS 12 or later; stems and the similarity model need macOS 13.4 or later</td></tr>
+        <tr><td>Windows</td><td><a href="https://github.com/w0ts/Fades/releases/latest"><code>Fades_X.Y.Z_windows_x86_64.exe</code></a>, an installer</td><td>64-bit Windows on an x86-64 processor</td></tr>
+        <tr><td>Linux</td><td><a href="https://github.com/w0ts/Fades/releases/latest"><code>Fades_X.Y.Z_linux_x86_64.deb</code></a> or <a href="https://github.com/w0ts/Fades/releases/latest"><code>Fades_X.Y.Z_linux_x86_64.AppImage</code></a></td><td>x86-64 and ALSA for audio; the builds are made on Ubuntu 24.04</td></tr>
       </tbody>
     </table></div>
+    <p><code>X.Y.Z</code> is the version of the release. iPad and iPhone builds are not in the App Store and have no download here: installs are given out by hand.</p>
     <ul class="toc"><li><a href="#macos">macOS</a></li><li><a href="#windows">Windows</a></li><li><a href="#linux">Linux</a></li><li><a href="#first-start">First start</a></li><li><a href="#updates">Updates</a></li></ul>
   </section>
 
@@ -55,7 +56,7 @@
   <section id="linux">
     <h2>Linux</h2>
     <ul>
-      <li><b>.deb</b> (Debian, Ubuntu and their relatives): <code>sudo apt install ./Fades_0.0.1_linux_x86_64.deb</code> (the name of the file you downloaded). The package also installs the rules that let Fades reach HID controllers and controller screens without <code>sudo</code>.</li>
+      <li><b>.deb</b> (Debian, Ubuntu and their relatives): <code>sudo apt install ./Fades_X.Y.Z_linux_x86_64.deb</code> (the name of the file you downloaded). The package also installs the rules that let Fades reach HID controllers and controller screens without <code>sudo</code>.</li>
       <li><b>AppImage</b>: make it executable (<code>chmod +x Fades_*.AppImage</code>) and run it. For HID controllers and controller screens, install the rules by hand: <a href="controllers.html#linux">Controllers, Linux</a>.</li>
     </ul>
   </section>
@@ -64,7 +65,7 @@
     <h2>First start</h2>
     <ul>
       <li><b>Sound</b>: in <b>Preferences ▸ Audio</b>, pick the audio device under <b>Audio Setup</b>, and where the main mix and the headphone cue go under <b>Output Routing</b>.</li>
-      <li><b>Music</b>: drop a folder onto the window to add it to the library's Folders, or drop a track onto a deck to play it. Every track is analysed when it loads: tempo, beatgrid, key and loudness. Collections from other DJ software can be imported (<a href="features.html#library">Library</a>).</li>
+      <li><b>Music</b>: drop a folder onto the window to add it to the library's Folders, or drop a track onto a deck to play it. Every track is analysed when it loads: tempo, beatgrid, key and loudness. Collections from other DJ software can be imported.</li>
       <li><b>Stems</b> need the separation model (about 85 MB). The first time you choose <b>Generate Stems</b> on a track, Fades asks before downloading it from this project's releases on GitHub, checks it against its SHA-256 checksum, and works offline from then on. After that, a track without stems starts separating as it loads.</li>
       <li><b>The parts you do not use</b> (sample decks, drum machine, loop and mix recorders, stems, external sync, the live key of the main output) can be switched off in <b>Preferences ▸ Features</b>: they leave the screen and Preferences, and their settings are kept.</li>
     </ul>
@@ -73,7 +74,7 @@
 
   <section id="updates">
     <h2>Updates</h2>
-    <p>At start, Fades looks on GitHub for a newer release. When there is one, the top bar says <i>Fades X.Y.Z is available</i>, a link to the release's notes; <b>×</b> skips that version. On macOS and Windows, <b>Install and Restart</b> beside it downloads the new installer, checks it against its SHA-256 checksum and restarts Fades with it; while a deck is playing it asks first. Nothing is downloaded before you ask. On Linux, or for a copy that cannot replace itself (a build from source, for example), download the new build from the release's page and install it over the old one. Settings, library and mappings stay where they are. Fades 0.0.1 only shows the link.</p>
+    <p>At start, Fades looks on GitHub for a newer release. When there is one, the top bar says <i>Fades X.Y.Z is available</i>, a link to the release's notes; <b>×</b> skips that version. On macOS and Windows, <b>Install and Restart</b> beside it downloads the new installer, checks it against its SHA-256 checksum and restarts Fades with it; while a deck is playing it asks first. Nothing is downloaded before you ask. On Linux, or for a copy that cannot replace itself (a build from source, for example), download the new build from the release's page and install it over the old one. Settings, library and mappings stay where they are.</p>
   </section>
 
 </main>

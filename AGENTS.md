@@ -2,7 +2,7 @@
 
 Fades: DJ app in Rust (egui/eframe), macOS · Windows · Linux,
 GPL-3.0-or-later. Workspace in `crates/*` (crate table in
-`CONTRIBUTING.md`). Also: `site/` (website in Astro).
+`CONTRIBUTING.md`). Also: `web/` and `site.json` (the website).
 
 Crates missing from the `CONTRIBUTING.md` table: `sampler` (sample decks),
 `encode` (writes `.bstem` in Opus), `separate` (stem separation with an

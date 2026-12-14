@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://w0ts.github.io/Fades/sitemap.xml

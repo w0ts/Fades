@@ -50,7 +50,6 @@ installs them itself).
 | `packaging/` | Per system: ONNX Runtime and runtime scripts, macOS bundle, signing and disk image, Linux udev rules |
 | `scripts/` | `check.sh` (the checks), `release.sh`, and the scripts that build the stem and similarity model files |
 | `web/`, `site.json` | The user site, laid out by the shared w0ts site builder and published by `.github/workflows/pages.yml` |
-| `site/` | An earlier Astro site, not published from here |
 | `docs/design.md` | The visual rules of the interface |
 | `tests/fixtures/` | Synthetic test files only: no real user data is ever committed |
 
