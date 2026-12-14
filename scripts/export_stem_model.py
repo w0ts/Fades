@@ -299,7 +299,9 @@ def export(out_dir: Path, src: Path | None) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     model = onnx.load(source(src, out_dir))
     core = rewrite(cut(model))
-    core.producer_name = "fades scripts/export_stem_model.py"
+    # The name the hosted model carries (it was built before the app was
+    # renamed): a different one changes the file's bytes and its SHA-256.
+    core.producer_name = "backspn scripts/export_stem_model.py"
     core.producer_version = "1"
     del core.metadata_props[:]
     entry = core.metadata_props.add()

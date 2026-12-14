@@ -337,7 +337,7 @@ jobs:
 
   # The stem separation model: the network of the published htdemucs
   # export, cut out and rewritten for graphics processors, checked against
-  # MODEL_SHA256 in crates/separate/src/model.rs; the app downloads it from
+  # DESKTOP_MODEL_SHA256 in crates/separate/src/model.rs; the app downloads it from
   # the models release (MODELS_RELEASE).
   stem-model:
     needs: version
@@ -352,7 +352,8 @@ jobs:
             python scripts/export_stem_model.py "$RUNNER_TEMP/stem-model"
       - name: Check it matches the app
         run: |
-          expected=$(sed -n 's/^pub const MODEL_SHA256: &str = "\(.*\)";/\1/p' crates/separate/src/model.rs)
+          expected=$(grep -A1 '^pub(crate) const DESKTOP_MODEL_SHA256' crates/separate/src/model.rs | grep -oE '[0-9a-f]{64}')
+          [ -n "$expected" ] || { echo "::error::no DESKTOP_MODEL_SHA256 in crates/separate/src/model.rs"; exit 1; }
           actual=$(shasum -a 256 "$RUNNER_TEMP/stem-model/htdemucs_core.onnx" | cut -d' ' -f1)
           if [ "$expected" != "$actual" ]; then
             echo "::error::htdemucs_core.onnx hashes to $actual, the app expects $expected"
