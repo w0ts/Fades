@@ -206,7 +206,11 @@ pub fn project(command: &Command) -> Option<SetEvent> {
 fn deck(d: usize, command: &DeckCommand) -> SetEvent {
     let kind = match command {
         DeckCommand::Load(_) => MaterialKind::Load,
+        // Stems, however they arrive (whole, decoding or streamed): a
+        // playback loads them whole, so only that they are stems counts.
         DeckCommand::LoadStems(_) => MaterialKind::LoadStems,
+        DeckCommand::LoadPartial(p) if p.layers() > 1 => MaterialKind::LoadStems,
+        DeckCommand::LoadStreamed(s) if s.layers() > 1 => MaterialKind::LoadStems,
         DeckCommand::Grow(_) => MaterialKind::Grow,
         DeckCommand::Ungrow => MaterialKind::Ungrow,
         DeckCommand::LoadPartial(_) => MaterialKind::LoadPartial,

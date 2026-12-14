@@ -87,6 +87,7 @@ mod set_playback;
 mod set_playback_controls;
 mod set_playback_cues;
 mod set_playback_outside;
+mod set_playback_stems;
 mod set_playback_take;
 mod set_playback_views;
 mod set_recording;

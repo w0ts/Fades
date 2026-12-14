@@ -81,7 +81,7 @@ fn last_loads(set: &std::path::Path) -> [Option<String>; fades_engine::DECKS] {
     let file = set_file::read(set).expect("the set reads");
     let mut last = [const { None }; fades_engine::DECKS];
     for t in plan(&file.moves, &file.outside) {
-        if let Step::Load { deck, index } = t.step {
+        if let Step::Load { deck, index, .. } = t.step {
             last[deck] = Some(file.header.tracks[index].title.clone());
         }
     }

@@ -38,6 +38,7 @@ fn part_bytes() -> Vec<u8> {
             title: "One".into(),
             artist: "Someone".into(),
             length_s: 300.0,
+            stems: None,
         },
     };
     codec::put_record(&mut w, codec::TRACK, &serde_json::to_vec(&track).unwrap());
