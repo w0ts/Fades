@@ -38,13 +38,29 @@ impl Drive {
     }
 
     fn unplug(&self, h: &mut Harness) {
-        std::fs::rename(&self.root, &self.away).unwrap();
+        move_drive(h, &self.root, &self.away);
         h.look_at_drives();
     }
 
     fn plug_in(&self, h: &mut Harness) {
-        std::fs::rename(&self.away, &self.root).unwrap();
+        move_drive(h, &self.away, &self.root);
         h.look_at_drives();
+    }
+}
+
+/// Moves the stand-in drive. Windows refuses while a file in it is open (the
+/// app reads a newly added track in the background for a moment); a real
+/// drive cannot refuse to be pulled, so the move waits, frames going on.
+fn move_drive(h: &mut Harness, from: &Path, to: &Path) {
+    let start = std::time::Instant::now();
+    while let Err(e) = std::fs::rename(from, to) {
+        assert!(
+            e.kind() == std::io::ErrorKind::PermissionDenied && start.elapsed() < super::WAIT,
+            "the drive moves from {}: {e}",
+            from.display()
+        );
+        h.frame();
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
