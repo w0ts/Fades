@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # Renders background.html to background.png and background@2x.png with headless
-# Chrome. Needs the site's node_modules for the fonts (cd site && pnpm install).
+# Chrome. The fonts are in fonts/ beside it (SIL OFL).
 set -euo pipefail
 cd "$(dirname "$0")"
 
 chrome="${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
-[[ -f ../../../site/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2 ]] \
-    || { echo "error: fonts missing, run pnpm install in site/" >&2; exit 1; }
 
 for scale in 1 2; do
     out=background.png
