@@ -81,9 +81,28 @@ impl App {
             .into_iter()
             .filter(|f| !before.contains(f))
             .collect();
+        self.release_unused(&current.all_folders(), &next.all_folders());
         self.set_collections(next);
         if !new.is_empty() && self.settings.import_folders_at_startup {
             self.browser.import_folders(new);
+        }
+    }
+
+    /// A picked folder no collection holds any more gives its access back
+    /// (on an iPad), unless another setting still uses it.
+    fn release_unused(&self, before: &[PathBuf], after: &[PathBuf]) {
+        let s = &self.settings;
+        let other_uses = [
+            Some(&s.recordings_dir),
+            Some(&s.samples_dir),
+            Some(&s.sets_dir),
+            Some(&s.stems_dir),
+            s.foreign_stems_dir.as_ref(),
+        ];
+        for gone in before.iter().filter(|f| !after.contains(f)) {
+            if !other_uses.iter().flatten().any(|u| *u == gone) {
+                crate::native_dialog::release_access(gone);
+            }
         }
     }
 

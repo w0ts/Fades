@@ -436,15 +436,18 @@ const PREPARATION: &str = "Preparation";
 impl Browser {
     pub fn open(folders: Vec<PathBuf>) -> Self {
         let path = library_path();
-        let lib = path
+        let mut lib = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
             .map_err(|e| e.to_string())
             .and_then(|()| Library::open(&path).map_err(|e| e.to_string()));
         if cfg!(target_os = "ios")
-            && let Ok(lib) = &lib
+            && let Ok(lib) = &mut lib
         {
-            match lib.rebase_container_paths(&crate::dirs::home().to_string_lossy()) {
+            match lib.rebase_container_paths(
+                &crate::dirs::home().to_string_lossy(),
+                std::path::Path::exists,
+            ) {
                 Ok(0) => {}
                 Ok(n) => log::warn!("library: {n} track paths moved to this app's folder"),
                 Err(e) => log::warn!("library: paths not moved: {e}"),
