@@ -289,20 +289,27 @@ fn two_nodes_dialling_each_other_keep_one_connection() {
     let lower_is_a = a_id < b_id;
     // (Handler threads may start in another order than the connections were
     // registered, so look for the kept connection among all that ran.)
+    // A handler thread can start late on a loaded machine: wait for it, and
+    // say what ran if it never does.
     let incoming = |s: &Seen| matches!(s.route, Route::Direct { incoming: true, .. });
-    assert!(
-        ha.seen
-            .lock()
-            .unwrap()
-            .iter()
+    let kept_on_a = || {
+        let seen = ha.seen.lock().unwrap();
+        seen.iter()
             .any(|s| incoming(s) != lower_is_a && s.peer == b_id)
-    );
+    };
+    let kept_on_b = || {
+        let seen = hb.seen.lock().unwrap();
+        seen.iter().any(|s| incoming(s) == lower_is_a)
+    };
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !(kept_on_a() && kept_on_b()) && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(
-        hb.seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|s| incoming(s) == lower_is_a)
+        kept_on_a() && kept_on_b(),
+        "kept connection not the lower ID's (lower is a: {lower_is_a}); a saw {:?}, b saw {:?}",
+        ha.seen.lock().unwrap(),
+        hb.seen.lock().unwrap()
     );
 }
 
