@@ -405,11 +405,9 @@ mod tests {
             Target::Already(mine.clone())
         );
         // A volume that ignores case says the other spelling exists.
-        let folded = |p: &Path| {
-            on_disk
-                .iter()
-                .any(|d| d.to_string_lossy().to_lowercase() == p.to_string_lossy().to_lowercase())
-        };
+        // Compared as paths, part by part: on Windows both separators count.
+        let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        let folded = |p: &Path| on_disk.iter().any(|d| lower(d) == lower(p));
         assert_eq!(
             target(dir, &place("TECHNO/A.mp3"), folded, |_| false),
             Target::Place(dir.join("TECHNO/A 3.mp3"))
