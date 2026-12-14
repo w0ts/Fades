@@ -101,7 +101,7 @@ pub struct Sent {
 }
 
 /// What the audio thread writes to the journal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum JournalEntry {
     /// The journal went in at the callback starting at `frame`, by the
     /// command numbered `through`; `rate` is the stream's sample rate.
@@ -111,6 +111,15 @@ pub enum JournalEntry {
     Applied { frame: u64, through: u64 },
     /// The journal was taken off at `frame`, by the command `through`.
     Ended { frame: u64, through: u64 },
+    /// The command numbered `seq`, a cue press on player deck `deck`, did
+    /// `landing` as it was carried out: what the set keeps of it instead
+    /// of the press, so its playback lands at the same place whatever cues
+    /// the deck holds then.
+    Landed {
+        seq: u64,
+        deck: usize,
+        landing: fades_deck::CueLanding,
+    },
 }
 
 /// The audio thread's end of a journal: installed with

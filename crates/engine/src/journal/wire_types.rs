@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use fades_deck::{
-    Command as DeckCommand, CueKind, Grid, HotcuePoint, KeylockEngine, KeylockRange, LoopEdge,
-    LoopRange,
+    Command as DeckCommand, CueKind, CueLanding, CueMove, Grid, HotcuePoint, KeylockEngine,
+    KeylockRange, LoopEdge, LoopRange,
 };
 use fades_formats::tempo::{Anchor, Helper, HelperKind, TempoMap};
 use fades_fx::mixer_fx::MixerFx;
@@ -109,6 +109,7 @@ wire_enum!(DeckCommand {
     38 => SetFreeze { on: bool, loop_beats: f64 },
     39 => FreezeSlice { slice: usize, pressed: bool },
     40 => SetSliceSize(s: usize),
+    41 => Landed(l: CueLanding),
 } skip [
     Self::Load(_),
     Self::LoadStems(_),
@@ -177,6 +178,21 @@ wire_enum!(CueKind {
     8 => Break,
     9 => Section,
     10 => Other(n: i32),
+});
+wire_struct!(CueLanding {
+    what: CueMove,
+    frame: f64,
+    rate: u32,
+    kind: CueKind,
+    loop_frames: Option<f64>
+});
+wire_enum!(CueMove {
+    1 => HotcueJump(slot: usize),
+    2 => HotcueSet(slot: usize),
+    3 => CueDown,
+    4 => CueUp,
+    5 => CupDown,
+    6 => CupUp,
 });
 wire_struct!(LoopRange {
     start_s: f64,

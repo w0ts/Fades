@@ -355,3 +355,66 @@ fn moves_played_back_through_a_lane_sound_as_recorded() {
     assert_eq!(first, None, "the first sample that differs");
     assert!(heard.iter().any(|x| x.abs() > 0.1), "it sounded");
 }
+
+#[test]
+fn a_cue_press_is_kept_as_where_it_landed_and_reads_back_alike() {
+    use crate::{CueKind, CueMove, HOTCUES, HotcuePoint};
+    let (mut renderer, controller) = channel(44_100);
+    let sender = controller.command_sender();
+    sender
+        .send(Command::Deck(0, DeckCommand::Load(tone(4, 0.02))))
+        .unwrap();
+    let mut hotcues = [None; HOTCUES];
+    hotcues[0] = Some(HotcuePoint {
+        start_s: 2.0,
+        kind: CueKind::Cue,
+        loop_s: None,
+    });
+    sender
+        .send(Command::Deck(0, DeckCommand::SetHotcues(hotcues, 1)))
+        .unwrap();
+    render(&mut renderer, 2);
+    let mut capture = Capture::start(&sender).unwrap();
+    render(&mut renderer, 1);
+    for c in [
+        DeckCommand::Hotcue(0),
+        DeckCommand::Hotcue(3),
+        DeckCommand::CueDown,
+        DeckCommand::Play,
+    ] {
+        sender.send(Command::Deck(0, c)).unwrap();
+        render(&mut renderer, 1);
+    }
+    let out = drain(&mut capture);
+    let got: Vec<_> = out
+        .iter()
+        .map(|s| match &s.event {
+            SetEvent::Deck(0, DeckCommand::Landed(l)) => Some((l.what, l.seconds(), l.rate)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            Some((CueMove::HotcueJump(0), 2.0, 44_100)),
+            // Stopped: the jump lands at once, and the pad and CUE take
+            // the point where it landed.
+            Some((CueMove::HotcueSet(3), 2.0, 44_100)),
+            Some((CueMove::CueDown, 2.0, 44_100)),
+            None,
+        ]
+    );
+    // Through the set's encoding and back, alike.
+    for m in &out {
+        let mut w = Vec::new();
+        super::Wire::put(&m.event, &mut w);
+        let back = <SetEvent as super::Wire>::get(&mut super::wire::Reader::new(&w)).unwrap();
+        assert_eq!(format!("{back:?}"), format!("{:?}", m.event));
+    }
+    // A set written before keeps the press, which plays as it did.
+    let old = SetEvent::Deck(0, DeckCommand::Hotcue(2));
+    assert!(matches!(
+        super::replay::command(&old, 44_100),
+        Some(Command::Deck(0, DeckCommand::Hotcue(2)))
+    ));
+}

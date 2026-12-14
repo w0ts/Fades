@@ -8,6 +8,7 @@ mod grid;
 pub mod growing;
 pub mod handover;
 mod keylock;
+mod landing;
 mod loop_move;
 mod parking;
 pub mod prepare;
@@ -31,6 +32,7 @@ pub use fine_keylock::{FineKeylock, Keylock};
 pub use grid::{Grid, GridSummary, wrap_phase};
 pub use growing::{GrowingStems, GrowingTrack, StemBlock};
 pub use keylock::KeylockRange;
+pub use landing::{CueLanding, CueMove};
 pub use loop_move::LoopEdge;
 pub use streamed::Streamed;
 
@@ -260,6 +262,9 @@ pub enum Command {
         pressed: bool,
     },
     SetSliceSize(usize),
+    /// A cue press as it landed when a set was recorded (`Deck::landing`):
+    /// carried out at the same place whatever cues the deck holds.
+    Landed(CueLanding),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -807,6 +812,7 @@ impl Deck {
                 }
                 self.set_hotcues(hotcues);
             }
+            Command::Landed(landing) => self.land(landing),
         }
         None
     }
@@ -1511,16 +1517,29 @@ impl Deck {
     }
 
     fn cue_down(&mut self) {
+        self.cue_down_at(self.cue_after_down());
+    }
+
+    /// Where the cue point is once CUE is pressed: where a stopped deck
+    /// stands (snapped), else where it was.
+    fn cue_after_down(&self) -> f64 {
+        if self.target_transport() == Transport::Stopped && self.pending.is_none() {
+            self.snapped(self.position)
+        } else {
+            self.cue
+        }
+    }
+
+    /// CUE pressed, the cue point at `cue`.
+    fn cue_down_at(&mut self, cue: f64) {
+        self.cue = cue;
         match self.target_transport() {
             Transport::Playing => self.stop_at(Some(self.cue)),
             Transport::CuePreview => {}
             Transport::Stopped => {
-                if self.pending.is_none() {
-                    self.cue = self.snapped(self.position);
-                    if (self.cue - self.position).abs() > 1e-9 {
-                        self.jump(self.cue, Transport::CuePreview);
-                        return;
-                    }
+                if self.pending.is_none() && (self.cue - self.position).abs() > 1e-9 {
+                    self.jump(self.cue, Transport::CuePreview);
+                    return;
                 }
                 match &mut self.pending {
                     Some(pending) => pending.then = Transport::CuePreview,
@@ -1651,21 +1670,25 @@ impl Deck {
             return;
         }
         match self.hotcues[slot] {
-            None => {
-                let looping = self.looping.filter(|l| l.active);
-                let position = looping.map_or_else(|| self.snapped(self.position), |l| l.start);
-                let loop_len = looping.and_then(|l| l.len());
-                self.hotcues[slot] = Some(Hotcue {
-                    position,
-                    kind: if loop_len.is_some() {
-                        CueKind::Loop
-                    } else {
-                        CueKind::Cue
-                    },
-                    loop_len,
-                });
-            }
+            None => self.hotcues[slot] = Some(self.new_hotcue()),
             Some(h) => self.jump_to_cue(h),
+        }
+    }
+
+    /// The point an empty hotcue takes: where the deck stands (snapped),
+    /// or the active loop.
+    fn new_hotcue(&self) -> Hotcue {
+        let looping = self.looping.filter(|l| l.active);
+        let position = looping.map_or_else(|| self.snapped(self.position), |l| l.start);
+        let loop_len = looping.and_then(|l| l.len());
+        Hotcue {
+            position,
+            kind: if loop_len.is_some() {
+                CueKind::Loop
+            } else {
+                CueKind::Cue
+            },
+            loop_len,
         }
     }
 

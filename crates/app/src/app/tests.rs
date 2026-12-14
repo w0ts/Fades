@@ -84,6 +84,7 @@ mod scrub;
 mod section_lanes;
 mod set_capture;
 mod set_playback;
+mod set_playback_cues;
 mod set_playback_outside;
 mod set_playback_take;
 mod set_recording;
