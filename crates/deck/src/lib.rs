@@ -509,6 +509,12 @@ impl Deck {
         }
     }
 
+    /// The stagger group's clock (`StaggerGroup::clock`), when the deck has
+    /// a group.
+    pub fn keylock_clock(&self) -> Option<u64> {
+        self.keylock_group.as_ref().map(|g| g.clock())
+    }
+
     /// Adds the frames of the block about to be rendered to the stagger
     /// group's clock; call it once per block on one deck.
     pub fn advance_keylock_clock(&self, frames: usize) {

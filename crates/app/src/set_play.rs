@@ -1,0 +1,225 @@
+//! The rules of a set's playback, apart from the threads that carry it
+//! out: what each recorded move becomes, which commands of the app wait
+//! while a set plays, and how far the playback strays from the recording.
+
+use fades_engine::journal::{Checkpoint, SetEvent, Stamped, project};
+use fades_engine::{Command, DECKS};
+
+use crate::set_file::starts_track;
+
+/// What the playback does at a frame.
+#[derive(Debug, Clone)]
+pub enum Step {
+    /// A recorded move, made into its command when it is due.
+    Event(Box<SetEvent>),
+    /// The set's track `index` goes on `deck` (prepared ahead).
+    Load { deck: usize, index: usize },
+    /// The deck plays nothing (a deck empty at the set's start, or a load
+    /// whose track is not known).
+    Unload(usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct Timed {
+    pub frame: u64,
+    pub step: Step,
+}
+
+/// The playback of `moves` (the state at the start first, as
+/// `set_file::compose` gives them): a deck no load reaches at the start is
+/// emptied first, so that the set starts as it was recorded. A load is the
+/// whole track, however it arrived when recorded (whole, while decoding,
+/// streamed): the same sound. What only follows a load (the decoding's
+/// end, stems still being separated or put back into the track) is left
+/// out.
+pub fn plan(moves: &[Stamped]) -> Vec<Timed> {
+    let loaded_at_start: Vec<usize> = moves
+        .iter()
+        .take_while(|m| m.frame == 0)
+        .filter_map(|m| match m.event {
+            SetEvent::Material(d, k) if starts_track(k) => Some(d),
+            _ => None,
+        })
+        .collect();
+    let mut steps: Vec<Timed> = (0..DECKS)
+        .filter(|d| !loaded_at_start.contains(d))
+        .map(|d| Timed {
+            frame: 0,
+            step: Step::Unload(d),
+        })
+        .collect();
+    steps.extend(moves.iter().filter_map(|m| {
+        step(m).map(|step| Timed {
+            frame: m.frame,
+            step,
+        })
+    }));
+    steps
+}
+
+fn step(m: &Stamped) -> Option<Step> {
+    Some(match m.event {
+        SetEvent::Material(deck, kind) if starts_track(kind) => match m.note {
+            0 => Step::Unload(deck),
+            note => Step::Load {
+                deck,
+                index: usize::try_from(note - 1).ok()?,
+            },
+        },
+        SetEvent::Material(..) => return None,
+        ref e => Step::Event(Box::new(e.clone())),
+    })
+}
+
+/// Whether a command of the app goes to the engine while a set plays:
+/// one the set holds (a deck, the mixer, the FX...) is the set's; one it
+/// does not (a recording tap, the preview, the outside clock's taps)
+/// passes.
+pub fn passes_during_playback(command: &Command) -> bool {
+    project(command).is_none()
+}
+
+/// The set's tracks the playback needs prepared by `frame`, in the order
+/// it needs them.
+pub fn tracks_needed(steps: &[Timed], through: u64) -> impl Iterator<Item = usize> + '_ {
+    steps
+        .iter()
+        .take_while(move |t| t.frame <= through)
+        .filter_map(|t| match t.step {
+            Step::Load { index, .. } => Some(index),
+            _ => None,
+        })
+}
+
+/// How far a deck may stand from where it stood when recorded, in seconds,
+/// before the playback says it strays: a block and a half at the slowest
+/// tempo.
+pub const DRIFT_TOLERANCE_S: f64 = 0.02;
+
+/// The largest distance, in seconds, between where the decks stand in the
+/// playback (`played`) and where they stood at the recorded checkpoint of
+/// the same frame; `None` when the recording has none there.
+pub fn drift(recorded: &[Checkpoint], played: &Checkpoint) -> Option<f64> {
+    let at = recorded
+        .binary_search_by_key(&played.frame, |c| c.frame)
+        .ok()?;
+    let mark = &recorded[at];
+    Some(
+        mark.decks
+            .iter()
+            .zip(&played.decks)
+            .map(|(r, p)| match (r.loaded, p.loaded) {
+                (true, true) => (r.position_s - p.position_s).abs(),
+                (false, false) => 0.0,
+                _ => f64::INFINITY,
+            })
+            .fold(0.0, f64::max),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use fades_engine::journal::{DeckMark, MaterialKind, Origin};
+    use fades_engine::{DeckCommand, MixerCommand, RecordTap};
+
+    use super::*;
+
+    fn moved(frame: u64, event: SetEvent, note: u64) -> Stamped {
+        Stamped {
+            frame,
+            seq: 0,
+            origin: Origin::Gesture,
+            event,
+            note,
+        }
+    }
+
+    #[test]
+    fn decks_empty_at_the_start_are_emptied_and_loads_name_their_track() {
+        let moves = [
+            moved(0, SetEvent::Material(1, MaterialKind::Load), 2),
+            moved(0, SetEvent::Mixer(MixerCommand::Crossfader(0.5)), 0),
+            moved(10, SetEvent::Material(0, MaterialKind::LoadPartial), 1),
+            moved(20, SetEvent::Material(0, MaterialKind::Complete), 0),
+            moved(25, SetEvent::Material(2, MaterialKind::Ungrow), 0),
+            moved(30, SetEvent::Material(3, MaterialKind::LoadStreamed), 0),
+        ];
+        let steps = plan(&moves);
+        let unloads: Vec<_> = steps
+            .iter()
+            .filter(|t| t.frame == 0)
+            .filter_map(|t| match t.step {
+                Step::Unload(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(unloads, [0, 2, 3]);
+        let rest = format!("{:?}", &steps[unloads.len()..]);
+        assert_eq!(
+            rest,
+            format!(
+                "{:?}",
+                [
+                    Timed {
+                        frame: 0,
+                        step: Step::Load { deck: 1, index: 1 }
+                    },
+                    Timed {
+                        frame: 0,
+                        step: Step::Event(Box::new(SetEvent::Mixer(MixerCommand::Crossfader(0.5))))
+                    },
+                    Timed {
+                        frame: 10,
+                        step: Step::Load { deck: 0, index: 0 }
+                    },
+                    Timed {
+                        frame: 30,
+                        step: Step::Unload(3)
+                    },
+                ]
+            )
+        );
+        assert_eq!(tracks_needed(&steps, 9).collect::<Vec<_>>(), [1]);
+        assert_eq!(tracks_needed(&steps, 99).collect::<Vec<_>>(), [1, 0]);
+    }
+
+    #[test]
+    fn the_sets_commands_wait_and_the_others_pass() {
+        assert!(!passes_during_playback(&Command::Deck(
+            0,
+            DeckCommand::Play
+        )));
+        assert!(!passes_during_playback(&Command::Mixer(
+            MixerCommand::Fader(0, 1.0)
+        )));
+        assert!(passes_during_playback(&Command::Preview(DeckCommand::Play)));
+        let (tap, _feed) = fades_engine::record_tap(48_000, 2.0);
+        let tap: RecordTap = tap;
+        assert!(passes_during_playback(&Command::RecordTap(Some(tap))));
+    }
+
+    fn mark(frame: u64, position_s: f64, loaded: bool) -> Checkpoint {
+        let deck = DeckMark {
+            loaded,
+            position_s,
+            ..DeckMark::default()
+        };
+        Checkpoint {
+            frame,
+            decks: [deck; DECKS],
+            clock_bpm: 0.0,
+            clock_beat: 0.0,
+            stagger_clock: 0,
+        }
+    }
+
+    #[test]
+    fn drift_compares_the_checkpoint_of_the_same_frame() {
+        let recorded = [mark(0, 0.0, true), mark(100, 1.0, true)];
+        assert_eq!(drift(&recorded, &mark(100, 1.0, true)), Some(0.0));
+        let d = drift(&recorded, &mark(100, 1.5, true)).unwrap();
+        assert!((d - 0.5).abs() < 1e-9);
+        assert_eq!(drift(&recorded, &mark(50, 1.0, true)), None);
+        assert_eq!(drift(&recorded, &mark(0, 0.0, false)), Some(f64::INFINITY));
+    }
+}

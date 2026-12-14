@@ -47,8 +47,12 @@ impl Renderer {
 
     /// Whether the held command still waits for its deck to fall silent.
     pub(crate) fn still_fading(&mut self, held: &Command) -> bool {
+        self.still_fading_after(held, self.held_frames)
+    }
+
+    /// `still_fading`, having waited `waited` frames.
+    pub(crate) fn still_fading_after(&mut self, held: &Command, waited: usize) -> bool {
         let max = (MAX_WAIT_S * f64::from(self.sample_rate)) as usize;
-        let waited = self.held_frames;
         waited < max && self.deck_replaced(held).is_some_and(|d| d.audible())
     }
 }

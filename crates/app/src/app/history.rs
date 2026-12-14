@@ -13,6 +13,11 @@ pub(crate) struct History {
 
 impl App {
     pub(crate) fn track_played_state(&mut self, state: &EngineState) {
+        // A set playing back adds nothing to the play history.
+        if self.set_playing() {
+            self.last_frame = Instant::now();
+            return;
+        }
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f64();
         self.last_frame = now;

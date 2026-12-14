@@ -36,6 +36,7 @@ mod received_asks;
 mod recording;
 mod report;
 mod sample_deck;
+mod set_playback;
 mod set_recording;
 mod sets;
 mod settings;

@@ -1,0 +1,281 @@
+//! A recorded set played back: the moves go to the audio thread through a
+//! timed lane, fed ahead by the feeder thread, with the set's tracks found
+//! by their identity and loaded whole. While it plays, the app's own
+//! commands for what the set holds wait (the AUTO mode included), the
+//! mixer shows the set's moves, and nothing is added to the play history.
+//! When it ends or is stopped, every deck stops and the User's sound
+//! settings, mixer and FX are put back.
+
+use std::path::{Path, PathBuf};
+
+use fades_engine::journal::{Checkpoint, SetEvent};
+use fades_engine::{Command, DECKS, DeckCommand, Lane, LaneMarks};
+
+use crate::i18n::tr;
+use crate::mixer_view::MixerStatus;
+use crate::set_feeder::Feeder;
+use crate::set_file::{self, TrackEntry};
+use crate::set_play::{self, Step, Timed};
+use crate::{App, deck_view::DeckView};
+
+/// A set playing.
+#[derive(Debug)]
+pub(crate) struct Playback {
+    feeder: Option<Feeder>,
+    marks: LaneMarks,
+    /// The lane, until its first seconds are fed.
+    lane: Option<Box<Lane>>,
+    /// The steps, to show the set's moves as they play.
+    steps: Vec<Timed>,
+    shown: usize,
+    pub(super) title: String,
+    length: u64,
+    rate: u32,
+    recorded: Vec<Checkpoint>,
+    played: Vec<Checkpoint>,
+    /// The farthest a deck stood from where it stood when recorded (s).
+    pub(super) drift: f64,
+    tracks: Vec<TrackEntry>,
+    /// The set's tracks not found in the library.
+    pub(super) missing: usize,
+    /// The set's track on each deck now.
+    pub(super) on_decks: [Option<usize>; DECKS],
+    /// What the User had before the set played.
+    user_mixer: MixerStatus,
+    user_clock_bpm: f64,
+}
+
+impl App {
+    pub(crate) fn set_playing(&self) -> bool {
+        self.set.playback.is_some()
+    }
+
+    /// Plays the set at `path` from its start.
+    pub(crate) fn play_set(&mut self, path: &Path) {
+        if self.set_recording() || self.set_saving() {
+            crate::toast::warning(tr("A set cannot play while one is recorded."));
+            return;
+        }
+        self.stop_set_playback();
+        let set = match set_file::read(path) {
+            Ok(set) => set,
+            Err(e) => {
+                crate::toast::error(format!("{} {e}", tr("Cannot open the set:")));
+                return;
+            }
+        };
+        if set.newer || set.unknown > 0 {
+            crate::toast::warning(format!(
+                "{} {}",
+                set.unknown,
+                tr("moves this version cannot play")
+            ));
+        }
+        let paths: Vec<Option<PathBuf>> = set
+            .header
+            .tracks
+            .iter()
+            .map(|entry| self.set_track_path(entry))
+            .collect();
+        let missing = paths.iter().filter(|p| p.is_none()).count();
+        let steps = set_play::plan(&set.moves);
+        let rate = set.header.rate;
+        let fresh = fades_engine::FreshSound::new(self.output_rate());
+        if let Some(first) = set.checkpoints.first() {
+            fresh.stagger_from(first.stagger_clock);
+        }
+        let (writer, marks, lane) = fades_engine::lane(Some(fresh));
+        let feeder = match Feeder::start(steps.clone(), paths, rate, writer) {
+            Ok(feeder) => feeder,
+            Err(e) => {
+                crate::toast::error(format!("{} {e}", tr("Cannot open the set:")));
+                return;
+            }
+        };
+        // What the User sent before stays before the set, and every deck
+        // falls silent: the set starts from silence, as it was recorded.
+        self.outbox
+            .extend((0..DECKS).map(|d| Command::Deck(d, DeckCommand::Unload)));
+        self.flush();
+        let user_clock_bpm = self.engine_state().sync.clock_bpm;
+        // The panels start empty: the set loads its own tracks.
+        for (i, deck) in self.decks.iter_mut().enumerate() {
+            *deck = DeckView::new(i);
+            deck.set_zoom(self.settings.wave_zoom_s);
+        }
+        self.set.opened = Some(path.to_path_buf());
+        self.set.playback = Some(Playback {
+            feeder: Some(feeder),
+            marks,
+            lane: Some(lane),
+            steps,
+            shown: 0,
+            title: super::set_recording::file_title(path),
+            length: set.header.length_frames,
+            rate,
+            recorded: set.checkpoints,
+            played: Vec::new(),
+            drift: 0.0,
+            tracks: set.header.tracks,
+            missing,
+            on_decks: [None; DECKS],
+            user_mixer: self.mixer.status(),
+            user_clock_bpm,
+        });
+        if missing > 0 {
+            crate::toast::warning(format!(
+                "{missing} {}",
+                tr("of the set's tracks are not in the library: their decks stay empty")
+            ));
+        }
+    }
+
+    fn set_track_path(&mut self, entry: &TrackEntry) -> Option<PathBuf> {
+        let id = self.find_set_track(entry)?;
+        let track = self.browser.library()?.track(id).ok().flatten()?;
+        Some(PathBuf::from(track.path))
+    }
+
+    /// Each frame: the lane goes in once fed, the mixer follows the set,
+    /// the decks are compared with the recording, and the set ends.
+    pub(crate) fn poll_set_playback(&mut self) {
+        if self.set.playback.is_none() {
+            return;
+        }
+        let silent = !self.engine_state().decks[..DECKS].iter().any(|d| d.loaded);
+        let Some(playback) = &mut self.set.playback else {
+            return;
+        };
+        if playback.lane.is_some() && silent && playback.feeder.as_ref().is_some_and(Feeder::primed)
+        {
+            let lane = playback.lane.take();
+            if let Ok(engine) = &mut self.engine
+                && let Err(command) = engine.controller().send(Command::Lane(lane))
+            {
+                // The queue is full: it goes in on a later frame.
+                if let Command::Lane(lane) = command {
+                    playback.lane = lane;
+                }
+            }
+        }
+        let played = playback.marks.played();
+        let started = playback.marks.started();
+        let mut moved = Vec::new();
+        while let Some(t) = playback.steps.get(playback.shown) {
+            if !started || t.frame > played {
+                break;
+            }
+            match &t.step {
+                Step::Event(e) => {
+                    if let SetEvent::Mixer(c) = **e {
+                        moved.push(c);
+                    }
+                }
+                Step::Load { deck, index } => playback.on_decks[*deck] = Some(*index),
+                Step::Unload(deck) => playback.on_decks[*deck] = None,
+            }
+            playback.shown += 1;
+        }
+        let mut fresh = Vec::new();
+        playback.marks.drain(&mut fresh);
+        for mark in &fresh {
+            if let Some(d) = set_play::drift(&playback.recorded, mark) {
+                playback.drift = playback.drift.max(d);
+            }
+        }
+        playback.played.extend(fresh);
+        let ended = started && played >= playback.length;
+        for c in moved {
+            self.mixer.reflect(&c);
+        }
+        if ended {
+            self.stop_set_playback();
+        }
+    }
+
+    /// Ends the playback: the lane comes off, every deck stops, and what
+    /// the User had is put back.
+    pub(crate) fn stop_set_playback(&mut self) {
+        let Some(mut playback) = self.set.playback.take() else {
+            return;
+        };
+        let fed = playback.feeder.take().map_or_default(Feeder::finish);
+        let mut back: Vec<Command> = vec![Command::Lane(None)];
+        back.extend((0..DECKS).map(|d| Command::Deck(d, DeckCommand::Pause)));
+        self.mixer.restore(&playback.user_mixer);
+        back.extend(self.sound_commands(playback.user_clock_bpm));
+        self.outbox.extend(back);
+        if let Ok(engine) = &mut self.engine {
+            engine.controller().forget_keylocks();
+        }
+        self.send_keylock();
+        if playback.drift > set_play::DRIFT_TOLERANCE_S {
+            log::warn!(
+                "set playback of {}: the decks strayed up to {:.3} s from the recording",
+                playback.title,
+                playback.drift
+            );
+        }
+        let missing = fed.missing.len().max(playback.missing);
+        log::info!(
+            "set playback of {} ended: {} checkpoints compared, {missing} tracks missing",
+            playback.title,
+            playback.played.len()
+        );
+    }
+
+    /// The playback's text: the set's name and where it stands.
+    pub(super) fn set_playback_text(&self) -> Option<(String, String)> {
+        let p = self.set.playback.as_ref()?;
+        let rate = f64::from(p.rate.max(1));
+        let played = p.marks.played() as f64 / rate;
+        let length = p.length as f64 / rate;
+        let label = format!(
+            "■ {} {} / {}",
+            p.title,
+            super::recording::clock_text(played),
+            super::recording::clock_text(length)
+        );
+        let mut hint = vec![tr("Stop the set's playback").to_owned()];
+        for (d, on) in p.on_decks.iter().enumerate() {
+            if let Some(entry) = on.and_then(|i| p.tracks.get(i)) {
+                hint.push(format!(
+                    "{}: {} - {}",
+                    deck_letter(d),
+                    entry.artist,
+                    entry.title
+                ));
+            }
+        }
+        if p.missing > 0 {
+            hint.push(format!("{} {}", p.missing, tr("tracks missing")));
+        }
+        if p.drift > set_play::DRIFT_TOLERANCE_S {
+            hint.push(format!(
+                "{} {:.0} ms",
+                tr("Strays from the recording by"),
+                p.drift * 1000.0
+            ));
+        }
+        Some((label, hint.join("\n")))
+    }
+
+    /// Whether the playback fed every move due by `frame` (tests).
+    #[cfg(test)]
+    pub(crate) fn set_playback_fed(&self, frame: u64) -> bool {
+        self.set.playback.as_ref().is_none_or(|p| {
+            p.lane.is_none() && p.feeder.as_ref().is_none_or(|f| f.ready_through(frame))
+        })
+    }
+
+    /// Frames played of the set (tests).
+    #[cfg(test)]
+    pub(crate) fn set_played(&self) -> Option<u64> {
+        let p = self.set.playback.as_ref()?;
+        p.marks.started().then(|| p.marks.played())
+    }
+}
+
+fn deck_letter(deck: usize) -> char {
+    char::from(b'A' + u8::try_from(deck).unwrap_or(0))
+}

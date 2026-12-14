@@ -82,6 +82,7 @@ mod s4mk2;
 mod scrub;
 mod section_lanes;
 mod set_capture;
+mod set_playback;
 mod set_recording;
 mod shared_lists;
 mod start_synced;
@@ -171,6 +172,11 @@ impl Harness {
     fn frame(&mut self) {
         let mut out = vec![0.0; 2 * 512];
         self.renderer.render(&mut out, 2, None);
+        self.ui_frame();
+    }
+
+    /// A frame of the interface alone, the audio left to the test.
+    fn ui_frame(&mut self) {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
             ..egui::RawInput::default()

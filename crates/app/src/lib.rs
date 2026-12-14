@@ -126,8 +126,10 @@ mod search_combo;
 mod section_cues;
 mod select;
 mod selection;
+mod set_feeder;
 mod set_file;
 mod set_folder;
+mod set_play;
 mod single_instance;
 mod slip_roll;
 mod smartlist_editor;
@@ -782,6 +784,10 @@ impl App {
         self.deck_watch.note(&self.outbox, Instant::now());
         let mut pending = std::mem::take(&mut self.backlog);
         pending.extend(origins.into_iter().zip(self.outbox.drain(..)));
+        // While a set plays, what it holds is the set's.
+        if self.set_playing() {
+            pending.retain(|(_, c)| set_play::passes_during_playback(c));
+        }
         // A load a set recording sees says which track it is.
         let notes: Vec<u64> = if self.set_recording() {
             let decks: Vec<_> = pending.iter().map(|(_, c)| app::load_deck(c)).collect();
@@ -1110,6 +1116,7 @@ impl App {
         self.set_import_dialog(&ctx);
         self.poll_recorder();
         self.poll_set_recording();
+        self.poll_set_playback();
         self.follow_live_key();
         self.poll_timecode(&state);
         dialog::set_repaint(&ctx);

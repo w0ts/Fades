@@ -274,3 +274,84 @@ fn checkpoints_come_at_the_start_and_once_a_second() {
     assert!(marks[1].frame >= 44_100 && marks[1].frame < 44_100 + BLOCK as u64);
     assert!(marks[2].decks[1].position_s > marks[1].decks[1].position_s);
 }
+
+/// A tone that changes so that any offset shows.
+fn tone(seconds: usize, step: f32) -> Arc<Track> {
+    let samples = (0..44_100 * seconds)
+        .flat_map(|i| {
+            let v = (i as f32 * step).sin() * 0.5;
+            [v, -v]
+        })
+        .collect();
+    Arc::new(Track::from_stereo(44_100, samples))
+}
+
+/// A recording's moves played into a fresh renderer through a lane sound
+/// the same, bit for bit, as when they were recorded: a held load
+/// included.
+#[test]
+fn moves_played_back_through_a_lane_sound_as_recorded() {
+    let tracks = [tone(6, 0.013), tone(6, 0.021)];
+    let (mut a, controller) = channel(44_100);
+    let sender = controller.command_sender();
+    let mut capture = Capture::start(&sender).unwrap();
+    let mut heard = Vec::new();
+    let mut out = vec![0.0f32; 2 * BLOCK];
+    let script: [(usize, Command); 8] = [
+        (
+            0,
+            Command::Deck(0, DeckCommand::Load(Arc::clone(&tracks[0]))),
+        ),
+        (2, Command::Deck(0, DeckCommand::Play)),
+        (10, Command::Mixer(MixerCommand::Fader(0, 0.5))),
+        (12, Command::Mixer(MixerCommand::Crossfader(0.2))),
+        (30, Command::Deck(0, DeckCommand::Seek { seconds: 2.0 })),
+        // Over the playing deck: held for its fade.
+        (
+            40,
+            Command::Deck(0, DeckCommand::Load(Arc::clone(&tracks[1]))),
+        ),
+        (40, Command::Mixer(MixerCommand::Fader(0, 0.9))),
+        (44, Command::Deck(0, DeckCommand::Play)),
+    ];
+    let mut script = script.into_iter().peekable();
+    for block in 0..80 {
+        while script.peek().is_some_and(|(at, _)| *at == block) {
+            let (_, c) = script.next().unwrap();
+            sender.send_from(Origin::Gesture, c).unwrap();
+        }
+        a.render(&mut out, 2, None);
+        heard.extend_from_slice(&out);
+    }
+    let moves = drain(&mut capture);
+    // The same moves into a fresh renderer, its loads with the same tracks.
+    let (mut b, mut controller) = channel(44_100);
+    let (mut writer, _marks, lane) = crate::lane(None);
+    let mut loads = tracks.iter();
+    for m in &moves {
+        let command = match &m.event {
+            SetEvent::Material(d, _) => {
+                Command::Deck(*d, DeckCommand::Load(Arc::clone(loads.next().unwrap())))
+            }
+            e => super::replay::command(e, 44_100).unwrap(),
+        };
+        let entry = crate::LaneEntry {
+            frame: m.frame,
+            command,
+            hold: true,
+        };
+        assert!(writer.push(entry).is_ok());
+    }
+    controller.send(Command::Lane(Some(lane))).unwrap();
+    let mut played = Vec::new();
+    for _ in 0..80 {
+        b.render(&mut out, 2, None);
+        played.extend_from_slice(&out);
+    }
+    let first = heard
+        .iter()
+        .zip(&played)
+        .position(|(x, y)| x.to_bits() != y.to_bits());
+    assert_eq!(first, None, "the first sample that differs");
+    assert!(heard.iter().any(|x| x.abs() > 0.1), "it sounded");
+}

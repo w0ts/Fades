@@ -24,6 +24,14 @@ fn render(h: &mut Harness, blocks: usize) {
     }
 }
 
+/// SET pressed: the recording starts once the audio thread took what was
+/// sent before.
+fn start(h: &mut Harness) {
+    h.app.toggle_set_recording();
+    assert!(h.app.set_recording());
+    h.until("the set records", |app| app.set.recording.is_some());
+}
+
 /// SET pressed again: the set is written once the audio thread let go.
 fn stop(h: &mut Harness) {
     h.app.toggle_set_recording();
@@ -42,8 +50,7 @@ fn a_recorded_set_keeps_its_loads_by_identity_its_start_and_its_moves() {
         .apply(Action::Crossfader, Trigger::Set(0.3), &mut out);
     h.app.outbox.extend(out);
     h.frame();
-    h.app.toggle_set_recording();
-    assert!(h.app.set_recording());
+    start(&mut h);
     let part = h.app.set.recording.as_ref().unwrap().part.clone();
     assert!(part.starts_with(h.dir.join("Recordings").join("Sets")));
     assert!(part.exists());
@@ -113,7 +120,7 @@ fn a_recorded_set_keeps_its_loads_by_identity_its_start_and_its_moves() {
 #[test]
 fn a_part_left_by_a_crash_is_kept_as_a_set() {
     let mut h = with_sets("set-rec-crash");
-    h.app.toggle_set_recording();
+    start(&mut h);
     render(&mut h, 8);
     // The app goes away without stopping: the part stays.
     let recording = h.app.set.recording.take().unwrap();

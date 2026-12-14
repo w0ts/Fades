@@ -19,6 +19,7 @@ pub mod codec;
 mod event;
 mod join;
 mod recorder;
+pub mod replay;
 #[cfg(test)]
 mod tests;
 pub mod wire;
@@ -65,6 +66,9 @@ pub struct Checkpoint {
     pub decks: [DeckMark; DECKS],
     pub clock_bpm: f64,
     pub clock_beat: f64,
+    /// The Light keylock's stagger clock (`StaggerGroup::clock`): where the
+    /// stretchers' work falls.
+    pub stagger_clock: u64,
 }
 
 /// Who a command came from.

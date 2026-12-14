@@ -1081,6 +1081,33 @@ impl MixerView {
         }
     }
 
+    /// Shows a move the mixer did not make itself (a set playing back).
+    pub fn reflect(&mut self, command: &MixerCommand) {
+        let channel = |c: usize| c < 4;
+        match *command {
+            MixerCommand::Gain(c, db) if channel(c) => self.channels[c].gain = gain_knob(db),
+            MixerCommand::Eq(c, band, v) if channel(c) => {
+                if let Some(n) = BANDS.iter().position(|b| *b == band) {
+                    self.channels[c].eq[n] = v;
+                    self.channels[c].kill[n] = false;
+                }
+            }
+            MixerCommand::Fader(c, v) if channel(c) => self.channels[c].fader = v,
+            MixerCommand::Cue(c, on) if channel(c) => self.channels[c].cue = on,
+            MixerCommand::Assign(c, a) if channel(c) => self.channels[c].assign = a,
+            MixerCommand::Balance(c, v) if channel(c) => self.channels[c].balance = v,
+            MixerCommand::Mute(c, on) if channel(c) => self.channels[c].mute = on,
+            MixerCommand::Crossfader(v) => self.crossfader = v,
+            MixerCommand::CrossfaderCurve(v) => self.curve = v,
+            MixerCommand::MasterBalance(v) => self.master_balance = v,
+            MixerCommand::CueMix(v) => self.cue_mix = v,
+            MixerCommand::CueVolume(v) => self.cue_volume = v,
+            MixerCommand::CompressorAmount(v) => self.compressor_amount = v,
+            MixerCommand::Dynamics(d) => self.dynamics = d,
+            _ => {}
+        }
+    }
+
     pub fn restore(&mut self, status: &MixerStatus) {
         for (i, c) in self.channels.iter_mut().enumerate() {
             c.gain = status.gain[i].clamp(0.0, 1.0);

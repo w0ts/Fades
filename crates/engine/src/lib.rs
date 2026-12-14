@@ -29,6 +29,7 @@ pub use fades_mixer::stem_master::{
 };
 pub use fades_mixer::stem_strip::StemControls;
 use fades_mixer::stem_strip::StemStrip;
+pub use fades_mixer::transparent_limiter::EPS as LIMITER_OFFSET;
 pub use fades_mixer::{
     Assign, Band, ChannelState, Command as MixerCommand, DEFAULT_HEADROOM_DB, Dynamics, EqModel,
     FilterModel, FilterSetting, LimiterModel, MixerState, crossfader_gains, eq_gain, fader_gain,
@@ -50,6 +51,8 @@ mod heard;
 pub mod input;
 pub mod input_meter;
 pub mod journal;
+mod lane;
+pub use lane::{FreshSound, LANE_CAPACITY, Lane, LaneEntry, LaneMarks, LaneWriter, lane};
 pub mod live_tap;
 mod load_fade;
 pub mod load_hist;
@@ -215,6 +218,9 @@ pub enum Command {
     /// The noise of the mixer FX and the sample decks' random picks start
     /// again from this seed: a set recording and its playback start alike.
     Reseed(u32),
+    /// A set's playback lane goes in, or comes off (`None`): the one
+    /// replaced goes to be freed (`lane`).
+    Lane(Option<Box<Lane>>),
 }
 
 #[derive(Debug)]
@@ -262,6 +268,8 @@ pub enum Garbage {
     ShadowWay(rtrb::Producer<Box<Renderer>>),
     /// A set recording's journal taken off.
     Journal(Box<journal::Journal>),
+    /// A set's playback lane taken off, with what it still held.
+    Lane(Box<Lane>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -286,6 +294,9 @@ pub struct EngineState {
     pub editor_click: Option<ClickSound>,
     /// Each player deck's timecode control, when on.
     pub timecode: [Option<timecode::TimecodeState>; DECKS],
+    /// How many commands from the queue the audio thread took (compare
+    /// with `CommandSender::sent`: all it was sent is in this state).
+    pub applied: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -481,6 +492,8 @@ pub struct Renderer {
     journal: Option<Box<journal::Journal>>,
     /// The frame the journal's next checkpoint is due at.
     next_checkpoint: u64,
+    /// A set playing back (`lane`).
+    lane: Option<Box<Lane>>,
 }
 
 /// The writing end of the engine's one command queue, shared: the
@@ -539,6 +552,11 @@ impl CommandSender {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// How many commands were sent, ever (see `EngineState::applied`).
+    pub fn sent(&self) -> u64 {
+        self.writer().sent
     }
 
     /// Sends `command` as the app's own ([`journal::Origin::App`]).
@@ -641,7 +659,7 @@ pub struct Controller {
     commands: CommandSender,
     sample_rate: u32,
     /// The keylock engine last asked for on each deck.
-    keylock: [KeylockEngine; SLOTS],
+    keylock: [Option<KeylockEngine>; SLOTS],
     garbage: rtrb::Consumer<Garbage>,
     state: triple_buffer::Output<EngineState>,
     stats: Arc<Stats>,
@@ -770,11 +788,12 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
         journaled: 0,
         journal: None,
         next_checkpoint: 0,
+        lane: None,
     };
     let controller = Controller {
         commands: CommandSender::new(cmd_tx),
         sample_rate,
-        keylock: [KeylockEngine::Light; SLOTS],
+        keylock: [Some(KeylockEngine::Light); SLOTS],
         garbage: gc_rx,
         state: state_out,
         stats,
@@ -854,6 +873,7 @@ impl Renderer {
         self.diagnosing = callback_ring::enabled();
         self.nested_ns = 0;
         self.take_commands(false);
+        self.take_lane();
         if channels == 0 {
             return;
         }
@@ -867,6 +887,11 @@ impl Renderer {
             self.render_shadow(frames);
             if self.held.is_some() {
                 self.held_frames += frames;
+            }
+            if let Some(lane) = &mut self.lane
+                && lane.holding()
+            {
+                lane.held_frames += frames;
             }
             if let Outputs::External(pairs) = self.outputs {
                 self.write_external(block, channels, &pairs);
@@ -991,22 +1016,7 @@ impl Renderer {
     /// The decks and the clock now, to the journal; the next one a second
     /// later.
     fn push_checkpoint(&mut self) {
-        let sync = self.sync.state();
-        let checkpoint = journal::Checkpoint {
-            frame: self.frames,
-            decks: std::array::from_fn(|i| {
-                let d = self.decks[i].state();
-                journal::DeckMark {
-                    generation: d.generation,
-                    loaded: d.loaded,
-                    position_s: d.position_s,
-                    tempo: d.tempo,
-                    playing: d.playing,
-                }
-            }),
-            clock_bpm: sync.clock_bpm,
-            clock_beat: sync.clock_beat,
-        };
+        let checkpoint = lane::checkpoint(self, self.frames);
         self.next_checkpoint = self.frames + u64::from(self.sample_rate);
         if let Some(journal) = &mut self.journal {
             journal.checkpoint(checkpoint);
@@ -1148,6 +1158,7 @@ impl Renderer {
             Command::EditorClick(sound) => self.editor_clicks.set(sound),
             Command::Journal(journal) => self.set_journal(journal),
             Command::Reseed(seed) => self.reseed(seed),
+            Command::Lane(lane) => self.set_lane(lane),
         }
     }
 
@@ -1807,6 +1818,7 @@ impl Renderer {
             link_clock_us: self.link_clock_us,
             editor_click: self.editor_clicks.sound(),
             timecode: std::array::from_fn(|i| self.timecode[i].as_ref().map(|t| t.state())),
+            applied: self.applied,
         };
         self.state.write(state);
     }
@@ -1883,6 +1895,14 @@ impl Renderer {
     }
 }
 
+/// A deck's keylock engine of this kind, built (off the audio thread).
+pub fn keylock_of(engine: KeylockEngine, sample_rate: u32) -> Keylock {
+    match engine {
+        KeylockEngine::Light => Keylock::Light,
+        KeylockEngine::Fine => Keylock::Fine(FineKeylock::new(sample_rate, STEMS + 1)),
+    }
+}
+
 /// A gap between two callbacks of `block` each that counts as a stall.
 fn stalled_after(block: Duration) -> Duration {
     (4 * block).max(Duration::from_millis(50))
@@ -1926,15 +1946,17 @@ impl Controller {
     /// garbage queue once Light replaces them.
     pub fn keylock_command(&mut self, deck: usize, engine: KeylockEngine) -> Option<Command> {
         let asked = self.keylock.get_mut(deck)?;
-        if *asked == engine {
+        if *asked == Some(engine) {
             return None;
         }
-        *asked = engine;
-        let keylock = match engine {
-            KeylockEngine::Light => Keylock::Light,
-            KeylockEngine::Fine => Keylock::Fine(FineKeylock::new(self.sample_rate, STEMS + 1)),
-        };
-        Some(Command::Keylock(deck, keylock))
+        *asked = Some(engine);
+        Some(Command::Keylock(deck, keylock_of(engine, self.sample_rate)))
+    }
+
+    /// The keylock engines sent last are forgotten: the next ask sends
+    /// one whatever it is (a set's playback changed them behind the app).
+    pub fn forget_keylocks(&mut self) {
+        self.keylock = [None; SLOTS];
     }
 
     pub fn stats(&self) -> StatsSnapshot {

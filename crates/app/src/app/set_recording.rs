@@ -36,6 +36,12 @@ pub(crate) struct SetState {
     pub(super) looked_for_parts: bool,
     /// Why the last recording failed or what it saved, for SET's hint.
     pub(crate) last: Option<Result<PathBuf, String>>,
+    /// A set playing back.
+    pub(super) playback: Option<super::set_playback::Playback>,
+    /// SET was pressed: the recording starts once the audio thread took
+    /// every command sent before, so that the state at its start is the
+    /// one that sounds.
+    starting: bool,
 }
 
 #[derive(Debug)]
@@ -105,10 +111,12 @@ impl App {
 
     /// A recording runs (and was not asked to stop).
     pub(crate) fn set_recording(&self) -> bool {
-        self.set
-            .recording
-            .as_ref()
-            .is_some_and(|r| !r.recorder.stopping())
+        self.set.starting
+            || self
+                .set
+                .recording
+                .as_ref()
+                .is_some_and(|r| !r.recorder.stopping())
     }
 
     /// A stop was asked for and the set is not written yet.
@@ -135,9 +143,27 @@ impl App {
         if self.set_saving() {
             return;
         }
-        if self.set.recording.is_some() {
+        if self.set.starting {
+            self.set.starting = false;
+        } else if self.set.recording.is_some() {
             self.stop_set_recording();
         } else {
+            // What waits goes out first: it belongs to before the set.
+            self.flush();
+            self.set.starting = true;
+            self.start_when_caught_up();
+        }
+    }
+
+    /// Starts the recording once the audio thread took all it was sent.
+    fn start_when_caught_up(&mut self) {
+        let Ok(engine) = &mut self.engine else {
+            self.set.starting = false;
+            return;
+        };
+        let sent = engine.controller().command_sender().sent();
+        if self.engine_state().applied >= sent {
+            self.set.starting = false;
             self.start_set_recording();
         }
     }
@@ -148,9 +174,7 @@ impl App {
         self.set.last = Some(Err(why));
     }
 
-    pub(crate) fn start_set_recording(&mut self) {
-        // What waits goes out first: it belongs to before the set.
-        self.flush();
+    fn start_set_recording(&mut self) {
         let Ok(engine) = &mut self.engine else {
             return;
         };
@@ -239,6 +263,9 @@ impl App {
 
     /// Writes the set once a stop asked for went through.
     pub(crate) fn poll_set_recording(&mut self) {
+        if self.set.starting {
+            self.start_when_caught_up();
+        }
         let live = self.live_inputs_used();
         let Some(recording) = &mut self.set.recording else {
             return;
@@ -258,6 +285,7 @@ impl App {
         };
         let recorded = recorder.join();
         let finished = set_file::finish_part(&part, |h| {
+            h.length_frames = h.length_frames.max(recorded.frames);
             h.flags.dropped = recorded.dropped;
             h.flags.damaged =
                 recorded.dropped > 0 || recorded.cut_short || recorded.write_error.is_some();
@@ -306,12 +334,9 @@ impl App {
         note
     }
 
-    /// The state at the set's start, as moves: the sound settings, the
-    /// mixer, the FX, the decks' settings, each loaded deck's track (by
-    /// identity) with its grid, cues, tempo, key and loop. Where the decks
-    /// stand comes from the audio thread's first checkpoint (`set_file`).
-    fn set_snapshot(&mut self) -> Vec<(SetEvent, u64)> {
-        let state = self.engine_state();
+    /// The sound settings, the mixer and the FX as commands: what a set
+    /// starts from, and what is put back after one played.
+    pub(super) fn sound_commands(&mut self, clock_bpm: f64) -> Vec<Command> {
         let s = &self.settings;
         let mut commands: Vec<Command> = [
             MixerCommand::FilterModel(s.filter_model),
@@ -329,15 +354,26 @@ impl App {
             Command::Sync(SyncCommand::SetOnAirOnly(s.on_air_master)),
             Command::Sync(SyncCommand::SetSampleDecksLead(s.sample_decks_master)),
             Command::Sync(SyncCommand::SetOwnTempoStart(s.own_tempo_start)),
-            Command::Sync(SyncCommand::SetClockBpm(state.sync.clock_bpm)),
+            Command::Sync(SyncCommand::SetClockBpm(clock_bpm)),
         ]);
+        commands.extend(self.mixer.all_commands());
+        commands.extend(self.fx.all_commands());
+        commands
+    }
+
+    /// The state at the set's start, as moves: the sound settings, the
+    /// mixer, the FX, the decks' settings, each loaded deck's track (by
+    /// identity) with its grid, cues, tempo, key and loop. Where the decks
+    /// stand comes from the audio thread's first checkpoint (`set_file`).
+    fn set_snapshot(&mut self) -> Vec<(SetEvent, u64)> {
+        let state = self.engine_state();
+        let mut commands = self.sound_commands(state.sync.clock_bpm);
+        let s = &self.settings;
         let range = if s.keylock_scratch_range {
             KeylockRange::Scratch
         } else {
             KeylockRange::Normal
         };
-        commands.extend(self.mixer.all_commands());
-        commands.extend(self.fx.all_commands());
         let mut out: Vec<(SetEvent, u64)> = Vec::new();
         let put = |out: &mut Vec<_>, commands: &mut Vec<Command>| {
             out.extend(
@@ -415,6 +451,18 @@ impl App {
             .features
             .on(crate::features::Feature::SetRecorder)
         {
+            return;
+        }
+        if let Some((label, hint)) = self.set_playback_text() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+            let label = if small { "■".to_owned() } else { label };
+            if widgets::toggle(ui, &label, true, t.mix)
+                .on_hover_text(hint)
+                .clicked()
+            {
+                self.stop_set_playback();
+            }
             return;
         }
         let saving = self.set_saving();
@@ -579,33 +627,6 @@ impl App {
                     log::warn!("set recording: cannot delete {}: {e}", part.display());
                 }
             }
-        }
-    }
-}
-
-impl App {
-    /// Opens a recorded set: read, its tracks looked for (playback comes
-    /// with stage 4).
-    pub(crate) fn open_performance_set(&mut self, path: &Path) {
-        match set_file::read(path) {
-            Ok(set) => {
-                log::info!(
-                    "set {}: {} moves, {} unknown, {} tracks",
-                    path.display(),
-                    set.moves.len(),
-                    set.unknown,
-                    set.header.tracks.len()
-                );
-                if set.newer || set.unknown > 0 {
-                    crate::toast::warning(format!(
-                        "{} {}",
-                        set.unknown,
-                        tr("moves this version cannot play")
-                    ));
-                }
-                self.set.opened = Some(path.to_path_buf());
-            }
-            Err(e) => crate::toast::error(format!("{} {e}", tr("Cannot open the set:"))),
         }
     }
 }

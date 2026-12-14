@@ -31,6 +31,8 @@ pub type Sink = Box<dyn Write + Send>;
 pub struct Recorded {
     /// Moves written.
     pub moves: u64,
+    /// The frames the recording ran.
+    pub frames: u64,
     pub rate: Option<u32>,
     /// Moves or counts lost to a full ring: the recording misses some.
     pub dropped: u64,
@@ -287,6 +289,7 @@ fn gather(
     writer.write_out(true);
     Recorded {
         moves: writer.written,
+        frames: seen.load(Ordering::Relaxed),
         rate: capture.rate(),
         dropped: capture.dropped(),
         cut_short,

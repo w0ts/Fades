@@ -29,6 +29,7 @@ wire_struct!(Checkpoint {
     decks: [DeckMark; crate::DECKS],
     clock_bpm: f64,
     clock_beat: f64,
+    stagger_clock: u64,
 });
 
 /// Appends one record.

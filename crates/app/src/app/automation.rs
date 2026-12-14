@@ -138,6 +138,10 @@ impl App {
     }
 
     pub(crate) fn update_automation(&mut self, ctx: &eframe::egui::Context, state: &EngineState) {
+        // A set playing holds the decks and the mixer: AUTO waits.
+        if self.set_playing() {
+            return;
+        }
         let now = Instant::now();
         let dt = self
             .automation

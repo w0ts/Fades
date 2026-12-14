@@ -185,7 +185,8 @@ pub fn project(command: &Command) -> Option<SetEvent> {
         | Command::MidiClock(_)
         | Command::EditorClick(_)
         | Command::Shadow(_)
-        | Command::Journal(_) => return None,
+        | Command::Journal(_)
+        | Command::Lane(_) => return None,
     })
 }
 
