@@ -325,7 +325,7 @@ impl DeckView {
                 if let Some(track) = self.track_id() {
                     // The track's own action, then the deck's panel: no submenu.
                     self.layout_popup_with(&names, Area::Header, |this, ui| {
-                        if ui.button(tr("Show in browser")).clicked() {
+                        if widgets::menu_item(ui, tr("Show in library")).clicked() {
                             this.events.push(DeckEvent::ShowInBrowser(track));
                             ui.close();
                         }

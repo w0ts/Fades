@@ -273,5 +273,5 @@ fn a_right_click_on_the_title_offers_the_browser() {
         );
     }
     h.frame();
-    assert_ne!(painted(&mut h, "Show in browser"), []);
+    assert_ne!(painted(&mut h, "Show in library"), []);
 }
