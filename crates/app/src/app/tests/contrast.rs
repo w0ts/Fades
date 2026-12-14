@@ -25,10 +25,9 @@ fn audit(a: &mut Audit, name: &str, h: &mut Harness) {
     a.screen(name, &ctx, screen, &mut run);
 }
 
-/// A harness with four tracks loaded, on the heap: a `Harness` holds a whole
-/// `App`, so one per screen by value would stack up in the long audit's frame.
-fn with_tracks(name: &str, screen: egui::Vec2) -> Box<Harness> {
-    let mut h = Box::new(themed(name));
+/// A harness with four tracks loaded.
+fn with_tracks(name: &str, screen: egui::Vec2) -> Harness {
+    let mut h = themed(name);
     h.screen = screen;
     h.tracks(&["Alpha", "Bravo", "Charlie", "Delta"]);
     for _ in 0..3 {

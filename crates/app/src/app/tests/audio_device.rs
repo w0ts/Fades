@@ -177,7 +177,7 @@ fn restarting_the_audio_keeps_the_decks_loaded_where_they_were() {
         "the view keeps its track while the audio restarts"
     );
     h.until("the new engine is there", |app| app.engine.is_ok());
-    h.renderer = RENEWED.lock().unwrap().take().expect("a new engine");
+    *h.renderer = RENEWED.lock().unwrap().take().expect("a new engine");
     assert_eq!(h.app.decks[0].track_id(), Some(id));
     h.until_engine("the new engine has the track back, at its tempo", |s| {
         s.decks[0].loaded
@@ -222,7 +222,7 @@ fn a_start_that_fails_unloads_nothing_and_the_next_one_brings_the_decks_back() {
         std::thread::sleep(Duration::from_millis(2));
     }
     wait_for_restart(&mut h);
-    h.renderer = RENEWED.lock().unwrap().take().expect("a new engine");
+    *h.renderer = RENEWED.lock().unwrap().take().expect("a new engine");
     h.until_engine("the track is back where it was", |s| {
         s.decks[0].loaded && (s.decks[0].position_s - 5.0).abs() < 0.2
     });

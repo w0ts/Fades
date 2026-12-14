@@ -61,8 +61,8 @@ fn started(settings: Settings, name: &str) -> Harness {
     app.controls = Some(crate::controls::Controls::detached());
     app.settings.automation.mode = crate::automation::Mode::Off;
     let mut h = Harness {
-        app,
-        renderer,
+        app: Box::new(app),
+        renderer: Box::new(renderer),
         ctx: eframe::egui::Context::default(),
         dir,
         screen: eframe::egui::vec2(1500.0, 860.0),

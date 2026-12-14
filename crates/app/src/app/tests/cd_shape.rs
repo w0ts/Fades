@@ -109,8 +109,8 @@ fn started(settings: Settings, name: &str) -> Harness {
     ctx.set_fonts(crate::theme::fonts());
     crate::theme::apply(&ctx);
     Harness {
-        app,
-        renderer,
+        app: Box::new(app),
+        renderer: Box::new(renderer),
         ctx,
         dir,
         screen: egui::vec2(1728.0, 1084.0),

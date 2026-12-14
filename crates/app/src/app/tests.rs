@@ -118,9 +118,13 @@ struct TestDir(PathBuf);
 impl TestDir {
     /// The folder of test `name` in this process. A process id comes back
     /// (quickly on Windows), so what an earlier process left under the same
-    /// name is cleared first: a test never starts on another's files.
+    /// name is cleared first: a test never starts on another's files. Tests
+    /// that share a name run side by side, so each folder also gets a number
+    /// of its own in the process.
     fn fresh(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("fades-app-{name}-{}", std::process::id()));
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("fades-app-{name}-{}-{n}", std::process::id()));
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -146,8 +150,12 @@ impl Drop for TestDir {
 }
 
 struct Harness {
-    app: App,
-    renderer: Renderer,
+    /// The app and the engine's renderer are over 50 KB each: boxed, the
+    /// harness stays small as the test helpers hand it back by value (an
+    /// unoptimised build copies it in every frame on the way, and a test
+    /// thread's stack is 2 MiB).
+    app: Box<App>,
+    renderer: Box<Renderer>,
     ctx: egui::Context,
     /// After `app`: dropped once the app has closed its files (Windows
     /// cannot delete a file that is open).
@@ -168,8 +176,8 @@ impl Harness {
         app.settings.samples_dir = dir.join("Samples");
         app.settings.foreign_stems_dir = None;
         Self {
-            app,
-            renderer,
+            app: Box::new(app),
+            renderer: Box::new(renderer),
             ctx: egui::Context::default(),
             dir,
             screen: egui::vec2(1500.0, 860.0),
@@ -1721,7 +1729,7 @@ fn a_track_with_replaced_audio_is_analysed_again_and_forgets_its_stems() {
     let lib = h.app.browser.library().unwrap();
     lib.set_stem_hash(ids[0], Some([1, 2, 3, 4])).unwrap();
     let cues = lib.cues(ids[0]).unwrap();
-    crate::addon::Host::audio_replaced(&mut h.app, &ids);
+    crate::addon::Host::audio_replaced(&mut *h.app, &ids);
     let lib = h.app.browser.library().unwrap();
     assert_eq!(lib.stem_hash(ids[0]).unwrap(), None);
     assert_eq!(lib.cues(ids[0]).unwrap(), cues);
