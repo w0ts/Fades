@@ -41,6 +41,8 @@ pub enum SetEvent {
     LiveGain(usize, f32),
     Microphone(Option<((u16, u16), f32)>),
     SendInput(Option<(u16, u16)>),
+    /// The noise generators started again from this seed (`Command::Reseed`).
+    Reseed(u32),
 }
 
 /// Which material a deck took.
@@ -169,6 +171,7 @@ pub fn project(command: &Command) -> Option<SetEvent> {
         Command::LiveGain(d, g) => SetEvent::LiveGain(*d, *g),
         Command::Microphone(m) => SetEvent::Microphone(*m),
         Command::SendInput(s) => SetEvent::SendInput(*s),
+        Command::Reseed(seed) => SetEvent::Reseed(*seed),
         // The editor deck (and anything past the player decks), the
         // preview, taps and device wiring.
         Command::Deck(..)

@@ -126,6 +126,7 @@ mod search_combo;
 mod section_cues;
 mod select;
 mod selection;
+mod set_file;
 mod set_folder;
 mod single_instance;
 mod slip_roll;
@@ -455,6 +456,9 @@ struct App {
     reset_ask: Option<modal::Ask<()>>,
     /// The question REC asks, and whether it is about stopping.
     rec_ask: Option<(modal::Ask<()>, bool)>,
+    /// Set recording: SET, its part file, the question about one a crash
+    /// left.
+    set: app::SetState,
     audio_offer: app::AudioOffer,
     /// A touch library load onto a playing deck, waiting for a yes.
     load_over: Option<app::LoadOver>,
@@ -703,6 +707,7 @@ impl App {
             quit_asks: Arc::default(),
             reset_ask: None,
             rec_ask: None,
+            set: app::SetState::default(),
             audio_offer: app::AudioOffer::default(),
             load_over: None,
             device_test: app::DeviceTestState::new(persist),
@@ -769,18 +774,33 @@ impl App {
 
     fn flush(&mut self) {
         let origins = self.gestures.take(self.outbox.len());
-        let Ok(engine) = &mut self.engine else {
+        if self.engine.is_err() {
             self.outbox.clear();
             self.backlog.clear();
             return;
-        };
+        }
         self.deck_watch.note(&self.outbox, Instant::now());
         let mut pending = std::mem::take(&mut self.backlog);
         pending.extend(origins.into_iter().zip(self.outbox.drain(..)));
+        // A load a set recording sees says which track it is.
+        let notes: Vec<u64> = if self.set_recording() {
+            let decks: Vec<_> = pending.iter().map(|(_, c)| app::load_deck(c)).collect();
+            decks
+                .into_iter()
+                .map(|d| d.map_or(0, |d| self.set_note_for_load(d)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let Ok(engine) = &mut self.engine else {
+            return;
+        };
         let mut pending = pending.into_iter();
+        let mut notes = notes.into_iter();
         let mut stuck = Vec::new();
         for (origin, command) in pending.by_ref() {
-            if let Err(command) = engine.controller().send_from(origin, command) {
+            let note = notes.next().unwrap_or(0);
+            if let Err(command) = engine.controller().send_noted(origin, command, note) {
                 // The queue is full: this one and all behind it wait, so
                 // their order holds.
                 stuck.push((origin, command));
@@ -1089,6 +1109,7 @@ impl App {
         self.sample_save_dialogs(&ctx);
         self.set_import_dialog(&ctx);
         self.poll_recorder();
+        self.poll_set_recording();
         self.follow_live_key();
         self.poll_timecode(&state);
         dialog::set_repaint(&ctx);
@@ -1208,6 +1229,7 @@ impl App {
         self.crash_prompt(&ctx);
         self.reset_prompt(&ctx);
         self.recording_prompt(&ctx);
+        self.set_prompt(&ctx);
         self.update_prompts(&ctx);
         self.palette_editor.window(&ctx, &mut self.settings);
         if let Some(gallery) = &mut self.gallery {

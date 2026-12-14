@@ -18,6 +18,8 @@ pub(super) enum Group {
     /// A folder of playlists.
     Playlists(i64),
     SampleSets,
+    /// The recorded sets.
+    Sets,
     Archive,
     /// A year, month or week of the archive.
     ArchiveBranch(super::archive_groups::Key),
@@ -145,13 +147,14 @@ impl Browser {
                 out.extend(self.sets.iter().map(|s| Stop::Source(Source::Set(s.id))));
             }
         }
-        for (node, source) in [
-            (TreeNode::Recordings, Source::Recordings),
-            (TreeNode::Loops, Source::Loops),
-        ] {
-            if self.shown(node) {
-                out.push(Stop::Source(source));
-            }
+        if self.shown(TreeNode::Recordings) {
+            out.push(Stop::Source(Source::Recordings));
+        }
+        if self.shown(TreeNode::Sets) {
+            out.push(Stop::Group(Group::Sets));
+        }
+        if self.shown(TreeNode::Loops) {
+            out.push(Stop::Source(Source::Loops));
         }
         if self.shown(TreeNode::History) {
             self.history_stops(&mut out);

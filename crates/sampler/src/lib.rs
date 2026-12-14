@@ -489,6 +489,12 @@ pub struct SampleDeck {
 }
 
 impl SampleDeck {
+    /// Starts the random pattern's picks again from `seed` (never zero).
+    pub fn reseed(&mut self, seed: u32) {
+        let state = seed.wrapping_mul(0x9e37_79b9) ^ 0x9e37_79b9;
+        self.random = if state == 0 { 0x9e37_79b9 } else { state };
+    }
+
     pub fn new(rate: u32) -> Self {
         Self {
             rate,

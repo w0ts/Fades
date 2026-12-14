@@ -12,6 +12,8 @@ pub struct Stamped {
     pub seq: u64,
     pub origin: Origin,
     pub event: SetEvent,
+    /// What the sender noted beside it (which track a load was).
+    pub note: u64,
 }
 
 /// Joins the tap's numbered commands with the journal's counts. Either side
@@ -24,6 +26,8 @@ pub struct Joiner {
     /// (frame, through), oldest first.
     marks: VecDeque<(u64, u64)>,
     sent: VecDeque<Sent>,
+    /// The latest count's frame.
+    latest: u64,
 }
 
 impl Joiner {
@@ -46,6 +50,7 @@ impl Joiner {
                 (frame, through)
             }
         };
+        self.latest = self.latest.max(frame);
         self.marks.push_back((frame, through));
     }
 
@@ -75,6 +80,7 @@ impl Joiner {
                     seq,
                     origin: sent.origin,
                     event,
+                    note: sent.note,
                 });
             }
         }
@@ -88,6 +94,16 @@ impl Joiner {
     pub fn rate(&self) -> Option<u32> {
         self.rate
     }
+
+    /// Frames from the journal's start to the latest count.
+    pub fn length(&self) -> u64 {
+        self.start.map_or(0, |s| self.latest.saturating_sub(s))
+    }
+
+    /// The renderer's frame the journal went in at, once known.
+    pub fn start(&self) -> Option<u64> {
+        self.start
+    }
 }
 
 #[cfg(test)]
@@ -100,6 +116,7 @@ mod tests {
             seq,
             origin: Origin::Gesture,
             event: Some(SetEvent::Mixer(MixerCommand::Crossfader(seq as f32))),
+            note: 0,
         }
     }
 
@@ -177,6 +194,7 @@ mod tests {
             seq: 1,
             origin: Origin::App,
             event: None,
+            note: 0,
         });
         j.sent(sent(2));
         j.entry(JournalEntry::Applied {

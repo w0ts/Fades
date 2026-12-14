@@ -212,6 +212,9 @@ pub enum Command {
     /// A set recording's journal goes in, or comes off (`None`); the one
     /// replaced goes to be freed (`journal`).
     Journal(Option<Box<journal::Journal>>),
+    /// The noise of the mixer FX and the sample decks' random picks start
+    /// again from this seed: a set recording and its playback start alike.
+    Reseed(u32),
 }
 
 #[derive(Debug)]
@@ -476,6 +479,8 @@ pub struct Renderer {
     /// The count the journal was last told.
     journaled: u64,
     journal: Option<Box<journal::Journal>>,
+    /// The frame the journal's next checkpoint is due at.
+    next_checkpoint: u64,
 }
 
 /// The writing end of the engine's one command queue, shared: the
@@ -498,7 +503,12 @@ struct Writer {
 
 impl Writer {
     #[allow(clippy::result_large_err)] // reason: the command goes back to its sender
-    fn push(&mut self, origin: journal::Origin, command: Command) -> Result<(), Command> {
+    fn push(
+        &mut self,
+        origin: journal::Origin,
+        command: Command,
+        note: u64,
+    ) -> Result<(), Command> {
         let event = self.tap.as_ref().and_then(|_| journal::project(&command));
         self.queue.push(command).map_err(|e| match e {
             rtrb::PushError::Full(command) => command,
@@ -509,6 +519,7 @@ impl Writer {
                 seq: self.sent,
                 origin,
                 event,
+                note,
             });
         }
         Ok(())
@@ -539,7 +550,19 @@ impl CommandSender {
     /// Sends `command`, from `origin`.
     #[allow(clippy::result_large_err)] // reason: a refused command goes back whole to its sender
     pub fn send_from(&self, origin: journal::Origin, command: Command) -> Result<(), Command> {
-        self.writer().push(origin, command)
+        self.writer().push(origin, command, 0)
+    }
+
+    /// `send_from` with a note the set recording keeps beside the move
+    /// (which track a load was: the recording's own number for it).
+    #[allow(clippy::result_large_err)] // reason: a refused command goes back whole to its sender
+    pub fn send_noted(
+        &self,
+        origin: journal::Origin,
+        command: Command,
+        note: u64,
+    ) -> Result<(), Command> {
+        self.writer().push(origin, command, note)
     }
 
     /// Pushes all of `commands` together, or none of them when the queue
@@ -555,7 +578,7 @@ impl CommandSender {
             return false;
         }
         for command in commands {
-            if writer.push(origin, command).is_err() {
+            if writer.push(origin, command, 0).is_err() {
                 return false;
             }
         }
@@ -574,15 +597,28 @@ impl CommandSender {
 
     /// Sends `journal` (a `Command::Journal`) and opens `tap` behind it, in
     /// one step under the lock.
-    fn open_tap(&self, journal: Command, tap: journal::Tap) -> Result<(), journal::CaptureError> {
+    /// `then`, when given, goes right behind, the recording's first move.
+    fn open_tap(
+        &self,
+        journal: Command,
+        tap: journal::Tap,
+        then: Option<Command>,
+    ) -> Result<(), journal::CaptureError> {
         let mut writer = self.writer();
         if writer.tap.is_some() {
             return Err(journal::CaptureError::Running);
         }
+        if writer.queue.slots() < 2 {
+            return Err(journal::CaptureError::QueueFull);
+        }
         writer
-            .push(journal::Origin::App, journal)
+            .push(journal::Origin::App, journal, 0)
             .map_err(|_| journal::CaptureError::QueueFull)?;
         writer.tap = Some(tap);
+        if let Some(then) = then {
+            // Room was checked above.
+            drop(writer.push(journal::Origin::App, then, 0));
+        }
         Ok(())
     }
 
@@ -591,7 +627,7 @@ impl CommandSender {
     fn close_tap(&self, journal: Command) -> Result<(), journal::CaptureError> {
         let mut writer = self.writer();
         let tap = writer.tap.take();
-        if let Err(back) = writer.push(journal::Origin::App, journal) {
+        if let Err(back) = writer.push(journal::Origin::App, journal, 0) {
             drop(back);
             writer.tap = tap;
             return Err(journal::CaptureError::QueueFull);
@@ -733,6 +769,7 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
         applied: 0,
         journaled: 0,
         journal: None,
+        next_checkpoint: 0,
     };
     let controller = Controller {
         commands: CommandSender::new(cmd_tx),
@@ -946,6 +983,43 @@ impl Renderer {
                 });
             }
         }
+        if self.journal.is_some() && self.frames >= self.next_checkpoint {
+            self.push_checkpoint();
+        }
+    }
+
+    /// The decks and the clock now, to the journal; the next one a second
+    /// later.
+    fn push_checkpoint(&mut self) {
+        let sync = self.sync.state();
+        let checkpoint = journal::Checkpoint {
+            frame: self.frames,
+            decks: std::array::from_fn(|i| {
+                let d = self.decks[i].state();
+                journal::DeckMark {
+                    generation: d.generation,
+                    loaded: d.loaded,
+                    position_s: d.position_s,
+                    tempo: d.tempo,
+                    playing: d.playing,
+                }
+            }),
+            clock_bpm: sync.clock_bpm,
+            clock_beat: sync.clock_beat,
+        };
+        self.next_checkpoint = self.frames + u64::from(self.sample_rate);
+        if let Some(journal) = &mut self.journal {
+            journal.checkpoint(checkpoint);
+        }
+    }
+
+    fn reseed(&mut self, seed: u32) {
+        self.fx.reseed(seed);
+        for (i, deck) in self.sample_deck.iter_mut().enumerate() {
+            if let Some(deck) = deck {
+                deck.reseed(seed.wrapping_add(i as u32));
+            }
+        }
     }
 
     /// Puts a set recording's journal in, or takes it off: each says from
@@ -962,6 +1036,7 @@ impl Renderer {
                 through,
                 rate: self.sample_rate,
             });
+            self.push_checkpoint();
         }
         self.journaled = through;
     }
@@ -976,90 +1051,103 @@ impl Renderer {
         };
         self.held_frames = 0;
         loop {
+            // A load is counted when it is taken off the queue, held or
+            // not: its fade starts there, and a set's playback holds it the
+            // same way from that frame.
             let command = if let Some(c) = released.take() {
                 c
             } else {
                 match self.commands.pop() {
                     Ok(c) if !idle && self.fade_out_first(&c) => {
+                        self.applied += 1;
                         self.held = Some(c);
                         return;
                     }
-                    Ok(c) => c,
+                    Ok(c) => {
+                        self.applied += 1;
+                        c
+                    }
                     Err(_) => return,
                 }
             };
-            self.applied += 1;
-            match command {
-                Command::Deck(i, command) => self.deck_command(i, command),
-                Command::Keylock(i, keylock) => {
-                    if let Some(deck) = self.decks.get_mut(i) {
-                        deck.set_keylock_engine(keylock);
-                    }
-                    self.retire_keylocks();
+            self.apply(command);
+        }
+    }
+
+    /// Carries out one command, from the queue or a set's playback.
+    fn apply(&mut self, command: Command) {
+        match command {
+            Command::Deck(i, command) => self.deck_command(i, command),
+            Command::Keylock(i, keylock) => {
+                if let Some(deck) = self.decks.get_mut(i) {
+                    deck.set_keylock_engine(keylock);
                 }
-                Command::Preview(command) => {
-                    let old = self.preview.handle(command);
-                    let grid = self.preview.take_retired_grid();
-                    self.retire(old, grid);
-                }
-                Command::Mixer(command) => self.mixer.handle(command),
-                Command::Sync(command) => self.sync.handle(command),
-                Command::Fx(command) => {
-                    if let Some(old) = self.fx.handle(command) {
-                        drop(self.garbage.push(Garbage::Effects(old)));
-                    }
-                }
-                Command::DeckTick(i, on) => {
-                    if let Some(tick) = self.ticks.get_mut(i) {
-                        *tick = on;
-                    }
-                }
-                Command::MasterTick(on) => self.master_tick = on,
-                Command::LinkTimeline(tl) => self.link_timeline = tl,
-                Command::Shadow(shadow) => {
-                    if let Some(old) = std::mem::replace(&mut self.shadow, shadow) {
-                        self.retire_shadow(old);
-                    }
-                }
-                c @ (Command::LiveInput(..)
-                | Command::Timecode(..)
-                | Command::TimecodeSettings(..)) => self.deck_input_command(c),
-                Command::LiveGain(ch, gain) => self.live_taps.set_gain(ch, gain),
-                Command::Microphone(mic) => self.microphone = mic,
-                Command::SendInput(send) => self.send_input = send,
-                Command::RecordSource(source) => self.record_source = source,
-                Command::Outputs(outputs) => self.outputs = outputs,
-                Command::LoopRecorder(c) => {
-                    let s = self.sync.state();
-                    self.loop_recorder.handle(
-                        c,
-                        loop_recorder::Clock {
-                            bpm: s.clock_bpm,
-                            beat: s.clock_beat,
-                        },
-                    );
-                }
-                Command::LoopRecorderCopy(mut copy) => {
-                    self.loop_recorder.copy_into(&mut copy);
-                    drop(self.garbage.push(Garbage::LoopCopy(copy)));
-                }
-                Command::Stem(i, command) => self.stem_command(i, command),
-                Command::RecordTap(tap) => {
-                    self.record_dropped = 0;
-                    if let Some(old) = std::mem::replace(&mut self.record, tap) {
-                        drop(self.garbage.push(Garbage::RecordTap(old)));
-                    }
-                }
-                Command::KeyTap(tap) => {
-                    if let Some(old) = std::mem::replace(&mut self.key_tap, tap) {
-                        drop(self.garbage.push(Garbage::RecordTap(old)));
-                    }
-                }
-                Command::MidiClock(command) => self.midi_clock_command(command),
-                Command::SampleDeck(i, command) => self.sample_command(i, command),
-                Command::EditorClick(sound) => self.editor_clicks.set(sound),
-                Command::Journal(journal) => self.set_journal(journal),
+                self.retire_keylocks();
             }
+            Command::Preview(command) => {
+                let old = self.preview.handle(command);
+                let grid = self.preview.take_retired_grid();
+                self.retire(old, grid);
+            }
+            Command::Mixer(command) => self.mixer.handle(command),
+            Command::Sync(command) => self.sync.handle(command),
+            Command::Fx(command) => {
+                if let Some(old) = self.fx.handle(command) {
+                    drop(self.garbage.push(Garbage::Effects(old)));
+                }
+            }
+            Command::DeckTick(i, on) => {
+                if let Some(tick) = self.ticks.get_mut(i) {
+                    *tick = on;
+                }
+            }
+            Command::MasterTick(on) => self.master_tick = on,
+            Command::LinkTimeline(tl) => self.link_timeline = tl,
+            Command::Shadow(shadow) => {
+                if let Some(old) = std::mem::replace(&mut self.shadow, shadow) {
+                    self.retire_shadow(old);
+                }
+            }
+            c
+            @ (Command::LiveInput(..) | Command::Timecode(..) | Command::TimecodeSettings(..)) => {
+                self.deck_input_command(c);
+            }
+            Command::LiveGain(ch, gain) => self.live_taps.set_gain(ch, gain),
+            Command::Microphone(mic) => self.microphone = mic,
+            Command::SendInput(send) => self.send_input = send,
+            Command::RecordSource(source) => self.record_source = source,
+            Command::Outputs(outputs) => self.outputs = outputs,
+            Command::LoopRecorder(c) => {
+                let s = self.sync.state();
+                self.loop_recorder.handle(
+                    c,
+                    loop_recorder::Clock {
+                        bpm: s.clock_bpm,
+                        beat: s.clock_beat,
+                    },
+                );
+            }
+            Command::LoopRecorderCopy(mut copy) => {
+                self.loop_recorder.copy_into(&mut copy);
+                drop(self.garbage.push(Garbage::LoopCopy(copy)));
+            }
+            Command::Stem(i, command) => self.stem_command(i, command),
+            Command::RecordTap(tap) => {
+                self.record_dropped = 0;
+                if let Some(old) = std::mem::replace(&mut self.record, tap) {
+                    drop(self.garbage.push(Garbage::RecordTap(old)));
+                }
+            }
+            Command::KeyTap(tap) => {
+                if let Some(old) = std::mem::replace(&mut self.key_tap, tap) {
+                    drop(self.garbage.push(Garbage::RecordTap(old)));
+                }
+            }
+            Command::MidiClock(command) => self.midi_clock_command(command),
+            Command::SampleDeck(i, command) => self.sample_command(i, command),
+            Command::EditorClick(sound) => self.editor_clicks.set(sound),
+            Command::Journal(journal) => self.set_journal(journal),
+            Command::Reseed(seed) => self.reseed(seed),
         }
     }
 
@@ -1810,6 +1898,17 @@ impl Controller {
     #[allow(clippy::result_large_err)] // reason: a refused command goes back whole to its sender
     pub fn send_from(&mut self, origin: journal::Origin, command: Command) -> Result<(), Command> {
         self.commands.send_from(origin, command)
+    }
+
+    /// `send_from` with a note a set recording keeps beside the move.
+    #[allow(clippy::result_large_err)] // reason: a refused command goes back whole to its sender
+    pub fn send_noted(
+        &mut self,
+        origin: journal::Origin,
+        command: Command,
+        note: u64,
+    ) -> Result<(), Command> {
+        self.commands.send_noted(origin, command, note)
     }
 
     /// A handle onto the same command queue, for another thread.

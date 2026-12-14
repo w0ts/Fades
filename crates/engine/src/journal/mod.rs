@@ -15,20 +15,24 @@
 //! [`Joiner`] gives each `Sent` the frame of the first entry whose count
 //! reaches its number; [`Capture`] owns both rings' reading ends.
 
+pub mod codec;
 mod event;
 mod join;
 mod recorder;
 #[cfg(test)]
 mod tests;
+pub mod wire;
+mod wire_types;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use event::{FxEvent, MaterialKind, PadEvent, SampleEvent, SetEvent, StemEvent, project};
 pub use join::{Joiner, Stamped};
-pub use recorder::{Recorded, Recorder};
+pub use recorder::{Recorded, Recorder, Sink};
+pub use wire::Wire;
 
-use crate::{Command, CommandSender};
+use crate::{Command, CommandSender, DECKS};
 
 /// Room in the tap: one slot per command sent (a fast fader sends a few
 /// hundred a second); the capture's reader empties it every few ms.
@@ -36,6 +40,32 @@ pub const TAP_CAPACITY: usize = 1 << 15;
 /// Room in the journal: one entry per callback at most (about 190 a
 /// second at 48 kHz and 256 frames), so many seconds of slack.
 pub const JOURNAL_CAPACITY: usize = 1 << 13;
+/// Room for checkpoints: one a second, read every few ms.
+pub const CHECKPOINT_CAPACITY: usize = 256;
+
+/// A player deck's state at a checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DeckMark {
+    /// Counts the tracks the deck took.
+    pub generation: u64,
+    pub loaded: bool,
+    pub position_s: f64,
+    pub tempo: f64,
+    pub playing: bool,
+}
+
+/// The decks and the clock at the start of a callback: once at the
+/// journal's start (before any of the recording's moves), then once a
+/// second. They describe the set's state at its start, and let a playback
+/// check it plays what was recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Checkpoint {
+    /// Counted from the recording's start once read (`Capture`).
+    pub frame: u64,
+    pub decks: [DeckMark; DECKS],
+    pub clock_bpm: f64,
+    pub clock_beat: f64,
+}
 
 /// Who a command came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,6 +88,8 @@ pub struct Sent {
     pub seq: u64,
     pub origin: Origin,
     pub event: Option<SetEvent>,
+    /// What the sender noted beside it (`CommandSender::send_noted`).
+    pub note: u64,
 }
 
 /// What the audio thread writes to the journal.
@@ -78,6 +110,7 @@ pub enum JournalEntry {
 #[derive(Debug)]
 pub struct Journal {
     producer: rtrb::Producer<JournalEntry>,
+    checkpoints: rtrb::Producer<Checkpoint>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -86,6 +119,13 @@ impl Journal {
     /// fell behind): never waits.
     pub(crate) fn push(&mut self, entry: JournalEntry) {
         if self.producer.push(entry).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Pushes a checkpoint, or counts it lost: never waits.
+    pub(crate) fn checkpoint(&mut self, checkpoint: Checkpoint) {
+        if self.checkpoints.push(checkpoint).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -122,6 +162,9 @@ pub enum CaptureError {
 pub struct Capture {
     sent: rtrb::Consumer<Sent>,
     journal: rtrb::Consumer<JournalEntry>,
+    checkpoints: rtrb::Consumer<Checkpoint>,
+    /// Checkpoints read before the journal's start was.
+    early: Vec<Checkpoint>,
     joiner: Joiner,
     dropped: Arc<AtomicU64>,
     ended: bool,
@@ -135,21 +178,37 @@ impl Capture {
     /// # Errors
     /// The queue is full, or a capture already runs on it.
     pub fn start(sender: &CommandSender) -> Result<Self, CaptureError> {
+        Self::start_with(sender, None)
+    }
+
+    /// [`Capture::start`], `first` its first move (a `Command::Reseed`, so
+    /// the noise starts alike in the recording and its playback).
+    ///
+    /// # Errors
+    /// The queue is full, or a capture already runs on it.
+    pub fn start_with(
+        sender: &CommandSender,
+        first: Option<Command>,
+    ) -> Result<Self, CaptureError> {
         let dropped = Arc::new(AtomicU64::new(0));
         let (journal_tx, journal_rx) = rtrb::RingBuffer::new(JOURNAL_CAPACITY);
         let (tap_tx, tap_rx) = rtrb::RingBuffer::new(TAP_CAPACITY);
+        let (marks_tx, marks_rx) = rtrb::RingBuffer::new(CHECKPOINT_CAPACITY);
         let journal = Journal {
             producer: journal_tx,
+            checkpoints: marks_tx,
             dropped: Arc::clone(&dropped),
         };
         let tap = Tap {
             producer: tap_tx,
             dropped: Arc::clone(&dropped),
         };
-        sender.open_tap(Command::Journal(Some(Box::new(journal))), tap)?;
+        sender.open_tap(Command::Journal(Some(Box::new(journal))), tap, first)?;
         Ok(Self {
             sent: tap_rx,
             journal: journal_rx,
+            checkpoints: marks_rx,
+            early: Vec::new(),
             joiner: Joiner::default(),
             dropped,
             ended: false,
@@ -180,6 +239,21 @@ impl Capture {
         self.joiner.stamp(out);
     }
 
+    /// Appends the checkpoints read since, their frames counted from the
+    /// recording's start.
+    pub fn drain_checkpoints(&mut self, out: &mut Vec<Checkpoint>) {
+        while let Ok(checkpoint) = self.checkpoints.pop() {
+            self.early.push(checkpoint);
+        }
+        let Some(start) = self.joiner.start() else {
+            return;
+        };
+        out.extend(self.early.drain(..).map(|c| Checkpoint {
+            frame: c.frame.saturating_sub(start),
+            ..c
+        }));
+    }
+
     /// The journal was taken off and everything before it is stamped.
     pub fn finished(&self) -> bool {
         self.ended && self.sent.is_empty() && self.joiner.waiting() == 0
@@ -189,6 +263,11 @@ impl Capture {
     /// misses something.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Frames from the recording's start to the last count seen.
+    pub fn length(&self) -> u64 {
+        self.joiner.length()
     }
 
     /// The stream's sample rate when the journal went in.

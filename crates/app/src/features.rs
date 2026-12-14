@@ -27,10 +27,12 @@ pub enum Feature {
     /// the Track Editor's switch between a track's analysed grid and the
     /// one it had. Off until it is switched on ([`Feature::on_at_first`]).
     BeatGrids,
+    /// SET: the set's moves recorded, to play back on the decks.
+    SetRecorder,
 }
 
 impl Feature {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::SampleDecks,
         Self::DrumMachine,
         Self::LoopRecorder,
@@ -41,12 +43,13 @@ impl Feature {
         Self::LiveKey,
         Self::Timecode,
         Self::BeatGrids,
+        Self::SetRecorder,
     ];
 
     /// Whether the feature is on in a settings file that does not name it:
     /// the ones still being tried out start off.
     pub fn on_at_first(self) -> bool {
-        self != Self::BeatGrids
+        !matches!(self, Self::BeatGrids | Self::SetRecorder)
     }
 
     /// Whether this build has the feature at all: a phone's or tablet's has
@@ -78,6 +81,7 @@ impl Feature {
             Self::LiveKey => "Live Key of the Main Output",
             Self::Timecode => "DVS",
             Self::BeatGrids => "Flexible Beat Grids",
+            Self::SetRecorder => "Set Recorder",
         }
     }
 
@@ -122,7 +126,11 @@ impl Feature {
             Self::MixRecorder => &[Section::MixRecorder],
             Self::ExternalSync => &[Section::ExternalSync],
             Self::Timecode => &[Section::Dvs],
-            Self::Stems | Self::ControllerScreens | Self::LiveKey | Self::BeatGrids => &[],
+            Self::Stems
+            | Self::ControllerScreens
+            | Self::LiveKey
+            | Self::BeatGrids
+            | Self::SetRecorder => &[],
         }
     }
 
@@ -214,6 +222,7 @@ impl Features {
         for (feature, node) in [
             (Feature::SampleDecks, TreeNode::SampleSets),
             (Feature::MixRecorder, TreeNode::Recordings),
+            (Feature::SetRecorder, TreeNode::Sets),
         ] {
             if !self.on(feature) && !nodes.contains(&node) {
                 nodes.push(node);
@@ -312,7 +321,13 @@ mod tests {
 
     #[test]
     fn switched_off_features_hide_their_tree_nodes() {
+        // The set recorder starts off, and Sets with it.
         let f = Features::default();
+        assert_eq!(
+            f.tree_nodes(&[TreeNode::Music]),
+            [TreeNode::Music, TreeNode::Sets]
+        );
+        let f = f.with(Feature::SetRecorder, true);
         assert_eq!(f.tree_nodes(&[TreeNode::Music]), [TreeNode::Music]);
         let off = f.with(Feature::SampleDecks, false);
         assert_eq!(

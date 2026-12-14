@@ -82,6 +82,7 @@ mod s4mk2;
 mod scrub;
 mod section_lanes;
 mod set_capture;
+mod set_recording;
 mod shared_lists;
 mod start_synced;
 mod status_row;

@@ -229,6 +229,12 @@ struct Detector {
 }
 
 impl ColorFx {
+    /// Starts the noise again from `seed` (never zero: the generator would
+    /// stay at zero).
+    pub fn reseed(&mut self, seed: u32) {
+        self.noise = crate::seeded(seed, 0x2468_ace1);
+    }
+
     pub fn new(kind: Kind, rate: f64) -> Self {
         let step = match kind {
             Kind::Space | Kind::Sweep | Kind::GateComp | Kind::Reverb => 2.0 * STEP_S,

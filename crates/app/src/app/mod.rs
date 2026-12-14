@@ -36,6 +36,7 @@ mod received_asks;
 mod recording;
 mod report;
 mod sample_deck;
+mod set_recording;
 mod sets;
 mod settings;
 mod sleep;
@@ -69,6 +70,7 @@ pub(crate) use quit::Quit;
 #[cfg(target_os = "macos")]
 pub(crate) use quit::show_window;
 pub(crate) use report::CrashAnswer;
+pub(crate) use set_recording::{SetState, load_deck};
 pub(crate) use sets::SetImport;
 pub(crate) use settings::start_engine;
 pub(crate) use sleep::{Events as ControllerEvents, Idle};

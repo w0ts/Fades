@@ -366,6 +366,8 @@ impl App {
                         self.browser.add_tracks_to_playlist(playlist, &[track]);
                     }
                 }
+                BrowserAction::OpenPerformanceSet(path) => self.open_performance_set(&path),
+                BrowserAction::DeletePerformanceSet(path) => self.ask_delete_set(path),
             }
         }
     }

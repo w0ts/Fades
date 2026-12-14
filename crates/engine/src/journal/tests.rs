@@ -158,7 +158,7 @@ fn the_preview_deck_and_taps_are_not_recorded() {
 }
 
 #[test]
-fn a_load_held_for_its_deck_to_fade_is_stamped_when_it_lands_and_holds_what_follows() {
+fn a_load_held_for_its_deck_to_fade_is_stamped_when_taken_and_holds_what_follows() {
     let (mut renderer, controller) = channel(44_100);
     let sender = controller.command_sender();
     let loud: Vec<f32> = (0..44_100 * 4).map(|i| (i as f32 * 0.05).sin()).collect();
@@ -179,10 +179,12 @@ fn a_load_held_for_its_deck_to_fade_is_stamped_when_it_lands_and_holds_what_foll
         out[0].event,
         SetEvent::Material(0, MaterialKind::Load)
     ));
-    // Sent at the second callback; carried out once the deck fell silent.
-    assert!(out[0].frame > BLOCK as u64, "{}", out[0].frame);
-    assert_eq!(
-        out[1].frame, out[0].frame,
+    // Sent at the second callback and taken off the queue there (its fade
+    // starts there: a playback holds it the same way); what follows waited
+    // until the deck fell silent.
+    assert_eq!(out[0].frame, BLOCK as u64);
+    assert!(
+        out[1].frame > out[0].frame,
         "the crossfader waited behind the load"
     );
 }
@@ -193,7 +195,8 @@ fn the_recorder_gathers_on_its_own_thread_until_stopped() {
 
     let (mut renderer, controller) = channel(44_100);
     let sender = controller.command_sender();
-    let recorder = super::Recorder::start(&sender).unwrap();
+    let file = Shared::default();
+    let recorder = super::Recorder::start(&sender, Box::new(file.clone()), 7).unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&done);
     let audio = std::thread::spawn(move || {
@@ -214,9 +217,60 @@ fn the_recorder_gathers_on_its_own_thread_until_stopped() {
     let recorded = recorder.stop().map_err(|(_, e)| e).unwrap();
     done.store(true, Ordering::Relaxed);
     audio.join().unwrap();
-    assert_eq!(recorded.moves.len(), 100);
+    assert_eq!(recorded.moves, 101, "the reseed, then the faders");
     assert!(!recorded.cut_short);
     assert_eq!(recorded.dropped, 0);
     assert_eq!(recorded.rate, Some(44_100));
-    assert!(recorded.moves.windows(2).all(|w| w[0].frame <= w[1].frame));
+    let stream = super::codec::read_stream(&file.bytes());
+    assert_eq!(stream.moves.len(), 101);
+    assert!(matches!(stream.moves[0].event, SetEvent::Reseed(7)));
+    assert_eq!(stream.moves[0].frame, 0);
+    assert!(stream.moves.windows(2).all(|w| w[0].frame <= w[1].frame));
+    assert!(!stream.checkpoints.is_empty(), "one at the start at least");
+    assert_eq!(stream.checkpoints[0].frame, 0);
+}
+
+/// A sink the test reads back.
+#[derive(Clone, Default)]
+struct Shared(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Shared {
+    fn bytes(&self) -> Vec<u8> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl std::io::Write for Shared {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn checkpoints_come_at_the_start_and_once_a_second() {
+    let (mut renderer, controller) = channel(44_100);
+    let sender = controller.command_sender();
+    let a = Arc::new(Track::from_stereo(44_100, vec![0.1; 2 * 44_100 * 10]));
+    sender.send(Command::Deck(1, DeckCommand::Load(a))).unwrap();
+    sender.send(Command::Deck(1, DeckCommand::Play)).unwrap();
+    render(&mut renderer, 10);
+    let mut capture = Capture::start(&sender).unwrap();
+    render(&mut renderer, 2 * 44_100 / BLOCK + 4);
+    let mut marks = Vec::new();
+    drain(&mut capture);
+    capture.drain_checkpoints(&mut marks);
+    assert_eq!(marks.len(), 3, "{marks:?}");
+    assert_eq!(marks[0].frame, 0);
+    assert!(marks[0].decks[1].loaded && marks[0].decks[1].playing);
+    let start = marks[0].decks[1].position_s;
+    assert!(
+        (start - 10.0 * BLOCK as f64 / 44_100.0).abs() < 1e-3,
+        "{start}"
+    );
+    assert!(marks[1].frame >= 44_100 && marks[1].frame < 44_100 + BLOCK as u64);
+    assert!(marks[2].decks[1].position_s > marks[1].decks[1].position_s);
 }
