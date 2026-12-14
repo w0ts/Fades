@@ -9,6 +9,7 @@ use eframe::egui::{
 use super::{darker, ink_on, palette, sans};
 
 mod add;
+pub mod carried;
 mod icons;
 mod pad_icons;
 mod role;
@@ -17,6 +18,8 @@ pub use add::add_button;
 pub use role::Role;
 
 const RADIUS: u8 = 2;
+/// A button's text size unless it asks for another.
+pub const TEXT_SIZE: f32 = 11.5;
 /// The room between a button's edge and its icon or text.
 pub(crate) const PADDING: f32 = 8.0;
 /// How much a half-lit button's colour is dimmed.
@@ -251,7 +254,7 @@ impl<'a> Button<'a> {
             lit: Lit::Off,
             color: palette().lit,
             size: None,
-            text_size: 11.5,
+            text_size: TEXT_SIZE,
             sense: Sense::click(),
             role: Role::Plain,
             italic: false,

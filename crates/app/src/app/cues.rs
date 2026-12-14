@@ -110,6 +110,9 @@ impl App {
             return;
         }
         let mark = self.section_left_behind(d, id, edit);
+        if matches!(edit, CueEdit::MovePad(_)) {
+            self.remember_before_pad_move(d);
+        }
         let state = self.engine_state();
         let s = &state.decks[d];
         let loop_beats = self.view(d).loop_beats();
@@ -126,6 +129,17 @@ impl App {
         if cues.apply(id, edit, len) || marked {
             self.cues_changed(d, s, false);
         }
+    }
+
+    /// Before a pad of deck `d` moves to another: the section cues of a
+    /// track never filled are remembered where they are.
+    fn remember_before_pad_move(&mut self, d: usize) {
+        let view = self.view(d);
+        let (Some(track), Some(list)) = (view.track_id(), view.cues()) else {
+            return;
+        };
+        let cues: Vec<CuePoint> = list.cues().cloned().collect();
+        self.browser.remember_before_pad_move(track, &cues);
     }
 
     /// The mark `edit` of cue `id` leaves behind on deck `d`

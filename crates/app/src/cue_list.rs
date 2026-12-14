@@ -64,6 +64,9 @@ pub enum CueEdit {
     Type(CueKind),
     /// The hotcue pad it is on; `None` for a memory cue.
     Pad(Option<usize>),
+    /// Dragged from its pad onto this one: a cue already there takes the
+    /// pad it left (`pad_move::onto`).
+    MovePad(usize),
     Delete,
     /// Moved to start at these seconds (never before the start).
     MoveTo(f64),
@@ -320,6 +323,7 @@ impl CueList {
             CueEdit::Rename(name) => self.rename(id, name),
             CueEdit::Type(kind) => self.set_type(id, *kind, loop_s),
             CueEdit::Pad(slot) => self.set_slot(id, *slot),
+            CueEdit::MovePad(slot) => crate::pad_move::onto(self, id, *slot),
             CueEdit::Delete => self.delete(id),
             CueEdit::MoveTo(start_s) => self.move_to(id, *start_s),
             CueEdit::RestoreSections => self.restore_sections(),

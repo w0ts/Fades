@@ -232,6 +232,24 @@ impl Browser {
         }
     }
 
+    /// Before the user moves a pad of `track` to another (`cues`, the
+    /// track's cues as they are): a track never filled remembers its
+    /// section cues now (`section_cues::before_move`), so the one moved is
+    /// the user's and the filling leaves the pad it left alone.
+    pub(crate) fn remember_before_pad_move(&mut self, track: i64, cues: &[CuePoint]) {
+        let Ok(lib) = &self.lib else { return };
+        let memory = match lib.filled_slots(track) {
+            Ok(memory) => memory,
+            Err(e) => {
+                log::warn!("cannot read the filled slots of track {track}: {e}");
+                return;
+            }
+        };
+        if let Some(remembered) = section_cues::before_move(cues, &memory) {
+            Self::report(self.with_lib(|lib| lib.save_filled_slots(track, &remembered)));
+        }
+    }
+
     /// Stores a track's cues; the beatgrid marker is kept by the library
     /// itself, so it is not written again.
     fn save_section_cues(&mut self, track: i64, cues: &[CuePoint]) -> fades_library::Result<()> {

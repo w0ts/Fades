@@ -38,6 +38,7 @@ pub(crate) mod layout_menu;
 mod load_footprint;
 mod mix_marks;
 mod move_panel;
+mod pad_drag;
 mod pad_panel;
 mod parts;
 mod prepare;

@@ -66,6 +66,7 @@ mod loop_marks;
 mod matching_stats;
 mod mixer_menu;
 mod pad_mode;
+mod pad_move;
 mod phone_steady;
 mod playlist_notes;
 mod popups;

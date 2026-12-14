@@ -97,6 +97,7 @@ mod music_api;
 mod music_folders;
 mod native_dialog;
 mod next_cue;
+mod pad_move;
 mod palette_editor;
 mod phone;
 mod platter;

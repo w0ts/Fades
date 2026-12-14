@@ -66,16 +66,19 @@ impl DeckView {
         let Some(view) = &self.pad_modes else {
             return;
         };
+        let pads = view.pads.clone();
         let mut menu = None;
         ui.horizontal(|ui| {
             let gap = ui.spacing().item_spacing.x;
             let room = ui.available_width() - gap * 7.0;
             let width = (room / 8.0).max(24.0);
-            for pad in &view.pads {
+            for pad in &pads {
                 let cue = pad
                     .hotcue
                     .and_then(|slot| Some((slot, state.hotcues.get(slot).copied().flatten()?)));
                 let listed = cue.and_then(|(slot, _)| self.cues()?.on_slot(slot));
+                let listed_id = listed.map(|(id, _)| id);
+                let italic = cue.is_some() && listed.is_some_and(|(_, c)| section_cues::is_auto(c));
                 let (text, fill) = match cue {
                     Some((slot, h)) => {
                         let name = listed.map_or("", |(_, c)| c.name.as_str());
@@ -84,16 +87,31 @@ impl DeckView {
                     }
                     None => (pad.text.clone(), pad.lit.then_some(palette().lit)),
                 };
+                // A pad playing a hot cue of the deck's list drags it to
+                // another hot cue pad.
+                let movable = cue.is_some() && listed_id.is_some();
                 let button = toolkit::Button::new(&text)
                     .lit(fill.is_some())
                     .color(fill.unwrap_or(palette().control))
                     .size(vec2(width, 22.0))
-                    .italic(cue.is_some() && listed.is_some_and(|(_, c)| section_cues::is_auto(c)));
+                    .italic(italic)
+                    .sense(super::pad_drag::pad_sense(movable));
                 let response = ui
                     .add(button)
                     .on_hover_text(tr("What this pad does on the controller in this mode"));
                 if response.secondary_clicked() {
-                    menu = listed.map(|(id, _)| id);
+                    menu = listed_id;
+                }
+                if let Some(slot) = pad.hotcue {
+                    let face = fill
+                        .filter(|_| movable)
+                        .map(|fill| super::pad_drag::PadFace {
+                            text: &text,
+                            text_size: toolkit::button::TEXT_SIZE,
+                            fill,
+                            italic,
+                        });
+                    self.pad_drag(ui, &response, slot, face);
                 }
             }
         });
