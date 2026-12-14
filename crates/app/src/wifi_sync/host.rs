@@ -23,6 +23,7 @@ pub(crate) struct Shared {
     pub outgoing: Outgoing,
     pub inbox: Inbox,
     pub items: Items,
+    pub places: fades_wifisync::PlaceRoots,
 }
 
 #[derive(Debug)]
@@ -63,6 +64,7 @@ impl Host {
             outgoing: shared.outgoing,
             inbox: shared.inbox,
             items: Some(shared.items),
+            places: shared.places,
             // No device ever reads the library as its owner's: only the
             // token of an accepted offer opens anything.
             devices: Arc::new(AtomicBool::new(false)),

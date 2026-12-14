@@ -385,6 +385,7 @@ impl WifiSync {
             base,
             items: plan.items,
             dir,
+            received: self.received_root(),
             name: receiving.name.clone(),
             received_from: Some(device),
         };

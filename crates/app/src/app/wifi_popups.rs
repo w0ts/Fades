@@ -93,6 +93,13 @@ impl App {
         let settings = self.settings.wifi_sync.clone();
         match answer {
             Some(Answer::Primary) => {
+                // The tracks go with their places inside these folders.
+                let wifi = self.wifi.borrow();
+                wifi.use_roots(fades_library::received::Roots {
+                    music: self.settings.collections.all_folders(),
+                    received: wifi.received_root(),
+                });
+                drop(wifi);
                 if let Some(receiver) = chosen
                     && let Err(why) = self.wifi.borrow_mut().send_to(&settings, &receiver)
                 {

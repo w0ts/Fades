@@ -23,6 +23,9 @@ pub(crate) struct Item {
     pub title: String,
     /// The audio file's size in bytes as the computer listed it; 0 when it did not.
     pub size: u64,
+    /// Where the sender keeps it (see `RemoteTrack::place`); empty when it
+    /// did not say.
+    pub place: String,
 }
 
 impl Item {
@@ -77,6 +80,7 @@ pub(crate) fn plan_of<'a>(lists: impl IntoIterator<Item = &'a [RemoteListing]>) 
             artist: listing.track.artist.clone(),
             title: listing.track.title.clone(),
             size,
+            place: listing.track.place.clone(),
         });
     }
     plan
@@ -270,6 +274,7 @@ mod tests {
             artist: artist.into(),
             title: title.into(),
             size: 0,
+            place: String::new(),
         };
         assert_eq!(item("A", "T").label(), "A - T");
         assert_eq!(item("", "T").label(), "T");

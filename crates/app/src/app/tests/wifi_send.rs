@@ -84,6 +84,15 @@ fn see(sender: &mut Harness, receiver: &Harness) -> Fingerprint {
 fn send(sender: &mut Harness, receiver: &Harness) -> Result<(), String> {
     let fp = see(sender, receiver);
     let settings = sender.app.settings.wifi_sync.clone();
+    // As the popup does: the tracks go with their places in these folders.
+    sender
+        .app
+        .wifi
+        .borrow()
+        .use_roots(fades_library::received::Roots {
+            music: vec![sender.dir.join("")],
+            received: None,
+        });
     sender.app.wifi.borrow_mut().send_to(&settings, &fp)
 }
 
@@ -213,13 +222,7 @@ fn nothing_is_taken_before_accept_and_accept_brings_exactly_the_playlist_with_it
     assert_eq!(receiver.app.browser.received(), []);
     let view = receiver.app.wifi.borrow().view();
     assert_eq!(view.givers, Vec::new());
-    assert!(
-        !receiver
-            .dir
-            .join("Imported")
-            .join("Received from Sam")
-            .exists()
-    );
+    assert!(!receiver.dir.join("Received").join("Sam").exists());
     assert!(
         matches!(status(&sender), Status::Waiting(_)),
         "{:?}",
@@ -250,11 +253,42 @@ fn nothing_is_taken_before_accept_and_accept_brings_exactly_the_playlist_with_it
             .collect();
         assert_eq!(names, ["Shared"], "no Private, no other list");
     }
-    let folder = receiver.dir.join("Imported").join("Received from Sam");
+    let folder = receiver.dir.join("Received").join("Sam");
     assert_eq!(
         std::fs::read_dir(&folder).unwrap().count(),
         1,
         "only Beta is copied"
+    );
+    // Filed under Sam at the place Sam keeps it, and noted as received.
+    let beta = receiver
+        .app
+        .browser
+        .library()
+        .unwrap()
+        .tracks()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.path.contains("Beta"))
+        .unwrap();
+    assert!(
+        std::path::Path::new(&beta.path).starts_with(&folder),
+        "{}",
+        beta.path
+    );
+    let noted = receiver
+        .app
+        .browser
+        .library()
+        .unwrap()
+        .received_file(beta.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(noted.origin, fades_library::received::Origin::Share);
+    assert!(
+        std::path::Path::new(&beta.path).ends_with(&noted.place) && noted.place.contains("Beta"),
+        "the place came with it: {} at {}",
+        noted.place,
+        beta.path
     );
     // The token is spent: the same offer cannot be taken again, and the
     // sender holds nothing open.
@@ -286,7 +320,7 @@ fn audio_that_is_here_is_not_copied_again_while_the_receiver_still_identifies_it
         "{:?}",
         status(&sender)
     );
-    let folder = receiver.dir.join("Imported").join("Received from Sam");
+    let folder = receiver.dir.join("Received").join("Sam");
     let copied: Vec<_> = std::fs::read_dir(&folder)
         .unwrap()
         .map(|e| e.unwrap().file_name())
@@ -390,7 +424,8 @@ fn decline_leaves_no_trace_and_tells_the_sender() {
         "nobody is blocked by a plain decline"
     );
     assert_eq!(receiver.app.browser.received(), []);
-    assert!(!receiver.dir.join("Imported").exists());
+    assert!(!receiver.dir.join("Received").exists());
+    assert!(!receiver.dir.join("incoming").exists());
 }
 
 #[test]
@@ -451,7 +486,8 @@ fn closing_the_send_popup_cancels_an_offer_nobody_answered() {
         )
     });
     assert_eq!(receiver.app.browser.received(), []);
-    assert!(!receiver.dir.join("Imported").exists());
+    assert!(!receiver.dir.join("Received").exists());
+    assert!(!receiver.dir.join("incoming").exists());
 }
 
 /// A deck plays on the sender: what it shares still goes, at the

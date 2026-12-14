@@ -113,7 +113,14 @@ pub struct ServerOptions {
     /// Stage 4: what this device gives its own devices besides the library
     /// (mappings, kits, preferences); `None` gives nothing.
     pub items: Option<Items>,
+    /// The folders each track's place is read inside (its path never goes);
+    /// empty: no places.
+    pub places: PlaceRoots,
 }
+
+/// The roots of the places a server gives, set by the app as its music
+/// folders change.
+pub type PlaceRoots = Arc<Mutex<fades_library::received::Roots>>;
 
 impl Default for ServerOptions {
     fn default() -> Self {
@@ -128,6 +135,7 @@ impl Default for ServerOptions {
             outgoing: Outgoing::new(),
             inbox: Inbox::new(),
             items: None,
+            places: PlaceRoots::default(),
         }
     }
 }
@@ -569,12 +577,13 @@ fn next_batch(
     cursor: i64,
     limit: usize,
 ) -> Result<fades_library::remote::ExportBatch> {
+    let roots = lock(&shared.options.places).clone();
     let library = lock(&shared.library);
     match who {
-        Who::Device => Ok(library.export_batch(table, cursor, limit)?),
+        Who::Device => Ok(library.export_in(table, cursor, limit, None, &roots)?),
         Who::Offer { scope, .. } => {
             let scope = library.shared_scope(scope.playlists())?;
-            Ok(library.export_shared(table, cursor, limit, &scope)?)
+            Ok(library.export_in(table, cursor, limit, Some(&scope), &roots)?)
         }
     }
 }
