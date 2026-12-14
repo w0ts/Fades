@@ -521,7 +521,8 @@ fn preview_cell(
         return None;
     }
     let painter = ui.painter_at(rect);
-    let style = crate::waveform::WaveStyle::get(ui.ctx());
+    // The decks' overview look; a whole track has no spectrogram view.
+    let style = crate::waveform::WaveStyle::overview(ui.ctx()).without_spectrogram();
     crate::waveform::paint_overview(&painter, rect, &track.overview, cx.preview_at, &style);
     let whole = (0.0, 1.0);
     for mark in cx.cues {
