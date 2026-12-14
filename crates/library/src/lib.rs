@@ -23,6 +23,7 @@ pub mod overview;
 pub mod paths;
 pub mod playlist_notes;
 pub mod playlists;
+pub mod received;
 pub mod remote;
 mod remote_audio;
 mod remote_discard;

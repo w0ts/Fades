@@ -5,7 +5,7 @@
 //! tested next to it.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use fades_library::remote::RemoteListing;
 
@@ -131,23 +131,8 @@ pub(crate) fn size_text(bytes: u64) -> String {
     format!("{bytes} B")
 }
 
-/// A piece of a file or folder name: no path separators, no characters a
-/// file system refuses, no control characters, no runs of spaces, no dots
-/// or spaces at the ends, at most 80 characters.
-pub(crate) fn clean_name(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        let bad =
-            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
-        let c = if bad { ' ' } else { c };
-        if c == ' ' && out.ends_with(' ') {
-            continue;
-        }
-        out.push(c);
-    }
-    let trimmed: String = out.trim_matches([' ', '.']).chars().take(80).collect();
-    trimmed.trim_end().to_owned()
-}
+/// A piece of a file or folder name (see `fades_library::received`).
+pub(crate) use fades_library::received::{clean_name, free_path};
 
 /// The folder the audio received from a person goes into, inside the
 /// imports folder: "Received from <name>".
@@ -175,22 +160,6 @@ pub(crate) fn file_name(artist: &str, title: &str, ext: &str) -> String {
     } else {
         format!("{stem}.{ext}")
     }
-}
-
-/// `dir/name`, or `dir/stem 2.ext`, `dir/stem 3.ext`... the first that is not `taken`.
-pub(crate) fn free_path(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
-    let first = dir.join(name);
-    if !taken(&first) {
-        return first;
-    }
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
-        _ => (name, String::new()),
-    };
-    (2..=u32::MAX)
-        .map(|n| dir.join(format!("{stem} {n}{ext}")))
-        .find(|p| !taken(p))
-        .unwrap_or(first)
 }
 
 /// The closest folder of `path` that exists, for asking how much room there
@@ -285,21 +254,6 @@ mod tests {
         assert_eq!(giver_folder("Sam"), "Received from Sam");
         assert_eq!(giver_folder("../../x/y"), "Received from x y");
         assert_eq!(giver_folder(" . "), "Received from someone");
-    }
-
-    #[test]
-    fn a_taken_name_gets_a_number_before_its_extension() {
-        let dir = Path::new("/imports/From Mac");
-        let taken: HashSet<PathBuf> = [
-            dir.join("A - B.mp3"),
-            dir.join("A - B 2.mp3"),
-            dir.join("Plain"),
-        ]
-        .into();
-        let taken = |p: &Path| taken.contains(p);
-        assert_eq!(free_path(dir, "C.mp3", taken), dir.join("C.mp3"));
-        assert_eq!(free_path(dir, "A - B.mp3", taken), dir.join("A - B 3.mp3"));
-        assert_eq!(free_path(dir, "Plain", taken), dir.join("Plain 2"));
     }
 
     #[test]
