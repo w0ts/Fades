@@ -44,7 +44,12 @@ impl App {
             // Received music goes into the collections' folders; a file a
             // deck has loaded stays where it is until it is let go.
             sync.use_collections(&self.settings.collections);
-            sync.use_loaded(self.decks.iter().filter_map(|d| d.loaded_path()?.to_str()));
+            sync.use_loaded(
+                self.decks
+                    .iter()
+                    .flat_map(crate::deck_view::DeckView::loaded_paths)
+                    .filter_map(std::path::Path::to_str),
+            );
         }
         let outcome = self
             .sync

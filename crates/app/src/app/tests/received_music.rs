@@ -11,6 +11,7 @@ use fades_library::Library;
 
 use super::Harness;
 use crate::collections::{CollectionAction, Collections, FIRST};
+use crate::deck_view::LoadRequest;
 use crate::received::answer::Answer;
 use crate::received::sweep::Need;
 use crate::sync_host::guests::Guest;
@@ -218,4 +219,23 @@ fn music_received_before_moves_into_its_collection_on_request_and_back() {
     });
     assert_eq!(path_of(&lib, row), file.to_string_lossy());
     assert!(file.is_file() && !moved.exists());
+}
+
+#[test]
+fn a_file_on_a_deck_moves_only_once_the_deck_lets_it_go() {
+    let mut h = Harness::new("received-on-deck");
+    let (lib, row, file) = received_in(&mut h, true);
+    h.app.decks[0].load(LoadRequest::file(file.clone()));
+    h.until("loaded", |app| app.decks[0].cues().is_some());
+    for _ in 0..50 {
+        h.frame();
+    }
+    assert!(file.is_file(), "not moved while on a deck");
+    assert_eq!(path_of(&lib, row), file.to_string_lossy());
+    let other = super::silent_wav(&h.dir, "Other");
+    h.app.decks[0].load(LoadRequest::file(other));
+    let placed = h.dir.join("Music").join("Mac").join("One.wav");
+    let wanted = placed.to_string_lossy().into_owned();
+    h.until("placed once let go", |_| path_of(&lib, row) == wanted);
+    assert!(placed.is_file() && !file.exists());
 }
