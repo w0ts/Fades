@@ -1496,6 +1496,30 @@ impl DeckView {
         self.loaded = Some(loaded);
     }
 
+    /// Shows a move of this deck the panel did not make itself (a set
+    /// playing back), as if it had made it; sends nothing: the tempo
+    /// fader, the loop size and the stems' controls.
+    pub fn reflect(&mut self, command: &Command) {
+        match command {
+            Command::Deck(d, c) if *d == self.index => match *c {
+                DeckCommand::SetTempo(ratio) if self.tempo_lock.is_none() => {
+                    let fader = (ratio - 1.0) / f64::from(self.tempo_range);
+                    self.tempo_fader = (fader as f32).clamp(-1.0, 1.0);
+                }
+                DeckCommand::AutoLoop { beats } | DeckCommand::FastLoop { beats } => {
+                    self.loop_beats = beats;
+                }
+                _ => {}
+            },
+            Command::Stem(d, StemCommand::Controls(stem, controls)) if *d == self.index => {
+                if let Some(c) = self.stem_controls.get_mut(*stem) {
+                    *c = *controls;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The panel shows a track the engine plays but whose file is not
     /// here (a set's track missing from the library): its name, an empty
     /// waveform `length_s` long, and nothing more.
@@ -2894,5 +2918,55 @@ mod tests {
             ..state
         };
         assert_eq!(view.scrolled(&other).position_s, 10.5);
+    }
+
+    /// The panel's own controls: the panel that sent a command and a fresh
+    /// one that reflects it show the same; another deck's commands change
+    /// nothing.
+    #[test]
+    fn a_panel_that_reflects_a_command_shows_what_the_sender_shows() {
+        use fades_control::{StemPart, Trigger};
+        type Move = fn(&mut DeckView, &mut Vec<Command>);
+        let moves: [(&str, Move); 5] = [
+            ("tempo", |v, o| v.apply_relative_tempo(30.0, o)),
+            ("tempo down", |v, o| {
+                v.apply_tempo(Trigger::Delta(-40.0), false, o);
+            }),
+            ("loop size", |v, o| {
+                v.set_loop_beats(2.0);
+                o.push(Command::Deck(1, DeckCommand::AutoLoop { beats: 2.0 }));
+            }),
+            ("stem volume", |v, o| {
+                v.apply_stem(2, StemPart::Volume, Trigger::Set(0.3), o);
+            }),
+            ("stem mute", |v, o| {
+                v.apply_stem(1, StemPart::Mute, Trigger::Press, o);
+            }),
+        ];
+        let shown = |v: &DeckView| {
+            (
+                v.tempo_fader_position(),
+                v.loop_beats(),
+                format!("{:?}", v.stem_controls),
+            )
+        };
+        for (name, send) in moves {
+            let mut sender = DeckView::new(1);
+            let mut out = Vec::new();
+            send(&mut sender, &mut out);
+            assert!(!out.is_empty(), "{name}: something is sent");
+            let mut reflecting = DeckView::new(1);
+            let mut other = DeckView::new(0);
+            for c in &out {
+                reflecting.reflect(c);
+                other.reflect(c);
+            }
+            let (fader, beats, stems) = shown(&sender);
+            let (r_fader, r_beats, r_stems) = shown(&reflecting);
+            assert!((fader - r_fader).abs() < 1e-5, "{name}: {fader} {r_fader}");
+            assert!((beats - r_beats).abs() < 1e-12, "{name}");
+            assert_eq!(stems, r_stems, "{name}");
+            assert_eq!(shown(&other), shown(&DeckView::new(0)), "{name}: deck A");
+        }
     }
 }

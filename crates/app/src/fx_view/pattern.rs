@@ -147,6 +147,20 @@ pub fn resolution_label(per_beat: u32) -> String {
     format!("1/{per_beat}")
 }
 
+/// The unit a drum machine's command is for.
+fn pattern_unit(command: &FxCommand) -> Option<usize> {
+    match *command {
+        FxCommand::PatternKnob(u, ..)
+        | FxCommand::PatternDuck(u, _)
+        | FxCommand::PatternRoll(u, _)
+        | FxCommand::PatternSound(u, _)
+        | FxCommand::PatternStep(u, ..)
+        | FxCommand::PatternReset(u)
+        | FxCommand::PatternClear(u) => Some(u),
+        _ => None,
+    }
+}
+
 fn kit_steps(kit: &Kit) -> Vec<[Steps; PATTERNS]> {
     kit.sounds.iter().map(|s| s.patterns).collect()
 }
@@ -277,26 +291,60 @@ impl FxView {
         }
     }
 
+    /// A drum machine's move, shown as made (`FxView::reflect`); what the
+    /// pattern cannot take changes nothing.
+    pub(super) fn reflect_pattern(&mut self, command: &FxCommand) {
+        let Some(unit) = pattern_unit(command).filter(|&u| u < self.patterns.len()) else {
+            return;
+        };
+        let p = &mut self.patterns[unit];
+        let shown = p.pattern();
+        match *command {
+            FxCommand::PatternKnob(_, knob, value) if knob < 3 => {
+                p.knobs[knob] = value.clamp(0.0, 1.0);
+            }
+            FxCommand::PatternDuck(_, on) => p.duck = on,
+            FxCommand::PatternRoll(_, on) => p.rolling = on,
+            FxCommand::PatternSound(_, sound) if sound < p.live.len() => p.sound = sound,
+            FxCommand::PatternStep(_, step, on) => {
+                if let Some(live) = p.live.get_mut(p.sound)
+                    && step < live[shown].cells()
+                {
+                    live[shown].set(step, on);
+                }
+            }
+            FxCommand::PatternReset(_) => {
+                if let (Some(live), Some(saved)) = (p.live.get_mut(p.sound), p.saved.get(p.sound)) {
+                    live[shown] = saved[shown];
+                }
+            }
+            FxCommand::PatternClear(_) => {
+                if let Some(live) = p.live.get_mut(p.sound) {
+                    live[shown].bits = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Shows `command` and sends it.
+    fn send_pattern(&mut self, command: FxCommand, out: &mut Vec<Command>) {
+        self.reflect_pattern(&command);
+        out.push(Command::Fx(command));
+    }
+
     fn set_pattern_knob(&mut self, u: usize, i: usize, v: f32, out: &mut Vec<Command>) {
-        self.patterns[u].knobs[i] = v.clamp(0.0, 1.0);
-        out.push(Command::Fx(FxCommand::PatternKnob(
-            u,
-            i,
-            self.patterns[u].knobs[i],
-        )));
+        self.send_pattern(FxCommand::PatternKnob(u, i, v.clamp(0.0, 1.0)), out);
     }
 
     fn toggle_duck(&mut self, u: usize, out: &mut Vec<Command>) {
-        let p = &mut self.patterns[u];
-        p.duck = !p.duck;
-        out.push(Command::Fx(FxCommand::PatternDuck(u, p.duck)));
+        let duck = !self.patterns[u].duck;
+        self.send_pattern(FxCommand::PatternDuck(u, duck), out);
     }
 
     fn set_roll(&mut self, u: usize, on: bool, out: &mut Vec<Command>) {
-        let p = &mut self.patterns[u];
-        if p.rolling != on {
-            p.rolling = on;
-            out.push(Command::Fx(FxCommand::PatternRoll(u, on)));
+        if self.patterns[u].rolling != on {
+            self.send_pattern(FxCommand::PatternRoll(u, on), out);
         }
     }
 
@@ -310,40 +358,33 @@ impl FxView {
     }
 
     fn select_sound(&mut self, u: usize, sound: usize, out: &mut Vec<Command>) {
-        let p = &mut self.patterns[u];
-        if sound < p.live.len() {
-            p.sound = sound;
-            out.push(Command::Fx(FxCommand::PatternSound(u, sound)));
+        if sound < self.patterns[u].live.len() {
+            self.send_pattern(FxCommand::PatternSound(u, sound), out);
         }
     }
 
     fn toggle_step(&mut self, u: usize, step: usize, out: &mut Vec<Command>) {
-        let p = &mut self.patterns[u];
+        let p = &self.patterns[u];
         let n = p.pattern();
-        if let Some(live) = p.live.get_mut(p.sound)
+        if let Some(live) = p.live.get(p.sound)
             && step < live[n].cells()
         {
             let on = !live[n].on(step);
-            live[n].set(step, on);
-            out.push(Command::Fx(FxCommand::PatternStep(u, step, on)));
+            self.send_pattern(FxCommand::PatternStep(u, step, on), out);
         }
     }
 
     fn reset_pattern(&mut self, u: usize, out: &mut Vec<Command>) {
-        let p = &mut self.patterns[u];
-        let n = p.pattern();
-        if let (Some(live), Some(saved)) = (p.live.get_mut(p.sound), p.saved.get(p.sound)) {
-            live[n] = saved[n];
-            out.push(Command::Fx(FxCommand::PatternReset(u)));
+        let p = &self.patterns[u];
+        if p.live.get(p.sound).is_some() && p.saved.get(p.sound).is_some() {
+            self.send_pattern(FxCommand::PatternReset(u), out);
         }
     }
 
     fn clear_pattern(&mut self, u: usize, out: &mut Vec<Command>) {
-        let p = &mut self.patterns[u];
-        let n = p.pattern();
-        if let Some(live) = p.live.get_mut(p.sound) {
-            live[n].bits = 0;
-            out.push(Command::Fx(FxCommand::PatternClear(u)));
+        let p = &self.patterns[u];
+        if p.live.get(p.sound).is_some() {
+            self.send_pattern(FxCommand::PatternClear(u), out);
         }
     }
 
@@ -931,5 +972,72 @@ mod tests {
         state.units[0].on = true;
         v.set_pattern_steps(&state);
         assert_eq!(v.patterns[0].step, Some(5));
+    }
+
+    /// Each kind of drum machine command: the view that sent it and a fresh
+    /// view that reflects it end equal.
+    #[test]
+    fn a_pattern_that_reflects_a_command_ends_as_the_one_that_sent_it() {
+        type Move = Box<dyn Fn(&mut FxView, &mut Vec<Command>)>;
+        let act = |action: Action, trigger: Trigger| -> Move {
+            Box::new(move |v, o| {
+                v.apply(action, trigger, o);
+            })
+        };
+        let moves: Vec<(&str, Vec<Move>)> = vec![
+            (
+                "knob",
+                vec![act(Action::FxKnob { unit: 0, knob: 0 }, Trigger::Set(0.9))],
+            ),
+            (
+                "duck",
+                vec![act(Action::FxButton { unit: 0, button: 2 }, Trigger::Press)],
+            ),
+            (
+                "sound",
+                vec![act(Action::FxButton { unit: 0, button: 1 }, Trigger::Press)],
+            ),
+            (
+                "step",
+                vec![act(
+                    Action::PatternStep { unit: 0, step: 3 },
+                    Trigger::Press,
+                )],
+            ),
+            (
+                "reset",
+                vec![
+                    act(Action::PatternStep { unit: 0, step: 5 }, Trigger::Press),
+                    act(Action::PatternReset { unit: 0 }, Trigger::Press),
+                ],
+            ),
+            (
+                "clear",
+                vec![act(Action::PatternClear { unit: 0 }, Trigger::Press)],
+            ),
+            (
+                "roll",
+                vec![act(Action::PatternRoll { unit: 0 }, Trigger::Press)],
+            ),
+        ];
+        for (name, steps) in moves {
+            let mut sender = view_with(kit(3));
+            let mut out = Vec::new();
+            for step in &steps {
+                step(&mut sender, &mut out);
+            }
+            assert!(!out.is_empty(), "{name}: something is sent");
+            let mut reflecting = view_with(kit(3));
+            for c in &out {
+                if let Command::Fx(f) = c {
+                    reflecting.reflect(f);
+                }
+            }
+            assert_eq!(reflecting.status(), sender.status(), "{name}");
+            assert_eq!(
+                reflecting.patterns[0].rolling, sender.patterns[0].rolling,
+                "{name}"
+            );
+        }
     }
 }

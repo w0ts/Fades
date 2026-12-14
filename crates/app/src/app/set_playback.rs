@@ -59,6 +59,8 @@ pub(crate) struct Playback {
     pub(super) on_decks: [Option<usize>; DECKS],
     /// What the User had before the set played.
     user_mixer: MixerStatus,
+    user_fx: [crate::fx_view::UnitStatus; fades_engine::FX_UNITS],
+    user_routing: [fades_engine::FxRouting; fades_engine::FX_UNITS],
     user_clock_bpm: f64,
     /// The outside clocks the User's sync followed (Link, MIDI clock in).
     user_link: bool,
@@ -149,6 +151,8 @@ impl App {
             missing,
             on_decks: [None; DECKS],
             user_mixer: self.mixer.status(),
+            user_fx: self.fx.status(),
+            user_routing: self.fx.routings(),
             user_clock_bpm: user_sync.clock_bpm,
             user_link: user_sync.link,
             user_external: user_sync.external,
@@ -165,6 +169,25 @@ impl App {
         let id = self.find_set_track(entry)?;
         let track = self.browser.library()?.track(id).ok().flatten()?;
         Some(PathBuf::from(track.path))
+    }
+
+    /// The views that keep their own model show a move of the set's (or
+    /// one given back) as if they had made it: the mixer, the FX units,
+    /// a deck's tempo fader, loop size and stems' controls.
+    pub(super) fn reflect_set_move(&mut self, command: &Command) {
+        match command {
+            Command::Mixer(m) => self.mixer.reflect(m),
+            Command::Fx(f) => {
+                self.fx.reflect(f);
+                self.mixer.reflect_fx(f);
+            }
+            Command::Deck(d, _) | Command::Stem(d, _) => {
+                if let Some(view) = self.decks.get_mut(*d) {
+                    view.reflect(command);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Deck `deck`'s panel shows the set's track `entry` (none: an empty
@@ -229,8 +252,8 @@ impl App {
         }
         let played = playback.marks.played();
         let started = playback.marks.started();
-        let mut moved = Vec::new();
-        let mut switched = Vec::new();
+        // What the views show, in the order the engine applied it.
+        let mut shown = Vec::new();
         while let Some(t) = playback.steps.get(playback.shown) {
             if !started || t.frame > played {
                 break;
@@ -238,19 +261,19 @@ impl App {
             match &t.step {
                 Step::Event(e) => {
                     // A control taken over shows the User's hand.
-                    if let SetEvent::Mixer(c) = **e
-                        && !key_of(&Command::Mixer(c)).is_some_and(|k| playback.mask.taken(k))
+                    if let Some(c) = reflected(e, playback.rate)
+                        && !key_of(&c).is_some_and(|k| playback.mask.taken(k))
                     {
-                        moved.push(c);
+                        shown.push(Shown::Move(c));
                     }
                 }
                 Step::Load { deck, index } => {
                     playback.on_decks[*deck] = Some(*index);
-                    switched.push((*deck, playback.tracks.get(*index).cloned()));
+                    shown.push(Shown::Track(*deck, playback.tracks.get(*index).cloned()));
                 }
                 Step::Unload(deck) => {
                     playback.on_decks[*deck] = None;
-                    switched.push((*deck, None));
+                    shown.push(Shown::Track(*deck, None));
                 }
             }
             playback.shown += 1;
@@ -264,11 +287,11 @@ impl App {
         }
         playback.played.extend(fresh);
         let ended = started && played >= playback.length;
-        for c in moved {
-            self.mixer.reflect(&c);
-        }
-        for (deck, entry) in switched {
-            self.show_set_track(deck, entry.as_ref());
+        for s in shown {
+            match s {
+                Shown::Move(c) => self.reflect_set_move(&c),
+                Shown::Track(deck, entry) => self.show_set_track(deck, entry.as_ref()),
+            }
         }
         if ended {
             self.stop_set_playback();
@@ -289,6 +312,8 @@ impl App {
         let mut back: Vec<Command> = vec![Command::Lane(None)];
         back.extend((0..DECKS).map(|d| Command::Deck(d, DeckCommand::Pause)));
         self.mixer.restore(&playback.user_mixer);
+        self.fx.restore(&playback.user_fx, &mut back);
+        self.fx.restore_routings(playback.user_routing);
         back.extend(self.sound_commands(playback.user_clock_bpm));
         back.extend([
             Command::Sync(SyncCommand::SetLink(playback.user_link)),
@@ -363,6 +388,25 @@ impl App {
     pub(crate) fn set_played(&self) -> Option<u64> {
         let p = self.set.playback.as_ref()?;
         p.marks.started().then(|| p.marks.played())
+    }
+}
+
+/// What a view shows of the playback.
+enum Shown {
+    Move(Command),
+    Track(usize, Option<TrackEntry>),
+}
+
+/// The command of a set's move that a view shows, as the engine got it;
+/// the moves no view keeps a model of are left out (nothing is built
+/// for them).
+fn reflected(event: &SetEvent, rate: u32) -> Option<Command> {
+    match event {
+        SetEvent::Mixer(c) => Some(Command::Mixer(*c)),
+        SetEvent::Fx(_) | SetEvent::Deck(..) | SetEvent::Stem(..) => {
+            fades_engine::journal::replay::command(event, rate)
+        }
+        _ => None,
     }
 }
 

@@ -342,6 +342,20 @@ impl FxView {
         out: &mut Vec<Command>,
     ) {
         let index = slot.unwrap_or(0);
+        self.took_effect(u, slot, kind);
+        out.push(self.set_effect(u, index, kind));
+        if self.restore && kind != EffectKind::None {
+            match slot {
+                Some(s) => self.recall_slot(u, s, out),
+                None => self.recall_single(u, out),
+            }
+        }
+    }
+
+    /// Unit `u`'s `slot` took `kind` (`None`: the Single mode's effect): a
+    /// slot's amount, or the Single effect's knobs and buttons, start at
+    /// the effect's own.
+    fn took_effect(&mut self, u: usize, slot: Option<usize>, kind: EffectKind) {
         let c = &mut self.units[u];
         let info = kind.info();
         if let Some(s) = slot {
@@ -350,13 +364,45 @@ impl FxView {
             c.params = info.defaults;
             c.buttons = [false; 3];
         }
-        c.kinds[index] = kind;
-        out.push(self.set_effect(u, index, kind));
-        if self.restore && kind != EffectKind::None {
-            match slot {
-                Some(s) => self.recall_slot(u, s, out),
-                None => self.recall_single(u, out),
+        c.kinds[slot.unwrap_or(0)] = kind;
+    }
+
+    /// Shows a move the view did not make itself (a set playing back), as
+    /// if it had made it; sends nothing. The mixer's channel effects are
+    /// the mixer view's (`MixerView::reflect_fx`).
+    pub fn reflect(&mut self, command: &FxCommand) {
+        let unit = |u: usize| u < FX_UNITS;
+        match command {
+            FxCommand::SetMode(u, mode) if unit(*u) => self.units[*u].mode = *mode,
+            FxCommand::SetRouting(u, routing) if unit(*u) => self.routing[*u] = *routing,
+            FxCommand::SetOn(u, on) if unit(*u) => self.units[*u].on = *on,
+            FxCommand::SetDryWet(u, v) if unit(*u) => self.units[*u].dry_wet = v.clamp(0.0, 1.0),
+            FxCommand::SetEffect {
+                unit: u,
+                slot,
+                effects,
+            } if unit(*u) && *slot < FX_SLOTS => {
+                let single = self.units[*u].mode == FxMode::Single && *slot == 0;
+                self.took_effect(*u, (!single).then_some(*slot), effects[0].kind());
             }
+            FxCommand::SetAmount(u, s, v) if unit(*u) && *s < FX_SLOTS => {
+                self.units[*u].amounts[*s] = v.clamp(0.0, 1.0);
+            }
+            FxCommand::SetSlotOn(u, s, on) if unit(*u) && *s < FX_SLOTS => {
+                self.units[*u].slot_on[*s] = *on;
+            }
+            FxCommand::SetParam(u, i, v) if unit(*u) && *i < 3 => {
+                self.units[*u].params[*i] = v.clamp(0.0, 1.0);
+            }
+            FxCommand::SetButton(u, i, on) if unit(*u) && *i < 3 => {
+                self.units[*u].buttons[*i] = *on;
+            }
+            FxCommand::Assign {
+                channel,
+                unit: u,
+                on,
+            } if unit(*u) && *channel < DECKS => self.units[*u].assign[*channel] = *on,
+            other => self.reflect_pattern(other),
         }
     }
 
@@ -476,6 +522,16 @@ impl FxView {
                 self.units[u].dry_wet = saved.controls.dry_wet;
             }
         }
+    }
+
+    /// Each unit's routing (not in `status`: a setting of the units).
+    pub fn routings(&self) -> [FxRouting; FX_UNITS] {
+        self.routing
+    }
+
+    /// Puts `routing` back in the view; `all_commands` sends it.
+    pub fn restore_routings(&mut self, routing: [FxRouting; FX_UNITS]) {
+        self.routing = routing;
     }
 
     pub fn initial_commands(&self) -> Vec<Command> {
@@ -1531,5 +1587,107 @@ mod tests {
             (v.units[0].params[0] - (beat - 0.125).max(0.0)).abs() < 1e-6,
             "BEAT"
         );
+    }
+
+    /// Each kind of command the FX units send: the view that sent it and a
+    /// fresh view that reflects it end equal, and reflecting sends nothing.
+    #[test]
+    fn a_view_that_reflects_a_command_ends_as_the_one_that_sent_it() {
+        type Move = Box<dyn Fn(&mut FxView, &mut Vec<Command>)>;
+        let set = |v: f32| Trigger::Set(v);
+        let press = Trigger::Press;
+        let moves: Vec<(&str, Move)> = vec![
+            (
+                "on",
+                Box::new(move |v, o| {
+                    v.apply(Action::FxOn { unit: 0 }, set(1.0), o);
+                }),
+            ),
+            (
+                "dry/wet",
+                Box::new(move |v, o| {
+                    v.apply(Action::FxDryWet { unit: 1 }, set(0.4), o);
+                }),
+            ),
+            (
+                "amount",
+                Box::new(move |v, o| {
+                    v.apply(Action::FxKnob { unit: 0, knob: 2 }, set(0.7), o);
+                }),
+            ),
+            (
+                "slot on",
+                Box::new(move |v, o| {
+                    v.apply(Action::FxButton { unit: 1, button: 1 }, set(1.0), o);
+                }),
+            ),
+            (
+                "assign",
+                Box::new(move |v, o| {
+                    v.apply(
+                        Action::FxAssign {
+                            channel: 3,
+                            unit: 0,
+                        },
+                        set(1.0),
+                        o,
+                    );
+                }),
+            ),
+            (
+                "effect",
+                Box::new(move |v, o| {
+                    v.apply(
+                        Action::FxSelect { unit: 0, slot: 1 },
+                        Trigger::Delta(2.0),
+                        o,
+                    );
+                }),
+            ),
+            (
+                "routing",
+                Box::new(|v, o| v.set_routing(1, FxRouting::Send, o)),
+            ),
+            ("mode", Box::new(|v, o| v.set_mode(0, FxMode::Single, o))),
+            (
+                "single effect",
+                Box::new(|v, o| {
+                    v.set_mode(0, FxMode::Single, o);
+                    v.apply(
+                        Action::FxSelect { unit: 0, slot: 0 },
+                        Trigger::Delta(3.0),
+                        o,
+                    );
+                }),
+            ),
+            (
+                "param",
+                Box::new(move |v, o| {
+                    v.set_mode(1, FxMode::Single, o);
+                    v.apply(Action::FxKnob { unit: 1, knob: 1 }, set(0.6), o);
+                }),
+            ),
+            (
+                "button",
+                Box::new(move |v, o| {
+                    v.set_mode(1, FxMode::Single, o);
+                    v.apply(Action::FxButton { unit: 1, button: 2 }, press, o);
+                }),
+            ),
+        ];
+        for (name, send) in moves {
+            let mut sender = FxView::new(48_000, KitLibrary::none());
+            let mut out = Vec::new();
+            send(&mut sender, &mut out);
+            assert!(!out.is_empty(), "{name}: something is sent");
+            let mut reflecting = FxView::new(48_000, KitLibrary::none());
+            for c in &out {
+                if let Command::Fx(f) = c {
+                    reflecting.reflect(f);
+                }
+            }
+            assert_eq!(reflecting.status(), sender.status(), "{name}");
+            assert_eq!(reflecting.routing, sender.routing, "{name}");
+        }
     }
 }
