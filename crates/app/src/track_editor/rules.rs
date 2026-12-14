@@ -3,12 +3,14 @@
 //! pointer takes, the helpers' kinds and how far the grid strays from one
 //! tempo.
 
-use fades_formats::tempo::{Beats, HelperKind, TempoMap};
+use fades_formats::tempo::{Beats, HelperKind, TempoMap, is_bar_one};
 use fades_library::grid_versions::{GridVersions, InUse};
 
-/// The narrowest and widest the big waveform shows, s: zoomed in all the
-/// way, a beat or two, drawn from the samples themselves.
+/// The narrowest the big waveform shows, s: zoomed in all the way, a beat
+/// or two, drawn from the samples themselves.
 pub const MIN_SPAN_S: f64 = 0.5;
+/// The widest it shows while the track's length is not known, s; once it
+/// is, the whole track ([`widest_span_s`]).
 pub const MAX_SPAN_S: f64 = 900.0;
 /// What it shows of a track just loaded, s.
 pub const DEFAULT_SPAN_S: f64 = 16.0;
@@ -22,6 +24,22 @@ const MARGIN: f64 = 0.1;
 /// While the track plays, the view moves on when the playhead passes this
 /// share of it.
 const FOLLOW_AT: f64 = 0.9;
+/// Grid lines of one kind this far apart (px) or more show fully; closer,
+/// they fade, and at [`GRID_GONE_PX`] apart they are gone.
+pub const GRID_FULL_PX: f32 = 24.0;
+pub const GRID_GONE_PX: f32 = 8.0;
+/// A phrase of the grid, in beats: eight bars.
+pub const PHRASE_BEATS: f64 = 32.0;
+
+/// The widest the big waveform shows a track `duration_s` long: the whole
+/// track across the width, no further.
+pub fn widest_span_s(duration_s: f64) -> f64 {
+    if duration_s.is_finite() && duration_s > 0.0 {
+        duration_s.max(MIN_SPAN_S)
+    } else {
+        MAX_SPAN_S
+    }
+}
 
 /// The seconds the big waveform shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,7 +69,7 @@ impl View {
         if !(factor.is_finite() && factor > 0.0 && around_s.is_finite()) {
             return self;
         }
-        let span_s = (self.span_s * factor).clamp(MIN_SPAN_S, MAX_SPAN_S);
+        let span_s = (self.span_s * factor).clamp(MIN_SPAN_S, widest_span_s(duration_s));
         let share = ((around_s - self.start_s) / self.span_s).clamp(0.0, 1.0);
         Self {
             start_s: around_s - share * span_s,
@@ -84,15 +102,78 @@ impl View {
         .clamped(duration_s)
     }
 
-    /// Within the track, a margin either side.
+    /// Within the track, never wider than it, with a margin either side
+    /// that shrinks to nothing as the whole track comes into view.
     #[must_use]
     pub fn clamped(self, duration_s: f64) -> Self {
-        let margin = MARGIN * self.span_s;
-        let last = (duration_s.max(0.0) - self.span_s + margin).max(-margin);
+        let duration_s = duration_s.max(0.0);
+        let span_s = self.span_s.min(widest_span_s(duration_s));
+        let margin = (MARGIN * span_s).min(duration_s - span_s).max(0.0);
+        let last = (duration_s - span_s + margin).max(-margin);
         Self {
             start_s: self.start_s.clamp(-margin, last),
-            ..self
+            span_s,
         }
+    }
+}
+
+/// How wide (px) a beat of `map` is in the middle of `window` drawn
+/// `width` px wide.
+pub fn beat_px(map: &TempoMap, (from_s, to_s): (f64, f64), width: f32) -> f32 {
+    let span_s = to_s - from_s;
+    if span_s <= 0.0 {
+        return f32::INFINITY;
+    }
+    let period_s = map.period_at(f64::midpoint(from_s, to_s));
+    (f64::from(width) * period_s / span_s) as f32
+}
+
+/// How strongly lines `spacing_px` apart show: 1 from [`GRID_FULL_PX`],
+/// 0 at [`GRID_GONE_PX`] and closer, evenly between.
+pub fn crowd_alpha(spacing_px: f32) -> f32 {
+    let share = (spacing_px - GRID_GONE_PX) / (GRID_FULL_PX - GRID_GONE_PX);
+    if share.is_nan() {
+        0.0
+    } else {
+        share.clamp(0.0, 1.0)
+    }
+}
+
+/// Which line of the grid a beat draws: the first of a phrase, of a bar,
+/// or any other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridLine {
+    Beat,
+    Bar,
+    Phrase,
+}
+
+impl GridLine {
+    /// The line of beat number `beat` (beat 0 starts bar 1 and a phrase).
+    pub fn of(beat: f64) -> Self {
+        if beat.rem_euclid(PHRASE_BEATS) == 0.0 {
+            Self::Phrase
+        } else if is_bar_one(beat) {
+            Self::Bar
+        } else {
+            Self::Beat
+        }
+    }
+
+    /// Beats from one line of this kind to the next.
+    fn beats(self) -> f32 {
+        match self {
+            Self::Beat => 1.0,
+            Self::Bar => 4.0,
+            Self::Phrase => PHRASE_BEATS as f32,
+        }
+    }
+
+    /// How strongly the line shows when a beat is `beat_px` wide: from the
+    /// room between lines of its kind, so zooming out the beats fade first,
+    /// then the bars, then the phrases.
+    pub fn alpha(self, beat_px: f32) -> f32 {
+        crowd_alpha(beat_px * self.beats())
     }
 }
 
@@ -283,8 +364,71 @@ mod tests {
         assert!(near(zoomed.span_s, 10.0));
         assert!(near(zoomed.start_s, 12.5), "15 s stays a quarter in");
         assert!(near(view.zoomed(1e-6, 15.0, 300.0).span_s, MIN_SPAN_S));
-        assert!(near(view.zoomed(1e6, 15.0, 3000.0).span_s, MAX_SPAN_S));
+        assert!(near(view.zoomed(1e6, 15.0, 3000.0).span_s, 3000.0));
+        assert!(
+            near(view.zoomed(1e6, 15.0, 0.0).span_s, MAX_SPAN_S),
+            "length unknown"
+        );
         assert_eq!(view.zoomed(f64::NAN, 15.0, 300.0), view);
+    }
+
+    #[test]
+    fn zoomed_all_the_way_out_the_whole_track_fills_the_width() {
+        let view = View {
+            start_s: 100.0,
+            span_s: 20.0,
+        };
+        let out = view.zoomed(1e6, 150.0, 300.0);
+        assert_eq!(out.window(), (0.0, 300.0), "no room before or after");
+        let nearly = view.zoomed(14.0, 150.0, 300.0);
+        assert!(near(nearly.span_s, 280.0));
+        let (from, to) = nearly.window();
+        assert!(
+            from >= -20.0 && to <= 320.0,
+            "the margin shrinks: {from} {to}"
+        );
+        assert!(near(widest_span_s(0.2), MIN_SPAN_S));
+        assert!(near(widest_span_s(f64::NAN), MAX_SPAN_S));
+    }
+
+    #[test]
+    fn grid_lines_fade_as_they_crowd() {
+        assert!(near(crowd_alpha(GRID_FULL_PX).into(), 1.0));
+        assert!(near(crowd_alpha(100.0).into(), 1.0));
+        assert!(near(crowd_alpha(GRID_GONE_PX).into(), 0.0));
+        assert!(near(crowd_alpha(1.0).into(), 0.0));
+        assert!(near(crowd_alpha(16.0).into(), 0.5));
+        assert!(near(crowd_alpha(f32::NAN).into(), 0.0));
+        assert!(near(crowd_alpha(f32::INFINITY).into(), 1.0));
+    }
+
+    #[test]
+    fn zooming_out_the_beats_fade_first_then_the_bars_then_the_phrases() {
+        assert_eq!(GridLine::of(0.0), GridLine::Phrase);
+        assert_eq!(GridLine::of(64.0), GridLine::Phrase);
+        assert_eq!(GridLine::of(4.0), GridLine::Bar);
+        assert_eq!(GridLine::of(-4.0), GridLine::Bar);
+        assert_eq!(GridLine::of(5.0), GridLine::Beat);
+        let all = |px: f32| GridLine::of(1.0).alpha(px) + GridLine::of(4.0).alpha(px);
+        // Zoomed in: every line shows.
+        assert!(near(GridLine::Beat.alpha(GRID_FULL_PX).into(), 1.0));
+        // A beat 3 px wide: the beats are gone, the bars (12 px) fading in.
+        assert!(near(GridLine::Beat.alpha(3.0).into(), 0.0));
+        assert!(near(GridLine::Bar.alpha(3.0).into(), 0.25));
+        assert!(near(GridLine::Phrase.alpha(3.0).into(), 1.0));
+        // Six minutes in 1000 px at 120 BPM: only the phrases are left.
+        assert!(near(all(1000.0 * 0.5 / 360.0).into(), 0.0));
+        assert!(near(
+            GridLine::Phrase.alpha(1000.0 * 0.5 / 360.0).into(),
+            1.0
+        ));
+    }
+
+    #[test]
+    fn a_beat_is_as_wide_as_its_share_of_the_window() {
+        let map = TempoMap::constant(120.0, 0.0).unwrap();
+        assert!(near(beat_px(&map, (0.0, 10.0), 1000.0).into(), 50.0));
+        assert!(beat_px(&map, (5.0, 5.0), 1000.0).is_infinite());
     }
 
     #[test]
@@ -297,7 +441,9 @@ mod tests {
         assert!(near(view.centred(299.0, 300.0).start_s, 282.0));
         assert!(near(view.centred(100.0, 300.0).start_s, 90.0));
         let short = view.clamped(5.0);
-        assert!(near(short.start_s, -2.0), "a short track from its start");
+        assert_eq!(short.window(), (0.0, 5.0), "a short track, whole");
+        let unknown = view.clamped(0.0);
+        assert!(near(unknown.span_s, 20.0) && near(unknown.start_s, 0.0));
     }
 
     #[test]

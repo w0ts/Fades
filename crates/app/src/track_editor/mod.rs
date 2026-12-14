@@ -212,6 +212,12 @@ impl TrackEditor {
         }
     }
 
+    /// The seconds the big waveform shows.
+    #[cfg(test)]
+    pub(crate) fn window(&self) -> (f64, f64) {
+        self.shown.window()
+    }
+
     /// Whether a background job runs (the page then repaints).
     pub fn working(&self) -> bool {
         self.novelty.working() || self.refit.is_some() || self.stem_lanes.working()

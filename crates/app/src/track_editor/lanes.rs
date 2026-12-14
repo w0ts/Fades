@@ -14,11 +14,13 @@ use crate::i18n::tr;
 use crate::{theme, waveform};
 
 use super::look_menu::look_popup;
-use super::rules::{self, Mark};
+use super::rules::{self, GridLine, Mark};
 use super::stem_lanes;
 use super::{Act, Drag, Facts, TrackEditor};
 
-const OVERVIEW: f32 = 28.0;
+/// The whole track: as tall as a deck's overview row, with the strip of
+/// sections under it.
+const OVERVIEW: f32 = crate::deck_view::heights::OVERVIEW_ROW + waveform::sections::STRIP;
 const RULER: f32 = 16.0;
 const MARKS: f32 = 22.0;
 /// The section lane: as tall as the strip under a deck's overview.
@@ -101,21 +103,32 @@ impl TrackEditor {
         self.shown = self.shown.clamped(duration);
     }
 
-    /// The whole track, the part shown framed: a click or a drag shows
+    /// The whole track with the strip of its sections under it, as under
+    /// a deck's overview, the part shown framed: a click or a drag shows
     /// the part around the pointer.
     fn overview(&mut self, ui: &mut Ui, facts: &Facts<'_>, width: f32) {
         let t = theme::get(ui.ctx());
         let deck = facts.deck();
         let (rect, response) =
             ui.allocate_exact_size(vec2(width, OVERVIEW), Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, t.well);
+        ui.painter_at(rect).rect_filled(rect, 0.0, t.well);
         let whole = (0.0, deck.duration_s.max(1.0));
+        let starts = self.view.section_starts();
+        let (wave, under) = waveform::sections::split(rect, !starts.is_empty());
+        if let Some(under) = under {
+            crate::deck_view::DeckView::section_strip(
+                &ui.painter_at(under),
+                (under, whole),
+                deck.duration_s,
+                &starts,
+            );
+        }
+        let painter = ui.painter_at(rect);
         let stems = self.stem_wave();
         // The whole track has no spectrogram view: Spectrum instead.
         self.view.paint_track(
-            &painter,
-            (rect, whole),
+            &ui.painter_at(wave),
+            (wave, whole),
             deck.position_s,
             &facts.wave.without_spectrogram(),
             stems.as_ref(),
@@ -133,7 +146,7 @@ impl TrackEditor {
         );
         waveform::marker(
             &painter,
-            rect,
+            wave,
             waveform::x_of(rect, whole, deck.position_s),
             t.playhead,
             1.5,
@@ -391,12 +404,25 @@ impl TrackEditor {
         let t = theme::get(painter.ctx());
         let deck = lane.facts.deck();
         if let Some(map) = &lane.facts.map {
+            // Lines that crowd fade (`GridLine::alpha`): zoomed out, the
+            // beats go, then the bars; the phrases stay longest.
+            let beat_px = rules::beat_px(map, lane.window, lane.rect.width());
             for (at, bar) in map.beats_in(lane.window.0, lane.window.1) {
-                let (colour, width) = if bar {
-                    (t.text.gamma_multiply(0.75), 1.5)
+                let line = if bar {
+                    GridLine::of(map.beat_at(at).round())
                 } else {
-                    (t.beat.gamma_multiply(1.6), 1.0)
+                    GridLine::Beat
                 };
+                let alpha = line.alpha(beat_px);
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let (colour, width) = if line == GridLine::Beat {
+                    (t.beat.gamma_multiply(1.6), 1.0)
+                } else {
+                    (t.text.gamma_multiply(0.75), 1.5)
+                };
+                let colour = colour.gamma_multiply(alpha);
                 waveform::marker(painter, lane.rect, lane.x(at), colour, width);
             }
             for a in map.anchors() {
@@ -543,11 +569,7 @@ fn ruler_lane(ui: &Ui, lane: &Lane<'_>) {
     let Some(map) = &lane.facts.map else {
         return;
     };
-    let bar_px = {
-        let at = f64::midpoint(lane.window.0, lane.window.1);
-        let bar_s = 4.0 * map.period_at(at);
-        f64::from(lane.rect.width()) * bar_s / (lane.window.1 - lane.window.0)
-    };
+    let bar_px = 4.0 * f64::from(rules::beat_px(map, lane.window, lane.rect.width()));
     let mut every = 1i64;
     while (bar_px * every as f64) < f64::from(BAR_LABEL_PX) && every < 1024 {
         every *= 2;
