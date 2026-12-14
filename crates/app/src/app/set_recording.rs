@@ -31,6 +31,9 @@ pub(crate) struct SetState {
     recover: Option<(Ask<Recover>, PathBuf)>,
     /// The set open for playback.
     pub(crate) opened: Option<PathBuf>,
+    /// Its tracks played as stems whose stems are not on this machine
+    /// (they play whole).
+    pub(super) stems_missing: usize,
     /// A set to delete, once the User says so.
     delete: Option<(Ask<()>, PathBuf)>,
     /// Whether the sets folder was looked through for leftovers.
@@ -775,7 +778,15 @@ pub(super) fn track_entry(browser: &mut crate::browser::Browser, id: i64) -> Tra
         title: row.as_ref().map_or_default(|r| r.title.clone()),
         artist: row.as_ref().map_or_default(|r| r.artist.clone()),
         length_s: row.and_then(|r| r.duration_s).unwrap_or(0.0),
+        stems: stems_here(browser, id).map(|file| set_file::StemsUsed {
+            separated_by: crate::stems::separated_by(&file),
+        }),
     }
+}
+
+/// The stems' file of library track `id` on this machine, if it has one.
+pub(super) fn stems_here(browser: &crate::browser::Browser, id: i64) -> Option<PathBuf> {
+    browser.stems_path(id).filter(|file| file.is_file())
 }
 
 /// A set's name from its file.

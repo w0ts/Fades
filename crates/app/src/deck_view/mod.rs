@@ -1465,10 +1465,10 @@ impl DeckView {
             _ => None,
         };
         let stem_info = if request.shows_only {
-            // The engine has the track and its grid already: the panel
-            // draws on the same map.
+            // The engine has the track (or its stems) and its grid already:
+            // the panel draws on the same map, and the stems' lanes.
             self.grid = request.tempo.clone().map(Grid::shared);
-            None
+            stems.map(|head| head.info)
         } else {
             let stem_info = self.send_load(audio, stems, out);
             if let Some(map) = &request.tempo {
@@ -2390,6 +2390,14 @@ impl DeckView {
         let (size, parts) = big_view::split(size, parts);
         self.set_size(size);
         self.set_parts(parts);
+    }
+
+    /// Whether the stems' lanes are drawn: their names and waveforms.
+    #[cfg(test)]
+    pub fn stem_lanes_drawn(&self) -> bool {
+        self.loaded
+            .as_ref()
+            .is_some_and(|l| l.stems.is_some() && l.stem_peaks.is_some())
     }
 
     /// Whether the stems' controls are on a row of the deck's own.

@@ -119,6 +119,21 @@ pub struct TrackEntry {
     pub title: String,
     pub artist: String,
     pub length_s: f64,
+    /// The track's stems on the machine that recorded the set (whether a
+    /// load played them is the load's own kind, `MaterialKind::LoadStems`).
+    /// Absent from sets written before and for a track without stems.
+    pub stems: Option<StemsUsed>,
+}
+
+/// The stems a set's track had, found again on playback by the track's
+/// identity (never a path); what separated them tells whether the stems
+/// found are the same.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StemsUsed {
+    /// What separated them; `None` for another application's stem file or
+    /// a separation that recorded nothing.
+    pub separated_by: Option<fades_formats::bstem::Separation>,
 }
 
 /// Reads `text` as `T` field by field: what cannot be read is left at its

@@ -18,7 +18,7 @@ use crate::set_takes::{self, Take};
 
 use crate::i18n::tr;
 use crate::mixer_view::MixerStatus;
-use crate::set_feeder::Feeder;
+use crate::set_feeder::{Feeder, Sources};
 use crate::set_file::{self, TrackEntry};
 use crate::set_play::{self, Step, Timed};
 use crate::{App, deck_view::DeckView};
@@ -93,15 +93,20 @@ impl App {
                 tr("moves this version cannot play")
             ));
         }
-        let paths: Vec<Option<PathBuf>> = set
+        let sources: Vec<Sources> = set
             .header
             .tracks
             .iter()
-            .map(|entry| self.set_track_path(entry))
+            .map(|entry| self.set_track_sources(entry))
             .collect();
-        let missing = paths.iter().filter(|p| p.is_none()).count();
+        let missing = sources.iter().filter(|s| s.track.is_none()).count();
         let (moves, outside) = set_takes::merge(&set.moves, &set.outside, &set.takes);
         let steps = set_play::plan(&moves, &outside);
+        self.set.stems_missing = set_play::stems_missing(&steps, |i| {
+            sources
+                .get(i)
+                .is_some_and(|s| s.track.is_some() && s.stems.is_none())
+        });
         let rate = set.header.rate;
         let fresh = fades_engine::FreshSound::new(self.output_rate());
         if let Some(first) = set.checkpoints.first() {
@@ -109,7 +114,7 @@ impl App {
         }
         let (writer, marks, lane) = fades_engine::lane(Some(fresh));
         let mask = marks.mask();
-        let feeder = match Feeder::start(steps.clone(), paths, rate, writer) {
+        let feeder = match Feeder::start(steps.clone(), sources, rate, writer) {
             Ok(feeder) => feeder,
             Err(e) => {
                 crate::toast::error(format!("{} {e}", tr("Cannot open the set:")));
@@ -163,12 +168,38 @@ impl App {
                 tr("of the set's tracks are not in the library: their decks stay empty")
             ));
         }
+        if self.set.stems_missing > 0 {
+            crate::toast::warning(format!(
+                "{} {}",
+                self.set.stems_missing,
+                tr("of the set's tracks played as stems have no stems here: they play whole")
+            ));
+        }
     }
 
-    fn set_track_path(&mut self, entry: &TrackEntry) -> Option<PathBuf> {
-        let id = self.find_set_track(entry)?;
-        let track = self.browser.library()?.track(id).ok().flatten()?;
-        Some(PathBuf::from(track.path))
+    /// Where the set's track `entry` is here, found by its identity: its
+    /// file and its stems' file.
+    fn set_track_sources(&mut self, entry: &TrackEntry) -> Sources {
+        let Some(id) = self.find_set_track(entry) else {
+            return Sources::default();
+        };
+        let track = self
+            .browser
+            .library()
+            .and_then(|lib| lib.track(id).ok().flatten())
+            .map(|t| PathBuf::from(t.path));
+        let stems = super::set_recording::stems_here(&self.browser, id);
+        if let (Some(file), Some(used)) = (&stems, &entry.stems) {
+            let here = crate::stems::separated_by(file);
+            if here != used.separated_by {
+                log::info!(
+                    "set playback: the stems of {} were separated otherwise than when the set \
+                     was recorded: they sound different",
+                    entry.title
+                );
+            }
+        }
+        Sources { track, stems }
     }
 
     /// The views that keep their own model show a move of the set's (or
@@ -193,8 +224,9 @@ impl App {
     /// Deck `deck`'s panel shows the set's track `entry` (none: an empty
     /// deck) as a load of the User's would, found by its identity; the
     /// engine has it from the set already, so nothing is sent. A track the
-    /// library does not hold shows the set's name for it.
-    fn show_set_track(&mut self, deck: usize, entry: Option<&TrackEntry>) {
+    /// library does not hold shows the set's name for it. A load of stems
+    /// shows the stems' lanes, when they are here.
+    fn show_set_track(&mut self, deck: usize, entry: Option<&TrackEntry>, stems: bool) {
         let Some(entry) = entry else {
             self.decks[deck].show_empty();
             return;
@@ -202,9 +234,12 @@ impl App {
         let found = self
             .find_set_track(entry)
             .and_then(|id| self.library_request(id));
-        if let Some((_, mut request)) = found {
+        if let Some((id, mut request)) = found {
             request.output_rate = self.output_rate();
             request.shows_only = true;
+            request.stems = stems
+                .then(|| super::set_recording::stems_here(&self.browser, id))
+                .flatten();
             self.decks[deck].show_empty();
             self.decks[deck].load(request);
         } else {
@@ -267,14 +302,20 @@ impl App {
                         shown.push(Shown::Move(c));
                     }
                 }
-                Step::Load { deck, index } => {
+                Step::Load { deck, index, stems } => {
                     playback.on_decks[*deck] = Some(*index);
-                    shown.push(Shown::Track(*deck, playback.tracks.get(*index).cloned()));
+                    shown.push(Shown::Track(
+                        *deck,
+                        playback.tracks.get(*index).cloned(),
+                        *stems,
+                    ));
                 }
                 Step::Unload(deck) => {
                     playback.on_decks[*deck] = None;
-                    shown.push(Shown::Track(*deck, None));
+                    shown.push(Shown::Track(*deck, None, false));
                 }
+                // The panel keeps the track: the stems' lanes are not drawn.
+                Step::Grow { .. } | Step::Ungrow(_) => {}
             }
             playback.shown += 1;
         }
@@ -290,7 +331,9 @@ impl App {
         for s in shown {
             match s {
                 Shown::Move(c) => self.reflect_set_move(&c),
-                Shown::Track(deck, entry) => self.show_set_track(deck, entry.as_ref()),
+                Shown::Track(deck, entry, stems) => {
+                    self.show_set_track(deck, entry.as_ref(), stems);
+                }
             }
         }
         if ended {
@@ -383,6 +426,12 @@ impl App {
         })
     }
 
+    /// The set's stems tracks playing whole for want of their stems (tests).
+    #[cfg(test)]
+    pub(crate) fn set_stems_missing(&self) -> Option<usize> {
+        self.set.opened.as_ref().map(|_| self.set.stems_missing)
+    }
+
     /// Frames played of the set (tests).
     #[cfg(test)]
     pub(crate) fn set_played(&self) -> Option<u64> {
@@ -394,7 +443,8 @@ impl App {
 /// What a view shows of the playback.
 enum Shown {
     Move(Command),
-    Track(usize, Option<TrackEntry>),
+    /// A deck's track, and whether as stems.
+    Track(usize, Option<TrackEntry>, bool),
 }
 
 /// The command of a set's move that a view shows, as the engine got it;

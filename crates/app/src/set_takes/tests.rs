@@ -148,7 +148,11 @@ fn an_fx_unit_given_back_gets_each_of_its_parts_back_in_order() {
 fn load(frame: u64, deck: usize) -> Timed {
     Timed {
         frame,
-        step: Step::Load { deck, index: 0 },
+        step: Step::Load {
+            deck,
+            index: 0,
+            stems: false,
+        },
     }
 }
 

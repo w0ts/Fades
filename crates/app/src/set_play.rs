@@ -2,7 +2,7 @@
 //! out: what each recorded move becomes, which commands of the app wait
 //! while a set plays, and how far the playback strays from the recording.
 
-use fades_engine::journal::{Checkpoint, Origin, SetEvent, Stamped, project};
+use fades_engine::journal::{Checkpoint, MaterialKind, Origin, SetEvent, Stamped, project};
 use fades_engine::takeover::{Mask, key_of};
 use fades_engine::{Command, DECKS};
 
@@ -13,8 +13,19 @@ use crate::set_file::starts_track;
 pub enum Step {
     /// A recorded move, made into its command when it is due.
     Event(Box<SetEvent>),
-    /// The set's track `index` goes on `deck` (prepared ahead).
-    Load { deck: usize, index: usize },
+    /// The set's track `index` goes on `deck` (prepared ahead): its stems
+    /// when it was loaded as stems.
+    Load {
+        deck: usize,
+        index: usize,
+        stems: bool,
+    },
+    /// Stems separated while the set was recorded came under the set's
+    /// track `index` playing whole on `deck`: the deck plays its stems from
+    /// here, as it did once they were ready.
+    Grow { deck: usize, index: usize },
+    /// The deck goes back to the whole track under its stems.
+    Ungrow(usize),
     /// The deck plays nothing (a deck empty at the set's start, or a load
     /// whose track is not known).
     Unload(usize),
@@ -29,10 +40,11 @@ pub struct Timed {
 /// The playback of `moves` (the state at the start first, as
 /// `set_file::compose` gives them): a deck no load reaches at the start is
 /// emptied first, so that the set starts as it was recorded. A load is the
-/// whole track, however it arrived when recorded (whole, while decoding,
-/// streamed): the same sound. What only follows a load (the decoding's
-/// end, stems still being separated or put back into the track) is left
-/// out. The records' drives and the outside clock (`outside`) go in by
+/// whole track or its whole stems, however it arrived when recorded (whole,
+/// while decoding, streamed): the same sound. The decoding's end only
+/// follows a load and is left out; stems separated while the set played
+/// come in whole where the separation started, and go back into the track
+/// where they did. The records' drives and the outside clock (`outside`) go in by
 /// their frames, after the moves of the same frame: a block's drive comes
 /// after the commands its callback started with.
 pub fn plan(moves: &[Stamped], outside: &[Stamped]) -> Vec<Timed> {
@@ -51,8 +63,9 @@ pub fn plan(moves: &[Stamped], outside: &[Stamped]) -> Vec<Timed> {
             step: Step::Unload(d),
         })
         .collect();
+    let mut on_decks: [Option<usize>; DECKS] = [None; DECKS];
     steps.extend(merged(moves, outside).filter_map(|m| {
-        step(m).map(|step| Timed {
+        step(m, &mut on_decks).map(|step| Timed {
             frame: m.frame,
             step,
         })
@@ -74,15 +87,28 @@ pub fn merged<'a>(
     })
 }
 
-fn step(m: &Stamped) -> Option<Step> {
+/// The step of move `m`; `on_decks` follows the set's track on each deck.
+fn step(m: &Stamped, on_decks: &mut [Option<usize>; DECKS]) -> Option<Step> {
     Some(match m.event {
-        SetEvent::Material(deck, kind) if starts_track(kind) => match m.note {
-            0 => Step::Unload(deck),
-            note => Step::Load {
-                deck,
-                index: usize::try_from(note - 1).ok()?,
-            },
+        SetEvent::Material(deck, kind) if starts_track(kind) => {
+            let index = m.note.checked_sub(1).and_then(|n| usize::try_from(n).ok());
+            if let Some(on) = on_decks.get_mut(deck) {
+                *on = index;
+            }
+            match index {
+                None => Step::Unload(deck),
+                Some(index) => Step::Load {
+                    deck,
+                    index,
+                    stems: kind == MaterialKind::LoadStems,
+                },
+            }
+        }
+        SetEvent::Material(deck, MaterialKind::Grow) => Step::Grow {
+            deck,
+            index: (*on_decks.get(deck)?)?,
         },
+        SetEvent::Material(deck, MaterialKind::Ungrow) => Step::Ungrow(deck),
         SetEvent::Material(..) => return None,
         ref e => Step::Event(Box::new(e.clone())),
     })
@@ -100,16 +126,45 @@ pub fn passes_during_playback(origin: Origin, command: &Command, mask: &Mask) ->
     key_of(command).is_some_and(|k| origin == Origin::Gesture || mask.taken(k))
 }
 
-/// The set's tracks the playback needs prepared by `frame`, in the order
-/// it needs them.
-pub fn tracks_needed(steps: &[Timed], through: u64) -> impl Iterator<Item = usize> + '_ {
+/// What a step needs prepared: the set's track `index`, whole or its
+/// stems.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Need {
+    pub index: usize,
+    pub stems: bool,
+}
+
+impl Step {
+    /// What the step needs prepared, if anything.
+    pub fn needs(&self) -> Option<Need> {
+        match *self {
+            Self::Load { index, stems, .. } => Some(Need { index, stems }),
+            Self::Grow { index, .. } => Some(Need { index, stems: true }),
+            _ => None,
+        }
+    }
+}
+
+/// What the playback needs prepared by `frame`, in the order it needs it.
+pub fn tracks_needed(steps: &[Timed], through: u64) -> impl Iterator<Item = Need> + '_ {
     steps
         .iter()
         .take_while(move |t| t.frame <= through)
-        .filter_map(|t| match t.step {
-            Step::Load { index, .. } => Some(index),
-            _ => None,
-        })
+        .filter_map(|t| t.step.needs())
+}
+
+/// How many of the set's tracks it plays as stems (loaded or grown) have
+/// no stems here (`without(index)`): they play whole.
+pub fn stems_missing(steps: &[Timed], without: impl Fn(usize) -> bool) -> usize {
+    let mut tracks: Vec<usize> = steps
+        .iter()
+        .filter_map(|t| t.step.needs())
+        .filter(|n| n.stems && without(n.index))
+        .map(|n| n.index)
+        .collect();
+    tracks.sort_unstable();
+    tracks.dedup();
+    tracks.len()
 }
 
 /// How far a deck may stand from where it stood when recorded, in seconds,
@@ -140,7 +195,7 @@ pub fn drift(recorded: &[Checkpoint], played: &Checkpoint) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use fades_engine::journal::{DeckMark, MaterialKind, Origin};
+    use fades_engine::journal::DeckMark;
     use fades_engine::{DeckCommand, MixerCommand, RecordTap};
 
     use super::*;
@@ -162,7 +217,10 @@ mod tests {
             moved(0, SetEvent::Mixer(MixerCommand::Crossfader(0.5)), 0),
             moved(10, SetEvent::Material(0, MaterialKind::LoadPartial), 1),
             moved(20, SetEvent::Material(0, MaterialKind::Complete), 0),
-            moved(25, SetEvent::Material(2, MaterialKind::Ungrow), 0),
+            moved(22, SetEvent::Material(0, MaterialKind::Grow), 0),
+            moved(25, SetEvent::Material(0, MaterialKind::Ungrow), 0),
+            moved(28, SetEvent::Material(2, MaterialKind::LoadStems), 3),
+            moved(29, SetEvent::Material(3, MaterialKind::Grow), 0),
             moved(30, SetEvent::Material(3, MaterialKind::LoadStreamed), 0),
         ];
         let steps = plan(&moves, &[]);
@@ -183,7 +241,11 @@ mod tests {
                 [
                     Timed {
                         frame: 0,
-                        step: Step::Load { deck: 1, index: 1 }
+                        step: Step::Load {
+                            deck: 1,
+                            index: 1,
+                            stems: false
+                        }
                     },
                     Timed {
                         frame: 0,
@@ -191,8 +253,29 @@ mod tests {
                     },
                     Timed {
                         frame: 10,
-                        step: Step::Load { deck: 0, index: 0 }
+                        step: Step::Load {
+                            deck: 0,
+                            index: 0,
+                            stems: false
+                        }
                     },
+                    Timed {
+                        frame: 22,
+                        step: Step::Grow { deck: 0, index: 0 }
+                    },
+                    Timed {
+                        frame: 25,
+                        step: Step::Ungrow(0)
+                    },
+                    Timed {
+                        frame: 28,
+                        step: Step::Load {
+                            deck: 2,
+                            index: 2,
+                            stems: true
+                        }
+                    },
+                    // Deck D plays nothing to grow stems under.
                     Timed {
                         frame: 30,
                         step: Step::Unload(3)
@@ -200,8 +283,17 @@ mod tests {
                 ]
             )
         );
-        assert_eq!(tracks_needed(&steps, 9).collect::<Vec<_>>(), [1]);
-        assert_eq!(tracks_needed(&steps, 99).collect::<Vec<_>>(), [1, 0]);
+        let need = |index, stems| Need { index, stems };
+        assert_eq!(
+            tracks_needed(&steps, 9).collect::<Vec<_>>(),
+            [need(1, false)]
+        );
+        assert_eq!(
+            tracks_needed(&steps, 99).collect::<Vec<_>>(),
+            [need(1, false), need(0, false), need(0, true), need(2, true)]
+        );
+        assert_eq!(stems_missing(&steps, |_| true), 2, "tracks 0 and 2");
+        assert_eq!(stems_missing(&steps, |i| i == 1), 0, "1 plays whole");
     }
 
     #[test]

@@ -134,6 +134,7 @@ mod set_feeder;
 mod set_file;
 mod set_folder;
 mod set_play;
+mod set_stems;
 mod set_takes;
 mod single_instance;
 mod slip_roll;

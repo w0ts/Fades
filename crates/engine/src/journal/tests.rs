@@ -127,6 +127,19 @@ fn a_load_is_marked_by_its_kind_and_keeps_no_material() {
 }
 
 #[test]
+fn stems_still_decoding_are_marked_as_a_stems_load_and_a_track_as_partial() {
+    let kind = |layers| {
+        let partial = Arc::new(crate::GrowingTrack::new(44_100, 1_000, layers));
+        match super::project(&Command::Deck(1, DeckCommand::LoadPartial(partial))) {
+            Some(SetEvent::Material(1, kind)) => kind,
+            other => panic!("not a load: {other:?}"),
+        }
+    };
+    assert_eq!(kind(crate::STEMS), MaterialKind::LoadStems);
+    assert_eq!(kind(1), MaterialKind::LoadPartial);
+}
+
+#[test]
 fn moves_carried_out_while_no_stream_renders_keep_the_last_frame() {
     let (mut renderer, controller) = channel(44_100);
     let sender = controller.command_sender();
