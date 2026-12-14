@@ -65,6 +65,8 @@ pub(crate) use loop_rec::LoopCopyFor;
 pub(crate) use pad_fx::PadFxDeck;
 pub(crate) use pads::PadPages;
 pub(crate) use quit::Quit;
+#[cfg(target_os = "macos")]
+pub(crate) use quit::show_window;
 pub(crate) use report::CrashAnswer;
 pub(crate) use sets::SetImport;
 pub(crate) use settings::start_engine;

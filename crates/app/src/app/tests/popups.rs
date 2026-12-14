@@ -80,6 +80,24 @@ fn a_close_while_hidden_and_silent_goes_through() {
 }
 
 #[test]
+fn the_quit_flag_follows_whether_quitting_would_ask() {
+    use std::sync::atomic::Ordering;
+    let mut h = Harness::new("popup-quit-flag");
+    h.frame();
+    assert!(
+        !h.app.quit_asks.load(Ordering::Relaxed),
+        "silent: no question"
+    );
+    let mut state = fades_engine::EngineState::default();
+    state.decks[2].playing = true;
+    h.app.note_quit_question(&state);
+    assert!(h.app.quit_asks.load(Ordering::Relaxed), "a deck plays");
+    h.app.quit = Quit::Confirmed;
+    h.app.note_quit_question(&state);
+    assert!(!h.app.quit_asks.load(Ordering::Relaxed), "already answered");
+}
+
+#[test]
 fn the_tagging_page_draws_its_tabs_in_the_app() {
     let mut h = Harness::new("popup-tagging-tabs");
     h.app.browser.open_tagging_page();

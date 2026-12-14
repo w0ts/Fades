@@ -101,6 +101,8 @@ mod played;
 mod power_source;
 mod prefs;
 mod preview;
+#[cfg(target_os = "macos")]
+mod quit_event;
 mod realtime_stems;
 mod recorder;
 mod repaint;
@@ -158,6 +160,8 @@ mod widgets;
 mod wifi_sync;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use eframe::egui::{self, CentralPanel, Panel, Ui};
@@ -274,7 +278,7 @@ pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
                 }
                 theme::set_tooltips(&cc.egui_ctx, app.settings.show_tooltips);
                 #[cfg(target_os = "macos")]
-                match menu::AppMenu::install(&cc.egui_ctx) {
+                match menu::AppMenu::install(&cc.egui_ctx, Arc::clone(&app.quit_asks)) {
                     Ok(m) => app.menu = Some(m),
                     Err(e) => toast::error(format!("Cannot install the menu bar: {e}")),
                 }
@@ -428,6 +432,9 @@ struct App {
     wakes: Option<single_instance::Wakes>,
     quit: app::Quit,
     quit_ask: Option<modal::Ask<()>>,
+    /// Whether quitting would ask now, for the Mac's quit request
+    /// (`quit_event`), read on the main thread outside the frame.
+    quit_asks: Arc<AtomicBool>,
     reset_ask: Option<modal::Ask<()>>,
     /// The question REC asks, and whether it is about stopping.
     rec_ask: Option<(modal::Ask<()>, bool)>,
@@ -673,6 +680,7 @@ impl App {
             wakes: None,
             quit: app::Quit::Free,
             quit_ask: None,
+            quit_asks: Arc::default(),
             reset_ask: None,
             rec_ask: None,
             audio_offer: app::AudioOffer::default(),

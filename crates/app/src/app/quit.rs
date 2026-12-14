@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use eframe::egui::{Context, ViewportCommand};
 use fades_engine::EngineState;
 
@@ -18,11 +20,20 @@ pub(crate) enum Quit {
     Confirmed,
 }
 
+/// Whether quitting asks first: a deck plays, or tasks run.
+fn asks(state: &EngineState, tasks: &[&str]) -> bool {
+    decks_playing(state) || !tasks.is_empty()
+}
+
+fn decks_playing(state: &EngineState) -> bool {
+    state.decks.iter().any(|d| d.playing)
+}
+
 fn question(state: &EngineState, tasks: &[&str]) -> Option<String> {
-    let playing = state.decks.iter().any(|d| d.playing);
-    if !playing && tasks.is_empty() {
+    if !asks(state, tasks) {
         return None;
     }
+    let playing = decks_playing(state);
     let mut text = String::new();
     if playing {
         text.push_str(tr(PLAYING));
@@ -40,6 +51,13 @@ fn question(state: &EngineState, tasks: &[&str]) -> Option<String> {
     }
     text.push_str(tr(QUIT));
     Some(text)
+}
+
+/// Brings the window back from the Dock or from behind others, to show the
+/// question.
+pub(crate) fn show_window(ctx: &Context) {
+    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(ViewportCommand::Focus);
 }
 
 impl App {
@@ -84,13 +102,21 @@ impl App {
 
     pub(crate) fn ask_from_hidden(&mut self, ctx: &Context, state: &EngineState) {
         if self.catch_close(ctx, state) {
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            show_window(ctx);
         }
+    }
+
+    /// Keeps `quit_asks` true while quitting would ask, for the quit that
+    /// comes from outside the window (`quit_event`). Written every drawn
+    /// frame; a sleeping app plays nothing.
+    pub(crate) fn note_quit_question(&self, state: &EngineState) {
+        let asks_now = self.quit != Quit::Confirmed && asks(state, &self.running_tasks());
+        self.quit_asks.store(asks_now, Ordering::Relaxed);
     }
 
     pub(crate) fn guard_quit(&mut self, ctx: &Context, state: &EngineState) {
         self.catch_close(ctx, state);
+        self.note_quit_question(state);
         if self.quit != Quit::Asking {
             return;
         }

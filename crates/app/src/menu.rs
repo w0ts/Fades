@@ -57,6 +57,7 @@ impl Titled {
 
 pub struct AppMenu {
     _menu: Menu,
+    _quit_events: Option<crate::quit_event::QuitEvents>,
     titled: Vec<(Titled, &'static str)>,
     undo: MenuItem,
     redo: MenuItem,
@@ -68,7 +69,10 @@ pub struct AppMenu {
 
 impl AppMenu {
     #[allow(clippy::too_many_lines)]
-    pub fn install(ctx: &egui::Context) -> Result<Self, muda::Error> {
+    pub fn install(
+        ctx: &egui::Context,
+        quit_asks: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Self, muda::Error> {
         let cmd = |code| Some(Accelerator::new(Modifiers::META, code));
         let menu = Menu::new();
 
@@ -223,8 +227,15 @@ impl AppMenu {
             tx.send(command).ok();
             wake.request_repaint();
         }));
+        // The Dock's Quit and the system's quit ask as the menu's does.
+        let quit_events = objc2::MainThreadMarker::new()
+            .map(|mtm| crate::quit_event::QuitEvents::install(mtm, quit_asks, ctx.clone()));
+        if quit_events.is_none() {
+            log::warn!("the quit request is left to the system: not on the main thread");
+        }
         let menu = Self {
             _menu: menu,
+            _quit_events: quit_events,
             titled,
             undo,
             redo,
