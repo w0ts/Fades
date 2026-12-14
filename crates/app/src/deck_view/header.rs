@@ -105,9 +105,6 @@ fn phase_line(ui: &Ui, rect: Rect, phase: f32, t: &theme::Theme) {
     }
 }
 
-/// The size of the bars to the next section beside the time left.
-const SECTION_AHEAD: f32 = crate::toolkit::Type::BODY;
-
 fn readout(ui: &mut Ui, text: &str, size: f32, color: egui::Color32) {
     ui.add(egui::Label::new(mono(text, size, color)).extend());
 }
@@ -195,13 +192,6 @@ impl DeckView {
             (_, Some(l)) => (l.title.clone(), l.artist.clone(), l.comment.clone()),
             _ => (String::new(), String::new(), String::new()),
         };
-        let notation = self.key_notation;
-        let key = key_label(
-            loaded.as_ref().and_then(|l| l.key_text.as_deref()),
-            notation,
-            state.keylock,
-            state.key_adjust,
-        );
         let cover = loaded.and_then(|l| l.cover_handle(ui.ctx()));
         let (third, third_color) = match &self.loading {
             Some(l) if l.decoded => ("Analysing…".to_owned(), t.text_dim),
@@ -409,13 +399,7 @@ impl DeckView {
                                 // A right-click on a readout opens the header's menu.
                                 ui.style_mut().interaction.selectable_labels = false;
                                 for (i, &readout) in part.iter().enumerate() {
-                                    self.readout_line(
-                                        ui,
-                                        (readout, i == 0 && n == 0),
-                                        state,
-                                        key.as_deref(),
-                                        out,
-                                    );
+                                    self.readout_line(ui, (readout, i == 0 && n == 0), state);
                                 }
                             },
                         );
@@ -452,14 +436,7 @@ impl DeckView {
     }
 
     /// One readout of the header: `big` for the first of its column.
-    fn readout_line(
-        &mut self,
-        ui: &mut Ui,
-        (which, big): (Readout, bool),
-        state: &DeckState,
-        key: Option<&str>,
-        out: &mut Vec<Command>,
-    ) {
+    fn readout_line(&mut self, ui: &mut Ui, (which, big): (Readout, bool), state: &DeckState) {
         let t = theme::get(ui.ctx());
         let (size, color) = if big {
             (19.0, t.text)
@@ -500,90 +477,44 @@ impl DeckView {
             }
             Readout::TimeLeft => {
                 let remaining = (state.duration_s - state.position_s).max(0.0);
-                let warn = crate::track_end::warning(state, self.end_warning_s);
+                let warn = crate::track_end::warning(state, self.warnings.end_s);
                 let color = if warn { t.danger } else { color };
                 let time = format!("-{}", clock(remaining));
-                match self.section_ahead(ui, state) {
-                    // The bars to the next section stand left of the time,
-                    // on its line.
-                    Some((ahead, ink)) => {
-                        let line = ui.fonts_mut(|f| f.row_height(&egui::FontId::monospace(size)));
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), line),
-                            Layout::right_to_left(Align::Center),
-                            |ui| {
-                                readout(ui, &time, size, color);
-                                ui.add(egui::Label::new(mono(&ahead, SECTION_AHEAD, ink)).extend())
-                                    .on_hover_text(tr("Bars to the next section"));
-                            },
-                        );
-                    }
-                    None => readout(ui, &time, size, color),
-                }
+                readout(ui, &time, size, color);
             }
             Readout::TimeElapsed => readout(ui, &clock(state.position_s.max(0.0)), size, color),
-            Readout::BeatsToEnd => {
-                let end = crate::next_cue::distance(
-                    [state.duration_s],
-                    state.position_s,
-                    self.grid(state),
-                    state.tempo,
-                );
-                ui.add(
-                    egui::Label::new(mono(&crate::next_cue::end_text(end), size, color)).extend(),
-                )
-                .on_hover_text(tr("Beats to the end of the track"));
-            }
-            Readout::NextCue => self.next_cue_line(ui, state, (size, &t)),
-            Readout::Key => self.key_readout(ui, (key, size), state, out),
+            Readout::NextCue => self.next_cue_line(ui, state, (size, color, &t)),
         }
     }
 
-    /// The key; a click switches keylock.
-    fn key_readout(
-        &mut self,
+    /// Bars and time to the next cue, or to the track's end when no cue
+    /// is ahead: in the readout's `color`, red from the warning's bars on.
+    fn next_cue_line(
+        &self,
         ui: &mut Ui,
-        (key, size): (Option<&str>, f32),
         state: &DeckState,
-        out: &mut Vec<Command>,
+        (size, color, t): (f32, egui::Color32, &theme::Theme),
     ) {
-        let t = theme::get(ui.ctx());
-        let key_color = if state.keylock {
-            crate::toolkit::ink::Ink::Accent.color()
-        } else {
-            t.text_dim
-        };
-        let response = ui
-            .add(
-                egui::Label::new(mono(key.unwrap_or("—"), size, key_color))
-                    .extend()
-                    .sense(Sense::click()),
-            )
-            .on_hover_text(if state.keylock {
-                "Keylock on (click to turn off)"
-            } else {
-                "Click: keylock"
-            });
-        crate::learn_mode::tag(ui, response.rect, Action::Keylock { deck: self.index });
-        if response.clicked() && state.loaded {
-            out.push(self.deck(DeckCommand::SetKeylock(!state.keylock)));
-        }
-        self.layout_popup(&response, Area::Header);
-    }
-
-    /// Bars and time to the next cue, or the track's length when no cue
-    /// is ahead.
-    fn next_cue_line(&self, ui: &mut Ui, state: &DeckState, (size, t): (f32, &theme::Theme)) {
         let cues = self.cues().into_iter().flat_map(CueList::cues);
         let ahead = cues
             .filter(|c| c.kind != CuePoint::GRID && c.kind != CuePoint::NO_SECTION)
             .map(|c| c.start_s);
-        match crate::next_cue::distance(ahead, state.position_s, self.grid(state), state.tempo) {
+        let grid = self.grid(state);
+        let to = crate::next_cue::to_next_or_end(
+            ahead,
+            state.duration_s,
+            state.position_s,
+            grid,
+            state.tempo,
+        );
+        match to {
             Some(d) => {
-                ui.add(egui::Label::new(mono(&crate::next_cue::text(d), size, t.cue)).extend())
-                    .on_hover_text(crate::i18n::tr("Bars and time to the next cue"));
+                let warn = crate::next_cue::warning(d, self.warnings.section_bars);
+                let color = if warn { t.danger } else { color };
+                ui.add(egui::Label::new(mono(&crate::next_cue::text(d), size, color)).extend())
+                    .on_hover_text(tr("Bars and time to the next cue, or to the track's end"));
             }
-            None => readout(ui, &clock(state.duration_s), size, t.text_dim),
+            None => readout(ui, "—", size, color),
         }
     }
 

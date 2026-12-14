@@ -609,7 +609,10 @@ impl App {
             view.sample_decks = features.on(Feature::SampleDecks);
             view.timecode_feature = features.on(Feature::Timecode);
             view.deck_count = self.settings.deck_count;
-            view.end_warning_s = self.settings.end_warning_s;
+            view.warnings = crate::deck_view::Warnings {
+                end_s: self.settings.end_warning_s,
+                section_bars: self.settings.section_warning_bars,
+            };
             view.auto_cue_db = self.settings.auto_cue[d].then_some(self.settings.auto_cue_level_db);
             view.track_end_warning(deck);
         }

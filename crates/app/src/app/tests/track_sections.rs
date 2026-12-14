@@ -1,9 +1,8 @@
 //! Track sections through the whole app: the map the analysis kept shows
-//! on the deck (tags with names, bar numbers, the bars to the next
-//! section); a section the user edits is theirs while the others follow the
-//! analysis; a removed one stays removed until the user brings the removed
-//! ones back; any stems the track gets bring a new map; a track without a
-//! map gets one when it loads.
+//! on the deck (tags with names, bar numbers); a section the user edits is
+//! theirs while the others follow the analysis; a removed one stays removed
+//! until the user brings the removed ones back; any stems the track gets
+//! bring a new map; a track without a map gets one when it loads.
 
 use std::path::PathBuf;
 
@@ -159,7 +158,7 @@ fn map_from_stems(h: &Harness, id: i64) -> bool {
 }
 
 #[test]
-fn a_found_map_shows_on_the_deck_with_its_names_and_the_bars_ahead() {
+fn a_found_map_shows_on_the_deck_with_its_names() {
     let mut h = Harness::new("sections-shown");
     let id = loaded_with_map(&mut h);
     let names: Vec<String> = shown(&h).into_iter().map(|s| s.1).collect();
@@ -169,10 +168,6 @@ fn a_found_map_shows_on_the_deck_with_its_names_and_the_bars_ahead() {
         .map(|(text, _)| text)
         .collect();
     assert!(painted.iter().any(|t| t == "Intro"), "{painted:?}");
-    assert!(
-        painted.iter().any(|t| t == "-4 Build"),
-        "four bars to the build beside the time: {painted:?}"
-    );
     assert!(
         painted.iter().any(|t| t == "1"),
         "the intro's first bar is numbered"

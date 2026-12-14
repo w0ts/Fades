@@ -1,4 +1,4 @@
-//! The readouts of a deck's header (tempo, times, the next cue, the key)
+//! The readouts of a deck's header (tempo, times, the next cue)
 //! and which of them show: the rules, without drawing.
 
 use serde::{Deserialize, Serialize};
@@ -14,33 +14,22 @@ pub enum Readout {
     TrackBpm,
     TimeLeft,
     TimeElapsed,
-    /// Beats left to the end of the track (its time without a grid).
-    BeatsToEnd,
-    /// Bars (and time) to the next cue.
+    /// Bars (and time) to the next cue, or to the track's end.
     NextCue,
-    Key,
 }
 
 impl Readout {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 6] = [
         Self::Tempo,
         Self::Pitch,
         Self::TrackBpm,
         Self::TimeLeft,
         Self::TimeElapsed,
-        Self::BeatsToEnd,
         Self::NextCue,
-        Self::Key,
     ];
     /// The two columns of the header, in the order they stack.
     pub const TEMPO_COLUMN: [Self; 3] = [Self::Tempo, Self::Pitch, Self::TrackBpm];
-    pub const TIME_COLUMN: [Self; 5] = [
-        Self::TimeLeft,
-        Self::TimeElapsed,
-        Self::BeatsToEnd,
-        Self::NextCue,
-        Self::Key,
-    ];
+    pub const TIME_COLUMN: [Self; 3] = [Self::TimeLeft, Self::TimeElapsed, Self::NextCue];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -49,14 +38,33 @@ impl Readout {
             Self::TrackBpm => "Track BPM",
             Self::TimeLeft => "Time left",
             Self::TimeElapsed => "Time elapsed",
-            Self::BeatsToEnd => "Beats to the end",
             Self::NextCue => "Next hotcue",
-            Self::Key => "Key",
         }
     }
 }
 
-/// Which readouts the header shows. A missing field keeps its default.
+/// When the header's readouts warn in red, as the preferences set it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Warnings {
+    /// The seconds left from which the time left flashes red; 0 never.
+    pub end_s: f64,
+    /// The bars to the next cue (or the track's end) from which their
+    /// readout shows red; 0 never.
+    pub section_bars: u32,
+}
+
+impl Default for Warnings {
+    fn default() -> Self {
+        Self {
+            end_s: crate::track_end::DEFAULT_WARNING_S,
+            section_bars: crate::next_cue::DEFAULT_WARNING_BARS,
+        }
+    }
+}
+
+/// Which readouts the header shows. A missing field keeps its default;
+/// the switches of removed readouts (`beats_to_end`, `key`) in earlier
+/// files are left unread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools, reason = "one switch per readout")]
@@ -66,9 +74,7 @@ pub struct Readouts {
     pub track_bpm: bool,
     pub time_left: bool,
     pub time_elapsed: bool,
-    pub beats_to_end: bool,
     pub next_cue: bool,
-    pub key: bool,
 }
 
 impl Default for Readouts {
@@ -80,9 +86,7 @@ impl Default for Readouts {
             track_bpm: true,
             time_left: true,
             time_elapsed: false,
-            beats_to_end: false,
             next_cue: true,
-            key: true,
         }
     }
 }
@@ -95,9 +99,7 @@ impl Readouts {
             Readout::TrackBpm => self.track_bpm,
             Readout::TimeLeft => self.time_left,
             Readout::TimeElapsed => self.time_elapsed,
-            Readout::BeatsToEnd => self.beats_to_end,
             Readout::NextCue => self.next_cue,
-            Readout::Key => self.key,
         }
     }
 
@@ -110,9 +112,7 @@ impl Readouts {
             Readout::TrackBpm => &mut r.track_bpm,
             Readout::TimeLeft => &mut r.time_left,
             Readout::TimeElapsed => &mut r.time_elapsed,
-            Readout::BeatsToEnd => &mut r.beats_to_end,
             Readout::NextCue => &mut r.next_cue,
-            Readout::Key => &mut r.key,
         };
         *field = on;
         r
@@ -160,17 +160,18 @@ mod tests {
         let r = Readouts::default();
         assert_eq!(
             r.column(&Readout::TIME_COLUMN, 3),
-            [Readout::TimeLeft, Readout::NextCue, Readout::Key],
+            [Readout::TimeLeft, Readout::NextCue],
             "as before there was a choice"
         );
+        assert_eq!(r.column(&Readout::TIME_COLUMN, 1), [Readout::TimeLeft]);
         let r = r
             .with(Readout::TimeLeft, false)
-            .with(Readout::BeatsToEnd, true);
+            .with(Readout::TimeElapsed, true);
         assert_eq!(
             r.column(&Readout::TIME_COLUMN, 3),
-            [Readout::BeatsToEnd, Readout::NextCue, Readout::Key]
+            [Readout::TimeElapsed, Readout::NextCue]
         );
-        assert_eq!(r.column(&Readout::TIME_COLUMN, 1), [Readout::BeatsToEnd]);
+        assert_eq!(r.column(&Readout::TIME_COLUMN, 1), [Readout::TimeElapsed]);
         let none = Readout::ALL
             .into_iter()
             .fold(r, |r, readout| r.with(readout, false));
@@ -179,7 +180,17 @@ mod tests {
 
     #[test]
     fn readouts_saved_without_a_field_keep_its_default() {
-        let r: Readouts = serde_json::from_str(r#"{"key": false}"#).unwrap();
-        assert_eq!(r, Readouts::default().with(Readout::Key, false));
+        let r: Readouts = serde_json::from_str(r#"{"pitch": false}"#).unwrap();
+        assert_eq!(r, Readouts::default().with(Readout::Pitch, false));
+    }
+
+    #[test]
+    fn readouts_saved_with_removed_switches_still_load() {
+        let saved = r#"{"tempo": false, "time_elapsed": true, "beats_to_end": true, "key": false}"#;
+        let r: Readouts = serde_json::from_str(saved).unwrap();
+        let kept = Readouts::default()
+            .with(Readout::Tempo, false)
+            .with(Readout::TimeElapsed, true);
+        assert_eq!(r, kept);
     }
 }

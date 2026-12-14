@@ -78,8 +78,6 @@ pub enum Icon {
     Beats,
     /// A cue flag: an upright pole, a pennant at its top pointing right.
     Flag,
-    /// A sharp sign: two upright strokes crossed by two rising ones.
-    Sharp,
     /// A sine wave across, two periods.
     Wave,
     /// Four thin bars stacked: one lane per stem.
@@ -531,7 +529,6 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::Clock => icons::clock(painter, c, ink),
         Icon::Beats => icons::beats(painter, c, ink),
         Icon::Flag => icons::flag(painter, c, ink),
-        Icon::Sharp => icons::sharp(painter, c, ink),
         Icon::Wave => icons::wave(painter, c, ink),
         Icon::Lanes => icons::lanes(painter, c, ink),
         Icon::WaveInDeck => icons::wave_in_deck(painter, c, ink),

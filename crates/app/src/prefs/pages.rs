@@ -295,6 +295,23 @@ pub(super) fn transport(ui: &mut Ui, s: &mut Settings, s4: bool) {
                 )
                 .on_hover_text(tr("When the time left starts flashing red"));
             ui.end_row();
+            search::title(ui, "Next cue warning");
+            let shown = crate::next_cue::snap_warning_bars(s.section_warning_bars);
+            s.section_warning_bars = shown;
+            select(
+                "next cue warning",
+                tr(crate::next_cue::warning_label(shown)),
+            )
+            .options(
+                ui,
+                &mut s.section_warning_bars,
+                crate::next_cue::WARNING_CHOICES_BARS
+                    .map(|b| (b, tr(crate::next_cue::warning_label(b)))),
+            )
+            .on_hover_text(tr(
+                "When the bars to the next cue (or to the track's end) turn red",
+            ));
+            ui.end_row();
             search::title(ui, "Keylock range");
             let shown = if s.keylock_scratch_range {
                 "Scratch"

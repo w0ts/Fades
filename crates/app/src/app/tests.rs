@@ -65,6 +65,7 @@ mod load_resets;
 mod loop_marks;
 mod matching_stats;
 mod mixer_menu;
+mod next_cue_warning;
 mod pad_mode;
 mod phone_steady;
 mod playlist_notes;
@@ -1885,17 +1886,17 @@ fn a_hidden_readout_is_saved_for_the_row_and_read_back() {
     h.frame();
     let parts = h.app.decks[1]
         .parts()
-        .with_readout(Readout::Key, false)
-        .with_readout(Readout::BeatsToEnd, true);
+        .with_readout(Readout::Pitch, false)
+        .with_readout(Readout::TimeElapsed, true);
     h.app.decks[1].set_parts(parts);
     h.frame();
     h.frame();
     for deck in [0, 1] {
         let readouts = h.app.settings.deck_parts[deck].readouts;
-        assert!(!readouts.shows(Readout::Key), "deck {deck}");
-        assert!(readouts.shows(Readout::BeatsToEnd), "deck {deck}");
+        assert!(!readouts.shows(Readout::Pitch), "deck {deck}");
+        assert!(readouts.shows(Readout::TimeElapsed), "deck {deck}");
     }
-    assert!(h.app.settings.deck_parts[2].readouts.shows(Readout::Key));
+    assert!(h.app.settings.deck_parts[2].readouts.shows(Readout::Pitch));
     let text = serde_json::to_string(&h.app.settings).unwrap();
     let (back, rejected) = crate::prefs::Settings::from_json(&text);
     assert_eq!(rejected, Vec::<String>::new());

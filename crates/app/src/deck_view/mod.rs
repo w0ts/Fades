@@ -58,6 +58,7 @@ use parts::Area;
 pub use parts::{DeckParts, LayoutEdit, by_row, row_lead};
 #[cfg(test)]
 pub use readouts::Readout;
+pub use readouts::Warnings;
 pub use tap_onsets::Tapped;
 
 #[cfg(test)]
@@ -674,7 +675,7 @@ pub struct DeckView {
     strip_zoom_s: f64,
     /// A − / + click waiting for the app to apply it to every deck.
     zoom_click: Option<(ZoomKind, f64)>,
-    pub end_warning_s: f64,
+    pub warnings: readouts::Warnings,
     pub auto_cue_db: Option<i32>,
     end_warning_since: Option<std::time::Instant>,
     pub compact: bool,
@@ -808,7 +809,7 @@ impl DeckView {
             zoom_s: DEFAULT_ZOOM_S,
             strip_zoom_s: DEFAULT_ZOOM_S,
             zoom_click: None,
-            end_warning_s: crate::track_end::DEFAULT_WARNING_S,
+            warnings: readouts::Warnings::default(),
             auto_cue_db: None,
             end_warning_since: None,
             pending_open: None,
@@ -1181,7 +1182,7 @@ impl DeckView {
     }
 
     pub fn track_end_warning(&mut self, state: &DeckState) {
-        let on = crate::track_end::warning(state, self.end_warning_s);
+        let on = crate::track_end::warning(state, self.warnings.end_s);
         match (on, self.end_warning_since) {
             (true, None) => self.end_warning_since = Some(std::time::Instant::now()),
             (false, Some(_)) => self.end_warning_since = None,

@@ -267,23 +267,6 @@ pub fn bar_number(grid: &impl Beats, section_start_s: f64, t: f64) -> i64 {
     (beats / 4.0 + 1e-6).floor() as i64 + 1
 }
 
-/// The next section after `position_s` and the bars left until it (a bar
-/// begun counts whole): what the readout says.
-pub fn ahead<'a>(
-    starts: &'a [Section],
-    grid: &impl Beats,
-    position_s: f64,
-) -> Option<(i64, &'a Section)> {
-    let next = starts.iter().find(|s| s.start_s > position_s + 1e-6)?;
-    let beats = grid.beat_at(next.start_s) - grid.beat_at(position_s);
-    Some(((beats / 4.0 - 1e-6).ceil().max(1.0) as i64, next))
-}
-
-/// The readout's text: "-2 Drop".
-pub fn ahead_text(bars: i64, name: &str) -> String {
-    format!("-{bars} {name}")
-}
-
 /// Each section's span on a track of `end_s` seconds: the first from the
 /// track's start.
 pub fn spans(starts: &[Section], end_s: f64) -> Vec<(f64, f64)> {

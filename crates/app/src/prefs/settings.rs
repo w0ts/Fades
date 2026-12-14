@@ -288,6 +288,9 @@ pub struct Settings {
     /// track's own tempo, and the master tempo takes it.
     pub own_tempo_start: bool,
     pub end_warning_s: f64,
+    /// The bars to the next cue (or the track's end) from which the deck's
+    /// readout of them shows red; 0 is off.
+    pub section_warning_bars: u32,
     pub jog_seconds_per_turn: f64,
     pub jog_sensitivity: f64,
     pub jog_nudge_sensitivity: f64,
@@ -537,6 +540,7 @@ impl Default for Settings {
             sample_decks_master: true,
             own_tempo_start: true,
             end_warning_s: crate::track_end::DEFAULT_WARNING_S,
+            section_warning_bars: crate::next_cue::DEFAULT_WARNING_BARS,
             jog_seconds_per_turn: 1.8,
             jog_sensitivity: 0.5,
             jog_nudge_sensitivity: 0.5,
@@ -789,6 +793,8 @@ impl Settings {
         settings.music_use_xml = false;
         // The track end warning is one of a few choices now.
         settings.end_warning_s = crate::track_end::snap_warning_s(settings.end_warning_s);
+        settings.section_warning_bars =
+            crate::next_cue::snap_warning_bars(settings.section_warning_bars);
         // Removed effects load as an empty slot or as the kept effect that
         // took their place: lists keep each effect once, and no empty one.
         settings.fx_selection = kept_effects(&settings.fx_selection);

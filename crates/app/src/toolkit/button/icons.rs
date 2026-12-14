@@ -138,26 +138,6 @@ pub fn flag(painter: &Painter, c: Pos2, ink: Color32) {
     painter.add(Shape::convex_polygon(pennant, ink, Stroke::NONE));
 }
 
-pub fn sharp(painter: &Painter, c: Pos2, ink: Color32) {
-    for dx in [-2.5, 2.5] {
-        line(
-            painter,
-            pos2(c.x + dx, c.y - 7.0),
-            pos2(c.x + dx, c.y + 7.0),
-            ink,
-        );
-    }
-    for dy in [-2.5, 2.5] {
-        painter.line_segment(
-            [
-                pos2(c.x - 6.0, c.y + dy + 1.0),
-                pos2(c.x + 6.0, c.y + dy - 1.0),
-            ],
-            Stroke::new(1.8, ink),
-        );
-    }
-}
-
 pub fn wave(painter: &Painter, c: Pos2, ink: Color32) {
     let points = steps(24)
         .map(|t| {

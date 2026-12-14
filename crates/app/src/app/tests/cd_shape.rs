@@ -22,10 +22,9 @@ fn profile() -> Settings {
     use crate::features::Feature;
     use fades_control::{MoveMode, MoveSize};
     let base = Settings::default();
-    // Every readout on: the default's, and the two it leaves off.
+    // Every readout on: the default's, and the one it leaves off.
     let mut readouts = DeckParts::default().readouts;
     readouts.time_elapsed = true;
-    readouts.beats_to_end = true;
     let parts = |panel| DeckParts {
         big_view: BigView::StemLanes,
         stem_controls: None,

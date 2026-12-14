@@ -14,7 +14,7 @@ use super::DeckView;
 use crate::automatic_cues::Request;
 use crate::track_sections::{self, Section};
 use crate::waveform::{self, sections as paint};
-use crate::{cue_look, theme, toolkit};
+use crate::{cue_look, theme};
 
 /// A beat's length when the deck has no grid: 120 BPM.
 const DEFAULT_BEAT_S: f64 = 0.5;
@@ -171,21 +171,5 @@ impl DeckView {
         duration_s: f64,
     ) {
         Self::section_strip(painter, (rect, window), duration_s, &self.section_starts());
-    }
-
-    /// The bars left to the next section and its name, for beside the
-    /// time left ("-2 Drop"), with the ink it reads in; nothing without
-    /// sections or after the last.
-    pub(super) fn section_ahead(
-        &self,
-        ui: &Ui,
-        state: &DeckState,
-    ) -> Option<(String, egui::Color32)> {
-        let grid = self.grid(state)?;
-        let starts = self.section_starts();
-        let (bars, next) = track_sections::ahead(&starts, grid, state.position_s)?;
-        let t = theme::get(ui.ctx());
-        let ink = toolkit::ink::readable_on(theme::section(next.kind), t.surface);
-        Some((track_sections::ahead_text(bars, &next.name), ink))
     }
 }

@@ -234,18 +234,6 @@ fn bars_count_from_their_sections_start() {
 }
 
 #[test]
-fn the_readout_counts_the_bars_left_to_the_next_section() {
-    let g = grid();
-    let shown = starts_of(&found(&[(0.0, "intro"), (16.0, "drop")]));
-    let (bars, next) = ahead(&shown, &g, 12.0).unwrap();
-    assert_eq!((bars, next.name.as_str()), (2, "Drop"));
-    assert_eq!(ahead(&shown, &g, 13.0).unwrap().0, 2, "a bar begun counts");
-    assert_eq!(ahead(&shown, &g, 15.0).unwrap().0, 1);
-    assert_eq!(ahead(&shown, &g, 16.0), None, "nothing after the last");
-    assert_eq!(ahead_text(2, "Drop"), "-2 Drop");
-}
-
-#[test]
 fn spans_cover_the_track_from_its_start() {
     let shown = starts_of(&found(&[(1.0, "intro"), (16.0, "drop")]));
     assert_eq!(spans(&shown, 40.0), [(0.0, 16.0), (16.0, 40.0)]);

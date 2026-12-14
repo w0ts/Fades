@@ -420,9 +420,7 @@ fn readout_icon(readout: Readout) -> Icon {
         Readout::TrackBpm => Icon::Note,
         Readout::TimeLeft => Icon::Hourglass,
         Readout::TimeElapsed => Icon::Clock,
-        Readout::BeatsToEnd => Icon::Beats,
         Readout::NextCue => Icon::Flag,
-        Readout::Key => Icon::Sharp,
     }
 }
 

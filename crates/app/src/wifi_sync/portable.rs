@@ -43,6 +43,7 @@ pub(crate) const PORTABLE: [PageDef; 7] = [
             "bend_progressive",
             "keylock_scratch_range",
             "end_warning_s",
+            "section_warning_bars",
             "played_state_delay",
             "own_tempo_start",
             "snap",
