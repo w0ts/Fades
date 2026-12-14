@@ -147,9 +147,9 @@ pub struct SourceDrag(pub Source);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NextDrag;
 
-/// What only a touch screen's library has: the track card, the import of music (the cleanup
-/// dialog's age in months, and the copy that is running) and the sources
-/// pane, which gives the list the whole width once a source is chosen.
+/// What only a touch screen's library has: the track card, the import of
+/// music (the copy that is running) and the sources pane, which gives the
+/// list the whole width once a source is chosen.
 #[derive(Default)]
 struct TouchState {
     /// The sources pane is folded away.
@@ -158,7 +158,6 @@ struct TouchState {
     peek_until: Option<std::time::Instant>,
     /// The source the list showed last frame: a new one folds the pane.
     last_source: Option<Source>,
-    cleaning: Option<u32>,
     running: Option<std::sync::Arc<crate::storage::Progress>>,
     /// The track card a tap opens.
     card: card::CardState,
@@ -1209,7 +1208,6 @@ impl Browser {
         self.smartlist_dialog(ctx);
         self.consistency_dialog(ctx);
         self.delete_dialog(ctx);
-        self.clean_up_dialog(ctx);
         self.ask_dialog(ctx);
         self.analysis_options_dialog(ctx);
         self.stem_model_dialog(ctx);

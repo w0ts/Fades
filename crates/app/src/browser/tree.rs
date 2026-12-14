@@ -464,9 +464,9 @@ impl Browser {
         self.touch.sources_hidden = !self.touch.sources_hidden;
     }
 
-    /// On a touch device: big buttons to import from a USB key or the Files
-    /// app, and (apart from it, so one tap cannot hit the other) to clean up.
-    /// While a copy runs, its progress and a Cancel button take their place.
+    /// On a touch device: a big button to import from a USB key or the Files
+    /// app. While a copy runs, its progress and a Cancel button take its
+    /// place. (Deleting imported files is no longer offered here.)
     fn touch_import_buttons(&mut self, ui: &mut Ui) {
         let wide = egui::vec2(ui.available_width(), 44.0);
         if self.touch.running.as_ref().is_some_and(|p| p.finished()) {
@@ -479,13 +479,6 @@ impl Browser {
         let import = egui::Button::new(RichText::new(tr("Import from USB or Files…")).strong());
         if ui.add_sized(wide, import).clicked() {
             self.pick_music_folders();
-        }
-        if !self.folders.is_empty() {
-            ui.add_space(Space::XXL);
-            let clean = egui::Button::new(tr("Clean up imported tracks…"));
-            if ui.add_sized(wide, clean).clicked() {
-                self.touch.cleaning = Some(3);
-            }
         }
         ui.add_space(Space::L);
     }
@@ -1423,4 +1416,48 @@ fn one_step_in(ui: &mut Ui, rows: impl FnOnce(&mut Ui)) {
         ui.add_space(step);
         ui.vertical(rows);
     });
+}
+
+#[cfg(test)]
+mod import_pane_tests {
+    use std::path::PathBuf;
+
+    use eframe::egui;
+
+    use super::super::list_ui_tests::{browser, context};
+
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+
+    /// The touch library's import pane offers the import only: the cleanup
+    /// of imported tracks ("Delete all imports") is gone.
+    #[test]
+    fn the_import_pane_has_no_cleanup_of_imported_tracks() {
+        let mut b = browser();
+        b.folders = vec![PathBuf::from("/m")];
+        let ctx = context();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            b.touch_import_buttons(ui);
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut texts);
+        }
+        assert!(
+            texts.iter().any(|t| t.starts_with("Import from USB")),
+            "{texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.contains("Clean up") || t.contains("Delete")),
+            "{texts:?}"
+        );
+    }
 }

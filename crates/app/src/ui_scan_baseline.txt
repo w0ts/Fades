@@ -115,7 +115,7 @@ stock_button	browser/rescan.rs	1
 stock_button	browser/stems.rs	1
 stock_button	browser/table.rs	2
 stock_button	browser/toolbar.rs	9
-stock_button	browser/tree.rs	8
+stock_button	browser/tree.rs	7
 stock_button	controls.rs	1
 stock_button	controls/calibrate.rs	2
 stock_button	controls/list.rs	2
