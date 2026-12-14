@@ -1087,13 +1087,27 @@ pub fn divider(ui: &mut Ui, height: f32) {
 
 /// A divider the user drags sideways to resize the pane on its left: the
 /// width it gives back, kept within `range`.
-pub fn resize_handle(ui: &mut Ui, width: f32, range: std::ops::RangeInclusive<f32>) -> f32 {
+/// `covered`: a part of the edge other controls stand on (its own clicks
+/// are theirs): the edge neither lights up nor starts a drag there.
+pub fn resize_handle(
+    ui: &mut Ui,
+    width: f32,
+    range: std::ops::RangeInclusive<f32>,
+    covered: Option<Rect>,
+) -> f32 {
     let t = theme::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         vec2(DIVIDER_WIDTH, ui.available_height()),
         Sense::click_and_drag(),
     );
-    let active = response.hovered() || response.dragged();
+    let pointer = ui.ctx().pointer_latest_pos();
+    let under_cover = pointer.is_some_and(|p| covered.is_some_and(|c| c.contains(p)));
+    let started_under_cover = ui
+        .ctx()
+        .input(|i| i.pointer.press_origin())
+        .is_some_and(|p| covered.is_some_and(|c| c.contains(p)));
+    let dragged = response.dragged() && !started_under_cover;
+    let active = (response.hovered() && !under_cover) || dragged;
     if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
@@ -1102,7 +1116,7 @@ pub fn resize_handle(ui: &mut Ui, width: f32, range: std::ops::RangeInclusive<f3
         [rect.center_top(), rect.center_bottom()],
         Stroke::new(1.0, colour),
     );
-    if response.dragged() {
+    if dragged {
         (width + response.drag_delta().x).clamp(*range.start(), *range.end())
     } else {
         width

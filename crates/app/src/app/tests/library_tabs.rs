@@ -154,13 +154,8 @@ fn the_third_tab_hides_and_shows_the_favorites_alone() {
     }
 }
 
-#[test]
-fn the_border_still_drags_below_the_tabs() {
-    let mut h = library("tabs-drag", SIZES[0]);
-    let [.., last] = tabs(&h);
-    let from = egui::pos2(last.center().x, last.bottom() + 40.0);
-    let to = from + egui::vec2(60.0, 0.0);
-    let width = h.app.browser.kept_left_width();
+/// A press at `from`, a move to `to` and a release there.
+fn drag(h: &mut Harness, from: egui::Pos2, to: egui::Pos2) {
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -182,9 +177,32 @@ fn the_border_still_drags_below_the_tabs() {
         let mut output = h.ctx.run_ui(input, |ui| app.frame(ui));
         output.textures_delta.clear();
     }
-    settle(&mut h);
+    settle(h);
+}
+
+#[test]
+fn the_border_still_drags_below_the_tabs() {
+    let mut h = library("tabs-drag", SIZES[0]);
+    let [.., last] = tabs(&h);
+    let from = egui::pos2(last.center().x, last.bottom() + 40.0);
+    let width = h.app.browser.kept_left_width();
+    drag(&mut h, from, from + egui::vec2(60.0, 0.0));
     assert!(h.app.browser.kept_left_width() > width + 30.0);
     assert!(!h.app.browser.sources_hidden());
+}
+
+#[test]
+fn a_drag_from_a_tab_leaves_the_border_where_it_is() {
+    let mut h = library("tabs-no-drag", SIZES[0]);
+    let width = h.app.browser.kept_left_width();
+    for tab in tabs(&h) {
+        let from = tab.center();
+        drag(&mut h, from, from + egui::vec2(60.0, 0.0));
+        assert!(
+            (h.app.browser.kept_left_width() - width).abs() < 0.5,
+            "a drag from {tab:?} moved the border"
+        );
+    }
 }
 
 #[test]

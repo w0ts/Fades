@@ -335,6 +335,9 @@ pub struct Browser {
     /// Where the last frame put the border tabs and what stands by them.
     #[cfg(test)]
     pub(crate) drawn: BorderDrawn,
+    /// Where the last frame put the border tabs: the pane's edge neither
+    /// lights up nor drags under them.
+    tabs_area: Option<egui::Rect>,
     /// The width of the left pane, dragged on its edge.
     left_width: f32,
     /// That width once the drag is over: what the settings keep.
@@ -540,6 +543,7 @@ impl Browser {
                 search: egui::Rect::NOTHING,
                 list: egui::Rect::NOTHING,
             },
+            tabs_area: None,
             left_width: LEFT_PANE_WIDTH,
             left_width_settled: LEFT_PANE_WIDTH,
             editor_page: editor_page::EditorPage::default(),

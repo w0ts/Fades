@@ -34,6 +34,7 @@ impl Browser {
     /// panes are drawn, so they lie on top and take their own clicks.
     pub(super) fn border_tabs(&mut self, ui: &mut Ui, top: Pos2) {
         let [fold, cards, favorites] = tab_rects(top);
+        self.tabs_area = Some(fold.union(favorites));
         #[cfg(test)]
         {
             self.drawn.tabs = Some([fold, cards, favorites]);

@@ -381,7 +381,8 @@ impl Browser {
         }
         self.left_pane(ui);
         let line = ui.cursor().min.x + widgets::DIVIDER_WIDTH / 2.0;
-        self.left_width = widgets::resize_handle(ui, self.left_width, super::LEFT_PANE_RANGE);
+        self.left_width =
+            widgets::resize_handle(ui, self.left_width, super::LEFT_PANE_RANGE, self.tabs_area);
         line
     }
 
