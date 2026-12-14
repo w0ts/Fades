@@ -296,7 +296,11 @@ impl Browser {
             self.pick_collection_folder(index);
             ui.close();
         }
-        let folders = &collections.list()[index].folders;
+        let collection = &collections.list()[index];
+        let folders = &collection.folders;
+        if !folders.is_empty() {
+            self.receive_menu(ui, collection, index);
+        }
         if !folders.is_empty() {
             crate::widgets::submenu(ui, tr("Remove folder"), |ui| {
                 for folder in folders {
@@ -319,6 +323,35 @@ impl Browser {
             self.ask_delete_collection(index);
             ui.close();
         }
+    }
+
+    /// Which folder of the collection music received into it goes to
+    /// (none marked: asked when music comes, unless it has one folder).
+    fn receive_menu(
+        &mut self,
+        ui: &mut Ui,
+        collection: &crate::collections::Collection,
+        index: usize,
+    ) {
+        crate::widgets::submenu(ui, tr("Receive music in"), |ui| {
+            let mut mark = collection.receive.clone();
+            let before = mark.clone();
+            crate::widgets::radio(ui, &mut mark, None, "Ask when music comes");
+            let mut shown: Vec<&PathBuf> = collection.folders.iter().collect();
+            if let Some(own) = &collection.receive
+                && !shown.contains(&own)
+            {
+                shown.push(own);
+            }
+            for folder in shown {
+                let label = folder.display().to_string();
+                crate::widgets::radio(ui, &mut mark, Some(folder.clone()), label);
+            }
+            if mark != before {
+                self.choose_collection(CollectionAction::Receive(index, mark));
+                ui.close();
+            }
+        });
     }
 
     /// Hands a choice of the Collection menu to the app.

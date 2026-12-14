@@ -34,6 +34,9 @@ pub(crate) struct Store {
     pub givers: BTreeSet<String>,
     /// Devices this one will not hear from again (fingerprint, name).
     pub blocked: Vec<(Fingerprint, String)>,
+    /// The collection last picked for each sender's music (fingerprint,
+    /// hex → collection name): offered first the next time.
+    pub collections: BTreeMap<String, String>,
 }
 
 impl Store {
@@ -99,6 +102,15 @@ impl Store {
                     })
                     .collect()
             });
+        let collections = fields
+            .get("collections")
+            .and_then(Value::as_object)
+            .map_or_default(|map| {
+                map.iter()
+                    .filter(|(fp, _)| Fingerprint::from_hex(fp).is_some())
+                    .filter_map(|(fp, name)| Some((fp.clone(), name.as_str()?.to_owned())))
+                    .collect()
+            });
         let texts = |key: &str, keep: fn(&str) -> bool| -> BTreeSet<String> {
             fields
                 .get(key)
@@ -118,6 +130,7 @@ impl Store {
             addresses,
             givers: texts("givers", |t| Fingerprint::from_hex(t).is_some()),
             blocked,
+            collections,
         }
     }
 
@@ -149,6 +162,15 @@ impl Store {
                     .map(|(fp, name)| {
                         serde_json::json!({ "fingerprint": fp.to_hex(), "name": name })
                     })
+                    .collect(),
+            ),
+        );
+        fields.insert(
+            "collections".into(),
+            Value::Object(
+                self.collections
+                    .iter()
+                    .map(|(fp, name)| (fp.clone(), Value::String(name.clone())))
                     .collect(),
             ),
         );
@@ -270,9 +292,11 @@ mod tests {
         let mut store = Store::default();
         store.givers.insert(fp(2).to_hex());
         store.blocked.push((fp(5), "Spammer".into()));
+        store.collections.insert(fp(2).to_hex(), "Friends".into());
         let back = Store::from_json(&store.to_json());
         assert_eq!(back.givers, store.givers);
         assert_eq!(back.blocked, store.blocked);
+        assert_eq!(back.collections, store.collections);
         // A file with the earlier design's guests and shared lists loads
         // without error, ignores them, and writes them out no more.
         let old = Store::from_json(&format!(
@@ -292,9 +316,11 @@ mod tests {
         assert!(!text.contains("allowed"));
         assert!(!text.contains("shared_mappings"));
         let odd = Store::from_json(
-            r#"{"blocked":[1,{"fingerprint":"zz"},{"name":"x"}],"givers":["zz",5,null]}"#,
+            r#"{"blocked":[1,{"fingerprint":"zz"},{"name":"x"}],"givers":["zz",5,null],
+                "collections":{"zz":"A","00":7}}"#,
         );
         assert!(odd.givers.is_empty() && odd.blocked.is_empty());
+        assert!(odd.collections.is_empty());
     }
 
     #[test]

@@ -236,6 +236,10 @@ pub struct Guest {
         skip_serializing_if = "Option::is_none"
     )]
     pub peer_role: Option<Role>,
+    /// The collection its music goes into here: the last one picked when
+    /// something of it was accepted; empty: not picked yet.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub collection: String,
 }
 
 impl Guest {

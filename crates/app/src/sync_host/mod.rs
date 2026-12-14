@@ -111,11 +111,8 @@ pub(crate) struct Config {
     pub port: u16,
     /// The staging folder the audio files that travel arrive in (when
     /// switched on), in the app's own data; they are placed in the
-    /// received folder once whole (see `placing`).
+    /// collections' folders for receiving once whole (see `placing`).
     pub audio_dir: Option<PathBuf>,
-    /// The received folder when the app hands none in (see
-    /// `SyncHost::use_received`); `None`: nothing is placed.
-    pub received: Option<PathBuf>,
     /// Where earlier versions kept the audio that arrived (removing a
     /// device's audio looks there too).
     pub legacy_audio_dir: Option<PathBuf>,
@@ -144,7 +141,6 @@ impl Config {
                     .with_file_name("fades-sync")
                     .join("incoming"),
             ),
-            received: Some(crate::received::default_dir()),
             legacy_audio_dir: Some(crate::storage::imports_dir().join("Fades Sync")),
             wait: Duration::from_secs(30),
             identify: true,
@@ -167,7 +163,6 @@ impl Config {
             network: false,
             port: 0,
             audio_dir: None,
-            received: None,
             legacy_audio_dir: None,
             wait: Duration::from_secs(1),
             identify: false,
@@ -465,8 +460,8 @@ pub(crate) struct SyncHost {
     /// What each guest offers this device, and when that was last read.
     offered: offers::Offered,
     offered_read: Option<Instant>,
-    /// The question about something offered, while on show.
-    pub offer_ask: Option<(offers::Offer, crate::modal::Ask<bool>)>,
+    /// The share offer asked about now, and the collection picked so far.
+    pub offer_ask: Option<(offers::Offer, String)>,
     /// This library's playlists that can be shared with someone else, and
     /// when they were worked out (see `guest_picker`).
     own_lists: Option<(Instant, fades_syncdata::Summary)>,
@@ -1128,7 +1123,6 @@ impl SyncHost {
         };
         let own_id = identity.device_id();
         let device = own_id.to_string();
-        self.placing.music = collections.all_folders();
         // Records and settings go to the chosen devices only; the others
         // get this library's list of playlists (written by every round).
         let chosen: Vec<DeviceId> = settings.active().into_iter().map(|(id, _)| id).collect();

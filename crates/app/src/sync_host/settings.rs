@@ -48,6 +48,20 @@ pub struct SyncDevice {
         skip_serializing_if = "Option::is_none"
     )]
     pub peer_role: Option<super::guests::Role>,
+    /// Each of its collections paired with one here: the music of its
+    /// collection goes into the paired one (see `received::destination`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<Paired>,
+}
+
+/// A collection of another own device and the one here its music goes into.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Paired {
+    /// Its name on the other device.
+    pub theirs: String,
+    /// The name of the collection here.
+    pub ours: String,
 }
 
 /// Whether the audio files of what this device gets come with the records.
@@ -516,6 +530,71 @@ impl SyncSettings {
     /// the devices added later too; from now on things flow. Lists removed
     /// here stay removed only while the new choice leaves them out (a
     /// choice that grows calls `with_scope` per device with what it holds).
+    /// Device `id`'s collection `theirs` paired with `ours` here (any
+    /// earlier pairing of `theirs` replaced).
+    pub(crate) fn with_paired(&self, id: &str, theirs: &str, ours: &str) -> Self {
+        let mut next = self.clone();
+        let same = |p: &Paired| p.theirs.to_lowercase() == theirs.to_lowercase();
+        for d in next.devices.iter_mut().filter(|d| d.id == id) {
+            d.collections.retain(|p| !same(p));
+            d.collections.push(Paired {
+                theirs: theirs.to_owned(),
+                ours: ours.to_owned(),
+            });
+        }
+        next
+    }
+
+    /// The collection here own device `id`'s collection `theirs` is
+    /// paired with.
+    pub(crate) fn paired_with(&self, id: &str, theirs: &str) -> Option<String> {
+        let device = self.devices.iter().find(|d| d.id == id)?;
+        device
+            .collections
+            .iter()
+            .find(|p| p.theirs.to_lowercase() == theirs.to_lowercase())
+            .map(|p| p.ours.clone())
+    }
+
+    /// Own device `id` renamed its collection `old` to `new`: the pairing
+    /// follows it.
+    pub(crate) fn with_pair_renamed(&self, id: &str, old: &str, new: &str) -> Self {
+        let mut next = self.clone();
+        for d in next.devices.iter_mut().filter(|d| d.id == id) {
+            for p in &mut d.collections {
+                if p.theirs.to_lowercase() == old.to_lowercase() {
+                    new.clone_into(&mut p.theirs);
+                }
+            }
+        }
+        next
+    }
+
+    /// A collection here renamed: its pairings and the people's choices
+    /// follow it.
+    pub(crate) fn with_collection_renamed(&self, old: &str, new: &str) -> Self {
+        let mut next = self.clone();
+        let was = |n: &str| n.to_lowercase() == old.to_lowercase();
+        for p in next.devices.iter_mut().flat_map(|d| &mut d.collections) {
+            if was(&p.ours) {
+                new.clone_into(&mut p.ours);
+            }
+        }
+        for g in next.guests.iter_mut().filter(|g| was(&g.collection)) {
+            new.clone_into(&mut g.collection);
+        }
+        next
+    }
+
+    /// The collection the music of person `id` goes into from now on.
+    pub(crate) fn with_guest_collection(&self, id: &str, collection: &str) -> Self {
+        let mut next = self.clone();
+        for g in next.guests.iter_mut().filter(|g| g.id == id) {
+            collection.clone_into(&mut g.collection);
+        }
+        next
+    }
+
     pub(crate) fn with_music(&self, music: Music) -> Self {
         let mut next = self.clone();
         let (scope, audio_files) = music.applied();

@@ -439,7 +439,7 @@ impl Library {
             track.place = if roots.is_empty() {
                 String::new()
             } else {
-                crate::received::place_of(&track.place, &roots.music, roots.received.as_deref())
+                crate::received::place_of(&track.place, &roots.music, &roots.received)
             };
             Ok((r.get::<_, i64>(0)?, track))
         })?;
@@ -1024,7 +1024,7 @@ mod tests {
         let folder = std::path::Path::new(&first).parent().unwrap().to_path_buf();
         let roots = Roots {
             music: vec![folder.parent().unwrap().to_path_buf()],
-            received: None,
+            received: Vec::new(),
         };
         let batch = lib.export_in(Table::Tracks, 0, 100, None, &roots).unwrap();
         let track: RemoteTrack = serde_json::from_value(batch.rows[0].clone()).unwrap();

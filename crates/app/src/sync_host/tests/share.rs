@@ -147,7 +147,8 @@ fn sharing_both_ways_between_two_people() {
         entries(b, "P1") == ["One", "Two"] && !path_of(b, "u2").starts_with("fades-sync:")
     });
     // Filed under Ana in Sam's received folder, where Ana keeps them.
-    let at_sam = b.dir.path().join("Received").join("Ana").join("home");
+    // (Sam's one collection has one folder, `music`: it takes it.)
+    let at_sam = b.dir.path().join("music").join("Ana").join("home");
     drive(&mut a, &mut b, "the share is placed", |_, b| {
         path_of(b, "u2") == at_sam.join("u2.mp3").to_string_lossy()
     });
@@ -189,7 +190,7 @@ fn sharing_both_ways_between_two_people() {
     let brought = a
         .dir
         .path()
-        .join("Received/Sam/own")
+        .join("music/Sam/own")
         .join(format!("{NEW}.mp3"));
     drive(&mut a, &mut b, "what Sam brought is placed", |a, _| {
         path_of(a, NEW) == brought.to_string_lossy()

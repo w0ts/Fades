@@ -19,15 +19,15 @@ pub use rules::{
 pub use tables::{Origin, PlacedFile, ReceivedFile, Sender};
 
 /// What a sender's places are worked out from: its music folders (all its
-/// collections') and its own received folder.
+/// collections') and its destination folders for receiving.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Roots {
     pub music: Vec<std::path::PathBuf>,
-    pub received: Option<std::path::PathBuf>,
+    pub received: Vec<std::path::PathBuf>,
 }
 
 impl Roots {
     pub fn is_empty(&self) -> bool {
-        self.music.is_empty() && self.received.is_none()
+        self.music.is_empty() && self.received.is_empty()
     }
 }

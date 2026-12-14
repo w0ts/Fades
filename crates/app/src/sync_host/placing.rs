@@ -1,8 +1,9 @@
 //! Fades Sync's side of received music (see `crate::received`): the engine
 //! keeps receiving into its staging folders, `<audio folder>/<short ID>`,
 //! `share-<host>` and `share-from-<guest>`; a sweep on a worker places what
-//! is whole into `<received folder>/<sender>/<place>`. Removing a device's
-//! audio deletes the files where the library has them now.
+//! is whole into `<collection's folder for receiving>/<sender>/<place>`.
+//! Removing a device's audio deletes the files where the library has them
+//! now.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -14,8 +15,10 @@ use fades_syncdata::places::{self, Places};
 
 use super::settings::SyncSettings;
 use super::{Outcome, SyncHost, audio};
+use crate::collections::Collections;
+use crate::received::destination::{self, Destinations};
 use crate::received::placer::Source;
-use crate::received::sweep::{self, Staged};
+use crate::received::sweep::{self, Need, Staged};
 
 /// How often a sweep runs again while files wait for the received folder.
 const PLACE_RECHECK: Duration = Duration::from_secs(15);
@@ -46,9 +49,27 @@ pub(crate) fn staged_senders(settings: &SyncSettings, dir: &Path) -> Vec<Staged>
             Origin::Back => Some(super::back_folders::from_dir(dir, id)),
             Origin::Share => None,
         };
+        let into = match origin {
+            Origin::Sync => sweep::Into::Paired {
+                pairs: settings
+                    .devices
+                    .iter()
+                    .find(|d| DeviceId::parse(&d.id).ok() == Some(id))
+                    .map_or_else(Vec::new, |d| d.collections.clone()),
+                root: super::library_root(dir),
+            },
+            Origin::ShareIn | Origin::Back | Origin::Share => sweep::Into::Collection(
+                settings
+                    .guests
+                    .iter()
+                    .find(|g| DeviceId::parse(&g.id).ok() == Some(id))
+                    .map_or_else(String::new, |g| g.collection.clone()),
+            ),
+        };
         out.push(Staged {
             dir: folder,
             places,
+            into,
             source: Source {
                 id: id.to_string(),
                 name,
@@ -80,11 +101,18 @@ pub(super) struct Placing {
 /// Where the placing stands.
 #[derive(Default)]
 pub(super) struct PlaceState {
-    /// The received folder in use (the app hands it in), else the config's.
-    pub root: Option<PathBuf>,
+    /// The collections as the app last handed them in (see
+    /// `use_collections`).
+    pub collections: Option<Collections>,
+    /// Each collection's folder for received music.
+    pub destinations: Destinations,
     /// The music folders of this device (all its collections'), for the
     /// places it gives the files it offers.
     pub music: Vec<PathBuf>,
+    /// The paths the decks have loaded (see `use_loaded`).
+    pub loaded: BTreeSet<String>,
+    /// What the last sweep needs the person to answer.
+    pub needs: BTreeSet<Need>,
     pub running: Option<Placing>,
     /// Something arrived or changed: sweep at the next chance.
     pub due: bool,
@@ -96,12 +124,46 @@ pub(super) struct PlaceState {
 }
 
 impl SyncHost {
-    /// The received folder files go to now.
-    pub(crate) fn received_root(&self) -> Option<PathBuf> {
-        self.placing
-            .root
-            .clone()
-            .or_else(|| self.config.received.clone())
+    /// The collections changed (or this is the first frame): received
+    /// music follows their folders for receiving. Cheap when nothing
+    /// changed: compared, not copied.
+    pub fn use_collections(&mut self, collections: &Collections) {
+        if self.placing.collections.as_ref() == Some(collections) {
+            return;
+        }
+        self.placing.destinations = destination::destinations(collections);
+        self.placing.music = collections.all_folders();
+        self.placing.collections = Some(collections.clone());
+        self.placing.due = true;
+    }
+
+    /// The paths the decks have loaded now: their files are not moved
+    /// until they are let go. Cheap when nothing changed.
+    pub fn use_loaded<'a>(&mut self, paths: impl Iterator<Item = &'a str> + Clone) {
+        let same = paths.clone().count() == self.placing.loaded.len()
+            && paths.clone().all(|p| self.placing.loaded.contains(p));
+        if same {
+            return;
+        }
+        self.placing.loaded = paths.map(str::to_owned).collect();
+        self.placing.due = true;
+    }
+
+    /// An answer about received music came: sweep at the next chance.
+    pub fn place_soon(&mut self) {
+        self.placing.due = true;
+    }
+
+    /// What the sweeps need the person to answer before some files can be
+    /// placed (a collection's folder, a pairing, a person's collection, a
+    /// rename to follow).
+    pub fn received_needs(&self) -> &BTreeSet<Need> {
+        &self.placing.needs
+    }
+
+    /// The destination folders for received music now.
+    pub(crate) fn receive_roots(&self) -> Vec<PathBuf> {
+        destination::folders(&self.placing.destinations)
     }
 
     /// Ends a sweep that finished and starts one when due: after arrivals
@@ -118,6 +180,7 @@ impl SyncHost {
                 Ok(report) => {
                     out.library_changed |= report.placed > 0;
                     self.placing.waiting = report.waiting > 0;
+                    self.placing.needs = report.needs;
                     let held = &mut self.placing.held;
                     held.retain(|uid, _| report.held.contains(uid));
                     for uid in report.held {
@@ -140,10 +203,9 @@ impl SyncHost {
         {
             return;
         }
-        let (Some(lib), Some(staging), Some(root), Some(dir)) = (
+        let (Some(lib), Some(staging), Some(dir)) = (
             self.library.clone(),
             self.config.audio_dir.clone(),
-            self.received_root(),
             self.config.dir.clone(),
         ) else {
             return;
@@ -151,8 +213,8 @@ impl SyncHost {
         self.placing.due = false;
         let job = sweep::Job {
             staging,
-            root,
             senders: staged_senders(settings, &dir),
+            destinations: self.placing.destinations.clone(),
             impatient: self
                 .placing
                 .held
@@ -160,6 +222,7 @@ impl SyncHost {
                 .filter(|(_, since)| now.saturating_duration_since(**since) >= PLACE_GRACE)
                 .map(|(uid, _)| uid.clone())
                 .collect(),
+            loaded: self.placing.loaded.clone(),
         };
         let spawned = std::thread::Builder::new()
             .name("received sweep".to_owned())
@@ -183,10 +246,8 @@ impl SyncHost {
         (settings, dir, own): (&SyncSettings, &Path, DeviceId),
         plan: Option<&super::shares::AudioPlan>,
     ) {
-        let root = self.received_root();
-        let place = |files: &[(String, String, u64)]| {
-            places_of(files, &self.placing.music, root.as_deref())
-        };
+        let root = self.receive_roots();
+        let place = |files: &[(String, String, u64)]| places_of(files, &self.placing.music, &root);
         let write = |at: PathBuf, places: &Places| {
             if let Err(e) = places::write_at(&at, places) {
                 log::warn!("fades sync: places: {e}");
@@ -303,12 +364,12 @@ impl SyncHost {
 }
 
 /// The places of the tracks' files (identity, path, size): the path inside
-/// the outermost music folder (or the own received folder) holding each,
-/// else its name; one per track.
+/// the outermost music folder (or the destination folder for received
+/// music) holding each, else its name; one per track.
 pub(crate) fn places_of(
     files: &[(String, String, u64)],
     music: &[PathBuf],
-    received: Option<&Path>,
+    received: &[PathBuf],
 ) -> Places {
     let mut out = Places::new();
     for (uid, path, _) in files {
@@ -363,7 +424,7 @@ mod tests {
         let got = places_of(
             &files,
             &[PathBuf::from("/m/Music")],
-            Some(Path::new("/m/Received")),
+            &[PathBuf::from("/m/Received")],
         );
         assert_eq!(got["u1"], "Techno/a.mp3");
         assert_eq!(got["u2"], "b.mp3");

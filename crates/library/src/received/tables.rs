@@ -1,6 +1,6 @@
 //! What this library remembers of received music, in two local tables that
 //! never travel: where each received file went (`received_files`) and the
-//! folder each sender has (`received_senders`). And the one way a received
+//! folder each sender has in each destination folder (`received_senders`). And the one way a received
 //! file's row follows it when it moves: [`Library::repoint`], the path
 //! alone, never a synced edit.
 
@@ -17,9 +17,11 @@ CREATE TABLE IF NOT EXISTS received_files (
 );
 CREATE INDEX IF NOT EXISTS received_files_sender ON received_files(sender);
 CREATE TABLE IF NOT EXISTS received_senders (
-    sender TEXT PRIMARY KEY,
+    sender TEXT NOT NULL,
+    root TEXT NOT NULL DEFAULT '',
     folder TEXT NOT NULL DEFAULT '',
-    name TEXT NOT NULL DEFAULT ''
+    name TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (sender, root)
 );
 ";
 
@@ -81,11 +83,13 @@ pub struct PlacedFile {
     pub place: String,
 }
 
-/// A sender and the folder its files go into here.
+/// A sender and the folder its files go into in one destination folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sender {
     pub sender: String,
-    /// The folder's name, inside the received folder.
+    /// The destination folder (a collection's folder for receiving).
+    pub root: String,
+    /// The folder's name, inside `root`.
     pub folder: String,
     /// The name the sender had when the folder was named.
     pub name: String,
@@ -94,8 +98,9 @@ pub struct Sender {
 fn sender_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Sender> {
     Ok(Sender {
         sender: r.get(0)?,
-        folder: r.get(1)?,
-        name: r.get(2)?,
+        root: r.get(1)?,
+        folder: r.get(2)?,
+        name: r.get(3)?,
     })
 }
 
@@ -260,32 +265,35 @@ impl Library {
         Ok(())
     }
 
-    /// The folder a sender has here, once its first file arrived.
-    pub fn received_sender(&self, sender: &str) -> Result<Option<Sender>> {
+    /// The folder a sender has in the destination folder `root`, once its
+    /// first file arrived there.
+    pub fn received_sender(&self, sender: &str, root: &str) -> Result<Option<Sender>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT sender, folder, name FROM received_senders WHERE sender = ?1",
-                [sender],
+                "SELECT sender, root, folder, name FROM received_senders \
+                 WHERE sender = ?1 AND root = ?2",
+                [sender, root],
                 sender_of,
             )
             .optional()?)
     }
 
-    /// Every sender with a folder here.
+    /// Every sender's folder, in every destination folder.
     pub fn received_senders(&self) -> Result<Vec<Sender>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT sender, folder, name FROM received_senders ORDER BY sender")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT sender, root, folder, name FROM received_senders ORDER BY sender, root",
+        )?;
         let rows = stmt.query_map([], sender_of)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Keeps a sender's folder (a new sender, or one renamed).
+    /// Keeps a sender's folder in a destination (new, or renamed).
     pub fn set_received_sender(&self, sender: &Sender) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO received_senders (sender, folder, name) VALUES (?1, ?2, ?3)",
-            params![sender.sender, sender.folder, sender.name],
+            "INSERT OR REPLACE INTO received_senders (sender, root, folder, name) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![sender.sender, sender.root, sender.folder, sender.name],
         )?;
         Ok(())
     }
@@ -377,12 +385,27 @@ mod tests {
         assert_eq!(lib.received_files_of("abc").expect("of").len(), 1);
         let salim = Sender {
             sender: "abc".to_owned(),
+            root: "/m/Techno".to_owned(),
             folder: "Salim".to_owned(),
             name: "Salim".to_owned(),
         };
         lib.set_received_sender(&salim).expect("sender");
-        assert_eq!(lib.received_sender("abc").expect("q"), Some(salim));
-        assert_eq!(lib.received_senders().expect("all").len(), 1);
+        let elsewhere = Sender {
+            root: "/m/House".to_owned(),
+            folder: "Salim (ABC)".to_owned(),
+            ..salim.clone()
+        };
+        lib.set_received_sender(&elsewhere).expect("sender");
+        assert_eq!(
+            lib.received_sender("abc", "/m/Techno").expect("q"),
+            Some(salim)
+        );
+        assert_eq!(
+            lib.received_sender("abc", "/m/House").expect("q"),
+            Some(elsewhere)
+        );
+        assert_eq!(lib.received_sender("abc", "/m/x").expect("q"), None);
+        assert_eq!(lib.received_senders().expect("all").len(), 2);
         lib.delete_tracks(&[id]).expect("delete");
         assert_eq!(lib.received_file(id).expect("q"), None, "gone with its row");
         for origin in Origin::ALL {

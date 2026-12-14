@@ -54,7 +54,8 @@ fn failed(what: &str, path: &Path, e: impl std::fmt::Display) -> String {
     format!("{what} {}: {e}", path.display())
 }
 
-/// The folder `source`'s files go into under `root`: the one it has, else
+/// The folder `source`'s files go into under the destination folder
+/// `root` (each destination has its own): the one it has, else
 /// a new one kept for it. A sender whose name changed gets its folder
 /// renamed and the rows inside repointed (when that fails, the old folder
 /// stays, and the next file tries again).
@@ -63,14 +64,15 @@ pub(crate) fn folder_of(
     root: &Path,
     source: &Source,
 ) -> Result<String, String> {
+    let at = text(root);
     let (known, all) = lib
         .with(|l| -> fades_library::Result<_> {
-            Ok((l.received_sender(&source.id)?, l.received_senders()?))
+            Ok((l.received_sender(&source.id, &at)?, l.received_senders()?))
         })
         .map_err(|e| format!("The received senders cannot be read: {e}"))?;
     let others: Vec<String> = all
         .into_iter()
-        .filter(|s| s.sender != source.id)
+        .filter(|s| s.sender != source.id && s.root == at)
         .map(|s| s.folder.to_lowercase())
         .collect();
     let taken = |f: &str| others.contains(&f.to_lowercase()) || root.join(f).exists();
@@ -81,6 +83,7 @@ pub(crate) fn folder_of(
             let folder = rules::sender_folder(&source.name, &source.short, taken);
             let sender = Sender {
                 sender: source.id.clone(),
+                root: at,
                 folder: folder.clone(),
                 name: source.name.clone(),
             };
@@ -118,6 +121,7 @@ fn renamed(
     }
     let sender = Sender {
         sender: source.id.clone(),
+        root: old.root.clone(),
         folder: new.clone(),
         name: source.name.clone(),
     };
@@ -472,6 +476,7 @@ mod tests {
         let lib = t.lib.lock().expect("lock");
         lib.set_received_sender(&Sender {
             sender: salim().id,
+            root: t.root().to_string_lossy().into_owned(),
             folder: "Salim".to_owned(),
             name: "Salim".to_owned(),
         })

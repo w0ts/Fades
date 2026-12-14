@@ -9,6 +9,7 @@
 //! the app puts in as an unused table, with the Accept press as the consent
 //! to import). Then the sender is told how it went.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use fades_wifisync::{Fingerprint, Incoming, Kind, Peer};
@@ -58,6 +59,17 @@ pub(super) struct Receiving {
     name: String,
     audio: bool,
     stage: Stage,
+    /// The folder its audio is filed in (a collection's folder for
+    /// receiving); `None` keeps it in staging.
+    into: Option<PathBuf>,
+}
+
+/// Where an accepted offer's music goes: the collection picked, and its
+/// folder for received music.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Into {
+    pub collection: String,
+    pub folder: PathBuf,
 }
 
 /// One waiting offer, as the popup shows it.
@@ -128,6 +140,14 @@ impl WifiSync {
         ran_out
     }
 
+    /// The collection picked the last time `from` sent something.
+    pub fn last_collection(&self, from: &Fingerprint) -> Option<&str> {
+        self.store
+            .collections
+            .get(&from.to_hex())
+            .map(String::as_str)
+    }
+
     pub fn incoming(&self) -> Vec<IncomingView> {
         self.inbox
             .pending(Instant::now())
@@ -155,8 +175,15 @@ impl WifiSync {
         }
     }
 
-    /// Accept: the offer is taken now, with its one-time token.
-    pub fn accept_offer(&mut self, settings: &WifiSyncSettings, id: u64) -> Result<(), String> {
+    /// Accept: the offer is taken now, with its one-time token. Its music
+    /// goes `into` a collection (remembered for that sender); `None` keeps
+    /// it in staging.
+    pub fn accept_offer(
+        &mut self,
+        settings: &WifiSyncSettings,
+        id: u64,
+        into: Option<Into>,
+    ) -> Result<(), String> {
         if self.tablet.busy() || self.things.busy() || self.receiving.is_some() {
             return Err(tr("Another transfer is running. Accept when it is done.").to_owned());
         }
@@ -181,6 +208,11 @@ impl WifiSync {
         // The sender is pinned for this transfer: its certificate must be the
         // one that made the offer.
         let hex = offer.from.to_hex();
+        if let Some(into) = &into {
+            self.store
+                .collections
+                .insert(hex.clone(), into.collection.clone());
+        }
         self.store.computers.add(offer.from, &offer.from_name);
         self.store.givers.insert(hex.clone());
         self.store
@@ -225,6 +257,7 @@ impl WifiSync {
                     name,
                     audio: offer.audio,
                     stage,
+                    into: into.map(|i| i.folder),
                 });
                 Ok(())
             }
@@ -385,7 +418,7 @@ impl WifiSync {
             base,
             items: plan.items,
             dir,
-            received: self.received_root(),
+            received: receiving.into.clone(),
             name: receiving.name.clone(),
             received_from: Some(device),
         };

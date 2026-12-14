@@ -36,7 +36,7 @@ impl App {
     }
 
     /// The collections as they are now, for the settings and the browser.
-    fn set_collections(&mut self, collections: Collections) {
+    pub(super) fn set_collections(&mut self, collections: Collections) {
         self.settings.folder_scans =
             music_folders::scans_of(&self.settings.folder_scans, &collections.all_folders());
         self.browser.set_collections(collections.clone());
@@ -55,11 +55,24 @@ impl App {
             CollectionAction::Toggle(index) => current.toggled(index),
             CollectionAction::ToggleSynced(name) => current.synced_toggled(&name, &synced),
             CollectionAction::Create(name) => Self::named(current.created(&name)),
-            CollectionAction::Rename(index, name) => Self::named(current.renamed(index, &name)),
+            CollectionAction::Rename(index, name) => {
+                let next = Self::named(current.renamed(index, &name));
+                // Pairings and people's choices follow the name.
+                if next.is_some()
+                    && let Some(old) = current.list().get(index)
+                {
+                    self.settings.fades_sync = self
+                        .settings
+                        .fades_sync
+                        .with_collection_renamed(&old.name, &name);
+                }
+                next
+            }
             CollectionAction::Delete(index) => current.deleted(index, &synced),
             CollectionAction::AddFolder(index, folder) => current.with_folder(index, folder),
             CollectionAction::RemoveFolder(index, folder) => current.without_folder(index, &folder),
             CollectionAction::MoveFolder(folder, to) => current.moved_folder(&folder, to),
+            CollectionAction::Receive(index, folder) => current.with_receive(index, folder),
         };
         let Some(next) = next else { return };
         let before = current.folders();

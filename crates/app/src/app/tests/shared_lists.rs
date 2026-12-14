@@ -251,6 +251,8 @@ fn something_newly_shared_is_asked_about_on_arrival() {
     h.frame();
     let guest = &h.app.settings.fades_sync.guests[0];
     assert!(guest.answers[0].accepted, "{guest:?}");
+    // Its music goes into the collection preselected in the question.
+    assert_eq!(guest.collection, h.app.settings.collections.list()[0].name);
     h.frame();
     assert!(h.app.sync.borrow().offer_ask.is_none(), "asked once");
 }

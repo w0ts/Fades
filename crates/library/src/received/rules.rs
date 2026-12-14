@@ -75,13 +75,22 @@ pub fn clean_part(text: &str) -> Option<String> {
 
 /// The place of the file at `path` on the sender, as sent to others: the
 /// path relative to the outermost of `music_folders` that holds it, joined
-/// with `/`. A file inside the sender's own received folder `received`
-/// keeps its place there (`Bob/Techno/a.mp3` passes on as such). Any other
+/// with `/`. A file inside one of the sender's own destination folders
+/// for receiving (`received`) keeps its place there (`Bob/Techno/a.mp3`
+/// passes on as such). Any other
 /// file: its name alone. The sender never moves or renames anything.
-pub fn place_of(path: &str, music_folders: &[PathBuf], received: Option<&Path>) -> String {
+pub fn place_of(path: &str, music_folders: &[PathBuf], received: &[PathBuf]) -> String {
     let file = crate::drives::file_of(path);
     let relative = |root: &Path| file.strip_prefix(root).ok().map(Path::to_path_buf);
-    let inside = received.and_then(relative).or_else(|| {
+    let deepest = |roots: &[PathBuf]| {
+        roots
+            .iter()
+            .filter(|f| !f.as_os_str().is_empty())
+            .filter_map(|f| relative(f).map(|r| (f.components().count(), r)))
+            .max_by_key(|(depth, _)| *depth)
+            .map(|(_, r)| r)
+    };
+    let inside = deepest(received).or_else(|| {
         music_folders
             .iter()
             .filter(|f| !f.as_os_str().is_empty())
@@ -255,28 +264,28 @@ mod tests {
     fn a_place_is_the_path_inside_the_outermost_music_folder() {
         let music = folders(&["/m/Music", "/m/Music/Techno", "/other"]);
         assert_eq!(
-            place_of("/m/Music/Techno/2024/a.mp3", &music, None),
+            place_of("/m/Music/Techno/2024/a.mp3", &music, &[]),
             "Techno/2024/a.mp3",
             "the outermost folder that holds it"
         );
-        assert_eq!(place_of("/other/b.flac", &music, None), "b.flac");
+        assert_eq!(place_of("/other/b.flac", &music, &[]), "b.flac");
         assert_eq!(
-            place_of("/elsewhere/x/c.mp3", &music, None),
+            place_of("/elsewhere/x/c.mp3", &music, &[]),
             "c.mp3",
             "outside all: the file name alone"
         );
         assert_eq!(
-            place_of("/m/Music/Techno/a.mp3#2", &music, None),
+            place_of("/m/Music/Techno/a.mp3#2", &music, &[]),
             "Techno/a.mp3",
             "an import number is not part of the file"
         );
-        let received = Path::new("/m/Music/Received");
+        let received = [PathBuf::from("/m/Music/Received")];
         assert_eq!(
-            place_of("/m/Music/Received/Bob/Techno/a.mp3", &music, Some(received)),
+            place_of("/m/Music/Received/Bob/Techno/a.mp3", &music, &received),
             "Bob/Techno/a.mp3",
             "the own received folder passes its places on"
         );
-        assert_eq!(place_of("/m/Music/a.mp3", &[], None), "a.mp3");
+        assert_eq!(place_of("/m/Music/a.mp3", &[], &[]), "a.mp3");
     }
 
     #[test]

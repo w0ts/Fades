@@ -16,6 +16,8 @@ use crate::kits::sync as kit_sync;
 use crate::modal::{self, Ask};
 use crate::sync_host::pending::Answer;
 use crate::sync_host::{guest_folders, items, roles, texts};
+use crate::toolkit::Space;
+use crate::toolkit::popup::{self, Answer as Pressed, Popup};
 use crate::wifi_sync::portable;
 use crate::wifi_sync::things::backup::{self, Before};
 
@@ -36,9 +38,14 @@ fn target(change: &Change) -> (&str, String) {
 impl App {
     pub(crate) fn tick_fades_sync(&mut self, ctx: &eframe::egui::Context) {
         let name = self.settings.wifi_sync.name.clone();
-        self.sync
-            .borrow_mut()
-            .use_pace(&self.browser.background_pace());
+        {
+            let mut sync = self.sync.borrow_mut();
+            sync.use_pace(&self.browser.background_pace());
+            // Received music goes into the collections' folders; a file a
+            // deck has loaded stays where it is until it is let go.
+            sync.use_collections(&self.settings.collections);
+            sync.use_loaded(self.decks.iter().filter_map(|d| d.loaded_path()?.to_str()));
+        }
         let outcome = self
             .sync
             .borrow_mut()
@@ -117,39 +124,64 @@ impl App {
     }
 
     /// Someone else shares something new with this device: Accept or
-    /// Decline, one thing after another. Nothing of it comes in before.
+    /// Decline, one thing after another, with the collection its music
+    /// goes into (the last one picked for that person first). Nothing of
+    /// it comes in before. Without an offer, the questions about received
+    /// music.
     fn ask_share_offer(&mut self, ctx: &eframe::egui::Context) {
-        let mut host = self.sync.borrow_mut();
-        let Some(offer) = host.offer(&self.settings.fades_sync) else {
-            host.offer_ask = None;
+        let offer = self.sync.borrow().offer(&self.settings.fades_sync);
+        let Some(offer) = offer else {
+            self.sync.borrow_mut().offer_ask = None;
+            self.ask_received(ctx);
             return;
         };
-        let ask = host
-            .offer_ask
-            .take()
-            .filter(|(asked, _)| *asked == offer)
-            .map_or_else(
-                || {
-                    let text = format!("{} {} {}", offer.from, tr("shares"), offer.name);
-                    Ask::new("Shared with me", text)
-                        .button("Accept", true)
-                        .button("Decline", false)
-                },
-                |(_, ask)| ask,
-            );
-        let mut slot = Some(ask);
-        match modal::show(ctx, &mut slot) {
-            Some(yes) => {
-                self.settings.fades_sync = self.settings.fades_sync.with_answer(
-                    &offer.host,
-                    &offer.list,
-                    offer.since,
-                    yes,
-                );
+        let mut chosen = {
+            let host = self.sync.borrow();
+            match &host.offer_ask {
+                Some((asked, chosen)) if *asked == offer => chosen.clone(),
+                _ => {
+                    let last = self
+                        .settings
+                        .fades_sync
+                        .guests
+                        .iter()
+                        .find(|g| g.id == offer.host)
+                        .map(|g| g.collection.as_str());
+                    super::received_asks::preselected(&self.settings.collections, last)
+                }
             }
-            // Esc is no answer: the question stays.
-            None => host.offer_ask = slot.map(|ask| (offer, ask)),
+        };
+        let collections = &self.settings.collections;
+        let text = format!("{} {} {}", offer.from, tr("shares"), offer.name);
+        let answer = Popup::new(("share-offer", &offer.list), "Shared with me")
+            .escape(false)
+            .cancel("Decline")
+            .primary("Accept")
+            .enabled(collections.index_of(&chosen).is_some())
+            .show(ctx, |ui| {
+                popup::lead(ui, &text);
+                ui.add_space(Space::M);
+                popup::hint(ui, "Its music goes into the collection");
+                super::received_asks::collection_choice(ui, collections, &mut chosen);
+            })
+            .answer;
+        let yes = match answer {
+            Some(Pressed::Primary) => true,
+            Some(Pressed::Cancel) => false,
+            _ => {
+                self.sync.borrow_mut().offer_ask = Some((offer, chosen));
+                return;
+            }
+        };
+        let mut next =
+            self.settings
+                .fades_sync
+                .with_answer(&offer.host, &offer.list, offer.since, yes);
+        if yes {
+            next = next.with_guest_collection(&offer.host, &chosen);
         }
+        self.settings.fades_sync = next;
+        self.sync.borrow_mut().place_soon();
     }
 
     /// A round stopped before an import that would remove a lot: the

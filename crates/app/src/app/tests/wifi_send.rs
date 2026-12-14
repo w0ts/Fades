@@ -91,7 +91,7 @@ fn send(sender: &mut Harness, receiver: &Harness) -> Result<(), String> {
         .borrow()
         .use_roots(fades_library::received::Roots {
             music: vec![sender.dir.join("")],
-            received: None,
+            received: Vec::new(),
         });
     sender.app.wifi.borrow_mut().send_to(&settings, &fp)
 }
@@ -119,7 +119,15 @@ fn accept(receiver: &mut Harness) {
         .app
         .wifi
         .borrow_mut()
-        .accept_offer(&settings, id)
+        .accept_offer(
+            &settings,
+            id,
+            // As the popup does, into a collection's folder for receiving.
+            Some(crate::wifi_sync::receive::Into {
+                collection: "Collection".to_owned(),
+                folder: receiver.dir.join("Received"),
+            }),
+        )
         .unwrap();
 }
 

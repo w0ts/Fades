@@ -111,9 +111,6 @@ pub(crate) struct Config {
     /// of its own for each sender inside it) before it is placed in
     /// `received`; `None`: nowhere to keep it.
     pub audio_dir: Option<PathBuf>,
-    /// The received folder: what arrives is filed under the sender there
-    /// (see `crate::received`); `None` keeps it where it was received.
-    pub received: Option<PathBuf>,
     /// How much room the volume of a folder has, when the platform can say.
     pub free_space: fn(&std::path::Path) -> Option<u64>,
 }
@@ -133,7 +130,6 @@ impl Config {
                     .with_file_name("fades-share")
                     .join("incoming"),
             ),
-            received: Some(crate::received::default_dir()),
             free_space: space::free_bytes,
         }
     }
@@ -162,7 +158,6 @@ impl Config {
             },
             ios: false,
             audio_dir: None,
-            received: None,
             free_space: |_| None,
         }
     }
@@ -350,11 +345,6 @@ impl WifiSync {
             .places
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = roots;
-    }
-
-    /// The received folder what arrives is filed in now.
-    pub(crate) fn received_root(&self) -> Option<PathBuf> {
-        self.config.received.clone()
     }
 
     /// Whether a server is listening now.
