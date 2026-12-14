@@ -4,8 +4,12 @@
 use super::Harness;
 use eframe::egui;
 
-/// The main volume knob's size in the bar: a 30-point knob, no caption.
-const MAIN_KNOB: egui::Vec2 = egui::vec2(crate::toolkit::knob::width(30.0), 32.0);
+/// The main volume knob's size in the bar: a 20-point dial and the room a
+/// knob without a caption keeps under it, as tall as the bar's buttons.
+const MAIN_KNOB: egui::Vec2 = egui::vec2(
+    crate::toolkit::knob::width(20.0),
+    crate::widgets::TOGGLE_HEIGHT,
+);
 
 /// One frame with `events`; whether it asked the system to move the window.
 fn frame_with(h: &mut Harness, events: Vec<egui::Event>) -> bool {
@@ -152,11 +156,13 @@ fn bar_controls() -> Vec<egui::Rect> {
 }
 
 /// The bar's top margin in the top panel.
-const BAR_MARGIN: f32 = 6.0;
+fn bar_margin() -> f32 {
+    f32::from(crate::app::bar_rows::MARGIN)
+}
 
 /// Where the bar's controls end, with the bar's rows of this frame.
 fn bar_bottom(h: &Harness) -> f32 {
-    BAR_MARGIN + crate::app::bar_rows::height(h.app.bar_rows)
+    bar_margin() + crate::app::bar_rows::height(h.app.bar_rows)
 }
 
 /// The bar in a window `width` wide, with every optional control shown:
@@ -279,7 +285,7 @@ fn the_first_row_of_a_wrapped_bar_leaves_the_window_buttons_room() {
 fn everything_under_a_wrapped_bar_starts_below_it() {
     let (h, _) = bar_at(1186.0);
     assert!(
-        h.app.decks_top >= bar_bottom(&h) + BAR_MARGIN,
+        h.app.decks_top >= bar_bottom(&h) + bar_margin(),
         "the decks start at {} under a bar ending at {}",
         h.app.decks_top,
         bar_bottom(&h)

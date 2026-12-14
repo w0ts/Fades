@@ -33,7 +33,7 @@ pub enum Caption {
 
 impl Caption {
     /// Text size and the height reserved under the knob.
-    pub fn size(self) -> (f32, f32) {
+    pub const fn size(self) -> (f32, f32) {
         match self {
             Self::Full => (9.0, 12.0),
             Self::Compact => (7.5, 10.0),

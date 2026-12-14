@@ -773,8 +773,14 @@ impl MixerView {
     }
 
     /// `caption`: the name under the knob (none in the app's bar, where
-    /// the knob is centred with the buttons around it).
-    pub fn main_volume(&mut self, ui: &mut Ui, caption: knob::Caption, out: &mut Vec<Command>) {
+    /// the knob is centred with the buttons around it); `diameter`: the
+    /// knob's dial (as tall as the bar's buttons there).
+    pub fn main_volume(
+        &mut self,
+        ui: &mut Ui,
+        (caption, diameter): (knob::Caption, f32),
+        out: &mut Vec<Command>,
+    ) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if self.hardware_main.on {
@@ -783,6 +789,7 @@ impl MixerView {
                     ui.add(
                         Knob::new(&mut shown, 0.0..=1.0, 0.8, "MAIN")
                             .arc(palette().text_dim)
+                            .diameter(diameter)
                             .caption(caption),
                     );
                 })
@@ -795,6 +802,7 @@ impl MixerView {
                     ui.add(
                         Knob::new(&mut self.master, 0.0..=1.0, 0.8, "MAIN")
                             .arc(palette().text_dim)
+                            .diameter(diameter)
                             .caption(caption),
                     )
                 })

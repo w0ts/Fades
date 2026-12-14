@@ -1157,7 +1157,7 @@ impl App {
         let t = theme::get(&ctx);
         let bar = egui::Frame::new()
             .fill(t.surface)
-            .inner_margin(egui::Margin::symmetric(12, 6));
+            .inner_margin(egui::Margin::symmetric(12, app::bar_rows::MARGIN));
         // The compact hub runs every screen to the foot of the window (its
         // controls stay above the home indicator: `hub_foot`).
         let full_foot = !self.compact_hub();

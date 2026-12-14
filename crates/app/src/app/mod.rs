@@ -16,6 +16,7 @@ mod guests;
 mod history;
 mod housekeeping;
 mod hub;
+mod notch;
 mod performance;
 pub(crate) use hub::{HubForm, PhoneShows};
 mod hub_main;

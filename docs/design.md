@@ -176,13 +176,24 @@ There is one theme, Dark.
 
 ## The app's bar
 
-The bar is one row as tall as its tallest controls (the master meter and
-the main knob: `bar_rows::ROW`, 32 px), laid out from the start at that
-height with every control centred on it, so all of them share one centre
-line. Its buttons (icon buttons, toggles, the dynamics button) and the tempo
-box are all `widgets::TOGGLE_HEIGHT`, 22 px. Tests
+The bar is one row as tall as its buttons (`bar_rows::ROW` =
+`widgets::TOGGLE_HEIGHT`, 22 px) with `bar_rows::MARGIN` (3 px) above and
+below: 28 px, the macOS title bar height. It is laid out from the start at
+that height with every control centred on it, so all of them share one
+centre line. Its buttons (icon buttons, toggles, the dynamics button), the
+tempo box, the main knob (a 20 px dial and the 2 px a knob without a caption
+keeps under it) and the master meter (two 8 px bars and a 4 px gain
+reduction line, a point apart) are all 22 px tall. Tests
 `every_control_of_the_bar_sits_on_one_centre_line` and
 `the_buttons_of_the_bar_are_all_as_tall`.
+
+While the app covers a screen with a camera housing (its own full screen on
+macOS), the bar takes the strip beside the housing (`app::notch`): the
+tools, transport, tempo and sync left of it, the master section and the
+right side right of it, each centred in its side, nothing under the housing,
+the row as tall as the strip. When a side does not hold its groups, the bar
+goes under the strip as usual and the strip stays empty in the bar's colour.
+Tests in `app/tests/notch_bar.rs`.
 
 When its controls do not fit across the window, the bar takes **two rows**
 instead of squeezing or dropping any (`app::bar_rows`): the first holds the
