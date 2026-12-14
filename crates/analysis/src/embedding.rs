@@ -104,7 +104,7 @@ fn log_mel(audio: &[f32]) -> Vec<[f32; BANDS]> {
 
 /// An index outside `0..len` mirrored back without repeating the edge:
 /// `-1` reads `1`.
-fn reflect(i: isize, len: usize) -> usize {
+pub(crate) fn reflect(i: isize, len: usize) -> usize {
     let len = len as isize;
     if len == 1 {
         return 0;

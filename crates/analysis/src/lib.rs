@@ -1,4 +1,6 @@
+pub mod beats;
 pub mod embedding;
+pub mod flexgrid;
 pub mod key;
 mod key_model;
 pub mod live_key;

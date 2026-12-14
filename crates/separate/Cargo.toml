@@ -33,3 +33,6 @@ objc2-core-ml = { version = "0.3.2", default-features = false, features = ["std"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+fades-library = { path = "../library" }

@@ -320,3 +320,32 @@ fn the_local_tempo_is_the_stretch_tempo() {
     assert_eq!(one.span_s(10.0, 3.0), 3.0 * one.period_s());
     assert!((grid.span_s(3.9, 2.0) - (4.1 - 3.9 + (2.0 - 0.2 / 0.5125) * 0.525)).abs() < 1e-12);
 }
+
+#[test]
+fn a_grid_with_a_tempo_jump_counts_each_side_at_its_own_tempo() {
+    // 120 BPM to 16 s, a bar joining, 90 BPM from 18 s: a jump as the
+    // beat grid analysis gives one.
+    let pin = |time_s, beat| Anchor { time_s, beat };
+    let map = TempoMap::new(
+        vec![
+            pin(0.0, 0),
+            pin(16.0, 32),
+            pin(18.0, 36),
+            pin(18.0 + 64.0 * 60.0 / 90.0, 100),
+        ],
+        120.0,
+    )
+    .unwrap();
+    let grid = Grid::shared(map);
+    assert!((grid.local_bpm(8.0) - 120.0).abs() < 1e-9);
+    assert!((grid.local_bpm(30.0) - 90.0).abs() < 1e-9);
+    assert!(
+        (grid.local_bpm(200.0) - 90.0).abs() < 1e-9,
+        "runs on after the last pin"
+    );
+    // A loop or a beat jump of four beats spans four beats of the stretch.
+    assert!((grid.span_s(4.0, 4.0) - 2.0).abs() < 1e-9);
+    assert!((grid.span_s(30.0, 4.0) - 4.0 * 60.0 / 90.0).abs() < 1e-9);
+    // The new tempo starts on a bar one.
+    assert!((grid.beat_at(18.0) - 36.0).abs() < 1e-9);
+}

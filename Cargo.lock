@@ -2127,6 +2127,7 @@ dependencies = [
  "fades-analysis",
  "fades-decode",
  "fades-formats",
+ "fades-library",
  "log",
  "objc2 0.6.5",
  "objc2-core-ml",

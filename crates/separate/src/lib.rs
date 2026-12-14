@@ -1,3 +1,4 @@
+pub mod beats;
 mod busy;
 mod chunks;
 pub mod coreml;
