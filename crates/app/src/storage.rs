@@ -210,15 +210,37 @@ fn copy_tree(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes everything in `root` (not `root` itself); gives how many items
-/// were there.
+/// Whether `name`, a folder in the imports folder, holds music received
+/// from another device (where earlier versions put it: `Fades Sync`,
+/// `Received from <name>`). Deleting the imports never deletes it: managing
+/// received music is not the imports cleanup's job.
+pub fn is_received_folder(name: &str) -> bool {
+    name == "Fades Sync" || name.starts_with("Received from ")
+}
+
+/// Whether the track at `path` is received music kept in the imports
+/// folder `root` (see [`is_received_folder`]).
+pub fn is_received_import(root: &Path, path: &str) -> bool {
+    fades_library::drives::file_of(path)
+        .strip_prefix(root)
+        .ok()
+        .and_then(|rel| rel.components().next())
+        .is_some_and(|first| is_received_folder(&first.as_os_str().to_string_lossy()))
+}
+
+/// Removes everything in `root` (not `root` itself) but the received music
+/// (see [`is_received_folder`]); gives how many items went.
 pub fn empty_imports(root: &Path) -> io::Result<usize> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Ok(0);
     };
     let mut count = 0;
     for entry in entries {
-        let path = entry?.path();
+        let entry = entry?;
+        if is_received_folder(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        let path = entry.path();
         if path.is_dir() {
             std::fs::remove_dir_all(&path)?;
         } else {
@@ -313,13 +335,32 @@ mod tests {
     }
 
     #[test]
-    fn emptying_the_imports_removes_its_content_but_not_the_folder() {
+    fn emptying_the_imports_removes_its_content_but_not_the_folder_or_received_music() {
         let base = scratch("empty");
         std::fs::create_dir_all(base.join("Set/sub")).unwrap();
         std::fs::write(base.join("Set/sub/a.mp3"), b"a").unwrap();
         std::fs::write(base.join("loose.mp3"), b"b").unwrap();
+        for kept in ["Fades Sync/abc/u1", "Received from Sam"] {
+            std::fs::create_dir_all(base.join(kept)).unwrap();
+            std::fs::write(base.join(kept).join("r.mp3"), b"r").unwrap();
+        }
         assert_eq!(empty_imports(&base).unwrap(), 2);
-        assert!(base.exists() && std::fs::read_dir(&base).unwrap().next().is_none());
+        let left: Vec<String> = std::fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left.len(), 2, "received music is never deleted: {left:?}");
+        assert!(base.join("Fades Sync/abc/u1/r.mp3").is_file());
+        assert!(is_received_import(
+            &base,
+            &base.join("Received from Sam/r.mp3").to_string_lossy()
+        ));
+        assert!(!is_received_import(
+            &base,
+            &base.join("Set/sub/a.mp3").to_string_lossy()
+        ));
+        assert!(!is_received_import(&base, "/elsewhere/Fades Sync/a.mp3"));
         assert_eq!(empty_imports(&base.join("none")).unwrap(), 0);
         std::fs::remove_dir_all(&base).ok();
     }

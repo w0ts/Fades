@@ -23,6 +23,12 @@ CREATE TABLE IF NOT EXISTS received_senders (
 );
 ";
 
+/// The separators a stored path may use (Windows paths may hold either).
+const SEPARATORS: [char; 2] = ['/', '\\'];
+/// A row's path lies inside the folder `?1`.
+const UNDER: &str = "(substr(path, 1, length(?1) + 1) = ?1 || '/' \
+     OR substr(path, 1, length(?1) + 1) = ?1 || char(92))";
+
 /// How a received file came.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Origin {
@@ -63,6 +69,15 @@ pub struct ReceivedFile {
     pub sender: String,
     /// The place the sender gave, as cleaned here (`Techno/a.mp3`); empty
     /// when it gave none and the file went under its name alone.
+    pub place: String,
+}
+
+/// A received file as its row has it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedFile {
+    pub track_id: i64,
+    pub path: String,
+    pub uid: Option<String>,
     pub place: String,
 }
 
@@ -133,15 +148,19 @@ impl Library {
     ///
     /// [`repoint`]: Library::repoint
     pub fn repoint_folder(&mut self, from: &str, to: &str) -> Result<usize> {
-        let (from, to) = (from.trim_end_matches('/'), to.trim_end_matches('/'));
+        let (from, to) = (
+            from.trim_end_matches(SEPARATORS),
+            to.trim_end_matches(SEPARATORS),
+        );
         if from.is_empty() || from == to {
             return Ok(0);
         }
         let tx = self.conn.transaction()?;
         let changed = muted(&tx, |tx| {
             Ok(tx.execute(
-                "UPDATE tracks SET path = ?2 || substr(path, length(?1) + 1) \
-                 WHERE substr(path, 1, length(?1) + 1) = ?1 || '/'",
+                &format!(
+                    "UPDATE tracks SET path = ?2 || substr(path, length(?1) + 1) WHERE {UNDER}"
+                ),
                 params![from, to],
             )?)
         })?;
@@ -151,12 +170,30 @@ impl Library {
 
     /// The rows whose file lies under the folder `dir`: (row, path).
     pub fn tracks_under_folder(&self, dir: &str) -> Result<Vec<(i64, String)>> {
-        let dir = dir.trim_end_matches('/');
-        let mut stmt = self.conn.prepare(
-            "SELECT id, path FROM tracks WHERE substr(path, 1, length(?1) + 1) = ?1 || '/' \
-             ORDER BY id",
-        )?;
+        let dir = dir.trim_end_matches(SEPARATORS);
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id, path FROM tracks WHERE {UNDER} ORDER BY id"
+        ))?;
         let rows = stmt.query_map([dir], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The row whose path is `path` exactly, with its identity: (row, uid).
+    pub fn row_at_path(&self, path: &str) -> Result<Option<(i64, Option<String>)>> {
+        Ok(self
+            .conn
+            .query_row("SELECT id, uid FROM tracks WHERE path = ?1", [path], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?)
+    }
+
+    /// The rows of the track identity `uid` (stand-ins included): (row, path).
+    pub fn rows_of_uid(&self, uid: &str) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, path FROM tracks WHERE uid = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([uid], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -197,13 +234,20 @@ impl Library {
             }))
     }
 
-    /// The received files of a sender: (row, path, place).
-    pub fn received_files_of(&self, sender: &str) -> Result<Vec<(i64, String, String)>> {
+    /// The received files of a sender, with their rows' paths now.
+    pub fn received_files_of(&self, sender: &str) -> Result<Vec<PlacedFile>> {
         let mut stmt = self.conn.prepare(
-            "SELECT t.id, t.path, f.place FROM received_files f JOIN tracks t ON t.id = f.track_id \
-             WHERE f.sender = ?1 ORDER BY t.id",
+            "SELECT t.id, t.path, t.uid, f.place FROM received_files f \
+             JOIN tracks t ON t.id = f.track_id WHERE f.sender = ?1 ORDER BY t.id",
         )?;
-        let rows = stmt.query_map([sender], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows = stmt.query_map([sender], |r| {
+            Ok(PlacedFile {
+                track_id: r.get(0)?,
+                path: r.get(1)?,
+                uid: r.get(2)?,
+                place: r.get(3)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

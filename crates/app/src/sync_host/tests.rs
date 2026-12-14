@@ -32,6 +32,8 @@ fn side(name: &str) -> Side {
         network: false,
         port: 0,
         audio_dir: Some(dir.path().join("audio")),
+        received: Some(dir.path().join("Received")),
+        legacy_audio_dir: None,
         wait: Duration::from_secs(4),
         identify: false,
         things_backup: None,
@@ -332,19 +334,22 @@ fn two_hosts_sync_a_library_over_loopback() {
     assert!(view.devices[0].paused);
 }
 
-/// The files of the tracks that arrived in `side`'s audio folder.
+/// The tracks whose audio arrived and was placed in `side`'s received
+/// folder (`<sender>/<file>`): their files' names without extension.
 fn arrived_audio(side: &Side) -> Vec<String> {
     let mut out = Vec::new();
-    let root = side.dir.path().join("audio");
+    let root = side.dir.path().join("Received");
     for from in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-        for track in std::fs::read_dir(from.path())
+        for file in std::fs::read_dir(from.path())
             .into_iter()
             .flatten()
             .flatten()
         {
-            let name = track.file_name().to_string_lossy().into_owned();
-            if track.path().is_dir() && !name.starts_with(".st") {
-                out.push(name);
+            let path = file.path();
+            if path.is_file()
+                && let Some(stem) = path.file_stem()
+            {
+                out.push(stem.to_string_lossy().into_owned());
             }
         }
     }
@@ -465,6 +470,23 @@ fn an_empty_device_gets_only_the_picked_lists_their_tracks_and_audio() {
         )
         .expect("count");
     assert_eq!(linked, 3);
+    // Placed in B's received folder, under A's folder; nothing waits in
+    // staging, and the rows point at the placed files.
+    let placed: i64 = b
+        .lib
+        .lock()
+        .expect("lock")
+        .sync_connection()
+        .query_row(
+            "SELECT COUNT(*) FROM tracks t JOIN received_files f ON f.track_id = t.id \
+             WHERE t.path LIKE ?1 AND f.origin = 'sync'",
+            [format!("{}%", b.dir.path().join("Received").display())],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(placed, 3);
+    let staged = b.dir.path().join("audio").join(a_id.short_text());
+    assert!(audio::present(&staged).is_empty(), "staging is empty");
     // A's originals are untouched.
     assert!(a.dir.path().join("music/gig/u4.mp3").is_file());
     assert!(a.dir.path().join("music/home/u1.mp3").is_file());

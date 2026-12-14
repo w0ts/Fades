@@ -16,4 +16,4 @@ pub use rules::{
     Target, clean_name, clean_part, fallback_place, free_path, place_of, safe_place, sender_folder,
     target,
 };
-pub use tables::{Origin, ReceivedFile, Sender};
+pub use tables::{Origin, PlacedFile, ReceivedFile, Sender};

@@ -503,6 +503,24 @@ impl SyncEngine {
         })
     }
 
+    /// Forgets the files `names` of a folder this device holds (they were
+    /// removed or moved away by the app): with no record of them left, a
+    /// receive-only folder, which is never scanned, fetches them again when
+    /// its patterns let them in. Names not held are ignored.
+    pub fn forget(&self, id: &str, names: &[String]) {
+        if let Some(folder) = self.find_folder(id) {
+            folder.with_db(|db| {
+                for name in names {
+                    if db.files.remove(name).is_some() {
+                        db.dirty = true;
+                    }
+                }
+            });
+            let _ = folder.save(self.store.as_ref(), Duration::ZERO, true);
+        }
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
     pub fn rescan(&self, id: &str) -> Result<ScanReport> {
         let folder = self
             .find_folder(id)

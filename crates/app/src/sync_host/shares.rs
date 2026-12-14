@@ -89,7 +89,7 @@ fn ids(settings: &SyncSettings, keep: impl Fn(&SyncDevice) -> bool) -> Vec<Devic
 }
 
 /// The name to show for a device: its own, else the start of its ID.
-fn shown(d: &SyncDevice) -> String {
+pub(crate) fn shown(d: &SyncDevice) -> String {
     if d.name.is_empty() {
         d.id.chars().take(7).collect()
     } else {

@@ -346,12 +346,25 @@ impl Browser {
         }
     }
 
+    /// The imported tracks a cleanup may delete: everything in the imports
+    /// folder but the music received from other devices (see
+    /// `storage::is_received_folder`).
+    fn imported_tracks(&self, root: &std::path::Path) -> Vec<i64> {
+        self.tracks_under(root)
+            .into_iter()
+            .filter(|id| {
+                self.row(*id)
+                    .is_some_and(|r| !crate::storage::is_received_import(root, &r.path))
+            })
+            .collect()
+    }
+
     /// Deletes everything in the imports folder, and its tracks from the
     /// library (also the files a half finished copy left, which no track
-    /// knows). Not while a deck plays one of them.
+    /// knows), but never received music. Not while a deck plays one of them.
     fn delete_all_imports(&mut self) {
         let root = crate::storage::imports_dir();
-        let ids = self.tracks_under(&root);
+        let ids = self.imported_tracks(&root);
         if ids.iter().any(|id| self.loaded.contains(id)) {
             crate::toast::warning("Eject the imported tracks from the decks first.");
             return;
@@ -368,7 +381,7 @@ impl Browser {
     fn offer_old_imports(&mut self, months: u32) {
         let root = crate::storage::imports_dir();
         let mut found = Vec::new();
-        for id in self.tracks_under(&root) {
+        for id in self.imported_tracks(&root) {
             let Some(row) = self.row(id) else { continue };
             let path = std::path::PathBuf::from(fades_library::drives::file_part(&row.path));
             if let Ok(written) = std::fs::metadata(&path).and_then(|m| m.modified()) {
