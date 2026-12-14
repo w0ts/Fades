@@ -216,6 +216,7 @@ impl Changes {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Global {
+    About,
     ShowLogFile,
     ResetSettings,
     ClearStemCache,

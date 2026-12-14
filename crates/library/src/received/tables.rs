@@ -173,6 +173,27 @@ impl Library {
         Ok(changed)
     }
 
+    /// Points the senders' destination folders that are `from` or lie
+    /// under it at the same place under `to` (a folder renamed). Returns
+    /// how many rows changed.
+    pub fn repoint_sender_roots(&mut self, from: &str, to: &str) -> Result<usize> {
+        let (from, to) = (
+            from.trim_end_matches(SEPARATORS),
+            to.trim_end_matches(SEPARATORS),
+        );
+        if from.is_empty() || from == to {
+            return Ok(0);
+        }
+        let under = UNDER.replace("path", "root");
+        Ok(self.conn.execute(
+            &format!(
+                "UPDATE OR IGNORE received_senders \
+                 SET root = ?2 || substr(root, length(?1) + 1) WHERE root = ?1 OR {under}"
+            ),
+            params![from, to],
+        )?)
+    }
+
     /// The path of row `id`.
     pub fn path_of_row(&self, id: i64) -> Result<Option<String>> {
         let mut stmt = self.conn.prepare("SELECT path FROM tracks WHERE id = ?1")?;
@@ -385,6 +406,33 @@ mod tests {
             [(id, "/r/Bob/u1/a.mp3".to_owned())]
         );
         assert_eq!(lib.repoint_folder("", "/x").expect("nothing"), 0);
+    }
+
+    #[test]
+    fn sender_roots_inside_a_renamed_folder_follow_it() {
+        let (mut lib, _) = library();
+        for root in ["/m/Old", "/m/Old/House", "/m/Older"] {
+            lib.set_received_sender(&Sender {
+                sender: "abc".to_owned(),
+                root: root.to_owned(),
+                folder: "Salim".to_owned(),
+                name: "Salim".to_owned(),
+            })
+            .expect("sender");
+        }
+        assert_eq!(
+            lib.repoint_sender_roots("/m/Old/", "/m/New")
+                .expect("roots"),
+            2
+        );
+        let roots: Vec<String> = lib
+            .received_senders()
+            .expect("all")
+            .into_iter()
+            .map(|s| s.root)
+            .collect();
+        assert_eq!(roots, ["/m/New", "/m/New/House", "/m/Older"]);
+        assert_eq!(lib.repoint_sender_roots("", "/x").expect("nothing"), 0);
     }
 
     #[test]

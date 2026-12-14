@@ -614,7 +614,16 @@ pub(super) fn sample_decks(ui: &mut Ui, s: &mut Settings) {
 pub(super) fn global_settings(ui: &mut Ui) -> Option<super::Global> {
     let mut action = None;
     ui.horizontal(|ui| {
-        ui.hyperlink_to(tr("Fades Website"), "https://w0ts.github.io/Fades/");
+        if ui
+            .add(crate::toolkit::Button::new(tr("About Fades")))
+            .on_hover_text(tr(
+                "Shows the version, the day it was built and the website",
+            ))
+            .clicked()
+        {
+            action = Some(super::Global::About);
+        }
+        ui.hyperlink_to(tr("Fades Website"), crate::support::WEBSITE);
         if ui
             .button(tr("Show Log File"))
             .on_hover_text(tr("Shows the log file in the file manager"))

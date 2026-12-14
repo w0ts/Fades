@@ -26,6 +26,14 @@ pub fn version() -> &'static str {
         .unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
+/// The app's website.
+pub const WEBSITE: &str = "https://w0ts.github.io/Fades/";
+
+/// The day the build was made (`YYYY-MM-DD`; see `build.rs`).
+pub fn build_date() -> &'static str {
+    env!("FADES_BUILD_DATE")
+}
+
 pub fn system() -> String {
     format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
 }

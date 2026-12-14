@@ -19,6 +19,8 @@ mod beat_grid_queue;
 mod beat_model;
 mod bounded;
 mod browser;
+#[cfg(test)]
+mod build_date;
 #[cfg(any(target_os = "ios", test))]
 mod camera_scan;
 mod carry_over;
@@ -95,6 +97,8 @@ mod moves;
 #[cfg(target_os = "macos")]
 mod music_api;
 mod music_folders;
+#[cfg(not(target_os = "ios"))]
+mod music_move;
 mod native_dialog;
 mod next_cue;
 mod outbox_origin;
@@ -471,6 +475,8 @@ struct App {
     crash_ask: Option<modal::Ask<app::CrashAnswer>>,
     update: support::update::Check,
     update_install: app::UpdateInstall,
+    /// The About box.
+    about: app::About,
     dialog: dialog::Then<App>,
     gallery: Option<toolkit::Gallery>,
     full_screen: app::FullScreen,
@@ -508,6 +514,18 @@ impl App {
     fn new() -> Self {
         let first_run = !Settings::exists();
         let mut settings = Settings::load();
+        #[cfg(not(target_os = "ios"))]
+        let music_moved = match music_move::run(&settings) {
+            music_move::Outcome::Moved {
+                from,
+                to,
+                settings: moved,
+            } => {
+                settings = *moved;
+                Some((from, to))
+            }
+            music_move::Outcome::Nothing => None,
+        };
         let (engine, audio_missing) = app::start_engine(&settings.audio_config());
         let mut kits = kits::KitLibrary::open(kits::KitLibrary::default_dir());
         let seen = settings
@@ -516,6 +534,11 @@ impl App {
         settings.factory_kits = kits.install_new_factory(seen);
         settings.factory_kits_installed = true;
         let mut browser = Browser::open(settings.collections.folders());
+        // Before the import, which would add the moved files anew.
+        #[cfg(not(target_os = "ios"))]
+        if let (Some((from, to)), Some(lib)) = (&music_moved, browser.library()) {
+            music_move::repoint_library(lib, from, to);
+        }
         browser.find_programs();
         browser.open_matching();
         if settings.import_folders_at_startup {
@@ -718,6 +741,7 @@ impl App {
             crash_ask: None,
             update: support::update::Check::none(),
             update_install: app::UpdateInstall::default(),
+            about: app::About::default(),
             gallery: None,
             streaming: None,
             full_screen: app::FullScreen::default(),
@@ -1240,6 +1264,7 @@ impl App {
         self.set_prompt(&ctx);
         self.takes_popup(&ctx);
         self.update_prompts(&ctx);
+        self.about_box(&ctx);
         self.palette_editor.window(&ctx, &mut self.settings);
         if let Some(gallery) = &mut self.gallery {
             gallery.show(&ctx);

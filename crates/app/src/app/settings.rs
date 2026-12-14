@@ -129,6 +129,7 @@ impl App {
         if let Some(menu) = &self.menu {
             for command in menu.commands() {
                 match command {
+                    menu::MenuCommand::About => self.about.open = true,
                     menu::MenuCommand::Preferences => self.prefs.toggle(),
                     menu::MenuCommand::Undo => history = Some(crate::undo::Direction::Undo),
                     menu::MenuCommand::Redo => history = Some(crate::undo::Direction::Redo),
@@ -204,6 +205,7 @@ impl App {
                 self.switch_layout(i);
             }
             match changes.global {
+                Some(crate::prefs::Global::About) => self.about.open = true,
                 Some(crate::prefs::Global::ShowLogFile) => Self::show_log_file(),
                 Some(crate::prefs::Global::ResetSettings) => self.ask_reset(),
                 Some(crate::prefs::Global::ClearStemCache) => {
