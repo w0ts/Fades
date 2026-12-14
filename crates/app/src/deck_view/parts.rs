@@ -214,8 +214,9 @@ impl Item {
     pub fn entries(self) -> Vec<Entry> {
         match self {
             Self::Readouts => Readout::ALL.map(Entry::Readout).to_vec(),
-            // One list of looks, the lanes one of them; hiding the big
-            // view is a position, with the others.
+            // The waveform's looks, then the lanes: a switch of their own
+            // over them (a track without stems shows the look picked);
+            // hiding the big view is a position, with the others.
             Self::BigView => WaveMode::ALL
                 .map(Entry::WaveMode)
                 .into_iter()
@@ -287,6 +288,12 @@ impl Entry {
     /// entry changes the deck's layout and closes it.
     pub fn keeps_open(self) -> bool {
         matches!(self, Self::Readout(_))
+    }
+
+    /// An entry set apart from the ones above it in its group: the lanes'
+    /// switch under the waveform's looks.
+    pub fn set_apart(self) -> bool {
+        self == Self::BigView(BigView::StemLanes)
     }
 }
 
@@ -401,10 +408,16 @@ mod tests {
     }
 
     #[test]
-    fn the_big_view_s_looks_are_one_list_and_hidden_is_a_position() {
+    fn the_big_view_s_looks_end_with_the_lanes_switch_set_apart() {
         let mut looks: Vec<Entry> = WaveMode::ALL.map(Entry::WaveMode).to_vec();
         looks.push(Entry::BigView(BigView::StemLanes));
-        assert_eq!(Item::BigView.entries(), looks, "the lanes one of the looks");
+        assert_eq!(Item::BigView.entries(), looks, "the lanes after the looks");
+        let apart: Vec<Entry> = Item::BigView
+            .entries()
+            .into_iter()
+            .filter(|e| e.set_apart())
+            .collect();
+        assert_eq!(apart, [Entry::BigView(BigView::StemLanes)]);
         assert_eq!(
             Item::Overview.entries(),
             WaveMode::ALL.map(Entry::Overview),

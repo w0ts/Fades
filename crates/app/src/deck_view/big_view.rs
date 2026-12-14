@@ -29,7 +29,7 @@ impl BigView {
     pub fn name(self) -> &'static str {
         match self {
             Self::Waveform => "Waveform",
-            Self::StemLanes => "Stem lanes",
+            Self::StemLanes => "Stem lanes when available",
             Self::Off => "Hidden",
         }
     }

@@ -140,6 +140,9 @@ impl DeckView {
             }
             crate::toolkit::text::caption(ui, tr(item.caption()));
             for entry in self.menu_entries(item) {
+                if entry.set_apart() {
+                    ui.add_space(GROUP_GAP);
+                }
                 self.menu_button(ui, entry, width, looks);
             }
         }
@@ -195,9 +198,9 @@ impl DeckView {
             Entry::Above(wave) => {
                 self.parts.position == wave && self.parts.big_view != BigView::Off
             }
-            // One look of the big view lit: a mode while it shows the
-            // waveform, else the lanes (or none, hidden).
-            Entry::WaveMode(mode) => self.parts.big_view == BigView::Waveform && looks.big == mode,
+            // The look picked stays lit beside the lanes' switch: it is
+            // what a track without stems shows (none lit, hidden).
+            Entry::WaveMode(mode) => self.parts.big_view != BigView::Off && looks.big == mode,
             Entry::Overview(mode) => looks.overview == mode,
             Entry::Palette(palette) => looks.palette.palette == palette,
             Entry::StemPlace(place) => self.parts.stem_place(self.own_position()) == place,
@@ -216,14 +219,25 @@ impl DeckView {
     fn apply_entry(&mut self, entry: Entry, on: bool) {
         match entry {
             Entry::Readout(readout) => self.parts = self.parts.with_readout(readout, !on),
+            // The lanes are a switch: off leaves the waveform.
+            Entry::BigView(BigView::StemLanes) => {
+                let view = if on {
+                    BigView::Waveform
+                } else {
+                    BigView::StemLanes
+                };
+                self.parts = self.parts.with_big_view(view);
+            }
             Entry::BigView(view) => self.parts = self.parts.with_big_view(view),
             // A position never changes the size.
             Entry::Above(wave) => {
                 let view = self.parts.big_view.unhidden(self.show_stems);
                 self.parts = self.parts.with_big_view(view).with_position(wave);
             }
+            // A look keeps the lanes' switch; it shows a hidden big view.
             Entry::WaveMode(mode) => {
-                self.parts = self.parts.with_big_view(BigView::Waveform);
+                let view = self.parts.big_view.unhidden(false);
+                self.parts = self.parts.with_big_view(view);
                 self.layout(LayoutEdit::WaveMode(mode));
             }
             Entry::Overview(mode) => self.layout(LayoutEdit::OverviewMode(mode)),
@@ -546,17 +560,25 @@ mod tests {
     }
 
     #[test]
-    fn the_big_view_lights_one_look_and_a_mode_shows_the_waveform() {
+    fn the_lanes_are_a_switch_beside_the_look_picked() {
         let mut deck = DeckView::new(0);
         let lanes = Entry::BigView(BigView::StemLanes);
         let bands = Entry::WaveMode(WaveMode::ThreeBand);
         assert_eq!(deck.parts.big_view, BigView::StemLanes);
         assert!(deck.entry_on(lanes, LOOKS));
-        assert!(!deck.entry_on(bands, LOOKS), "the lanes, not the mode");
+        assert!(deck.entry_on(bands, LOOKS), "the look stays lit");
         assert!(deck.entry_on(Entry::Overview(WaveMode::ThreeBand), LOOKS));
-        deck.apply_entry(bands, false);
-        assert_eq!(deck.parts.big_view, BigView::Waveform);
+        deck.apply_entry(bands, true);
+        assert_eq!(
+            deck.parts.big_view,
+            BigView::StemLanes,
+            "a look keeps the lanes"
+        );
+        deck.apply_entry(lanes, true);
+        assert_eq!(deck.parts.big_view, BigView::Waveform, "switched off");
         assert!(deck.entry_on(bands, LOOKS) && !deck.entry_on(lanes, LOOKS));
+        deck.apply_entry(lanes, false);
+        assert_eq!(deck.parts.big_view, BigView::StemLanes, "switched on");
         deck.apply_entry(Entry::BigView(BigView::Off), false);
         assert!(!deck.entry_on(bands, LOOKS), "hidden: no look lit");
         deck.apply_entry(Entry::WaveMode(WaveMode::Mono), false);
@@ -716,12 +738,20 @@ mod tests {
         let big = click(&ctx, &mut deck, Area::BigView, POINTER, right).expect("opens");
         assert_eq!(big.size(), header.size(), "one layout");
         assert!(big.min.x > header.min.x, "the big view's column first");
-        // 3 bands: the big view's first look, under the pointer.
-        assert_ne!(deck.parts.big_view, BigView::Waveform);
+        // 3 bands: the big view's first look, under the pointer; a look
+        // keeps the lanes' switch.
+        assert_eq!(deck.parts.big_view, BigView::StemLanes);
         let waveform = egui::pos2(POINTER.x, big.min.y + FIRST_ROW);
         let left = egui::PointerButton::Primary;
         assert!(click(&ctx, &mut deck, Area::BigView, waveform, left).is_none());
-        assert_eq!(deck.parts.big_view, BigView::Waveform);
+        assert_eq!(deck.parts.big_view, BigView::StemLanes);
+        assert!(
+            deck.events.iter().any(|e| matches!(
+                e,
+                DeckEvent::Layout(LayoutEdit::WaveMode(WaveMode::ThreeBand))
+            )),
+            "the look picked"
+        );
     }
 
     /// The height of `column` drawn alone, the way the panel draws it.
