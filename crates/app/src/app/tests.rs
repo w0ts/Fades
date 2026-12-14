@@ -84,6 +84,7 @@ mod section_lanes;
 mod set_capture;
 mod set_playback;
 mod set_playback_outside;
+mod set_playback_take;
 mod set_recording;
 mod shared_lists;
 mod start_synced;
@@ -1051,7 +1052,7 @@ fn focus_actions_move_the_focus_and_the_deck_marks_follow() {
     h.app.execute(Action::FocusToggle, Trigger::Press, &state);
     assert_eq!(h.app.focus.deck, 2);
     h.frame();
-    assert!(h.app.decks[2].focused && !h.app.decks[0].focused);
+    assert!(h.app.decks[2].standing.focused && !h.app.decks[0].standing.focused);
 }
 
 #[test]

@@ -34,6 +34,8 @@ pub struct Recorded {
     /// The frames the recording ran.
     pub frames: u64,
     pub rate: Option<u32>,
+    /// The renderer's frame the recording started at.
+    pub start: Option<u64>,
     /// Moves or counts lost to a full ring: the recording misses some.
     pub dropped: u64,
     /// The stop was not seen by the audio thread in time (no stream):
@@ -116,7 +118,21 @@ impl Recorder {
     /// The queue is full, a capture already runs, or the thread cannot
     /// start.
     pub fn start(sender: &CommandSender, sink: Sink, seed: u32) -> Result<Self, CaptureError> {
-        let capture = Capture::start_with(sender, Some(crate::Command::Reseed(seed)))?;
+        Self::start_with(sender, sink, Some(crate::Command::Reseed(seed)))
+    }
+
+    /// [`Recorder::start`], `first` its first move (none for an overdub:
+    /// the noise goes on as the set's playback has it).
+    ///
+    /// # Errors
+    /// The queue is full, a capture already runs, or the thread cannot
+    /// start.
+    pub fn start_with(
+        sender: &CommandSender,
+        sink: Sink,
+        first: Option<crate::Command>,
+    ) -> Result<Self, CaptureError> {
+        let capture = Capture::start_with(sender, first)?;
         let stop = Arc::new(AtomicBool::new(false));
         let frames = Arc::new(AtomicU64::new(0));
         let (side, side_rx) = mpsc::channel();
@@ -306,6 +322,7 @@ fn gather(
         moves: writer.written,
         frames: seen.load(Ordering::Relaxed),
         rate: capture.rate(),
+        start: capture.start_frame(),
         dropped: capture.dropped(),
         cut_short,
         write_error: writer.error,

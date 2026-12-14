@@ -25,6 +25,7 @@ use super::event::{FxEvent, MaterialKind, PadEvent, SampleEvent, SetEvent, StemE
 use super::wire::{Reader, Wire, wire_enum, wire_struct};
 use crate::loop_recorder::{Command as LoopCommand, Source as LoopSource};
 use crate::outside::{ClockMove, DriveMove};
+use crate::takeover::Key;
 use crate::timecode::Hand;
 use crate::timecode::policy::{Correction as DriveCorrection, Drive, Motion};
 use crate::timecode::{
@@ -53,6 +54,8 @@ wire_enum!(SetEvent {
     19 => Reseed(seed: u32),
     20 => Drive(d: usize, m: DriveMove),
     21 => Clock(m: ClockMove),
+    22 => Take(k: Key),
+    23 => GiveBack(k: Key),
 });
 
 wire_enum!(MaterialKind {
@@ -539,4 +542,27 @@ wire_struct!(ClockMove {
     tempo: Option<f64>,
     beat: Option<f64>,
     link: Option<f64>,
+});
+
+wire_enum!(Key {
+    1 => Deck(d: usize),
+    2 => Stems(d: usize),
+    3 => SampleDeck(d: usize),
+    4 => Fader(c: usize),
+    5 => Gain(c: usize),
+    6 => Eq(c: usize, b: Band),
+    7 => Filter(c: usize),
+    8 => ChannelFx(c: usize),
+    9 => Cue(c: usize),
+    10 => Balance(c: usize),
+    11 => Mute(c: usize),
+    12 => Assign(c: usize),
+    13 => Crossfader,
+    14 => MasterVolume,
+    15 => MasterBalance,
+    16 => CueMix,
+    17 => CueVolume,
+    18 => Dynamics,
+    19 => FxUnit(u: usize),
+    20 => Clock,
 });

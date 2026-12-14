@@ -130,6 +130,7 @@ mod set_feeder;
 mod set_file;
 mod set_folder;
 mod set_play;
+mod set_takes;
 mod single_instance;
 mod slip_roll;
 mod smartlist_editor;
@@ -785,11 +786,11 @@ impl App {
         let mut pending = std::mem::take(&mut self.backlog);
         pending.extend(origins.into_iter().zip(self.outbox.drain(..)));
         // While a set plays, what it holds is the set's.
-        if self.set_playing() {
-            pending.retain(|(_, c)| set_play::passes_during_playback(c));
+        if let Some(mask) = self.set_takeover() {
+            pending.retain(|(origin, c)| set_play::passes_during_playback(*origin, c, &mask));
         }
         // A load a set recording sees says which track it is.
-        let notes: Vec<u64> = if self.set_recording() {
+        let notes: Vec<u64> = if self.set_recording() || self.set_playing() {
             let decks: Vec<_> = pending.iter().map(|(_, c)| app::load_deck(c)).collect();
             decks
                 .into_iter()
@@ -1237,6 +1238,7 @@ impl App {
         self.reset_prompt(&ctx);
         self.recording_prompt(&ctx);
         self.set_prompt(&ctx);
+        self.takes_popup(&ctx);
         self.update_prompts(&ctx);
         self.palette_editor.window(&ctx, &mut self.settings);
         if let Some(gallery) = &mut self.gallery {

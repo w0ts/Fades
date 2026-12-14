@@ -393,7 +393,7 @@ fn timecode_decks_do_not_allocate() {
     assert_eq!(capture.dropped(), 0);
     assert!(drives.len() > 100, "the drives were recorded");
     // A playback replays them in the records' place.
-    let lane = lane_of(&drives, rate, block);
+    let (lane, marks) = lane_of(&drives, rate, block);
     controller.send(Command::Lane(Some(lane))).unwrap();
     render(&mut producer, rest);
     controller.collect_garbage();
@@ -401,6 +401,24 @@ fn timecode_decks_do_not_allocate() {
     render(&mut producer, rest);
     render(&mut producer, rest);
     assert_eq!(allocations() - before, 0, "a replayed record allocated");
+    // The User takes the deck and a fader over: the lane leaves the set's
+    // moves for them aside, without allocating either.
+    take_over(&controller.command_sender(), &marks);
+    let before = allocations();
+    render(&mut producer, rest);
+    render(&mut producer, rest);
+    assert_eq!(allocations() - before, 0, "a take allocated");
+    assert!(marks.mask().taken(fades_engine::takeover::Key::Fader(1)));
+}
+
+/// A gesture on channel 1's fader takes it (the sender marks it), and deck
+/// 0 is taken as its record does.
+fn take_over(sender: &fades_engine::CommandSender, marks: &fades_engine::LaneMarks) {
+    sender.set_takeover(Some(marks.mask()));
+    let fader = Command::Mixer(fades_engine::MixerCommand::Fader(1, 0.5));
+    let gesture = fades_engine::journal::Origin::Gesture;
+    sender.send_from(gesture, fader).unwrap();
+    marks.mask().take(fades_engine::takeover::Key::Deck(0));
 }
 
 /// A lane replaying `drives` (deck 0's record taken first), three moves a
@@ -409,8 +427,8 @@ fn lane_of(
     drives: &[fades_engine::journal::Stamped],
     rate: u32,
     block: usize,
-) -> Box<fades_engine::Lane> {
-    let (mut writer, _marks, lane) = fades_engine::lane(None);
+) -> (Box<fades_engine::Lane>, fades_engine::LaneMarks) {
+    let (mut writer, marks, lane) = fades_engine::lane(None);
     let replays = drives
         .iter()
         .filter_map(|m| fades_engine::journal::replay::command(&m.event, rate));
@@ -427,7 +445,7 @@ fn lane_of(
         };
         assert!(writer.push(entry).is_ok());
     }
-    lane
+    (lane, marks)
 }
 
 /// The controllers' direct path: another thread pushes mixer and mixer FX

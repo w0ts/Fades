@@ -12,6 +12,7 @@ use fades_sampler::{CellParams, Command as SampleCommand};
 use fades_sync::Command as SyncCommand;
 
 use crate::outside::{ClockMove, DriveMove};
+use crate::takeover::Key;
 use crate::timecode::DeckTimecode;
 use crate::{Command, DECKS, SampleDeckCommand, StemCommand, loop_recorder};
 
@@ -48,6 +49,10 @@ pub enum SetEvent {
     Drive(usize, DriveMove),
     /// What an outside clock gave the sync in one block.
     Clock(ClockMove),
+    /// The User took a control of a set's playback over (`Command::Take`).
+    Take(Key),
+    /// The control went back to the set (`Command::GiveBack`).
+    GiveBack(Key),
 }
 
 /// Which material a deck took.
@@ -177,6 +182,8 @@ pub fn project(command: &Command) -> Option<SetEvent> {
         Command::Microphone(m) => SetEvent::Microphone(*m),
         Command::SendInput(s) => SetEvent::SendInput(*s),
         Command::Reseed(seed) => SetEvent::Reseed(*seed),
+        Command::Take(key) => SetEvent::Take(*key),
+        Command::GiveBack(key) => SetEvent::GiveBack(*key),
         // The editor deck (and anything past the player decks), the
         // preview, taps and device wiring.
         Command::Deck(..)

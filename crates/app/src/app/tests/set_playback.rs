@@ -46,7 +46,7 @@ pub(super) fn mixer(h: &mut Harness, action: Action, value: f32) {
 
 /// Records a scripted set: two tracks, played, mixed, a load over a
 /// playing deck. Returns the set and what it sounded like.
-fn record(h: &mut Harness) -> (std::path::PathBuf, Vec<f32>) {
+pub(super) fn record(h: &mut Harness) -> (std::path::PathBuf, Vec<f32>) {
     record_with(h, false)
 }
 
@@ -209,9 +209,21 @@ fn a_set_with_fine_keylock_fx_and_filter_plays_back_bit_for_bit() {
     );
 }
 
+/// A move of the User's (a gesture), as the interface or a controller
+/// sends it.
+pub(super) fn gesture(h: &mut Harness, action: Action, value: f32) {
+    h.app.gestures.begin(h.app.outbox.len());
+    let mut out = Vec::new();
+    h.app.mixer.apply(action, Trigger::Set(value), &mut out);
+    h.app.outbox.extend(out);
+    h.app.gestures.end(h.app.outbox.len());
+    h.app.flush();
+}
+
 #[test]
-fn while_a_set_plays_the_users_moves_are_held_and_stop_puts_back_what_was() {
-    let mut h = Harness::new("set-play-hold");
+fn while_a_set_plays_the_users_move_takes_the_control_and_the_apps_logic_does_not() {
+    use fades_engine::takeover::Key;
+    let mut h = Harness::new("set-play-take");
     h.app.settings.features = h.app.settings.features.with(Feature::SetRecorder, true);
     h.frame();
     let (set, _) = record(&mut h);
@@ -222,14 +234,22 @@ fn while_a_set_plays_the_users_moves_are_held_and_stop_puts_back_what_was() {
     h.until("the set plays", |app| {
         app.set_played().is_some_and(|f| f > 0)
     });
-    // The User's move does not reach the engine.
-    mixer(&mut h, Action::Crossfader, 0.7);
+    // The app's own logic for a control the set holds waits: no touch.
+    // (The set's crossfader stands at 0.5 here.)
+    mixer(&mut h, Action::Crossfader, 0.45);
     ticks(&mut h, &mut heard, 2);
-    let state = h.app.engine_state();
-    assert!(
-        (state.mixer.crossfader - 0.7).abs() > 1e-3,
-        "the User's move is held back while the set plays"
-    );
+    assert!((h.app.engine_state().mixer.crossfader - 0.45).abs() > 1e-3);
+    assert_eq!(h.app.taken_keys(), [], "the app's logic never takes");
+    // The User's move takes it.
+    gesture(&mut h, Action::Crossfader, 0.7);
+    ticks(&mut h, &mut heard, 2);
+    assert!((h.app.engine_state().mixer.crossfader - 0.7).abs() < 1e-3);
+    assert_eq!(h.app.taken_keys(), [Key::Crossfader]);
+    // Given back, the set's value is back at once.
+    h.app.give_back(Key::Crossfader);
+    ticks(&mut h, &mut heard, 2);
+    assert_eq!(h.app.taken_keys(), []);
+    assert!((h.app.engine_state().mixer.crossfader - 0.7).abs() > 1e-3);
     h.app.stop_set_playback();
     assert!(!h.app.set_playing());
     ticks(&mut h, &mut heard, 4);
@@ -242,4 +262,10 @@ fn while_a_set_plays_the_users_moves_are_held_and_stop_puts_back_what_was() {
         state.mixer.crossfader
     );
     assert!((h.app.mixer.crossfader() - 0.9).abs() < 1e-3);
+    // What the User played is kept as a take of the set.
+    h.until("the take is written", |app| !app.take_closing());
+    let takes = set_file::read(&set).expect("the set reads").takes;
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].keys(), [Key::Crossfader]);
+    assert!(takes[0].ranges[0].given_back);
 }

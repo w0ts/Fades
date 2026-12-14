@@ -16,6 +16,7 @@ use fades_sync::Sync;
 
 use crate::journal::{Checkpoint, DeckMark};
 use crate::metronome::Metronome;
+use crate::takeover::{Key, Mask, key_of, loads_deck};
 use crate::{Command, DECKS, Renderer};
 
 /// The player decks, the mixer, the FX, the sync and the clicks as they
@@ -81,6 +82,8 @@ struct Progress {
     applied: AtomicU64,
     /// Whether the lane went in (its first callback ran).
     started: AtomicU64,
+    /// The renderer's frame the lane went in at.
+    start: AtomicU64,
 }
 
 /// The audio thread's end of a lane: installed with `Command::Lane`,
@@ -97,11 +100,20 @@ pub struct Lane {
     /// What the set starts from, swapped in as the lane goes in; then what
     /// it replaced, on the way to be freed.
     fresh: Option<Box<FreshSound>>,
+    /// The controls the User took over.
+    pub(crate) mask: Arc<Mask>,
+    /// The set's moves left aside for a control taken over, to be freed
+    /// by the app.
+    skipped: rtrb::Producer<Command>,
 }
 
 impl Lane {
     pub(crate) fn holding(&self) -> bool {
         self.held.is_some()
+    }
+
+    pub(crate) fn taken(&self, key: Key) -> bool {
+        self.mask.taken(key)
     }
 }
 
@@ -122,14 +134,18 @@ pub struct LaneWriter {
 pub struct LaneMarks {
     marks: rtrb::Consumer<Checkpoint>,
     progress: Arc<Progress>,
+    mask: Arc<Mask>,
+    skipped: rtrb::Consumer<Command>,
 }
 
 /// A new lane: the feeder's end, the app's, and the one that goes to the
 /// audio thread (`Command::Lane(Some(..))`).
 pub fn lane(fresh: Option<Box<FreshSound>>) -> (LaneWriter, LaneMarks, Box<Lane>) {
     let (entries_tx, entries_rx) = rtrb::RingBuffer::new(LANE_CAPACITY);
+    let (skipped_tx, skipped_rx) = rtrb::RingBuffer::new(LANE_CAPACITY);
     let (marks_tx, marks_rx) = rtrb::RingBuffer::new(MARKS);
     let progress = Arc::new(Progress::default());
+    let mask = Arc::new(Mask::default());
     let lane = Box::new(Lane {
         entries: entries_rx,
         marks: marks_tx,
@@ -139,6 +155,8 @@ pub fn lane(fresh: Option<Box<FreshSound>>) -> (LaneWriter, LaneMarks, Box<Lane>
         held_frames: 0,
         next_mark: 0,
         fresh,
+        mask: Arc::clone(&mask),
+        skipped: skipped_tx,
     });
     (
         LaneWriter {
@@ -148,6 +166,8 @@ pub fn lane(fresh: Option<Box<FreshSound>>) -> (LaneWriter, LaneMarks, Box<Lane>
         LaneMarks {
             marks: marks_rx,
             progress,
+            mask,
+            skipped: skipped_rx,
         },
         lane,
     )
@@ -176,6 +196,21 @@ impl LaneWriter {
 impl LaneMarks {
     pub fn played(&self) -> u64 {
         self.progress.played.load(Ordering::Acquire)
+    }
+
+    /// The renderer's frame the lane went in at (once started).
+    pub fn start_frame(&self) -> u64 {
+        self.progress.start.load(Ordering::Acquire)
+    }
+
+    /// Frees the set's moves the lane left aside for controls taken over.
+    pub fn free_skipped(&mut self) {
+        while self.skipped.pop().is_ok() {}
+    }
+
+    /// The controls taken over, shared with the audio thread.
+    pub fn mask(&self) -> Arc<Mask> {
+        Arc::clone(&self.mask)
     }
 
     /// Entries carried out so far.
@@ -228,7 +263,10 @@ impl Renderer {
         };
         let start = *lane.start.get_or_insert(self.frames);
         let now = (self.frames + offset).saturating_sub(start);
-        lane.progress.started.store(1, Ordering::Release);
+        if lane.progress.started.load(Ordering::Relaxed) == 0 {
+            lane.progress.start.store(start, Ordering::Release);
+            lane.progress.started.store(1, Ordering::Release);
+        }
         self.lane_entries(&mut lane, now);
         lane.progress.played.store(now, Ordering::Release);
         // A checkpoint a second, on the recording's cadence: after the
@@ -257,6 +295,15 @@ impl Renderer {
             let Ok(entry) = lane.entries.pop() else {
                 return;
             };
+            if let Some(d) = loads_deck(&entry.command) {
+                // A deck's take ends at the set's next load on it.
+                lane.mask.give_back(Key::Deck(d));
+            } else if key_of(&entry.command).is_some_and(|k| lane.mask.taken(k)) {
+                lane.progress.applied.fetch_add(1, Ordering::Release);
+                // Freed by the app (it may hold a track or built effects).
+                drop(lane.skipped.push(entry.command));
+                continue;
+            }
             if entry.hold && self.fade_out_first(&entry.command) {
                 lane.held = Some(entry.command);
                 self.lane_outside(lane, now);
@@ -279,8 +326,11 @@ impl Renderer {
             let Ok(entry) = lane.entries.pop() else {
                 return;
             };
-            self.apply(entry.command);
             lane.progress.applied.fetch_add(1, Ordering::Release);
+            if key_of(&entry.command).is_some_and(|k| lane.mask.taken(k)) {
+                continue;
+            }
+            self.apply(entry.command);
         }
     }
 

@@ -69,6 +69,7 @@ mod shadow_return;
 pub use shadow_return::ShadowReturn;
 mod silent_start;
 mod stream_guard;
+pub mod takeover;
 pub mod timecode;
 mod warm_up;
 mod worker_times;
@@ -226,6 +227,11 @@ pub enum Command {
     /// A set's playback plays what came from outside when it was recorded
     /// (a record's drive, an outside clock): only ever in a lane.
     Replay(ReplayMove),
+    /// The User took this control of a set's playback over: the set's
+    /// moves for it are left aside from here (`takeover`).
+    Take(takeover::Key),
+    /// The control goes back to the set's playback.
+    GiveBack(takeover::Key),
 }
 
 #[derive(Debug)]
@@ -521,11 +527,34 @@ struct Writer {
     /// How many commands were pushed, ever.
     sent: u64,
     tap: Option<journal::Tap>,
+    /// While a set plays: the controls taken over. A gesture on one not
+    /// taken yet goes in behind a `Command::Take` for it.
+    takeover: Option<Arc<takeover::Mask>>,
 }
 
 impl Writer {
     #[allow(clippy::result_large_err)] // reason: the command goes back to its sender
     fn push(
+        &mut self,
+        origin: journal::Origin,
+        command: Command,
+        note: u64,
+    ) -> Result<(), Command> {
+        if origin == journal::Origin::Gesture
+            && let Some(mask) = &self.takeover
+            && let Some(key) = takeover::key_of(&command)
+            && !mask.taken(key)
+        {
+            if self.queue.slots() < 2 {
+                return Err(command);
+            }
+            self.push_one(origin, Command::Take(key), 0)?;
+        }
+        self.push_one(origin, command, note)
+    }
+
+    #[allow(clippy::result_large_err)] // reason: the command goes back to its sender
+    fn push_one(
         &mut self,
         origin: journal::Origin,
         command: Command,
@@ -554,7 +583,14 @@ impl CommandSender {
             queue,
             sent: 0,
             tap: None,
+            takeover: None,
         })))
+    }
+
+    /// While a set plays, the controls taken over (`None` once it ended):
+    /// the User's gestures take what they move.
+    pub fn set_takeover(&self, mask: Option<Arc<takeover::Mask>>) {
+        self.writer().takeover = mask;
     }
 
     fn writer(&self) -> std::sync::MutexGuard<'_, Writer> {
@@ -601,7 +637,9 @@ impl CommandSender {
     /// `send_all`, from `origin`.
     pub fn send_all_from(&self, origin: journal::Origin, commands: Vec<Command>) -> bool {
         let mut writer = self.writer();
-        if writer.queue.slots() < commands.len() {
+        // A gesture may go in behind a take.
+        let room = if writer.takeover.is_some() { 2 } else { 1 };
+        if writer.queue.slots() < room * commands.len() {
             return false;
         }
         for command in commands {
@@ -1178,6 +1216,12 @@ impl Renderer {
             Command::Reseed(seed) => self.reseed(seed),
             Command::Lane(lane) => self.set_lane(lane),
             Command::Replay(m) => self.replay(m),
+            Command::Take(key) => self.take_over(key),
+            Command::GiveBack(key) => {
+                if let Some(lane) = &self.lane {
+                    lane.mask.give_back(key);
+                }
+            }
         }
     }
 
@@ -1189,6 +1233,16 @@ impl Renderer {
         }
         // A load's cue placing the new track is not a jump.
         let placing = matches!(command, DeckCommand::RestoreCues { .. });
+        if matches!(
+            command,
+            DeckCommand::Load(_)
+                | DeckCommand::LoadStems(_)
+                | DeckCommand::LoadPartial(_)
+                | DeckCommand::LoadStreamed(_)
+                | DeckCommand::Unload
+        ) {
+            self.new_track(i);
+        }
         if let Some(deck) = self.decks.get_mut(i) {
             let asked = deck.jump_requests();
             let old = deck.handle(command);

@@ -84,6 +84,7 @@ impl Renderer {
         for ch in 0..DECKS {
             let replayed = self.replays_deck(ch);
             let mut recorded = None;
+            let mut step = None;
             if let Some(tc) = self.timecode[ch].as_deref_mut() {
                 tc.read_input(self.input.as_ref(), frames);
                 let deck = &mut self.decks[ch];
@@ -99,6 +100,8 @@ impl Renderer {
                 // start) has it until it lets go.
                 let jog = state.scratching && !tc.hand.scratching;
                 let drive = tc.step(frames, &view, dt);
+                let rate = if state.playing { state.tempo } else { 0.0 };
+                step = Some(crate::outside::in_step(tc.speed(), rate));
                 if !replayed {
                     let (hand, speed) = (tc.hand, tc.speed());
                     if !jog {
@@ -122,6 +125,9 @@ impl Renderer {
             }
             if let Some(m) = recorded {
                 self.journal_drive(ch, m);
+            }
+            if let Some(in_step) = step {
+                self.watch_take(ch, in_step, frames);
             }
             if replayed {
                 self.replay_drive(ch);

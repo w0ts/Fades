@@ -56,6 +56,8 @@ pub fn command(event: &SetEvent, rate: u32) -> Option<Command> {
         | SetEvent::SampleDeck(..)
         | SetEvent::Timecode(..)
         | SetEvent::Drive(..)
+        | SetEvent::Take(_)
+        | SetEvent::GiveBack(_)
         | SetEvent::TimecodeSettings(..)
         | SetEvent::LinkTimeline(_)
         | SetEvent::LiveInput(..)

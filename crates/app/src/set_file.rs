@@ -12,6 +12,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use crate::set_takes::Take;
 use fades_engine::DeckCommand;
 use fades_engine::journal::codec::{self, MoveWriter};
 use fades_engine::journal::{Checkpoint, MaterialKind, Origin, SetEvent, Stamped};
@@ -48,6 +49,23 @@ pub struct SetHeader {
     pub length_frames: u64,
     pub flags: Flags,
     pub tracks: Vec<TrackEntry>,
+    /// The takes played over the set, oldest first (their moves are in
+    /// `take-<id>.events`).
+    pub takes: Vec<TakeEntry>,
+}
+
+/// What the header says of a take.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TakeEntry {
+    pub id: u32,
+    /// When it was played, as `2026-12-14 15:04`.
+    pub made: String,
+    /// Muted: kept, but the set plays as if it were not there.
+    pub muted: bool,
+    /// The first and the last frame it holds a control.
+    pub from: u64,
+    pub to: u64,
 }
 
 impl Default for SetHeader {
@@ -63,6 +81,7 @@ impl Default for SetHeader {
             length_frames: 0,
             flags: Flags::default(),
             tracks: Vec::new(),
+            takes: Vec::new(),
         }
     }
 }
@@ -141,6 +160,8 @@ pub struct SetFile {
     /// The timecode records' drives and the outside clock, block by block.
     pub outside: Vec<Stamped>,
     pub checkpoints: Vec<Checkpoint>,
+    /// The takes, as the header lists them.
+    pub takes: Vec<Take>,
     /// Moves this version cannot play (of a kind it does not know).
     pub unknown: usize,
     /// Written by a later version: shown, never written back.
@@ -184,6 +205,7 @@ pub fn compose(stream: codec::Stream) -> SetFile {
         moves,
         outside: stream.outside,
         checkpoints: stream.checkpoints,
+        takes: Vec::new(),
         unknown: stream.unknown,
         newer: false,
     }
@@ -230,7 +252,27 @@ fn placing(first: &Checkpoint, snapshot: &[Stamped]) -> Vec<Stamped> {
 
 /// Writes the set to `path` (through a file beside it, renamed once whole).
 pub fn write(path: &Path, set: &SetFile) -> std::io::Result<()> {
-    let header = serde_json::to_vec_pretty(&set.header).map_err(std::io::Error::other)?;
+    let mut header = set.header.clone();
+    header.takes = set
+        .takes
+        .iter()
+        .map(|t| {
+            let (from, to) = t.span();
+            TakeEntry {
+                id: t.id,
+                made: t.made.clone(),
+                muted: t.muted,
+                from,
+                to,
+            }
+        })
+        .collect();
+    let header = serde_json::to_vec_pretty(&header).map_err(std::io::Error::other)?;
+    let takes: Vec<(String, Vec<u8>)> = set
+        .takes
+        .iter()
+        .map(|t| (take_entry(t.id), t.encode()))
+        .collect();
     let mut base = Vec::new();
     let mut writer = MoveWriter::default();
     for m in &set.moves {
@@ -251,12 +293,15 @@ pub fn write(path: &Path, set: &SetFile) -> std::io::Result<()> {
         let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
         let options =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        for (name, bytes) in [
+        let entries = [
             (HEADER_ENTRY, &header),
             (BASE_ENTRY, &base),
             (CHECKPOINTS_ENTRY, &marks),
             (OUTSIDE_ENTRY, &outside),
-        ] {
+        ]
+        .into_iter()
+        .chain(takes.iter().map(|(name, bytes)| (name.as_str(), bytes)));
+        for (name, bytes) in entries {
             zip.start_file(name, options)
                 .map_err(std::io::Error::other)?;
             zip.write_all(bytes)?;
@@ -293,7 +338,15 @@ pub fn read(path: &Path) -> std::io::Result<SetFile> {
     let base = codec::read_stream(&entry(&mut zip, BASE_ENTRY)?);
     let marks = codec::read_stream(&entry(&mut zip, CHECKPOINTS_ENTRY)?);
     let outside = codec::read_stream(&entry(&mut zip, OUTSIDE_ENTRY)?);
+    let mut takes = Vec::new();
+    for t in &header.takes {
+        let mut take = Take::decode(t.id, &entry(&mut zip, &take_entry(t.id))?);
+        take.made.clone_from(&t.made);
+        take.muted = t.muted;
+        takes.push(take);
+    }
     Ok(SetFile {
+        takes,
         newer: header.version > VERSION,
         header,
         moves: base.moves,
@@ -301,6 +354,10 @@ pub fn read(path: &Path) -> std::io::Result<SetFile> {
         checkpoints: marks.checkpoints,
         unknown: base.unknown + outside.unknown,
     })
+}
+
+fn take_entry(id: u32) -> String {
+    format!("take-{id}.events")
 }
 
 /// Only the header of a set, for a listing.

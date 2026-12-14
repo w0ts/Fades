@@ -2,7 +2,8 @@
 //! out: what each recorded move becomes, which commands of the app wait
 //! while a set plays, and how far the playback strays from the recording.
 
-use fades_engine::journal::{Checkpoint, SetEvent, Stamped, project};
+use fades_engine::journal::{Checkpoint, Origin, SetEvent, Stamped, project};
+use fades_engine::takeover::{Mask, key_of};
 use fades_engine::{Command, DECKS};
 
 use crate::set_file::starts_track;
@@ -87,12 +88,16 @@ fn step(m: &Stamped) -> Option<Step> {
     })
 }
 
-/// Whether a command of the app goes to the engine while a set plays:
-/// one the set holds (a deck, the mixer, the FX...) is the set's; one it
-/// does not (a recording tap, the preview, the outside clock's taps)
-/// passes.
-pub fn passes_during_playback(command: &Command) -> bool {
-    project(command).is_none()
+/// Whether a command goes to the engine while a set plays: one the set
+/// does not hold (a recording tap, the preview, the outside clock's taps)
+/// passes; a control the set holds is the set's, unless the User takes it
+/// (a gesture: the engine marks it taken) or took it already (the app's
+/// own logic for it is back). A setting no control holds waits.
+pub fn passes_during_playback(origin: Origin, command: &Command, mask: &Mask) -> bool {
+    if project(command).is_none() {
+        return true;
+    }
+    key_of(command).is_some_and(|k| origin == Origin::Gesture || mask.taken(k))
 }
 
 /// The set's tracks the playback needs prepared by `frame`, in the order
@@ -223,18 +228,23 @@ mod tests {
     }
 
     #[test]
-    fn the_sets_commands_wait_and_the_others_pass() {
-        assert!(!passes_during_playback(&Command::Deck(
-            0,
-            DeckCommand::Play
-        )));
-        assert!(!passes_during_playback(&Command::Mixer(
-            MixerCommand::Fader(0, 1.0)
-        )));
-        assert!(passes_during_playback(&Command::Preview(DeckCommand::Play)));
+    fn the_sets_commands_wait_unless_taken_and_the_others_pass() {
+        let mask = Mask::default();
+        let app = |c: &Command| passes_during_playback(Origin::App, c, &mask);
+        let play = Command::Deck(0, DeckCommand::Play);
+        let fader = Command::Mixer(MixerCommand::Fader(0, 1.0));
+        assert!(!app(&play) && !app(&fader), "the app's logic waits");
+        assert!(app(&Command::Preview(DeckCommand::Play)));
         let (tap, _feed) = fades_engine::record_tap(48_000, 2.0);
         let tap: RecordTap = tap;
-        assert!(passes_during_playback(&Command::RecordTap(Some(tap))));
+        assert!(app(&Command::RecordTap(Some(tap))));
+        // The User's gesture takes the control; then the app's logic for it
+        // is back.
+        assert!(passes_during_playback(Origin::Gesture, &fader, &mask));
+        mask.take(fades_engine::takeover::Key::Fader(0));
+        assert!(app(&fader) && !app(&play));
+        let setting = Command::Mixer(MixerCommand::Headroom(-3.0));
+        assert!(!passes_during_playback(Origin::Gesture, &setting, &mask));
     }
 
     fn mark(frame: u64, position_s: f64, loaded: bool) -> Checkpoint {

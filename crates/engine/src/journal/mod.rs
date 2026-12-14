@@ -318,6 +318,11 @@ impl Capture {
         self.joiner.length()
     }
 
+    /// The renderer's frame the journal went in at, once known.
+    pub fn start_frame(&self) -> Option<u64> {
+        self.joiner.start()
+    }
+
     /// The stream's sample rate when the journal went in.
     pub fn rate(&self) -> Option<u32> {
         self.joiner.rate()

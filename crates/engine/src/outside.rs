@@ -8,6 +8,7 @@
 
 use fades_sync::Command as SyncCommand;
 
+use crate::takeover::Key;
 use crate::timecode::Hand;
 use crate::timecode::drive::{apply, let_go_record, sync_on_change};
 use crate::timecode::policy::{Correction, Drive};
@@ -58,6 +59,17 @@ pub enum ReplayMove {
     Clock(ClockMove),
 }
 
+/// How close a record's speed must be to the set's deck to count as in
+/// step with it (a share of the deck's speed).
+pub const IN_STEP: f64 = 0.02;
+
+/// Whether a record turning at `record` is in step with a set's deck
+/// moving at `deck` (both 1 at normal speed): both roll forward, within
+/// `IN_STEP` of each other.
+pub fn in_step(record: f64, deck: f64) -> bool {
+    deck > 0.5 && (record - deck).abs() <= IN_STEP * deck
+}
+
 /// Whether `now` need not be written after `last`: the same drive again,
 /// with no correction (a playback does the last one again until a new one
 /// comes).
@@ -97,6 +109,10 @@ pub(crate) struct OutsideState {
     clock: ClockMove,
     written_drive: [Option<DriveMove>; DECKS],
     written_clock: ClockMove,
+    /// How long each deck's record has been in step with the set's deck.
+    in_step: [usize; DECKS],
+    /// Whether the set drove each deck in the last block.
+    was_replayed: [bool; DECKS],
 }
 
 impl OutsideState {
@@ -110,6 +126,8 @@ impl OutsideState {
     pub(crate) fn start_replay(&mut self) {
         self.replayed = [None; DECKS];
         self.clock = ClockMove::default();
+        self.in_step = [0; DECKS];
+        self.was_replayed = [false; DECKS];
     }
 }
 
@@ -117,12 +135,59 @@ impl Renderer {
     /// Whether the set's playback drives deck `ch` (its record is left
     /// aside).
     pub(crate) fn replays_deck(&self, ch: usize) -> bool {
-        ch < DECKS && self.lane.is_some()
+        ch < DECKS && self.lane.as_ref().is_some_and(|l| !l.taken(Key::Deck(ch)))
     }
 
     /// Whether the set's playback gives the sync its outside clock.
     pub(crate) fn replays_clock(&self) -> bool {
-        self.lane.is_some()
+        self.lane.as_ref().is_some_and(|l| !l.taken(Key::Clock))
+    }
+
+    /// The User took `key` over (`Command::Take`).
+    pub(crate) fn take_over(&mut self, key: Key) {
+        if let Some(lane) = &self.lane {
+            lane.mask.take(key);
+        }
+    }
+
+    /// Deck `ch` took a new track (or none): the drive written or replayed
+    /// last is not done again on it.
+    pub(crate) fn new_track(&mut self, ch: usize) {
+        if ch < DECKS {
+            self.outside.written_drive[ch] = None;
+            if let Some(r) = &mut self.outside.replayed[ch] {
+                r.last = None;
+                r.fresh = None;
+            }
+        }
+    }
+
+    /// Deck `ch`'s record is in step with the set's deck (`in_step`) this
+    /// block: held long enough, the deck is taken over. A deck that was
+    /// just taken carries on from where the set had it: its record takes
+    /// the set's hold of the deck and turns relative.
+    pub(crate) fn watch_take(&mut self, ch: usize, in_step: bool, frames: usize) {
+        let replayed = self.replays_deck(ch);
+        let state = &mut self.outside;
+        if replayed && in_step {
+            state.in_step[ch] += frames;
+            if state.in_step[ch] >= self.sample_rate as usize / 2 {
+                self.take_over(Key::Deck(ch));
+            }
+        } else {
+            state.in_step[ch] = 0;
+        }
+        let replayed = self.replays_deck(ch);
+        let was = std::mem::replace(&mut self.outside.was_replayed[ch], replayed);
+        if was && !replayed {
+            let hand = self.outside.replayed[ch].map(|r| r.hand);
+            if let Some(Some(tc)) = self.timecode.get_mut(ch) {
+                if let Some(hand) = hand {
+                    tc.hand = hand;
+                }
+                tc.set_user_jumped();
+            }
+        }
     }
 
     /// Writes a record's drive to the journal, unless it repeats the last.
@@ -245,6 +310,14 @@ mod tests {
         assert!(!repeats(Some(&seek), &seek));
         let idle = DriveMove::default();
         assert!(repeats(Some(&idle), &idle));
+    }
+
+    #[test]
+    fn a_record_is_in_step_when_both_roll_at_nearly_one_speed() {
+        assert!(in_step(1.01, 1.0));
+        assert!(!in_step(1.03, 1.0));
+        assert!(!in_step(0.0, 0.0), "standing still is not in step");
+        assert!(!in_step(-1.0, 1.0), "turning back is not in step");
     }
 
     #[test]

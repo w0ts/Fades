@@ -7,9 +7,14 @@
 //! settings, mixer and FX are put back.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use fades_engine::journal::{Checkpoint, SetEvent};
+use fades_engine::journal::{Checkpoint, SetEvent, Stamped};
+use fades_engine::takeover::{Mask, key_of};
 use fades_engine::{Command, DECKS, DeckCommand, Lane, LaneMarks, SyncCommand};
+
+use super::set_recording::TrackTable;
+use crate::set_takes::{self, Take};
 
 use crate::i18n::tr;
 use crate::mixer_view::MixerStatus;
@@ -22,15 +27,27 @@ use crate::{App, deck_view::DeckView};
 #[derive(Debug)]
 pub(crate) struct Playback {
     feeder: Option<Feeder>,
-    marks: LaneMarks,
+    pub(super) marks: LaneMarks,
     /// The lane, until its first seconds are fed.
     lane: Option<Box<Lane>>,
     /// The steps, to show the set's moves as they play.
-    steps: Vec<Timed>,
+    pub(super) steps: Vec<Timed>,
     shown: usize,
     pub(super) title: String,
+    pub(super) path: PathBuf,
     length: u64,
-    rate: u32,
+    pub(super) rate: u32,
+    /// The controls the User took over (shared with the audio thread).
+    pub(super) mask: Arc<Mask>,
+    /// The set as it plays (the base with its takes): what a control
+    /// given back gets again.
+    pub(super) moves: Vec<Stamped>,
+    pub(super) outside: Vec<Stamped>,
+    pub(super) takes: Vec<Take>,
+    /// What the User plays over the set, recorded for a take.
+    pub(super) overdub: Option<super::set_overdub::Overdub>,
+    /// The tracks the User loads over the set, after the set's own.
+    pub(super) added: TrackTable,
     recorded: Vec<Checkpoint>,
     played: Vec<Checkpoint>,
     /// The farthest a deck stood from where it stood when recorded (s).
@@ -81,13 +98,15 @@ impl App {
             .map(|entry| self.set_track_path(entry))
             .collect();
         let missing = paths.iter().filter(|p| p.is_none()).count();
-        let steps = set_play::plan(&set.moves, &set.outside);
+        let (moves, outside) = set_takes::merge(&set.moves, &set.outside, &set.takes);
+        let steps = set_play::plan(&moves, &outside);
         let rate = set.header.rate;
         let fresh = fades_engine::FreshSound::new(self.output_rate());
         if let Some(first) = set.checkpoints.first() {
             fresh.stagger_from(first.stagger_clock);
         }
         let (writer, marks, lane) = fades_engine::lane(Some(fresh));
+        let mask = marks.mask();
         let feeder = match Feeder::start(steps.clone(), paths, rate, writer) {
             Ok(feeder) => feeder,
             Err(e) => {
@@ -114,7 +133,14 @@ impl App {
             steps,
             shown: 0,
             title: super::set_recording::file_title(path),
+            path: path.to_path_buf(),
             length: set.header.length_frames,
+            mask,
+            moves,
+            outside,
+            takes: set.takes,
+            overdub: None,
+            added: TrackTable::after(set.header.tracks.len()),
             rate,
             recorded: set.checkpoints,
             played: Vec::new(),
@@ -144,9 +170,11 @@ impl App {
     /// Each frame: the lane goes in once fed, the mixer follows the set,
     /// the decks are compared with the recording, and the set ends.
     pub(crate) fn poll_set_playback(&mut self) {
-        if self.set.playback.is_none() {
+        self.poll_closing_take();
+        let Some(playback) = &mut self.set.playback else {
             return;
-        }
+        };
+        playback.marks.free_skipped();
         let silent = !self.engine_state().decks[..DECKS].iter().any(|d| d.loaded);
         let Some(playback) = &mut self.set.playback else {
             return;
@@ -154,12 +182,18 @@ impl App {
         if playback.lane.is_some() && silent && playback.feeder.as_ref().is_some_and(Feeder::primed)
         {
             let lane = playback.lane.take();
-            if let Ok(engine) = &mut self.engine
-                && let Err(command) = engine.controller().send(Command::Lane(lane))
-            {
-                // The queue is full: it goes in on a later frame.
-                if let Command::Lane(lane) = command {
-                    playback.lane = lane;
+            if let Ok(engine) = &mut self.engine {
+                // The User's gestures take what they move from here.
+                let sender = engine.controller().command_sender();
+                sender.set_takeover(Some(Arc::clone(&playback.mask)));
+                match sender.send(Command::Lane(lane)) {
+                    // The queue is full: it goes in on a later frame.
+                    Err(Command::Lane(lane)) => playback.lane = lane,
+                    Err(_) => {}
+                    Ok(()) => {
+                        playback.overdub =
+                            super::set_overdub::Overdub::start(&sender, &playback.path);
+                    }
                 }
             }
         }
@@ -172,7 +206,10 @@ impl App {
             }
             match &t.step {
                 Step::Event(e) => {
-                    if let SetEvent::Mixer(c) = **e {
+                    // A control taken over shows the User's hand.
+                    if let SetEvent::Mixer(c) = **e
+                        && !key_of(&Command::Mixer(c)).is_some_and(|k| playback.mask.taken(k))
+                    {
                         moved.push(c);
                     }
                 }
@@ -204,6 +241,10 @@ impl App {
         let Some(mut playback) = self.set.playback.take() else {
             return;
         };
+        if let Ok(engine) = &mut self.engine {
+            engine.controller().command_sender().set_takeover(None);
+        }
+        self.close_overdub(&mut playback);
         let fed = playback.feeder.take().map_or_default(Feeder::finish);
         let mut back: Vec<Command> = vec![Command::Lane(None)];
         back.extend((0..DECKS).map(|d| Command::Deck(d, DeckCommand::Pause)));

@@ -39,6 +39,10 @@ pub(crate) struct SetState {
     pub(crate) last: Option<Result<PathBuf, String>>,
     /// A set playing back.
     pub(super) playback: Option<super::set_playback::Playback>,
+    /// A take being written to its set once its recorder let go.
+    pub(super) closing: Option<super::set_overdub::Closing>,
+    /// The take list is open.
+    pub(crate) takes_open: bool,
     /// SET was pressed: the recording starts once the audio thread took
     /// every command sent before, so that the state at its start is the
     /// one that sounds.
@@ -63,20 +67,37 @@ pub(super) enum Recover {
 
 /// The tracks a recording loads, each written once to its file.
 #[derive(Debug, Default)]
-struct TrackTable {
+pub(super) struct TrackTable {
     notes: HashMap<i64, u64>,
     /// Entries not written yet.
     fresh: Vec<TrackRecord>,
+    /// The set's tracks before these (an overdub adds to a set's).
+    first: usize,
 }
 
 impl TrackTable {
     /// The note of library track `id`, a new entry made by `entry` the
     /// first time.
+    /// A table for the tracks loaded over a set that has `first` already.
+    pub(super) fn after(first: usize) -> Self {
+        Self {
+            first,
+            ..Self::default()
+        }
+    }
+
+    /// The entries added, in the set's order (an overdub's new tracks).
+    pub(super) fn added(&self) -> Vec<TrackEntry> {
+        let mut added = self.fresh.clone();
+        added.sort_by_key(|r| r.index);
+        added.into_iter().map(|r| r.entry).collect()
+    }
+
     fn note(&mut self, id: i64, entry: impl FnOnce() -> TrackEntry) -> u64 {
         if let Some(&note) = self.notes.get(&id) {
             return note;
         }
-        let index = self.notes.len();
+        let index = self.first + self.notes.len();
         let note = index as u64 + 1;
         self.notes.insert(id, note);
         self.fresh.push(TrackRecord {
@@ -84,6 +105,10 @@ impl TrackTable {
             entry: entry(),
         });
         note
+    }
+
+    pub(super) fn note_track(&mut self, id: i64, entry: impl FnOnce() -> TrackEntry) -> u64 {
+        self.note(id, entry)
     }
 
     fn take_fresh(&mut self) -> impl Iterator<Item = Vec<u8>> {
@@ -317,6 +342,9 @@ impl App {
     /// track the deck shows (written to the set the first time), or none
     /// (a file outside the library, a guest's track).
     pub(crate) fn set_note_for_load(&mut self, deck: usize) -> u64 {
+        if self.set.playback.is_some() {
+            return self.overdub_note_for_load(deck);
+        }
         let Some(recording) = &self.set.recording else {
             return 0;
         };
@@ -474,6 +502,22 @@ impl App {
                 .clicked()
             {
                 self.stop_set_playback();
+            }
+            // What the User plays over the set: the take's time, and the
+            // take list (give back, mute, delete).
+            let take = self.take_seconds();
+            let label = match take {
+                Some(s) if !small => {
+                    format!("● {} {}", tr("TAKE"), super::recording::clock_text(s))
+                }
+                Some(_) => "●".to_owned(),
+                None => tr("TAKES").to_owned(),
+            };
+            if widgets::toggle(ui, &label, take.is_some(), t.mix)
+                .on_hover_text(tr("Takes: what is played over the set, and give back"))
+                .clicked()
+            {
+                self.set.takes_open = !self.set.takes_open;
             }
             return;
         }
@@ -644,7 +688,7 @@ impl App {
 }
 
 /// A track's entry in a set: its identity and what shows it when missing.
-fn track_entry(browser: &mut crate::browser::Browser, id: i64) -> TrackEntry {
+pub(super) fn track_entry(browser: &mut crate::browser::Browser, id: i64) -> TrackEntry {
     let row = browser.library_track(id);
     let uid = browser
         .library()
