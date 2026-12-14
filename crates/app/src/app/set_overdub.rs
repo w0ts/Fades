@@ -161,9 +161,7 @@ impl App {
             .chain(set_takes::resend(&p.outside, key, frame));
         commands.extend(back.filter_map(|m| replay::command(&m.event, rate)));
         for c in &commands {
-            if let Command::Mixer(m) = c {
-                self.mixer.reflect(m);
-            }
+            self.reflect_set_move(c);
         }
         self.send_now(commands);
     }

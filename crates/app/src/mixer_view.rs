@@ -1117,6 +1117,24 @@ impl MixerView {
         }
     }
 
+    /// Shows a channel effect's move the mixer did not make itself (a set
+    /// playing back): the filter / mixer FX knob, its switch, the effect
+    /// picked and the shared parameter. The plain filter's own command
+    /// follows from these (`direct::filter_commands`).
+    pub fn reflect_fx(&mut self, command: &FxCommand) {
+        let channel = |c: usize| c < 4;
+        match *command {
+            FxCommand::MixerFxSelect(c, effect) if channel(c) => {
+                let slot = effect.and_then(|e| self.mixer_fx_slots.iter().position(|s| *s == e));
+                self.channels[c].fx = slot.map_or(0, |s| u8::try_from(s + 1).unwrap_or(0));
+            }
+            FxCommand::MixerFxOn(c, on) if channel(c) => self.channels[c].filter_on = on,
+            FxCommand::MixerFxKnob(c, v) if channel(c) => self.channels[c].filter = v,
+            FxCommand::MixerFxParameter(v) => self.color_parameter = v,
+            _ => {}
+        }
+    }
+
     pub fn restore(&mut self, status: &MixerStatus) {
         for (i, c) in self.channels.iter_mut().enumerate() {
             c.gain = status.gain[i].clamp(0.0, 1.0);
@@ -3149,5 +3167,40 @@ mod tests {
         assert_eq!(status.mute, [false, false, true, false]);
         let old: MixerStatus = serde_json::from_str(r#"{"master_volume": 0.5}"#).unwrap();
         assert_eq!(old.fader, MixerStatus::default().fader);
+    }
+
+    /// The channel effects' commands: the mixer that sent them and a fresh
+    /// one that reflects them end equal.
+    #[test]
+    fn a_mixer_that_reflects_channel_effects_ends_as_the_one_that_sent_them() {
+        let moves = [
+            (
+                Action::ChannelFxSelect {
+                    channel: 1,
+                    slot: 2,
+                },
+                Trigger::Press,
+            ),
+            (Action::MixerFxOn { channel: 1 }, Trigger::Set(1.0)),
+            (Action::Filter { channel: 1 }, Trigger::Set(0.8)),
+            (Action::Filter { channel: 3 }, Trigger::Set(0.2)),
+            (Action::MixerFxOn { channel: 3 }, Trigger::Set(0.0)),
+        ];
+        let mut sender = MixerView::new();
+        let mut out = Vec::new();
+        for (action, trigger) in moves {
+            sender.apply(action, trigger, &mut out);
+        }
+        sender.color_parameter = 0.3;
+        out.push(Command::Fx(FxCommand::MixerFxParameter(0.3)));
+        let mut reflecting = MixerView::new();
+        for c in &out {
+            match c {
+                Command::Mixer(m) => reflecting.reflect(m),
+                Command::Fx(f) => reflecting.reflect_fx(f),
+                _ => {}
+            }
+        }
+        assert_eq!(reflecting.status(), sender.status());
     }
 }
