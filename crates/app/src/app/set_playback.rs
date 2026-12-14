@@ -167,6 +167,36 @@ impl App {
         Some(PathBuf::from(track.path))
     }
 
+    /// Deck `deck`'s panel shows the set's track `entry` (none: an empty
+    /// deck) as a load of the User's would, found by its identity; the
+    /// engine has it from the set already, so nothing is sent. A track the
+    /// library does not hold shows the set's name for it.
+    fn show_set_track(&mut self, deck: usize, entry: Option<&TrackEntry>) {
+        let Some(entry) = entry else {
+            self.decks[deck].show_empty();
+            return;
+        };
+        let found = self
+            .find_set_track(entry)
+            .and_then(|id| self.library_request(id));
+        if let Some((_, mut request)) = found {
+            request.output_rate = self.output_rate();
+            request.shows_only = true;
+            self.decks[deck].show_empty();
+            self.decks[deck].load(request);
+        } else {
+            let row = fades_library::TrackRow {
+                title: entry.title.clone(),
+                artist: entry.artist.clone(),
+                ..fades_library::TrackRow::default()
+            };
+            let mut request = crate::track_store::load_request(&row, &[], false);
+            // No library track behind it.
+            request.track_id = None;
+            self.decks[deck].show_absent(request, entry.length_s);
+        }
+    }
+
     /// Each frame: the lane goes in once fed, the mixer follows the set,
     /// the decks are compared with the recording, and the set ends.
     pub(crate) fn poll_set_playback(&mut self) {
@@ -200,6 +230,7 @@ impl App {
         let played = playback.marks.played();
         let started = playback.marks.started();
         let mut moved = Vec::new();
+        let mut switched = Vec::new();
         while let Some(t) = playback.steps.get(playback.shown) {
             if !started || t.frame > played {
                 break;
@@ -213,8 +244,14 @@ impl App {
                         moved.push(c);
                     }
                 }
-                Step::Load { deck, index } => playback.on_decks[*deck] = Some(*index),
-                Step::Unload(deck) => playback.on_decks[*deck] = None,
+                Step::Load { deck, index } => {
+                    playback.on_decks[*deck] = Some(*index);
+                    switched.push((*deck, playback.tracks.get(*index).cloned()));
+                }
+                Step::Unload(deck) => {
+                    playback.on_decks[*deck] = None;
+                    switched.push((*deck, None));
+                }
             }
             playback.shown += 1;
         }
@@ -229,6 +266,9 @@ impl App {
         let ended = started && played >= playback.length;
         for c in moved {
             self.mixer.reflect(&c);
+        }
+        for (deck, entry) in switched {
+            self.show_set_track(deck, entry.as_ref());
         }
         if ended {
             self.stop_set_playback();

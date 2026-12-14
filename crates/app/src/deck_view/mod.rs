@@ -224,6 +224,40 @@ struct Loaded {
     streamed: Option<stream_load::StreamedAudio>,
 }
 
+impl Loaded {
+    /// What the panel shows of `request`, before its audio, cover, stems
+    /// and waveforms arrive.
+    fn shown(request: LoadRequest, cues: CueList, peaks: Peaks) -> Self {
+        let guest = request.guest.is_some().then(|| Box::new(request.clone()));
+        Self {
+            name: request.name,
+            title: request.title,
+            artist: request.artist,
+            comment: request.comment,
+            cover: None,
+            cover_texture: None,
+            peaks,
+            track_id: request.track_id,
+            key_text: request.key_text,
+            lufs: request.lufs,
+            locked: request.locked,
+            grid_stored: request.grid_stored,
+            cues,
+            stems: None,
+            stem_peaks: None,
+            growing: None,
+            audio: None,
+            spectrogram: None,
+            tap_onsets: tap_onsets::TapOnsets::default(),
+            path: request.path,
+            guest,
+            stem_audio: None,
+            stem_settings: None,
+            streamed: None,
+        }
+    }
+}
+
 /// A phone's performance deck: the height of its finger-sized row
 /// (`phone::Metrics::row`), and whether its stem controls are left out
 /// (the four decks of a phone's main screen).
@@ -419,6 +453,9 @@ pub struct LoadRequest {
     /// What decides whether the load plays from flash (`streaming`); `None`
     /// (the default): it does not.
     pub stream: Option<crate::streaming::Setup>,
+    /// The panel only shows the track: the engine already plays it (a
+    /// set's playback loaded it), so nothing is sent to the deck.
+    pub shows_only: bool,
 }
 
 impl LoadRequest {
@@ -448,6 +485,7 @@ impl LoadRequest {
             output_rate: 44_100,
             guest: None,
             stream: None,
+            shows_only: false,
         }
     }
 }
@@ -957,7 +995,8 @@ impl DeckView {
         let (tx, rx) = mpsc::channel();
         let missing =
             request.tempo.is_none() || request.key_text.is_none() || request.lufs.is_none();
-        let options = request.analysis.filter(|_| missing);
+        // A panel that only shows sends no grid the analysis would find.
+        let options = request.analysis.filter(|_| missing && !request.shows_only);
         let analysing = options.is_some();
         let sources = prepare::Sources {
             path: request.path.clone(),
@@ -1425,49 +1464,56 @@ impl DeckView {
             prepare::Audio::Streamed(s) => Some(s.clone()),
             _ => None,
         };
-        let stem_info = self.send_load(audio, stems, out);
-        if let Some(map) = &request.tempo {
-            let command = self.set_grid(Some(Grid::shared(map.clone())));
-            out.push(command);
-        }
-        out.push(self.deck(DeckCommand::RestoreCues {
-            cue_s: request.cue_s.or(auto_cue_s),
-            hotcues: cues.hotcues(),
-        }));
+        let stem_info = if request.shows_only {
+            // The engine has the track and its grid already: the panel
+            // draws on the same map.
+            self.grid = request.tempo.clone().map(Grid::shared);
+            None
+        } else {
+            let stem_info = self.send_load(audio, stems, out);
+            if let Some(map) = &request.tempo {
+                let command = self.set_grid(Some(Grid::shared(map.clone())));
+                out.push(command);
+            }
+            out.push(self.deck(DeckCommand::RestoreCues {
+                cue_s: request.cue_s.or(auto_cue_s),
+                hotcues: cues.hotcues(),
+            }));
+            stem_info
+        };
         if let Some(from) = request.duplicate_of {
             events.push(DeckEvent::Duplicate {
                 deck: self.index,
                 from,
             });
         }
-        let guest = request.guest.is_some().then(|| Box::new(request.clone()));
-        self.loaded = Some(Loaded {
-            name: request.name,
-            title: request.title,
-            artist: request.artist,
-            comment: request.comment,
-            cover,
-            cover_texture: None,
-            // The waveforms follow (`prepare::Step::Waveforms`).
-            peaks: Peaks::silent(frames, rate),
-            track_id: request.track_id,
-            key_text: request.key_text,
-            lufs: request.lufs,
-            locked: request.locked,
-            grid_stored: request.grid_stored,
-            cues,
-            stems: stem_info,
-            stem_peaks: None,
-            growing: None,
-            audio: None,
-            spectrogram: None,
-            tap_onsets: tap_onsets::TapOnsets::default(),
-            path: request.path,
-            guest,
-            stem_audio: None,
-            stem_settings,
-            streamed,
-        });
+        // The waveforms follow (`prepare::Step::Waveforms`).
+        let mut loaded = Loaded::shown(request, cues, Peaks::silent(frames, rate));
+        loaded.cover = cover;
+        loaded.stems = stem_info;
+        loaded.stem_settings = stem_settings;
+        loaded.streamed = streamed;
+        self.loaded = Some(loaded);
+    }
+
+    /// The panel shows a track the engine plays but whose file is not
+    /// here (a set's track missing from the library): its name, an empty
+    /// waveform `length_s` long, and nothing more.
+    pub fn show_absent(&mut self, request: LoadRequest, length_s: f64) {
+        const RATE: u32 = 44_100;
+        self.show_empty();
+        let frames = (length_s.max(0.0) * f64::from(RATE)) as usize;
+        let cues = CueList::new(&request.cues);
+        self.loaded = Some(Loaded::shown(request, cues, Peaks::silent(frames, RATE)));
+    }
+
+    /// The panel shows no track (the engine's deck went empty without the
+    /// panel sending it: a set's playback).
+    pub fn show_empty(&mut self) {
+        self.loading = None;
+        self.loaded = None;
+        self.grid = None;
+        self.overview_texture = None;
     }
 
     /// The track is decoded: the deck plays the whole track from where it
@@ -1571,7 +1617,9 @@ impl DeckView {
                 LoadEvent::Step(prepare::Step::Playable(playable)) => {
                     loading.decoded = true;
                     loading.growing = match &playable.audio {
-                        prepare::Audio::Partial(p) => Some((p.id(), p.layers())),
+                        prepare::Audio::Partial(p) if !loading.request.shows_only => {
+                            Some((p.id(), p.layers()))
+                        }
                         _ => None,
                     };
                     let request = loading.request.clone();
@@ -1625,7 +1673,9 @@ impl DeckView {
                     log::warn!("cannot load {}: {e}", loading.request.name);
                     if loading.decoded {
                         // It started while decoding and cannot finish.
-                        out.push(self.deck(DeckCommand::Unload));
+                        if !loading.request.shows_only {
+                            out.push(self.deck(DeckCommand::Unload));
+                        }
                         self.loaded = None;
                     }
                     self.notify_for(Notice::unplayable(), Key::Unplayable);
