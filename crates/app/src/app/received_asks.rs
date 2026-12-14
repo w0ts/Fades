@@ -123,7 +123,6 @@ impl App {
             .sync
             .borrow()
             .received_needs()
-            .iter()
             .find(|n| !later.contains(n))
             .cloned();
         let id = Id::unique("received-ask");

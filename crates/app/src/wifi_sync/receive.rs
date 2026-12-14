@@ -9,6 +9,7 @@
 //! the app puts in as an unused table, with the Accept press as the consent
 //! to import). Then the sender is told how it went.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -138,6 +139,11 @@ impl WifiSync {
         self.receive_hours = timer::hours_or_default(settings.receive_hours);
         self.inbox.set_enabled(left.is_some());
         ran_out
+    }
+
+    /// The collection picked for each sender (fingerprint, hex).
+    pub fn share_collections(&self) -> BTreeMap<String, String> {
+        self.store.collections.clone()
     }
 
     /// The collection picked the last time `from` sent something.

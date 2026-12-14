@@ -55,6 +55,9 @@ pub(crate) struct Job {
     pub impatient: BTreeSet<String>,
     /// The paths the decks have loaded: never moved now.
     pub loaded: BTreeSet<String>,
+    /// Never wait for a place: what has none goes by its file name now
+    /// (the one-time move of what arrived before).
+    pub hurry: bool,
 }
 
 /// What the person is asked before some files can be placed.
@@ -344,7 +347,8 @@ impl Known<'_> {
             .get(staged.dir.as_str())
             .and_then(|p| p.get(uid))
             .cloned();
-        if place.is_none() && staged.places.is_some() && !job.impatient.contains(uid) {
+        if place.is_none() && staged.places.is_some() && !job.hurry && !job.impatient.contains(uid)
+        {
             return Resolved::Waits(Waits::Place(uid.clone()));
         }
         Resolved::Ready(Ready {

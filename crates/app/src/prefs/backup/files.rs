@@ -51,6 +51,7 @@ pub(crate) fn classify(name: &str) -> Class {
         "bookmarks" => Class::Exclude("this device's file access"),
         "device-capability.json" => Class::Exclude("this device's own test result"),
         "Music" => Class::Exclude("music files"),
+        "fades-share" => Class::Exclude("music on its way here"),
         ".DS_Store" => Class::Exclude("a system file"),
         n if n.starts_with("library.sqlite") => Class::Exclude("the library's working files"),
         n if n.contains(".before-")
@@ -213,7 +214,7 @@ mod tests {
     fn every_file_the_app_names_is_classified() {
         // Names in the code that are not files of the data folder: files in
         // a kit or a bundle, formats, and test data.
-        const NOT_DATA: [&str; 16] = [
+        const NOT_DATA: [&str; 17] = [
             "manifest.json",
             "kit.json",
             "set.json",
@@ -231,6 +232,7 @@ mod tests {
             "catalog.json",
             "last-seen.json",
             "share.json",
+            "places.json",
         ];
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut found = BTreeSet::new();

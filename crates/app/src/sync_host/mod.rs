@@ -27,6 +27,7 @@ mod guest_picker;
 pub(crate) mod guests;
 pub(crate) mod items;
 pub(crate) mod logbook;
+pub(crate) mod moving;
 pub(crate) mod nearby;
 pub(crate) mod nearby_browse;
 pub(crate) mod nearby_follow;
@@ -180,7 +181,7 @@ pub(crate) fn safety_copies_dir(dir: &Path) -> PathBuf {
 fn identity_path(dir: &Path) -> PathBuf {
     dir.join("identity")
 }
-fn library_root(dir: &Path) -> PathBuf {
+pub(crate) fn library_root(dir: &Path) -> PathBuf {
     dir.join(FOLDER_LIBRARY)
 }
 fn settings_root(dir: &Path) -> PathBuf {
@@ -472,6 +473,7 @@ pub(crate) struct SyncHost {
     pub scanning: Option<Receiver<crate::camera_scan::Scan>>,
     /// Placing what arrived in the received folder (see `placing`).
     placing: placing::PlaceState,
+    moving: moving::Moving,
 }
 
 impl std::fmt::Debug for SyncHost {
@@ -540,6 +542,7 @@ impl SyncHost {
             #[cfg(any(target_os = "ios", test))]
             scanning: None,
             placing: placing::PlaceState::default(),
+            moving: moving::Moving::default(),
         }
     }
 
@@ -706,6 +709,7 @@ impl SyncHost {
         self.end_round(&mut outcome);
         self.add_arrived_audio(&mut outcome);
         self.place_received(settings, now, &mut outcome);
+        outcome.library_changed |= self.follow_move();
         self.unlink_removed(&mut outcome);
         self.remove_standins(&mut outcome);
         self.plan_audio(settings, now);

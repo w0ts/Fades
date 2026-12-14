@@ -173,6 +173,22 @@ impl Library {
         Ok(changed)
     }
 
+    /// The path of row `id`.
+    pub fn path_of_row(&self, id: i64) -> Result<Option<String>> {
+        let mut stmt = self.conn.prepare("SELECT path FROM tracks WHERE id = ?1")?;
+        let mut rows = stmt.query_map([id], |r| r.get(0))?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// Who gave received track `track_id` over Wi-Fi: (device, giver).
+    pub fn received_giver(&self, track_id: i64) -> Result<Option<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT device, giver FROM received_tracks WHERE track_id = ?1")?;
+        let mut rows = stmt.query_map([track_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.next().transpose()?)
+    }
+
     /// The rows whose file lies under the folder `dir`: (row, path).
     pub fn tracks_under_folder(&self, dir: &str) -> Result<Vec<(i64, String)>> {
         let dir = dir.trim_end_matches(SEPARATORS);

@@ -14,6 +14,7 @@
 
 pub(crate) mod answer;
 pub(crate) mod destination;
+pub(crate) mod moving;
 pub(crate) mod placer;
 pub(crate) mod sweep;
 

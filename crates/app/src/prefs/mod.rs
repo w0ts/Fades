@@ -41,6 +41,7 @@ mod layouts;
 mod mixing_tests;
 mod next;
 mod pages;
+mod received_move;
 mod retag;
 mod screens;
 pub(crate) mod search;
@@ -659,6 +660,7 @@ impl Prefs {
             Section::BrowserDetails => Self::browser_details(ui, s),
             Section::FileManagement => {
                 global = file_management_page(ui, s, self.device_test.status.using);
+                received_move::section(ui, s, self.sync.as_ref(), self.wifi.as_ref());
             }
             Section::Analysis => analysis(ui, s),
             Section::Next => next::next(ui, s, &mut self.model),

@@ -88,7 +88,8 @@ impl Side {
     fn answer_needs(&mut self) {
         use crate::received::sweep::Need;
         let first = self.collections.list()[0].name.clone();
-        for need in self.host.received_needs().clone() {
+        let needs: Vec<_> = self.host.received_needs().cloned().collect();
+        for need in needs {
             if self.answered.contains(&need) {
                 continue;
             }

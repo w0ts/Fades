@@ -157,8 +157,8 @@ impl SyncHost {
     /// What the sweeps need the person to answer before some files can be
     /// placed (a collection's folder, a pairing, a person's collection, a
     /// rename to follow).
-    pub fn received_needs(&self) -> &BTreeSet<Need> {
-        &self.placing.needs
+    pub fn received_needs(&self) -> impl Iterator<Item = &Need> {
+        self.placing.needs.union(&self.moving.needs)
     }
 
     /// The destination folders for received music now.
@@ -223,6 +223,7 @@ impl SyncHost {
                 .map(|(uid, _)| uid.clone())
                 .collect(),
             loaded: self.placing.loaded.clone(),
+            hurry: false,
         };
         let spawned = std::thread::Builder::new()
             .name("received sweep".to_owned())
