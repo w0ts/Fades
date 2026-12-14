@@ -276,6 +276,7 @@ impl Browser {
                     refresh,
                 } => {
                     self.generated.borrow_mut().remove(&track);
+                    self.harder_after_stems(track, &result);
                     let name = self.track_label(track);
                     // A memory refusal is told once, however often the wait
                     // ends and the system refuses again.
@@ -359,7 +360,12 @@ impl Browser {
         let Some(track) = self.stem_model_ask.track else {
             return;
         };
-        let note = model_note(&self.stem_jobs.model());
+        let model = self.stem_jobs.model();
+        let note = model_note(&model);
+        let bundle = crate::model_bundle::missing(crate::model_bundle::all(
+            fades_separate::quality(),
+            model,
+        ));
         let answer = Popup::new("stem-model", "Generate Stems")
             .cancel("Cancel")
             .primary("Download")
@@ -367,9 +373,10 @@ impl Browser {
                 popup::lead(
                     ui,
                     &format!(
-                        "Generating stems needs the separation model (htdemucs, {} MB), \
-                         downloaded once from the Fades releases on GitHub.",
-                        fades_separate::model_size() / 1_000_000
+                        "Generating stems needs the separation model (htdemucs). It comes \
+                         with the app's other models ({} MB together), downloaded once \
+                         from the Fades releases on GitHub.",
+                        crate::model_bundle::total(&bundle) / 1_000_000
                     ),
                 );
                 ui.add_space(Space::S);

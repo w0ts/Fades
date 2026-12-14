@@ -72,6 +72,9 @@ pub struct Facts<'a> {
     /// The editor's own waveform look, and the style it draws with.
     pub look: crate::waveform::WaveLook,
     pub wave: crate::waveform::WaveStyle,
+    /// The track's analysed grid and the one it had before, when the beat
+    /// grid analysis gave it one.
+    pub versions: Option<fades_library::grid_versions::GridVersions>,
 }
 
 /// A separation of the track's stems under way.

@@ -143,9 +143,16 @@ impl App {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(250));
             }
+            let versions = self
+                .editor
+                .view
+                .track_id()
+                .filter(|&id| id >= 0 && self.settings.features.on(Feature::BeatGrids))
+                .and_then(|id| self.browser.library()?.grid_versions(id).ok().flatten());
             let facts = Facts {
                 state,
                 map,
+                versions,
                 locked: self.editor.view.locked(),
                 guest: self.editor.view.guest().is_some(),
                 undo: self.undo.undo_label(),

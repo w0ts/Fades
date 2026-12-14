@@ -513,19 +513,15 @@ impl Worker {
     ) -> Finished {
         match job {
             Job::Download(path) => {
-                self.set("Downloading the stem model", 0.0, None);
-                let quality = quality_of(&path);
-                let result = fades_separate::download(
-                    quality,
-                    &model_url(quality),
-                    &path,
-                    &mut |got, total| {
-                        self.set(
-                            "Downloading the stem model",
-                            got as f32 / total.max(1) as f32,
-                            None,
-                        );
-                    },
+                // Every model that is not there yet comes with the stem
+                // model: one download, one progress.
+                const LABEL: &str = "Downloading the models";
+                self.set(LABEL, 0.0, None);
+                let items =
+                    crate::model_bundle::missing(crate::model_bundle::all(quality_of(&path), path));
+                let result = crate::model_bundle::fetch_all(
+                    &items,
+                    &mut |got, total| self.set(LABEL, got as f32 / total.max(1) as f32, None),
                     &self.cancel,
                 );
                 Finished::Downloaded(result.map_err(|e| e.to_string()))

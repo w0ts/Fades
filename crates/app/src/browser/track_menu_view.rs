@@ -11,7 +11,7 @@ use crate::{theme, widgets};
 use super::files::reveal;
 use super::retag::Menu;
 use super::table::Pending;
-use super::track_menu::{Effect, Entry, Facts, Flow, List, Part, columns};
+use super::track_menu::{Analyses, Effect, Entry, Facts, Flow, List, Part, columns};
 use super::{Browser, BrowserAction, Source};
 
 /// The text size of the panel's buttons.
@@ -62,6 +62,11 @@ impl Browser {
                 || self.generated_stems(id).is_some(),
             can_generate_stems: count == 1 && self.can_generate_stems(id),
             has_own_stems: count == 1 && self.has_own_stems(id),
+            analyses: if self.beat_grids.on {
+                Analyses::WithBeatGrids
+            } else {
+                Analyses::Usual
+            },
             list: match (playlist, &self.source, self.loops) {
                 (_, Source::History(session), _) if self.read_only(id) => {
                     List::GuestPlayed(*session)
@@ -234,6 +239,8 @@ fn icon(entry: Entry) -> Option<Icon> {
         Entry::Analyse { special: false } => Icon::Wave,
         Entry::Analyse { special: true } => Icon::Sliders,
         Entry::SectionCues => Icon::Flag,
+        Entry::BeatGrid => Icon::Metronome,
+        Entry::BeatGridHarder => Icon::BeatGrid,
         Entry::TrackEditor => Icon::Beats,
         Entry::Lock(true) => Icon::Lock,
         Entry::Lock(false) => Icon::Unlock,
@@ -260,6 +267,7 @@ mod tests {
             count: 2,
             deck_count: 4,
             list: List::Playlist(3),
+            analyses: Analyses::WithBeatGrids,
             ..Facts::default()
         };
         for Part::Group { entries, .. } in columns(facts).into_iter().flatten() {

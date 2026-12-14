@@ -119,9 +119,9 @@ impl Browser {
 
     pub fn collect_analysis(&mut self) -> Vec<AnalysedGrid> {
         self.collect_measures();
+        let mut grids = self.collect_beat_grids();
         self.collect_rescan();
         self.collect_deletion();
-        let mut grids = Vec::new();
         for mut done in self.analysis.poll() {
             self.store_overview(done.track, &done.overview);
             if let Some(sound) = done.sound.take() {
@@ -253,6 +253,7 @@ impl Browser {
 
     pub fn progress(&mut self, ui: &mut Ui) {
         self.stems_status(ui);
+        self.beat_model_status(ui);
         self.analysis_status(ui);
         self.rescan_status(ui);
         self.deletion_status(ui);

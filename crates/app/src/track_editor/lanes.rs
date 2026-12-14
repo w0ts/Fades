@@ -367,6 +367,7 @@ impl TrackEditor {
             for a in map.anchors() {
                 waveform::marker(painter, lane.rect, lane.x(a.time_s), t.accent, 2.0);
             }
+            crate::tempo_jumps::paint(painter, (lane.rect, lane.window), map, &t);
             for h in map.helpers() {
                 waveform::marker(
                     painter,

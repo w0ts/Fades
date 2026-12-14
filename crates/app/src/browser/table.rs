@@ -53,6 +53,8 @@ pub(super) enum Pending {
     PreviewFrom(i64, f32),
     Analyse(bool),
     SectionCues,
+    BeatGrid,
+    BeatGridHarder,
     Lock(bool),
     RelocateOne(i64),
     DeleteFromCollection,
@@ -684,6 +686,8 @@ impl Browser {
                 return;
             }
             Pending::SectionCues => return self.section_cues_on_selection(),
+            Pending::BeatGrid => return self.beat_grid_on_selection(),
+            Pending::BeatGridHarder => return self.harder_on_selection(),
             Pending::OpenCard(id) => return self.open_card(id),
             Pending::Preview(id) => {
                 if let Some(action) = self.preview(id, None) {

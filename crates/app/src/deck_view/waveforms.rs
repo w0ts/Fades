@@ -301,6 +301,19 @@ impl DeckView {
                 width,
             );
         }
+        self.paint_tempo_jumps(painter, (rect, window), state);
+    }
+
+    /// Where the grid's tempo jumps within `window`, with the new tempo.
+    pub(super) fn paint_tempo_jumps(
+        &self,
+        painter: &egui::Painter,
+        shown: (Rect, (f64, f64)),
+        state: &DeckState,
+    ) {
+        if let Some(map) = self.grid(state).and_then(|g| g.map()) {
+            crate::tempo_jumps::paint(painter, shown, map, &theme::get(painter.ctx()));
+        }
     }
 
     /// Grabbing a big waveform holds the track and moves it with the
@@ -520,6 +533,7 @@ impl DeckView {
                 {
                     waveform::loop_in(&painter, rect, whole, start);
                 }
+                self.paint_tempo_jumps(&painter, (rect, whole), state);
                 Self::cue_marker(&painter, rect, whole, state, &t);
                 self.automatic_marks(ui, (rect, whole), "overview", out);
                 menu = self.cue_marks(ui, (rect, whole), (&marks, false), out);

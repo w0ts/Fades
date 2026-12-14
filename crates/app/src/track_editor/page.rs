@@ -153,6 +153,18 @@ fn status(ui: &mut Ui, facts: &Facts<'_>, acts: &mut Vec<Act>) {
             ));
         }
     }
+    if let Some((label, other)) =
+        rules::grid_switch(facts.versions.as_ref(), Some(map)).filter(|_| !facts.locked)
+    {
+        let switch = ui
+            .add(Button::new(tr(label)).color(EDITOR_COLOUR))
+            .on_hover_text(tr(
+                "The beat grid analysis gave this track a grid: go between it and the grid the track had before",
+            ));
+        if switch.clicked() {
+            acts.push(Act::Commit(other));
+        }
+    }
     let drift_ms = rules::drift_s(map, end) * 1000.0;
     let pins = map.anchors().len();
     ui.label(

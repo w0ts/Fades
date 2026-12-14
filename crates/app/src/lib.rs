@@ -15,6 +15,8 @@ mod auto_gain;
 mod automatic_cues;
 mod automation;
 mod background_pace;
+mod beat_grid_queue;
+mod beat_model;
 mod bounded;
 mod browser;
 #[cfg(any(target_os = "ios", test))]
@@ -88,6 +90,7 @@ mod mixer_layout;
 mod mixer_menu;
 mod mixer_view;
 mod modal;
+mod model_bundle;
 mod moves;
 #[cfg(target_os = "macos")]
 mod music_api;
@@ -140,6 +143,7 @@ mod sync_host;
 mod tag_writer;
 mod tap_tempo;
 mod tempo_bend;
+mod tempo_jumps;
 mod theme;
 mod timecode;
 mod toast;
@@ -306,6 +310,8 @@ struct App {
     mixer: MixerView,
     clock_bpm: f64,
     tap: tap_tempo::TapTempo,
+    /// Where the beat model is (`beat_model::usable`; a test gives its own).
+    beat_model: fn() -> Option<std::path::PathBuf>,
     beat_taps: [tap_tempo::BeatTapIn; DECKS],
     epoch: Instant,
     /// Where the phone hub's clock and battery come from (fixed in the tests).
@@ -568,6 +574,7 @@ impl App {
             mixer,
             clock_bpm: fades_engine::DEFAULT_CLOCK_BPM,
             tap: tap_tempo::TapTempo::default(),
+            beat_model: beat_model::usable,
             beat_taps: std::array::from_fn(|_| tap_tempo::BeatTapIn::default()),
             epoch: Instant::now(),
             status_source: status_bar::system,
@@ -902,6 +909,12 @@ impl App {
             beside_track: self.settings.stems_beside_track && stems::KEEPS_FILES,
             cache: Some(crate::realtime_stems::cache_dir()),
         });
+        self.browser.set_beat_grids(
+            self.settings
+                .features
+                .on(crate::features::Feature::BeatGrids),
+            (self.beat_model)(),
+        );
     }
 
     /// What the browser is told each frame, whether it is drawn under the

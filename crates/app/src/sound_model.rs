@@ -3,8 +3,6 @@
 //! after it fails to load.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, TryLockError};
 
 use fades_decode::Track;
@@ -109,68 +107,10 @@ pub fn ready(model: &Shared) -> bool {
     }
 }
 
-/// The model's download, on its own thread.
-#[derive(Debug)]
-pub struct ModelDownload {
-    got: Arc<AtomicU64>,
-    cancel: Arc<AtomicBool>,
-    done: Receiver<Result<(), String>>,
-}
-
-impl ModelDownload {
-    pub fn start(wake: &eframe::egui::Context) -> Self {
-        let (got, cancel) = (
-            Arc::new(AtomicU64::new(0)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        let (tx, done) = mpsc::channel();
-        let (thread_got, thread_cancel, wake) =
-            (Arc::clone(&got), Arc::clone(&cancel), wake.clone());
-        let spawned = std::thread::Builder::new()
-            .name("similarity model".into())
-            .spawn(move || {
-                let url = url();
-                let spec = fades_separate::embed::download(&url);
-                let mut progress = |n, _| {
-                    thread_got.store(n, Ordering::Relaxed);
-                    wake.request_repaint();
-                };
-                let result = fades_separate::fetch(&spec, &path(), &mut progress, &thread_cancel)
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(result);
-                wake.request_repaint();
-            });
-        if let Err(e) = spawned {
-            let (tx, done) = mpsc::channel();
-            let _ = tx.send(Err(e.to_string()));
-            return Self { got, cancel, done };
-        }
-        Self { got, cancel, done }
-    }
-
-    /// How much has arrived, from 0 to 1.
-    pub fn fraction(&self) -> f32 {
-        let size = fades_separate::embed::MODEL_SIZE;
-        (self.got.load(Ordering::Relaxed) as f64 / size as f64).min(1.0) as f32
-    }
-
-    pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
-    }
-
-    /// The outcome, once there is one.
-    pub fn poll(&self) -> Option<Result<(), String>> {
-        match self.done.try_recv() {
-            Ok(r) => Some(r),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("the download stopped".to_owned())),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     fn set(m: &Shared, path: Option<PathBuf>) {
         m.lock().unwrap().set_path(path);

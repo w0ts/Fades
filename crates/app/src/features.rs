@@ -1,5 +1,6 @@
-//! Features the user can switch off. A feature switched off leaves the main
-//! window and Preferences, and the controller actions mapped to it do
+//! Features the user can switch off (and the few still being tried out,
+//! which start off and are switched on). A feature switched off leaves the
+//! main window and Preferences, and the controller actions mapped to it do
 //! nothing; its settings and mappings are kept, so switching it back on
 //! restores everything.
 
@@ -22,10 +23,14 @@ pub enum Feature {
     LiveKey,
     /// Decks played from a timecode record on a turntable.
     Timecode,
+    /// Beat grids from the beat model, asked for from a track's menu, and
+    /// the Track Editor's switch between a track's analysed grid and the
+    /// one it had. Off until it is switched on ([`Feature::on_at_first`]).
+    BeatGrids,
 }
 
 impl Feature {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::SampleDecks,
         Self::DrumMachine,
         Self::LoopRecorder,
@@ -35,7 +40,14 @@ impl Feature {
         Self::ControllerScreens,
         Self::LiveKey,
         Self::Timecode,
+        Self::BeatGrids,
     ];
+
+    /// Whether the feature is on in a settings file that does not name it:
+    /// the ones still being tried out start off.
+    pub fn on_at_first(self) -> bool {
+        self != Self::BeatGrids
+    }
 
     /// Whether this build has the feature at all: a phone's or tablet's has
     /// no sample decks, loop recorder or drum machine, whatever was saved.
@@ -65,6 +77,7 @@ impl Feature {
             Self::ControllerScreens => "Controller Screens",
             Self::LiveKey => "Live Key of the Main Output",
             Self::Timecode => "DVS",
+            Self::BeatGrids => "Flexible Beat Grids",
         }
     }
 
@@ -76,16 +89,28 @@ impl Feature {
                 "DVS timecode control for turntables and records digital vinyl turntable timecode record needle scope phono polarity rpm \
                  absolute relative internal input"
             }
+            Self::BeatGrids => {
+                "beat grid model analyse harder tempo changes previous analysed grid"
+            }
             _ => "",
         }
     }
 
     /// Where the feature is set up, for its switch on the General page.
     pub fn hint(self) -> Option<&'static str> {
-        (self == Self::Timecode).then_some(
-            "A deck turns DVS from its right-click menu (Deck type: DVS). \
-             Its settings are under the deck's DVS button and on the DVS page.",
-        )
+        match self {
+            Self::Timecode => Some(
+                "A deck turns DVS from its right-click menu (Deck type: DVS). \
+                 Its settings are under the deck's DVS button and on the DVS page.",
+            ),
+            Self::BeatGrids => Some(
+                "A track's right-click menu offers Analyse beat grid and Analyse harder: \
+                 a grid from the beat model, with tempo changes where the music has them. \
+                 The grid a track had stays in the Track Editor to go back to. Nothing \
+                 is analysed on its own.",
+            ),
+            _ => None,
+        }
     }
 
     /// The Preferences pages that belong to this feature alone.
@@ -97,7 +122,7 @@ impl Feature {
             Self::MixRecorder => &[Section::MixRecorder],
             Self::ExternalSync => &[Section::ExternalSync],
             Self::Timecode => &[Section::Dvs],
-            Self::Stems | Self::ControllerScreens | Self::LiveKey => &[],
+            Self::Stems | Self::ControllerScreens | Self::LiveKey | Self::BeatGrids => &[],
         }
     }
 
@@ -131,40 +156,48 @@ impl Feature {
     }
 }
 
-/// Which features are on. Stored as the list of those switched off, so a
-/// settings file without it, or written before a feature existed, has
-/// everything on; a name this version does not know is skipped.
+/// Which features are on. Stored as the list of those switched away from
+/// how they start ([`Feature::on_at_first`]): switched off, or, for one
+/// still being tried out, switched on. A settings file without it, or
+/// written before a feature existed, has every feature as it starts; a name
+/// this version does not know is skipped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Features {
-    off: Vec<Feature>,
+    changed: Vec<Feature>,
 }
 
 impl<'de> Deserialize<'de> for Features {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let names = Vec::<serde_json::Value>::deserialize(d)?;
-        let off = names
+        let changed = names
             .into_iter()
             .filter_map(|n| serde_json::from_value::<Feature>(n).ok())
             .collect();
-        Ok(Self { off })
+        Ok(Self { changed })
     }
 }
 
 impl Features {
     pub fn on(&self, feature: Feature) -> bool {
-        feature.built_in() && (!feature.switchable() || !self.off.contains(&feature))
+        feature.built_in()
+            && (!feature.switchable() || feature.on_at_first() != self.changed.contains(&feature))
     }
 
     /// A copy with `feature` switched on or off.
     #[must_use]
     pub fn with(&self, feature: Feature, on: bool) -> Self {
-        let mut off: Vec<Feature> = self.off.iter().copied().filter(|&f| f != feature).collect();
-        if !on {
-            off.push(feature);
+        let mut changed: Vec<Feature> = self
+            .changed
+            .iter()
+            .copied()
+            .filter(|&f| f != feature)
+            .collect();
+        if on != feature.on_at_first() {
+            changed.push(feature);
         }
-        off.sort_by_key(|f| Feature::ALL.iter().position(|a| a == f));
-        Self { off }
+        changed.sort_by_key(|f| Feature::ALL.iter().position(|a| a == f));
+        Self { changed }
     }
 
     /// Whether Preferences shows `section`.
@@ -215,9 +248,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn everything_is_on_by_default_and_in_an_old_settings_file() {
+    fn every_feature_starts_as_it_should_by_default_and_in_an_old_settings_file() {
         let f = Features::default();
-        assert!(Feature::ALL.iter().all(|&x| f.on(x)));
+        assert!(Feature::ALL.iter().all(|&x| f.on(x) == x.on_at_first()));
         let read: Features = serde_json::from_str("[]").unwrap();
         assert_eq!(read, f);
         let later: Features =
@@ -246,6 +279,21 @@ mod tests {
                 .with(Feature::LoopRecorder, true),
             f
         );
+    }
+
+    #[test]
+    fn the_beat_grids_start_off_and_are_kept_switched_on() {
+        let f = Features::default();
+        assert!(!f.on(Feature::BeatGrids), "off until switched on");
+        let on = f.with(Feature::BeatGrids, true);
+        assert!(on.on(Feature::BeatGrids));
+        let text = serde_json::to_string(&on).unwrap();
+        assert_eq!(text, r#"["BeatGrids"]"#);
+        assert_eq!(serde_json::from_str::<Features>(&text).unwrap(), on);
+        assert_eq!(on.with(Feature::BeatGrids, false), f);
+        let old: Features = serde_json::from_str(r#"["Stems"]"#).unwrap();
+        assert!(!old.on(Feature::BeatGrids), "a file from before it");
+        assert!(Feature::BeatGrids.switchable() && Feature::BeatGrids.hint().is_some());
     }
 
     #[test]

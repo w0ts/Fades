@@ -22,6 +22,8 @@ mod analysis_scope;
 mod archive_groups;
 pub(crate) mod auto_button;
 mod automatic_cues;
+mod beat_grids;
+mod beat_model_ask;
 pub(crate) mod border_tabs;
 mod card;
 pub use analysis::AnalysedGrid;
@@ -42,6 +44,7 @@ mod folder_menu;
 mod follow;
 pub(crate) use files::reveal;
 mod guests;
+mod harder_grids;
 pub use guests::GuestLoad;
 mod discard;
 mod inline;
@@ -364,6 +367,13 @@ pub struct Browser {
     measures: crate::measure_queue::MeasureQueue,
     /// How many tracks the collection had when measures were last asked.
     measures_rows: usize,
+    /// The beat grid analysis the user asks for, and the beat model's
+    /// download, asked for on first use.
+    beat_grids: crate::beat_grid_queue::BeatGridQueue,
+    beat_model_ask: beat_model_ask::BeatModelAsk,
+    /// Tracks "Analyse harder" separates first: they go on to the beat
+    /// model once their stems are there.
+    harder_waiting: HashSet<i64>,
     pub(crate) retag: retag::Retag,
     /// The tracks' sound vectors, for "sounds like" suggestions.
     sounds: HashMap<i64, Vec<f32>>,
@@ -568,6 +578,9 @@ impl Browser {
             auto_button: auto_button::AutoButton::default(),
             measures: crate::measure_queue::MeasureQueue::default(),
             measures_rows: 0,
+            beat_grids: crate::beat_grid_queue::BeatGridQueue::default(),
+            beat_model_ask: beat_model_ask::BeatModelAsk::default(),
+            harder_waiting: HashSet::new(),
             retag: retag::Retag::default(),
             sounds: HashMap::new(),
             master: None,
@@ -597,7 +610,8 @@ impl Browser {
     fn opened(mut self) -> Self {
         let pace = self.rescan.pace();
         self.analysis.pace = pace.clone();
-        self.measures.pace = pace;
+        self.measures.pace = pace.clone();
+        self.beat_grids.pace = pace;
         self.refresh();
         self.show(Source::Collection);
         self
@@ -740,6 +754,7 @@ impl Browser {
     pub(crate) fn hold_background(&self, asleep: bool) {
         self.analysis.hold.set(asleep);
         self.measures.hold.set(asleep);
+        self.beat_grids.hold.set(asleep);
         self.rescan.hold(asleep);
         self.stem_jobs.hold.set(asleep);
     }
@@ -1195,6 +1210,7 @@ impl Browser {
         self.ask_dialog(ctx);
         self.analysis_options_dialog(ctx);
         self.stem_model_dialog(ctx);
+        self.beat_model_dialog(ctx);
         self.edit_dialog(ctx);
         self.found_in_dialog(ctx);
         self.playlist_picker(ctx);

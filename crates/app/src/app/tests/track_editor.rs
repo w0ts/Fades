@@ -18,7 +18,7 @@ fn track_with_grid(h: &mut Harness, name: &str) -> i64 {
 }
 
 /// Opens the editor with `id` from a list's menu and waits for its deck.
-fn open_in_editor(h: &mut Harness, id: i64) {
+pub(super) fn open_in_editor(h: &mut Harness, id: i64) {
     h.app
         .handle_browser_actions(vec![BrowserAction::EditInTrackEditor(id)]);
     assert!(h.app.browser.editor_page_open(), "the page opens");

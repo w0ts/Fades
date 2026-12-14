@@ -38,8 +38,18 @@ pub(super) struct Facts {
     pub stem_file: bool,
     pub can_generate_stems: bool,
     pub has_own_stems: bool,
+    pub analyses: Analyses,
     /// The list the tracks were right-clicked in.
     pub list: List,
+}
+
+/// Which analyses the panel offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Analyses {
+    #[default]
+    Usual,
+    /// The usual ones and the beat grid analysis (its feature is on).
+    WithBeatGrids,
 }
 
 impl Facts {
@@ -77,6 +87,10 @@ pub(super) enum Entry {
         special: bool,
     },
     SectionCues,
+    /// Gives the tracks a beat grid from the beat model.
+    BeatGrid,
+    /// The beat model on the tracks' stems, separated first if needed.
+    BeatGridHarder,
     /// Locks the analysis (true) or unlocks it.
     Lock(bool),
     Tagging(Menu),
@@ -241,6 +255,7 @@ fn lists_group(f: Facts) -> Part {
 }
 
 fn analysis_column(f: Facts) -> Vec<Part> {
+    let beats = f.analyses == Analyses::WithBeatGrids;
     let scan = if f.count == 1 {
         vec![Entry::Scan]
     } else {
@@ -249,13 +264,18 @@ fn analysis_column(f: Facts) -> Vec<Part> {
     vec![
         down(
             "Analysis",
-            vec![
-                Entry::Analyse { special: false },
-                Entry::Analyse { special: true },
-                Entry::SectionCues,
-                Entry::Lock(true),
-                Entry::Lock(false),
-            ],
+            [
+                Some(Entry::Analyse { special: false }),
+                Some(Entry::Analyse { special: true }),
+                Some(Entry::SectionCues),
+                beats.then_some(Entry::BeatGrid),
+                beats.then_some(Entry::BeatGridHarder),
+                Some(Entry::Lock(true)),
+                Some(Entry::Lock(false)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         ),
         down(
             "Tagging",
@@ -319,6 +339,8 @@ impl Entry {
             Self::SendTo => Pending::SendTracks,
             Self::Analyse { special } => Pending::Analyse(special),
             Self::SectionCues => Pending::SectionCues,
+            Self::BeatGrid => Pending::BeatGrid,
+            Self::BeatGridHarder => Pending::BeatGridHarder,
             Self::Lock(on) => Pending::Lock(on),
             Self::Scan | Self::FullRescan => Pending::Rescan(false),
             Self::QuickScan => Pending::Rescan(true),
@@ -357,6 +379,8 @@ impl Entry {
             Self::Analyse { special: false } => "Analyze",
             Self::Analyse { special: true } => "Special…",
             Self::SectionCues => "Section cues",
+            Self::BeatGrid => "Analyse beat grid",
+            Self::BeatGridHarder => "Analyse harder",
             Self::Lock(true) => "Lock",
             Self::Lock(false) => "Unlock",
             Self::Tagging(Menu::LookUp) => "Look up",
@@ -416,6 +440,12 @@ impl Entry {
             Self::SendTo => "Share the tracks with another person nearby",
             Self::Analyse { special: false } => "Analyze: All",
             Self::Analyse { special: true } => "Analyze: Special…",
+            Self::BeatGrid => {
+                "A beat grid from the beat model, with tempo changes where the music has them. The grid it had stays in the Track Editor to go back to"
+            }
+            Self::BeatGridHarder => {
+                "The beat grid from the track's drums and bass, separated first if it has no stems. Kept only when it sits clearly tighter; the grid it had stays in the Track Editor to go back to"
+            }
             Self::SectionCues => {
                 "Hotcues where the drops and breaks start. Tracks with hotcues of their own are left alone"
             }
@@ -485,8 +515,19 @@ mod tests {
             id: 7,
             count: 1,
             deck_count: 2,
+            analyses: Analyses::WithBeatGrids,
             ..Facts::default()
         }
+    }
+
+    #[test]
+    fn the_beat_grid_entries_show_only_with_the_feature_on() {
+        let off = entries(Facts {
+            analyses: Analyses::Usual,
+            ..one()
+        });
+        assert!(!off.contains(&Entry::BeatGrid) && !off.contains(&Entry::BeatGridHarder));
+        assert!(off.contains(&Entry::SectionCues) && off.contains(&Entry::Lock(true)));
     }
 
     #[test]
@@ -508,6 +549,8 @@ mod tests {
             Entry::Analyse { special: false },
             Entry::Analyse { special: true },
             Entry::SectionCues,
+            Entry::BeatGrid,
+            Entry::BeatGridHarder,
             Entry::Tagging(Menu::LookUp),
             Entry::Tagging(Menu::Fill),
             Entry::Tagging(Menu::Page),
@@ -679,6 +722,8 @@ mod tests {
             (Entry::SendTo, Pending::SendTracks),
             (Entry::Analyse { special: true }, Pending::Analyse(true)),
             (Entry::SectionCues, Pending::SectionCues),
+            (Entry::BeatGrid, Pending::BeatGrid),
+            (Entry::BeatGridHarder, Pending::BeatGridHarder),
             (Entry::Lock(false), Pending::Lock(false)),
             (Entry::Scan, Pending::Rescan(false)),
             (Entry::FullRescan, Pending::Rescan(false)),

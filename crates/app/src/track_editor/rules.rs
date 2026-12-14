@@ -4,6 +4,7 @@
 //! tempo.
 
 use fades_formats::tempo::{Beats, HelperKind, TempoMap};
+use fades_library::grid_versions::{GridVersions, InUse};
 
 /// The narrowest and widest the big waveform shows, s: zoomed in all the
 /// way, a beat or two, drawn from the samples themselves.
@@ -240,6 +241,22 @@ pub fn placed(novelty: Option<&[f32]>, t_s: f64, snap: bool) -> f64 {
         .unwrap_or(t_s)
 }
 
+/// The switch between a track's analysed grid and the grid it had before
+/// (`versions`), for the grid it has now: the button's text and the grid
+/// it gives. None when the grid is neither (edited since) or there is no
+/// pair.
+pub fn grid_switch(
+    versions: Option<&GridVersions>,
+    current: Option<&TempoMap>,
+) -> Option<(&'static str, TempoMap)> {
+    let versions = versions?;
+    match versions.in_use(current?) {
+        InUse::Analysed => Some(("Use previous grid", versions.previous.clone())),
+        InUse::Previous => Some(("Use analysed grid", versions.analysed.clone())),
+        InUse::Other => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use fades_formats::tempo::Anchor;
@@ -357,5 +374,24 @@ mod tests {
     fn a_helper_lands_where_clicked_without_snapping() {
         assert!(near(placed(None, 3.25, true), 3.25));
         assert!(near(placed(Some(&[0.0; 10]), 3.25, false), 3.25));
+    }
+
+    #[test]
+    fn the_grid_switch_goes_to_the_other_grid_of_the_pair() {
+        let previous = TempoMap::constant(106.667, 0.54).unwrap();
+        let analysed = TempoMap::constant(80.0, 0.1).unwrap();
+        let versions = GridVersions {
+            previous: previous.clone(),
+            analysed: analysed.clone(),
+        };
+        let switch = |current: &TempoMap| grid_switch(Some(&versions), Some(current));
+        assert_eq!(
+            switch(&analysed),
+            Some(("Use previous grid", previous.clone()))
+        );
+        assert_eq!(switch(&previous), Some(("Use analysed grid", analysed)));
+        let edited = TempoMap::constant(81.0, 0.1).unwrap();
+        assert_eq!(switch(&edited), None, "edited since");
+        assert_eq!(grid_switch(None, Some(&previous)), None);
     }
 }

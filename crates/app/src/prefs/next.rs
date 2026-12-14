@@ -11,11 +11,11 @@ use super::settings::Settings;
 use crate::automation::{AutomationSettings, RAMP_BARS, Style};
 use crate::i18n::tr;
 use crate::matching::settings::MAX_BPM_WINDOW;
+use crate::model_bundle::ModelDownload;
 use crate::select::select;
-use crate::sound_model::ModelDownload;
 use crate::theme;
 
-/// The similarity model's download, while there is one.
+/// The models' download, while there is one.
 #[derive(Debug, Default)]
 pub(super) struct Model {
     download: Option<ModelDownload>,
@@ -144,7 +144,7 @@ impl Model {
                 ui.add(
                     egui::ProgressBar::new(download.fraction())
                         .desired_width(Width::FIELD)
-                        .text(tr("Downloading the similarity model")),
+                        .text(tr("Downloading the models")),
                 );
                 if ui.small_button(tr("Cancel")).clicked() {
                     download.cancel();
@@ -159,16 +159,19 @@ impl Model {
             );
             return;
         }
-        let size = fades_separate::embed::MODEL_SIZE / 1_000_000;
+        let size = crate::model_bundle::total(&crate::model_bundle::missing_now()) / 1_000_000;
         if ui
-            .button(format!("{} ({size} MB)", tr("Download the Similarity Model")))
+            .button(format!("{} ({size} MB)", tr("Download the Models")))
             .on_hover_text(tr(
-                "Lets the Similarity card rank tracks that sound like the playing one. Tracks get their sound when they are analysed.",
+                "Lets the Similarity card rank tracks that sound like the playing one. Tracks get their sound when they are analysed. The stem model comes in the same download when it is not there yet.",
             ))
             .clicked()
         {
             self.error = None;
-            self.download = Some(ModelDownload::start(ui.ctx()));
+            self.download = Some(ModelDownload::start(
+                crate::model_bundle::missing_now(),
+                ui.ctx(),
+            ));
         }
         if let Some(e) = &self.error {
             let danger = theme::get(ui.ctx()).danger;
