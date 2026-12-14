@@ -105,6 +105,10 @@ fn drive(
 fn sharing_both_ways_between_two_people() {
     let (mut a, mut b) = (side("Ana"), side("Sam"));
     let (a_id, b_id) = (a.id(), b.id());
+    for s in [&mut a, &mut b] {
+        s.collections =
+            crate::collections::Collections::from_folders(vec![s.dir.path().join("music")]);
+    }
     let one = a.add_file_track("home", "u1", "One");
     let two = a.add_file_track("home", "u2", "Two");
     a.add_file_track("home", "u3", "Private");
@@ -142,6 +146,12 @@ fn sharing_both_ways_between_two_people() {
     drive(&mut a, &mut b, "the share arrives", |_, b| {
         entries(b, "P1") == ["One", "Two"] && !path_of(b, "u2").starts_with("fades-sync:")
     });
+    // Filed under Ana in Sam's received folder, where Ana keeps them.
+    let at_sam = b.dir.path().join("Received").join("Ana").join("home");
+    drive(&mut a, &mut b, "the share is placed", |_, b| {
+        path_of(b, "u2") == at_sam.join("u2.mp3").to_string_lossy()
+    });
+    assert!(at_sam.join("u1.mp3").is_file());
 
     // The other way round: Sam shares a playlist of his own with Ana.
     let sams = b.add_file_track("own", "s1", "Sample");
@@ -175,11 +185,15 @@ fn sharing_both_ways_between_two_people() {
             && !path_of(a, NEW).starts_with("fades-sync:")
     });
     assert_eq!(asked, 0, "a handful of removals is not asked");
-    assert!(
-        path_of(&a, NEW).contains("share-from-"),
-        "{}",
-        path_of(&a, NEW)
-    );
+    // What Sam brought is filed under Sam, where Sam keeps it.
+    let brought = a
+        .dir
+        .path()
+        .join("Received/Sam/own")
+        .join(format!("{NEW}.mp3"));
+    drive(&mut a, &mut b, "what Sam brought is placed", |a, _| {
+        path_of(a, NEW) == brought.to_string_lossy()
+    });
     assert!(a.dir.path().join("music/home/u1.mp3").is_file(), "kept");
     assert!(!path_of(&a, "u1").is_empty(), "the track stays");
     assert_eq!(entries(&b, "Friday"), ["Two", "Mine"]);

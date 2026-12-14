@@ -883,7 +883,7 @@ impl SyncHost {
                 self.config.audio_dir.as_deref(),
                 &engine,
             );
-            self.publish_places(&mut lib, (settings, &dir, own));
+            self.publish_places(&mut lib, (settings, &dir, own), planned.as_ref().ok());
             drop(lib);
             match planned {
                 Ok(plan) => {

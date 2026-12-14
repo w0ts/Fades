@@ -42,7 +42,9 @@ pub(crate) fn staged_senders(settings: &SyncSettings, dir: &Path) -> Vec<Staged>
                 &super::library_root(dir),
                 &id.to_string(),
             )),
-            Origin::ShareIn | Origin::Back | Origin::Share => None,
+            Origin::ShareIn => Some(super::guest_folders::in_dir(dir, id)),
+            Origin::Back => Some(super::back_folders::from_dir(dir, id)),
+            Origin::Share => None,
         };
         out.push(Staged {
             dir: folder,
@@ -179,6 +181,7 @@ impl SyncHost {
         &self,
         lib: &mut fades_library::Library,
         (settings, dir, own): (&SyncSettings, &Path, DeviceId),
+        plan: Option<&super::shares::AudioPlan>,
     ) {
         let root = self.received_root();
         let place = |files: &[(String, String, u64)]| {
@@ -196,6 +199,19 @@ impl SyncHost {
                     &place(&files),
                 ),
                 Err(e) => log::warn!("fades sync: places: {e}"),
+            }
+        }
+        let Some(plan) = plan else { return };
+        for (guest, files) in &plan.guest_send {
+            let at = super::guest_folders::out_dir(dir, *guest);
+            if at.is_dir() {
+                write(at, &place(&sent(files)));
+            }
+        }
+        for (host, files) in &plan.back_send {
+            let at = super::back_folders::out_dir(dir, *host);
+            if at.is_dir() {
+                write(at, &place(&sent(files)));
             }
         }
     }
@@ -300,6 +316,18 @@ pub(crate) fn places_of(
             .or_insert_with(|| fades_library::received::place_of(path, music, received));
     }
     out
+}
+
+/// The files of a folder's send map (`<uid>/<file>` → path) as
+/// (identity, path, size) for `places_of`.
+fn sent(files: &BTreeMap<String, PathBuf>) -> Vec<(String, String, u64)> {
+    files
+        .iter()
+        .filter_map(|(name, path)| {
+            let uid = name.split('/').next()?;
+            Some((uid.to_owned(), path.to_string_lossy().into_owned(), 0))
+        })
+        .collect()
 }
 
 /// Removes a received file and, when it is left empty, its folder (not
