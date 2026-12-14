@@ -6,11 +6,14 @@
 //! cleaned here ([`safe_place`]) whatever was sent. A sender that sends no
 //! place (an earlier version) gets the fallback: the file name alone.
 //!
-//! The rules are pure ([`rules`]).
+//! The rules are pure ([`rules`]); the tables that remember where each
+//! received file went and which folder each sender has are in [`tables`].
 
 pub mod rules;
+pub mod tables;
 
 pub use rules::{
     Target, clean_name, clean_part, fallback_place, free_path, place_of, safe_place, sender_folder,
     target,
 };
+pub use tables::{Origin, ReceivedFile, Sender};

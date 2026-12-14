@@ -253,3 +253,53 @@ fn burned_and_hash_identities_both_sync_and_a_burn_moves_the_row() {
         .expect("count");
     assert_eq!(count, 2);
 }
+
+/// A received file moved into the tree: its row follows by path alone,
+/// nothing is told to the other devices, and its cues, grid, lists and
+/// history stay with it.
+#[test]
+fn a_repointed_file_is_no_synced_edit_and_keeps_everything() {
+    let mut dev = Dev::new("pad");
+    let id = dev.add_track("u1", "One");
+    let list = dev.playlist("Set");
+    dev.lib.add_to_playlist(list, &[id]).expect("add");
+    dev.sql(
+        "INSERT INTO cues (track_id, position, kind, start_s) VALUES (?1, 0, 0, 4.0)",
+        params![id],
+    );
+    dev.sql(
+        "UPDATE tracks SET bpm = 124.0, grid_anchor_s = 0.1 WHERE id = ?1",
+        params![id],
+    );
+    let now = fades_library::clock::LocalTime::now();
+    let session = dev.lib.start_history_session(now).expect("session");
+    dev.lib
+        .add_history_entry(session, id, 0, now)
+        .expect("played");
+    dev.export();
+    let dirty = |dev: &mut Dev| -> i64 {
+        dev.lib
+            .sync_connection()
+            .query_row("SELECT COUNT(*) FROM sync_dirty", [], |r| r.get(0))
+            .expect("count")
+    };
+    assert_eq!(dirty(&mut dev), 0, "exported: nothing waits");
+    let before = dev.snap();
+    let moved = dev
+        .lib
+        .repoint(&[(id, "/Received/Salim/Techno/one.mp3".to_owned())])
+        .expect("repoint");
+    assert_eq!(moved, 1);
+    assert_eq!(dirty(&mut dev), 0, "a path is not a synced edit");
+    assert_eq!(dev.snap(), before, "every synced field as it was");
+    let row = dev.lib.track(id).expect("q").expect("row");
+    assert_eq!(row.path, "/Received/Salim/Techno/one.mp3");
+    assert_eq!(dev.lib.cues(id).expect("cues").len(), 1);
+    assert_eq!(dev.lib.node_tracks(list).expect("entries"), [id]);
+    let played = dev.lib.history_entries(session).expect("history");
+    assert_eq!(played[0].track_id, Some(id));
+    dev.lib
+        .repoint_folder("/Received/Salim", "/Received/Salim B")
+        .expect("folder");
+    assert_eq!(dirty(&mut dev), 0);
+}

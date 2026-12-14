@@ -684,6 +684,7 @@ impl Library {
         migrate(&conn)?;
         playlist_notes::migrate(&conn)?;
         conn.execute_batch(remote::SCHEMA)?;
+        conn.execute_batch(received::tables::SCHEMA)?;
         remote::migrate(&conn)?;
         automatic_cues::type_section_cues(&conn, false)?;
         Ok(Self { conn })
