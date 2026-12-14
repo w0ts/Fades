@@ -41,17 +41,6 @@ impl DeckView {
     /// that area's column under the pointer. Returns the panel's rectangle
     /// while it is open.
     pub(super) fn layout_popup(&mut self, response: &Response, area: Area) -> Option<Rect> {
-        self.layout_popup_with(response, area, |_, _| {})
-    }
-
-    /// [`Self::layout_popup`] with `before` drawn above the panel (a
-    /// track's own action).
-    pub(super) fn layout_popup_with(
-        &mut self,
-        response: &Response,
-        area: Area,
-        before: impl FnOnce(&mut Self, &mut Ui),
-    ) -> Option<Rect> {
         let ctx = response.ctx.clone();
         let id = Popup::default_response_id(response);
         let (click_id, measured_id) = (id.with("click"), id.with("measured"));
@@ -67,10 +56,7 @@ impl DeckView {
         if let (Some(pointer), Some((column, width))) = (click, measured) {
             popup = popup.anchor(panel_anchor(pointer, column, width, ctx.content_rect()));
         }
-        let shown = popup.show(|ui| {
-            before(self, ui);
-            self.layout_menu(ui, area)
-        })?;
+        let shown = popup.show(|ui| self.layout_menu(ui, area))?;
         let rect = shown.response.rect;
         // The column's place in the panel, for the next frame's anchor
         // (the panel's first frame is measured, not shown).
@@ -157,6 +143,8 @@ impl DeckView {
                 Entry::DeckType(t) => {
                     offers(t, current, (self.sample_decks, self.timecode_feature))
                 }
+                // Only with a track loaded.
+                Entry::OpenInLibrary => self.track_id().is_some(),
                 _ => true,
             })
             .collect()
@@ -207,6 +195,7 @@ impl DeckView {
             Entry::Size(size) => self.size.picked() == size,
             Entry::DeckType(deck_type) => self.deck_type() == deck_type,
             Entry::DeckCount => self.deck_count == 4,
+            Entry::OpenInLibrary => false,
         }
     }
 
@@ -252,6 +241,11 @@ impl DeckView {
                 });
             }
             Entry::DeckType(_) => {}
+            Entry::OpenInLibrary => {
+                if let Some(track) = self.track_id() {
+                    self.events.push(DeckEvent::ShowInBrowser(track));
+                }
+            }
             Entry::DeckCount => self.layout(LayoutEdit::DeckCount(if on { 2 } else { 4 })),
         }
     }
@@ -412,6 +406,7 @@ fn entry_icon(entry: Entry) -> Icon {
         Entry::DeckType(DeckType::LiveInput) => Icon::Mic,
         Entry::DeckType(DeckType::Timecode) => Icon::Turntable,
         Entry::DeckCount => Icon::FourDecks,
+        Entry::OpenInLibrary => Icon::Folder,
     }
 }
 

@@ -233,7 +233,7 @@ impl Item {
             Self::Waveform => WaveMode::ALL.map(Entry::WaveMode).to_vec(),
             Self::Size => DeckSize::ALL.map(Entry::Size).to_vec(),
             Self::DeckType => DeckType::ALL.map(Entry::DeckType).to_vec(),
-            Self::DeckCount => vec![Entry::DeckCount],
+            Self::DeckCount => vec![Entry::DeckCount, Entry::OpenInLibrary],
         }
     }
 }
@@ -257,6 +257,8 @@ pub enum Entry {
     DeckType(DeckType),
     /// Shows or hides decks C and D.
     DeckCount,
+    /// Shows the deck's track in the library's list.
+    OpenInLibrary,
 }
 
 impl Entry {
@@ -281,6 +283,7 @@ impl Entry {
             Self::Size(size) => size.name(),
             Self::DeckType(deck_type) => deck_type.label(),
             Self::DeckCount => "Decks C and D",
+            Self::OpenInLibrary => "Open in library",
         }
     }
 
@@ -661,7 +664,7 @@ mod tests {
                 + WavePalette::ALL.len() // the palettes, Custom too
                 + DeckSize::ALL.len()
                 + DeckType::ALL.len()
-                + 1
+                + 2 // decks C and D, the track in the library
         );
         assert!(
             !entries.contains(&Entry::Size(DeckSize::Advanced)),

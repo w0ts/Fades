@@ -322,15 +322,8 @@ impl DeckView {
                 if drags {
                     names.dnd_set_drag_payload(self.deck_drag());
                 }
-                if let Some(track) = self.track_id() {
-                    // The track's own action, then the deck's panel: no submenu.
-                    self.layout_popup_with(&names, Area::Header, |this, ui| {
-                        if widgets::menu_item(ui, tr("Show in library")).clicked() {
-                            this.events.push(DeckEvent::ShowInBrowser(track));
-                            ui.close();
-                        }
-                        ui.separator();
-                    });
+                if self.track_id().is_some() {
+                    self.layout_popup(&names, Area::Header);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
