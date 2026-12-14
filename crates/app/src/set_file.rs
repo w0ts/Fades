@@ -1,6 +1,7 @@
 //! A recorded set on disk (`.fset`, our own format): a zip holding
 //! `set.json` (the header: what it is, its tracks by identity, its takes),
-//! `base.events` (every move, `journal::codec` records) and
+//! `base.events` (every move, `journal::codec` records), `outside.events`
+//! (the timecode records' drives and the outside clock, block by block) and
 //! `checkpoints.bin` (the decks and the clock once a second).
 //!
 //! While a set is recorded its moves go to `<name>.fset.part`, a plain
@@ -27,6 +28,7 @@ pub const FOLDER: &str = "Sets";
 const HEADER_ENTRY: &str = "set.json";
 const BASE_ENTRY: &str = "base.events";
 const CHECKPOINTS_ENTRY: &str = "checkpoints.bin";
+const OUTSIDE_ENTRY: &str = "outside.events";
 
 /// What the set's header says of it. Read field by field: a field that
 /// cannot be read falls back to its default, unknown ones are ignored.
@@ -136,6 +138,8 @@ pub struct TrackRecord {
 pub struct SetFile {
     pub header: SetHeader,
     pub moves: Vec<Stamped>,
+    /// The timecode records' drives and the outside clock, block by block.
+    pub outside: Vec<Stamped>,
     pub checkpoints: Vec<Checkpoint>,
     /// Moves this version cannot play (of a kind it does not know).
     pub unknown: usize,
@@ -166,22 +170,38 @@ pub fn compose(stream: codec::Stream) -> SetFile {
         moves.extend(placing(first, &moves));
     }
     moves.extend(played);
-    let last_move = moves.last().map_or(0, |m| m.frame);
+    let last_move = moves
+        .last()
+        .into_iter()
+        .chain(stream.outside.last())
+        .map(|m| m.frame)
+        .max()
+        .unwrap_or(0);
     let last_mark = stream.checkpoints.last().map_or(0, |c| c.frame);
     header.length_frames = header.length_frames.max(last_move).max(last_mark);
     SetFile {
         header,
         moves,
+        outside: stream.outside,
         checkpoints: stream.checkpoints,
         unknown: stream.unknown,
         newer: false,
     }
 }
 
-/// Each deck the snapshot loads, placed where the first checkpoint found it
-/// and started when it played.
+/// The clock as the first checkpoint found it, and each deck the snapshot
+/// loads, placed where it stood and started when it played.
 fn placing(first: &Checkpoint, snapshot: &[Stamped]) -> Vec<Stamped> {
-    let mut out = Vec::new();
+    let mut out = vec![Stamped {
+        frame: 0,
+        seq: 0,
+        origin: Origin::Snapshot,
+        event: SetEvent::Sync(fades_engine::SyncCommand::SetClock {
+            bpm: first.clock_bpm,
+            beat: first.clock_beat,
+        }),
+        note: 0,
+    }];
     for (d, mark) in first.decks.iter().enumerate() {
         let loaded = snapshot
             .iter()
@@ -216,6 +236,11 @@ pub fn write(path: &Path, set: &SetFile) -> std::io::Result<()> {
     for m in &set.moves {
         writer.put(&mut base, m);
     }
+    let mut outside = Vec::new();
+    let mut writer = MoveWriter::default();
+    for m in &set.outside {
+        writer.put_as(&mut outside, codec::OUTSIDE, m);
+    }
     let mut marks = Vec::new();
     for c in &set.checkpoints {
         codec::put_checkpoint(&mut marks, c);
@@ -230,6 +255,7 @@ pub fn write(path: &Path, set: &SetFile) -> std::io::Result<()> {
             (HEADER_ENTRY, &header),
             (BASE_ENTRY, &base),
             (CHECKPOINTS_ENTRY, &marks),
+            (OUTSIDE_ENTRY, &outside),
         ] {
             zip.start_file(name, options)
                 .map_err(std::io::Error::other)?;
@@ -266,12 +292,14 @@ pub fn read(path: &Path) -> std::io::Result<SetFile> {
     let header: SetHeader = tolerant(&entry(&mut zip, HEADER_ENTRY)?);
     let base = codec::read_stream(&entry(&mut zip, BASE_ENTRY)?);
     let marks = codec::read_stream(&entry(&mut zip, CHECKPOINTS_ENTRY)?);
+    let outside = codec::read_stream(&entry(&mut zip, OUTSIDE_ENTRY)?);
     Ok(SetFile {
         newer: header.version > VERSION,
         header,
         moves: base.moves,
+        outside: outside.outside,
         checkpoints: marks.checkpoints,
-        unknown: base.unknown,
+        unknown: base.unknown + outside.unknown,
     })
 }
 

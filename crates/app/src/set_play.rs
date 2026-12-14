@@ -31,8 +31,10 @@ pub struct Timed {
 /// whole track, however it arrived when recorded (whole, while decoding,
 /// streamed): the same sound. What only follows a load (the decoding's
 /// end, stems still being separated or put back into the track) is left
-/// out.
-pub fn plan(moves: &[Stamped]) -> Vec<Timed> {
+/// out. The records' drives and the outside clock (`outside`) go in by
+/// their frames, after the moves of the same frame: a block's drive comes
+/// after the commands its callback started with.
+pub fn plan(moves: &[Stamped], outside: &[Stamped]) -> Vec<Timed> {
     let loaded_at_start: Vec<usize> = moves
         .iter()
         .take_while(|m| m.frame == 0)
@@ -48,13 +50,27 @@ pub fn plan(moves: &[Stamped]) -> Vec<Timed> {
             step: Step::Unload(d),
         })
         .collect();
-    steps.extend(moves.iter().filter_map(|m| {
+    steps.extend(merged(moves, outside).filter_map(|m| {
         step(m).map(|step| Timed {
             frame: m.frame,
             step,
         })
     }));
     steps
+}
+
+/// `moves` and `outside`, each in frame order, as one stream in frame
+/// order; at the same frame the moves first.
+pub fn merged<'a>(
+    moves: &'a [Stamped],
+    outside: &'a [Stamped],
+) -> impl Iterator<Item = &'a Stamped> + 'a {
+    let (mut a, mut b) = (moves.iter().peekable(), outside.iter().peekable());
+    std::iter::from_fn(move || match (a.peek(), b.peek()) {
+        (Some(m), Some(o)) if o.frame < m.frame => b.next(),
+        (Some(_), _) => a.next(),
+        (None, _) => b.next(),
+    })
 }
 
 fn step(m: &Stamped) -> Option<Step> {
@@ -144,7 +160,7 @@ mod tests {
             moved(25, SetEvent::Material(2, MaterialKind::Ungrow), 0),
             moved(30, SetEvent::Material(3, MaterialKind::LoadStreamed), 0),
         ];
-        let steps = plan(&moves);
+        let steps = plan(&moves, &[]);
         let unloads: Vec<_> = steps
             .iter()
             .filter(|t| t.frame == 0)
@@ -181,6 +197,29 @@ mod tests {
         );
         assert_eq!(tracks_needed(&steps, 9).collect::<Vec<_>>(), [1]);
         assert_eq!(tracks_needed(&steps, 99).collect::<Vec<_>>(), [1, 0]);
+    }
+
+    #[test]
+    fn outside_moves_go_in_by_frame_after_the_moves_of_their_frame() {
+        let clock = |frame| moved(frame, SetEvent::Reseed(9), 0);
+        let fader = |frame| moved(frame, SetEvent::Mixer(MixerCommand::Fader(0, 0.5)), 0);
+        let moves = [fader(0), fader(256), fader(1024)];
+        let outside = [clock(0), clock(256), clock(512), clock(2048)];
+        let got: Vec<_> = merged(&moves, &outside)
+            .map(|m| (m.frame, matches!(m.event, SetEvent::Reseed(_))))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (0, false),
+                (0, true),
+                (256, false),
+                (256, true),
+                (512, true),
+                (1024, false),
+                (2048, true)
+            ]
+        );
     }
 
     #[test]

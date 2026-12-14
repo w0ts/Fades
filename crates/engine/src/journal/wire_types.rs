@@ -24,6 +24,9 @@ use fades_sync::Command as SyncCommand;
 use super::event::{FxEvent, MaterialKind, PadEvent, SampleEvent, SetEvent, StemEvent};
 use super::wire::{Reader, Wire, wire_enum, wire_struct};
 use crate::loop_recorder::{Command as LoopCommand, Source as LoopSource};
+use crate::outside::{ClockMove, DriveMove};
+use crate::timecode::Hand;
+use crate::timecode::policy::{Correction as DriveCorrection, Drive, Motion};
 use crate::timecode::{
     Correction, DeckTimecode, LostSignal, Margin, Mode as TimecodeMode, NeedleMap, Tuning,
 };
@@ -48,6 +51,8 @@ wire_enum!(SetEvent {
     17 => Microphone(m: Option<((u16, u16), f32)>),
     18 => SendInput(pair: Option<(u16, u16)>),
     19 => Reseed(seed: u32),
+    20 => Drive(d: usize, m: DriveMove),
+    21 => Clock(m: ClockMove),
 });
 
 wire_enum!(MaterialKind {
@@ -326,6 +331,7 @@ wire_enum!(SyncCommand {
     13 => ReleasePhase(d: usize),
     14 => SetExternal(on: bool),
     15 => SetLink(on: bool),
+    16 => SetClock { bpm: f64, beat: f64 },
 });
 
 wire_enum!(FxEvent {
@@ -502,4 +508,35 @@ wire_struct!(Tuning {
     needle_move_s: f64,
     slow_s: f64,
     fast_s: f64,
+});
+
+wire_enum!(Motion {
+    1 => Roll { speed: f64 },
+    2 => Synced { bend: f64 },
+    3 => Handle { delta_s: f64 },
+    4 => Free,
+});
+wire_enum!(DriveCorrection {
+    1 => None,
+    2 => Nudge(s: f64),
+    3 => Seek(s: f64),
+});
+wire_struct!(Drive {
+    motion: Motion,
+    correction: DriveCorrection,
+});
+wire_struct!(Hand {
+    scratching: bool,
+    nudging: bool,
+    bent: bool,
+});
+wire_struct!(DriveMove {
+    drive: Option<Drive>,
+    hand: Hand,
+    speed: f64,
+});
+wire_struct!(ClockMove {
+    tempo: Option<f64>,
+    beat: Option<f64>,
+    link: Option<f64>,
 });

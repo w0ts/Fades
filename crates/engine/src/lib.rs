@@ -58,6 +58,8 @@ mod load_fade;
 pub mod load_hist;
 pub mod loop_recorder;
 mod metronome;
+mod outside;
+pub use outside::{ClockMove, DriveMove, Outside, OutsideMove, ReplayMove};
 mod midi_clock;
 mod prepare_link;
 pub use prepare_link::PrepareTimes;
@@ -221,6 +223,9 @@ pub enum Command {
     /// A set's playback lane goes in, or comes off (`None`): the one
     /// replaced goes to be freed (`lane`).
     Lane(Option<Box<Lane>>),
+    /// A set's playback plays what came from outside when it was recorded
+    /// (a record's drive, an outside clock): only ever in a lane.
+    Replay(ReplayMove),
 }
 
 #[derive(Debug)]
@@ -489,6 +494,10 @@ pub struct Renderer {
     applied: u64,
     /// The count the journal was last told.
     journaled: u64,
+    /// The renderer's frame the block being rendered starts at.
+    block_frame: u64,
+    /// Records' drives and the outside clock, written and replayed.
+    outside: outside::OutsideState,
     journal: Option<Box<journal::Journal>>,
     /// The frame the journal's next checkpoint is due at.
     next_checkpoint: u64,
@@ -786,6 +795,8 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
         frames: 0,
         applied: 0,
         journaled: 0,
+        block_frame: 0,
+        outside: outside::OutsideState::default(),
         journal: None,
         next_checkpoint: 0,
         lane: None,
@@ -873,7 +884,7 @@ impl Renderer {
         self.diagnosing = callback_ring::enabled();
         self.nested_ns = 0;
         self.take_commands(false);
-        self.take_lane();
+        self.take_lane(0);
         if channels == 0 {
             return;
         }
@@ -882,6 +893,12 @@ impl Renderer {
             let frames = block.len() / channels;
             self.block_start =
                 started + Duration::from_secs_f64(done as f64 / f64::from(self.sample_rate));
+            // A set's moves of a later block of this callback (its records'
+            // drives) come in at that block.
+            if done > 0 {
+                self.take_lane(done as u64);
+            }
+            self.block_frame = self.frames + done as u64;
             done += frames;
             self.render_block(frames);
             self.render_shadow(frames);
@@ -1047,6 +1064,7 @@ impl Renderer {
                 rate: self.sample_rate,
             });
             self.push_checkpoint();
+            self.outside.start_writing();
         }
         self.journaled = through;
     }
@@ -1159,6 +1177,7 @@ impl Renderer {
             Command::Journal(journal) => self.set_journal(journal),
             Command::Reseed(seed) => self.reseed(seed),
             Command::Lane(lane) => self.set_lane(lane),
+            Command::Replay(m) => self.replay(m),
         }
     }
 
@@ -1226,16 +1245,29 @@ impl Renderer {
         i64::try_from(at.saturating_duration_since(self.epoch).as_micros()).unwrap_or(i64::MAX)
     }
 
-    fn follow_link(&mut self, frames: usize) {
+    /// The Link session's phase for this block, while a timeline is in.
+    fn link_phase(&mut self, frames: usize) -> Option<f64> {
         let Some(tl) = self.link_timeline else {
             self.link_clock_us = None;
-            return;
+            return None;
         };
         let start = fades_link::micros_at(self.block_start);
         let (latency, block) = (self.output_latency_us, self.block_us(frames));
         self.link_clock_us = Some(heard::heard_us(start, latency));
         let at = heard::follow_us(start, latency, block);
-        self.sync.follow_link(fades_link::phase_at(&tl, at, 1.0));
+        Some(fades_link::phase_at(&tl, at, 1.0))
+    }
+
+    /// The sync follows the outside clocks: as read, or as a set's
+    /// playback had them (`outside`).
+    fn follow_outside_clock(&mut self, frames: usize) {
+        let (tempo, beat) = self.receive_midi_clock(frames);
+        let link = self.link_phase(frames);
+        let clock = self.outside_clock(ClockMove { tempo, beat, link });
+        self.sync.follow_external(clock.tempo, clock.beat);
+        if let Some(phase) = clock.link {
+            self.sync.follow_link(phase);
+        }
     }
 
     fn block_us(&self, frames: usize) -> i64 {
@@ -1272,7 +1304,8 @@ impl Renderer {
         self.output_latency_us = i64::try_from(latency.as_micros()).unwrap_or(0);
     }
 
-    fn receive_midi_clock(&mut self, frames: usize) {
+    /// The MIDI clock in's tempo and beat for this block.
+    fn receive_midi_clock(&mut self, frames: usize) -> (Option<f64>, Option<f64>) {
         while let Some(m) = self
             .midi_clock_input
             .as_mut()
@@ -1284,7 +1317,7 @@ impl Renderer {
         let start = self.micros(self.block_start);
         let at = heard::follow_us(start, self.output_latency_us, self.block_us(frames));
         let beat = self.midi_clock_in.beat_at(at);
-        self.sync.follow_external(self.midi_clock_in.tempo(), beat);
+        (self.midi_clock_in.tempo(), beat)
     }
 
     /// Sends the block's MIDI clock, each message for when its audio is
@@ -1455,8 +1488,7 @@ impl Renderer {
         let mixer = self.mixer.state();
         let on_air: [bool; SLOTS] =
             std::array::from_fn(|i| on_air(&mixer.channels[i], mixer.crossfader));
-        self.receive_midi_clock(frames);
-        self.follow_link(frames);
+        self.follow_outside_clock(frames);
         let leads: [Option<fades_sync::Lead>; SLOTS] = std::array::from_fn(|i| {
             self.sample_deck[i].as_ref().map(|r| fades_sync::Lead {
                 loaded: r.has_audio(),

@@ -2,8 +2,9 @@
 //! (`project` the other way): the effects and keylock engines a move names
 //! are built here, off the audio thread. What a move cannot bring back on
 //! its own (a deck's track, the stems' mastering, a sample deck or a kit)
-//! the playback brings from what it prepared; what is outside the set
-//! (timecode records, live inputs, an outside clock) is not played.
+//! the playback brings from what it prepared. Timecode records and outside
+//! clocks play as they moved when recorded (`outside`); live inputs are
+//! not in the set.
 
 use fades_fx::Command as FxCommand;
 use fades_fx::pad_host::PadCommand;
@@ -11,7 +12,9 @@ use fades_mixer::Command as MixerCommand;
 use fades_sync::Command as SyncCommand;
 
 use super::{FxEvent, PadEvent, SetEvent, StemEvent};
-use crate::{Command, DECKS, SampleDeckCommand, StemCommand, create_effect, keylock_of};
+use crate::{
+    Command, DECKS, ReplayMove, SampleDeckCommand, StemCommand, create_effect, keylock_of,
+};
 
 /// The command `event` stands for; `None` for one the playback brings
 /// from elsewhere or leaves out, and for the editor's channel (recorded,
@@ -36,12 +39,23 @@ pub fn command(event: &SetEvent, rate: u32) -> Option<Command> {
         SetEvent::DeckTick(d, on) => Command::DeckTick(*d, *on),
         SetEvent::MasterTick(on) => Command::MasterTick(*on),
         SetEvent::Reseed(seed) => Command::Reseed(*seed),
+        // The records and the outside clock, as they moved when recorded.
+        SetEvent::Timecode(d, t) if *d < DECKS => {
+            Command::Replay(ReplayMove::Timecode(*d, t.is_some()))
+        }
+        // A live input takes its deck from its record.
+        SetEvent::LiveInput(d, Some(_)) if *d < DECKS => {
+            Command::Replay(ReplayMove::Timecode(*d, false))
+        }
+        SetEvent::Drive(d, m) if *d < DECKS => Command::Replay(ReplayMove::Drive(*d, *m)),
+        SetEvent::Clock(m) => Command::Replay(ReplayMove::Clock(*m)),
         SetEvent::Material(..)
         | SetEvent::Mixer(_)
         | SetEvent::Sync(_)
         | SetEvent::Stem(_, StemEvent::Mastering(_))
         | SetEvent::SampleDeck(..)
         | SetEvent::Timecode(..)
+        | SetEvent::Drive(..)
         | SetEvent::TimecodeSettings(..)
         | SetEvent::LinkTimeline(_)
         | SetEvent::LiveInput(..)

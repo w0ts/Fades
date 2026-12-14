@@ -10,10 +10,10 @@ use super::{Harness, RATE, WAIT, write_wav};
 use crate::features::Feature;
 use crate::set_file;
 
-const BLOCK: usize = 256;
+pub(super) const BLOCK: usize = 256;
 
 /// A track whose every sample differs: any offset or change shows.
-fn tone(h: &Harness, name: &str, step: f32) -> std::path::PathBuf {
+pub(super) fn tone(h: &Harness, name: &str, step: f32) -> std::path::PathBuf {
     let samples: Vec<i16> = (0..3 * RATE as usize)
         .flat_map(|i| {
             let v = ((i as f32 * step).sin() * 12_000.0) as i16;
@@ -24,20 +24,20 @@ fn tone(h: &Harness, name: &str, step: f32) -> std::path::PathBuf {
 }
 
 /// One callback into `heard`, then a frame of the interface.
-fn tick(h: &mut Harness, heard: &mut Vec<f32>) {
+pub(super) fn tick(h: &mut Harness, heard: &mut Vec<f32>) {
     let mut out = vec![0.0; 2 * BLOCK];
     h.renderer.render(&mut out, 2, None);
     heard.extend_from_slice(&out);
     h.ui_frame();
 }
 
-fn ticks(h: &mut Harness, heard: &mut Vec<f32>, n: usize) {
+pub(super) fn ticks(h: &mut Harness, heard: &mut Vec<f32>, n: usize) {
     for _ in 0..n {
         tick(h, heard);
     }
 }
 
-fn mixer(h: &mut Harness, action: Action, value: f32) {
+pub(super) fn mixer(h: &mut Harness, action: Action, value: f32) {
     let mut out = Vec::new();
     h.app.mixer.apply(action, Trigger::Set(value), &mut out);
     h.app.outbox.extend(out);
@@ -119,6 +119,16 @@ fn record_with(h: &mut Harness, stateful: bool) -> (std::path::PathBuf, Vec<f32>
 /// Plays the set and renders as many frames as `length`, each callback
 /// only once the feeder put its moves in the lane.
 fn play(h: &mut Harness, set: &std::path::Path, length: usize) -> Vec<f32> {
+    play_with(h, set, length, |_| {})
+}
+
+/// [`play`], `before` run before each callback (what arrives from outside).
+pub(super) fn play_with(
+    h: &mut Harness,
+    set: &std::path::Path,
+    length: usize,
+    mut before: impl FnMut(&mut Harness),
+) -> Vec<f32> {
     h.app.play_set(set);
     assert!(h.app.set_playing());
     let start = Instant::now();
@@ -135,6 +145,7 @@ fn play(h: &mut Harness, set: &std::path::Path, length: usize) -> Vec<f32> {
             assert!(start.elapsed() < WAIT, "timed out: the feeder");
             std::thread::sleep(Duration::from_millis(2));
         }
+        before(h);
         tick(h, &mut played);
     }
     played.truncate(length);
@@ -146,7 +157,10 @@ fn play(h: &mut Harness, set: &std::path::Path, length: usize) -> Vec<f32> {
 /// limiter's anti-denormal offset its engine carried from before the set
 /// (exactly `LIMITER_OFFSET`), where the playback's fresh limiter holds
 /// nothing yet. The first frame that differs otherwise.
-fn difference_but_the_limiter_offset(heard: &[f32], played: &[f32]) -> Option<(usize, f32, f32)> {
+pub(super) fn difference_but_the_limiter_offset(
+    heard: &[f32],
+    played: &[f32],
+) -> Option<(usize, f32, f32)> {
     let sounds = heard
         .iter()
         .position(|x| x.abs() > 1e-6)

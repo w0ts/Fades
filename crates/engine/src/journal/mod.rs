@@ -33,6 +33,7 @@ pub use join::{Joiner, Stamped};
 pub use recorder::{Recorded, Recorder, Sink};
 pub use wire::Wire;
 
+use crate::outside::{Outside, OutsideMove};
 use crate::{Command, CommandSender, DECKS};
 
 /// Room in the tap: one slot per command sent (a fast fader sends a few
@@ -43,6 +44,9 @@ pub const TAP_CAPACITY: usize = 1 << 15;
 pub const JOURNAL_CAPACITY: usize = 1 << 13;
 /// Room for checkpoints: one a second, read every few ms.
 pub const CHECKPOINT_CAPACITY: usize = 256;
+/// Room for the records' drives and the outside clock: one per deck and
+/// one for the clock per block at most, so seconds of slack.
+pub const OUTSIDE_CAPACITY: usize = 1 << 14;
 
 /// A player deck's state at a checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -115,10 +119,18 @@ pub enum JournalEntry {
 pub struct Journal {
     producer: rtrb::Producer<JournalEntry>,
     checkpoints: rtrb::Producer<Checkpoint>,
+    outside: rtrb::Producer<Outside>,
     dropped: Arc<AtomicU64>,
 }
 
 impl Journal {
+    /// Pushes a move from outside, or counts it lost: never waits.
+    pub(crate) fn outside(&mut self, outside: Outside) {
+        if self.outside.push(outside).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Pushes `entry`, or counts it lost when the ring is full (the reader
     /// fell behind): never waits.
     pub(crate) fn push(&mut self, entry: JournalEntry) {
@@ -169,6 +181,9 @@ pub struct Capture {
     checkpoints: rtrb::Consumer<Checkpoint>,
     /// Checkpoints read before the journal's start was.
     early: Vec<Checkpoint>,
+    outside: rtrb::Consumer<Outside>,
+    /// Moves from outside read before the journal's start was.
+    early_outside: Vec<Outside>,
     joiner: Joiner,
     dropped: Arc<AtomicU64>,
     ended: bool,
@@ -198,9 +213,11 @@ impl Capture {
         let (journal_tx, journal_rx) = rtrb::RingBuffer::new(JOURNAL_CAPACITY);
         let (tap_tx, tap_rx) = rtrb::RingBuffer::new(TAP_CAPACITY);
         let (marks_tx, marks_rx) = rtrb::RingBuffer::new(CHECKPOINT_CAPACITY);
+        let (outside_tx, outside_rx) = rtrb::RingBuffer::new(OUTSIDE_CAPACITY);
         let journal = Journal {
             producer: journal_tx,
             checkpoints: marks_tx,
+            outside: outside_tx,
             dropped: Arc::clone(&dropped),
         };
         let tap = Tap {
@@ -213,6 +230,8 @@ impl Capture {
             journal: journal_rx,
             checkpoints: marks_rx,
             early: Vec::new(),
+            outside: outside_rx,
+            early_outside: Vec::new(),
             joiner: Joiner::default(),
             dropped,
             ended: false,
@@ -258,9 +277,34 @@ impl Capture {
         }));
     }
 
+    /// Appends the records' drives and the outside clock read since, as
+    /// moves (a drive is the User's hand, the clock is not), their frames
+    /// counted from the recording's start.
+    pub fn drain_outside(&mut self, out: &mut Vec<Stamped>) {
+        while let Ok(o) = self.outside.pop() {
+            self.early_outside.push(o);
+        }
+        let Some(start) = self.joiner.start() else {
+            return;
+        };
+        out.extend(self.early_outside.drain(..).map(|o| {
+            let (origin, event) = match o.what {
+                OutsideMove::Drive(d, m) => (Origin::Gesture, SetEvent::Drive(d, m)),
+                OutsideMove::Clock(m) => (Origin::App, SetEvent::Clock(m)),
+            };
+            Stamped {
+                frame: o.frame.saturating_sub(start),
+                seq: 0,
+                origin,
+                event,
+                note: 0,
+            }
+        }));
+    }
+
     /// The journal was taken off and everything before it is stamped.
     pub fn finished(&self) -> bool {
-        self.ended && self.sent.is_empty() && self.joiner.waiting() == 0
+        self.ended && self.sent.is_empty() && self.outside.is_empty() && self.joiner.waiting() == 0
     }
 
     /// Entries or commands lost because a ring was full: the recording

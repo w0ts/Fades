@@ -60,6 +60,7 @@ struct Writer {
     sink: Sink,
     buffer: Vec<u8>,
     moves: MoveWriter,
+    outside: MoveWriter,
     written: u64,
     error: Option<String>,
     flushed: Instant,
@@ -69,6 +70,13 @@ impl Writer {
     fn moves(&mut self, moves: &[Stamped]) {
         for m in moves {
             self.moves.put(&mut self.buffer, m);
+        }
+        self.written += moves.len() as u64;
+    }
+
+    fn outside(&mut self, moves: &[Stamped]) {
+        for m in moves {
+            self.outside.put_as(&mut self.buffer, codec::OUTSIDE, m);
         }
         self.written += moves.len() as u64;
     }
@@ -116,6 +124,7 @@ impl Recorder {
             sink,
             buffer: Vec::new(),
             moves: MoveWriter::default(),
+            outside: MoveWriter::default(),
             written: 0,
             error: None,
             flushed: Instant::now(),
@@ -224,6 +233,7 @@ fn pass(
     side: &mpsc::Receiver<(u64, Vec<u8>)>,
     seen: &AtomicU64,
     moves: &mut Vec<Stamped>,
+    outside: &mut Vec<Stamped>,
     marks: &mut Vec<Checkpoint>,
 ) {
     while let Ok((tag, payload)) = side.try_recv() {
@@ -231,6 +241,7 @@ fn pass(
     }
     capture.drain(moves);
     capture.drain_checkpoints(marks);
+    capture.drain_outside(outside);
     let last = moves
         .last()
         .map(|m| m.frame)
@@ -239,8 +250,10 @@ fn pass(
         .max();
     seen.fetch_max(last.unwrap_or(0).max(capture.length()), Ordering::Relaxed);
     writer.moves(moves);
+    writer.outside(outside);
     writer.checkpoints(marks);
     moves.clear();
+    outside.clear();
     marks.clear();
     let flush = writer.flushed.elapsed() >= FLUSH_EVERY;
     writer.write_out(flush);
@@ -253,7 +266,7 @@ fn gather(
     stop: &AtomicBool,
     seen: &AtomicU64,
 ) -> Recorded {
-    let (mut moves, mut marks) = (Vec::new(), Vec::new());
+    let (mut moves, mut outside, mut marks) = (Vec::new(), Vec::new(), Vec::new());
     while !stop.load(Ordering::Relaxed) {
         pass(
             &mut capture,
@@ -261,6 +274,7 @@ fn gather(
             side,
             seen,
             &mut moves,
+            &mut outside,
             &mut marks,
         );
         std::thread::sleep(PACE);
@@ -274,6 +288,7 @@ fn gather(
             side,
             seen,
             &mut moves,
+            &mut outside,
             &mut marks,
         );
         if capture.finished() {

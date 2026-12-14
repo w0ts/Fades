@@ -83,6 +83,7 @@ mod scrub;
 mod section_lanes;
 mod set_capture;
 mod set_playback;
+mod set_playback_outside;
 mod set_recording;
 mod shared_lists;
 mod start_synced;

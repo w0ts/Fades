@@ -220,13 +220,14 @@ pub(crate) fn checkpoint(renderer: &Renderer, frame: u64) -> Checkpoint {
 const _: () = assert!(DECKS <= crate::SLOTS);
 
 impl Renderer {
-    /// Carries out the lane's entries due by this callback's first frame.
-    pub(crate) fn take_lane(&mut self) {
+    /// Carries out the lane's entries due by the frame `offset` frames
+    /// into this callback (a block's first frame).
+    pub(crate) fn take_lane(&mut self, offset: u64) {
         let Some(mut lane) = self.lane.take() else {
             return;
         };
         let start = *lane.start.get_or_insert(self.frames);
-        let now = self.frames.saturating_sub(start);
+        let now = (self.frames + offset).saturating_sub(start);
         lane.progress.started.store(1, Ordering::Release);
         self.lane_entries(&mut lane, now);
         lane.progress.played.store(now, Ordering::Release);
@@ -245,6 +246,7 @@ impl Renderer {
         if let Some(held) = lane.held.take() {
             if self.still_fading_after(&held, lane.held_frames) {
                 lane.held = Some(held);
+                self.lane_outside(lane, now);
                 return;
             }
             lane.held_frames = 0;
@@ -257,8 +259,26 @@ impl Renderer {
             };
             if entry.hold && self.fade_out_first(&entry.command) {
                 lane.held = Some(entry.command);
+                self.lane_outside(lane, now);
                 return;
             }
+            self.apply(entry.command);
+            lane.progress.applied.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    /// While a load waits for its deck's fade, the records' drives and the
+    /// outside clock due go on, as they did when recorded: they come
+    /// before what waited behind the load.
+    fn lane_outside(&mut self, lane: &mut Lane, now: u64) {
+        while lane
+            .entries
+            .peek()
+            .is_ok_and(|e| e.frame <= now && matches!(e.command, Command::Replay(_)))
+        {
+            let Ok(entry) = lane.entries.pop() else {
+                return;
+            };
             self.apply(entry.command);
             lane.progress.applied.fetch_add(1, Ordering::Release);
         }
@@ -288,6 +308,7 @@ impl Renderer {
         if let Some(fresh) = lane.as_mut().and_then(|l| l.fresh.as_deref_mut()) {
             self.swap_sound(fresh);
         }
+        self.outside.start_replay();
         if let Some(old) = std::mem::replace(&mut self.lane, lane) {
             drop(self.garbage.push(crate::Garbage::Lane(old)));
         }

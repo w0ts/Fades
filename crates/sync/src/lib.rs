@@ -49,6 +49,12 @@ pub enum Command {
     ReleasePhase(usize),
     SetExternal(bool),
     SetLink(bool),
+    /// The clock's tempo and beat as they stood (a recorded set's start),
+    /// whoever leads.
+    SetClock {
+        bpm: f64,
+        beat: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -227,6 +233,10 @@ impl Sync {
                 }
             }
             Command::SetLink(on) => self.state.link = on,
+            Command::SetClock { bpm, beat } if bpm.is_finite() && bpm > 0.0 && beat.is_finite() => {
+                self.state.clock_bpm = bpm.clamp(MIN_CLOCK_BPM, MAX_CLOCK_BPM);
+                self.state.clock_beat = beat;
+            }
             _ => {}
         }
     }

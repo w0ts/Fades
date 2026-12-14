@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Ui};
 use fades_engine::journal::{self, MaterialKind, Origin, SetEvent, Stamped, codec};
+use fades_engine::timecode::DeckTimecode;
 use fades_engine::{
     Command, DECKS, DeckCommand, KeylockRange, LoopRange, MixerCommand, SyncCommand,
 };
@@ -384,9 +385,20 @@ impl App {
             );
         };
         put(&mut out, &mut commands);
+        // The outside clocks the sync follows (their readings are the
+        // set's own, block by block).
+        out.push((SetEvent::Sync(SyncCommand::SetLink(state.sync.link)), 0));
+        out.push((
+            SetEvent::Sync(SyncCommand::SetExternal(state.sync.external)),
+            0,
+        ));
         for d in 0..DECKS {
             let deck = state.decks[d];
             out.push((SetEvent::Keylock(d, deck.keylock_engine), 0));
+            if state.timecode[d].is_some() {
+                // A record drives the deck: its drives follow, block by block.
+                out.push((SetEvent::Timecode(d, Some(DeckTimecode::default())), 0));
+            }
             let note = deck.loaded.then(|| self.set_note_for_snapshot(d)).flatten();
             if let Some(note) = note {
                 let kind = if deck.stems {

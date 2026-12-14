@@ -57,6 +57,8 @@ fn part_bytes() -> Vec<u8> {
         tempo: 1.0,
         playing: true,
     };
+    first.clock_bpm = 124.0;
+    first.clock_beat = 3.5;
     codec::put_checkpoint(&mut w, &first);
     moves.put(
         &mut w,
@@ -76,6 +78,18 @@ fn part_bytes() -> Vec<u8> {
             0,
         ),
     );
+    // A record's drive, on its own stream of frames.
+    let mut outside = MoveWriter::default();
+    outside.put_as(
+        &mut w,
+        codec::OUTSIDE,
+        &stamped(
+            48_256,
+            Origin::Gesture,
+            SetEvent::Drive(0, fades_engine::DriveMove::default()),
+            0,
+        ),
+    );
     codec::put_checkpoint(
         &mut w,
         &Checkpoint {
@@ -92,7 +106,8 @@ fn a_part_becomes_a_set_with_its_start_first_and_the_decks_placed() {
     assert_eq!(set.header.title, "Set");
     assert_eq!(set.header.tracks.len(), 1);
     assert_eq!(set.header.tracks[0].uid.as_deref(), Some("abc"));
-    assert_eq!(set.header.length_frames, 48_128);
+    assert_eq!(set.header.length_frames, 48_256, "to the last drive");
+    assert_eq!(set.outside.len(), 1);
     let events: Vec<String> = set
         .moves
         .iter()
@@ -103,6 +118,7 @@ fn a_part_becomes_a_set_with_its_start_first_and_the_decks_placed() {
         [
             "0 Mixer(Fader(0, 0.8))",
             "0 Material(1, Load)",
+            "0 Sync(SetClock { bpm: 124.0, beat: 3.5 })",
             "0 Deck(1, Seek { seconds: 12.5 })",
             "0 Deck(1, Play)",
             "0 Mixer(Crossfader(0.1))",
@@ -125,9 +141,12 @@ fn a_set_written_reads_back_and_its_part_goes() {
     assert_eq!(sets_in(&dir), std::slice::from_ref(&path));
     let set = read(&path).unwrap();
     assert!(set.header.flags.recovered);
-    assert_eq!(set.moves.len(), 6);
+    assert_eq!(set.moves.len(), 7);
     assert_eq!(set.checkpoints.len(), 2);
-    assert_eq!(set.moves[5].frame, 48_000);
+    assert_eq!(set.moves[6].frame, 48_000);
+    assert_eq!(set.outside.len(), 1);
+    assert_eq!(set.outside[0].frame, 48_256);
+    assert!(matches!(set.outside[0].event, SetEvent::Drive(0, _)));
     assert!(!set.newer);
     assert_eq!(read_header(&path).unwrap(), set.header);
     drop(std::fs::remove_dir_all(dir));

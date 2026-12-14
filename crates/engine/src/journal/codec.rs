@@ -16,6 +16,9 @@ pub const CHECKPOINT: u64 = 2;
 pub const TRACK: u64 = 3;
 /// The app's header of the set (its own encoding).
 pub const HEADER: u64 = 4;
+/// A move from outside the commands (a record's drive, an outside clock):
+/// the same encoding as `MOVE`, its frames counted on their own.
+pub const OUTSIDE: u64 = 5;
 
 wire_struct!(DeckMark {
     generation: u64,
@@ -81,13 +84,18 @@ pub struct MoveWriter {
 
 impl MoveWriter {
     pub fn put(&mut self, w: &mut Vec<u8>, m: &Stamped) {
+        self.put_as(w, MOVE, m);
+    }
+
+    /// Writes `m` as a record of `tag` (`MOVE` or `OUTSIDE`).
+    pub fn put_as(&mut self, w: &mut Vec<u8>, tag: u64, m: &Stamped) {
         self.payload.clear();
         put_varint(&mut self.payload, m.frame.saturating_sub(self.last_frame));
         self.last_frame = self.last_frame.max(m.frame);
         self.payload.push(origin_byte(m.origin));
         put_varint(&mut self.payload, m.note);
         m.event.put(&mut self.payload);
-        put_record(w, MOVE, &self.payload);
+        put_record(w, tag, &self.payload);
     }
 }
 
@@ -137,6 +145,8 @@ pub fn read_checkpoint(payload: &[u8]) -> Option<Checkpoint> {
 pub struct Stream {
     pub header: Option<Vec<u8>>,
     pub moves: Vec<Stamped>,
+    /// The records' drives and the outside clock, in their order.
+    pub outside: Vec<Stamped>,
     pub checkpoints: Vec<Checkpoint>,
     pub tracks: Vec<Vec<u8>>,
     /// Moves of a kind this version does not know, skipped.
@@ -147,16 +157,18 @@ pub struct Stream {
 pub fn read_stream(bytes: &[u8]) -> Stream {
     let mut out = Stream::default();
     let mut moves = MoveReader::default();
+    let mut outside = MoveReader::default();
     for (tag, payload) in records(bytes) {
         match tag {
             MOVE => out.moves.extend(moves.read(payload)),
+            OUTSIDE => out.outside.extend(outside.read(payload)),
             CHECKPOINT => out.checkpoints.extend(read_checkpoint(payload)),
             TRACK => out.tracks.push(payload.to_vec()),
             HEADER => out.header = Some(payload.to_vec()),
             _ => {}
         }
     }
-    out.unknown = moves.unknown;
+    out.unknown = moves.unknown + outside.unknown;
     out
 }
 

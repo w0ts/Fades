@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use fades_engine::journal::{Checkpoint, SetEvent};
-use fades_engine::{Command, DECKS, DeckCommand, Lane, LaneMarks};
+use fades_engine::{Command, DECKS, DeckCommand, Lane, LaneMarks, SyncCommand};
 
 use crate::i18n::tr;
 use crate::mixer_view::MixerStatus;
@@ -43,6 +43,9 @@ pub(crate) struct Playback {
     /// What the User had before the set played.
     user_mixer: MixerStatus,
     user_clock_bpm: f64,
+    /// The outside clocks the User's sync followed (Link, MIDI clock in).
+    user_link: bool,
+    user_external: bool,
 }
 
 impl App {
@@ -78,7 +81,7 @@ impl App {
             .map(|entry| self.set_track_path(entry))
             .collect();
         let missing = paths.iter().filter(|p| p.is_none()).count();
-        let steps = set_play::plan(&set.moves);
+        let steps = set_play::plan(&set.moves, &set.outside);
         let rate = set.header.rate;
         let fresh = fades_engine::FreshSound::new(self.output_rate());
         if let Some(first) = set.checkpoints.first() {
@@ -97,7 +100,7 @@ impl App {
         self.outbox
             .extend((0..DECKS).map(|d| Command::Deck(d, DeckCommand::Unload)));
         self.flush();
-        let user_clock_bpm = self.engine_state().sync.clock_bpm;
+        let user_sync = self.engine_state().sync;
         // The panels start empty: the set loads its own tracks.
         for (i, deck) in self.decks.iter_mut().enumerate() {
             *deck = DeckView::new(i);
@@ -120,7 +123,9 @@ impl App {
             missing,
             on_decks: [None; DECKS],
             user_mixer: self.mixer.status(),
-            user_clock_bpm,
+            user_clock_bpm: user_sync.clock_bpm,
+            user_link: user_sync.link,
+            user_external: user_sync.external,
         });
         if missing > 0 {
             crate::toast::warning(format!(
@@ -204,6 +209,10 @@ impl App {
         back.extend((0..DECKS).map(|d| Command::Deck(d, DeckCommand::Pause)));
         self.mixer.restore(&playback.user_mixer);
         back.extend(self.sound_commands(playback.user_clock_bpm));
+        back.extend([
+            Command::Sync(SyncCommand::SetLink(playback.user_link)),
+            Command::Sync(SyncCommand::SetExternal(playback.user_external)),
+        ]);
         self.outbox.extend(back);
         if let Ok(engine) = &mut self.engine {
             engine.controller().forget_keylocks();

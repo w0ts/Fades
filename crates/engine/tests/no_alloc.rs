@@ -371,6 +371,8 @@ fn timecode_decks_do_not_allocate() {
     controller.collect_garbage();
     let replacement = deck(config, Mode::Relative);
     let silence = vec![0.0f32; 4 * rate as usize / 2];
+    // A set recording takes the records' drives meanwhile.
+    let mut capture = Capture::start(&controller.command_sender()).unwrap();
     let before = allocations();
     controller
         .send(Command::Timecode(0, Some(replacement)))
@@ -385,6 +387,47 @@ fn timecode_decks_do_not_allocate() {
     render(&mut producer, rest);
     assert_eq!(allocations() - before, 0, "a timecode deck allocated");
     assert!(controller.state().timecode[0].is_some());
+    let (mut moves, mut drives) = (Vec::new(), Vec::new());
+    capture.drain(&mut moves);
+    capture.drain_outside(&mut drives);
+    assert_eq!(capture.dropped(), 0);
+    assert!(drives.len() > 100, "the drives were recorded");
+    // A playback replays them in the records' place.
+    let lane = lane_of(&drives, rate, block);
+    controller.send(Command::Lane(Some(lane))).unwrap();
+    render(&mut producer, rest);
+    controller.collect_garbage();
+    let before = allocations();
+    render(&mut producer, rest);
+    render(&mut producer, rest);
+    assert_eq!(allocations() - before, 0, "a replayed record allocated");
+}
+
+/// A lane replaying `drives` (deck 0's record taken first), three moves a
+/// block.
+fn lane_of(
+    drives: &[fades_engine::journal::Stamped],
+    rate: u32,
+    block: usize,
+) -> Box<fades_engine::Lane> {
+    let (mut writer, _marks, lane) = fades_engine::lane(None);
+    let replays = drives
+        .iter()
+        .filter_map(|m| fades_engine::journal::replay::command(&m.event, rate));
+    let first = Command::Replay(fades_engine::ReplayMove::Timecode(0, true));
+    for (i, command) in std::iter::once(first)
+        .chain(replays)
+        .take(fades_engine::LANE_CAPACITY)
+        .enumerate()
+    {
+        let entry = fades_engine::LaneEntry {
+            frame: (i / 3 * block) as u64,
+            command,
+            hold: true,
+        };
+        assert!(writer.push(entry).is_ok());
+    }
+    lane
 }
 
 /// The controllers' direct path: another thread pushes mixer and mixer FX

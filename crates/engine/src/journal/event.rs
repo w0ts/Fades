@@ -11,6 +11,7 @@ use fades_mixer::stem_strip::StemControls;
 use fades_sampler::{CellParams, Command as SampleCommand};
 use fades_sync::Command as SyncCommand;
 
+use crate::outside::{ClockMove, DriveMove};
 use crate::timecode::DeckTimecode;
 use crate::{Command, DECKS, SampleDeckCommand, StemCommand, loop_recorder};
 
@@ -43,6 +44,10 @@ pub enum SetEvent {
     SendInput(Option<(u16, u16)>),
     /// The noise generators started again from this seed (`Command::Reseed`).
     Reseed(u32),
+    /// A timecode record's drive of its deck in one block.
+    Drive(usize, DriveMove),
+    /// What an outside clock gave the sync in one block.
+    Clock(ClockMove),
 }
 
 /// Which material a deck took.
@@ -186,7 +191,8 @@ pub fn project(command: &Command) -> Option<SetEvent> {
         | Command::EditorClick(_)
         | Command::Shadow(_)
         | Command::Journal(_)
-        | Command::Lane(_) => return None,
+        | Command::Lane(_)
+        | Command::Replay(_) => return None,
     })
 }
 
