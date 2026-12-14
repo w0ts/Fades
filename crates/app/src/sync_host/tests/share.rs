@@ -190,7 +190,9 @@ fn sharing_both_ways_between_two_people() {
     let brought = a
         .dir
         .path()
-        .join("music/Sam/own")
+        .join("music")
+        .join("Sam")
+        .join("own")
         .join(format!("{NEW}.mp3"));
     drive(&mut a, &mut b, "what Sam brought is placed", |a, _| {
         path_of(a, NEW) == brought.to_string_lossy()

@@ -21,8 +21,11 @@ impl Tree {
         }
     }
 
+    /// `rel`'s parts under the test's folder, joined as the app joins them
+    /// (on Windows a `/` kept in a joined text is not the separator).
     fn at(&self, rel: &str) -> PathBuf {
-        self.dir.path().join(rel)
+        rel.split('/')
+            .fold(self.dir.path().to_path_buf(), |p, part| p.join(part))
     }
 
     /// A file at `rel` and a row for it with identity `uid`.

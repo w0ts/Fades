@@ -342,6 +342,13 @@ mod tests {
         (row, placed)
     }
 
+    /// `rel`'s parts under `root`, joined as the app joins them (on Windows a
+    /// `/` kept in a joined text is not the separator).
+    fn under(root: &Path, rel: &str) -> PathBuf {
+        rel.split('/')
+            .fold(root.to_path_buf(), |p, part| p.join(part))
+    }
+
     fn place_in(t: &Tree, a: &Arrival<'_>) -> Placed {
         place(&mut Locked(&t.lib), &t.root(), a).expect("placed")
     }
@@ -350,7 +357,7 @@ mod tests {
     fn a_file_lands_at_its_place_under_its_sender_and_its_row_follows() {
         let t = Tree::new();
         let (row, placed) = arrive(&t, &salim(), "u1", Some("Techno/2024/a.mp3"));
-        let want = t.root().join("Salim/Techno/2024/a.mp3");
+        let want = under(&t.root(), "Salim/Techno/2024/a.mp3");
         assert_eq!(placed, Placed::Moved(want.clone()));
         assert!(want.is_file());
         assert_eq!(t.path_of(row), text(&want));
@@ -364,13 +371,13 @@ mod tests {
     fn with_no_place_the_file_goes_under_the_sender_by_its_name() {
         let t = Tree::new();
         let (row, placed) = arrive(&t, &salim(), "u2", None);
-        let want = t.root().join("Salim/u2.mp3");
+        let want = under(&t.root(), "Salim/u2.mp3");
         assert_eq!(placed, Placed::Moved(want.clone()));
         assert_eq!(t.path_of(row), text(&want));
         let hostile = arrive(&t, &salim(), "u3", Some("../../../etc/x.mp3")).1;
         assert_eq!(
             hostile,
-            Placed::Moved(t.root().join("Salim/etc/x.mp3")),
+            Placed::Moved(under(&t.root(), "Salim/etc/x.mp3")),
             "never outside the sender's folder"
         );
     }
@@ -387,10 +394,10 @@ mod tests {
         let placed = arrive(&t, &other, "u2", Some("a.mp3")).1;
         assert_eq!(
             placed,
-            Placed::Moved(t.root().join("Salim (QRSTUVW)/a.mp3"))
+            Placed::Moved(under(&t.root(), "Salim (QRSTUVW)/a.mp3"))
         );
         let again = arrive(&t, &salim(), "u3", Some("a.mp3")).1;
-        assert_eq!(again, Placed::Moved(t.root().join("Salim/a 2.mp3")));
+        assert_eq!(again, Placed::Moved(under(&t.root(), "Salim/a 2.mp3")));
     }
 
     #[test]
@@ -403,7 +410,7 @@ mod tests {
         };
         let folder = folder_of(&mut Locked(&t.lib), &t.root(), &renamed).expect("folder");
         assert_eq!(folder, "Salim B");
-        let want = t.root().join("Salim B/Techno/a.mp3");
+        let want = under(&t.root(), "Salim B/Techno/a.mp3");
         assert!(want.is_file() && !t.root().join("Salim").exists());
         assert_eq!(t.path_of(row), text(&want));
     }
@@ -440,7 +447,7 @@ mod tests {
             place: Some("a.mp3"),
             fallback: "u1.mp3",
         };
-        let want = t.root().join("Salim/a.mp3");
+        let want = under(&t.root(), "Salim/a.mp3");
         assert_eq!(place_in(&t, &a), Placed::Joined(want.clone()));
         assert!(!staged.exists(), "the second copy went");
         let lib = t.lib.lock().expect("lock");
@@ -457,7 +464,7 @@ mod tests {
         let outside = t.dir.path().join("outside");
         std::fs::create_dir_all(&outside).expect("dir");
         std::fs::create_dir_all(t.root().join("Salim")).expect("dir");
-        std::os::unix::fs::symlink(&outside, t.root().join("Salim/Techno")).expect("link");
+        std::os::unix::fs::symlink(&outside, under(&t.root(), "Salim/Techno")).expect("link");
         let (row, staged) = t.staged("u1", "u1.mp3");
         let a = Arrival {
             row,
@@ -471,7 +478,7 @@ mod tests {
         let placed = place(&mut Locked(&t.lib), &t.root(), &a).expect("placed");
         assert_eq!(
             placed,
-            Placed::Moved(t.root().join("Salim (ABCDEFG)/Techno/a.mp3"))
+            Placed::Moved(under(&t.root(), "Salim (ABCDEFG)/Techno/a.mp3"))
         );
         let lib = t.lib.lock().expect("lock");
         lib.set_received_sender(&Sender {
