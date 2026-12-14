@@ -56,6 +56,9 @@ pub struct Theme {
     /// The automatic transition on the waveforms: its span, bass swap and
     /// where the next track comes in.
     pub mix: Color32,
+    /// The wash behind a suggestion in the Next list, at its strongest
+    /// (where it marks the score): a soft green the row's text reads on.
+    pub score_fill: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -135,6 +138,7 @@ pub const DARK: Theme = Theme {
     playhead: rgb(0xFFFFFF),
     beat: mix(DARK_BG, DARK_INK, 15),
     mix: rgb(0x9D8CFF),
+    score_fill: Color32::from_rgba_unmultiplied_const(0x3A, 0x9A, 0x5B, 150),
 };
 
 /// The zoom of the whole interface: fingers need bigger controls than a

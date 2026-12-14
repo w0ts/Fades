@@ -22,6 +22,7 @@ a little of it:
 | Green (`LOOP`, `PLAY`) | Loops, and PLAY while it plays (a neon green, `#4AF26B`) | loop size, loop switch, the loop on the waveforms, the PLAY button |
 | Orange (`sound`, `cue`) | Whatever changes the sound, and CUE | FX on and arcs, filter and every mixer FX, FX routing |
 | Violet (`Theme::mix`) | The automatic transition on the waveforms | its span and bass swap on the playing deck, where the next track comes in |
+| Soft green (`Theme::score_fill`) | How well a suggestion follows | the wash behind each row of the Next list, clear at the row's left edge, strongest where it marks the score (`browser/score_wash.rs`); a selected row keeps the plain selection fill |
 | Red (`danger`) | Warnings only | EQ kill, limiter working, clipping |
 | Deck colours | Which deck something belongs to, never a control | deck letter, the background of a deck's stem controls on the big view above the decks |
 
@@ -440,7 +441,12 @@ no General page.
 - **Audio** also holds the global actions (Report a Problem, Show Log File,
   Reset All Settings) everywhere but macOS, where they are in the Help menu.
 - **Library** holds only the library's own settings: browser details,
-  file management, analysis, tagging.
+  file management, analysis, tagging. Among them, how far back a play dims
+  a track in the list: "This session" (since Fades started) or "Last 24
+  hours" (from the play history, so it holds over a restart and midnight).
+  Column widths dragged, or fitted by a double click on a column's right
+  separator, are kept per column for every list and the next start
+  (`ColumnLayout`).
 - **No music folders in Preferences**: they are managed in the browser's
   left pane, in the FOLDERS section (adding, scanning, moving between
   collections, removing).
@@ -449,7 +455,9 @@ no General page.
   random tracks drawn from those it may show (the collections on, the
   played ones left out; `Matching::set_scope`), a new draw each time it
   opens; following a deck, it ranks again only when the deck's tempo moves
-  more than 2 BPM (`matching/tempo_anchor.rs`).
+  more than 2 BPM (`matching/tempo_anchor.rs`). The Next list keeps the
+  suggestion order: no row number, no score column (the row's wash shows
+  it), and its headers do not sort.
 - **Sampler** holds the sample decks, apart from the mixer.
 - **Drum Machine** has its own page: the kits and the patterns.
 - **Effects** holds the units' routing and Restore parameters when

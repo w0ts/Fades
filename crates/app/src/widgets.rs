@@ -469,7 +469,12 @@ pub enum Sorted {
 /// capitals, and an arrow when it sorts the rows. `name` is already
 /// translated.
 pub fn column_head(ui: &mut Ui, name: &str, sorted: Sorted) -> Response {
-    let t = theme::get(ui.ctx());
+    let text = column_head_text(&theme::get(ui.ctx()), name, sorted);
+    ui.add(egui::Label::new(text).selectable(false))
+}
+
+/// The text of a column header, as [`column_head`] draws it.
+pub fn column_head_text(t: &theme::Theme, name: &str, sorted: Sorted) -> RichText {
     let (arrow, color) = match sorted {
         Sorted::First(true) => (" ▲", crate::toolkit::ink::Ink::Accent.color()),
         Sorted::First(false) => (" ▼", crate::toolkit::ink::Ink::Accent.color()),
@@ -477,11 +482,10 @@ pub fn column_head(ui: &mut Ui, name: &str, sorted: Sorted) -> Response {
         Sorted::Then(false) => (" ▽", t.text_dim),
         Sorted::No => ("", t.text_dim),
     };
-    let text = RichText::new(format!("{}{arrow}", name.to_uppercase()))
+    RichText::new(format!("{}{arrow}", name.to_uppercase()))
         .size(Type::SMALL)
         .strong()
-        .color(color);
-    ui.add(egui::Label::new(text).selectable(false))
+        .color(color)
 }
 
 /// A section caption of the browser's left pane that folds its section: a

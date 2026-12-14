@@ -102,6 +102,7 @@ mod palette_editor;
 mod phone;
 mod platter;
 mod played;
+mod played_lately;
 mod power_source;
 mod prefs;
 mod preview;
@@ -593,6 +594,7 @@ impl App {
                 browser.features.clone_from(&settings.features);
                 browser.panes.preview_player = settings.show_preview_player;
                 browser.row_height = settings.row_height;
+                browser.lately.window = settings.played_window;
                 browser.inplace_edit = settings.list_inplace_edit;
                 browser.set_collections(settings.collections.clone());
                 browser.set_sync_devices(

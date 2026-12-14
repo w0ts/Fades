@@ -446,6 +446,9 @@ pub struct Settings {
     pub key_reference_focus: bool,
     pub row_height: f32,
     pub list_inplace_edit: bool,
+    /// How far back a play dims a track in the list (earlier files have
+    /// none: this session).
+    pub played_window: crate::played_lately::PlayedWindow,
     pub library_xml: Option<PathBuf>,
     pub music_use_xml: bool,
     pub music_xml: Option<PathBuf>,
@@ -635,6 +638,7 @@ impl Default for Settings {
             key_reference_focus: false,
             row_height: 24.0,
             list_inplace_edit: true,
+            played_window: crate::played_lately::PlayedWindow::Session,
             library_xml: None,
             music_use_xml: false,
             music_xml: None,

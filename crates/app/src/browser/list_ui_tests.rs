@@ -53,7 +53,7 @@ pub(super) fn frame(
 }
 
 /// The column headers drawn, left to right, with their places.
-fn headers(texts: &[(String, Rect)]) -> Vec<(BrowserColumn, Rect)> {
+pub(super) fn headers(texts: &[(String, Rect)]) -> Vec<(BrowserColumn, Rect)> {
     let mut found: Vec<(BrowserColumn, Rect)> = texts
         .iter()
         .filter_map(|(text, rect)| {
@@ -76,7 +76,7 @@ fn drawn(b: &mut Browser, ctx: &egui::Context) -> Vec<BrowserColumn> {
         .collect()
 }
 
-fn place(b: &mut Browser, ctx: &egui::Context, column: BrowserColumn) -> Rect {
+pub(super) fn place(b: &mut Browser, ctx: &egui::Context, column: BrowserColumn) -> Rect {
     headers(&frame(b, ctx, Vec::new()))
         .into_iter()
         .find(|(c, _)| *c == column)
@@ -84,7 +84,7 @@ fn place(b: &mut Browser, ctx: &egui::Context, column: BrowserColumn) -> Rect {
         .unwrap()
 }
 
-fn button(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
+pub(super) fn button(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
     Event::PointerButton {
         pos,
         button,

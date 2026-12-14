@@ -66,9 +66,11 @@ mod loop_marks;
 mod matching_stats;
 mod mixer_menu;
 mod next_cue_warning;
+mod next_wash;
 mod pad_mode;
 mod pad_move;
 mod phone_steady;
+mod played_dim;
 mod playlist_notes;
 mod popups;
 mod rec_confirm;
@@ -3221,7 +3223,9 @@ fn suggest_next_lists_the_matches_and_a_load_sets_the_key_shift() {
         "best first, not the source"
     );
     let columns = h.app.browser.shown_columns(h.app.browser.columns.visible());
-    assert!(columns.contains(&BrowserColumn::Score) && columns.contains(&BrowserColumn::KeyMatch));
+    assert!(
+        columns.contains(&BrowserColumn::BpmMatch) && columns.contains(&BrowserColumn::KeyMatch)
+    );
 
     let mut actions = vec![BrowserAction::Load {
         deck: 1,
@@ -3252,7 +3256,7 @@ fn suggest_next_lists_the_matches_and_a_load_sets_the_key_shift() {
 
     h.app.browser.toggle_matching();
     let columns = h.app.browser.shown_columns(h.app.browser.columns.visible());
-    assert!(!columns.contains(&BrowserColumn::Score));
+    assert!(!columns.contains(&BrowserColumn::KeyMatch));
 
     // The same track from the plain list: no key shift, the keylock left
     // alone.

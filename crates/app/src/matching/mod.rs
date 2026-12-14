@@ -426,6 +426,12 @@ impl Matching {
         self.shown.as_ref().map(|(_, s)| s)
     }
 
+    /// The list shown, to set its scores (pictures of the list).
+    #[cfg(test)]
+    pub fn shown_mut(&mut self) -> Option<&mut Shown> {
+        self.shown.as_mut().map(|(_, s)| s)
+    }
+
     /// The key shift a load of `track` from the list sets, in Key-T.
     pub fn shift_for(&self, track: i64) -> Option<i32> {
         let shown = self.shown()?;
@@ -451,34 +457,6 @@ fn browse_order(pool: &Pool) -> Vec<i64> {
             .then(get(days, b).total_cmp(&get(days, a)))
     });
     order.into_iter().map(|i| pool.ids[i]).collect()
-}
-
-/// The match columns sorted by their cells; any other column as usual.
-pub fn compare(
-    sorting: &[(crate::columns::BrowserColumn, bool)],
-    shown: Option<&Shown>,
-    a: (i64, &TrackRow),
-    b: (i64, &TrackRow),
-) -> std::cmp::Ordering {
-    use crate::columns::BrowserColumn as C;
-    sorting
-        .iter()
-        .map(|&(column, ascending)| {
-            let cell = |id: i64| shown.and_then(|s| s.cells.get(&id));
-            let by = |f: fn(&Cell) -> f64| {
-                let v = |id| cell(id).map_or(f64::NEG_INFINITY, f);
-                v(a.0).total_cmp(&v(b.0))
-            };
-            let o = match column {
-                C::Score => by(|c| c.score),
-                C::BpmMatch => by(|c| c.tempo_score),
-                C::KeyMatch => by(|c| c.key_score),
-                _ => return crate::columns::compare_by(&[(column, ascending)], a.1, b.1),
-            };
-            if ascending { o } else { o.reverse() }
-        })
-        .find(|o| o.is_ne())
-        .unwrap_or(std::cmp::Ordering::Equal)
 }
 
 /// The title of a track for the bar.

@@ -29,6 +29,7 @@ mod card;
 pub use analysis::AnalysedGrid;
 mod collections_menu;
 mod collections_tree;
+mod column_fit;
 #[cfg(test)]
 pub(crate) use collections_menu::Naming;
 mod dialogs;
@@ -61,6 +62,7 @@ mod retag;
 mod retag_fill;
 mod retag_page;
 mod retag_review;
+mod score_wash;
 mod section_cues;
 pub(crate) mod shared;
 mod stats_page;
@@ -296,6 +298,8 @@ pub struct Browser {
     histories: Vec<fades_library::HistorySession>,
     current_history: Option<i64>,
     played: HashSet<i64>,
+    /// The last plays the list dims tracks by.
+    pub(crate) lately: crate::played_lately::PlayedLately,
     history_positions: Vec<(i64, i64)>,
     external: Vec<TrackRow>,
     external_origin: Vec<Option<usize>>,
@@ -326,6 +330,11 @@ pub struct Browser {
     view_source: Vec<usize>,
     sort: Sorting,
     pub columns: ColumnLayout,
+    /// Counts the width changes made outside the table (a fit, a reset):
+    /// each lays the columns out again from the kept widths.
+    widths_epoch: u32,
+    /// The rows the list drew last: a fitted column measures their texts.
+    drawn_rows: std::ops::Range<usize>,
     pub favorites: Vec<String>,
     pub panes: Panes,
     /// The add-on page shown in place of the track list, if any.
@@ -513,6 +522,7 @@ impl Browser {
             sample_decks: [false; 4],
             history_positions: Vec::new(),
             played: HashSet::new(),
+            lately: crate::played_lately::PlayedLately::new(crate::played_lately::Stamp::now()),
             external: Vec::new(),
             external_origin: Vec::new(),
             remote: remote::RemoteState::default(),
@@ -533,6 +543,8 @@ impl Browser {
             view_source: Vec::new(),
             sort: Sorting::new(),
             columns: ColumnLayout::default(),
+            widths_epoch: 0,
+            drawn_rows: 0..0,
             favorites: crate::favorites::defaults(),
             panes: Panes::default(),
             addon_page: None,
@@ -637,6 +649,15 @@ impl Browser {
         self.collections.reload_synced(lib);
         self.suggestions.matching.forget_measures();
         self.shared.reload(lib);
+        let since = crate::played_lately::Stamp::now().day_before();
+        match lib.plays_since(since.date(), since.seconds()) {
+            Ok(plays) => self
+                .lately
+                .load(plays.into_iter().map(|(track, date, seconds)| {
+                    (track, crate::played_lately::Stamp::new(date, seconds))
+                })),
+            Err(e) => log::warn!("cannot read the plays of the last day: {e}"),
+        }
         match (lib.tracks(), lib.nodes(), lib.history_sessions()) {
             (Ok(rows), Ok(nodes), Ok(histories)) => {
                 self.index = rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
@@ -723,6 +744,8 @@ impl Browser {
 
     pub fn mark_played(&mut self, track: i64) {
         self.played.insert(track);
+        self.lately
+            .played(track, crate::played_lately::Stamp::now());
         self.refresh_track(track);
         self.refresh_played_lists();
     }
@@ -730,6 +753,7 @@ impl Browser {
     fn reset_played(&mut self, tracks: &[i64]) {
         for t in tracks {
             self.played.remove(t);
+            self.lately.forget(*t, crate::played_lately::Stamp::now());
         }
         self.refresh_played_lists();
     }
@@ -1051,7 +1075,8 @@ impl Browser {
                 order.clear();
             }
         }
-        if !self.sort.is_empty() {
+        let sorting = self.sorting();
+        if !sorting.is_empty() {
             let (rows, index, external) = (&self.rows, &self.index, &self.external);
             let get = |id: i64| {
                 if id < 0 {
@@ -1060,10 +1085,8 @@ impl Browser {
                     &rows[index[&id]]
                 }
             };
-            let shown = self.suggestions.matching.shown();
             order.sort_by(|&a, &b| {
-                let (a, b) = (source[a], source[b]);
-                crate::matching::compare(&self.sort, shown, (a, get(a)), (b, get(b)))
+                crate::columns::compare_by(sorting, get(source[a]), get(source[b]))
             });
         }
         self.view = order.iter().map(|&i| source[i]).collect();
@@ -1691,6 +1714,8 @@ impl Browser {
     }
 }
 
+#[cfg(test)]
+mod column_width_tests;
 #[cfg(test)]
 mod list_ui_tests;
 #[cfg(test)]

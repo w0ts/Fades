@@ -88,6 +88,7 @@ pub(crate) const PORTABLE: [PageDef; 7] = [
             "bpm_range_mode",
             "row_height",
             "list_inplace_edit",
+            "played_window",
             "auto_analyze_import",
             "auto_analyze_on_load",
         ],
