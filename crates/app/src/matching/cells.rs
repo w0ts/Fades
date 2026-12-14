@@ -8,11 +8,6 @@ use fades_library::matching::{Cell, Factor, Wheel};
 /// The colour of a column with nothing to compare.
 pub const UNSCORED: Color32 = Color32::from_rgb(0x44, 0x44, 0x66);
 
-/// The score column: the whole number.
-pub fn score_text(cell: &Cell) -> String {
-    format!("{}", cell.score.max(0.0) as i64)
-}
-
 /// The tempo column: the track's tempo, doubled or halved when played so,
 /// and how far it lands from the playing track's.
 pub fn tempo_text(bpm: Option<f64>, cell: &Cell, source: Option<f64>) -> String {
@@ -111,7 +106,6 @@ mod tests {
     #[test]
     fn the_columns_read_like_the_list() {
         let c = cell();
-        assert_eq!(score_text(&c), "87");
         assert_eq!(tempo_text(Some(64.0), &c, Some(126.0)), "64 ×2  +1.6%");
         assert_eq!(tempo_text(Some(64.0), &c, None), "64 ×2");
         assert_eq!(tempo_text(None, &c, Some(126.0)), "");

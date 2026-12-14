@@ -13,17 +13,30 @@ use crate::columns::BrowserColumn;
 use crate::matching::{DeckFacts, cells};
 use crate::measure_queue::{Job, Needs};
 
-/// The match columns, in the order they are put first in the list.
-const MATCH_COLUMNS: [BrowserColumn; 3] = [
-    BrowserColumn::Score,
-    BrowserColumn::BpmMatch,
-    BrowserColumn::KeyMatch,
-];
+/// The match columns, in the order they are put first in the list. The
+/// score shows as the wash behind each row (`score_wash`), not as a column.
+const MATCH_COLUMNS: [BrowserColumn; 2] = [BrowserColumn::BpmMatch, BrowserColumn::KeyMatch];
 
 /// False for the match columns: they always lead the list while matching,
 /// so the User cannot move them.
 pub(super) fn movable(column: BrowserColumn) -> bool {
     !MATCH_COLUMNS.contains(&column)
+}
+
+/// The columns of the Next list, from those the User shows (`rest`, the
+/// match columns already taken out): the match columns first, then the
+/// rest without the row number, as the list is in suggestion order.
+fn next_columns(rest: Vec<BrowserColumn>) -> Vec<BrowserColumn> {
+    MATCH_COLUMNS
+        .into_iter()
+        .chain(rest.into_iter().filter(|&c| c != BrowserColumn::Number))
+        .collect()
+}
+
+/// Whether a click on `column`'s header sorts the list: never in the Next
+/// list, which keeps the suggestion order.
+pub(super) fn sorts_by(column: BrowserColumn, matching: bool) -> bool {
+    !matching && column.sortable()
 }
 
 impl Browser {
@@ -127,9 +140,21 @@ impl Browser {
         if !self.matching() {
             return rest;
         }
-        let at = usize::from(rest.first() == Some(&BrowserColumn::Number));
-        rest.splice(at..at, MATCH_COLUMNS);
-        rest
+        next_columns(rest)
+    }
+
+    /// The sorting the list is drawn in: none in the Next list.
+    pub(super) fn sorting(&self) -> &[(BrowserColumn, bool)] {
+        if self.matching() { &[] } else { &self.sort }
+    }
+
+    /// The score of `id` in the Next list, for the wash behind its row.
+    pub(crate) fn wash_score(&self, id: i64) -> Option<f64> {
+        if !self.matching() {
+            return None;
+        }
+        let shown = self.suggestions.matching.shown()?;
+        shown.cells.get(&id).map(|cell| cell.score)
     }
 
     /// A match column's cell, when `column` is one.
@@ -150,28 +175,23 @@ impl Browser {
                 .size(Type::CAPTION)
                 .color(colour)
         };
-        let t = crate::theme::get(ui.ctx());
-        let text = match column {
-            BrowserColumn::Score => mono(cells::score_text(cell), t.text),
-            BrowserColumn::BpmMatch => {
-                let scored = source.and_then(|s| s.1).is_some() && row.bpm.is_some();
-                mono(
-                    cells::tempo_text(row.bpm, cell, source.and_then(|s| s.1)),
-                    cells::tempo_colour(cell, scored),
-                )
-            }
-            _ => {
-                let scored = source.and_then(|s| s.2).is_some() && row.musical_key.is_some();
-                mono(
-                    cells::key_text(
-                        row.musical_key,
-                        cell,
-                        source.and_then(|s| s.2),
-                        self.keys.notation,
-                    ),
-                    cells::key_colour(scored.then_some(cell.key_score)),
-                )
-            }
+        let text = if column == BrowserColumn::BpmMatch {
+            let scored = source.and_then(|s| s.1).is_some() && row.bpm.is_some();
+            mono(
+                cells::tempo_text(row.bpm, cell, source.and_then(|s| s.1)),
+                cells::tempo_colour(cell, scored),
+            )
+        } else {
+            let scored = source.and_then(|s| s.2).is_some() && row.musical_key.is_some();
+            mono(
+                cells::key_text(
+                    row.musical_key,
+                    cell,
+                    source.and_then(|s| s.2),
+                    self.keys.notation,
+                ),
+                cells::key_colour(scored.then_some(cell.key_score)),
+            )
         };
         ui.label(text);
         true
@@ -293,5 +313,28 @@ impl Browser {
                 Err(e) => log::warn!("measures: track {} not measured: {e}", done.track),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use BrowserColumn::{Artist, BpmMatch, KeyMatch, Number, Title};
+
+    #[test]
+    fn the_next_list_leads_with_the_match_columns_and_has_no_row_number() {
+        assert_eq!(
+            next_columns(vec![Number, Title, Artist]),
+            [BpmMatch, KeyMatch, Title, Artist]
+        );
+        assert_eq!(next_columns(vec![Number]), [BpmMatch, KeyMatch]);
+    }
+
+    #[test]
+    fn headers_sort_everywhere_but_in_the_next_list() {
+        assert!(sorts_by(Title, false));
+        assert!(!sorts_by(Title, true));
+        assert!(!sorts_by(BpmMatch, true));
+        assert!(!sorts_by(Number, false), "the row number never sorts");
     }
 }

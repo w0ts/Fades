@@ -1,5 +1,6 @@
 use crate::toolkit::Type;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -41,6 +42,34 @@ pub fn compare_by(sorting: &[(BrowserColumn, bool)], a: &TrackRow, b: &TrackRow)
         .unwrap_or(Ordering::Equal)
 }
 
+/// The narrowest and widest a free column gets, dragged or fitted.
+pub const MIN_WIDTH: f32 = 24.0;
+pub const MAX_WIDTH: f32 = 900.0;
+/// The room a fitted column leaves after its widest text.
+const FIT_MARGIN: f32 = 6.0;
+
+/// How wide a column of the track list is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Width {
+    /// Always this wide.
+    Fixed(f32),
+    /// `initial` until the User drags or fits it, never below `min` nor
+    /// above [`MAX_WIDTH`].
+    Free { initial: f32, min: f32 },
+}
+
+impl Width {
+    /// The width a free column takes to fit its widest text (the header's
+    /// included): that text and a margin, within the column's limits.
+    /// None for a fixed column.
+    pub fn fit(self, widest: f32) -> Option<f32> {
+        match self {
+            Self::Fixed(_) => None,
+            Self::Free { min, .. } => Some((widest.max(0.0) + FIT_MARGIN).clamp(min, MAX_WIDTH)),
+        }
+    }
+}
+
 fn key_rank(track: &TrackRow) -> i16 {
     track
         .musical_key
@@ -48,7 +77,7 @@ fn key_rank(track: &TrackRow) -> i16 {
         .map_or(-1, |k| i16::from(k.sort_rank()))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BrowserColumn {
     Number,
     Title,
@@ -83,8 +112,6 @@ pub enum BrowserColumn {
     Color,
     Cover,
     Stems,
-    /// How well the track matches the one being matched.
-    Score,
     /// The tempo against the matched track's.
     BpmMatch,
     /// The key against the matched track's.
@@ -94,9 +121,8 @@ pub enum BrowserColumn {
 }
 
 impl BrowserColumn {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 36] = [
         Self::Number,
-        Self::Score,
         Self::BpmMatch,
         Self::KeyMatch,
         Self::Cover,
@@ -183,42 +209,70 @@ impl BrowserColumn {
             Self::Color => "Color",
             Self::Cover => "Cover Art",
             Self::Stems => "Stems",
-            Self::Score => "Score",
             Self::BpmMatch => "BPM Match",
             Self::KeyMatch => "Key Match",
             Self::PlaylistComment => "Playlist comment",
         }
     }
 
-    pub fn width(self) -> Column {
+    /// How wide the column is: fixed, or free for the User to drag or fit.
+    pub fn width_rule(self) -> Width {
+        let free = |initial| Width::Free {
+            initial,
+            min: MIN_WIDTH,
+        };
         match self {
-            Self::Bpm => Column::exact(60.0),
-            Self::BpmMatch => Column::exact(104.0),
-            Self::KeyMatch => Column::exact(76.0),
-            Self::Key => Column::exact(44.0),
-            Self::Time | Self::Plays => Column::exact(52.0),
-            Self::Rating => Column::exact(70.0),
-            Self::Analyzed => Column::exact(64.0),
-            Self::Number | Self::Locked => Column::exact(40.0),
-            Self::Preview => Column::initial(130.0).at_least(60.0).clip(true),
-            Self::Color => Column::exact(46.0),
-            Self::Cover => Column::initial(40.0).at_least(24.0).clip(true),
-            Self::ImportDate | Self::ReleaseDate | Self::LastPlayed => Column::exact(86.0),
-            Self::Modified => Column::exact(124.0),
-            Self::TrackNo | Self::Score => Column::exact(48.0),
-            Self::Bitrate | Self::FileSize => Column::exact(78.0),
-            Self::CatalogNo => Column::initial(100.0).clip(true),
-            Self::Remixer | Self::Producer | Self::Mix => Column::initial(140.0).clip(true),
-            Self::Loudness => Column::exact(74.0),
-            Self::Title => Column::initial(260.0).clip(true),
-            Self::Artist | Self::FileName => Column::initial(180.0).clip(true),
-            Self::Album | Self::Label | Self::Genre => Column::initial(150.0).clip(true),
+            Self::Bpm => Width::Fixed(60.0),
+            Self::BpmMatch => Width::Fixed(104.0),
+            Self::KeyMatch => Width::Fixed(76.0),
+            Self::Key => Width::Fixed(44.0),
+            Self::Time | Self::Plays => Width::Fixed(52.0),
+            Self::Rating => Width::Fixed(70.0),
+            Self::Analyzed => Width::Fixed(64.0),
+            Self::Number | Self::Locked => Width::Fixed(40.0),
+            Self::Preview => Width::Free {
+                initial: 130.0,
+                min: 60.0,
+            },
+            Self::Color => Width::Fixed(46.0),
+            Self::Cover => free(40.0),
+            Self::ImportDate | Self::ReleaseDate | Self::LastPlayed => Width::Fixed(86.0),
+            Self::Modified => Width::Fixed(124.0),
+            Self::TrackNo => Width::Fixed(48.0),
+            Self::Bitrate | Self::FileSize => Width::Fixed(78.0),
+            Self::CatalogNo => free(100.0),
+            Self::Remixer | Self::Producer | Self::Mix => free(140.0),
+            Self::Loudness => Width::Fixed(74.0),
+            Self::Title => free(260.0),
+            Self::Artist | Self::FileName => free(180.0),
+            Self::Album | Self::Label | Self::Genre => free(150.0),
             Self::Comment
             | Self::Comment2
             | Self::PlaylistComment
             | Self::Location
-            | Self::Stems => Column::initial(200.0).clip(true),
+            | Self::Stems => free(200.0),
         }
+    }
+
+    /// The column as the list lays it out: a free column at `kept`, the
+    /// width the User left it at, when there is one.
+    pub fn width(self, kept: Option<f32>) -> Column {
+        match self.width_rule() {
+            Width::Fixed(width) => Column::exact(width),
+            Width::Free { initial, min } => {
+                let width = kept.map_or(initial, |w| w.clamp(min, MAX_WIDTH));
+                Column::initial(width).range(min..=MAX_WIDTH).clip(true)
+            }
+        }
+    }
+
+    /// Whether the column can be fitted to its text: not the columns that
+    /// only paint (a cover, a waveform, stars, a colour).
+    pub fn fits_text(self) -> bool {
+        !matches!(
+            self,
+            Self::Preview | Self::Cover | Self::Rating | Self::Color
+        )
     }
 
     pub fn sortable(self) -> bool {
@@ -271,7 +325,6 @@ impl BrowserColumn {
             | Self::Preview
             | Self::Cover
             | Self::Stems
-            | Self::Score
             | Self::BpmMatch
             | Self::KeyMatch
             | Self::PlaylistComment => Ordering::Equal,
@@ -356,7 +409,6 @@ impl BrowserColumn {
             Self::Preview
             | Self::Cover
             | Self::Stems
-            | Self::Score
             | Self::BpmMatch
             | Self::KeyMatch
             | Self::PlaylistComment => String::new(),
@@ -384,14 +436,6 @@ impl BrowserColumn {
             crate::covers::paint(ui.painter(), rect, cx.cover, t.text_dim);
             return None;
         }
-        if self == Self::Stems {
-            if let Some(path) = cx.stems {
-                let path = path.display().to_string();
-                ui.label(RichText::new(&path).color(t.text_dim))
-                    .on_hover_text(path);
-            }
-            return None;
-        }
         if self == Self::Rating {
             crate::star_rating::paint(ui, track.rating, t);
             return None;
@@ -404,35 +448,56 @@ impl BrowserColumn {
             }
             return None;
         }
+        let rich = self.rich(n, track, cx, t)?;
+        let label = ui.label(rich);
+        if let (Self::Stems, Some(path)) = (self, cx.stems) {
+            label.on_hover_text(path.display().to_string());
+        }
+        None
+    }
+
+    /// The text the cell shows, as drawn; None for a column that paints
+    /// (a waveform, a cover, stars, a colour) or a cell with nothing.
+    /// A track played lately (`cx.dimmed`) shows its plain texts dimmed.
+    pub fn rich(
+        self,
+        n: usize,
+        track: &TrackRow,
+        cx: &CellContext<'_>,
+        t: &Theme,
+    ) -> Option<RichText> {
+        use crate::toolkit::ink::Ink;
+        let plain = if cx.dimmed { Ink::Dim } else { Ink::Text }.resolve(t);
         let (played, keys) = (cx.played, cx.keys);
         let text = self.text(n, track, keys);
         let rich = match self {
+            Self::Preview | Self::Cover | Self::Rating | Self::Color => return None,
+            Self::Stems => RichText::new(cx.stems?.display().to_string()).color(t.text_dim),
             Self::Number if played => RichText::new(format!("✓ {text}"))
-                .color(crate::toolkit::ink::Ink::Accent.color())
+                .color(Ink::Accent.color())
                 .size(Type::CAPTION),
             Self::Number => RichText::new(text).color(t.text_dim).size(Type::CAPTION),
-            Self::Title | Self::Artist => RichText::new(text).color(t.text),
             Self::Location => RichText::new(text).color(t.text_dim),
             Self::Key => RichText::new(text)
                 .monospace()
                 .size(Type::CAPTION)
                 .color(keys.colour(track).unwrap_or(t.text_dim)),
-            Self::Analyzed | Self::Locked => {
-                RichText::new(text).color(crate::toolkit::ink::Ink::Accent.color())
-            }
+            Self::Analyzed | Self::Locked => RichText::new(text).color(Ink::Accent.color()),
             Self::Bpm
             | Self::Plays
             | Self::Loudness
             | Self::Bitrate
             | Self::TrackNo
-            | Self::FileSize => RichText::new(text).monospace().size(Type::CAPTION),
+            | Self::FileSize => RichText::new(text)
+                .monospace()
+                .size(Type::CAPTION)
+                .color(plain),
             Self::ImportDate | Self::ReleaseDate | Self::LastPlayed | Self::Modified => {
-                RichText::new(text).size(Type::CAPTION)
+                RichText::new(text).size(Type::CAPTION).color(plain)
             }
-            _ => RichText::new(text),
+            _ => RichText::new(text).color(plain),
         };
-        ui.label(rich);
-        None
+        Some(rich)
     }
 }
 
@@ -462,6 +527,8 @@ pub fn track_colour(value: u8) -> Option<egui::Color32> {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CellContext<'a> {
     pub played: bool,
+    /// Played lately (see `crate::played_window`): the texts show dimmed.
+    pub dimmed: bool,
     pub keys: KeyView,
     pub preview_at: Option<f32>,
     pub cues: &'a [CueMark],
@@ -614,6 +681,10 @@ pub fn html_list(
 pub struct ColumnLayout {
     order: Vec<BrowserColumn>,
     hidden: Vec<BrowserColumn>,
+    /// The widths, in whole points, the User dragged or fitted the free
+    /// columns to: one width per column, in every list.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    widths: BTreeMap<BrowserColumn, u16>,
 }
 
 /// Saved column names are read one by one, so a name this version does not
@@ -625,6 +696,9 @@ enum LayoutRepr {
         order: Vec<serde_json::Value>,
         #[serde(default)]
         hidden: Vec<serde_json::Value>,
+        /// Files from before the widths were kept have none.
+        #[serde(default)]
+        widths: serde_json::Map<String, serde_json::Value>,
     },
     Shown(Vec<serde_json::Value>),
 }
@@ -636,12 +710,32 @@ fn known(names: Vec<serde_json::Value>) -> Vec<BrowserColumn> {
         .collect()
 }
 
+/// The saved widths one by one: an unknown column or a width that is not
+/// a whole number of points is skipped.
+fn known_widths(
+    widths: serde_json::Map<String, serde_json::Value>,
+) -> BTreeMap<BrowserColumn, u16> {
+    widths
+        .into_iter()
+        .filter_map(|(name, width)| {
+            let column = serde_json::from_value(serde_json::Value::String(name)).ok()?;
+            let width = u16::try_from(width.as_u64()?).ok()?;
+            Some((column, width))
+        })
+        .collect()
+}
+
 impl From<LayoutRepr> for ColumnLayout {
     fn from(repr: LayoutRepr) -> Self {
         match repr {
-            LayoutRepr::Full { order, hidden } => Self {
+            LayoutRepr::Full {
+                order,
+                hidden,
+                widths,
+            } => Self {
                 order: known(order),
                 hidden: known(hidden),
+                widths: known_widths(widths),
             }
             .normalized(),
             LayoutRepr::Shown(shown) => Self::from_shown(&known(shown)),
@@ -676,8 +770,27 @@ impl ColumnLayout {
         Self {
             order: shown.to_vec(),
             hidden: Vec::new(),
+            widths: BTreeMap::new(),
         }
         .normalized()
+    }
+
+    /// The width the User left free `column` at, if any.
+    pub fn kept_width(&self, column: BrowserColumn) -> Option<f32> {
+        self.widths.get(&column).map(|&w| f32::from(w))
+    }
+
+    /// Keeps `width` for `column` when the User changed it: a fixed column,
+    /// or a free one still at its first width, keeps nothing.
+    pub fn keep_width(&mut self, column: BrowserColumn, width: f32) {
+        let Width::Free { initial, min } = column.width_rule() else {
+            return;
+        };
+        let whole = width.clamp(min, MAX_WIDTH).round();
+        let now = self.kept_width(column).unwrap_or(initial);
+        if (whole - now).abs() >= 1.0 {
+            self.widths.insert(column, whole as u16);
+        }
     }
 
     fn normalized(mut self) -> Self {
@@ -1045,5 +1158,63 @@ mod tests {
         assert_eq!(old.visible(), [Bpm, Title]);
         let no_hidden: ColumnLayout = serde_json::from_str(r#"{"order":["Title"]}"#).unwrap();
         assert_eq!(no_hidden.visible(), [Title]);
+    }
+
+    #[test]
+    fn a_fitted_column_takes_its_widest_text_within_its_limits() {
+        let title = BrowserColumn::Title.width_rule();
+        assert_eq!(title.fit(120.0), Some(120.0 + FIT_MARGIN));
+        assert_eq!(title.fit(2.0), Some(MIN_WIDTH), "never narrower");
+        assert_eq!(title.fit(5000.0), Some(MAX_WIDTH), "never wider");
+        assert_eq!(title.fit(f32::NAN), Some(MIN_WIDTH));
+        let preview = BrowserColumn::Preview.width_rule();
+        assert_eq!(preview.fit(10.0), Some(60.0), "its own minimum");
+        assert_eq!(BrowserColumn::Bpm.width_rule().fit(300.0), None, "fixed");
+    }
+
+    #[test]
+    fn widths_are_kept_for_free_columns_once_changed_and_load_back() {
+        use BrowserColumn::{Artist, Bpm, Title};
+        let mut layout = ColumnLayout::from_shown(&[Title, Artist, Bpm]);
+        layout.keep_width(Title, 260.2);
+        assert_eq!(layout.kept_width(Title), None, "still the first width");
+        layout.keep_width(Title, 311.6);
+        layout.keep_width(Bpm, 90.0);
+        layout.keep_width(Artist, 5000.0);
+        assert_eq!(layout.kept_width(Title), Some(312.0));
+        assert_eq!(layout.kept_width(Bpm), None, "a fixed column");
+        assert_eq!(layout.kept_width(Artist), Some(MAX_WIDTH));
+        let text = serde_json::to_string(&layout).unwrap();
+        let back: ColumnLayout = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, layout);
+        assert_eq!(back.kept_width(Title), Some(312.0));
+    }
+
+    #[test]
+    fn saved_widths_are_read_one_by_one() {
+        use BrowserColumn::{Artist, Title};
+        let saved = r#"{"order":["Title","Artist"],"hidden":[],
+            "widths":{"Title":300,"Gone":120,"Artist":-4,"Genre":"wide"}}"#;
+        let layout: ColumnLayout = serde_json::from_str(saved).unwrap();
+        assert_eq!(layout.visible(), [Title, Artist]);
+        assert_eq!(layout.kept_width(Title), Some(300.0));
+        assert_eq!(layout.kept_width(Artist), None);
+        assert_eq!(layout.kept_width(BrowserColumn::Genre), None);
+        let before: ColumnLayout =
+            serde_json::from_str(r#"{"order":["Title"],"hidden":[]}"#).unwrap();
+        assert_eq!(before.kept_width(Title), None, "files from before load");
+        let text = serde_json::to_string(&before).unwrap();
+        assert!(!text.contains("widths"), "nothing kept, nothing written");
+    }
+
+    #[test]
+    fn a_layout_saved_with_the_score_column_still_loads() {
+        use BrowserColumn::{BpmMatch, Number, Title};
+        // The Next list once had a Score column; its wash replaced it.
+        let saved = r#"{"order":["Number","Score","BpmMatch","Title"],"hidden":["Score"]}"#;
+        let layout: ColumnLayout = serde_json::from_str(saved).unwrap();
+        assert_eq!(layout.visible(), [Number, BpmMatch, Title]);
+        let old: ColumnLayout = serde_json::from_str(r#"["Number","Score","Title"]"#).unwrap();
+        assert_eq!(old.visible(), [Number, Title]);
     }
 }

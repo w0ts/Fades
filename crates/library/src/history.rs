@@ -188,6 +188,22 @@ impl Library {
         Ok(())
     }
 
+    /// Every play of a collection track from the local time `date` (packed
+    /// as `LocalTime::packed_date`) and `seconds` into it on: the track,
+    /// the packed date and the seconds into the day it started, in every
+    /// history.
+    pub fn plays_since(&self, date: u32, seconds: u32) -> Result<Vec<(i64, u32, u32)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT track_id, start_date, start_time FROM history_entries \
+             WHERE track_id IS NOT NULL \
+             AND (start_date > ?1 OR (start_date = ?1 AND start_time >= ?2))",
+        )?;
+        let rows = stmt.query_map(params![date, seconds], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn history_entries(&self, session: i64) -> Result<Vec<HistoryEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT position, track_id, deck, start_date, start_time, duration, played_public, \
@@ -297,6 +313,41 @@ mod tests {
             day: 8,
             seconds,
         }
+    }
+
+    #[test]
+    fn plays_since_a_moment_come_from_every_history() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let a = lib.add_file(std::path::Path::new("/m/A.mp3")).unwrap();
+        let b = lib.add_file(std::path::Path::new("/m/B.mp3")).unwrap();
+        let day = |day, seconds| LocalTime {
+            year: 2025,
+            month: 3,
+            day,
+            seconds,
+        };
+        let old = lib.start_history_session(day(7, 100)).unwrap();
+        lib.add_history_entry(old, a, 0, day(7, 100)).unwrap();
+        lib.add_history_entry(old, b, 1, day(7, 80_000)).unwrap();
+        let new = lib.start_history_session(day(8, 3_000)).unwrap();
+        lib.add_history_entry(new, a, 0, day(8, 3_000)).unwrap();
+        let guest = GuestPlay {
+            title: "Guest".into(),
+            ..GuestPlay::default()
+        };
+        lib.add_guest_history_entry(new, &guest, 1, day(8, 3_100))
+            .unwrap();
+        let since = day(7, 50_000);
+        let mut plays = lib.plays_since(since.packed_date(), since.seconds).unwrap();
+        plays.sort_unstable();
+        assert_eq!(
+            plays,
+            [
+                (a, day(8, 0).packed_date(), 3_000),
+                (b, day(7, 0).packed_date(), 80_000)
+            ],
+            "the old play of A is too old; guests are not in the collection"
+        );
     }
 
     #[test]

@@ -90,6 +90,7 @@ impl App {
         self.browser.panes.preview_player = self.settings.show_preview_player;
         self.browser.row_height = self.settings.row_height;
         self.browser.inplace_edit = self.settings.list_inplace_edit;
+        self.browser.lately.window = self.settings.played_window;
         self.browser.retag.settings.clone_from(&self.settings.retag);
         self.browser.set_tag_writing(
             self.settings.tags_serialization == 2,
@@ -230,7 +231,7 @@ impl App {
             self.fx.set_routing(u, s.fx_routing[u], &mut self.outbox);
         }
         if s.browser_columns != before.browser_columns {
-            self.browser.columns.clone_from(&s.browser_columns);
+            self.browser.set_columns(&s.browser_columns);
         }
         if s.fx_selection != before.fx_selection {
             self.fx.selection.clone_from(&s.fx_selection);

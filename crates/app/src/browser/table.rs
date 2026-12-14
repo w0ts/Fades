@@ -2,14 +2,13 @@ use crate::toolkit::text;
 use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, RichText, Ui};
-use egui_extras::{Column, TableBuilder};
+use egui_extras::TableBuilder;
 use fades_library::NodeKind;
 
 use crate::columns::{BrowserColumn, CellContext, ColumnLayout, sort_clicked};
 use crate::i18n::tr;
 use crate::theme;
 use crate::track_edit::{Edit, TrackEdit};
-use crate::widgets::Sorted;
 
 use super::track_menu_view;
 use super::{Browser, BrowserAction, Source, TrackDrag};
@@ -197,11 +196,8 @@ impl Browser {
         };
         let t = theme::get(ui.ctx());
         let header = |ui: &mut Ui, this: &mut Self, column: BrowserColumn| {
-            let sorted = match this.sort.iter().position(|&(c, _)| c == column) {
-                Some(0) => Sorted::First(this.sort[0].1),
-                Some(_) => Sorted::Then(this.sort[1].1),
-                None => Sorted::No,
-            };
+            let sorted = this.sorted(column);
+            let sortable = super::matches::sorts_by(column, this.matching());
             crate::widgets::column_head(ui, column.name(), sorted);
             // The whole cell reacts, not only the text.
             let cell = ui.max_rect();
@@ -210,7 +206,7 @@ impl Browser {
                 egui::Id::unique(("column-header", column)),
                 egui::Sense::click_and_drag(),
             );
-            if column.sortable() {
+            if sortable {
                 zone = zone.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
             let movable = super::matches::movable(column);
@@ -238,7 +234,7 @@ impl Browser {
             ) {
                 this.columns.move_column(drag.0, column, after(pos));
             }
-            if column.sortable() && zone.clicked() {
+            if sortable && zone.clicked() {
                 this.sort = sort_clicked(&this.sort, column);
                 this.remember_sorting();
                 this.recompute();
@@ -269,6 +265,11 @@ impl Browser {
         let mut inline_end = None;
 
         let ctx = ui.ctx().clone();
+        // The rows' left and right edges: the score washes span them.
+        let row_span = ui.available_rect_before_wrap().x_range();
+        let columns = self.shown_columns(self.columns.visible());
+        self.fit_on_double_click(ui, &columns);
+        let last_column = columns.last().copied();
         let mut builder = TableBuilder::new(ui);
         if std::mem::take(&mut self.scroll_to_top) {
             builder = builder.vertical_scroll_offset(0.0);
@@ -277,18 +278,15 @@ impl Browser {
         {
             builder = builder.scroll_to_row(row, Some(Align::Center));
         }
-        let columns = self.shown_columns(self.columns.visible());
         let with_preview = columns.contains(&BrowserColumn::Preview);
         let with_covers = columns.contains(&BrowserColumn::Cover);
         let with_stems = columns.contains(&BrowserColumn::Stems);
-        builder = builder.id_salt(("tracks", &columns));
-        for (i, column) in columns.iter().enumerate() {
-            builder = builder.column(if i + 1 == columns.len() {
-                Column::remainder().at_least(80.0).clip(true)
-            } else {
-                column.width()
-            });
+        builder = builder.id_salt(self.table_salt(&columns));
+        for &column in &columns {
+            builder = builder.column(self.table_column(column, Some(column) == last_column));
         }
+        let now = crate::played_lately::Stamp::now();
+        let mut drawn_rows: Option<std::ops::Range<usize>> = None;
         builder
             .striped(true)
             .resizable(true)
@@ -301,15 +299,27 @@ impl Browser {
             .cell_layout(Layout::left_to_right(Align::Center))
             .header(HEADER_HEIGHT, |mut row| {
                 for &column in &columns {
-                    row.col(|ui| header(ui, self, column));
+                    row.col(|ui| {
+                        header(ui, self, column);
+                        // What the User dragged a column to is kept; the
+                        // last column only takes the room left.
+                        if Some(column) != last_column && !ui.is_sizing_pass() {
+                            self.columns.keep_width(column, ui.max_rect().width());
+                        }
+                    });
                 }
             })
-            .body(|body| {
+            .body(|mut body| {
+                let view_rect = body.ui_mut().clip_rect();
                 body.rows(self.row_height, self.view.len(), |mut row| {
                     let n = row.index();
                     let id = self.view[n];
+                    drawn_rows = Some(super::column_fit::with_row(drawn_rows.take(), n));
                     let Some(track) = self.row(id) else { return };
-                    row.set_selected(self.selection.contains(n));
+                    let selected = self.selection.contains(n);
+                    row.set_selected(selected);
+                    // A selected row keeps the plain selection fill.
+                    let wash = self.wash_score(id).filter(|_| !selected);
                     let marks = if with_preview {
                         self.cue_marks(id)
                     } else {
@@ -322,6 +332,7 @@ impl Browser {
                     };
                     let cx = CellContext {
                         played: played.contains(&id),
+                        dimmed: self.lately.dimmed(id, now),
                         keys,
                         preview_at: (previewed == Some(id)).then_some(preview_at).flatten(),
                         cues: &marks,
@@ -341,6 +352,15 @@ impl Browser {
                         row.col(|ui| {
                             if away.is_some() {
                                 ui.multiply_opacity(AWAY_OPACITY);
+                            }
+                            if let Some(score) = wash {
+                                super::score_wash::paint(
+                                    ui,
+                                    score,
+                                    row_span,
+                                    view_rect,
+                                    t.score_fill,
+                                );
                             }
                             cells.push((column, ui.max_rect().x_range()));
                             if let Some(edit) = inline.as_mut().filter(|e| {
@@ -469,6 +489,9 @@ impl Browser {
                     });
                 });
             });
+        if let Some(rows) = drawn_rows {
+            self.drawn_rows = rows;
+        }
 
         match (inline, inline_end) {
             (Some(edit), Some(true)) => self.commit_edit(&edit),
@@ -561,7 +584,7 @@ impl Browser {
         }
         ui.separator();
         if ui.button(tr("Reset columns")).clicked() {
-            self.columns = ColumnLayout::default();
+            self.set_columns(&ColumnLayout::default());
         }
     }
 

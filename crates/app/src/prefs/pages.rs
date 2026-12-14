@@ -739,6 +739,14 @@ impl Prefs {
                 search::title(ui, "Allow editing in the list");
                 search::check(ui, &mut s.list_inplace_edit, "");
                 ui.end_row();
+                search::title(ui, "Dim played tracks")
+                    .on_hover_text(tr("The tracks played in this time show dimmed in the list"));
+                select("played-window", tr(s.played_window.name())).options(
+                    ui,
+                    &mut s.played_window,
+                    crate::played_lately::PlayedWindow::ALL.map(|w| (w, tr(w.name()))),
+                );
+                ui.end_row();
                 // An iPad's favorites bar always shows: the sources fold and
                 // Cards are in it.
                 if !cfg!(target_os = "ios") || crate::phone::on(ui.ctx()) {
