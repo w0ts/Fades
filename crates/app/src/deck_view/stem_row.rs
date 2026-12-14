@@ -405,7 +405,12 @@ impl DeckView {
         });
         if ready {
             if let Some((shown, response)) = &mouse {
-                self.paint_grid(&ui.painter_at(*shown), (*shown, window), state);
+                // The same marks as over the one waveform, across the lanes.
+                let starts = self.section_starts();
+                let menu = self.big_marks(ui, (*shown, window), (state, &starts), out);
+                if let Some(id) = menu {
+                    self.open_cue_menu(ui.ctx(), id);
+                }
                 // A drag scrubs; a click does nothing here; a right-click
                 // opens the big view's layout panel, as around the lanes.
                 self.drag_track(response, *shown, window, state, out);
@@ -552,12 +557,8 @@ impl DeckView {
                 waveform::paint(&painter, part, peaks, seconds, position_s, &style);
             }
         }
-        // The loop over the lane, as on the main waveform; the grid goes
-        // over the lanes together (`stem_row`).
-        if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
-            waveform::loop_region(&painter, rect, window, (start, end), state.loop_active);
-        }
-        self.mix_marks(&painter, rect, window);
+        // The loop, the grid, the cues and the sections go over the lanes
+        // together (`stem_row`).
         if let Some(growing) = growing {
             let spans = across_lane(rect, window, &growing.spans_s(false));
             missing(&painter, rect, &spans, t.text_faint);

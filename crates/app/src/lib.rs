@@ -150,6 +150,8 @@ mod toast;
 mod toolkit;
 /// The app's one text style (`Ink`), for add-ons that draw with the same theme.
 pub use toolkit::ink;
+#[cfg(test)]
+mod test_pictures;
 mod track_edit;
 mod track_editor;
 mod track_end;

@@ -1,6 +1,7 @@
 //! The Track Editor's lanes, top to bottom: the whole track with the part
-//! shown, the bar ruler, the marks (helpers, pins, cue points), the big
-//! waveform, the stems (`stem_lanes`) and the tempo curve.
+//! shown, the bar ruler, the sections, the cue points with their numbers
+//! and names, the marks (helpers, pins, cue points), the big waveform, the
+//! stems (`stem_lanes`) and the tempo curve.
 
 use crate::toolkit::Type;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -20,6 +21,10 @@ use super::{Act, Drag, Facts, TrackEditor};
 const OVERVIEW: f32 = 28.0;
 const RULER: f32 = 16.0;
 const MARKS: f32 = 22.0;
+/// The section lane: as tall as the strip under a deck's overview.
+const SECTIONS: f32 = waveform::sections::STRIP;
+/// The cue lane: a cue's tag and its name.
+const CUES: f32 = 18.0;
 const CURVE: f32 = 56.0;
 /// The least room between two bar numbers on the ruler, px.
 const BAR_LABEL_PX: f32 = 28.0;
@@ -55,7 +60,8 @@ impl TrackEditor {
     pub(super) fn lanes(&mut self, ui: &mut Ui, facts: &Facts<'_>, acts: &mut Vec<Act>) {
         ui.spacing_mut().item_spacing.y = 2.0;
         let width = ui.available_width();
-        let room = (ui.available_height() - OVERVIEW - RULER - MARKS - CURVE - 8.0).max(60.0);
+        let fixed = OVERVIEW + RULER + SECTIONS + CUES + MARKS + CURVE;
+        let room = (ui.available_height() - fixed - 12.0).max(60.0);
         let shown = self.stems_shown(facts);
         let (wave, stems) = stem_lanes::split(room, shown);
         let duration = facts.deck().duration_s;
@@ -68,6 +74,12 @@ impl TrackEditor {
             facts,
         };
         ruler_lane(ui, &lane(ruler));
+        let sections = ui
+            .allocate_exact_size(vec2(width, SECTIONS), Sense::hover())
+            .0;
+        self.section_lane(ui, &lane(sections));
+        let cues = ui.allocate_exact_size(vec2(width, CUES), Sense::hover()).0;
+        self.cue_lane(ui, &lane(cues), acts);
         let (marks, marks_response) =
             ui.allocate_exact_size(vec2(width, MARKS), Sense::click_and_drag());
         self.marks(ui, &lane(marks), &marks_response, acts);
@@ -132,6 +144,33 @@ impl TrackEditor {
             let at = waveform::time_at(rect, whole, pos);
             self.shown = self.shown.centred(at, deck.duration_s);
         }
+    }
+
+    /// The track's sections as blocks in their colours, with their names.
+    fn section_lane(&self, ui: &Ui, lane: &Lane<'_>) {
+        let painter = ui.painter_at(lane.rect);
+        painter.rect_filled(
+            lane.rect,
+            0.0,
+            theme::get(ui.ctx()).well.gamma_multiply(0.7),
+        );
+        let duration_s = lane.facts.deck().duration_s;
+        self.view
+            .section_lane(&painter, (lane.rect, lane.window), duration_s);
+    }
+
+    /// The track's hotcues and memory cues, numbered and named in their
+    /// colours, as over a deck's waveform: a click goes there.
+    fn cue_lane(&self, ui: &Ui, lane: &Lane<'_>, acts: &mut Vec<Act>) {
+        let painter = ui.painter_at(lane.rect);
+        painter.rect_filled(
+            lane.rect,
+            0.0,
+            theme::get(ui.ctx()).well.gamma_multiply(0.7),
+        );
+        let mut out = Vec::new();
+        self.view.cue_lane(ui, lane.rect, lane.window, &mut out);
+        acts.extend(out.into_iter().map(Act::engine));
     }
 
     /// The helpers, the pins and the cue points: a click on an empty spot

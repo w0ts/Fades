@@ -3,6 +3,7 @@ use eframe::egui::{self, Button, Rect, Sense, Ui, vec2};
 use fades_engine::{Command, DeckCommand, DeckState};
 
 use crate::toolkit::{self, palette};
+use crate::track_sections::Section;
 use crate::waveform;
 use crate::{cue_look, theme};
 
@@ -173,7 +174,6 @@ impl DeckView {
 
     /// The zoomed waveform of `window` in `rect`, with its markers, its
     /// mouse (`response`, sensed as `zoom_sense` says) and its − / +.
-    #[allow(clippy::too_many_lines)]
     pub(super) fn zoom_wave(
         &mut self,
         ui: &mut Ui,
@@ -194,7 +194,6 @@ impl DeckView {
         let radius = if parallel { 0.0 } else { 6.0 };
         painter.rect_filled(rect, radius, t.well);
         let style = waveform::WaveStyle::get(ui.ctx());
-        let marks = without_sections(cue_look::marks(self.cues(), &state.hotcues));
         let starts = self.section_starts();
         let mut menu = None;
         let peaks = self
@@ -231,23 +230,7 @@ impl DeckView {
                     self.paint_wave(&painter, rect, (peaks, window), state.position_s, &style);
                 }
             }
-            // Over the waveform, which fills its row and would hide it.
-            if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
-                waveform::loop_region(&painter, rect, window, (start, end), state.loop_active);
-            }
-            self.mix_marks(&painter, rect, window);
-            if let Some(start) = waveform::pending_loop_in(state.loop_start_s, state.loop_end_s) {
-                waveform::loop_in(&painter, rect, window, start);
-            }
-            self.paint_grid(&painter, (rect, window), state);
-            self.bar_numbers(&painter, (rect, window), state, &starts);
-            Self::cue_marker(&painter, rect, window, state, &t);
-            self.automatic_marks(ui, (rect, window), "zoom", out);
-            menu = self.cue_marks(ui, (rect, window), (&marks, true), out);
-            if let Some(section) = self.section_marks(ui, (rect, window), &starts, out) {
-                menu = Some(section);
-            }
-            slip_marker(&painter, rect, window, state, 3.0, &t);
+            menu = self.big_marks(ui, (rect, window), (state, &starts), out);
             if response.clicked()
                 && let Some(pos) = response.interact_pointer_pos()
             {
@@ -288,6 +271,55 @@ impl DeckView {
             out.push(self.deck(DeckCommand::Seek { seconds }));
         }
         self.drag_track(response, rect, window, state, out);
+    }
+
+    /// Over a big waveform of `window` in `rect`, whichever way it is drawn
+    /// (the one waveform or the stem lanes together): the loop, the mix
+    /// marks, the grid, the bar numbers within their sections (`starts`),
+    /// the cue point, the automatic marks, the cue and section tags and the
+    /// slip marker. The cue whose menu a right-click asks for.
+    pub(super) fn big_marks(
+        &self,
+        ui: &Ui,
+        (rect, window): (Rect, (f64, f64)),
+        (state, starts): (&DeckState, &[Section]),
+        out: &mut Vec<Command>,
+    ) -> Option<u32> {
+        let t = theme::get(ui.ctx());
+        let painter = ui.painter_at(rect);
+        // Over the waveform, which fills its row and would hide it.
+        if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
+            waveform::loop_region(&painter, rect, window, (start, end), state.loop_active);
+        }
+        self.mix_marks(&painter, rect, window);
+        if let Some(start) = waveform::pending_loop_in(state.loop_start_s, state.loop_end_s) {
+            waveform::loop_in(&painter, rect, window, start);
+        }
+        self.paint_grid(&painter, (rect, window), state);
+        self.bar_numbers(&painter, (rect, window), state, starts);
+        Self::cue_marker(&painter, rect, window, state, &t);
+        self.automatic_marks(ui, (rect, window), "zoom", out);
+        let marks = without_sections(cue_look::marks(self.cues(), &state.hotcues));
+        let cue = self.cue_marks(ui, (rect, window), (&marks, true), out);
+        let section = self.section_marks(ui, (rect, window), starts, out);
+        slip_marker(&painter, rect, window, state, 3.0, &t);
+        section.or(cue)
+    }
+
+    /// The track's cue points on a lane of their own showing `window` (the
+    /// Track Editor's cue lane): each its line and its tag in its type's
+    /// colour with its pad's number and its name; a click goes there.
+    /// Section starts show on the section lane instead. The hotcues are the
+    /// cue list's own, so the lane does not wait for the engine.
+    pub(crate) fn cue_lane(&self, ui: &Ui, rect: Rect, window: (f64, f64), out: &mut Vec<Command>) {
+        let hotcues = self.cues().map_or(
+            [None; fades_engine::HOTCUES],
+            crate::cue_list::CueList::hotcues,
+        );
+        let marks = without_sections(cue_look::marks(self.cues(), &hotcues));
+        // A right-click's cue menu belongs to the decks; here the lane
+        // only shows the cues and goes to them.
+        self.cue_marks(ui, (rect, window), (&marks, true), out);
     }
 
     /// The beat grid of `window` in `rect`, each bar's first beat stronger.
@@ -494,7 +526,13 @@ impl DeckView {
             let with_strip = !starts.is_empty() && state.duration_s > 0.0;
             let (rect, under) = waveform::sections::split(whole_rect, with_strip);
             if let Some(under) = under {
-                Self::section_strip(&ui.painter_at(under), under, state.duration_s, &starts);
+                let whole = (0.0, state.duration_s);
+                Self::section_strip(
+                    &ui.painter_at(under),
+                    (under, whole),
+                    state.duration_s,
+                    &starts,
+                );
             }
             let painter = ui.painter_at(rect);
             if let Some(peaks) = peaks.filter(|_| state.duration_s > 0.0) {

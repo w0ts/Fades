@@ -31,7 +31,7 @@ fn found_section(start_s: f64, kind: PartKind) -> AutomaticCue {
 /// A twenty-second track with a 120 BPM grid from 0 s (a bar is 2 s) and a
 /// map found from its mix: intro, build at bar 5, drop at bar 8. Not
 /// loaded.
-fn track_with_map(h: &mut Harness) -> i64 {
+pub(super) fn track_with_map(h: &mut Harness) -> i64 {
     let path = write_wav(&h.dir, "twenty", &vec![0i16; 2 * RATE as usize * SECONDS]);
     let id = h.app.browser.add_files(&[path])[0];
     let lib = h.app.browser.library().unwrap();
@@ -56,7 +56,7 @@ fn track_with_map(h: &mut Harness) -> i64 {
 }
 
 /// Loads track `id` on deck A, with its grid.
-fn load(h: &mut Harness, id: i64) {
+pub(super) fn load(h: &mut Harness, id: i64) {
     h.app.load_from_library(0, id);
     h.until("deck A loads", |app| app.decks[0].track_id() == Some(id));
     h.until_engine("the engine has the track and its grid", |state| {
@@ -417,7 +417,7 @@ fn encoded_tones() -> fades_formats::bstem::StemFile {
 
 /// Writes stems of four steady tones for `id` (the track of
 /// [`track_with_map`]) where the app finds them: the file.
-fn stems_for(h: &mut Harness, id: i64) -> PathBuf {
+pub(super) fn stems_for(h: &mut Harness, id: i64) -> PathBuf {
     let file = h.dir.join("twenty.wav");
     let hash = fades_library::storage::track_hash(None, &file).unwrap();
     let lib = h.app.browser.library().unwrap();

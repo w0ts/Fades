@@ -61,8 +61,8 @@ pub(super) fn frame_with(h: &mut Harness, events: Vec<egui::Event>) -> Vec<Clipp
         ..egui::RawInput::default()
     };
     let app = &mut h.app;
-    let mut output = h.ctx.run_ui(input, |ui| app.frame(ui));
-    output.textures_delta.clear();
+    let output = h.ctx.run_ui(input, |ui| app.frame(ui));
+    h.keep_textures(output.textures_delta);
     output.shapes
 }
 

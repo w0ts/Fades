@@ -129,11 +129,12 @@ impl DeckView {
         true
     }
 
-    /// The strip of section blocks under the overview, in `strip`, which
-    /// shows the whole track.
+    /// The strip of section blocks in `strip`, which shows the seconds of
+    /// `window` (the whole track under the overview) of a track
+    /// `duration_s` long.
     pub(super) fn section_strip(
         painter: &egui::Painter,
-        strip: Rect,
+        (strip, window): (Rect, (f64, f64)),
         duration_s: f64,
         starts: &[Section],
     ) {
@@ -147,7 +148,19 @@ impl DeckView {
                 name: &s.name,
             })
             .collect();
-        paint::strip(painter, strip, (0.0, duration_s), &blocks);
+        paint::strip(painter, strip, window, &blocks);
+    }
+
+    /// The track's sections on a lane of their own showing `window` (the
+    /// Track Editor's section lane) of a track `duration_s` long: a block
+    /// in each section's colour with its name, as under the overview.
+    pub(crate) fn section_lane(
+        &self,
+        painter: &egui::Painter,
+        (rect, window): (Rect, (f64, f64)),
+        duration_s: f64,
+    ) {
+        Self::section_strip(painter, (rect, window), duration_s, &self.section_starts());
     }
 
     /// The bars left to the next section and its name, for beside the

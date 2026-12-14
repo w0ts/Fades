@@ -66,6 +66,7 @@ fn started(settings: Settings, name: &str) -> Harness {
         ctx: eframe::egui::Context::default(),
         dir,
         screen: eframe::egui::vec2(1500.0, 860.0),
+        textures: None,
     };
     for _ in 0..3 {
         h.frame();

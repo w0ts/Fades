@@ -74,6 +74,7 @@ mod removed_preferences;
 mod row_edges;
 mod s4mk2;
 mod scrub;
+mod section_lanes;
 mod shared_lists;
 mod start_synced;
 mod status_row;
@@ -136,6 +137,9 @@ struct Harness {
     dir: TestDir,
     /// The window's size.
     screen: egui::Vec2,
+    /// The textures the frames hand over, kept for a picture
+    /// (`crate::test_pictures`) once asked for.
+    textures: Option<crate::test_pictures::Textures>,
 }
 
 impl Harness {
@@ -152,6 +156,7 @@ impl Harness {
             ctx: egui::Context::default(),
             dir,
             screen: egui::vec2(1500.0, 860.0),
+            textures: None,
         }
     }
 
@@ -163,8 +168,16 @@ impl Harness {
             ..egui::RawInput::default()
         };
         let app = &mut self.app;
-        let mut output = self.ctx.run_ui(input, |ui| app.frame(ui));
-        output.textures_delta.clear();
+        let output = self.ctx.run_ui(input, |ui| app.frame(ui));
+        self.keep_textures(output.textures_delta);
+    }
+
+    /// A frame's textures: kept when a picture is to be taken.
+    fn keep_textures(&mut self, mut delta: egui::TexturesDelta) {
+        match &mut self.textures {
+            Some(textures) => textures.take(delta),
+            None => delta.clear(),
+        }
     }
 
     fn press_key(&mut self, key: egui::Key) {
@@ -179,8 +192,8 @@ impl Harness {
             ..egui::RawInput::default()
         };
         let app = &mut self.app;
-        let mut output = self.ctx.run_ui(input, |ui| app.frame(ui));
-        output.textures_delta.clear();
+        let output = self.ctx.run_ui(input, |ui| app.frame(ui));
+        self.keep_textures(output.textures_delta);
     }
 
     /// A key pressed and let go, as a keyboard sends it.
@@ -197,8 +210,8 @@ impl Harness {
             ..egui::RawInput::default()
         };
         let app = &mut self.app;
-        let mut output = self.ctx.run_ui(input, |ui| app.frame(ui));
-        output.textures_delta.clear();
+        let output = self.ctx.run_ui(input, |ui| app.frame(ui));
+        self.keep_textures(output.textures_delta);
     }
 
     fn until(&mut self, what: &str, done: impl Fn(&App) -> bool) {
