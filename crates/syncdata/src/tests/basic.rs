@@ -303,3 +303,20 @@ fn a_repointed_file_is_no_synced_edit_and_keeps_everything() {
         .expect("folder");
     assert_eq!(dirty(&mut dev), 0);
 }
+
+/// A device that writes its places beside its records: the others import
+/// as before (the file is not a record), and read the places back.
+#[test]
+fn a_places_file_beside_the_records_changes_no_import() {
+    let mut devs = [Dev::new("mac"), Dev::new("pad")];
+    devs[0].add_track("u1", "One");
+    devs[0].export();
+    let dir = crate::places::records_dir(devs[0].root(), "mac");
+    let places = crate::places::Places::from([("u1".to_owned(), "Techno/one.mp3".to_owned())]);
+    crate::places::write_at(&dir, &places).expect("places");
+    settle(&mut devs);
+    assert_eq!(devs[0].snap(), devs[1].snap());
+    assert!(devs[1].track_id("u1").is_some());
+    let theirs = crate::places::records_dir(devs[1].root(), "mac");
+    assert_eq!(crate::places::read_at(&theirs), places);
+}

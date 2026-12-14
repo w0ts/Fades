@@ -4,7 +4,7 @@
 //! and every sender's folder follows its name. Runs on a worker thread; the
 //! library is locked only while it is read or written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -17,6 +17,11 @@ use super::placer::{self, Arrival, LibraryAccess as _, Locked, Placed, Source};
 pub(crate) struct Staged {
     pub dir: String,
     pub source: Source,
+    /// The folder of the places file the sender writes, when it is one
+    /// that may (see `fades_syncdata::places`). A file of such a sender
+    /// whose place is not there yet waits for it (the place file travels
+    /// apart from the audio), up to `Job::impatient`.
+    pub places: Option<PathBuf>,
 }
 
 /// One sweep's work.
@@ -25,18 +30,21 @@ pub(crate) struct Job {
     pub staging: PathBuf,
     pub root: PathBuf,
     pub senders: Vec<Staged>,
-    /// The places the senders gave: sender ID → track identity → place.
-    pub places: BTreeMap<String, BTreeMap<String, String>>,
+    /// The tracks whose place was awaited long enough: they go under the
+    /// file's name now (an earlier sender never gives one).
+    pub impatient: BTreeSet<String>,
 }
 
 /// What a sweep did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Report {
     pub placed: usize,
     /// Left in staging until the received folder can be reached (or the
-    /// sender is listed again).
+    /// sender is listed again, or its place comes).
     pub waiting: usize,
     pub failed: usize,
+    /// The tracks left waiting for their place.
+    pub held: Vec<String>,
 }
 
 fn parts(rel: &Path) -> Vec<String> {
@@ -59,6 +67,14 @@ pub(crate) fn run(lib: &Mutex<Library>, job: &Job) -> Report {
             }
         }
     }
+    let places: BTreeMap<&str, fades_syncdata::places::Places> = job
+        .senders
+        .iter()
+        .filter_map(|s| {
+            let dir = s.places.as_deref()?;
+            Some((s.dir.as_str(), fades_syncdata::places::read_at(dir)))
+        })
+        .collect();
     let staging = job.staging.to_string_lossy().into_owned();
     let rows = match access.with(|l| l.tracks_under_folder(&staging)) {
         Ok(rows) => rows,
@@ -83,11 +99,15 @@ pub(crate) fn run(lib: &Mutex<Library>, job: &Job) -> Report {
             report.waiting += 1;
             continue;
         };
-        let place = job
-            .places
-            .get(&staged.source.id)
+        let place = places
+            .get(staged.dir.as_str())
             .and_then(|p| p.get(uid))
             .map(String::as_str);
+        if place.is_none() && staged.places.is_some() && !job.impatient.contains(uid) {
+            report.waiting += 1;
+            report.held.push(uid.clone());
+            continue;
+        }
         let arrival = Arrival {
             row,
             uid,
@@ -160,27 +180,35 @@ mod tests {
                 Staged {
                     dir: "aaa".to_owned(),
                     source: source("aaa", "Mac", Origin::Sync),
+                    places: Some(dir.path().join("mac-records")),
                 },
                 Staged {
                     dir: "share-from-bbb".to_owned(),
                     source: source("bbb", "Sam", Origin::Back),
+                    places: Some(dir.path().join("none")),
                 },
             ],
-            places: [(
-                "aaa".to_owned(),
-                [("u1".to_owned(), "Techno/one.mp3".to_owned())].into(),
-            )]
-            .into(),
+            impatient: BTreeSet::new(),
         };
-        let report = run(&lib, &job);
+        let places = [("u1".to_owned(), "Techno/one.mp3".to_owned())].into();
+        fades_syncdata::places::write_at(&dir.path().join("mac-records"), &places).expect("places");
+        // Sam's place is not there yet: its file waits for it.
         assert_eq!(
-            report,
+            run(&lib, &job),
             Report {
-                placed: 2,
-                waiting: 1,
-                failed: 0
+                placed: 1,
+                waiting: 2,
+                failed: 0,
+                held: vec!["u2".to_owned()],
             }
         );
+        assert!(staging.join("share-from-bbb/u2/two.mp3").is_file());
+        // Awaited long enough: under its name.
+        let job = Job {
+            impatient: BTreeSet::from(["u2".to_owned()]),
+            ..job
+        };
+        assert_eq!(run(&lib, &job).placed, 1);
         assert!(job.root.join("Mac/Techno/one.mp3").is_file());
         assert!(job.root.join("Sam/two.mp3").is_file());
         assert!(!staging.join("aaa/u1").exists(), "its staging folder went");
@@ -195,6 +223,7 @@ mod tests {
             senders: vec![Staged {
                 dir: "aaa".to_owned(),
                 source: source("aaa", "Studio", Origin::Sync),
+                places: None,
             }],
             ..job.clone()
         };

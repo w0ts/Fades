@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use fades_bep::DeviceId;
 use fades_library::received::Origin;
+use fades_syncdata::places::{self, Places};
 
 use super::settings::SyncSettings;
 use super::{Outcome, SyncHost, audio};
@@ -18,21 +19,34 @@ use crate::received::sweep::{self, Staged};
 
 /// How often a sweep runs again while files wait for the received folder.
 const PLACE_RECHECK: Duration = Duration::from_secs(15);
+/// How long a file waits for its place before it goes under its name (the
+/// sender's places travel apart from its audio; an earlier version never
+/// sends them). Meanwhile the track plays from staging.
+const PLACE_GRACE: Duration = Duration::from_mins(5);
 
 /// The senders whose audio may be in staging, by their staging folder:
 /// the own devices (`<short ID>`), the hosts sharing playlists
 /// (`share-<short ID>`) and the guests that bring audio back
-/// (`share-from-<short ID>`).
-pub(crate) fn staged_senders(settings: &SyncSettings) -> Vec<Staged> {
+/// (`share-from-<short ID>`), each with where its places file is (in the
+/// host's folder `dir`).
+pub(crate) fn staged_senders(settings: &SyncSettings, dir: &Path) -> Vec<Staged> {
     let mut out = Vec::new();
-    let mut add = |dir: String, id: DeviceId, name: &str, origin| {
+    let mut add = |folder: String, id: DeviceId, name: &str, origin| {
         let name = if name.trim().is_empty() {
             id.short_text()
         } else {
             name.to_owned()
         };
+        let places = match origin {
+            Origin::Sync => Some(places::records_dir(
+                &super::library_root(dir),
+                &id.to_string(),
+            )),
+            Origin::ShareIn | Origin::Back | Origin::Share => None,
+        };
         out.push(Staged {
-            dir,
+            dir: folder,
+            places,
             source: Source {
                 id: id.to_string(),
                 name,
@@ -66,14 +80,17 @@ pub(super) struct Placing {
 pub(super) struct PlaceState {
     /// The received folder in use (the app hands it in), else the config's.
     pub root: Option<PathBuf>,
-    /// The places the senders gave (see `places`): sender → uid → place.
-    pub places: BTreeMap<String, BTreeMap<String, String>>,
+    /// The music folders of this device (all its collections'), for the
+    /// places it gives the files it offers.
+    pub music: Vec<PathBuf>,
     pub running: Option<Placing>,
     /// Something arrived or changed: sweep at the next chance.
     pub due: bool,
     /// The last sweep left files waiting, and when it ended.
     pub waiting: bool,
     pub at: Option<Instant>,
+    /// The tracks waiting for their place, since when.
+    pub held: BTreeMap<String, Instant>,
 }
 
 impl SyncHost {
@@ -99,6 +116,11 @@ impl SyncHost {
                 Ok(report) => {
                     out.library_changed |= report.placed > 0;
                     self.placing.waiting = report.waiting > 0;
+                    let held = &mut self.placing.held;
+                    held.retain(|uid, _| report.held.contains(uid));
+                    for uid in report.held {
+                        held.entry(uid).or_insert(now);
+                    }
                     if report.placed > 0 {
                         self.audio_due = true;
                     }
@@ -116,10 +138,11 @@ impl SyncHost {
         {
             return;
         }
-        let (Some(lib), Some(staging), Some(root)) = (
+        let (Some(lib), Some(staging), Some(root), Some(dir)) = (
             self.library.clone(),
             self.config.audio_dir.clone(),
             self.received_root(),
+            self.config.dir.clone(),
         ) else {
             return;
         };
@@ -127,8 +150,14 @@ impl SyncHost {
         let job = sweep::Job {
             staging,
             root,
-            senders: staged_senders(settings),
-            places: self.placing.places.clone(),
+            senders: staged_senders(settings, &dir),
+            impatient: self
+                .placing
+                .held
+                .iter()
+                .filter(|(_, since)| now.saturating_duration_since(**since) >= PLACE_GRACE)
+                .map(|(uid, _)| uid.clone())
+                .collect(),
         };
         let spawned = std::thread::Builder::new()
             .name("received sweep".to_owned())
@@ -136,6 +165,38 @@ impl SyncHost {
         match spawned {
             Ok(handle) => self.placing.running = Some(Placing { handle }),
             Err(e) => log::warn!("fades sync: no sweep of the received files: {e}"),
+        }
+    }
+
+    /// Writes where each file this device sends sits in its music folders
+    /// (`places.json`), for the receivers to file them the same way: for
+    /// the own devices beside its catalog in the library folder `dir`
+    /// (every track with a file, so the places are there before any audio
+    /// is offered, and only while an own device takes part), for a guest in
+    /// its cut, for a host in what goes back to it (the files `plan`
+    /// offers). Read only: nothing of the files is touched.
+    pub(super) fn publish_places(
+        &self,
+        lib: &mut fades_library::Library,
+        (settings, dir, own): (&SyncSettings, &Path, DeviceId),
+    ) {
+        let root = self.received_root();
+        let place = |files: &[(String, String, u64)]| {
+            places_of(files, &self.placing.music, root.as_deref())
+        };
+        let write = |at: PathBuf, places: &Places| {
+            if let Err(e) = places::write_at(&at, places) {
+                log::warn!("fades sync: places: {e}");
+            }
+        };
+        if settings.devices.iter().any(|d| settings.takes_part(d)) {
+            match fades_syncdata::scope_db::audio_files(lib.sync_connection()) {
+                Ok(files) => write(
+                    places::records_dir(&super::library_root(dir), &own.to_string()),
+                    &place(&files),
+                ),
+                Err(e) => log::warn!("fades sync: places: {e}"),
+            }
         }
     }
 
@@ -225,6 +286,22 @@ impl SyncHost {
     }
 }
 
+/// The places of the tracks' files (identity, path, size): the path inside
+/// the outermost music folder (or the own received folder) holding each,
+/// else its name; one per track.
+pub(crate) fn places_of(
+    files: &[(String, String, u64)],
+    music: &[PathBuf],
+    received: Option<&Path>,
+) -> Places {
+    let mut out = Places::new();
+    for (uid, path, _) in files {
+        out.entry(uid.clone())
+            .or_insert_with(|| fades_library::received::place_of(path, music, received));
+    }
+    out
+}
+
 /// Removes a received file and, when it is left empty, its folder (not
 /// `stop`); a removed file's path is added to `gone`.
 fn remove_file(file: &Path, stop: &Path, gone: &mut Vec<String>) {
@@ -247,6 +324,25 @@ mod tests {
     use crate::sync_host::settings::SyncDevice;
 
     #[test]
+    fn the_places_given_are_inside_the_music_folders() {
+        let file = |uid: &str, path: &str| (uid.to_owned(), path.to_owned(), 0);
+        let files = [
+            file("u1", "/m/Music/Techno/a.mp3"),
+            file("u2", "/elsewhere/b.mp3"),
+            file("u3", "/m/Received/Bob/House/c.mp3"),
+            file("u1", "/m/Music/a copy.mp3"),
+        ];
+        let got = places_of(
+            &files,
+            &[PathBuf::from("/m/Music")],
+            Some(Path::new("/m/Received")),
+        );
+        assert_eq!(got["u1"], "Techno/a.mp3");
+        assert_eq!(got["u2"], "b.mp3");
+        assert_eq!(got["u3"], "Bob/House/c.mp3");
+    }
+
+    #[test]
     fn each_staging_folder_names_its_sender() {
         let mac = DeviceId::from_bytes([2; 32]);
         let sam = DeviceId::from_bytes([3; 32]);
@@ -262,7 +358,7 @@ mod tests {
             }],
             ..SyncSettings::default()
         };
-        let staged = staged_senders(&settings);
+        let staged = staged_senders(&settings, Path::new("/sync"));
         let dirs: Vec<(&str, &str, Origin)> = staged
             .iter()
             .map(|s| (s.dir.as_str(), s.source.name.as_str(), s.source.origin))

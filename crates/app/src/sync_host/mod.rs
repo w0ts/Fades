@@ -883,6 +883,7 @@ impl SyncHost {
                 self.config.audio_dir.as_deref(),
                 &engine,
             );
+            self.publish_places(&mut lib, (settings, &dir, own));
             drop(lib);
             match planned {
                 Ok(plan) => {
@@ -1127,6 +1128,7 @@ impl SyncHost {
         };
         let own_id = identity.device_id();
         let device = own_id.to_string();
+        self.placing.music = collections.all_folders();
         // Records and settings go to the chosen devices only; the others
         // get this library's list of playlists (written by every round).
         let chosen: Vec<DeviceId> = settings.active().into_iter().map(|(id, _)| id).collect();
