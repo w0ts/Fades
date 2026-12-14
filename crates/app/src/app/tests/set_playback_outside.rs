@@ -124,11 +124,6 @@ fn pitch_at(i: usize) -> f64 {
 fn record(h: &mut Harness, outside: &mut Outside) -> (std::path::PathBuf, Vec<f32>) {
     let files = [tone(h, "A", 0.031), tone(h, "B", 0.017)];
     let ids = h.app.browser.add_files(&files);
-    h.app.toggle_set_recording();
-    let mut before = Vec::new();
-    while h.app.set.recording.is_none() {
-        tick(h, &mut before);
-    }
     let mut heard = Vec::new();
     let mut i = 0;
     let mut step = |h: &mut Harness, o: &mut Outside, heard: &mut Vec<f32>| {
@@ -136,6 +131,11 @@ fn record(h: &mut Harness, outside: &mut Outside) -> (std::path::PathBuf, Vec<f3
         tick(h, heard);
         i += 1;
     };
+    h.app.toggle_set_recording();
+    // The set starts at the callback that takes the press.
+    while h.app.set.recording.is_none() {
+        step(h, outside, &mut heard);
+    }
     // The clock leads; a delay on deck 1's channel follows its tempo.
     let rate = h.app.output_rate();
     h.app.outbox.extend([

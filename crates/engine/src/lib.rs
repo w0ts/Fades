@@ -1104,6 +1104,12 @@ impl Renderer {
             self.push_checkpoint();
             self.outside.start_writing();
         }
+        if self.journal.is_some() {
+            let state = self.current_state();
+            if let Some(journal) = &mut self.journal {
+                journal.start_state(&state);
+            }
+        }
         self.journaled = through;
     }
 
@@ -1888,7 +1894,13 @@ impl Renderer {
     }
 
     fn publish(&mut self) {
-        let state = EngineState {
+        let state = self.current_state();
+        self.state.write(state);
+    }
+
+    /// The state the screen is shown, as it stands now.
+    fn current_state(&self) -> EngineState {
+        EngineState {
             decks: std::array::from_fn(|i| self.decks[i].state()),
             preview: self.preview.state(),
             mixer: self.mixer.state(),
@@ -1905,8 +1917,7 @@ impl Renderer {
             editor_click: self.editor_clicks.sound(),
             timecode: std::array::from_fn(|i| self.timecode[i].as_ref().map(|t| t.state())),
             applied: self.applied,
-        };
-        self.state.write(state);
+        }
     }
 
     /// The Diagnose recorder's record of this callback (`callback_ring`):

@@ -34,7 +34,7 @@ pub use recorder::{Recorded, Recorder, Sink};
 pub use wire::Wire;
 
 use crate::outside::{Outside, OutsideMove};
-use crate::{Command, CommandSender, DECKS};
+use crate::{Command, CommandSender, DECKS, EngineState};
 
 /// Room in the tap: one slot per command sent (a fast fader sends a few
 /// hundred a second); the capture's reader empties it every few ms.
@@ -120,10 +120,21 @@ pub struct Journal {
     producer: rtrb::Producer<JournalEntry>,
     checkpoints: rtrb::Producer<Checkpoint>,
     outside: rtrb::Producer<Outside>,
+    /// The engine's state as the journal went in: what the set starts
+    /// from, read once.
+    start: rtrb::Producer<EngineState>,
     dropped: Arc<AtomicU64>,
 }
 
 impl Journal {
+    /// Hands over the engine's state as the journal went in: after every
+    /// command before the journal's, before any after it. Never waits.
+    pub(crate) fn start_state(&mut self, state: &EngineState) {
+        if self.start.push(*state).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Pushes a move from outside, or counts it lost: never waits.
     pub(crate) fn outside(&mut self, outside: Outside) {
         if self.outside.push(outside).is_err() {
@@ -179,6 +190,7 @@ pub struct Capture {
     sent: rtrb::Consumer<Sent>,
     journal: rtrb::Consumer<JournalEntry>,
     checkpoints: rtrb::Consumer<Checkpoint>,
+    start: rtrb::Consumer<EngineState>,
     /// Checkpoints read before the journal's start was.
     early: Vec<Checkpoint>,
     outside: rtrb::Consumer<Outside>,
@@ -214,10 +226,12 @@ impl Capture {
         let (tap_tx, tap_rx) = rtrb::RingBuffer::new(TAP_CAPACITY);
         let (marks_tx, marks_rx) = rtrb::RingBuffer::new(CHECKPOINT_CAPACITY);
         let (outside_tx, outside_rx) = rtrb::RingBuffer::new(OUTSIDE_CAPACITY);
+        let (start_tx, start_rx) = rtrb::RingBuffer::new(1);
         let journal = Journal {
             producer: journal_tx,
             checkpoints: marks_tx,
             outside: outside_tx,
+            start: start_tx,
             dropped: Arc::clone(&dropped),
         };
         let tap = Tap {
@@ -229,6 +243,7 @@ impl Capture {
             sent: tap_rx,
             journal: journal_rx,
             checkpoints: marks_rx,
+            start: start_rx,
             early: Vec::new(),
             outside: outside_rx,
             early_outside: Vec::new(),
@@ -245,6 +260,15 @@ impl Capture {
     /// The queue is full: the capture goes on, try again.
     pub fn close(sender: &CommandSender) -> Result<(), CaptureError> {
         sender.close_tap(Command::Journal(None))
+    }
+
+    /// The engine's state as the journal went in, once the audio thread
+    /// took it (`None` before, and after it was read): every command before
+    /// the journal's is in it, none after. What a set's state at its start
+    /// is read from, so no command can fall between that state and the
+    /// moves.
+    pub fn start_state(&mut self) -> Option<EngineState> {
+        self.start.pop().ok()
     }
 
     /// Moves what both rings hold into the joiner and appends the moves

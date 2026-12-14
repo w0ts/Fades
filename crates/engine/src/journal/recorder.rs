@@ -133,6 +133,19 @@ impl Recorder {
         first: Option<crate::Command>,
     ) -> Result<Self, CaptureError> {
         let capture = Capture::start_with(sender, first)?;
+        Self::with_capture(sender, capture, sink)
+    }
+
+    /// Records a capture already started on `sender` (`Capture::start_with`)
+    /// to `sink`: what the capture gathered meanwhile is written first.
+    ///
+    /// # Errors
+    /// The thread cannot start (the capture is closed then).
+    pub fn with_capture(
+        sender: &CommandSender,
+        capture: Capture,
+        sink: Sink,
+    ) -> Result<Self, CaptureError> {
         let stop = Arc::new(AtomicBool::new(false));
         let frames = Arc::new(AtomicU64::new(0));
         let (side, side_rx) = mpsc::channel();

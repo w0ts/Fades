@@ -12,7 +12,7 @@ use eframe::egui::{self, Ui};
 use fades_engine::journal::{self, MaterialKind, Origin, SetEvent, Stamped, codec};
 use fades_engine::timecode::DeckTimecode;
 use fades_engine::{
-    Command, DECKS, DeckCommand, KeylockRange, LoopRange, MixerCommand, SyncCommand,
+    Command, DECKS, DeckCommand, EngineState, KeylockRange, LoopRange, MixerCommand, SyncCommand,
 };
 
 use crate::i18n::tr;
@@ -43,11 +43,25 @@ pub(crate) struct SetState {
     pub(super) closing: Option<super::set_overdub::Closing>,
     /// The take list is open.
     pub(crate) takes_open: bool,
-    /// SET was pressed: the recording starts once the audio thread took
-    /// every command sent before, so that the state at its start is the
-    /// one that sounds.
-    starting: bool,
+    /// SET was pressed: the capture runs, and the recording starts once
+    /// the audio thread handed over its state as the capture went in.
+    starting: Option<Starting>,
 }
+
+/// A recording on its way: the capture opened at the press, and what the
+/// interface itself held then.
+#[derive(Debug)]
+struct Starting {
+    capture: journal::Capture,
+    /// The sound settings, the mixer and the FX as the press found them:
+    /// everything the interface sent before the capture, nothing after.
+    sound: Vec<Command>,
+    pressed: Instant,
+}
+
+/// How long SET waits for the audio thread to take its start before it
+/// gives up and says so.
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Debug)]
 pub(super) struct Recording {
@@ -137,7 +151,7 @@ impl App {
 
     /// A recording runs (and was not asked to stop).
     pub(crate) fn set_recording(&self) -> bool {
-        self.set.starting
+        self.set.starting.is_some()
             || self
                 .set
                 .recording
@@ -169,28 +183,79 @@ impl App {
         if self.set_saving() {
             return;
         }
-        if self.set.starting {
-            self.set.starting = false;
+        if self.set.starting.is_some() {
+            self.cancel_set_start();
         } else if self.set.recording.is_some() {
             self.stop_set_recording();
         } else {
-            // What waits goes out first: it belongs to before the set.
-            self.flush();
-            self.set.starting = true;
-            self.start_when_caught_up();
+            self.begin_set_recording();
         }
     }
 
-    /// Starts the recording once the audio thread took all it was sent.
-    fn start_when_caught_up(&mut self) {
+    /// Opens the capture at once: every command after it is the set's.
+    /// What the set starts from is the audio thread's state as the capture
+    /// went in (`poll_set_start`), so no command falls between the two,
+    /// however busy the queue.
+    fn begin_set_recording(&mut self) {
+        // What waits goes out first: it belongs to before the set.
+        self.flush();
+        // The clock's tempo is the engine's: put in at the start.
+        let sound = self.sound_commands(0.0);
         let Ok(engine) = &mut self.engine else {
-            self.set.starting = false;
             return;
         };
-        let sent = engine.controller().command_sender().sent();
-        if self.engine_state().applied >= sent {
-            self.set.starting = false;
-            self.start_set_recording();
+        let sender = engine.controller().command_sender();
+        match journal::Capture::start_with(&sender, Some(Command::Reseed(seed_now()))) {
+            Ok(capture) => {
+                self.set.tracks = TrackTable::default();
+                self.set.starting = Some(Starting {
+                    capture,
+                    sound,
+                    pressed: Instant::now(),
+                });
+                self.poll_set_start();
+            }
+            Err(e) => self.set_failed(format!("{} {e}", tr("Cannot record the set:"))),
+        }
+    }
+
+    /// Starts the recording once the audio thread handed over its state;
+    /// gives up after `START_WAIT`.
+    fn poll_set_start(&mut self) {
+        let Some(starting) = &mut self.set.starting else {
+            return;
+        };
+        if let Some(state) = starting.capture.start_state() {
+            if let Some(starting) = self.set.starting.take() {
+                self.start_set_recording(starting, &state);
+            }
+            return;
+        }
+        if starting.pressed.elapsed() < START_WAIT {
+            return;
+        }
+        let applied = self.engine_state().applied;
+        let sent = self
+            .engine
+            .as_mut()
+            .map_or(0, |e| e.controller().command_sender().sent());
+        log::warn!(
+            "set recording: the audio engine did not take the start in {} s (sent {sent}, applied {applied})",
+            START_WAIT.as_secs()
+        );
+        self.cancel_set_start();
+        self.set_failed(tr("Cannot record the set: the audio engine does not answer").to_owned());
+    }
+
+    /// Closes a capture that never became a recording.
+    fn cancel_set_start(&mut self) {
+        if self.set.starting.take().is_none() {
+            return;
+        }
+        if let Ok(engine) = &mut self.engine
+            && let Err(e) = journal::Capture::close(&engine.controller().command_sender())
+        {
+            log::warn!("set recording: the capture is not closed: {e}");
         }
     }
 
@@ -200,7 +265,7 @@ impl App {
         self.set.last = Some(Err(why));
     }
 
-    fn start_set_recording(&mut self) {
+    fn start_set_recording(&mut self, starting: Starting, state: &EngineState) {
         let Ok(engine) = &mut self.engine else {
             return;
         };
@@ -221,12 +286,11 @@ impl App {
             block,
             ..SetHeader::default()
         };
-        self.set.tracks = TrackTable::default();
         let mut bytes = Vec::new();
         if let Ok(json) = serde_json::to_vec(&header) {
             codec::put_record(&mut bytes, codec::HEADER, &json);
         }
-        let snapshot = self.set_snapshot();
+        let snapshot = self.set_snapshot(starting.sound, state);
         for record in self.set.tracks.take_fresh() {
             codec::put_record(&mut bytes, codec::TRACK, &record);
         }
@@ -248,12 +312,15 @@ impl App {
         let file = match file {
             Ok(f) => f,
             Err(e) => {
+                if let Err(e) = journal::Capture::close(&sender) {
+                    log::warn!("set recording: the capture is not closed: {e}");
+                }
                 self.set_failed(format!("{} {e}", tr("Cannot record the set:")));
                 return;
             }
         };
-        let seed = seed_now();
-        match journal::Recorder::start(&sender, Box::new(std::io::BufWriter::new(file)), seed) {
+        let sink = Box::new(std::io::BufWriter::new(file));
+        match journal::Recorder::with_capture(&sender, starting.capture, sink) {
             Ok(recorder) => {
                 log::info!("set recording: {}", part.display());
                 self.set.recording = Some(Recording {
@@ -289,9 +356,7 @@ impl App {
 
     /// Writes the set once a stop asked for went through.
     pub(crate) fn poll_set_recording(&mut self) {
-        if self.set.starting {
-            self.start_when_caught_up();
-        }
+        self.poll_set_start();
         let live = self.live_inputs_used();
         let Some(recording) = &mut self.set.recording else {
             return;
@@ -345,9 +410,9 @@ impl App {
         if self.set.playback.is_some() {
             return self.overdub_note_for_load(deck);
         }
-        let Some(recording) = &self.set.recording else {
+        if self.set.recording.is_none() && self.set.starting.is_none() {
             return 0;
-        };
+        }
         let Some(id) = self
             .decks
             .get(deck)
@@ -357,8 +422,11 @@ impl App {
         };
         let browser = &mut self.browser;
         let note = self.set.tracks.note(id, || track_entry(browser, id));
-        for record in self.set.tracks.take_fresh() {
-            recording.recorder.side(codec::TRACK, record);
+        // While the recording starts, its new tracks go in with its start.
+        if let Some(recording) = &self.set.recording {
+            for record in self.set.tracks.take_fresh() {
+                recording.recorder.side(codec::TRACK, record);
+            }
         }
         note
     }
@@ -391,12 +459,21 @@ impl App {
     }
 
     /// The state at the set's start, as moves: the sound settings, the
-    /// mixer, the FX, the decks' settings, each loaded deck's track (by
-    /// identity) with its grid, cues, tempo, key and loop. Where the decks
-    /// stand comes from the audio thread's first checkpoint (`set_file`).
-    fn set_snapshot(&mut self) -> Vec<(SetEvent, u64)> {
-        let state = self.engine_state();
-        let mut commands = self.sound_commands(state.sync.clock_bpm);
+    /// mixer, the FX (`sound`, as the press found them), the decks'
+    /// settings, each loaded deck's track (by identity) with its grid,
+    /// cues, tempo, key and loop, from the engine's `state` as the capture
+    /// went in. Where the decks stand comes from the audio thread's first
+    /// checkpoint (`set_file`).
+    fn set_snapshot(&mut self, sound: Vec<Command>, state: &EngineState) -> Vec<(SetEvent, u64)> {
+        let mut commands: Vec<Command> = sound
+            .into_iter()
+            .map(|c| match c {
+                Command::Sync(SyncCommand::SetClockBpm(_)) => {
+                    Command::Sync(SyncCommand::SetClockBpm(state.sync.clock_bpm))
+                }
+                c => c,
+            })
+            .collect();
         let s = &self.settings;
         let range = if s.keylock_scratch_range {
             KeylockRange::Scratch

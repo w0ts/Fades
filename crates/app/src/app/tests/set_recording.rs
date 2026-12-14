@@ -4,7 +4,7 @@
 
 use fades_control::{Action, Trigger};
 use fades_engine::journal::{Origin, SetEvent};
-use fades_engine::{DeckCommand, MixerCommand};
+use fades_engine::{Command, DeckCommand, MixerCommand, SyncCommand};
 
 use super::Harness;
 use crate::features::Feature;
@@ -154,4 +154,75 @@ fn set_does_not_start_rec_and_rec_does_not_start_set() {
     assert!(h.app.recorder.recording());
     assert!(!h.app.set_recording());
     h.press(Action::RecordStop);
+}
+
+/// Link on sends its timeline every frame, after the frame's callback: the
+/// audio thread has never taken everything sent when the frame looks. SET
+/// starts all the same, at the next callback.
+#[test]
+fn set_starts_while_a_command_goes_out_every_frame() {
+    let mut h = with_sets("set-rec-busy");
+    h.app.outbox.push(Command::LinkTimeline(None));
+    h.frame();
+    h.app.toggle_set_recording();
+    for _ in 0..20 {
+        if h.app.set.recording.is_some() {
+            break;
+        }
+        h.app.outbox.push(Command::LinkTimeline(None));
+        h.frame();
+    }
+    assert!(h.app.set.recording.is_some(), "SET never started");
+    stop(&mut h);
+    assert!(matches!(h.app.set.last, Some(Ok(_))));
+}
+
+/// A move sent before SET and not carried out yet is in the set's start.
+#[test]
+fn the_start_holds_a_move_still_on_its_way() {
+    let mut h = with_sets("set-rec-on-its-way");
+    assert!(h.app.engine_state().sync.synced[0]);
+    h.app
+        .outbox
+        .push(Command::Sync(SyncCommand::SetSync(0, false)));
+    h.app.toggle_set_recording();
+    h.until("the set records", |app| app.set.recording.is_some());
+    stop(&mut h);
+    let sets = set_file::sets_in(&h.dir.join("Recordings").join("Sets"));
+    let set = set_file::read(&sets[0]).unwrap();
+    let start: Vec<_> = set
+        .moves
+        .iter()
+        .filter(|m| m.origin == Origin::Snapshot)
+        .map(|m| &m.event)
+        .collect();
+    assert!(
+        start
+            .iter()
+            .any(|e| matches!(e, SetEvent::Sync(SyncCommand::SetSync(0, false)))),
+        "{start:?}"
+    );
+    assert!(
+        !start
+            .iter()
+            .any(|e| matches!(e, SetEvent::Sync(SyncCommand::SetSync(0, true)))),
+        "{start:?}"
+    );
+}
+
+/// No callback takes the start (the audio is stuck): SET gives up and
+/// says so, instead of standing at 0:00.
+#[test]
+fn a_start_the_engine_never_takes_fails_and_says_so() {
+    let mut h = with_sets("set-rec-no-audio");
+    h.app.toggle_set_recording();
+    assert!(h.app.set_recording());
+    let start = std::time::Instant::now();
+    while h.app.set_recording() {
+        assert!(start.elapsed() < super::WAIT, "SET waits forever");
+        h.ui_frame();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(h.app.set.recording.is_none());
+    assert!(matches!(h.app.set.last, Some(Err(_))));
 }

@@ -79,12 +79,12 @@ fn record_with(h: &mut Harness, stateful: bool) -> (std::path::PathBuf, Vec<f32>
     let files = [tone(h, "A", 0.031), tone(h, "B", 0.017)];
     let ids = h.app.browser.add_files(&files);
     h.app.toggle_set_recording();
-    // It starts once the audio thread took what was sent before.
-    let mut before = Vec::new();
-    while h.app.set.recording.is_none() {
-        tick(h, &mut before);
-    }
+    // The set starts at the callback that takes the press: the recording
+    // runs once the interface has the engine's state from it.
     let mut heard = Vec::new();
+    while h.app.set.recording.is_none() {
+        tick(h, &mut heard);
+    }
     if stateful {
         stateful_moves(h);
     }
