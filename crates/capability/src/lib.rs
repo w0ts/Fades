@@ -30,4 +30,4 @@ pub use score::{
     Allowed, Concurrent, Env, KeylockQuality, Limits, Reason, StemModel, Window, deck_factor,
     limits, pick_keylock, pick_stem_model, pick_stem_model_concurrent, realtime_factor,
 };
-pub use store::{Loaded, Setup, Store};
+pub use store::{Loaded, Setup, Store, Stream};

@@ -25,6 +25,17 @@ pub struct Setup {
     /// The backend the stems would run on now, when that is known before a
     /// separator is loaded; `None`: any backend's result applies.
     pub backend: Option<Backend>,
+    /// The audio stream playing now; `None` (no audio device): any stream's
+    /// result applies.
+    pub stream: Option<Stream>,
+}
+
+/// An audio stream's sample rate and buffer size: a callback has the time of
+/// its buffer, so a result measured on another stream says nothing of this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stream {
+    pub sample_rate: u32,
+    pub period_frames: u32,
 }
 
 /// The file's contents.
@@ -60,6 +71,9 @@ impl Setup {
                 .backend
                 .as_ref()
                 .is_none_or(|b| c.backend.same_kind(b) || c.backend == Backend::Unknown)
+            && self.stream.is_none_or(|s| {
+                c.audio.sample_rate == s.sample_rate && c.audio.period_frames == s.period_frames
+            })
     }
 }
 
@@ -70,6 +84,16 @@ impl Store {
             .iter()
             .filter(|c| setup.applies(c))
             .max_by_key(|c| c.measured_at)
+    }
+
+    /// Whether a result would apply to `setup` but for its audio stream: the
+    /// device was tested, on another sample rate or buffer size.
+    pub fn tested_on_another_stream(&self, setup: &Setup) -> bool {
+        let any_stream = Setup {
+            stream: None,
+            ..setup.clone()
+        };
+        self.applying(setup).is_none() && self.applying(&any_stream).is_some()
     }
 
     /// Keeps `c`: it replaces the result of the same device and backend, and
@@ -167,6 +191,7 @@ mod tests {
             quality: ModelWindow::Short,
             app_version: "0.3.9".into(),
             backend: None,
+            stream: None,
         }
     }
 
@@ -186,6 +211,41 @@ mod tests {
         assert!(!s.applies(&c), "the backend changed: test again");
         s.backend = Some(Backend::Cpu { threads: 4 });
         assert!(s.applies(&c));
+    }
+
+    #[test]
+    fn a_result_applies_only_to_the_stream_it_was_measured_on() {
+        let mut c = result(3_700, Backend::CoreMl, 10);
+        c.audio.sample_rate = 48_000;
+        c.audio.period_frames = 256;
+        let on = |sample_rate, period_frames| Setup {
+            stream: Some(Stream {
+                sample_rate,
+                period_frames,
+            }),
+            ..setup(3_700)
+        };
+        assert!(on(48_000, 256).applies(&c));
+        assert!(!on(48_000, 64).applies(&c), "a smaller buffer: test again");
+        assert!(!on(48_000, 512).applies(&c), "another buffer: test again");
+        assert!(!on(44_100, 256).applies(&c), "another rate: test again");
+        assert!(setup(3_700).applies(&c), "no audio device: any stream's");
+        let older = result(3_700, Backend::CoreMl, 10);
+        assert!(
+            !on(48_000, 256).applies(&older),
+            "a result without its stream"
+        );
+        let mut store = Store::default();
+        store.record(c);
+        assert!(!store.tested_on_another_stream(&on(48_000, 256)));
+        assert!(store.tested_on_another_stream(&on(48_000, 64)));
+        assert!(!store.tested_on_another_stream(&setup(3_700)), "no device");
+        let mut newer = on(48_000, 64);
+        newer.app_version = "0.4.0".into();
+        assert!(
+            !store.tested_on_another_stream(&newer),
+            "not for the stream"
+        );
     }
 
     #[test]

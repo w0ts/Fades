@@ -3,13 +3,14 @@
 //! limits come from [`Effective`] (the person's override, else the test),
 //! and the pure rules here say what each one does.
 
-use fades_capability::{Capability, Choice, Effective, Limits, Setup, StemModel, Store};
+use fades_capability::{Capability, Choice, Effective, Limits, Setup, StemModel, Store, Stream};
 use fades_separate::{Preference, Quality};
 
 use crate::prefs::Settings;
 
-/// What the app is now, to tell whether a result applies.
-pub fn setup_now(settings: &Settings) -> Setup {
+/// What the app is now, to tell whether a result applies: `stream` is the
+/// audio stream playing (`None`: no audio device).
+pub fn setup_now(settings: &Settings, stream: Option<Stream>) -> Setup {
     // The model the person's own choice gives, the test's limits left out:
     // the result is for that window, whatever the limits then chose.
     let quality = chosen_quality(settings.limits.stem_model);
@@ -18,6 +19,7 @@ pub fn setup_now(settings: &Settings) -> Setup {
         quality: super::window_of(quality),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         backend: None,
+        stream,
     }
 }
 

@@ -31,7 +31,14 @@ pub(crate) struct DeviceTestState {
     /// The first-launch setup.
     pub(super) setup: super::performance::Setup,
     /// The stem model preference the result was matched for.
-    matched_for: Option<fades_capability::Choice<StemModel>>,
+    matched_for: Option<(
+        fades_capability::Choice<StemModel>,
+        Option<fades_capability::Stream>,
+    )>,
+    /// Whether this device has a result for another audio stream only.
+    pub(super) on_another_stream: bool,
+    /// The stream Performance was opened again for, once a session.
+    pub(super) asked_for_stream: Option<fades_capability::Stream>,
     /// The keylock engine last sent to the decks.
     pub(super) keylock_sent: fades_capability::KeylockQuality,
     effective: Effective,
@@ -54,6 +61,11 @@ fn start_runner(config: Config, wake: Box<dyn Fn() + Send>) -> Handle {
 }
 
 impl DeviceTestState {
+    /// The audio stream the result was matched for.
+    pub(super) fn matched_stream(&self) -> Option<fades_capability::Stream> {
+        self.matched_for.and_then(|(_, stream)| stream)
+    }
+
     pub(crate) fn new(persist: bool) -> Self {
         Self {
             // Tests never reach the machine's own file.
@@ -70,6 +82,8 @@ impl DeviceTestState {
             tested: None,
             setup: super::performance::Setup::default(),
             matched_for: None,
+            on_another_stream: false,
+            asked_for_stream: None,
             keylock_sent: fades_capability::KeylockQuality::default(),
             effective: Effective::default(),
             stopped: None,
@@ -128,16 +142,29 @@ impl App {
         }
     }
 
-    /// The result that applies to this setup (again when the model choice
-    /// changed).
+    /// The result that applies to this setup (again when the model choice or
+    /// the audio stream changed).
     fn match_result(&mut self) {
-        let preference = self.settings.limits.stem_model;
-        if self.device_test.matched_for == Some(preference) {
+        let key = (self.settings.limits.stem_model, self.audio_stream());
+        if self.device_test.matched_for == Some(key) {
             return;
         }
-        self.device_test.matched_for = Some(preference);
-        let setup = apply::setup_now(&self.settings);
+        self.device_test.matched_for = Some(key);
+        let setup = apply::setup_now(&self.settings, key.1);
         self.device_test.tested = apply::tested(&self.device_test.store, &setup);
+        self.device_test.on_another_stream =
+            self.device_test.store.tested_on_another_stream(&setup);
+    }
+
+    /// The audio stream playing, as the test measures it (`test_config`).
+    pub(super) fn audio_stream(&self) -> Option<fades_capability::Stream> {
+        self.engine
+            .as_ref()
+            .ok()
+            .map(|engine| fades_capability::Stream {
+                sample_rate: engine.info().sample_rate,
+                period_frames: device_test::period_of(engine.info().buffer_frames),
+            })
     }
 
     /// Shows no more decks than the limit allows, and the person's own
@@ -414,8 +441,10 @@ mod tests {
     use eframe::egui;
     use fades_capability::{AudioResult, Backend, StemsResult};
 
-    fn slow_device() -> Capability {
-        let setup = apply::setup_now(&crate::Settings::default());
+    /// A slow result, measured on `app`'s audio stream.
+    fn slow_device(app: &App) -> Capability {
+        let setup = apply::setup_now(&crate::Settings::default(), None);
+        let stream = app.audio_stream().expect("the test's engine");
         Capability {
             device: setup.device,
             app_version: setup.app_version,
@@ -426,6 +455,8 @@ mod tests {
             audio: AudioResult {
                 headroom_pct_2: Some(60.0),
                 headroom_pct_4: Some(10.0),
+                sample_rate: stream.sample_rate,
+                period_frames: stream.period_frames,
                 ..AudioResult::default()
             },
             stems: StemsResult {
@@ -456,7 +487,7 @@ mod tests {
         let state = EngineState::default();
         let ctx = egui::Context::default();
         app.settings.deck_count = 4;
-        app.device_test.store.record(slow_device());
+        app.device_test.store.record(slow_device(&app));
         app.device_test.matched_for = None;
         app.update_device_test(&ctx, &state);
         assert_eq!(app.settings.deck_count, 2, "4 decks left 10 %: two");
@@ -477,11 +508,37 @@ mod tests {
     }
 
     #[test]
+    fn a_result_of_another_buffer_size_does_not_apply_and_performance_opens_once() {
+        let (mut app, _renderer) = App::offline();
+        let state = EngineState::default();
+        let ctx = egui::Context::default();
+        app.settings.deck_count = 4;
+        let mut other = slow_device(&app);
+        other.audio.period_frames *= 2;
+        app.device_test.store.record(other);
+        app.device_test.matched_for = None;
+        app.device_test.frames = OFFER_AFTER_FRAMES;
+        app.update_device_test(&ctx, &state);
+        assert!(
+            app.device_test.tested.is_none(),
+            "measured on another buffer"
+        );
+        assert_eq!(app.settings.deck_count, 4, "its limits do not apply");
+        assert!(
+            app.prefs.shows(crate::prefs::Section::Performance),
+            "asked to test again"
+        );
+        app.prefs.open = false;
+        app.update_device_test(&ctx, &state);
+        assert!(!app.prefs.open, "once for this stream");
+    }
+
+    #[test]
     fn a_deck_over_the_limit_does_not_start_live_stems() {
         let (mut app, _renderer) = App::offline();
         let state = EngineState::default();
         let ctx = egui::Context::default();
-        app.device_test.store.record(slow_device());
+        app.device_test.store.record(slow_device(&app));
         app.device_test.matched_for = None;
         app.update_device_test(&ctx, &state);
         let start = app.separation(0, Some(1), true);

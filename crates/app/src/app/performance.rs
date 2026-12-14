@@ -52,6 +52,14 @@ pub(crate) fn due(offered: bool, tested: bool, calm: bool) -> bool {
     calm && !offered && !tested
 }
 
+/// Whether Preferences should open on Performance again: the device was
+/// tested on another audio stream (sample rate or buffer size) and not this
+/// one, the page was not opened for this stream yet, and nothing else is in
+/// the way.
+pub(crate) fn due_again(on_another_stream: bool, asked: bool, calm: bool) -> bool {
+    calm && on_another_stream && !asked
+}
+
 impl App {
     /// Once a frame: opens Preferences on Performance the first time and
     /// keeps the page's models current.
@@ -61,6 +69,12 @@ impl App {
             // Seen is enough: it is not shown again, whatever is done.
             self.device_test.store.offered = true;
             self.save_device_store();
+            self.prefs.open_section(ctx, Section::Performance);
+        }
+        let stream = self.device_test.matched_stream();
+        let asked = stream.is_some() && self.device_test.asked_for_stream == stream;
+        if due_again(self.device_test.on_another_stream, asked, calm) {
+            self.device_test.asked_for_stream = stream;
             self.prefs.open_section(ctx, Section::Performance);
         }
         let shown = self.prefs.shows(Section::Performance);
@@ -257,6 +271,16 @@ mod tests {
         assert!(!due(true, false, true), "seen once: not again");
         assert!(!due(false, true, true), "a result applies already");
         assert!(!due(false, false, false), "something else is on screen");
+        assert!(due_again(true, false, true));
+        assert!(!due_again(true, true, true), "once a stream");
+        assert!(
+            !due_again(false, false, true),
+            "tested on this stream, or never"
+        );
+        assert!(
+            !due_again(true, false, false),
+            "something else is on screen"
+        );
     }
 
     #[test]
@@ -335,13 +359,18 @@ mod tests {
                 ..ScenarioResult::default()
             })
             .collect();
+        let stream = app.audio_stream().expect("the test's engine");
         Capability {
             device: crate::device_test::this_device(),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             backend: Backend::CoreMl,
             quality: crate::device_test::window_of(quality),
             hop_s: crate::device_test::hop_s(quality),
-            audio: AudioResult::default(),
+            audio: AudioResult {
+                sample_rate: stream.sample_rate,
+                period_frames: stream.period_frames,
+                ..AudioResult::default()
+            },
             scenarios: results,
             stem_bench: Some(StemBench {
                 backend: BenchBackend::Gpu,
