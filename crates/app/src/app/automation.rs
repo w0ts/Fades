@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 use fades_control::{Action, Trigger};
 use fades_engine::{Command, DECKS, DeckCommand, EngineState, SyncCommand};
 
-use crate::App;
 use crate::automation::{self as auto, Mode, Tick};
 use crate::browser::auto_button::{AutoRequest, AutoView};
 use crate::i18n::tr;
+use crate::{App, track_sections};
 
 /// How long a load may take before its play step is given up.
 const LOAD_GIVE_UP: Duration = Duration::from_secs(30);
@@ -51,7 +51,7 @@ pub(crate) struct Automation {
     used: [Option<u64>; DECKS],
     /// The track Auto DJ picked for each deck.
     picked: [Option<i64>; DECKS],
-    /// Tracks whose drops and breaks were asked for this session.
+    /// Tracks whose section map was asked for this session.
     asked: HashSet<i64>,
 }
 
@@ -257,8 +257,9 @@ impl App {
         }
     }
 
-    /// Asks once per track for the drops and breaks of a deck's track that
-    /// has none stored: they are found in the background.
+    /// Asks once per track for the section map of a deck's track that has
+    /// none stored: it is found in the background (the browser looks once
+    /// a session, whoever asks first).
     fn find_missing_sections(&mut self) {
         for deck in 0..DECKS {
             let view = &self.decks[deck];
@@ -267,10 +268,10 @@ impl App {
             };
             let known = view.is_busy()
                 || view.automatic.stale(Some(track))
-                || !view.automatic.cues.is_empty();
+                || view.automatic.cues.iter().any(track_sections::is_section);
             if !known && self.automation.asked.insert(track) {
-                log::info!("automation: looking for the drops and breaks of track {track}");
-                self.browser.find_automatic_cues(track);
+                log::info!("automation: looking for the section map of track {track}");
+                self.browser.find_section_map(track, &view.automatic.cues);
             }
         }
     }
@@ -349,7 +350,7 @@ impl App {
         self.automation.own_load = None;
     }
 
-    /// Whether the drops and breaks of `track` were asked for.
+    /// Whether the section map of `track` was asked for.
     #[cfg(test)]
     pub(crate) fn sections_asked(&self, track: i64) -> bool {
         self.automation.asked.contains(&track)

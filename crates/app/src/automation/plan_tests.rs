@@ -1,26 +1,26 @@
 use super::plan::{MixPlan, Outgoing, Setup, Style, Timing, length, plan, style};
-use super::shape::{Found, Shape};
+use super::shape::{Shape, Start};
+use fades_analysis::section_map::PartKind::{self, Down, Drop, Intro, Outro};
 
-fn shape(at: &[(f64, bool)], levels: &[f32], end: f64) -> Shape {
-    let found: Vec<Found> = at
-        .iter()
-        .map(|&(bar, drop)| Found {
-            bar,
-            drop,
-            strength: 1.0,
-        })
-        .collect();
-    Shape::new(&found, levels, end)
+fn shape(at: &[(f64, Option<PartKind>)], levels: &[f32], end: f64) -> Shape {
+    let starts: Vec<Start> = at.iter().map(|&(bar, kind)| Start { bar, kind }).collect();
+    Shape::new(&starts, levels, end)
 }
 
 fn flat(bars: usize) -> Vec<f32> {
     vec![0.8; bars]
 }
 
-/// Ends on a break at bar 112: a bass-less outro of 16 bars.
+/// Its outro starts at bar 112: 16 bars without the bass.
 fn ends_on_break() -> Shape {
     shape(
-        &[(16.0, true), (64.0, false), (80.0, true), (112.0, false)],
+        &[
+            (0.0, Some(Intro)),
+            (16.0, Some(Drop)),
+            (64.0, Some(Down)),
+            (80.0, Some(Drop)),
+            (112.0, Some(Outro)),
+        ],
         &flat(128),
         128.0,
     )
@@ -31,11 +31,21 @@ fn ends_on_break() -> Shape {
 fn ends_with_bass() -> Shape {
     let mut levels = flat(128);
     levels[120..].fill(0.1);
-    shape(&[(16.0, true), (64.0, false), (96.0, true)], &levels, 128.0)
+    shape(
+        &[
+            (0.0, Some(Intro)),
+            (16.0, Some(Drop)),
+            (64.0, Some(Down)),
+            (96.0, Some(Drop)),
+        ],
+        &levels,
+        128.0,
+    )
 }
 
+/// An intro, then the drop at `bar`.
 fn drop_at(bar: f64) -> Shape {
-    shape(&[(bar, true)], &flat(128), 128.0)
+    shape(&[(0.0, Some(Intro)), (bar, Some(Drop))], &flat(128), 128.0)
 }
 
 fn auto() -> Setup {
@@ -87,7 +97,7 @@ fn a_bassless_outro_takes_the_first_drop_on_its_last_break() {
     assert_eq!(p.cue_bar, Some(0.0), "16 bars before its drop");
     assert!(near(p.tail, 8.0), "the rest of the outro, at most 8 bars");
     assert!(p.filter);
-    assert_eq!(p.why, "lands on its last break");
+    assert_eq!(p.why, "lands on its outro");
 }
 
 #[test]
@@ -117,23 +127,43 @@ fn a_short_intro_gives_the_drop_swap() {
 }
 
 #[test]
-fn a_weak_first_drop_is_skipped() {
-    let found = [
-        Found {
-            bar: 4.0,
-            drop: true,
-            strength: 0.2,
-        },
-        Found {
-            bar: 16.0,
-            drop: true,
-            strength: 0.9,
-        },
-    ];
-    let incoming = Shape::new(&found, &flat(128), 128.0);
+fn a_section_of_unknown_bass_does_not_end_the_intro() {
+    let incoming = shape(
+        &[(0.0, Some(Intro)), (4.0, None), (16.0, Some(Drop))],
+        &flat(128),
+        128.0,
+    );
     let p = mix(&ends_on_break(), 50.0, &incoming, auto());
     assert_eq!(p.bars, 16);
     assert_eq!(p.cue_bar, Some(0.0));
+}
+
+#[test]
+fn the_outro_where_the_user_put_it_takes_the_drop() {
+    let moved = shape(
+        &[
+            (0.0, Some(Intro)),
+            (16.0, Some(Drop)),
+            (64.0, Some(Down)),
+            (80.0, Some(Drop)),
+            (104.0, Some(Outro)),
+        ],
+        &flat(128),
+        128.0,
+    );
+    let p = mix(&moved, 50.0, &drop_at(16.0), auto());
+    assert_eq!((p.style, p.bars), (Style::FilterOut, 16));
+    assert!(near(p.swap, 104.0) && near(p.start, 88.0), "{p:?}");
+    assert!(near(p.tail, 8.0));
+    // Its last section a break of the user's, after a drop: the same.
+    let down = shape(
+        &[(0.0, Some(Intro)), (16.0, Some(Drop)), (96.0, Some(Down))],
+        &flat(128),
+        128.0,
+    );
+    let p = mix(&down, 50.0, &drop_at(16.0), auto());
+    assert!(near(p.swap, 96.0), "{p:?}");
+    assert_eq!(p.why, "lands where its bass goes out");
 }
 
 #[test]
@@ -155,7 +185,16 @@ fn without_sections_the_fade_ends_with_the_music() {
 
 #[test]
 fn the_transition_never_runs_past_the_end() {
-    let late = shape(&[(16.0, true), (120.0, true)], &flat(128), 128.0);
+    let late = shape(
+        &[
+            (0.0, Some(Intro)),
+            (16.0, Some(Drop)),
+            (112.0, Some(Down)),
+            (120.0, Some(Drop)),
+        ],
+        &flat(128),
+        128.0,
+    );
     let p = mix(&late, 50.0, &drop_at(16.0), auto());
     assert_eq!(p.style, Style::LongBlend);
     assert!(p.swap + p.tail <= 128.0, "{p:?}");

@@ -1,7 +1,7 @@
 //! The app's side of automatic cues: each deck, and the Track Editor's,
 //! keeps the ones of its track (read from the library when the track
-//! changes or the analysis finds new ones): its section map and the drops
-//! and breaks the automatic mixing reads. The rules live in
+//! changes or the analysis finds new ones): its section map, which the
+//! decks show and the automatic mixing reads. The rules live in
 //! `crate::automatic_cues`.
 
 use fades_engine::{DECKS, EDITOR};

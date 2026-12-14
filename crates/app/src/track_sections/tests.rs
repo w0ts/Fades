@@ -211,6 +211,31 @@ fn deleting_or_moving_a_section_off_a_found_one_leaves_a_mark() {
 }
 
 #[test]
+fn a_section_named_by_the_user_stands_for_the_found_one_it_hides() {
+    let list = CueList::new(&[
+        section(33.0, "Big one"),
+        section(48.0, "Mine"),
+        section(64.5, "Outro"),
+    ]);
+    let map = found(&[(0.0, "intro"), (32.0, "drop"), (64.0, "down")]);
+    let shown = starts(Some(&list), &map, NEAR);
+    let kinds: Vec<(f64, Option<PartKind>)> = shown
+        .iter()
+        .map(|s| (s.start_s, standing_for(s, &map, NEAR)))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (0.0, Some(PartKind::Intro)),
+            (33.0, Some(PartKind::Drop)),
+            (48.0, None),
+            (64.5, Some(PartKind::Outro))
+        ],
+        "a free name takes the hidden drop's kind; none hidden: unknown; a kind's word wins"
+    );
+}
+
+#[test]
 fn the_reach_is_one_bar() {
     assert!((near_s(0.5) - 2.0).abs() < 1e-12);
 }

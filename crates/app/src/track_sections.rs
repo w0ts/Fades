@@ -172,6 +172,18 @@ pub fn starts(list: Option<&CueList>, found: &[AutomaticCue], near_s: f64) -> Ve
     starts
 }
 
+/// The kind `section` (one of [`starts`]) stands for: its own, else, for
+/// a section of the user's with a name of its own, the kind of the found
+/// section it hides (one within `near_s`); `None` when it hides none.
+pub fn standing_for(section: &Section, found: &[AutomaticCue], near_s: f64) -> Option<PartKind> {
+    section.kind.or_else(|| {
+        section.cue?;
+        found_sections(found)
+            .find(|f| (f.start_s - section.start_s).abs() < near_s)
+            .and_then(|f| f.kind)
+    })
+}
+
 /// The sections of the analysis's map, as found.
 fn found_sections(found: &[AutomaticCue]) -> impl Iterator<Item = Section> + '_ {
     found.iter().filter(|c| is_section(c)).filter_map(|c| {
