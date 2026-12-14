@@ -1,8 +1,10 @@
 //! The audio transfer worker (Wi-Fi sync, stage 2): on a thread of its own it
-//! brings the planned tracks over from a paired computer, each into the
-//! imports folder as the app's own copy, then adds the copy to this
-//! device's library with the identity it was verified to have, so the
-//! computer's cues, ratings and tags apply to it at once.
+//! brings the planned tracks over from a paired computer, each into a
+//! staging folder, files it under the sender in the received folder (at
+//! the place the sender keeps it, see `crate::received`) as the app's own
+//! copy, then adds the copy to this device's library with the identity it
+//! was verified to have, so the computer's cues, ratings and tags apply to
+//! it at once.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use fades_library::clock::LocalTime;
+use fades_library::received::{Origin, ReceivedFile};
 use fades_library::transfer_lists::{Direction, info_line};
 use fades_library::{FileFacts, Library};
 use fades_wifisync::{AudioOptions, AudioProgressFn, AudioSink, Peer, StopFlag, Wanted};
@@ -18,6 +21,7 @@ use super::LibrarySource;
 use super::audio::{self, Item};
 use super::rules;
 use super::tablet::{Fetched, Job, Phase, Shared, lock};
+use crate::received::placer::{self, LibraryAccess, Source};
 
 /// What a transfer needs, taken on the screen's thread.
 #[derive(Debug, Clone)]
@@ -25,8 +29,10 @@ pub(crate) struct FetchJob {
     pub base: Job,
     /// The tracks to bring over (the plan's items: none of them here).
     pub items: Vec<Item>,
-    /// The folder this computer's audio goes into.
+    /// The staging folder this computer's audio is received into.
     pub dir: PathBuf,
+    /// The received folder it is filed in; `None` keeps it in `dir`.
+    pub received: Option<PathBuf>,
     /// The computer's name, for the screen.
     pub name: String,
     /// Set when the audio comes from a person who shared playlists: the
@@ -57,6 +63,12 @@ impl Db {
     }
 }
 
+impl LibraryAccess for Db {
+    fn with<T>(&mut self, f: impl FnOnce(&mut Library) -> T) -> T {
+        Self::with(self, f)
+    }
+}
+
 /// Takes the verified files: names them, adds them to the library and gives
 /// them the identity that was checked, never hashing them again.
 struct LibrarySink {
@@ -64,8 +76,49 @@ struct LibrarySink {
     /// Where the copies live; their final names are chosen here.
     dir: PathBuf,
     names: HashMap<String, (String, String)>,
+    /// Where the sender keeps each track (see `RemoteTrack::place`).
+    places: HashMap<String, String>,
+    /// The received folder and the sender the copies are filed under.
+    filing: Option<(PathBuf, Source)>,
     /// The giver (device id, name) the copies are marked as received from.
     received_from: Option<(String, String)>,
+}
+
+/// Where a copy went.
+enum Kept {
+    /// Filed in the received folder, at this place (empty: by its name).
+    Placed(PathBuf, String),
+    /// Kept in the staging folder (no received folder, or it cannot be
+    /// reached now).
+    Staged(PathBuf),
+    /// The file there is this track's already.
+    Here,
+}
+
+impl LibrarySink {
+    /// Files the verified copy `path` of `uid`, named `name` when its place
+    /// is not known.
+    fn keep(&mut self, uid: &str, path: &Path, name: &str) -> std::io::Result<Kept> {
+        if let Some((root, source)) = &self.filing {
+            let place = self.places.get(uid).map(String::as_str);
+            let place = place.filter(|p| !p.is_empty());
+            match placer::spot(&mut self.db, root, source, (path, uid), place, name) {
+                Ok(Some(spot)) if spot.already => {
+                    std::fs::remove_file(path)?;
+                    return Ok(Kept::Here);
+                }
+                Ok(Some(spot)) => {
+                    placer::move_file(path, &spot.path)?;
+                    return Ok(Kept::Placed(spot.path, spot.place));
+                }
+                Ok(None) => {}
+                Err(e) => return Err(other(e)),
+            }
+        }
+        let target = audio::free_path(&self.dir, name, Path::exists);
+        std::fs::rename(path, &target)?;
+        Ok(Kept::Staged(target))
+    }
 }
 
 fn other(e: impl std::fmt::Display) -> std::io::Error {
@@ -88,8 +141,12 @@ impl AudioSink for LibrarySink {
             .and_then(|e| e.to_str())
             .unwrap_or_default();
         let name = audio::file_name(&artist, &title, ext);
-        let target = audio::free_path(&self.dir, &name, Path::exists);
-        std::fs::rename(path, &target)?;
+        let (target, place) = match self.keep(&wanted.uid, path, &name)? {
+            Kept::Placed(target, place) => (target, Some(place)),
+            Kept::Staged(target) => (target, None),
+            Kept::Here => return Ok(()),
+        };
+        let sender = self.filing.as_ref().map(|(_, s)| s.id.clone());
         let added = self.db.with(|lib| {
             let facts = FileFacts::read(&target);
             let id = lib
@@ -100,6 +157,15 @@ impl AudioSink for LibrarySink {
                 .flatten()
                 .ok_or_else(|| other("the library did not take the file"))?;
             lib.set_track_uid(id, &wanted.uid).map_err(other)?;
+            if let (Some(place), Some(sender)) = (place, sender) {
+                let file = ReceivedFile {
+                    track_id: id,
+                    origin: Origin::Share,
+                    sender,
+                    place,
+                };
+                lib.mark_received_file(&file).map_err(other)?;
+            }
             if let Some((device, giver)) = &self.received_from {
                 lib.mark_received(id, device, giver).map_err(other)?;
                 let info = info_line(Direction::Received, giver, LocalTime::now(), "Wi-Fi");
@@ -114,6 +180,21 @@ impl AudioSink for LibrarySink {
             return Err(e);
         }
         Ok(())
+    }
+}
+
+/// Who a transfer's copies are filed under: the giver (or the computer),
+/// by its fingerprint.
+fn sender_of(job: &FetchJob, peer: &Peer) -> Source {
+    let id = job
+        .received_from
+        .clone()
+        .unwrap_or_else(|| peer.fingerprint.to_hex());
+    Source {
+        short: id.chars().take(7).collect::<String>().to_uppercase(),
+        id,
+        name: job.name.clone(),
+        origin: Origin::Share,
     }
 }
 
@@ -139,11 +220,22 @@ pub(super) fn run(shared: &Shared, job: &FetchJob, peer: &Peer, stop: &StopFlag)
         .iter()
         .map(|i| (i.uid.clone(), (i.artist.clone(), i.title.clone())))
         .collect();
+    let places = job
+        .items
+        .iter()
+        .map(|i| (i.uid.clone(), i.place.clone()))
+        .collect();
+    let filing = job
+        .received
+        .clone()
+        .map(|root| (root, sender_of(job, peer)));
     let result = Db::open(&job.base.library).and_then(|db| {
         let mut sink = LibrarySink {
             db,
             dir: job.dir.clone(),
             names,
+            places,
+            filing,
             received_from: job
                 .received_from
                 .clone()

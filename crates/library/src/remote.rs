@@ -17,6 +17,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::received::Roots;
 use crate::remote_share::in_list;
 pub use crate::remote_share::{ROLE_COMPUTER, ROLE_GIVER, Scope, Sharable, SharedTotals};
 use crate::{Library, Result};
@@ -84,7 +85,7 @@ CREATE TABLE IF NOT EXISTS remote_keep (
 /// The columns of `remote_tracks` after `device` and `uid`, in the order of
 /// `RemoteTrack::values`. A column a later version adds goes here with its
 /// declaration; `migrate` adds the missing ones to an older file.
-const TRACK_COLUMNS: [(&str, &str); 23] = [
+const TRACK_COLUMNS: [(&str, &str); 24] = [
     ("title", "TEXT NOT NULL DEFAULT ''"),
     ("artist", "TEXT NOT NULL DEFAULT ''"),
     ("album", "TEXT NOT NULL DEFAULT ''"),
@@ -110,7 +111,14 @@ const TRACK_COLUMNS: [(&str, &str); 23] = [
     // Stage 2: what the audio file weighs, for the size shown before it is
     // brought over. The same name as in the `tracks` table, which the export reads.
     ("filesize_kib", "INTEGER"),
+    // Where the file sits inside the sender's music folder, so a receiver
+    // can file it the same way (see `received`). Read from `path` in the
+    // `tracks` table, which has no such column (see `PATH_AS_PLACE`).
+    ("place", "TEXT NOT NULL DEFAULT ''"),
 ];
+
+/// The column of `tracks` the export reads `place` from.
+const PATH_AS_PLACE: &str = "path";
 
 pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     let existing: Vec<String> = {
@@ -143,6 +151,15 @@ fn track_column_names() -> String {
     TRACK_COLUMNS
         .iter()
         .map(|(n, _)| *n)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The same columns as `tracks` has them: the path where the place goes.
+fn local_track_column_names() -> String {
+    TRACK_COLUMNS
+        .iter()
+        .map(|(n, _)| if *n == "place" { PATH_AS_PLACE } else { *n })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -218,6 +235,10 @@ pub struct RemoteTrack {
     pub analyzed: i64,
     /// The audio file's size in KiB, when the computer knows it.
     pub filesize_kib: Option<i64>,
+    /// Where the file sits inside the sender's outermost music folder
+    /// (`Techno/2024/track.mp3`), else its name; empty from an earlier
+    /// version. The receiver cleans it (`received::safe_place`).
+    pub place: String,
 }
 
 impl RemoteTrack {
@@ -249,6 +270,7 @@ impl RemoteTrack {
             real(self.lufs),
             Sql::Integer(self.analyzed),
             int(self.filesize_kib),
+            text(&self.place),
         ]
     }
 
@@ -280,6 +302,7 @@ impl RemoteTrack {
             lufs: r.get(at(21))?,
             analyzed: r.get(at(22))?,
             filesize_kib: r.get(at(23))?,
+            place: r.get(at(24))?,
         })
     }
 }
@@ -352,7 +375,7 @@ impl Library {
     /// Up to `limit` rows of `table` after `after` (the cursor of the last
     /// batch; 0 to start).
     pub fn export_batch(&self, table: Table, after: i64, limit: usize) -> Result<ExportBatch> {
-        self.export_in(table, after, limit, None)
+        self.export_in(table, after, limit, None, &Roots::default())
     }
 
     /// The same, for a guest: only what `scope` holds (see `shared_scope`).
@@ -365,19 +388,23 @@ impl Library {
         limit: usize,
         scope: &Scope,
     ) -> Result<ExportBatch> {
-        self.export_in(table, after, limit, Some(scope))
+        self.export_in(table, after, limit, Some(scope), &Roots::default())
     }
 
-    fn export_in(
+    /// Either of the above, each track with its place inside `roots` (a
+    /// track outside them gives its file name); without roots no track
+    /// gives one.
+    pub fn export_in(
         &self,
         table: Table,
         after: i64,
         limit: usize,
         scope: Option<&Scope>,
+        roots: &Roots,
     ) -> Result<ExportBatch> {
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
         let (cursors, rows) = match table {
-            Table::Tracks => self.sync_tracks(after, limit, scope)?,
+            Table::Tracks => self.sync_tracks(after, limit, scope, roots)?,
             Table::Cues => self.sync_cues(after, limit, scope)?,
             Table::Playlists => self.sync_nodes(after, limit, scope)?,
             Table::Entries => self.sync_entries(after, limit, scope)?,
@@ -395,10 +422,11 @@ impl Library {
         after: i64,
         limit: i64,
         scope: Option<&Scope>,
+        roots: &Roots,
     ) -> Result<(Vec<i64>, Vec<Value>)> {
         let sql = format!(
             "SELECT id, uid, {} FROM tracks WHERE id > ?1 AND uid IS NOT NULL{} ORDER BY id LIMIT ?2",
-            track_column_names(),
+            local_track_column_names(),
             scope.map_or_else(String::new, |s| format!(
                 " AND id IN {}",
                 in_list(&s.tracks)
@@ -406,7 +434,14 @@ impl Library {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![after, limit], |r| {
-            Ok((r.get::<_, i64>(0)?, RemoteTrack::from_row(r, 1)?))
+            let mut track = RemoteTrack::from_row(r, 1)?;
+            // Read from the path: the path itself never travels.
+            track.place = if roots.is_empty() {
+                String::new()
+            } else {
+                crate::received::place_of(&track.place, &roots.music, &roots.received)
+            };
+            Ok((r.get::<_, i64>(0)?, track))
         })?;
         let (ids, tracks): (Vec<_>, Vec<_>) = rows
             .collect::<rusqlite::Result<Vec<_>>>()?
@@ -982,6 +1017,41 @@ mod tests {
     }
 
     #[test]
+    fn a_track_travels_with_its_place_inside_the_roots_and_lands_with_it() {
+        let (mut lib, ids) = library_with(2);
+        give_uids(&mut lib, &ids);
+        let first = lib.track(ids[0]).unwrap().unwrap().path;
+        let folder = std::path::Path::new(&first).parent().unwrap().to_path_buf();
+        let roots = Roots {
+            music: vec![folder.parent().unwrap().to_path_buf()],
+            received: Vec::new(),
+        };
+        let batch = lib.export_in(Table::Tracks, 0, 100, None, &roots).unwrap();
+        let track: RemoteTrack = serde_json::from_value(batch.rows[0].clone()).unwrap();
+        let inside = std::path::Path::new(&first)
+            .strip_prefix(folder.parent().unwrap())
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        assert_eq!(track.place, inside);
+        let mut pad = Library::open_in_memory().unwrap();
+        pad.remote_begin("mac", "Mac", true).unwrap();
+        let stored = pad
+            .remote_import_batch("mac", Table::Tracks, &batch.rows, batch.next)
+            .unwrap();
+        assert_eq!(stored.stored, 2);
+        let listed = pad
+            .remote_tracks_of("mac", std::slice::from_ref(&track.uid))
+            .unwrap();
+        assert_eq!(listed[0].track.place, inside);
+        // An earlier sender's row has no place.
+        let mut old = batch.rows[1].clone();
+        old.as_object_mut().unwrap().remove("place");
+        let earlier: RemoteTrack = serde_json::from_value(old).unwrap();
+        assert_eq!(earlier.place, "");
+    }
+
+    #[test]
     fn batches_continue_from_the_cursor() {
         let (mut lib, ids) = library_with(7);
         give_uids(&mut lib, &ids);
@@ -1200,6 +1270,6 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(n, 2 + 23);
+        assert_eq!(n, 2 + 24);
     }
 }

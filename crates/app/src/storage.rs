@@ -1,16 +1,12 @@
 //! The app's own storage for music brought in from a USB key or the Files
-//! app on a touch device: where it lives, copying a picked folder into it,
-//! and which of its files are old enough to clean up. On the iPad the
-//! folder is in the app's Documents, so the Files app shows it too.
+//! app on a touch device: where it lives and copying a picked folder into
+//! it. On the iPad the folder is in the app's Documents, so the Files app
+//! shows it too.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
-
-/// A month for the cleanup's age: 30 days.
-const MONTH: Duration = Duration::from_hours(30 * 24);
 
 /// The folder the imported music is copied into.
 pub fn imports_dir() -> PathBuf {
@@ -210,42 +206,6 @@ fn copy_tree(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes everything in `root` (not `root` itself); gives how many items
-/// were there.
-pub fn empty_imports(root: &Path) -> io::Result<usize> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Ok(0);
-    };
-    let mut count = 0;
-    for entry in entries {
-        let path = entry?.path();
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path)?;
-        } else {
-            std::fs::remove_file(&path)?;
-        }
-        count += 1;
-    }
-    Ok(count)
-}
-
-/// The files of `files` (path, when it was last written) older than
-/// `months` months at `now`: what a cleanup offers to delete.
-pub fn older_than(
-    files: impl IntoIterator<Item = (PathBuf, SystemTime)>,
-    now: SystemTime,
-    months: u32,
-) -> Vec<PathBuf> {
-    let Some(cutoff) = now.checked_sub(MONTH * months) else {
-        return Vec::new();
-    };
-    files
-        .into_iter()
-        .filter(|(_, written)| *written < cutoff)
-        .map(|(path, _)| path)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,33 +270,5 @@ mod tests {
         assert!(copy_folder_with(&key, &base.join("Imported"), &stopped).is_err());
         assert!(!base.join("Imported/Set 2").exists());
         std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn emptying_the_imports_removes_its_content_but_not_the_folder() {
-        let base = scratch("empty");
-        std::fs::create_dir_all(base.join("Set/sub")).unwrap();
-        std::fs::write(base.join("Set/sub/a.mp3"), b"a").unwrap();
-        std::fs::write(base.join("loose.mp3"), b"b").unwrap();
-        assert_eq!(empty_imports(&base).unwrap(), 2);
-        assert!(base.exists() && std::fs::read_dir(&base).unwrap().next().is_none());
-        assert_eq!(empty_imports(&base.join("none")).unwrap(), 0);
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn only_files_older_than_the_months_are_offered() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_hours(400 * 24);
-        let days = |n: u64| now - Duration::from_hours(n * 24);
-        let files = vec![
-            (PathBuf::from("old"), days(200)),
-            (PathBuf::from("edge"), days(89)),
-            (PathBuf::from("new"), days(5)),
-        ];
-        assert_eq!(
-            older_than(files.clone(), now, 3),
-            vec![PathBuf::from("old")]
-        );
-        assert_eq!(older_than(files, now, 12), Vec::<PathBuf>::new());
     }
 }

@@ -157,8 +157,27 @@ fn remember(url: &NSURL, path: &Path) -> Result<(), String> {
     std::fs::write(bookmark_file(path), data.to_vec()).map_err(|e| e.to_string())
 }
 
+/// The URL a kept bookmark leads to, and whether the bookmark is stale
+/// (the item moved or the system wants it made again).
+fn resolve(bytes: &[u8]) -> Result<(Retained<NSURL>, bool), String> {
+    let data = NSData::with_bytes(bytes);
+    let mut stale = objc2::runtime::Bool::NO;
+    // SAFETY: `stale` is a valid pointer for the call.
+    let url = unsafe {
+        NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
+            &data,
+            NSURLBookmarkResolutionOptions(0),
+            None,
+            &raw mut stale,
+        )
+    }
+    .map_err(|e| e.localizedDescription().to_string())?;
+    Ok((url, stale.as_bool()))
+}
+
 /// At launch: starts the access to every folder and file picked in earlier
-/// runs, so the library can read them again.
+/// runs, so the library can read them again. A stale bookmark is made
+/// again from where it leads now (kept under that path).
 pub fn restore_access() {
     let Ok(entries) = std::fs::read_dir(bookmarks()) else {
         return;
@@ -167,25 +186,39 @@ pub fn restore_access() {
         let Ok(bytes) = std::fs::read(entry.path()) else {
             continue;
         };
-        let data = NSData::with_bytes(&bytes);
-        let mut stale = objc2::runtime::Bool::NO;
-        // SAFETY: `stale` is a valid pointer for the call.
-        let url = unsafe {
-            NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
-                &data,
-                NSURLBookmarkResolutionOptions(0),
-                None,
-                &raw mut stale,
-            )
-        };
-        match url {
-            Ok(url) => {
+        match resolve(&bytes) {
+            Ok((url, stale)) => {
                 let _ = unsafe { url.startAccessingSecurityScopedResource() };
-                if stale.as_bool() {
-                    log::info!("a bookmark is stale: pick that folder again if it fails");
+                let path = url.path().map(|p| PathBuf::from(p.to_string()));
+                if stale && let Some(path) = path {
+                    match remember(&url, &path) {
+                        Ok(()) if bookmark_file(&path) != entry.path() => {
+                            let _ = std::fs::remove_file(entry.path());
+                            log::info!("a bookmark was renewed: {}", path.display());
+                        }
+                        Ok(()) => log::info!("a bookmark was renewed: {}", path.display()),
+                        Err(e) => {
+                            log::warn!("{}: a stale bookmark not renewed: {e}", path.display())
+                        }
+                    }
                 }
             }
-            Err(e) => log::warn!("a bookmark does not resolve: {}", e.localizedDescription()),
+            Err(e) => log::warn!("a bookmark does not resolve: {e}"),
         }
+    }
+}
+
+/// A picked folder is no longer used (taken out of the collections): its
+/// access ends and its bookmark goes.
+pub fn release_access(path: &Path) {
+    let file = bookmark_file(path);
+    let Ok(bytes) = std::fs::read(&file) else {
+        return;
+    };
+    if let Ok((url, _)) = resolve(&bytes) {
+        unsafe { url.stopAccessingSecurityScopedResource() };
+    }
+    if let Err(e) = std::fs::remove_file(&file) {
+        log::warn!("{}: bookmark not removed: {e}", path.display());
     }
 }

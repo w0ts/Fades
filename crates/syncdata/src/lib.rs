@@ -24,6 +24,7 @@ pub mod error;
 pub mod exporter;
 pub mod fracindex;
 pub mod importer;
+pub mod places;
 pub mod policy;
 pub mod project;
 mod project_lists;

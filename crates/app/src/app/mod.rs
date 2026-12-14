@@ -32,6 +32,7 @@ mod loop_rec;
 mod pad_fx;
 mod pads;
 mod quit;
+mod received_asks;
 mod recording;
 mod report;
 mod sample_deck;

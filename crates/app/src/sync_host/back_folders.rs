@@ -45,12 +45,12 @@ pub(crate) fn back_audio_folder(host: DeviceId, guest: DeviceId) -> String {
 }
 
 /// Where what goes back to `host` is written.
-fn out_dir(dir: &Path, host: DeviceId) -> PathBuf {
+pub(crate) fn out_dir(dir: &Path, host: DeviceId) -> PathBuf {
     dir.join("share-back-out").join(host.short_text())
 }
 
 /// Where what `guest` sends back arrives.
-fn from_dir(dir: &Path, guest: DeviceId) -> PathBuf {
+pub(crate) fn from_dir(dir: &Path, guest: DeviceId) -> PathBuf {
     dir.join("share-back").join(guest.short_text())
 }
 

@@ -20,6 +20,9 @@ struct Side {
     settings: SyncSettings,
     collections: crate::collections::Collections,
     dir: tempfile::TempDir,
+    /// The questions about received music answered so far (each answered
+    /// as the person would: into the first collection here).
+    answered: Vec<crate::received::sweep::Need>,
 }
 
 fn side(name: &str) -> Side {
@@ -32,6 +35,7 @@ fn side(name: &str) -> Side {
         network: false,
         port: 0,
         audio_dir: Some(dir.path().join("audio")),
+        legacy_audio_dir: None,
         wait: Duration::from_secs(4),
         identify: false,
         things_backup: None,
@@ -48,8 +52,12 @@ fn side(name: &str) -> Side {
             },
             ..SyncSettings::default()
         },
-        collections: crate::collections::Collections::default(),
+        // One folder: what is received goes there, under its sender.
+        collections: crate::collections::Collections::from_folders(vec![
+            dir.path().join("Received"),
+        ]),
         dir,
+        answered: Vec::new(),
     }
 }
 
@@ -59,7 +67,9 @@ impl Side {
     }
 
     fn tick(&mut self) -> Outcome {
+        self.host.use_collections(&self.collections);
         let out = self.host.tick(&self.settings, "", Instant::now());
+        self.answer_needs();
         if let Some(next) = self.host.learned_roles(&self.settings) {
             self.settings = next;
         }
@@ -71,6 +81,27 @@ impl Side {
                 .start_round(Vec::new(), &self.settings, &self.collections, "");
         }
         out
+    }
+
+    /// Answers what the sweep asks: everything goes into the first
+    /// collection here.
+    fn answer_needs(&mut self) {
+        use crate::received::sweep::Need;
+        let first = self.collections.list()[0].name.clone();
+        let needs: Vec<_> = self.host.received_needs().cloned().collect();
+        for need in needs {
+            if self.answered.contains(&need) {
+                continue;
+            }
+            self.settings = match &need {
+                Need::Pairing { device, theirs, .. } => {
+                    self.settings.with_paired(device, theirs, &first)
+                }
+                Need::Person { id, .. } => self.settings.with_guest_collection(id, &first),
+                Need::Destination { .. } | Need::Rename { .. } => continue,
+            };
+            self.answered.push(need);
+        }
     }
 
     fn titles(&self) -> Vec<String> {
@@ -332,19 +363,15 @@ fn two_hosts_sync_a_library_over_loopback() {
     assert!(view.devices[0].paused);
 }
 
-/// The files of the tracks that arrived in `side`'s audio folder.
+/// The tracks whose audio arrived and was placed in `side`'s received
+/// folder (`<sender>/<file>`): their files' names without extension.
 fn arrived_audio(side: &Side) -> Vec<String> {
     let mut out = Vec::new();
-    let root = side.dir.path().join("audio");
+    let root = side.dir.path().join("Received");
     for from in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-        for track in std::fs::read_dir(from.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let name = track.file_name().to_string_lossy().into_owned();
-            if track.path().is_dir() && !name.starts_with(".st") {
-                out.push(name);
+        for path in walk(&from.path()) {
+            if let Some(stem) = path.file_stem() {
+                out.push(stem.to_string_lossy().into_owned());
             }
         }
     }
@@ -352,8 +379,56 @@ fn arrived_audio(side: &Side) -> Vec<String> {
     out
 }
 
+/// B's audio from A was placed in B's received folder, under A's folder,
+/// where A has it in its music folders (A's places); nothing waits in
+/// staging, and the rows point at the placed files.
+fn assert_placed(b: &Side, a_id: DeviceId) {
+    let mut placed_files: Vec<String> = Vec::new();
+    for sender in std::fs::read_dir(b.dir.path().join("Received"))
+        .expect("received")
+        .flatten()
+    {
+        for file in walk(&sender.path()) {
+            let rel = file.strip_prefix(sender.path()).expect("inside");
+            placed_files.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    placed_files.sort();
+    assert_eq!(placed_files, ["Live/u3.mp3", "u1.mp3", "u2.mp3"]);
+    let placed: i64 = b
+        .lib
+        .lock()
+        .expect("lock")
+        .sync_connection()
+        .query_row(
+            "SELECT COUNT(*) FROM tracks t JOIN received_files f ON f.track_id = t.id \
+             WHERE t.path LIKE ?1 AND f.origin = 'sync'",
+            [format!("{}%", b.dir.path().join("Received").display())],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(placed, 3);
+    let staged = b.dir.path().join("audio").join(a_id.short_text());
+    assert!(audio::present(&staged).is_empty(), "staging is empty");
+}
+
+/// Every file under `dir`.
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = e.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
 /// A full side: four tracks with files in two collections (home: u1, u2;
-/// Gig: u3, u4) and three playlists (P1: u1 u2, P2: u3, P3: u4).
+/// Gig: u3 in its folder Live, u4) and three playlists (P1: u1 u2, P2: u3,
+/// P3: u4).
 fn full_side(name: &str) -> Side {
     let mut a = side(name);
     let home = a.dir.path().join("music").join("home");
@@ -366,7 +441,7 @@ fn full_side(name: &str) -> Side {
     let ids: Vec<i64> = [
         ("home", "u1", "One"),
         ("home", "u2", "Two"),
-        ("gig", "u3", "Three"),
+        ("gig/Live", "u3", "Three"),
         ("gig", "u4", "Four"),
     ]
     .iter()
@@ -465,6 +540,18 @@ fn an_empty_device_gets_only_the_picked_lists_their_tracks_and_audio() {
         )
         .expect("count");
     assert_eq!(linked, 3);
+    assert_placed(&b, a_id);
+    // B was asked once where each of A's collections with audio goes.
+    let mut asked: Vec<&str> = b
+        .answered
+        .iter()
+        .filter_map(|n| match n {
+            crate::received::sweep::Need::Pairing { theirs, .. } => Some(theirs.as_str()),
+            _ => None,
+        })
+        .collect();
+    asked.sort_unstable();
+    assert_eq!(asked, ["Collection", "Gig"], "{:?}", b.answered);
     // A's originals are untouched.
     assert!(a.dir.path().join("music/gig/u4.mp3").is_file());
     assert!(a.dir.path().join("music/home/u1.mp3").is_file());

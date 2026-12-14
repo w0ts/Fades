@@ -131,7 +131,7 @@ pub fn file_of(root: &Path, dir: &str) -> PathBuf {
 }
 
 /// Replaces `path` with `text` (never half written) when it differs.
-fn replace(path: &Path, text: &str) -> Result<bool> {
+pub(crate) fn replace(path: &Path, text: &str) -> Result<bool> {
     if fs::read(path).is_ok_and(|old| old == text.as_bytes()) {
         return Ok(false);
     }

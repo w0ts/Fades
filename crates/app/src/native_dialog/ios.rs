@@ -10,8 +10,8 @@ mod picker;
 mod scanner;
 mod share;
 
-pub use picker::restore_access;
 use picker::{Kind, pick};
+pub use picker::{release_access, restore_access};
 pub use scanner::scan_qr;
 pub use share::share_file;
 

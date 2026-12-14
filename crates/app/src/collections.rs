@@ -29,6 +29,11 @@ pub const FIRST: &str = "Collection";
 pub struct Collection {
     pub name: String,
     pub folders: Vec<PathBuf>,
+    /// The folder music received into this collection goes to (one of
+    /// its folders, or a folder inside one); `None`: not chosen (see
+    /// `received::destination`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receive: Option<PathBuf>,
 }
 
 /// The collections and those in use. Always at least one collection (or
@@ -122,6 +127,9 @@ pub enum CollectionAction {
     /// Moves a folder from the collections holding it to collection
     /// `usize`; its tracks follow it.
     MoveFolder(PathBuf, usize),
+    /// Marks the folder music received into the collection goes to
+    /// (`None`: asked when music comes).
+    Receive(usize, Option<PathBuf>),
 }
 
 impl Collections {
@@ -132,6 +140,7 @@ impl Collections {
             vec![Collection {
                 name: FIRST.to_owned(),
                 folders,
+                receive: None,
             }],
             vec![0],
             Vec::new(),
@@ -240,6 +249,7 @@ impl Collections {
                 vec![Collection {
                     name: FIRST.to_owned(),
                     folders: Vec::new(),
+                    receive: None,
                 }],
                 vec![0],
                 self.synced_off.clone(),
@@ -275,6 +285,27 @@ impl Collections {
     }
 
     /// The collections holding `folder`.
+    /// The collection named `name` (any case).
+    pub fn index_of(&self, name: &str) -> Option<usize> {
+        let name = name.trim().to_lowercase();
+        self.list.iter().position(|c| c.name.to_lowercase() == name)
+    }
+
+    /// Marks `folder` as where music received into collection `index`
+    /// goes (`None` clears it). A folder inside none of its folders joins
+    /// them (a folder made for receiving).
+    pub fn with_receive(&self, index: usize, folder: Option<PathBuf>) -> Option<Self> {
+        let mut next = self.clone();
+        let c = next.list.get_mut(index)?;
+        if let Some(folder) = &folder
+            && !c.folders.iter().any(|f| folder.starts_with(f))
+        {
+            c.folders.push(folder.clone());
+        }
+        c.receive = folder;
+        Some(next)
+    }
+
     pub fn holding(&self, folder: &std::path::Path) -> Vec<usize> {
         (0..self.list.len())
             .filter(|&i| self.list[i].folders.iter().any(|f| f == folder))
@@ -365,6 +396,7 @@ impl Collections {
         list.push(Collection {
             name,
             folders: Vec::new(),
+            receive: None,
         });
         let active = active_set(
             self.active.iter().copied().chain([list.len() - 1]),

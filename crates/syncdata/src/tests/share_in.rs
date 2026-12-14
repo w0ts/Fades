@@ -675,3 +675,20 @@ fn an_empty_manifest_withdraws_even_when_only_it_arrived() {
     receive_accepting(&mut g, &share, BTreeSet::new());
     assert_eq!(question(&mut g)[0].names, ["P1"]);
 }
+
+/// A cut with its places beside it: the host's next cut keeps them, and
+/// the guest takes the share in as before (the file is not a record).
+#[test]
+fn the_places_beside_a_cut_change_nothing_of_it() {
+    let mut a = host();
+    let share = cut(&mut a, &["P1"], "read");
+    let places = crate::places::Places::from([("u1".to_owned(), "Sets/one.mp3".to_owned())]);
+    crate::places::write_at(&share.dir, &places).expect("places");
+    a.set_rating("u1", 3);
+    let again = cut(&mut a, &["P1", "P2"], "read");
+    assert_eq!(crate::places::read_at(&again.dir), places, "kept");
+    let mut g = Dev::new(G);
+    receive(&mut g, &again);
+    assert_eq!(titles(&mut g, &format!("{FOLDER_NAME}/P1")), ["One", "Two"]);
+    assert_eq!(titles(&mut g, &format!("{FOLDER_NAME}/P2")), ["Three"]);
+}

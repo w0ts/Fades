@@ -549,6 +549,35 @@ fn a_mapped_folder_serves_files_in_place_and_a_keeping_receiver_keeps_them() {
     assert!(a.engine().add_folder(wrong).is_err(), "mapped is send-only");
 }
 
+/// A file the app moved out of a keeping receive-only folder is not
+/// fetched again (the folder is never scanned), unless the app forgets it:
+/// then it comes back.
+#[test]
+fn a_forgotten_file_of_a_keeping_receiver_is_fetched_again() {
+    let (mut a, mut b) = (Side::new(), Side::new());
+    let data = bytes(5000, 3);
+    a.write("u1/a.mp3", &data);
+    let mut fb = b.folder().with_kind(FolderType::ReceiveOnly);
+    fb.keep_deleted = true;
+    a.start_engine(a.folder(), Arc::new(ConflictCopyResolver), |c| c);
+    b.start_engine(fb.clone(), Arc::new(ConflictCopyResolver), |c| c);
+    connect(&mut a, &mut b);
+    eventually("b received the file", || b.read("u1/a.mp3").is_some());
+    b.engine().flush().unwrap();
+    fs::remove_file(b.root().join("u1/a.mp3")).unwrap();
+    b.engine().add_folder(fb.clone()).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(b.read("u1/a.mp3").is_none(), "still listed: not fetched");
+    assert_eq!(b.engine().local_files("docs"), ["u1/a.mp3"]);
+    b.engine()
+        .forget("docs", &["u1/a.mp3".to_owned(), "nope".to_owned()]);
+    assert_eq!(b.engine().local_files("docs"), Vec::<String>::new());
+    b.engine().add_folder(fb).unwrap();
+    eventually("the forgotten file comes back", || {
+        b.read("u1/a.mp3").as_deref() == Some(&data[..])
+    });
+}
+
 /// What a folder still needs is counted with its own patterns, or with
 /// others (what a wider choice would bring).
 #[test]

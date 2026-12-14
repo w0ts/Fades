@@ -74,6 +74,7 @@ mod played_dim;
 mod playlist_notes;
 mod popups;
 mod rec_confirm;
+mod received_music;
 mod remote_lists;
 mod removed_preferences;
 mod row_edges;

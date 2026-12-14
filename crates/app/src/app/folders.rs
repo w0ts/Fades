@@ -36,7 +36,7 @@ impl App {
     }
 
     /// The collections as they are now, for the settings and the browser.
-    fn set_collections(&mut self, collections: Collections) {
+    pub(super) fn set_collections(&mut self, collections: Collections) {
         self.settings.folder_scans =
             music_folders::scans_of(&self.settings.folder_scans, &collections.all_folders());
         self.browser.set_collections(collections.clone());
@@ -55,11 +55,24 @@ impl App {
             CollectionAction::Toggle(index) => current.toggled(index),
             CollectionAction::ToggleSynced(name) => current.synced_toggled(&name, &synced),
             CollectionAction::Create(name) => Self::named(current.created(&name)),
-            CollectionAction::Rename(index, name) => Self::named(current.renamed(index, &name)),
+            CollectionAction::Rename(index, name) => {
+                let next = Self::named(current.renamed(index, &name));
+                // Pairings and people's choices follow the name.
+                if next.is_some()
+                    && let Some(old) = current.list().get(index)
+                {
+                    self.settings.fades_sync = self
+                        .settings
+                        .fades_sync
+                        .with_collection_renamed(&old.name, &name);
+                }
+                next
+            }
             CollectionAction::Delete(index) => current.deleted(index, &synced),
             CollectionAction::AddFolder(index, folder) => current.with_folder(index, folder),
             CollectionAction::RemoveFolder(index, folder) => current.without_folder(index, &folder),
             CollectionAction::MoveFolder(folder, to) => current.moved_folder(&folder, to),
+            CollectionAction::Receive(index, folder) => current.with_receive(index, folder),
         };
         let Some(next) = next else { return };
         let before = current.folders();
@@ -68,9 +81,28 @@ impl App {
             .into_iter()
             .filter(|f| !before.contains(f))
             .collect();
+        self.release_unused(&current.all_folders(), &next.all_folders());
         self.set_collections(next);
         if !new.is_empty() && self.settings.import_folders_at_startup {
             self.browser.import_folders(new);
+        }
+    }
+
+    /// A picked folder no collection holds any more gives its access back
+    /// (on an iPad), unless another setting still uses it.
+    fn release_unused(&self, before: &[PathBuf], after: &[PathBuf]) {
+        let s = &self.settings;
+        let other_uses = [
+            Some(&s.recordings_dir),
+            Some(&s.samples_dir),
+            Some(&s.sets_dir),
+            Some(&s.stems_dir),
+            s.foreign_stems_dir.as_ref(),
+        ];
+        for gone in before.iter().filter(|f| !after.contains(f)) {
+            if !other_uses.iter().flatten().any(|u| *u == gone) {
+                crate::native_dialog::release_access(gone);
+            }
         }
     }
 

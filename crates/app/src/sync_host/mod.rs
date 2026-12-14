@@ -27,12 +27,14 @@ mod guest_picker;
 pub(crate) mod guests;
 pub(crate) mod items;
 pub(crate) mod logbook;
+pub(crate) mod moving;
 pub(crate) mod nearby;
 pub(crate) mod nearby_browse;
 pub(crate) mod nearby_follow;
 pub(crate) mod offers;
 pub(crate) mod peers;
 pub(crate) mod pending;
+pub(crate) mod placing;
 pub(crate) mod reach;
 pub(crate) mod roles;
 pub(crate) mod schedule;
@@ -108,8 +110,13 @@ pub(crate) struct Config {
     pub network: bool,
     /// The port to listen on (0: the system picks).
     pub port: u16,
-    /// The folder of the audio files that travel (when switched on).
+    /// The staging folder the audio files that travel arrive in (when
+    /// switched on), in the app's own data; they are placed in the
+    /// collections' folders for receiving once whole (see `placing`).
     pub audio_dir: Option<PathBuf>,
+    /// Where earlier versions kept the audio that arrived (removing a
+    /// device's audio looks there too).
+    pub legacy_audio_dir: Option<PathBuf>,
     /// How long a round waits for the other devices' files.
     pub wait: Duration,
     /// A round works out the identity of tracks that have none.
@@ -130,7 +137,12 @@ impl Config {
             ios: cfg!(target_os = "ios"),
             network: true,
             port: DEFAULT_PORT,
-            audio_dir: Some(crate::storage::imports_dir().join("Fades Sync")),
+            audio_dir: Some(
+                crate::prefs::settings_path()
+                    .with_file_name("fades-sync")
+                    .join("incoming"),
+            ),
+            legacy_audio_dir: Some(crate::storage::imports_dir().join("Fades Sync")),
             wait: Duration::from_secs(30),
             identify: true,
             things_backup: Some(crate::prefs::settings_path().with_file_name("sync-backups")),
@@ -152,6 +164,7 @@ impl Config {
             network: false,
             port: 0,
             audio_dir: None,
+            legacy_audio_dir: None,
             wait: Duration::from_secs(1),
             identify: false,
             things_backup: None,
@@ -168,7 +181,7 @@ pub(crate) fn safety_copies_dir(dir: &Path) -> PathBuf {
 fn identity_path(dir: &Path) -> PathBuf {
     dir.join("identity")
 }
-fn library_root(dir: &Path) -> PathBuf {
+pub(crate) fn library_root(dir: &Path) -> PathBuf {
     dir.join(FOLDER_LIBRARY)
 }
 fn settings_root(dir: &Path) -> PathBuf {
@@ -448,8 +461,8 @@ pub(crate) struct SyncHost {
     /// What each guest offers this device, and when that was last read.
     offered: offers::Offered,
     offered_read: Option<Instant>,
-    /// The question about something offered, while on show.
-    pub offer_ask: Option<(offers::Offer, crate::modal::Ask<bool>)>,
+    /// The share offer asked about now, and the collection picked so far.
+    pub offer_ask: Option<(offers::Offer, String)>,
     /// This library's playlists that can be shared with someone else, and
     /// when they were worked out (see `guest_picker`).
     own_lists: Option<(Instant, fades_syncdata::Summary)>,
@@ -458,6 +471,9 @@ pub(crate) struct SyncHost {
     /// The camera's answer to a scan for the device ID, while it is open.
     #[cfg(any(target_os = "ios", test))]
     pub scanning: Option<Receiver<crate::camera_scan::Scan>>,
+    /// Placing what arrived in the received folder (see `placing`).
+    placing: placing::PlaceState,
+    moving: moving::Moving,
 }
 
 impl std::fmt::Debug for SyncHost {
@@ -525,6 +541,8 @@ impl SyncHost {
             own_collections: crate::collections::Collections::default(),
             #[cfg(any(target_os = "ios", test))]
             scanning: None,
+            placing: placing::PlaceState::default(),
+            moving: moving::Moving::default(),
         }
     }
 
@@ -535,37 +553,6 @@ impl SyncHost {
             return Ok(None);
         };
         fades_syncdata::scope_file::read_summary(&catalog_root(dir), id)
-    }
-
-    /// Deletes the audio files sync brought from device `id` for the tracks
-    /// `uids` (the person chose to remove them with their lists): only files
-    /// the engine lists in that device's receive folder, never another one.
-    /// Their library rows become stand-ins again.
-    pub fn remove_audio(&mut self, id: &str, uids: &std::collections::BTreeSet<String>) {
-        let (Ok(peer), Some(running), Some(audio_dir)) = (
-            DeviceId::parse(id),
-            &self.running,
-            self.config.audio_dir.clone(),
-        ) else {
-            return;
-        };
-        let (folder, path) = audio::receive_folder(peer, &audio_dir);
-        let names = audio::files_of(&running.engine.local_files(&folder), uids);
-        let mut gone = Vec::new();
-        for name in &names {
-            let file = path.join(name);
-            match std::fs::remove_file(&file) {
-                Ok(()) => gone.push(file.to_string_lossy().into_owned()),
-                Err(e) => log::warn!("fades sync: {}: {e}", file.display()),
-            }
-            // The track's folder goes too when nothing else is in it (an
-            // error just means it is not empty).
-            if let Some(parent) = file.parent().filter(|p| *p != path) {
-                let _ = std::fs::remove_dir(parent);
-            }
-        }
-        self.unlink.extend(gone);
-        self.audio_due = true;
     }
 
     /// Rows whose files were removed become stand-ins, once the library is
@@ -721,6 +708,8 @@ impl SyncHost {
         let mut outcome = Outcome::default();
         self.end_round(&mut outcome);
         self.add_arrived_audio(&mut outcome);
+        self.place_received(settings, now, &mut outcome);
+        outcome.library_changed |= self.follow_move();
         self.unlink_removed(&mut outcome);
         self.remove_standins(&mut outcome);
         self.plan_audio(settings, now);
@@ -893,6 +882,7 @@ impl SyncHost {
                 self.config.audio_dir.as_deref(),
                 &engine,
             );
+            self.publish_places(&mut lib, (settings, &dir, own), planned.as_ref().ok());
             drop(lib);
             match planned {
                 Ok(plan) => {
@@ -1211,6 +1201,8 @@ impl SyncHost {
         self.schedule.finished();
         self.arrived.extend(round.snapshot.take());
         self.audio_due = true;
+        // A guest's audio the intake linked, a name that changed: placed.
+        self.placing.due = true;
         let text = match round.handle.join() {
             Ok(summary) => {
                 outcome.library_changed = changed_library(&summary);
@@ -1255,9 +1247,10 @@ impl SyncHost {
         let Some(lib) = &self.library else { return };
         let Ok(mut lib) = lib.try_lock() else { return };
         for (path, uid) in std::mem::take(&mut self.audio_arrived) {
-            if !path.is_file() {
+            if !path.is_file() || Self::already_here(&lib, &uid, &path) {
                 continue;
             }
+            self.placing.due = true;
             let text = path.to_string_lossy();
             // Its track is named by its folder: the stand-in takes the file.
             match fades_syncdata::link_file(&mut lib, &uid, &text) {
@@ -1621,6 +1614,7 @@ impl SyncHost {
                 drop(round.handle.join());
             });
         }
+        self.end_placing();
         self.peers.touch(SystemTime::now());
         if let Some(path) = seen_path(&self.config) {
             self.peers.save_seen(&path);

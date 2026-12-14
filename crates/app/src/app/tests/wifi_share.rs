@@ -33,7 +33,7 @@ pub(super) fn app_on_file_with(name: &str, adjust: impl FnOnce(&mut Config)) -> 
     h.app.browser = Browser::in_file(&db);
     let mut config = Config {
         library: LibrarySource::File(db),
-        audio_dir: Some(h.dir.join("Imported")),
+        audio_dir: Some(h.dir.join("incoming")),
         free_space: |_| Some(10_000_000_000),
         ..Config::offline()
     };

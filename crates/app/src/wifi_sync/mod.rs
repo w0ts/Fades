@@ -107,8 +107,9 @@ pub(crate) struct Config {
     pub device_name: String,
     pub timing: hasher::Timing,
     pub ios: bool,
-    /// The folder audio brought over from a computer goes into (a folder
-    /// of its own for each computer inside it); `None`: nowhere to keep it.
+    /// The staging folder audio brought over is received into (a folder
+    /// of its own for each sender inside it) before it is placed in
+    /// `received`; `None`: nowhere to keep it.
     pub audio_dir: Option<PathBuf>,
     /// How much room the volume of a folder has, when the platform can say.
     pub free_space: fn(&std::path::Path) -> Option<u64>,
@@ -124,7 +125,11 @@ impl Config {
             device_name: system_name(),
             timing: hasher::Timing::USER,
             ios: cfg!(target_os = "ios"),
-            audio_dir: Some(crate::storage::imports_dir()),
+            audio_dir: Some(
+                crate::prefs::settings_path()
+                    .with_file_name("fades-share")
+                    .join("incoming"),
+            ),
             free_space: space::free_bytes,
         }
     }
@@ -286,6 +291,9 @@ pub(crate) struct WifiSync {
     forgotten: Vec<String>,
     /// Mappings shared with other people.
     things: things::Things,
+    /// The folders the places of what is sent are read inside (the server
+    /// reads them; see `use_roots`).
+    places: fades_wifisync::PlaceRoots,
 }
 
 impl WifiSync {
@@ -325,7 +333,18 @@ impl WifiSync {
             keep: Vec::new(),
             forgotten: Vec::new(),
             things,
+            places: fades_wifisync::PlaceRoots::default(),
         }
+    }
+
+    /// The music folders and the received folder of this device, read when
+    /// what is offered here is served: each track goes with its place
+    /// inside them (never its path).
+    pub fn use_roots(&self, roots: fades_library::received::Roots) {
+        *self
+            .places
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = roots;
     }
 
     /// Whether a server is listening now.
@@ -465,6 +484,7 @@ impl WifiSync {
                 outgoing: self.outgoing.clone(),
                 inbox: self.inbox.clone(),
                 items: self.things.items(),
+                places: std::sync::Arc::clone(&self.places),
             },
         ) {
             Ok(host) => {

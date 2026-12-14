@@ -2,6 +2,7 @@ pub mod audio_hash;
 pub mod automatic_cues;
 pub mod backup;
 pub mod clock;
+mod container;
 pub mod date_lists;
 pub mod drives;
 pub mod energy;
@@ -23,6 +24,7 @@ pub mod overview;
 pub mod paths;
 pub mod playlist_notes;
 pub mod playlists;
+pub mod received;
 pub mod remote;
 mod remote_audio;
 mod remote_discard;
@@ -645,18 +647,6 @@ impl Library {
         Self::init(Connection::open(path)?)
     }
 
-    /// Tracks saved under another app container's name (an iPad app's
-    /// files move when it is reinstalled with its data) now point into
-    /// `home`. Gives how many paths changed.
-    pub fn rebase_container_paths(&self, home: &str) -> Result<usize> {
-        Ok(self.conn.execute(
-            "UPDATE tracks SET path = ?1 || substr(path, instr(path, '/Documents/')) \
-             WHERE path LIKE '%/Containers/Data/Application/%/Documents/%' \
-             AND path NOT LIKE ?1 || '/%'",
-            [home],
-        )?)
-    }
-
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -683,6 +673,7 @@ impl Library {
         migrate(&conn)?;
         playlist_notes::migrate(&conn)?;
         conn.execute_batch(remote::SCHEMA)?;
+        conn.execute_batch(received::tables::SCHEMA)?;
         remote::migrate(&conn)?;
         automatic_cues::type_section_cues(&conn, false)?;
         Ok(Self { conn })

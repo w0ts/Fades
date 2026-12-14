@@ -1220,6 +1220,13 @@ impl DeckView {
         self.loaded.as_ref().and_then(|l| l.track_id)
     }
 
+    /// The files the deck has loaded or is loading, whatever they are.
+    pub fn loaded_paths(&self) -> impl Iterator<Item = &std::path::Path> + Clone {
+        let loaded = self.loaded.as_ref().map(|l| l.path.as_path());
+        let loading = self.loading.as_ref().map(|l| l.request.path.as_path());
+        loaded.into_iter().chain(loading)
+    }
+
     /// The file of a loaded track that is neither in the library nor a
     /// guest's: the only way to copy it to another deck.
     pub fn plain_file(&self) -> Option<PathBuf> {

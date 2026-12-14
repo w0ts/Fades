@@ -109,6 +109,7 @@ mod preview;
 #[cfg(target_os = "macos")]
 mod quit_event;
 mod realtime_stems;
+mod received;
 mod recorder;
 mod repaint;
 mod repeat;
