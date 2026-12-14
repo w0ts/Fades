@@ -5,6 +5,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::feedback::Feedback;
+use crate::hid_port::HidPort;
 use crate::{Action, Input, InputEvent, Interaction, Mapping};
 
 pub mod driver;
@@ -1464,28 +1465,38 @@ fn supervise(
     wake: &dyn Fn(),
 ) {
     use crate::kontrol::accessory;
-    let Some(link) = accessory::link(layout) else {
-        log::info!("{} is not available on iOS yet", layout.name);
-        return;
-    };
-    let connected = &status.connected;
+    let link = accessory::link(layout);
     let mut last = Sent::default();
     while running.load(Ordering::Relaxed) {
         let held = status.held();
-        status.set_present(accessory::session::present(link.protocol), wake);
-        let session = held.then(|| accessory::session::open(link.protocol));
-        if let Some(session) = session.flatten() {
+        let by_accessory = link
+            .as_ref()
+            .is_some_and(|l| accessory::session::present(l.protocol));
+        let behind_box = crate::tunnel::present(layout.vendor_id, layout.product_id);
+        status.set_present(by_accessory || behind_box, wake);
+        let wanted = || running.load(Ordering::Relaxed) && status.held();
+        let session = link
+            .as_ref()
+            .filter(|_| held)
+            .and_then(|l| accessory::session::open(l.protocol).map(|s| (l, s)));
+        if let Some((link, session)) = session {
             log::info!("{} connected as an accessory", layout.name);
-            connected.store(true, Ordering::Relaxed);
-            wake();
-            let wanted = || running.load(Ordering::Relaxed) && status.held();
-            read_accessory(
-                layout, &link, &session, events, outputs, &mut last, &wanted, wake,
-            );
-            // Closed before the app hears it is let go of.
-            drop(session);
-            connected.store(false, Ordering::Relaxed);
-            wake();
+            connected_while(status, wake, || {
+                read_accessory(
+                    layout, link, &session, events, outputs, &mut last, &wanted, wake,
+                );
+                // Closed before the app hears it is let go of.
+                drop(session);
+            });
+        } else if let Some(device) = held
+            .then(|| crate::tunnel::claim(layout.vendor_id, layout.product_id))
+            .flatten()
+        {
+            log::info!("{} connected through the bridge box", layout.name);
+            connected_while(status, wake, || {
+                run(layout, &device, events, outputs, &mut last, &wanted, wake);
+                drop(device);
+            });
         }
         status.pause(held, running, || outputs.keep_latest(&mut last));
     }
@@ -1562,7 +1573,6 @@ fn supervise(
     status: &LinkStatus,
     wake: &dyn Fn(),
 ) {
-    let connected = &status.connected;
     let Some(hid) = hid() else {
         return;
     };
@@ -1581,26 +1591,41 @@ fn supervise(
             let opened = (present && held).then(|| api.open(vid, pid).ok());
             (present, opened.flatten())
         };
-        status.set_present(present, wake);
+        status.set_present(present || crate::tunnel::present(vid, pid), wake);
         if let Some(device) = opened {
-            connected.store(true, Ordering::Relaxed);
-            wake();
             let wanted = || running.load(Ordering::Relaxed) && status.held();
-            run(layout, &device, events, outputs, &mut last, &wanted, wake);
-            // Closed before the app hears it is let go of.
-            drop(device);
-            connected.store(false, Ordering::Relaxed);
-            wake();
+            connected_while(status, wake, || {
+                run(layout, &device, events, outputs, &mut last, &wanted, wake);
+                // Closed before the app hears it is let go of.
+                drop(device);
+            });
+        } else if let Some(device) = held.then(|| crate::tunnel::claim(vid, pid)).flatten() {
+            log::info!("{} connected through the bridge box", layout.name);
+            let wanted = || running.load(Ordering::Relaxed) && status.held();
+            connected_while(status, wake, || {
+                run(layout, &device, events, outputs, &mut last, &wanted, wake);
+                drop(device);
+            });
         }
         status.pause(held, running, || outputs.keep_latest(&mut last));
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+/// Marks the link connected while `body` drives the device.
+fn connected_while(status: &LinkStatus, wake: &dyn Fn(), body: impl FnOnce()) {
+    status.connected.store(true, Ordering::Relaxed);
+    wake();
+    body();
+    status.connected.store(false, Ordering::Relaxed);
+    wake();
+}
+
+/// Drives a device over HID, local or behind the bridge box, until it goes
+/// away or the app lets go.
 #[allow(clippy::too_many_lines)]
 fn run(
     layout: &'static Layout,
-    device: &hidapi::HidDevice,
+    device: &impl HidPort,
     events: &Sender<(String, InputEvent)>,
     outputs: &Outputs,
     last: &mut Sent,
@@ -1752,9 +1777,8 @@ fn dark_reports(layout: &Layout) -> Vec<Vec<u8>> {
         .collect()
 }
 
-#[cfg(not(target_os = "ios"))]
 fn read_calibration(
-    device: &hidapi::HidDevice,
+    device: &impl HidPort,
     stored: &crate::poti::StoredCalibration,
 ) -> Option<Vec<crate::poti::Poti>> {
     use crate::poti::REPORT_DATA;
@@ -2043,6 +2067,9 @@ pub fn shifted(name: &str) -> Option<Option<(Action, Interaction)>> {
         _ => return None,
     }))
 }
+
+#[cfg(test)]
+mod tunnel_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

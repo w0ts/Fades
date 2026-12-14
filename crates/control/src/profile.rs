@@ -126,8 +126,13 @@ impl Profile {
     }
 }
 
+/// The profile of the controller on `port`; on the bridge box's MIDI port,
+/// the profile of the controller behind the box, by its product name.
 pub fn for_port(port: &str) -> Option<Profile> {
-    all().into_iter().find(|p| p.owns(port))
+    let all = all();
+    let behind = || crate::tunnel::product_behind(port);
+    let owner = |name: &str| all.iter().find(|p| p.owns(name)).cloned();
+    owner(port).or_else(|| behind().and_then(|product| owner(&product)))
 }
 
 pub fn read_dir(dir: &std::path::Path) -> (Vec<Profile>, Vec<String>) {

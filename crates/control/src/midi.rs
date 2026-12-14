@@ -86,6 +86,8 @@ pub fn parse_clock(bytes: &[u8]) -> Option<(u8, u16)> {
 
 pub type ClockHandler = Box<dyn FnMut(u8, u16, u64) + Send>;
 
+/// The input ports, by name; the bridge box's tunnel port is left out (the
+/// controllers behind it are opened by their drivers).
 pub fn input_ports() -> Vec<String> {
     let Ok(midi) = MidiInput::new("Fades") else {
         return Vec::new();
@@ -93,6 +95,7 @@ pub fn input_ports() -> Vec<String> {
     midi.ports()
         .iter()
         .filter_map(|p| midi.port_name(p).ok())
+        .filter(|name| !crate::tunnel::is_tunnel_port(name))
         .collect()
 }
 
@@ -148,11 +151,15 @@ impl Port {
 }
 
 /// The output ports, by name; a second port of the same name is "Name #2".
+/// The bridge box's tunnel port is left out.
 pub fn output_ports() -> Vec<String> {
     let Ok(midi) = MidiOutput::new("Fades") else {
         return Vec::new();
     };
     port_keys(&output_names(&midi))
+        .into_iter()
+        .filter(|key| !crate::tunnel::is_tunnel_port(key))
+        .collect()
 }
 
 fn output_names(midi: &MidiOutput) -> Vec<String> {

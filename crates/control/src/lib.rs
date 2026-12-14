@@ -4,6 +4,7 @@ pub mod device;
 pub mod display;
 pub mod feedback;
 pub mod focus;
+pub mod hid_port;
 pub mod keyboard;
 pub mod kontrol;
 pub mod loop_recorder;
@@ -30,6 +31,7 @@ pub mod stem_knobs;
 pub mod strip;
 pub mod table;
 pub mod tsi_import;
+pub mod tunnel;
 mod usb;
 
 use std::path::Path;
