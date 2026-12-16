@@ -6,7 +6,9 @@ use fades_library::NodeKind;
 use crate::i18n::tr;
 use crate::theme;
 
-use super::{Browser, NextDrag, NodeDrag, SetDrag, Source, SourceDrag, TrackDrag};
+use super::{
+    Browser, NextDrag, NodeDrag, SetDrag, Source, SourceDrag, TargetDrag, TrackDrag, TreeItemDrag,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FavoriteDrag(pub usize);
@@ -71,6 +73,7 @@ impl Browser {
                 TextEdit::singleline(&mut self.search)
                     .hint_text(tr("🔍  Search"))
                     .desired_width(ui.available_width())
+                    .align(egui::Align2::LEFT_CENTER)
                     .margin(egui::Margin {
                         left: 6,
                         right: 6 + clear as i8,
@@ -190,7 +193,7 @@ impl Browser {
         }
     }
 
-    /// An iPad's bar: Cards, in the place of the last favorite.
+    /// An iPad's bar in Next: Cards, in the place of the last favorite.
     fn ipad_cards(&mut self, ui: &mut Ui, size: egui::Vec2) {
         let cards = egui::Button::new(tr("Cards"))
             .selected(!self.touch.bar_hidden)
@@ -209,8 +212,10 @@ impl Browser {
         let t = theme::get(ui.ctx());
         let count = shown.clamp(1, SLOTS);
         let height = if count < SLOTS { 30.0 } else { 20.0 };
-        // An iPad's bar: the fold first, Cards in place of the last favorite.
+        // An iPad's bar: the fold first and, in Next (the only list with
+        // matching cards), Cards in place of the last favorite.
         let ipad = self.touch.ipad.on;
+        let cards = ipad && self.matching();
         let fold = if ipad { 34.0 } else { 0.0 };
         let cells = count as f32;
         let width = ((ui.available_width() - fold - 4.0 * cells + if ipad { 0.0 } else { 4.0 })
@@ -225,12 +230,14 @@ impl Browser {
                 self.ipad_fold(ui, egui::vec2(fold, height));
             }
             for slot in 0..count {
-                if ipad && slot + 1 == count {
+                if cards && slot + 1 == count {
                     self.ipad_cards(ui, egui::vec2(width, height));
                     continue;
                 }
                 let target = self.favorite_source(&self.favorites[slot]);
-                let next = self.favorite_is_next(&self.favorites[slot]);
+                // Next, a page, a fold or a collection: opened, never given tracks.
+                let next = self.favorite_is_next(&self.favorites[slot])
+                    || self.favorite_fixed(&self.favorites[slot]);
                 let name = self.favorite_label(&self.favorites[slot]);
                 let selected = self.favorite_shown(&self.favorites[slot]);
                 let text = if name.is_empty() {
@@ -264,14 +271,7 @@ impl Browser {
                 if response.clicked() && (target.is_some() || next) {
                     show = Some(slot);
                 }
-                let list = response.dnd_hover_payload::<NodeDrag>().is_some()
-                    || response.dnd_hover_payload::<NextDrag>().is_some()
-                    || response.dnd_hover_payload::<SetDrag>().is_some()
-                    || response.dnd_hover_payload::<SourceDrag>().is_some()
-                    || response.dnd_hover_payload::<SearchDrag>().is_some()
-                    || response
-                        .dnd_hover_payload::<FavoriteDrag>()
-                        .is_some_and(|from| from.0 != slot);
+                let list = list_hovers(&response, slot);
                 let tracks = response.dnd_hover_payload::<TrackDrag>().is_some()
                     && !next
                     && self.takes_tracks(target.as_ref());
@@ -285,7 +285,7 @@ impl Browser {
                 }
                 self.favorite_drops(slot, &response, target.as_ref(), next);
                 response.styled_menu(|ui| {
-                    let shown = self.favorite_slot(&self.source);
+                    let shown = self.shown_slot();
                     if ui
                         .add_enabled(shown.is_some(), egui::Button::new(tr("Use the list shown")))
                         .clicked()
@@ -326,6 +326,15 @@ impl Browser {
         if let Some(drag) = crate::widgets::released::<SearchDrag>(response) {
             self.favorites[slot] = crate::favorites::search_slot(&drag.0);
         }
+        let target = if let Some(drag) = crate::widgets::released::<TargetDrag>(response) {
+            Some(drag.0.clone())
+        } else {
+            crate::widgets::released::<TreeItemDrag>(response)
+                .and_then(|drag| crate::favorites::of_item(drag.0))
+        };
+        if let Some(path) = target.and_then(|t| crate::favorites::encode(&self.nodes, &t)) {
+            self.favorites[slot] = path;
+        }
     }
 
     /// Name and icon of a list being dragged, for the drag preview.
@@ -343,6 +352,12 @@ impl Browser {
             (Some(Source::Set(d.0)), None)
         } else if let Some(d) = DragAndDrop::payload::<SourceDrag>(ctx) {
             (Some(d.0.clone()), None)
+        } else if let Some(target) = dragged_target(ctx) {
+            let text = self.favorite_label(&crate::favorites::encode(&self.nodes, &target)?);
+            return (!text.is_empty()).then_some(super::table::DraggedList {
+                text,
+                favorite: false,
+            });
         } else {
             (None, Some(DragAndDrop::payload::<FavoriteDrag>(ctx)?.0))
         };
@@ -415,4 +430,32 @@ impl Browser {
         self.search_history.insert(0, search);
         self.search_history.truncate(SEARCH_HISTORY);
     }
+}
+
+/// Whether what hovers over favorite `slot` is something it can keep: a
+/// list, a search, Next, a page or a pane item that opens something, or
+/// another favorite.
+fn list_hovers(response: &egui::Response, slot: usize) -> bool {
+    response.dnd_hover_payload::<NodeDrag>().is_some()
+        || response.dnd_hover_payload::<NextDrag>().is_some()
+        || response.dnd_hover_payload::<SetDrag>().is_some()
+        || response.dnd_hover_payload::<SourceDrag>().is_some()
+        || response.dnd_hover_payload::<SearchDrag>().is_some()
+        || response.dnd_hover_payload::<TargetDrag>().is_some()
+        || response
+            .dnd_hover_payload::<TreeItemDrag>()
+            .is_some_and(|d| crate::favorites::of_item(d.0).is_some())
+        || response
+            .dnd_hover_payload::<FavoriteDrag>()
+            .is_some_and(|from| from.0 != slot)
+}
+
+/// What a dragged row that is no list opens: a page, a collection, a
+/// header of the pane.
+fn dragged_target(ctx: &egui::Context) -> Option<crate::favorites::Target> {
+    use egui::DragAndDrop;
+    if let Some(d) = DragAndDrop::payload::<TargetDrag>(ctx) {
+        return Some(d.0.clone());
+    }
+    crate::favorites::of_item(DragAndDrop::payload::<TreeItemDrag>(ctx)?.0)
 }

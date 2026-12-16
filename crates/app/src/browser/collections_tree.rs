@@ -6,16 +6,27 @@
 use eframe::egui::{self, Response, Ui};
 
 use crate::collections::{CollectionAction, Collections};
+use crate::favorites::Target;
 use crate::i18n::tr;
+use crate::toolkit::Icon;
 
 use super::walk::{Fold, Group};
-use super::{Browser, Source, SourceDrag};
+use super::{Browser, BrowserAction, Source, SourceDrag};
 
 /// The Collection node's fold, as the tree encoder and the saved state know it.
 const FOLD: &str = "collections";
 
 /// How long a press stays still before it counts as a long one.
 const HOLD_SECS: f32 = 0.5;
+
+/// What a click on a row under Collection does.
+pub(super) enum RowAction {
+    /// A collection's choice, for the app.
+    Collection(CollectionAction),
+    /// The guest drive (its volume name) joins the Collection list (`true`)
+    /// or leaves it.
+    Guest(String, bool),
+}
 
 impl Browser {
     /// The Collection node, one row like PLAYLISTS: an arrow that opens or
@@ -29,10 +40,14 @@ impl Browser {
         let forced = self.forced_open(&fold);
         let ((open, arrow), plus) = crate::widgets::plus_row(ui, Some("New collection…"), |ui| {
             let (open, arrow) = crate::widgets::fold_arrow(ui, FOLD, forced);
-            let label = self.collection_label();
+            // The active collections' names: its hover text and the rows under it.
+            let label = tr("Collections");
             let selected = self.collection_selected();
-            let collection =
-                crate::widgets::tree_head_item(ui, selected, label).interact(egui::Sense::drag());
+            let icon = crate::toolkit::Icon::Crate;
+            let collection = crate::widgets::tree_head_item_with(ui, selected, icon, label)
+                .interact(egui::Sense::drag())
+                .on_hover_text(self.collection_title());
+            crate::widgets::arrow_over_selected_bar(ui, &collection, open, selected);
             self.collection_label_actions(ui, &collection);
             (open, arrow)
         });
@@ -69,47 +84,60 @@ impl Browser {
         });
     }
 
-    /// The rows under the open Collection node: the local collections, then
-    /// those other devices sent.
+    /// The rows under the open Collection node: the collections on this
+    /// device, a shared one marked by the share icon after its name, then
+    /// the guest drives plugged in (no menu: their tracks only join the
+    /// list or leave it).
     pub(super) fn collection_rows(&mut self, ui: &mut Ui) {
         let collections = self.collections.list.clone();
         for (index, c) in collections.list().iter().enumerate() {
             let on = collections.is_active(index);
-            let action = CollectionAction::Toggle(index);
+            let action = RowAction::Collection(CollectionAction::Toggle(index));
             let menu = Some((&collections, index));
-            self.collection_row(ui, &c.name, on, action, menu);
+            let row = self.collection_row(ui, (Icon::Crate, &c.name), on, action, menu);
+            super::tree_items::carries_target(&row, Target::CollectionOf(c.id.clone()));
+            if !c.shared_with.is_empty() {
+                crate::widgets::tree_trailing_icon(ui, &row, Icon::Share);
+            }
         }
-        let names = self.synced_collection_names();
-        if names.is_empty() {
-            return;
-        }
-        crate::toolkit::text::caption(ui, tr("From other devices"));
-        for name in names {
-            let is_on = collections.synced_on(&name);
-            let action = CollectionAction::ToggleSynced(name.clone());
-            self.collection_row(ui, &name, is_on, action, None);
+        for (_, label, name, on) in self.collection_guests() {
+            let target = Target::GuestCollection(name.clone());
+            let action = RowAction::Guest(name, !on);
+            let row = self.collection_row(ui, (Icon::Drive, &label), on, action, None);
+            super::tree_items::carries_target(&row, target);
         }
     }
 
-    /// One collection's row: a tick, its name; a click hands `action` to the
-    /// app, and a long press is not a click but opens `menu` (the local
-    /// collection's menu; a synced one has none).
+    /// Hands a row's click to the app.
+    pub(super) fn choose_row(&mut self, action: RowAction) {
+        match action {
+            RowAction::Collection(action) => self.choose_collection(action),
+            RowAction::Guest(name, on) => self
+                .tree_actions
+                .push(BrowserAction::GuestCollection { name, on }),
+        }
+    }
+
+    /// One collection's row: its icon, a tick, its name (`(icon, name)`); a
+    /// click hands `action` to the app, and a long press is not a click but
+    /// opens `menu` (the local collection's menu; a guest has none). Returns
+    /// the row.
     fn collection_row(
         &mut self,
         ui: &mut Ui,
-        name: &str,
+        (icon, name): (Icon, &str),
         on: bool,
-        action: CollectionAction,
+        action: RowAction,
         menu: Option<(&Collections, usize)>,
-    ) {
-        let tick = if on { "✓" } else { "   " };
-        let row = crate::widgets::tree_item(ui, false, format!("{tick}  {name}"));
+    ) -> egui::Response {
+        let text = collection_text(ui, name, on);
+        let row = crate::widgets::tree_item_with(ui, false, icon, text);
         let long = long_press(ui, &row);
         if row.clicked() && !long {
-            self.choose_collection(action);
+            self.choose_row(action);
         }
         let Some((collections, index)) = menu else {
-            return;
+            return row;
         };
         let mut popup = egui::Popup::context_menu(&row);
         if long {
@@ -119,7 +147,31 @@ impl Browser {
             crate::widgets::menu_look(ui);
             self.collection_menu(ui, collections, index);
         });
+        row
     }
+}
+
+/// A collection row's text: a tick, then its name. A collection that is off
+/// keeps the tick's room (its name lines up with the others') and shows its
+/// name dimmed.
+fn collection_text(ui: &Ui, name: &str, on: bool) -> egui::text::LayoutJob {
+    use crate::toolkit::ink::{Ink, rich};
+    let (tick, label) = if on {
+        (rich("✓  ", Ink::Text), rich(name, Ink::Text))
+    } else {
+        let hidden = egui::RichText::new("✓  ").color(egui::Color32::TRANSPARENT);
+        (hidden, rich(name, Ink::Faint))
+    };
+    let mut job = egui::text::LayoutJob::default();
+    for part in [tick, label] {
+        part.append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Style(egui::TextStyle::Button),
+            egui::Align::Center,
+        );
+    }
+    job
 }
 
 /// Whether the press on `row` has stayed still for [`HOLD_SECS`], or ended

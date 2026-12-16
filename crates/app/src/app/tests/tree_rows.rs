@@ -53,10 +53,14 @@ fn plus_walk(shape: &Shape, y: f32, best: &mut f32) {
 
 /// The one painted text starting with `start`, with its colour.
 fn row(h: &Harness, shapes: &[ClippedShape], start: &str) -> (Rect, egui::Color32) {
-    let whole = Rect::from_min_size(Pos2::ZERO, h.screen);
+    // The left pane only: the list's title may name the same.
+    let pane = Rect::from_min_max(
+        Pos2::ZERO,
+        Pos2::new(h.app.browser.kept_left_width(), h.screen.y),
+    );
     let mut found = Vec::new();
     for s in shapes {
-        walk(&s.shape, start, whole, &mut found);
+        walk(&s.shape, start, pane, &mut found);
     }
     assert_eq!(found.len(), 1, "{start}: {found:?}");
     found[0]
@@ -68,10 +72,10 @@ fn text_left(h: &Harness, shapes: &[ClippedShape], start: &str) -> f32 {
 
 /// A playlist folder with a playlist in it, and a music folder with folders
 /// in it (one of them with a folder of its own).
-fn setup(h: &mut Harness) {
+pub(super) fn setup(h: &mut Harness) {
     let lib = h.app.browser.library().unwrap();
     let folder = lib
-        .create_node(None, NodeKind::Folder, "Sets", None)
+        .create_node(None, NodeKind::Folder, "Gigs", None)
         .unwrap();
     lib.create_node(Some(folder), NodeKind::Playlist, "Inner", None)
         .unwrap();
@@ -81,6 +85,7 @@ fn setup(h: &mut Harness) {
     for dir in ["Mixing/Deep", "Newest", "Okay"] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
+    h.app.set_music_folders(std::slice::from_ref(&root));
     h.app.browser.set_folders(vec![root]);
     h.app.browser.refresh();
 }
@@ -97,16 +102,16 @@ fn open_arrow(h: &mut Harness, start: &str) {
 fn leaf_and_folder_rows_of_a_level_start_alike_and_a_child_is_one_step_in() {
     let mut h = themed("tree-rows-indent");
     setup(&mut h);
-    open_arrow(&mut h, "📁 Sets");
-    open_arrow(&mut h, "📁  Music");
-    open_arrow(&mut h, "📁  Mixing");
+    open_arrow(&mut h, "Gigs");
+    open_arrow(&mut h, "Music");
+    open_arrow(&mut h, "Mixing");
     let s = pane(&mut h);
     let step = h.ctx.global_style().spacing.indent;
     let near = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.5, "{what}: {a} vs {b}");
     let (plain, sets, loops) = (
-        text_left(&h, &s, "♫ Plain"),
-        text_left(&h, &s, "📁 Sets"),
-        text_left(&h, &s, "🔁 Loops"),
+        text_left(&h, &s, "Plain"),
+        text_left(&h, &s, "Gigs"),
+        text_left(&h, &s, "Loops"),
     );
     near(plain, sets, "a playlist and a playlist folder");
     near(
@@ -115,40 +120,26 @@ fn leaf_and_folder_rows_of_a_level_start_alike_and_a_child_is_one_step_in() {
         "a playlist is one step in from its PLAYLISTS caption",
     );
     near(
-        text_left(&h, &s, "♫ Inner"),
+        text_left(&h, &s, "Inner"),
         sets + step,
         "a playlist in a folder",
     );
-    let music = text_left(&h, &s, "📁  Music");
+    let music = text_left(&h, &s, "Music");
     near(music, sets, "a music folder and a playlist folder");
-    let (mixing, newest) = (
-        text_left(&h, &s, "📁  Mixing"),
-        text_left(&h, &s, "📁  Newest"),
-    );
+    let (mixing, newest) = (text_left(&h, &s, "Mixing"), text_left(&h, &s, "Newest"));
     near(mixing, music + step, "a folder in a folder");
     near(newest, mixing, "a folder with an arrow and one without");
-    near(
-        text_left(&h, &s, "📁  Deep"),
-        mixing + step,
-        "two levels in",
-    );
+    near(text_left(&h, &s, "Deep"), mixing + step, "two levels in");
 }
 
 #[test]
 fn the_rows_of_the_pane_share_their_ink() {
     let mut h = themed("tree-rows-ink");
     setup(&mut h);
-    open_arrow(&mut h, "📁  Music");
+    open_arrow(&mut h, "Music");
     let s = pane(&mut h);
-    let reference = row(&h, &s, "🔁 Loops").1;
-    for start in [
-        "♫ Plain",
-        "📁 Sets",
-        "📁  Music",
-        "📁  Mixing",
-        "📋",
-        "📁 FOLDERS",
-    ] {
+    let reference = row(&h, &s, "Loops").1;
+    for start in ["Plain", "Gigs", "Music", "Mixing", "PLAYLISTS", "FOLDERS"] {
         assert_eq!(row(&h, &s, start).1, reference, "{start}");
     }
 }
@@ -166,7 +157,7 @@ fn the_pluses_sit_at_the_right_end_of_their_rows() {
         }
         best
     };
-    for start in ["◉", "📋 PLAYLISTS", "📁 FOLDERS"] {
+    for start in ["Collections", "PLAYLISTS", "FOLDERS"] {
         let y = row(&h, &s, start).0.center().y;
         let at = plus(&s, y);
         assert!(
@@ -181,7 +172,7 @@ fn a_right_click_on_a_playlist_folder_offers_rename() {
     let mut h = themed("tree-rows-folder-menu");
     setup(&mut h);
     let shapes = pane(&mut h);
-    let sets = row(&h, &shapes, "📁 Sets").0;
+    let sets = row(&h, &shapes, "Gigs").0;
     click(&mut h, sets.center(), egui::PointerButton::Secondary);
     let shapes = frame_with(&mut h, Vec::new());
     let whole = Rect::from_min_size(Pos2::ZERO, h.screen);

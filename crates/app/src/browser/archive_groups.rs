@@ -322,6 +322,13 @@ impl Branch {
     pub fn count(&self) -> usize {
         self.items.len() + self.groups.iter().map(Self::count).sum::<usize>()
     }
+
+    /// The ids of every session in it, sub-groups included.
+    pub fn sessions(&self) -> Vec<i64> {
+        let mut out: Vec<i64> = self.groups.iter().flat_map(Self::sessions).collect();
+        out.extend(&self.items);
+        out
+    }
 }
 
 /// The groups that start open: the newest one, and the newest inside it,
@@ -338,6 +345,30 @@ pub(super) fn newest_path(branches: &[Branch]) -> Vec<Key> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_group_holds_the_sessions_of_its_sub_groups_too() {
+        let leaf = |key, items: Vec<i64>| Branch {
+            key,
+            title: String::new(),
+            groups: Vec::new(),
+            items,
+        };
+        let year = Branch {
+            key: Key::Year(2026),
+            title: String::new(),
+            groups: vec![
+                leaf(Key::Month(2026, 12), vec![3, 2]),
+                leaf(Key::Month(2026, 11), vec![1]),
+            ],
+            items: vec![9],
+        };
+        let mut all = year.sessions();
+        all.sort_unstable();
+        assert_eq!(all, [1, 2, 3, 9]);
+        assert_eq!(all.len(), year.count());
+    }
+
     use super::*;
 
     fn session(id: i64, name: &str) -> HistorySession {

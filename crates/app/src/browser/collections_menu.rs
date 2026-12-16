@@ -10,13 +10,24 @@ use std::path::PathBuf;
 use eframe::egui::{self, Ui};
 use fades_library::NodeKind;
 
-use crate::collections::{CollectionAction, Collections, FIRST, keep_members};
+use crate::collections::{CollectionAction, CollectionInfo, Collections, Picked, keep_members};
 use crate::i18n::tr;
 use crate::modal::Ask;
 
+use super::collections_tree::RowAction;
 use super::dialogs::BrowserAsk;
 use super::tree::{NameAnswer, name_window};
 use super::{Browser, BrowserAction};
+
+/// A collection's name as the left pane shows it: marked when it is
+/// shared with another device.
+pub(super) fn shown_name(c: &crate::collections::Collection) -> String {
+    if c.shared_with.is_empty() {
+        c.name.clone()
+    } else {
+        format!("{} · {}", c.name, tr("shared"))
+    }
+}
 
 /// A collection's name being typed: a new one (`renaming` is `None`), or
 /// collection `renaming`'s.
@@ -34,6 +45,9 @@ pub(super) struct CollectionState {
     pub(super) list: Collections,
     /// The tracks of the active collections; `None` while they hold all.
     pub(super) members: Option<HashSet<i64>>,
+    /// Counts the changes of `members`, so a new set of the same size is
+    /// still seen as new.
+    pub(super) members_version: u64,
     /// The name dialog of the COLLECTIONS section.
     pub(super) naming: Option<Naming>,
     /// Folders added with FOLDERS' +, waiting for their collection.
@@ -93,41 +107,47 @@ impl Browser {
 
     /// Which tracks the active collections hold, from their paths.
     pub(super) fn update_members(&mut self) {
-        let (folders, scope) = self.collections.list.scope();
-        if self.collections.synced.is_empty() {
-            let tracks = self.rows.iter().map(|r| (r.id, r.path.as_str()));
-            self.collections.members = scope.members(tracks, &folders);
-            return;
-        }
-        // A track a collection of another device holds is in that one, not
-        // also loose in the first collection of this device.
-        let claimed: HashSet<i64> = self
-            .collections
-            .synced
-            .values()
-            .flatten()
-            .copied()
-            .collect();
-        let names = self.synced_collection_names();
-        let shown: HashSet<i64> = self
+        let picked = self
             .collections
             .list
-            .synced_active(&names)
-            .into_iter()
-            .filter_map(|n| self.collections.synced.get(n))
-            .flatten()
-            .copied()
-            .collect();
-        self.collections.members = Some(
-            self.rows
-                .iter()
-                .filter(|r| {
-                    shown.contains(&r.id)
-                        || scope.holds_unclaimed(&r.path, &folders, claimed.contains(&r.id))
-                })
-                .map(|r| r.id)
-                .collect(),
-        );
+            .active_picked(&self.synced_collection_names());
+        // A ticked key brings the library tracks it holds: they count as
+        // the collection's, so they show (once) even when no library
+        // collection holds them.
+        let members = self.members_of(&picked).map(|mut m| {
+            m.extend(self.held_by_ticked_guests());
+            m
+        });
+        if members != self.collections.members {
+            self.collections.members = members;
+            self.collections.members_version += 1;
+        }
+    }
+
+    /// The library tracks the collections `picked` hold together; `None`
+    /// when they hold every track.
+    fn members_of(&self, picked: &Picked) -> Option<HashSet<i64>> {
+        let tracks = self.rows.iter().map(|r| (r.id, r.path.as_str()));
+        self.collections
+            .list
+            .members_of(picked, &self.collections.synced, tracks)
+    }
+
+    /// The collections in order, then those only another device sent, for
+    /// an add-on.
+    pub(crate) fn collection_infos(&self) -> Vec<CollectionInfo> {
+        self.collections.list.infos(&self.synced_collection_names())
+    }
+
+    /// The library tracks the collections `ids` (of
+    /// [`Browser::collection_infos`]) hold together, for an add-on.
+    pub(crate) fn members_of_ids(&self, ids: &[String]) -> HashSet<i64> {
+        let picked = self
+            .collections
+            .list
+            .picked(ids, &self.synced_collection_names());
+        self.members_of(&picked)
+            .unwrap_or_else(|| self.rows.iter().map(|r| r.id).collect())
     }
 
     /// The names of the collections other devices sent.
@@ -143,6 +163,17 @@ impl Browser {
             .map(|r| r.id)
             .filter(|id| members.is_none_or(|m| m.contains(id)))
             .collect()
+    }
+
+    /// The Collection list: the active collections' tracks, then the rows
+    /// of the guests ticked under Collection.
+    pub(super) fn list_collection(&mut self) -> Vec<i64> {
+        let before = std::mem::take(&mut self.external);
+        let mut tracks = self.collection_tracks();
+        let guests = self.collection_guest_rows(&tracks);
+        tracks.extend(guests);
+        self.forget_covers(&before);
+        tracks
     }
 
     /// The collections by name, for smartlist rules on `COLLECTION`.
@@ -183,19 +214,9 @@ impl Browser {
         }
     }
 
-    /// The Collection entry's text: the active collections' names.
-    pub(crate) fn collection_label(&self) -> String {
-        let list = &self.collections.list;
-        if list.active_names() == [FIRST] && self.collections.synced.is_empty() {
-            tr("◉  Collection").to_owned()
-        } else {
-            format!("◉  {}", self.collection_title())
-        }
-    }
-
     /// The active collections' names, for an exported or printed list;
     /// "No collection" when all are off.
-    pub(super) fn collection_title(&self) -> String {
+    pub(crate) fn collection_title(&self) -> String {
         let names = self.synced_collection_names();
         let list = &self.collections.list;
         let mut all = list.active_names();
@@ -243,17 +264,12 @@ impl Browser {
         let collections = self.collections.list.clone();
         crate::toolkit::text::caption(ui, tr("Collections"));
         for (index, c) in collections.list().iter().enumerate() {
-            let action = CollectionAction::Toggle(index);
-            self.collection_tick(ui, &c.name, collections.is_active(index), action);
+            let action = RowAction::Collection(CollectionAction::Toggle(index));
+            let name = shown_name(c);
+            self.collection_tick(ui, &name, collections.is_active(index), action);
         }
-        let names = self.synced_collection_names();
-        if !names.is_empty() {
-            crate::toolkit::text::caption(ui, tr("From other devices"));
-            for name in names {
-                let is_on = collections.synced_on(&name);
-                let action = CollectionAction::ToggleSynced(name.clone());
-                self.collection_tick(ui, &name, is_on, action);
-            }
+        for (_, label, name, on) in self.collection_guests() {
+            self.collection_tick(ui, &label, on, RowAction::Guest(name, !on));
         }
         ui.separator();
         if crate::widgets::menu_item(ui, tr("New collection…")).clicked() {
@@ -270,7 +286,7 @@ impl Browser {
     }
 
     /// One tick of the menu: a click hands `action` to the app.
-    fn collection_tick(&mut self, ui: &mut Ui, name: &str, on: bool, action: CollectionAction) {
+    fn collection_tick(&mut self, ui: &mut Ui, name: &str, on: bool, action: RowAction) {
         let tick = if on { "✓" } else { "   " };
         let toggle = ui.add(
             crate::toolkit::Button::new(&format!("{tick}  {name}"))
@@ -278,7 +294,7 @@ impl Browser {
                 .text_size(11.5),
         );
         if toggle.clicked() {
-            self.choose_collection(action);
+            self.choose_row(action);
         }
     }
 
@@ -325,30 +341,44 @@ impl Browser {
         }
     }
 
-    /// Which folder of the collection music received into it goes to
-    /// (none marked: asked when music comes, unless it has one folder).
+    /// Which folder music received into the collection goes to: its own
+    /// folders first (the one it goes to now marked), then the places of
+    /// the one folder list, then a folder picked with the system's picker.
     fn receive_menu(
         &mut self,
         ui: &mut Ui,
         collection: &crate::collections::Collection,
         index: usize,
     ) {
-        crate::widgets::submenu(ui, tr("Receive music in"), |ui| {
-            let mut mark = collection.receive.clone();
-            let before = mark.clone();
-            crate::widgets::radio(ui, &mut mark, None, "Ask when music comes");
-            let mut shown: Vec<&PathBuf> = collection.folders.iter().collect();
-            if let Some(own) = &collection.receive
-                && !shown.contains(&own)
-            {
-                shown.push(own);
+        use crate::folder_choices::{self, Kind};
+        crate::widgets::submenu(ui, tr("Received music goes to…"), |ui| {
+            let now = crate::received::destination::destination(collection);
+            let mut mark = now.clone();
+            let mut shown: Vec<PathBuf> = collection.folders.clone();
+            let places = folder_choices::places_here(&self.collections.list);
+            let choices = folder_choices::choices(&collection.name, &places);
+            for c in choices.iter().filter(|c| c.kind != Kind::Elsewhere) {
+                if !shown.contains(&c.path) {
+                    shown.push(c.path.clone());
+                }
             }
             for folder in shown {
                 let label = folder.display().to_string();
-                crate::widgets::radio(ui, &mut mark, Some(folder.clone()), label);
+                crate::widgets::radio(ui, &mut mark, Some(folder), label);
             }
-            if mark != before {
+            if mark != now {
                 self.choose_collection(CollectionAction::Receive(index, mark));
+                ui.close();
+            }
+            if crate::widgets::menu_item(ui, tr(folder_choices::elsewhere_label())).clicked() {
+                let name = collection.name.clone();
+                self.dialog.open(
+                    || crate::native_dialog::FileDialog::new().pick_folder(),
+                    move |b: &mut Self, dir: PathBuf| {
+                        let folder = folder_choices::named_in(&dir, &name);
+                        b.choose_collection(CollectionAction::Receive(index, Some(folder)));
+                    },
+                );
                 ui.close();
             }
         });

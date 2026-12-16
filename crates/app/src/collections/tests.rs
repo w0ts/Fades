@@ -239,12 +239,6 @@ fn renaming_and_deleting_touch_only_the_collection_named() {
         1,
         "an empty list from an earlier file is the first collection again"
     );
-    let off = bare
-        .synced_toggled("Mac", &synced)
-        .expect("it goes off too");
-    assert!(!off.synced_on("Mac"));
-    assert!(off.synced_toggled("Mac", &synced).unwrap().synced_on("Mac"));
-    assert_eq!(bare.synced_toggled("Nope", &synced), None);
     let three = c.toggled(0).unwrap().created("Club").unwrap();
     assert_eq!(
         three.deleted(0, &[]).unwrap().active(),
@@ -256,7 +250,9 @@ fn renaming_and_deleting_touch_only_the_collection_named() {
 #[test]
 fn saved_collections_load_whole_whatever_they_hold() {
     let read = |text: &str| serde_json::from_str::<Collections>(text).unwrap();
-    assert_eq!(read("{}"), Collections::default());
+    let empty = read("{}");
+    let names: Vec<&str> = empty.list().iter().map(|c| c.name.as_str()).collect();
+    assert_eq!((names, empty.active()), (vec![FIRST], [0].as_slice()));
     let c = read(r#"{"list": [{"name": " "}, {"name": "Gig"}, {"name": "gig"}], "active": 9}"#);
     let names: Vec<&str> = c.list().iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, [FIRST, "Gig", "gig 2"]);
@@ -270,8 +266,70 @@ fn saved_collections_load_whole_whatever_they_hold() {
         read(r#"{"list": [{}, {}], "active": [1, 1, 0]}"#).active(),
         [0, 1]
     );
-    let back = serde_json::to_string(&two()).unwrap();
-    assert_eq!(read(&back), two());
+    let saved = two();
+    let back = serde_json::to_string(&saved).unwrap();
+    assert_eq!(read(&back), saved);
+}
+
+#[test]
+fn each_collection_keeps_an_identity_of_its_own() {
+    let read = |text: &str| serde_json::from_str::<Collections>(text).unwrap();
+    let c = read(
+        r#"{"list": [{"name": "A"}, {"name": "B", "id": "b-id", "named": 7},
+            {"name": "C", "id": "b-id"}, {"name": "D", "id": "  "}]}"#,
+    );
+    let ids: Vec<&str> = c.list().iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["", "b-id", "", ""],
+        "missing, repeated or blank: none yet"
+    );
+    assert_eq!(c.list()[1].named, 7);
+    assert_eq!(
+        read(&serde_json::to_string(&c).unwrap()),
+        c,
+        "reads the same"
+    );
+    let c = c.with_identities().expect("given");
+    assert_eq!(c.with_identities(), None, "once");
+    let ids: Vec<&str> = c.list().iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids[1], "b-id", "kept");
+    let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
+    assert_eq!(unique.len(), 4, "each its own");
+    assert!(ids.iter().all(|id| !id.trim().is_empty()));
+    let back = read(&serde_json::to_string(&c).unwrap());
+    assert_eq!(back, c, "saved and read again: the same identities");
+    assert_eq!(back.index_of_id(""), None);
+    // A new collection gets one; a rename keeps it.
+    let made = c.created("E").unwrap();
+    let e = made.list().len() - 1;
+    let id = made.list()[e].id.clone();
+    assert!(!id.is_empty() && made.list()[e].named > 0);
+    let renamed = made.renamed(e, "F").unwrap();
+    assert_eq!(renamed.list()[e].id, id);
+    assert_eq!(renamed.index_of_id(&id), Some(e));
+    // Another device's collection added here keeps its identity; a name
+    // taken here gets a number; the newest name wins later.
+    let adopted = c
+        .adopted("mac-id", "a", 5, PathBuf::from("/d/a"))
+        .expect("added");
+    let i = adopted.index_of_id("mac-id").unwrap();
+    assert_eq!(adopted.list()[i].name, "a 2");
+    assert_eq!(adopted.list()[i].folders, [PathBuf::from("/d/a")]);
+    assert!(adopted.adopted("mac-id", "x", 9, PathBuf::new()).is_none());
+    let followed = adopted
+        .with_names_followed(&[("mac-id".to_owned(), "Techno".to_owned(), 6)])
+        .unwrap();
+    assert_eq!(followed.list()[i].name, "Techno");
+    assert!(
+        followed
+            .with_names_followed(&[("mac-id".to_owned(), "Old".to_owned(), 6)])
+            .is_none(),
+        "not newer"
+    );
+    let shared = followed.with_shared(i, "PAD", true).unwrap();
+    assert!(shared.list()[i].shared_with("PAD"));
+    assert!(!shared.with_shared(i, "PAD", false).unwrap().list()[i].shared_with("PAD"));
 }
 
 #[test]

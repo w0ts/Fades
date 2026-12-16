@@ -126,7 +126,7 @@ fn with_every_collection_off_no_track_shows_and_a_tick_brings_them_back() {
     assert_eq!(shown(&mut h), HashSet::new());
     assert_eq!(h.app.browser.menu_tracks(None), Vec::<i64>::new());
     assert_eq!(h.app.settings.collections.folders(), Vec::<PathBuf>::new());
-    assert_eq!(h.app.browser.collection_label(), "◉  No collection");
+    assert_eq!(h.app.browser.collection_title(), "No collection");
     assert_eq!(h.app.settings.collections.target(), 0, "imports: the first");
     h.app.apply_collection_action(CollectionAction::Toggle(1));
     h.frame();
@@ -385,19 +385,49 @@ fn only(shapes: &[egui::epaint::ClippedShape], h: &Harness, start: &str) -> Rect
     found[0]
 }
 
+/// The text starting with `start` in the left pane, alone.
+fn in_pane(shapes: &[egui::epaint::ClippedShape], h: &Harness, start: &str) -> Rect {
+    let pane = Rect::from_min_max(
+        Pos2::ZERO,
+        Pos2::new(h.app.browser.kept_left_width(), h.screen.y),
+    );
+    let found: Vec<Rect> = texts(shapes)
+        .into_iter()
+        .filter(|(t, r)| t.starts_with(start) && pane.contains(r.center()))
+        .map(|(_, r)| r)
+        .collect();
+    assert_eq!(found.len(), 1, "{start}: {found:?}");
+    found[0]
+}
+
 /// The pane after a frame: Gig is on, the first collection is off.
 fn pane(h: &mut Harness) -> Vec<egui::epaint::ClippedShape> {
     h.frame();
     frame_with(h, Vec::new())
 }
 
-/// The row of the collection `name` (ticked or not) in the pane.
+/// The row of the collection `name` in the pane, checked ticked (`on`) or
+/// not: an unticked row keeps its tick's room with the tick hidden.
 fn row(h: &Harness, shapes: &[egui::epaint::ClippedShape], on: bool, name: &str) -> Rect {
-    only(
-        shapes,
-        h,
-        &format!("{}  {name}", if on { "✓" } else { "   " }),
-    )
+    let text = format!("✓  {name}");
+    let rect = only(shapes, h, &text);
+    assert_eq!(tick_shown(shapes, &text), Some(on), "{name}'s tick");
+    rect
+}
+
+/// Whether the tick of the row reading `text` shows (None: no such row).
+pub(super) fn tick_shown(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<bool> {
+    fn walk(shape: &egui::Shape, text: &str) -> Option<bool> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| walk(s, text)),
+            egui::Shape::Text(t) if t.galley.job.text == text => {
+                let tick = t.galley.job.sections.first()?.format.color;
+                Some(tick != egui::Color32::TRANSPARENT)
+            }
+            _ => None,
+        }
+    }
+    shapes.iter().find_map(|s| walk(&s.shape, text))
 }
 
 /// One frame at `time` seconds with `events`, as a held press needs.
@@ -449,20 +479,29 @@ fn manage_menu(shapes: &[egui::epaint::ClippedShape], h: &Harness) -> (bool, boo
 }
 
 #[test]
-fn the_pane_lists_the_local_collections_then_the_synced_ones() {
+fn the_pane_lists_only_this_devices_collections_a_shared_one_marked() {
     let mut h = themed("collections-pane");
     setup(&mut h);
     let (_, _) = synced(&mut h);
+    let gig = h.app.settings.collections.with_shared(1, "PAD", true);
+    h.app.set_collections(gig.expect("shared"));
     let shapes = pane(&mut h);
     let first = row(&h, &shapes, false, FIRST);
     let gig = row(&h, &shapes, true, "Gig");
-    let from = only(&shapes, &h, "FROM OTHER DEVICES");
-    let sent = row(&h, &shapes, true, "MP3");
+    let whole_pane = Rect::from_min_size(Pos2::ZERO, h.screen);
+    assert!(
+        text_at(&shapes, "Gig · shared", whole_pane).is_empty(),
+        "an icon marks it, not a word"
+    );
+    let whole = Rect::from_min_size(Pos2::ZERO, h.screen);
     assert!(
         texts(&shapes).iter().all(|(t, _)| t != "COLLECTIONS"),
         "no separate header"
     );
-    assert!(first.top() < gig.top() && gig.top() < from.top() && from.top() < sent.top());
+    for gone in ["FROM OTHER DEVICES", "✓  MP3", "MP3"] {
+        assert!(text_at(&shapes, gone, whole).is_empty(), "{gone}");
+    }
+    assert!(first.top() < gig.top());
 }
 
 #[test]
@@ -470,11 +509,6 @@ fn a_click_on_a_row_switches_the_collection_on_or_off() {
     let mut h = themed("collections-click");
     let s = setup(&mut h);
     synced(&mut h);
-    let shapes = pane(&mut h);
-    let sent = row(&h, &shapes, true, "MP3");
-    click(&mut h, sent.center(), egui::PointerButton::Primary);
-    h.frame();
-    assert!(!h.app.settings.collections.synced_on("MP3"));
     let shapes = pane(&mut h);
     let first = row(&h, &shapes, false, FIRST);
     click(&mut h, first.center(), egui::PointerButton::Primary);
@@ -534,19 +568,6 @@ fn a_long_press_or_a_right_click_opens_the_manage_menu_and_toggles_nothing() {
     assert_eq!(manage_menu(&shapes, &h), (true, true), "right click");
 }
 
-#[test]
-fn a_synced_collection_has_no_manage_menu() {
-    let mut h = themed("collections-synced-menu");
-    synced(&mut h);
-    let shapes = pane(&mut h);
-    let sent = row(&h, &shapes, true, "MP3");
-    click(&mut h, sent.center(), egui::PointerButton::Secondary);
-    let shapes = frame_with(&mut h, Vec::new());
-    assert_eq!(manage_menu(&shapes, &h), (false, false));
-    let shapes = hold(&mut h, sent.center(), 100.0, 0.6);
-    assert_eq!(manage_menu(&shapes, &h), (false, false));
-}
-
 /// Whether the Collection row's manage menu is painted: its ticks, New
 /// collection… and an Edit entry.
 fn row_menu(shapes: &[egui::epaint::ClippedShape], h: &Harness) -> bool {
@@ -567,7 +588,7 @@ fn a_long_press_or_a_right_click_on_the_collection_row_opens_the_manage_menu() {
     lib.add_to_playlist(playlist, &s.tracks).unwrap();
     h.app.browser.show_node(playlist);
     let shapes = pane(&mut h);
-    let row = only(&shapes, &h, "◉  Gig");
+    let row = in_pane(&shapes, &h, "Collections");
     assert!(!row_menu(&shapes, &h));
 
     let shapes = hold(&mut h, row.center(), 100.0, 0.6);
@@ -578,7 +599,7 @@ fn a_long_press_or_a_right_click_on_the_collection_row_opens_the_manage_menu() {
         "the release selects nothing"
     );
     let whole = Rect::from_min_size(Pos2::ZERO, h.screen);
-    for item in ["✓  Gig", "     Collection", "Gig"] {
+    for item in ["✓  Gig", "✓  Collection", "Gig"] {
         assert!(!text_at(&shapes, item, whole).is_empty(), "{item}");
     }
 
@@ -591,7 +612,7 @@ fn a_long_press_or_a_right_click_on_the_collection_row_opens_the_manage_menu() {
     lib.add_to_playlist(playlist, &s.tracks).unwrap();
     h.app.browser.show_node(playlist);
     let shapes = pane(&mut h);
-    let row = only(&shapes, &h, "◉  Gig");
+    let row = in_pane(&shapes, &h, "Collections");
     click(&mut h, row.center(), egui::PointerButton::Primary);
     h.frame();
     assert_eq!(h.app.browser.view_ids(), [s.tracks[1]], "a tap selects it");
@@ -604,16 +625,22 @@ fn a_long_press_or_a_right_click_on_the_collection_row_opens_the_manage_menu() {
 }
 
 #[test]
-fn the_collection_row_menu_lists_synced_ones_with_no_edit_entry() {
+fn the_collection_row_menu_lists_no_other_devices_collection() {
     let mut h = themed("collections-row-synced");
     synced(&mut h);
     let shapes = pane(&mut h);
-    let row = only(&shapes, &h, "◉  ");
+    let row = in_pane(&shapes, &h, "Collections");
     click(&mut h, row.center(), egui::PointerButton::Secondary);
     let shapes = frame_with(&mut h, Vec::new());
     let whole = Rect::from_min_size(Pos2::ZERO, h.screen);
-    assert_eq!(text_at(&shapes, "✓  MP3", whole).len(), 2, "pane and menu");
-    assert!(text_at(&shapes, "MP3", whole).is_empty(), "no Edit submenu");
+    assert!(
+        text_at(&shapes, "✓  MP3", whole).is_empty(),
+        "pane and menu"
+    );
+    assert_eq!(
+        text_at(&shapes, "FROM OTHER DEVICES", whole),
+        Vec::<Rect>::new()
+    );
 }
 
 #[test]
@@ -930,21 +957,6 @@ fn a_synced_collection_lists_exactly_its_tracks_and_the_first_does_not_claim_the
         sent.into_iter().collect(),
         "MP3 alone, three tracks"
     );
-    h.app
-        .apply_collection_action(CollectionAction::ToggleSynced("MP3".into()));
-    h.frame();
-    assert_eq!(
-        shown(&mut h),
-        HashSet::new(),
-        "Gig is empty; the first no longer holds MP3's"
-    );
-    h.app.apply_collection_action(CollectionAction::Toggle(0));
-    h.frame();
-    assert_eq!(
-        shown(&mut h),
-        [own].into(),
-        "the first holds only the loose own track"
-    );
 }
 
 #[test]
@@ -970,18 +982,6 @@ fn the_first_collection_can_go_when_a_synced_one_stays_and_no_track_goes() {
             .iter()
             .any(|r| r.id == own)
     );
-    h.app
-        .apply_collection_action(CollectionAction::ToggleSynced("MP3".into()));
-    h.frame();
-    assert!(
-        !h.app.settings.collections.synced_on("MP3"),
-        "the last one on goes too"
-    );
-    assert_eq!(shown(&mut h), HashSet::new(), "no collection, no track");
-    h.app
-        .apply_collection_action(CollectionAction::ToggleSynced("MP3".into()));
-    h.frame();
-    assert_eq!(shown(&mut h), sent.into_iter().collect(), "and back");
     h.app.apply_collection_action(CollectionAction::Delete(0));
     assert!(
         h.app.settings.collections.list().is_empty(),
@@ -1028,7 +1028,7 @@ fn a_synced_collection_of_a_device_that_is_not_listed_is_not_shown() {
 /// The Collection node's row: its label, the arrow before it and the +
 /// at the end of the pane (centres).
 fn node_spots(h: &Harness, shapes: &[egui::epaint::ClippedShape]) -> (Pos2, Pos2, Pos2) {
-    let label = only(shapes, h, "◉  Gig");
+    let label = in_pane(shapes, h, "Collections");
     let gap = crate::widgets::tree_arrow_centre_gap(h.ctx.global_style().spacing.indent);
     let arrow = Pos2::new(label.left() - gap, label.center().y);
     let plus = Pos2::new(h.app.browser.kept_left_width() - 14.0, label.center().y);
@@ -1042,10 +1042,10 @@ fn rows_with_and_without_an_arrow_start_their_text_alike() {
     let mut h = themed("collections-aligned");
     setup(&mut h);
     let shapes = pane(&mut h);
-    let node = only(&shapes, &h, "◉  Gig").left();
-    let leaf = only(&shapes, &h, "🔁 Loops").left();
-    let history = only(&shapes, &h, "🕘 History").left();
-    let playlists = only(&shapes, &h, "📋").left();
+    let node = in_pane(&shapes, &h, "Collections").left();
+    let leaf = in_pane(&shapes, &h, "Loops").left();
+    let history = in_pane(&shapes, &h, "History").left();
+    let playlists = in_pane(&shapes, &h, "PLAYLISTS").left();
     assert!((node - leaf).abs() < 0.5, "node {node} loops {leaf}");
     assert!(
         (history - leaf).abs() < 0.5,

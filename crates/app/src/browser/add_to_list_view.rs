@@ -183,6 +183,20 @@ impl Browser {
     pub(crate) fn playlist_picker_open(&self) -> bool {
         self.add_picker.is_some()
     }
+
+    /// The open picker's tracks (tests).
+    pub(crate) fn playlist_picker_tracks(&self) -> Vec<i64> {
+        self.add_picker
+            .as_ref()
+            .map_or_else(Vec::new, |p| p.tracks.clone())
+    }
+
+    /// A click on the playlist `node` in the open picker (tests).
+    pub(crate) fn pick_in_picker(&mut self, node: i64) {
+        if let Some(picker) = self.add_picker.take() {
+            self.add_to_list(node, picker.tracks);
+        }
+    }
 }
 
 #[cfg(test)]

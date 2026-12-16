@@ -33,12 +33,23 @@ fn sources(b: &Browser) -> Vec<Source> {
 }
 
 #[test]
-fn tree_encoder_stops_at_history_before_anything_played() {
+fn tree_encoder_stops_at_the_current_session_before_anything_played() {
     let mut b = browser(&["/m/A.mp3"]);
+    assert!(
+        !b.stops().contains(&Stop::Group(Group::History)),
+        "inside History's fold, closed at first"
+    );
+    b.folds.insert(Fold::Group(Group::Archive), true);
     assert!(b.stops().contains(&Stop::Group(Group::History)));
     b.show(Source::Loops);
     b.move_source(1);
-    assert_eq!(b.tree_cursor, Some(Group::History));
+    assert_eq!(b.tree_cursor, Some(Group::Archive), "History's fold");
+    b.move_source(1);
+    assert_eq!(
+        b.tree_cursor,
+        Some(Group::History),
+        "the current session in it"
+    );
     b.toggle_tree_open();
     assert!(b.toggled.is_none(), "History does not open or close");
 }
@@ -67,9 +78,10 @@ fn tree_encoder_steps_through_the_tree_from_top_to_bottom() {
             Stop::Group(Group::Caption("collections")),
             Stop::Group(Group::SampleSets),
             Stop::Source(Source::Recordings),
-            Stop::Group(Group::Sets),
+            Stop::Page(Page::Sets),
             Stop::Source(Source::Loops),
-            Stop::Source(Source::History(7)),
+            // History, folded: the current session is inside it.
+            Stop::Group(Group::Archive),
             Stop::Group(Group::Caption("playlists")),
             Stop::Group(Group::Playlists(folder)),
             Stop::Source(Source::Node(inner)),
@@ -77,6 +89,7 @@ fn tree_encoder_steps_through_the_tree_from_top_to_bottom() {
             Stop::Group(Group::Caption("folders")),
             Stop::Source(Source::Folder(PathBuf::from("/m"))),
             Stop::Page(Page::Tagging),
+            Stop::Page(Page::Duplicates),
             Stop::Page(Page::Editor),
         ]
     );
@@ -105,7 +118,9 @@ fn tree_encoder_steps_through_the_tree_from_top_to_bottom() {
     b.move_source(9);
     assert!(b.editor_page.open, "clamped on the last page, the editor");
     b.move_source(-1);
-    assert!(b.retag.page && !b.editor_page.open, "one page at a time");
+    assert!(b.dupes.page && !b.editor_page.open, "one page at a time");
+    b.move_source(-1);
+    assert!(b.retag.page && !b.dupes.page);
     b.move_source(-1);
     assert!(!b.retag.page, "a source closes the page");
     b.move_source(-13);
@@ -215,6 +230,8 @@ fn hidden_nodes_leave_the_tree_and_the_encoder() {
     b.set_hidden_nodes(&[TreeNode::Loops, TreeNode::Music]);
     assert_eq!(b.source, Source::Collection, "the hidden list gives way");
     assert!(!b.shown(TreeNode::Loops) && b.shown(TreeNode::Recordings));
+    assert!(b.favorite("$LOOPS").is_none(), "nor from a favourite slot");
+    assert!(b.favorite("$RECORDER").is_some());
     assert_eq!(sources(&b), [Source::Collection, Source::Recordings]);
     b.show(Source::Recordings);
     b.set_hidden_nodes(&[TreeNode::Music]);
@@ -719,22 +736,26 @@ fn saved_cues_reach_the_preview_column() {
 }
 
 #[test]
-fn a_chosen_cover_shows_on_the_tracks_at_once() {
+fn relocate_takes_the_only_free_match_and_offers_several() {
     let mut b = browser(&["/m/A.mp3", "/m/B.mp3"]);
-    let ids: Vec<i64> = b.rows.iter().map(|r| r.id).collect();
-    b.set_cover(&ids[..1], "abc.png");
-    let store = Path::new("/covers");
-    let source = |b: &Browser, id| crate::covers::source(b.row(id).unwrap(), store);
+    let a = b
+        .rows
+        .iter()
+        .find(|r| r.path.ends_with("A.mp3"))
+        .unwrap()
+        .id;
+    let taken = PathBuf::from("/m/B.mp3");
+    let (n, o) = (PathBuf::from("/n/A.mp3"), PathBuf::from("/o/A.mp3"));
+    b.relocate_found(a, vec![taken.clone(), n.clone(), o.clone()]);
     assert_eq!(
-        source(&b, ids[0]),
-        crate::covers::Source::Stored("/covers/abc.png".into())
+        b.relocating,
+        Some((a, vec![n.clone(), o])),
+        "files in the library are left out"
     );
-    assert_eq!(
-        source(&b, ids[1]),
-        crate::covers::Source::File("/m/B.mp3".into())
-    );
-    b.set_cover(&ids[..1], "");
-    assert_eq!(source(&b, ids[0]), crate::covers::Source::None);
+    b.relocating = None;
+    b.relocate_found(a, vec![taken, n]);
+    assert_eq!(b.relocating, None);
+    assert_eq!(b.row(a).unwrap().path, "/n/A.mp3");
 }
 
 #[test]
@@ -960,7 +981,7 @@ fn a_folder_favorite_lists_the_tracks_of_its_lists_once() {
     assert_eq!(b.source, Source::Node(folder));
     assert_eq!(b.view.len(), 2);
     let collection = b.favorite_slot(&Source::Collection).unwrap();
-    assert_eq!(b.favorite_label(&collection), "Collection");
+    assert_eq!(b.favorite_label(&collection), "Collections");
     b.show_favorite(&collection);
     assert_eq!(b.source, Source::Collection);
 }
@@ -1043,7 +1064,7 @@ fn addon_entries_come_last_in_the_left_pane_after_their_icon() {
             .map_or_else(|| panic!("no {name} in {texts:?}"), |&(_, pos)| pos)
     };
     let page = at("Probe page");
-    let playlists = at("📋 PLAYLISTS");
+    let playlists = at("PLAYLISTS");
     assert!(playlists.y < page.y, "{texts:?}");
     let editor = at("Track Editor");
     assert!(page.y < editor.y, "the Track Editor comes last: {texts:?}");
@@ -1054,8 +1075,8 @@ fn addon_entries_come_last_in_the_left_pane_after_their_icon() {
         "the page's entry is last but for the Track Editor: {texts:?}"
     );
     assert!(
-        page.x > at("Loops").x + 10.0,
-        "the icon stands before the title"
+        (page.x - at("Loops").x).abs() < 0.5,
+        "the icon stands before the title, as before every row's"
     );
 }
 
@@ -1236,7 +1257,7 @@ fn the_x_in_the_search_field_clears_the_search_and_restores_the_list() {
 }
 
 #[test]
-fn an_ipads_favorites_bar_has_the_fold_first_and_cards_in_the_last_place() {
+fn an_ipads_favorites_bar_has_the_fold_first_and_in_next_cards_in_the_last_place() {
     let mut b = browser(&[]);
     let ctx = egui::Context::default();
     b.set_context(&ctx);
@@ -1260,7 +1281,17 @@ fn an_ipads_favorites_bar_has_the_fold_first_and_cards_in_the_last_place() {
             })
             .collect::<Vec<_>>()
     };
+    b.favorites.iter_mut().for_each(String::clear);
+    // Away from Next there are no matching cards: the place is a favorite's.
+    if b.matching() {
+        b.toggle_matching();
+    }
+    let elsewhere = texts(&mut b, Vec::new());
+    assert!(elsewhere.iter().all(|(t, _)| t != "Cards"));
+    assert_eq!(elsewhere.iter().filter(|(t, _)| t == "·").count(), 8);
+    b.open_matching();
     let shown = texts(&mut b, Vec::new());
+    assert_eq!(shown.iter().filter(|(t, _)| t == "·").count(), 7);
     let find = |label: &str| shown.iter().find(|(t, _)| t == label).map(|(_, c)| *c);
     let (fold, cards) = (find("<").expect("the fold"), find("Cards").expect("Cards"));
     assert!(

@@ -18,12 +18,11 @@ pub(super) enum Group {
     /// A folder of playlists.
     Playlists(i64),
     SampleSets,
-    /// The recorded sets.
-    Sets,
+    /// History: the current session, then the older ones.
     Archive,
-    /// A year, month or week of the archive.
+    /// A year, month or week of the older sessions.
     ArchiveBranch(super::archive_groups::Key),
-    /// The History row while nothing has been played yet.
+    /// The current session's row while nothing has been played yet.
     History,
     /// A section caption of the pane (PLAYLISTS, FOLDERS, GUESTS), by key.
     Caption(&'static str),
@@ -31,8 +30,11 @@ pub(super) enum Group {
 
 /// A page the pane opens in place of the track list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Page {
+pub(crate) enum Page {
     Tagging,
+    Duplicates,
+    /// The recorded sets.
+    Sets,
     Addon(crate::addon::PageKey),
     Editor,
 }
@@ -136,54 +138,91 @@ impl Browser {
 
     /// The rows the tree encoder steps through, from top to bottom.
     pub(super) fn stops(&self) -> Vec<Stop> {
-        let mut out = vec![Stop::Next, Stop::Source(Source::Collection)];
-        self.caption_stop("collections", &mut out, |_, _| {});
-        if self.shown(TreeNode::Music) && self.music.is_some() {
-            self.outside_stops(Outside::Music, &mut out);
+        let mut out = Vec::new();
+        for &item in self.tree_items() {
+            self.item_stops(item, &mut out);
         }
-        if self.shown(TreeNode::SampleSets) {
-            out.push(Stop::Group(Group::SampleSets));
-            if self.is_open(&Fold::Group(Group::SampleSets)) {
-                out.extend(self.sets.iter().map(|s| Stop::Source(Source::Set(s.id))));
+        out
+    }
+
+    /// The stops of one top-level item of the pane, as it draws them.
+    fn item_stops(&self, item: TreeNode, out: &mut Vec<Stop>) {
+        match item {
+            TreeNode::Next => out.push(Stop::Next),
+            TreeNode::Collections => {
+                out.push(Stop::Source(Source::Collection));
+                self.caption_stop("collections", out, |_, _| {});
             }
+            TreeNode::Playlists => {
+                self.caption_stop("playlists", out, |b, out| b.playlist_stops(None, out));
+            }
+            TreeNode::Guests => {
+                if !self.scan.guests.list.is_empty() {
+                    self.caption_stop("guests", out, |b, out| {
+                        for guest in &b.scan.guests.list {
+                            b.outside_stops(Outside::Guest(guest.id), out);
+                        }
+                    });
+                }
+            }
+            TreeNode::LibraryXml => {
+                if self.library_xml.is_some() {
+                    self.caption_stop("library_xml", out, |b, out| {
+                        b.outside_stops(Outside::Xml, out);
+                    });
+                }
+            }
+            TreeNode::AddonPages => out.extend(
+                crate::addon::pages()
+                    .into_iter()
+                    .map(|(key, _)| Stop::Page(Page::Addon(key))),
+            ),
+            // The encoder does not stop in what other devices share; the
+            // archive is History's.
+            TreeNode::Received | TreeNode::Computers | TreeNode::Archive => {}
+            TreeNode::DjSoftware if self.touch_sources() => {}
+            hideable if !self.shown(hideable) => {}
+            hideable => self.shown_item_stops(hideable, out),
         }
-        if self.shown(TreeNode::Recordings) {
-            out.push(Stop::Source(Source::Recordings));
-        }
-        if self.shown(TreeNode::Sets) {
-            out.push(Stop::Group(Group::Sets));
-        }
-        if self.shown(TreeNode::Loops) {
-            out.push(Stop::Source(Source::Loops));
-        }
-        if self.shown(TreeNode::History) {
-            self.history_stops(&mut out);
-        }
-        self.caption_stop("playlists", &mut out, |b, out| b.playlist_stops(None, out));
-        if self.shown(TreeNode::Folders) {
-            self.caption_stop("folders", &mut out, |b, out| {
+    }
+
+    /// The stops of an item the person may hide, shown.
+    fn shown_item_stops(&self, item: TreeNode, out: &mut Vec<Stop>) {
+        match item {
+            TreeNode::Music => {
+                if self.music.is_some() {
+                    self.outside_stops(Outside::Music, out);
+                }
+            }
+            TreeNode::SampleSets => {
+                out.push(Stop::Group(Group::SampleSets));
+                if self.is_open(&Fold::Group(Group::SampleSets)) {
+                    out.extend(self.sets.iter().map(|s| Stop::Source(Source::Set(s.id))));
+                }
+            }
+            TreeNode::Recordings => out.push(Stop::Source(Source::Recordings)),
+            TreeNode::Sets => out.push(Stop::Page(Page::Sets)),
+            TreeNode::Loops => out.push(Stop::Source(Source::Loops)),
+            TreeNode::History => self.history_stops(out),
+            TreeNode::Folders => self.caption_stop("folders", out, |b, out| {
                 for root in &b.folders {
                     b.folder_stops(root, out);
                 }
-            });
-        }
-        if !self.scan.guests.list.is_empty() {
-            self.caption_stop("guests", &mut out, |b, out| {
-                for guest in &b.scan.guests.list {
-                    b.outside_stops(Outside::Guest(guest.id), out);
+            }),
+            TreeNode::DjSoftware => {
+                if !self.programs.is_empty() {
+                    self.caption_stop("dj_software", out, |b, out| {
+                        for i in 0..b.programs.len() {
+                            b.outside_stops(Outside::Program(i), out);
+                        }
+                    });
                 }
-            });
-        }
-        if self.shown(TreeNode::DjSoftware) && !self.touch_sources() {
-            for i in 0..self.programs.len() {
-                self.outside_stops(Outside::Program(i), &mut out);
             }
+            TreeNode::Tagging => out.push(Stop::Page(Page::Tagging)),
+            TreeNode::Duplicates => out.push(Stop::Page(Page::Duplicates)),
+            TreeNode::TrackEditor => out.push(Stop::Page(Page::Editor)),
+            _ => {}
         }
-        if self.library_xml.is_some() {
-            self.outside_stops(Outside::Xml, &mut out);
-        }
-        self.page_stops(&mut out);
-        out
     }
 
     /// A section's caption, then its rows while it is open.
@@ -200,25 +239,14 @@ impl Browser {
         }
     }
 
-    /// The pages at the foot of the pane: Tagging, the add-ons', the editor.
-    fn page_stops(&self, out: &mut Vec<Stop>) {
-        if self.shown(TreeNode::Tagging) {
-            out.push(Stop::Page(Page::Tagging));
-        }
-        out.extend(
-            crate::addon::pages()
-                .into_iter()
-                .map(|(key, _)| Stop::Page(Page::Addon(key))),
-        );
-        if self.shown(TreeNode::TrackEditor) {
-            out.push(Stop::Page(Page::Editor));
-        }
-    }
-
     /// The page the pane shows now, if any.
-    fn open_page(&self) -> Option<Page> {
+    pub(super) fn open_page(&self) -> Option<Page> {
         if self.retag.page {
             Some(Page::Tagging)
+        } else if self.dupes.page {
+            Some(Page::Duplicates)
+        } else if self.sets_page {
+            Some(Page::Sets)
         } else if let Some(key) = &self.addon_page {
             Some(Page::Addon(key.clone()))
         } else {
@@ -227,36 +255,43 @@ impl Browser {
     }
 
     /// Shows `page` in place of the track list.
-    fn open_stop_page(&mut self, page: Page) {
+    pub(super) fn open_stop_page(&mut self, page: Page) {
         self.suggestions.open = false;
         self.tree_cursor = None;
         match page {
             Page::Tagging => self.open_tagging_page(),
+            Page::Duplicates => self.open_dupes_page(),
+            Page::Sets => self.open_sets_page(),
             Page::Addon(key) => {
                 self.retag.page = false;
+                self.dupes.page = false;
+                self.sets_page = false;
                 self.close_editor_page();
                 self.addon_page = Some(key);
             }
             Page::Editor => {
                 self.retag.page = false;
+                self.dupes.page = false;
+                self.sets_page = false;
                 self.addon_page = None;
                 self.open_editor_page();
             }
         }
     }
 
+    /// History's fold, then inside it the current session and the older
+    /// ones.
     fn history_stops(&self, out: &mut Vec<Stop>) {
+        out.push(Stop::Group(Group::Archive));
+        if !self.is_open(&Fold::Group(Group::Archive)) {
+            return;
+        }
         let current = self.current_history;
         out.push(current.map_or(Stop::Group(Group::History), |c| {
             Stop::Source(Source::History(c))
         }));
-        let branches = self.archive_branches();
-        if branches.is_empty() || !self.shown(TreeNode::Archive) {
-            return;
-        }
-        out.push(Stop::Group(Group::Archive));
-        if self.is_open(&Fold::Group(Group::Archive)) {
-            self.archive_stops(&branches, out);
+        if self.shown(TreeNode::Archive) {
+            self.archive_stops(&self.archive_branches(), out);
         }
     }
 
@@ -346,6 +381,7 @@ impl Browser {
             Stop::Next => {
                 if !self.suggestions.open {
                     self.retag.page = false;
+                    self.sets_page = false;
                     self.close_editor_page();
                     self.toggle_matching();
                 }
@@ -358,6 +394,7 @@ impl Browser {
                 }
                 self.addon_page = None;
                 self.retag.page = false;
+                self.sets_page = false;
                 self.close_editor_page();
                 self.tree_cursor = Some(group);
             }

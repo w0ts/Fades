@@ -2,6 +2,9 @@ use std::path::PathBuf;
 
 use fades_library::Node;
 
+use crate::addon::PageKey;
+use crate::browser::{Page, TreeNode};
+
 pub const SLOTS: usize = 12;
 
 /// The favorite that opens the suggestions (Next).
@@ -46,6 +49,82 @@ pub enum Target {
         at: Vec<usize>,
         name: String,
     },
+    /// A page the pane shows in place of the track list.
+    Page(Page),
+    /// The Sample Sets fold of the pane.
+    SampleSets,
+    /// One collection, by its id: switched on or off.
+    CollectionOf(String),
+    /// A guest drive's tracks in the Collection list, by its volume name.
+    GuestCollection(String),
+    /// A computer's or a person's library pulled over Wi-Fi: its device id,
+    /// and one of its lists by key (none: all its tracks).
+    Remote {
+        device: String,
+        list: Option<String>,
+    },
+}
+
+/// What a top-level item of the pane opens, for one dragged by its header.
+pub fn of_item(item: TreeNode) -> Option<Target> {
+    Some(match item {
+        TreeNode::History => Target::History,
+        TreeNode::SampleSets => Target::SampleSets,
+        TreeNode::Sets => Target::Page(Page::Sets),
+        TreeNode::Tagging => Target::Page(Page::Tagging),
+        TreeNode::Duplicates => Target::Page(Page::Duplicates),
+        TreeNode::TrackEditor => Target::Page(Page::Editor),
+        _ => return None,
+    })
+}
+
+fn page_slot(page: &Page) -> String {
+    match page {
+        Page::Tagging => "$PAGE/TAGGING".to_owned(),
+        Page::Duplicates => "$PAGE/DUPLICATES".to_owned(),
+        Page::Sets => "$PAGE/SETS".to_owned(),
+        Page::Editor => "$PAGE/EDITOR".to_owned(),
+        Page::Addon(key) => format!("$PAGE/ADDON/{}/{}", key.addon, key.page),
+    }
+}
+
+fn resolve_page(rest: &str) -> Option<Page> {
+    Some(match rest {
+        "TAGGING" => Page::Tagging,
+        "DUPLICATES" => Page::Duplicates,
+        "SETS" => Page::Sets,
+        "EDITOR" => Page::Editor,
+        _ => {
+            let (addon, page) = rest.strip_prefix("ADDON/")?.split_once('/')?;
+            if addon.is_empty() || page.is_empty() {
+                return None;
+            }
+            // USB Export is the app's own now; an earlier favorite names an add-on.
+            let addon = if page == "usb-export" { "Fades" } else { addon };
+            Page::Addon(PageKey {
+                addon: addon.to_owned(),
+                page: page.to_owned(),
+            })
+        }
+    })
+}
+
+fn resolve_remote(rest: &str) -> Option<Target> {
+    let (device, list) = match rest.split_once('/') {
+        Some((device, key)) => (device, Some(key.to_owned())),
+        None => (rest, None),
+    };
+    (!device.is_empty() && list.as_deref() != Some("")).then(|| Target::Remote {
+        device: device.to_owned(),
+        list,
+    })
+}
+
+/// The slots a prefix names by the text after it (none for an empty one).
+fn named(slot: &str, prefix: &str) -> Option<String> {
+    slot.strip_prefix(prefix)
+        .filter(|rest| !rest.is_empty())
+        .map(str::to_owned)
 }
 
 /// The names of node `id` and its folders, the top folder first.
@@ -97,6 +176,15 @@ pub fn encode(nodes: &[Node], target: &Target) -> Option<String> {
             let at: Vec<String> = at.iter().map(usize::to_string).collect();
             format!("$EXTERNAL/{library}/{}/{name}", at.join("."))
         }
+        Target::Page(page) => page_slot(page),
+        Target::SampleSets => "$SAMPLESETS".to_owned(),
+        Target::CollectionOf(id) => format!("$COLLECTION/{id}"),
+        Target::GuestCollection(name) => format!("$GUEST/{name}"),
+        Target::Remote { device, list: None } => format!("$REMOTE/{device}"),
+        Target::Remote {
+            device,
+            list: Some(key),
+        } => format!("$REMOTE/{device}/{key}"),
     })
 }
 
@@ -112,7 +200,20 @@ pub fn resolve(nodes: &[Node], slot: &str) -> Option<Target> {
         "$RECORDER" => return Some(Target::Recordings),
         "$LOOPS" => return Some(Target::Loops),
         NEXT_SLOT => return Some(Target::Next),
+        "$SAMPLESETS" => return Some(Target::SampleSets),
         _ => {}
+    }
+    if let Some(rest) = slot.strip_prefix("$PAGE/") {
+        return resolve_page(rest).map(Target::Page);
+    }
+    if let Some(rest) = slot.strip_prefix("$REMOTE/") {
+        return resolve_remote(rest);
+    }
+    if slot.starts_with("$COLLECTION/") {
+        return named(slot, "$COLLECTION/").map(Target::CollectionOf);
+    }
+    if slot.starts_with("$GUEST/") {
+        return named(slot, "$GUEST/").map(Target::GuestCollection);
     }
     if let Some(id) = slot.strip_prefix("$ARCHIVE/") {
         return id.parse().ok().map(Target::Archive);
@@ -254,9 +355,104 @@ mod tests {
                 at: Vec::new(),
                 name: "Music".into(),
             },
+            Target::Page(Page::Tagging),
+            Target::Page(Page::Duplicates),
+            Target::Page(Page::Sets),
+            Target::Page(Page::Editor),
+            Target::Page(Page::Addon(PageKey {
+                addon: "Tools".into(),
+                page: "stats/week".into(),
+            })),
+            Target::SampleSets,
+            Target::CollectionOf("c-41f2".into()),
+            Target::GuestCollection("USB STICK".into()),
+            Target::Remote {
+                device: "ab12cd".into(),
+                list: None,
+            },
+            Target::Remote {
+                device: "ab12cd".into(),
+                list: Some("k/7".into()),
+            },
         ] {
             let slot = encode(&nodes, &target).expect("encodes");
             assert_eq!(resolve(&nodes, &slot), Some(target), "{slot}");
         }
+    }
+
+    /// USB Export was an add-on's page before it was the app's own.
+    #[test]
+    fn an_earlier_favorite_on_usb_export_opens_the_apps_page() {
+        for slot in [
+            "$PAGE/ADDON/Earlier/usb-export",
+            "$PAGE/ADDON/Fades/usb-export",
+        ] {
+            let Some(Target::Page(Page::Addon(key))) = resolve(&[], slot) else {
+                panic!("{slot} is no page");
+            };
+            assert_eq!(
+                (key.addon.as_str(), key.page.as_str()),
+                (crate::usb_export::NAME, crate::usb_export::PAGE)
+            );
+        }
+    }
+
+    #[test]
+    fn the_new_slots_read_their_text_and_the_old_ones_still_read() {
+        let nodes = [node(1, None, NodeKind::Playlist, "Preparation")];
+        // Saved by earlier versions: each still opens what it did.
+        for (slot, target) in [
+            ("$COLLECTION", Target::Collection),
+            ("$HISTORY", Target::History),
+            ("$RECORDER", Target::Recordings),
+            ("$LOOPS", Target::Loops),
+            (NEXT_SLOT, Target::Next),
+            ("$PLAYLIST/tPreparation", Target::Node(1)),
+            ("$ARCHIVE/7", Target::Archive(7)),
+            ("$SET/4", Target::Set(4)),
+        ] {
+            assert_eq!(resolve(&nodes, slot), Some(target), "{slot}");
+        }
+        assert_eq!(
+            resolve(&nodes, "$PAGE/TAGGING"),
+            Some(Target::Page(Page::Tagging))
+        );
+        assert_eq!(
+            resolve(&nodes, "$COLLECTION/x"),
+            Some(Target::CollectionOf("x".into()))
+        );
+        for broken in [
+            "$PAGE/",
+            "$PAGE/NOPE",
+            "$PAGE/ADDON/onlyaddon",
+            "$PAGE/ADDON//page",
+            "$COLLECTION/",
+            "$GUEST/",
+            "$REMOTE/",
+            "$REMOTE/dev/",
+        ] {
+            assert_eq!(resolve(&nodes, broken), None, "{broken}");
+        }
+    }
+
+    #[test]
+    fn the_headers_dragged_open_what_their_rows_do() {
+        assert_eq!(of_item(TreeNode::History), Some(Target::History));
+        assert_eq!(of_item(TreeNode::SampleSets), Some(Target::SampleSets));
+        assert_eq!(of_item(TreeNode::Sets), Some(Target::Page(Page::Sets)));
+        assert_eq!(
+            of_item(TreeNode::TrackEditor),
+            Some(Target::Page(Page::Editor))
+        );
+        assert_eq!(
+            of_item(TreeNode::Playlists),
+            None,
+            "a caption opens nothing"
+        );
+        assert_eq!(
+            of_item(TreeNode::AddonPages),
+            None,
+            "each page carries its own"
+        );
     }
 }

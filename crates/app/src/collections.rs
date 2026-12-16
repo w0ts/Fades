@@ -18,8 +18,10 @@ use serde::{Deserialize, Serialize};
 use crate::music_folders::is_under;
 
 mod lookup;
+mod members;
 
 pub use lookup::CollectionScopes;
+pub use members::{CollectionInfo, Picked};
 
 /// The name of the collection every earlier setup becomes.
 pub const FIRST: &str = "Collection";
@@ -27,6 +29,10 @@ pub const FIRST: &str = "Collection";
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Collection {
+    /// Its identity: made on the device that created it, kept forever and
+    /// the same on every device it is shared with (other devices match it
+    /// by this, never by name). Empty only before it is made whole.
+    pub id: String,
     pub name: String,
     pub folders: Vec<PathBuf>,
     /// The folder music received into this collection goes to (one of
@@ -34,6 +40,41 @@ pub struct Collection {
     /// `received::destination`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receive: Option<PathBuf>,
+    /// When it was last named (milliseconds since 1970; 0: not known): the
+    /// newest name wins between devices.
+    pub named: u64,
+    /// The own devices it is shared with, by their IDs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared_with: Vec<String>,
+}
+
+/// A new collection identity.
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// Now, as `Collection::named` counts.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+impl Collection {
+    /// An empty collection called `name`, its identity still to be given
+    /// (see `Collections::with_identities`).
+    pub fn new(name: &str) -> Self {
+        Self {
+            id: String::new(),
+            name: name.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether it is shared with the device `device` (its ID).
+    pub fn shared_with(&self, device: &str) -> bool {
+        self.shared_with.iter().any(|d| d == device)
+    }
 }
 
 /// The collections and those in use. Always at least one collection (or
@@ -120,8 +161,6 @@ pub enum CollectionAction {
     Rename(usize, String),
     /// Deletes the grouping, never a track.
     Delete(usize),
-    /// Switches a collection other devices sent on or off (by name).
-    ToggleSynced(String),
     AddFolder(usize, PathBuf),
     RemoveFolder(usize, PathBuf),
     /// Moves a folder from the collections holding it to collection
@@ -138,9 +177,8 @@ impl Collections {
     pub fn from_folders(folders: Vec<PathBuf>) -> Self {
         Self::assemble(
             vec![Collection {
-                name: FIRST.to_owned(),
                 folders,
-                receive: None,
+                ..Collection::new(FIRST)
             }],
             vec![0],
             Vec::new(),
@@ -172,7 +210,17 @@ impl Collections {
             };
             let taken: Vec<&str> = kept.iter().map(|k| k.name.as_str()).collect();
             let name = unique(&base, &taken);
-            kept.push(Collection { name, ..c });
+            // An earlier version's collection has no identity, and a copied
+            // entry may repeat one: each gets one of its own once the app
+            // runs (`with_identities`), saved with it; reading gives none,
+            // so the same file always reads the same.
+            let trimmed = c.id.trim();
+            let id = if kept.iter().any(|k| k.id == trimmed) {
+                String::new()
+            } else {
+                trimmed.to_owned()
+            };
+            kept.push(Collection { id, name, ..c });
         }
         if kept.is_empty() {
             return if bare {
@@ -235,9 +283,9 @@ impl Collections {
             .list
             .iter()
             .map(|c| Collection {
-                name: c.name.clone(),
                 folders: c.folders.iter().map(place).collect(),
                 receive: c.receive.as_ref().map(place),
+                ..c.clone()
             })
             .collect();
         Self {
@@ -265,11 +313,7 @@ impl Collections {
             // Folders back after the last collection was deleted: the
             // first collection is made again.
             next = Self::assemble(
-                vec![Collection {
-                    name: FIRST.to_owned(),
-                    folders: Vec::new(),
-                    receive: None,
-                }],
+                vec![Collection::new(FIRST)],
                 vec![0],
                 self.synced_off.clone(),
             );
@@ -385,21 +429,6 @@ impl Collections {
             .collect()
     }
 
-    /// The synced collection `name` switched on or off; `None` when no
-    /// device sent it.
-    pub fn synced_toggled(&self, name: &str, synced: &[String]) -> Option<Self> {
-        if !synced.iter().any(|n| n == name) {
-            return None;
-        }
-        let mut off = self.synced_off.clone();
-        if self.synced_on(name) {
-            off.push(name.to_owned());
-        } else {
-            off.retain(|n| n != name);
-        }
-        Some(Self::assemble(self.list.clone(), self.active.clone(), off))
-    }
-
     /// Whether `name` can name a collection; `except` is the collection
     /// being renamed.
     pub fn check_name(&self, name: &str, except: Option<usize>) -> Result<String, NameError> {
@@ -411,17 +440,63 @@ impl Collections {
     /// collections on already.
     pub fn created(&self, name: &str) -> Result<Self, NameError> {
         let name = self.check_name(name, None)?;
+        Ok(self.with_added(Collection {
+            id: new_id(),
+            named: now_ms(),
+            ..Collection::new(&name)
+        }))
+    }
+
+    /// Each collection with no identity yet given one of its own; `None`
+    /// when every collection has one.
+    pub fn with_identities(&self) -> Option<Self> {
+        if self.list.iter().all(|c| !c.id.is_empty()) {
+            return None;
+        }
+        let mut next = self.clone();
+        for c in next.list.iter_mut().filter(|c| c.id.is_empty()) {
+            c.id = new_id();
+        }
+        Some(next)
+    }
+
+    /// `c` added and switched on beside the collections on already.
+    fn with_added(&self, c: Collection) -> Self {
         let mut list = self.list.clone();
-        list.push(Collection {
-            name,
-            folders: Vec::new(),
-            receive: None,
-        });
+        list.push(c);
         let active = active_set(
             self.active.iter().copied().chain([list.len() - 1]),
             list.len(),
         );
-        Ok(Self::assemble(list, active, self.synced_off.clone()))
+        Self::assemble(list, active, self.synced_off.clone())
+    }
+
+    /// The collection another device shares, added here with its identity
+    /// and name (a name taken here gets a number), receiving into `folder`
+    /// (which becomes its folder). `None` when one with that identity is
+    /// here already.
+    pub fn adopted(&self, id: &str, name: &str, named: u64, folder: PathBuf) -> Option<Self> {
+        if id.trim().is_empty() || self.index_of_id(id).is_some() {
+            return None;
+        }
+        let taken: Vec<&str> = self.list.iter().map(|c| c.name.as_str()).collect();
+        let base = match name.trim() {
+            "" => FIRST,
+            name => name,
+        };
+        Some(self.with_added(Collection {
+            id: id.trim().to_owned(),
+            name: unique(base, &taken),
+            folders: vec![folder.clone()],
+            receive: Some(folder),
+            named,
+            shared_with: Vec::new(),
+        }))
+    }
+
+    /// The collection whose identity is `id`.
+    pub fn index_of_id(&self, id: &str) -> Option<usize> {
+        self.list.iter().position(|c| !id.is_empty() && c.id == id)
     }
 
     /// Collection `index` renamed.
@@ -430,8 +505,51 @@ impl Collections {
         let mut next = self.clone();
         if let Some(c) = next.list.get_mut(index) {
             c.name = name;
+            c.named = now_ms();
         }
         Ok(next)
+    }
+
+    /// The names other devices gave the collections shared with them
+    /// (identity, name, when named) followed here when newer than the name
+    /// here; a name another collection here has gets a number. `None` when
+    /// nothing changes.
+    pub fn with_names_followed(&self, names: &[(String, String, u64)]) -> Option<Self> {
+        let mut next = self.clone();
+        let mut changed = false;
+        for (id, name, named) in names {
+            let Some(i) = next.index_of_id(id) else {
+                continue;
+            };
+            let c = &next.list[i];
+            if *named <= c.named || name.trim().is_empty() || c.name == name.trim() {
+                continue;
+            }
+            let taken: Vec<&str> = next
+                .list
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, c)| c.name.as_str())
+                .collect();
+            let name = unique(name.trim(), &taken);
+            let c = &mut next.list[i];
+            c.name = name;
+            c.named = *named;
+            changed = true;
+        }
+        changed.then_some(next)
+    }
+
+    /// Collection `index` shared with device `device` or not.
+    pub fn with_shared(&self, index: usize, device: &str, on: bool) -> Option<Self> {
+        let mut next = self.clone();
+        let c = next.list.get_mut(index)?;
+        c.shared_with.retain(|d| d != device);
+        if on {
+            c.shared_with.push(device.to_owned());
+        }
+        Some(next)
     }
 
     /// Whether a collection can be deleted: while another one stays, of
@@ -484,7 +602,8 @@ impl Collections {
         (folders, scope)
     }
 
-    /// The membership of the active collections together.
+    /// The membership of the active collections together (tests).
+    #[cfg(test)]
     pub fn scope(&self) -> (Vec<PathBuf>, Scope) {
         self.scope_for(&self.active)
     }
