@@ -166,11 +166,13 @@ impl Browser {
     }
 
     /// The score of `id` in the Next list, for the wash behind its row.
+    /// None while no deck's track is followed: there is nothing to match.
     pub(crate) fn wash_score(&self, id: i64) -> Option<f64> {
         if !self.matching() {
             return None;
         }
         let shown = self.suggestions.matching.shown()?;
+        shown.source?;
         shown.cells.get(&id).map(|cell| cell.score)
     }
 

@@ -101,6 +101,14 @@ fn wash_share(shapes: &[ClippedShape], title: &str) -> Option<f32> {
     Some(wash.width() / (right - wash.left()))
 }
 
+/// The list as it stands with a deck on `track`: the app's own decks are
+/// empty here, and each frame hands those in.
+fn follow(h: &mut Harness, track: i64) {
+    h.frame();
+    let shown = h.app.browser.suggestions.matching.shown_mut();
+    shown.expect("the list").source = Some((track, Some(128.0), Some(9)));
+}
+
 fn drawn(h: &mut Harness) -> Vec<ClippedShape> {
     h.frame();
     frame_with(h, Vec::new())
@@ -110,6 +118,7 @@ fn drawn(h: &mut Harness) -> Vec<ClippedShape> {
 fn the_next_list_washes_its_rows_by_score_and_keeps_its_order() {
     let mut h = Harness::new("next-wash");
     let ids = next_list(&mut h);
+    follow(&mut h, ids[0]);
     let shapes = drawn(&mut h);
     let words: Vec<String> = texts(&shapes).into_iter().map(|(t, _)| t).collect();
     assert!(words.iter().any(|t| t == "Bravo"), "the list is drawn");
@@ -136,8 +145,8 @@ fn the_next_list_washes_its_rows_by_score_and_keeps_its_order() {
     }
 
     // Headers do not sort the suggestions, not even a second click (the
-    // decks, empty in the app, now give the list its order: by title, a
-    // click and a second one would sort it up, then down).
+    // decks, empty in the app, give the list its order: by title, a click
+    // and a second one would sort it up, then down).
     let title = texts(&shapes)
         .into_iter()
         .find(|(t, _)| t.starts_with("TITLE"))
@@ -173,6 +182,18 @@ fn the_next_list_washes_its_rows_by_score_and_keeps_its_order() {
 }
 
 #[test]
+fn with_no_deck_to_follow_the_next_list_shows_no_score() {
+    let mut h = Harness::new("next-wash-no-deck");
+    let ids = next_list(&mut h);
+    assert!(h.app.browser.wash_score(ids[1]).is_some());
+    h.app.browser.set_decks([DeckFacts::default(); 4], 2);
+    let shapes = drawn(&mut h);
+    assert_eq!(h.app.browser.view_ids().len(), 3, "the list stays");
+    assert_eq!(h.app.browser.wash_score(ids[1]), None);
+    assert_eq!(washes(&shapes), []);
+}
+
+#[test]
 fn other_lists_keep_their_row_number_and_no_wash() {
     let mut h = Harness::new("next-wash-elsewhere");
     next_list(&mut h);
@@ -198,6 +219,7 @@ fn picture_of_the_next_list() {
     }
     // Scores far apart, so the picture shows the wash at several lengths.
     let ids = h.app.browser.view_ids().to_vec();
+    follow(&mut h, ids[0]);
     let shown = h.app.browser.suggestions.matching.shown_mut().unwrap();
     for (id, score) in ids.iter().zip([92.0, 61.0, 28.0]) {
         if let Some(cell) = shown.cells.get_mut(id) {
