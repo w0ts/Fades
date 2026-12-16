@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use fades_control::{Action, Trigger};
 
 use super::{Harness, RATE, WAIT, write_wav};
-use crate::features::Feature;
 use crate::set_file;
 
 pub(super) const BLOCK: usize = 256;
@@ -179,7 +178,6 @@ pub(super) fn difference_but_the_limiter_offset(
 #[test]
 fn a_recorded_set_plays_back_bit_for_bit_every_time() {
     let mut h = Harness::new("set-play-bits");
-    h.app.settings.features = h.app.settings.features.with(Feature::SetRecorder, true);
     h.ui_frame();
     let (set, heard) = record(&mut h);
     assert!(heard.iter().any(|x| x.abs() > 0.05), "the set sounded");
@@ -197,7 +195,6 @@ fn a_recorded_set_plays_back_bit_for_bit_every_time() {
 #[test]
 fn a_set_with_fine_keylock_fx_and_filter_plays_back_bit_for_bit() {
     let mut h = Harness::new("set-play-state");
-    h.app.settings.features = h.app.settings.features.with(Feature::SetRecorder, true);
     h.ui_frame();
     let (set, heard) = record_with(&mut h, true);
     assert!(heard.iter().any(|x| x.abs() > 0.05), "the set sounded");
@@ -224,7 +221,6 @@ pub(super) fn gesture(h: &mut Harness, action: Action, value: f32) {
 fn while_a_set_plays_the_users_move_takes_the_control_and_the_apps_logic_does_not() {
     use fades_engine::takeover::Key;
     let mut h = Harness::new("set-play-take");
-    h.app.settings.features = h.app.settings.features.with(Feature::SetRecorder, true);
     h.frame();
     let (set, _) = record(&mut h);
     mixer(&mut h, Action::Crossfader, 0.9);

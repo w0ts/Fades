@@ -1,6 +1,5 @@
 //! The beat grid analysis in the browser: which tracks it takes, and where
-//! its grids go. With the feature on ([`crate::features::Feature::BeatGrids`]),
-//! "Analyse beat grid" in a track's menu takes the tracks picked and
+//! its grids go. "Analyse beat grid" in a track's menu takes the tracks picked and
 //! replaces their grid; nothing is analysed on its own. A grid it gives is
 //! stored with the one the track had before
 //! ([`fades_library::grid_versions`]), and goes to the decks holding the
@@ -16,9 +15,8 @@ use crate::beat_grid_queue::{Done, Job};
 use crate::i18n::tr;
 
 impl Browser {
-    /// Whether the feature is on, and the model file when it is there.
-    pub fn set_beat_grids(&mut self, on: bool, model: Option<PathBuf>) {
-        self.beat_grids.on = on;
+    /// The beat model's file, when it is there.
+    pub fn set_beat_model(&mut self, model: Option<PathBuf>) {
         self.beat_grids.model = model;
     }
 
@@ -49,12 +47,9 @@ impl Browser {
     }
 
     /// Gives `tracks` a grid from the beat model now: the locked ones and
-    /// those whose file is away are left out. Nothing with the feature off;
-    /// without the model, asks to download it first.
+    /// those whose file is away are left out. Without the model, asks to
+    /// download it first.
     pub(crate) fn analyse_beat_grids(&mut self, tracks: &[i64]) {
-        if !self.beat_grids.on {
-            return;
-        }
         let Some(ctx) = self.ctx.clone() else { return };
         if self.beat_grids.model.is_none() {
             self.ask_beat_model(tracks, false);

@@ -1,7 +1,7 @@
-use crate::toolkit::{Space, Width};
+use crate::toolkit::Space;
 use std::path::PathBuf;
 
-use eframe::egui::{self, Ui};
+use eframe::egui;
 
 use crate::activity::Level;
 use crate::analysis_queue::Parts;
@@ -154,6 +154,9 @@ impl Browser {
                     }
                     self.refresh_track(done.track);
                     self.tags_changed(&[done.track]);
+                    if saved.is_ok() {
+                        self.facts_changed.push(done.track);
+                    }
                     if self.fill_hotcues && saved.is_ok() {
                         self.fill_section_cues(done.track);
                     }
@@ -172,6 +175,12 @@ impl Browser {
             self.refresh_track(done.track);
         }
         grids
+    }
+
+    /// The tracks whose key or loudness may have changed since the last
+    /// call (see `facts_changed`).
+    pub(crate) fn take_facts_changed(&mut self) -> Vec<i64> {
+        std::mem::take(&mut self.facts_changed)
     }
 
     /// Stores the tempo map an analysis found for a track whose tempo
@@ -218,55 +227,6 @@ impl Browser {
                     format!("{} {e}", tr("The similarity model cannot run:")),
                 );
             }
-        }
-    }
-
-    pub(super) fn analysis_status(&mut self, ui: &mut Ui) {
-        if self.analysis.is_idle() {
-            return;
-        }
-        let (n, total) = (self.analysis.finished, self.analysis.total.max(1));
-        if ui.small_button(tr("Cancel")).clicked() {
-            self.analysis.cancel();
-            self.activity.push(Level::Info, tr("Analysis cancelled"));
-        }
-        let bar = ui.add(
-            egui::ProgressBar::new(n as f32 / total as f32)
-                .desired_width(Width::WIDE)
-                .text(format!("Analyzing {n}/{total}")),
-        );
-        self.activity_toggle(&bar);
-    }
-
-    fn deletion_status(&mut self, ui: &mut Ui) {
-        let Some(deletion) = &self.deletion else {
-            return;
-        };
-        let (n, total) = (deletion.done, deletion.total.max(1));
-        let bar = ui.add(
-            egui::ProgressBar::new(n as f32 / total as f32)
-                .desired_width(Width::FIELD)
-                .text(format!("{} {n}/{total}", tr("Deleting"))),
-        );
-        self.activity_toggle(&bar);
-    }
-
-    pub fn progress(&mut self, ui: &mut Ui) {
-        self.stems_status(ui);
-        self.beat_model_status(ui);
-        self.analysis_status(ui);
-        self.rescan_status(ui);
-        self.deletion_status(ui);
-        self.activity.window(ui.ctx());
-    }
-
-    pub(super) fn activity_toggle(&mut self, bar: &egui::Response) {
-        let bar = bar
-            .interact(egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tr("Click: what the background jobs are doing"));
-        if bar.clicked() {
-            self.activity.open = !self.activity.open;
         }
     }
 

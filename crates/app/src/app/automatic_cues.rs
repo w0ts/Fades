@@ -37,6 +37,28 @@ impl App {
         }
     }
 
+    /// The decks holding a track whose key or loudness changed in the
+    /// library (an analysis, a rescan, tags written) show the new values.
+    /// What they show only: no reload, nothing sent to the engine, the
+    /// gain and trim stay as they are.
+    pub(crate) fn update_loaded_facts(&mut self) {
+        for track in self.browser.take_facts_changed() {
+            let holding: Vec<usize> = Self::slots()
+                .filter(|&d| self.view(d).track_id() == Some(track))
+                .collect();
+            if holding.is_empty() {
+                continue;
+            }
+            let Some(row) = self.browser.library_track(track) else {
+                continue;
+            };
+            let (key, lufs) = crate::track_store::loaded_facts(&row);
+            for deck in holding {
+                self.view_mut(deck).set_facts(key.clone(), lufs);
+            }
+        }
+    }
+
     /// Opens the menu of section `index` of `deck`'s map, a found section:
     /// it becomes a section cue for the menu, which keeps it only if the
     /// user edits it.

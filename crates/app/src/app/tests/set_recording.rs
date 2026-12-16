@@ -7,12 +7,10 @@ use fades_engine::journal::{Origin, SetEvent};
 use fades_engine::{Command, DeckCommand, MixerCommand, SyncCommand};
 
 use super::Harness;
-use crate::features::Feature;
 use crate::set_file;
 
 fn with_sets(name: &str) -> Harness {
     let mut h = Harness::new(name);
-    h.app.settings.features = h.app.settings.features.with(Feature::SetRecorder, true);
     h.frame();
     h
 }

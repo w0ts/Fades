@@ -9,6 +9,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::background_jobs::{Job as BackgroundJob, JobKind};
+
 /// A track, its file, the tempo its bars are counted at, and what it lacks.
 pub type Job = (i64, PathBuf, Option<f64>, Needs);
 
@@ -43,6 +45,8 @@ pub struct Measured {
 struct Shared {
     jobs: VecDeque<Job>,
     running: bool,
+    /// The track the worker took last.
+    current: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -62,6 +66,10 @@ pub struct MeasureQueue {
     pub(crate) hold: crate::idle_sleep::Hold,
     /// One track at a time while sound plays (shared with the other queues).
     pub(crate) pace: crate::background_pace::Pace,
+    /// The tracks of this run (since the queue was idle), and those done.
+    total: usize,
+    finished: usize,
+    started: Instant,
 }
 
 impl Default for MeasureQueue {
@@ -77,6 +85,9 @@ impl Default for MeasureQueue {
             sound: Arc::default(),
             hold: crate::idle_sleep::Hold::default(),
             pace: crate::background_pace::Pace::default(),
+            total: 0,
+            finished: 0,
+            started: Instant::now(),
         }
     }
 }
@@ -155,13 +166,24 @@ impl MeasureQueue {
     }
 
     fn push(&mut self, jobs: Vec<Job>, first: bool, wake: &eframe::egui::Context) {
+        if self.counts().is_none() {
+            self.total = 0;
+            self.finished = 0;
+            self.started = Instant::now();
+        }
         let start = match self.shared.lock() {
             Ok(mut shared) => {
+                let before = shared.jobs.len();
+                if !shared.running {
+                    shared.current = None;
+                }
                 if first {
                     for job in jobs {
                         place(&mut shared.jobs, job, true);
                     }
+                    self.total += shared.jobs.len() - before;
                 } else {
+                    self.total += jobs.len();
                     // Asked for the first time (`later`), so none waits
                     // already: no need to look for it in the queue (a scan
                     // of the queue per track, thousands of times).
@@ -198,6 +220,7 @@ impl MeasureQueue {
                     let job = shared.lock().ok().and_then(|mut s| {
                         let job = s.jobs.pop_front();
                         s.running = job.is_some();
+                        s.current = job.as_ref().map(|j| j.0);
                         job
                     });
                     let Some((track, path, tempo, needs)) = job else {
@@ -246,7 +269,46 @@ impl MeasureQueue {
     }
 
     pub fn poll(&mut self) -> Vec<Measured> {
-        self.done.try_iter().collect()
+        let done: Vec<Measured> = self.done.try_iter().collect();
+        self.finished += done.len();
+        done
+    }
+
+    /// The tracks measured and asked for in this run; `None` while the
+    /// queue is idle or everything asked for is done.
+    fn counts(&self) -> Option<(usize, usize)> {
+        let busy = self
+            .shared
+            .lock()
+            .is_ok_and(|s| s.running || !s.jobs.is_empty());
+        (busy && self.finished < self.total).then_some((self.finished, self.total))
+    }
+
+    /// The run as the status row shows it, `name` naming its tracks.
+    pub fn job(&self, name: &dyn Fn(i64) -> String) -> Option<BackgroundJob> {
+        let (done, total) = self.counts()?;
+        let current = self.shared.lock().ok().and_then(|s| s.current);
+        Some(
+            BackgroundJob::new(JobKind::Measures, "Measuring for matching")
+                .counted(done, total)
+                .since(self.started)
+                .on(current.map(name))
+                .paced(self.pace.is_paced())
+                .stoppable(),
+        )
+    }
+
+    /// Drops the tracks not started yet (the one being measured finishes);
+    /// they may be asked for again later.
+    pub fn cancel(&mut self) {
+        let dropped: Vec<i64> = match self.shared.lock() {
+            Ok(mut shared) => shared.jobs.drain(..).map(|j| j.0).collect(),
+            Err(_) => return,
+        };
+        self.total = self.total.saturating_sub(dropped.len());
+        for track in dropped {
+            self.asked.remove(&track);
+        }
     }
 }
 
@@ -275,6 +337,30 @@ mod tests {
         assert_eq!(order, [3, 9, 1, 2]);
         place(&mut jobs, job(1), false);
         assert_eq!(jobs.len(), 4, "never twice");
+    }
+
+    #[test]
+    fn the_run_counts_its_tracks_and_a_stop_lets_them_be_asked_again() {
+        let ctx = eframe::egui::Context::default();
+        let mut q = MeasureQueue::default();
+        let name = |t: i64| format!("#{t}");
+        assert!(q.job(&name).is_none(), "idle");
+        q.hold.set(true);
+        q.later(vec![job(1), job(2)], &ctx);
+        q.first(job(2), &ctx);
+        let bar = q.job(&name).expect("held: it shows");
+        assert_eq!(
+            (bar.done, bar.total),
+            (0, Some(2)),
+            "a track moved up counts once"
+        );
+        q.cancel();
+        assert!(q.job(&name).is_none(), "stopped");
+        assert_eq!(q.waiting_count(), 0);
+        q.later(vec![job(1)], &ctx);
+        assert_eq!(q.waiting_count(), 1, "asked again after the stop");
+        q.cancel();
+        q.hold.set(false);
     }
 
     #[test]

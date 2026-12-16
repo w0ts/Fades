@@ -4,14 +4,15 @@
 //! ([`crate::model_bundle`]) and shows its progress with the background
 //! jobs; the tracks asked for go on once the model is there.
 
-use eframe::egui::{self, Ui};
+use eframe::egui;
 
 use super::Browser;
 use crate::activity::Level;
+use crate::background_jobs::{Job, JobKind};
 use crate::i18n::tr;
 use crate::model_bundle::ModelDownload;
+use crate::toolkit::Space;
 use crate::toolkit::popup::{self, Answer, Popup};
-use crate::toolkit::{Button, Space, Width};
 
 /// The tracks waiting for the beat model, and its download.
 #[derive(Debug, Default)]
@@ -21,6 +22,8 @@ pub(super) struct BeatModelAsk {
     /// The question is on screen.
     asking: bool,
     download: Option<ModelDownload>,
+    /// When the download began.
+    started: Option<std::time::Instant>,
 }
 
 impl Browser {
@@ -68,6 +71,7 @@ impl Browser {
         ask.asking = false;
         if answer == Answer::Primary {
             ask.download = Some(ModelDownload::start(vec![crate::beat_model::item()], ctx));
+            ask.started = Some(std::time::Instant::now());
         } else {
             ask.waiting = None;
         }
@@ -98,11 +102,6 @@ impl Browser {
                 }
             }
         }
-        if !self.beat_grids.on {
-            self.beat_model_ask.waiting = None;
-            self.beat_model_ask.asking = false;
-            return;
-        }
         let ask = &self.beat_model_ask;
         if ask.asking || ask.download.is_some() || !self.beat_grids.ready() {
             return;
@@ -116,25 +115,24 @@ impl Browser {
         }
     }
 
-    /// The download's progress, with the background jobs.
-    pub(super) fn beat_model_status(&mut self, ui: &mut Ui) {
-        let Some(download) = &self.beat_model_ask.download else {
-            return;
-        };
-        if ui.add(Button::new(tr("Cancel"))).clicked() {
+    /// The download as the status row shows it.
+    pub(super) fn beat_model_job(&self) -> Option<Job> {
+        let ask = &self.beat_model_ask;
+        let download = ask.download.as_ref()?;
+        let job = Job::new(JobKind::BeatModel, "Downloading the beat model")
+            .shared(download.fraction())
+            .stoppable();
+        Some(match ask.started {
+            Some(started) => job.since(started),
+            None => job,
+        })
+    }
+
+    /// Stops the download.
+    pub(super) fn stop_beat_model(&self) {
+        if let Some(download) = &self.beat_model_ask.download {
             download.cancel();
         }
-        let done = download.fraction();
-        let bar = ui.add(
-            egui::ProgressBar::new(done)
-                .desired_width(Width::FIELD)
-                .text(format!(
-                    "{} {:.0}%",
-                    tr("Downloading the beat model"),
-                    100.0 * done
-                )),
-        );
-        self.activity_toggle(&bar);
     }
 
     #[cfg(test)]
@@ -165,7 +163,6 @@ mod tests {
     fn declining_lets_the_tracks_go_and_a_model_that_arrives_takes_them() {
         let (mut b, id, dir) = browser_with_track();
         b.beat_grids = BeatGridQueue::with_run(|_, _, _| Ok(None));
-        b.beat_grids.on = true;
         b.analyse_beat_grids(&[id]);
         assert!(b.beat_model_asked(), "no model: the question");
         b.answer_beat_model(Answer::Cancel, &egui::Context::default());
@@ -182,18 +179,6 @@ mod tests {
         b.beat_grids.model = Some(PathBuf::from("/models/beats.onnx"));
         b.poll_beat_model();
         assert!(b.beat_model_ask.waiting.is_none(), "the tracks went on");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn with_the_feature_off_nothing_is_asked_or_kept_waiting() {
-        let (mut b, id, dir) = browser_with_track();
-        b.analyse_beat_grids(&[id]);
-        b.analyse_harder(&[id]);
-        assert!(!b.beat_model_asked(), "off: no question");
-        b.ask_beat_model(&[id], false);
-        b.poll_beat_model();
-        assert!(!b.beat_model_asked() && b.beat_model_ask.waiting.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

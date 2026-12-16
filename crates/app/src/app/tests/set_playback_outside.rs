@@ -19,7 +19,6 @@ use fades_engine::{
 
 use super::Harness;
 use super::set_playback::{BLOCK, difference_but_the_limiter_offset, mixer, play_with, tick, tone};
-use crate::features::Feature;
 use crate::set_file;
 
 const FORMAT: Format = Format::TraktorA;
@@ -193,7 +192,6 @@ fn record(h: &mut Harness, outside: &mut Outside) -> (std::path::PathBuf, Vec<f3
 #[test]
 fn a_set_driven_by_a_record_and_an_outside_clock_plays_back_bit_for_bit() {
     let mut h = Harness::new("set-play-outside");
-    h.app.settings.features = h.app.settings.features.with(Feature::SetRecorder, true);
     h.ui_frame();
     let mut outside = Outside::new(&mut h);
     let (set, heard) = record(&mut h, &mut outside);

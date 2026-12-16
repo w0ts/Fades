@@ -8,7 +8,6 @@ use fades_engine::{Command, CueKind, CueMove, DeckCommand, HOTCUES, HotcuePoint}
 
 use super::Harness;
 use super::set_playback::{difference_but_the_limiter_offset, play_with, tick, ticks, tone};
-use crate::features::Feature;
 use crate::set_file;
 
 fn point(start_s: f64) -> HotcuePoint {
@@ -128,7 +127,6 @@ fn edit_cues(set: &std::path::Path, edit: impl Fn(Option<HotcuePoint>) -> Option
 
 fn plays_as_recorded(name: &str, edit: impl Fn(Option<HotcuePoint>) -> Option<HotcuePoint>) {
     let mut h = Harness::new(name);
-    h.app.settings.features = h.app.settings.features.with(Feature::SetRecorder, true);
     h.ui_frame();
     let (set, heard) = record(&mut h);
     assert!(heard.iter().any(|x| x.abs() > 0.05), "the set sounded");

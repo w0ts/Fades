@@ -1,7 +1,5 @@
-use crate::toolkit::Width;
 use std::path::Path;
 
-use eframe::egui::{self, Ui};
 use fades_library::scan::FileScan;
 
 use crate::activity::Level;
@@ -73,7 +71,12 @@ impl Browser {
         }
         if !read.is_empty() {
             let batch: Vec<(i64, &FileScan)> = read.iter().map(|(t, s)| (*t, &**s)).collect();
-            Self::report(self.with_lib(|lib| lib.store_scans(&batch)));
+            let stored = self.with_lib(|lib| lib.store_scans(&batch));
+            if stored.is_ok() {
+                self.facts_changed
+                    .extend(read.iter().map(|(track, _)| *track));
+            }
+            Self::report(stored);
             for (track, _) in &read {
                 self.refresh_track(*track);
             }
@@ -81,23 +84,6 @@ impl Browser {
         if let Some(tally) = self.rescan.take_summary() {
             self.activity.push(Level::Done, summary(tally));
         }
-    }
-
-    pub(super) fn rescan_status(&mut self, ui: &mut Ui) {
-        if self.rescan.is_idle() {
-            return;
-        }
-        let (n, total) = (self.rescan.finished, self.rescan.total.max(1));
-        if ui.small_button(tr("Cancel")).clicked() {
-            self.rescan.cancel();
-            self.activity.push(Level::Info, tr("Rescan cancelled"));
-        }
-        let bar = ui.add(
-            egui::ProgressBar::new(n as f32 / total as f32)
-                .desired_width(Width::FIELD)
-                .text(format!("{} {n}/{total}", tr("Scanning"))),
-        );
-        self.activity_toggle(&bar);
     }
 }
 

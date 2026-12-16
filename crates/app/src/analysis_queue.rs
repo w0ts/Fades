@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use fades_analysis::{Analysis, BpmRange, Options};
 
+use crate::background_jobs::{Job as BackgroundJob, JobKind};
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Parts {
@@ -62,6 +64,10 @@ pub struct AnalysisQueue {
     pub sound: crate::sound_model::Shared,
     pub total: usize,
     pub finished: usize,
+    /// When the run began (the queue was idle before).
+    started: std::time::Instant,
+    /// The track a worker took last.
+    current: Arc<Mutex<Option<i64>>>,
 }
 
 impl std::fmt::Debug for AnalysisQueue {
@@ -87,6 +93,8 @@ impl Default for AnalysisQueue {
             sound: Arc::default(),
             total: 0,
             finished: 0,
+            started: std::time::Instant::now(),
+            current: Arc::default(),
         }
     }
 }
@@ -113,6 +121,10 @@ impl AnalysisQueue {
         if self.is_idle() {
             self.total = 0;
             self.finished = 0;
+            self.started = std::time::Instant::now();
+            if let Ok(mut current) = self.current.lock() {
+                *current = None;
+            }
         }
         self.cancel.store(false, Ordering::Relaxed);
         self.total += tracks.len();
@@ -163,6 +175,7 @@ impl AnalysisQueue {
             self.hold.clone(),
             self.pace.clone(),
         );
+        let current = Arc::clone(&self.current);
         if let Ok(mut r) = running.lock() {
             *r += 1;
         }
@@ -183,6 +196,9 @@ impl AnalysisQueue {
                     let Some((track, path, parts, tempo)) = job else {
                         break;
                     };
+                    if let Ok(mut current) = current.lock() {
+                        *current = Some(track);
+                    }
                     let _span = crate::spikes::span("analysis job");
                     let mut overview = Vec::new();
                     let mut sound = None;
@@ -260,6 +276,30 @@ impl AnalysisQueue {
 
     pub fn is_idle(&self) -> bool {
         self.jobs.lock().is_ok_and(|j| j.is_empty()) && self.running.lock().is_ok_and(|r| *r == 0)
+    }
+
+    /// The run as the status row shows it, `name` naming its tracks;
+    /// `None` while idle or once nothing it was asked for is left (workers
+    /// held asleep after a cancel).
+    pub fn job(&self, name: &dyn Fn(i64) -> String) -> Option<BackgroundJob> {
+        if self.is_idle() || self.finished >= self.total {
+            return None;
+        }
+        let current = self.current.lock().ok().and_then(|c| *c);
+        Some(
+            BackgroundJob::new(JobKind::Analysis, "Analysing")
+                .counted(self.finished, self.total)
+                .since(self.started)
+                .on(current.map(name))
+                .paced(self.pace.is_paced())
+                .stoppable(),
+        )
+    }
+
+    /// Hands `done` to the next `poll`, as a worker does (tests).
+    #[cfg(test)]
+    pub fn deliver(&self, done: Done) {
+        drop(self.done_tx.send(done));
     }
 }
 

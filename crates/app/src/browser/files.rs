@@ -7,6 +7,7 @@ use fades_library::{FileFacts, Node, NodeKind, TrackRow};
 
 use super::dialogs::BrowserAsk;
 use super::{Browser, Source};
+use crate::background_jobs::{Job, JobKind};
 use crate::modal::Ask;
 
 pub(super) fn audio_files(dir: &Path) -> Vec<PathBuf> {
@@ -101,6 +102,7 @@ pub(super) struct Deletion {
     pub(super) done: usize,
     pub(super) total: usize,
     pub(super) check_after: bool,
+    started: Option<Instant>,
 }
 
 pub(super) fn remove_files(files: &[PathBuf]) -> Vec<String> {
@@ -139,6 +141,9 @@ pub(super) struct FolderImport {
     /// The folders the scan reads: those that are there.
     scanned: Receiver<Vec<PathBuf>>,
     refreshed: Instant,
+    /// The new files read so far, and when the import began.
+    read: usize,
+    started: Instant,
 }
 
 pub fn library_path() -> PathBuf {
@@ -469,9 +474,8 @@ impl Browser {
 
     pub(super) fn delete_selection(&mut self) {
         let tracks: Vec<i64> = self
-            .selected_rows()
+            .acting_selection()
             .into_iter()
-            .map(|(_, id)| id)
             .filter(|&id| id >= 0)
             .collect();
         if tracks.iter().any(|t| self.loaded.contains(t)) {
@@ -502,6 +506,7 @@ impl Browser {
         }
         self.selection.clear();
         let deletion = self.deletion.get_or_insert_with(Deletion::default);
+        deletion.started.get_or_insert_with(Instant::now);
         deletion.total += jobs.len();
         deletion.queue.extend(jobs);
         if let Some(ctx) = &self.ctx {
@@ -548,6 +553,27 @@ impl Browser {
         if deletion.check_after {
             self.check_consistency();
         }
+    }
+
+    /// The deletion running, as the status row shows it.
+    pub(super) fn deletion_job(&self) -> Option<Job> {
+        let deletion = self.deletion.as_ref()?;
+        let job = Job::new(JobKind::Deletion, "Deleting").counted(deletion.done, deletion.total);
+        Some(match deletion.started {
+            Some(started) => job.since(started),
+            None => job,
+        })
+    }
+
+    /// The music folders' import running, as the status row shows it: the
+    /// new files read so far (how many there are is not known before).
+    pub(super) fn import_job(&self) -> Option<Job> {
+        let import = self.scan.import.as_ref()?;
+        Some(
+            Job::new(JobKind::FolderImport, "Importing music folders")
+                .so_far(import.read)
+                .since(import.started),
+        )
     }
 
     pub fn running_tasks(&self) -> Vec<&'static str> {
@@ -617,6 +643,8 @@ impl Browser {
             files: rx,
             scanned,
             refreshed: Instant::now(),
+            read: 0,
+            started: Instant::now(),
         });
     }
 
@@ -637,6 +665,7 @@ impl Browser {
                 Err(TryRecvError::Disconnected) => break true,
             }
         };
+        import.read += batch.len();
         let added: Vec<i64> = match &mut self.lib {
             Ok(lib) if !batch.is_empty() => lib
                 .add_read_files(batch)
@@ -793,39 +822,5 @@ impl Browser {
             crate::toast::error(problems.join("\n"));
         }
         self.recompute();
-    }
-
-    pub(super) fn change_cover(&mut self, import: bool) {
-        let tracks = self.resolve_selection();
-        if tracks.is_empty() {
-            return;
-        }
-        if !import {
-            self.set_cover(&tracks, "");
-            return;
-        }
-        self.dialog.open(
-            || {
-                crate::native_dialog::FileDialog::new()
-                    .add_filter("Picture", &["jpg", "jpeg", "png"])
-                    .pick_file()
-            },
-            move |b: &mut Self, file| match crate::covers::store(&crate::covers::store_dir(), &file)
-            {
-                Ok(name) => b.set_cover(&tracks, &name),
-                Err(e) => crate::toast::error(e),
-            },
-        );
-    }
-
-    pub(super) fn set_cover(&mut self, tracks: &[i64], cover: &str) {
-        let result = self.with_lib(|lib| lib.set_cover(tracks, Some(cover)));
-        Self::report(result);
-        for &id in tracks {
-            self.refresh_track(id);
-        }
-        if let Some(covers) = self.covers.get_mut() {
-            covers.forget(tracks);
-        }
     }
 }

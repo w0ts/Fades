@@ -7,7 +7,6 @@ use fades_engine::takeover::Key;
 
 use super::Harness;
 use super::set_playback::{BLOCK, difference_but_the_limiter_offset, gesture, play_with, record};
-use crate::features::Feature;
 use crate::set_file;
 
 /// The blocks of the playback the User's moves come at.
@@ -19,7 +18,6 @@ const FX_AT: usize = 70;
 #[test]
 fn an_overdub_replays_as_it_was_played_with_its_take_merged() {
     let mut h = Harness::new("set-overdub-bits");
-    h.app.settings.features = h.app.settings.features.with(Feature::SetRecorder, true);
     h.ui_frame();
     let (set, heard) = record(&mut h);
     let length = heard.len();

@@ -15,7 +15,6 @@ use crate::beat_grid_queue::BeatGridQueue;
 /// beat model "there", run by `run`.
 fn ready(h: &mut Harness, name: &str, run: crate::beat_grid_queue::Run) -> (i64, TempoMap) {
     super::stand_in_stems(h);
-    super::beat_grids::switch_on(h);
     *h.app.browser.beat_grids_mut() = BeatGridQueue::with_run(run);
     let id = long_track(h, name);
     let placed = TempoMap::constant(121.0, 0.1).unwrap();

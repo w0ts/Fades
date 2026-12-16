@@ -9,7 +9,6 @@ use fades_formats::tempo::TempoMap;
 
 use super::Harness;
 use crate::beat_grid_queue::BeatGridQueue;
-use crate::features::Feature;
 
 /// What the model's grid is, in this test: 124 BPM from 0.25 s.
 fn model_grid() -> TempoMap {
@@ -42,42 +41,21 @@ pub(super) fn stored(h: &mut Harness, id: i64) -> Option<TempoMap> {
         .grid_map
 }
 
-/// Switches the feature on, as its switch in Preferences does.
-pub(super) fn switch_on(h: &mut Harness) {
-    h.app.settings.features = h.app.settings.features.with(Feature::BeatGrids, true);
-}
-
 #[test]
-fn nothing_is_analysed_on_its_own_and_the_menu_does_nothing_while_off() {
+fn nothing_is_analysed_on_its_own_only_what_is_asked_for() {
     let mut h = Harness::new("beat-grids");
-    assert!(
-        !h.app.settings.features.on(Feature::BeatGrids),
-        "off out of the box"
-    );
     let ids = h.tracks(&["A", "B"]);
     for &id in &ids {
         analysed(&mut h, id);
     }
     *h.app.browser.beat_grids_mut() = BeatGridQueue::with_run(|_, _, _| Ok(Some(model_grid())));
     h.app.beat_model = || Some(PathBuf::from("/models/beats.onnx"));
-    h.frame();
-    h.app.browser.analyse_beat_grids(&[ids[0]]);
-    for _ in 0..20 {
-        h.frame();
-    }
-    assert_eq!(
-        stored(&mut h, ids[0]),
-        None,
-        "off: the menu action does nothing"
-    );
-
-    switch_on(&mut h);
     for _ in 0..20 {
         h.frame();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert!(h.app.browser.beat_grids_mut().ready());
-    assert_eq!(stored(&mut h, ids[0]), None, "on: still nothing on its own");
+    assert_eq!(stored(&mut h, ids[0]), None, "nothing on its own");
     assert_eq!(stored(&mut h, ids[1]), None);
     h.app.browser.analyse_beat_grids(&[ids[0]]);
     for _ in 0..400 {
@@ -94,7 +72,6 @@ fn nothing_is_analysed_on_its_own_and_the_menu_does_nothing_while_off() {
 #[test]
 fn without_the_model_the_menu_action_asks_to_download_it() {
     let mut h = Harness::new("beat-grids-ask");
-    switch_on(&mut h);
     h.app.beat_model = || None;
     let id = h.tracks(&["A"])[0];
     h.frame();
@@ -193,7 +170,6 @@ fn a_grid_with_a_tempo_jump_plays_and_shows_the_tempo_where_the_playhead_is() {
 #[test]
 fn analyse_beat_grid_replaces_a_track_s_grid_and_the_editor_goes_back_and_forth_with_undo() {
     let mut h = Harness::new("beat-grids-asked");
-    switch_on(&mut h);
     let id = long_track(&mut h, "Asked");
     let placed = TempoMap::constant(121.0, 0.1).unwrap();
     h.app
@@ -250,14 +226,11 @@ fn analyse_beat_grid_replaces_a_track_s_grid_and_the_editor_goes_back_and_forth_
 }
 
 #[test]
-fn the_feature_switch_reaches_the_analysis() {
+fn the_model_reaches_the_analysis() {
     let mut h = Harness::new("beat-grids-switch");
     h.app.beat_model = || Some(PathBuf::from("/models/beats.onnx"));
     h.frame();
-    assert!(!h.app.browser.beat_grids_mut().ready(), "off");
-    switch_on(&mut h);
-    h.frame();
-    assert!(h.app.browser.beat_grids_mut().ready(), "on, with the model");
+    assert!(h.app.browser.beat_grids_mut().ready(), "with the model");
     h.app.beat_model = || None;
     h.frame();
     assert!(!h.app.browser.beat_grids_mut().ready(), "no model");
@@ -286,7 +259,6 @@ fn an_analysed_grid_reaches_the_deck_and_the_editor_already_holding_the_track() 
         g.to_map().is_some_and(|m| m == placed)
     });
     super::track_editor::open_in_editor(&mut h, id);
-    switch_on(&mut h);
     *h.app.browser.beat_grids_mut() = BeatGridQueue::with_run(|_, _, _| Ok(Some(jumping_grid())));
     h.app.beat_model = || Some(PathBuf::from("/models/beats.onnx"));
     h.frame();

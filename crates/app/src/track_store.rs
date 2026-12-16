@@ -162,6 +162,14 @@ impl Watch {
     }
 }
 
+/// The key and loudness a deck holding `track` takes when the library's
+/// values changed (an analysis, a rescan): `None` for one the library does
+/// not have, which the deck then keeps as it is.
+pub fn loaded_facts(track: &TrackRow) -> (Option<String>, Option<f64>) {
+    let key = (!track.key_text.is_empty()).then(|| track.key_text.clone());
+    (key, track.lufs.filter(|l| l.is_finite()))
+}
+
 pub fn duplicate_source(
     target: usize,
     decks: impl Iterator<Item = (Option<i64>, bool)>,
@@ -185,6 +193,21 @@ mod tests {
     use fades_engine::CueKind;
 
     use super::*;
+
+    #[test]
+    fn a_loaded_deck_takes_the_stored_key_and_loudness_it_has() {
+        let row = TrackRow {
+            key_text: "8A".into(),
+            lufs: Some(-9.5),
+            ..TrackRow::default()
+        };
+        assert_eq!(loaded_facts(&row), (Some("8A".into()), Some(-9.5)));
+        let none = TrackRow {
+            lufs: Some(f64::NAN),
+            ..TrackRow::default()
+        };
+        assert_eq!(loaded_facts(&none), (None, None), "nothing to give");
+    }
 
     #[test]
     fn duplicates_the_deck_with_the_same_track_preferring_a_playing_one() {

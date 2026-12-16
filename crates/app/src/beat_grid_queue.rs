@@ -5,8 +5,8 @@
 //! finds the beats and downbeats, and the rule
 //! ([`fades_analysis::flexgrid::choose`]) gives a steady grid, or one with
 //! tempo changes where it clearly sits better. The onsets come from the
-//! track's drum stem when it has one. Nothing is taken unless the feature
-//! is on ([`crate::features::Feature::BeatGrids`]) and the model is there.
+//! track's drum stem when it has one. Nothing is taken unless the model is
+//! there.
 //! "Analyse harder" ([`Job::harder`]) runs the model on the track's stems
 //! instead and keeps a grid from them only when it is clearly tighter
 //! ([`flexgrid::harder`]).
@@ -15,12 +15,15 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use fades_analysis::flexgrid;
 use fades_analysis::signal::mono_at_analysis_rate;
 use fades_analysis::tempo::BpmRange;
 use fades_formats::tempo::TempoMap;
 use fades_separate::beats::BeatModel;
+
+use crate::background_jobs::{Job as BackgroundJob, JobKind};
 
 /// The model's threads: a background pass, never in the way of the decks.
 const THREADS: usize = 1;
@@ -55,6 +58,8 @@ pub type Run = fn(&Job, &Path, &mut Option<BeatModel>) -> Result<Option<TempoMap
 struct Shared {
     jobs: VecDeque<Job>,
     running: bool,
+    /// The track the worker took last, and whether "Analyse harder" asked.
+    current: Option<(i64, bool)>,
 }
 
 #[derive(Debug)]
@@ -62,8 +67,7 @@ pub struct BeatGridQueue {
     shared: Arc<Mutex<Shared>>,
     done_tx: Sender<Done>,
     done: Receiver<Done>,
-    /// Whether the feature is on, and the model file when it is there.
-    pub on: bool,
+    /// The model file, when it is there.
     pub model: Option<PathBuf>,
     run: Run,
     /// The worker waits here, before its next track, while the app sleeps.
@@ -71,6 +75,10 @@ pub struct BeatGridQueue {
     /// Shared with the other background work: one track at a time while a
     /// deck plays.
     pub(crate) pace: crate::background_pace::Pace,
+    /// The tracks of this run (since the queue was idle), and those done.
+    total: usize,
+    finished: usize,
+    started: Instant,
 }
 
 impl Default for BeatGridQueue {
@@ -87,17 +95,19 @@ impl BeatGridQueue {
             shared: Arc::default(),
             done_tx,
             done,
-            on: false,
             model: None,
             run,
             hold: crate::idle_sleep::Hold::default(),
             pace: crate::background_pace::Pace::default(),
+            total: 0,
+            finished: 0,
+            started: Instant::now(),
         }
     }
 
-    /// Whether it takes jobs: the feature is on and the model is there.
+    /// Whether it takes jobs: the model is there.
     pub fn ready(&self) -> bool {
-        self.on && self.model.is_some()
+        self.model.is_some()
     }
 
     /// Queues `jobs` the user asked for before those waiting (a track
@@ -115,11 +125,22 @@ impl BeatGridQueue {
         if jobs.is_empty() {
             return;
         }
+        if self.job_count().is_none() {
+            self.total = 0;
+            self.finished = 0;
+            self.started = Instant::now();
+        }
         let start = match self.shared.lock() {
             Ok(mut shared) => {
+                let before = shared.jobs.len();
                 shared
                     .jobs
                     .retain(|j| !jobs.iter().any(|n| n.track == j.track));
+                // A track already waiting only moves up: it counts once.
+                self.total += jobs.len() - (before - shared.jobs.len());
+                if !shared.running {
+                    shared.current = None;
+                }
                 for job in jobs.into_iter().rev() {
                     shared.jobs.push_front(job);
                 }
@@ -135,6 +156,51 @@ impl BeatGridQueue {
     #[cfg(test)]
     fn waiting_count(&self) -> usize {
         self.shared.lock().map_or(0, |s| s.jobs.len())
+    }
+
+    /// The tracks done and asked for in this run; `None` while the queue
+    /// is idle or everything asked for is done.
+    fn job_count(&self) -> Option<(usize, usize)> {
+        let busy = self
+            .shared
+            .lock()
+            .is_ok_and(|s| s.running || !s.jobs.is_empty());
+        (busy && self.finished < self.total).then_some((self.finished, self.total))
+    }
+
+    /// The run as the status row shows it, `name` naming its tracks;
+    /// "Analysing harder" while that is what runs.
+    pub fn job(&self, name: &dyn Fn(i64) -> String) -> Option<BackgroundJob> {
+        let (done, total) = self.job_count()?;
+        let (current, harder) = self.shared.lock().ok().map_or((None, false), |s| {
+            let harder = s
+                .current
+                .map(|(_, harder)| harder)
+                .or_else(|| s.jobs.front().map(|j| j.harder))
+                .unwrap_or(false);
+            (s.current.map(|(track, _)| track), harder)
+        });
+        let label = if harder {
+            "Analysing harder"
+        } else {
+            "Beat grids"
+        };
+        Some(
+            BackgroundJob::new(JobKind::BeatGrids, label)
+                .counted(done, total)
+                .since(self.started)
+                .on(current.map(name))
+                .paced(self.pace.is_paced())
+                .stoppable(),
+        )
+    }
+
+    /// Drops the tracks not started yet; the one being worked on finishes.
+    pub fn cancel(&mut self) {
+        if let Ok(mut shared) = self.shared.lock() {
+            self.total = self.total.saturating_sub(shared.jobs.len());
+            shared.jobs.clear();
+        }
     }
 
     fn spawn(&self, model_path: PathBuf, wake: eframe::egui::Context) {
@@ -157,6 +223,7 @@ impl BeatGridQueue {
                     let job = shared.lock().ok().and_then(|mut s| {
                         let job = s.jobs.pop_front();
                         s.running = job.is_some();
+                        s.current = job.as_ref().map(|j| (j.track, j.harder));
                         job
                     });
                     let Some(job) = job else { break };
@@ -186,7 +253,9 @@ impl BeatGridQueue {
     }
 
     pub fn poll(&mut self) -> Vec<Done> {
-        self.done.try_iter().collect()
+        let done: Vec<Done> = self.done.try_iter().collect();
+        self.finished += done.len();
+        done
     }
 }
 
@@ -291,12 +360,9 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_taken_until_the_feature_is_on_and_the_model_there() {
+    fn nothing_is_taken_until_the_model_is_there() {
         let ctx = eframe::egui::Context::default();
         let mut q = BeatGridQueue::with_run(|_, _, _| Ok(None));
-        q.model = Some(PathBuf::from("/models/beats.onnx"));
-        assert!(!q.now(vec![job(1)], &ctx), "off");
-        q.on = true;
         q.model = None;
         assert!(!q.now(vec![job(1)], &ctx), "no model");
         assert_eq!(q.waiting_count(), 0);
@@ -309,10 +375,48 @@ mod tests {
     }
 
     #[test]
+    fn the_run_counts_its_tracks_and_names_harder_work() {
+        let ctx = eframe::egui::Context::default();
+        let mut q = BeatGridQueue::with_run(|_, _, _| Ok(None));
+        q.model = Some(PathBuf::from("/models/beats.onnx"));
+        assert!(q.job(&|t| t.to_string()).is_none(), "idle");
+        q.hold.set(true);
+        assert!(q.now(vec![job(1), job(2)], &ctx));
+        assert!(q.now(vec![job(2)], &ctx), "a waiting track moves up");
+        let bar = q.job(&|t| format!("#{t}")).expect("held: it shows");
+        assert_eq!(
+            (bar.label.as_str(), bar.done, bar.total),
+            ("Beat grids", 0, Some(2))
+        );
+        assert!(bar.stoppable);
+        let harder = Job {
+            harder: true,
+            ..job(3)
+        };
+        assert!(q.now(vec![harder], &ctx));
+        let bar = q.job(&|t| t.to_string()).unwrap();
+        assert_eq!(
+            (bar.label.as_str(), bar.total),
+            ("Analysing harder", Some(3))
+        );
+        q.cancel();
+        assert!(q.job(&|t| t.to_string()).is_none(), "stopped: nothing left");
+        assert_eq!(q.waiting_count(), 0);
+        q.hold.set(false);
+        assert!(q.now(vec![job(4)], &ctx));
+        assert_eq!(
+            q.job(&|t| t.to_string()).map(|b| b.total),
+            Some(Some(1)),
+            "a new run"
+        );
+        assert_eq!(done(&mut q, 1)[0].track, 4);
+        assert!(q.job(&|t| t.to_string()).is_none(), "finished");
+    }
+
+    #[test]
     fn while_a_deck_plays_it_waits_for_its_turn_with_the_other_background_work() {
         let ctx = eframe::egui::Context::default();
         let mut q = BeatGridQueue::with_run(|_, _, _| Ok(None));
-        q.on = true;
         q.model = Some(PathBuf::from("/models/beats.onnx"));
         q.pace.set(true);
         let other = q.pace.turn();

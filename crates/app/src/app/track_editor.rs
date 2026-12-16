@@ -147,7 +147,7 @@ impl App {
                 .editor
                 .view
                 .track_id()
-                .filter(|&id| id >= 0 && self.settings.features.on(Feature::BeatGrids))
+                .filter(|&id| id >= 0)
                 .and_then(|id| self.browser.library()?.grid_versions(id).ok().flatten());
             let facts = Facts {
                 state,

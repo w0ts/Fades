@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use super::Harness;
 use super::set_playback::{difference_but_the_limiter_offset, play_with, record};
-use crate::features::Feature;
 use crate::set_file;
 
 /// How long the panels may take to decode a short track and draw it.
@@ -37,7 +36,6 @@ fn shows_whole(h: &Harness, deck: usize, id: i64, title: &str) -> bool {
 
 fn recorded(name: &str) -> (Harness, PathBuf, Vec<f32>) {
     let mut h = Harness::new(name);
-    h.app.settings.features = h.app.settings.features.with(Feature::SetRecorder, true);
     h.ui_frame();
     let (set, heard) = record(&mut h);
     (h, set, heard)

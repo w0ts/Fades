@@ -3,8 +3,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use fades_library::scan::{self, FileScan};
+
+use crate::background_jobs::{Job as BackgroundJob, JobKind};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
@@ -139,6 +142,8 @@ pub struct RescanQueue {
     pub total: usize,
     pub finished: usize,
     pub tally: Tally,
+    /// When the run began (the queue was idle before).
+    started: Instant,
 }
 
 impl Default for RescanQueue {
@@ -156,6 +161,7 @@ impl RescanQueue {
             total: 0,
             finished: 0,
             tally: Tally::default(),
+            started: Instant::now(),
         }
     }
 
@@ -163,6 +169,9 @@ impl RescanQueue {
         if crate::memory::flags().no_rescan {
             log::info!("memory: no_rescan, {} files not read", jobs.len());
             return;
+        }
+        if self.is_idle() {
+            self.started = Instant::now();
         }
         self.total += jobs.len();
         let count = jobs.len();
@@ -218,6 +227,26 @@ impl RescanQueue {
 
     pub fn is_idle(&self) -> bool {
         self.finished >= self.total && self.shared.active.load(Ordering::SeqCst) == 0
+    }
+
+    /// The run as the status row shows it; `None` while idle or once no
+    /// file is left (readers held asleep after a cancel).
+    pub fn job(&self) -> Option<BackgroundJob> {
+        (self.finished < self.total).then(|| {
+            BackgroundJob::new(JobKind::Rescan, "Scanning")
+                .counted(self.finished, self.total)
+                .since(self.started)
+                .paced(self.shared.pace.is_paced())
+                .stoppable()
+        })
+    }
+
+    /// Hands a file's outcome to the next `poll`, as a reader does (tests).
+    #[cfg(test)]
+    pub fn deliver(&mut self, finished: Finished) {
+        self.total += 1;
+        let tx = &self.channel.get_or_insert_with(mpsc::channel).0;
+        drop(tx.send(finished));
     }
 
     pub fn take_summary(&mut self) -> Option<Tally> {

@@ -8,7 +8,6 @@ use fades_engine::Command;
 use super::Harness;
 use super::set_playback::{difference_but_the_limiter_offset, play_with, tick, ticks, tone};
 use crate::App;
-use crate::features::Feature;
 use crate::set_file;
 
 /// A move of the User's through `send`, as the interface makes it.
@@ -82,7 +81,6 @@ fn record(h: &mut Harness) -> (std::path::PathBuf, Vec<f32>, Shown) {
 #[test]
 fn the_fx_and_the_decks_own_controls_show_the_sets_values() {
     let mut h = Harness::new("set-play-controls");
-    h.app.settings.features = h.app.settings.features.with(Feature::SetRecorder, true);
     h.ui_frame();
     let (set, heard, recorded) = record(&mut h);
     assert!(recorded.1.abs() > 0.1, "the tempo fader moved");

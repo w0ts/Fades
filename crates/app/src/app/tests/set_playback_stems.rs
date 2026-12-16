@@ -10,7 +10,6 @@ use fades_control::Action;
 
 use super::set_playback::{difference_but_the_limiter_offset, mixer, play_with, ticks};
 use super::{Harness, RATE, write_wav};
-use crate::features::Feature;
 use crate::set_file;
 
 /// How long the panel may take to decode the track and its stems.
@@ -60,7 +59,6 @@ fn track_with_stems(h: &mut Harness) -> (i64, PathBuf) {
 /// moved. Returns the set, what it sounded like, and the stems' file.
 fn record_stems(name: &str) -> (Harness, PathBuf, Vec<f32>, PathBuf) {
     let mut h = Harness::new(name);
-    h.app.settings.features = h.app.settings.features.with(Feature::SetRecorder, true);
     h.ui_frame();
     let (id, stems) = track_with_stems(&mut h);
     h.app.toggle_set_recording();

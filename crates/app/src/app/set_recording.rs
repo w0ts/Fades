@@ -18,6 +18,7 @@ use fades_engine::{
 use crate::i18n::tr;
 use crate::modal::{self, Ask};
 use crate::set_file::{self, SetHeader, TrackEntry, TrackRecord};
+use crate::toolkit::{Button, Icon};
 use crate::{App, theme, widgets};
 
 /// Set recording's part of the app.
@@ -72,7 +73,7 @@ pub(super) struct Recording {
     pub(super) part: PathBuf,
     rate: u32,
     started: Instant,
-    /// A live input or the microphone played while it ran.
+    /// A live input played while it ran.
     live: bool,
 }
 
@@ -401,7 +402,7 @@ impl App {
         self.refresh_set_listing();
     }
 
-    /// Whether a deck plays a live input or the microphone is on now.
+    /// Whether a deck plays a live input now.
     fn live_inputs_used(&self) -> bool {
         self.decks.iter().any(|d| d.live)
     }
@@ -566,13 +567,6 @@ impl App {
     /// SET with the time recorded, beside REC. A failed recording shows
     /// the warning sign and why on hover.
     pub(crate) fn set_button(&mut self, ui: &mut Ui, t: &theme::Theme, small: bool) {
-        if !self
-            .settings
-            .features
-            .on(crate::features::Feature::SetRecorder)
-        {
-            return;
-        }
         if let Some((label, hint)) = self.set_playback_text() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
@@ -587,13 +581,12 @@ impl App {
             // take list (give back, mute, delete).
             let take = self.take_seconds();
             let label = match take {
-                Some(s) if !small => {
-                    format!("● {} {}", tr("TAKE"), super::recording::clock_text(s))
-                }
-                Some(_) => "●".to_owned(),
+                Some(_) if small => String::new(),
+                Some(s) => format!("{} {}", tr("TAKE"), super::recording::clock_text(s)),
                 None => tr("TAKES").to_owned(),
             };
-            if widgets::toggle(ui, &label, take.is_some(), t.mix)
+            let icon = take.map(|_| Icon::Moves);
+            if set_toggle(ui, icon, &label, (take.is_some(), t.mix))
                 .on_hover_text(tr("Takes: what is played over the set, and give back"))
                 .clicked()
             {
@@ -613,18 +606,18 @@ impl App {
             Some(Err(why)) if !recording => why.clone(),
             _ => tr("Record the set's moves").to_owned(),
         };
-        let mark = if failed && !recording { "⚠" } else { "●" };
-        let label = if small {
-            mark.to_owned()
-        } else if recording {
-            format!(
-                "{mark} SET {}",
-                super::recording::clock_text(self.set_seconds())
-            )
-        } else {
-            format!("{mark} SET")
+        let warn = failed && !recording;
+        let label = match (small, warn) {
+            (true, true) => "⚠".to_owned(),
+            (true, false) => String::new(),
+            (false, true) => "⚠ SET".to_owned(),
+            (false, false) if recording => {
+                format!("SET {}", super::recording::clock_text(self.set_seconds()))
+            }
+            (false, false) => "SET".to_owned(),
         };
-        if widgets::toggle(ui, &label, recording, t.mix)
+        let icon = (!warn).then_some(Icon::Moves);
+        if set_toggle(ui, icon, &label, (recording, t.mix))
             .on_hover_text(hint)
             .clicked()
         {
@@ -765,6 +758,22 @@ impl App {
             }
         }
     }
+}
+
+/// A button of SET's: the moves icon, or none, and a text; the last of a
+/// touch column's small buttons, it takes what its row has left.
+fn set_toggle(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    label: &str,
+    (on, color): (bool, egui::Color32),
+) -> egui::Response {
+    let button = match icon {
+        Some(icon) => Button::icon_text(icon, label),
+        None => Button::new(label),
+    };
+    let button = button.lit(on).color(color);
+    crate::toolkit::button::fill_row(ui, |ui| ui.add(button))
 }
 
 /// A track's entry in a set: its identity and what shows it when missing.

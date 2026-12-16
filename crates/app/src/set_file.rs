@@ -106,7 +106,7 @@ pub struct Flags {
     pub dropped: u64,
     /// Kept after a crash cut the recording short.
     pub recovered: bool,
-    /// A live input or the microphone played: their sound is not in it.
+    /// A live input played: its sound is not in it.
     pub live_inputs: bool,
 }
 

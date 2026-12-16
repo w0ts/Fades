@@ -47,6 +47,8 @@ pub struct Progress {
     pub label: String,
     pub done: f32,
     pub track: Option<i64>,
+    /// When this job (its label and track) began.
+    pub started: std::time::Instant,
 }
 
 /// How a queued job separates a track file and saves its stems: [`separate`],
@@ -496,10 +498,15 @@ impl Worker {
 
     fn set(&self, label: &str, done: f32, track: Option<i64>) {
         if let Ok(mut p) = self.progress.lock() {
+            let started = p
+                .as_ref()
+                .filter(|was| was.label == label && was.track == track)
+                .map_or_else(std::time::Instant::now, |was| was.started);
             *p = Some(Progress {
                 label: label.to_string(),
                 done,
                 track,
+                started,
             });
         }
         self.wake.request_repaint();

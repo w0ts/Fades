@@ -34,12 +34,8 @@ impl Browser {
     /// Runs "Analyse harder" on `tracks`: those with stems go to the beat
     /// model now, the others are separated first. Locked tracks, tracks
     /// whose file is away, and tracks that cannot have stems are left out.
-    /// Nothing with the feature off; without the model, asks to download
-    /// it first.
+    /// Without the model, asks to download it first.
     pub(crate) fn analyse_harder(&mut self, tracks: &[i64]) {
-        if !self.beat_grids.on {
-            return;
-        }
         let Some(ctx) = self.ctx.clone() else { return };
         if self.beat_grids.model.is_none() {
             self.ask_beat_model(tracks, true);

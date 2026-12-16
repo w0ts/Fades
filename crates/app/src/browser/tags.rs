@@ -34,6 +34,9 @@ impl Browser {
             match result {
                 Ok(()) => {
                     let result = self.with_lib(|lib| lib.update_from_file(id));
+                    if result.is_ok() {
+                        self.facts_changed.push(id);
+                    }
                     Self::report(result);
                     self.refresh_track(id);
                 }

@@ -1,7 +1,7 @@
-use crate::toolkit::{Space, Width};
+use crate::toolkit::Space;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Ui};
+use eframe::egui;
 
 use crate::i18n::tr;
 use crate::stem_jobs::{Finished, Job};
@@ -323,38 +323,6 @@ impl Browser {
                 }
             }
         }
-    }
-
-    /// The separation's progress over the foot of the screen, for the layouts
-    /// with no status row (the compact hub): what is separating, how far it
-    /// is, and a way to cancel.
-    pub(crate) fn stems_overlay(&mut self, ctx: &egui::Context) {
-        if self.stem_jobs.progress().is_none() {
-            return;
-        }
-        egui::Area::new(egui::Id::unique("stems overlay"))
-            .order(egui::Order::Tooltip)
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -28.0))
-            .show(ctx, |ui| {
-                crate::theme::card(&crate::theme::get(ctx)).show(ui, |ui| {
-                    ui.horizontal(|ui| self.stems_status(ui));
-                });
-            });
-    }
-
-    pub(super) fn stems_status(&mut self, ui: &mut Ui) {
-        let Some(p) = self.stem_jobs.progress() else {
-            return;
-        };
-        if ui.small_button(tr("Cancel")).clicked() {
-            self.stem_jobs.cancel();
-        }
-        let bar = ui.add(
-            egui::ProgressBar::new(p.done)
-                .desired_width(Width::FIELD)
-                .text(format!("{} {:.0}%", p.label, 100.0 * p.done)),
-        );
-        self.activity_toggle(&bar);
     }
 
     pub(crate) fn stem_model_dialog(&mut self, ctx: &egui::Context) {
