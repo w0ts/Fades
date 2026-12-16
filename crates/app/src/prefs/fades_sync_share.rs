@@ -28,8 +28,8 @@ pub(super) fn section(ui: &mut Ui, s: &mut Settings, handle: &Handle, d: &Device
     }
     ui.add_space(Space::S);
     heading(ui, name);
-    music(ui, s, handle, &d.id, name);
     kinds(ui, s, &d.id);
+    music(ui, s, handle, &d.id, name);
     theirs(ui, s, handle, &d.id, name);
 }
 

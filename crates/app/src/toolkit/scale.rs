@@ -58,8 +58,6 @@ impl Width {
     pub const NUMBER: f32 = 60.0;
     /// A name or a short text.
     pub const FIELD: f32 = 160.0;
-    /// A longer text.
-    pub const WIDE: f32 = 220.0;
     /// A path, a token, a comment.
     pub const LONG: f32 = 300.0;
 }

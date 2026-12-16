@@ -12,7 +12,6 @@ use std::time::SystemTime;
 use eframe::egui::{self, Align, Layout, RichText, Sense, Ui, vec2};
 
 use super::Settings;
-use super::wifi::problem;
 use crate::i18n::tr;
 use crate::sync_host::guests::Role;
 use crate::sync_host::nearby::Device;
@@ -236,8 +235,8 @@ fn device_card(
     };
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let head = header(ui, d, &name, &line, ink);
-        if head.clicked() {
+        let head = header(ui, &mut Top { s, handle, d, open }, &name, &line, ink);
+        if head {
             let next = if open { String::new() } else { d.id.clone() };
             ui.ctx().data_mut(|m| m.insert_temp(open_id(), next));
         }
@@ -250,17 +249,18 @@ fn device_card(
             super::fades_sync_share::section(ui, s, handle, d, &name);
             super::fades_sync_guest::section(ui, s, handle, d, &name);
             ui.add_space(Space::S);
-            details(ui, s, d, now);
-            footer(ui, s, handle, d, &name);
+            details(ui, d);
         }
     });
     ui.add_space(Space::S);
 }
 
-/// The header row, the whole of it a click that opens or closes the card:
-/// the state dot and the name, the status right-aligned in its ink (under
-/// the name when the two do not fit one row).
-fn header(ui: &mut Ui, d: &DeviceView, name: &str, line: &str, ink: Ink) -> egui::Response {
+/// The header row: the state dot and the name, with the open card's buttons
+/// beside it, the status right-aligned in its ink (under the name when they
+/// do not fit one row). True when the name or the status was clicked, to
+/// open or close the card.
+fn header(ui: &mut Ui, top: &mut Top<'_>, name: &str, line: &str, ink: Ink) -> bool {
+    let d = top.d;
     let font = egui::TextStyle::Body.resolve(ui.style());
     let wide = |ui: &Ui, text: &str| {
         ui.painter()
@@ -269,27 +269,45 @@ fn header(ui: &mut Ui, d: &DeviceView, name: &str, line: &str, ink: Ink) -> egui
             .x
     };
     let spacing = ui.spacing().item_spacing.x;
-    let need = wide(ui, name) + wide(ui, line) + ui.spacing().interact_size.y + 4.0 * spacing;
+    let buttons = if top.open { 3.0 * 32.0 } else { 0.0 };
+    let need =
+        wide(ui, name) + wide(ui, line) + buttons + ui.spacing().interact_size.y + 4.0 * spacing;
     let side_by_side = need <= ui.available_width();
-    let shown = ui.scope(|ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            state_dot(ui, !d.paused && d.state.link != Link::Offline);
-            ui.label(RichText::new(name).strong());
-            if side_by_side {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(crate::toolkit::ink::rich(line, ink));
-                });
-            }
-        });
-        if !side_by_side {
-            ui.add(egui::Label::new(crate::toolkit::ink::rich(line, ink)).wrap());
+    let clickable = |text: RichText| {
+        egui::Label::new(text)
+            .selectable(false)
+            .sense(Sense::click())
+    };
+    let mut clicked = false;
+    let mut add = |r: egui::Response| {
+        clicked |= r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+    };
+    ui.horizontal(|ui| {
+        state_dot(ui, !d.paused && d.state.link != Link::Offline);
+        if !(top.open && name_field(ui, top.s, d)) {
+            add(ui.add(clickable(RichText::new(name).strong())));
+        }
+        if top.open {
+            card_buttons(ui, top, name);
+        }
+        if side_by_side {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                add(ui.add(clickable(crate::toolkit::ink::rich(line, ink))));
+            });
         }
     });
-    let key = egui::Id::unique(("fades-sync-device-head", &d.id));
-    let head = ui.interact(shown.response.rect, key, Sense::click());
-    head.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-    head.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if !side_by_side {
+        add(ui.add(clickable(crate::toolkit::ink::rich(line, ink)).wrap()));
+    }
+    clicked
+}
+
+/// What the head of a card needs besides its texts.
+struct Top<'a> {
+    s: &'a mut Settings,
+    handle: &'a Handle,
+    d: &'a DeviceView,
+    open: bool,
 }
 
 /// How far the sync with the device is: for each direction what is there of
@@ -302,48 +320,52 @@ fn transfer_rows(ui: &mut Ui, transfer: &overall::Transfer) {
     }
 }
 
-/// A line of the expanded card: the label on the left, the value right.
-fn row(ui: &mut Ui, label: &str, value: &str) {
-    ui.horizontal(|ui| {
-        text::note(ui, tr(label));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(value);
-        });
-    });
-}
-
-/// The footer of the open card: Rename, Pause or Resume, Remove (which asks
-/// first).
-fn footer(ui: &mut Ui, s: &mut Settings, handle: &Handle, d: &DeviceView, name: &str) {
-    ui.add_space(Space::S);
-    ui.horizontal_wrapped(|ui| {
-        name_cell(ui, s, d);
-        let pause = if d.paused { "Resume" } else { "Pause" };
-        if text_button(ui, pause).clicked() {
-            s.fades_sync = s.fades_sync.with_paused(&d.id, !d.paused);
-            handle.borrow_mut().note(format!("{} {name}", tr(pause)));
-        }
-        if text_button(ui, "Remove").clicked() {
-            handle.borrow_mut().scope.forget = Some((
-                d.id.clone(),
-                name.to_owned(),
-                crate::modal::Ask::destructive(
-                    "Remove device",
-                    format!(
-                        "{} {name}? {}",
-                        tr("Remove"),
-                        if d.guest.is_some() {
-                            tr("It stops sharing with this device. What it already received stays with it.")
-                        } else {
-                            tr("It stops syncing with this device. Its tracks and lists already here stay.")
-                        }
-                    ),
-                    "Remove",
-                    (),
+/// The open card's buttons beside its name: Rename, Pause or Resume, Remove
+/// (which asks first).
+fn card_buttons(ui: &mut Ui, top: &mut Top<'_>, name: &str) {
+    let d = top.d;
+    if icon_button(ui, Icon::Pencil, "Rename", false)
+        .on_hover_text(tr("Empty: the name the device gives itself."))
+        .clicked()
+    {
+        ui.ctx()
+            .data_mut(|m| m.insert_temp(rename_id(&d.id), d.name.clone()));
+    }
+    let (icon, pause) = if d.paused {
+        (Icon::Play, "Resume")
+    } else {
+        (Icon::Pause, "Pause")
+    };
+    if icon_button(ui, icon, pause, false).clicked() {
+        top.s.fades_sync = top.s.fades_sync.with_paused(&d.id, !d.paused);
+        top.handle
+            .borrow_mut()
+            .note(format!("{} {name}", tr(pause)));
+    }
+    if icon_button(ui, Icon::Trash, "Remove", false).clicked() {
+        top.handle.borrow_mut().scope.forget = Some((
+            d.id.clone(),
+            name.to_owned(),
+            crate::modal::Ask::destructive(
+                "Remove device",
+                format!(
+                    "{} {name}? {}",
+                    tr("Remove"),
+                    if d.guest.is_some() {
+                        tr(
+                            "It stops sharing with this device. What it already received stays with it.",
+                        )
+                    } else {
+                        tr(
+                            "It stops syncing with this device. Its tracks and lists already here stay.",
+                        )
+                    }
                 ),
-            ));
-        }
-    });
+                "Remove",
+                (),
+            ),
+        ));
+    }
 }
 
 /// A text button of the cards; its words are its accessible label.
@@ -361,21 +383,9 @@ pub(super) fn icon_button(ui: &mut Ui, icon: Icon, label: &str, lit: bool) -> eg
     response.on_hover_text(tr(label))
 }
 
-/// The open card's body: what is known of the device as label and value
-/// rows (connection, when it was last seen and last up to date, its short
-/// ID), the full ID, the last error, and under Advanced the optional address.
-fn details(ui: &mut Ui, s: &mut Settings, d: &DeviceView, now: SystemTime) {
-    let since =
-        |at: SystemTime| crate::wifi_sync::rules::ago(now.duration_since(at).unwrap_or_default());
-    row(ui, "Connection", texts::connection(d));
-    if let Some(at) = d.state.last_seen.filter(|_| d.state.link == Link::Offline) {
-        row(ui, "Last seen", &since(at));
-    }
-    if let Some(at) = d.state.synced_at {
-        row(ui, "Up to date", &since(at));
-    }
-    let short: String = d.id.chars().take(7).collect();
-    row(ui, "ID", &short);
+/// The open card's body: the full ID and the last error. The connection and when it was last up to date or
+/// seen are on the card's head already.
+fn details(ui: &mut Ui, d: &DeviceView) {
     ui.add(egui::Label::new(RichText::new(&d.id).monospace().small().weak()).wrap());
     if let Some(why) = d.state.problem.as_ref().filter(|_| !d.paused) {
         ui.label(crate::toolkit::ink::rich(
@@ -383,7 +393,6 @@ fn details(ui: &mut Ui, s: &mut Settings, d: &DeviceView, now: SystemTime) {
             Ink::Danger,
         ));
     }
-    address_fold(ui, s, d);
 }
 
 /// The name being typed for device `id` (Rename), kept in egui's memory.
@@ -391,25 +400,13 @@ pub(super) fn rename_id(id: &str) -> egui::Id {
     egui::Id::unique(("fades-sync-rename", id))
 }
 
-/// The address being typed for device `id`, and why the last one was
-/// refused, kept in egui's memory.
-fn address_id(id: &str) -> egui::Id {
-    egui::Id::unique(("fades-sync-address", id))
-}
-
-/// Rename, or the field to rename while it is open: Enter or leaving the
-/// field keeps the name, Escape keeps the old one, empty brings back the
-/// name the device gives itself.
-fn name_cell(ui: &mut Ui, s: &mut Settings, d: &DeviceView) {
+/// The field to rename the device while Rename is on, in place of its name:
+/// Enter or leaving the field keeps the name, Escape keeps the old one,
+/// empty brings back the name the device gives itself. True while it shows.
+fn name_field(ui: &mut Ui, s: &mut Settings, d: &DeviceView) -> bool {
     let key = rename_id(&d.id);
     let Some(mut typed) = ui.ctx().data(|m| m.get_temp::<String>(key)) else {
-        if text_button(ui, "Rename")
-            .on_hover_text(tr("Empty: the name the device gives itself."))
-            .clicked()
-        {
-            ui.ctx().data_mut(|m| m.insert_temp(key, d.name.clone()));
-        }
-        return;
+        return false;
     };
     let field = ui.add(
         egui::TextEdit::singleline(&mut typed)
@@ -427,53 +424,7 @@ fn name_cell(ui: &mut Ui, s: &mut Settings, d: &DeviceView) {
         }
         ui.ctx().data_mut(|m| m.insert_temp(key, typed));
     }
-}
-
-/// Advanced, folded: the optional address the device is tried at first.
-fn address_fold(ui: &mut Ui, s: &mut Settings, d: &DeviceView) {
-    egui::CollapsingHeader::new(tr("Advanced"))
-        .id_salt(("fades-sync-device-advanced", &d.id))
-        .show(ui, |ui| {
-            let key = address_id(&d.id);
-            let (mut typed, refused) = ui
-                .ctx()
-                .data(|m| m.get_temp::<(String, Option<String>)>(key))
-                .unwrap_or_else(|| (d.address.clone(), None));
-            let field = ui
-                .horizontal_wrapped(|ui| {
-                    ui.label(tr("Address"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut typed)
-                            .hint_text(tr("Found automatically"))
-                            .desired_width(Width::WIDE.min(ui.available_width())),
-                    )
-                })
-                .inner;
-            let refused = if field.lost_focus() {
-                match s.fades_sync.with_address(&d.id, &typed) {
-                    Ok(next) => {
-                        s.fades_sync = next;
-                        typed =
-                            crate::sync_host::settings::clean_address(&typed).unwrap_or_default();
-                        None
-                    }
-                    Err(why) => Some(why),
-                }
-            } else {
-                refused
-            };
-            if let Some(why) = &refused {
-                problem(ui, tr(why));
-            }
-            text::note(
-                ui,
-                tr(
-                    "Optional. Empty: found through discovery and relays. A host or IP address, \
-                 with an optional :port, is tried first; discovery and relays still help.",
-                ),
-            );
-            ui.ctx().data_mut(|m| m.insert_temp(key, (typed, refused)));
-        });
+    true
 }
 
 /// When Paste ID asked for the clipboard (the pass), kept in egui's memory

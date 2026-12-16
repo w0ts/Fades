@@ -613,7 +613,11 @@ fn a_device_card_opens_on_a_click_with_its_buttons_inside() {
         "{:?}",
         p.texts()
     );
-    assert!(p.shows("Connection"), "details rows: {:?}", p.texts());
+    assert!(
+        !p.shows("Connection") && !p.texts().contains(&"ID"),
+        "the head says it already: {:?}",
+        p.texts()
+    );
     p.click("Pause");
     assert!(p.s.fades_sync.devices.iter().any(|d| d.paused));
     p.frames(2);
