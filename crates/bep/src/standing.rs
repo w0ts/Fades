@@ -1,7 +1,9 @@
 //! How far a folder is with one peer, in bytes: what the peer offers and how
 //! much of it is here, what this device offers and how much of it the peer
 //! has. Worked out from both indexes (not from what moved), so it is right
-//! after a restart and counts what was already there.
+//! after a restart and counts what was already there. A file one side made
+//! and the other has got is offered back by it: that did not come from there
+//! and is not counted as if it had.
 
 use crate::device_id::DeviceId;
 use crate::engine::SyncEngine;
@@ -82,6 +84,7 @@ impl SyncEngine {
     ) -> Option<Standing> {
         let folder = self.find_folder(id)?;
         let cfg = &folder.cfg;
+        let (own, theirs) = (self.me.short(), peer.short());
         Some(folder.with_db(|db| {
             let view = db.peers.get(&peer);
             let mut out = Standing::default();
@@ -91,6 +94,9 @@ impl SyncEngine {
             for r in offered.into_iter().flatten() {
                 let Some(size) = size_of(r) else { continue };
                 let here = holds(r, db.files.get(&r.name));
+                if here && r.modified_by == own {
+                    continue;
+                }
                 let barred = || {
                     cfg.max_file.is_some_and(|max| size > max)
                         || folder.ignore.is_ignored(&r.name, false)
@@ -111,8 +117,11 @@ impl SyncEngine {
                     Want::Has => true,
                     Want::Takes => view
                         .and_then(|v| v.files.get(&f.name))
-                        .is_some_and(|theirs| holds(f, Some(theirs))),
+                        .is_some_and(|it| holds(f, Some(it))),
                 };
+                if there && f.modified_by == theirs {
+                    continue;
+                }
                 out.outgoing = out.outgoing.with_file(size, there);
             }
             out
@@ -204,6 +213,30 @@ mod tests {
         let other = DeviceId::from_bytes([3; 32]);
         let s = e.standing("f", other, &|_| Want::Takes).unwrap();
         assert_eq!((s.incoming, s.outgoing), (amount(0, 0), amount(0, 23)));
+    }
+
+    #[test]
+    fn what_a_side_made_itself_did_not_come_from_the_other() {
+        let by = |device: u8, f: FileInfo| FileInfo {
+            modified_by: DeviceId::from_bytes([device; 32]).short(),
+            ..f
+        };
+        // This device is 1, the peer 2; 3 is another one.
+        let both = || {
+            vec![
+                by(1, file("mine", 100, 1)),
+                by(2, file("theirs", 10, 1)),
+                by(3, file("other", 1, 1)),
+            ]
+        };
+        let (mut ours, mut offered) = (both(), both());
+        // Made here, lost here: it does come from the peer.
+        offered.push(by(1, file("lost", 1000, 1)));
+        ours.push(by(2, file("lost there", 5000, 1)));
+        let e = engine(folder(FolderType::SendReceive), ours, offered);
+        let s = e.standing("f", peer(), &|_| Want::Takes).unwrap();
+        assert_eq!(s.incoming, amount(11, 1011));
+        assert_eq!(s.outgoing, amount(101, 5101));
     }
 
     #[test]
