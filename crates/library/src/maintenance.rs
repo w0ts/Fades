@@ -63,11 +63,27 @@ impl FolderIndex {
     }
 
     pub fn find(&self, old: &Path) -> Found {
+        let scored = self.scored(old);
+        match scored.as_slice() {
+            [] => Found::Nowhere,
+            [(_, only)] => Found::At(only.clone()),
+            [(a, best), (b, _), ..] if a > b => Found::At(best.clone()),
+            _ => Found::Ambiguous,
+        }
+    }
+
+    /// Every file named like `old`, the likeliest first: the most folders in
+    /// common with its old place.
+    pub fn candidates(&self, old: &Path) -> Vec<PathBuf> {
+        self.scored(old).into_iter().map(|(_, p)| p).collect()
+    }
+
+    fn scored(&self, old: &Path) -> Vec<(usize, PathBuf)> {
         let Some(candidates) = old
             .file_name()
             .and_then(|n| self.0.get(n.to_string_lossy().as_ref()))
         else {
-            return Found::Nowhere;
+            return Vec::new();
         };
         let tail = |p: &Path| -> usize {
             old.components()
@@ -76,14 +92,10 @@ impl FolderIndex {
                 .take_while(|(a, b)| a == b)
                 .count()
         };
-        let mut scored: Vec<(usize, &PathBuf)> = candidates.iter().map(|p| (tail(p), p)).collect();
+        let mut scored: Vec<(usize, PathBuf)> =
+            candidates.iter().map(|p| (tail(p), p.clone())).collect();
         scored.sort_by_key(|s| std::cmp::Reverse(s.0));
-        match scored.as_slice() {
-            [] => Found::Nowhere,
-            [(_, only)] => Found::At((*only).clone()),
-            [(a, best), (b, _), ..] if a > b => Found::At((*best).clone()),
-            _ => Found::Ambiguous,
-        }
+        scored
     }
 }
 
@@ -169,16 +181,23 @@ impl Library {
 
     pub fn delete_tracks(&mut self, tracks: &[i64]) -> Result<()> {
         let tx = self.conn.transaction()?;
-        for id in tracks {
-            crate::sync_access::drop_shared_entries(&tx, *id)?;
-            tx.execute("DELETE FROM playlist_entries WHERE track_id = ?1", [id])?;
-            tx.execute("DELETE FROM history_entries WHERE track_id = ?1", [id])?;
-            tx.execute("DELETE FROM uid_aliases WHERE track_id = ?1", [id])?;
-            tx.execute("DELETE FROM tracks WHERE id = ?1", [id])?;
+        for &id in tracks {
+            delete_track_rows(&tx, id)?;
         }
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Takes the track out of the collection, its playlist entries and plays
+/// with it, inside the caller's transaction.
+pub(crate) fn delete_track_rows(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<()> {
+    crate::sync_access::drop_shared_entries(tx, id)?;
+    tx.execute("DELETE FROM playlist_entries WHERE track_id = ?1", [id])?;
+    tx.execute("DELETE FROM history_entries WHERE track_id = ?1", [id])?;
+    tx.execute("DELETE FROM uid_aliases WHERE track_id = ?1", [id])?;
+    tx.execute("DELETE FROM tracks WHERE id = ?1", [id])?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -217,6 +236,15 @@ mod tests {
         );
         assert_eq!(found("/x/b.mp3"), Found::At(root.join("Other/b.mp3")));
         assert_eq!(found("/x/none.mp3"), Found::Nowhere);
+        assert_eq!(
+            index.candidates(Path::new("/Volumes/Old/Music/Techno/a.mp3")),
+            [root.join("Techno/a.mp3"), root.join("House/a.mp3")],
+            "every match, the likeliest first"
+        );
+        assert_eq!(
+            index.candidates(Path::new("/x/none.mp3")),
+            Vec::<PathBuf>::new()
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

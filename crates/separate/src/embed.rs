@@ -74,3 +74,38 @@ impl Embedder {
 pub fn input(track: &Track) -> Vec<f32> {
     embedding::features(&mono_resampled(track.samples(), track.sample_rate(), RATE))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Opt-in measure behind the library's "same recording" threshold
+    /// (`fades_library::duplicates::SAME_SOUND`):
+    /// `FADES_SOUND_MODEL=<…/clap_audio.onnx> FADES_SOUND_FILES="a.flac;a.mp3;b.wav"`
+    /// prints the similarity of every pair of files.
+    #[test]
+    #[ignore = "needs the similarity model (FADES_SOUND_MODEL) and audio files (FADES_SOUND_FILES)"]
+    fn similarity_of_files() {
+        let model = fades_formats::env::var_os("FADES_SOUND_MODEL").expect("FADES_SOUND_MODEL");
+        let files = fades_formats::env::var_os("FADES_SOUND_FILES").expect("FADES_SOUND_FILES");
+        let files: Vec<String> = files
+            .to_string_lossy()
+            .split(';')
+            .map(str::to_owned)
+            .collect();
+        let mut embedder = Embedder::load(Path::new(&model)).expect("the model loads");
+        let vectors: Vec<Vec<f32>> = files
+            .iter()
+            .map(|f| {
+                let track = fades_decode::decode_file(f).expect("the file decodes");
+                embedder.embed_track(&track).expect("a vector")
+            })
+            .collect();
+        for (i, a) in vectors.iter().enumerate() {
+            for (j, b) in vectors.iter().enumerate().skip(i + 1) {
+                let s: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+                println!("{s:.4}  {}  {}", files[i], files[j]);
+            }
+        }
+    }
+}

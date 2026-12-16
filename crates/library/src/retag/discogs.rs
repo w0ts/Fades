@@ -38,6 +38,15 @@ impl Search {
         }
     }
 
+    /// A release by its title, and its artist when the album has one.
+    pub fn album(artist: &str, album: &str) -> Self {
+        Self {
+            artist: artist.to_owned(),
+            release_title: album.to_owned(),
+            ..Self::default()
+        }
+    }
+
     pub fn free_text(q: &str) -> Self {
         Self {
             q: q.to_owned(),

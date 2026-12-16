@@ -41,6 +41,9 @@ pub struct TagWriter {
     jobs: Sender<Job>,
     done: Receiver<Done>,
     pending: usize,
+    /// The files written in the batch running, and when it began.
+    written: usize,
+    started: std::time::Instant,
     /// The failures of the batch running, told in one message at its end.
     failed: Vec<Failure>,
     pub after_changes: bool,
@@ -70,6 +73,8 @@ impl Default for TagWriter {
             jobs,
             done,
             pending: 0,
+            written: 0,
+            started: std::time::Instant::now(),
             failed: Vec::new(),
             after_changes: false,
             notation: KeyNotation::OpenKey,
@@ -93,6 +98,10 @@ impl TagWriter {
             track: track.clone(),
             notation: self.notation,
         };
+        if self.pending == 0 {
+            self.written = 0;
+            self.started = std::time::Instant::now();
+        }
         if self.jobs.send(job).is_ok() {
             self.pending += 1;
         }
@@ -101,7 +110,18 @@ impl TagWriter {
     pub fn poll(&mut self) -> Vec<Done> {
         let done: Vec<Done> = self.done.try_iter().collect();
         self.pending = self.pending.saturating_sub(done.len());
+        self.written += done.len();
         done
+    }
+
+    /// The batch as the status row shows it; `None` once written.
+    pub fn job(&self) -> Option<crate::background_jobs::Job> {
+        use crate::background_jobs::{Job, JobKind};
+        self.busy().then(|| {
+            Job::new(JobKind::TagWrites, "Writing tags")
+                .counted(self.written, self.written + self.pending)
+                .since(self.started)
+        })
     }
 
     pub fn busy(&self) -> bool {

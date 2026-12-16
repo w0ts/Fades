@@ -15,7 +15,7 @@ use fades_library::retag::discogs::{Candidate, tracklist};
 use fades_library::retag::limiter::Limiter;
 use fades_library::retag::lookup::Catalog;
 use fades_library::retag::lookup::{Lookup, accept};
-use fades_library::retag::release::{Query, score_release};
+use fades_library::retag::release::{Query, ReleaseMatch, score_release};
 use fades_library::retag::store::{self, Answer, Stored};
 use serde_json::Value;
 
@@ -55,6 +55,9 @@ pub(crate) struct Review {
     pub items: Vec<Item>,
     current: usize,
     chosen: Option<Choice>,
+    /// The track the user picked on the chosen release's tracklist; none, the
+    /// best match.
+    picked: Option<String>,
     releases: HashMap<i64, Result<Value, String>>,
     fetching: Option<(i64, Answered<Value>)>,
     accepting: Option<(i64, Answered<Lookup>)>,
@@ -86,7 +89,13 @@ impl Review {
             self.items.remove(self.current);
         }
         self.current = self.current.min(self.items.len().saturating_sub(1));
-        self.chosen = self.first_choice();
+        self.choose(self.first_choice());
+    }
+
+    /// A release (or the guess) chosen: its best match until a track is picked.
+    fn choose(&mut self, choice: Option<Choice>) {
+        self.chosen = choice;
+        self.picked = None;
     }
 
     fn first_choice(&self) -> Option<Choice> {
@@ -212,6 +221,7 @@ impl Browser {
             items: found,
             current: 0,
             chosen: None,
+            picked: None,
             releases: HashMap::new(),
             fetching: None,
             accepting: None,
@@ -327,8 +337,10 @@ impl Browser {
                     return;
                 };
                 let mut client = client;
+                let picked = review.picked.clone();
                 let fetch = Fetch::start(ctx, move || {
-                    accept(&mut client, &query, &chosen).map_err(|e| e.to_string())
+                    accept(&mut client, &query, &chosen, picked.as_deref())
+                        .map_err(|e| e.to_string())
                 });
                 review.accepting = Some((item.track_id, fetch));
             }
@@ -443,7 +455,7 @@ fn review_contents(ui: &mut egui::Ui, review: &mut Review, catalogue: &str) {
                             .clicked()
                         {
                             review.current = i;
-                            review.chosen = review.first_choice();
+                            review.choose(review.first_choice());
                         }
                     }
                 });
@@ -472,7 +484,7 @@ fn candidates(ui: &mut egui::Ui, review: &mut Review, catalogue: &str) {
             .selectable_label(review.chosen == Some(Choice::Release(i)), line)
             .clicked()
         {
-            review.chosen = Some(Choice::Release(i));
+            review.choose(Some(Choice::Release(i)));
         }
     }
     if let Some(guess) = &item.guess
@@ -483,11 +495,11 @@ fn candidates(ui: &mut egui::Ui, review: &mut Review, catalogue: &str) {
             )
             .clicked()
     {
-        review.chosen = Some(Choice::Guess);
+        review.choose(Some(Choice::Guess));
     }
 }
 
-fn details(ui: &mut egui::Ui, review: &Review) {
+fn details(ui: &mut egui::Ui, review: &mut Review) {
     let (Some(item), Some(c)) = (review.item(), review.candidate()) else {
         return;
     };
@@ -508,25 +520,47 @@ fn details(ui: &mut egui::Ui, review: &Review) {
                 .query
                 .as_ref()
                 .map_or_default(|q| score_release(q, release));
-            egui::Grid::new("review-tracklist")
-                .striped(true)
-                .show(ui, |ui| {
-                    for row in tracklist(&found, release) {
-                        let mark = if row.is_match { "▶" } else { "" };
-                        ui.label(mark);
-                        ui.label(&row.position);
-                        let title = if row.artists.is_empty() {
-                            row.title.clone()
-                        } else {
-                            format!("{} — {}", row.artists, row.title)
-                        };
-                        ui.label(title);
-                        ui.label(&row.duration);
-                        ui.end_row();
-                    }
-                });
+            if let Some(at) = tracklist_rows(ui, &found, release, review.picked.as_deref()) {
+                review.picked = Some(at);
+            }
         }
     }
+}
+
+/// The release's tracklist, the track the match is marked; a click on a row
+/// says that is the track (its position is returned). `picked`: the track
+/// picked before, marked instead of the best match.
+fn tracklist_rows(
+    ui: &mut egui::Ui,
+    found: &ReleaseMatch,
+    release: &Value,
+    picked: Option<&str>,
+) -> Option<String> {
+    let mut clicked = None;
+    egui::Grid::new("review-tracklist")
+        .striped(true)
+        .show(ui, |ui| {
+            for row in tracklist(found, release) {
+                let marked = picked.map_or(row.is_match, |at| at == row.position);
+                ui.label(if marked { "▶" } else { "" });
+                ui.label(&row.position);
+                let title = if row.artists.is_empty() {
+                    row.title.clone()
+                } else {
+                    format!("{} — {}", row.artists, row.title)
+                };
+                let hit = ui
+                    .label(title)
+                    .interact(egui::Sense::click())
+                    .on_hover_text(tr("Click if this is the track"));
+                ui.label(&row.duration);
+                ui.end_row();
+                if hit.clicked() {
+                    clicked = Some(row.position.clone());
+                }
+            }
+        });
+    clicked
 }
 
 #[cfg(test)]
@@ -582,6 +616,7 @@ mod tests {
             }),
             current: 1,
             chosen: None,
+            picked: None,
             releases: HashMap::new(),
             fetching: None,
             accepting: None,

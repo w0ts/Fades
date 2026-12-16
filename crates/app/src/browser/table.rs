@@ -30,7 +30,6 @@ pub(super) enum Pending {
     MoveEntries(i64, Vec<usize>, usize),
     RemoveFromHistory(i64),
     PurgeRecordings,
-    Cover(bool),
     Rate(u8),
     /// A rating picked in the rating popup, for the tracks it named.
     RateTrack(Vec<i64>, u8),
@@ -475,8 +474,13 @@ impl Browser {
                     }
                     let (path, rating, color) = (track.path.clone(), track.rating, track.color);
                     crate::widgets::panel_menu(&response, |ui| {
+                        // A shared row with a local copy shows the copy's own marks.
+                        let (rating, color) = self
+                            .row(self.menu_track(id))
+                            .map_or((rating, color), |t| (t.rating, t.color));
                         let panel = track_menu_view::Panel {
                             facts: self.menu_facts(id, &path, deck_count, in_playlist),
+                            shown: id,
                             path: &path,
                             rating,
                             color,
@@ -668,7 +672,7 @@ impl Browser {
             Pending::EditComment => return self.open_comment_dialog(),
             Pending::OpenRating(row, at) => return self.open_rating(row, at),
             Pending::ResetPlayed => {
-                let tracks: Vec<i64> = self.selected_rows().into_iter().map(|(_, id)| id).collect();
+                let tracks = self.acting_selection();
                 self.reset_played(&tracks);
                 return;
             }
@@ -746,7 +750,6 @@ impl Browser {
             Pending::DeleteStems(id) => return self.delete_stems(id),
             Pending::DeleteFromCollection => return self.delete_selection(),
             Pending::PurgeRecordings => return self.purge_recordings(),
-            Pending::Cover(import) => return self.change_cover(import),
             Pending::RemoveFromHistory(session) => self.remove_selected_from_history(session),
         };
         Self::report(result);
@@ -808,18 +811,47 @@ impl Browser {
         ))
     }
 
+    /// Asks for a folder and looks in it for the track's file: one match
+    /// is taken, several are offered to choose from.
     pub(super) fn relocate_one(&mut self, id: i64) {
+        let Some(old) = self
+            .row(id)
+            .map(|r| fades_library::drives::file_of(&r.path).to_path_buf())
+        else {
+            return;
+        };
         self.dialog.open(
-            || {
-                crate::native_dialog::FileDialog::new()
-                    .add_filter("Audio", crate::AUDIO_EXTENSIONS)
-                    .pick_file()
+            move || {
+                let root = crate::native_dialog::FileDialog::new().pick_folder()?;
+                let index = fades_library::maintenance::FolderIndex::scan(&root);
+                Some(index.candidates(&old))
             },
-            move |b: &mut Self, file| b.relocate_one_to(id, &file),
+            move |b: &mut Self, found: Vec<std::path::PathBuf>| b.relocate_found(id, found),
         );
     }
 
-    fn relocate_one_to(&mut self, id: i64, file: &std::path::Path) {
+    pub(super) fn relocate_found(&mut self, id: i64, found: Vec<std::path::PathBuf>) {
+        let free = self.with_lib_value(|lib| {
+            let mut free = Vec::new();
+            for path in found {
+                if lib.track_by_path(&path.to_string_lossy())?.is_none() {
+                    free.push(path);
+                }
+            }
+            Ok(free)
+        });
+        let free = match free {
+            Ok(free) => free,
+            Err(e) => return crate::toast::error(e.to_string()),
+        };
+        match free.as_slice() {
+            [] => crate::toast::info(tr("The track's file is not in that folder.")),
+            [only] => self.relocate_one_to(id, only),
+            _ => self.relocating = Some((id, free)),
+        }
+    }
+
+    pub(super) fn relocate_one_to(&mut self, id: i64, file: &std::path::Path) {
         let path = file.to_string_lossy().into_owned();
         let result = self.with_lib(|lib| {
             if lib.track_by_path(&path)?.is_some() {

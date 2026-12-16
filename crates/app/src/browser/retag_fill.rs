@@ -97,7 +97,8 @@ fn plan_table(ui: &mut egui::Ui, plan: &mut [TrackFill], catalogue: &str) {
 }
 
 impl Browser {
-    /// The fill plan of `only` (every track when `None`).
+    /// The fill plan of `only` (every track of the active collections when
+    /// `None`).
     pub(crate) fn fill_plan(&mut self, only: Option<&HashSet<i64>>) -> Vec<TrackFill> {
         let lookups = self.with_lib_value(|lib| lib.lookups()).unwrap_or_default();
         let rows = self
@@ -109,7 +110,12 @@ impl Browser {
             &store::catalogue_infos(&rows),
             settings.genre_order(),
         );
-        let tracks: Vec<TrackRow> = fill::covered(&self.rows, only).cloned().collect();
+        let pool = if only.is_some() {
+            self.rows.clone()
+        } else {
+            self.active_collection_rows()
+        };
+        let tracks: Vec<TrackRow> = fill::covered(&pool, only).cloned().collect();
         fill::plan(
             &tracks,
             &records,

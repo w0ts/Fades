@@ -126,6 +126,44 @@ fn finished(events: &[Event]) -> Outcome {
     }
 }
 
+/// One album: its search by title finds release 7, which holds its three songs.
+fn one_album(request: &Request) -> Response {
+    if request.url.contains("/releases/7") {
+        return answer(
+            200,
+            r#"{"id": 7, "title": "Shoulder", "year": 2019, "artists": [{"name": "Artist"}],
+                "tracklist": [{"position": "A1", "title": "One"},
+                              {"position": "A2", "title": "Two"},
+                              {"position": "B1", "title": "Three"}]}"#,
+        );
+    }
+    if request.url.contains("release_title=Shoulder") {
+        return answer(
+            200,
+            r#"{"results": [{"id": 7, "title": "Artist - Shoulder", "year": "2019"}]}"#,
+        );
+    }
+    answer(200, r#"{"results": []}"#)
+}
+
+#[test]
+fn an_album_folder_is_settled_by_one_release() {
+    let (setup, router) = setup(one_album, None);
+    let album = ["One", "Two", "Three"].iter().zip(1..).map(|(title, id)| {
+        let query = Query::new("Artist", title)
+            .with_album("Shoulder")
+            .with_folder("/Music/Shoulder");
+        (id, query)
+    });
+    let events = events(album.collect(), setup);
+    assert_eq!(finished(&events).answers[&Answer::Matched], 3);
+    assert_eq!(
+        router.sent.load(Ordering::Relaxed),
+        2,
+        "one search, one release"
+    );
+}
+
 #[test]
 fn every_answer_is_sent_as_it_comes() {
     let (setup, _router) = setup(nothing_anywhere, None);

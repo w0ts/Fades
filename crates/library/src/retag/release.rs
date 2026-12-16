@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::json;
 use super::regions::{Region, release_preference};
 use super::text::{
-    artist_score, listed_artist, listed_title, norm_artist, norm_title, similarity,
+    adds_version, artist_score, listed_artist, listed_title, norm_artist, norm_title, similarity,
     title_similarity,
 };
 
@@ -36,6 +36,9 @@ pub struct Query {
     pub album: String,
     /// The track's length, for the tracklist check.
     pub seconds: Option<f64>,
+    /// The folder the file is in: the files of one album folder are looked up
+    /// together ([`super::albums`]). Empty when unknown.
+    pub folder: String,
 }
 
 impl Query {
@@ -58,6 +61,14 @@ impl Query {
     #[must_use]
     pub fn with_seconds(self, seconds: Option<f64>) -> Self {
         Self { seconds, ..self }
+    }
+
+    #[must_use]
+    pub fn with_folder(self, folder: &str) -> Self {
+        Self {
+            folder: folder.to_owned(),
+            ..self
+        }
     }
 }
 
@@ -212,33 +223,65 @@ fn track_artists(track: &Value, release: &Value) -> String {
 
 /// Find the query's track on `release`: among the tracks whose title is close, the
 /// best-scoring one decides. None close: no match (confidence 0). The title decides
-/// first: a 90-track compilation always has a track of the right length.
+/// first: a 90-track compilation always has a track of the right length. A track
+/// that names a version the query does not (an instrumental, a remix) comes after
+/// every one that does not, whatever its length.
 pub fn score_release(query: &Query, release: &Value) -> ReleaseMatch {
-    let mut best = ReleaseMatch::default();
+    let mut best: Option<(bool, ReleaseMatch)> = None;
     for track in tracks(release) {
-        let track_title = json::text(track, "title");
-        let title = title_similarity(&query.title, &track_title);
-        if title < PART_FLOOR {
+        let Some(found) = track_match(query, release, track) else {
             continue;
-        }
-        let artist = artist_score(&query.artist, &track_artists(track, release));
-        let duration = duration_score(
-            query.seconds,
-            parse_duration(&json::text(track, "duration")),
-        );
-        let confidence = 0.4 * artist + 0.45 * title + 0.15 * duration;
-        if confidence > best.confidence {
-            best = ReleaseMatch {
-                confidence,
-                artist,
-                title,
-                duration,
-                position: json::text(track, "position"),
-                track_title,
-            };
+        };
+        let plain = !adds_version(&query.title, &found.track_title);
+        let better = best.as_ref().is_none_or(|(best_plain, best)| {
+            (plain, found.confidence) > (*best_plain, best.confidence)
+        });
+        if better {
+            best = Some((plain, found));
         }
     }
-    best
+    best.map_or_default(|(_, found)| found)
+}
+
+/// The query scored against the track at `position` on `release`, the one the
+/// user says it is, however far its title: no such track, no match.
+pub fn score_track_at(query: &Query, release: &Value, position: &str) -> ReleaseMatch {
+    tracks(release)
+        .find(|t| json::text(t, "position") == position)
+        .map_or_default(|track| scored(query, release, track))
+}
+
+/// Every track of `release` whose title is close to the query's, each with
+/// whether it names no version the query does not (see [`score_release`]).
+pub fn close_tracks(query: &Query, release: &Value) -> Vec<(bool, ReleaseMatch)> {
+    tracks(release)
+        .filter_map(|track| track_match(query, release, track))
+        .map(|found| (!adds_version(&query.title, &found.track_title), found))
+        .collect()
+}
+
+/// The query scored against `track`, when its title is close.
+fn track_match(query: &Query, release: &Value, track: &Value) -> Option<ReleaseMatch> {
+    let found = scored(query, release, track);
+    (found.title >= PART_FLOOR && found.confidence > 0.0).then_some(found)
+}
+
+fn scored(query: &Query, release: &Value, track: &Value) -> ReleaseMatch {
+    let track_title = json::text(track, "title");
+    let title = title_similarity(&query.title, &track_title);
+    let artist = artist_score(&query.artist, &track_artists(track, release));
+    let duration = duration_score(
+        query.seconds,
+        parse_duration(&json::text(track, "duration")),
+    );
+    ReleaseMatch {
+        confidence: 0.4 * artist + 0.45 * title + 0.15 * duration,
+        artist,
+        title,
+        duration,
+        position: json::text(track, "position"),
+        track_title,
+    }
 }
 
 #[cfg(test)]
@@ -317,6 +360,43 @@ mod tests {
             {"type_": "track", "position": "12", "title": "Die Autos",
              "duration": "6:10", "artists": [{"name": "Datashat"}]}]});
         assert_eq!(score_release(&q, &r).position, "12");
+    }
+
+    #[test]
+    fn the_plain_title_beats_an_instrumental_of_the_right_length() {
+        let r = release(
+            &json!([{"position": "1", "title": "Try Again", "duration": "4:04"},
+                   {"position": "4", "title": "Try Again (Instrumental)", "duration": "4:43"}]),
+            "Aaliyah",
+        );
+        let q = Query::new("Aaliyah", "Try Again").with_seconds(Some(284.0));
+        assert_eq!(score_release(&q, &r).position, "1");
+        let q = Query::new("Aaliyah", "Try Again (Instrumental)").with_seconds(Some(284.0));
+        assert_eq!(score_release(&q, &r).position, "4", "asked for by name");
+    }
+
+    #[test]
+    fn an_instrumental_alone_still_matches() {
+        let r = release(
+            &json!([{"position": "4", "title": "Try Again (Instrumental)", "duration": "4:43"}]),
+            "Aaliyah",
+        );
+        let q = Query::new("Aaliyah", "Try Again").with_seconds(Some(284.0));
+        assert_eq!(score_release(&q, &r).position, "4");
+    }
+
+    #[test]
+    fn the_track_the_user_picks_is_scored_whatever_its_title() {
+        let r = release(
+            &json!([{"position": "A1", "title": "Straight", "duration": "6:10"},
+                   {"position": "A2", "title": "Come Again", "duration": "6:43"}]),
+            "Aero",
+        );
+        let q = Query::new("Aero", "Come Again");
+        let picked = score_track_at(&q, &r, "A1");
+        assert_eq!(picked.position, "A1");
+        assert_eq!(picked.track_title, "Straight");
+        assert_eq!(score_track_at(&q, &r, "B9"), ReleaseMatch::default());
     }
 
     #[test]

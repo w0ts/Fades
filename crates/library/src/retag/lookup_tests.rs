@@ -136,11 +136,31 @@ fn a_picked_release_is_kept_as_picked() {
         release_id: 5,
         ..Candidate::default()
     };
-    let got = accept(&mut fake, &Query::new("Aero", "Come Again"), &chosen).unwrap();
+    let got = accept(&mut fake, &Query::new("Aero", "Come Again"), &chosen, None).unwrap();
     let found = got.found.unwrap();
     assert!(found.details.picked);
     assert_eq!(found.record.original_year, Some(2001));
     assert_eq!(got.candidates, [chosen]);
+}
+
+#[test]
+fn the_track_the_user_picks_on_a_release_is_the_one_kept() {
+    let release = json!({"id": 5, "artists": [{"name": "Aero"}],
+        "tracklist": [{"position": "1", "title": "Come Again", "duration": "4:04"},
+                      {"position": "4", "title": "Come Again (Instrumental)", "duration": "4:43"}]});
+    let mut fake = Fake {
+        releases: vec![(5, release)],
+        ..Fake::default()
+    };
+    let chosen = Candidate {
+        release_id: 5,
+        ..Candidate::default()
+    };
+    let query = Query::new("Aero", "Come Again");
+    let got = accept(&mut fake, &query, &chosen, Some("4")).unwrap();
+    let details = got.found.unwrap().details;
+    assert_eq!(details.position, "4");
+    assert_eq!(details.track_title, "Come Again (Instrumental)");
 }
 
 #[test]

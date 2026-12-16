@@ -17,6 +17,7 @@ pub struct Job {
     pub progress: (usize, usize, String),
     /// The track asked about from its menu alone: its answer is reported.
     pub single: Option<i64>,
+    pub started: std::time::Instant,
 }
 
 impl Job {
@@ -46,6 +47,7 @@ impl Job {
             stop,
             progress: (0, total, String::new()),
             single,
+            started: std::time::Instant::now(),
         }
     }
 

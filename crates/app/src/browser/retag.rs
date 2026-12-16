@@ -273,6 +273,8 @@ impl Browser {
         self.addon_page = None;
         self.close_editor_page();
         self.suggestions.open = false;
+        self.dupes.page = false;
+        self.sets_page = false;
         self.retag.page = true;
         if self.retag.review.is_none() && self.retag.fill.is_none() {
             self.load_review();
@@ -331,8 +333,19 @@ impl Browser {
         self.start_lookup(todo, true);
     }
 
-    /// The collection's tracks without an answer (every track with "Look up
-    /// again").
+    /// The library rows of the collections ticked in the library: what
+    /// Tagging looks up, counts and fills.
+    pub(crate) fn active_collection_rows(&self) -> Vec<fades_library::TrackRow> {
+        let members = self.collections.members.as_ref();
+        self.rows
+            .iter()
+            .filter(|r| members.is_none_or(|m| m.contains(&r.id)))
+            .cloned()
+            .collect()
+    }
+
+    /// The active collections' tracks without an answer (every one of them
+    /// with "Look up again").
     pub(super) fn look_up_pending(&mut self) {
         let again = self.retag.again;
         let ready = Self::catalogue().is_some_and(|c| c.ready());
@@ -341,7 +354,12 @@ impl Browser {
             self.with_lib_value(|lib| lib.catalogue_rows())
                 .unwrap_or_default()
         });
-        let todo = store::pending(&self.rows, &lookups, rows.as_ref(), again);
+        let todo = store::pending(
+            &self.active_collection_rows(),
+            &lookups,
+            rows.as_ref(),
+            again,
+        );
         if todo.is_empty() {
             crate::toast::info(tr(
                 "Every track with an artist and a title already has an answer from Discogs. Tick \"Look up again\" to ask anyway.",
@@ -518,7 +536,7 @@ impl Browser {
             line: summary(&store::counts(&lookups), review, &Self::catalogue_name()),
             review,
             unanswered: store::pending(
-                &self.rows,
+                &self.active_collection_rows(),
                 &lookups,
                 None::<&HashMap<i64, store::CatalogueRow>>,
                 false,

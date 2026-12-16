@@ -280,9 +280,13 @@ pub fn catalogue_settles(row: Option<&CatalogueRow>) -> bool {
 pub fn query_of(row: &TrackRow) -> Option<Query> {
     let (artist, title) = search_names(row);
     (!artist.trim().is_empty() && !title.trim().is_empty()).then(|| {
+        let folder = crate::paths::local_file(&row.path)
+            .and_then(|file| file.parent().map(|dir| dir.to_string_lossy().into_owned()))
+            .unwrap_or_default();
         Query::new(&artist, &title)
             .with_album(&row.album)
             .with_seconds(row.duration_s)
+            .with_folder(&folder)
     })
 }
 

@@ -18,12 +18,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::albums::{AlbumFolder, album_folders, look_up_album, with_album_first};
 use super::catalogue::{
     CatalogueError, CatalogueSession, RunContext, TrackCatalogue, TrackDetails,
 };
 use super::client::{DiscogsClient, Transport};
+use super::discogs::Candidate;
 use super::limiter::{Clock, Limiter};
-use super::lookup::{Status, lookup};
+use super::lookup::{Lookup, Status, lookup};
 use super::regions::Region;
 use super::release::Query;
 use super::sources::CatalogueInfo;
@@ -172,6 +174,73 @@ pub fn run(todo: Vec<(i64, Query)>, setup: Setup, stop: Arc<AtomicBool>, events:
 
 type Unsettled = Vec<(i64, Query, Status)>;
 
+/// What a thread of the database phase takes next: an album folder, or one
+/// file (with its folder's release, to offer first, when it is a file the
+/// album's release did not hold).
+enum Work {
+    Album(AlbumFolder),
+    Track(i64, Box<Query>, Option<Candidate>),
+}
+
+/// The album folders first: what their releases do not hold joins the queue.
+fn work_of(todo: Vec<(i64, Query)>) -> VecDeque<Work> {
+    let (albums, alone) = album_folders(todo);
+    albums
+        .into_iter()
+        .map(Work::Album)
+        .chain(
+            alone
+                .into_iter()
+                .map(|(id, q)| Work::Track(id, Box::new(q), None)),
+        )
+        .collect()
+}
+
+/// Does `work` with `client`: its answers go to `tx` (false: the caller is
+/// gone), the files an album left join `queue`.
+fn do_work(
+    client: &mut DiscogsClient,
+    setup: &Setup,
+    work: Work,
+    queue: &Mutex<VecDeque<Work>>,
+    tx: &mpsc::Sender<(i64, Query, Option<Lookup>)>,
+) -> bool {
+    match work {
+        Work::Track(id, query, album) => {
+            let found = lookup(client, &query, setup.exact, setup.region)
+                .ok()
+                .map(|found| match &album {
+                    Some(album) => with_album_first(found, album),
+                    None => found,
+                });
+            tx.send((id, *query, found)).is_ok()
+        }
+        Work::Album(folder) => {
+            let queries: HashMap<i64, Query> = folder.tracks.iter().cloned().collect();
+            let Ok(got) = look_up_album(client, folder.clone(), setup.region) else {
+                // Stopped or failed: its files are looked up one by one.
+                let mut queue = lock(queue);
+                queue.extend(
+                    folder
+                        .tracks
+                        .into_iter()
+                        .map(|(id, q)| Work::Track(id, Box::new(q), None)),
+                );
+                return true;
+            };
+            lock(queue).extend(
+                got.left
+                    .into_iter()
+                    .map(|(id, q)| Work::Track(id, Box::new(q), got.release.clone())),
+            );
+            got.matched.into_iter().all(|(id, found)| {
+                let query = queries.get(&id).cloned().unwrap_or_default();
+                tx.send((id, query, Some(found))).is_ok()
+            })
+        }
+    }
+}
+
 fn discogs_phase(run: &Run, todo: Vec<(i64, Query)>, outcome: &mut Outcome) -> (Unsettled, usize) {
     let total = todo.len();
     let setup = &run.setup;
@@ -179,7 +248,7 @@ fn discogs_phase(run: &Run, todo: Vec<(i64, Query)>, outcome: &mut Outcome) -> (
         DiscogsClient::per_minute_for(&setup.token),
         Arc::clone(&setup.clock),
     ));
-    let queue = Mutex::new(VecDeque::from(todo));
+    let queue = Mutex::new(work_of(todo));
     let (tx, rx) = mpsc::channel();
     let mut unsettled = Vec::new();
     let mut done = 0;
@@ -196,11 +265,10 @@ fn discogs_phase(run: &Run, todo: Vec<(i64, Query)>, outcome: &mut Outcome) -> (
                     Arc::clone(&run.stop),
                 );
                 while !run.stopped() {
-                    let Some((id, query)) = lock(queue).pop_front() else {
+                    let Some(work) = lock(queue).pop_front() else {
                         break;
                     };
-                    let found = lookup(&mut client, &query, setup.exact, setup.region).ok();
-                    if tx.send((id, query, found)).is_err() {
+                    if !do_work(&mut client, setup, work, queue, &tx) {
                         break;
                     }
                 }

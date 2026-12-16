@@ -15,6 +15,7 @@ use super::json;
 use super::regions::{Region, release_preference};
 use super::release::{
     PLAUSIBLE_ARTIST, Query, ReleaseMatch, rank_candidates, result_artist_score, score_release,
+    score_track_at,
 };
 use super::text::{norm_artist, norm_title, search_title, similarity};
 
@@ -273,13 +274,18 @@ fn search_and_score(
 /// The user picked `chosen` from the review list: fetch it and keep it. The original
 /// year then comes from this release alone; marked as picked, so a later "look up
 /// again" leaves the user's choice alone.
+/// `position`: the track the user picked on the release; none, the best match.
 pub fn accept(
     catalog: &mut impl Catalog,
     query: &Query,
     chosen: &Candidate,
+    position: Option<&str>,
 ) -> Result<Lookup, CatalogError> {
     let release = catalog.release(chosen.release_id)?;
-    let found = score_release(query, &release);
+    let found = match position {
+        Some(at) => score_track_at(query, &release, at),
+        None => score_release(query, &release),
+    };
     let mut record = from_release(&release, &[], Some(&found));
     record.details.picked = true;
     Ok(Lookup {

@@ -11,7 +11,7 @@ use crate::{theme, widgets};
 use super::files::reveal;
 use super::retag::Menu;
 use super::table::Pending;
-use super::track_menu::{Analyses, Effect, Entry, Facts, Flow, List, Part, columns};
+use super::track_menu::{Effect, Entry, Facts, Flow, List, Part, acting_on, columns};
 use super::{Browser, BrowserAction, Source};
 
 /// The text size of the panel's buttons.
@@ -32,6 +32,9 @@ const GROUP_GAP: f32 = 6.0;
 /// The right-clicked track, as the panel needs it.
 pub(super) struct Panel<'a> {
     pub facts: Facts,
+    /// The row as listed: a deck loads it (a shared row with a local copy
+    /// loads that copy, with the other device's cues when it has none).
+    pub shown: i64,
     /// The track's file.
     pub path: &'a str,
     pub rating: u8,
@@ -45,6 +48,12 @@ pub(super) struct Out<'a> {
 }
 
 impl Browser {
+    /// The track a right-click on the row `id` acts on: a shared row's
+    /// local copy when this library has the same track.
+    pub(super) fn menu_track(&self, id: i64) -> i64 {
+        acting_on(id, self.read_only(id), self.local_copy(id))
+    }
+
     /// What the panel needs to know about a right-click on track `id`.
     pub(super) fn menu_facts(
         &self,
@@ -53,6 +62,7 @@ impl Browser {
         deck_count: usize,
         playlist: Option<i64>,
     ) -> Facts {
+        let id = self.menu_track(id);
         let count = self.selection.len().max(1);
         Facts {
             id,
@@ -62,11 +72,6 @@ impl Browser {
                 || self.generated_stems(id).is_some(),
             can_generate_stems: count == 1 && self.can_generate_stems(id),
             has_own_stems: count == 1 && self.has_own_stems(id),
-            analyses: if self.beat_grids.on {
-                Analyses::WithBeatGrids
-            } else {
-                Analyses::Usual
-            },
             list: match (playlist, &self.source, self.loops) {
                 (_, Source::History(session), _) if self.read_only(id) => {
                     List::GuestPlayed(*session)
@@ -79,6 +84,53 @@ impl Browser {
                 _ => List::Other,
             },
         }
+    }
+}
+
+#[cfg(test)]
+impl Browser {
+    /// The right-click panel on the shown row `id` alone (tests): selects
+    /// it, and gives its facts and entries.
+    pub(super) fn menu_on(&mut self, id: i64) -> (Facts, Vec<Entry>) {
+        if let Some(row) = self.view.iter().position(|&v| v == id) {
+            self.selection.click(row, false, false);
+        }
+        let path = self.row(id).map_or_default(|t| t.path.clone());
+        let facts = self.menu_facts(id, &path, 2, None);
+        let entries = columns(facts)
+            .into_iter()
+            .flatten()
+            .flat_map(|Part::Group { entries, .. }| entries)
+            .collect();
+        (facts, entries)
+    }
+
+    /// The labels of the right-click panel on the shown row `id` (tests).
+    pub(crate) fn menu_labels(&mut self, id: i64) -> Vec<String> {
+        let (facts, entries) = self.menu_on(id);
+        entries.iter().map(|e| e.label(facts.count)).collect()
+    }
+
+    /// The track the right-click panel on row `id` acts on (tests).
+    pub(crate) fn menu_acts_on(&mut self, id: i64) -> i64 {
+        self.menu_on(id).0.id
+    }
+
+    /// A click on the panel's entry `label` on the shown row `id` (tests):
+    /// what it asks of the list is applied; a load or the Track Editor is
+    /// given back.
+    pub(crate) fn menu_click(&mut self, id: i64, label: &str) -> Option<BrowserAction> {
+        let (facts, entries) = self.menu_on(id);
+        let entry = entries
+            .into_iter()
+            .find(|e| e.label(facts.count) == label)?;
+        match entry.effect(facts.id) {
+            Effect::Pending(pending) => self.apply(pending),
+            Effect::Load { deck, .. } => return Some(BrowserAction::Load { deck, track: id }),
+            Effect::TrackEditor => return Some(BrowserAction::EditInTrackEditor(facts.id)),
+            Effect::Reveal | Effect::Tagging(_) => {}
+        }
+        None
     }
 }
 
@@ -201,7 +253,7 @@ fn entry_button(ui: &mut Ui, entry: Entry, size: egui::Vec2, panel: &Panel, out:
         match entry.effect(panel.facts.id) {
             Effect::Pending(pending) => out.pending.push(pending),
             Effect::Load { deck, mode } => {
-                let track = panel.facts.id;
+                let track = panel.shown;
                 out.actions.push(match mode {
                     Some(mode) => BrowserAction::LoadAs { deck, track, mode },
                     None => BrowserAction::Load { deck, track },
@@ -230,8 +282,7 @@ fn icon(entry: Entry) -> Option<Icon> {
         Entry::DeleteStems
         | Entry::DeleteRecordings
         | Entry::DeleteFromHistory(_)
-        | Entry::DeleteFromCollection
-        | Entry::Cover(false) => Icon::Trash,
+        | Entry::DeleteFromCollection => Icon::Trash,
         Entry::RemoveFromPlaylist(_) | Entry::RemoveFromLoops(_) => Icon::Minus,
         Entry::Consolidate(_) => Icon::Order,
         Entry::ResetPlayed => Icon::Undo,
@@ -249,7 +300,6 @@ fn icon(entry: Entry) -> Option<Icon> {
         Entry::Tagging(Menu::Page) => Icon::Tag,
         Entry::Scan | Entry::FullRescan => Icon::Sync,
         Entry::QuickScan => Icon::Bolt,
-        Entry::Cover(true) => Icon::Image,
         Entry::Relocate => Icon::File,
         Entry::ShowInFinder => Icon::Folder,
         Entry::Edit | Entry::Comment => Icon::Pencil,
@@ -267,7 +317,6 @@ mod tests {
             count: 2,
             deck_count: 4,
             list: List::Playlist(3),
-            analyses: Analyses::WithBeatGrids,
             ..Facts::default()
         };
         for Part::Group { entries, .. } in columns(facts).into_iter().flatten() {
@@ -303,6 +352,7 @@ mod tests {
             .expect("a column with the caption");
         let panel = Panel {
             facts,
+            shown: facts.id,
             path: "/nowhere/track.wav",
             rating: 3 * super::super::track_menu::STAR,
             color: 2,
@@ -413,6 +463,7 @@ mod tests {
                 deck_count: 4,
                 ..Facts::default()
             },
+            shown: 5,
             path: "/nowhere/track.wav",
             rating: 3 * super::super::track_menu::STAR,
             color: 2,

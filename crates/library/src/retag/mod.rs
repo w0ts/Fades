@@ -7,6 +7,7 @@
 //!
 //! - [`text`], [`seq`]: titles and artist names folded for comparing, and how alike
 //!   two of them are.
+//! - [`albums`]: the files of an album folder looked up as one release.
 //! - [`release`], [`regions`]: ranking a release search and finding the track on a
 //!   release's tracklist, with one confidence in 0-1.
 //! - [`discogs`], [`lookup`]: reading the release database's answers, and the
@@ -23,6 +24,7 @@
 //! - [`run`], [`store`]: a lookup run on several threads, and its answers kept in
 //!   the library so the next run carries on.
 
+pub mod albums;
 pub mod catalogue;
 pub mod client;
 pub mod credits;

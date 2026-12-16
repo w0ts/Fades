@@ -95,6 +95,38 @@ pub fn norm_title(title: &str) -> String {
     fold(&FEAT.replace_all(&no_year, ""))
 }
 
+/// Words that name another recording of a title: an instrumental, a remix...
+const VERSION_WORDS: &[&str] = &[
+    "instrumental",
+    "inst",
+    "acapella",
+    "acappella",
+    "cappella",
+    "dub",
+    "remix",
+    "rmx",
+    "mix",
+    "edit",
+    "version",
+    "vip",
+    "rework",
+    "bootleg",
+    "reprise",
+    "live",
+    "demo",
+    "karaoke",
+];
+
+/// Whether `theirs` names a version (an instrumental, a remix...) that `ours`
+/// does not: "Try Again (Instrumental)" for "Try Again" is another recording.
+pub fn adds_version(ours: &str, theirs: &str) -> bool {
+    let ours = norm_title(ours);
+    let ours: HashSet<&str> = ours.split_whitespace().collect();
+    norm_title(theirs)
+        .split_whitespace()
+        .any(|w| VERSION_WORDS.contains(&w) && !ours.contains(w))
+}
+
 /// The title as typed, minus "(Original Mix)" and the like, which tracklists never
 /// carry: what to search for.
 pub fn search_title(title: &str) -> String {

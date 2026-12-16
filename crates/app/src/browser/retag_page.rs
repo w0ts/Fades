@@ -251,7 +251,7 @@ mod tests {
                 .find(|(t, _)| t == text)
                 .map_or_else(|| panic!("no {text} in {drawn:?}"), |(_, r)| r.top())
         };
-        assert!(y("📋 PLAYLISTS") < y("Tagging"), "near the end of the pane");
+        assert!(y("PLAYLISTS") < y("Tagging"), "near the end of the pane");
         assert!(y("TITLE") > 0.0, "the track list");
         click_text(&mut b, &ctx, "Tagging");
         assert!(b.tagging_page_shown());
@@ -271,7 +271,7 @@ mod tests {
             "{page:?}"
         );
         assert!(!page.iter().any(|t| t == "TITLE"), "no track list");
-        click_text(&mut b, &ctx, "◉  Collection");
+        click_text(&mut b, &ctx, "Collections");
         assert!(!b.tagging_page_shown(), "a list brings the tracks back");
         assert!(texts(&mut b, &ctx).iter().any(|t| t == "TITLE"));
     }

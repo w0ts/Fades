@@ -38,18 +38,8 @@ pub(super) struct Facts {
     pub stem_file: bool,
     pub can_generate_stems: bool,
     pub has_own_stems: bool,
-    pub analyses: Analyses,
     /// The list the tracks were right-clicked in.
     pub list: List,
-}
-
-/// Which analyses the panel offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum Analyses {
-    #[default]
-    Usual,
-    /// The usual ones and the beat grid analysis (its feature is on).
-    WithBeatGrids,
 }
 
 impl Facts {
@@ -98,8 +88,6 @@ pub(super) enum Entry {
     Scan,
     FullRescan,
     QuickScan,
-    /// Imports a cover (true) or deletes it.
-    Cover(bool),
     Relocate,
     ShowInFinder,
     SearchInPlaylists,
@@ -200,6 +188,17 @@ pub(super) fn columns(f: Facts) -> Vec<Vec<Part>> {
         .collect()
 }
 
+/// The track a right-click on row `id` acts on. A read-only row (another
+/// device's or a guest's) whose track this library has too (`local`, the
+/// same audio) stands for that local track, which gets the full panel;
+/// without one the row stays itself and gets the short panel.
+pub(super) fn acting_on(id: i64, read_only: bool, local: Option<i64>) -> i64 {
+    match (read_only, local) {
+        (true, Some(local)) => local,
+        _ => id,
+    }
+}
+
 /// The Track Editor takes one track at a time.
 fn editor(f: Facts) -> Option<Entry> {
     (f.count == 1).then_some(Entry::TrackEditor)
@@ -255,7 +254,6 @@ fn lists_group(f: Facts) -> Part {
 }
 
 fn analysis_column(f: Facts) -> Vec<Part> {
-    let beats = f.analyses == Analyses::WithBeatGrids;
     let scan = if f.count == 1 {
         vec![Entry::Scan]
     } else {
@@ -268,8 +266,8 @@ fn analysis_column(f: Facts) -> Vec<Part> {
                 Some(Entry::Analyse { special: false }),
                 Some(Entry::Analyse { special: true }),
                 Some(Entry::SectionCues),
-                beats.then_some(Entry::BeatGrid),
-                beats.then_some(Entry::BeatGridHarder),
+                Some(Entry::BeatGrid),
+                Some(Entry::BeatGridHarder),
                 Some(Entry::Lock(true)),
                 Some(Entry::Lock(false)),
             ]
@@ -295,10 +293,7 @@ fn file_column(f: Facts) -> Vec<Part> {
         saved.then_some(Entry::SearchInPlaylists),
         Some(Entry::DeleteFromCollection),
     ];
-    vec![
-        down("Cover", vec![Entry::Cover(true), Entry::Cover(false)]),
-        down("File", file.into_iter().flatten().collect()),
-    ]
+    vec![down("File", file.into_iter().flatten().collect())]
 }
 
 /// What a click on an entry does.
@@ -344,7 +339,6 @@ impl Entry {
             Self::Lock(on) => Pending::Lock(on),
             Self::Scan | Self::FullRescan => Pending::Rescan(false),
             Self::QuickScan => Pending::Rescan(true),
-            Self::Cover(import) => Pending::Cover(import),
             Self::Relocate => Pending::RelocateOne(id),
             Self::SearchInPlaylists => Pending::SearchInPlaylists(id),
             Self::DeleteFromCollection => Pending::DeleteFromCollection,
@@ -389,8 +383,6 @@ impl Entry {
             Self::Scan => "Scan",
             Self::FullRescan => "Full rescan",
             Self::QuickScan => "Quick scan",
-            Self::Cover(true) => "Import…",
-            Self::Cover(false) => "Delete",
             Self::Relocate => "Relocate…",
             Self::ShowInFinder => "Show in Finder",
             Self::SearchInPlaylists => "In playlists…",
@@ -455,8 +447,6 @@ impl Entry {
             Self::Scan => "Read the file's tags again",
             Self::FullRescan => "Read every selected file's tags again",
             Self::QuickScan => "Read again only the files modified since",
-            Self::Cover(true) => "Import Cover…",
-            Self::Cover(false) => "Delete Cover",
             Self::Relocate => "Assign the file of this track",
             Self::SearchInPlaylists => "Search in playlists…",
             Self::TrackEditor => {
@@ -515,19 +505,8 @@ mod tests {
             id: 7,
             count: 1,
             deck_count: 2,
-            analyses: Analyses::WithBeatGrids,
             ..Facts::default()
         }
-    }
-
-    #[test]
-    fn the_beat_grid_entries_show_only_with_the_feature_on() {
-        let off = entries(Facts {
-            analyses: Analyses::Usual,
-            ..one()
-        });
-        assert!(!off.contains(&Entry::BeatGrid) && !off.contains(&Entry::BeatGridHarder));
-        assert!(off.contains(&Entry::SectionCues) && off.contains(&Entry::Lock(true)));
     }
 
     #[test]
@@ -557,8 +536,6 @@ mod tests {
             Entry::Scan,
             Entry::Lock(true),
             Entry::Lock(false),
-            Entry::Cover(true),
-            Entry::Cover(false),
             Entry::Relocate,
             Entry::ShowInFinder,
             Entry::DeleteFromCollection,
@@ -728,7 +705,6 @@ mod tests {
             (Entry::Scan, Pending::Rescan(false)),
             (Entry::FullRescan, Pending::Rescan(false)),
             (Entry::QuickScan, Pending::Rescan(true)),
-            (Entry::Cover(true), Pending::Cover(true)),
             (Entry::Relocate, Pending::RelocateOne(id)),
             (Entry::SearchInPlaylists, Pending::SearchInPlaylists(id)),
             (Entry::DeleteFromCollection, Pending::DeleteFromCollection),
@@ -778,6 +754,18 @@ mod tests {
             ..guest
         };
         assert_eq!(entries(played), [Entry::DeleteFromHistory(4)], "gone");
+    }
+
+    #[test]
+    fn a_shared_row_acts_on_this_library_s_copy_when_there_is_one() {
+        assert_eq!(acting_on(-2, true, Some(9)), 9, "the local copy");
+        assert_eq!(acting_on(-2, true, None), -2, "none here: the row itself");
+        assert_eq!(acting_on(5, false, None), 5);
+        assert_eq!(
+            acting_on(-4, false, Some(9)),
+            -4,
+            "another app's track is not a shared row"
+        );
     }
 
     #[test]

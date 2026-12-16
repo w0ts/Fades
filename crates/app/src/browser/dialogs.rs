@@ -25,6 +25,8 @@ pub(super) enum BrowserAsk {
     ClearCollectionOf(usize),
     DeleteNode(i64),
     DeleteSets(Vec<i64>),
+    /// Deletes these history sessions (a group of the older ones).
+    DeleteHistories(Vec<i64>),
     NmlReplace(PathBuf, bool),
     ImportNml {
         path: PathBuf,
@@ -40,6 +42,8 @@ pub(super) enum BrowserAsk {
     Discard(String, String),
     /// Adds the tracks to the playlist (asked: it held some of them).
     AddTracks(i64, Vec<i64>),
+    /// Applies the Duplicates page's choices for these groups.
+    MergeDuplicates(Vec<super::dupes::Plan>),
 }
 
 impl Browser {
@@ -82,6 +86,15 @@ impl Browser {
                 Self::report(result);
                 self.refresh();
             }
+            BrowserAsk::DeleteHistories(sessions) => {
+                let result = self.with_lib(|lib| {
+                    sessions
+                        .iter()
+                        .try_for_each(|&id| lib.delete_history_session(id))
+                });
+                Self::report(result);
+                self.refresh();
+            }
             BrowserAsk::NmlReplace(path, replace) => self.ask_nml_tags(&path, replace),
             BrowserAsk::SyncSongInfo => self.sync_song_info(),
             BrowserAsk::ImportNml {
@@ -102,6 +115,7 @@ impl Browser {
             BrowserAsk::RemoveFolder(folder, tracks) => self.remove_music_folder(&folder, tracks),
             BrowserAsk::Discard(device, key) => self.discard_received(&device, &key),
             BrowserAsk::AddTracks(node, tracks) => self.add_now(node, &tracks),
+            BrowserAsk::MergeDuplicates(plans) => self.merge_now(&plans),
         }
     }
 
@@ -176,6 +190,32 @@ impl Browser {
             self.select_track(track);
         } else if answer.is_some() {
             self.found_in = None;
+        }
+    }
+
+    /// Several files match the track being relocated: the user picks one.
+    pub(super) fn relocate_choice_dialog(&mut self, ctx: &egui::Context) {
+        let Some((track, files)) = self.relocating.clone() else {
+            return;
+        };
+        let mut chosen = None;
+        let answer = Popup::new("relocate-choice", "Relocate")
+            .cancel("Cancel")
+            .show(ctx, |ui| {
+                popup::hint(ui, "Several files match. Click the one to use.");
+                for file in &files {
+                    let label = file.to_string_lossy();
+                    if ui.add(crate::toolkit::Button::new(&label).left()).clicked() {
+                        chosen = Some(file.clone());
+                    }
+                }
+            })
+            .answer;
+        if let Some(file) = chosen {
+            self.relocating = None;
+            self.relocate_one_to(track, &file);
+        } else if answer.is_some() {
+            self.relocating = None;
         }
     }
 
