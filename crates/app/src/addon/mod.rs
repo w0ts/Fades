@@ -16,6 +16,7 @@ mod host;
 
 use crate::toolkit::Space;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -33,6 +34,9 @@ pub use fades_library::retag::client::{Request, Response, Transport};
 
 /// Where an edition's updates come from, and how GitHub answers a token.
 pub use crate::support::update::{Access, Answered, UpdateSource, Updates};
+
+/// One of the app's collections: its id, name, and whether it is ticked in the library.
+pub use crate::collections::CollectionInfo;
 
 /// How GitHub answers `source` now (one request for its releases): a
 /// token's test. Blocks: call it off the UI thread.
@@ -210,6 +214,25 @@ pub trait Host {
     /// Looks for a new version again, asking [`Addon::updates`] (after its source
     /// changed). Done at the next frame.
     fn check_for_updates(&mut self);
+    /// The app's collections in order, then those only another device sent. Guest
+    /// drives are not among them.
+    fn collections(&self) -> Vec<CollectionInfo>;
+    /// The library tracks the collections `ids` (of [`Host::collections`]) hold together,
+    /// by the rule the library's Collection list follows. Ids no longer known count for
+    /// nothing; guest drives' tracks are never in it.
+    fn collection_members(&self, ids: &[String]) -> HashSet<i64>;
+    /// What Next ranks the library's tracks `ids` on, by track, for a drive's analysis
+    /// file ([`library::drive_analysis`]): written beside them when they are copied to a
+    /// drive, so Next can suggest them from that drive. Tracks it cannot read are left out.
+    fn drive_analysis(
+        &mut self,
+        ids: &[i64],
+    ) -> std::collections::HashMap<i64, library::drive_analysis::TrackAnalysis> {
+        self.library()
+            .map_or_else(std::collections::HashMap::new, |lib| {
+                library::drive_analysis::from_library(lib, ids, fades_separate::embed::MODEL)
+            })
+    }
 }
 
 /// The app's encrypted keys (Preferences ▸ Library ▸ Tagging keeps the same ones).
@@ -217,6 +240,25 @@ pub trait Secrets: Send + Sync {
     /// The secret called `name`; empty when there is none.
     fn get(&self, name: &str) -> String;
     fn set(&self, name: &str, value: &str) -> Result<(), String>;
+}
+
+/// The pace the app's own background work follows: full speed while
+/// nothing plays; while sound plays (and a few seconds after), one track at
+/// a time across all background work, at the lowest priority.
+#[derive(Debug, Clone, Default)]
+pub struct BackgroundPace(crate::background_pace::Pace);
+
+impl BackgroundPace {
+    /// Waits for the right to work on one track and holds it until the
+    /// value returned is dropped (on the same thread).
+    pub fn turn(&self) -> Box<dyn std::any::Any> {
+        crate::background_pace::low_turn(&self.0)
+    }
+
+    /// Whether the background is held back now (sound plays).
+    pub fn is_paced(&self) -> bool {
+        self.0.is_paced()
+    }
 }
 
 /// What the app hands an add-on once, at start.
@@ -231,6 +273,9 @@ pub struct Services {
     pub data_dir: PathBuf,
     /// The music folders of the collection in use at start.
     pub music_folders: Vec<PathBuf>,
+    /// The pace heavy work follows, so it never takes the machine from a
+    /// set.
+    pub pace: BackgroundPace,
 }
 
 impl std::fmt::Debug for Services {
@@ -251,6 +296,9 @@ pub fn language() -> &'static str {
 
 struct Registered {
     addon: Box<dyn Addon>,
+    /// The app's own (USB Export), not an add-on: it has no part in the add-ons'
+    /// Preferences page.
+    builtin: bool,
 }
 
 thread_local! {
@@ -261,7 +309,21 @@ thread_local! {
 /// Plugs `addons` in (once, before the window opens).
 pub(crate) fn register(addons: Vec<Box<dyn Addon>>) {
     ADDONS.with_borrow_mut(|all| {
-        all.extend(addons.into_iter().map(|addon| Registered { addon }));
+        all.extend(addons.into_iter().map(|addon| Registered {
+            addon,
+            builtin: false,
+        }));
+    });
+}
+
+/// Plugs a page of the app's own in, the way an add-on's is.
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn register_builtin(addon: Box<dyn Addon>) {
+    ADDONS.with_borrow_mut(|all| {
+        all.push(Registered {
+            addon,
+            builtin: true,
+        });
     });
 }
 
@@ -273,6 +335,11 @@ pub(crate) fn unregister_all() {
 
 fn each(mut f: impl FnMut(&mut Registered)) {
     ADDONS.with_borrow_mut(|all| all.iter_mut().for_each(&mut f));
+}
+
+/// Every add-on, the app's own left out.
+fn each_addon(mut f: impl FnMut(&mut Registered)) {
+    ADDONS.with_borrow_mut(|all| all.iter_mut().filter(|r| !r.builtin).for_each(&mut f));
 }
 
 pub(crate) fn start(services: &Services, host: &mut dyn Host) {
@@ -314,14 +381,14 @@ pub(crate) fn guest_readers() -> Vec<Arc<dyn GuestReader>> {
 
 /// Whether an add-on is plugged in: the public build has none.
 pub(crate) fn present() -> bool {
-    ADDONS.with_borrow(|all| !all.is_empty())
+    ADDONS.with_borrow(|all| all.iter().any(|r| !r.builtin))
 }
 
 /// The title of the add-ons' Preferences page: the add-on's name, or a
 /// generic one for several; `None` without an add-on.
 pub(crate) fn settings_title() -> Option<String> {
     let mut names = Vec::new();
-    each(|r| names.push(r.addon.settings_title()));
+    each_addon(|r| names.push(r.addon.settings_title()));
     match names.len() {
         0 => None,
         1 => names.pop(),
@@ -332,7 +399,7 @@ pub(crate) fn settings_title() -> Option<String> {
 /// The add-ons' own Preferences page, one under the other.
 pub(crate) fn settings_rows(ui: &mut egui::Ui) {
     let mut first = true;
-    each(|r| {
+    each_addon(|r| {
         if !std::mem::take(&mut first) {
             ui.add_space(Space::XL);
         }
@@ -495,6 +562,69 @@ mod tests {
         app.start_addons();
         assert_eq!(started.get(), 1);
         unregister_all();
+    }
+
+    /// The host lists the collections and answers their tracks by the Collection list's
+    /// rule: folder scopes, the synced collections with them, never a guest drive.
+    #[test]
+    fn an_addon_reads_the_collections_and_their_tracks() {
+        let dir =
+            std::env::temp_dir().join(format!("fades-addon-collections-{}", std::process::id()));
+        let (music, usb) = (dir.join("Music"), dir.join("USB"));
+        for d in [&music, &usb] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let files: Vec<PathBuf> = [music.join("a.mp3"), usb.join("b.mp3"), dir.join("c.mp3")]
+            .into_iter()
+            .inspect(|f| std::fs::write(f, b"x").unwrap())
+            .collect();
+        let (mut app, _renderer) = crate::App::offline();
+        let ids = app.browser.add_files(&files);
+        assert_eq!(ids.len(), 3);
+        let collections = crate::collections::Collections::from_folders(vec![music])
+            .created("USB")
+            .unwrap()
+            .with_folder(1, usb)
+            .unwrap()
+            .toggled(0)
+            .unwrap();
+        app.browser.set_collections(collections);
+        app.browser
+            .set_synced_collections([("MP3".to_owned(), [ids[2]].into())].into());
+        app.settings.guest_collections = vec!["KEY".into()];
+        let host: &dyn Host = &app;
+        let listed: Vec<(String, bool)> = host
+            .collections()
+            .into_iter()
+            .map(|c| (c.name, c.active))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Collection".to_owned(), false),
+                ("USB".to_owned(), true),
+                ("MP3".to_owned(), true)
+            ],
+            "no guest drive"
+        );
+        let id = |name: &str| {
+            host.collections()
+                .into_iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .id
+        };
+        assert_eq!(host.collection_members(&[id("USB")]), [ids[1]].into());
+        assert_eq!(
+            host.collection_members(&[id("Collection")]),
+            [ids[0]].into()
+        );
+        assert_eq!(
+            host.collection_members(&[id("USB"), id("MP3")]),
+            [ids[1], ids[2]].into()
+        );
+        assert_eq!(host.collection_members(&["KEY".into()]), HashSet::new());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A page that keeps the search text it was given.

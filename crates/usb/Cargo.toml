@@ -1,0 +1,40 @@
+[package]
+name = "fades-usb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes = "0.8"
+base64 = "0.22"
+fades-decode = { path = "../decode" }
+fades-formats = { path = "../formats" }
+fades-library = { path = "../library" }
+flate2 = "1.1"
+cbc = "0.1"
+fs4 = { version = "0.13", features = ["sync"] }
+getrandom = "0.3"
+hmac = "0.12"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+log = "0.4.34"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+realfft = "3.5"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde_json = "1.0.154"
+sha1 = "0.11"
+sha2 = "0.10"
+symphonia = "0.6.1"
+thiserror.workspace = true
+unicode-normalization = "0.1"
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[dev-dependencies]
+lofty = "0.25.4"
+tempfile = "3.27"
+
+[lints]
+workspace = true

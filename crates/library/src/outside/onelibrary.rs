@@ -12,7 +12,9 @@ use super::guest::GuestMarks;
 use crate::external::{self, ExternalLibrary, ExternalNode, ExternalTrack};
 
 const DATABASE: &str = "PIONEER/rekordbox/exportLibrary.db";
-const PASSPHRASE: &[u8] = b"r8gddnr4k847830ar6cqzbkk0el6qytmb3trbbx805jm74vez64i5o8fnrqryqls";
+/// What the database is encrypted with, the same on every drive: read here,
+/// and written with by the USB export (`fades-usb`).
+pub const PASSPHRASE: &str = "r8gddnr4k847830ar6cqzbkk0el6qytmb3trbbx805jm74vez64i5o8fnrqryqls";
 const MAX_DATABASE: u64 = 1 << 30;
 const FOLDER: i64 = 1;
 const COLOURS: [Colour; 8] = [
@@ -69,7 +71,7 @@ pub fn read_rows(root: &Path) -> crate::Result<Rows> {
         path: path.clone(),
         source,
     })?;
-    let plain = super::sqlcipher::decrypt(&data, PASSPHRASE)?;
+    let plain = super::sqlcipher::decrypt(&data, PASSPHRASE.as_bytes())?;
     let mut conn = Connection::open_in_memory()?;
     conn.deserialize_read_exact(MAIN_DB, plain.as_slice(), plain.len(), true)?;
     read_db(&conn, root)

@@ -36,9 +36,12 @@ pub(crate) fn classify(name: &str) -> Class {
     const CACHE: &str = "a cache that is rebuilt";
     match name {
         "library.sqlite" => Class::Library,
-        "settings.json" | "mappings.json" | "ui-state.ron" | "insights.json" | "Kits" => {
-            Class::Include
-        }
+        "settings.json"
+        | "mappings.json"
+        | "ui-state.ron"
+        | "insights.json"
+        | "usb-export-choices.json"
+        | "Kits" => Class::Include,
         "secrets.json" | "secrets.key" | EARLIER_KEY_FILE | "addon.json" | "wifi-sync.json"
         | "fades-sync" => Class::Exclude(SECRET),
         "models" => Class::Exclude("downloaded models"),
@@ -138,7 +141,13 @@ mod tests {
 
     #[test]
     fn what_is_in_and_what_is_out() {
-        for name in ["settings.json", "mappings.json", "ui-state.ron", "Kits"] {
+        for name in [
+            "settings.json",
+            "mappings.json",
+            "ui-state.ron",
+            "usb-export-choices.json",
+            "Kits",
+        ] {
             assert_eq!(classify(name), Class::Include, "{name}");
         }
         assert_eq!(classify("library.sqlite"), Class::Library);
@@ -214,7 +223,7 @@ mod tests {
     fn every_file_the_app_names_is_classified() {
         // Names in the code that are not files of the data folder: files in
         // a kit or a bundle, formats, and test data.
-        const NOT_DATA: [&str; 17] = [
+        const NOT_DATA: [&str; 20] = [
             "manifest.json",
             "kit.json",
             "set.json",
@@ -231,8 +240,12 @@ mod tests {
             // Inside the Fades Sync folder, which a backup leaves out whole.
             "catalog.json",
             "last-seen.json",
+            "seen.json",
             "share.json",
             "places.json",
+            // On a USB key the export writes, never in the data folder.
+            "export.pdb",
+            "track-kommander.json",
         ];
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut found = BTreeSet::new();

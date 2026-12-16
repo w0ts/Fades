@@ -28,7 +28,6 @@ pub(crate) const DEVICE_KEYS: &[&str] = &[
     "monitor_mono",
     "input_routing",
     "external_mixer",
-    "microphone_gain",
     "inactive_devices",
     "audio_switch",
     "midi_clock_outputs",

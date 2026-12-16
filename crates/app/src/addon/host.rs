@@ -1,11 +1,12 @@
 //! The app's side of the add-on hook: what it lends an add-on, and where it calls it.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use eframe::egui;
 
-use super::{Host, Secrets, Services};
+use super::{CollectionInfo, Host, Secrets, Services};
 use crate::App;
 use crate::deck_view::DeckView;
 use crate::retag::secrets::Secrets as Keys;
@@ -84,6 +85,14 @@ impl Host for App {
     fn check_for_updates(&mut self) {
         self.recheck_updates();
     }
+
+    fn collections(&self) -> Vec<CollectionInfo> {
+        self.browser.collection_infos()
+    }
+
+    fn collection_members(&self, ids: &[String]) -> HashSet<i64> {
+        self.browser.members_of_ids(ids)
+    }
 }
 
 impl App {
@@ -97,6 +106,7 @@ impl App {
                 .parent()
                 .map_or_else(crate::dirs::data, Path::to_path_buf),
             music_folders: self.settings.collections.folders(),
+            pace: super::BackgroundPace(self.browser.background_pace()),
         }
     }
 

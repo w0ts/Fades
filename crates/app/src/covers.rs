@@ -38,31 +38,6 @@ pub fn source(track: &TrackRow, store: &Path) -> Source {
     }
 }
 
-pub fn store(store: &Path, picture: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(picture).map_err(|e| e.to_string())?;
-    let extension = match image::guess_format(&bytes) {
-        Ok(image::ImageFormat::Jpeg) => "jpg",
-        Ok(image::ImageFormat::Png) => "png",
-        _ => return Err("Unknown file format.".into()),
-    };
-    if image::load_from_memory(&bytes).is_err() {
-        return Err("The file is corrupt.".into());
-    }
-    let name = format!("{:016x}.{extension}", fnv1a(&bytes));
-    std::fs::create_dir_all(store).map_err(|e| e.to_string())?;
-    let path = store.join(&name);
-    if !path.exists() {
-        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-    }
-    Ok(name)
-}
-
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 pub fn thumbnail(bytes: &[u8], side: f32) -> Option<ColorImage> {
     let image = image::load_from_memory(bytes).ok()?;
     let pixels = (side * 2.0) as u32;
@@ -224,26 +199,5 @@ mod tests {
         assert_eq!(source(&t, store), Source::Stored("/covers/x.png".into()));
         t.cover = Some(String::new());
         assert_eq!(source(&t, store), Source::None);
-    }
-
-    #[test]
-    fn only_pictures_that_decode_are_stored_once() {
-        let dir = std::env::temp_dir().join(format!("fades-covers-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let png = dir.join("a.png");
-        image::RgbImage::new(4, 4).save(&png).unwrap();
-        let text = dir.join("b.png");
-        std::fs::write(&text, b"not a picture").unwrap();
-        let store_at = dir.join("store");
-        let name = store(&store_at, &png).unwrap();
-        assert_eq!(Path::new(&name).extension().unwrap(), "png");
-        assert_eq!(
-            store(&store_at, &png).unwrap(),
-            name,
-            "same content, same name"
-        );
-        assert!(store(&store_at, &text).is_err());
-        assert_eq!(std::fs::read_dir(&store_at).unwrap().count(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

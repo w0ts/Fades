@@ -67,16 +67,26 @@ ONNX model, downloaded with permission and verified by SHA-256) and `link`
   example "Traktor MK1 vinyl") for picking the record a deck is controlled
   with (the User, 2026-12-06), and the import/interop modules that already contain
   them (`crates/formats/src/interop.rs`, `crates/library/src/outside/`,
-  `crates/app/src/browser/external.rs`, `crates/control/profiles/`).
+  `crates/app/src/browser/external.rs`, `crates/control/profiles/`), and
+  the USB export (`crates/usb` and its page), which names the players and
+  libraries a key is written for.
 - **Write only our own formats**: other apps' files are read to import
   them, but everything Fades saves or exports uses its own formats
   (`.fades`, `.fstem`, `.fkit`, `.fctl`, `.fmap`, `set.json`…; files of the earlier name, `.backspn`, `.bstem`, `.bskit`, `.bsctl`, `.bsmap`, stay readable). Never write another
   application's format.
+  **The one exception (the User, 2026-12-15): the USB export**
+  (`crates/usb`), which writes the libraries DJ players read from a USB
+  key. It writes to the key only, never to another app's files on the
+  computer.
 - Always describe the app's behaviour in our own words; never mention
   where a piece of logic comes from or how it was worked out.
 - Do not copy code, tables, assets, skins, fonts, icons or samples from
   other applications.
-- **The one exception (the User, 2026-12-06): the timecode decoder from
+- **MIT parts of the USB export (the User, 2026-12-15):** `crates/usb`
+  contains parts derived from rekordbox-pdb, baken and onelibrary. Their
+  credits stay in those files' headers and in `NOTICE`; the no-names and
+  no-origin rules do not apply there.
+- **The other exception (the User, 2026-12-06): the timecode decoder from
   xwax** (GPL-3.0-only), for the timecode vinyl and CD support. It lives in
   its own crate (`crates/timecode`), with xwax's copyright and licence
   headers kept intact. Our own additions to it are GPL-3.0-only as well. The

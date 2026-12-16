@@ -14,6 +14,7 @@
 | `crates/library` | SQLite library: import, own export format (`.fades`), search, playlists, smartlists |
 | `crates/control` | MIDI and keyboard mappings, MIDI learn, mapping scripts (Rhai), native HID drivers behind a trait (`control::controller`) |
 | `crates/timecode` | Timecode record and CD decoder: pitch, direction and position from a stereo input. GPL-3.0-only (see `NOTICE`) |
+| `crates/usb` | USB export: the libraries, analysis files and covers DJ players read from a key (parts under MIT, see `NOTICE`) |
 | `crates/app` | The egui application |
 
 ## Checks
