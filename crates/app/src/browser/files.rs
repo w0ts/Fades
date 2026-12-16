@@ -89,7 +89,7 @@ pub(crate) fn open_file(path: &Path) {
     }
 }
 
-pub(super) fn is_inside_other_app_data(path: &Path) -> bool {
+pub(crate) fn is_inside_other_app_data(path: &Path) -> bool {
     path.components()
         .any(|c| c.as_os_str() == fades_formats::interop::DATA_FOLDER)
 }

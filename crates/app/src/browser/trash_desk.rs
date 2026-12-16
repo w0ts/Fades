@@ -261,6 +261,12 @@ impl Browser {
         }
     }
 
+    /// Files went to the trash by other ways than this list's: it is read
+    /// again.
+    pub(crate) fn trash_changed(&mut self) {
+        self.trash.changed(self.ctx.as_ref());
+    }
+
     /// Puts items back where their files were.
     pub(crate) fn put_back(&mut self, ids: Vec<String>) {
         self.trash.run(self.ctx.as_ref(), By::Person, move |own| {

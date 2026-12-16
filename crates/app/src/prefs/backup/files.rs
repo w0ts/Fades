@@ -227,7 +227,7 @@ mod tests {
     fn every_file_the_app_names_is_classified() {
         // Names in the code that are not files of the data folder: files in
         // a kit or a bundle, formats, and test data.
-        const NOT_DATA: [&str; 25] = [
+        const NOT_DATA: [&str; 26] = [
             "manifest.json",
             "kit.json",
             "set.json",
@@ -249,6 +249,7 @@ mod tests {
             "places.json",
             "leaving.json",
             "leaving-answers.json",
+            "left-trash.json",
             // Inside the trash, which a backup leaves out whole.
             "record.json",
             "track.json",

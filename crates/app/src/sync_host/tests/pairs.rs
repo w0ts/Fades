@@ -139,22 +139,58 @@ fn a_tick_on_one_device_is_a_tick_on_both_and_unticking_deletes_nothing() {
     }
 }
 
+/// Moves the file and the row of `uid` on `side` into `folder`.
+fn move_to(side: &Side, uid: &str, folder: &std::path::Path) {
+    std::fs::create_dir_all(folder).expect("folder");
+    let to = folder.join(format!("{uid}.mp3"));
+    std::fs::rename(path_of(side, uid), &to).expect("moved");
+    let mut lib = side.lib.lock().expect("lock");
+    let row = lib.track_by_uid(uid).expect("query").expect("row");
+    let to = to.to_string_lossy().into_owned();
+    lib.repoint(&[(row, to)]).expect("row");
+}
+
+/// What is in `side`'s trash, one of its own in its folder.
+fn trash_of(side: &Side) -> (crate::trash::Own, Vec<crate::trash::Item>) {
+    let trash = crate::trash::Own::new(side.dir.path().join("trash"));
+    let items = trash.list().items;
+    (trash, items)
+}
+
+/// Puts the one file in `side`'s trash back, as its page does.
+fn put_back(side: &Side) {
+    let (trash, items) = trash_of(side);
+    assert_eq!(items.len(), 1, "{items:?}");
+    let back = trash.put_back(&items[0].id).expect("put back");
+    let kept = back.kept.expect("its track");
+    let mut lib = side.lib.lock().expect("lock");
+    lib.bring_back(&kept, &back.path).expect("row");
+    trash.forget(&items[0].id);
+}
+
+fn both_hold(a: &mut Side, b: &mut Side, tracks: usize) {
+    let id = a.collections.list()[0].id.clone();
+    let seen = |s: &Side| held_by(s).get(&id).map(|h| h.tracks) == Some(tracks);
+    until(a, b, "both looked", |a, b| seen(a) && seen(b));
+}
+
 #[test]
-fn a_track_that_leaves_a_shared_collection_leaves_it_on_both_and_its_file_stays() {
+fn a_track_that_leaves_a_shared_collection_leaves_it_on_both() {
     let (mut a, mut b) = listed(side("Mac").called("Ingrid"), side("Pad").called("Beach"));
-    let one = a.add_file_track("home", "u1", "One");
-    a.add_file_track("home", "u2", "Two");
+    for uid in ["u1", "u2", "u3"] {
+        a.add_file_track("home", uid, uid);
+    }
     let item = first_item(&a);
     a.tick_item(b.id(), &item, true);
-    until(&mut a, &mut b, "both tracks came", |_, b| {
-        has_in(b, "u1", "Ingrid") && has_in(b, "u2", "Ingrid")
+    until(&mut a, &mut b, "the tracks came", |_, b| {
+        ["u1", "u2", "u3"].iter().all(|u| has_in(b, u, "Ingrid"))
     });
-    let copy = std::fs::read(path_of(&b, "u1")).expect("audio");
-    // Each has looked at the collection with both tracks in it.
-    let id = a.collections.list()[0].id.clone();
-    let seen = |s: &Side| held_by(s).get(&id).map(|h| h.tracks) == Some(2);
-    until(&mut a, &mut b, "both looked", |a, b| seen(a) && seen(b));
-    // A moves it to another collection (the first one also holds what is in
+    both_hold(&mut a, &mut b, 3);
+    // B uses one of them in a playlist of its own.
+    let copy = std::fs::read(path_of(&b, "u3")).expect("audio");
+    let row = b.lib.lock().expect("lock").track_by_uid("u3");
+    playlist(&b, "Mine", &[row.expect("query").expect("row")]);
+    // A moves two to another collection (the first one also holds what is in
     // none).
     let out = a.dir.path().join("elsewhere");
     a.collections = a
@@ -163,23 +199,68 @@ fn a_track_that_leaves_a_shared_collection_leaves_it_on_both_and_its_file_stays(
         .expect("created")
         .with_folder(1, out.clone())
         .expect("folder");
-    std::fs::create_dir_all(&out).expect("folder");
-    let file = out.join("u1.mp3");
-    std::fs::rename(a.dir.path().join("music/home/u1.mp3"), &file).expect("moved");
-    a.lib
-        .lock()
-        .expect("lock")
-        .repoint(&[(one, file.to_string_lossy().into_owned())])
-        .expect("row");
+    move_to(&a, "u1", &out);
+    move_to(&a, "u3", &out);
     a.host.sync_now();
-    until(&mut a, &mut b, "it left on B", |_, b| {
-        has_in(b, "u1", "Left Ingrid")
+    until(&mut a, &mut b, "they left on B", |_, b| {
+        path_of(b, "u1").is_empty() && has_in(b, "u3", "Kept from Ingrid")
     });
-    assert_eq!(std::fs::read(path_of(&b, "u1")).expect("audio"), copy);
+    assert_eq!(std::fs::read(path_of(&b, "u3")).expect("audio"), copy);
     assert!(has_in(&b, "u2", "Ingrid"), "the other one stays");
-    assert!(file.is_file() && path_of(&a, "u1") == file.to_string_lossy());
+    let (_, items) = trash_of(&b);
+    assert_eq!(items.len(), 1, "{items:?}");
+    let device = "Mac".to_owned();
+    assert_eq!(items[0].reason, crate::trash::Reason::Sharing { device });
     for_a_while(&mut a, &mut b, 5);
-    assert!(has_in(&b, "u1", "Left Ingrid"), "and it stays so");
+    assert!(path_of(&b, "u1").is_empty() && has_in(&b, "u3", "Kept from Ingrid"));
+    for uid in ["u1", "u3"] {
+        assert!(
+            has_in(&a, uid, "elsewhere"),
+            "A's own stay where it put them"
+        );
+    }
+    // Put back on B it stays there, and A's stays where A put it.
+    put_back(&b);
+    for_a_while(&mut a, &mut b, 5);
+    assert!(has_in(&b, "u1", "Ingrid") && has_in(&a, "u1", "elsewhere"));
+    assert_eq!(trash_of(&b).1.len(), 0);
+}
+
+/// Deleted on one device, from a shared collection and a shared playlist
+/// with it: the playlist keeps nothing on the other one. Put back there, it
+/// comes back to both.
+#[test]
+fn a_track_deleted_there_goes_to_the_trash_here_and_put_back_returns_to_both() {
+    let (mut a, mut b) = listed(side("Mac").called("Ingrid"), side("Pad").called("Beach"));
+    let one = a.add_file_track("home", "u1", "One");
+    let two = a.add_file_track("home", "u2", "Two");
+    let key = playlist(&a, "Friday", &[one, two]);
+    let item = first_item(&a);
+    a.tick_item(b.id(), &item, true);
+    a.tick_item(b.id(), &list_item(&key), true);
+    until(&mut a, &mut b, "the tracks and the list came", |_, b| {
+        ["u1", "u2"].iter().all(|u| has_in(b, u, "Ingrid")) && entries(b, "Friday").len() == 2
+    });
+    both_hold(&mut a, &mut b, 2);
+    delete(&a, &["u1".to_owned()]);
+    until(&mut a, &mut b, "it went to B's trash", |_, b| {
+        path_of(b, "u1").is_empty() && trash_of(b).1.len() == 1
+    });
+    for_a_while(&mut a, &mut b, 5);
+    assert_eq!(
+        (a.titles(), b.titles()),
+        (vec!["Two".into()], vec!["Two".into()])
+    );
+    assert_eq!(entries(&b, "Friday"), ["Two"]);
+    put_back(&b);
+    until(&mut a, &mut b, "it is back on both", |a, b| {
+        let there = |s: &Side| std::path::Path::new(&path_of(s, "u1")).is_file();
+        there(a) && there(b)
+    });
+    for_a_while(&mut a, &mut b, 5);
+    assert!(has_in(&b, "u1", "Ingrid"));
+    assert_eq!(trash_of(&b).1.len(), 0);
+    assert_eq!(a.titles(), ["One", "Two"]);
 }
 
 #[test]
@@ -330,10 +411,10 @@ fn most_of_a_collection_gone_waits_for_an_answer_on_that_device() {
         }
     }
     until(&mut a, &mut b, "they left B", |_, b| has(b, 2));
-    for uid in gone {
-        assert!(std::path::Path::new(&path_of(&b, uid)).is_file(), "kept");
-        assert!(has_in(&b, uid, "Left Ingrid"), "{}", path_of(&b, uid));
-    }
+    until(&mut a, &mut b, "to its trash", |_, b| {
+        trash_of(b).1.len() == gone.len()
+    });
+    assert_eq!(b.titles().len(), 2);
     assert!(facts_none(&mut a, &b_text) && facts_none(&mut b, &a_text));
 }
 

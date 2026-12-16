@@ -123,6 +123,9 @@ impl App {
                 &name,
             );
         }
+        if outcome.trashed {
+            self.browser.trash_changed();
+        }
         if outcome.library_changed || lists_merged {
             self.browser.refresh();
         }

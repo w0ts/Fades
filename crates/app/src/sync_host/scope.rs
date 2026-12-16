@@ -199,13 +199,23 @@ impl ScopeWork {
 impl ScopeSource for ScopeWork {
     fn catalog(&self, lib: &mut Library) -> Result<(Catalog, BTreeMap<String, u64>), String> {
         let mut collections = None;
+        let mut out = WantedBack::new();
         if let Some(job) = &self.leave {
             let done = leaving::run(lib, &self.collections, job)?;
             collections = self.collections.with_left_folders(done.folders.iter());
+            out.clone_from(&done.out);
             *self.left.lock().unwrap_or_else(PoisonError::into_inner) = done;
         }
         let collections = collections.as_ref().unwrap_or(&self.collections);
-        let catalog = full_catalog(lib, collections, (&self.shared, &self.wanted))?;
+        let mut catalog = full_catalog(lib, collections, (&self.shared, &self.wanted))?;
+        for (id, uids) in &out {
+            let name = collections
+                .index_of_id(id)
+                .map(|i| &collections.list()[i].name);
+            if let Some(members) = name.and_then(|n| catalog.collections.get_mut(n)) {
+                members.retain(|uid| !uids.contains(uid));
+            }
+        }
         let sizes = scope_db::audio_files(lib.sync_connection())
             .map_err(|e| e.to_string())?
             .into_iter()

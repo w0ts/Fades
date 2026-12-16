@@ -3,6 +3,10 @@ use fades_syncdata::leaving::{Replied, Reply};
 use fades_syncdata::pair::Entry;
 
 use super::*;
+use crate::trash::{Own, Trash};
+
+#[path = "leaving/stays_tests.rs"]
+mod stays;
 
 const PAD: &str = "PAD";
 
@@ -67,7 +71,19 @@ impl Disk {
             replies: Replies::new(),
             loaded: BTreeSet::new(),
             fallback: self.dir.path().join("Shared"),
+            bin: Bin {
+                trash: Trash::Own(self.trash()),
+                memory: None,
+            },
+            names: [(PAD.to_owned(), "iPad".to_owned())].into(),
+            records: self.dir.path().join("records"),
+            takes: Takes::new(),
         }
+    }
+
+    /// A trash of this disk's own, as on iPad; never the person's.
+    fn trash(&self) -> Own {
+        Own::new(self.dir.path().join("trash"))
     }
 
     fn run(&mut self, job: &Job) -> Done {
@@ -83,74 +99,6 @@ impl Disk {
 fn said(uid: &str, on: bool, later: u64) -> Left {
     let at = Clock::after(None, crate::collections::now_ms() + later, PAD);
     [(uid.to_owned(), Entry { on, at })].into()
-}
-
-#[test]
-fn a_track_that_left_there_goes_beside_the_folder_and_comes_back_when_put_back() {
-    let mut d = Disk::new();
-    let first = d.run(&d.job(Left::new()));
-    assert_eq!((first.moved, first.holds["c"].tracks), (0, 2));
-    let done = d.run(&d.job(said("u1", true, 1_000)));
-    let left = d.at("Left Ingrid/Set/u1.mp3");
-    assert_eq!((done.moved, done.holds["c"].tracks), (1, 1));
-    assert_eq!(std::fs::read(&left).expect("kept"), b"u1");
-    assert_eq!(d.path_of("u1"), left.to_string_lossy());
-    assert!(!d.at("Ingrid/Set/u1.mp3").exists());
-    assert!(d.at("Ingrid/Set/u2.mp3").is_file(), "the other stays");
-    let again = d.run(&d.job(said("u1", true, 1_000)));
-    assert_eq!(again.moved, 0, "once");
-    let back = d.run(&d.job(said("u1", false, 9_000)));
-    assert_eq!((back.moved, back.holds["c"].tracks), (1, 2));
-    assert_eq!(
-        std::fs::read(d.at("Ingrid/Set/u1.mp3")).expect("back"),
-        b"u1"
-    );
-}
-
-#[test]
-fn a_file_of_the_same_name_is_never_replaced() {
-    let mut d = Disk::new();
-    let taken = d.at("Left Ingrid/Set/u1.mp3");
-    std::fs::create_dir_all(taken.parent().expect("folder")).expect("folder");
-    std::fs::write(&taken, "another").expect("file");
-    d.run(&d.job(Left::new()));
-    d.run(&d.job(said("u1", true, 1_000)));
-    assert_eq!(std::fs::read(&taken).expect("there"), b"another");
-    let beside = d.at("Left Ingrid/Set/u1 2.mp3");
-    assert_eq!(std::fs::read(&beside).expect("beside it"), b"u1");
-}
-
-#[test]
-fn a_track_on_a_deck_waits_until_the_deck_lets_go() {
-    let mut d = Disk::new();
-    d.run(&d.job(Left::new()));
-    let loaded = [d.path_of("u1")].into();
-    let job = Job {
-        loaded,
-        ..d.job(said("u1", true, 1_000))
-    };
-    let done = d.run(&job);
-    assert_eq!((done.moved, done.waiting), (0, 1));
-    assert!(d.at("Ingrid/Set/u1.mp3").is_file());
-    let done = d.run(&d.job(said("u1", true, 1_000)));
-    assert_eq!((done.moved, done.waiting), (1, 0));
-}
-
-#[test]
-fn a_track_deleted_from_the_library_there_keeps_its_file_here() {
-    let mut d = Disk::new();
-    d.run(&d.job(Left::new()));
-    // The records took the row away already.
-    d.lib
-        .sync_connection()
-        .execute("DELETE FROM tracks WHERE uid = 'u1'", [])
-        .expect("deleted");
-    let done = d.run(&d.job(said("u1", true, 1_000)));
-    assert_eq!(done.moved, 1);
-    assert_eq!(
-        std::fs::read(d.at("Left Ingrid/Set/u1.mp3")).expect("kept"),
-        b"u1"
-    );
 }
 
 #[test]

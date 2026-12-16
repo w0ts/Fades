@@ -1,0 +1,119 @@
+//! What the other devices bring to this one now, as their catalog files say:
+//! whether a track that left a shared collection still comes through a
+//! playlist or another collection.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use crate::scope::{Catalog, Parts, Scope};
+use crate::scope_file::{self, Takes};
+use crate::shard;
+
+/// What one device brings.
+#[derive(Debug, Clone, Default)]
+struct Offer {
+    /// Each collection's members, by its identity.
+    collections: BTreeMap<String, BTreeSet<String>>,
+    /// The tracks of everything else it gives.
+    rest: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Offers(Vec<Offer>);
+
+impl Offer {
+    fn of(catalog: Catalog, scope: &Scope) -> Self {
+        let Scope::Parts(parts) = scope else {
+            return Self {
+                rest: catalog.tracks,
+                ..Self::default()
+            };
+        };
+        let members = |id: &String| Some((id.clone(), catalog.members_of_id(id)?.clone()));
+        let rest = Scope::Parts(Parts {
+            collection_ids: BTreeSet::new(),
+            ..parts.clone()
+        });
+        Self {
+            collections: parts.collection_ids.iter().filter_map(members).collect(),
+            rest: catalog.resolve(&rest).tracks,
+        }
+    }
+}
+
+impl Offers {
+    /// What the listed devices bring to `own` (its ID), read in the library
+    /// folder `root`. One whose file is not here brings nothing.
+    pub fn read(root: &Path, own: &str, takes: &Takes) -> Self {
+        let agreed = scope_file::agreed(root, own, takes);
+        let offers = agreed.iter().filter(|(_, l)| !l.held && !l.no_audio);
+        Self(
+            offers
+                .filter_map(|(id, local)| {
+                    let published = scope_file::read(root, &shard::device_dir(id)).ok()??;
+                    Some(Offer::of(published.catalog, &local.scope))
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether one brings `uid`, other than as a member of the collections
+    /// `left`, which it left.
+    pub fn bring(&self, uid: &str, left: &BTreeSet<String>) -> bool {
+        self.0.iter().any(|o| {
+            let mut others = o.collections.iter().filter(|(id, _)| !left.contains(*id));
+            o.rest.contains(uid) || others.any(|(_, members)| members.contains(uid))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scope::{CatalogList, CollectionInfo};
+
+    fn set(uids: &[&str]) -> BTreeSet<String> {
+        uids.iter().map(|u| (*u).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_track_still_comes_through_a_playlist_or_another_collection() {
+        let info = |id: &str| CollectionInfo {
+            id: id.to_owned(),
+            name: id.to_uppercase(),
+            ..CollectionInfo::default()
+        };
+        let catalog = Catalog {
+            lists: [(
+                "p".to_owned(),
+                CatalogList {
+                    key: "p".to_owned(),
+                    tracks: set(&["u1"]),
+                    ..CatalogList::default()
+                },
+            )]
+            .into(),
+            collections: [
+                ("C".to_owned(), set(&["u1", "u2", "u3"])),
+                ("D".to_owned(), set(&["u3"])),
+                ("E".to_owned(), set(&["u4"])),
+            ]
+            .into(),
+            collection_info: vec![info("c"), info("d"), info("e")],
+            tracks: set(&["u1", "u2", "u3", "u4"]),
+        };
+        let parts = Scope::Parts(Parts {
+            collection_ids: set(&["c", "d"]),
+            playlists: set(&["p"]),
+            ..Parts::default()
+        });
+        let offers = Offers(vec![Offer::of(catalog, &parts)]);
+        let left = set(&["c"]);
+        assert!(offers.bring("u1", &left), "in the playlist");
+        assert!(!offers.bring("u2", &left), "only where it left");
+        assert!(offers.bring("u2", &set(&[])));
+        assert!(offers.bring("u3", &left), "in the other collection");
+        assert!(!offers.bring("u3", &set(&["c", "d"])));
+        assert!(!offers.bring("u4", &left), "not shared");
+    }
+}

@@ -69,8 +69,8 @@ wins `with_names_followed`). With the collection in the Pair, each side's scope 
 so each sends its members and the receiver's sweep files them into its own folder of that
 collection (`received/sweep.rs::Known::destination`, by sender catalog id). Adding follows both
 ways. A track removed from a shared collection on one side leaves it on the other too (answer 3):
-its file there is moved to a "Left <collection>" folder beside the collection's folder, never
-deleted.
+its file there goes to the trash, or stays in "Kept from <collection>" beside the collection's
+folder while something there still uses it (section 10).
 
 **Audio.** Send map (`shares::plan`, `audio.rs`): tracks of the Pair's items that the other
 says it takes, as today but from the Pair instead of `given::offered`. Receive side unchanged:
@@ -80,8 +80,8 @@ the sender's card says it too ("Not enough space on mopad: needs 22 GB, 4 GB fre
 **"Taken there" counts** stay (`device_shares::Taken`, from the other's published takes); a
 line shows per item "here 120/130 · mopad 40/130".
 
-Nothing is ever deleted from disk: unchanged rules (tombstones touch rows only; Remove with
-audio stays only inside a receive folder and is not offered by this page).
+Nothing is deleted from disk for good: what goes, goes to the trash (tombstones touch rows only;
+Remove with audio stays only inside a receive folder and is not offered by this page).
 
 ## 3. Name conflicts
 
@@ -205,8 +205,8 @@ Rough total: ~14 files, +1 600 / −1 100 lines, plus ~700 lines of tests.
 **Risks:** a wrong wall clock on one device wins every tick race (HLC moves past seen clocks,
 but not past a clock far in the future); merges are not undoable except by the library backup;
 a third device seeing a merge before its pair does; first-scan hashing when a big list is
-ticked; a track that leaves a shared collection is moved on the other device (to "Left
-<collection>", never deleted).
+ticked; a track that leaves a shared collection goes to the trash on the other device
+(put back from there, it is back on both).
 
 The ghost "Collection" on the iPad (found on 12-16): tracks that arrived by sync counted as loose
 tracks of the device's own first collection once a take shrank, and were then published as its
@@ -218,7 +218,9 @@ own. Fixed with this work (section 9).
 2. **Every pair starts empty**: yesterday's per-device ticks and older choices are read, never
    carried over as shares.
 3. **A track removed from a shared collection on one device leaves it on the other too**: its
-   file there goes to a "Left <collection>" folder beside the collection's folder, never deleted.
+   file there goes to the trash. As with the names of a file on a disk, it stays for as long as one
+   thing there points to it, a collection or a playlist (decided later the same day; before that it
+   went to a "Left <collection>" folder, and those folders stay as they are, in no collection).
    Playlists follow removals both ways.
 4. **Settings kinds**: one tick per pair per kind, both ways.
 5. **Name conflicts**: both devices ask (Merge into one list / Rename the one here / Later); the
@@ -253,6 +255,28 @@ e. The pair's settings ticks cannot loop: two hosts on 127.0.0.1 exchange settin
   (a drive that is not connected). Moves are logged first, never replace a file, and wait for a
   loaded deck. A track deleted on one device never takes its row on the other with it: only `left`
   is followed.
+- **Their files: kept or to the trash** (`app/src/sync_host/leaving/pointers.rs`, `to_trash.rs`).
+  A file stays while something on that device points to it: another collection whose folder it is
+  in (not one it left too), a playlist, a sample set, or what another device still brings there (it
+  would come again at once). Histories say what was and drum kits hold copies, so neither counts.
+  - *A shared playlist is a pointer like any other*, but its edits are taken in at the end of a
+    round and the collections are looked at at its start. So a file that only playlists hold waits
+    one more round (`waits`): taken off both on the other device, it goes to the trash.
+  - *Kept*: moved to "Kept from <collection>", with its row, stems and companions. Where the move
+    would take it out of another collection that holds it, it stays in its place and only counts as
+    out of the shared one. Another app's files are never moved or put in the trash. Nor is a file
+    whose track was taken out of the library only on that device.
+  - *To the trash*: what the library holds is read, the intent is written (`left-trash.json`), the
+    file goes on the round's thread, then its row, without a word to the other devices
+    (`syncdata/src/let_go.rs`). If the trash does not take it nothing changes and the next round
+    tries again. A file on a deck waits.
+  - *A kept file whose last pointer goes* is put in the trash at the next round. Only files noted as
+    kept (`Leaving::kept`: this track at this path): one that was moved, is another track's or was
+    put back is the person's, and is forgotten. Taking any other track off a playlist deletes
+    nothing.
+  - *Put back* (or added again), it says "it is here" with a newer time: the device that removed it
+    gets it back too, unless it still has the file elsewhere, which stays there.
+  - A track in the trash is not fetched again from a device that does not know yet (`aside`).
 - **Most of it gone at once asks** (the User, 2026-12-16; `Removal` in `syncdata/src/leaving.rs`,
   `app/src/sync_host/removals.rs`, `prefs/fades_sync_removal.rs`): more than 20 tracks and more than
   half of the collection. The device where they went asks, in a dialog (Enter does not answer it)
