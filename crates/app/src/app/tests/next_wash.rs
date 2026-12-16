@@ -122,7 +122,7 @@ fn the_next_list_washes_its_rows_by_score_and_keeps_its_order() {
         );
     }
     assert!(
-        words.iter().any(|t| t == "BPM MATCH"),
+        words.iter().any(|t| t == "✨ BPM"),
         "the match columns lead"
     );
 

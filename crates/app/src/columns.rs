@@ -209,8 +209,8 @@ impl BrowserColumn {
             Self::Color => "Color",
             Self::Cover => "Cover Art",
             Self::Stems => "Stems",
-            Self::BpmMatch => "BPM Match",
-            Self::KeyMatch => "Key Match",
+            Self::BpmMatch => "✨ BPM",
+            Self::KeyMatch => "✨ Key",
             Self::PlaylistComment => "Playlist comment",
         }
     }
@@ -223,8 +223,8 @@ impl BrowserColumn {
         };
         match self {
             Self::Bpm => Width::Fixed(60.0),
-            Self::BpmMatch => Width::Fixed(104.0),
-            Self::KeyMatch => Width::Fixed(76.0),
+            Self::BpmMatch => Width::Fixed(90.0),
+            Self::KeyMatch => Width::Fixed(68.0),
             Self::Key => Width::Fixed(44.0),
             Self::Time | Self::Plays => Width::Fixed(52.0),
             Self::Rating => Width::Fixed(70.0),

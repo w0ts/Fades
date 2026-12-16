@@ -67,6 +67,15 @@ impl App {
             guests::switched(&self.settings.not_guest_drives, name, guest);
     }
 
+    /// The guest drive `name`'s tracks join the Collection list (`on`) or
+    /// leave it.
+    pub(crate) fn switch_guest_collection(&mut self, name: &str, on: bool) {
+        self.settings.guest_collections =
+            guests::switched(&self.settings.guest_collections, name, !on);
+        self.browser
+            .set_guest_collections(&self.settings.guest_collections);
+    }
+
     /// The guests that left (their stems went with them).
     pub(crate) fn guests_left(&mut self) {
         for guest in self.browser.take_left_guests() {

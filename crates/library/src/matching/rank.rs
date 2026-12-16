@@ -48,16 +48,19 @@ impl Pool {
         let matched = |id: i64| sources.matched.and_then(|m| m.get(&id));
         let mut raw: HashMap<&'static str, Vec<Option<f64>>> = HashMap::new();
         for d in DIMS.iter().filter(|d| d.kind == Kind::Scalar) {
+            // A drive's track brings these three with its measures.
+            let stored = |id: i64| measures.get(d.measure).and_then(|m| m.get(&id)).copied();
             let column = rows
                 .iter()
                 .map(|r| match d.key {
+                    "rating" | "year" | "imported" if stored(r.id).is_some() => stored(r.id),
                     "rating" => Some(meta::stars(r)),
                     "year" => {
                         let streamed = sources.streamed.and_then(|s| s.get(&r.id));
                         meta::year(r, matched(r.id), streamed.map(String::as_str)).map(|y| y as f64)
                     }
                     "imported" => meta::import_day(r).map(|d| d as f64),
-                    _ => measures.get(d.measure).and_then(|m| m.get(&r.id)).copied(),
+                    _ => stored(r.id),
                 })
                 .collect();
             raw.insert(d.key, column);

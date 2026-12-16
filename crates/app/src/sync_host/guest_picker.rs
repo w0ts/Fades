@@ -1,5 +1,6 @@
-//! The playlists this library can share with someone else, for the page's
-//! tick list: names, places, counts and sizes, worked out from the library
+//! What this library can share, for the page's tick lists: the playlists
+//! for someone else's device, and for an own one the smart lists and
+//! collections too, as this device's last round counted them: names, places, counts and sizes, worked out from the library
 //! (not from another device's catalog) and kept for a few seconds.
 
 use std::collections::BTreeMap;
@@ -27,6 +28,20 @@ fn summary_of(lib: &mut fades_library::Library) -> Result<Summary, String> {
     Ok(summary)
 }
 
+/// The playlists of `lists` with the smart lists and collections of
+/// `counted`.
+fn with_counted(lists: &Summary, counted: Summary) -> Summary {
+    let smart = counted
+        .lists
+        .into_iter()
+        .filter(|l| l.kind == Some(ListKind::Smart));
+    Summary {
+        lists: lists.lists.iter().cloned().chain(smart).collect(),
+        collections: counted.collections,
+        ..lists.clone()
+    }
+}
+
 impl SyncHost {
     /// The playlists that can be shared, or `None` while a round holds the
     /// library and none was worked out yet.
@@ -46,5 +61,22 @@ impl SyncHost {
             }
         }
         self.own_lists.as_ref().map(|(_, s)| s)
+    }
+
+    /// What can be shared with an own device: the playlists as they are, and
+    /// the smart lists and collections of the last round (filling those in
+    /// takes the library too long for the page).
+    pub fn own_library(&mut self, now: Instant) -> Option<&Summary> {
+        let read = self.own_lists.as_ref().map(|(at, _)| *at);
+        self.own_lists(now)?;
+        let (at, lists) = self.own_lists.as_ref()?;
+        if read != Some(*at) || self.own_library.is_none() {
+            let counted = self
+                .device_id()
+                .and_then(|id| self.peer_summary(&id.to_string()).ok().flatten())
+                .unwrap_or_default();
+            self.own_library = Some(with_counted(lists, counted));
+        }
+        self.own_library.as_ref()
     }
 }

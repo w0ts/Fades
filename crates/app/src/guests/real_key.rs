@@ -110,7 +110,7 @@ fn a_real_guest_drive_reads_as_the_browser_reads_it() {
                 }
             }
             Update::Files(tracks) => library.tracks.extend(tracks),
-            Update::Tags(_) => {}
+            Update::Tags(_) | Update::Analysis(_) => {}
             Update::Failed(e) => failed = Some(e),
         }
         if !library.tracks.is_empty() {

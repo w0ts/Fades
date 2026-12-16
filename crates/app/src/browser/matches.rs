@@ -10,6 +10,7 @@ use eframe::egui::Ui;
 
 use super::{Browser, BrowserAction};
 use crate::columns::BrowserColumn;
+use crate::i18n::tr;
 use crate::matching::{DeckFacts, cells};
 use crate::measure_queue::{Job, Needs};
 
@@ -74,15 +75,26 @@ impl Browser {
         self.suggestions.matching.set_decks(decks, deck_count);
     }
 
+    /// The notes under Next's bar about the guest drives ticked: why one's
+    /// tracks are not suggested, or that part of its analysis is not used.
+    pub(super) fn matches_note(&self, ui: &mut Ui) {
+        for note in crate::guests::next_pool::notes(&self.ticked_guest_files()) {
+            crate::toolkit::text::note(ui, tr(note));
+        }
+    }
+
     /// Ranks again when anything it reads changed, and lists the result.
     pub(crate) fn update_matches(&mut self) {
         if !self.matching() {
             return;
         }
         let searching = !self.search.trim().is_empty();
-        self.suggestions
-            .matching
-            .set_scope(self.collections.members.as_ref(), &self.played);
+        self.refresh_next_guests();
+        self.suggestions.matching.set_scope(
+            self.collections.members.as_ref(),
+            self.collections.members_version,
+            &self.played,
+        );
         let Ok(lib) = &mut self.lib else { return };
         let before = self.suggestions.matching.shown_source();
         if self
@@ -109,6 +121,11 @@ impl Browser {
             self.suggestions
                 .matching
                 .ranking_after(lib, &self.rows, &self.sounds, (track, tempo));
+        // Auto DJ picks from the library only.
+        let ranked = ranked
+            .into_iter()
+            .filter(|id| crate::guests::next_pool::next_index(*id).is_none())
+            .collect();
         self.collection_only(ranked)
     }
 
@@ -328,6 +345,42 @@ mod tests {
             [BpmMatch, KeyMatch, Title, Artist]
         );
         assert_eq!(next_columns(vec![Number]), [BpmMatch, KeyMatch]);
+    }
+
+    /// The widest a match cell gets, and its header, drawn in the list's
+    /// fonts: both fit the column with the cell's margin.
+    #[test]
+    fn the_match_columns_fit_their_widest_text() {
+        let ctx = eframe::egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut needs = Vec::new();
+        let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            let width = |text: &str, mono: bool| {
+                let font = if mono {
+                    eframe::egui::FontId::monospace(Type::CAPTION)
+                } else {
+                    eframe::egui::TextStyle::Body.resolve(ui.style())
+                };
+                ui.fonts_mut(|f| {
+                    f.layout_no_wrap(text.to_owned(), font, eframe::egui::Color32::WHITE)
+                        .size()
+                        .x
+                })
+            };
+            let margin = ui.spacing().item_spacing.x * 2.0;
+            for (column, widest) in [(BpmMatch, "174/2 -9.9%"), (KeyMatch, "C#m+5 ~6")] {
+                let need = width(widest, true).max(width(column.name(), false)) + margin;
+                needs.push((column, need));
+            }
+        });
+        out.textures_delta.clear();
+        for (column, need) in needs {
+            let crate::columns::Width::Fixed(room) = column.width_rule() else {
+                panic!("{column:?} has a fixed width");
+            };
+            eprintln!("{column:?}: needs {need:.1}, has {room}");
+            assert!(need <= room, "{column:?}: {need} > {room}");
+        }
     }
 
     #[test]

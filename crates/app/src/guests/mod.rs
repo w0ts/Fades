@@ -8,8 +8,10 @@
 
 pub mod files;
 pub mod loader;
+pub mod next_pool;
 #[cfg(test)]
 mod real_key;
+pub mod same_song;
 pub mod stems;
 
 use std::collections::BTreeSet;

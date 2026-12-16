@@ -32,7 +32,7 @@ impl Role {
     /// What choosing it means, wherever the choice is offered.
     pub(crate) fn explains(self) -> &'static str {
         match self {
-            Self::Me => "It syncs with this one what you chose under What to sync.",
+            Self::Me => "It gets what you tick for it on its card, by itself.",
             Self::Someone => "It gets nothing until you tick the playlists to share with it.",
         }
     }

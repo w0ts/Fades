@@ -32,6 +32,9 @@ pub enum Update {
     /// Rows read again with their tags, by index.
     Tags(Vec<(usize, ExternalTrack)>),
     Failed(String),
+    /// The drive's analysis file (`fades_library::drive_analysis`), its
+    /// changed tracks left out; read last.
+    Analysis(Result<Option<fades_library::drive_analysis::Decoded>, String>),
 }
 
 /// Starts reading the drive at `root`; `files`: read it as files whatever
@@ -55,6 +58,9 @@ pub fn start(
                 sent
             };
             read(&root, &readers, files, &mut send);
+            send(Update::Analysis(
+                fades_library::drive_analysis::read_trusted(&root),
+            ));
         });
     if let Err(e) = spawned {
         log::warn!("guests: cannot read {shown}: {e}");

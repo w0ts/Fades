@@ -2,8 +2,8 @@
 //! as their threads read them, their rows (read only: never imported,
 //! edited or added to a playlist) and the GUESTS section of the tree.
 
-use crate::toolkit::Space;
 use crate::widgets::StyledMenu;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -13,12 +13,14 @@ use fades_library::external::{ExternalLibrary, ExternalNode, ExternalTrack};
 use fades_library::outside::Program;
 use fades_library::outside::guest::{GuestKind, GuestReader};
 
-use super::external::{Outside, row, tracks_at, with_marks};
+use super::external::{Origin, Outside, row, tracks_at, with_marks};
 use super::walk::Fold;
 use super::{Browser, BrowserAction, Source};
 use crate::guests::loader::{self, Update};
+use crate::guests::next_pool::DriveFile;
 use crate::guests::{self, Candidate, GuestTrack};
 use crate::i18n::tr;
+use crate::toolkit::Icon;
 use crate::widgets;
 
 /// A guest drive and what was read of it.
@@ -37,6 +39,8 @@ pub(super) struct Guest {
     /// track loads before its cues and grid came.
     analysis: Vec<String>,
     failed: Option<String>,
+    /// Its analysis file, once read.
+    pub(super) file: super::next_guests::GuestFile,
     /// The reading thread, while it reads.
     updates: Option<Receiver<Update>>,
 }
@@ -53,6 +57,7 @@ impl Guest {
             own: None,
             analysis: Vec::new(),
             failed: None,
+            file: super::next_guests::GuestFile::default(),
             updates: None,
         }
     }
@@ -64,6 +69,7 @@ impl Guest {
         self.own = None;
         self.analysis = Vec::new();
         self.failed = None;
+        self.set_file(None);
         let files = self.files;
         self.updates = Some(loader::start(
             self.root.clone(),
@@ -122,16 +128,21 @@ impl Guest {
                 }
             }
             Update::Failed(e) => self.failed = Some(e),
+            Update::Analysis(read) => self.set_file(Some(DriveFile::of(read))),
         }
     }
 
-    /// The name the tree shows.
+    /// The name the tree shows: always the volume name, the user's own
+    /// key too (the User wants the key's name kept; that it is theirs
+    /// shows only in the row's hover, `status`).
     pub(super) fn label(&self) -> String {
-        if self.own.is_some() {
-            tr("Your key").to_owned()
-        } else {
-            self.name.clone()
-        }
+        self.name.clone()
+    }
+
+    /// The collection's path of its track `t` when the drive is the user's
+    /// own and the collection holds that track.
+    fn own_path(&self, t: usize) -> Option<&str> {
+        self.own.as_ref()?.get(t)?.as_deref()
     }
 
     /// What it holds and how far its reading went.
@@ -141,12 +152,17 @@ impl Guest {
             return format!("{kind} — {e}");
         }
         let count = self.library.tracks.len();
+        let mine = if self.own.is_some() {
+            format!(" · {}", tr("exported from this computer"))
+        } else {
+            String::new()
+        };
         let reading = if self.updates.is_some() {
             format!(" {}", tr("(reading)"))
         } else {
             String::new()
         };
-        format!("{kind} · {count}{reading}")
+        format!("{kind} · {count}{mine}{reading}")
     }
 }
 
@@ -159,8 +175,13 @@ pub(super) struct GuestDrives {
     /// The drives switched "Not a guest drive", by volume name (a copy of
     /// the setting).
     not_guest: Vec<String>,
+    /// The guests whose tracks join the Collection list, by volume name (a
+    /// copy of the setting).
+    pub(super) in_collection: Vec<String>,
     /// The last guest's number.
     next: u64,
+    /// Their tracks in Next, and the drive analysed for it.
+    pub(super) in_next: super::next_guests::InNext,
     /// Guests that left since the app last asked.
     left: Vec<u64>,
     /// The scratch folder of the guests' realtime stems; none: guests'
@@ -221,6 +242,70 @@ impl Browser {
         }
     }
 
+    /// The guest drives whose tracks join the Collection list (by volume
+    /// name).
+    pub fn set_guest_collections(&mut self, names: &[String]) {
+        if self.scan.guests.in_collection != names {
+            self.scan.guests.in_collection = names.to_vec();
+            self.update_members();
+            if self.source == Source::Collection {
+                self.recompute();
+            }
+        }
+    }
+
+    /// Whether the guest `id`'s tracks are in the Collection list: ticked.
+    /// The user's own key may be ticked too (the User wants it listed):
+    /// most of its tracks are the collection's and show once, the
+    /// collection's copy; those the collection does not hold join.
+    pub(super) fn in_collection(&self, guest: &Guest) -> bool {
+        self.scan.guests.in_collection.contains(&guest.name)
+    }
+
+    /// Whether the guest's track `t` is a track the library holds: the
+    /// same file, or, on the user's own key, the file it was exported from.
+    pub(super) fn guest_track_held(&self, guest: &Guest, t: usize) -> bool {
+        let Some(track) = guest.library.tracks.get(t) else {
+            return false;
+        };
+        self.by_path.contains_key(&track.path)
+            || guest
+                .own_path(t)
+                .is_some_and(|path| self.by_path.contains_key(path))
+    }
+
+    /// The library tracks the ticked guests hold (the same file, or on the
+    /// user's own key the file a track was exported from).
+    pub(super) fn held_by_ticked_guests(&self) -> HashSet<i64> {
+        let mut held = HashSet::new();
+        for guest in self
+            .scan
+            .guests
+            .list
+            .iter()
+            .filter(|g| self.in_collection(g))
+        {
+            for (t, track) in guest.library.tracks.iter().enumerate() {
+                let own = guest.own_path(t).and_then(|p| self.by_path.get(p));
+                if let Some(&id) = self.by_path.get(&track.path).or(own) {
+                    held.insert(id);
+                }
+            }
+        }
+        held
+    }
+
+    /// The guests plugged in that may join the Collection list: their id,
+    /// name shown, volume name and whether they are in it.
+    pub(super) fn collection_guests(&self) -> Vec<(u64, String, String, bool)> {
+        self.scan
+            .guests
+            .list
+            .iter()
+            .map(|g| (g.id, g.label(), g.name.clone(), self.in_collection(g)))
+            .collect()
+    }
+
     /// Opens a guest for every new candidate and drops those gone.
     pub(super) fn sync_guests(&mut self) {
         let drives = &self.scan.drives;
@@ -257,14 +342,18 @@ impl Browser {
         }
     }
 
-    /// A guest left: the list goes back to the collection if it showed it.
+    /// A guest left: the list goes back to the collection if it showed it,
+    /// and the collection loses its tracks.
     fn leave(&mut self, id: u64) {
         self.scan.guests.left.push(id);
+        self.update_members();
         if let Some(base) = &self.scan.guests.stems {
             guests::stems::remove(&guests::stems::guest_folder(base, id));
         }
         if matches!(self.source, Source::External(Outside::Guest(g), _) if g == id) {
             self.show(Source::Collection);
+        } else if self.source == Source::Collection {
+            self.recompute();
         }
     }
 
@@ -272,10 +361,19 @@ impl Browser {
     /// shows.
     pub(super) fn poll_guests(&mut self) {
         let mut shown_changed = false;
-        for guest in &mut self.scan.guests.list {
-            let shown =
-                matches!(self.source, Source::External(Outside::Guest(g), _) if g == guest.id);
-            shown_changed |= guest.poll() && shown;
+        let mut ticked_changed = false;
+        let collection = self.source == Source::Collection;
+        for i in 0..self.scan.guests.list.len() {
+            let guest = &self.scan.guests.list[i];
+            let shown = matches!(self.source, Source::External(Outside::Guest(g), _) if g == guest.id)
+                || (collection && self.scan.guests.in_collection.contains(&guest.name));
+            let ticked = self.scan.guests.in_collection.contains(&guest.name);
+            let read = self.scan.guests.list[i].poll();
+            shown_changed |= read && shown;
+            ticked_changed |= read && ticked;
+        }
+        if ticked_changed {
+            self.update_members();
         }
         if shown_changed {
             self.recompute();
@@ -383,43 +481,144 @@ impl Browser {
         self.source == Source::Collection
     }
 
+    /// Shows the collection (tests).
+    #[cfg(test)]
+    pub fn show_collection(&mut self) {
+        self.show(Source::Collection);
+    }
+
+    /// A guest already read, holding `tracks`; `own`: the user's own drive,
+    /// per track the collection's path (tests).
+    #[cfg(test)]
+    pub(super) fn add_read_guest(
+        &mut self,
+        name: &str,
+        tracks: Vec<ExternalTrack>,
+        own: Option<Vec<Option<String>>>,
+    ) -> u64 {
+        self.scan.guests.next += 1;
+        let drive = Candidate {
+            root: format!("/Volumes/{name}"),
+            name: name.to_owned(),
+        };
+        let mut guest = Guest::new(self.scan.guests.next, &drive);
+        guest.kind = Some(GuestKind::Files);
+        guest.library.tracks = tracks;
+        guest.own = own;
+        self.scan.guests.list.push(guest);
+        self.scan.guests.next
+    }
+
+    /// The guest `id` is unplugged (tests).
+    #[cfg(test)]
+    pub(super) fn remove_guest(&mut self, id: u64) {
+        self.scan.guests.list.retain(|g| g.id != id);
+        self.leave(id);
+    }
+
     /// The rows of the guest `id` under `at`: the user's own drive's rows
     /// are the collection's tracks; the others get negative ids.
     pub(super) fn list_guest(&mut self, id: u64, at: &[usize]) -> Vec<i64> {
         let Some(guest) = self.scan.guests.list.iter().find(|g| g.id == id) else {
             return Vec::new();
         };
+        let tracks = tracks_at(&guest.library, at);
+        self.guest_rows_of(id, tracks)
+    }
+
+    /// The rows of the guest `id`'s tracks `tracks`: the user's own drive's
+    /// rows are the collection's tracks; the others get negative ids, after
+    /// those in `external` already.
+    fn guest_rows_of(&mut self, id: u64, tracks: Vec<usize>) -> Vec<i64> {
+        let Some(guest) = self.scan.guests.list.iter().find(|g| g.id == id) else {
+            return Vec::new();
+        };
         let mut ids = Vec::new();
-        for t in tracks_at(&guest.library, at) {
-            let own = guest.own.as_ref().and_then(|o| o.get(t)?.as_deref());
+        for t in tracks {
+            let own = guest.own_path(t);
             if let Some(&known) = own.and_then(|path| self.by_path.get(path)) {
                 ids.push(known);
                 continue;
             }
             let row_id = -(self.external.len() as i64) - 1;
             self.external.push(row(row_id, &guest.library.tracks[t]));
-            self.external_origin.push(Some(t));
+            self.external_origin.push(Some(Origin {
+                guest: Some(id),
+                track: t,
+            }));
             ids.push(row_id);
         }
         ids
     }
 
-    /// Whether the row `id` of the list shown is read only: a guest's.
-    pub(super) fn read_only(&self, id: i64) -> bool {
-        id < 0
-            && matches!(
-                self.source,
-                Source::External(Outside::Guest(_), _) | Source::History(_) | Source::Remote(..)
-            )
+    /// The rows the guests in the Collection list add to it, after
+    /// `collection` (the collection's own tracks): each ticked guest's
+    /// tracks on its drive, but those the collection holds already (the
+    /// same file, or the same song: `same_song`).
+    pub(super) fn collection_guest_rows(&mut self, collection: &[i64]) -> Vec<i64> {
+        self.external_origin.clear();
+        // Ids start over: no mark of another list's row stays.
+        self.cue_marks.borrow_mut().retain(|id, _| *id >= 0);
+        if !self.scan.guests.list.iter().any(|g| self.in_collection(g)) {
+            return Vec::new();
+        }
+        let songs = guests::same_song::Songs::new(
+            collection
+                .iter()
+                .filter_map(|&id| self.row(id))
+                .map(|r| (r.artist.as_str(), r.title.as_str(), r.duration_s)),
+        );
+        let joining: Vec<(u64, Vec<usize>)> = self
+            .scan
+            .guests
+            .list
+            .iter()
+            .filter(|g| self.in_collection(g))
+            .map(|g| {
+                let tracks = g.library.tracks.iter().enumerate();
+                let new = tracks.filter(|&(i, t)| {
+                    // Not on its drive, the collection's own file, or its song.
+                    !t.path.is_empty()
+                        && !self.guest_track_held(g, i)
+                        && !songs.has(&t.artist, &t.title, t.duration_s)
+                });
+                (g.id, new.map(|(i, _)| i).collect())
+            })
+            .collect();
+        joining
+            .into_iter()
+            .flat_map(|(id, tracks)| self.guest_rows_of(id, tracks))
+            .collect()
     }
 
-    /// The guest's track `id` (a row of the guest shown), as it loads.
+    /// Whether the row `id` of the list shown is read only: a guest's (in
+    /// the guest's list or in the Collection list), a history's or a
+    /// computer's.
+    pub(super) fn read_only(&self, id: i64) -> bool {
+        id < 0
+            && (self.origin(id).is_some_and(|o| o.guest.is_some())
+                || matches!(
+                    self.source,
+                    Source::External(Outside::Guest(_), _)
+                        | Source::History(_)
+                        | Source::Remote(..)
+                ))
+    }
+
+    /// The guest's track `id` (a guest's row of the list shown), as it
+    /// loads.
     pub fn guest_load(&self, id: i64) -> Option<GuestLoad> {
-        let Source::External(Outside::Guest(gid), _) = self.source else {
+        if id >= 0 {
+            return None;
+        }
+        let Origin {
+            guest: Some(gid),
+            track: index,
+        } = self.origin(id)?
+        else {
             return None;
         };
         let guest = self.guest(gid)?;
-        let index = (*self.external_origin.get(usize::try_from(-id - 1).ok()?)?)?;
         let mut track = guest.library.tracks.get(index)?.clone();
         if track.path.is_empty() {
             // Not on this drive.
@@ -483,7 +682,9 @@ impl Browser {
         if id < 0 && matches!(self.source, Source::Remote(..)) {
             return self.remote_away(id);
         }
-        if path.is_empty() && matches!(self.source, Source::External(Outside::Guest(_), _)) {
+        let guests = self.origin(id).is_some_and(|o| o.guest.is_some())
+            || matches!(self.source, Source::External(Outside::Guest(_), _));
+        if path.is_empty() && guests {
             return (id < 0).then(|| tr("Not on this key").to_owned());
         }
         self.unavailable(path)
@@ -514,6 +715,7 @@ impl Browser {
             self.read_as_files(id, !files);
             ui.close();
         }
+        self.analyse_menu_item(ui, id);
         let mut guest_drive = true;
         if ui
             .checkbox(&mut guest_drive, tr("Guest drive"))
@@ -543,9 +745,8 @@ impl Browser {
         if self.scan.guests.list.is_empty() && off.is_empty() {
             return;
         }
-        ui.add_space(Space::L);
         let open = ui
-            .horizontal(|ui| self.caption_row(ui, "guests", "GUESTS").0)
+            .horizontal(|ui| self.caption_row(ui, "guests", Icon::Drive, "GUESTS").0)
             .inner;
         if !open {
             return;
@@ -558,11 +759,17 @@ impl Browser {
             .map(|g| g.name.clone())
             .collect();
         let ids: Vec<u64> = self.scan.guests.list.iter().map(|g| g.id).collect();
+        super::tree::one_step_in(ui, |ui| self.guest_rows(ui, &names, ids, off));
+    }
+
+    /// The rows under GUESTS: the guests, then the drives switched off.
+    fn guest_rows(&mut self, ui: &mut Ui, names: &[String], ids: Vec<u64>, off: Vec<String>) {
         for (i, id) in ids.into_iter().enumerate() {
-            self.guest_entry(ui, id, fold_key(&names, i));
+            self.guest_entry(ui, id, fold_key(names, i));
         }
         for name in off {
-            let entry = widgets::tree_item(ui, false, RichText::new(format!("⏏  {name}")).weak());
+            let entry =
+                widgets::tree_item_with(ui, false, Icon::Drive, RichText::new(&name).weak());
             entry.styled_menu(|ui| {
                 let mut guest_drive = false;
                 if ui.checkbox(&mut guest_drive, tr("Guest drive")).changed() {
@@ -600,19 +807,19 @@ impl Browser {
         if let Some(open) = self.forced_open(&fold) {
             state.set_open(open);
         }
-        let header = ui.horizontal(|ui| {
-            let spacing = ui.spacing().item_spacing;
-            ui.spacing_mut().item_spacing.x = 0.0;
-            state.show_toggle_button(ui, egui::collapsing_header::paint_default_icon);
-            ui.spacing_mut().item_spacing = spacing;
-            widgets::tree_item(ui, selected, format!("⏏  {label}")).on_hover_text(hover)
+        let open = state.is_open();
+        let mut row = None;
+        let header = state.show_header(ui, |ui| {
+            let entry = widgets::tree_head_item_with(ui, selected, Icon::Drive, label);
+            widgets::arrow_over_selected_bar(ui, &entry, open, selected);
+            row = Some(entry.on_hover_text(hover));
         });
-        let response = header.inner;
+        let response = row.expect("header shown");
         if response.clicked() {
             self.open_outside(kind, Vec::new());
         }
         response.styled_menu(|ui| self.guest_menu(ui, id));
-        state.show_body_indented(&header.response, ui, |ui| {
+        header.body(|ui| {
             ui.push_id(kind, |ui| {
                 for (i, node) in top.iter().enumerate() {
                     self.outside_node(ui, kind, node, &[i]);

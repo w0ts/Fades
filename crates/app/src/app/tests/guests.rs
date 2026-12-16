@@ -307,7 +307,7 @@ fn an_add_on_reader_goes_first_and_the_users_own_rows_are_the_collections() {
     let (id, label, count) = guests[0].clone();
     assert_eq!(
         (label.as_str(), count),
-        ("Your key", 2),
+        ("KEY", 2),
         "the reader, not the files"
     );
     h.app.browser.show_guest(id);
@@ -538,7 +538,7 @@ fn the_guests_come_below_the_playlists_and_folders() {
         found[0].top()
     };
     let guests = top("GUESTS");
-    assert!(top("📋 PLAYLISTS") < guests, "the playlists first");
+    assert!(top("PLAYLISTS") < guests, "the playlists first");
     if let [folders] = super::cues::text_at(&shapes, "FOLDERS", whole)[..] {
         assert!(folders.top() < guests, "the folders first");
     }
@@ -546,4 +546,49 @@ fn the_guests_come_below_the_playlists_and_folders() {
         h.app.browser.guest_walked_last(id),
         "the encoder reaches the guest last, before the pages at the foot"
     );
+}
+
+#[test]
+fn a_ticked_guest_joins_the_collection_list_read_only_and_keeps_its_tick_unplugged() {
+    let mut h = Harness::new("guest-collection");
+    let own = h.tracks(&["Own - Song"]);
+    let key = Drive::new(&mut h, "KEY");
+    silent_wav(&key.root, "Guest - Opener");
+    let (id, _, _) = h.guests_read()[0].clone();
+    h.app.browser.show_collection();
+    let rows = |h: &mut Harness| h.app.browser.search_shown("");
+    assert_eq!(rows(&mut h), own, "a new guest starts unticked");
+    let pane = super::cues::frame_with(&mut h, Vec::new());
+    assert_eq!(
+        super::collections::tick_shown(&pane, "✓  KEY"),
+        Some(false),
+        "its row under Collection"
+    );
+
+    h.app
+        .handle_browser_actions(vec![BrowserAction::GuestCollection {
+            name: "KEY".into(),
+            on: true,
+        }]);
+    assert_eq!(h.app.settings.guest_collections, ["KEY"]);
+    let shown = rows(&mut h);
+    assert_eq!(shown.len(), 2);
+    let opener = shown[1];
+    assert!(opener < 0);
+    let pane = super::cues::frame_with(&mut h, Vec::new());
+    assert_eq!(super::collections::tick_shown(&pane, "✓  KEY"), Some(true));
+
+    assert_eq!(h.app.browser.resolve(opener), None, "never imported");
+    h.app.load_from_library(0, opener);
+    h.until("deck A plays the guest's track", |app| {
+        app.decks[0].guest().is_some_and(|g| g.guest == id) && !app.decks[0].is_busy()
+    });
+    assert_eq!(h.library_rows(), 1, "no library row");
+
+    key.unplug(&mut h);
+    assert_eq!(rows(&mut h), own, "gone with its drive");
+    assert_eq!(h.app.settings.guest_collections, ["KEY"], "the tick stays");
+    std::fs::rename(&key.away, &key.root).unwrap();
+    h.guests_read();
+    assert_eq!(rows(&mut h).len(), 2, "back, ticked");
 }

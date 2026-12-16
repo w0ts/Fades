@@ -27,7 +27,7 @@ pub(super) fn section(ui: &mut Ui, s: &mut Settings, handle: &Handle, d: &Device
         return;
     };
     ui.add_space(Space::S);
-    ui.label(egui_strong(tr("You share")));
+    super::fades_sync_share::heading(ui, name);
     you_share(ui, s, handle, d, &guest.shares);
     they_share(ui, s, d, name);
 }
@@ -67,7 +67,7 @@ fn you_share(ui: &mut Ui, s: &mut Settings, handle: &Handle, d: &DeviceView, sha
     let edit = ScopeEdit::new(&summary, picked);
     let rows = edit.rows();
     if shares.is_empty() {
-        text::note(ui, tr("Nothing is shared with this device yet."));
+        text::note(ui, tr("None of your playlists is shared with this device."));
     } else {
         let (lists, tracks, bytes) = edit.totals();
         text::note(

@@ -1,4 +1,4 @@
-use crate::toolkit::Space;
+use crate::toolkit::Icon;
 use crate::toolkit::text;
 use crate::widgets::StyledMenu;
 use std::path::PathBuf;
@@ -235,6 +235,14 @@ pub(super) fn tracks_at(lib: &ExternalLibrary, at: &[usize]) -> Vec<usize> {
     }
 }
 
+/// Where a row of an outside library came from: its guest (none: the
+/// library shown) and its track there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Origin {
+    pub(super) guest: Option<u64>,
+    pub(super) track: usize,
+}
+
 pub(super) fn row(id: i64, t: &ExternalTrack) -> TrackRow {
     TrackRow {
         id,
@@ -457,7 +465,10 @@ impl Browser {
             }
             let id = -(self.external.len() as i64) - 1;
             self.external.push(row(id, track));
-            self.external_origin.push(Some(t));
+            self.external_origin.push(Some(Origin {
+                guest: None,
+                track: t,
+            }));
             ids.push(id);
         }
         ids
@@ -473,12 +484,25 @@ impl Browser {
     }
 
     pub(super) fn external_track(&self, id: i64) -> Option<&ExternalTrack> {
-        let Source::External(kind, _) = &self.source else {
-            return None;
+        let origin = self.origin(id)?;
+        let library = match (origin.guest, &self.source) {
+            (Some(guest), _) => &self.guest(guest)?.library,
+            (None, Source::External(kind, _)) => self.outside_library(*kind)?,
+            (None, _) => return None,
         };
-        let index = usize::try_from(-id - 1).ok()?;
-        let t = (*self.external_origin.get(index)?)?;
-        self.outside_library(*kind)?.tracks.get(t)
+        library.tracks.get(origin.track)
+    }
+
+    /// Where the row `id` came from, when it came from an outside library.
+    pub(super) fn origin(&self, id: i64) -> Option<Origin> {
+        if let Some(k) = crate::guests::next_pool::next_index(id) {
+            let &(guest, track) = self.scan.guests.in_next.pool.origins.get(k)?;
+            return Some(Origin {
+                guest: Some(guest),
+                track,
+            });
+        }
+        *self.external_origin.get(usize::try_from(-id - 1).ok()?)?
     }
 
     fn import_outside_tracks(&mut self, kind: Outside, at: &[usize]) {
@@ -618,25 +642,36 @@ impl Browser {
         if self.programs.is_empty() {
             return;
         }
-        ui.add_space(Space::L);
-        let faint = crate::theme::get(ui.ctx()).text_faint;
-        let caption = widgets::hud_label(ui, "DJ SOFTWARE", 10.0, faint);
+        // Folds like GUESTS, its libraries one step in.
+        let (open, caption) = ui
+            .horizontal(|ui| self.caption_row(ui, "dj_software", Icon::Turntable, "DJ SOFTWARE"))
+            .inner;
         caption.styled_menu(|ui| {
             if crate::widgets::menu_item(ui, tr("Look for Libraries Again")).clicked() {
                 self.find_programs();
                 ui.close();
             }
         });
-        for i in 0..self.programs.len() {
-            self.outside_tree(ui, Outside::Program(i));
+        if open {
+            super::tree::one_step_in(ui, |ui| {
+                for i in 0..self.programs.len() {
+                    self.outside_tree(ui, Outside::Program(i));
+                }
+            });
         }
     }
 
     pub(super) fn library_xml_tree(&mut self, ui: &mut Ui) {
         if self.library_xml.is_some() {
-            ui.add_space(Space::L);
-            crate::toolkit::text::caption(ui, "LIBRARY XML");
-            self.outside_tree(ui, Outside::Xml);
+            let open = ui
+                .horizontal(|ui| {
+                    self.caption_row(ui, "library_xml", Icon::File, "LIBRARY XML")
+                        .0
+                })
+                .inner;
+            if open {
+                super::tree::one_step_in(ui, |ui| self.outside_tree(ui, Outside::Xml));
+            }
         }
     }
 
@@ -652,15 +687,34 @@ impl Browser {
         };
         let (label, status, path) = (lib.label(), lib.status(), lib.path.clone());
         let top: Vec<ExternalNode> = lib.library().map_or_default(|l| l.playlists.clone());
-        let icon = if kind == Outside::Music {
-            "♫"
-        } else {
-            "🗂"
+        let icon = match kind {
+            Outside::Music => Icon::Note,
+            Outside::Xml => Icon::File,
+            Outside::Program(_) | Outside::Guest(_) => Icon::Turntable,
         };
         let selected = self.lit_source() == Some(&Source::External(kind, Vec::new()));
-        let mut response = ui
-            .selectable_label(selected, format!("{icon}  {label}"))
-            .interact(egui::Sense::drag());
+        // The library's row folds its playlists, with the same arrow as a
+        // playlist folder (open at first).
+        let fold = Fold::Outside(kind, Vec::new());
+        let id = ui.make_persistent_id(("outside", kind, "library"));
+        let mut state =
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+        if let Some(open) = self.forced_open(&fold) {
+            state.set_open(open);
+        }
+        let state_open = state.is_open();
+        let (_, header, _) = state
+            .show_header(ui, |ui| {
+                let row = widgets::tree_head_item_with(ui, selected, icon, &label);
+                if !top.is_empty() {
+                    widgets::arrow_over_selected_bar(ui, &row, state_open, selected);
+                }
+                row
+            })
+            .body(|_| {});
+        self.remember_fold(ui.ctx(), id, fold);
+        let open = state_open && !top.is_empty();
+        let mut response = header.inner.interact(egui::Sense::drag());
         response.dnd_set_drag_payload(SourceDrag(Source::External(kind, Vec::new())));
         if response.clicked() {
             self.open_outside(kind, Vec::new());
@@ -706,13 +760,15 @@ impl Browser {
         if let Some(status) = status {
             text::hint(ui, status);
         }
-        ui.push_id(kind, |ui| {
-            ui.indent("outside", |ui| {
-                for (i, node) in top.iter().enumerate() {
-                    self.outside_node(ui, kind, node, &[i]);
-                }
+        if open {
+            ui.push_id(kind, |ui| {
+                super::tree::one_step_in(ui, |ui| {
+                    for (i, node) in top.iter().enumerate() {
+                        self.outside_node(ui, kind, node, &[i]);
+                    }
+                });
             });
-        });
+        }
         if remove {
             self.library_xml = None;
             if matches!(self.source, Source::External(Outside::Xml, _)) {
@@ -733,7 +789,7 @@ impl Browser {
         let selected = self.lit_source() == Some(&Source::External(kind, at.to_vec()));
         let response = match node {
             ExternalNode::Playlist { name, .. } => {
-                ui.selectable_label(selected, format!("≡  {name}"))
+                widgets::tree_item_with(ui, selected, Icon::Playlist, name)
             }
             ExternalNode::Folder { name, children } => {
                 let id = ui.make_persistent_id(("outside", kind, at));
@@ -746,10 +802,13 @@ impl Browser {
                 if let Some(open) = self.forced_open(&fold) {
                     state.set_open(open);
                 }
+                let state_open = state.is_open();
                 let mut response = None;
                 state
                     .show_header(ui, |ui| {
-                        response = Some(ui.selectable_label(selected, format!("📁  {name}")));
+                        let row = widgets::tree_head_item_with(ui, selected, Icon::Folder, name);
+                        widgets::arrow_over_selected_bar(ui, &row, state_open, selected);
+                        response = Some(row);
                     })
                     .body(|ui| {
                         for (i, child) in children.iter().enumerate() {

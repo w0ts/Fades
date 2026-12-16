@@ -55,7 +55,7 @@ fn the_stats_button_shows_the_stats_under_the_card_in_place_of_the_list() {
     h.tracks(&["Alpha", "Beta"]);
     h.app.browser.open_matching();
     let list = painted(&mut h);
-    let next = *find(&list, tr("✨  Next")).expect("the pane's Next entry");
+    let next = *find(&list, tr("Next")).expect("the pane's Next entry");
     let button = *find(&list, tr("Stats")).expect("the card's Stats button");
     assert!(button.x > next.x, "in the browser pane");
     assert!(find(&list, "Alpha").is_some(), "the matched list");

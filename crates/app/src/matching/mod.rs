@@ -109,6 +109,7 @@ struct Inputs {
     sounds: usize,
     searching: bool,
     scope: u64,
+    guests: u64,
 }
 
 /// What the list shows.
@@ -139,18 +140,44 @@ pub struct Matching {
     pub stats: stats_view::StatsView,
     /// Measures came in since then and are not read yet.
     stale_since: Option<std::time::Instant>,
+    /// The guest drives' tracks suggested beside the library's.
+    guests: Guests,
+}
+
+/// Guest drives' tracks, from their analysis files: their rows (with ids
+/// of `guests::next_pool`) and measures, and a number that changes with
+/// them.
+#[derive(Debug, Default)]
+struct Guests {
+    rows: Vec<TrackRow>,
+    measures: Vec<(i64, Vec<(String, f64)>)>,
+    version: u64,
+}
+
+/// `rows` with the guests' after them.
+fn with_guests<'a>(rows: &'a [TrackRow], guests: &[TrackRow]) -> std::borrow::Cow<'a, [TrackRow]> {
+    if guests.is_empty() {
+        std::borrow::Cow::Borrowed(rows)
+    } else {
+        std::borrow::Cow::Owned(rows.iter().chain(guests).cloned().collect())
+    }
 }
 
 #[derive(Debug, Default)]
 struct Scope {
     members: Option<HashSet<i64>>,
+    /// The collections' own count of changes to `members`.
+    members_version: u64,
     played: HashSet<i64>,
     version: u64,
 }
 
 impl Scope {
     fn allows(&self, id: i64) -> bool {
-        !self.played.contains(&id) && self.members.as_ref().is_none_or(|m| m.contains(&id))
+        // A guest's track is in Next only while its drive is ticked.
+        let member = crate::guests::next_pool::next_index(id).is_some()
+            || self.members.as_ref().is_none_or(|m| m.contains(&id));
+        !self.played.contains(&id) && member
     }
 }
 
@@ -205,10 +232,15 @@ impl Matching {
                 log::warn!("matching: cannot store what track {id} sounds like: {e}");
             }
         }
-        let measures = lib.measures().unwrap_or_else(|e| {
+        let mut measures = lib.measures().unwrap_or_else(|e| {
             log::warn!("matching: cannot read the measures: {e}");
             Measures::new()
         });
+        for (id, values) in &self.guests.measures {
+            for (name, v) in values {
+                measures.entry(name.clone()).or_default().insert(*id, *v);
+            }
+        }
         let lookups = lib.lookups().unwrap_or_default();
         let matched = fades_library::retag::store::matched_records(&lookups);
         let streamed = lib.catalogue_rows().unwrap_or_default();
@@ -218,7 +250,7 @@ impl Matching {
                 .map(|(id, info)| (id, info.release_date))
                 .collect();
         let pool = Pool::build(
-            rows,
+            &with_guests(rows, &self.guests.rows),
             &measures,
             Sources {
                 matched: Some(&matched),
@@ -268,6 +300,7 @@ impl Matching {
             sounds: sounds.len(),
             searching,
             scope: self.scope.version,
+            guests: self.guests.version,
         };
         if self.shown.as_ref().is_some_and(|(i, _)| *i == inputs) {
             return false;
@@ -280,17 +313,39 @@ impl Matching {
     /// The tracks the random draw may pick from (so the 200 it shows are all
     /// in the list, not drawn from everything and then cut down). A new
     /// scope makes a new draw.
-    pub fn set_scope(&mut self, members: Option<&HashSet<i64>>, played: &HashSet<i64>) {
+    /// `members_version` changes whenever `members` does (the played tracks
+    /// only ever grow, so their count tells a change).
+    pub fn set_scope(
+        &mut self,
+        members: Option<&HashSet<i64>>,
+        members_version: u64,
+        played: &HashSet<i64>,
+    ) {
         let same = self.scope.played.len() == played.len()
-            && self.scope.members.as_ref().map(HashSet::len) == members.map(HashSet::len);
+            && self.scope.members_version == members_version
+            && self.scope.members.is_some() == members.is_some();
         if same {
             return;
         }
         self.scope = Scope {
             members: members.cloned(),
+            members_version,
             played: played.clone(),
             version: self.scope.version + 1,
         };
+    }
+
+    /// The guest drives' tracks to suggest beside the library's: their rows
+    /// and their measures (and styles) by id. Read again at the next
+    /// update, with a new draw.
+    pub fn set_guests(&mut self, rows: Vec<TrackRow>, measures: Vec<(i64, Vec<(String, f64)>)>) {
+        self.guests = Guests {
+            rows,
+            measures,
+            version: self.guests.version + 1,
+        };
+        self.data = None;
+        self.scope.version += 1;
     }
 
     /// A new draw of the random tracks shown while no deck is followed (the
@@ -345,7 +400,7 @@ impl Matching {
             None => self.load(lib, rows, sounds),
             Some(d) if d.rows != signature => {
                 d.pool = Pool::build(
-                    rows,
+                    &with_guests(rows, &self.guests.rows),
                     &d.measures,
                     Sources {
                         matched: Some(&d.matched),
@@ -587,7 +642,7 @@ mod tests {
         let rows = lib.tracks().unwrap();
         let members: HashSet<i64> = rows[..250].iter().map(|r| r.id).collect();
         let mut m = Matching::default();
-        m.set_scope(Some(&members), &HashSet::new());
+        m.set_scope(Some(&members), 1, &HashSet::new());
         m.update(&mut lib, &rows, &HashMap::new(), false);
         let list = m.list();
         assert_eq!(
@@ -596,5 +651,10 @@ mod tests {
             "200 of the 250 in scope, not 200 of 400 cut down"
         );
         assert!(list.iter().all(|id| members.contains(id)));
+        // Other collections of the same size: a new draw, from them only.
+        let others: HashSet<i64> = rows[150..400].iter().map(|r| r.id).collect();
+        m.set_scope(Some(&others), 2, &HashSet::new());
+        m.update(&mut lib, &rows, &HashMap::new(), false);
+        assert!(m.list().iter().all(|id| others.contains(id)));
     }
 }

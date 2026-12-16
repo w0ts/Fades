@@ -16,16 +16,23 @@ pub fn tempo_text(bpm: Option<f64>, cell: &Cell, source: Option<f64>) -> String 
     };
     let suffix = match cell.factor {
         Factor::AsIs => "",
-        Factor::Double => " ×2",
-        Factor::Half => " /2",
+        Factor::Double => "×2",
+        Factor::Half => "/2",
     };
-    match source.filter(|s| *s > 0.0) {
-        Some(src) => {
-            let pct = (cell.tempo - src) / src * 100.0;
-            format!("{bpm:.0}{suffix}  {pct:+.1}%")
+    // Each part in a place of its own, so the column's parts line up: the
+    // tempo in 3, the factor in 2, the gap right-aligned in 6 (whole
+    // percents from 10 on, to stay in it).
+    let gap = source.filter(|s| *s > 0.0).map_or_else(String::new, |src| {
+        let pct = (cell.tempo - src) / src * 100.0;
+        if pct.abs() < 9.95 {
+            format!("{pct:+.1}%")
+        } else {
+            format!("{pct:+.0}%")
         }
-        None => format!("{bpm:.0}{suffix}"),
-    }
+    });
+    format!("{bpm:>3.0}{suffix:<2}{gap:>6}")
+        .trim_end()
+        .to_owned()
 }
 
 /// Green to red by the tempo score.
@@ -59,9 +66,11 @@ pub fn key_text(key: Option<u8>, cell: &Cell, source: Option<u8>, notation: KeyN
         .zip(Wheel::of(sounding))
         .map_or_else(String::new, |(s, c)| {
             let (steps, same) = s.gap(c);
-            format!(" {}{steps}", if same { "" } else { "~" })
+            format!("{}{steps}", if same { "" } else { "~" })
         });
-    format!("{name}{shift}{gap}")
+    // The key in 3, the shift in 2, the gap right-aligned in 3: the parts
+    // line up down the column.
+    format!("{name:<3}{shift:<2}{gap:>3}").trim_end().to_owned()
 }
 
 /// The key score's colour: the named levels, then a fade from red to grey.
@@ -106,8 +115,26 @@ mod tests {
     #[test]
     fn the_columns_read_like_the_list() {
         let c = cell();
-        assert_eq!(tempo_text(Some(64.0), &c, Some(126.0)), "64 ×2  +1.6%");
-        assert_eq!(tempo_text(Some(64.0), &c, None), "64 ×2");
+        assert_eq!(tempo_text(Some(64.0), &c, Some(126.0)), " 64×2 +1.6%");
+        let far = Cell {
+            tempo: 140.0,
+            ..cell()
+        };
+        assert_eq!(tempo_text(Some(70.0), &far, Some(126.0)), " 70×2  +11%");
+        assert_eq!(tempo_text(Some(64.0), &c, None), " 64×2");
+        let plain = Cell {
+            factor: Factor::AsIs,
+            ..cell()
+        };
+        assert_eq!(
+            tempo_text(Some(129.0), &plain, Some(126.0))
+                .chars()
+                .position(|c| c == '%'),
+            tempo_text(Some(64.0), &c, Some(126.0))
+                .chars()
+                .position(|c| c == '%'),
+            "the gaps end in one place"
+        );
         assert_eq!(tempo_text(None, &c, Some(126.0)), "");
         // C sharp minor (13) shifted down: C minor, whose relative E flat
         // major sits one place from A flat major (8).
@@ -115,7 +142,14 @@ mod tests {
         let c_minor = MusicalKey::from_value(12)
             .unwrap()
             .name(KeyNotation::Sharps);
-        assert_eq!(text, format!("{c_minor}-1 ~1"));
+        assert_eq!(text, format!("{c_minor:<3}-1 ~1"));
+        let plain = Cell { shift: 0, ..c };
+        let unshifted = key_text(Some(12), &plain, Some(8), KeyNotation::Sharps);
+        assert_eq!(
+            unshifted.chars().count(),
+            text.chars().count(),
+            "{unshifted:?} {text:?}"
+        );
     }
 
     #[test]
