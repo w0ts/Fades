@@ -89,6 +89,7 @@ fn begun(s: &mut Side, home: &str) -> Moving {
                 homes: vec![s.dir.path().join(home)],
                 imports: s.dir.path().join("Imported"),
                 imports_are_copies: false,
+                stay: false,
             },
             library: Some(s.dir.path().join("library.sqlite")),
             settings: Box::new(settings.clone()),

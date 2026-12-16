@@ -305,6 +305,7 @@ mod tests {
                 homes: vec![home.clone()],
                 imports: dir.path().join("Imported"),
                 imports_are_copies: false,
+                stay: false,
             },
             library: Some(library),
             settings: Box::new(settings),

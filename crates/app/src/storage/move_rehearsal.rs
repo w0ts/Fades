@@ -90,6 +90,7 @@ impl Stage {
                 homes,
                 imports: own(super::imports_dir()),
                 imports_are_copies: false,
+                stay: false,
             },
             run,
         };
@@ -146,6 +147,7 @@ impl Stage {
                 homes: vec![home.clone()],
                 imports: run.join("me/Documents/Imported"),
                 imports_are_copies: false,
+                stay: false,
             },
             run,
         };

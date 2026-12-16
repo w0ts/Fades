@@ -35,6 +35,8 @@ pub(crate) struct Places {
     /// Everything in `imports` is Fades' own copy. Elsewhere only what
     /// Fades named: the folder may be the person's.
     pub imports_are_copies: bool,
+    /// Files stay where they are: on a computer Fades moves nothing.
+    pub stay: bool,
 }
 
 /// What a folder of Fades' own holds.
@@ -71,6 +73,9 @@ pub(crate) struct Sources {
 /// folders inside `places.imports`.
 pub(crate) fn sources(places: &Places, settings: &Settings, brought: &[String]) -> Sources {
     let mut out = Sources::default();
+    if places.stay {
+        return out;
+    }
     // The music folders chosen before: each collection's folder there has
     // the name it was given.
     let chosen: Vec<&PathBuf> = settings

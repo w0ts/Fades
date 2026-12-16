@@ -14,7 +14,7 @@ const HOME: &str = "/me/Music/Fades";
 struct Case {
     settings: Settings,
     brought: Vec<String>,
-    copies: bool,
+    places: Places,
     found: Vec<Found>,
     rows: BTreeMap<PathBuf, Row>,
     loaded: BTreeSet<PathBuf>,
@@ -33,6 +33,11 @@ impl Case {
                 sets_dir: at("Sample Sets"),
                 stems_dir: at("Stems"),
                 ..Settings::default()
+            },
+            places: Places {
+                homes: vec![PathBuf::from(HOME), PathBuf::from("/me/Music/Old")],
+                imports: PathBuf::from("/me/Documents/Imported"),
+                ..Places::default()
             },
             ..Self::default()
         }
@@ -77,15 +82,7 @@ impl Case {
     }
 
     fn sources(&self) -> Sources {
-        sources(
-            &Places {
-                homes: vec![PathBuf::from(HOME), PathBuf::from("/me/Music/Old")],
-                imports: PathBuf::from("/me/Documents/Imported"),
-                imports_are_copies: self.copies,
-            },
-            &self.settings,
-            &self.brought,
-        )
+        sources(&self.places, &self.settings, &self.brought)
     }
 
     fn plan(&self, root: &str) -> Plan {
@@ -186,6 +183,22 @@ fn a_persons_own_folders_stay() {
     );
 }
 
+#[test]
+fn on_a_computer_nothing_is_fades_to_move() {
+    let mut case = Case::new();
+    case.places.stay = true;
+    case.brought = vec!["Fades Sync".to_owned(), "Received from Eve".to_owned()];
+    let case = case
+        .collection("House", &["/me/Music/House", "/me/Music/Fades/House"])
+        .track("/me/Music/House/a.mp3", "Ada", "Dawn")
+        .track("/me/Music/Fades/House/b.mp3", "Ada", "Dusk")
+        .file("/me/Music/Fades/Recordings/Sets/night.fset", 1)
+        .file("/me/Music/Fades/Stems/023/a.fstem", 1)
+        .file("/me/Documents/Imported/Received from Eve/c.mp3", 1);
+    assert_eq!(case.sources(), Sources::default());
+    assert_eq!(targets(&case.plan("/usb/Fades")), Vec::<&str>::new());
+}
+
 /// Also one added inside a folder of Fades' own.
 #[test]
 fn a_folder_added_inside_a_collections_own_stays() {
@@ -283,7 +296,7 @@ fn music_received_before_goes_to_its_collection_or_its_sender() {
 fn copies_brought_in_on_a_touch_device_keep_their_tree() {
     let mut case = Case::new().track("/me/Documents/Imported/Trip/a/b.mp3", "Ada", "Dawn");
     case.brought = vec!["Trip".to_owned()];
-    case.copies = true;
+    case.places.imports_are_copies = true;
     assert_eq!(targets(&case.plan("/r")), ["/r/Imported/Trip/a/b.mp3"]);
 }
 

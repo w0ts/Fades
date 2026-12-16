@@ -125,6 +125,9 @@ pub const KEEPS_FILES: bool = !cfg!(target_os = "ios");
 #[derive(Debug, Clone, PartialEq)]
 pub struct StemDirs {
     pub own: PathBuf,
+    /// The folders new stems went to before: theirs are used, none are
+    /// written there.
+    pub earlier: Vec<PathBuf>,
     pub theirs: Option<PathBuf>,
     /// Save new stems next to their track instead of in `own`.
     pub beside_track: bool,
@@ -154,14 +157,19 @@ impl StemDirs {
     pub fn own_only() -> Self {
         Self {
             own: default_dir(),
+            earlier: Vec::new(),
             theirs: None,
             beside_track: false,
             cache: None,
         }
     }
 
+    fn own_folders(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.own).chain(&self.earlier)
+    }
+
     /// Stems already made for a track, wherever they were saved: next to the
-    /// track, then the own folder, then another application's folder, then
+    /// track, then the own folder and those of before, then another application's folder, then
     /// the stem cache. Own stem files under the earlier extension are found
     /// too.
     pub fn find(&self, hash: [u32; 4], track: Option<&Path>) -> Option<PathBuf> {
@@ -169,9 +177,9 @@ impl StemDirs {
         track
             .into_iter()
             .flat_map(|t| [beside(t), earlier_beside(t)])
-            .chain(own_stem_files(&self.own, hash))
+            .chain(self.own_folders().flat_map(|dir| own_stem_files(dir, hash)))
             .chain(
-                std::iter::once(&self.own)
+                self.own_folders()
                     .chain(&self.theirs)
                     .map(|base| stem_file(base, hash)),
             )
@@ -194,7 +202,8 @@ impl StemDirs {
     /// Stems the app made (and may delete): anything in the own folder, or
     /// a file in the app's own stem format.
     pub fn is_own(&self, file: &Path) -> bool {
-        file.starts_with(&self.own) || fades_formats::bstem::is_own_stem_file(file)
+        self.own_folders().any(|dir| file.starts_with(dir))
+            || fades_formats::bstem::is_own_stem_file(file)
     }
 }
 
@@ -403,6 +412,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("fades-stemdirs-{}", std::process::id()));
         let dirs = StemDirs {
             own: root.join("own"),
+            earlier: Vec::new(),
             theirs: Some(root.join("theirs")),
             beside_track: false,
             cache: None,
@@ -434,11 +444,33 @@ mod tests {
     }
 
     #[test]
+    fn stems_left_in_a_folder_of_before_are_found_and_none_are_made_there() {
+        let root = tempfile::tempdir().unwrap();
+        let before = root.path().join("before");
+        let dirs = StemDirs {
+            own: root.path().join("own"),
+            earlier: vec![before.clone()],
+            theirs: None,
+            beside_track: false,
+            cache: None,
+        };
+        let hash = [1, 2, 3, 4];
+        let left = fades_library::storage::own_stem_file(&before, hash);
+        std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+        std::fs::write(&left, b"x").unwrap();
+        assert_eq!(dirs.find(hash, None), Some(left.clone()));
+        assert!(dirs.is_own(&left));
+        let targets = dirs.targets(hash, Path::new("/music/Song.mp3"));
+        assert!(targets.iter().all(|t| !t.starts_with(&before)));
+    }
+
+    #[test]
     fn stems_saved_under_the_earlier_extension_are_still_found() {
         let root = std::env::temp_dir().join(format!("fades-earlier-ext-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dirs = StemDirs {
             own: root.join("own"),
+            earlier: Vec::new(),
             theirs: None,
             beside_track: false,
             cache: Some(root.join("cache")),
@@ -474,6 +506,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("fades-cache-find-{}", std::process::id()));
         let dirs = StemDirs {
             own: root.join("own"),
+            earlier: Vec::new(),
             theirs: None,
             beside_track: false,
             cache: Some(root.join("cache")),
@@ -497,6 +530,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("fades-beside-{}", std::process::id()));
         let dirs = StemDirs {
             own: root.join("own"),
+            earlier: Vec::new(),
             theirs: None,
             beside_track: true,
             cache: None,

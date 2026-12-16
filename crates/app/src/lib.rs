@@ -1037,6 +1037,11 @@ impl App {
             } else {
                 crate::realtime_stems::cache_dir()
             },
+            earlier: if stems::KEEPS_FILES {
+                storage::folders::earlier_stems(&self.settings)
+            } else {
+                Vec::new()
+            },
             theirs: self.settings.foreign_stems_dir.clone(),
             beside_track: self.settings.stems_beside_track && stems::KEEPS_FILES,
             cache: Some(crate::realtime_stems::cache_dir()),

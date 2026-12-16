@@ -406,6 +406,7 @@ mod tests {
         let id = b.add_files(std::slice::from_ref(&file))[0];
         b.set_stem_dirs(StemDirs {
             own: dir.join("own"),
+            earlier: Vec::new(),
             theirs: Some(dir.join("theirs")),
             beside_track: false,
             cache: None,
@@ -514,6 +515,7 @@ mod tests {
         let cache = dir.join("cache");
         b.set_stem_dirs(StemDirs {
             own: dir.join("own"),
+            earlier: Vec::new(),
             theirs: None,
             beside_track: false,
             cache: Some(cache.clone()),

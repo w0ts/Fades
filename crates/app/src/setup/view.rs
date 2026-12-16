@@ -204,7 +204,7 @@ fn body(ui: &mut Ui, show: &Show<'_>) -> Option<Action> {
 /// The question a step asks, and what it is about.
 fn question(ui: &mut Ui, show: &Show<'_>) {
     let (title, about) = match show.open.step() {
-        Some(Step::Root) => storage_view::question(),
+        Some(Step::Root) => storage_view::question(show.env.places.stay),
         Some(Step::Models) => models_view::question(),
         Some(Step::Test) => test_view::question(show),
         None => done_view::question(),

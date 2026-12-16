@@ -56,6 +56,40 @@ pub(crate) fn stems(s: &Settings) -> PathBuf {
     place(s, Layout::stems, || s.stems_dir.clone())
 }
 
+/// `now`, then the other places files of its kind were written to: those of
+/// the folders chosen before, and the one from before any was. What is
+/// there may have stayed, so it is still looked for.
+fn with_earlier(
+    settings: &Settings,
+    now: PathBuf,
+    inside: impl Fn(&Layout) -> PathBuf,
+    before: PathBuf,
+) -> Vec<PathBuf> {
+    let roots = settings.storage_before.iter().rev();
+    let earlier = roots.map(|(root, _)| inside(&Layout::new(root.clone())));
+    let mut out = vec![now];
+    for folder in earlier.chain([before]) {
+        if !out.contains(&folder) {
+            out.push(folder);
+        }
+    }
+    out
+}
+
+/// Every folder that may hold recorded sets, the one written to first.
+pub(crate) fn all_sets(s: &Settings) -> Vec<PathBuf> {
+    let before = Settings {
+        storage_root: None,
+        ..s.clone()
+    };
+    with_earlier(s, sets(s), Layout::sets, sets(&before))
+}
+
+/// The folders that may hold stems beside the one written to.
+pub(crate) fn earlier_stems(s: &Settings) -> Vec<PathBuf> {
+    with_earlier(s, stems(s), Layout::stems, s.stems_dir.clone()).split_off(1)
+}
+
 /// The music folder chosen, with what kind of place it is, for who writes
 /// to it without the settings at hand.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -224,6 +258,28 @@ mod tests {
             ]
         );
         assert_eq!(ready(&s), Ok(()), "no disk is asked");
+    }
+
+    #[test]
+    fn what_stayed_in_the_folders_of_before_is_still_looked_for() {
+        let none = Settings {
+            recordings_dir: "/a/Takes".into(),
+            stems_dir: "/d/Stems".into(),
+            ..Settings::default()
+        };
+        assert_eq!(all_sets(&none), [sets(&none)], "no folder was chosen");
+        assert_eq!(earlier_stems(&none), Vec::<PathBuf>::new());
+        let s = Settings {
+            storage_root: Some("/usb/Fades".into()),
+            storage_before: vec![("/one".into(), RootKind::Custom)],
+            ..none.clone()
+        };
+        let places = ["/usb/Fades/Sets", "/one/Sets"].map(PathBuf::from);
+        assert_eq!(all_sets(&s), [&places[..], &[sets(&none)]].concat());
+        assert_eq!(
+            earlier_stems(&s),
+            ["/one/Stems", "/d/Stems"].map(PathBuf::from)
+        );
     }
 
     #[test]

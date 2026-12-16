@@ -17,11 +17,19 @@ use crate::toolkit::{Role, Space, text};
 use crate::wifi_sync::audio::size_text;
 use crate::wifi_sync::rules::group_digits;
 
-pub(super) fn question() -> (&'static str, String) {
-    let about = tr(
-        "Recordings, sets, samples, stems and music you receive go in one folder. \
-         Folders you add yourself stay where they are.",
-    );
+/// `stay`: nothing there is now is offered to move.
+pub(super) fn question(stay: bool) -> (&'static str, String) {
+    let about = if stay {
+        tr(
+            "New recordings, sets, samples, stems and music you receive go in one folder. \
+             Everything you have now stays where it is.",
+        )
+    } else {
+        tr(
+            "Recordings, sets, samples, stems and music you receive go in one folder. \
+             Folders you add yourself stay where they are.",
+        )
+    };
     (tr("Where does Fades keep your music?"), about.to_owned())
 }
 

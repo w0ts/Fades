@@ -96,7 +96,11 @@ setup: SetupState { seen: u32, done: BTreeSet<Step> }   // Step = Root | Models 
   `native_dialog/ios/picker.rs` (`restore_access` at launch, before anything is written).
 - Old `Store::offered` keeps its meaning for older builds; the setup writes it too.
 
-## 3. Moving what exists (offered once)
+## 3. Moving what exists (offered once, on an iPhone or iPad)
+
+**On a computer nothing moves** (the User, 2026-12-16): the folder chosen is for what comes from
+then on. What is in the earlier folders is used from there: sets are listed, stems are found. A
+collection that gets another name keeps its folder.
 
 **What is Fades' own** (moved): files under `dirs::music()`, `dirs::earlier_music()`,
 `destination::default_root()` folders that Fades made for collections, `storage::imports_dir()`,
@@ -308,6 +312,8 @@ Mac (window)                                         iPhone (full screen)
   look for new files at the start waits too. After a crash the next start ends the move first.
   What sharing remembers (`syncdata::leaving`: members, kept files) is told the new places at the
   end of every run, before sharing goes on.
+- **On a computer** `Places::stay` makes the plan empty, so no move is offered or begun.
+  `folders::all_sets` and `folders::earlier_stems` name the folders looked in beside the new ones.
 - **A folder a person added inside a folder of Fades' own** stays, as every folder they added.
 - **Undo** for a week, until the next move, or while another root is not chosen; not while a deck
   has a track. Names taken meanwhile get ` (2)`. The log and the copies (library, settings) are in

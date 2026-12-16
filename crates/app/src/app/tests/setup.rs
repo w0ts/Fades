@@ -225,6 +225,31 @@ fn another_folder_is_picked_and_the_move_asked_for() {
     );
 }
 
+/// A folder chosen on a computer is for what comes from then on.
+#[test]
+fn on_a_computer_everything_there_is_stays() {
+    let mut h = fresh(themed("setup-stay"));
+    h.app.setup.env.places.stay = true;
+    let sets = h.app.setup.env.root.join("Recordings").join("Sets");
+    h.app.settings.recordings_dir = h.app.setup.env.root.join("Recordings");
+    let old = sets.join("night.fset");
+    write(&old, 2000);
+    h.app.open_setup(Who::New);
+    looked(&mut h);
+    assert!(shows(&mut h, "Everything you have now stays where it is."));
+    assert!(!shows(&mut h, "Move them here"));
+    press(&mut h, "Continue");
+    assert!(h.app.settings.storage_root.is_some());
+    assert_eq!(h.app.settings.storage_move, MoveState::Never);
+    press(&mut h, "Skip");
+    press(&mut h, "Skip");
+    press(&mut h, "Open Fades");
+    h.frame();
+    assert!(old.exists(), "it did not move");
+    let places = crate::storage::folders::all_sets(&h.app.settings);
+    assert!(places.contains(&sets), "and is still listed");
+}
+
 #[test]
 fn skipping_everything_changes_nothing_but_that_it_was_seen() {
     let mut h = fresh(themed("setup-skip"));

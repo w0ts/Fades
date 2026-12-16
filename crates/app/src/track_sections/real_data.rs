@@ -58,6 +58,7 @@ fn stem_dirs() -> StemDirs {
     let own = dirs.next().unwrap_or_else(crate::stems::default_dir);
     StemDirs {
         own,
+        earlier: Vec::new(),
         theirs: None,
         beside_track: false,
         cache: dirs.next(),

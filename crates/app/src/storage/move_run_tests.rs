@@ -105,6 +105,7 @@ impl Device {
                     homes: vec![self.base().join("Fades")],
                     imports: self.base().join("Imported"),
                     imports_are_copies: false,
+                    stay: false,
                 },
                 library: Some(self.base().join("library.sqlite")),
                 settings: Box::new(self.settings.clone()),

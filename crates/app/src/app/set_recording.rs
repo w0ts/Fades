@@ -745,8 +745,9 @@ impl App {
 
     /// The sets folder read again for the tree's Sets.
     pub(crate) fn refresh_set_listing(&mut self) {
-        let read: Vec<(PathBuf, SetHeader)> = set_file::sets_in(&self.sets_dir())
-            .into_iter()
+        let read: Vec<(PathBuf, SetHeader)> = crate::storage::folders::all_sets(&self.settings)
+            .iter()
+            .flat_map(|dir| set_file::sets_in(dir))
             .filter_map(|path| {
                 let header = set_file::read_header(&path)
                     .map_err(|e| log::warn!("set file {}: {e}", path.display()))
@@ -782,8 +783,9 @@ impl App {
 
     fn ask_next_part(&mut self) {
         let running = self.set.recording.as_ref().map(|r| r.part.clone());
-        let next = set_file::leftover_parts(&self.sets_dir())
-            .into_iter()
+        let next = crate::storage::folders::all_sets(&self.settings)
+            .iter()
+            .flat_map(|dir| set_file::leftover_parts(dir))
             .find(|p| Some(p) != running.as_ref());
         let Some(part) = next else {
             return;
