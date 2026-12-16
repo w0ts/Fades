@@ -55,14 +55,13 @@ impl Browser {
             return;
         }
         let playing = self.editor_page.playing;
-        let label = if playing {
-            format!("{} •", tr("Track Editor"))
-        } else {
-            tr("Track Editor").to_owned()
+        let work = crate::widgets::Work {
+            running: playing,
+            dot: playing,
         };
         let mark = Some(crate::widgets::Mark::Icon(crate::toolkit::Icon::Beats));
         let entry =
-            crate::widgets::tree_item_mark(ui, self.lit() == super::lit::Lit::Editor, mark, playing, label)
+            crate::widgets::tree_item_mark(ui, self.lit() == super::lit::Lit::Editor, mark, work, tr("Track Editor"))
                 .on_hover_text(tr(
                     "Edit a track's beatgrid, helpers and cue points on a deck of its own. Drop a deck's cover here to edit its track.",
                 ));
