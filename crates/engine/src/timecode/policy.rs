@@ -10,7 +10,8 @@
 //! - **Absolute** mode also corrects the deck's position from the record's
 //!   (nudges for small errors, a seek for a needle drop once the reads
 //!   agree for 20 ms). A drop is the needle lifted (`NEEDLE_LIFT_S`) and
-//!   put down elsewhere (`NEEDLE_MOVE_S`); a jump without that (a skip)
+//!   put down away from the deck's place (`NEEDLE_MOVE_S`); a jump without
+//!   a lift (a skip)
 //!   is ignored and the deck plays on. The mode changes only when the User changes it: a
 //!   jump made in the app puts the deck back at the needle, and near the
 //!   label the needle's position is not followed (the deck plays on by
@@ -21,7 +22,9 @@
 //!   skip, not a needle drop.
 //! - **Lost signal**: the last speed holds for a grace time; then a platter
 //!   that was stopping stops, and a lifted needle either lets the deck play
-//!   on at its last speed (Continue, shown as internal) or stops it.
+//!   on at its last speed (Continue, shown as internal) or stops it. A
+//!   rolling record whose input falls quiet has its needle lifted, whatever
+//!   bits its hum and noise make.
 //! - A synced deck that rolls is held on the clock while the platter stays
 //!   inside the margin (`band`), and follows it beyond.
 
@@ -75,10 +78,10 @@ pub fn needle_to_track(
 /// Whether the code coming back at `record_s` after `off_s` seconds
 /// without it is the needle put down elsewhere by the User: it was in the
 /// air long enough (`Tuning::needle_lift_s`) and came down far enough
-/// (`Tuning::needle_move_s`) from `lifted_at`, its last read (none: a
-/// first read).
-pub fn lifted_elsewhere(off_s: f64, lifted_at: Option<f64>, record_s: f64, t: &Tuning) -> bool {
-    off_s >= t.needle_lift_s && lifted_at.is_none_or(|at| (record_s - at).abs() >= t.needle_move_s)
+/// (`Tuning::needle_move_s`) from `expected`, where the deck has got to
+/// since (none: a first read).
+pub fn lifted_elsewhere(off_s: f64, expected: Option<f64>, record_s: f64, t: &Tuning) -> bool {
+    off_s >= t.needle_lift_s && expected.is_none_or(|at| (record_s - at).abs() >= t.needle_move_s)
 }
 
 /// Whether `map` places the deck by shares for a track of `end_s`.
@@ -149,10 +152,10 @@ const DROP_S: f64 = 0.5;
 /// (`GRACE_S`) a dropout is bridged with.
 pub const NEEDLE_LIFT_S: f64 = 0.3;
 /// ...and only if the needle came down at least this far (seconds of
-/// record) from where it was lifted. A revolution is 1.8 s of record at
-/// 33 rpm (1.33 s at 45): a needle put back on the groove it left, or
-/// bouncing one groove off, lands within a revolution and is not a move.
-pub const NEEDLE_MOVE_S: f64 = 2.0;
+/// record) from where the deck has got to. As short as a jump (`DROP_S`):
+/// a needle put back near where it left places the deck too, and nearer
+/// than this the deck is nudged there.
+pub const NEEDLE_MOVE_S: f64 = DROP_S;
 /// A needle drop is taken once the reads agree for this long...
 const DROP_CONFIRM_S: f64 = 0.02;
 /// ...within this much.
@@ -268,6 +271,15 @@ pub struct Drive {
     pub correction: Correction,
 }
 
+/// Where the needle is, as the input's level tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Needle {
+    Down,
+    /// It left a rolling record: the input is quiet, and the bits its hum
+    /// and noise make are not the record's.
+    Up,
+}
+
 /// The policy's state between blocks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Policy {
@@ -308,10 +320,9 @@ pub struct Policy {
     hold_s: f64,
     /// The input's level while the code reads (0 before the first read).
     play_level: f64,
-    /// The last locked read: where the needle was before the code went.
-    last_read: Option<f64>,
+    needle: Needle,
     /// Where the code came back after a lift (`NEEDLE_LIFT_S`), at least
-    /// `NEEDLE_MOVE_S` from where it went: a jump now is the User's move.
+    /// `NEEDLE_MOVE_S` from the deck's place: a jump now is the User's move.
     put_down_at: Option<f64>,
     /// Seconds of record the needle skipped on its own since the deck was
     /// last placed: the deck plays on, so the needle reads this far from
@@ -368,7 +379,7 @@ impl Policy {
             off_s: 0.0,
             hold_s: 0.0,
             play_level: 0.0,
-            last_read: None,
+            needle: Needle::Down,
             put_down_at: None,
             skip_s: 0.0,
             band: Band::default(),
@@ -424,8 +435,9 @@ impl Policy {
         p.good_s = if good { p.good_s + dt } else { 0.0 };
         let trusted = good && (p.lost_s == 0.0 || p.good_s >= RECOVER_S);
         let fresh = trusted && r.record_s.is_some() && r.read_age_s < missing;
-        let in_air = !good || p.quiet(r.level, fresh, dt);
-        p.watch_lift(r.record_s.filter(|_| trusted), in_air, dt);
+        let quiet = p.quiet(r.level, fresh, dt);
+        p.watch_lift(r.record_s.filter(|_| trusted), !good || quiet, dt);
+        let trusted = trusted && !p.left_record(good, quiet, fresh);
         let held = p.hold(trusted && r.valid_bits < CODE_BACK_BITS, fresh, dt);
         let motion = if held {
             p.motion(dt)
@@ -464,6 +476,19 @@ impl Policy {
         level < LIFT_QUIET * self.play_level
     }
 
+    /// Whether the needle has left the record: the input of a rolling record
+    /// fell `quiet` with no `fresh` read, until the code reads again or bits
+    /// arrive at the playing level. A record slowed by hand is quiet too, but
+    /// is handled by then, so it is never taken for a lift.
+    fn left_record(&mut self, good: bool, quiet: bool, fresh: bool) -> bool {
+        if fresh || (good && !quiet) {
+            self.needle = Needle::Down;
+        } else if quiet && !self.handling {
+            self.needle = Needle::Up;
+        }
+        self.needle == Needle::Up
+    }
+
     /// Times how long the needle is in the air (`in_air`: no bits, or only
     /// the noise of a quiet input; a loud signal that does not verify is a
     /// shaken needle, not a lifted one) and, at the first read after, notes
@@ -476,11 +501,11 @@ impl Policy {
             return;
         };
         if self.off_s > 0.0 {
-            self.put_down_at = lifted_elsewhere(self.off_s, self.last_read, record_s, &self.tuning)
-                .then_some(record_s);
+            self.put_down_at =
+                lifted_elsewhere(self.off_s, self.record_expect, record_s, &self.tuning)
+                    .then_some(record_s);
             self.off_s = 0.0;
         }
-        self.last_read = Some(record_s);
     }
 
     /// Whether a rolling record that lost its code (bits arrive but do not
@@ -1091,15 +1116,42 @@ mod tests {
     }
 
     #[test]
-    fn a_needle_put_back_where_it_was_lets_the_deck_play_on() {
+    fn a_needle_put_back_near_where_it_was_places_the_deck() {
         // Case (d): a second in the air, put back on the groove it left
-        // (up to a revolution on); the deck plays on (Continue) or starts
-        // again where it stopped (Stop), without a seek.
+        // (up to a revolution off): the deck, played on (Continue) or
+        // stopped (Stop), goes to the needle.
         for lost in [LostSignal::Continue, LostSignal::Stop] {
-            for back in [0.0, 1.0, -1.5] {
+            for back in [0.0, 1.0, -0.4, -1.5] {
                 let mut t = Turntable::new(
                     Settings {
                         lost,
+                        ..settings(Mode::Absolute)
+                    },
+                    false,
+                );
+                t.play(1.0);
+                let lifted_at = t.needle;
+                t.silence(1.0);
+                t.needle = lifted_at + back;
+                t.play(1.0);
+                assert!(t.off().abs() < 0.01, "{lost:?} {back}: off {}", t.off());
+            }
+        }
+    }
+
+    #[test]
+    fn a_longer_drop_distance_lets_the_deck_play_on_near_its_place() {
+        // The distance set to 2 s: a needle put down nearer than that to
+        // the deck's place leaves the deck playing, without a seek.
+        for lost in [LostSignal::Continue, LostSignal::Stop] {
+            for back in [0.0, 1.0] {
+                let mut t = Turntable::new(
+                    Settings {
+                        lost,
+                        tuning: Tuning {
+                            needle_move_s: 2.0,
+                            ..Tuning::default()
+                        },
                         ..settings(Mode::Absolute)
                     },
                     false,
@@ -1133,8 +1185,8 @@ mod tests {
         ));
         assert!(!lifted_elsewhere(0.2, Some(10.0), 30.0, t), "too short");
         assert!(
-            !lifted_elsewhere(2.0, Some(10.0), 11.8, t),
-            "the same groove"
+            !lifted_elsewhere(2.0, Some(10.0), 10.4, t),
+            "where the deck is"
         );
         assert!(lifted_elsewhere(0.5, None, 10.0, t), "no read before");
     }

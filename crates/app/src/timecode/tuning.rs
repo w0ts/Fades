@@ -26,8 +26,8 @@ pub struct DvsTuning {
     pub knock_hold_s: f64,
     /// How long without the code counts as the needle lifted, in seconds.
     pub needle_lift_s: f64,
-    /// How far (seconds of record) a lifted needle must land from where it
-    /// left for the deck to follow it.
+    /// How far (seconds of record) from the deck's place a lifted needle
+    /// must land for the deck to jump there.
     pub needle_move_s: f64,
     /// 0: the quickest response; 1: the smoothest speed; 0.5: the default.
     pub smoothing: f64,

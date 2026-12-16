@@ -12,8 +12,8 @@ pub struct Tuning {
     pub knock_hold_s: f64,
     /// How long without the code counts as the needle lifted.
     pub needle_lift_s: f64,
-    /// How far (seconds of record) a lifted needle must come down from
-    /// where it left for the deck to follow it.
+    /// How far (seconds of record) from the deck's place a lifted needle
+    /// must come down for the deck to jump there.
     pub needle_move_s: f64,
     /// The speed's slow average, which a steady platter is held to.
     pub slow_s: f64,
@@ -41,7 +41,7 @@ mod tests {
     fn the_defaults_are_the_policy_s_constants_bit_for_bit() {
         let t = Tuning::default();
         assert_eq!(t.needle_lift_s.to_bits(), 0.3f64.to_bits());
-        assert_eq!(t.needle_move_s.to_bits(), 2.0f64.to_bits());
+        assert_eq!(t.needle_move_s.to_bits(), 0.5f64.to_bits());
         assert_eq!(t.slow_s.to_bits(), 0.03f64.to_bits());
         assert_eq!(t.fast_s.to_bits(), 0.01f64.to_bits());
         assert_eq!(t.knock_hold_s.to_bits(), 0.5f64.to_bits());

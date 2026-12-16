@@ -7,11 +7,12 @@ use super::*;
 
 /// The records compared: the first Traktor one and both sides of the
 /// second.
-const RECORDS: [Format; 3] = [Format::TraktorA, Format::TraktorMk2A, Format::TraktorMk2B];
+pub(super) const RECORDS: [Format; 3] =
+    [Format::TraktorA, Format::TraktorMk2A, Format::TraktorMk2B];
 
 /// `seconds` of the needle in the air while the platter turns on: the
 /// input carries hum and noise at `level` (0: silence).
-fn lift(rig: &mut Rig, seconds: f64, level: f32) {
+pub(super) fn lift(rig: &mut Rig, seconds: f64, level: f32) {
     let mut noise = Noise(3);
     let mut n = 0usize;
     let blocks = (seconds * f64::from(RATE) / BLOCK as f64).round() as usize;
