@@ -14,14 +14,9 @@ fn the_main_status_bar_keeps_to_what_changes_while_playing() {
     let has = |what: &str| texts.iter().any(|(t, _)| t.contains(what));
     // Any health: a slow machine can drop out while the test runs.
     assert!(
-        [
-            "audio ok",
-            "dropouts",
-            "device unplugged",
-            "Audio unavailable"
-        ]
-        .into_iter()
-        .any(has),
+        ["audio ok", "dropouts", "is gone", "does not answer"]
+            .into_iter()
+            .any(has),
         "the audio status"
     );
     assert!(has("xruns"), "the dropout counters");

@@ -198,7 +198,7 @@ impl App {
             .primary("Try Again")
             .error(error.clone())
             .show(ctx, |ui| {
-                popup::lead(ui, "The audio engine could not start.");
+                popup::lead(ui, "There is no sound.");
                 ui.add_space(Space::M);
                 popup::hint(ui, "Choose another output device.");
                 changed =

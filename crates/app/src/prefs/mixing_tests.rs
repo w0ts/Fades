@@ -127,6 +127,7 @@ fn routing_texts(settings: &Settings, channels: u16, size: egui::Vec2) -> Vec<St
         sample_rates: vec![48_000],
         buffer_range: None,
         inputs: 0,
+        low_rate: None,
     };
     let input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),

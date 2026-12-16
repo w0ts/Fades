@@ -10,6 +10,7 @@ mod app;
 mod arrangement;
 mod audio_bench;
 mod audio_rest;
+mod audio_trouble;
 mod audio_watch;
 mod auto_cue;
 mod auto_gain;

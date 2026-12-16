@@ -332,3 +332,31 @@ fn a_load_refused_by_a_full_queue_is_kept_and_sent_when_there_is_room() {
         "the load went once there was room"
     );
 }
+
+/// What is wrong stays on screen while Fades tries again by itself; asked
+/// by hand it says that it starts.
+#[test]
+fn the_trouble_stays_in_view_while_the_audio_is_tried_again() {
+    fn no_answer(_: &fades_engine::Config) -> crate::audio_watch::Started {
+        (Err("The sound output does not answer.".into()), true)
+    }
+    let mut h = lost_audio("audio-trouble");
+    h.app.audio_device.start = no_answer;
+    h.app.restart_audio(crate::audio_watch::Origin::Watch);
+    assert_eq!(h.app.engine.as_ref().err().unwrap(), "Device disconnected");
+    for _ in 0..500 {
+        h.app.watch_audio(&h.ctx);
+        if !h.app.audio_device.worker.busy() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(h.app.audio_missing, "looked at again later");
+    assert_eq!(
+        h.app.engine.as_ref().err().unwrap(),
+        "The sound output does not answer."
+    );
+    h.app.restart_audio(crate::audio_watch::Origin::Change);
+    let shown = h.app.engine.as_ref().err().unwrap();
+    assert_eq!(shown, crate::app::settings::RESTARTING);
+}

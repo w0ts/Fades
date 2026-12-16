@@ -424,6 +424,7 @@ impl App {
         }
         self.audio_device.told_lost = waiting;
         if !waiting {
+            self.watch_low_rate(ctx);
             return;
         }
         ctx.request_repaint_after(AUDIO_CHECK);
@@ -437,6 +438,26 @@ impl App {
             .worker
             .submit("listing the audio devices", move || {
                 Done::Present(fades_engine::device_present(wanted.as_deref(), &list()))
+            });
+    }
+
+    /// While the output is converted for a device in a call, looks whether
+    /// the call is over: nothing tells. The stream then opens again.
+    fn watch_low_rate(&mut self, ctx: &eframe::egui::Context) {
+        let low = |e: &Engine| e.info().low_rate.is_some() && !e.resting();
+        if !self.engine.as_ref().is_ok_and(low) {
+            return;
+        }
+        ctx.request_repaint_after(AUDIO_CHECK);
+        if !self.audio_device.check_due(AUDIO_CHECK) {
+            return;
+        }
+        self.audio_device.checked = std::time::Instant::now();
+        let wanted = self.settings.audio_config().device;
+        self.audio_device
+            .worker
+            .submit("reading the audio device's rate", move || {
+                Done::Present(fades_engine::full_rate_again(wanted.as_deref()))
             });
     }
 
@@ -575,7 +596,12 @@ impl App {
         self.live_key.forget();
         self.timecode.forget();
         self.keep_deck_states(origin);
-        let old = std::mem::replace(&mut self.engine, Err(RESTARTING.into()));
+        // Tried again by itself: what is wrong stays in view meanwhile.
+        let meanwhile = match &self.engine {
+            Err(trouble) if origin != Origin::Change => trouble.clone(),
+            _ => RESTARTING.into(),
+        };
+        let old = std::mem::replace(&mut self.engine, Err(meanwhile));
         let config = fades_engine::Config {
             inputs: self.audio_device.inputs_wanted,
             ..self.settings.audio_config()
@@ -916,7 +942,8 @@ pub(crate) fn start_engine(config: &fades_engine::Config) -> (Result<Engine, Str
         }
         Err(e) => {
             log::error!("audio engine failed to start: {e}");
-            (Err(e.to_string()), e.device_missing())
+            let text = crate::audio_trouble::no_start(&e, config.device.as_deref());
+            (Err(text), e.device_missing())
         }
     }
 }

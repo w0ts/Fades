@@ -1061,23 +1061,24 @@ impl App {
 
     pub(crate) fn status_bar(&mut self, ui: &mut Ui) {
         let t = theme::get(ui.ctx());
+        let wanted = self.settings.audio_config().device;
         ui.horizontal(|ui| match &mut self.engine {
             Ok(engine) => {
                 let stats = engine.controller().stats();
                 let dim = |text: String| RichText::new(text).size(Type::CAPTION).color(t.text_dim);
                 let (dot, health) = if engine.lost() {
-                    (t.danger, "device unplugged, waiting for it")
+                    (t.danger, crate::audio_trouble::lost(wanted.as_deref()))
                 } else if engine.resting() {
-                    (t.text_dim, "audio idle")
+                    (t.text_dim, "audio idle".to_owned())
                 } else if stats.xruns == 0 && stats.overruns == 0 {
-                    (t.play, "audio ok")
+                    (t.play, "audio ok".to_owned())
                 } else {
-                    (t.danger, "dropouts")
+                    (t.danger, "dropouts".to_owned())
                 };
                 ui.label(RichText::new("●").color(dot).size(Type::SMALL));
                 // The device, sample rate, buffer and latency are in the
                 // preferences; the bar keeps what changes while playing.
-                ui.label(dim(health.to_owned()));
+                ui.label(dim(health));
                 ui.label(
                     dim(format!("load {:>5.1} %", stats.load_permille as f64 / 10.0)).monospace(),
                 );
@@ -1086,13 +1087,11 @@ impl App {
                     stats.xruns, stats.overruns
                 )));
             }
+            Err(e) if e == super::settings::RESTARTING => {
+                ui.colored_label(t.text_dim, tr("The sound is starting again…"));
+            }
             Err(e) => {
-                let wait = if self.audio_missing {
-                    " (it starts when the device is plugged in)"
-                } else {
-                    ""
-                };
-                ui.colored_label(t.danger, format!("Audio unavailable: {e}{wait}"));
+                ui.colored_label(t.danger, e.as_str());
             }
         });
     }

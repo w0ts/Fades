@@ -59,6 +59,7 @@ pub mod live_tap;
 mod load_fade;
 pub mod load_hist;
 pub mod loop_recorder;
+mod low_rate;
 mod metronome;
 mod outside;
 pub use outside::{ClockMove, DriveMove, Outside, OutsideMove, ReplayMove};
@@ -343,6 +344,9 @@ pub struct StreamInfo {
     pub sample_rates: Vec<u32>,
     pub buffer_range: Option<(u32, u32)>,
     pub inputs: u16,
+    /// The device's own rate while it runs below the engine's (headphones in
+    /// a call): the output is converted to it.
+    pub low_rate: Option<u32>,
 }
 
 impl StreamInfo {
@@ -2187,17 +2191,51 @@ struct Opened {
     device: cpal::Device,
     config: StreamConfig,
     info: StreamInfo,
+    /// The rate the device ran at before it was opened.
+    current: u32,
 }
 
-fn open_device(config: &Config, rate: Option<u32>) -> Result<Opened, Error> {
+impl Opened {
+    /// What `e`, met while the stream was opened, means: a device asked for
+    /// another rate than its own may simply not take it now, though it
+    /// offers it (headphones in a call).
+    fn refused(&self, e: Error) -> Error {
+        if matches!(e, Error::Backend(_)) && self.config.sample_rate != self.current {
+            log::warn!("{}: {e}", self.info.device);
+            return Error::RateUnavailable(self.config.sample_rate);
+        }
+        e
+    }
+}
+
+/// Whether the device is asked for the rate wanted or taken at its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Wanted,
+    AsItIs,
+}
+
+fn find_device(wanted: Option<&str>) -> Result<cpal::Device, Error> {
     let host = cpal::default_host();
-    let device = match &config.device {
-        None => host.default_output_device().ok_or(Error::NoDevice)?,
+    match wanted {
+        None => host.default_output_device().ok_or(Error::NoDevice),
         Some(name) => host
             .output_devices()?
             .find(|d| d.description().is_ok_and(|desc| desc.name() == name))
-            .ok_or_else(|| Error::DeviceNotFound(name.clone()))?,
-    };
+            .ok_or_else(|| Error::DeviceNotFound(name.to_owned())),
+    }
+}
+
+/// Whether the device the output is converted for (`StreamInfo::low_rate`)
+/// runs at a full rate again: the call is over. Can wait on the device.
+pub fn full_rate_again(device: Option<&str>) -> bool {
+    find_device(device)
+        .and_then(|d| Ok(d.default_output_config()?))
+        .is_ok_and(|c| c.sample_rate() >= low_rate::FULL_RATE)
+}
+
+fn open_device(config: &Config, rate: Option<u32>, ask: Ask) -> Result<Opened, Error> {
+    let device = find_device(config.device.as_deref())?;
     let device_name = device
         .description()
         .map_or_else(|_| "unknown".to_owned(), |d| d.name().to_owned());
@@ -2236,12 +2274,22 @@ fn open_device(config: &Config, rate: Option<u32>) -> Result<Opened, Error> {
             .map(|c| (c.min_sample_rate(), c.max_sample_rate()))
             .collect::<Vec<_>>(),
     );
-    let supported = rate
-        .or(config.sample_rate)
-        .filter(|r| *r != current.sample_rate())
+    let wanted = rate.or(config.sample_rate);
+    let device_rate = current.sample_rate();
+    let supported = wanted
+        .filter(|r| *r != device_rate && ask == Ask::Wanted)
         .and_then(|r| ranges.into_iter().find_map(|c| c.try_with_sample_rate(r)))
         .unwrap_or(current);
-    let requested = config.buffer_frames.unwrap_or(DEFAULT_BUFFER_FRAMES);
+    let (stream_rate, sample_rate) = (
+        supported.sample_rate(),
+        low_rate::engine_rate(supported.sample_rate(), wanted),
+    );
+    let requested = low_rate::frames_at(
+        config.buffer_frames.unwrap_or(DEFAULT_BUFFER_FRAMES),
+        sample_rate,
+        stream_rate,
+    );
+    let in_engine = |frames: u32| low_rate::frames_at(frames, stream_rate, sample_rate);
     let buffer_range = match supported.buffer_size() {
         SupportedBufferSize::Range { min, max } => Some((*min, *max)),
         SupportedBufferSize::Unknown => None,
@@ -2262,22 +2310,24 @@ fn open_device(config: &Config, rate: Option<u32>) -> Result<Opened, Error> {
     let main = main_channels(config.main, stream_config.channels);
     let info = StreamInfo {
         device: device_name,
-        sample_rate: stream_config.sample_rate,
+        sample_rate,
         channels: stream_config.channels,
         buffer_frames: match buffer_size {
-            BufferSize::Fixed(n) => Some(n),
+            BufferSize::Fixed(n) => Some(in_engine(n)),
             BufferSize::Default => None,
         },
         monitor: monitor_channels(config.monitor, stream_config.channels, main),
         main,
         sample_rates,
-        buffer_range,
+        buffer_range: buffer_range.map(|(min, max)| (in_engine(min), in_engine(max))),
         inputs: 0,
+        low_rate: (sample_rate != stream_rate).then_some(stream_rate),
     };
     Ok(Opened {
         device,
         config: stream_config,
         info,
+        current: device_rate,
     })
 }
 
@@ -2292,6 +2342,9 @@ fn play(
     let (renderer, lost) = (Arc::clone(renderer), Arc::clone(lost));
     let mut guard = stream_guard::RenderGuard::new(Arc::clone(failed));
     let channel_count = usize::from(opened.info.channels);
+    let (engine_rate, device_rate) = (opened.info.sample_rate, opened.config.sample_rate);
+    let mut down = low_rate::Down::new(engine_rate, device_rate, channel_count);
+    let converted = down.is_some();
     if let Ok(mut r) = renderer.lock() {
         r.set_main_channels((
             usize::from(opened.info.main.0),
@@ -2316,8 +2369,11 @@ fn play(
                     if let Some(latency) = latency {
                         r.set_output_latency(latency);
                     }
-                    guard.render(data, |out| {
-                        r.render(out, channel_count, monitor_channels);
+                    guard.render(data, |out| match &mut down {
+                        None => r.render(out, channel_count, monitor_channels),
+                        Some(down) => down.fill(out, |block| {
+                            r.render(block, channel_count, monitor_channels);
+                        }),
                     });
                 }
                 Err(_) => data.fill(0.0),
@@ -2331,13 +2387,21 @@ fn play(
                 log::warn!("audio device lost: {err}");
                 lost.store(true, Ordering::Relaxed);
             }
+            // The stream follows the system's output by itself; one made for
+            // a call's rate is opened again for the new device.
+            ErrorKind::DeviceChanged => {
+                log::info!("audio: {err}");
+                if converted {
+                    lost.store(true, Ordering::Relaxed);
+                }
+            }
             _ => log::error!("audio stream error: {err}"),
         },
         None,
     )?;
     stream.play()?;
     if let Ok(n) = stream.buffer_size() {
-        opened.info.buffer_frames = Some(n);
+        opened.info.buffer_frames = Some(low_rate::frames_at(n, device_rate, engine_rate));
     }
     Ok(stream)
 }
@@ -2402,10 +2466,23 @@ impl std::fmt::Debug for Reopened {
 impl ReopenJob {
     /// Stops the old streams, opens the device and the new streams. Every
     /// step can wait on the device: not for the UI thread.
-    pub fn run(self) -> Result<Reopened, Error> {
+    pub fn run(mut self) -> Result<Reopened, Error> {
         let began = Instant::now();
-        drop(self.old);
-        let mut opened = open_device(&self.config, Some(self.rate))?;
+        drop(std::mem::take(&mut self.old));
+        let opened = match self.open(Ask::Wanted) {
+            Err(Error::RateUnavailable(_)) => self.open(Ask::AsItIs),
+            opened => opened,
+        }?;
+        log::info!(
+            "audio reopened in {} ms: {:?}",
+            began.elapsed().as_millis(),
+            opened.info
+        );
+        Ok(opened)
+    }
+
+    fn open(&self, ask: Ask) -> Result<Reopened, Error> {
+        let mut opened = open_device(&self.config, Some(self.rate), ask)?;
         if opened.info.sample_rate != self.rate {
             return Err(Error::RateUnavailable(self.rate));
         }
@@ -2425,13 +2502,11 @@ impl ReopenJob {
             &self.lost,
             &self.failed,
         )
-        .inspect_err(|_| self.lost.store(true, Ordering::Relaxed))?;
+        .map_err(|e| {
+            self.lost.store(true, Ordering::Relaxed);
+            opened.refused(e)
+        })?;
         let input = open_input(&mut opened.info, self.inputs);
-        log::info!(
-            "audio reopened in {} ms: {:?}",
-            began.elapsed().as_millis(),
-            opened.info
-        );
         Ok(Reopened {
             stream,
             input,
@@ -2485,7 +2560,14 @@ impl Drop for Engine {
 
 impl Engine {
     pub fn start(config: &Config) -> Result<Self, Error> {
-        let mut opened = open_device(config, None)?;
+        match Self::start_at(config, Ask::Wanted) {
+            Err(Error::RateUnavailable(_)) => Self::start_at(config, Ask::AsItIs),
+            started => started,
+        }
+    }
+
+    fn start_at(config: &Config, ask: Ask) -> Result<Self, Error> {
+        let mut opened = open_device(config, None, ask)?;
         let (mut renderer, controller) = channel_for_device(
             opened.info.sample_rate,
             opened.info.buffer_frames.unwrap_or(DEFAULT_BUFFER_FRAMES),
@@ -2505,7 +2587,8 @@ impl Engine {
         let renderer = Arc::new(Mutex::new(renderer));
         let lost = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
-        let stream = play(&mut opened, &renderer, &controller.stats, &lost, &failed)?;
+        let stream = play(&mut opened, &renderer, &controller.stats, &lost, &failed)
+            .map_err(|e| opened.refused(e))?;
         log::info!("audio started: {:?}", opened.info);
         Ok(Self {
             stream: Some(stream),
@@ -2668,6 +2751,7 @@ impl Engine {
             sample_rates: vec![sample_rate],
             buffer_range: None,
             inputs: 0,
+            low_rate: None,
         };
         (
             Self {
@@ -2777,11 +2861,12 @@ fn offered_rates(ranges: &[(u32, u32)]) -> Vec<u32> {
 }
 
 impl Error {
-    /// The device is not there (yet): the app waits and looks again.
+    /// The device is not there, or does not answer (yet): the app waits and
+    /// looks again.
     pub fn device_missing(&self) -> bool {
         matches!(
             self,
-            Self::NoDevice | Self::DeviceNotFound(_) | Self::NotReady { .. }
+            Self::NoDevice | Self::DeviceNotFound(_) | Self::NotReady { .. } | Self::Backend(_)
         )
     }
 
@@ -2836,6 +2921,7 @@ mod tests {
             sample_rates: Vec::new(),
             buffer_range: None,
             inputs: 0,
+            low_rate: None,
         };
         super::count_inputs(&mut info, false, Some(session));
         super::count_inputs(&mut info, true, Some(session));
@@ -2903,6 +2989,11 @@ mod tests {
         assert!(device_present(None, &devices));
         assert!(!device_present(None, &[]));
         assert!(Error::DeviceNotFound("S4".into()).device_missing());
+        let silent = cpal::Error::with_message(ErrorKind::DeviceNotAvailable, "timed out");
+        assert!(
+            Error::Backend(silent).device_missing(),
+            "it may answer later"
+        );
         assert!(!Error::RateUnavailable(44_100).device_missing());
     }
 
