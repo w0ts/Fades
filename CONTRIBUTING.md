@@ -83,7 +83,7 @@ Only a release tag publishes installers (`.github/workflows/release.yml`):
 
 `X.Y.Z` must match the workspace version (`Cargo.toml`); otherwise nothing is
 published. The release goes out once the packages for all three systems are
-ready.
+ready and the checks of its commit have passed (`scripts/wait-for-checks.sh`).
 
 `scripts/release.sh` sets the workspace version, commits it, tags and, after
 asking, pushes `main` and the tag:

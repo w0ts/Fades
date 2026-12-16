@@ -2,7 +2,8 @@ name: release
 
 # Builds the installers and publishes them.
 #   - A pushed tag vX.Y.Z[-suffix] that matches the workspace version builds
-#     them, publishes the release with the models and announces it.
+#     them, and once the commit's checks (check.yml) have passed publishes
+#     the release with the models and announces it.
 #   - A manual run (Actions tab) only builds them, as artifacts of the run.
 #
 # macOS and Windows build on the organization's own machines (runner labels
@@ -365,10 +366,26 @@ jobs:
           path: ${{ runner.temp }}/stem-model/htdemucs_core.onnx
           if-no-files-found: error
 
+  checks:
+    # The packages build meanwhile; only publishing waits for the checks.
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - name: Wait for this commit's checks to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/wait-for-checks.sh "$GITHUB_REPOSITORY" "$(git rev-parse HEAD)"
+
   release:
     # The models live on their own release (MODELS_RELEASE in
     # crates/app/src/support/mod.rs): publishing does not wait for them.
-    needs: [version, package]
+    needs: [version, package, checks]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
