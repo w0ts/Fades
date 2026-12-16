@@ -15,7 +15,7 @@ use super::{DeckEvent, DeckView};
 use crate::i18n::tr;
 use crate::timecode::calibration::Calibrate;
 use crate::timecode::{DeckMonitor, DeckTimecode};
-use crate::toolkit::{self, Icon};
+use crate::toolkit::{self, Icon, Lit};
 
 /// What a freshly picked DVS deck says until it has an input.
 pub(crate) const NO_INPUT: &str = "Choose the turntable's input: DVS button > Input";
@@ -24,6 +24,11 @@ const NO_DEVICE_INPUT: &str = "The audio device has no inputs: choose the turnta
 /// An input peak above this carries a signal (a timecode record reads
 /// around 0.1 to 0.3; an idle input, under 0.001).
 const SIGNAL_FLOOR: f32 = 0.01;
+/// From this share of the last second with the code read, it reads.
+const READS: f32 = 0.5;
+/// What the half lit DVS button says.
+const DIRTY: &str = "A signal, but its code does not read: a dirty record or needle, \
+                     or not a timecode record";
 
 /// What a DVS deck's panel shows, fed by the app each frame from the
 /// deck's settings (`App::feed_dvs_views`).
@@ -41,10 +46,26 @@ pub(crate) struct DvsSetup {
 }
 
 impl DvsSetup {
-    /// Whether the DVS button is lit: the decoder runs and its input
-    /// carries a signal.
-    fn lit(&self) -> bool {
-        self.monitor.active && self.hint().is_none()
+    /// The DVS button: lit while the record's code reads, half lit on a
+    /// signal whose code mostly does not (over the last second, so a scratch
+    /// or a speck of dust does not make it flicker), grey without one.
+    fn lit(&self) -> Lit {
+        if !self.monitor.active || self.hint().is_some() {
+            return Lit::Off;
+        }
+        let quality = self.monitor.state.map_or(0.0, |s| s.quality);
+        if quality >= READS { Lit::On } else { Lit::Half }
+    }
+
+    /// What the DVS button says on hover.
+    fn tooltip(&self) -> String {
+        self.hint().unwrap_or_else(|| {
+            match self.lit() {
+                Lit::Half => DIRTY,
+                _ => "DVS: this deck plays from a timecode record (click: its setup)",
+            }
+            .to_owned()
+        })
     }
 
     /// What the deck says while it cannot read a record: a device without
@@ -124,17 +145,13 @@ impl DeckView {
         let Some(setup) = self.dvs.as_deref() else {
             return Vec::new();
         };
-        let t = crate::theme::get(ui.ctx());
         let button = ui
             .add(
                 toolkit::Button::icon(Icon::Turntable)
-                    .lit(setup.lit())
-                    .color(t.deck(self.index))
+                    .state(setup.lit())
                     .size(size),
             )
-            .on_hover_text(tr(setup.hint().as_deref().unwrap_or(
-                "DVS: this deck plays from a timecode record (click: its setup)",
-            )));
+            .on_hover_text(tr(&setup.tooltip()));
         let deck = self.index;
         crate::learn_mode::tag(ui, button.rect, fades_control::Action::TimecodeOn { deck });
         let mut edited = (setup.deck.clone(), setup.routing);
@@ -292,26 +309,37 @@ mod tests {
     }
 
     #[test]
-    fn the_dvs_button_is_lit_only_while_the_input_has_a_signal() {
+    fn the_dvs_button_is_lit_by_the_code_and_half_lit_by_a_dirty_signal() {
         let mut setup = DvsSetup {
             inputs: 2,
             routing: Some((0, 1)),
             peaks: vec![0.2, 0.2],
             monitor: DeckMonitor {
                 active: true,
+                state: Some(fades_engine::timecode::TimecodeState {
+                    quality: 0.9,
+                    ..fades_engine::timecode::TimecodeState::default()
+                }),
                 ..DeckMonitor::default()
             },
             ..DvsSetup::default()
         };
-        assert!(setup.lit());
+        assert_eq!(setup.lit(), Lit::On);
+        assert!(!setup.tooltip().contains(DIRTY));
+        setup.monitor.state = Some(fades_engine::timecode::TimecodeState {
+            quality: 0.1,
+            ..fades_engine::timecode::TimecodeState::default()
+        });
+        assert_eq!(setup.lit(), Lit::Half, "the code mostly does not read");
+        assert_eq!(setup.tooltip(), DIRTY);
         setup.peaks = vec![0.0, 0.0];
-        assert!(!setup.lit(), "a silent input");
+        assert_eq!(setup.lit(), Lit::Off, "a silent input");
         setup.peaks = vec![0.2, 0.2];
         setup.routing = None;
-        assert!(!setup.lit(), "no input chosen");
+        assert_eq!(setup.lit(), Lit::Off, "no input chosen");
         setup.routing = Some((0, 1));
         setup.monitor.active = false;
-        assert!(!setup.lit(), "the decoder is off");
+        assert_eq!(setup.lit(), Lit::Off, "the decoder is off");
     }
 
     /// A saved pair the device does not have (another interface plugged

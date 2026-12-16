@@ -694,9 +694,9 @@ A deck's right-click panel picks its type in the Deck column: Track,
 Sample, Live Input and DVS (a turntable icon). A DVS deck is a track deck
 the record on a turntable moves; picking it turns the Timecode feature on,
 so the entry never depends on that switch. Its transport row has a DVS
-button where PLAY is on other decks (the turntable icon, lit in the deck's
-colour while its input has a signal, grey otherwise: no signal, no input
-chosen). What to do then is in the button's tooltip and at the top of its
+button where PLAY is on other decks (the turntable icon: lit blue while the
+record's code reads, half lit on a signal whose code does not, grey without
+a signal or an input chosen). What to do then is in the button's tooltip and at the top of its
 panel; the deck itself shows no message. The DVS button opens the deck's DVS panel,
 the one place its DVS settings are
 made and kept per deck: record, speed, input pair (the live input deck's

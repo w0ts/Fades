@@ -556,15 +556,12 @@ impl DeckView {
         ),
         size: Option<(egui::Vec2, f32)>,
     ) -> Option<DeckEvent> {
-        let t = theme::get(ui.ctx());
         let state = timecode.and_then(|c| c.state);
         let chosen = timecode.map_or(mode, |c| c.mode);
         // The mode in effect (only the User changes it).
         let shown = state.map_or(chosen, |s| crate::timecode::Mode::of_engine(s.mode));
         let controls = shown != crate::timecode::Mode::Internal;
-        let mut button = toolkit::Button::new(shown.short())
-            .lit(controls)
-            .color(t.deck(self.index));
+        let mut button = toolkit::Button::new(shown.short()).lit(controls);
         if let Some((size, text)) = size {
             button = button.size(size).text_size(text);
         }
