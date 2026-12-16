@@ -8,18 +8,16 @@ pub enum Source {
     Main,
     Cue,
     Ext,
-    Aux,
 }
 
 impl Source {
-    pub const ALL: [Self; 4] = [Self::Main, Self::Cue, Self::Ext, Self::Aux];
+    pub const ALL: [Self; 3] = [Self::Main, Self::Cue, Self::Ext];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Main => "MAIN",
             Self::Cue => "CUE",
             Self::Ext => "EXT",
-            Self::Aux => "AUX",
         }
     }
 

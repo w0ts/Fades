@@ -6,6 +6,7 @@
 
 use eframe::egui::{Popup, PopupCloseBehavior, Pos2, Rangef, Rect, Response, Ui, vec2};
 
+use crate::features::Feature;
 use crate::i18n::tr;
 use crate::status::DeckType;
 use crate::toolkit::{self, Icon};
@@ -140,9 +141,14 @@ impl DeckView {
         item.entries()
             .into_iter()
             .filter(|&entry| match entry {
-                Entry::DeckType(t) => {
-                    offers(t, current, (self.sample_decks, self.timecode_feature))
-                }
+                Entry::DeckType(t) => offers(
+                    t,
+                    current,
+                    (
+                        self.features.on(Feature::SampleDecks),
+                        self.features.on(Feature::Timecode),
+                    ),
+                ),
                 // Only with a track loaded.
                 Entry::OpenInLibrary => self.track_id().is_some(),
                 _ => true,
@@ -181,6 +187,7 @@ impl DeckView {
         match entry {
             Entry::Readout(readout) => self.parts.readouts.shows(readout),
             Entry::BigView(view) => self.parts.big_view == view,
+            Entry::PairedLanes => self.parts.paired_lanes,
             // A hidden big view is in none of the places. The position is
             // the decks' choice, lit on every size.
             Entry::Above(wave) => {
@@ -218,6 +225,8 @@ impl DeckView {
                 self.parts = self.parts.with_big_view(view);
             }
             Entry::BigView(view) => self.parts = self.parts.with_big_view(view),
+            // The look stays: stems interleave as lanes, else the waveforms.
+            Entry::PairedLanes => self.parts = self.parts.with_paired_lanes(!on),
             // A position never changes the size.
             Entry::Above(wave) => {
                 let view = self.parts.big_view.unhidden(self.show_stems);
@@ -364,6 +373,10 @@ fn with_hint(response: Response, entry: Entry) -> Response {
         Entry::BigView(BigView::StemLanes) => response
             .on_hover_text(tr("A track without stems shows the waveform."))
             .on_disabled_hover_text(tr("Stems are switched off (Features)")),
+        Entry::PairedLanes => response.on_hover_text(tr(
+            "Above the decks, the two decks of a row in one strip, the first deck's waveform \
+                 above a line and the second deck's below; with stem lanes, a line per stem.",
+        )),
         Entry::Above(WaveAbove::Small) => response.on_hover_text(tr(
             "The small strip above the decks shows the waveform, without the stem lanes.",
         )),
@@ -392,6 +405,7 @@ fn entry_icon(entry: Entry) -> Icon {
         // A palette is drawn with a sample of its colours instead.
         Entry::BigView(BigView::Waveform) | Entry::Palette(_) => Icon::Wave,
         Entry::BigView(BigView::StemLanes) | Entry::StemPlace(StemPlace::OnBigView) => Icon::Lanes,
+        Entry::PairedLanes => Icon::LanePairs,
         Entry::BigView(BigView::Off) => Icon::Off,
         Entry::Above(WaveAbove::Off) => Icon::WaveInDeck,
         Entry::Above(WaveAbove::Small) => Icon::WaveAboveSmall,
@@ -486,6 +500,19 @@ mod tests {
                 entry_icon(Entry::WaveMode(mode))
             );
         }
+    }
+
+    #[test]
+    fn interleaving_switches_and_keeps_the_look_without_stems_too() {
+        let mut deck = DeckView::new(0);
+        deck.show_stems = false;
+        deck.parts = deck.parts.with_big_view(BigView::Waveform);
+        assert!(deck.entry_enabled(Entry::PairedLanes), "stems not needed");
+        deck.apply_entry(Entry::PairedLanes, false);
+        assert!(deck.entry_on(Entry::PairedLanes, LOOKS));
+        assert_eq!(deck.parts.big_view, BigView::Waveform, "the look stays");
+        deck.apply_entry(Entry::PairedLanes, true);
+        assert!(!deck.parts.paired_lanes);
     }
 
     #[test]
@@ -590,7 +617,7 @@ mod tests {
         deck.show_stems = false;
         assert!(!deck.entry_enabled(lanes));
         assert!(deck.entry_enabled(Entry::BigView(BigView::Waveform)));
-        deck.sample_decks = false;
+        deck.features = deck.features.with(Feature::SampleDecks, false);
         assert!(
             !deck
                 .menu_entries(Item::DeckType)
@@ -601,7 +628,7 @@ mod tests {
     #[test]
     fn the_deck_type_group_offers_dvs_and_a_dvs_deck_lights_it() {
         let mut deck = DeckView::new(1);
-        deck.sample_decks = false;
+        deck.features = deck.features.with(Feature::SampleDecks, false);
         let dvs = Entry::DeckType(DeckType::Timecode);
         assert!(
             deck.menu_entries(Item::DeckType).contains(&dvs),
@@ -767,7 +794,10 @@ mod tests {
     #[test]
     fn no_column_is_taller_than_the_big_view_s() {
         let mut deck = DeckView::new(0);
-        assert!(deck.sample_decks, "every deck type offered: the longest");
+        assert!(
+            deck.features.on(Feature::SampleDecks),
+            "every deck type offered: the longest"
+        );
         let big = column_height(&mut deck, Column::BigView);
         for column in Column::ALL {
             let height = column_height(&mut deck, column);

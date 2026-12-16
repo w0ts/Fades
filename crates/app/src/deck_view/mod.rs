@@ -32,6 +32,8 @@ mod grid_panel;
 mod header;
 pub mod heights;
 mod held_popup;
+mod interleave;
+pub use interleave::Shared;
 mod keep;
 pub(crate) mod layout_menu;
 #[cfg(test)]
@@ -639,10 +641,9 @@ pub struct DeckView {
     parts: DeckParts,
     /// How many decks the screen shows (the layout menu offers 2 or 4).
     pub deck_count: usize,
-    /// Whether sample decks are on (the layout menu offers the type).
-    pub sample_decks: bool,
-    /// Whether the DVS feature is on (the layout menu offers the type).
-    pub timecode_feature: bool,
+    /// The features on: the types the layout menu offers, and where the
+    /// deck's loop can be dragged or saved.
+    pub features: crate::features::Features,
     /// The pads of the controller playing this deck, while it has pad modes.
     pub pad_modes: Option<PadModeView>,
     /// The pad mode picked on screen, shown instead of the controller's.
@@ -823,8 +824,7 @@ impl DeckView {
             shown_size: None,
             parts: DeckParts::default(),
             deck_count: 2,
-            sample_decks: true,
-            timecode_feature: true,
+            features: crate::features::Features::default(),
             pad_modes: None,
             pad_mode_pick: None,
             controller_pads: None,
@@ -1244,6 +1244,12 @@ impl DeckView {
         self.loaded.as_ref().and_then(|l| l.key_text.as_deref())
     }
 
+    /// The loudness the panel knows of its track (tests).
+    #[cfg(test)]
+    pub fn lufs(&self) -> Option<f64> {
+        self.loaded.as_ref().and_then(|l| l.lufs)
+    }
+
     pub fn track_end_warning(&mut self, state: &DeckState) {
         let on = crate::track_end::warning(state, self.warnings.end_s);
         match (on, self.end_warning_since) {
@@ -1255,6 +1261,21 @@ impl DeckView {
 
     pub fn locked(&self) -> bool {
         self.loaded.as_ref().is_some_and(|l| l.locked)
+    }
+
+    /// The track's key and loudness changed in the library: the panel shows
+    /// them. A value given as `None` stays as it is. Only what the deck
+    /// shows: its sound, gain and trim are left alone.
+    pub fn set_facts(&mut self, key_text: Option<String>, lufs: Option<f64>) {
+        let Some(loaded) = &mut self.loaded else {
+            return;
+        };
+        if key_text.is_some() {
+            loaded.key_text = key_text;
+        }
+        if lufs.is_some() {
+            loaded.lufs = lufs;
+        }
     }
 
     pub fn set_locked(&mut self, locked: bool) {

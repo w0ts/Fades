@@ -423,3 +423,61 @@ fn no_more_cues_than_slots() {
         .collect();
     assert_eq!(plan(&[], &starts, 120.0, &[]).unwrap().len(), HOTCUES);
 }
+
+fn look_job(track: i64) -> Job {
+    (
+        track,
+        PathBuf::from(format!("/nonexistent/{track}.wav")),
+        TempoMap::constant(120.0, 0.0).unwrap(),
+    )
+}
+
+/// What the queue gives back within a few seconds, at least `n`.
+fn found(jobs: &mut SectionJobs, n: usize) -> Vec<Found> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut found = Vec::new();
+    while found.len() < n && std::time::Instant::now() < deadline {
+        found.extend(jobs.poll());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    found
+}
+
+#[test]
+fn the_detection_counts_its_tracks_waits_while_held_and_stops() {
+    let ctx = eframe::egui::Context::default();
+    let mut jobs = SectionJobs::default();
+    let name = |t: i64| format!("#{t}");
+    assert!(jobs.job(&name).is_none(), "idle");
+    jobs.hold.set(true);
+    jobs.add(vec![look_job(1), look_job(2)], vec![], Purpose::Store, &ctx);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(jobs.poll().is_empty(), "held: nothing looked at");
+    let bar = jobs.job(&name).expect("it shows while held");
+    assert_eq!((bar.done, bar.total), (0, Some(2)));
+    assert!(bar.stoppable);
+    jobs.cancel();
+    assert!(jobs.job(&name).is_none(), "stopped: nothing waits");
+    jobs.hold.set(false);
+    jobs.add(vec![look_job(3)], vec![], Purpose::Store, &ctx);
+    let done = found(&mut jobs, 1);
+    assert_eq!(done.iter().map(|f| f.track).collect::<Vec<_>>(), [3]);
+    assert!(done[0].sections.is_err(), "no such file");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(jobs.poll().is_empty(), "the stopped tracks never come");
+    assert!(jobs.job(&name).is_none(), "finished");
+}
+
+#[test]
+fn while_a_deck_plays_a_track_waits_for_its_turn() {
+    let ctx = eframe::egui::Context::default();
+    let mut jobs = SectionJobs::default();
+    jobs.pace.set(true);
+    let other = jobs.pace.turn();
+    jobs.add(vec![look_job(4)], vec![], Purpose::Store, &ctx);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(jobs.poll().is_empty(), "another track holds the one turn");
+    assert!(jobs.job(&|t| t.to_string()).is_some_and(|b| b.paced));
+    drop(other);
+    assert_eq!(found(&mut jobs, 1)[0].track, 4, "its turn came");
+}

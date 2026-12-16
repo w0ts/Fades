@@ -18,6 +18,10 @@ use crate::waveform::{WaveMode, WavePalette};
 #[serde(from = "SavedParts")]
 pub struct DeckParts {
     pub big_view: BigView,
+    /// The two decks of a row in one strip above the decks, interleaved:
+    /// the first deck's waveform as a half wave above a line, the second
+    /// deck's below; with both decks' stem lanes, a line per stem.
+    pub paired_lanes: bool,
     /// Where the stems' controls go; none in parts saved before they had
     /// a place of their own ([`Self::stem_place`]).
     pub stem_controls: Option<StemPlace>,
@@ -37,6 +41,7 @@ impl Default for DeckParts {
     fn default() -> Self {
         Self {
             big_view: BigView::default(),
+            paired_lanes: false,
             stem_controls: None,
             position: WaveAbove::Off,
             above_size: WaveAbove::Big,
@@ -67,6 +72,7 @@ pub fn by_row<T: Copy, const N: usize>(per_deck: [T; N]) -> [T; N] {
 #[serde(default)]
 struct SavedParts {
     big_view: Option<BigView>,
+    paired_lanes: Option<bool>,
     stem_controls: Option<StemPlace>,
     position: Option<WaveAbove>,
     above_size: Option<WaveAbove>,
@@ -87,6 +93,7 @@ impl From<SavedParts> for DeckParts {
         });
         Self {
             big_view: saved.big_view.or(earlier).unwrap_or(d.big_view),
+            paired_lanes: saved.paired_lanes.unwrap_or(d.paired_lanes),
             stem_controls: saved.stem_controls.or(d.stem_controls),
             position: saved.position.unwrap_or(d.position),
             above_size: saved
@@ -116,6 +123,15 @@ impl DeckParts {
                 WaveAbove::Off => self.above_size,
                 above => above,
             },
+            ..self
+        }
+    }
+
+    /// These parts with the two decks interleaved, or not.
+    #[must_use]
+    pub fn with_paired_lanes(self, paired_lanes: bool) -> Self {
+        Self {
+            paired_lanes,
             ..self
         }
     }
@@ -220,7 +236,7 @@ impl Item {
             Self::BigView => WaveMode::ALL
                 .map(Entry::WaveMode)
                 .into_iter()
-                .chain([Entry::BigView(BigView::StemLanes)])
+                .chain([Entry::BigView(BigView::StemLanes), Entry::PairedLanes])
                 .collect(),
             Self::Above => WaveAbove::ALL
                 .map(Entry::Above)
@@ -245,6 +261,9 @@ pub enum Entry {
     Readout(Readout),
     /// The stem lanes as the big view's look, or the big view hidden.
     BigView(BigView),
+    /// The two decks of a row interleaved in one strip, or each in its
+    /// own.
+    PairedLanes,
     Above(WaveAbove),
     StemPlace(StemPlace),
     /// The big view's waveform in this mode.
@@ -274,6 +293,7 @@ impl Entry {
                 Readout::NextCue => "Next cue",
             },
             Self::BigView(view) => view.name(),
+            Self::PairedLanes => "Interleave the two decks",
             Self::Above(WaveAbove::Off) => "In deck",
             Self::Above(WaveAbove::Small) => "Small",
             Self::Above(WaveAbove::Big) => "Big",
@@ -398,6 +418,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interleaving_is_saved_and_off_in_earlier_parts() {
+        let paired = DeckParts::default().with_paired_lanes(true);
+        let saved = serde_json::to_string(&paired).unwrap();
+        assert_eq!(serde_json::from_str::<DeckParts>(&saved).unwrap(), paired);
+        let earlier: DeckParts = serde_json::from_str(r#"{"big_view":"StemLanes"}"#).unwrap();
+        assert!(!earlier.paired_lanes);
+    }
+
+    #[test]
     fn another_big_view_keeps_the_rest() {
         let parts = DeckParts::default();
         let waveform = parts.with_big_view(BigView::Waveform);
@@ -413,8 +442,12 @@ mod tests {
     #[test]
     fn the_big_view_s_looks_end_with_the_lanes_switch_set_apart() {
         let mut looks: Vec<Entry> = WaveMode::ALL.map(Entry::WaveMode).to_vec();
-        looks.push(Entry::BigView(BigView::StemLanes));
-        assert_eq!(Item::BigView.entries(), looks, "the lanes after the looks");
+        looks.extend([Entry::BigView(BigView::StemLanes), Entry::PairedLanes]);
+        assert_eq!(
+            Item::BigView.entries(),
+            looks,
+            "the lanes after the looks, then their pairs"
+        );
         let apart: Vec<Entry> = Item::BigView
             .entries()
             .into_iter()
@@ -474,6 +507,7 @@ mod tests {
             old,
             DeckParts {
                 big_view: BigView::Waveform,
+                paired_lanes: false,
                 stem_controls: None,
                 position: WaveAbove::Off,
                 above_size: WaveAbove::Big,
@@ -657,7 +691,7 @@ mod tests {
         assert_eq!(
             entries.len(),
             Readout::ALL.len()
-                + WaveMode::ALL.len() + 1 // the big view's looks, the lanes too
+                + WaveMode::ALL.len() + 2 // the big view's looks, the lanes and interleaving too
                 + WaveAbove::ALL.len() + 1 // the positions, hidden too
                 + StemPlace::ALL.len()
                 + WaveMode::ALL.len() // the overview's looks

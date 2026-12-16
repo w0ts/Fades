@@ -47,6 +47,30 @@ pub struct Follow {
 }
 
 impl DeckPadMode {
+    /// A deck starting on the saved `mode` (`kept`).
+    pub fn starting(mode: PadMode) -> Self {
+        let mode = if mode == PadMode::Freeze {
+            Self::default().mode
+        } else {
+            mode
+        };
+        Self {
+            mode,
+            before_freeze: mode,
+            ..Self::default()
+        }
+    }
+
+    /// The mode to save for the next launch: a freeze does not outlive the
+    /// session, so Freeze keeps the mode before it.
+    pub fn kept(self) -> PadMode {
+        if self.mode == PadMode::Freeze {
+            self.before_freeze
+        } else {
+            self.mode
+        }
+    }
+
     pub fn mode(self) -> PadMode {
         self.mode
     }
@@ -128,6 +152,22 @@ pub fn icon(mode: PadMode) -> Icon {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_saved_mode_comes_back_and_a_freeze_does_not() {
+        let mut d = DeckPadMode::starting(PadMode::Loops);
+        assert_eq!(d.mode(), PadMode::Loops);
+        assert_eq!(d.kept(), PadMode::Loops);
+        assert_eq!(d.pick(PadMode::Freeze), Some(true));
+        assert_eq!(d.kept(), PadMode::Loops, "Freeze saves the mode before it");
+        let start = DeckPadMode::starting(PadMode::Freeze);
+        assert_eq!(
+            start.mode(),
+            DeckPadMode::default().mode(),
+            "never starts frozen"
+        );
+    }
+
     use super::*;
     use PadMode::*;
 

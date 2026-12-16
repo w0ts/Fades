@@ -1734,7 +1734,7 @@ pub fn next_capture_source(from: usize, capturable: [bool; 5]) -> usize {
     (1..=4)
         .map(|step| (from + step) % 5)
         .find(|&i| capturable[i])
-        .unwrap_or(4)
+        .unwrap_or(from)
 }
 
 fn beat_position_label(beat: f64) -> String {
@@ -1981,14 +1981,14 @@ mod tests {
         let only_d = [false, false, false, true, false];
         assert_eq!(default_capture_source(2, only_d), 3);
         assert_eq!(
-            next_capture_source(3, only_d),
+            next_capture_source(3, [false, false, false, true, true]),
             4,
             "no other: the loop recorder"
         );
         assert_eq!(
-            next_capture_source(3, [false; 5]),
-            4,
-            "none: the loop recorder"
+            next_capture_source(3, only_d),
+            3,
+            "the loop recorder off: it stays"
         );
         assert_eq!(quantize_label(1), "1/2");
         assert_eq!(quantize_label(4), "4");

@@ -714,13 +714,10 @@ impl DeckView {
             }
         }
         let dragged = response.drag_delta().x;
-        if dragged != 0.0
-            && let Some(grid) = self.grid(state).filter(|_| state.loaded)
+        if let Some(phase_move) =
+            phase_drag(dragged, rect.width()).filter(|_| state.loaded && self.grid(state).is_some())
         {
-            let beats = f64::from(dragged / rect.width());
-            out.push(self.deck(DeckCommand::Seek {
-                seconds: state.position_s + grid.span_s(state.position_s, beats),
-            }));
+            out.push(self.deck(phase_move));
             if synced {
                 out.push(Command::Sync(SyncCommand::ReleasePhase(self.index)));
             }
@@ -852,8 +849,38 @@ fn notice_color(t: &theme::Theme, level: Level, bright: bool) -> egui::Color32 {
     }
 }
 
+/// What a drag of `dragged` points on the phase meter `width` wide does: a
+/// move by that share of a beat, from where the deck is when it lands (a
+/// seek from the position shown, a frame old on a playing deck, would land
+/// behind it on a small drag forward). Inside a loop it stays in it.
+fn phase_drag(dragged: f32, width: f32) -> Option<DeckCommand> {
+    (dragged != 0.0 && width > 0.0).then(|| DeckCommand::BeatJump {
+        beats: f64::from(dragged / width),
+        stay_in_loop: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_phase_drag_moves_by_its_share_of_a_beat_forward_or_back() {
+        let beats = |d| match phase_drag(d, 100.0) {
+            Some(DeckCommand::BeatJump {
+                beats,
+                stay_in_loop,
+            }) => {
+                assert!(stay_in_loop);
+                Some(beats)
+            }
+            _ => None,
+        };
+        assert_eq!(beats(25.0), Some(0.25), "right: forward");
+        let back = beats(-10.0).expect("a move");
+        assert!((back + 0.1).abs() < 1e-6, "left: back, {back}");
+        assert_eq!(beats(0.0), None);
+        assert!(phase_drag(5.0, 0.0).is_none(), "no meter, no move");
+    }
+
     use super::*;
 
     #[test]

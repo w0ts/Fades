@@ -25,6 +25,8 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use fades_analysis::section_map::PartKind;
 use fades_analysis::sections::{self, Candidate};
@@ -33,6 +35,7 @@ use fades_formats::tempo::TempoMap;
 use fades_library::CuePoint;
 pub use fades_library::automatic_cues::FilledSlot;
 
+use crate::background_jobs::{Job as BackgroundJob, JobKind};
 use crate::track_sections::Section;
 
 /// Every section cue's name starts with this, so a later run can tell them
@@ -359,14 +362,49 @@ pub struct Found {
     pub from_store: bool,
 }
 
+/// What the detection threads share with the queue: the tracks waiting and
+/// being looked at, the one taken last, and the run's generation (a
+/// [`SectionJobs::cancel`] starts a new one: the batches of the older one
+/// stop before their next track).
+#[derive(Debug, Default)]
+struct Counts {
+    waiting: usize,
+    working: usize,
+    current: Option<i64>,
+    generation: usize,
+}
+
 /// Runs the detection for a batch of tracks, one after the other, on a
-/// thread of its own.
-#[derive(Default)]
+/// thread of its own at the lowest priority, paced with the other
+/// background work: while a deck plays each track waits for its turn
+/// ([`crate::background_pace`]), and nothing starts while the app sleeps.
 pub struct SectionJobs {
     done: Vec<Receiver<Found>>,
     /// Results already known (the library's automatic cues), for the next
     /// [`Self::poll`].
     ready: Vec<Found>,
+    counts: Arc<Mutex<Counts>>,
+    /// The tracks looked at in this run (since the queue was idle).
+    finished: usize,
+    started: Instant,
+    /// The threads wait here, before their next track, while the app sleeps.
+    pub(crate) hold: crate::idle_sleep::Hold,
+    /// One track at a time while sound plays (shared with the other queues).
+    pub(crate) pace: crate::background_pace::Pace,
+}
+
+impl Default for SectionJobs {
+    fn default() -> Self {
+        Self {
+            done: Vec::new(),
+            ready: Vec::new(),
+            counts: Arc::default(),
+            finished: 0,
+            started: Instant::now(),
+            hold: crate::idle_sleep::Hold::default(),
+            pace: crate::background_pace::Pace::default(),
+        }
+    }
 }
 
 impl std::fmt::Debug for SectionJobs {
@@ -384,6 +422,11 @@ impl SectionJobs {
         self.ready.push(found);
     }
 
+    /// The tracks waiting or being looked at.
+    fn left(&self) -> usize {
+        self.counts.lock().map_or(0, |c| c.waiting + c.working)
+    }
+
     /// Looks at `jobs`, each with the file of its stems when it has some
     /// (`stems`, in the same order).
     pub fn add(
@@ -393,37 +436,77 @@ impl SectionJobs {
         purpose: Purpose,
         wake: &eframe::egui::Context,
     ) {
+        if jobs.is_empty() {
+            return;
+        }
+        if self.left() == 0 {
+            self.finished = 0;
+            self.started = Instant::now();
+        }
+        let generation = match self.counts.lock() {
+            Ok(mut c) => {
+                if c.waiting + c.working == 0 {
+                    c.current = None;
+                }
+                c.waiting += jobs.len();
+                c.generation
+            }
+            Err(_) => return,
+        };
         let (tx, rx) = mpsc::channel();
-        let wake = wake.clone();
+        let batch = Batch {
+            counts: Arc::clone(&self.counts),
+            generation,
+            hold: self.hold.clone(),
+            pace: self.pace.clone(),
+            purpose,
+            wake: wake.clone(),
+        };
+        let count = jobs.len();
         let spawned = std::thread::Builder::new()
             .name("section cues".into())
-            .spawn(move || {
-                let stems = stems.into_iter().chain(std::iter::repeat(None));
-                for ((track, path, grid), stems) in jobs.into_iter().zip(stems) {
-                    let (sections, map) = look(&path, stems.as_deref(), &grid);
-                    let found = Found {
-                        track,
-                        grid,
-                        sections,
-                        map,
-                        purpose,
-                        from_store: false,
-                    };
-                    if tx.send(found).is_err() {
-                        break;
-                    }
-                    wake.request_repaint();
-                }
-            });
+            .spawn(move || batch.run(jobs, stems, &tx));
         match spawned {
             Ok(_) => self.done.push(rx),
-            Err(e) => log::warn!("section cues: cannot start a worker: {e}"),
+            Err(e) => {
+                log::warn!("section cues: cannot start a worker: {e}");
+                if let Ok(mut c) = self.counts.lock() {
+                    c.waiting = c.waiting.saturating_sub(count);
+                }
+            }
         }
+    }
+
+    /// Drops the tracks not started yet; those being looked at finish.
+    pub fn cancel(&mut self) {
+        if let Ok(mut c) = self.counts.lock() {
+            c.generation += 1;
+            c.waiting = 0;
+        }
+    }
+
+    /// The run as the status row shows it, `name` naming its tracks;
+    /// `None` while nothing waits.
+    pub fn job(&self, name: &dyn Fn(i64) -> String) -> Option<BackgroundJob> {
+        let (left, current) = self
+            .counts
+            .lock()
+            .ok()
+            .map(|c| (c.waiting + c.working, c.current))?;
+        (left > 0).then(|| {
+            BackgroundJob::new(JobKind::Sections, "Detecting sections")
+                .counted(self.finished, self.finished + left)
+                .since(self.started)
+                .on(current.map(name))
+                .paced(self.pace.is_paced())
+                .stoppable()
+        })
     }
 
     /// The tracks finished since the last call.
     pub fn poll(&mut self) -> Vec<Found> {
         let mut found = std::mem::take(&mut self.ready);
+        let known = found.len();
         self.done.retain(|rx| {
             loop {
                 match rx.try_recv() {
@@ -433,7 +516,83 @@ impl SectionJobs {
                 }
             }
         });
+        self.finished += found.len() - known;
         found
+    }
+}
+
+/// One batch's thread: what it shares with the queue and how it goes.
+struct Batch {
+    counts: Arc<Mutex<Counts>>,
+    generation: usize,
+    hold: crate::idle_sleep::Hold,
+    pace: crate::background_pace::Pace,
+    purpose: Purpose,
+    wake: eframe::egui::Context,
+}
+
+impl Batch {
+    fn run(self, jobs: Vec<Job>, stems: Vec<Option<PathBuf>>, tx: &mpsc::Sender<Found>) {
+        crate::background_pace::lowest_priority();
+        let mut left = jobs.len();
+        let stems = stems.into_iter().chain(std::iter::repeat(None));
+        for ((track, path, grid), stems) in jobs.into_iter().zip(stems) {
+            self.hold.wait();
+            if self.cancelled() {
+                break;
+            }
+            let turn = self.pace.turn();
+            if !self.take(track) {
+                break;
+            }
+            left -= 1;
+            let (sections, map) =
+                crate::support::crash::job(|| Ok(look(&path, stems.as_deref(), &grid)))
+                    .unwrap_or_else(|e| (Err(e), crate::track_sections::FoundMap::default()));
+            drop(turn);
+            if let Ok(mut c) = self.counts.lock() {
+                c.working = c.working.saturating_sub(1);
+            }
+            let found = Found {
+                track,
+                grid,
+                sections,
+                map,
+                purpose: self.purpose,
+                from_store: false,
+            };
+            if tx.send(found).is_err() {
+                break;
+            }
+            self.wake.request_repaint();
+        }
+        // The tracks not taken leave the count, unless a cancel took them.
+        if let Ok(mut c) = self.counts.lock()
+            && c.generation == self.generation
+        {
+            c.waiting = c.waiting.saturating_sub(left);
+        }
+        self.wake.request_repaint();
+    }
+
+    fn cancelled(&self) -> bool {
+        self.counts
+            .lock()
+            .map_or(true, |c| c.generation != self.generation)
+    }
+
+    /// Takes `track` from the waiting ones: `false` once cancelled.
+    fn take(&self, track: i64) -> bool {
+        let Ok(mut c) = self.counts.lock() else {
+            return false;
+        };
+        if c.generation != self.generation {
+            return false;
+        }
+        c.waiting = c.waiting.saturating_sub(1);
+        c.working += 1;
+        c.current = Some(track);
+        true
     }
 }
 

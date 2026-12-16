@@ -173,6 +173,7 @@ pub fn one_big_view<const N: usize>(parts: [DeckParts; N], from: usize) -> [Deck
     let from = parts[from];
     parts.map(|p| DeckParts {
         big_view: from.big_view,
+        paired_lanes: from.paired_lanes,
         stem_controls: from.stem_controls,
         position: from.position,
         above_size: from.above_size,

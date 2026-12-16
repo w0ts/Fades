@@ -38,7 +38,7 @@ fn set_units(h: &mut Harness, modes: [FxMode; 2], effects: &Effects) {
 
 /// The settings file as the app writes it at quit, read back by a new
 /// start of the app.
-fn restarted(h: &mut Harness, name: &str) -> Harness {
+pub(super) fn restarted(h: &mut Harness, name: &str) -> Harness {
     let state = h.app.engine_state();
     h.app.settings.status = h.app.current_status(&state);
     let text = serde_json::to_string_pretty(&h.app.with_real_deck_sizes(h.app.settings.clone()))

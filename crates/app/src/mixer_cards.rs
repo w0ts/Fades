@@ -193,7 +193,6 @@ pub fn apply_card(s: &mut Settings, card: &MixerCard) {
     x.fx_return = card.fx_return;
     s.input_routing = InputRouting {
         decks: card.inputs,
-        microphone: None,
         send: card.send,
     };
 }
@@ -225,7 +224,6 @@ fn apply_generic(s: &mut Settings) {
     x.fx_return = None;
     s.input_routing = InputRouting {
         decks: [p(0), None, None, None],
-        microphone: None,
         send: None,
     };
 }
@@ -245,7 +243,7 @@ mod tests {
     #[test]
     fn a_known_mixer_gets_its_channels_and_the_rest_unassigned() {
         let mut s = Settings::default();
-        s.input_routing.microphone = Some((4, 5));
+        s.input_routing.send = Some((4, 5));
         s.external_mixer.preview = Some((8, 9));
         switch_device(&mut s, "Xone:43C", first_time("Xone:43C"));
         let x = &s.external_mixer;
@@ -256,7 +254,7 @@ mod tests {
         );
         assert_eq!((x.preview, x.fx_return), (None, None));
         assert_eq!(s.input_routing.decks, x.decks);
-        assert_eq!(s.input_routing.microphone, None);
+        assert_eq!(s.input_routing.send, None);
         assert_eq!((s.buffer_frames, s.sample_rate), (Some(256), Some(48_000)));
         assert_eq!(s.monitor, Monitor::Channels(2, 3));
     }
@@ -283,14 +281,14 @@ mod tests {
         let mut s = Settings::default();
         s.external_mixer.on = true;
         s.monitor = Monitor::Channels(2, 3);
-        s.input_routing.microphone = Some((4, 5));
+        s.input_routing.send = Some((4, 5));
         switch_device(&mut s, "Some Card", first_time("Some Card"));
         assert!(!s.external_mixer.on);
         assert_eq!((s.buffer_frames, s.sample_rate), (Some(512), Some(44_100)));
         assert_eq!(s.monitor, Monitor::Auto);
         assert_eq!(s.external_mixer.decks, [Some((0, 1)), None, None, None]);
         assert_eq!(s.input_routing.decks, [Some((0, 1)), None, None, None]);
-        assert_eq!(s.input_routing.microphone, None);
+        assert_eq!(s.input_routing.send, None);
     }
 
     #[test]

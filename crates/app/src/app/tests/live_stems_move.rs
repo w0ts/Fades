@@ -18,7 +18,7 @@ const SHORT: Option<u64> = Some(300 << 20);
 /// Deck A with a plain track whose live stems grow in memory, the first
 /// blocks separated, playing in the engine (no separator runs: the test
 /// is the worker).
-fn deck_with_live_stems(h: &mut Harness) -> Arc<GrowingStems> {
+pub(super) fn deck_with_live_stems(h: &mut Harness) -> Arc<GrowingStems> {
     h.app.settings.auto_analyze_on_load = false;
     h.app.settings.realtime_stems = false;
     let file = click_wav(&h.dir, "click", 120, 5);

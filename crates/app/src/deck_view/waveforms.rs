@@ -193,7 +193,6 @@ impl DeckView {
         let painter = ui.painter_at(rect);
         let radius = if parallel { 0.0 } else { 6.0 };
         painter.rect_filled(rect, radius, t.well);
-        let style = waveform::WaveStyle::get(ui.ctx());
         let starts = self.section_starts();
         let mut menu = None;
         let peaks = self
@@ -208,35 +207,21 @@ impl DeckView {
                     waveform::marker(&painter, rect, x, t.accent.gamma_multiply(0.8), 1.5);
                 }
             }
-            let tinted =
-                Self::paint_tinted(&painter, (rect, window), (peaks, state.position_s), &starts);
-            let drawn = tinted
-                || self
-                    .spectro_sources(ui.ctx(), style.mode)
-                    .is_some_and(|sources| {
-                        let id = self.spectro_id(if parallel { "strip" } else { "deck" });
-                        let shown = (window, state.position_s);
-                        waveform::spectro::paint(&painter, rect, sources, shown, &style, id)
-                    });
-            if !drawn {
-                // A spectrogram mode draws as Spectrum until its
-                // spectrogram is there.
-                if style.mode.without_spectrogram() == waveform::WaveMode::Spectrum {
-                    let image = waveform::density_image(ui, rect, peaks, window, &style);
-                    let texture = upload(ui, &mut zoom_texture, "zoom", image);
-                    waveform::paint_texture(&painter, rect, &texture);
-                    waveform::dim_played(&painter, rect, window, state.position_s);
-                } else {
-                    self.paint_wave(&painter, rect, (peaks, window), state.position_s, &style);
-                }
-            }
+            let view = if parallel { "strip" } else { "deck" };
+            let place = (&painter, rect, window);
+            self.paint_zoomed(
+                ui,
+                place,
+                (peaks, state.position_s),
+                (view, &mut zoom_texture),
+            );
             menu = self.big_marks(ui, (rect, window), (state, &starts), out);
             if response.clicked()
                 && let Some(pos) = response.interact_pointer_pos()
             {
                 seek = Some(waveform::time_at(rect, window, pos));
             }
-            if let Some(handle) = Self::loop_handle(
+            if let Some(handle) = self.loop_handle(
                 ui,
                 (rect, window),
                 state,
@@ -273,6 +258,50 @@ impl DeckView {
         self.drag_track(response, rect, window, state, out);
     }
 
+    /// The zoomed waveform of `window` (`peaks`, played up to
+    /// `position_s`) in the big view's look, mirrored about the middle of
+    /// `rect` and cut to `painter`'s clip (the whole of `rect`, or its half
+    /// with the decks interleaved). `view` names the spectrogram's texture
+    /// ("deck" or "strip"); `texture` keeps the density image's.
+    pub(super) fn paint_zoomed(
+        &self,
+        ui: &Ui,
+        (painter, rect, window): (&egui::Painter, Rect, (f64, f64)),
+        (peaks, position_s): (&waveform::Peaks, f64),
+        (view, texture): (&str, &mut Option<egui::TextureHandle>),
+    ) {
+        let style = waveform::WaveStyle::get(ui.ctx());
+        let starts = self.section_starts();
+        let tinted = Self::paint_tinted(painter, (rect, window), (peaks, position_s), &starts);
+        let drawn = tinted
+            || self
+                .spectro_sources(ui.ctx(), style.mode)
+                .is_some_and(|sources| {
+                    let id = self.spectro_id(view);
+                    waveform::spectro::paint(
+                        painter,
+                        rect,
+                        sources,
+                        (window, position_s),
+                        &style,
+                        id,
+                    )
+                });
+        if drawn {
+            return;
+        }
+        // A spectrogram mode draws as Spectrum until its spectrogram is
+        // there.
+        if style.mode.without_spectrogram() == waveform::WaveMode::Spectrum {
+            let image = waveform::density_image(ui, rect, peaks, window, &style);
+            let texture = upload(ui, texture, "zoom", image);
+            waveform::paint_texture(painter, rect, &texture);
+            waveform::dim_played(painter, rect, window, position_s);
+        } else {
+            self.paint_wave(painter, rect, (peaks, window), position_s, &style);
+        }
+    }
+
     /// Over a big waveform of `window` in `rect`, whichever way it is drawn
     /// (the one waveform or the stem lanes together): the loop, the mix
     /// marks, the grid, the bar numbers within their sections (`starts`),
@@ -286,15 +315,7 @@ impl DeckView {
     ) -> Option<u32> {
         let t = theme::get(ui.ctx());
         let painter = ui.painter_at(rect);
-        // Over the waveform, which fills its row and would hide it.
-        if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
-            waveform::loop_region(&painter, rect, window, (start, end), state.loop_active);
-        }
-        self.mix_marks(&painter, rect, window);
-        if let Some(start) = waveform::pending_loop_in(state.loop_start_s, state.loop_end_s) {
-            waveform::loop_in(&painter, rect, window, start);
-        }
-        self.paint_grid(&painter, (rect, window), state);
+        self.under_marks(&painter, (rect, window), state);
         self.bar_numbers(&painter, (rect, window), state, starts);
         Self::cue_marker(&painter, rect, window, state, &t);
         let marks = cue_look::without_sections(cue_look::marks(self.cues(), &state.hotcues));
@@ -302,6 +323,39 @@ impl DeckView {
         let section = self.section_marks(ui, (rect, window), starts, out);
         slip_marker(&painter, rect, window, state, 3.0, &t);
         section.or(cue)
+    }
+
+    /// The marks of [`Self::big_marks`] that are only lines, without the
+    /// bar numbers, tags or clicks: for a second place showing the same
+    /// seconds (the other halves of the decks' stems interleaved).
+    pub(super) fn plain_marks(
+        &self,
+        painter: &egui::Painter,
+        (rect, window): (Rect, (f64, f64)),
+        state: &DeckState,
+    ) {
+        let t = theme::get(painter.ctx());
+        self.under_marks(painter, (rect, window), state);
+        Self::cue_marker(painter, rect, window, state, &t);
+        slip_marker(painter, rect, window, state, 3.0, &t);
+    }
+
+    /// The loop, the mix marks and the beat grid: over the waveform, which
+    /// fills its row and would hide them.
+    fn under_marks(
+        &self,
+        painter: &egui::Painter,
+        (rect, window): (Rect, (f64, f64)),
+        state: &DeckState,
+    ) {
+        if let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) {
+            waveform::loop_region(painter, rect, window, (start, end), state.loop_active);
+        }
+        self.mix_marks(painter, rect, window);
+        if let Some(start) = waveform::pending_loop_in(state.loop_start_s, state.loop_end_s) {
+            waveform::loop_in(painter, rect, window, start);
+        }
+        self.paint_grid(painter, (rect, window), state);
     }
 
     /// The track's cue points on a lane of their own showing `window` (the
@@ -616,7 +670,7 @@ impl DeckView {
                 {
                     seek = Some(waveform::time_at(rect, whole, pos));
                 }
-                if let Some(handle) = Self::loop_handle(
+                if let Some(handle) = self.loop_handle(
                     ui,
                     (rect, whole),
                     state,
@@ -650,13 +704,18 @@ impl DeckView {
         }
     }
 
+    /// The active loop's handle on the waveform, while the loop has
+    /// somewhere to go.
     fn loop_handle(
+        &self,
         ui: &Ui,
         (rect, window): (Rect, (f64, f64)),
         state: &DeckState,
         (name, deck): (&str, usize),
         save: &mut bool,
     ) -> Option<egui::Response> {
+        let goes = self.features.deck_loop();
+        let hint = goes.hint()?;
         let (Some(start), Some(end)) = (state.loop_start_s, state.loop_end_s) else {
             return None;
         };
@@ -668,15 +727,23 @@ impl DeckView {
                 Sense::click_and_drag(),
             )
             .on_hover_cursor(egui::CursorIcon::Grab)
-            .on_hover_text(crate::i18n::tr(
-                "Drag the loop onto a sample deck cell or onto Loops; right-click to save it",
-            ));
-        Self::loop_drag_source(&handle, deck, save);
+            .on_hover_text(crate::i18n::tr(hint));
+        Self::loop_drag_source(&handle, deck, goes, save);
         Some(handle)
     }
 
-    pub(super) fn loop_drag_source(response: &egui::Response, deck: usize, save: &mut bool) {
-        response.dnd_set_drag_payload(crate::sample_view::LoopDrag::Deck(deck));
+    pub(super) fn loop_drag_source(
+        response: &egui::Response,
+        deck: usize,
+        goes: crate::features::DeckLoop,
+        save: &mut bool,
+    ) {
+        if goes.hint().is_some() {
+            response.dnd_set_drag_payload(crate::sample_view::LoopDrag::Deck(deck));
+        }
+        if !goes.to_loops {
+            return;
+        }
         response.styled_menu(|ui| {
             if ui.button(crate::i18n::tr("Save as Loop")).clicked() {
                 *save = true;

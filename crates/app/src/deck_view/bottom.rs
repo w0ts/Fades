@@ -309,13 +309,13 @@ impl DeckView {
                 .size(vec2(SWITCH_WIDTH * s, h)),
         );
         crate::learn_mode::tag(ui, looping.rect, Action::LoopActive { deck });
-        if state.loop_active {
+        let goes = self.features.deck_loop();
+        if let Some(hint) = goes.hint().filter(|_| state.loop_active) {
             looping = looping
-                    .interact(eframe::egui::Sense::drag())
-                    .on_hover_text(tr(
-                        "Loop on / off. Drag the loop onto a sample deck cell or onto Loops; right-click to save it",
-                    ));
-            Self::loop_drag_source(&looping, self.index, &mut self.pending_save_loop);
+                .interact(eframe::egui::Sense::drag())
+                .on_hover_text(format!("{}. {}", tr("Loop on / off"), tr(hint)));
+            let save = &mut self.pending_save_loop;
+            Self::loop_drag_source(&looping, self.index, goes, save);
         } else {
             looping = looping.on_hover_text(tr("Loop on / off"));
         }

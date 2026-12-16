@@ -6,6 +6,7 @@ use fades_engine::loop_recorder::{
 use fades_engine::{Command, EngineState, Track};
 use fades_library::clock::LocalTime;
 
+use crate::features::Feature;
 use crate::i18n::tr;
 use crate::sample_capture;
 use crate::sample_view::LoopDrag;
@@ -100,6 +101,9 @@ impl App {
     }
 
     pub(crate) fn save_loop_from(&mut self, from: LoopDrag) {
+        if !self.settings.features.on(Feature::LoopRecorder) {
+            return;
+        }
         match from {
             LoopDrag::Recorder => {
                 let s = self.engine_state().loop_recorder;
@@ -226,9 +230,7 @@ impl App {
                             .options(ui, &mut source, Source::ALL.map(|v| (v, v.label())))
                     })
                     .response
-                    .on_hover_text(tr(
-                        "What it records: master, cue, external input or microphone",
-                    ));
+                    .on_hover_text(tr("What it records: master, cue or external input"));
                     if source != s.source {
                         self.outbox.push(Command::LoopRecorder(Lr::Source(source)));
                     }
@@ -294,7 +296,7 @@ mod tests {
     fn lists_cycle_and_dry_wet_follows_knobs_and_encoders() {
         let s = LoopRecorderState {
             size: 3,
-            source: Source::Aux,
+            source: Source::Ext,
             dry_wet: 0.5,
             ..LoopRecorderState::default()
         };

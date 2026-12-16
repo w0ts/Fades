@@ -185,7 +185,7 @@ fn a_decks_header_dropped_on_a_playlist_adds_the_track() {
         for from in ["cover", "title", "artist"] {
             let mut h = Harness::new("deck-drag-onto-list");
             let (id, list) = staged(&mut h, window);
-            let row = painted(&mut h, "♫ Friday")[0];
+            let row = painted(&mut h, "Friday")[0];
             let start = handle(&mut h, from);
             drag_and_drop(&mut h, start, row.center());
             let tracks = h.app.browser.library().unwrap().node_tracks(list).unwrap();

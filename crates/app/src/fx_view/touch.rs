@@ -83,17 +83,26 @@ impl FxView {
 
     fn touch_unit(&mut self, ui: &mut Ui, u: usize, decks: &Decks, out: &mut Vec<Command>) {
         let height = crate::phone::TOUCH_TARGET / ui.ctx().zoom_factor();
-        ui.horizontal(|ui| {
-            ui.set_min_height(height);
-            self.title(ui, u, 16.0, out);
-            ui.add_space(Space::M);
-            self.mode_buttons(ui, u, height, out);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        // The deck buttons stand in a square at the unit's right, over both
+        // of its rows: A B beside the modes, C D beside the controls.
+        let square = 2.0 * height + ui.spacing().item_spacing.x;
+        ui.horizontal_top(|ui| {
+            let rows = (ui.available_width() - square - Space::M).max(0.0);
+            ui.vertical(|ui| {
+                ui.set_width(rows);
+                ui.horizontal(|ui| {
+                    ui.set_min_height(height);
+                    self.title(ui, u, 16.0, out);
+                    ui.add_space(Space::M);
+                    self.mode_buttons(ui, u, height, out);
+                });
+                ui.add_space(Space::S);
+                ui.horizontal_top(|ui| self.compact_rest(ui, u, out));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 self.deck_buttons(ui, u, (height, decks), out);
             });
         });
-        ui.add_space(Space::S);
-        ui.horizontal_top(|ui| self.compact_rest(ui, u, out));
     }
 
     /// Group, Single (and the drum machine while it is on), the unit's own
@@ -113,7 +122,8 @@ impl FxView {
         }
     }
 
-    /// One button per deck, lit while the deck goes through the unit.
+    /// One button per deck, lit while the deck goes through the unit: in a
+    /// square, two by two in the letters' order (A B over C D).
     fn deck_buttons(
         &mut self,
         ui: &mut Ui,
@@ -121,24 +131,45 @@ impl FxView {
         (height, decks): (f32, &Decks),
         out: &mut Vec<Command>,
     ) {
-        // Right to left, so the first deck ends up at the left.
-        for d in (0..decks.count.min(DECKS)).rev() {
-            let letter = decks.letters[d].to_string();
-            let button = Button::new(&letter)
-                .lit(self.assigned(u, d))
-                .size(vec2(height, height));
-            let hint = format!("{} {}", tr("FX on deck"), letter);
-            if ui.add(button).on_hover_text(hint).clicked() {
-                let on = !self.assigned(u, d);
-                self.set_assign(u, d, on, out);
+        let count = decks.count.min(DECKS);
+        let mut order: Vec<usize> = (0..count).collect();
+        order.sort_by_key(|&d| decks.letters[d]);
+        ui.vertical(|ui| {
+            for row in square_rows(&order) {
+                ui.horizontal(|ui| {
+                    for &d in row {
+                        let letter = decks.letters[d].to_string();
+                        let button = Button::new(&letter)
+                            .lit(self.assigned(u, d))
+                            .size(vec2(height, height));
+                        let hint = format!("{} {}", tr("FX on deck"), letter);
+                        if ui.add(button).on_hover_text(hint).clicked() {
+                            let on = !self.assigned(u, d);
+                            self.set_assign(u, d, on, out);
+                        }
+                    }
+                });
             }
-        }
+        });
     }
+}
+
+/// The deck buttons' rows: two a row, so four decks make a square.
+fn square_rows(order: &[usize]) -> std::slice::Chunks<'_, usize> {
+    order.chunks(2)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_deck_buttons_make_a_square_of_two_rows() {
+        let rows: Vec<&[usize]> = square_rows(&[0, 1, 2, 3]).collect();
+        assert_eq!(rows, vec![&[0, 1][..], &[2, 3][..]], "A B over C D");
+        let rows: Vec<&[usize]> = square_rows(&[0, 1]).collect();
+        assert_eq!(rows, vec![&[0, 1][..]], "two decks: one row");
+    }
 
     #[test]
     fn units_stand_across_as_far_as_the_room_holds_them() {

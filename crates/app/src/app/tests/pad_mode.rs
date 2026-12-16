@@ -179,3 +179,128 @@ fn the_panel_tabs_are_three_icons_learnable_and_each_opens_its_panel() {
     h.press(Action::DeckPanel { deck: 0, panel: 0 });
     assert_eq!(h.app.decks[0].panel, Some(PanelTab::Move));
 }
+
+#[test]
+fn a_decks_pad_mode_is_saved_in_the_settings_not_the_layout() {
+    let mut h = learning("pad-mode-saved");
+    pick(&mut h, PadMode::Loops);
+    assert_eq!(h.app.settings.pad_modes[0], PadMode::Loops);
+    assert_eq!(
+        h.app.settings.pad_modes[1],
+        h.app.decks[1].pad_mode.mode(),
+        "the other decks keep theirs"
+    );
+    let text = serde_json::to_string(&h.app.settings.screen_layout).unwrap_or_default();
+    assert!(!text.contains("Loops"), "not in the layout");
+}
+
+#[test]
+fn a_picked_pad_mode_is_the_decks_mode_after_a_restart() {
+    for (n, mode) in [PadMode::Hotcues, PadMode::Loops, PadMode::HotcuesStems]
+        .into_iter()
+        .enumerate()
+    {
+        let mut h = learning(&format!("pad-mode-restart-{n}"));
+        pick(&mut h, PadMode::Move);
+        pick(&mut h, mode);
+        let again = super::fx_setup::restarted(&mut h, &format!("pad-mode-again-{n}"));
+        assert_eq!(
+            again.app.decks[0].pad_mode.mode(),
+            mode,
+            "{mode:?} after a restart"
+        );
+        assert_eq!(
+            again.app.settings.pad_modes[0], mode,
+            "{mode:?} still saved"
+        );
+    }
+}
+
+#[test]
+fn a_picked_pad_mode_stays_when_a_track_loads() {
+    let mut h = learning("pad-mode-load");
+    pick(&mut h, PadMode::Hotcues);
+    loaded(&mut h);
+    for _ in 0..5 {
+        h.frame();
+    }
+    assert_eq!(
+        h.app.decks[0].pad_mode.mode(),
+        PadMode::Hotcues,
+        "after a load"
+    );
+    assert_eq!(h.app.settings.pad_modes[0], PadMode::Hotcues);
+}
+
+/// What deck A's pad row plays, left to right, read in learn mode.
+fn pad_row(h: &mut Harness) -> Vec<Action> {
+    let learn = |h: &mut Harness, on| {
+        let controls = h.app.controls.as_mut().expect("the app's controls");
+        controls.set_learning(on);
+        h.frame();
+        h.frame();
+    };
+    learn(h, true);
+    let picker = h.app.decks[0].pickers_drawn.0.expect("the picker");
+    let targets = h.app.learn_view.targets.iter();
+    let mut row: Vec<(f32, Action)> = targets
+        .filter(|t| picker.y_range().contains(t.rect.center().y) && t.rect.right() <= picker.left())
+        .map(|t| (t.rect.left(), t.action))
+        .collect();
+    learn(h, false);
+    row.sort_by(|a, b| a.0.total_cmp(&b.0));
+    row.into_iter().map(|(_, action)| action).collect()
+}
+
+/// Picks `mode` in deck A's pad mode list with the mouse.
+fn click_mode(h: &mut Harness, mode: PadMode) {
+    let picker = h.app.decks[0].pickers_drawn.0.expect("the picker");
+    click(h, picker.center(), egui::PointerButton::Primary);
+    let listed = texts(&frame_with(h, Vec::new()));
+    let entry = listed
+        .iter()
+        .find(|(t, r)| {
+            t == mode.name()
+                && r.top() >= picker.bottom() - 1.0
+                && (r.left() - picker.left()).abs() < 120.0
+        })
+        .map(|(_, r)| r.center())
+        .expect("the mode listed");
+    click(h, entry, egui::PointerButton::Primary);
+    h.frame();
+    h.frame();
+}
+
+#[test]
+fn without_its_controller_a_waiting_driver_leaves_the_pad_row_to_the_picked_mode() {
+    use fades_control::kontrol::s4mk2;
+    use fades_control::pad_modes::ControllerPads;
+    let mut h = themed("pad-mode-unplugged");
+    let mut controls = crate::controls::Controls::detached();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    controls.plug(s4mk2::unplugged(tx, Box::new(|| {})).expect("the driver starts"));
+    h.app.controls = Some(controls);
+    let _stems = super::live_stems_move::deck_with_live_stems(&mut h);
+    h.frame();
+    let plays = |mode| {
+        ControllerPads::of_mode(mode, true)
+            .row()
+            .map(|pad| pad.action(0))
+    };
+    for mode in [
+        PadMode::HotcuesStems,
+        PadMode::BeatJump,
+        PadMode::Loops,
+        PadMode::Freeze,
+        PadMode::Move,
+        PadMode::Hotcues,
+    ] {
+        click_mode(&mut h, mode);
+        assert_eq!(h.app.decks[0].pad_mode.mode(), mode);
+        assert_eq!(pad_row(&mut h), plays(mode), "the pads of {mode:?}");
+    }
+    click_mode(&mut h, PadMode::Loops);
+    loaded(&mut h);
+    h.frame();
+    assert_eq!(pad_row(&mut h), plays(PadMode::Loops), "after a load");
+}

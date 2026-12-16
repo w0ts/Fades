@@ -115,6 +115,15 @@ const FALLBACK: [[u8; 3]; STEMS] = [
 /// track's one waveform: the lanes as soon as stems are there. `separated`:
 /// the blocks separated so far, while the stems are separated as the track
 /// plays (the lanes fill in as more arrive); else `stem_peaks`: the stems'
+/// A stem's name and colour as its lane shows them.
+pub(super) fn stem_look(info: &[fades_formats::stem::StemInfo], stem: usize) -> (String, Color32) {
+    let name = info
+        .get(stem)
+        .map_or_else(|| format!("Stem {}", stem + 1), |i| i.name.clone());
+    let [r, g, b] = stem_colour(info, stem);
+    (name, Color32::from_rgb(r, g, b))
+}
+
 /// waveforms have arrived.
 pub(super) fn lanes_ready(stem_peaks: bool, separated: Option<usize>) -> bool {
     match separated {
@@ -312,7 +321,7 @@ impl DeckView {
     /// The stems' names and colours, and whether the stems are there: while
     /// they are to come (`stems_coming`), the names they will have, with
     /// their controls greyed.
-    fn stem_info(&self) -> (Vec<fades_formats::stem::StemInfo>, bool) {
+    pub(super) fn stem_info(&self) -> (Vec<fades_formats::stem::StemInfo>, bool) {
         match self.loaded.as_ref().and_then(|l| l.stems.clone()) {
             Some(info) => (info, true),
             None => (fades_encode::generated_stems(), false),
@@ -351,11 +360,7 @@ impl DeckView {
             (controls && kind == ZoomKind::Strip).then(|| ui.painter().add(egui::Shape::Noop));
         let mut block: Option<egui::Rect> = None;
         for stem in crate::stems::display_order().into_iter().rev() {
-            let name = info
-                .get(stem)
-                .map_or_else(|| format!("Stem {}", stem + 1), |i| i.name.clone());
-            let [r, g, b] = stem_colour(&info, stem);
-            let colour = Color32::from_rgb(r, g, b);
+            let (name, colour) = stem_look(&info, stem);
             // Exactly a lane tall: a plain row would be at least the
             // interact height.
             let row = vec2(ui.available_width(), lane);
@@ -379,7 +384,7 @@ impl DeckView {
                     block = Some(block.map_or(part, |all| all.union(part)));
                 }
                 if ready {
-                    let drawn = self.lane_wave(ui, rect, stem, (window, state), colour);
+                    let drawn = self.lane_wave(ui, (rect, rect), stem, (window, state), colour);
                     if kind == ZoomKind::Deck {
                         self.lanes_drawn.push((rect, drawn));
                     }
@@ -445,11 +450,7 @@ impl DeckView {
                 let gaps = CONTROLS_GAP * (per_row - 1) as f32;
                 let cell = vec2((ui.available_width() - gaps) / per_row as f32, LANE);
                 for &stem in stems {
-                    let name = info
-                        .get(stem)
-                        .map_or_else(|| format!("Stem {}", stem + 1), |i| i.name.clone());
-                    let [r, g, b] = stem_colour(&info, stem);
-                    let colour = Color32::from_rgb(r, g, b);
+                    let (name, colour) = stem_look(&info, stem);
                     ui.allocate_ui_with_layout(cell, Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         ui.add_enabled_ui(there, |ui| {
@@ -462,7 +463,7 @@ impl DeckView {
     }
 
     /// A stem's controls `lane` tall, as wide as the `tallest` they get.
-    fn lane_controls(
+    pub(super) fn lane_controls(
         &mut self,
         ui: &mut Ui,
         (stem, (lane, tallest)): (usize, (f32, f32)),
@@ -517,11 +518,13 @@ impl DeckView {
     }
 
     /// The stem's waveform in `rect`, over the same seconds as the zoomed
-    /// waveform; the x ranges where it is drawn.
-    fn lane_wave(
+    /// waveform, mirrored about the middle of `wave` (`rect` itself for a
+    /// whole lane; for a half lane, `rect` and its mirror image across the
+    /// line it grows from); the x ranges where it is drawn.
+    pub(super) fn lane_wave(
         &self,
         ui: &Ui,
-        rect: egui::Rect,
+        (rect, wave): (egui::Rect, egui::Rect),
         stem: usize,
         (window, state): ((f64, f64), &DeckState),
         colour: Color32,
@@ -548,8 +551,8 @@ impl DeckView {
                 // the mix, so at its own level its wave would stay a sliver;
                 // the loudest peaks are cut at the lane's edges.
                 let tall = egui::Rect::from_center_size(
-                    rect.center(),
-                    egui::vec2(rect.width(), rect.height() * LANE_GAIN),
+                    wave.center(),
+                    egui::vec2(rect.width(), wave.height() * LANE_GAIN),
                 );
                 let part = egui::Rect::from_x_y_ranges(x0..=x1, tall.y_range());
                 let at = |x| waveform::time_at(rect, window, egui::pos2(x, rect.top()));
@@ -612,9 +615,9 @@ fn missing(painter: &egui::Painter, rect: egui::Rect, spans: &[(f32, f32)], grey
 /// The shortest lane in the deck, and the stem controls' row.
 pub(super) const LANE: f32 = 20.0;
 /// The tallest lane controls: in taller lanes they stay centred.
-const CONTROLS_MAX: f32 = 26.0;
+pub(super) const CONTROLS_MAX: f32 = 26.0;
 /// The space between two lanes.
-const LANE_GAP: f32 = 1.0;
+pub(super) const LANE_GAP: f32 = 1.0;
 /// A thin volume bar, centred in the lane.
 const BAR: egui::Vec2 = egui::vec2(52.0, 6.0);
 

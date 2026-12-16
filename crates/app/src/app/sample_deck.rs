@@ -5,6 +5,7 @@ use fades_engine::{
 };
 
 use crate::App;
+use crate::features::Feature;
 use crate::sample_view::{self, DeckKind, LoopDrag, SampleEvent, SampleView};
 use crate::toolkit::popup::{self, Answer, Popup, Size};
 
@@ -19,6 +20,10 @@ impl App {
 
     pub(crate) fn set_deck_kind(&mut self, deck: usize, deck_kind: DeckKind) {
         if deck >= DECKS || self.deck_kind(deck) == deck_kind {
+            return;
+        }
+        // A sample deck saved or asked for while they are off: a track deck.
+        if deck_kind == DeckKind::SampleDeck && !self.settings.features.on(Feature::SampleDecks) {
             return;
         }
         match deck_kind {
@@ -56,15 +61,14 @@ impl App {
         for (i, deck) in self.decks.iter().enumerate().take(DECKS.min(4)) {
             c[i] = deck.sample_deck.is_none();
         }
-        c[4] = true;
+        c[4] = self.settings.features.on(Feature::LoopRecorder);
         c
     }
 
-    fn validate_capture_sources(&mut self) {
+    pub(super) fn validate_capture_sources(&mut self) {
         let capturable = self.capturable_sources();
         for deck in &mut self.decks {
             if let Some(view) = &mut deck.sample_deck
-                && view.capture_source < 4
                 && !capturable[view.capture_source]
             {
                 view.capture_source =
@@ -104,7 +108,7 @@ impl App {
         }
     }
 
-    fn handle_sample_event(&mut self, deck: usize, event: &SampleEvent) {
+    pub(super) fn handle_sample_event(&mut self, deck: usize, event: &SampleEvent) {
         match event {
             SampleEvent::LoadCell { slot, cell, track } => {
                 self.load_cell(deck, *slot, *cell, *track);
@@ -338,6 +342,9 @@ impl App {
     }
 
     pub(crate) fn capture_loop_recorder(&mut self, deck: usize, slot: usize, cell: usize) {
+        if !self.settings.features.on(Feature::LoopRecorder) {
+            return;
+        }
         let lr = self.engine_state().loop_recorder;
         if !lr.has_loop() {
             self.decks[deck].notify(crate::deck_informer::Notice::copy_error(
