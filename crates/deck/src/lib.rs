@@ -453,6 +453,8 @@ pub struct Deck {
     /// thread rather than while the engine handles commands.
     switch_due: bool,
     prime_due: bool,
+    /// The tempo of the last block.
+    last_tempo: f64,
     /// Reverse went on or off since the last `process` call: the next call
     /// fades the old direction out under the new one.
     reverse_due: bool,
@@ -589,6 +591,7 @@ impl Deck {
             primed: None,
             switch_due: false,
             prime_due: false,
+            last_tempo: 1.0,
             reverse_due: false,
             reads: [0.0; MAX_LAYERS],
             carry: 0.0,
@@ -1260,7 +1263,8 @@ impl Deck {
         } else {
             None
         };
-        if let Some(semitones) = transpose.filter(|_| !self.plays_straight()) {
+        let straight = transpose.is_none() || self.plays_straight() || self.puts_start_off();
+        if let Some(semitones) = transpose.filter(|_| !straight) {
             if (semitones - self.transpose).abs() > 1e-4 {
                 for stretcher in &mut self.stretchers {
                     stretcher.set_transpose(semitones);
@@ -1528,7 +1532,7 @@ impl Deck {
                 // (`restart_prepared`), off the audio thread.
                 self.primed = None;
             } else {
-                self.start_keylock(target);
+                self.start_heard(target);
             }
         }
         self.transport = pending.then;
@@ -1981,12 +1985,18 @@ impl Deck {
     /// asked for, unless the jog was touched again.
     fn finish_scratch_commands(&mut self) {
         self.finish_reverse();
+        self.finish_stretching();
         if std::mem::take(&mut self.switch_due) {
             self.render_switch_tail();
         }
         if std::mem::take(&mut self.prime_due) && self.scratch.is_none() {
             if self.handover.on {
-                self.restart_prepared();
+                if self.tempo_swings() && self.transport != Transport::Stopped {
+                    // Asked for once the tempo settles: straight until then.
+                    self.prime_due = true;
+                } else {
+                    self.restart_prepared();
+                }
                 return;
             }
             self.start_keylock(self.position);

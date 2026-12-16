@@ -147,6 +147,20 @@ impl Deck {
         self.restart_prepared();
     }
 
+    /// The deck played a sample that is not a number, which the stretchers
+    /// and the fade tail still hold: they start afresh where the deck plays.
+    /// With a preparer the deck plays straight until its prepared start
+    /// lands; without one it starts in place in its next block. The
+    /// playhead, the loop and a jump on its way are not touched.
+    #[cold]
+    pub fn restart_sound(&mut self) {
+        self.primed = None;
+        self.stretching = false;
+        self.tail_left = 0;
+        self.bridge.stop();
+        self.restart_prepared();
+    }
+
     /// Fine engines the deck no longer uses, to free off the audio thread.
     /// The owner takes them after every `set_keylock_engine` and every
     /// `process` call: the deck keeps only the last ones.

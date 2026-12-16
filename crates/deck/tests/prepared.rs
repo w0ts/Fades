@@ -290,29 +290,34 @@ fn a_jump_lands_lead_blocks_later_on_a_prepared_start() {
 }
 
 #[test]
-fn a_prepared_jump_sounds_as_the_fallback_at_its_landing() {
+fn a_prepared_jump_sounds_as_one_started_in_place_at_its_landing() {
+    const LEAD: usize = 2;
     for (stems, fine) in CASES {
         let what = format!("stems {stems}, fine {fine}");
-        let (_, a) = seek_while_playing(stems, fine, Serve::Inline, 2);
-        let (fallback, b) = seek_while_playing(stems, fine, Serve::Withheld, 2);
-        assert!(fallback.starts > 0, "{what}: the fallback starts in place");
-        if fine {
-            // Rubber Band keeps a little of what it played across a reset
-            // (its classifier's filters), so a Fine start on another
-            // stretcher is a hair off one in place (here 6e-5 on 0.4,
-            // -76 dB), and so is any in-place start from its own past.
-            let worst = a
-                .iter()
-                .zip(&b)
-                .map(|(x, y)| (x - y).abs())
-                .fold(0.0, f32::max);
-            assert!(worst < 1e-3, "{what}: differs by {worst}");
-        } else {
-            assert!(
-                a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
-                "{what}: differs"
-            );
-        }
+        let (_, a) = seek_while_playing(stems, fine, Serve::Inline, LEAD);
+        // A deck without a preparer jumps as that one lands, to the place
+        // it lands at.
+        let mut rig = cued(stems, fine, Serve::None, LEAD);
+        rig.handle(Command::Play);
+        rig.run(50);
+        let mut b = rig.run(LEAD);
+        rig.starts = 0;
+        let played = (LEAD * BLOCK) as f64 * 1.04 / f64::from(RATE);
+        rig.handle(Command::Seek {
+            seconds: 6.0 + played,
+        });
+        b.extend(rig.run(100 - LEAD));
+        assert!(rig.starts > 0, "{what}: that one starts in place");
+        let worst = a
+            .iter()
+            .zip(&b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f32::max);
+        // Rubber Band keeps a little of what it played across a reset (its
+        // classifier's filters), so a Fine start on another stretcher is a
+        // hair off one in place (here 6e-5 on 0.4, -76 dB).
+        let within = if fine { 1e-3 } else { 1e-5 };
+        assert!(worst < within, "{what}: differs by {worst}");
     }
 }
 
@@ -634,4 +639,167 @@ fn a_set_asked_for_by_another_deck_is_never_taken() {
     let own = preparer.prepare(own).expect("the spare set");
     new.offer(own);
     assert_eq!(new.prepare_counts(), (1, 0), "its own set taken");
+}
+
+/// A scratch of `blocks` blocks, then let go.
+fn scratch(rig: &mut Rig, blocks: usize) -> Vec<f32> {
+    let mut out = Vec::new();
+    rig.handle(Command::ScratchStart);
+    for _ in 0..blocks {
+        rig.handle(Command::ScratchMove(0.008));
+        out.extend(rig.run(1));
+    }
+    rig.handle(Command::ScratchEnd);
+    out
+}
+
+/// The tempo goes from `from` by `times` a block, over `blocks` blocks.
+fn ramp(rig: &mut Rig, from: f64, times: f64, blocks: i32) -> Vec<f32> {
+    let mut out = Vec::new();
+    for i in 0..blocks {
+        rig.handle(Command::SetTempo(from * times.powi(i)));
+        out.extend(rig.run(1));
+    }
+    out
+}
+
+/// What is done to a deck, and what it plays meanwhile.
+type Gesture = fn(&mut Rig) -> Vec<f32>;
+
+#[test]
+fn a_deck_being_heard_never_starts_its_keylock_in_its_render() {
+    let gestures: [(&str, bool, Gesture); 6] = [
+        ("a stopped deck scratched", false, |r| scratch(r, 20)),
+        ("a scratch let go", true, |r| scratch(r, 20)),
+        ("a scratch let go, the tempo rising", true, |r| {
+            scratch(r, 20);
+            ramp(r, 0.6, 1.03, 18)
+        }),
+        ("the tempo out of keylock's range and back", true, |r| {
+            let mut out = ramp(r, 1.0, 0.9, 14);
+            out.extend(ramp(r, 0.25, 1.1, 15));
+            out
+        }),
+        ("a jump, the tempo rising", true, |r| {
+            r.handle(Command::Seek { seconds: 5.0 });
+            ramp(r, 0.8, 1.03, 8)
+        }),
+        ("jump after jump, the tempo rising", true, |r| {
+            let mut out = Vec::new();
+            for k in 0..6 {
+                r.handle(Command::Seek {
+                    seconds: 3.0 + f64::from(k),
+                });
+                out.extend(ramp(r, 0.8 + 0.05 * f64::from(k), 1.015, 3));
+            }
+            out
+        }),
+    ];
+    for (name, playing, gesture) in gestures {
+        for (stems, fine) in CASES {
+            for lead in [1, 2, 4] {
+                let what = format!("{name}, stems {stems}, fine {fine}, lead {lead}");
+                let mut rig = cued(stems, fine, Serve::Inline, lead);
+                if playing {
+                    rig.handle(Command::Play);
+                }
+                let steady = rig.run(60);
+                (rig.starts, rig.allocations) = (0, 0);
+                let (taken, in_place) = rig.deck.prepare_counts();
+                let mut out = gesture(&mut rig);
+                out.extend(rig.run(60));
+                let counts = rig.deck.prepare_counts();
+                assert_eq!(rig.starts, 0, "{what}: start work on the audio thread");
+                assert_eq!(counts.1, in_place, "{what}: a start in place");
+                assert_eq!(rig.allocations, 0, "{what}: allocations");
+                assert!(counts.0 > taken, "{what}: keylock is back");
+                if !playing {
+                    continue;
+                }
+                assert_eq!(silent_stretch(&out), None, "{what}: a silent stretch");
+                if !stems {
+                    // One tone, played at up to 1.1 times its speed. Fine
+                    // takes a small step of its own where the tempo goes
+                    // below 0.7 and the key starts to follow it.
+                    let left = |x: &[f32]| x.iter().step_by(2).copied().collect::<Vec<_>>();
+                    let step = |x: &[f32]| fades_dsp::click::max_step(&left(x));
+                    let (most, usual) = (step(&out), step(&steady));
+                    let times = if fine && name.contains("range") {
+                        8.0
+                    } else {
+                        1.6
+                    };
+                    assert!(most < times * usual, "{what}: a click, {most} over {usual}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_deck_whose_preparer_is_gone_gets_its_keylock_back_in_place() {
+    for (stems, fine) in CASES {
+        let what = format!("stems {stems}, fine {fine}");
+        let mut rig = cued(stems, fine, Serve::Withheld, 2);
+        rig.handle(Command::Play);
+        rig.run(40);
+        rig.starts = 0;
+        let mut out = scratch(&mut rig, 20);
+        out.extend(rig.run(6));
+        assert_eq!(rig.starts, 0, "{what}: it waits for its set first");
+        out.extend(rig.run(200));
+        assert!(rig.starts > 0, "{what}: it starts in place in the end");
+        assert_eq!(silent_stretch(&out), None, "{what}: a silent stretch");
+    }
+}
+
+#[test]
+fn a_tempo_that_drifts_on_does_not_keep_keylock_away() {
+    for (stems, fine) in CASES {
+        let what = format!("stems {stems}, fine {fine}");
+        let mut rig = cued(stems, fine, Serve::Inline, 4);
+        rig.handle(Command::Play);
+        rig.run(40);
+        let before = rig.deck.prepare_counts();
+        rig.handle(Command::SetTempo(0.6));
+        scratch(&mut rig, 20);
+        // Every set comes about 3 % off the tempo it was started at. (The
+        // last one is made in place: that is the way out.)
+        let mut blocks = 0;
+        while rig.deck.prepare_counts() == before && blocks < 250 {
+            ramp(&mut rig, 0.6 * 1.007f64.powi(blocks), 1.0, 1);
+            blocks += 1;
+        }
+        assert!(blocks < 250, "{what}: no keylock after {blocks} blocks");
+    }
+}
+
+#[test]
+fn a_jump_out_of_keylocks_range_lands_at_once_and_starts_nothing() {
+    for (stems, fine) in CASES {
+        let what = format!("stems {stems}, fine {fine}");
+        let mut rig = cued(stems, fine, Serve::Inline, 4);
+        rig.handle(Command::SetTempo(0.2));
+        rig.handle(Command::Play);
+        rig.run(40);
+        rig.starts = 0;
+        let jumps = rig.deck.state().jumps;
+        rig.handle(Command::Seek { seconds: 5.0 });
+        rig.run(2);
+        assert_ne!(
+            rig.deck.state().jumps,
+            jumps,
+            "{what}: it waits for nothing"
+        );
+        rig.run(150);
+        assert_eq!(rig.starts, 0, "{what}: start work");
+        let (taken, _) = rig.deck.prepare_counts();
+        rig.handle(Command::SetTempo(1.0));
+        rig.run(40);
+        assert_eq!(rig.starts, 0, "{what}: start work, back in range");
+        assert!(
+            rig.deck.prepare_counts().0 > taken,
+            "{what}: keylock is back"
+        );
+    }
 }

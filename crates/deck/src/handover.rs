@@ -21,10 +21,13 @@
 //!   cross-fades.
 //!
 //! A set that does not come in time (`LONGEST_WAIT`) or no longer serves
-//! the start (the tempo moved, the deck jumped again) is given back, and
-//! the deck starts in place, as without a preparer: a fallback, counted
-//! (`prepare::fallbacks`) and shown in the deck's state for the Diagnose
-//! recorder (`prepare_state`).
+//! the start (the tempo moved, the deck jumped again) is given back. A deck
+//! being heard then plays straight from there and asks again
+//! (`start_heard`), so a scratch or a moving tempo never brings the start
+//! into its render. Only a silent deck, an engine switch, or a preparer
+//! that answers no more (`MOST_LATE`) starts in place, as without a
+//! preparer: a fallback, counted (`prepare::fallbacks`) and shown in the
+//! deck's state for the Diagnose recorder (`prepare_state`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -43,6 +46,14 @@ static LAST_PLAN: AtomicU64 = AtomicU64::new(0);
 /// Times an engine switch heard asks again for a set that came late before
 /// it switches in place.
 const ASK_AGAIN: u8 = 4;
+
+/// Sets in a row that did not come at all before a deck playing straight
+/// starts in place: the preparer is gone.
+const MOST_LATE: u8 = 8;
+
+/// Sets in a row that came and no longer served (the tempo drifts and
+/// drifts) before it starts in place: about a second.
+const MOST_MISSED: u8 = 32;
 
 /// The handover's part of a deck's state for one block
 /// (`Deck::prepare_state`): a start waits for its set,
@@ -95,6 +106,10 @@ pub(crate) struct Handover {
     restart: Option<Pending>,
     /// Times an engine switch's restart was asked again, its set late.
     asked_again: u8,
+    /// Sets in a row that did not come for a deck being heard.
+    late: u8,
+    /// Sets in a row that came for it and did not serve.
+    missed: u8,
     /// This block's state bits, and the last block's.
     bits: u8,
     last_bits: u8,
@@ -303,6 +318,7 @@ impl Deck {
 
     /// Counts a block rendered of `frames` frames.
     pub(crate) fn close_block(&mut self, frames: usize) {
+        self.last_tempo = self.tempo;
         let h = &mut self.handover;
         h.blocks += 1;
         h.frames = frames;
@@ -408,6 +424,7 @@ impl Deck {
             && pending.then != Transport::Stopped
             && pending.jump_to.is_some()
             && self.track.is_some()
+            && self.keylock_transpose(SUB_BLOCK).is_some()
     }
 
     /// Whether the jump `pending` waits for its set now: until its landing
@@ -540,9 +557,11 @@ impl Deck {
     }
 
     /// Whether the deck plays straight in this chunk though keylock is on:
-    /// it is not stretching yet and its prepared start is on its way.
+    /// it is not stretching yet and its prepared start is on its way, or it
+    /// only fades out (a stopped deck let go of).
     pub(crate) fn plays_straight(&self) -> bool {
-        self.handover.deferring && !self.stretching
+        let fades_out = self.handover.on && self.transport == Transport::Stopped;
+        (self.handover.deferring || fades_out) && !self.stretching
     }
 
     /// The tail of a deck not stretching yet plays straight too.
@@ -647,6 +666,76 @@ impl Deck {
             self.handover.forget();
         }
         self.prime_keylock(target);
+    }
+
+    /// Starts the keylock at `target` for a landing: as `start_keylock`,
+    /// but a deck being heard whose set is not there or does not serve
+    /// plays straight from `target` and asks for another, rather than do
+    /// the work in its render.
+    pub(crate) fn start_heard(&mut self, target: f64) {
+        if !self.handover.on || self.next_engine.is_some() {
+            self.start_keylock(target);
+            return;
+        }
+        if self.keylock_transpose(SUB_BLOCK).is_none() {
+            // Out of keylock's range: nothing to start until it is back
+            // (`puts_start_off`).
+            self.handover.forget();
+            self.stretching = false;
+            self.primed = None;
+            return;
+        }
+        if self.gain == 0.0 {
+            self.start_keylock(target);
+            return;
+        }
+        let came = self.handover.ready.is_some();
+        let h = &mut self.handover;
+        (h.late, h.missed) = if came {
+            (0, h.missed + 1)
+        } else {
+            (h.late + 1, h.missed)
+        };
+        let enough = h.late > MOST_LATE || h.missed > MOST_MISSED;
+        if self.take_prepared(target) {
+            (self.handover.late, self.handover.missed) = (0, 0);
+        } else if enough {
+            (self.handover.late, self.handover.missed) = (0, 0);
+            self.start_keylock(target);
+        } else {
+            self.play_straight();
+        }
+    }
+
+    /// The deck plays straight from here, and asks for a keylock start at
+    /// the next block (`restart_prepared`).
+    fn play_straight(&mut self) {
+        self.stretching = false;
+        self.primed = None;
+        self.bridge.stop();
+        self.prime_due = true;
+    }
+
+    /// Whether the tempo moved so much since the last block that a start
+    /// asked for now would not serve when it lands.
+    pub(crate) fn tempo_swings(&self) -> bool {
+        (self.tempo - self.last_tempo).abs() > prepare::TEMPO_SHARE * self.tempo.abs()
+    }
+
+    /// Whether a deck about to stretch, not stretching yet and with nothing
+    /// started where it is, plays straight in this chunk instead: it is
+    /// heard, so its start is prepared.
+    pub(crate) fn puts_start_off(&mut self) -> bool {
+        if !self.handover.on
+            || self.gain == 0.0
+            || self.stretching
+            || self.next_engine.is_some()
+            || self.primed == Some(self.prime_key())
+        {
+            return false;
+        }
+        self.play_straight();
+        true
     }
 
     fn take_prepared(&mut self, target: f64) -> bool {

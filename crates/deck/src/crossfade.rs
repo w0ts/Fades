@@ -106,6 +106,24 @@ impl Deck {
         }
     }
 
+    /// The tempo left the range keylock holds the key in since the last
+    /// block (a record slowed by hand): the stretched sound, at the tempo it
+    /// had, fades out under the deck playing straight.
+    pub(crate) fn finish_stretching(&mut self) {
+        if !self.stretching
+            || !self.keylock
+            || self.reverse
+            || self.scratch.is_some()
+            || self.keylock_transpose(SUB_BLOCK).is_some()
+        {
+            return;
+        }
+        let tempo = std::mem::replace(&mut self.tempo, self.last_tempo);
+        self.render_switch_tail();
+        self.tempo = tempo;
+        self.stretching = false;
+    }
+
     /// Plays ahead what the deck plays now into the tail, to fade out under
     /// what it plays next (a jog touch asks for it before the scratch).
     pub(crate) fn render_switch_tail(&mut self) {

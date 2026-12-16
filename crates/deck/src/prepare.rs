@@ -66,7 +66,7 @@ const LAND_SECONDS: f64 = 0.0005;
 const RETURN_SECONDS: f64 = 0.0001;
 /// How much the tempo may have moved since (a share of it): Fine catches a
 /// small change up as it plays, Light reads at the deck's tempo anyway.
-const TEMPO_SHARE: f64 = 0.02;
+pub(crate) const TEMPO_SHARE: f64 = 0.02;
 
 /// What a set of stretchers was started for. A deck takes a set only for a
 /// start it serves (`serves`).
