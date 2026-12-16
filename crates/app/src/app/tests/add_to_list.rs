@@ -79,9 +79,15 @@ fn open_picker(h: &mut Harness, title: &str) {
 fn the_panel_has_one_button_and_the_picker_adds_to_the_list_picked() {
     let (mut h, [alpha, _], warm, peak) = setup("add-picker");
     let row = place(&mut h, "Alpha Song");
+    // The tree shows the playlists' names already: only what the panel adds
+    // counts.
+    let before = screen(&mut h);
     click(&mut h, row, egui::PointerButton::Secondary);
     let panel = screen(&mut h);
-    let count = |text: &str| panel.iter().filter(|(t, _)| t == text).count();
+    let count = |text: &str| {
+        let on = |shown: &[(String, Rect)]| shown.iter().filter(|(t, _)| t == text).count();
+        on(&panel).saturating_sub(on(&before))
+    };
     assert_eq!(count("Add to playlist…"), 1, "one button");
     assert_eq!(count("Sets / Warm Up"), 0, "no column of playlists");
     assert_eq!(count("Peak"), 0);

@@ -120,7 +120,10 @@ fn the_main_knob_goes_right_of_the_housing() {
 #[test]
 fn a_bar_too_wide_for_the_strip_goes_under_it() {
     let notch = narrow();
-    let (h, controls) = shown(1200.0, Some(notch), notch.height + bar_height());
+    // With every control shown (SET always is) the bar wraps to two rows
+    // at this width: take the controls of both.
+    let two_rows = crate::app::bar_rows::height(2) + 2.0 * f32::from(crate::app::bar_rows::MARGIN);
+    let (h, controls) = shown(1200.0, Some(notch), notch.height + two_rows);
     let widths = h.app.bar_widths;
     assert!(controls.len() >= 12, "the bar's controls: {controls:?}");
     for r in &controls {

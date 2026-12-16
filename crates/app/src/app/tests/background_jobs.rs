@@ -27,8 +27,12 @@ fn kinds(h: &Harness) -> Vec<JobKind> {
 }
 
 /// Tracks with a grid, the beat model "there" (a stand-in that keeps each
-/// track's grid), after a first frame.
+/// track's grid), after a first frame. The background is held from the
+/// start: the frame asks for the new tracks' measures on its own, and a
+/// worker let go before the hold may already be measuring one (which a
+/// stop lets finish).
 fn ready(h: &mut Harness, names: &[&str]) -> Vec<i64> {
+    h.app.browser.hold_background(true);
     *h.app.browser.beat_grids_mut() = BeatGridQueue::with_run(|_, _, _| Ok(None));
     h.app.beat_model = || Some(PathBuf::from("/models/beats.onnx"));
     let ids = h.tracks(names);
