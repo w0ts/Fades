@@ -1099,7 +1099,7 @@ impl App {
 
     /// The decks analysing the track they loaded, as one job of the status
     /// row (how far is not known).
-    fn deck_analysis_job(&self) -> Option<crate::background_jobs::Job> {
+    pub(super) fn deck_analysis_job(&self) -> Option<crate::background_jobs::Job> {
         let decks: Vec<char> = self
             .decks
             .iter()

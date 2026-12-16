@@ -592,7 +592,7 @@ impl App {
         if side && matches!(self.hub_slide, Some(Slide::Library | Slide::Fx)) {
             paint_library_foot(ui, room, foot);
         }
-        self.browser.jobs_overlay(ui.ctx());
+        self.hub_tasks(ui.ctx());
         if self.hub_slide != Some(Slide::Library) {
             // The library draws its own dialogs; the other screens need this one.
             self.browser.stem_model_dialog(ui.ctx());
@@ -994,6 +994,18 @@ impl App {
         }
     }
 
+    /// The running tasks: a touch screen has them in its column
+    /// (`hub_meters`), here only their open popup; elsewhere their bars over
+    /// the foot of the screen.
+    fn hub_tasks(&mut self, ctx: &egui::Context) {
+        if phone_library(ctx) {
+            let decks: Vec<_> = self.deck_analysis_job().into_iter().collect();
+            self.browser.jobs_popup(ctx, &decks);
+        } else {
+            self.browser.jobs_overlay(ctx);
+        }
+    }
+
     /// The two small meters of a touch screen's column: the audio load and the
     /// graphics processor. They move with the frames the screen draws
     /// anyway: they ask for none of their own.
@@ -1012,6 +1024,9 @@ impl App {
             ui.add_space(Space::L);
         }
         crate::meters::column(ui, &self.prefs.meters.snapshot(), width, phone);
+        // The tasks running now, under the graphics processor.
+        let decks: Vec<_> = self.deck_analysis_job().into_iter().collect();
+        self.browser.jobs_column(ui, &decks, width);
     }
 
     /// A phone's column under AUTO and MASTER: the clock and the battery,

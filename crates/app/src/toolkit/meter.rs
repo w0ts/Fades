@@ -2,7 +2,7 @@
 //! minute as a line under it. The colour follows the zone the value is in
 //! (ok, warn, danger), from the palette's roles.
 
-use eframe::egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{Align2, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::ink::Ink;
 use super::level::filled;
@@ -67,31 +67,9 @@ impl<H: ExactSizeIterator<Item = f32>> Meter<'_, H> {
     /// Draws the label, the value and the bar only, where the history line
     /// has no room (a phone's column).
     pub fn show_compact(self, ui: &mut Ui, width: f32) {
-        let p = palette();
-        let head = Type::CAPTION + Space::XS;
         let (rect, _) = ui.allocate_exact_size(vec2(width, COMPACT_HEIGHT), Sense::hover());
-        let painter = ui.painter_at(rect);
-        let colour = Zone::of(self.fraction).colour(p);
-        painter.text(
-            rect.left_top(),
-            Align2::LEFT_TOP,
-            self.label,
-            sans(Type::CAPTION),
-            Ink::Dim.color(),
-        );
-        painter.text(
-            rect.right_top(),
-            Align2::RIGHT_TOP,
-            self.text,
-            digits(Type::CAPTION),
-            Ink::Text.color(),
-        );
-        let bar = Rect::from_min_size(
-            pos2(rect.left(), rect.top() + head + Space::S),
-            vec2(width, BAR_HEIGHT),
-        );
-        painter.rect_filled(bar, 1.0, p.well);
-        painter.rect_filled(filled(bar, self.fraction, true), 1.0, colour);
+        let colour = Zone::of(self.fraction).colour(palette());
+        compact(ui, rect, (self.label, self.text), (self.fraction, colour));
     }
 
     /// Draws the meter in a slot of `width`.
@@ -132,6 +110,48 @@ impl<H: ExactSizeIterator<Item = f32>> Meter<'_, H> {
             painter.add(Shape::line(points, Stroke::new(LINE_WIDTH, colour)));
         }
     }
+}
+
+/// The `label` and the value `text` over a bar filled to `fraction` with
+/// `colour`, from the top of `rect` ([`COMPACT_HEIGHT`] tall).
+fn compact(ui: &Ui, rect: Rect, (label, text): (&str, &str), (fraction, colour): (f32, Color32)) {
+    let p = palette();
+    let painter = ui.painter_at(rect);
+    painter.text(
+        rect.left_top(),
+        Align2::LEFT_TOP,
+        label,
+        sans(Type::CAPTION),
+        Ink::Dim.color(),
+    );
+    painter.text(
+        rect.right_top(),
+        Align2::RIGHT_TOP,
+        text,
+        digits(Type::CAPTION),
+        Ink::Text.color(),
+    );
+    let top = rect.top() + Type::CAPTION + Space::XS + Space::S;
+    let bar = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), BAR_HEIGHT));
+    painter.rect_filled(bar, 1.0, p.well);
+    painter.rect_filled(filled(bar, fraction, true), 1.0, colour);
+}
+
+/// How far some work is, drawn as the compact meters are, in a place a
+/// finger can tap: the share done (a full line, half as bright, when that is
+/// not known).
+pub fn progress(
+    ui: &mut Ui,
+    (label, text): (&str, &str),
+    done: Option<f32>,
+    width: f32,
+) -> Response {
+    let size = vec2(width, COMPACT_HEIGHT + 2.0 * Space::M);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let accent = palette().lit;
+    let bar = done.map_or((1.0, accent.gamma_multiply(0.5)), |done| (done, accent));
+    compact(ui, rect.shrink2(vec2(0.0, Space::M)), (label, text), bar);
+    response
 }
 
 /// The characters a meter's value is made of.

@@ -431,6 +431,8 @@ pub struct Browser {
     columns_query: String,
     analysis: AnalysisQueue,
     pub activity: crate::activity::Activity,
+    /// The popup with the running tasks is open (a touch screen's column).
+    pub(crate) jobs_open: bool,
     rescan: crate::rescan_queue::RescanQueue,
     deletion: Option<deletion::Deletion>,
     analysis_dialog: Option<(Vec<i64>, Parts, analysis_scope::Scope)>,
@@ -681,6 +683,7 @@ impl Browser {
             preview_state: fades_engine::DeckState::default(),
             analysis: AnalysisQueue::default(),
             activity: crate::activity::Activity::default(),
+            jobs_open: false,
             rescan: crate::rescan_queue::RescanQueue::default(),
             deletion: None,
             analysis_dialog: None,

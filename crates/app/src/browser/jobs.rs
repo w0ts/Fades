@@ -1,6 +1,7 @@
 //! The browser's background jobs in one list ([`Browser::background_jobs`]):
-//! the status row draws a bar for each whatever page is open, and the
-//! layouts with no status row show them over the foot of the screen. A
+//! the status row draws a bar for each whatever page is open, a touch
+//! screen shows them as one line of its column that opens a popup, and the
+//! other layouts with no status row show them over the foot of the screen. A
 //! bar's Stop reaches its queue ([`Browser::stop_job`]); a click on a bar
 //! opens the Activity window.
 
@@ -11,6 +12,7 @@ use crate::activity::Level;
 use crate::background_jobs::{Job, JobKind};
 use crate::i18n::tr;
 use crate::toolkit::job_bar::{self, Clicked};
+use crate::toolkit::popup::{self, Answer, Popup, Size};
 
 impl Browser {
     /// Every background job running now, in the order the bars show.
@@ -93,6 +95,48 @@ impl Browser {
         let clicked = job_bar::overlay(ctx, &jobs);
         self.follow_bar_click(clicked);
         self.activity.window(ctx);
+    }
+
+    /// The jobs and `extra` (the decks' analysis) as one line of a touch
+    /// screen's column, `width` wide; a tap opens their popup.
+    pub(crate) fn jobs_column(&mut self, ui: &mut Ui, extra: &[Job], width: f32) {
+        let mut jobs = self.background_jobs();
+        jobs.extend_from_slice(extra);
+        if job_bar::column(ui, &jobs, width) {
+            self.jobs_open = !self.jobs_open;
+        }
+    }
+
+    /// The running tasks in a popup, while it is open: each with its Stop
+    /// button. It stays when the last one ends, until it is closed.
+    pub(crate) fn jobs_popup(&mut self, ctx: &egui::Context, extra: &[Job]) {
+        self.activity.window(ctx);
+        if !self.jobs_open {
+            return;
+        }
+        let mut jobs = self.background_jobs();
+        jobs.extend_from_slice(extra);
+        let shown = Popup::new("running tasks", "Tasks")
+            .size(Size::Medium)
+            .extra("Activity")
+            .cancel("Close")
+            .show(ctx, |ui| {
+                if jobs.is_empty() {
+                    popup::hint(ui, "Nothing is running.");
+                }
+                job_bar::job_list(ui, &jobs)
+            });
+        let clicked = shown.inner.flatten();
+        let history = clicked == Some(Clicked::Bar) || shown.answer == Some(Answer::Extra(0));
+        if history {
+            self.activity.open = true;
+        }
+        if history || shown.answer.is_some() {
+            self.jobs_open = false;
+        }
+        if let Some(Clicked::Stop(kind)) = clicked {
+            self.stop_job(kind);
+        }
     }
 
     fn follow_bar_click(&mut self, clicked: Option<Clicked>) {
