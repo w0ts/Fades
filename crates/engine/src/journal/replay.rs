@@ -62,7 +62,6 @@ pub fn command(event: &SetEvent, rate: u32) -> Option<Command> {
         | SetEvent::LinkTimeline(_)
         | SetEvent::LiveInput(..)
         | SetEvent::LiveGain(..)
-        | SetEvent::Microphone(_)
         | SetEvent::SendInput(_) => return None,
     })
 }

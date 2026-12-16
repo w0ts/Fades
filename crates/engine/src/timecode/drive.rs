@@ -4,6 +4,9 @@
 use fades_deck::{Command as DeckCommand, Deck};
 use fades_sync::Command as SyncCommand;
 
+use std::sync::atomic::Ordering;
+
+use super::log::DeckBlock;
 use super::policy::{Correction, DeckView, Drive, Motion};
 use super::{Hand, TimecodeDeck};
 use crate::outside::DriveMove;
@@ -11,6 +14,11 @@ use crate::{Command, DECKS, Garbage, Renderer};
 
 /// Under this speed a platter counts as stopped when its deck is let go.
 const STOPPED: f64 = 0.1;
+/// What the DVS log hears a held deck's drive as: a jog has it.
+const FREE: Drive = Drive {
+    motion: Motion::Free,
+    correction: Correction::None,
+};
 
 impl Renderer {
     /// What a deck plays from its input: a live input pair or a timecode
@@ -86,7 +94,7 @@ impl Renderer {
             let mut recorded = None;
             let mut step = None;
             if let Some(tc) = self.timecode[ch].as_deref_mut() {
-                tc.read_input(self.input.as_ref(), frames);
+                tc.read_input(self.input.as_deref(), frames);
                 let deck = &mut self.decks[ch];
                 let state = deck.state();
                 let view = DeckView {
@@ -99,6 +107,7 @@ impl Renderer {
                 // A jog that holds the deck (a scratch this deck did not
                 // start) has it until it lets go.
                 let jog = state.scratching && !tc.hand.scratching;
+                let user_jump = tc.user_jump_pending();
                 let drive = tc.step(frames, &view, dt);
                 let rate = if state.playing { state.tempo } else { 0.0 };
                 step = Some(crate::outside::in_step(tc.speed(), rate));
@@ -120,6 +129,23 @@ impl Renderer {
                         hand,
                         speed,
                     });
+                }
+                if let Some(dvs) = self.dvs.as_deref_mut()
+                    && !replayed
+                {
+                    let block = DeckBlock {
+                        view,
+                        looping: state.loop_active,
+                        user_jump,
+                        deck_rate: rate,
+                        drive: if jog { FREE } else { drive },
+                        frame: self.block_frame,
+                        frames,
+                        sample_rate: self.sample_rate,
+                        xruns: self.stats.xruns.load(Ordering::Relaxed),
+                        overruns: self.stats.overruns.load(Ordering::Relaxed),
+                    };
+                    dvs.observe(ch, tc, self.input.as_deref(), &block);
                 }
                 self.live_taps.process(ch, tc.stereo_mut(frames));
             }

@@ -184,6 +184,8 @@ pub struct Runtime {
     /// byte it holds inline is stack in each of those frames.
     decks: Box<[DeckRun; DECKS]>,
     generation: u64,
+    /// The DVS log (`dvs_log`).
+    pub(crate) log: super::dvs_log::LogRun,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -208,6 +210,7 @@ impl Runtime {
             done: None,
             decks: Box::new(std::array::from_fn(|_| DeckRun::default())),
             generation: 0,
+            log: super::dvs_log::LogRun::default(),
         }
     }
 
@@ -220,6 +223,7 @@ impl Runtime {
             deck.named = false;
             deck.measure = None;
         }
+        self.log.forget();
     }
 
     /// The worker thread, started the first time it is needed.
@@ -402,6 +406,7 @@ impl App {
             });
         }
         self.feed_dvs_views();
+        self.steer_dvs_log();
     }
 
     /// Each DVS deck's own setup panel: all its DVS settings, the

@@ -7,6 +7,7 @@
 
 pub(crate) mod calibration;
 mod diagnose;
+pub(crate) mod dvs_log;
 mod run;
 pub(crate) mod scope;
 pub(crate) mod stability;

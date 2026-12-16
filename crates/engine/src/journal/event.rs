@@ -41,7 +41,6 @@ pub enum SetEvent {
     /// Outside audio: not in the set, so its use is only marked.
     LiveInput(usize, Option<(u16, u16)>),
     LiveGain(usize, f32),
-    Microphone(Option<((u16, u16), f32)>),
     SendInput(Option<(u16, u16)>),
     /// The noise generators started again from this seed (`Command::Reseed`).
     Reseed(u32),
@@ -179,7 +178,6 @@ pub fn project(command: &Command) -> Option<SetEvent> {
         Command::LinkTimeline(t) => SetEvent::LinkTimeline(t.is_some()),
         Command::LiveInput(d, r) => SetEvent::LiveInput(*d, *r),
         Command::LiveGain(d, g) => SetEvent::LiveGain(*d, *g),
-        Command::Microphone(m) => SetEvent::Microphone(*m),
         Command::SendInput(s) => SetEvent::SendInput(*s),
         Command::Reseed(seed) => SetEvent::Reseed(*seed),
         Command::Take(key) => SetEvent::Take(*key),
@@ -192,6 +190,7 @@ pub fn project(command: &Command) -> Option<SetEvent> {
         | Command::RecordTap(_)
         | Command::KeyTap(_)
         | Command::RecordSource(_)
+        | Command::Input(_)
         | Command::LoopRecorderCopy(_)
         | Command::Outputs(_)
         | Command::MidiClock(_)
@@ -199,6 +198,7 @@ pub fn project(command: &Command) -> Option<SetEvent> {
         | Command::Shadow(_)
         | Command::Journal(_)
         | Command::Lane(_)
+        | Command::DvsLog(_)
         | Command::Replay(_) => return None,
     })
 }

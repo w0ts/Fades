@@ -12,8 +12,10 @@ pub mod band;
 pub mod correction;
 pub(crate) mod drive;
 pub mod estimate;
+pub mod log;
 pub mod policy;
 pub mod tuning;
+pub mod watch;
 
 use std::sync::Arc;
 
@@ -142,6 +144,8 @@ pub struct TimecodeDeck {
     pub(crate) hand: Hand,
     /// The jumps made in the app since the last block.
     user_jumps: u32,
+    /// The input is at phono level.
+    phono: bool,
 }
 
 impl TimecodeDeck {
@@ -160,6 +164,7 @@ impl TimecodeDeck {
         let carrier_hz = f64::from(def.resolution) * config.speed;
         let trail_s = f64::from(def.bits - 1) / carrier_hz;
         let policy = Policy::new(&Self::policy_settings(&settings, carrier_hz, format));
+        let phono = config.phono;
         Box::new(TimecodeDeck {
             decoder: Timecoder::new(table, config),
             format,
@@ -175,6 +180,7 @@ impl TimecodeDeck {
             out: None,
             hand: Hand::default(),
             user_jumps: 0,
+            phono,
         })
     }
 
@@ -222,6 +228,21 @@ impl TimecodeDeck {
     /// with the next block.
     pub(crate) fn set_user_jumped(&mut self) {
         self.user_jumps = self.user_jumps.saturating_add(1);
+    }
+
+    /// A jump made in the app waits for the next block's policy.
+    pub(crate) fn user_jump_pending(&self) -> bool {
+        self.user_jumps > 0
+    }
+
+    /// The decoder's output of the last block.
+    pub(crate) fn output(&self) -> Option<Output> {
+        self.out
+    }
+
+    /// The input is at phono level.
+    pub(crate) fn phono(&self) -> bool {
+        self.phono
     }
 
     /// The last trusted speed (0 once the platter stopped).

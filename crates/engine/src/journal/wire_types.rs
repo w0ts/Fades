@@ -49,7 +49,7 @@ wire_enum!(SetEvent {
     14 => LinkTimeline(on: bool),
     15 => LiveInput(d: usize, pair: Option<(u16, u16)>),
     16 => LiveGain(d: usize, g: f32),
-    17 => Microphone(m: Option<((u16, u16), f32)>),
+    // 17: the microphone, gone (sets that have it skip it).
     18 => SendInput(pair: Option<(u16, u16)>),
     19 => Reseed(seed: u32),
     20 => Drive(d: usize, m: DriveMove),
@@ -487,7 +487,7 @@ wire_enum!(LoopSource {
     1 => Main,
     2 => Cue,
     3 => Ext,
-    4 => Aux,
+    // 4: the microphone, gone (sets that have it skip that move).
 });
 
 wire_struct!(DeckTimecode {
