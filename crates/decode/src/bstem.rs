@@ -2,7 +2,7 @@ use std::path::Path;
 
 use fades_formats::bstem::StemFile;
 
-use crate::{Error, Progress, Track};
+use crate::{Error, Progress, Track, append_as_stereo};
 
 const MAX_FRAME: usize = 5760;
 
@@ -15,6 +15,12 @@ pub fn decode(path: &Path, progress: &dyn Progress) -> Result<Vec<Track>, Error>
         StemFile::parse(&bytes).ok_or_else(|| Error::Unsupported("not a stem file".into()))?;
     let header = &file.header;
     let frames = usize::try_from(header.frames).map_err(|_| Error::Empty)?;
+    // The length is only what the file says: one its packets cannot hold is
+    // a damaged file, not memory to ask for.
+    let longest = file.packets.iter().map(Vec::len).min().unwrap_or(0);
+    if frames > longest.saturating_mul(MAX_FRAME) {
+        return Err(Error::Unsupported("a damaged stem file".into()));
+    }
     // The stems are independent: each one decodes on its own thread.
     std::thread::scope(|scope| {
         let workers: Vec<_> = file
@@ -48,13 +54,13 @@ fn decode_stem(
     let opus = |e: opus::Error| Error::Unsupported(e.to_string());
     let skip = header.pre_skip as usize;
     let mut decoder = opus::Decoder::new(header.rate, opus::Channels::Stereo).map_err(opus)?;
-    let mut stereo = Vec::with_capacity(2 * (frames + skip));
+    let mut stereo = Vec::with_capacity(2 * frames);
     let mut buffer = vec![0.0; 2 * MAX_FRAME];
     for packet in packets {
         let n = decoder
             .decode_float(packet, &mut buffer, false)
             .map_err(opus)?;
-        stereo.extend_from_slice(&buffer[..2 * n]);
+        append_as_stereo(&mut stereo, &buffer[..2 * n], 2);
         let start = (2 * skip).min(stereo.len());
         let end = (2 * (skip + frames)).min(stereo.len());
         if end > start {
@@ -96,6 +102,29 @@ mod tests {
             packets: vec![packets; stems],
         };
         std::fs::write(path, file.to_bytes().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_length_the_packets_cannot_hold_is_refused() {
+        let dir = std::env::temp_dir().join(format!("fades-bstem-l-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.fstem");
+        silent(&path, 4, 10_000);
+        let good = StemFile::parse(&std::fs::read(&path).unwrap()).unwrap();
+        for frames in [1 << 40, u64::MAX / 2, u64::MAX] {
+            let mut file = good.clone();
+            file.header.frames = frames;
+            std::fs::write(&path, file.to_bytes().unwrap()).unwrap();
+            assert!(decode(&path, &crate::progress::Silent).is_err(), "{frames}");
+        }
+        let mut file = good;
+        file.header.pre_skip = u32::MAX;
+        std::fs::write(&path, file.to_bytes().unwrap()).unwrap();
+        assert_eq!(
+            decode(&path, &crate::progress::Silent).unwrap()[0].frames(),
+            10_000
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     struct Lengths(std::sync::Mutex<[usize; 4]>);

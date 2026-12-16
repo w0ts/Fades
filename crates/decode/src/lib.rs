@@ -213,6 +213,9 @@ pub fn decode_stems_with(
     streams::decode_tracks(format.as_mut(), &audio[1..], progress)
 }
 
+/// Appends decoded samples to `out` as stereo. Every way of decoding goes
+/// through here, so a sample that is not a number (a damaged 32-bit float
+/// file holds such ones) never leaves the decoder: it reads as silence.
 pub(crate) fn append_as_stereo(out: &mut Vec<f32>, interleaved: &[f32], channels: usize) {
     out.reserve(interleaved.len() / channels * 2);
     for frame in interleaved.chunks_exact(channels) {
@@ -221,9 +224,13 @@ pub(crate) fn append_as_stereo(out: &mut Vec<f32>, interleaved: &[f32], channels
         } else {
             (frame[0], frame[1])
         };
-        out.push(l);
-        out.push(r);
+        out.push(finite_or_silent(l));
+        out.push(finite_or_silent(r));
     }
+}
+
+fn finite_or_silent(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
 }
 
 #[cfg(test)]
@@ -251,6 +258,62 @@ mod tests {
             out.extend(s.to_le_bytes());
         }
         out
+    }
+
+    /// `samples` as a 32-bit float WAV.
+    fn float_wav(sample_rate: u32, channels: u16, samples: &[f32]) -> Vec<u8> {
+        let data_len = u32::try_from(samples.len() * 4).unwrap();
+        let block_align = channels * 4;
+        let mut out = Vec::new();
+        out.extend(b"RIFF");
+        out.extend((36 + data_len).to_le_bytes());
+        out.extend(b"WAVEfmt ");
+        out.extend(16u32.to_le_bytes());
+        out.extend(3u16.to_le_bytes());
+        out.extend(channels.to_le_bytes());
+        out.extend(sample_rate.to_le_bytes());
+        out.extend((sample_rate * u32::from(block_align)).to_le_bytes());
+        out.extend(block_align.to_le_bytes());
+        out.extend(32u16.to_le_bytes());
+        out.extend(b"data");
+        out.extend(data_len.to_le_bytes());
+        for s in samples {
+            out.extend(s.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn samples_that_are_not_numbers_are_read_as_silence() {
+        for channels in [1u16, 2, 3] {
+            let per_frame = usize::from(channels);
+            let mut samples: Vec<f32> = (0..5_000 * per_frame)
+                .map(|i| (i as f32 * 0.01).sin() * 0.5)
+                .collect();
+            let bad = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -f32::NAN];
+            for (i, x) in bad.into_iter().enumerate() {
+                samples[(1_000 + 500 * i) * per_frame] = x;
+            }
+            let path = std::env::temp_dir().join(format!(
+                "fades-decode-nan-{channels}-{}.wav",
+                std::process::id()
+            ));
+            std::fs::write(&path, float_wav(48_000, channels, &samples)).unwrap();
+            let whole = decode_file(&path).unwrap();
+            let mut pieces = Gathered::default();
+            decode_file_in_pieces(&path, &mut pieces).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let expected: Vec<f32> = samples
+                .chunks_exact(per_frame)
+                .flat_map(|f| [f[0], *f.get(1).unwrap_or(&f[0])])
+                .map(|x| if x.is_finite() { x } else { 0.0 })
+                .collect();
+            assert!(whole.samples() == expected, "{channels} channels, whole");
+            assert!(
+                pieces.pieces.concat() == expected,
+                "{channels} channels, in pieces"
+            );
+        }
     }
 
     /// `frames` silent MPEG-1 layer 3 frames (128 kbit/s, 44.1 kHz, stereo).

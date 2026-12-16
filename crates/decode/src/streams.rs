@@ -148,6 +148,15 @@ fn new_decoder(
         .map_err(|e| Error::Unsupported(e.to_string()))
 }
 
+/// The length a file states, unless it is longer than any recording: room is
+/// made by it (here, and for the decks), and a damaged header can state
+/// anything. The samples tell the length then.
+fn believable_length(frames: Option<u64>, rate: Option<u32>) -> Option<u64> {
+    const LONGEST_S: u64 = 24 * 3600;
+    let rate = rate.unwrap_or(48_000);
+    frames.filter(|&f| f <= LONGEST_S * u64::from(rate))
+}
+
 impl Stream {
     fn open(
         format: &dyn FormatReader,
@@ -165,7 +174,7 @@ impl Stream {
         Ok(Self {
             index,
             sample_rate: params.sample_rate,
-            frames: track.and_then(|t| t.num_frames),
+            frames: believable_length(track.and_then(|t| t.num_frames), params.sample_rate),
             params,
             decoder,
         })
@@ -206,7 +215,12 @@ impl Stream {
         progress: &dyn Progress,
     ) -> Result<Decoded, Error> {
         let expected = self.frames.and_then(|f| usize::try_from(f).ok());
-        let mut stereo = Vec::with_capacity(expected.map_or(0, |f| 2 * f));
+        let mut stereo = Vec::new();
+        // The length is only what the file says: when there is no such room
+        // the samples make theirs as they come.
+        if let Some(samples) = expected.and_then(|f| f.checked_mul(2)) {
+            drop(stereo.try_reserve_exact(samples));
+        }
         let mut packet_samples: Vec<f32> = Vec::new();
         for packet in packets {
             let Some((rate, channels)) =
@@ -278,5 +292,24 @@ pub(crate) fn decode_in_pieces(
         End::Truncated(e) if !heard => Err(e.into()),
         _ if !heard => Err(Error::Empty),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_length_no_recording_has_is_not_believed() {
+        let rate = Some(48_000);
+        assert_eq!(believable_length(Some(48_000), rate), Some(48_000));
+        assert_eq!(
+            believable_length(Some(12 * 3600 * 48_000), None),
+            Some(12 * 3600 * 48_000)
+        );
+        for frames in [(1 << 36) - 1, 1 << 40, u64::MAX] {
+            assert_eq!(believable_length(Some(frames), rate), None, "{frames}");
+        }
+        assert_eq!(believable_length(None, rate), None);
     }
 }
