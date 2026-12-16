@@ -13,7 +13,6 @@ use crate::App;
 use crate::collections::Collections;
 use crate::deck_view::DeckView;
 use crate::i18n::tr;
-use crate::setup::READY_FOR_PEOPLE;
 use crate::setup::move_view::{self, Action, Page, Report};
 use crate::storage::folders;
 use crate::storage::move_begin::{Order, Ready};
@@ -70,11 +69,10 @@ pub(crate) struct MusicFolder {
 /// Whether a move cut short goes on at this start of the app: until then
 /// nothing may look for new files in folders half moved.
 pub(crate) fn goes_on(state: &MoveState) -> bool {
-    READY_FOR_PEOPLE
-        && matches!(
-            state,
-            MoveState::Running(_) | MoveState::Undoing(_) | MoveState::Waiting(_)
-        )
+    matches!(
+        state,
+        MoveState::Running(_) | MoveState::Undoing(_) | MoveState::Waiting(_)
+    )
 }
 
 impl App {
@@ -114,9 +112,8 @@ impl App {
         self.start_move(Start::New(Box::new(order)));
     }
 
-    /// Nothing moves before people may see the setup.
     pub(crate) fn start_move(&mut self, start: Start) {
-        if READY_FOR_PEOPLE && !self.moving.works() {
+        if !self.moving.works() {
             self.prefs.open = false;
             self.moving = Moving::Waits(start, Vec::new());
         }
@@ -125,7 +122,7 @@ impl App {
     /// Sharing, backups and transfers rest: files are on their way, or a
     /// move cut short is still to go on.
     pub(crate) fn rests_for_move(&self) -> bool {
-        self.moving.works() || (READY_FOR_PEOPLE && self.settings.storage_move.under_way())
+        self.moving.works() || self.settings.storage_move.under_way()
     }
 
     fn loaded_files(&self) -> impl Iterator<Item = &Path> {

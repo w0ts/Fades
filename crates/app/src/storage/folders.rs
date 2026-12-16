@@ -186,7 +186,7 @@ pub(crate) fn root_before(settings: &Settings) -> Settings {
 /// folder is the one chosen. A move under way is not.
 pub(crate) fn undoable(settings: &Settings) -> Option<&Path> {
     let state = &settings.storage_move;
-    if !crate::setup::READY_FOR_PEOPLE || state.under_way() || settings.storage_root.is_none() {
+    if state.under_way() || settings.storage_root.is_none() {
         return None;
     }
     let now = SystemTime::now()

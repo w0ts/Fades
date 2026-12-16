@@ -10,7 +10,7 @@ use crate::deck_view::DeckView;
 use crate::device_test;
 use crate::device_test::performance::flow::{Fetch, Flow};
 use crate::setup::view::{self, Show, Test};
-use crate::setup::{Action, Answer, READY_FOR_PEOPLE, Step, VERSION, Who, steps};
+use crate::setup::{Action, Answer, Step, VERSION, Who, steps};
 use crate::storage::move_check::{Ask, Check};
 use crate::storage::root::RootKind;
 
@@ -25,7 +25,7 @@ impl App {
         if !self.moving.is_idle() {
             return;
         }
-        if READY_FOR_PEOPLE && let Some(first_run) = self.setup.launched.take() {
+        if let Some(first_run) = self.setup.launched.take() {
             let who = if first_run {
                 Who::New
             } else {
@@ -54,7 +54,7 @@ impl App {
 
     /// Opens the setup's first step alone: where the music folder is.
     pub(crate) fn change_music_folder(&mut self) {
-        if READY_FOR_PEOPLE && !self.rests_for_move() {
+        if !self.rests_for_move() {
             self.prefs.open = false;
             self.setup.open(vec![Step::Root], &self.settings);
         }

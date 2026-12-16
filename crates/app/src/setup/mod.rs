@@ -28,11 +28,6 @@ use crate::storage::move_plan::Places;
 use crate::storage::root::RootKind;
 use root_choice::RootChoice;
 
-/// Whether people get to see the setup, at launch and from the Preferences,
-/// and whether a move of their files may start. Only the tests do until it
-/// was tried on a copy of a real library (`storage::move_rehearsal`).
-pub(crate) const READY_FOR_PEOPLE: bool = cfg!(test);
-
 /// What the setup knows of the device. The app's own, or a test's.
 #[derive(Debug, Clone)]
 pub(crate) struct Env {

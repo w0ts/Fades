@@ -1,9 +1,8 @@
 # One storage root, and a first-launch setup: design (stage 1, for review)
 
 Status: 2026-12-16, the User's answers in (section 10). Built: the setup, the connected folders
-and the move (section 11 says where the build differs). Not open to people yet:
-`setup::READY_FOR_PEOPLE` is true in tests only. Shares only section 5's functions with the
-two-way sharing (`docs/two-way-sharing-design.md`).
+and the move (section 11 says where the build differs). Shares only section 5's functions with
+the two-way sharing (`docs/two-way-sharing-design.md`).
 
 ## 0. Where things are stored today
 

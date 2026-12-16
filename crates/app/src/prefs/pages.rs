@@ -624,13 +624,12 @@ pub(super) fn global_settings(ui: &mut Ui) -> Option<super::Global> {
         {
             action = Some(super::Global::ResetSettings);
         }
-        if crate::setup::READY_FOR_PEOPLE
-            && ui
-                .add(crate::toolkit::Button::new(tr("Run setup again")))
-                .on_hover_text(tr(
-                    "Where Fades keeps your music, the models and the performance test",
-                ))
-                .clicked()
+        if ui
+            .add(crate::toolkit::Button::new(tr("Run setup again")))
+            .on_hover_text(tr(
+                "Where Fades keeps your music, the models and the performance test",
+            ))
+            .clicked()
         {
             action = Some(super::Global::RunSetup);
         }
@@ -779,9 +778,6 @@ pub(super) fn music_folder(ui: &mut Ui, s: &Settings) -> Option<super::Global> {
     use super::Global;
     use crate::setup::move_view::Action;
     use crate::storage::root::MoveState;
-    if !crate::setup::READY_FOR_PEOPLE {
-        return None;
-    }
     let mut pressed = None;
     search::title(ui, "Music Folder");
     ui.horizontal_wrapped(|ui| {
