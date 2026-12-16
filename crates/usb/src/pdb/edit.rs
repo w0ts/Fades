@@ -158,8 +158,14 @@ impl Editor {
             }
         }
         if self.structural {
-            let seq = u32_at(&self.buf, 0x14) + 1;
-            put_u32(&mut self.buf, 0x14, seq);
+            // Above every page's: a page that is not below it counts as unfinished, and
+            // its last row is taken off again when the key is opened.
+            let seq = self
+                .new_gen
+                .values()
+                .copied()
+                .fold(u32_at(&self.buf, 0x14), u32::max);
+            put_u32(&mut self.buf, 0x14, seq + 1);
         }
         self.buf
     }
@@ -674,7 +680,24 @@ mod tests {
             db.entries.iter().map(|e| e.track_id).collect::<Vec<_>>(),
             [b, a]
         );
-        assert_eq!(u32_at(&bytes, 0x14), 2);
+        assert_eq!(u32_at(&bytes, 0x14), 3, "one above the pages");
+    }
+
+    #[test]
+    fn every_page_is_older_than_the_file_so_no_row_counts_as_unfinished() {
+        let mut ed = Editor::new(seed::build()).expect("seed");
+        let list = ed.create_playlist("Set", 0, false).expect("list");
+        for i in 0..40 {
+            let id = ed
+                .add_track(&track(&format!("/Contents/A/B/{i}.mp3"), "A"))
+                .expect("track");
+            ed.add_to_playlist(list, id).expect("entry");
+        }
+        let bytes = pages::fix_row_counts(&ed.into_bytes());
+        let file = u32_at(&bytes, 0x14);
+        for (n, page) in bytes.chunks(pages::PAGE_SIZE).enumerate().skip(1) {
+            assert!(u32_at(page, 0x10) < file, "page {n}");
+        }
     }
 
     #[test]
