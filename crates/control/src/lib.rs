@@ -871,6 +871,22 @@ impl Action {
     }
 
     pub fn default_interaction(self) -> Interaction {
+    /// Whether this is an on/off state a control can set as well as flip:
+    /// held, it is on while the control is down and off once it is let go.
+    pub fn is_switch(self) -> bool {
+        matches!(
+            self,
+            Self::MonitorCue { .. }
+                | Self::EqKill { .. }
+                | Self::FxOn { .. }
+                | Self::FxAssign { .. }
+                | Self::Stem {
+                    part: StemPart::Mute,
+                    ..
+                }
+        )
+    }
+
         match self {
             Self::SampleSlot { part, .. } if part.is_held() => Interaction::Hold,
             Self::SampleSlot { part, .. } if part.is_toggle() => Interaction::Toggle,
@@ -1898,6 +1914,7 @@ pub fn trigger(m: &Mapping, e: &InputEvent) -> Option<Trigger> {
             } else {
                 midi::relative_steps(e.raw)
             };
+        Interaction::Hold if m.action.is_switch() => Some(Trigger::Set(f32::from(u8::from(down)))),
             let steps = steps * m.scale;
             (steps != 0.0).then_some(Trigger::Delta(if m.invert { -steps } else { steps }))
         }

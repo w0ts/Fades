@@ -934,17 +934,19 @@ impl Controls {
                 self.set.set_pair_range(r);
             }
             leds += result.outputs.len();
-            self.import_outputs(result.outputs, &device.out_port);
+            let out_port = fades_control::tsi_import::port_name(&device.out_port);
+            self.import_outputs(result.outputs, out_port);
             imported_ports.push(d.in_port.clone());
             self.set.add_device(d);
             self.manager.selected = Some(manager::Selected::Device(self.set.devices.len() - 1));
             self.manager.row = None;
-            if !device.in_port.is_empty()
-                && device.in_port != "None"
-                && !self.set.midi_inputs.contains(&device.in_port)
-                && midi::input_ports().contains(&device.in_port)
+            let in_port = fades_control::tsi_import::port_name(&device.in_port).to_owned();
+            if !in_port.is_empty()
+                && in_port != "None"
+                && !self.set.midi_inputs.contains(&in_port)
+                && midi::input_ports().contains(&in_port)
             {
-                self.set.midi_inputs.push(device.in_port.clone());
+                self.set.midi_inputs.push(in_port);
             }
         }
         self.sync_tables();

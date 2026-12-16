@@ -8,20 +8,28 @@ const NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 
+/// The octave of note 0 in the names the app shows.
+const LOWEST_OCTAVE: i32 = -2;
+
 pub fn note_name(number: u8) -> String {
     format!(
         "{}{}",
         NAMES[usize::from(number % 12)],
-        i32::from(number / 12) - 2
+        i32::from(number / 12) + LOWEST_OCTAVE
     )
 }
 
 pub fn note_number(name: &str) -> Option<u8> {
+    note_from(name, LOWEST_OCTAVE)
+}
+
+/// The number of the note `name`, octave `lowest` starting at 0.
+pub(crate) fn note_from(name: &str, lowest: i32) -> Option<u8> {
     let split = name.find(|c: char| c == '-' || c.is_ascii_digit())?;
     let (pitch, octave) = name.split_at(split);
     let pc = NAMES.iter().position(|n| n.eq_ignore_ascii_case(pitch))? as i32;
     let octave: i32 = octave.parse().ok()?;
-    u8::try_from((octave + 2) * 12 + pc)
+    u8::try_from((octave - lowest) * 12 + pc)
         .ok()
         .filter(|&n| n < 128)
 }
