@@ -142,14 +142,58 @@ pub struct KeyWritten {
     pub cover_errors: Vec<String>,
 }
 
-/// Opens the library on the key for writing, making a new one when there is none; the new
-/// one is built beside its final name and moved there once written.
-fn open(dest: &Path) -> Result<(Connection, String, Option<PathBuf>)> {
+/// The library's database while it is written: a copy in a folder of its own on the
+/// computer. A key waits for every page a database writes; the finished file goes over at
+/// once, in one step.
+struct Working {
+    folder: PathBuf,
+    conn: Connection,
+    uuid: String,
+}
+
+impl Working {
+    fn file(folder: &Path) -> PathBuf {
+        folder.join("m.db")
+    }
+
+    /// A copy of the key's library, or a new one when there is none.
+    fn open(dest: &Path) -> Result<Self> {
+        let folder = std::env::temp_dir().join(format!("engine-{}", new_uuid()?));
+        std::fs::create_dir_all(&folder).map_err(io_error(&folder))?;
+        let opened = open_in(dest, &Self::file(&folder));
+        if opened.is_err() {
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+        let (conn, uuid) = opened?;
+        Ok(Self { folder, conn, uuid })
+    }
+
+    /// Puts the database on the key at `dest` when `keep`, and removes the copy.
+    fn finish(self, dest: &Path, keep: bool) -> Result<()> {
+        let Self { folder, conn, .. } = self;
+        let closed = conn.close().map_err(|(_, e)| e);
+        let put = || -> Result<()> {
+            closed?;
+            let file = Self::file(&folder);
+            let data = std::fs::read(&file).map_err(io_error(&file))?;
+            crate::write_atomic(&db_path(dest), &data)
+        };
+        let done = if keep { put() } else { Ok(()) };
+        let _ = std::fs::remove_dir_all(&folder);
+        done
+    }
+}
+
+/// Opens `file` as a copy of the library on the key at `dest`, or as a new one.
+fn open_in(dest: &Path, file: &Path) -> Result<(Connection, String)> {
     let db = db_path(dest);
     if db.is_file() {
-        let conn = Connection::open(&db)?;
+        // Opened where it is first: a write another program left half done is undone.
+        schema::check_existing(&Connection::open(&db)?)?;
+        std::fs::copy(&db, file).map_err(io_error(&db))?;
+        let conn = Connection::open(file)?;
         let id = schema::check_existing(&conn)?;
-        return Ok((conn, id.uuid, None));
+        return Ok((conn, id.uuid));
     }
     let dir = dest.join(LIBRARY_DIR);
     if dir.join(OLD_DB_FILE).is_file() {
@@ -159,12 +203,10 @@ fn open(dest: &Path) -> Result<(Connection, String, Option<PathBuf>)> {
     }
     let folder = db.parent().unwrap_or(&dir).to_path_buf();
     std::fs::create_dir_all(&folder).map_err(io_error(&folder))?;
-    let part = folder.join("m.db.part");
-    let _ = std::fs::remove_file(&part);
-    let conn = Connection::open(&part)?;
+    let conn = Connection::open(file)?;
     let uuid = new_uuid()?;
     schema::create(&conn, &uuid, random_i64()?)?;
-    Ok((conn, uuid, Some(part)))
+    Ok((conn, uuid))
 }
 
 /// Writes the export's tracks (those with a place on the key) and playlists into the
@@ -183,7 +225,7 @@ pub fn write_key(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-    let (mut conn, uuid, part) = open(dest)?;
+    let mut work = Working::open(dest)?;
     let write = writer::Write {
         tracks: &rows.tracks,
         playlists: &rows.lists,
@@ -191,17 +233,9 @@ pub fn write_key(
         replace,
         now,
     };
-    let written =
-        art::write_files(dest, arts).and_then(|()| writer::write_library(&mut conn, &uuid, &write));
-    drop(conn);
-    if let Some(part) = part {
-        if written.is_ok() {
-            let db = db_path(dest);
-            std::fs::rename(&part, &db).map_err(io_error(&db))?;
-        } else {
-            let _ = std::fs::remove_file(&part);
-        }
-    }
+    let written = art::write_files(dest, arts)
+        .and_then(|()| writer::write_library(&mut work.conn, &work.uuid, &write));
+    work.finish(dest, written.is_ok())?;
     // The library without their rows is in place: only now may the files go.
     let (counts, dropped) = written?;
     Ok(KeyWritten {

@@ -140,6 +140,14 @@ fn covers_in_the_tags_reach_the_library_and_its_artwork_folder() {
         .query_row("SELECT COUNT(*) FROM AlbumArt", [], |r| r.get(0))
         .expect("count");
     assert_eq!(n, 2);
+    drop(conn);
+    let db = db_path(dir.path());
+    let names: Vec<_> = std::fs::read_dir(db.parent().expect("folder"))
+        .expect("read")
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(names, ["m.db"], "only the finished library reaches the key");
 }
 
 /// The Engine library's tracks, as (title, cover row), by title.
