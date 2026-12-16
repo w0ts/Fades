@@ -9,6 +9,7 @@ mod analysis_queue;
 mod app;
 mod arrangement;
 mod audio_bench;
+mod audio_health;
 mod audio_rest;
 mod audio_trouble;
 mod audio_watch;
@@ -373,6 +374,8 @@ struct App {
     prefs: Prefs,
     /// Logs dropouts, slow frames and a UI thread that hangs.
     watchdog: watchdog::Watch,
+    /// The load and the dropouts as the status bar shows them.
+    audio_health: audio_health::AudioHealth,
     /// The Diagnose recorder (`spikes`): follows its switch and the engine.
     spikes: spikes::Recorder,
     bend_base: [Option<f64>; DECKS],
@@ -777,6 +780,7 @@ impl App {
             settings,
             prefs: Prefs::new(),
             watchdog: watchdog::Watch::new(persist),
+            audio_health: audio_health::AudioHealth::default(),
             spikes: spikes::Recorder::new(persist),
             persist,
             snapshot: snapshot::Snapshot::from_env(),

@@ -1062,30 +1062,46 @@ impl App {
     pub(crate) fn status_bar(&mut self, ui: &mut Ui) {
         let t = theme::get(ui.ctx());
         let wanted = self.settings.audio_config().device;
+        let health = &mut self.audio_health;
         ui.horizontal(|ui| match &mut self.engine {
             Ok(engine) => {
                 let stats = engine.controller().stats();
+                let dropouts = health.dropouts(&stats);
+                let load = health.load(&stats, std::time::Instant::now());
                 let dim = |text: String| RichText::new(text).size(Type::CAPTION).color(t.text_dim);
-                let (dot, health) = if engine.lost() {
+                let (dot, words) = if engine.lost() {
                     (t.danger, crate::audio_trouble::lost(wanted.as_deref()))
                 } else if engine.resting() {
                     (t.text_dim, "audio idle".to_owned())
-                } else if stats.xruns == 0 && stats.overruns == 0 {
+                } else if dropouts.none() {
                     (t.play, "audio ok".to_owned())
                 } else {
                     (t.danger, "dropouts".to_owned())
                 };
-                ui.label(RichText::new("●").color(dot).size(Type::SMALL));
-                // The device, sample rate, buffer and latency are in the
-                // preferences; the bar keeps what changes while playing.
-                ui.label(dim(health));
-                ui.label(
-                    dim(format!("load {:>5.1} %", stats.load_permille as f64 / 10.0)).monospace(),
-                );
-                ui.label(dim(format!(
-                    "xruns {} · overruns {}",
-                    stats.xruns, stats.overruns
-                )));
+                let figures = egui::UiBuilder::new().sense(egui::Sense::click());
+                let figures = ui.scope_builder(figures, |ui| {
+                    // A click clears the figures, it does not select them.
+                    ui.style_mut().interaction.selectable_labels = false;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("●").color(dot).size(Type::SMALL));
+                        // The device, sample rate, buffer and latency are in
+                        // the preferences; the bar keeps what changes while
+                        // playing.
+                        ui.label(dim(words));
+                        ui.label(dim(format!("load {load:>3} %")).monospace());
+                        ui.label(dim(format!(
+                            "xruns {} · overruns {}",
+                            dropouts.xruns, dropouts.overruns
+                        )));
+                    });
+                });
+                let figures = figures
+                    .response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tr("Click to clear the dropouts counted"));
+                if figures.clicked() {
+                    health.clear(&stats);
+                }
             }
             Err(e) if e == super::settings::RESTARTING => {
                 ui.colored_label(t.text_dim, tr("The sound is starting again…"));

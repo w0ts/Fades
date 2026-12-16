@@ -3,6 +3,7 @@
 //! preferences, the list's statistics are gone), and a settings file that
 //! still has the old switch loads.
 
+use super::cues::click;
 use super::layout::{frame_with_texts, themed};
 use crate::prefs::Settings;
 
@@ -31,6 +32,37 @@ fn the_main_status_bar_keeps_to_what_changes_while_playing() {
     ] {
         assert!(!has(gone), "{gone:?} is not in the status bar");
     }
+}
+
+/// A click on the audio figures starts the dropouts shown from zero; the
+/// engine goes on counting for the log.
+#[test]
+fn a_click_on_the_audio_figures_clears_the_dropouts() {
+    let mut h = themed("status row click");
+    let counted = |h: &mut super::Harness| {
+        let engine = h.app.engine.as_mut().unwrap();
+        engine.controller().stats().overruns
+    };
+    // Blocks of one frame leave no time to make them: some come late.
+    let mut one = [0.0; 2];
+    for _ in 0..100_000 {
+        if counted(&mut h) > 0 {
+            break;
+        }
+        h.renderer.render(&mut one, 2, None);
+    }
+    let before = counted(&mut h);
+    assert!(before > 0, "a late block");
+    let stats = h.app.engine.as_mut().unwrap().controller().stats();
+    assert!(!h.app.audio_health.dropouts(&stats).none(), "shown");
+    let texts = frame_with_texts(&mut h);
+    let (_, at) = texts.iter().find(|(t, _)| t.contains("overruns")).unwrap();
+    click(&mut h, at.center(), eframe::egui::PointerButton::Primary);
+    assert!(
+        h.app.audio_health.dropouts(&stats).overruns < before,
+        "cleared"
+    );
+    assert!(counted(&mut h) >= before, "the engine keeps its own count");
 }
 
 #[test]
