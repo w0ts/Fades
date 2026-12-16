@@ -110,6 +110,7 @@ wire_enum!(DeckCommand {
     39 => FreezeSlice { slice: usize, pressed: bool },
     40 => SetSliceSize(s: usize),
     41 => Landed(l: CueLanding),
+    42 => JogStart,
 } skip [
     Self::Load(_),
     Self::LoadStems(_),

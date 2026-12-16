@@ -2,6 +2,7 @@ use super::*;
 
 mod cue_landing;
 mod growing_parking;
+mod jogged;
 mod loop_resize;
 mod reverse_switch;
 mod scratch_switch;

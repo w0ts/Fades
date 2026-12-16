@@ -601,6 +601,7 @@ impl App {
                 };
                 let seconds = f64::from(turns) * self.settings.jog_seconds_per_turn;
                 let s = &state.decks[d];
+                let held = self.jog[d].holds();
                 for c in self.jog[d].turn(
                     seconds,
                     crate::jog::Bend {
@@ -614,6 +615,12 @@ impl App {
                     s.scratching,
                     Instant::now(),
                 ) {
+                    if held && matches!(c, DeckCommand::JogStart) {
+                        log::info!(
+                            "jog wheel {}: the deck had let go of it, taken again",
+                            d + 1
+                        );
+                    }
                     if matches!(c, DeckCommand::Nudge(_)) && state.sync.synced[d] {
                         out.push(Command::Sync(SyncCommand::ReleasePhase(d)));
                     }
@@ -709,7 +716,7 @@ impl App {
                     // A deck held under the jog would pull back to where the
                     // hand took it: it is taken again where the search lands.
                     if !platter_deck(d) && jog.holds() {
-                        out.push(deck(d, DeckCommand::ScratchStart));
+                        out.push(deck(d, DeckCommand::JogStart));
                     }
                 }
             }
@@ -856,7 +863,38 @@ impl App {
 
     pub(crate) fn handle_controls(&mut self, ctx: &egui::Context, state: &EngineState) {
         let events = self.controller_events(ctx);
-        for (source, event, routed) in &events {
+        self.carry_out_events(ctx, &events, state);
+    }
+
+    /// While the window is covered or minimized no frame is drawn, but the
+    /// controllers still play the decks. Without the keyboard: its events
+    /// go to the window, and the context still holds the last frame's.
+    pub(crate) fn handle_controls_while_hidden(&mut self, ctx: &egui::Context) {
+        let hidden = ctx.input(|i| i.viewport().visible() == Some(false));
+        if !hidden || self.idle.asleep() {
+            return;
+        }
+        let Some(controls) = &mut self.controls else {
+            return;
+        };
+        let events = controls.take_device_events();
+        if !events.is_empty() {
+            self.idle.touch();
+        }
+        let state = self.engine_state();
+        self.carry_out_events(ctx, &events, &state);
+        self.flush_with_controls();
+        // What they start may need the audio device again.
+        self.watch_audio(ctx);
+    }
+
+    fn carry_out_events(
+        &mut self,
+        ctx: &egui::Context,
+        events: &crate::app::ControllerEvents,
+        state: &EngineState,
+    ) {
+        for (source, event, routed) in events {
             self.carry_out(source, event, routed, state);
         }
         let Some(controls) = &mut self.controls else {

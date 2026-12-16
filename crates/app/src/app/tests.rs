@@ -59,6 +59,7 @@ mod harder_grids;
 mod hub;
 mod idle_sleep;
 mod inputs_demand;
+mod jog_wheel;
 mod keep_awake;
 mod layout;
 mod learn_mode;
@@ -763,7 +764,7 @@ fn a_fast_search_adds_up_the_turns_read_in_one_frame() {
         !h.app
             .outbox
             .iter()
-            .any(|c| matches!(c, Command::Deck(_, DeckCommand::ScratchStart))),
+            .any(|c| matches!(c, Command::Deck(_, DeckCommand::JogStart))),
         "nothing held: no scratch"
     );
     // The top touched: the deck is taken again where the search lands.
@@ -776,7 +777,7 @@ fn a_fast_search_adds_up_the_turns_read_in_one_frame() {
         h.app.outbox[..],
         [
             Command::Deck(1, DeckCommand::Seek { .. }),
-            Command::Deck(1, DeckCommand::ScratchStart)
+            Command::Deck(1, DeckCommand::JogStart)
         ]
     ));
 }

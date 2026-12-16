@@ -13,6 +13,9 @@ pub struct Bend {
 }
 
 pub const IDLE: Duration = Duration::from_millis(150);
+/// How long the deck has to report that the wheel holds it. Past that, a
+/// turn takes it again: a track loaded under the hand lets go of it.
+const RETAKE: Duration = Duration::from_millis(100);
 
 /// Track seconds one turn moves a playing track when nudging, as a CD
 /// player's jog does: a turn a second plays 8 % faster while it lasts.
@@ -35,6 +38,8 @@ pub struct Jog {
     pub turntable: bool,
     touched: bool,
     idle_scratch: Option<Instant>,
+    /// When the wheel last took the deck.
+    taken: Option<Instant>,
     spinning: Option<Instant>,
     /// Bend seconds a nudge may still take, and when that was last counted.
     bend_room: f64,
@@ -59,7 +64,8 @@ impl Jog {
         self.touched = down;
         if down {
             self.idle_scratch = None;
-            DeckCommand::ScratchStart
+            self.taken = Some(Instant::now());
+            DeckCommand::JogStart
         } else {
             DeckCommand::ScratchEnd
         }
@@ -74,7 +80,7 @@ impl Jog {
         now: Instant,
     ) -> Vec<DeckCommand> {
         if self.touched {
-            vec![DeckCommand::ScratchMove(seconds)]
+            self.hold(seconds, scratching, now)
         } else if playing && !scratching {
             let spin = !self.touched
                 && self
@@ -88,16 +94,29 @@ impl Jog {
             };
             vec![DeckCommand::Nudge(moved)]
         } else if !playing {
-            let mut out = Vec::new();
-            if self.idle_scratch.is_none() && !self.touched {
-                out.push(DeckCommand::ScratchStart);
+            if self.idle_scratch.replace(now).is_none() {
+                self.taken = None;
             }
-            self.idle_scratch = Some(now);
-            out.push(DeckCommand::ScratchMove(seconds));
-            out
+            self.hold(seconds, scratching, now)
         } else {
             Vec::new()
         }
+    }
+
+    /// Moves the deck the wheel holds, taking it first when it does not
+    /// hold it yet or any more.
+    fn hold(&mut self, seconds: f64, scratching: bool, now: Instant) -> Vec<DeckCommand> {
+        let reported = scratching
+            || self
+                .taken
+                .is_some_and(|at| now.saturating_duration_since(at) < RETAKE);
+        let mut out = Vec::new();
+        if self.taken.is_none() || !reported {
+            self.taken = Some(now);
+            out.push(DeckCommand::JogStart);
+        }
+        out.push(DeckCommand::ScratchMove(seconds));
+        out
     }
 
     /// `wanted` seconds of nudge, held to [`MAX_BEND`] of the time passed
@@ -170,13 +189,13 @@ mod tests {
     fn jog_mode_holds_a_playing_track_under_the_hand() {
         let now = Instant::now();
         let mut jog = Jog::new(false);
-        assert!(matches!(jog.touch(true), DeckCommand::ScratchStart));
+        assert!(matches!(jog.touch(true), DeckCommand::JogStart));
         assert!(is(
             &jog.turn(0.1, B(0.5), true, true, now),
             &["ScratchMove"]
         ));
         assert!(matches!(jog.touch(false), DeckCommand::ScratchEnd));
-        assert!(matches!(jog.touch(true), DeckCommand::ScratchStart));
+        assert!(matches!(jog.touch(true), DeckCommand::JogStart));
         assert!(is(
             &jog.turn(0.1, B(0.5), false, true, now),
             &["ScratchMove"]
@@ -187,7 +206,7 @@ mod tests {
     fn turntable_mode_scratches_while_playing() {
         let now = Instant::now();
         let mut jog = Jog::new(true);
-        assert!(matches!(jog.touch(true), DeckCommand::ScratchStart));
+        assert!(matches!(jog.touch(true), DeckCommand::JogStart));
         assert!(is(
             &jog.turn(0.1, B(0.5), true, true, now),
             &["ScratchMove"]
@@ -358,12 +377,39 @@ mod tests {
     }
 
     #[test]
+    fn a_deck_that_lost_the_wheel_is_taken_again() {
+        for touched in [true, false] {
+            let mut jog = Jog::new(false);
+            if touched {
+                jog.touch(true);
+            }
+            let t0 = Instant::now();
+            jog.turn(0.1, B(0.5), false, false, t0);
+            let soon = t0 + RETAKE / 2;
+            assert!(
+                is(&jog.turn(0.1, B(0.5), false, false, soon), &["ScratchMove"]),
+                "the deck had no time to report yet"
+            );
+            // A track was loaded: the deck is not held any more.
+            let later = t0 + RETAKE * 2;
+            assert!(is(
+                &jog.turn(0.1, B(0.5), false, false, later),
+                &["JogStart", "ScratchMove"]
+            ));
+            assert!(is(
+                &jog.turn(0.1, B(0.5), false, true, later),
+                &["ScratchMove"]
+            ));
+        }
+    }
+
+    #[test]
     fn untouched_scrub_starts_once_and_ends_when_idle() {
         let t0 = Instant::now();
         let mut jog = Jog::new(false);
         assert!(is(
             &jog.turn(0.1, B(0.5), false, false, t0),
-            &["ScratchStart", "ScratchMove"]
+            &["JogStart", "ScratchMove"]
         ));
         assert!(is(
             &jog.turn(0.1, B(0.5), false, true, t0),

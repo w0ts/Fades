@@ -237,6 +237,9 @@ pub enum Command {
         steps: i32,
     },
     ScratchStart,
+    /// A jog wheel takes the deck, as `ScratchStart` does, but a stopped
+    /// deck follows it without a sound.
+    JogStart,
     ScratchMove(f64),
     ScratchEnd,
     Nudge(f64),
@@ -414,6 +417,8 @@ pub struct Deck {
     pending: Option<Pending>,
     scratch: Option<f64>,
     scratch_speed: f64,
+    /// The scratch under way is a jog wheel's (`Command::JogStart`).
+    jogged: bool,
     nudge: f64,
     slip: bool,
     reverse: bool,
@@ -562,6 +567,7 @@ impl Deck {
             pending: None,
             scratch: None,
             scratch_speed: 0.0,
+            jogged: false,
             nudge: 0.0,
             slip: false,
             reverse: false,
@@ -787,7 +793,10 @@ impl Deck {
                 self.leave_freeze_if_outside();
             }
             Command::MoveLoop { edge, beats, steps } => self.move_loop(edge, beats, steps),
-            Command::ScratchStart | Command::ScratchMove(_) | Command::ScratchEnd => {
+            Command::ScratchStart
+            | Command::JogStart
+            | Command::ScratchMove(_)
+            | Command::ScratchEnd => {
                 self.scratch_command(&command);
             }
             Command::Nudge(seconds) => {
@@ -1284,6 +1293,7 @@ impl Deck {
         let max = MAX_SCRATCH_SPEED * normal;
         let smooth = 1.0 / (SCRATCH_SMOOTH_S * rate).max(1.0);
         let end = layers.frames() as f64;
+        let silent = self.jogged_silently();
         for i in 0..n {
             let wanted = ((target - self.position) / (SCRATCH_LAG_S * rate)).clamp(-max, max);
             self.scratch_speed += (wanted - self.scratch_speed) * smooth;
@@ -1291,7 +1301,11 @@ impl Deck {
             let wrapped = looping.wrap(self.position, moved);
             target += wrapped - moved;
             self.position = wrapped;
-            let loud = (self.scratch_speed.abs() / (0.05 * normal)).min(1.0) as f32;
+            let loud = if silent {
+                0.0
+            } else {
+                (self.scratch_speed.abs() / (0.05 * normal)).min(1.0) as f32
+            };
             self.gain = if self.gain < loud {
                 (self.gain + self.gain_step).min(loud)
             } else {
@@ -1908,7 +1922,7 @@ impl Deck {
 
     fn scratch_command(&mut self, command: &Command) {
         match *command {
-            Command::ScratchStart => {
+            Command::ScratchStart | Command::JogStart => {
                 if self.stretching && self.scratch.is_none() {
                     if self.pending.is_some() {
                         // The jump applied below moves the playhead: the
@@ -1921,11 +1935,13 @@ impl Deck {
                 self.apply_pending();
                 self.scratch = Some(self.position);
                 self.scratch_speed = 0.0;
+                self.jogged = matches!(command, Command::JogStart);
             }
             Command::ScratchMove(seconds) => {
                 let delta = seconds * self.source_rate();
                 if let Some(target) = self.scratch {
                     self.scratch = Some(self.clamp(target + delta));
+                    self.follow_jog();
                 }
             }
             Command::ScratchEnd => {
@@ -1935,6 +1951,28 @@ impl Deck {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Whether a jog wheel moves this deck while it is stopped (or paused
+    /// under the wheel): no sound.
+    fn jogged_silently(&self) -> bool {
+        self.jogged && !self.is_playing()
+    }
+
+    /// A silent deck under a jog wheel is at once where the wheel takes it:
+    /// nothing is heard, so nothing needs to glide there, and it also moves
+    /// while no audio device renders it.
+    fn follow_jog(&mut self) {
+        if let Some(target) = self.scratch
+            && self.jogged_silently()
+            && self.gain == 0.0
+        {
+            self.position = self
+                .looping
+                .map_or(target, |l| l.wrap(self.position, target));
+            self.scratch = Some(self.position);
+            self.scratch_speed = 0.0;
         }
     }
 

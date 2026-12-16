@@ -66,9 +66,10 @@ pub(crate) fn sent_of(command: &Command) -> Option<(usize, Sent)> {
 fn deck_sent(command: &DeckCommand) -> Option<Sent> {
     Some(match command {
         DeckCommand::SetTempo(_) => Sent::Tempo,
-        DeckCommand::ScratchStart | DeckCommand::ScratchMove(_) | DeckCommand::ScratchEnd => {
-            Sent::Scratch
-        }
+        DeckCommand::ScratchStart
+        | DeckCommand::JogStart
+        | DeckCommand::ScratchMove(_)
+        | DeckCommand::ScratchEnd => Sent::Scratch,
         DeckCommand::Seek { .. } | DeckCommand::BeatJump { .. } | DeckCommand::JumpToCue(_) => {
             Sent::Seek
         }

@@ -993,6 +993,9 @@ impl eframe::App for App {
     /// Runs before each frame, and alone while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.guard_hidden_quit(ctx);
+        if !support::crash::survive(|| self.handle_controls_while_hidden(ctx)) {
+            log::error!("a controller's move failed while the window was hidden");
+        }
     }
 
     /// Wheel scrolling without smoothing (`wheel`).
