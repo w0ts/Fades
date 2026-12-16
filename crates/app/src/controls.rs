@@ -16,6 +16,7 @@ use crate::keys;
 
 mod calibrate;
 mod config;
+pub(crate) mod copies;
 pub(crate) mod direct;
 mod leds;
 mod list;
@@ -628,6 +629,7 @@ impl Controls {
         if self.path.as_os_str().is_empty() {
             return;
         }
+        copies::keep(&self.path, fades_library::clock::LocalTime::now());
         if let Err(e) = self.set.save(&self.path) {
             self.message = Some(format!("Cannot save mappings: {e}"));
         }
