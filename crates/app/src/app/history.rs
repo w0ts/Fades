@@ -28,6 +28,8 @@ impl App {
                 .or_else(|| {
                     self.decks[d]
                         .guest()
+                        // A dropped file leaves nothing behind.
+                        .filter(|g| !g.dropped())
                         .map(|g| played::Played::Guest(g.clone()))
                 }),
             playing: state.decks[d].playing,

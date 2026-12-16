@@ -58,6 +58,15 @@ pub fn tagged(track: &ExternalTrack, scan: FileScan) -> ExternalTrack {
     }
 }
 
+/// The file at `path`, named by its tags, else by its file name.
+pub fn read(path: &Path) -> ExternalTrack {
+    let named = named(path);
+    match fades_library::scan::read(path) {
+        Some(scan) => tagged(&named, scan),
+        None => named,
+    }
+}
+
 /// Whether the walk skips `path`: hidden files and folders, and links.
 fn skipped(path: &Path) -> bool {
     path.is_symlink()

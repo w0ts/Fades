@@ -98,7 +98,7 @@ fn a_guest_row_in_the_collection_loads_as_the_guests_and_is_read_only() {
     assert!(omega < 0);
     let load = b.guest_load(omega).expect("a guest's load");
     assert_eq!(load.track.title, "Omega");
-    assert_eq!(load.play.guest, key);
+    assert_eq!(load.play.guest, crate::guests::Whose::Drive(key));
     assert!(b.read_only(omega));
     assert_eq!(b.menu_on(omega).0.list, List::Guest, "the guest's entries");
     b.start_edit(omega, BrowserColumn::Title);

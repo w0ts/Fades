@@ -494,8 +494,13 @@ impl LiveWorker {
         // whole together would be a second copy of what the deck holds.
         let growing = job.sinks.first().map(|s| Arc::clone(&s.growing));
         let phase = crate::memory::phase();
+        let scratch = job.targets.first().filter(|_| job.track < 0);
+        let work = scratch.map_or_else(
+            || super::work_file(&job.file),
+            |target| super::scratch_work_file(target),
+        );
         let result = super::save_with(
-            &job.file,
+            &work,
             job.mix.sample_rate(),
             &fades_separate::separation_for(run_quality),
             &job.targets,

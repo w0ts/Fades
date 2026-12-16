@@ -729,15 +729,30 @@ fn save(
     targets: &[PathBuf],
     progress: &mut dyn FnMut(f32),
 ) -> Result<PathBuf, String> {
-    save_with(file, rate, made, targets, progress, |k| {
+    let work = work_file(file);
+    save_with(&work, rate, made, targets, progress, |k| {
         Ok(Cow::Borrowed(stems[k].as_slice()))
     })
 }
 
+/// Where the stem file of `file` is written before it moves in place.
+fn work_file(file: &Path) -> PathBuf {
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    std::env::temp_dir()
+        .join(format!("fades-stems-{}", std::process::id()))
+        .join(format!("{name}.{}", fades_formats::bstem::EXTENSION))
+}
+
+/// [`work_file`] beside `target`, for a track outside the library: what a
+/// run that did not end well leaves of it is in its scratch folder too.
+fn scratch_work_file(target: &Path) -> PathBuf {
+    target.with_extension("saving")
+}
+
 /// [`save`] for stems handed over one at a time: only the one being encoded
-/// is held whole.
+/// is held whole. Written at `temp`, then moved in place.
 fn save_with<'a>(
-    file: &Path,
+    temp: &Path,
     rate: u32,
     made: &fades_formats::bstem::Separation,
     targets: &[PathBuf],
@@ -745,15 +760,11 @@ fn save_with<'a>(
     stem: impl FnMut(usize) -> Result<Cow<'a, [f32]>, fades_encode::Error>,
 ) -> Result<PathBuf, String> {
     let text = |e: &dyn std::fmt::Display| e.to_string();
-    let name = file.file_stem().unwrap_or_default().to_string_lossy();
-    let temp = std::env::temp_dir()
-        .join(format!("fades-stems-{}", std::process::id()))
-        .join(format!("{name}.{}", fades_formats::bstem::EXTENSION));
     std::fs::create_dir_all(temp.parent().expect("has a folder")).map_err(|e| text(&e))?;
     let span = crate::spikes::span("stems encode");
-    fades_encode::write_with(&temp, rate, made, progress, stem).map_err(|e| text(&e))?;
+    fades_encode::write_with(temp, rate, made, progress, stem).map_err(|e| text(&e))?;
     drop(span);
-    store_first(&temp, targets).map_err(|e| text(&e))
+    store_first(temp, targets).map_err(|e| text(&e))
 }
 
 fn store_first(from: &Path, targets: &[PathBuf]) -> std::io::Result<PathBuf> {

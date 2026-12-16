@@ -47,6 +47,7 @@ pub(crate) fn classify(name: &str) -> Class {
         "models" => Class::Exclude("downloaded models"),
         "stem-cache" | "coreml-cache" | "stream" | "Covers" | "usb-waveforms"
         | "export-seed.pdb" => Class::Exclude(CACHE),
+        "session-files" => Class::Exclude("files dropped on decks in a session"),
         "Logs" | "Crashlogs" => Class::Exclude("logs"),
         "Backup" | "sync-backups" | "backup-work" | "backup.json" => {
             Class::Exclude("the app's own backups and their bookkeeping")
@@ -165,6 +166,7 @@ mod tests {
             "models",
             "stem-cache",
             "stream",
+            "session-files",
             "Logs",
             "Backup",
             "sync-backups",

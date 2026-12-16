@@ -5,7 +5,7 @@ use fades_formats::tempo::TempoMap;
 use fades_library::external::ExternalTrack;
 use fades_library::{AnalysisUpdate, CuePoint, TrackRow};
 
-use crate::deck_view::LoadRequest;
+use crate::deck_view::{LoadRequest, Names};
 
 pub fn load_request(track: &TrackRow, cues: &[CuePoint], cue_to_marker: bool) -> LoadRequest {
     let path = fades_library::drives::file_part(&track.path);
@@ -74,6 +74,21 @@ pub fn guest_request(track: &ExternalTrack, cue_to_marker: bool) -> LoadRequest 
     let mut request = load_request(&row, &cues, cue_to_marker);
     request.track_id = None;
     request
+}
+
+/// `request` of a file outside the library with what its tags say (`tags`),
+/// as a library track shows it.
+pub fn with_tags(request: LoadRequest, tags: &ExternalTrack) -> LoadRequest {
+    let tagged = guest_request(tags, false);
+    LoadRequest {
+        name: tagged.name,
+        title: tagged.title,
+        artist: tagged.artist,
+        comment: tagged.comment,
+        key_text: tagged.key_text,
+        names: Names::Given,
+        ..request
+    }
 }
 
 /// The grid an analysis gives a deck that holds `old`: the tempo map it

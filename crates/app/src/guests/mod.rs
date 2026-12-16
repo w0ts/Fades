@@ -68,13 +68,29 @@ pub fn switched(not_guest: &[String], name: &str, guest: bool) -> Vec<String> {
     }
 }
 
-/// A guest's track on a deck.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Where a track outside the library came from (its stems' scratch folder
+/// goes with it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    /// A guest drive, by its number.
+    Drive(u64),
+    /// A file dropped on a deck, by its number (`session_files`).
+    Dropped(u64),
+}
+
+/// A guest's track on a deck: one of a guest drive, or a dropped file.
+#[derive(Debug, Clone, PartialEq)]
 pub struct GuestTrack {
-    /// The guest it came from (its stems' scratch folder goes with it).
-    pub guest: u64,
-    /// What the history notes of it.
+    pub guest: Whose,
+    /// What the history notes of it (nothing of a dropped file).
     pub play: fades_library::GuestPlay,
+}
+
+impl GuestTrack {
+    /// Whether it is a file dropped on a deck.
+    pub fn dropped(&self) -> bool {
+        matches!(self.guest, Whose::Dropped(_))
+    }
 }
 
 #[cfg(test)]

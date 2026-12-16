@@ -18,7 +18,7 @@ use super::walk::Fold;
 use super::{Browser, BrowserAction, Source};
 use crate::guests::loader::{self, Update};
 use crate::guests::next_pool::DriveFile;
-use crate::guests::{self, Candidate, GuestTrack};
+use crate::guests::{self, Candidate, GuestTrack, Whose};
 use crate::i18n::tr;
 use crate::toolkit::Icon;
 use crate::widgets;
@@ -663,7 +663,7 @@ impl Browser {
             track.key_text.clone()
         };
         let play = GuestTrack {
-            guest: gid,
+            guest: Whose::Drive(gid),
             play: fades_library::GuestPlay {
                 artist: track.artist.clone(),
                 title: track.title.clone(),

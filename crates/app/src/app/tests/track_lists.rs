@@ -165,7 +165,7 @@ fn a_track_outside_the_library_is_listed_by_its_name() {
     h.app.toggle_recording();
     h.app.load_dropped_file(0, file);
     h.until("deck A loads the file", |app| {
-        app.decks[0].plain_file().is_some()
+        app.decks[0].guest().is_some()
     });
     h.until_engine("the engine has the file", |s| s.decks[0].loaded);
     h.press(Action::PlayPause { deck: 0 });

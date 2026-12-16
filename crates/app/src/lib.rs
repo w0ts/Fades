@@ -135,6 +135,7 @@ mod search_combo;
 mod section_cues;
 mod select;
 mod selection;
+mod session_files;
 mod set_feeder;
 mod set_file;
 mod set_folder;
@@ -527,6 +528,8 @@ struct App {
     /// (`streaming`); `None`: decks never stream (the tests that do not
     /// ask for it).
     streaming: Option<streaming::Setup>,
+    /// The files dropped on decks, until the app closes.
+    session_files: session_files::SessionFiles,
 }
 
 impl App {
@@ -574,6 +577,7 @@ impl App {
         browser.set_guest_stems(Some(guest_stems));
         let mut app = Self::build(settings, engine, kits, browser, true);
         app.streaming = Some(streaming::start());
+        app.session_files = session_files::SessionFiles::start(session_files::root());
         app.audio_missing = audio_missing;
         app.gallery = toolkit::Gallery::from_env();
         if first_run && let Err(e) = app.settings.save() {
@@ -779,6 +783,7 @@ impl App {
             about: app::About::default(),
             gallery: None,
             streaming: None,
+            session_files: session_files::SessionFiles::default(),
             full_screen: app::FullScreen::default(),
             master_row_width: 0.0,
             live_key: live_key::Follower::default(),
@@ -923,6 +928,8 @@ impl Drop for App {
         step("history", &mut t);
         self.browser.clear_guest_stems();
         step("guest stems", &mut t);
+        self.session_files.clear();
+        step("session files", &mut t);
         if self.persist {
             self.save_status();
             step("status", &mut t);
