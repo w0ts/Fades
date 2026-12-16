@@ -114,7 +114,7 @@ fn m_from_hidden_shows_the_big_view_out_in_the_strip_last_picked() {
 }
 
 #[test]
-fn period_switches_the_four_decks_between_stem_lanes_and_waveform() {
+fn period_switches_the_stem_lanes_and_slash_the_interleaving() {
     let looks = |h: &Harness| h.app.decks.each_ref().map(|d| d.parts().big_view);
     let mut h = with_sizes("stem-lanes-key", [DeckSize::Full; fades_engine::DECKS]);
     let set = MappingSet {
@@ -133,6 +133,13 @@ fn period_switches_the_four_decks_between_stem_lanes_and_waveform() {
     );
     h.tap_key(egui::Key::Period);
     assert_eq!(looks(&h), [BigView::StemLanes; 4], "the next: the lanes");
+    let pairs = |h: &Harness| h.app.decks.each_ref().map(|d| d.parts().paired_lanes);
+    let before = pairs(&h);
+    h.tap_key(egui::Key::Slash);
+    assert_eq!(pairs(&h), [!before[0]; 4], "slash: interleaved or not");
+    assert_eq!(looks(&h), [BigView::StemLanes; 4], "the look stays");
+    h.tap_key(egui::Key::Slash);
+    assert_eq!(pairs(&h), before);
 }
 
 #[test]

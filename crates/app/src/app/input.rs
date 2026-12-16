@@ -748,6 +748,7 @@ impl App {
             Action::LayoutNext if pressed => self.next_layout(),
             Action::BigViewPosition if pressed => self.toggle_big_view_position(),
             Action::StemLanesToggle if pressed => self.toggle_stem_lanes(),
+            Action::InterleaveToggle if pressed => self.toggle_interleaved(),
             Action::FxRowToggle if pressed => {
                 crate::mixer_menu::Entry::FxRow.apply(&mut self.settings);
             }

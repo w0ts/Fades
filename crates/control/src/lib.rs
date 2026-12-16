@@ -401,6 +401,9 @@ pub enum Action {
     /// The stem lanes of the decks' shared big view on or off (off: the
     /// waveform).
     StemLanesToggle,
+    /// The two decks of a row interleaved in one strip above the decks, or
+    /// each in its own.
+    InterleaveToggle,
     /// The FX row (the FX units above the decks) shown or hidden.
     FxRowToggle,
     LoadSelected {
@@ -1091,6 +1094,7 @@ impl Action {
             Self::LayoutNext => "Layout Next".into(),
             Self::BigViewPosition => "Big View: In Deck / Big".into(),
             Self::StemLanesToggle => "Big View: Stem Lanes / Waveform".into(),
+            Self::InterleaveToggle => "Big View: Interleaved On / Off".into(),
             Self::FxRowToggle => "Show / Hide FX Units".into(),
             Self::LoadSelected { deck } => format!("Load Selected → {}", d(deck)),
             Self::LoadSelectedAs { deck, mode } => format!("{} → {}", mode.label(), d(deck)),
@@ -1489,6 +1493,7 @@ impl MappingSet {
             key("M", Action::BigViewPosition),
             key(",", Action::FxRowToggle),
             key(".", Action::StemLanesToggle),
+            key("/", Action::InterleaveToggle),
         ]
     }
 

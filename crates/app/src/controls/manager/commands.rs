@@ -402,6 +402,7 @@ fn categories() -> Vec<Category> {
                 Action::LayoutNext,
                 Action::BigViewPosition,
                 Action::StemLanesToggle,
+                Action::InterleaveToggle,
                 Action::FxRowToggle,
             ],
         },

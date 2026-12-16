@@ -279,6 +279,11 @@ impl DeckView {
         }
     }
 
+    /// The interleave action: a click on its entry.
+    pub(crate) fn toggle_interleaved(&mut self) {
+        self.apply_entry(Entry::PairedLanes, self.parts.paired_lanes);
+    }
+
     /// A click on the size `size` in the panel.
     #[cfg(test)]
     pub(crate) fn pick_size(&mut self, size: DeckSize) {

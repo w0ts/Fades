@@ -65,6 +65,14 @@ impl App {
         self.share_deck_layout();
     }
 
+    /// The interleave action: a click on its entry on the deck whose big
+    /// view the decks share, carried to the four decks.
+    pub(crate) fn toggle_interleaved(&mut self) {
+        let sizes = self.decks.each_ref().map(DeckView::size);
+        self.decks[big_view_deck(&sizes)].toggle_interleaved();
+        self.share_deck_layout();
+    }
+
     /// Cmd+F (Ctrl+F off macOS): the library's search box takes the
     /// keyboard, the compact hub's library opening for it. Not under an open
     /// dialog or menu, nor in learn mode.
