@@ -15,6 +15,9 @@ use fades_engine::{
     Command, DECKS, DeckCommand, EngineState, KeylockRange, LoopRange, MixerCommand, SyncCommand,
 };
 
+use super::track_list::{TrackKey, named_entry};
+use crate::browser::Browser;
+use crate::deck_view::DeckView;
 use crate::i18n::tr;
 use crate::modal::{self, Ask};
 use crate::set_file::{self, SetHeader, TrackEntry, TrackRecord};
@@ -25,8 +28,8 @@ use crate::{App, theme, widgets};
 #[derive(Debug, Default)]
 pub(crate) struct SetState {
     pub(super) recording: Option<Recording>,
-    /// The tracks the running recording loads: the library's id, and the
-    /// note its loads carry (its number in the set, plus one).
+    /// The tracks the running recording loads, and the note the loads of
+    /// each carry (its number in the set, plus one).
     tracks: TrackTable,
     /// A part file a crash left, and the question about it.
     recover: Option<(Ask<Recover>, PathBuf)>,
@@ -94,7 +97,7 @@ pub(super) enum Recover {
 /// The tracks a recording loads, each written once to its file.
 #[derive(Debug, Default)]
 pub(super) struct TrackTable {
-    notes: HashMap<i64, u64>,
+    notes: HashMap<TrackKey, u64>,
     /// Entries not written yet.
     fresh: Vec<TrackRecord>,
     /// The set's tracks before these (an overdub adds to a set's).
@@ -102,8 +105,6 @@ pub(super) struct TrackTable {
 }
 
 impl TrackTable {
-    /// The note of library track `id`, a new entry made by `entry` the
-    /// first time.
     /// A table for the tracks loaded over a set that has `first` already.
     pub(super) fn after(first: usize) -> Self {
         Self {
@@ -119,13 +120,15 @@ impl TrackTable {
         added.into_iter().map(|r| r.entry).collect()
     }
 
-    fn note(&mut self, id: i64, entry: impl FnOnce() -> TrackEntry) -> u64 {
-        if let Some(&note) = self.notes.get(&id) {
+    /// The note of the track `key`, a new entry made by `entry` the first
+    /// time.
+    fn note(&mut self, key: TrackKey, entry: impl FnOnce() -> TrackEntry) -> u64 {
+        if let Some(&note) = self.notes.get(&key) {
             return note;
         }
         let index = self.first + self.notes.len();
         let note = index as u64 + 1;
-        self.notes.insert(id, note);
+        self.notes.insert(key, note);
         self.fresh.push(TrackRecord {
             index,
             entry: entry(),
@@ -133,8 +136,19 @@ impl TrackTable {
         note
     }
 
-    pub(super) fn note_track(&mut self, id: i64, entry: impl FnOnce() -> TrackEntry) -> u64 {
-        self.note(id, entry)
+    /// The note of the track loaded on `deck`, or 0 without one.
+    pub(super) fn note_deck(&mut self, deck: &DeckView, browser: &mut Browser) -> u64 {
+        let Some(key) = TrackKey::on(deck) else {
+            return 0;
+        };
+        let library = match key {
+            TrackKey::Library(id) => Some(id),
+            TrackKey::Elsewhere(_) => None,
+        };
+        self.note(key, || match library {
+            Some(id) => track_entry(browser, id),
+            None => named_entry(deck),
+        })
     }
 
     fn take_fresh(&mut self) -> impl Iterator<Item = Vec<u8>> {
@@ -429,8 +443,9 @@ impl App {
     }
 
     /// The note a load sent to `deck` carries: the set's number for the
-    /// track the deck shows (written to the set the first time), or none
-    /// (a file outside the library, a guest's track).
+    /// track the deck shows (written to the set the first time). A guest's
+    /// track and a file outside the library are in the set by their names
+    /// alone: the set says what played, and that it is missing.
     pub(crate) fn set_note_for_load(&mut self, deck: usize) -> u64 {
         if self.set.playback.is_some() {
             return self.overdub_note_for_load(deck);
@@ -438,15 +453,10 @@ impl App {
         if self.set.recording.is_none() && self.set.starting.is_none() {
             return 0;
         }
-        let Some(id) = self
-            .decks
-            .get(deck)
-            .and_then(crate::deck_view::DeckView::track_id)
-        else {
+        let Some(deck) = self.decks.get(deck) else {
             return 0;
         };
-        let browser = &mut self.browser;
-        let note = self.set.tracks.note(id, || track_entry(browser, id));
+        let note = self.set.tracks.note_deck(deck, &mut self.browser);
         // While the recording starts, its new tracks go in with its start.
         if let Some(recording) = &self.set.recording {
             for record in self.set.tracks.take_fresh() {
@@ -529,8 +539,13 @@ impl App {
                 // A record drives the deck: its drives follow, block by block.
                 out.push((SetEvent::Timecode(d, Some(DeckTimecode::default())), 0));
             }
-            let note = deck.loaded.then(|| self.set_note_for_snapshot(d)).flatten();
-            if let Some(note) = note {
+            let note = if deck.loaded {
+                let tracks = &mut self.set.tracks;
+                tracks.note_deck(&self.decks[d], &mut self.browser)
+            } else {
+                0
+            };
+            if note > 0 {
                 let kind = if deck.stems {
                     MaterialKind::LoadStems
                 } else {
@@ -577,12 +592,6 @@ impl App {
             out.push((SetEvent::Sync(SyncCommand::SetMaster(state.sync.master)), 0));
         }
         out
-    }
-
-    fn set_note_for_snapshot(&mut self, deck: usize) -> Option<u64> {
-        let id = self.decks[deck].track_id()?;
-        let browser = &mut self.browser;
-        Some(self.set.tracks.note(id, || track_entry(browser, id)))
     }
 
     /// The set's moves icon with the time recorded, beside REC. A failed recording shows
@@ -851,7 +860,7 @@ fn set_toggle(
 }
 
 /// A track's entry in a set: its identity and what shows it when missing.
-pub(super) fn track_entry(browser: &mut crate::browser::Browser, id: i64) -> TrackEntry {
+fn track_entry(browser: &mut Browser, id: i64) -> TrackEntry {
     let row = browser.library_track(id);
     let uid = browser
         .library()
@@ -868,7 +877,7 @@ pub(super) fn track_entry(browser: &mut crate::browser::Browser, id: i64) -> Tra
 }
 
 /// The stems' file of library track `id` on this machine, if it has one.
-pub(super) fn stems_here(browser: &crate::browser::Browser, id: i64) -> Option<PathBuf> {
+pub(super) fn stems_here(browser: &Browser, id: i64) -> Option<PathBuf> {
     browser.stems_path(id).filter(|file| file.is_file())
 }
 
@@ -894,11 +903,11 @@ mod tests {
     #[test]
     fn a_track_is_written_once_and_keeps_its_note() {
         let mut table = TrackTable::default();
-        let a = table.note(7, TrackEntry::default);
-        let b = table.note(9, TrackEntry::default);
+        let a = table.note(TrackKey::Library(7), TrackEntry::default);
+        let b = table.note(TrackKey::Elsewhere("/k/b.wav".into()), TrackEntry::default);
         assert_eq!((a, b), (1, 2));
         assert_eq!(table.take_fresh().count(), 2);
-        assert_eq!(table.note(7, || unreachable!()), 1);
+        assert_eq!(table.note(TrackKey::Library(7), || unreachable!()), 1);
         assert_eq!(table.take_fresh().count(), 0);
     }
 

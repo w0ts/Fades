@@ -1303,6 +1303,18 @@ impl DeckView {
         self.loaded.as_ref().and_then(|l| l.track_id)
     }
 
+    /// The loaded track's title, artist and file, wherever it comes from.
+    pub fn loaded_names(&self) -> Option<(&str, &str, &std::path::Path)> {
+        let loaded = self.loaded.as_ref()?;
+        Some((&loaded.title, &loaded.artist, &loaded.path))
+    }
+
+    /// The loaded track's length, once it is decoded.
+    pub fn loaded_length_s(&self) -> Option<f64> {
+        let track = self.loaded.as_ref()?.audio.as_ref()?;
+        Some(track.frames() as f64 / f64::from(track.sample_rate()))
+    }
+
     /// The files the deck has loaded or is loading, whatever they are.
     pub fn loaded_paths(&self) -> impl Iterator<Item = &std::path::Path> + Clone {
         let loaded = self.loaded.as_ref().map(|l| l.path.as_path());

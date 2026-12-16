@@ -78,6 +78,7 @@ mod stems;
 mod table;
 mod tags;
 mod toolbar;
+mod track_list_page;
 mod track_menu;
 mod track_menu_view;
 mod tree;
@@ -447,6 +448,8 @@ pub struct Browser {
     pub(crate) dupes: dupes::Dupes,
     /// The Sets page (the recorded sets) shows in place of the track list.
     sets_page: bool,
+    /// The track list of one of them, or of a recording, in its place.
+    track_list: Option<track_list_page::TrackListPage>,
     /// The tracks' sound vectors, for "sounds like" suggestions.
     sounds: HashMap<i64, Vec<f32>>,
     /// The tempo-master deck the smartlists that follow it compare with.
@@ -675,6 +678,7 @@ impl Browser {
             retag: retag::Retag::default(),
             dupes: dupes::Dupes::default(),
             sets_page: false,
+            track_list: None,
             sounds: HashMap::new(),
             master: None,
             follows_master: false,
@@ -1313,6 +1317,11 @@ impl Browser {
                     }
                     self.matches_note(ui);
                 }
+                if self.recording_tracks_shown() {
+                    self.track_list_page(ui);
+                    return;
+                }
+                self.recordings_bar(ui);
                 if self.stats_page_open() {
                     // Next's Stats in place of the list, under the bar.
                     self.suggestions.matching.stats_page(ui);
@@ -1514,6 +1523,7 @@ impl Browser {
         self.retag.page = false;
         self.dupes.page = false;
         self.sets_page = false;
+        self.track_list = None;
         self.source = source;
         self.suggestions.open = false;
         self.tree_cursor = None;
@@ -1712,3 +1722,5 @@ mod list_ui_tests;
 mod sets_page_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod track_list_tests;

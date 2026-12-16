@@ -121,6 +121,9 @@ pub(super) fn remove_files(files: &[PathBuf]) -> Vec<String> {
                 "The track {shown} could not be deleted! Make sure that the track is not \
                  loaded in a deck or opened in another application."
             ));
+        } else {
+            // A recording's track list goes with it.
+            crate::track_list::file::remove(file);
         }
     }
     problems

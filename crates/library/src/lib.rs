@@ -1110,6 +1110,16 @@ impl Library {
         Ok(Some(uid))
     }
 
+    /// The track's identity if it was worked out before: never reads the
+    /// file, unlike [`Library::track_uid`].
+    pub fn known_uid(&self, id: i64) -> Result<Option<String>> {
+        let uid: Option<Option<String>> = self
+            .conn
+            .query_row("SELECT uid FROM tracks WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        Ok(uid.flatten())
+    }
+
     /// The local track with this identity (or one it went by before, an
     /// alias), if one has been worked out.
     pub fn track_by_uid(&self, uid: &str) -> Result<Option<i64>> {

@@ -68,6 +68,8 @@ pub(super) enum Entry {
     Comment,
     RemoveFromLoops(i64),
     DeleteRecordings,
+    /// What played in a recording, and when.
+    TrackList,
     DeleteFromHistory(i64),
     ResetPlayed,
     /// Offers the tracks to another person nearby.
@@ -245,7 +247,11 @@ fn lists_group(f: Facts) -> Part {
             .collect(),
         ),
         List::Loops(list) => down("Loops", vec![Entry::RemoveFromLoops(list)]),
-        List::Recordings => down("Recordings", vec![Entry::DeleteRecordings]),
+        List::Recordings => {
+            let list = (f.count == 1).then_some(Entry::TrackList);
+            let entries = list.into_iter().chain([Entry::DeleteRecordings]);
+            down("Recordings", entries.collect())
+        }
         List::History(session) | List::GuestPlayed(session) => {
             down("History", vec![Entry::DeleteFromHistory(session)])
         }
@@ -329,6 +335,7 @@ impl Entry {
             Self::Consolidate(node) => Pending::Consolidate(node),
             Self::Comment => Pending::EditComment,
             Self::DeleteRecordings => Pending::PurgeRecordings,
+            Self::TrackList => Pending::TrackList(id),
             Self::DeleteFromHistory(session) => Pending::RemoveFromHistory(session),
             Self::ResetPlayed => Pending::ResetPlayed,
             Self::SendTo => Pending::SendTracks,
@@ -367,6 +374,7 @@ impl Entry {
             Self::GenerateStems => "Generate",
             Self::DeleteStems => "Delete stems",
             Self::Consolidate(_) => "Consolidate",
+            Self::TrackList => "Track list",
             Self::Comment => "Comment…",
             Self::ResetPlayed => "Reset played",
             Self::SendTo => "Share…",
@@ -428,6 +436,7 @@ impl Entry {
             Self::DeleteStems => "Delete Associated Stems",
             Self::Consolidate(_) => "Make the order shown the playlist's order",
             Self::Comment => "A comment on this track in this playlist only",
+            Self::TrackList => "When each track came in and left",
             Self::ResetPlayed => "Reset Played-State",
             Self::SendTo => "Share the tracks with another person nearby",
             Self::Analyse { special: false } => "Analyze: All",
@@ -644,6 +653,15 @@ mod tests {
             })
             .contains(&Entry::DeleteRecordings)
         );
+        // A track list is one recording's.
+        for (count, offered) in [(1, true), (2, false)] {
+            let recordings = all(Facts {
+                list: List::Recordings,
+                count,
+                ..one()
+            });
+            assert_eq!(recordings.contains(&Entry::TrackList), offered);
+        }
         assert!(
             all(Facts {
                 list: List::History(2),
@@ -694,6 +712,7 @@ mod tests {
             (Entry::RemoveFromLoops(9), Pending::RemoveFrom(9)),
             (Entry::Consolidate(4), Pending::Consolidate(4)),
             (Entry::DeleteRecordings, Pending::PurgeRecordings),
+            (Entry::TrackList, Pending::TrackList(id)),
             (Entry::DeleteFromHistory(2), Pending::RemoveFromHistory(2)),
             (Entry::ResetPlayed, Pending::ResetPlayed),
             (Entry::SendTo, Pending::SendTracks),

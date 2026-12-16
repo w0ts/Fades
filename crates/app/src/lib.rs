@@ -173,6 +173,7 @@ mod test_pictures;
 mod track_edit;
 mod track_editor;
 mod track_end;
+mod track_list;
 mod track_sections;
 mod track_store;
 mod transfer_list;
@@ -464,6 +465,8 @@ struct App {
     #[cfg(target_os = "ios")]
     route_watch: route_watch::RouteWatch,
     recorder: recorder::Recorder,
+    /// The tracks in the master out of the recording that runs.
+    recorded_tracks: app::RecordedTracks,
     midi_clock: midi_clock::MidiClock,
     persist: bool,
     snapshot: Option<snapshot::Snapshot>,
@@ -739,6 +742,7 @@ impl App {
             #[cfg(target_os = "macos")]
             menu: None,
             last_saved: Some(settings.clone()),
+            recorded_tracks: app::RecordedTracks::default(),
             recorder: {
                 let r = recorder::Recorder::default();
                 r.set_gain(settings.recording_gain);
@@ -1283,6 +1287,7 @@ impl App {
         self.watchdog_phase(watchdog::Phase::Background);
         self.background_work(ui.ctx(), &state);
         self.track_played_state(&state);
+        self.list_recorded_tracks(&state);
         self.watchdog_phase(watchdog::Phase::Windows);
         self.gestures.begin(self.outbox.len());
         self.preferences(&ctx);

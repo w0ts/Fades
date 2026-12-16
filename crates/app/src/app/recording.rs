@@ -36,7 +36,10 @@ impl App {
         };
         let rate = engine.info().sample_rate;
         match self.recorder.start(rate, &self.recorder_options()) {
-            Ok(tap) => self.outbox.push(tap),
+            Ok(tap) => {
+                self.outbox.push(tap);
+                self.start_track_list();
+            }
             Err(e) => {
                 crate::toast::error(format!("Cannot record: {e}"));
                 self.recorder.set_error(format!("Cannot record: {e}"));
@@ -75,6 +78,8 @@ impl App {
 
     pub(crate) fn finish_recording(&mut self) {
         if self.recorder.recording() {
+            let state = self.engine_state();
+            self.list_recorded_tracks(&state);
             let untap = self.recorder.stop();
             self.outbox.push(untap);
         }

@@ -285,6 +285,7 @@ fn icon(entry: Entry) -> Option<Icon> {
         | Entry::DeleteFromCollection => Icon::Trash,
         Entry::RemoveFromPlaylist(_) | Entry::RemoveFromLoops(_) => Icon::Minus,
         Entry::Consolidate(_) => Icon::Order,
+        Entry::TrackList => Icon::Clock,
         Entry::ResetPlayed => Icon::Undo,
         Entry::SendTo => Icon::Share,
         Entry::Analyse { special: false } => Icon::Wave,
