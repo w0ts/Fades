@@ -1,6 +1,6 @@
 //! What the FX units are set to (each unit's mode, its effects, its
-//! routing) goes with a saved layout and comes back after a restart, and a
-//! layout saved before it held them leaves the units as they are.
+//! routing) comes back after a restart, and loading a saved layout leaves
+//! it as it is.
 
 use fades_control::{Action, Trigger};
 use fades_engine::{EffectKind, FX_SLOTS, FX_UNITS, FxMode, FxRouting};
@@ -168,8 +168,8 @@ fn an_old_settings_file_s_modes_load() {
     assert_eq!(h.app.fx.modes()[..2], [FxMode::Single, FxMode::Single]);
 }
 
-/// Layouts "Club" (the club's effects) and "Home" (other effects), each
-/// saved from the screen.
+/// Layouts "Club" (two decks) and "Home" (four), each saved from the
+/// screen while the units had other effects.
 fn club_and_home(name: &str, auto_save: bool) -> Harness {
     let mut h = Harness::new(name);
     h.app.settings.auto_save_layouts = auto_save;
@@ -177,10 +177,11 @@ fn club_and_home(name: &str, auto_save: bool) -> Harness {
     let mut home = [[EffectKind::None; FX_SLOTS]; FX_UNITS];
     home[0][0] = EffectKind::Reverb;
     home[1][0] = EffectKind::Gater;
-    for (layout, modes, effects) in [
-        ("Club", [FxMode::Group, FxMode::Single], club_effects()),
-        ("Home", [FxMode::Single, FxMode::Single], home),
+    for (layout, decks, modes, effects) in [
+        ("Club", 2, [FxMode::Group, FxMode::Single], club_effects()),
+        ("Home", 4, [FxMode::Single, FxMode::Single], home),
     ] {
+        h.app.settings.deck_count = decks;
         set_units(&mut h, modes, &effects);
         let (screen, setup) = (ScreenLayout::of(&h.app.settings), h.app.deck_setup());
         add(&mut h.app.settings.layouts, layout, screen, setup).unwrap();
@@ -188,37 +189,26 @@ fn club_and_home(name: &str, auto_save: bool) -> Harness {
     h
 }
 
-/// The units' effects each layout holds.
-fn saved_effects(h: &Harness) -> Vec<Effects> {
-    h.app
-        .settings
-        .layouts
-        .iter()
-        .map(|l| l.setup.effects.unwrap())
-        .collect()
-}
-
 #[test]
-fn switching_layouts_brings_their_effects_and_leaves_the_modes() {
-    let mut h = club_and_home("fx-setup-switch", false);
-    let saved = saved_effects(&h);
-    let effects = h.app.fx.effects();
+fn switching_layouts_leaves_the_fx_units_as_they_are() {
+    let mut h = club_and_home("fx-setup-switch", true);
+    let mut effects = club_effects();
+    effects[1][1] = EffectKind::Reverb;
     set_units(&mut h, [FxMode::Single, FxMode::Group], &effects);
-    for i in [0, 1, 0, 1] {
+    h.app.settings.fx_routing[1] = FxRouting::Send;
+    h.frame();
+    let before = (units(&h), h.app.settings.fx_routing, h.app.fx.status());
+    for (i, decks) in [(0, 2), (1, 4), (0, 2), (1, 4)] {
         h.app.switch_layout(i);
         h.frame();
         h.frame();
-        assert_eq!(h.app.fx.effects(), saved[i], "layout {i}");
-        assert_eq!(
-            h.app.fx.modes()[..2],
-            [FxMode::Single, FxMode::Group],
-            "the modes as the User set them, layout {i}"
-        );
-        assert_eq!(
-            h.app.settings.fx_panel_mode[..2],
-            [FxMode::Single, FxMode::Group]
-        );
+        assert_eq!(h.app.settings.deck_count, decks);
         assert_eq!(h.app.active_layout(), Some(i));
+        assert_eq!(
+            (units(&h), h.app.settings.fx_routing, h.app.fx.status()),
+            before,
+            "layout {i}"
+        );
     }
 }
 
@@ -228,103 +218,49 @@ fn a_restart_keeps_the_layout_loaded_and_its_changes() {
     h.app.switch_layout(0);
     h.frame();
     assert_eq!(h.app.layout_name_shown(), "Club");
-    // Unit 2's effect changed: the screen is no longer the saved Club.
-    let mut effects = h.app.fx.effects();
-    effects[1][0] = EffectKind::Reverb;
-    let modes = h.app.fx.modes();
-    set_units(&mut h, [modes[0], modes[1]], &effects);
-    let changed = units(&h);
+    // The crossfader hidden: the screen is no longer the saved Club.
+    let shown = h.app.settings.show_crossfader;
+    h.app.settings.show_crossfader = !shown;
+    h.frame();
     let mut next = restarted(&mut h, "fx-setup-layout-restart-next");
-    assert_eq!(units(&next), changed, "the units as they were at quit");
     // Tab after the restart: the layout after Club, and Club, left with
     // auto save on, takes the change made to it before the restart.
     next.app.next_layout();
     next.frame();
     assert_eq!(next.app.layout_name_shown(), "Home");
     assert_eq!(
-        next.app.settings.layouts[0].setup.effects,
-        Some(effects),
+        next.app.settings.layouts[0].layout.show_crossfader, !shown,
         "Club saved as left"
     );
     next.app.next_layout();
     next.frame();
     assert_eq!(next.app.layout_name_shown(), "Club");
-    assert_eq!(next.app.fx.effects(), effects);
+    assert_eq!(next.app.settings.show_crossfader, !shown);
 }
 
 #[test]
-fn a_layout_saved_without_the_units_leaves_them_as_they_are() {
+fn a_layout_an_earlier_version_saved_with_the_units_leaves_them_alone() {
     let mut h = Harness::new("fx-setup-old-layout");
     h.frame();
-    let mut routed = club_effects();
-    routed[2][1] = EffectKind::Reverb;
-    set_units(&mut h, [FxMode::Group, FxMode::Single], &routed);
+    set_units(&mut h, [FxMode::Group, FxMode::Single], &club_effects());
     h.app.settings.fx_routing[1] = FxRouting::Send;
     h.frame();
     let before = (units(&h), h.app.settings.fx_routing);
-    // A layout from a version whose layouts held only the screen.
-    let old: crate::layouts::SavedLayout =
-        serde_json::from_str(r#"{"name": "Old", "layout": {"deck_count": 4, "show_fx": true}}"#)
-            .expect("an earlier layout loads");
-    h.app.settings.layouts.push(old);
-    h.app.switch_layout(0);
-    h.frame();
-    h.frame();
-    assert_eq!(
-        h.app.settings.deck_count, 4,
-        "the layout's own part applies"
-    );
-    assert_eq!(
-        (units(&h), h.app.settings.fx_routing),
-        before,
-        "the units are not reset to the defaults"
-    );
-    assert_eq!(h.app.layout_name_shown(), "Old");
-    // Its first update fills the units in, without the modes.
-    let (screen, setup) = (ScreenLayout::of(&h.app.settings), h.app.deck_setup());
-    crate::layouts::update(&mut h.app.settings.layouts, "Old", screen, setup);
-    let text = serde_json::to_string(&h.app.settings.layouts[0]).unwrap();
-    assert!(!text.contains("fx_modes"), "{text}");
-    let back: crate::layouts::SavedLayout = serde_json::from_str(&text).unwrap();
-    assert_eq!(back.layout.fx_routing, Some(h.app.settings.fx_routing));
-    assert_eq!(back.setup.effects, Some(routed));
-}
-
-#[test]
-fn a_layout_saved_with_the_units_modes_leaves_the_modes_alone() {
-    let mut h = Harness::new("fx-setup-layout-with-modes");
-    h.frame();
-    let effects = h.app.fx.effects();
-    set_units(&mut h, [FxMode::Group, FxMode::Group], &effects);
     let old: crate::layouts::SavedLayout = serde_json::from_str(
-        r#"{"name": "Modes", "layout": {"deck_count": 4,
+        r#"{"name": "Old", "layout": {"deck_count": 4,
             "fx_modes": ["Single", "Single", "Single", "Single"],
-            "fx_routing": ["Send", "Insert", "Insert", "Insert"]},
+            "fx_routing": ["PostFader", "Insert", "Insert", "Insert"]},
             "setup": {"effects": [["Delay", "None", "None"], ["None", "None", "None"],
             ["None", "None", "None"], ["None", "None", "None"]]}}"#,
     )
-    .expect("a layout with the modes loads");
+    .expect("an earlier layout loads");
     h.app.settings.layouts.push(old);
     h.app.switch_layout(0);
     h.frame();
     h.frame();
-    assert_eq!(h.app.layout_name_shown(), "Modes");
-    assert_eq!(h.app.settings.deck_count, 4);
-    assert_eq!(
-        h.app.settings.fx_routing[0],
-        FxRouting::Send,
-        "its routing applies"
-    );
-    assert_eq!(
-        h.app.fx.effects()[0][0],
-        EffectKind::Delay,
-        "its effects apply"
-    );
-    assert_eq!(h.app.fx.modes()[..2], [FxMode::Group, FxMode::Group]);
-    assert_eq!(
-        h.app.settings.fx_panel_mode[..2],
-        [FxMode::Group, FxMode::Group]
-    );
+    assert_eq!(h.app.layout_name_shown(), "Old");
+    assert_eq!(h.app.settings.deck_count, 4, "its own part applies");
+    assert_eq!((units(&h), h.app.settings.fx_routing), before);
 }
 
 #[test]

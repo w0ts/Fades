@@ -1,7 +1,7 @@
-use fades_engine::{DECKS, FX_UNITS};
+use fades_engine::DECKS;
 
 use crate::App;
-use crate::layouts::{DeckSetup, ScreenLayout, UnitEffects};
+use crate::layouts::{DeckSetup, ScreenLayout};
 use crate::status::DeckType;
 
 impl App {
@@ -23,7 +23,6 @@ impl App {
             sample_sets: std::array::from_fn(|d| {
                 self.decks[d].sample_deck.as_ref().and_then(|v| v.set_id)
             }),
-            effects: Some(self.fx.effects()),
         }
     }
 
@@ -156,7 +155,6 @@ impl App {
         self.show_browser_maximized(false);
         saved.layout.apply_to(&mut self.settings);
         self.restore_deck_layouts();
-        self.apply_fx_units(&saved.layout, saved.setup.effects.as_ref());
         let state = self.engine_state();
         for d in 0..DECKS {
             // The deck's type stays as it is: it is not part of a layout.
@@ -175,24 +173,5 @@ impl App {
             screen: self.screen_layout(),
             setup: self.deck_setup(),
         });
-    }
-
-    /// The FX units take what `layout` and `effects` hold of them (kits,
-    /// routing, effects; never the modes, which stay as the User set them);
-    /// what a layout saved before it held the units leaves out stays as it is.
-    fn apply_fx_units(&mut self, layout: &ScreenLayout, effects: Option<&UnitEffects>) {
-        let mut out = Vec::new();
-        for u in 0..FX_UNITS {
-            if let Some(kits) = &layout.fx_kits {
-                self.fx.set_kit(u, &kits[u], &mut out);
-            }
-            if let Some(routing) = layout.fx_routing {
-                self.fx.set_routing(u, routing[u], &mut out);
-            }
-        }
-        if let Some(effects) = effects {
-            self.fx.set_effects(effects, &mut out);
-        }
-        self.outbox.extend(out);
     }
 }

@@ -1604,25 +1604,22 @@ fn the_deck_type_setting_makes_a_deck_sample_live_input_or_track() {
 }
 
 #[test]
-fn a_saved_layout_comes_back_with_decks_and_fx() {
+fn a_saved_layout_comes_back_with_its_decks_and_leaves_the_fx() {
     use crate::deck_view::DeckSize;
     use crate::layouts::{DeckSetup, ScreenLayout, add};
     use crate::status::DeckType;
-    use fades_engine::{EffectKind, FxMode, FxRouting};
+    use fades_engine::{FxMode, FxRouting};
     let mut h = Harness::new("layout");
+    h.app.settings.fx_routing[0] = FxRouting::Send;
     h.frame();
-    let mut club = ScreenLayout {
+    let effects = h.app.fx.effects();
+    let club = ScreenLayout {
         deck_count: 4,
         deck_sizes: [DeckSize::Micro; fades_engine::DECKS],
         show_fx: false,
         ..ScreenLayout::default()
     };
-    club.fx_routing.as_mut().unwrap()[0] = FxRouting::Send;
-    let mut setup = DeckSetup {
-        effects: Some(h.app.fx.effects()),
-        ..DeckSetup::default()
-    };
-    setup.effects.as_mut().unwrap()[1][0] = EffectKind::Reverb;
+    let setup = DeckSetup::default();
     add(
         &mut h.app.settings.layouts,
         "Club",
@@ -1647,7 +1644,7 @@ fn a_saved_layout_comes_back_with_decks_and_fx() {
         FxMode::Group,
         "a layout leaves the modes"
     );
-    assert_eq!(h.app.fx.effects()[1][0], EffectKind::Reverb);
+    assert_eq!(h.app.fx.effects(), effects);
     assert_eq!(h.app.settings.fx_routing[0], FxRouting::Send);
     assert_eq!(ScreenLayout::of(&h.app.settings), club);
     assert_eq!(h.app.deck_setup(), setup);
@@ -1655,8 +1652,7 @@ fn a_saved_layout_comes_back_with_decks_and_fx() {
 }
 
 #[test]
-fn the_rebuilt_effects_are_chosen_and_kept_with_the_session_and_in_layouts() {
-    use crate::layouts::DeckSetup;
+fn the_rebuilt_effects_are_chosen_and_kept_with_the_session() {
     use fades_engine::{Command, EffectKind, FxCommand};
     const FRESH: [EffectKind; 4] = [
         EffectKind::Delay,
@@ -1716,13 +1712,6 @@ fn the_rebuilt_effects_are_chosen_and_kept_with_the_session_and_in_layouts() {
     next.app.settings.status = serde_json::from_str(&text).unwrap();
     next.app.restore_status();
     assert_eq!(next.app.fx.effects(), effects);
-    // A layout, written and read back.
-    let setup = DeckSetup {
-        effects: Some(effects),
-        ..DeckSetup::default()
-    };
-    let text = serde_json::to_string(&setup).unwrap();
-    assert_eq!(serde_json::from_str::<DeckSetup>(&text).unwrap(), setup);
 }
 
 #[test]
@@ -3508,10 +3497,7 @@ fn the_maximized_browser_keeps_micro_decks_and_gives_their_sizes_back() {
 fn tab_goes_to_the_next_layout() {
     use crate::layouts::{DeckSetup, ScreenLayout, add};
     let mut h = Harness::new("layout-next");
-    let setup = DeckSetup {
-        effects: Some(h.app.fx.effects()),
-        ..DeckSetup::default()
-    };
+    let setup = DeckSetup::default();
     let mut two = ScreenLayout::of(&h.app.settings);
     two.deck_count = 2;
     let mut four = two.clone();
@@ -3536,10 +3522,7 @@ fn tab_goes_to_the_next_layout() {
 fn the_tab_key_goes_to_the_next_layout_every_time() {
     use crate::layouts::{DeckSetup, ScreenLayout, add};
     let mut h = Harness::new("tab-key-layout");
-    let setup = DeckSetup {
-        effects: Some(h.app.fx.effects()),
-        ..DeckSetup::default()
-    };
+    let setup = DeckSetup::default();
     let mut two = ScreenLayout::of(&h.app.settings);
     two.deck_count = 2;
     let mut four = two.clone();
@@ -3569,10 +3552,7 @@ fn the_tab_key_goes_to_the_next_layout_every_time() {
 fn tab_cycles_the_saved_layouts_and_the_picker_names_each() {
     use crate::layouts::{DeckSetup, ScreenLayout, add};
     let mut h = Harness::new("tab-layout-names");
-    let setup = DeckSetup {
-        effects: Some(h.app.fx.effects()),
-        ..DeckSetup::default()
-    };
+    let setup = DeckSetup::default();
     let mut two = ScreenLayout::of(&h.app.settings);
     two.deck_count = 2;
     let four = ScreenLayout {
@@ -3599,10 +3579,7 @@ fn tab_cycles_the_saved_layouts_and_the_picker_names_each() {
 fn two_and_four_layouts(name: &str, auto_save: bool) -> Harness {
     use crate::layouts::{DeckSetup, ScreenLayout, add};
     let mut h = Harness::new(name);
-    let setup = DeckSetup {
-        effects: Some(h.app.fx.effects()),
-        ..DeckSetup::default()
-    };
+    let setup = DeckSetup::default();
     let mut two = ScreenLayout::of(&h.app.settings);
     two.deck_count = 2;
     let four = ScreenLayout {

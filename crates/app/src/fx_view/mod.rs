@@ -194,10 +194,14 @@ impl FxView {
         modes(self.drum_machine)
     }
 
+    /// The units' effects, slot by slot (tests).
+    #[cfg(test)]
     pub fn effects(&self) -> [[EffectKind; FX_SLOTS]; FX_UNITS] {
         self.units.map(|c| c.kinds)
     }
 
+    /// Puts `effects` into the units (tests).
+    #[cfg(test)]
     pub fn set_effects(
         &mut self,
         effects: &[[EffectKind; FX_SLOTS]; FX_UNITS],
@@ -210,17 +214,6 @@ impl FxView {
                     self.change_effect(u, (!single).then_some(slot), kind, out);
                 }
             }
-        }
-    }
-
-    pub fn set_kit(&mut self, u: usize, id: &str, out: &mut Vec<Command>) {
-        if u >= FX_UNITS || id.is_empty() || self.kit_ids()[u] == id {
-            return;
-        }
-        if self.units[u].mode == FxMode::DrumMachine {
-            self.load_kit(u, id, out);
-        } else {
-            id.clone_into(&mut self.kit_choice[u]);
         }
     }
 
