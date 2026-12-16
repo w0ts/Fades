@@ -107,5 +107,6 @@ impl App {
                 controls.direct = direct;
             }
         }
+        self.follow_audio_use();
     }
 }

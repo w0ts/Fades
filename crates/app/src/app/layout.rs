@@ -1067,6 +1067,8 @@ impl App {
                 let dim = |text: String| RichText::new(text).size(Type::CAPTION).color(t.text_dim);
                 let (dot, health) = if engine.lost() {
                     (t.danger, "device unplugged, waiting for it")
+                } else if engine.resting() {
+                    (t.text_dim, "audio idle")
                 } else if stats.xruns == 0 && stats.overruns == 0 {
                     (t.play, "audio ok")
                 } else {

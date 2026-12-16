@@ -138,6 +138,7 @@ static RENEWED: std::sync::Mutex<Vec<(String, fades_engine::Renderer)>> =
 /// The devices of the tests that restart the audio with `renewed_start`.
 const KEEP: &str = "audio-keep";
 const KEEP_FAILED: &str = "audio-keep-failed";
+const KEEP_PLAYING: &str = "audio-keep-playing";
 
 fn keep_devices() -> Vec<String> {
     vec![KEEP.to_owned(), KEEP_FAILED.to_owned()]
@@ -216,6 +217,26 @@ fn restarting_the_audio_keeps_the_decks_loaded_where_they_were() {
         h.app.engine_state().sync
     );
     assert!(h.app.audio_device.kept.states.is_none(), "handed over");
+}
+
+/// The device let go of came back at another rate (other headphones): the
+/// engine starts anew, and the deck whose start asked for it plays on from
+/// where it stood.
+#[test]
+fn a_start_that_needs_a_new_engine_is_not_lost() {
+    let (mut h, id) = deck_at_five(KEEP_PLAYING);
+    h.app.settings.device = Some(KEEP_PLAYING.to_owned());
+    h.app.audio_device.start = renewed_start;
+    h.app.outbox.push(Command::Deck(0, DeckCommand::TogglePlay));
+    h.until_engine("started", |s| s.decks[0].playing);
+    h.app.restart_audio(crate::audio_watch::Origin::Rest);
+    assert!(!h.app.audio_device.told_lost, "no device was lost");
+    h.until("the new engine is there", |app| app.engine.is_ok());
+    *h.renderer = renewed(KEEP_PLAYING);
+    h.until_engine("it plays on the new engine", |s| s.decks[0].playing);
+    assert_eq!(h.app.decks[0].track_id(), Some(id));
+    let at = h.app.engine_state().decks[0].position_s;
+    assert!((4.9..7.0).contains(&at), "from where it stood: {at}");
 }
 
 #[test]

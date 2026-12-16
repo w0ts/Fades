@@ -1,5 +1,6 @@
 mod about;
 mod audio_offer;
+mod audio_rest;
 mod auto_performance;
 mod automatic_cues;
 mod automation;
@@ -46,7 +47,7 @@ mod set_playback;
 mod set_recording;
 mod sets;
 mod settings;
-mod sleep;
+pub(crate) mod sleep;
 mod stream_setup;
 mod tempo_box;
 #[cfg(test)]

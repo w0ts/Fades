@@ -6,11 +6,11 @@
 //! background queues take no new work, the Fades Sync node stops, and the
 //! frame is a quiet screen that repaints once a second ([`HEARTBEAT`]); no
 //! deck, meter or waveform is drawn or animated. Any input wakes the app in
-//! the same frame: the full screen runs at once, the streams open again on
-//! the worker, and what the person did is not lost: a key or a controller's
-//! message is carried out by that frame (the commands wait in the engine's
-//! queue until the audio is back), and the pointer's press is replayed to the
-//! screen the frame builds, which could not be hit while it slept.
+//! the same frame: the full screen runs at once, the streams open again as
+//! soon as something needs them (`audio_rest`), and what the person did is
+//! not lost: a key or a controller's message is carried out by that frame,
+//! and the pointer's press is replayed to the screen the frame builds, which
+//! could not be hit while it slept.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -19,7 +19,6 @@ use eframe::egui::{self, Context, Ui};
 use fades_engine::EngineState;
 
 use crate::App;
-use crate::audio_watch::{Done, Origin};
 use crate::i18n::tr;
 use crate::idle_sleep::{HEARTBEAT, Inputs, Machine, POWER_CHECK, Step, Wake};
 use crate::power_source;
@@ -30,16 +29,6 @@ pub(crate) type Events = Vec<(
     fades_control::InputEvent,
     crate::controls::direct::Routed,
 )>;
-
-/// Where the audio streams stand across a sleep.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Streams {
-    Open,
-    /// Closed for the sleep.
-    Closed,
-    /// The wake wants them open again, as soon as the worker is free.
-    ReopenDue,
-}
 
 /// The idle rule's state and what the wiring keeps between frames.
 #[derive(Debug)]
@@ -61,7 +50,6 @@ pub(crate) struct Idle {
     /// The pointer events of the frame that woke the app, replayed to the
     /// next frame (`replay`).
     replay: Vec<egui::Event>,
-    streams: Streams,
     /// The Fades Sync node stopped (it needs its beats to stop).
     sync_paused: bool,
     /// A sync round ended while asleep with changes for the library.
@@ -79,7 +67,6 @@ impl Idle {
             stashed: Vec::new(),
             handed: Vec::new(),
             replay: Vec::new(),
-            streams: Streams::Open,
             sync_paused: false,
             library_changed: false,
         }
@@ -89,7 +76,7 @@ impl Idle {
         self.machine.asleep()
     }
 
-    fn now(&self) -> Instant {
+    pub(crate) fn now(&self) -> Instant {
         Instant::now() + self.skew
     }
 
@@ -114,18 +101,6 @@ impl Idle {
     /// A controller sent something.
     pub(crate) fn touch(&mut self) {
         self.last_input = self.now();
-    }
-
-    /// The streams were closed for the sleep (the tests have no device).
-    #[cfg(test)]
-    pub(crate) fn pretend_closed(&mut self) {
-        self.streams = Streams::Closed;
-    }
-
-    /// Whether the streams are open, or none was closed.
-    #[cfg(test)]
-    pub(crate) fn streams_open(&self) -> bool {
-        self.streams == Streams::Open
     }
 
     /// Whether the Fades Sync node was told to stop.
@@ -302,40 +277,9 @@ impl App {
         ctx.request_repaint_after(HEARTBEAT);
     }
 
-    /// Closes the audio streams on the device's worker. `false`: the worker
-    /// is busy and nothing was done.
-    fn close_audio(&mut self) -> bool {
-        let Ok(engine) = &mut self.engine else {
-            return true;
-        };
-        if self.audio_device.worker.busy() {
-            return false;
-        }
-        let Some(job) = engine.begin_close() else {
-            return true;
-        };
-        let sent = self
-            .audio_device
-            .worker
-            .submit("closing the audio stream", move || {
-                job.run();
-                Done::Slept
-            });
-        if !sent {
-            // The streams were handed to the job that was dropped with the
-            // refusal: they are closed all the same.
-            log::error!("cannot hand the close to the audio device's thread");
-        }
-        self.idle.streams = Streams::Closed;
-        true
-    }
-
     fn wake_up(&mut self, ctx: &Context, why: Wake, events: &[egui::Event]) {
         log::info!("waking: {why:?}");
         self.idle.machine.leave();
-        if self.idle.streams == Streams::Closed {
-            self.idle.streams = Streams::ReopenDue;
-        }
         self.idle.replay = pointer_events(events);
         self.browser.hold_background(false);
         self.watchdog.frame.heartbeat().set_asleep(false);
@@ -348,16 +292,6 @@ impl App {
         self.idle.sync_paused = false;
         // The replay needs a frame of the screen as it is now.
         ctx.request_repaint();
-    }
-
-    /// Every frame, from the audio watch: opens the streams again after a
-    /// wake, once the worker is free.
-    pub(crate) fn wake_audio(&mut self) {
-        if self.idle.streams != Streams::ReopenDue || self.audio_device.worker.busy() {
-            return;
-        }
-        self.idle.streams = Streams::Open;
-        self.reopen_audio(Origin::Watch);
     }
 
     /// The quiet screen, and the beat's work: the device's worker, the

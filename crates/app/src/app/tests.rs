@@ -10,6 +10,7 @@ use crate::App;
 mod about;
 mod add_to_list;
 mod audio_device;
+mod audio_rest;
 mod auto_box;
 mod automix;
 mod background_jobs;

@@ -288,17 +288,6 @@ fn a_busy_audio_worker_delays_the_sleep_to_the_next_frame() {
 }
 
 #[test]
-fn after_a_wake_the_streams_open_again() {
-    let mut h = on_battery("idle-reopen");
-    put_to_sleep(&mut h);
-    h.app.idle.pretend_closed();
-    assert!(!h.app.idle.streams_open());
-    h.press_key(egui::Key::F12);
-    h.frame();
-    assert!(h.app.idle.streams_open(), "the reopen was asked for");
-}
-
-#[test]
 fn a_deck_playing_or_a_loop_running_is_not_idle() {
     let mut state = fades_engine::EngineState::default();
     assert!(!sound_playing(&state));

@@ -58,6 +58,11 @@ impl RouteWatch {
         }
     }
 
+    /// The next route seen is the starting point again.
+    pub(crate) fn forget(&mut self) {
+        (self.seen, self.pending) = (None, None);
+    }
+
     /// True once per `CHECK` interval: time to read the route.
     pub(crate) fn due(&mut self) -> bool {
         if self.checked.elapsed() < CHECK {
@@ -112,6 +117,16 @@ mod tests {
         assert!(!watch.changed(b), "a flicker back and forth is no change");
         assert!(!watch.changed(a));
         assert!(watch.changed(a));
+    }
+
+    #[test]
+    fn a_forgotten_route_starts_again_without_a_change() {
+        let mut watch = RouteWatch::new();
+        assert!(!watch.changed("48000 Hz | in 0: none | out 2: Speaker [Speaker] 2ch"));
+        watch.forget();
+        let headphones = "44100 Hz | in 0: none | out 2: Headphones [Headphones] 2ch";
+        assert!(!watch.changed(headphones));
+        assert!(!watch.changed(headphones), "the new starting point");
     }
 
     #[test]

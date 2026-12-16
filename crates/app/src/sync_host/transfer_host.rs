@@ -81,6 +81,18 @@ impl Traffic {
             .collect()
     }
 
+    /// Whether bytes of audio files move with any device now: not the lists
+    /// and settings of a round, nor music that waits for space.
+    pub fn copying_audio(&self) -> bool {
+        self.devices.values().any(|d| {
+            let shown = d.course.shown();
+            [shown.incoming, shown.outgoing]
+                .into_iter()
+                .flatten()
+                .any(|flow| flow.kinds.tracks && flow.rate > 0.0)
+        })
+    }
+
     /// As if the device `id` had said what it takes (tests of the page).
     #[cfg(test)]
     pub fn hear_taken(&mut self, id: &str, taken: super::device_shares::Taken) {
@@ -227,6 +239,27 @@ mod tests {
     use fades_bep::standing::Amount;
 
     use super::*;
+
+    #[test]
+    fn only_audio_files_that_move_count_as_copying() {
+        let reading = Reading {
+            comparing: false,
+            incoming: Some(Amount {
+                have: 1_000_000,
+                total: 22_000_000_000,
+            }),
+            outgoing: None,
+        };
+        let copying = |folder: &str, received, sent| {
+            let mut traffic = Traffic::default();
+            traffic.show("A", reading, (folder, received, sent));
+            traffic.copying_audio()
+        };
+        assert!(copying("fades-audio-X", 1_000_000, 0), "received");
+        assert!(copying("fades-audio-X", 0, 1_000_000), "sent");
+        assert!(!copying("fades-audio-X", 0, 0), "waits for space");
+        assert!(!copying("fades-settings", 1_000_000, 0), "a round");
+    }
 
     #[test]
     fn only_devices_with_something_to_show_are_given() {

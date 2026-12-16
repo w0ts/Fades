@@ -1764,6 +1764,22 @@ impl SyncHost {
         self.config.ios && settings.mobile.keep_awake && self.transferring()
     }
 
+    /// A phone or a tablet.
+    pub fn on_mobile(&self) -> bool {
+        self.config.ios
+    }
+
+    /// As if on a phone or a tablet, or not (tests).
+    #[cfg(test)]
+    pub fn pretend_mobile(&mut self, on: bool) {
+        self.config.ios = on;
+    }
+
+    /// Audio files move with another device now.
+    pub fn copying_audio(&self) -> bool {
+        self.traffic.copying_audio()
+    }
+
     /// Something is on its way: a round runs, or audio files are coming.
     pub fn transferring(&self) -> bool {
         self.running.is_some()

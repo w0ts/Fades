@@ -201,7 +201,9 @@ fn steps(test: &mut Renderer, c: &mut Controller, commands: Vec<Command>) {
     for command in commands {
         let label: String = format!("{command:?}").chars().take(60).collect();
         c.send(command).expect("room in the queue");
-        let (took, allocs, frees) = counted(|| test.drain_idle());
+        let (took, allocs, frees) = counted(|| {
+            test.drain_idle();
+        });
         if took > Duration::from_micros(30) {
             println!("  {:6} us {allocs}/{frees}  {label}", took.as_micros());
         }

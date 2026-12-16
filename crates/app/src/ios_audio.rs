@@ -14,6 +14,7 @@
 use objc2_avf_audio::{
     AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord,
     AVAudioSessionCategoryPlayback, AVAudioSessionPortDescription, AVAudioSessionPortUSBAudio,
+    AVAudioSessionSetActiveOptions,
 };
 use objc2_foundation::NSArray;
 
@@ -22,9 +23,17 @@ use objc2_foundation::NSArray;
 /// (`set_inputs`), before its streams open. Starting in play and record
 /// would switch it back once the streams run: a route change, which
 /// reopens the device. Call before the engine opens its streams, and after
-/// the log opens. A failure is logged: the app then plays as before.
+/// the log opens.
 pub(crate) fn prepare() {
     set_inputs(false);
+    activate();
+    log::info!("audio route: {}", route());
+}
+
+/// Activates the session: other apps' music stops. Before a stream opens;
+/// active already, it stays so. It can wait on the system: not for the UI
+/// thread. A failure is logged: the streams then open as they can.
+pub(crate) fn activate() {
     // SAFETY: the shared session is the process's singleton.
     let result = unsafe {
         AVAudioSession::sharedInstance()
@@ -32,9 +41,27 @@ pub(crate) fn prepare() {
             .map_err(|e| e.to_string())
     };
     if let Err(why) = result {
-        log::warn!("audio session: {why}");
+        log::warn!("audio session: cannot activate it: {why}");
     }
-    log::info!("audio route: {}", route());
+}
+
+/// Lets go of the session once the streams are closed: another app's music
+/// may go on. Not for the UI thread. A failure is logged: the session then
+/// stays with the app.
+pub(crate) fn release() {
+    // SAFETY: the shared session is the process's singleton.
+    let result = unsafe {
+        AVAudioSession::sharedInstance()
+            .setActive_withOptions_error(
+                false,
+                AVAudioSessionSetActiveOptions::NotifyOthersOnDeactivation,
+            )
+            .map_err(|e| e.to_string())
+    };
+    match result {
+        Ok(()) => log::info!("audio session: let go of"),
+        Err(why) => log::warn!("audio session: cannot let go of it: {why}"),
+    }
 }
 
 /// Plays and records (`on`), sound out of the speaker when no interface is

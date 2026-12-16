@@ -9,6 +9,7 @@ mod analysis_queue;
 mod app;
 mod arrangement;
 mod audio_bench;
+mod audio_rest;
 mod audio_watch;
 mod auto_cue;
 mod auto_gain;
