@@ -91,6 +91,7 @@ pub struct Source {
     /// The mappings with a script whose input just moved (in the layer
     /// they play in), with the event: the caller runs their scripts.
     pub(crate) scripted: Vec<(usize, crate::InputEvent)>,
+    pub(crate) stem_knobs: crate::stem_knobs::StemKnobs,
 }
 
 impl Source {
@@ -117,6 +118,11 @@ impl Source {
     /// the mapping's place in the list, with the event each one gets.
     pub fn take_scripted(&mut self) -> Vec<(usize, crate::InputEvent)> {
         std::mem::take(&mut self.scripted)
+    }
+
+    /// Follows what the app shows, for the knobs that set stems.
+    pub fn follow(&mut self, shown: &crate::feedback::Feedback) {
+        self.stem_knobs.follow(shown);
     }
 
     pub fn repeating(&self) -> bool {

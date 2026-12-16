@@ -774,6 +774,10 @@ impl App {
             Action::LayoutNext if pressed => self.next_layout(),
             Action::BigViewPosition if pressed => self.toggle_big_view_position(),
             Action::StemLanesToggle if pressed => self.toggle_stem_lanes(),
+            // With two decks, channels C and D have no strip to switch.
+            Action::StemKnobs { channel } if pressed && channel < self.settings.deck_count => {
+                self.mixer.switch_stem_knobs(channel);
+            }
             Action::InterleaveToggle if pressed => self.toggle_interleaved(),
             Action::FxRowToggle if pressed => {
                 crate::mixer_menu::Entry::FxRow.apply(&mut self.settings);
@@ -997,7 +1001,11 @@ impl App {
                     loop_sizes: std::array::from_fn(|d| {
                         fades_control::feedback::loop_size_index(self.decks[d].loop_beats())
                     }),
-                    stems: std::array::from_fn(|d| self.decks[d].stem_feedback()),
+                    // With the stems switched off the knobs stay the mixer's.
+                    stems: std::array::from_fn(|d| {
+                        let on = self.settings.features.on(crate::features::Feature::Stems);
+                        self.decks[d].stem_feedback().filter(|_| on)
+                    }),
                     sample_deck: std::array::from_fn(|d| {
                         self.decks[d]
                             .sample_deck

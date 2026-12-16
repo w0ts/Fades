@@ -384,6 +384,11 @@ fn shifted_in_layer(name: &str, modifiers: &Modifiers) -> Shifted {
     let deck = usize::from(side == "Right");
     let unit = match modifiers.0.get(LAYER).copied().unwrap_or(PRIMARY) {
         SECONDARY => deck + 2,
+        // The button that is the channel's cue in this layer.
+        MIXER if control == "Button 4" => {
+            let action = Action::StemKnobs { channel: deck };
+            return Some(Some((action, Interaction::Trigger)));
+        }
         MIXER => return Some(None),
         _ => deck,
     };
@@ -727,6 +732,14 @@ mod tests {
         );
         m.0[LAYER] = MIXER;
         assert_eq!(shifted_in_layer("Left.FX.Button 2", &m), Some(None));
+        assert_eq!(
+            shifted_in_layer("Right.FX.Button 4", &m),
+            Some(Some((
+                Action::StemKnobs { channel: 1 },
+                Interaction::Trigger
+            ))),
+            "SHIFT + the cue of the mixer layer"
+        );
         assert_eq!(
             shifted_in_layer("Left.Play", &m),
             shifted("Left.Play"),

@@ -267,6 +267,7 @@ fn mixer(c: usize) -> Vec<Action> {
         },
         Action::Filter { channel: c },
         Action::MonitorCue { channel: c },
+        Action::StemKnobs { channel: c },
         Action::ChannelLevel { channel: c },
         Action::FxAssign {
             channel: c,

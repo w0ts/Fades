@@ -180,10 +180,7 @@ fn shift_gives_each_control_its_second_function() {
         s("Left.Play"),
         Some((Action::Keylock { deck: 0 }, Interaction::Toggle))
     );
-    assert_eq!(
-        s("Mixer.D.Cue"),
-        Some((Action::MixerFxOn { channel: 3 }, Interaction::Hold))
-    );
+    assert_eq!(s("Mixer.D.Cue"), None, "the driver's stem switch");
     assert_eq!(
         s("Mixer.B.FX Assign 2"),
         Some((

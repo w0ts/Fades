@@ -1060,6 +1060,17 @@ impl MixerView {
         }
     }
 
+    /// Channel `channel`'s EQ and filter to its stem volumes, or back (a
+    /// controller's SHIFT + CUE).
+    pub(crate) fn switch_stem_knobs(&mut self, channel: usize) {
+        if let Some(levels) = self.stem_levels.get_mut(channel) {
+            *levels = match levels {
+                StemLevels::Deck => StemLevels::Knobs,
+                StemLevels::Knobs | StemLevels::Faders => StemLevels::Deck,
+            };
+        }
+    }
+
     /// Channel `channel` sets its stem volumes as knobs, or as faders
     /// (tests; on screen the STEM switch does it).
     #[cfg(test)]
@@ -1671,6 +1682,7 @@ impl MixerView {
                         .size(egui::vec2(width, STEM_SWITCH)),
                 )
                 .on_hover_text(tr(levels.hint()));
+            crate::learn_mode::tag(ui, button.rect, Action::StemKnobs { channel: i });
             if button.clicked() {
                 self.stem_levels[i] = levels.next();
             }
@@ -1685,13 +1697,15 @@ impl MixerView {
         } else {
             // Without stems the switch stays, greyed, so the strips line up
             // and the user sees why there is nothing to switch.
-            ui.add_enabled(
-                false,
-                Button::new("STEM")
-                    .text_size(9.5)
-                    .size(egui::vec2(width, STEM_SWITCH)),
-            )
-            .on_disabled_hover_text(tr("This track has no stems"));
+            let button = ui
+                .add_enabled(
+                    false,
+                    Button::new("STEM")
+                        .text_size(9.5)
+                        .size(egui::vec2(width, STEM_SWITCH)),
+                )
+                .on_disabled_hover_text(tr("This track has no stems"));
+            crate::learn_mode::tag(ui, button.rect, Action::StemKnobs { channel: i });
         }
         self.drawn_routing[i] = Some(ui.cursor().top());
         let assigned: Vec<bool> = (0..self.fx_units).map(|u| state.fx.assign[i][u]).collect();

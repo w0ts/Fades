@@ -362,6 +362,62 @@ mod tests {
         )
     }
 
+    /// What `port`'s stock mapping does with each of `messages` in turn.
+    fn stock(port: &str, messages: &[[u8; 3]]) -> Vec<Vec<(Action, Trigger)>> {
+        let mut set = MappingSet::default();
+        set.add_profile(&for_port(port).unwrap(), port, port);
+        let mut source = crate::relative::Source::for_port(port);
+        messages
+            .iter()
+            .map(|bytes| send(&set, &mut source, bytes))
+            .collect()
+    }
+
+    #[test]
+    fn shift_and_the_headphone_cue_switch_the_stem_knobs() {
+        let stems = |channel| vec![(Action::StemKnobs { channel }, Trigger::Press)];
+        let cue = |channel| vec![(Action::MonitorCue { channel }, Trigger::Press)];
+        // SHIFT sends a note of its own.
+        for port in ["DDJ-400", "DDJ-FLX4", "DDJ-SB2", "DDJ-1000"] {
+            let sent = stock(port, &[[0x90, 0x54, 0x7F], [0x91, 0x68, 0x7F]]);
+            assert_eq!(sent, [cue(0), stems(1)], "{port}");
+        }
+        // The same note, with SHIFT held as a modifier.
+        let mut set = MappingSet::default();
+        let port = "DENON MC7000";
+        set.add_profile(&for_port(port).unwrap(), port, port);
+        let mut source = crate::relative::Source::for_port(port);
+        let press = [0x90, 0x1B, 0x7F];
+        assert_eq!(send(&set, &mut source, &press), cue(0));
+        source.modifiers.0[0] = 1;
+        assert_eq!(send(&set, &mut source, &press), stems(0));
+    }
+
+    #[test]
+    fn every_switch_of_the_stem_knobs_has_its_headphone_cue() {
+        for p in all() {
+            let of = |wanted: fn(&Action) -> Option<usize>| -> std::collections::BTreeSet<usize> {
+                p.mappings
+                    .iter()
+                    .filter_map(|m| wanted(&m.action))
+                    .collect()
+            };
+            let stems = of(|a| match a {
+                Action::StemKnobs { channel } => Some(*channel),
+                _ => None,
+            });
+            let cues = of(|a| match a {
+                Action::MonitorCue { channel } => Some(*channel),
+                _ => None,
+            });
+            assert!(
+                stems.is_empty() || stems == cues,
+                "{}: {stems:?} {cues:?}",
+                p.name()
+            );
+        }
+    }
+
     #[test]
     fn ready_decks_and_pad_modes_keep_apart() {
         let mut set = MappingSet::default();

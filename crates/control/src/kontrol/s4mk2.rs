@@ -317,13 +317,17 @@ fn meter_leds(feedback: &Feedback, _decoder: &Decoder, leds: &mut Leds) {
 mod family;
 pub mod led_language;
 pub mod pad_mode;
-mod stem_knobs;
 mod stock;
 
 pub(super) use family::{rows as family_mappings, shifted as family_shifted};
-pub(crate) use stem_knobs::{StemPickup, channel, stem_knob, stem_parts};
 pub(crate) use stock::{PICKER, side_shifted};
 use stock::{default_mappings, shifted};
+
+/// The mixer channel a control belongs to, as its index.
+pub(crate) fn channel(name: &str) -> Option<usize> {
+    let (channel, _) = name.strip_prefix("Mixer.")?.split_once('.')?;
+    ["A", "B", "C", "D"].iter().position(|&c| c == channel)
+}
 
 pub static LAYOUT: LazyLock<Layout> = LazyLock::new(|| Layout {
     name: NAME,

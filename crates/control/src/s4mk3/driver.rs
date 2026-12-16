@@ -713,23 +713,17 @@ struct S4State {
     /// Each side's SHIFT reaches the mixer channels of its side apart from
     /// the others, and a button held for a layer lets go of it under SHIFT.
     side_shift: bool,
-    /// With two decks in use, mixer channels C and D set the stems of the
-    /// decks beside them; with SHIFT held, or while a deck's pads are in
-    /// Stems mode, its channel's knobs set the stems of its own deck.
+    /// With SHIFT held, or while a deck's pads are in Stems mode, its
+    /// channel's knobs set the stems of the deck (see
+    /// [`crate::stem_knobs`] for what every controller does).
     stem_knobs: bool,
     two_decks: bool,
-    /// The decks whose pads show their stems: their channel's knobs set the
-    /// stems too.
-    stem_pads: [bool; DECKS],
-    /// The channels latched to stem knobs with SHIFT + the channel's CUE,
-    /// and the CUE buttons whose press did that (their release is not the
-    /// headphone cue's).
-    stem_latch: [bool; DECKS],
+    /// The CUE buttons whose press with SHIFT switched their channel's stem
+    /// knobs: their release is not the headphone cue's.
     latch_press: [bool; DECKS],
     /// The CUE buttons pressed while the library was up, which loaded: their
     /// release is not the headphone cue's either.
     load_press: [bool; DECKS],
-    stem_pickup: crate::kontrol::s4mk2::StemPickup,
     /// The S4 MK2's pad modes, picked with a double SHIFT.
     mk2_pads: bool,
     pad_mode: [DeckPads; DECKS],
@@ -791,11 +785,8 @@ impl Default for S4State {
             side_shift: false,
             stem_knobs: false,
             two_decks: false,
-            stem_pads: [false; DECKS],
-            stem_latch: [false; DECKS],
             latch_press: [false; DECKS],
             load_press: [false; DECKS],
-            stem_pickup: crate::kontrol::s4mk2::StemPickup::default(),
             mk2_pads: false,
             pad_mode: [DeckPads::default(); DECKS],
             double_shift: [DoubleShift::default(); 2],
@@ -832,43 +823,35 @@ impl S4State {
 
     /// Follows the app's deck count and stem levels for the stem knobs.
     fn show_stem_levels(&mut self, feedback: &Feedback) {
-        let two = self.stem_knobs && feedback.deck_count == 2;
-        if two != self.two_decks {
-            self.stem_pickup.release();
-        }
-        self.two_decks = two;
-        for deck in 0..DECKS {
-            let on = self.stem_knobs && self.stem_on(deck);
-            if self.stem_pads[deck] && !on {
-                self.stem_pickup.release_deck(deck);
-            }
-            self.stem_pads[deck] = on;
-        }
-        self.stem_pickup.shown(std::array::from_fn(|d| {
-            self.stems[d].map(|_| feedback.stem_levels[d])
-        }));
+        self.two_decks = self.stem_knobs && feedback.deck_count == 2;
+        self.source.stem_knobs.own = self.own_stem_knobs();
+        self.source.follow(feedback);
     }
 
-    /// SHIFT + a mixer channel's CUE latches that channel's knobs to its
-    /// deck's stems, or lets them go back to the mixer. Its release is
-    /// swallowed too, even once SHIFT was let go.
-    fn stem_latch(&mut self, name: &str, pressed: bool) -> Option<Vec<(Action, Trigger)>> {
-        if !self.stem_knobs || !name.ends_with(".Cue") {
+    /// The channels this controller sets to stem knobs by itself now: all
+    /// with SHIFT held, and those of the decks with pads in Stems mode.
+    fn own_stem_knobs(&self) -> [bool; DECKS] {
+        let shift = self.shift.contains(&true);
+        self.pads
+            .map(|pads| self.stem_knobs && (shift || pads == PadsMode::Stems))
+    }
+
+    /// SHIFT + a mixer channel's CUE switches that channel's knobs to its
+    /// deck's stems, or back to the mixer. Its release is swallowed too,
+    /// even once SHIFT was let go.
+    fn stem_switch(&mut self, name: &str, pressed: bool) -> Option<Vec<(Action, Trigger)>> {
+        if !name.ends_with(".Cue") {
             return None;
         }
         let channel = crate::kontrol::s4mk2::channel(name)?;
         if !pressed {
             return std::mem::take(&mut self.latch_press[channel]).then(Vec::new);
         }
-        if !self.shift.iter().any(|&s| s) || self.mode_held {
+        if !self.shift.contains(&true) || self.mode_held {
             return None;
         }
         self.latch_press[channel] = true;
-        self.stem_latch[channel] = !self.stem_latch[channel];
-        if !self.stem_latch[channel] {
-            self.stem_pickup.release_deck(channel);
-        }
-        Some(Vec::new())
+        Some(vec![(Action::StemKnobs { channel }, Trigger::Press)])
     }
 
     /// While the library is up a mixer channel's CUE loads the browser's
@@ -899,44 +882,19 @@ impl S4State {
         )])
     }
 
-    /// A mixer knob that sets a stem level now: the level and FX send to
-    /// set, if the knob holds the stem; nothing for a deck without stems, whose knobs stay the mixer's.
-    fn stem_knob(&mut self, name: &str, position: f32) -> Option<Vec<(Action, Trigger)>> {
-        if !self.stem_knobs {
-            return None;
-        }
-        let shift = self.shift.iter().any(|&s| s)
-            || crate::kontrol::s4mk2::channel(name).is_some_and(|c| self.stem_on(c));
-        let (deck, stem) = crate::kontrol::s4mk2::stem_knob(name, self.two_decks, shift)?;
-        self.stems[deck]?;
-        let current = self.shown.stem_levels[deck][stem];
-        let Some(level) = self.stem_pickup.turn(deck, stem, position, current) else {
-            return Some(Vec::new());
-        };
-        let (_, send) = crate::kontrol::s4mk2::stem_parts(position);
-        let set = |part, v| (Action::Stem { deck, stem, part }, Trigger::Set(v));
-        Some(vec![
-            set(StemPart::Volume, level),
-            set(StemPart::FxAmount, send),
-        ])
-    }
-
-    /// Channel `deck`'s knobs are stem knobs now: latched, the deck's pads
-    /// show stems, or its strip on screen is switched to STEM (only while
-    /// the deck has stems: without them the EQ and filter stay).
+    /// Channel `deck`'s knobs are stem knobs now: its strip is switched to
+    /// STEM or the deck's pads show stems (only while the deck has stems:
+    /// without them the EQ and filter stay).
     fn stem_on(&self, deck: usize) -> bool {
         self.stems[deck].is_some() && self.stem_mode_set(deck)
     }
 
     /// Channel `deck` is set to stem knobs, whether or not its deck has
-    /// stems now: latched, the strip on screen switched to STEM, or the
-    /// pads in Stems mode. The one notion behind the knobs, the lights
-    /// and the reset on a load (a new track's stems arrive after it).
+    /// stems now: the strip switched to STEM (by SHIFT + CUE or on screen),
+    /// or the pads in Stems mode. The one notion behind the lights and the
+    /// reset on a load (a new track's stems arrive after it).
     fn stem_mode_set(&self, deck: usize) -> bool {
-        self.stem_knobs
-            && (self.stem_latch[deck]
-                || self.shown.stem_switch[deck]
-                || self.pads[deck] == PadsMode::Stems)
+        self.stem_knobs && (self.shown.stem_switch[deck] || self.pads[deck] == PadsMode::Stems)
     }
 
     fn pads_mode(&self, deck: usize) -> PadsMode {
@@ -1816,6 +1774,7 @@ fn translate_controls(
     set: &MappingSet,
     event: &InputEvent,
 ) -> Vec<(Action, Trigger)> {
+    state.source.stem_knobs.own = state.own_stem_knobs();
     let Input::Hid(name) = &event.input else {
         return map_table(state, set, event);
     };
@@ -1825,13 +1784,10 @@ fn translate_controls(
     if !name.ends_with(".Shift") {
         mk2_pads::other_press(state, event);
     }
-    if let Some(triggers) = state.stem_latch(name, event.pressed == Some(true)) {
+    if let Some(triggers) = state.stem_switch(name, event.pressed == Some(true)) {
         return triggers;
     }
     if let Some(triggers) = state.cue_loads(name, event.pressed == Some(true)) {
-        return triggers;
-    }
-    if let Some(triggers) = state.stem_knob(name, event.value) {
         return triggers;
     }
     let side = if name.starts_with("Left.") {
@@ -3049,6 +3005,50 @@ mod tests {
         assert_eq!(
             go(&mut st, "Left.Master", false),
             [(Action::Master { deck: 0 }, Trigger::Press)]
+        );
+    }
+
+    #[test]
+    fn shift_and_a_channel_s_cue_switch_its_stem_knobs_on_every_controller() {
+        let mut with_cue = Vec::new();
+        for layout in crate::kontrol::layouts() {
+            let set = MappingSet {
+                mappings: (layout.default_mappings)(),
+                ..MappingSet::default()
+            };
+            let has = |name: &str| layout.buttons.iter().any(|b| b.name == name);
+            for (channel, ch) in ["A", "B", "C", "D"].into_iter().enumerate() {
+                let cue = format!("Mixer.{ch}.Cue");
+                if !has(&cue) || !has("Left.Shift") {
+                    continue;
+                }
+                let mut st = S4State::for_layout(layout);
+                translate(&mut st, &set, &hid("Left.Shift", Some(true)));
+                assert_eq!(
+                    translate(&mut st, &set, &hid(&cue, Some(true))),
+                    [(Action::StemKnobs { channel }, Trigger::Press)],
+                    "{} {cue}",
+                    layout.name
+                );
+                translate(&mut st, &set, &hid("Left.Shift", Some(false)));
+                assert_eq!(
+                    translate(&mut st, &set, &hid(&cue, Some(false))),
+                    [],
+                    "{} {cue}: its release",
+                    layout.name
+                );
+                if channel == 0 {
+                    with_cue.push(layout.name);
+                }
+            }
+        }
+        assert_eq!(with_cue.len(), 8, "{with_cue:?}");
+        let mut s4 = S4State::default();
+        let set = s4_set();
+        translate(&mut s4, &set, &hid("Left.Shift", Some(true)));
+        assert_eq!(
+            translate(&mut s4, &set, &hid("Mixer.C.Cue", Some(true))),
+            [(Action::StemKnobs { channel: 2 }, Trigger::Press)]
         );
     }
 

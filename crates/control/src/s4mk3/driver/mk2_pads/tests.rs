@@ -962,15 +962,19 @@ fn cue_b(st: &S4State, set: &MappingSet, f: &Feedback, t: Duration) -> u8 {
     out.0[d.led("Mixer.B.Cue").expect("led")]
 }
 
+/// SHIFT + channel B's CUE, and the strip the app switches for it.
 fn shift_cue_b(st: &mut S4State, set: &MappingSet) {
     translate(st, set, &press("Left.Shift", true));
-    translate(st, set, &press("Mixer.B.Cue", true));
+    for (action, _) in translate(st, set, &press("Mixer.B.Cue", true)) {
+        assert_eq!(action, Action::StemKnobs { channel: 1 });
+        st.shown.stem_switch[1] ^= true;
+    }
     translate(st, set, &press("Mixer.B.Cue", false));
     translate(st, set, &press("Left.Shift", false));
 }
 
 #[test]
-fn a_channel_cue_pulses_while_shift_and_cue_latch_its_stem_knobs_and_steadies_when_cleared() {
+fn a_channel_cue_pulses_while_shift_and_cue_hold_its_stem_knobs_and_steadies_when_cleared() {
     let (mut st, set) = stock(S4Options::default());
     with_stems(&mut st, 1);
     let mut f = st.shown;
@@ -1033,7 +1037,7 @@ fn cue_byte(st: &S4State, set: &MappingSet, f: &Feedback, channel: &str, at: Ins
     out.0[d.led(&format!("Mixer.{channel}.Cue")).expect("a CUE light")]
 }
 
-/// Four loaded decks with stems, channel B latched to stem knobs.
+/// Four loaded decks with stems, channel B switched to stem knobs.
 fn latched_b() -> (S4State, MappingSet, Feedback) {
     let (mut st, set) = stock(S4Options::default());
     let mut f = Feedback {
@@ -1045,8 +1049,8 @@ fn latched_b() -> (S4State, MappingSet, Feedback) {
         deck.stems = Some([crate::feedback::StemFeedback::default(); 4]);
     }
     st.stems = f.decks.map(|d| d.stems);
+    f.stem_switch[1] = true;
     st.shown = f;
-    st.stem_latch[1] = true;
     (st, set, f)
 }
 
@@ -1090,6 +1094,6 @@ fn a_latched_channel_reports_stem_knobs_to_the_app_without_stems_too() {
     st.stems[1] = None;
     assert!(!st.stem_on(1), "the knobs stay the mixer's without stems");
     assert!(st.stem_mode_set(1), "the mode is still set: a load resets");
-    st.stem_latch[1] = false;
+    st.shown.stem_switch[1] = false;
     assert!(!st.stem_mode_set(1));
 }

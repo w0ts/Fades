@@ -89,11 +89,10 @@ fn the_deck_and_channel_cue_buttons_play_with_an_imported_file() {
         go(&mut st, press("Right.Shift", true));
         assert_eq!(
             go(&mut st, press(&cue, true)),
-            [],
-            "SHIFT + {cue}: latches the stem knobs, in place of the file's function"
+            [(Action::StemKnobs { channel }, Trigger::Press)],
+            "SHIFT + {cue}: switches the stem knobs, in place of the file's function"
         );
         assert_eq!(go(&mut st, press(&cue, false)), [], "{cue}");
-        assert!(st.stem_latch[channel], "{cue}");
         go(&mut st, press("Right.Shift", false));
     }
 }

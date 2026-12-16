@@ -180,6 +180,9 @@ pub struct Direct {
     forgotten: Vec<(String, Input)>,
     /// Whether a route was learned or forgotten since the last publish.
     changed: bool,
+    /// Whether the app changed what some controls do (see
+    /// [`Self::recheck`]).
+    recheck: bool,
 }
 
 /// What a target lookup gives: the mixer's direct target for an action
@@ -226,6 +229,13 @@ impl Direct {
                 false
             }
         }
+    }
+
+    /// The app changed what some controls do without a button of theirs (a
+    /// channel's knobs went to its stems): the next flush checks every
+    /// route again.
+    pub fn recheck(&mut self) {
+        self.recheck = true;
     }
 
     fn forget(&mut self, source: &str, input: &Input) {
@@ -320,11 +330,12 @@ impl Direct {
                 layers_moved.push(source);
             }
         }
+        let all = std::mem::take(&mut self.recheck);
         let before = self.learned.len();
         self.learned.retain(|l| {
             let r = &l.route;
             set.mappings.get(l.row) == Some(&r.mapping)
-                && (!layers_moved.contains(&r.source.as_str()) || maps_alone(r, peek))
+                && (!(all || layers_moved.contains(&r.source.as_str())) || maps_alone(r, peek))
         });
         self.changed |= self.learned.len() != before;
         let mut hub = self.router.hub();

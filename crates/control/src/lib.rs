@@ -26,6 +26,7 @@ pub mod script;
 pub mod session;
 pub mod state;
 pub mod stem;
+pub mod stem_knobs;
 pub mod strip;
 pub mod table;
 pub mod tsi_import;
@@ -334,6 +335,11 @@ pub enum Action {
     /// Every channel to the next mixer effect, round to the filter.
     MixerFxNext,
     MonitorCue {
+        channel: usize,
+    },
+    /// Channel `channel`'s EQ and filter knobs to its deck's stems, or back
+    /// to the mixer: the STEM switch of its strip.
+    StemKnobs {
         channel: usize,
     },
     Crossfader,
@@ -804,6 +810,7 @@ impl Action {
             | Self::MixerFxOn { channel }
             | Self::ChannelFxSelect { channel, .. }
             | Self::MonitorCue { channel }
+            | Self::StemKnobs { channel }
             | Self::ChannelLevel { channel }
             | Self::FxAssign { channel, .. }
             | Self::FxAssignHeld { channel, .. }
@@ -1085,6 +1092,7 @@ impl Action {
             }
             Self::MixerFxNext => "Mixer FX Select Next".to_owned(),
             Self::MonitorCue { channel } => format!("Ch {} Cue", d(channel)),
+            Self::StemKnobs { channel } => format!("Ch {} Stem Knobs", d(channel)),
             Self::Crossfader => "Crossfader".into(),
             Self::MasterVolume => "Master Volume".into(),
             Self::HardwareMasterVolume => "Master Volume (hardware knob)".into(),
@@ -1688,11 +1696,12 @@ impl MappingSet {
         shown: &feedback::Feedback,
         current: &dyn Fn(Action) -> Option<f32>,
     ) -> Vec<(Action, Trigger)> {
-        match self.pair(event, source) {
+        let triggers = match self.pair(event, source) {
             Pairing::Single => self.map_one(event, source, shown, current),
             Pairing::FirstHalf => Vec::new(),
             Pairing::Pair(paired) => self.map_one(&paired, source, shown, current),
-        }
+        };
+        source.stem_knobs.apply(triggers, shown)
     }
 
     fn pair(&self, event: &InputEvent, source: &mut relative::Source) -> Pairing {
@@ -1791,6 +1800,8 @@ impl MappingSet {
             if let Trigger::Set(new) = t
                 && m.soft_takeover
                 && event.pressed.is_none()
+                // A stem knob waits for the stem's level instead.
+                && !source.stem_knobs.takes(action, shown)
                 && let Some(value) = current(action)
             {
                 let old = f32::from(previous) / 127.0;
@@ -1822,7 +1833,10 @@ impl MappingSet {
         shown: &feedback::Feedback,
     ) -> Vec<(Action, Trigger)> {
         let relative::Source {
-            held, modifiers, ..
+            held,
+            modifiers,
+            stem_knobs,
+            ..
         } = source;
         let mut out = Vec::new();
         for h in held {
@@ -1847,7 +1861,7 @@ impl MappingSet {
                 action => out.push((action, t)),
             }
         }
-        out
+        stem_knobs.apply(out, shown)
     }
 }
 

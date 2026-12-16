@@ -157,16 +157,10 @@ pub(in crate::kontrol) fn default_mappings() -> Vec<Mapping> {
 }
 
 fn mixer_shifted(control: &str) -> Shifted {
-    if let Some(&(_, part, interaction)) = RECORDER
+    let &(_, part, interaction) = RECORDER
         .iter()
-        .find(|(name, ..)| name.strip_prefix("Mixer.") == Some(control))
-    {
-        return Some(Some((Action::LoopRecorder { part }, interaction)));
-    }
-    let channel = CHANNELS
-        .iter()
-        .position(|&c| control.strip_suffix(".Cue") == Some(c))?;
-    Some(Some((Action::MixerFxOn { channel }, Interaction::Hold)))
+        .find(|(name, ..)| name.strip_prefix("Mixer.") == Some(control))?;
+    Some(Some((Action::LoopRecorder { part }, interaction)))
 }
 
 fn deck_shifted(deck: usize, control: &str) -> Shifted {

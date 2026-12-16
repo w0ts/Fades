@@ -111,6 +111,7 @@ mod shared_lists;
 mod start_synced;
 mod status_row;
 mod stem_glow;
+mod stem_knobs;
 mod stem_square;
 mod stem_wash;
 mod storage_move;

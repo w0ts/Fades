@@ -205,6 +205,7 @@ pub fn value(action: Action, f: &Feedback, modifiers: &Modifiers) -> Option<OutV
             max: 5.0,
         },
         Action::MonitorCue { channel: c } => on(channel(c)?.cue),
+        Action::StemKnobs { channel: c } => on(*f.stem_switch.get(c)?),
         Action::Mute { channel: c } => on(channel(c)?.mute),
         Action::MixerFxOn { channel: c } => on(channel(c)?.mixer_fx_on),
         Action::ChannelFxSelect { channel: c, slot } => {

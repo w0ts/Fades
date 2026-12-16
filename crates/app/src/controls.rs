@@ -99,6 +99,8 @@ pub struct Controls {
     pulses: fades_control::output::Pulses,
     learn_output: bool,
     shown: Feedback,
+    /// The deck whose stems each mixer channel's knobs set, as last shown.
+    stem_decks: [Option<usize>; DECKS],
     set_since: Vec<(Action, f32)>,
     repeat_at: std::time::Instant,
     ports_checked: std::time::Instant,
@@ -182,6 +184,7 @@ impl Controls {
             pulses: fades_control::output::Pulses::default(),
             learn_output: false,
             shown: Feedback::default(),
+            stem_decks: [None; DECKS],
             set_since: Vec::new(),
             repeat_at: std::time::Instant::now(),
             ports_checked: std::time::Instant::now(),
@@ -264,6 +267,7 @@ impl Controls {
             pulses: fades_control::output::Pulses::default(),
             learn_output: false,
             shown: Feedback::default(),
+            stem_decks: [None; DECKS],
             set_since: Vec::new(),
             repeat_at: std::time::Instant::now(),
             ports_checked: std::time::Instant::now(),
@@ -493,6 +497,14 @@ impl Controls {
         })
     }
 
+    /// The deck whose stems each mixer channel's knobs set, with `shown` on
+    /// screen.
+    fn stem_decks(&self, shown: &Feedback) -> [Option<usize>; DECKS] {
+        std::array::from_fn(|channel| {
+            fades_control::stem_knobs::stem_deck(channel, shown, self.stem_knobs(channel))
+        })
+    }
+
     /// Whether a controller has `deck`'s mixer knobs set to its stems.
     pub fn stem_knobs(&self, deck: usize) -> bool {
         self.devices.iter().any(|d| d.stem_knobs(deck))
@@ -611,6 +623,14 @@ impl Controls {
             device.show(&feedback, &self.set);
         }
         self.send_leds(&feedback);
+        for source in self.sources.values_mut() {
+            source.follow(&feedback);
+        }
+        let stem_decks = self.stem_decks(&feedback);
+        if stem_decks != self.stem_decks {
+            self.stem_decks = stem_decks;
+            self.direct.recheck();
+        }
         self.shown = feedback;
         self.set_since.clear();
     }

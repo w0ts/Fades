@@ -190,13 +190,37 @@ fn a_strip_switched_to_stem_sets_the_stems_of_a_deck_that_has_them_and_else_keep
         ),
         "{out:?}"
     );
-    assert!((h.app.decks[0].stem_controls[2].volume - 0.5).abs() < 1e-3);
-    h.app.mixer.show_stem_levels(0, false);
+    // Half up, but for the detent of the knob's centre.
+    let volume = h.app.decks[0].stem_controls[2].volume;
+    assert!((volume - 0.5).abs() < 0.03, "{volume}");
     let filter = turn(&mut h, "Mixer.B.Mixer FX.Amount", 0.3);
     assert!(
         !filter.iter().any(|a| matches!(a, Action::Stem { .. })),
         "channel B is not switched: {filter:?}"
     );
+}
+
+#[test]
+fn shift_and_cue_switch_the_strip_on_screen_there_and_back() {
+    let mut h = with_mk2("mk2-shift-cue");
+    loaded(&mut h);
+    h.app.decks[0].give_stems();
+    h.frame();
+    for on in [true, false] {
+        send(&mut h, "Left.Shift", true);
+        assert_eq!(
+            tap(&mut h, "Mixer.A.Cue"),
+            [Action::StemKnobs { channel: 0 }]
+        );
+        send(&mut h, "Left.Shift", false);
+        h.frame();
+        h.frame();
+        assert_eq!(h.app.mixer.stem_knobs(0), on);
+        turn(&mut h, "Mixer.A.EQ.Mid", 0.5);
+        let out = turn(&mut h, "Mixer.A.EQ.Mid", 0.4);
+        let stems = out.iter().any(|a| matches!(a, Action::Stem { .. }));
+        assert_eq!(stems, on, "{out:?}");
+    }
 }
 
 #[test]

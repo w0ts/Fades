@@ -129,7 +129,7 @@ impl Feature {
             | Action::RecordCut
             | Action::RecordGain
             | Action::LoadLastRecording { .. } => Self::MixRecorder,
-            Action::Stem { .. } => Self::Stems,
+            Action::Stem { .. } | Action::StemKnobs { .. } => Self::Stems,
             Action::ClockSend
             | Action::ClockResync
             | Action::ClockExternal
