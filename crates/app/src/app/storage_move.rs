@@ -30,7 +30,7 @@ pub(crate) enum Moving {
     #[default]
     Idle,
     /// For what works on the files to end.
-    Waits(Start, Vec<&'static str>),
+    Waits(Start, Vec<String>),
     Preparing(Way, Answer<Option<Ready>>),
     Running {
         log: PathBuf,
@@ -172,28 +172,28 @@ impl App {
     /// Waits until nothing else works on the files, then has the move got
     /// ready.
     fn settle(&mut self, start: Start) {
-        let mut busy = self.browser.running_tasks();
+        let mut busy = self.browser.running_texts();
         if !self.sync.borrow().files_at_rest() {
-            busy.push("Sync");
+            busy.push(tr("Sync").to_owned());
         }
         if self.wifi.borrow().pulling() {
-            busy.push("Receiving music");
+            busy.push(tr("Receiving music").to_owned());
         }
         if self.recorder.recording() || self.set_recording() || self.set_saving() {
-            busy.push("Recording");
+            busy.push(tr("Recording").to_owned());
         }
         if self.compaction_runs() {
-            busy.push("Looking after the library");
+            busy.push(tr("Looking after the library").to_owned());
         }
         if start.way() == Way::Back && self.loaded_files().next().is_some() {
-            busy.push("Tracks on the decks: unload them");
+            busy.push(tr("Tracks on the decks: unload them").to_owned());
         }
         if !busy.is_empty() {
             self.moving = Moving::Waits(start, busy);
             return;
         }
         let Some(outcome) = self.sync.borrow_mut().pause(tr("Paused while files move")) else {
-            self.moving = Moving::Waits(start, vec!["Sync"]);
+            self.moving = Moving::Waits(start, vec![tr("Sync").to_owned()]);
             return;
         };
         if let Some(next) = self

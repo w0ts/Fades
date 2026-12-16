@@ -3,12 +3,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+use eframe::egui;
 use fades_library::{FileFacts, Node, NodeKind, TrackRow};
 
 use super::dialogs::BrowserAsk;
 use super::recall::Returning;
 use super::{Browser, Source};
 use crate::background_jobs::{Job, JobKind};
+use crate::i18n::tr;
 use crate::modal::Ask;
 use crate::trash::{Found, Index};
 
@@ -454,17 +456,60 @@ impl Browser {
     }
 
     pub fn running_tasks(&self) -> Vec<&'static str> {
+        self.running().map(|(_, name)| name).collect()
+    }
+
+    /// The same as a person reads them: with how far each is.
+    pub fn running_texts(&self) -> Vec<String> {
+        let (jobs, now) = (self.background_jobs(), Instant::now());
+        self.running()
+            .map(|(kind, name)| {
+                let job = jobs.iter().find(|j| j.kind == kind);
+                job.map_or_else(|| tr(name).to_owned(), |j| j.text(now))
+            })
+            .collect()
+    }
+
+    fn running(&self) -> impl Iterator<Item = (JobKind, &'static str)> {
         [
-            (self.scan.import.is_some(), "Importing music folders"),
-            (!self.analysis.is_idle(), "Analyzing tracks"),
-            (!self.rescan.is_idle(), "Rescanning tracks"),
-            (!self.stem_jobs.is_idle(), "Generating stems"),
-            (self.tag_writer.busy(), "Writing tags to files"),
-            (self.deletion.is_some(), "Deleting tracks"),
+            (
+                self.scan.import.is_some(),
+                (JobKind::FolderImport, "Importing music folders"),
+            ),
+            (
+                !self.analysis.is_idle(),
+                (JobKind::Analysis, "Analyzing tracks"),
+            ),
+            (
+                !self.rescan.is_idle(),
+                (JobKind::Rescan, "Rescanning tracks"),
+            ),
+            (
+                !self.stem_jobs.is_idle(),
+                (JobKind::Stems, "Generating stems"),
+            ),
+            (
+                self.tag_writer.busy(),
+                (JobKind::TagWrites, "Writing tags to files"),
+            ),
+            (
+                self.deletion.is_some(),
+                (JobKind::Deletion, "Deleting tracks"),
+            ),
         ]
         .into_iter()
-        .filter_map(|(on, name)| on.then_some(name))
-        .collect()
+        .filter_map(|(on, task)| on.then_some(task))
+    }
+
+    /// Takes in what the folder import read and the tags that were written:
+    /// once a frame whatever page shows, or they would never end behind one
+    /// that waits for them.
+    pub(crate) fn take_in_files(&mut self, ctx: &egui::Context) {
+        self.collect_tag_writes();
+        self.continue_folder_import();
+        if self.scan.import.is_some() {
+            ctx.request_repaint();
+        }
     }
 
     pub fn import_music_folders(&mut self) {

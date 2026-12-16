@@ -51,6 +51,31 @@ fn choose(h: &mut Harness, folder: &Path) {
     h.app.settings.storage_move = MoveState::Offered;
 }
 
+/// The import is ended by the frames of the page that waits for it.
+#[test]
+fn a_move_waits_for_the_folder_import_and_then_begins() {
+    let mut h = with_files("move-import");
+    let home = h.app.setup.env.root.clone();
+    for n in 0..3 {
+        write(&home.join(format!("Techno/new {n}.mp3")), 1000);
+    }
+    let new = h.dir.join("drive");
+    choose(&mut h, &new);
+    h.app.browser.import_folders(vec![home.join("Techno")]);
+    h.app.move_files_offered();
+    h.frame();
+    let Moving::Waits(_, busy) = &h.app.moving else {
+        panic!("it does not wait: {:?}", h.app.moving);
+    };
+    assert!(busy[0].starts_with("Importing music folders"), "{busy:?}");
+    over(&mut h);
+    assert_eq!(h.app.browser.running_tasks(), Vec::<&str>::new());
+    let lib = h.app.browser.library().expect("a library");
+    let rows = lib.tracks().expect("tracks");
+    assert_eq!(rows.len(), 4, "the new ones are in");
+    assert!(rows.iter().all(|r| Path::new(&r.path).starts_with(&new)));
+}
+
 fn over(h: &mut Harness) {
     h.until("the move ends", |app| matches!(app.moving, Moving::Over(_)));
 }

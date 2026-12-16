@@ -1267,13 +1267,8 @@ impl Browser {
         ui.style_mut().interaction.selectable_labels = false;
         self.ctx = Some(ui.ctx().clone());
         self.follow_master(master);
-        self.collect_tag_writes();
-        self.continue_folder_import();
         self.poll_dupes();
         self.poll_guest_analysis();
-        if self.scan.import.is_some() {
-            ui.ctx().request_repaint();
-        }
         let loaded = self.preview.poll();
         if !loaded.is_empty() {
             actions.push(BrowserAction::Preview(loaded));

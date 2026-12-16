@@ -624,6 +624,7 @@ impl App {
             view.track_end_warning(deck);
         }
         self.browser.set_context(ctx);
+        self.browser.take_in_files(ctx);
         let grids = self.browser.collect_analysis();
         self.browser.collect_stems();
         self.update_live_stems(ctx, state);

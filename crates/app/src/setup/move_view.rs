@@ -79,7 +79,7 @@ impl Report {
 
 pub(crate) enum Page {
     /// For these to end.
-    Waits(Vec<&'static str>),
+    Waits(Vec<String>),
     Preparing,
     Running {
         way: Way,
@@ -174,7 +174,7 @@ fn body(ui: &mut Ui, page: &Page) {
     match page {
         Page::Waits(busy) => {
             for task in busy {
-                ui.label(tr(task));
+                ui.label(task);
             }
         }
         Page::Preparing => page::progress(ui, None),
