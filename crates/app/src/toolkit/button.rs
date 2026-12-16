@@ -12,12 +12,13 @@ mod add;
 pub mod carried;
 mod icons;
 mod pad_icons;
+mod pane_icons;
 mod role;
 
 pub use add::add_button;
 pub use role::Role;
 
-const RADIUS: u8 = 2;
+pub(crate) const RADIUS: u8 = 2;
 /// A button's text size unless it asks for another.
 pub const TEXT_SIZE: f32 = 11.5;
 /// The room between a button's edge and its icon or text.
@@ -85,6 +86,7 @@ pub enum Icon {
     Wave,
     /// Four thin bars stacked: one lane per stem.
     Lanes,
+    LanePairs,
     /// A deck outline with a bar inside along its top: the waveform in the
     /// deck.
     WaveInDeck,
@@ -113,6 +115,9 @@ pub enum Icon {
     BoxLarge,
     /// A record: an outer ring around a solid label.
     Record,
+    /// A line stepping up between two dots over a time line: the set's
+    /// moves, recorded to play back.
+    Moves,
     /// Four solid squares in a 2 x 2 grid: sample pads.
     Pads,
     /// A microphone: a rounded capsule, a cup under it and a stand.
@@ -192,6 +197,21 @@ pub enum Icon {
     ChevronRight,
     /// Two cards, one behind the other: the matching cards.
     Cards,
+    /// A crate, three records standing in it: a collection.
+    Crate,
+    /// Three lines of a list, a note at its foot: a playlist.
+    Playlist,
+    /// Three lines of a list, a ring at its foot: a smartlist (its tracks
+    /// chosen by rules).
+    Smartlist,
+    /// A circle nearly closed, an arrow at its end: a loop.
+    Loop,
+    /// A laptop: a screen over its base.
+    Computer,
+    /// A calendar page: its two rings, a line under its head.
+    Calendar,
+    /// A four-pointed spark and a small one: suggested for you.
+    Sparkle,
     /// The icon of a deck's pad mode.
     Pad(PadIcon),
 }
@@ -378,6 +398,25 @@ pub fn fill_size<R>(ui: &mut Ui, size: Vec2, add: impl FnOnce(&mut Ui) -> R) -> 
     out
 }
 
+/// Runs `add`, the last button of a wrapped group under [`fill_size`], as
+/// wide as what its row has left: the group ends flush with the column, its
+/// last row never half empty. Elsewhere it changes nothing.
+pub fn fill_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let Some(cell) = filled_size(ui) else {
+        return add(ui);
+    };
+    let left = ui.available_size_before_wrap().x;
+    let wide = if left >= cell.x {
+        left
+    } else {
+        ui.max_rect().width()
+    };
+    ui.data_mut(|d| d.insert_temp(fill_id(), vec2(wide, cell.y)));
+    let out = add(ui);
+    ui.data_mut(|d| d.insert_temp(fill_id(), cell));
+    out
+}
+
 /// The common size a column asked for, if one is open.
 pub fn filled_size(ui: &Ui) -> Option<Vec2> {
     ui.data(|d| d.get_temp::<Vec2>(fill_id()))
@@ -534,6 +573,7 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::Flag => icons::flag(painter, c, ink),
         Icon::Wave => icons::wave(painter, c, ink),
         Icon::Lanes => icons::lanes(painter, c, ink),
+        Icon::LanePairs => icons::lane_pairs(painter, c, ink),
         Icon::WaveInDeck => icons::wave_in_deck(painter, c, ink),
         Icon::WaveAboveSmall => icons::wave_above(painter, c, ink, 2.0),
         Icon::WaveAboveBig => icons::wave_above(painter, c, ink, 6.0),
@@ -546,6 +586,7 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::BoxMedium => icons::deck_box(painter, c, ink, 8.0),
         Icon::BoxLarge => icons::deck_box(painter, c, ink, 13.0),
         Icon::Record => icons::record(painter, c, ink),
+        Icon::Moves => icons::moves(painter, c, ink),
         Icon::Pads => icons::pads(painter, c, ink),
         Icon::Mic => icons::mic(painter, c, ink),
         Icon::Turntable => icons::turntable(painter, c, ink),
@@ -586,6 +627,13 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::ChevronLeft => icons::chevron(painter, c, ink, -1.0),
         Icon::ChevronRight => icons::chevron(painter, c, ink, 1.0),
         Icon::Cards => icons::cards(painter, c, ink),
+        Icon::Crate => pane_icons::crate_of_records(painter, c, ink),
+        Icon::Playlist => pane_icons::playlist(painter, c, ink),
+        Icon::Smartlist => pane_icons::smartlist(painter, c, ink),
+        Icon::Loop => pane_icons::loop_arrow(painter, c, ink),
+        Icon::Computer => pane_icons::computer(painter, c, ink),
+        Icon::Calendar => pane_icons::calendar(painter, c, ink),
+        Icon::Sparkle => pane_icons::sparkle(painter, c, ink),
         Icon::Pad(icon) => pad_icons::paint(painter, c, icon, ink),
     }
 }

@@ -92,9 +92,9 @@ const DARK_INK: u32 = 0xF2F1EE;
 /// Deck fills A, B, C, D: shared by every theme and kept apart from the UI's
 /// own hues (accent blue, cue orange, play green, master yellow, danger red).
 /// Deck A blue, B yellow, C green, D pink.
-pub const DECKS: [Color32; 4] = [rgb(0x1E88E5), rgb(0xB28F23), rgb(0x43A047), rgb(0xE0218A)];
+pub const DECKS: [Color32; 4] = [rgb(0x1E88E5), rgb(0xE0218A), rgb(0x43A047), rgb(0xB28F23)];
 /// The deck colours as text on a dark background.
-const DECKS_INK_DARK: [Color32; 4] = [rgb(0x5AAEF0), rgb(0xE2C156), rgb(0x7CCF7F), rgb(0xFF6FB5)];
+const DECKS_INK_DARK: [Color32; 4] = [rgb(0x5AAEF0), rgb(0xFF6FB5), rgb(0x7CCF7F), rgb(0xE2C156)];
 
 pub const DARK: Theme = Theme {
     dark: true,
@@ -329,6 +329,11 @@ pub fn set_tooltips(ctx: &egui::Context, on: bool) {
 const TOOLTIP_DELAY_S: f32 = 0.5;
 
 pub fn apply(ctx: &egui::Context) {
+    apply_for(ctx, cfg!(target_os = "ios"));
+}
+
+/// The theme with a touch screen's sizes (`touch`) or a pointer's.
+pub(crate) fn apply_for(ctx: &egui::Context, touch: bool) {
     let theme = DARK;
     ctx.data_mut(|d| d.insert_temp(theme_id(), theme));
     ctx.set_theme(ThemePreference::Dark);
@@ -339,14 +344,14 @@ pub fn apply(ctx: &egui::Context) {
         let s = &mut style.spacing;
         s.item_spacing = vec2(6.0, 6.0);
         // Touch: buttons, lists and drop-downs a finger can hit.
-        s.button_padding = if cfg!(target_os = "ios") {
+        s.button_padding = if touch {
             vec2(12.0, 8.0)
         } else {
             vec2(10.0, 4.0)
         };
-        s.interact_size.y = if cfg!(target_os = "ios") { 38.0 } else { 24.0 };
+        s.interact_size.y = if touch { 38.0 } else { 24.0 };
         s.window_margin = Margin::same(14);
-        s.menu_margin = Margin::same(if cfg!(target_os = "ios") { 10 } else { 6 });
+        s.menu_margin = Margin::same(if touch { 10 } else { 6 });
         s.slider_rail_height = 4.0;
         style.text_styles = [
             (
@@ -362,7 +367,7 @@ pub fn apply(ctx: &egui::Context) {
             ),
         ]
         .into();
-        if cfg!(target_os = "ios") {
+        if touch {
             // A fingertip lands near a button, not on it: widgets within this
             // distance take the touch.
             style.interaction.interact_radius = 14.0;
@@ -440,22 +445,6 @@ pub fn accent_hover<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) 
         add(ui)
     })
     .inner
-}
-
-pub fn collapsing<R>(
-    ui: &mut egui::Ui,
-    header: egui::CollapsingHeader,
-    body: impl FnOnce(&mut egui::Ui) -> R,
-) -> egui::CollapsingResponse<R> {
-    let t = get(ui.ctx());
-    let hovered = ui.visuals().widgets.hovered;
-    ui.visuals_mut().widgets.hovered.fg_stroke.color = t.accent;
-    let response = header.show(ui, |ui| {
-        ui.visuals_mut().widgets.hovered = hovered;
-        body(ui)
-    });
-    ui.visuals_mut().widgets.hovered = hovered;
-    response
 }
 
 pub const CARD_CHROME: f32 = 22.0;
@@ -619,26 +608,6 @@ mod tests {
                 colour::YELLOW
             ]
         );
-    }
-
-    #[test]
-    fn a_collapsing_header_body_and_what_follows_keep_the_inverted_hover() {
-        let ctx = egui::Context::default();
-        let t = DARK;
-        apply(&ctx);
-        let (mut body, mut after) = (None, None);
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                let header = egui::CollapsingHeader::new("Sets").default_open(true);
-                collapsing(ui, header, |ui| {
-                    body = Some(ui.visuals().widgets.hovered.fg_stroke.color);
-                });
-                after = Some(ui.visuals().widgets.hovered.fg_stroke.color);
-            });
-        });
-        output.textures_delta.clear();
-        assert_eq!(body, Some(t.text));
-        assert_eq!(after, Some(t.text));
     }
 
     fn button_rect(ctx: &egui::Context, pointer: egui::Pos2) -> egui::Rect {

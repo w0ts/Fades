@@ -252,9 +252,13 @@ impl Popup {
         let touch = cfg!(target_os = "ios");
         let screen = ctx.content_rect();
         let window = match self.size {
+            // Never taller than the screen: the body scrolls instead, so the
+            // close box and the footer stay within reach (a phone's screen is
+            // short).
             Size::Small | Size::Medium => window
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .resizable(false),
+                .resizable(false)
+                .max_height(screen.height() - 2.0 * SCREEN_MARGIN),
             Size::Large { .. } if touch => {
                 let room = screen.shrink(SCREEN_MARGIN);
                 window
@@ -293,7 +297,18 @@ impl Popup {
                         });
                     (shown.inner, Some(shown.response.rect.bottom()))
                 }
-                Size::Small | Size::Medium => (body(ui), None),
+                Size::Small | Size::Medium => {
+                    let chrome = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<f32>(chrome_id))
+                        .unwrap_or_else(|| self.chrome_height(ui));
+                    let room = (ui.available_height() - chrome).max(chrome);
+                    let shown = egui::ScrollArea::vertical()
+                        .id_salt(self.id.with("body"))
+                        .max_height(room)
+                        .show(ui, body);
+                    (shown.inner, Some(shown.inner_rect.bottom()))
+                }
             };
             if !self.error.is_empty() {
                 ui.add_space(6.0);
@@ -603,6 +618,40 @@ mod tests {
             min: vec2(200.0, 150.0),
         });
         assert_eq!(frame(&ctx, vec![], large.cancel("Close")), None);
+    }
+
+    #[test]
+    fn a_popup_taller_than_a_phone_stays_on_its_screen() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(874.0, 473.0));
+        let rect = || {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let popup = Popup::new("tall", "Where?")
+                    .cancel("Cancel")
+                    .primary("Receive");
+                popup.show(ui.ctx(), |ui| {
+                    for i in 0..60 {
+                        lead(ui, &format!("Folder {i}"));
+                    }
+                });
+            });
+            output.textures_delta.clear();
+            ctx.memory(|m| m.area_rect(Id::unique(("fades-popup", "tall"))))
+                .expect("shown")
+        };
+        for _ in 0..5 {
+            rect();
+        }
+        let shown = rect();
+        assert!(
+            screen.contains_rect(shown),
+            "{shown:?} leaves the screen {screen:?}: its close box or buttons are out of reach"
+        );
     }
 
     #[test]

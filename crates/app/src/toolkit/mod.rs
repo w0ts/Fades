@@ -12,6 +12,7 @@ mod gallery;
 pub mod ink;
 #[cfg(test)]
 mod ink_scan;
+pub mod job_bar;
 pub mod knob;
 pub mod level;
 pub mod meter;

@@ -45,10 +45,8 @@ const HUB_COLUMN: f32 = 104.0;
 /// The column on a phone: wide enough for three toggles or AUTO and MASTER across (a
 /// phone has the width, not the height).
 const PHONE_HUB_COLUMN: f32 = 140.0;
-/// The room between the groups of controls on a phone.
-const PHONE_GROUP_GAP: f32 = 6.0;
 /// The space between a phone's buttons.
-const PHONE_GAP: f32 = 1.5;
+pub(super) const PHONE_GAP: f32 = 1.5;
 /// The space between an iPad's buttons, which stand in groups.
 pub(super) const TOUCH_GROUP_GAP: f32 = Space::XS;
 /// The extra room between an iPad's screen buttons and the controls under
@@ -594,7 +592,7 @@ impl App {
         if side && matches!(self.hub_slide, Some(Slide::Library | Slide::Fx)) {
             paint_library_foot(ui, room, foot);
         }
-        self.browser.stems_overlay(ui.ctx());
+        self.browser.jobs_overlay(ui.ctx());
         if self.hub_slide != Some(Slide::Library) {
             // The library draws its own dialogs; the other screens need this one.
             self.browser.stem_model_dialog(ui.ctx());
@@ -846,8 +844,6 @@ impl App {
     /// library and the preferences.
     fn hub_right_column(&mut self, ui: &mut Ui, state: &EngineState, height: f32) {
         let width = hub_column(ui.ctx());
-        // Off a touch device the hub is a choice, with a way out of it.
-        let way_out = !cfg!(target_os = "ios");
         // A phone's buttons are a finger's (`phone::ROW`) and closer together:
         // its height is what is short.
         let phone = crate::phone::on(ui.ctx());
@@ -867,10 +863,14 @@ impl App {
         let touch = phone_library(ui.ctx());
         ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = gap;
-            if touch {
+            // A phone shows its pages or its tools, one side at a time.
+            let pages = !(phone && self.phone_column == super::PhoneColumn::Tools);
+            if touch && pages {
                 self.touch_screen_buttons(ui, state, size, phone);
+            } else if touch {
+                // The tools stand in the part that scrolls (`hub_column_rest`).
             } else if side {
-                let back = egui::Button::new(tr("Main")).selected(on_main);
+                let back = column_button(tr("Main"), on_main);
                 // Over the preferences it only goes back.
                 if ui.add_sized(size, back).clicked() && !(self.leave_prefs() && on_main) {
                     // From the library, back to the main screen; on it, over
@@ -891,12 +891,13 @@ impl App {
             // A touch screen's FX is a page of its own; the desktop's hub
             // opens its strip.
             let pressed = if touch {
-                self.hub_button(ui, "FX", Slide::Fx, size);
-                self.hub_button(ui, tr("Library"), Slide::Library, size);
+                if pages {
+                    self.hub_button(ui, "FX", Slide::Fx, size);
+                    self.hub_button(ui, tr("Library"), Slide::Library, size);
+                }
                 false
             } else {
-                ui.add_sized(size, egui::Button::new("FX").selected(open))
-                    .clicked()
+                ui.add_sized(size, column_button("FX", open)).clicked()
             };
             let pressed = pressed && !(self.leave_prefs() && open);
             if pressed && on_main {
@@ -912,14 +913,13 @@ impl App {
             }
             let main_screen = self.settings.hub_main && self.hub_slide.is_none();
             if !phone {
-                // (A phone's gear stands in its group of toggles, after REC.)
-                // (An iPad's gear stands in the controls, under Link.)
+                // (A touch screen's gear stands under its group of toggles.)
                 if !touch {
                     self.hub_gear_button(ui, size);
                 }
                 if main_screen && !touch {
                     let label = format!("{} {}", self.main_deck_count(phone), tr("decks"));
-                    if ui.add_sized(size, egui::Button::new(label)).clicked() {
+                    if ui.add_sized(size, column_button(&label, false)).clicked() {
                         self.settings.main_four = !self.settings.main_four;
                     }
                 }
@@ -933,36 +933,65 @@ impl App {
                     0.0
                 },
             );
-            // What the buttons leave is the controls' room; they scroll only
-            // when even their compact form is taller.
-            egui::ScrollArea::vertical()
-                .max_height(ui.available_height().max(BUTTON_HEIGHT))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    if phone {
-                        self.hub_controls_phone(ui, state);
+            self.hub_column_rest(ui, state, size, (phone, touch));
+        });
+    }
+
+    /// What the column's buttons leave: the controls (a phone's foot), then
+    /// the meters and, off a touch device, the way out. They scroll only
+    /// when even their compact form is taller.
+    fn hub_column_rest(
+        &mut self,
+        ui: &mut Ui,
+        state: &EngineState,
+        size: egui::Vec2,
+        (phone, touch): (bool, bool),
+    ) {
+        let width = size.x;
+        // Off a touch device the hub is a choice, with a way out of it.
+        let way_out = !cfg!(target_os = "ios");
+        // A phone's tempo and side switch stand at the column's very foot,
+        // under what scrolls.
+        let foot = if phone {
+            super::phone_column::foot_height(size, ui.spacing().item_spacing.y)
+        } else {
+            0.0
+        };
+        let gap = ui.spacing().item_spacing.y;
+        egui::ScrollArea::vertical()
+            .max_height((ui.available_height() - foot - gap).max(BUTTON_HEIGHT))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if phone {
+                    // The clock, the battery and the meters on the pages
+                    // side only: the tools take the whole column.
+                    if self.phone_column == super::PhoneColumn::Tools {
+                        self.phone_tools_grid(ui, state, size);
                     } else {
-                        crate::toolkit::button::fill_size(ui, vec2(width, TOUCH_BUTTON), |ui| {
-                            self.hub_controls(ui, state);
-                        });
-                        // An iPad's column ends with the audio load and the
-                        // graphics processor, small, under its last button.
-                        if touch {
-                            self.hub_meters(ui, width);
-                        }
-                    }
-                    if phone {
                         self.phone_foot(ui, width);
                     }
-                    if way_out
-                        && ui
-                            .add_sized(size, egui::Button::new(tr("Desktop layout")))
-                            .clicked()
-                    {
-                        self.settings.compact_hub = false;
+                } else {
+                    crate::toolkit::button::fill_size(ui, vec2(width, TOUCH_BUTTON), |ui| {
+                        self.hub_controls(ui, state);
+                    });
+                    // An iPad's column ends with the audio load and the
+                    // graphics processor, small, under its last button.
+                    if touch {
+                        self.hub_meters(ui, width);
                     }
-                });
-        });
+                }
+                if way_out
+                    && ui
+                        .add_sized(size, column_button(tr("Desktop layout"), false))
+                        .clicked()
+                {
+                    self.settings.compact_hub = false;
+                }
+            });
+        if phone {
+            ui.add_space((ui.available_height() - foot).max(0.0));
+            self.phone_column_foot(ui, state, size);
+        }
     }
 
     /// The two small meters of a touch screen's column: the audio load and the
@@ -1079,7 +1108,7 @@ impl App {
             choices.push((MainChoice::All, "A/B/C/D", four));
         }
         for (choice, label, on) in choices {
-            let response = ui.add_sized(size, egui::Button::new(label).selected(screen && on));
+            let response = ui.add_sized(size, column_button(label, screen && on));
             // A pair shows its two decks' levels; the four have their own.
             match choice {
                 MainChoice::Ab => pair_indicators(ui, response.rect, (state, warning_s), 0),
@@ -1103,8 +1132,10 @@ impl App {
                 }
             }
         }
-        let mixer = egui::Button::new(tr("Mixer"))
-            .selected(self.hub_slide.is_none() && !self.settings.hub_main);
+        let mixer = column_button(
+            tr("Mixer"),
+            self.hub_slide.is_none() && !self.settings.hub_main,
+        );
         if ui.add_sized(size, mixer).clicked() {
             self.leave_prefs();
             self.settings.hub_main = false;
@@ -1140,7 +1171,7 @@ impl App {
             } else {
                 "Mixer"
             };
-            let main = egui::Button::new(tr(name)).selected(self.hub_slide.is_none());
+            let main = column_button(tr(name), self.hub_slide.is_none());
             let touch = phone_library(ui.ctx());
             let main = if touch {
                 // A touch screen's Decks, Library and Mixer are in the right
@@ -1255,30 +1286,18 @@ impl App {
         });
     }
 
-    /// A phone's controls under the buttons: rows `ROW` tall (a finger's
-    /// on the zoomed screen), two across where they are small.
-    fn hub_controls_phone(&mut self, ui: &mut Ui, state: &EngineState) {
-        let t = theme::get(ui.ctx());
-        self.tools_group_pairs(
-            ui,
-            state,
-            &t,
-            (crate::phone::metrics(ui.ctx()).row, PHONE_GROUP_GAP),
-            3.0,
-        );
-    }
-
     /// The buttons under the gear, all as wide as the column, in groups.
     fn hub_controls(&mut self, ui: &mut Ui, state: &EngineState) {
         let t = theme::get(ui.ctx());
-        // A tablet's toggles go two across, a phone's three.
+        let touch = phone_library(ui.ctx());
+        // A tablet's toggles go two across.
         ui.vertical(|ui| {
             self.tools_group_pairs(ui, state, &t, (TOUCH_BUTTON, TOUCH_GROUP_GAP), 2.0);
         });
         ui.add_space(Space::XL);
         ui.vertical(|ui| {
             // A touch screen has no hover, so no tooltips to switch.
-            if !cfg!(target_os = "ios")
+            if !touch
                 && crate::widgets::toggle(ui, "?", self.settings.show_tooltips, t.accent)
                     .on_hover_text(tr("Show tooltips"))
                     .clicked()
@@ -1287,7 +1306,7 @@ impl App {
                 crate::theme::set_tooltips(ui.ctx(), self.settings.show_tooltips);
             }
         });
-        if !cfg!(target_os = "ios") {
+        if !touch {
             ui.add_space(Space::XL);
             self.layout_selector(ui);
         }
@@ -1319,16 +1338,13 @@ impl App {
             for (n, &deck) in order.iter().enumerate() {
                 // Over its strip's slot, as the mixer drew it last frame:
                 // from where the last tab ended (the card's margin goes to the
-                // first), the last one to the card's right edge, so the tabs
-                // are exactly as wide as the card and the buttons after them
-                // stand over their columns.
+                // first). The last slot ends at the card's edge as drawn, which
+                // can be wider than the planned width: the last tab follows the
+                // card, so it stands over its strip and the buttons after the
+                // tabs over their columns.
                 let wide =
                     if let Some(&(_, _, right)) = self.mixer.slots.iter().find(|s| s.0 == deck) {
-                        let end = if n + 1 == order.len() {
-                            width
-                        } else {
-                            right - origin
-                        };
+                        let end = right - origin;
                         let wide = (end - reached).max(0.0);
                         reached = end;
                         wide
@@ -1481,10 +1497,7 @@ impl App {
 
     fn hub_button(&mut self, ui: &mut Ui, label: &str, slide: Slide, size: egui::Vec2) {
         let on = self.hub_slide == Some(slide);
-        if ui
-            .add_sized(size, egui::Button::new(label).selected(on))
-            .clicked()
-        {
+        if ui.add_sized(size, column_button(label, on)).clicked() {
             // Over the preferences, the shown screen's button only goes back.
             if self.leave_prefs() && on {
                 return;
@@ -1863,7 +1876,30 @@ fn paint_library_foot(ui: &Ui, room: egui::Rect, foot: f32) {
 /// Whether the library has the phone's form: its buttons in the hub's column,
 /// no row of its own. An iPad has it too, so the two screens are the same.
 pub(super) fn phone_library(ctx: &egui::Context) -> bool {
-    crate::phone::on(ctx) || cfg!(target_os = "ios")
+    crate::phone::on(ctx)
+        || ctx
+            .data(|d| d.get_temp::<bool>(touch_screen_id()))
+            .unwrap_or(cfg!(target_os = "ios"))
+}
+
+/// A button of the column of buttons. No outline: it would be drawn inside
+/// the button, dark on the dark screen, and the button would look narrower
+/// than the toolkit's in the same column.
+fn column_button(label: &str, on: bool) -> egui::Button<'_> {
+    egui::Button::new(label)
+        .selected(on)
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(crate::toolkit::button::RADIUS)
+}
+
+fn touch_screen_id() -> egui::Id {
+    egui::Id::unique("hub on a touch screen")
+}
+
+/// Draws the hub as an iPad does, wherever the test runs.
+#[cfg(test)]
+pub(super) fn draw_as_touch_screen(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(touch_screen_id(), true));
 }
 
 fn mixer_order(count: usize) -> Vec<usize> {

@@ -145,18 +145,21 @@ impl<S> Then<S> {
     }
 
     /// Opens `pick` and, once it is answered, runs `then` with the answer.
+    /// False when it did not open: another dialog is open (one at a time).
     pub fn open<T: Send + 'static>(
         &mut self,
         pick: impl FnOnce() -> Option<T> + Send + 'static,
         then: impl FnOnce(&mut S, T) + 'static,
-    ) {
-        if self.dialogs.open(self.key, pick) {
+    ) -> bool {
+        let opened = self.dialogs.open(self.key, pick);
+        if opened {
             self.handler = Some(Box::new(move |owner, answer| {
                 if let Ok(t) = answer.downcast::<T>() {
                     then(owner, *t);
                 }
             }));
         }
+        opened
     }
 
     pub fn finish(owner: &mut S, field: impl Fn(&mut S) -> &mut Self) {

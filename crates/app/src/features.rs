@@ -1,10 +1,9 @@
-//! Features the user can switch off (and the few still being tried out,
-//! which start off and are switched on). A feature switched off leaves the
+//! Features the user can switch off. A feature switched off leaves the
 //! main window and Preferences, and the controller actions mapped to it do
 //! nothing; its settings and mappings are kept, so switching it back on
 //! restores everything.
 
-use fades_control::Action;
+use fades_control::{Action, SampleSlotPart};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::browser::TreeNode;
@@ -23,16 +22,12 @@ pub enum Feature {
     LiveKey,
     /// Decks played from a timecode record on a turntable.
     Timecode,
-    /// Beat grids from the beat model, asked for from a track's menu, and
-    /// the Track Editor's switch between a track's analysed grid and the
-    /// one it had. Off until it is switched on ([`Feature::on_at_first`]).
-    BeatGrids,
     /// SET: the set's moves recorded, to play back on the decks.
     SetRecorder,
 }
 
 impl Feature {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::SampleDecks,
         Self::DrumMachine,
         Self::LoopRecorder,
@@ -42,15 +37,8 @@ impl Feature {
         Self::ControllerScreens,
         Self::LiveKey,
         Self::Timecode,
-        Self::BeatGrids,
         Self::SetRecorder,
     ];
-
-    /// Whether the feature is on in a settings file that does not name it:
-    /// the ones still being tried out start off.
-    pub fn on_at_first(self) -> bool {
-        !matches!(self, Self::BeatGrids | Self::SetRecorder)
-    }
 
     /// Whether this build has the feature at all: a phone's or tablet's has
     /// no sample decks, loop recorder or drum machine, whatever was saved.
@@ -63,9 +51,12 @@ impl Feature {
     }
 
     /// Whether the General page offers its switch; the others are always on
-    /// (controller screens, the mix recorder), whatever was saved.
+    /// (controller screens, the mix and set recorders), whatever was saved.
     pub fn switchable(self) -> bool {
-        !matches!(self, Self::ControllerScreens | Self::MixRecorder)
+        !matches!(
+            self,
+            Self::ControllerScreens | Self::MixRecorder | Self::SetRecorder
+        )
     }
 
     /// The feature's name, as its switch shows it (through `tr`).
@@ -80,7 +71,6 @@ impl Feature {
             Self::ControllerScreens => "Controller Screens",
             Self::LiveKey => "Live Key of the Main Output",
             Self::Timecode => "DVS",
-            Self::BeatGrids => "Flexible Beat Grids",
             Self::SetRecorder => "Set Recorder",
         }
     }
@@ -93,9 +83,6 @@ impl Feature {
                 "DVS timecode control for turntables and records digital vinyl turntable timecode record needle scope phono polarity rpm \
                  absolute relative internal input"
             }
-            Self::BeatGrids => {
-                "beat grid model analyse harder tempo changes previous analysed grid"
-            }
             _ => "",
         }
     }
@@ -106,12 +93,6 @@ impl Feature {
             Self::Timecode => Some(
                 "A deck turns DVS from its right-click menu (Deck type: DVS). \
                  Its settings are under the deck's DVS button and on the DVS page.",
-            ),
-            Self::BeatGrids => Some(
-                "A track's right-click menu offers Analyse beat grid and Analyse harder: \
-                 a grid from the beat model, with tempo changes where the music has them. \
-                 The grid a track had stays in the Track Editor to go back to. Nothing \
-                 is analysed on its own.",
             ),
             _ => None,
         }
@@ -126,11 +107,7 @@ impl Feature {
             Self::MixRecorder => &[Section::MixRecorder],
             Self::ExternalSync => &[Section::ExternalSync],
             Self::Timecode => &[Section::Dvs],
-            Self::Stems
-            | Self::ControllerScreens
-            | Self::LiveKey
-            | Self::BeatGrids
-            | Self::SetRecorder => &[],
+            Self::Stems | Self::ControllerScreens | Self::LiveKey | Self::SetRecorder => &[],
         }
     }
 
@@ -164,48 +141,61 @@ impl Feature {
     }
 }
 
-/// Which features are on. Stored as the list of those switched away from
-/// how they start ([`Feature::on_at_first`]): switched off, or, for one
-/// still being tried out, switched on. A settings file without it, or
-/// written before a feature existed, has every feature as it starts; a name
-/// this version does not know is skipped.
+/// Where a deck's loop can go, by the features that are on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeckLoop {
+    pub to_cell: bool,
+    pub to_loops: bool,
+}
+
+impl DeckLoop {
+    /// What the loop's handle says it does; nothing with nowhere to go.
+    pub fn hint(self) -> Option<&'static str> {
+        match (self.to_cell, self.to_loops) {
+            (true, true) => {
+                Some("Drag the loop onto a sample deck cell or onto Loops; right-click to save it")
+            }
+            (true, false) => Some("Drag the loop onto a sample deck cell"),
+            (false, true) => Some("Drag the loop onto Loops; right-click to save it"),
+            (false, false) => None,
+        }
+    }
+}
+
+/// Which features are on. Stored as the list of those switched off. A
+/// settings file without it, or written before a feature existed, has every
+/// feature on; a name this version does not know is skipped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Features {
-    changed: Vec<Feature>,
+    off: Vec<Feature>,
 }
 
 impl<'de> Deserialize<'de> for Features {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let names = Vec::<serde_json::Value>::deserialize(d)?;
-        let changed = names
+        let off = names
             .into_iter()
             .filter_map(|n| serde_json::from_value::<Feature>(n).ok())
             .collect();
-        Ok(Self { changed })
+        Ok(Self { off })
     }
 }
 
 impl Features {
     pub fn on(&self, feature: Feature) -> bool {
-        feature.built_in()
-            && (!feature.switchable() || feature.on_at_first() != self.changed.contains(&feature))
+        feature.built_in() && (!feature.switchable() || !self.off.contains(&feature))
     }
 
     /// A copy with `feature` switched on or off.
     #[must_use]
     pub fn with(&self, feature: Feature, on: bool) -> Self {
-        let mut changed: Vec<Feature> = self
-            .changed
-            .iter()
-            .copied()
-            .filter(|&f| f != feature)
-            .collect();
-        if on != feature.on_at_first() {
-            changed.push(feature);
+        let mut off: Vec<Feature> = self.off.iter().copied().filter(|&f| f != feature).collect();
+        if !on {
+            off.push(feature);
         }
-        changed.sort_by_key(|f| Feature::ALL.iter().position(|a| a == f));
-        Self { changed }
+        off.sort_by_key(|f| Feature::ALL.iter().position(|a| a == f));
+        Self { off }
     }
 
     /// Whether Preferences shows `section`.
@@ -221,8 +211,8 @@ impl Features {
         let mut nodes = hidden.to_vec();
         for (feature, node) in [
             (Feature::SampleDecks, TreeNode::SampleSets),
+            (Feature::LoopRecorder, TreeNode::Loops),
             (Feature::MixRecorder, TreeNode::Recordings),
-            (Feature::SetRecorder, TreeNode::Sets),
         ] {
             if !self.on(feature) && !nodes.contains(&node) {
                 nodes.push(node);
@@ -231,9 +221,26 @@ impl Features {
         nodes
     }
 
+    /// What a deck's loop can be taken to: a sample deck's cell, and the
+    /// Loops list.
+    pub fn deck_loop(&self) -> DeckLoop {
+        DeckLoop {
+            to_cell: self.on(Feature::SampleDecks),
+            to_loops: self.on(Feature::LoopRecorder),
+        }
+    }
+
     /// Whether a controller action does anything.
     pub fn allows(&self, action: &Action) -> bool {
+        let from_loop_recorder = matches!(
+            action,
+            Action::SampleSlot {
+                part: SampleSlotPart::CaptureLoopRecorder,
+                ..
+            }
+        );
         Feature::of(action).is_none_or(|f| self.on(f))
+            && (!from_loop_recorder || self.on(Feature::LoopRecorder))
     }
 }
 
@@ -248,6 +255,18 @@ mod tests {
     }
 
     #[test]
+    fn the_set_recorder_is_on_whatever_was_saved() {
+        // Earlier settings files name it when it had been switched on.
+        for saved in ["[]", r#"["SetRecorder"]"#, r#"["SetRecorder","Stems"]"#] {
+            let saved: super::Features = serde_json::from_str(saved).unwrap();
+            assert!(saved.on(super::Feature::SetRecorder));
+            assert!(!saved.tree_nodes(&[]).contains(&TreeNode::Sets));
+            assert_eq!(saved.tree_nodes(&[TreeNode::Sets]), [TreeNode::Sets]);
+        }
+        assert!(!super::Feature::SetRecorder.switchable());
+    }
+
+    #[test]
     fn controller_screens_stay_on_whatever_was_saved() {
         let off = super::Features::default().with(super::Feature::ControllerScreens, false);
         assert!(off.on(super::Feature::ControllerScreens));
@@ -257,9 +276,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_feature_starts_as_it_should_by_default_and_in_an_old_settings_file() {
+    fn every_feature_is_on_by_default_and_in_an_old_settings_file() {
         let f = Features::default();
-        assert!(Feature::ALL.iter().all(|&x| f.on(x) == x.on_at_first()));
+        assert!(Feature::ALL.iter().all(|&x| f.on(x)));
         let read: Features = serde_json::from_str("[]").unwrap();
         assert_eq!(read, f);
         let later: Features =
@@ -291,18 +310,9 @@ mod tests {
     }
 
     #[test]
-    fn the_beat_grids_start_off_and_are_kept_switched_on() {
-        let f = Features::default();
-        assert!(!f.on(Feature::BeatGrids), "off until switched on");
-        let on = f.with(Feature::BeatGrids, true);
-        assert!(on.on(Feature::BeatGrids));
-        let text = serde_json::to_string(&on).unwrap();
-        assert_eq!(text, r#"["BeatGrids"]"#);
-        assert_eq!(serde_json::from_str::<Features>(&text).unwrap(), on);
-        assert_eq!(on.with(Feature::BeatGrids, false), f);
-        let old: Features = serde_json::from_str(r#"["Stems"]"#).unwrap();
-        assert!(!old.on(Feature::BeatGrids), "a file from before it");
-        assert!(Feature::BeatGrids.switchable() && Feature::BeatGrids.hint().is_some());
+    fn a_saved_list_with_the_former_beat_grid_switch_still_loads() {
+        let f: Features = serde_json::from_str(r#"["BeatGrids","Stems"]"#).unwrap();
+        assert_eq!(f, Features::default().with(Feature::Stems, false));
     }
 
     #[test]
@@ -321,13 +331,7 @@ mod tests {
 
     #[test]
     fn switched_off_features_hide_their_tree_nodes() {
-        // The set recorder starts off, and Sets with it.
         let f = Features::default();
-        assert_eq!(
-            f.tree_nodes(&[TreeNode::Music]),
-            [TreeNode::Music, TreeNode::Sets]
-        );
-        let f = f.with(Feature::SetRecorder, true);
         assert_eq!(f.tree_nodes(&[TreeNode::Music]), [TreeNode::Music]);
         let off = f.with(Feature::SampleDecks, false);
         assert_eq!(
@@ -336,6 +340,66 @@ mod tests {
             "no duplicate"
         );
         assert_eq!(off.tree_nodes(&[]), [TreeNode::SampleSets]);
+    }
+
+    #[test]
+    fn loops_leave_the_tree_with_the_loop_recorder() {
+        let on = Features::default();
+        assert!(!on.tree_nodes(&[]).contains(&TreeNode::Loops));
+        let off = on.with(Feature::LoopRecorder, false);
+        assert_eq!(off.tree_nodes(&[]), [TreeNode::Loops]);
+    }
+
+    #[test]
+    fn a_decks_loop_goes_where_the_features_on_take_it() {
+        let f = Features::default();
+        let hints = [(true, true), (true, false), (false, true), (false, false)].map(
+            |(samples, recorder)| {
+                let f = f
+                    .with(Feature::SampleDecks, samples)
+                    .with(Feature::LoopRecorder, recorder);
+                let goes = f.deck_loop();
+                assert_eq!((goes.to_cell, goes.to_loops), (samples, recorder));
+                let hint = goes.hint().unwrap_or_default();
+                (hint.contains("sample deck"), hint.contains("save"))
+            },
+        );
+        assert_eq!(
+            hints,
+            [(true, true), (true, false), (false, true), (false, false)]
+        );
+    }
+
+    #[test]
+    fn the_sample_loop_and_pattern_actions_follow_their_features() {
+        let slot = |part| Action::SampleSlot {
+            deck: 0,
+            slot: 0,
+            part,
+        };
+        let from_recorder = slot(SampleSlotPart::CaptureLoopRecorder);
+        let load = slot(SampleSlotPart::LoadFromList);
+        let recorder = Action::LoopRecorder {
+            part: fades_control::LoopRecorderPart::Record,
+        };
+        let pattern = Action::PatternKit { unit: 0 };
+        let deck_type = Action::DeckType { deck: 0 };
+        let all = [from_recorder, load, recorder, pattern, deck_type];
+        let allowed = |f: &Features| all.map(|a| f.allows(&a));
+        let f = Features::default();
+        assert_eq!(allowed(&f), [true; 5]);
+        assert_eq!(
+            allowed(&f.with(Feature::LoopRecorder, false)),
+            [false, true, false, true, true]
+        );
+        assert_eq!(
+            allowed(&f.with(Feature::SampleDecks, false)),
+            [false, false, true, true, false]
+        );
+        assert_eq!(
+            allowed(&f.with(Feature::DrumMachine, false)),
+            [true, true, true, false, true]
+        );
     }
 
     #[test]

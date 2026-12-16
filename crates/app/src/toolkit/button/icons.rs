@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 
 /// The stroke of the outlines.
-const LINE: f32 = 1.4;
+pub(super) const LINE: f32 = 1.4;
 /// Where the boxes stand.
 const BASELINE: f32 = 6.5;
 /// Half the width of the boxes.
@@ -22,7 +22,7 @@ pub(super) fn line(painter: &Painter, from: Pos2, to: Pos2, ink: Color32) {
     painter.line_segment([from, to], Stroke::new(LINE, ink));
 }
 
-fn outline(painter: &Painter, rect: Rect, ink: Color32) {
+pub(super) fn outline(painter: &Painter, rect: Rect, ink: Color32) {
     painter.rect_stroke(
         rect,
         CornerRadius::ZERO,
@@ -131,6 +131,28 @@ pub fn beats(painter: &Painter, c: Pos2, ink: Color32) {
     );
 }
 
+pub fn moves(painter: &Painter, c: Pos2, ink: Color32) {
+    let (low, high) = (pos2(c.x - 3.5, c.y + 2.5), pos2(c.x + 3.5, c.y - 5.0));
+    let path = [
+        pos2(c.x - HALF_WIDE, low.y),
+        low,
+        high,
+        pos2(c.x + HALF_WIDE, high.y),
+    ];
+    for pair in path.windows(2) {
+        line(painter, pair[0], pair[1], ink);
+    }
+    for dot in [low, high] {
+        painter.circle_filled(dot, 2.2, ink);
+    }
+    line(
+        painter,
+        pos2(c.x - HALF_WIDE, c.y + BASELINE),
+        pos2(c.x + HALF_WIDE, c.y + BASELINE),
+        ink,
+    );
+}
+
 pub fn flag(painter: &Painter, c: Pos2, ink: Color32) {
     let top = pos2(c.x - 4.0, c.y - 7.0);
     line(painter, top, pos2(c.x - 4.0, c.y + 7.0), ink);
@@ -151,6 +173,13 @@ pub fn wave(painter: &Painter, c: Pos2, ink: Color32) {
 pub fn lanes(painter: &Painter, c: Pos2, ink: Color32) {
     for y in [-6.0, -2.0, 2.0, 6.0] {
         painter.rect_filled(across(c, y - 1.1, y + 1.1), 0.0, ink);
+    }
+}
+
+/// Two lanes, each a line with a stem above and one below.
+pub fn lane_pairs(painter: &Painter, c: Pos2, ink: Color32) {
+    for y in [-4.0, 4.0] {
+        painter.rect_filled(across(c, y - 3.0, y + 3.0), 0.0, ink);
     }
 }
 
@@ -316,7 +345,7 @@ pub fn four_decks(painter: &Painter, c: Pos2, ink: Color32) {
 
 // The icons of the track list's panel.
 
-fn poly(painter: &Painter, c: Pos2, points: &[(f32, f32)], ink: Color32, closed: bool) {
+pub(super) fn poly(painter: &Painter, c: Pos2, points: &[(f32, f32)], ink: Color32, closed: bool) {
     let points: Vec<Pos2> = points
         .iter()
         .map(|&(x, y)| pos2(c.x + x, c.y + y))

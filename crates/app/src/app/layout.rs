@@ -1,4 +1,4 @@
-use crate::toolkit::{Type, Width};
+use crate::toolkit::Type;
 use eframe::egui::{self, Align, FontId, Layout, RichText, Ui, vec2};
 use fades_engine::{Command, EngineState, MAX_CLOCK_BPM, MIN_CLOCK_BPM, SyncCommand};
 
@@ -27,7 +27,7 @@ const TEMPO_SCREEN: egui::Vec2 = egui::vec2(120.0, 32.0);
 const GLOBAL_TEMPO_SIZE: f32 = 17.0;
 /// A phone's tempo box, in two cells of its toggles' group: two thirds of
 /// the number's size.
-const PHONE_TEMPO_SIZE: f32 = GLOBAL_TEMPO_SIZE * 2.0 / 3.0;
+pub(super) const PHONE_TEMPO_SIZE: f32 = GLOBAL_TEMPO_SIZE * 2.0 / 3.0;
 const GLOBAL_ROW: f32 = 24.0;
 /// The MAIN knob with its meter, over the dynamics button.
 const MAIN_WIDTH: f32 = crate::mixer_view::DYNAMICS_WIDTH + 4.0;
@@ -766,7 +766,7 @@ impl App {
     /// The tempo in `rect`: the clock's, or the master's. A click taps the
     /// clock's tempo (as a controller's tap button does); with the clock as
     /// the tempo master a drag changes it and a double-click types it.
-    fn tempo_screen(
+    pub(super) fn tempo_screen(
         &mut self,
         ui: &mut Ui,
         state: &EngineState,
@@ -902,7 +902,8 @@ impl App {
     pub(super) fn tools_group(&mut self, ui: &mut Ui, state: &EngineState, t: &theme::Theme) {
         self.snap_quantize(ui, t);
         self.realtime_stems_toggle(ui, t);
-        section_break(ui);
+        // The tools apart from the sync buttons, in the bar as in a column.
+        ui.add_space(SECTION_GAP);
         let external = self.settings.features.on(Feature::ExternalSync);
         if external && self.settings.clock_source_link {
             self.link_toggles(ui, t.accent);
@@ -921,8 +922,9 @@ impl App {
     }
 
     /// The same controls for a touch column: the toggles `columns` across (a
-    /// phone's three, a tablet's two), the tempo, then AUTO and MASTER side by
-    /// side; each row `row` tall and the groups `gap` apart.
+    /// phone's one, a tablet's two), the gear across the whole width, the
+    /// tempo, then AUTO and MASTER side by side; each row `row` tall and the
+    /// groups `gap` apart.
     pub(super) fn tools_group_pairs(
         &mut self,
         ui: &mut Ui,
@@ -948,24 +950,20 @@ impl App {
                 if external && self.settings.midi_clock_send {
                     self.midi_clock_resync(ui, t.accent);
                 }
-                // REC and Settings close the group, as big as its others (off
-                // a touch screen REC is the master strip's, the gear higher up).
+                // REC and SET close the group (off a touch screen they are the
+                // master strip's and the bar's). SET takes what its row has
+                // left, so an odd number of toggles leaves no gap.
                 if super::hub::phone_library(ui.ctx()) {
                     if self.phone_rec_in_column() {
                         self.rec_button_sized(ui, t, true);
                     }
                     self.set_button(ui, t, true);
-                    self.hub_gear_button(ui, vec2(across(columns), row));
-                }
-                // A phone's tempo box takes two cells after the gear, its
-                // number smaller, instead of a row of its own.
-                if phone {
-                    let size = vec2(2.0 * across(columns) + PHONE_ROW_GAP, row);
-                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    self.tempo_screen(ui, state, rect, t, PHONE_TEMPO_SIZE);
                 }
             });
         });
+        if super::hub::phone_library(ui.ctx()) {
+            self.hub_gear_button(ui, vec2(width, row));
+        }
         ui.add_space(gap);
         if !phone {
             crate::toolkit::button::fill_size(ui, vec2(width, row), |ui| {
@@ -1097,21 +1095,20 @@ impl App {
         });
     }
 
-    fn deck_analysis_status(&self, ui: &mut Ui) {
+    /// The decks analysing the track they loaded, as one job of the status
+    /// row (how far is not known).
+    fn deck_analysis_job(&self) -> Option<crate::background_jobs::Job> {
         let decks: Vec<char> = self
             .decks
             .iter()
             .filter(|d| d.is_analysing())
             .map(crate::deck_view::DeckView::letter)
             .collect();
-        if let Some(text) = crate::deck_view::analysing_text(&decks) {
-            ui.add(
-                egui::ProgressBar::new(0.0)
-                    .desired_width(Width::FIELD)
-                    .animate(true)
-                    .text(text),
-            );
-        }
+        let text = crate::deck_view::analysing_text(&decks)?;
+        Some(crate::background_jobs::Job::new(
+            crate::background_jobs::JobKind::DeckAnalysis,
+            &text,
+        ))
     }
 
     pub(crate) fn status_row(&mut self, ui: &mut Ui) {
@@ -1121,8 +1118,8 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 #[cfg(not(target_os = "macos"))]
                 self.browser.import_buttons(ui);
-                self.browser.progress(ui);
-                self.deck_analysis_status(ui);
+                let decks: Vec<_> = self.deck_analysis_job().into_iter().collect();
+                self.browser.progress(ui, &decks);
             });
         });
     }
@@ -1327,6 +1324,31 @@ impl App {
         width: f32,
     ) {
         let t = theme::get(ui.ctx());
+        if let Some((a, b, h, shared)) = self.interleaved(decks) {
+            if below {
+                seam(ui);
+            }
+            ui.allocate_ui(vec2(width, h), |ui| {
+                theme::card(&t).inner_margin(0).show(ui, |ui| {
+                    let whole =
+                        egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), h));
+                    ui.allocate_rect(whole, egui::Sense::hover());
+                    for (deck, upper) in [(a, true), (b, false)] {
+                        let state = &state.decks[deck];
+                        self.decks[deck].strip_interleaved(
+                            ui,
+                            state,
+                            (whole, upper, shared),
+                            &mut self.outbox,
+                        );
+                    }
+                });
+            });
+            if !below {
+                seam(ui);
+            }
+            return;
+        }
         for deck in decks.into_iter().flatten() {
             if let Some(h) = self.decks[deck].parallel_strip() {
                 if below {
@@ -1343,6 +1365,28 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The two decks of a row whose strips show as one, interleaved, its
+    /// height (both strips') and how they share it: when both decks can
+    /// ([`crate::deck_view::DeckView::interleaves`]).
+    fn interleaved(
+        &self,
+        decks: [Option<usize>; 2],
+    ) -> Option<(usize, usize, f32, crate::deck_view::Shared)> {
+        let [Some(a), Some(b)] = decks else {
+            return None;
+        };
+        let (one, two) = (&self.decks[a], &self.decks[b]);
+        if !(one.interleaves() && two.interleaves()) {
+            return None;
+        }
+        let shared = crate::deck_view::Shared {
+            stems: one.interleaves_stems() && two.interleaves_stems(),
+            controls: one.strip_controls() || two.strip_controls(),
+            small: one.small_strip() || two.small_strip(),
+        };
+        Some((a, b, one.parallel_strip()? + two.parallel_strip()?, shared))
     }
 
     /// What the mixer strips need to know this frame.

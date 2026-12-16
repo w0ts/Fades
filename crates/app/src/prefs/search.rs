@@ -84,6 +84,13 @@ pub fn title_with(ui: &mut Ui, text: &str, also: &str) -> Response {
     setting(ui, text, also, |ui| ui.label(text))
 }
 
+/// A title found by `also` too, that a narrow row never breaks inside: it
+/// goes to the next line whole.
+pub fn title_whole(ui: &mut Ui, text: &str, also: &str) -> Response {
+    let text = tr(text);
+    setting(ui, text, also, |ui| ui.add(egui::Label::new(text).extend()))
+}
+
 pub fn heading(ui: &mut Ui, text: &str) -> Response {
     let text = tr(text);
     setting(ui, text, "", |ui| crate::toolkit::text::heading(ui, text))

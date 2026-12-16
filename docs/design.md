@@ -91,7 +91,8 @@ A new screen goes into that test.
    **One add / new button**: every action that makes something new (a
    playlist, a collection, a device, a kit, a condition) is
    `toolkit::add_button(ui, hint)`, a painted plus in a square icon button
-   (22 px, 44 px on iOS), the hint its tooltip and accessible label. Never
+   (22 px, 44 px on iOS, and a row's height in the library's left pane on a
+   touch screen), the hint its tooltip and accessible label. Never
    a "+" or "New" text button; a text stays only in a popup footer (the
    dialog confirm) and in context-menu items.
 3. **Three type registers.**
@@ -341,6 +342,14 @@ cards and the favorites together (`match_cards`, `show_favorites`). Folded,
 they stay against the left edge at the same height. A touch screen has no
 tabs: its buttons are the phone's column and the iPad's favorites bar.
 
+On a touch screen the pane has one rhythm (`widgets::touch_rows`): every
+top-level row, plain, folding or a caption, with or without a +, is
+`phone::Metrics::row` tall (42.5 on a phone, 38 on an iPad) and the rows
+follow each other without a gap; the + fits in its row and the selected
+row's bar ends where it starts. The rows inside a section are three quarters
+of that (`widgets::inner_row`) at every depth. Every fold arrow is the same
+triangle. Tests in `app/tests/hub/pane_rows.rs`.
+
 ## Collections in the library tree
 
 A collection is a name and a set of music folders; one or more are on at
@@ -493,15 +502,14 @@ no General page.
   - **The banner** (a card): where things stand in one strong line, and
     one button. The line is, in this order: "Not syncing: <why>" (it could
     not start), "Not syncing yet. Add a device below." (no device),
-    "Choose what to sync below, then start." (no choice yet), "Paused.
+    "Sync is off.", "Paused.
     Resume a device below.", "Waiting for your answer to a question.",
     "Syncing… 12 of 340 files" (audio coming), "Syncing…" (a round runs,
     with what it is doing in a small weak line under it), "Waiting for
-    your devices to connect." and "Up to date · 1 device connected". The
-    button is **Sync now**; before the first choice it is **Start
-    syncing**, enabled only once Music is chosen below, with the weak line
-    "Nothing syncs, and nothing here is changed or removed, until you
-    start."
+    your devices to connect." and "Up to date · 1 device connected".
+    Nothing syncs before the **Syncing** checkbox is ticked the first time.
+    Under it, what is about this device only: the mobile options (iPhone
+    and iPad) and **Remove tracks without audio**.
   - **This device**: its name (editable, the system's name as the hint);
     the device ID in monospace with Copy ID and Show QR code (the QR holds
     the ID alone); the switch **Let other devices find this one**, on by
@@ -517,41 +525,48 @@ no General page.
     connected), its name (the one it announces, until renamed; the short
     ID while it has none), how it is connected (Local network, Direct,
     Relay, Not connected, Paused), a status line ("Up to date, 2 min
-    ago", "Receiving audio 12 of 340", "Not syncing until you choose what
-    to sync below.", "Not seen yet"…), Pause / Resume and Remove, and a
+    ago", "Receiving audio 12 of 340", "Not seen yet"…), Pause / Resume and Remove, and a
     folded **Details**: Rename (an inline field; Enter or leaving it keeps
     the name, Escape cancels, empty brings the device's own name back), the
     full ID, the last error, and a folded **Advanced** with the optional
-    Address (empty: found through discovery and relays). No per-device
-    choice of what to sync.
+    Address (empty: found through discovery and relays). While a sync goes on the card has a line, a bar
+    and a small line per direction ("Receiving 1.2 GB of 3.4 GB · 35 %",
+    "Tracks · 8.1 MB/s · 4 min left"): they keep their height, a pause reads
+    0 B/s, and they go once, 20 s after the last of it. Before the totals are
+    known it says "Comparing lists…".
+  - **Share with <name>**, in the open card of an own device, is the only
+    place that says what is shared: **Music** Nothing / Everything / Some,
+    then Controller mappings, Kits (only with the drum machine) and
+    Preferences as three ticks. With Some the ticked collections and
+    playlists are listed with their tracks and size, and Choose… shows all
+    there are, folders indented; a ticked folder takes its playlists along.
+    A collection the device does not take whole says how many tracks it
+    takes. One line says what the device shares with this one; a share left
+    out here has an Add button. Someone else's device keeps its own list,
+    and is asked first. No other section and no tick per device elsewhere.
   - **Add a device** is one dialog (the Popup pattern, above Preferences
     when they fill the screen): the device ID field (focused), Scan QR
     code (iOS only) and Paste ID, then Cancel (Esc) / Add device (Enter,
     enabled once something is typed). No name, no address, no question:
-    the device takes what to sync as chosen on the page. A wrong or own ID
+    what it gets is ticked on its card. A wrong or own ID
     says why in red and the dialog stays.
-  - **What to sync**: ONE list for this device, applied to every other
-    device; it is **receiver-side** (what comes to this device; each
-    device chooses its own). Library records, Write an identity into my
-    tracks' tags, Controller mappings, Kits, Preferences, each with a short
-    weak line; at the bottom **Music**: None (the library records, no
-    audio file), All (every audio file), Some (the picked collections and
-    playlists, with their tracks and audio). Some shows the other devices'
-    lists **inline**, merged: a search field, "N lists, up to N tracks,
-    size", Collections and Playlists as checkboxes with their track count
-    and size, folders indented, smart lists and folders marked. Instead of
-    an empty list it says "Connect a device first: its playlists, folders
-    and collections show here." or "Waiting for <name> to share its
-    list…". **Nothing syncs until Music is chosen once** (Start syncing in
-    the banner saves it); before that the page only holds the choice being
-    made, and the devices connect for one thing only, each one's small
-    list of playlists and collections (names, counts, sizes; no track, tag
-    or path). After the start a change applies at once; a smaller one that
-    leaves lists out asks first, with what goes: Keep them (they stay and
-    stop syncing), Remove them (danger; from this device only, their
-    tracks stay) and Remove them and their audio (danger; also the audio
-    files sync itself brought, only in its own audio folder); Cancel
-    changes nothing.
+  - **The rule of sharing** (`sync_host/given.rs` for what a device is
+    given, `syncdata/src/given.rs` for what is taken): the device that
+    shares decides, and publishes one entry per own device; an own device
+    takes exactly that, audio included, when it fits the free space (with
+    the audio already coming from the other devices) and the
+    cellular option allows it. Unticking sends nothing new and deletes
+    nothing there. A kind of settings is withheld by the device that
+    receives, which passes over the files of a device that does not give it
+    that kind: all devices share one settings folder, and a file left out
+    of it would read as a deletion.
+    *Settings of an earlier version:* the ticked collections are Some, the
+    three switches that counted for every device count for each until its
+    own are ticked, and what was chosen to come here shares nothing.
+    *A device not updated yet:* what it sends is taken as was chosen here
+    before; it takes what was chosen on it, with no more audio than it is
+    given, and an unticked kind reaches it unless it is off for every
+    device.
   - **Diagnostics**, folded, at the bottom, the only place for details:
     ONE log of time-stamped lines (the last 500; what connected, rounds,
     audio, errors, what the person did here; no secret) with Copy log;

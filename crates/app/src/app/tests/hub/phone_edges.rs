@@ -175,6 +175,8 @@ fn a_tablet_keeps_its_whole_safe_area_on_the_library_and_a_screen_without_a_phon
 fn the_column_has_a_gap_under_its_buttons_and_rec_closes_the_toggles_group() {
     for (w, high) in PHONES {
         let mut h = phone_on(w, high, false, None);
+        // The tools are on the column's other side.
+        h.app.phone_column = crate::app::PhoneColumn::Tools;
         let (texts, rects) = settled(&mut h);
         let column = h.screen.x - insets().right - 150.0;
         // The column's big buttons (FX, the gear, then the controls), top down.
@@ -299,6 +301,8 @@ fn the_mixers_foot_reaches_the_screen_and_the_master_has_its_fader_and_comp_lim_
 #[test]
 fn the_phones_rec_button_toggles_the_recording_and_only_the_mixer_screen_has_it() {
     let mut h = phone_on(874.0, 402.0, false, None);
+    // The tools are on the column's other side.
+    h.app.phone_column = crate::app::PhoneColumn::Tools;
     let (texts, _) = settled(&mut h);
     let rec = texts
         .iter()
@@ -350,10 +354,11 @@ fn the_phones_rec_button_toggles_the_recording_and_only_the_mixer_screen_has_it(
     h.app.finish_recording();
     for (name, main, slide) in [("main", true, None), ("deck", false, Some(Slide::Deck(0)))] {
         let mut o = phone_on(874.0, 402.0, main, slide);
+        o.app.phone_column = crate::app::PhoneColumn::Tools;
         let (texts, _) = settled(&mut o);
         assert!(
             texts.iter().any(|(t, _)| t.starts_with('●')),
-            "{name}: REC is in the column's group of toggles on every screen"
+            "{name}: REC is in the column's tools on every screen"
         );
     }
     // The tablet's mixer keeps the master strip's REC.
@@ -508,4 +513,38 @@ fn the_controls_come_within_eight_points_of_the_bottom_edge_and_the_foot_has_the
             h.screen.y
         );
     }
+}
+
+#[test]
+fn a_phones_column_switches_between_its_pages_and_its_tools() {
+    let (w, high) = PHONES[0];
+    let mut h = phone_on(w, high, false, None);
+    let (texts, _) = settled(&mut h);
+    let has = |texts: &[(String, egui::Rect)], text: &str| texts.iter().any(|(t, _)| t == text);
+    assert!(
+        has(&texts, "Library") && has(&texts, "Tools"),
+        "pages first"
+    );
+    assert!(!has(&texts, "AUTO"), "the tools are on the other side");
+    h.app.phone_column = crate::app::PhoneColumn::Tools;
+    let (texts, _) = settled(&mut h);
+    assert!(!has(&texts, "Library"), "no page buttons on the tools side");
+    assert!(
+        has(&texts, "AUTO") && has(&texts, "Pages"),
+        "the tools and the way back"
+    );
+    // The switch is the column's last button, at the bottom of the screen,
+    // under the tempo.
+    let switch = texts.iter().find(|(t, _)| t == "Pages").map(|(_, r)| *r);
+    let tempo = texts
+        .iter()
+        .find(|(t, _)| t.ends_with(".00"))
+        .map(|(_, r)| *r);
+    let (switch, tempo) = (switch.expect("the switch"), tempo.expect("the tempo"));
+    assert!(switch.top() > tempo.bottom(), "the switch under the tempo");
+    assert!(
+        switch.bottom() > h.screen.y - 80.0,
+        "at the foot: {switch:?} on {:?}",
+        h.screen
+    );
 }

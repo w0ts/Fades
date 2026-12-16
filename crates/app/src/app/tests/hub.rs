@@ -690,10 +690,12 @@ fn frame_with_input(
     found
 }
 
+mod column_buttons;
 mod mixer_stems;
 mod pair_buttons;
 mod pair_meters;
 mod pair_progress;
+mod pane_rows;
 mod phone_edges;
 mod phone_four;
 mod phone_touch;
@@ -1029,6 +1031,8 @@ fn the_columns_controls_fit_on_a_phone_without_a_scroll() {
     for (w, high) in PHONES {
         for (name, main) in [("mixer", false), ("main", true)] {
             let mut h = phone_of("column-fits", egui::vec2(w, high));
+            // The tools are on the column's other side.
+            h.app.phone_column = crate::app::PhoneColumn::Tools;
             h.app.settings.deck_count = 4;
             h.app.settings.hub_main = main;
             settle(&mut h);
@@ -1042,7 +1046,7 @@ fn the_columns_controls_fit_on_a_phone_without_a_scroll() {
                 "{w}x{high} {name}: the controls reach {bottom} of {}",
                 h.screen.y - crate::phone::test_metrics().edge
             );
-            // AUTO and MASTER are both on the screen, side by side.
+            // AUTO and MASTER are both on the screen, on one row.
             let texts = frame_with_insets(&mut h, insets.0, insets.1);
             let find = |label: &str| {
                 texts
@@ -1051,8 +1055,8 @@ fn the_columns_controls_fit_on_a_phone_without_a_scroll() {
                     .map(|(_, r)| *r)
             };
             let (auto, master) = (find("AUTO").expect("AUTO"), find("MASTER").expect("MASTER"));
+            assert!(auto.right() < master.left(), "AUTO beside MASTER");
             assert!((auto.center().y - master.center().y).abs() < 1.0);
-            assert!(auto.right() < master.left());
             assert!(master.right() <= h.screen.x - insets.0, "{master:?}");
         }
     }
@@ -1067,6 +1071,8 @@ fn a_phones_tempo_box_shares_the_gears_row_and_its_meters_stand_under_master() {
     );
     // Link and REC in the column: the gear starts a row with two cells free.
     let mut h = phone_of("tempo-row", egui::vec2(874.0, 402.0));
+    // The tools are on the column's other side.
+    h.app.phone_column = crate::app::PhoneColumn::Tools;
     h.app.settings.features = h
         .app
         .settings
@@ -1086,17 +1092,12 @@ fn a_phones_tempo_box_shares_the_gears_row_and_its_meters_stand_under_master() {
     let tempo = find(".00").expect("the tempo box's number");
     let auto = find("AUTO").expect("AUTO");
     assert!(
-        tempo.bottom() < auto.top(),
-        "the tempo stands over AUTO, not beside it"
-    );
-    let gpu = find("GPU").expect("the GPU meter");
-    assert!(
-        gpu.top() > auto.bottom(),
-        "the meters stand under AUTO and MASTER"
+        tempo.top() > auto.bottom(),
+        "the tempo stands at the column's foot, under AUTO"
     );
     assert!(
-        gpu.bottom() <= h.screen.y - crate::phone::test_metrics().edge + 1.0,
-        "the meters are on the screen: {gpu:?}"
+        find("GPU").is_none(),
+        "the meters are on the pages side only"
     );
 }
 
@@ -1130,6 +1131,8 @@ fn a_phones_mixer_has_no_crossfader_and_a_tablets_keeps_it() {
 #[test]
 fn a_phones_preferences_stop_at_the_column_whose_gear_closes_them() {
     let mut h = phone("hub-prefs-done");
+    // The tools are on the column's other side.
+    h.app.phone_column = crate::app::PhoneColumn::Tools;
     h.app.prefs.open = true;
     h.frame();
     let texts = frame_with_texts(&mut h);
@@ -1422,7 +1425,7 @@ fn the_preferences_screen_stops_at_the_column_and_keeps_its_pages_in_the_safe_ar
 }
 
 #[test]
-fn the_phones_clock_and_battery_stand_under_master_in_the_column_and_the_safe_area() {
+fn the_phones_clock_and_battery_stand_in_the_pages_column_over_the_tempo_and_in_the_safe_area() {
     for (w, high) in PHONES {
         let mut h = phone_of("hub-status", egui::vec2(w, high));
         h.app.status_source = || crate::status_bar::Status {
@@ -1446,28 +1449,29 @@ fn the_phones_clock_and_battery_stand_under_master_in_the_column_and_the_safe_ar
                 .find(|(t, _)| t == label)
                 .map_or_else(|| panic!("{w}x{high}: no {label} drawn"), |(_, r)| *r)
         };
-        let (master, clock, battery) = (find("MASTER"), find("13:37"), find("82%"));
-        assert!(
-            clock.top() >= master.bottom(),
-            "{w}x{high}: clock over MASTER"
-        );
-        assert!(
-            battery.top() >= master.bottom(),
-            "{w}x{high}: battery over MASTER"
-        );
-        let auto = texts
+        let (library, clock, battery) = (find("Library"), find("13:37"), find("82%"));
+        let tempo = texts
             .iter()
-            .filter(|(t, _)| t == "AUTO")
+            .find(|(t, _)| t.ends_with(".00"))
             .map(|(_, r)| *r)
-            .max_by(|a, b| a.left().total_cmp(&b.left()))
-            .expect("AUTO");
+            .expect("the tempo");
+        for r in [clock, battery] {
+            assert!(
+                r.top() >= library.bottom(),
+                "{w}x{high}: {r:?} over the pages"
+            );
+            assert!(
+                r.bottom() <= tempo.top(),
+                "{w}x{high}: {r:?} under the tempo"
+            );
+        }
         let top = h.screen.y - bottom;
         let right = h.screen.x - left;
         for r in [clock, battery] {
             assert!(r.bottom() <= top, "{w}x{high}: {r:?} below the safe area");
             assert!(r.right() <= right, "{w}x{high}: {r:?} past the right edge");
             assert!(
-                r.left() >= right - 150.0 && auto.left() > right - 150.0,
+                r.left() >= right - 150.0 && library.left() > right - 150.0,
                 "{w}x{high}: {r:?} out of the column"
             );
         }

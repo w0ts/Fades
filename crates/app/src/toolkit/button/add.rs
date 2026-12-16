@@ -3,7 +3,7 @@
 
 use eframe::egui::{Response, Role, Ui, Vec2, WidgetInfo, vec2};
 
-use super::{Button, Icon};
+use super::{Button, Icon, filled_size};
 use crate::i18n::tr;
 
 /// The side of the button: compact like the other icon buttons.
@@ -23,12 +23,14 @@ pub const fn size() -> Vec2 {
 }
 
 /// The add / new button. `hint` says what it makes ("New playlist"): it is
-/// the tooltip and the accessible label. Click the response to act.
+/// the tooltip and the accessible label. Click the response to act. Under
+/// [`super::fill_size`] it takes the size asked for there (a row's height).
 pub fn add_button(ui: &mut Ui, hint: &str) -> Response {
+    let size = filled_size(ui).unwrap_or(size());
     let hint = tr(hint);
     let enabled = ui.is_enabled();
     let response = ui
-        .add(Button::icon(Icon::Plus).size(size()))
+        .add(Button::icon(Icon::Plus).size(size))
         .on_hover_text(hint);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, hint));
     response

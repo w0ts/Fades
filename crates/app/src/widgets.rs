@@ -202,6 +202,42 @@ pub fn tree_following(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+fn touch_rows_id() -> egui::Id {
+    egui::Id::unique("tree_touch_rows")
+}
+
+/// Draws the left pane's `rows` for a finger: every row of a level is as
+/// tall as the others, with or without an arrow or a +, and they follow each
+/// other without a gap. `row` is the height of a top-level row; those inside
+/// a section are [`inner_row`] (see [`inner_rows`]).
+pub fn touch_rows(ui: &mut Ui, row: f32, rows: impl FnOnce(&mut Ui)) {
+    ui.ctx().data_mut(|d| d.insert_temp(touch_rows_id(), row));
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.spacing_mut().interact_size.y = row;
+    rows(ui);
+    ui.ctx().data_mut(|d| d.remove_temp::<f32>(touch_rows_id()));
+}
+
+/// The height of a row of this level while [`touch_rows`] draws the pane.
+fn touch_row(ui: &Ui) -> Option<f32> {
+    ui.ctx()
+        .data(|d| d.get_temp::<f32>(touch_rows_id()))
+        .map(|_| ui.spacing().interact_size.y)
+}
+
+/// The height of a touch row inside a section, where the many entries are.
+pub fn inner_row(row: f32) -> f32 {
+    (row * 0.75).round()
+}
+
+/// The rows `ui` draws from here on are a section's: on a touch screen they
+/// take their own height, the same at every depth.
+pub fn inner_rows(ui: &mut Ui) {
+    if let Some(row) = ui.ctx().data(|d| d.get_temp::<f32>(touch_rows_id())) {
+        ui.spacing_mut().interact_size.y = inner_row(row);
+    }
+}
+
 fn tree_pane_id() -> egui::Id {
     egui::Id::unique("tree_pane")
 }
@@ -239,24 +275,38 @@ pub fn tree_text_x(left: f32, lead: f32, mark: f32) -> f32 {
     left + lead + TREE_PAD.x + mark
 }
 
-/// How far an arrow's centre lies left of the text of the entry after it.
+/// How far an arrow's centre lies left of the text of the entry after it
+/// (past the entry's icon: every entry of the pane has one).
 #[cfg(test)]
 pub fn tree_arrow_centre_gap(arrow_width: f32) -> f32 {
-    arrow_width / 2.0 + TREE_PAD.x
+    arrow_width / 2.0 + TREE_PAD.x + 2.0 * ICON_HALF + ICON_GAP
 }
 
-/// An entry of the browser's left pane without an arrow: its text, and when
-/// selected a blue bar across the whole pane; a fainter blue one under the
-/// pointer. Its text starts where that of a row with an arrow does.
-pub fn tree_item(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
+/// An entry of the browser's left pane without an arrow: `icon`, its text,
+/// and when selected a blue bar across the whole pane; a fainter blue one
+/// under the pointer. Its text starts where that of a row with an arrow
+/// does.
+pub fn tree_item_with(
+    ui: &mut Ui,
+    selected: bool,
+    icon: Icon,
+    text: impl Into<egui::WidgetText>,
+) -> Response {
     let lead = tree_lead(tree_arrow_width(ui), false);
-    tree_row(ui, selected && tree_lists(ui), None, false, lead, text)
+    let mark = Some(Mark::Icon(icon));
+    tree_row(ui, selected && tree_lists(ui), mark, false, lead, text)
 }
 
-/// The entry that follows a fold arrow on the same row.
-pub fn tree_head_item(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> Response {
+/// The entry that follows a fold arrow on the same row: `icon`, its text.
+pub fn tree_head_item_with(
+    ui: &mut Ui,
+    selected: bool,
+    icon: Icon,
+    text: impl Into<egui::WidgetText>,
+) -> Response {
     let lead = tree_lead(tree_arrow_width(ui), true);
-    tree_row(ui, selected && tree_lists(ui), None, false, lead, text)
+    let mark = Some(Mark::Icon(icon));
+    tree_row(ui, selected && tree_lists(ui), mark, false, lead, text)
 }
 
 /// Whether the pane shows its lists (an add-on page open lights none).
@@ -323,7 +373,8 @@ fn tree_row(
         (ui.available_width() - 2.0 * pad.x - indent - lead).max(0.0),
         TextStyle::Button,
     );
-    let size = vec2(ui.available_width(), galley.size().y + 2.0 * pad.y);
+    let height = touch_row(ui).unwrap_or(galley.size().y + 2.0 * pad.y);
+    let size = vec2(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if selected && tree_following(ui.ctx()) {
         ui.scroll_to_rect(rect, Some(egui::Align::Center));
@@ -334,7 +385,9 @@ fn tree_row(
             .ctx()
             .data(|d| d.get_temp::<(egui::Rangef, bool)>(tree_pane_id()))
             .map_or_else(|| rect.x_range(), |(span, _)| span);
-        let bar = Rect::from_x_y_ranges(pane, rect.y_range());
+        // On a touch screen the bar ends where a + as tall as it starts.
+        let right = touch_row(ui).map_or(pane.max, |_| rect.right());
+        let bar = Rect::from_x_y_ranges(pane.min..=right, rect.y_range());
         let painter = ui.painter().with_clip_rect(bar.intersect(ui.clip_rect()));
         let theme = theme::get(ui.ctx());
         let blue = theme.accent;
@@ -368,6 +421,24 @@ fn tree_row(
         ui.painter().galley(at, galley, colour);
     }
     response
+}
+
+/// Draws `icon` at the right end of the left-pane entry `row`, in the
+/// entry's text colour: a mark after its name (a shared collection).
+pub fn tree_trailing_icon(ui: &Ui, row: &Response, icon: Icon) {
+    if !ui.is_rect_visible(row.rect) {
+        return;
+    }
+    let colour = if row.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let c = pos2(
+        row.rect.right() - TREE_PAD.x - ICON_HALF,
+        row.rect.center().y,
+    );
+    paint_icon(ui.painter(), c, icon, colour);
 }
 
 /// A level meter rising in `length` points, one 4-point bar per level.
@@ -491,14 +562,15 @@ pub fn column_head_text(t: &theme::Theme, name: &str, sorted: Sorted) -> RichTex
 /// A section caption of the browser's left pane that folds its section: a
 /// click on the arrow or the caption opens or closes it, kept between runs.
 /// Returns whether the section is open, and the caption (a drop target).
-pub fn fold_caption(ui: &mut Ui, key: &str, text: &str) -> (bool, Response) {
-    fold_caption_forced(ui, key, text, None)
+pub fn fold_caption(ui: &mut Ui, key: &str, icon: Icon, text: &str) -> (bool, Response) {
+    fold_caption_forced(ui, key, icon, text, None)
 }
 
 /// [`fold_caption`] that a controller may have opened or closed (`forced`).
 pub fn fold_caption_forced(
     ui: &mut Ui,
     key: &str,
+    icon: Icon,
     text: &str,
     forced: Option<bool>,
 ) -> (bool, Response) {
@@ -508,7 +580,7 @@ pub fn fold_caption_forced(
     ui.add_space(TREE_PAD.x);
     // The ink of the pane's other rows.
     let ink = ui.visuals().text_color();
-    let response = hud_label(ui, text, 10.0, ink).interact(Sense::click());
+    let response = caption_with(ui, icon, text, ink).interact(Sense::click());
     if hit.clicked() || response.clicked() {
         open = !open;
         ui.data_mut(|d| d.insert_persisted(id, open));
@@ -520,6 +592,22 @@ pub fn fold_caption_forced(
     )
 }
 
+/// `icon` in its slot (as a row's), then the caption `text`; the icon in
+/// the caption's ink. Returns the caption's text.
+fn caption_with(ui: &mut Ui, icon: Icon, text: &str, ink: Color32) -> Response {
+    let spacing = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let (slot, _) = ui.allocate_exact_size(
+        vec2(2.0 * ICON_HALF + ICON_GAP, FOLD_ARROW_HEIGHT),
+        Sense::hover(),
+    );
+    ui.spacing_mut().item_spacing.x = spacing;
+    let label = hud_label(ui, text, 10.0, ink);
+    let c = pos2(slot.left() + ICON_HALF, label.rect.center().y);
+    paint_icon(ui.painter(), c, icon, ink);
+    label
+}
+
 /// A row of the browser's left pane with a + at its right end, as the
 /// Collection, PLAYLISTS and FOLDERS rows have it: `left` fills the row up
 /// to the +, whose click is its own. `hint` names the + (none: no + at all).
@@ -528,10 +616,17 @@ pub fn plus_row<R>(
     hint: Option<&str>,
     left: impl FnOnce(&mut Ui) -> R,
 ) -> (R, Option<Response>) {
+    let row = touch_row(ui);
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let plus =
-                hint.map(|hint| theme::accent_hover(ui, |ui| crate::toolkit::add_button(ui, hint)));
+            let add = |ui: &mut Ui, hint| match row {
+                // On a touch screen the + is as tall as its row.
+                Some(row) => crate::toolkit::button::fill_size(ui, egui::Vec2::splat(row), |ui| {
+                    crate::toolkit::add_button(ui, hint)
+                }),
+                None => crate::toolkit::add_button(ui, hint),
+            };
+            let plus = hint.map(|hint| theme::accent_hover(ui, |ui| add(ui, hint)));
             let inner = ui
                 .with_layout(egui::Layout::left_to_right(egui::Align::Center), left)
                 .inner;
@@ -566,7 +661,8 @@ const FOLD_ARROW_HEIGHT: f32 = 10.0;
 /// The slot of a fold arrow on a row: [`tree_arrow_width`] wide, with
 /// nothing between it and what follows.
 fn arrow_slot(ui: &mut Ui) -> (Rect, Response) {
-    let size = vec2(tree_arrow_width(ui), FOLD_ARROW_HEIGHT);
+    let height = touch_row(ui).unwrap_or(FOLD_ARROW_HEIGHT);
+    let size = vec2(tree_arrow_width(ui), height);
     let spacing = ui.spacing().item_spacing.x;
     ui.spacing_mut().item_spacing.x = 0.0;
     let slot = ui.allocate_exact_size(size, Sense::click());
@@ -599,33 +695,33 @@ fn paint_fold_arrow(ui: &Ui, slot: Rect, open: bool) {
 /// selected row's ink. `row` is the header's row, which starts right after
 /// the arrow's slot.
 pub fn arrow_over_selected_bar(ui: &Ui, row: &Response, open: bool, selected: bool) {
-    if !selected {
-        return;
-    }
     let slot = Rect::from_min_max(
         pos2(row.rect.left() - tree_arrow_width(ui), row.rect.top()),
         pos2(row.rect.left(), row.rect.bottom()),
     );
-    paint_arrow_in(ui, slot, open, ui.visuals().strong_text_color());
+    arrow_over_selected_bar_in(ui, slot, open, selected);
 }
 
+/// [`arrow_over_selected_bar`] for an arrow whose slot is known (`slot`),
+/// as a toggle button's. The bar is lit only while the pane shows its lists.
+pub fn arrow_over_selected_bar_in(ui: &Ui, slot: Rect, open: bool, selected: bool) {
+    if selected && tree_lists(ui) {
+        paint_arrow_in(ui, slot, open, ui.visuals().strong_text_color());
+    }
+}
+
+/// The triangle egui draws left of a collapsing header, at its size and
+/// place in `slot`: every arrow of the pane is this one.
 fn paint_arrow_in(ui: &Ui, slot: Rect, open: bool, ink: Color32) {
-    let c = slot.center();
-    let points = if open {
-        vec![
-            pos2(c.x - 3.5, c.y - 2.0),
-            pos2(c.x + 3.5, c.y - 2.0),
-            pos2(c.x, c.y + 2.5),
-        ]
+    let side = ui.spacing().icon_width_inner * 0.75;
+    let rect = Rect::from_center_size(slot.center(), egui::Vec2::splat(side));
+    let turn = if open {
+        0.0
     } else {
-        vec![
-            pos2(c.x - 2.0, c.y - 3.5),
-            pos2(c.x + 2.5, c.y),
-            pos2(c.x - 2.0, c.y + 3.5),
-        ]
+        -std::f32::consts::FRAC_PI_2
     };
     ui.painter()
-        .add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
+        .add(egui::Shape::rotated_triangle(rect, turn, ink));
 }
 
 pub fn check(ui: &mut Ui, value: &mut bool, text: impl Into<String>) -> Response {
@@ -1149,7 +1245,7 @@ mod tests {
         assert_eq!(with_arrow, without);
         let marked = tree_text_x(left + arrow, tree_lead(arrow, true), 14.0);
         assert_eq!(marked, tree_text_x(left, tree_lead(arrow, false), 14.0));
-        assert_eq!(tree_arrow_centre_gap(arrow), 13.0);
+        assert_eq!(tree_arrow_centre_gap(arrow), 32.0);
     }
 
     #[test]
