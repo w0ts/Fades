@@ -263,6 +263,12 @@ pub(crate) fn apply(
                 scratching = true;
             }
             drop(deck.handle(DeckCommand::ScratchMove(delta_s)));
+            // No signal: the deck is stopped, as one without a record is,
+            // not a playing deck held still (it would keep the lead and a
+            // phase against it). `start` plays it once the record rolls.
+            if stood_still(speed) && deck.is_playing() {
+                drop(deck.handle(DeckCommand::Pause));
+            }
         }
         Motion::Free => let_go(deck, sync, &mut scratching),
     }
