@@ -36,7 +36,9 @@ impl Disk {
     }
 
     fn at(&self, path: &str) -> PathBuf {
-        self.dir.path().join("music").join(path)
+        let path = self.dir.path().join("music").join(path);
+        // Its parts separated the system's way, as the library has them.
+        path.components().collect()
     }
 
     fn add(&mut self, uid: &str) {

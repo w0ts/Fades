@@ -114,10 +114,13 @@ fn row(artist: &str, title: &str) -> Row {
     }
 }
 
-fn targets(plan: &Plan) -> Vec<&str> {
+/// Where the plan moves each file, its parts separated by `/` on every
+/// system.
+fn targets(plan: &Plan) -> Vec<String> {
     plan.moves
         .iter()
         .map(|m| m.to.to_str().expect("text"))
+        .map(|to| to.replace(std::path::MAIN_SEPARATOR, "/"))
         .collect()
 }
 

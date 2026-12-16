@@ -142,6 +142,13 @@ fn a_taken_name_gets_a_number_unless_it_is_the_same_file() {
 }
 
 #[test]
+fn a_path_has_one_key_however_its_parts_are_separated() {
+    let parts: PathBuf = ["r", "House", "a.mp3"].iter().collect();
+    assert_eq!(path_key(&parts), path_key(Path::new("r/house//A.mp3")));
+    assert_ne!(path_key(&parts), path_key(Path::new("r/House a.mp3")));
+}
+
+#[test]
 fn the_same_content_is_found_by_size_and_bytes() {
     let dir = tempfile::tempdir().expect("a folder");
     let file = |name: &str, bytes: &[u8]| {

@@ -483,8 +483,9 @@ mod tests {
             }
         }
 
+        /// (Its parts separated the system's way, as the library has them.)
         fn at(&self, rel: &str) -> PathBuf {
-            self.dir.path().join(rel)
+            self.dir.path().join(rel).components().collect()
         }
 
         fn stage(&self, rel: &str) -> i64 {

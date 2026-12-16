@@ -188,8 +188,10 @@ pub(crate) fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
     Ok(file_hash(a)? == file_hash(b)?)
 }
 
-/// What a file system that ignores case takes for one path.
+/// What a file system that ignores case takes for one path, its parts
+/// separated one way (Windows takes `/` and `\` for the same).
 pub(crate) fn path_key(path: &Path) -> String {
+    let path: PathBuf = path.components().collect();
     name_key(&path.to_string_lossy())
 }
 

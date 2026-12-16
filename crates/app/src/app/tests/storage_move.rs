@@ -23,7 +23,8 @@ fn with_files(name: &str) -> Harness {
     write(&home.join("Techno/one.mp3"), 1000);
     let file = h.dir.join("library.sqlite");
     let mut lib = Library::open(&file).expect("a library");
-    lib.add_file(&home.join("Techno/one.mp3")).expect("added");
+    lib.add_file(&home.join("Techno").join("one.mp3"))
+        .expect("added");
     drop(lib);
     h.app.browser = Browser::in_file(&file);
     h.app.setup.env.library = Some(file);
