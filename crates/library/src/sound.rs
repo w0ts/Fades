@@ -100,6 +100,11 @@ impl Library {
         store(&self.conn, id, model, vector)
     }
 
+    /// The vector of one track made by `model`, when there is one.
+    pub fn sound(&self, id: i64, model: &str) -> Result<Option<Vec<f32>>> {
+        stored(&self.conn, id, model)
+    }
+
     /// Every stored vector made by `model`, by track.
     pub fn sounds(&self, model: &str) -> Result<HashMap<i64, Vec<f32>>> {
         let mut stmt = self

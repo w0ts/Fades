@@ -24,6 +24,14 @@ pub struct Effects {
 }
 
 impl Effects {
+    pub(crate) fn add(&mut self, more: Self) {
+        self.tracks_added += more.tracks_added;
+        self.tracks_removed += more.tracks_removed;
+        self.nodes_removed += more.nodes_removed;
+        self.entries_removed += more.entries_removed;
+        self.plays_removed += more.plays_removed;
+    }
+
     /// Rows removed in all.
     pub fn removed(&self) -> usize {
         self.tracks_removed + self.nodes_removed + self.entries_removed + self.plays_removed

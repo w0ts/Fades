@@ -490,7 +490,7 @@ impl Browser {
                     .danger("Delete for Good", TrashAsk::Refused(deletion.refused)),
             );
         }
-        self.refresh();
+        self.refresh_changed(&[]);
         if deletion.check_after {
             self.check_consistency();
         }

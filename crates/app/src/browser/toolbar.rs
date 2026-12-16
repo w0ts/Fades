@@ -430,7 +430,7 @@ impl Browser {
                     Ok(id)
                 });
                 created.map(|id| {
-                    self.refresh();
+                    self.refresh_changed(&[]);
                     if let Some(path) = crate::favorites::node_path(&self.nodes, id) {
                         self.favorites[slot] = path;
                     }

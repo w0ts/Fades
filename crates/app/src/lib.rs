@@ -399,6 +399,7 @@ struct App {
     pad_pages: [app::PadPages; DECKS],
     pad_fx: [app::PadFxDeck; DECKS],
     loop_capture: Option<app::LoopCopyFor>,
+    loop_saves: app::LoopSaves,
     motor_decks: [bool; DECKS],
     playing: [bool; DECKS],
     /// When sound was last heard playing (`background_pace::paced`).
@@ -727,6 +728,7 @@ impl App {
             pad_pages: [app::PadPages::default(); DECKS],
             pad_fx: Default::default(),
             loop_capture: None,
+            loop_saves: app::LoopSaves::default(),
             motor_decks: [false; DECKS],
             playing: [false; DECKS],
             last_sound: None,
@@ -953,6 +955,8 @@ impl Drop for App {
         step("screens", &mut t);
         self.finish_recording();
         step("recording", &mut t);
+        self.finish_loop_saves();
+        step("loops", &mut t);
         self.close_history();
         step("history", &mut t);
         self.browser.clear_guest_stems();
@@ -1230,6 +1234,7 @@ impl App {
         self.sample_save_dialogs(&ctx);
         self.set_import_dialog(&ctx);
         self.poll_recorder();
+        self.poll_loop_saves(&ctx);
         self.poll_set_recording();
         self.poll_set_playback();
         self.follow_live_key();

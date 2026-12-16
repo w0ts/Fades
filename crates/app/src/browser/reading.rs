@@ -1,20 +1,25 @@
 //! The library read again after a sync changed it: what takes long is read
 //! on a thread of its own, with a connection of its own, and taken in when
 //! it is still how the library is. The person's own edits read it at once
-//! (`Browser::refresh`).
+//! (`Browser::refresh_changed`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 use fades_library::{Changes, Library, TrackRow};
 
 use super::Browser;
 use super::collections_menu::Synced;
 
-/// Readings given up because the library changed meanwhile, before it is
-/// read at once.
+/// Readings given up because the library changed meanwhile, before one is
+/// shown that lacks what was written elsewhere since.
 const TRIES: u32 = 3;
+
+/// How long a reading waits before it begins, from the [`TRIES`]th on: a
+/// library written to for a while (a long sync) is not read all the time.
+const REST: Duration = Duration::from_secs(2);
 
 /// What takes long to read of a large library.
 #[derive(Debug)]
@@ -56,16 +61,27 @@ enum Next {
     Take,
     /// The library changed meanwhile: what was read may lack an edit.
     ReadAgain,
-    /// It keeps changing: read at once, waiting for it.
-    ReadNow,
+    /// Others keep changing it: shown as it was, and read again.
+    TakeAndReadAgain,
 }
 
-fn next(current: bool, tries: u32) -> Next {
-    match (current, tries < TRIES) {
-        (true, _) => Next::Take,
-        (false, true) => Next::ReadAgain,
-        (false, false) => Next::ReadNow,
+fn next(seen: &Seen, now: Option<&Seen>, tries: u32) -> Next {
+    let Some(now) = now else {
+        return Next::ReadAgain;
+    };
+    // What was read has all the person's own edits.
+    let own = now.library.same_here(&seen.library) && now.devices == seen.devices;
+    if now == seen {
+        Next::Take
+    } else if own && tries >= TRIES {
+        Next::TakeAndReadAgain
+    } else {
+        Next::ReadAgain
     }
+}
+
+fn rest_before(tries: u32) -> Duration {
+    if tries > TRIES { REST } else { Duration::ZERO }
 }
 
 impl Browser {
@@ -85,7 +101,7 @@ impl Browser {
             self.refresh();
             return;
         };
-        match self.start_reading(path, seen.devices.clone()) {
+        match self.start_reading(path, seen.devices.clone(), rest_before(tries)) {
             Ok(read) => self.reading = Some(Reading { read, seen, tries }),
             Err(e) => {
                 log::warn!("cannot read the library on a thread: {e}");
@@ -104,12 +120,14 @@ impl Browser {
         &self,
         path: PathBuf,
         devices: Option<BTreeSet<String>>,
+        rest: Duration,
     ) -> std::io::Result<Receiver<Result<Read, String>>> {
         let (tx, read) = mpsc::channel();
         let ctx = self.ctx.clone();
         std::thread::Builder::new()
             .name("library-read".into())
             .spawn(move || {
+                std::thread::sleep(rest);
                 let all = Library::open(&path)
                     .map(|mut lib| Read::of(&mut lib, devices.as_ref()))
                     .map_err(|e| e.to_string());
@@ -133,15 +151,14 @@ impl Browser {
                 return;
             }
         };
-        let (current, tries) = (
-            self.seen_now().as_ref() == Some(&reading.seen),
-            reading.tries,
-        );
+        let tries = reading.tries;
+        let next = next(&reading.seen, self.seen_now().as_ref(), tries);
         self.reading = None;
-        match next(current, tries) {
-            Next::Take => self.refresh_with(read),
-            Next::ReadAgain => self.read_apart(tries + 1),
-            Next::ReadNow => self.refresh(),
+        if next != Next::ReadAgain {
+            self.refresh_with(read);
+        }
+        if next != Next::Take {
+            self.read_apart(tries.saturating_add(1));
         }
     }
 }
@@ -180,11 +197,28 @@ mod tests {
     }
 
     #[test]
-    fn what_is_out_of_date_is_read_again_and_then_at_once() {
-        assert_eq!(next(true, 1), Next::Take);
-        assert_eq!(next(true, TRIES), Next::Take);
-        assert_eq!(next(false, 1), Next::ReadAgain);
-        assert_eq!(next(false, TRIES), Next::ReadNow);
+    fn what_lacks_an_edit_of_ones_own_is_never_shown() {
+        let dir = tempfile::tempdir().expect("folder");
+        let (mut b, mut sync) = on_a_file(&dir);
+        let seen = b.seen_now().expect("seen");
+        assert_eq!(next(&seen, Some(&seen), 1), Next::Take);
+        assert_eq!(next(&seen, Some(&seen), TRIES), Next::Take);
+        assert_eq!(next(&seen, None, TRIES), Next::ReadAgain);
+        add(&mut sync, &dir, "second.mp3");
+        let elsewhere = b.seen_now().expect("seen");
+        assert_eq!(next(&seen, Some(&elsewhere), 1), Next::ReadAgain);
+        let late = next(&seen, Some(&elsewhere), TRIES);
+        assert_eq!(late, Next::TakeAndReadAgain);
+        add(b.library().expect("library"), &dir, "third.mp3");
+        let own = b.seen_now().expect("seen");
+        assert_eq!(next(&seen, Some(&own), TRIES + 5), Next::ReadAgain);
+    }
+
+    #[test]
+    fn only_a_library_that_keeps_changing_is_read_at_rests() {
+        assert_eq!(rest_before(1), Duration::ZERO);
+        assert_eq!(rest_before(TRIES), Duration::ZERO);
+        assert_eq!(rest_before(TRIES + 1), REST);
     }
 
     #[test]
@@ -218,14 +252,18 @@ mod tests {
     }
 
     #[test]
-    fn a_library_that_keeps_changing_is_read_at_once_in_the_end() {
+    fn a_library_that_keeps_changing_shows_and_is_read_on_its_thread_to_the_end() {
         let dir = tempfile::tempdir().expect("folder");
         let (mut b, mut sync) = on_a_file(&dir);
         b.refresh_soon();
         for n in 1..=TRIES {
+            assert_eq!(b.rows.len(), 1, "not shown before the last try");
             add(&mut sync, &dir, &format!("more {n}.mp3"));
             step(&mut b);
         }
+        assert!(b.rows.len() >= TRIES as usize, "shown, though it lacks one");
+        assert!(b.reading.is_some(), "and read again");
+        step(&mut b);
         assert!(b.reading.is_none());
         assert_eq!(b.rows.len(), 1 + TRIES as usize);
     }

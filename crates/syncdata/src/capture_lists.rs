@@ -6,15 +6,19 @@ use rusqlite::{OptionalExtension as _, Transaction, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::capture::{Ctx, take_dirty};
+use crate::capture::{Ctx, captured, take_dirty};
 use crate::db;
 use crate::error::Result;
 use crate::fracindex;
-use crate::record::{Kind, visible};
+use crate::record::{Kind, Regs, visible};
 use crate::share_lock;
 use crate::track_map;
+use crate::turns::Room;
 
 type Groups = BTreeMap<String, Value>;
+
+/// Every dirty row of a kind.
+const ALL: i64 = -1;
 
 /// Lists whose name starts with `_` (recordings, loops) stay on their device.
 pub fn is_hidden_name(name: &str) -> bool {
@@ -91,7 +95,8 @@ pub fn capture_nodes(ctx: &mut Ctx<'_>) -> Result<()> {
     let theirs = share_lock::marked(ctx.tx)?;
     let mut shared: BTreeMap<String, u64> = BTreeMap::new();
     let mut keys: BTreeMap<String, u64> = BTreeMap::new();
-    for (k, ms) in take_dirty(ctx.tx, "node")? {
+    for (k, ms) in take_dirty(ctx.tx, "node", ALL)? {
+        captured(ctx.tx, "node", &k)?;
         let key = if let Some(id) = k.strip_prefix('#').and_then(|n| n.parse::<i64>().ok()) {
             node_key(ctx.tx, id)?
         } else {
@@ -281,55 +286,80 @@ fn local_entries(tx: &Transaction<'_>, node_id: i64, node: &str) -> Result<Vec<L
     Ok(out)
 }
 
-pub fn capture_entries(ctx: &mut Ctx<'_>) -> Result<()> {
-    let mut nodes: BTreeMap<String, (i64, u64)> = BTreeMap::new();
-    for (k, ms) in take_dirty(ctx.tx, "entries")? {
+/// Captures the changed playlists there is `room` for; whether that is all
+/// of them.
+pub fn capture_entries(ctx: &mut Ctx<'_>, room: &mut Room) -> Result<bool> {
+    let theirs = share_lock::marked(ctx.tx)?;
+    let mut done: BTreeSet<String> = BTreeSet::new();
+    for (k, ms) in take_dirty(ctx.tx, "entries", ALL)? {
+        if !room.take() {
+            return Ok(false);
+        }
+        captured(ctx.tx, "entries", &k)?;
         let Some(id) = k.strip_prefix('#').and_then(|n| n.parse::<i64>().ok()) else {
             continue;
         };
-        let exists: bool = ctx.tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM nodes WHERE id = ?1)",
-            [id],
-            |r| r.get(0),
-        )?;
+        let exists: bool = ctx
+            .tx
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM nodes WHERE id = ?1)")?
+            .query_row([id], |r| r.get(0))?;
         if !exists {
             continue;
         }
-        if let Some(key) = node_key(ctx.tx, id)? {
-            let slot = nodes.entry(key).or_insert((id, 0));
-            slot.1 = slot.1.max(ms);
-        }
-    }
-    let theirs = share_lock::marked(ctx.tx)?;
-    nodes.retain(|key, _| {
-        theirs
-            .get(key)
-            .is_none_or(|access| share_lock::entries_editable(access))
-    });
-    for (node, (id, ms)) in nodes {
-        let entries = local_entries(ctx.tx, id, &node)?;
-        let state = db::load_prefix(ctx.tx, Kind::Entry, &format!("{node}/"))?;
-        let order_of = |key: &str| -> Option<String> {
-            let regs = &state.iter().find(|(k, _)| k == key)?.1;
-            regs.get("pos")?.1.get("order")?.as_str().map(str::to_owned)
+        let Some(node) = node_key(ctx.tx, id)?.filter(|k| !done.contains(k)) else {
+            continue;
         };
-        let existing: Vec<Option<String>> = entries.iter().map(|e| order_of(&e.key)).collect();
-        let orders = fracindex::assign(&existing);
-        let mut here: BTreeSet<&str> = BTreeSet::new();
-        for (e, order) in entries.iter().zip(orders) {
-            here.insert(&e.key);
-            let mut g = Groups::new();
-            g.insert("pos".into(), json!({ "order": order }));
-            g.insert("comment".into(), json!({ "comment": e.comment }));
-            ctx.record(Kind::Entry, &e.key, true, &g, None, ms)?;
+        // Two rows with one identity: the first speaks for both, as of the
+        // later edit.
+        let also: Option<i64> = ctx.tx.query_row(
+            "SELECT MAX(ms) FROM sync_dirty WHERE kind = 'entries' \
+             AND key IN (SELECT '#' || node_id FROM sync_node_keys WHERE key = ?1)",
+            [&node],
+            |r| r.get(0),
+        )?;
+        let ms = ms.max(also.and_then(|ms| ms.try_into().ok()).unwrap_or(0));
+        ctx.tx.execute(
+            "DELETE FROM sync_dirty WHERE kind = 'entries' \
+             AND key IN (SELECT '#' || node_id FROM sync_node_keys WHERE key = ?1)",
+            [&node],
+        )?;
+        let editable = theirs
+            .get(&node)
+            .is_none_or(|access| share_lock::entries_editable(access));
+        if editable {
+            capture_list(ctx, &node, id, ms)?;
         }
-        for (key, regs) in &state {
-            if here.contains(key.as_str()) || !visible(regs) {
-                continue;
-            }
-            if entry_target_resolvable(ctx.tx, key)? {
-                ctx.record(Kind::Entry, key, false, &Groups::new(), None, ms)?;
-            }
+        done.insert(node);
+    }
+    Ok(true)
+}
+
+/// Captures the entries of the playlist `node`, whose row is `id`.
+fn capture_list(ctx: &mut Ctx<'_>, node: &str, id: i64, ms: u64) -> Result<()> {
+    let entries = local_entries(ctx.tx, id, node)?;
+    let state: BTreeMap<String, Regs> = db::load_prefix(ctx.tx, Kind::Entry, &format!("{node}/"))?
+        .into_iter()
+        .collect();
+    let order_of = |key: &str| -> Option<String> {
+        let place = &state.get(key)?.get("pos")?.1;
+        place.get("order")?.as_str().map(str::to_owned)
+    };
+    let existing: Vec<Option<String>> = entries.iter().map(|e| order_of(&e.key)).collect();
+    let orders = fracindex::assign(&existing);
+    let mut here: BTreeSet<&str> = BTreeSet::new();
+    for (e, order) in entries.iter().zip(orders) {
+        here.insert(&e.key);
+        let mut g = Groups::new();
+        g.insert("pos".into(), json!({ "order": order }));
+        g.insert("comment".into(), json!({ "comment": e.comment }));
+        ctx.record(Kind::Entry, &e.key, true, &g, None, ms)?;
+    }
+    for (key, regs) in &state {
+        if here.contains(key.as_str()) || !visible(regs) {
+            continue;
+        }
+        if entry_target_resolvable(ctx.tx, key)? {
+            ctx.record(Kind::Entry, key, false, &Groups::new(), None, ms)?;
         }
     }
     Ok(())
@@ -357,9 +387,14 @@ fn track_known(tx: &Transaction<'_>, uid: &str) -> Result<bool> {
     Ok(!regs.is_empty() && !visible(&regs))
 }
 
-pub fn capture_sessions(ctx: &mut Ctx<'_>) -> Result<()> {
-    let mut names: BTreeMap<String, u64> = BTreeMap::new();
-    for (k, ms) in take_dirty(ctx.tx, "session")? {
+/// Captures the changed history sessions there is `room` for; whether that
+/// is all of them.
+pub fn capture_sessions(ctx: &mut Ctx<'_>, room: &mut Room) -> Result<bool> {
+    for (k, ms) in take_dirty(ctx.tx, "session", ALL)? {
+        if !room.take() {
+            return Ok(false);
+        }
+        captured(ctx.tx, "session", &k)?;
         let name = if let Some(id) = k.strip_prefix('#').and_then(|n| n.parse::<i64>().ok()) {
             ctx.tx
                 .query_row(
@@ -371,12 +406,7 @@ pub fn capture_sessions(ctx: &mut Ctx<'_>) -> Result<()> {
         } else {
             Some(k.trim_start_matches('=').to_owned())
         };
-        if let Some(name) = name {
-            let slot = names.entry(name).or_insert(0);
-            *slot = (*slot).max(ms);
-        }
-    }
-    for (name, ms) in names {
+        let Some(name) = name else { continue };
         let id: Option<i64> = ctx.tx.query_row(
             "SELECT MIN(id) FROM history_sessions WHERE name = ?1",
             [&name],
@@ -389,7 +419,7 @@ pub fn capture_sessions(ctx: &mut Ctx<'_>) -> Result<()> {
         ctx.record(Kind::Session, &name, true, &Groups::new(), None, ms)?;
         capture_plays(ctx, &name, id, ms)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 fn capture_plays(ctx: &mut Ctx<'_>, name: &str, id: i64, ms: u64) -> Result<()> {

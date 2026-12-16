@@ -69,7 +69,7 @@ impl Browser {
                     self.undo_notes.push(Note::Cleared);
                 }
                 Self::report(result);
-                self.refresh();
+                self.refresh_changed(&[]);
             }
             BrowserAsk::DeleteCollection(index) => self.tree_actions.push(
                 BrowserAction::Collection(crate::collections::CollectionAction::Delete(index)),
@@ -78,13 +78,13 @@ impl Browser {
             BrowserAsk::DeleteNode(id) => {
                 let result = self.with_lib_value(|lib| lib.delete_node(id));
                 Self::report(result);
-                self.refresh();
+                self.refresh_changed(&[]);
             }
             BrowserAsk::DeleteSets(sets) => {
                 let result =
                     self.with_lib(|lib| sets.iter().try_for_each(|&id| lib.delete_sample_set(id)));
                 Self::report(result);
-                self.refresh();
+                self.refresh_changed(&[]);
             }
             BrowserAsk::DeleteHistories(sessions) => {
                 let result = self.with_lib(|lib| {
@@ -93,7 +93,7 @@ impl Browser {
                         .try_for_each(|&id| lib.delete_history_session(id))
                 });
                 Self::report(result);
-                self.refresh();
+                self.refresh_changed(&[]);
             }
             BrowserAsk::NmlReplace(path, replace) => self.ask_nml_tags(&path, replace),
             BrowserAsk::SyncSongInfo => self.sync_song_info(),
@@ -396,7 +396,7 @@ impl Browser {
             }
             Err(e) => crate::toast::error(e.to_string()),
         }
-        self.refresh();
+        self.refresh_soon();
         self.check_consistency();
     }
 

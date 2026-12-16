@@ -7,18 +7,40 @@
 use std::any::Any;
 use std::sync::Arc;
 
+type Give = Arc<dyn Fn() -> Box<dyn Any> + Send + Sync>;
+
 /// Gives a turn: the value returned is dropped when the piece of work ends.
 #[derive(Clone)]
-pub struct Pacer(Arc<dyn Fn() -> Box<dyn Any> + Send + Sync>);
+pub struct Pacer {
+    turn: Give,
+    hurry: Option<Give>,
+}
 
 impl Pacer {
     pub fn new(f: impl Fn() -> Box<dyn Any> + Send + Sync + 'static) -> Self {
-        Self(Arc::new(f))
+        Self {
+            turn: Arc::new(f),
+            hurry: None,
+        }
+    }
+
+    /// `f` gives what makes the thread go at its usual speed, for the
+    /// moments of a turn in which the application may wait for it.
+    #[must_use]
+    pub fn with_hurry(mut self, f: impl Fn() -> Box<dyn Any> + Send + Sync + 'static) -> Self {
+        self.hurry = Some(Arc::new(f));
+        self
     }
 
     /// Waits for a turn; hold the value for the length of the work.
     pub fn turn(&self) -> Box<dyn Any> {
-        (self.0)()
+        (self.turn)()
+    }
+
+    /// Hold the value while the application may wait for this thread (a lock
+    /// it needs too): dropped, the thread goes on at the turn's speed.
+    pub fn hurry(&self) -> Option<Box<dyn Any>> {
+        self.hurry.as_ref().map(|f| f())
     }
 }
 

@@ -42,7 +42,7 @@ const OWN_WAIT: Duration = Duration::from_millis(500);
 /// How long a connection that asks the run to yield waits in all (the
 /// library's usual patience with another writer).
 const PATIENCE: Duration = Duration::from_secs(30);
-const YIELD_NAP: Duration = Duration::from_millis(10);
+const YIELD_NAP: Duration = Duration::from_millis(2);
 
 // ---------------------------------------------------------------- former ids
 
@@ -263,7 +263,7 @@ pub fn ask_to_yield(lib: &mut Library) -> Result<()> {
 }
 
 pub fn stop_asking(lib: &mut Library) -> Result<()> {
-    Ok(lib.sync_connection().busy_timeout(PATIENCE)?)
+    Ok(fades_library::wait_for_writers(lib.sync_connection())?)
 }
 
 /// What a run did.

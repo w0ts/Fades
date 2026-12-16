@@ -72,6 +72,14 @@ impl CollectionState {
         self.take_synced(Synced::read(lib, self.devices.as_ref()));
     }
 
+    /// Only the tracks still `here` count.
+    pub(super) fn forget(&mut self, here: &HashSet<i64>) {
+        self.arrived.retain(|id| here.contains(id));
+        for tracks in self.synced.values_mut() {
+            tracks.retain(|id| here.contains(id));
+        }
+    }
+
     pub(super) fn take_synced(&mut self, read: Synced) {
         self.synced = read.collections;
         self.arrived = read.arrived;

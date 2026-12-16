@@ -536,7 +536,7 @@ impl Browser {
             }
             Err(e) => crate::toast::error(format!("Import failed: {e}")),
         }
-        self.refresh();
+        self.refresh_soon();
     }
 
     fn import_outside_playlists(&mut self, kind: Outside, at: &[usize]) {
@@ -585,7 +585,7 @@ impl Browser {
             }
         }
         self.message = Some(format!("Imported {tracks} tracks, {lists} playlists"));
-        self.refresh();
+        self.refresh_soon();
     }
 
     pub(super) fn sync_song_info(&mut self) {
@@ -597,7 +597,7 @@ impl Browser {
             Ok(n) => self.message = Some(format!("Synced {n} tracks")),
             Err(e) => crate::toast::error(e.to_string()),
         }
-        self.refresh();
+        self.refresh_soon();
     }
 
     pub(super) fn open_outside(&mut self, kind: Outside, at: Vec<usize>) {

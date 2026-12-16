@@ -2,7 +2,7 @@
 
 Status: built and tested headless (2026-12-08); the app hosts it since stage 2b (`crates/app/src/sync_host`, the Fades Sync page). The transport is the Syncthing-compatible engine in `crates/bep` ([fades-bep.md](fades-bep.md), [fades-sync-bep-plan.md](fades-sync-bep-plan.md) section 8.1). Fades Sync is the user's **own** devices; Fades Share (other people) is separate.
 
-A live SQLite file cannot be file-synced. Each device therefore exports its library as **record files** into synced folders and merges the other devices' files back in one transaction.
+A live SQLite file cannot be file-synced. Each device therefore exports its library as **record files** into synced folders and merges the other devices' files back, in short transactions the app can write between.
 
 ## 1. Folders
 
@@ -43,13 +43,13 @@ What never travels: paths, drive state, window/layout state, audio devices, MIDI
 - **Capture** compares each changed record with its registers and writes a new register only for a group whose value differs. Re-analysis that gives the same numbers writes nothing.
 - Numbers are read back exactly (`serde_json`'s `float_roundtrip`): a value one digit off in the 16th place would be captured as an edit and sent back.
 - **Export** (`Exporter::run`): capture, then append the registers written since the last export (`author = this device`, `seq > exported_seq`) to the device's shard files. Shards roll over at 4 MiB. Compaction (when the files hold more than twice the live registers, or on request) rewrites them with only current registers and a new `epoch` so readers start again.
-- **Import** (`Importer::run`): reads only what is new in each file (offset kept per file and epoch; a half-written last line waits), captures local edits first (so a merge can never overwrite an edit not yet exported), merges registers, projects the changed records into the tables, all in **one transaction** together with the file offsets: idempotent, order-independent, resumable (a crash rolls everything back).
+- **Import** (`Importer::run`): reads only what is new in each file (offset kept per file and epoch; a half-written last line waits), captures local edits first (so a merge can never overwrite an edit not yet exported), merges registers, projects the changed records into the tables: idempotent, order-independent, resumable. It works in **short steps** (about 10 ms each, with a pause after it), because the app writes to the same file from the thread that draws the screen. Each step is one transaction that captures what was edited since the last one, merges some records and leaves the tables as the registers say; a track and what waits for it go in the same step. The file offsets are written by the last step, so an import that is stopped keeps the steps it made and reads the files again the next time.
 - **File format**: header line `{"fades_sync":1,"epoch":..,"device":..,"kind":..}`, then `{"k","i","g","c","v"}` lines. A file with a **newer** format is skipped and reported; an older or minimal header is read. A file with a bad line is rejected as a whole (nothing of it is applied) and reported; other files still apply. Unknown record kinds are ignored.
 
 ## 4. Safety
 
 - A tombstone removes **library rows only**; an import never deletes or writes an audio file.
-- **Backup before the first import on a device**, and before any import that would remove more than **5 %** of the rows or more than **200** rows (tracks + lists + entries + plays). The large removal also needs the caller's confirmation: without `ImportOptions::confirmed` the import applies nothing and returns `ImportOutcome::NeedsConfirm(ImportPlan)` (headless default = refuse). Without a backup folder, an import that needs a backup stops with an error.
+- **Backup before the first import on a device**, and before any import that would remove more than **5 %** of the rows or more than **200** rows (tracks + lists + entries + plays). The large removal also needs the caller's confirmation: without `ImportOptions::confirmed` the import applies nothing and returns `ImportOutcome::NeedsConfirm(ImportPlan)` (headless default = refuse). What it would remove is found out by trying it on a copy of the library (`rehearsal`), only when the records name that many removals. Should edits made meanwhile push the removals over the limit all the same, the import stops before the step that would, and asks. Without a backup folder, an import that needs a backup stops with an error.
 - A library syncs as one device: exporting under another device id is refused.
 - Settings: names are validated (no separators, no leading dot), item size is capped, a bad file is reported and skipped.
 

@@ -383,6 +383,14 @@ pub struct Changes {
     elsewhere: i64,
 }
 
+impl Changes {
+    /// Whether this connection itself wrote nothing since `earlier`.
+    #[must_use]
+    pub fn same_here(&self, earlier: &Self) -> bool {
+        self.here == earlier.here
+    }
+}
+
 #[derive(Debug)]
 pub struct Library {
     conn: Connection,
@@ -657,6 +665,28 @@ fn insert_file(conn: &Connection, path: &Path, path_text: &str, facts: FileFacts
 /// (the browser, the analysis, Fades Sync's imports), and a long write of
 /// one must not fail the others after the driver's default five seconds.
 const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Between two looks whether the other writer is done. Shorter than the
+/// pauses a long write makes to let others in (`fades-syncdata`), so a wait
+/// ends with the first of them; the driver's own wait looks every 100 ms
+/// after a while, and misses them.
+const BUSY_LOOK: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// Waits a moment for another connection's write; `false` once `tries` such
+/// waits were long enough to give up.
+fn wait_a_moment(tries: i32) -> bool {
+    let waited = BUSY_LOOK.saturating_mul(u32::try_from(tries).unwrap_or(u32::MAX));
+    let go_on = waited < BUSY_WAIT;
+    if go_on {
+        std::thread::sleep(BUSY_LOOK);
+    }
+    go_on
+}
+
+/// Has `conn` wait for the writes of other connections, as every library
+/// does.
+pub fn wait_for_writers(conn: &Connection) -> rusqlite::Result<()> {
+    conn.busy_handler(Some(wait_a_moment))
+}
 
 impl Library {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -668,7 +698,7 @@ impl Library {
     }
 
     fn init(mut conn: Connection) -> Result<Self> {
-        conn.busy_timeout(BUSY_WAIT)?;
+        wait_for_writers(&conn)?;
         // A transaction takes the write lock as it begins, waiting its turn
         // as above: one that reads first and writes after cannot wait for a
         // writer of another connection, and fails at once.
@@ -711,6 +741,15 @@ impl Library {
             .conn
             .prepare(&format!("SELECT {TRACK_COLUMNS} FROM tracks ORDER BY id"))?;
         let rows = stmt.query_map([], track_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The numbers of all tracks, in order.
+    pub fn track_ids(&self) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id FROM tracks ORDER BY id")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

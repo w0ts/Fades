@@ -927,7 +927,7 @@ impl Browser {
                     .library()
                     .map_or(Ok(()), |lib| lib.delete_history_session(id));
                 Self::report(result);
-                self.refresh();
+                self.refresh_changed(&[]);
                 ui.close();
             }
         });
@@ -1154,7 +1154,7 @@ impl Browser {
         let old = crate::favorites::node_path(&self.nodes, id);
         let result = self.with_lib(|lib| lib.move_node(id, parent));
         Self::report(result);
-        self.refresh();
+        self.refresh_changed(&[]);
         if let (Some(old), Some(new)) = (old, crate::favorites::node_path(&self.nodes, id)) {
             crate::favorites::retarget(&mut self.favorites, &old, &new);
         }
@@ -1325,7 +1325,7 @@ impl Browser {
         }
         if let Some(result) = result {
             Self::report(result.map(drop));
-            self.refresh();
+            self.refresh_changed(&[]);
         }
     }
 
@@ -1348,20 +1348,20 @@ impl Browser {
         });
         match made {
             Ok(node) => {
-                self.refresh();
+                self.refresh_changed(&[]);
                 crate::wifi_sync::request::send_tracks(node);
             }
             Err(e) => Self::report(Err(e)),
         }
     }
 
-    fn new_playlist(&mut self, parent: Option<i64>, kind: NodeKind, base: &str) {
+    pub(super) fn new_playlist(&mut self, parent: Option<i64>, kind: NodeKind, base: &str) {
         let result = self.with_lib_value(|lib| {
             let name = lib.unique_node_name(parent, base)?;
             lib.create_node(parent, kind, &name, None)
         });
         Self::report(result.map(drop));
-        self.refresh();
+        self.refresh_changed(&[]);
     }
 
     /// Opens the editor of a new smartlist at the top (tests).
@@ -1394,7 +1394,7 @@ impl Browser {
             NameAnswer::Open => self.renaming = Some((id, name, error)),
             NameAnswer::Cancel => {}
             NameAnswer::Ok => match self.with_lib(|lib| lib.rename_node_checked(id, &name)) {
-                Ok(()) => self.refresh(),
+                Ok(()) => self.refresh_changed(&[]),
                 Err(e) => self.renaming = Some((id, name, Some(e.to_string()))),
             },
         }
@@ -1439,7 +1439,7 @@ impl Browser {
         let tracks: Vec<i64> = added.iter().map(|(id, _)| *id).collect();
         lib.add_to_playlist(list, &tracks)?;
         let new = self.not_listed(&added);
-        self.refresh();
+        self.refresh_changed(&[]);
         self.show(Source::Node(list));
         self.recall(new, &tracks);
         Ok(())
@@ -1489,7 +1489,7 @@ impl Browser {
                 });
                 match result {
                     Ok(id) => {
-                        self.refresh();
+                        self.refresh_changed(&[]);
                         self.show(Source::Node(id));
                     }
                     Err(e) => {

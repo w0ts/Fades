@@ -302,23 +302,48 @@ pub fn find(conn: &Connection, uid: &str) -> Result<Option<i64>> {
 /// paths do not travel, and the identity is unchanged. Returns how many
 /// stand-ins got their file.
 pub fn relink(tx: &Transaction<'_>) -> Result<usize> {
-    let pairs: Vec<(i64, i64)> = {
-        let mut stmt = tx.prepare(
-            "SELECT p.id, MIN(r.id) FROM tracks p JOIN tracks r ON r.id != p.id \
-             AND (r.uid = p.uid OR r.id IN (SELECT track_id FROM uid_aliases WHERE old_uid = p.uid)) \
-             WHERE p.path LIKE 'fades-sync:%' AND p.uid IS NOT NULL AND r.path NOT LIKE 'fades-sync:%' \
-             GROUP BY p.id",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
+    let mut stmt = tx.prepare(
+        "SELECT p.id, MIN(r.id) FROM tracks p JOIN tracks r ON r.id != p.id \
+         AND (r.uid = p.uid OR r.id IN (SELECT track_id FROM uid_aliases WHERE old_uid = p.uid)) \
+         WHERE p.path LIKE 'fades-sync:%' AND p.uid IS NOT NULL AND r.path NOT LIKE 'fades-sync:%' \
+         GROUP BY p.id",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let pairs: Vec<(i64, i64)> = rows.collect::<rusqlite::Result<_>>()?;
+    join(tx, &pairs)
+}
+
+/// [`relink`], looking only at the rows about to be captured, the first
+/// `most` of the journal: one that came since the last capture, or got its
+/// identity since, is in there.
+pub(crate) fn relink_changed(tx: &Transaction<'_>, most: i64) -> Result<usize> {
+    let changed = "(SELECT CAST(substr(key, 2) AS INTEGER) AS id FROM \
+         (SELECT key FROM sync_dirty WHERE kind = 'track' ORDER BY key LIMIT ?1) \
+         WHERE substr(key, 1, 1) = '#') d CROSS JOIN tracks r ON r.id = d.id";
+    let pair = "p.path LIKE 'fades-sync:%' AND r.path NOT LIKE 'fades-sync:%'";
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT stand_in, MIN(real) FROM ( \
+             SELECT p.id AS stand_in, r.id AS real FROM {changed} \
+             CROSS JOIN tracks p ON p.uid = r.uid WHERE {pair} \
+             UNION ALL SELECT p.id, r.id FROM {changed} \
+             CROSS JOIN uid_aliases a ON a.track_id = r.id \
+             CROSS JOIN tracks p ON p.uid = a.old_uid WHERE {pair}) \
+         GROUP BY stand_in",
+    ))?;
+    let rows = stmt.query_map([most], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let pairs: Vec<(i64, i64)> = rows.collect::<rusqlite::Result<_>>()?;
+    join(tx, &pairs)
+}
+
+/// Gives each stand-in (first) the file of the real row (second).
+fn join(tx: &Transaction<'_>, pairs: &[(i64, i64)]) -> Result<usize> {
     if pairs.is_empty() {
         return Ok(0);
     }
     let muted: i64 = tx.query_row("SELECT muted FROM sync_mute", [], |r| r.get(0))?;
     crate::db::set_muted(tx, true)?;
     let mut linked = 0;
-    for &(stand_in, real) in &pairs {
+    for &(stand_in, real) in pairs {
         let path: Option<String> = tx
             .query_row("SELECT path FROM tracks WHERE id = ?1", [real], |r| {
                 r.get(0)

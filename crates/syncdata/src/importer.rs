@@ -1,37 +1,43 @@
-//! Import: other devices' record files merged into the library in one
-//! transaction.
+//! Import: other devices' record files merged into the library, in steps
+//! that each leave it whole (`import_steps`), so the app can write in
+//! between.
 //!
 //! The merge is idempotent (a file read twice changes nothing), commutative
-//! (files in any order give the same library) and resumable (how far each
-//! file was read is stored in the same transaction as what it changed).
+//! (files in any order give the same library) and resumable: how far each
+//! file was read is stored with the last step, and an import that was
+//! stopped before it reads them again and goes on with what is left.
 //! Safety: before the first import on a device, and before any import that
 //! would remove more than 5 % of the rows or more than 200 rows, a copy of
 //! the library is written to the backup folder; the large removal also needs
 //! the caller's confirmation ([`ImportOptions::confirmed`]), and without it
-//! nothing is applied. An import never touches audio files.
+//! nothing is applied: an import that may remove that much is tried on a
+//! copy first (`rehearsal`). An import never touches audio files.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fades_bep::CancelToken;
+use fades_bep::pace::Pacer;
 use fades_library::Library;
 use fades_library::backup::{BackupBuilder, Day, KEEPS_BACKUPS, Meta, device_label};
-use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
-use serde_json::Value;
+use rusqlite::{Connection, OptionalExtension as _, params};
 
-use crate::capture::{CaptureStats, Ctx, capture};
+use crate::arrived::{Shared, forget_uncovered, uncovered};
+use crate::capture::{CaptureStats, capture_in_turns};
 use crate::compact;
 use crate::db;
 use crate::error::{Error, Result};
-use crate::project::{Effects, project_track};
-use crate::project_lists::{pending, project_entries, project_nodes, project_session};
-use crate::record::{Cell, Kind, Register, merge};
+use crate::import_steps::{Step, Waiting, has_list, may_remove, moved_to};
+use crate::project::Effects;
+use crate::project_lists::pending;
+use crate::record::{Kind, Register};
+use crate::rehearsal::Rehearsal;
 use crate::scope_db;
 use crate::scope_file::{self, Filter, Local, SourceScope, Takes};
 use crate::shard::{self, Read, Skip};
 use crate::share_in::{Admitted, Gate};
+use crate::turns::Turns;
 
 /// More rows than this removed needs confirmation.
 pub const MAX_REMOVED_ROWS: usize = 200;
@@ -162,6 +168,17 @@ impl ScopePlan {
         Some(out)
     }
 
+    /// Whether the records of `device` are read: a device that showed up
+    /// after the plan is read next time, from the start.
+    fn reads(&self, device: &str) -> bool {
+        !self.choosing || self.sources.contains_key(device)
+    }
+
+    /// Whether the list `key` comes back, were it removed here before.
+    fn brings_back(&self, key: &str) -> bool {
+        (self.all || self.grown.contains(key)) && !self.remove.contains(key)
+    }
+
     fn filter(&self, device: &str) -> Filter {
         match self.sources.get(device) {
             Some(s) => s.filter.clone(),
@@ -171,9 +188,26 @@ impl ScopePlan {
     }
 }
 
-enum Attempt {
-    Committed(CaptureStats, Effects),
-    Held(CaptureStats, usize, Effects),
+/// The removals of an import so far, held against what needs a yes.
+#[derive(Debug, Clone, Copy)]
+struct Guard {
+    /// The rows the library had.
+    rows: usize,
+    /// A large removal was confirmed, or tried and found not to be one.
+    settled: bool,
+}
+
+/// What an import has done so far.
+#[derive(Debug, Default)]
+struct Done {
+    capture: CaptureStats,
+    fx: Effects,
+    seen: usize,
+    changed: usize,
+    tracks_changed: bool,
+    shares_changed: bool,
+    /// It stopped before a step that would have made the removals large.
+    held: bool,
 }
 
 /// Merges the record files of the other devices under `root` into a library.
@@ -188,6 +222,7 @@ pub struct Importer {
     gate: Option<Gate>,
     /// A safety copy is made before the imports that need one.
     copies: bool,
+    turns: Turns,
 }
 
 impl Importer {
@@ -198,7 +233,22 @@ impl Importer {
             takes: None,
             gate: None,
             copies: KEEPS_BACKUPS,
+            turns: Turns::default(),
         }
+    }
+
+    /// While a step holds the library, the thread goes at the speed `pacer`
+    /// gives it then.
+    #[must_use]
+    pub fn with_pacer(mut self, pacer: Option<Pacer>) -> Self {
+        self.turns.set_pacer(pacer);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_turns(mut self, turns: Turns) -> Self {
+        self.turns = turns;
+        self
     }
 
     /// Whether a safety copy is made before the imports that need one (as
@@ -278,119 +328,172 @@ impl Importer {
         if reads.is_empty() && !plan.changed {
             return Ok(ImportOutcome::Applied(report));
         }
-        let may_commit = !first || !self.copies;
-        let attempt = self.attempt(conn, &reads, &plan, &mut report, may_commit, false)?;
-        let (stats, rows_before, fx) = match attempt {
-            Attempt::Committed(stats, fx) => {
-                report.effects = fx;
-                report.capture = stats;
-                return Ok(ImportOutcome::Applied(report));
+        // First, so that what is removed is told from what the person did.
+        let captured = capture_in_turns(conn, &self.device, &self.turns, cancel)?;
+        let records = records(&reads, &plan);
+        let rows = count_rows(conn)?;
+        let may_be_big = big_removal(self.may_remove(conn, &records, &plan)?, rows);
+        if may_be_big && !opts.confirmed {
+            let fx = self.rehearse(conn, &reads, &records, &plan, cancel)?;
+            if big_removal(fx.removed(), rows) {
+                return Ok(needs_confirm(rows, fx));
             }
-            Attempt::Held(stats, rows_before, fx) => (stats, rows_before, fx),
-        };
-        let big = big_removal(fx.removed(), rows_before);
-        if big && !opts.confirmed {
-            return Ok(ImportOutcome::NeedsConfirm(ImportPlan {
-                rows_before,
-                would_remove: fx,
-                reason: format!(
-                    "{} rows would be removed out of {rows_before}",
-                    fx.removed()
-                ),
-                friend: None,
-            }));
         }
-        let _ = stats;
-        if self.copies {
+        if self.copies && (first || may_be_big && opts.confirmed) {
             report.backup = Some(self.backup(conn, opts)?);
         }
-        match self.attempt(conn, &reads, &plan, &mut report, true, true)? {
-            Attempt::Committed(stats, fx) | Attempt::Held(stats, _, fx) => {
-                report.effects = fx;
-                report.capture = stats;
-            }
+        let guard = Guard {
+            rows,
+            settled: opts.confirmed || may_be_big,
+        };
+        let mut done = self.apply(conn, &reads, &records, &plan, guard, cancel)?;
+        if done.held {
+            return Ok(needs_confirm(rows, done.fx));
         }
+        done.capture.add(captured);
+        report.registers_seen = done.seen;
+        report.registers_changed = done.changed;
+        report.shares_changed = done.shares_changed;
+        report.effects = done.fx;
+        report.capture = done.capture;
         Ok(ImportOutcome::Applied(report))
     }
 
-    /// Merges in a transaction. It is committed when  and the
-    /// import removes nothing that needs confirmation; otherwise it is
-    /// rolled back and what it would do is reported.
-    fn attempt(
+    /// The most rows this import can take out of the library.
+    fn may_remove(
+        &self,
+        conn: &Connection,
+        records: &[Record<'_>],
+        plan: &ScopePlan,
+    ) -> Result<usize> {
+        let mut rows = scope_db::rows_of(conn, &plan.remove)?;
+        for (_, r) in records {
+            rows += usize::from(may_remove(conn, r)?);
+        }
+        Ok(rows + self.let_go(conn, plan)?.map_or(0, |gone| gone.tracks.len()))
+    }
+
+    /// What the import would do, tried on a copy of the library.
+    fn rehearse(
+        &self,
+        conn: &Connection,
+        reads: &[FileRead],
+        records: &[Record<'_>],
+        plan: &ScopePlan,
+        cancel: &CancelToken,
+    ) -> Result<Effects> {
+        let mut copy = Rehearsal::of(conn)?;
+        let alone = Self {
+            turns: Turns::alone(),
+            ..self.clone()
+        };
+        let guard = Guard {
+            rows: 0,
+            settled: true,
+        };
+        let done = alone.apply(&mut copy.conn, reads, records, plan, guard, cancel)?;
+        Ok(done.fx)
+    }
+
+    /// Merges `records` and follows `plan`, step by step.
+    fn apply(
         &self,
         conn: &mut Connection,
         reads: &[FileRead],
+        records: &[Record<'_>],
         plan: &ScopePlan,
-        report: &mut ImportReport,
-        may_commit: bool,
-        removal_ok: bool,
-    ) -> Result<Attempt> {
-        let tx = conn.transaction()?;
-        let (stats, (rows_before, fx)) = self.merge_in(&tx, reads, plan, report)?;
-        let big = big_removal(fx.removed(), rows_before);
-        if may_commit && (!big || removal_ok) {
-            db::set_meta(&tx, "imported_once", "1")?;
-            tx.commit()?;
-            return Ok(Attempt::Committed(stats, fx));
+        guard: Guard,
+        cancel: &CancelToken,
+    ) -> Result<Done> {
+        let mut steps = Steps {
+            device: &self.device,
+            turns: &self.turns,
+            guard,
+            cancel,
+            held: None,
+            done: Done::default(),
+        };
+        let admitted = self.prepare(conn, plan, &mut steps)?;
+        let waiting = Waiting::read(conn)?;
+        let units = records.chunk_by(|(a, _), (b, _)| a.unit() == b.unit());
+        steps.run(conn, units, |step, done, unit| {
+            let mine = |r: &Register| admitted.as_ref().is_none_or(|a| a.allows(r));
+            // A share's records go by keys of the host's here.
+            let localised: Option<Vec<Register>> = self
+                .gate
+                .as_ref()
+                .map(|gate| unit.iter().map(|(_, r)| gate.localise(r)).collect());
+            let unit: Vec<&Register> = match &localised {
+                Some(own) => own.iter().filter(|r| mine(r)).collect(),
+                None => unit.iter().map(|(_, r)| *r).collect(),
+            };
+            let changed = step.merge(&unit, &waiting)?;
+            done.seen += unit.len();
+            done.changed += changed;
+            done.tracks_changed |= changed > 0 && unit.iter().any(|r| r.kind == Kind::Track);
+            Ok(())
+        })?;
+        let again = looked_at_again(conn, plan)?;
+        steps.run(conn, again.into_iter(), |step, _, (kind, key)| {
+            if kind == Kind::Node && plan.brings_back(&key) {
+                scope_db::forget_removed(step.tx(), &key)?;
+            }
+            step.again(kind, &key)
+        })?;
+        if let Some(gone) = self.let_go(conn, plan)? {
+            let shared = gone.shared(&self.device);
+            steps.run(conn, gone.tracks.iter(), |step, _, id| {
+                let went = forget_uncovered(step.tx(), &shared, *id)?;
+                step.fx.tracks_removed += usize::from(went);
+                Ok(())
+            })?;
         }
-        Ok(Attempt::Held(stats, rows_before, fx))
+        steps.run(conn, std::iter::once(()), |step, done, ()| {
+            self.finish(step, done, reads, plan, admitted.as_ref())
+        })?;
+        Ok(steps.done)
     }
 
-    fn merge_in(
+    /// What comes before the records: the lists to remove here go, and what
+    /// a share may bring is worked out and noted down.
+    fn prepare(
         &self,
-        tx: &Transaction<'_>,
+        conn: &mut Connection,
+        plan: &ScopePlan,
+        steps: &mut Steps<'_>,
+    ) -> Result<Option<Admitted>> {
+        if self.gate.is_none() && plan.remove.is_empty() {
+            return Ok(None);
+        }
+        let mut cut = self.gate.as_ref().map(|gate| gate.cut(&self.root));
+        let mut admitted = None;
+        steps.run(conn, std::iter::once(()), |step, _, ()| {
+            scope_db::remove_lists(step.tx(), &plan.remove, &mut step.fx)?;
+            if let (Some(gate), Some(cut)) = (&self.gate, cut.take()) {
+                admitted = Some(gate.admit(step.tx(), &self.root, cut)?);
+            }
+            Ok(())
+        })?;
+        Ok(admitted)
+    }
+
+    /// The last step: how far each file was read, and what is kept of the
+    /// choices, once everything they bring is in.
+    fn finish(
+        &self,
+        step: &mut Step<'_>,
+        done: &mut Done,
         reads: &[FileRead],
         plan: &ScopePlan,
-        report: &mut ImportReport,
-    ) -> Result<(CaptureStats, (usize, Effects))> {
-        let mut ctx = Ctx::new(tx, &self.device)?;
-        capture(&mut ctx)?;
-        let stats = ctx.stats;
-        let rows_before = count_rows(tx)?;
-        db::set_muted(tx, true)?;
-        let admitted: Option<Admitted> = match &self.gate {
-            Some(gate) => Some(gate.admit(tx, &self.root)?),
-            None => None,
-        };
-        if plan.all {
-            scope_db::forget_removed(tx, None)?;
-        } else {
-            scope_db::forget_removed(tx, Some(&plan.grown))?;
-        }
-        let mut changed: BTreeSet<(Kind, String)> = BTreeSet::new();
-        let (mut seen, mut changed_regs) = (0, 0);
-        for (device, file, read) in reads {
-            if plan.choosing && !plan.sources.contains_key(device) {
-                // Showed up after the plan: read next time, from the start.
-                continue;
-            }
-            let filter = plan.filter(device);
-            for r in &read.registers {
-                // A share's records go by keys of the host's here.
-                let r = match &self.gate {
-                    Some(gate) => Cow::Owned(gate.localise(r)),
-                    None => Cow::Borrowed(r),
-                };
-                let r = r.as_ref();
-                let refused = admitted.as_ref().is_some_and(|a| !a.allows(r));
-                let kept = plan.sources.get(device).is_some_and(|s| s.keeps(r));
-                if refused || kept || !filter.admits(r.kind, &r.key) {
-                    continue;
-                }
-                seen += 1;
-                ctx.hlc.observe(&r.clock);
-                if merge_one(&mut ctx, r)? {
-                    changed_regs += 1;
-                    changed.insert((r.kind, r.key.clone()));
-                }
-            }
+        admitted: Option<&Admitted>,
+    ) -> Result<()> {
+        let tx = step.tx();
+        for (device, file, read) in reads.iter().filter(|(d, _, _)| plan.reads(d)) {
             tx.execute(
                 "INSERT OR REPLACE INTO sync_files (device, file, epoch, offset) VALUES (?1, ?2, ?3, ?4)",
                 params![device, file, read.epoch, read.offset as i64],
             )?;
         }
-        let mut fx = Effects::default();
-        scope_db::remove_lists(tx, &plan.remove, &mut fx)?;
         for (device, source) in &plan.sources {
             if let Some(collections) = &source.collections {
                 scope_db::store_collections(tx, device, collections)?;
@@ -400,44 +503,38 @@ impl Importer {
         // A device that is gone, or has nothing chosen, keeps no collections
         // (a share says nothing about the own devices').
         if self.gate.is_none() {
-            let keep = plan.known();
-            scope_db::forget_collections_except(tx, &keep)?;
+            scope_db::forget_collections_except(tx, &plan.known())?;
         }
-        let projected = project_all(tx, &changed, plan, self.gate.is_some())?;
-        fx.tracks_added += projected.tracks_added;
-        fx.tracks_removed += projected.tracks_removed;
-        fx.nodes_removed += projected.nodes_removed;
-        fx.entries_removed += projected.entries_removed;
-        fx.plays_removed += projected.plays_removed;
-        self.let_go(tx, plan, &mut fx)?;
+        if let (Some(gate), Some(admitted)) = (&self.gate, admitted) {
+            step.all_nodes();
+            step.project()?;
+            done.shares_changed = gate.settle(tx, admitted)?;
+        }
         // After the projection: the rows carry their new identities.
-        if changed.iter().any(|(kind, _)| *kind == Kind::Track) {
+        if done.tracks_changed {
             compact::prune_moved(tx)?;
         }
-        if let (Some(gate), Some(admitted)) = (&self.gate, &admitted) {
-            report.shares_changed = gate.settle(tx, admitted)?;
-        }
-        ctx.finish()?;
-        db::set_muted(tx, false)?;
-        report.registers_seen = seen;
-        report.registers_changed = changed_regs;
-        Ok((stats, (rows_before, fx)))
+        db::set_meta(tx, "imported_once", "1")
     }
 
     /// The stand-ins (rows without audio here) of the own devices' tracks
-    /// that are no longer shared leave the library; a track with its audio
-    /// here always stays.
-    fn let_go(&self, tx: &Transaction<'_>, plan: &ScopePlan, fx: &mut Effects) -> Result<()> {
+    /// that are no longer shared, which leave the library; a track with its
+    /// audio here always stays.
+    fn let_go(&self, conn: &Connection, plan: &ScopePlan) -> Result<Option<LetGo>> {
         let Some(takes) = self.takes.as_ref().filter(|_| self.gate.is_none()) else {
-            return Ok(());
+            return Ok(None);
         };
         let agreed = scope_file::agreed(&self.root, &self.device, takes);
-        if let Some(covered) = plan.covered(&agreed) {
-            let devices: BTreeSet<String> = plan.sources.keys().cloned().collect();
-            fx.tracks_removed +=
-                crate::arrived::forget_uncovered(tx, &self.device, &devices, &covered)?;
-        }
-        Ok(())
+        let Some(covered) = plan.covered(&agreed) else {
+            return Ok(None);
+        };
+        let mut gone = LetGo {
+            devices: plan.sources.keys().cloned().collect(),
+            covered,
+            tracks: Vec::new(),
+        };
+        gone.tracks = uncovered(conn, &gone.shared(&self.device), None)?;
+        Ok(Some(gone))
     }
 
     /// Works out what this device's choices change. A choice that grew
@@ -547,113 +644,183 @@ impl Importer {
     }
 }
 
-/// Whether the list `key` has a row here.
-fn has_list(conn: &Connection, key: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sync_node_keys k JOIN nodes n ON n.id = k.node_id WHERE k.key = ?1)",
-        [key],
-        |r| r.get(0),
-    )?)
-}
-
 /// A file whose size is the offset already read has nothing new.
 fn known_complete(path: &Path, offset: u64) -> bool {
     offset > 0 && std::fs::metadata(path).is_ok_and(|m| m.len() == offset)
 }
 
-fn merge_one(ctx: &mut Ctx<'_>, r: &Register) -> Result<bool> {
-    let current: Option<Cell> = {
-        let mut stmt = ctx.tx.prepare_cached(
-            "SELECT clock, value FROM sync_state WHERE kind = ?1 AND key = ?2 AND grp = ?3",
-        )?;
-        stmt.query_row(params![r.kind.as_str(), r.key, r.group], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .optional()?
-        .and_then(|(c, v)| {
-            Some((
-                crate::clock::Clock::parse(&c)?,
-                serde_json::from_str::<Value>(&v).ok()?,
-            ))
-        })
-    };
-    match merge(
-        &r.group,
-        current.as_ref(),
-        &(r.clock.clone(), r.value.clone()),
-    ) {
-        Some(cell) => {
-            ctx.seq += 1;
-            db::put(ctx.tx, r.kind, &r.key, &r.group, &cell, ctx.seq)?;
-            Ok(true)
+fn needs_confirm(rows_before: usize, fx: Effects) -> ImportOutcome {
+    ImportOutcome::NeedsConfirm(ImportPlan {
+        rows_before,
+        would_remove: fx,
+        reason: format!(
+            "{} rows would be removed out of {rows_before}",
+            fx.removed()
+        ),
+        friend: None,
+    })
+}
+
+/// The stand-ins that are no longer shared, and what that goes by.
+struct LetGo {
+    devices: BTreeSet<String>,
+    covered: BTreeSet<String>,
+    tracks: Vec<i64>,
+}
+
+impl LetGo {
+    fn shared<'a>(&'a self, own: &'a str) -> Shared<'a> {
+        Shared {
+            own,
+            devices: &self.devices,
+            covered: &self.covered,
         }
-        None => Ok(false),
     }
 }
 
-/// Projects every changed record and every list a scope holds again, then
-/// retries what waited for a track. Lists removed here at another device's
-/// request stay away.
-fn project_all(
-    tx: &Transaction<'_>,
-    changed: &BTreeSet<(Kind, String)>,
-    plan: &ScopePlan,
-    share: bool,
-) -> Result<Effects> {
-    let mut fx = Effects::default();
-    let mut by_kind: BTreeMap<Kind, BTreeSet<String>> = BTreeMap::new();
-    for (kind, key) in changed {
-        by_kind.entry(*kind).or_default().insert(key.clone());
+/// Where a register comes in the order an import takes them: tracks before
+/// the lists that name them, and all of one record together. The identity a
+/// track had before comes right before the one it has now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Place<'r> {
+    kind: Kind,
+    /// The record, or the identity its track moved to.
+    unit: &'r str,
+    moved: std::cmp::Reverse<bool>,
+    key: &'r str,
+}
+
+impl Place<'_> {
+    /// What one step takes whole: a step never ends between a track's two
+    /// identities, nor with some of the lists in. A list whose folder is
+    /// still to come stands at the top level, and a capture before the next
+    /// step would take that for the person's doing.
+    fn unit(&self) -> (Kind, &str) {
+        let one = if self.kind == Kind::Node {
+            ""
+        } else {
+            self.unit
+        };
+        (self.kind, one)
     }
-    let empty = BTreeSet::new();
-    for uid in by_kind.get(&Kind::Track).unwrap_or(&empty) {
-        project_track(tx, uid, &mut fx)?;
-    }
-    let held = scope_db::removed(tx)?;
-    let forced = plan.all || !plan.grown.is_empty() || share;
-    if by_kind.contains_key(&Kind::Node) || by_kind.contains_key(&Kind::Entry) || forced {
-        project_nodes(tx, &held, &mut fx)?;
-    }
-    let mut lists: BTreeSet<String> = by_kind.get(&Kind::Node).cloned().unwrap_or_default();
-    lists.extend(plan.grown.iter().cloned());
-    if plan.all {
-        lists.extend(
-            crate::db::load_prefix(tx, Kind::Node, "")?
-                .into_iter()
-                .map(|(k, _)| k),
+}
+
+type Record<'r> = (Place<'r>, &'r Register);
+
+/// The registers `plan` takes of what was read, in the order they come in.
+fn records<'r>(reads: &'r [FileRead], plan: &ScopePlan) -> Vec<Record<'r>> {
+    let mut taken: Vec<&Register> = Vec::new();
+    for (device, _, read) in reads.iter().filter(|(d, _, _)| plan.reads(d)) {
+        let filter = plan.filter(device);
+        let source = plan.sources.get(device);
+        taken.extend(
+            read.registers
+                .iter()
+                .filter(|r| !source.is_some_and(|s| s.keeps(r)) && filter.admits(r.kind, &r.key)),
         );
     }
-    lists.extend(
-        by_kind
-            .get(&Kind::Entry)
-            .unwrap_or(&empty)
-            .iter()
-            .filter_map(|k| k.split('/').next().map(str::to_owned)),
-    );
-    let mut sessions: BTreeSet<String> = by_kind.get(&Kind::Session).cloned().unwrap_or_default();
-    sessions.extend(
-        by_kind
-            .get(&Kind::Play)
-            .unwrap_or(&empty)
-            .iter()
-            .filter_map(|k| k.split('\u{1f}').next().map(str::to_owned)),
-    );
-    if by_kind.contains_key(&Kind::Track) {
-        for (kind, key) in pending(tx)? {
-            if kind == "entries" {
-                lists.insert(key);
-            } else {
-                sessions.insert(key);
+    let moves: BTreeMap<&str, &str> = taken
+        .iter()
+        .filter_map(|r| Some((r.key.as_str(), moved_to(r)?)))
+        .collect();
+    let mut out: Vec<Record<'r>> = taken
+        .into_iter()
+        .map(|r| {
+            let key = r.key.as_str();
+            let to = moves.get(key).filter(|_| r.kind == Kind::Track);
+            let place = Place {
+                kind: r.kind,
+                unit: to.copied().unwrap_or(key),
+                moved: std::cmp::Reverse(to.is_some()),
+                key,
+            };
+            (place, r)
+        })
+        .collect();
+    out.sort_by_key(|(place, _)| *place);
+    out
+}
+
+/// The lists and sessions to bring in line though no record of theirs
+/// changed: those a scope holds again, and those still waiting for a track.
+fn looked_at_again(conn: &Connection, plan: &ScopePlan) -> Result<BTreeSet<(Kind, String)>> {
+    let mut out: BTreeSet<(Kind, String)> = plan
+        .grown
+        .iter()
+        .map(|key| (Kind::Node, key.clone()))
+        .collect();
+    if plan.all {
+        let known = db::load_prefix(conn, Kind::Node, "")?;
+        let keys = known.into_iter().map(|(key, _)| key);
+        out.extend(
+            keys.chain(scope_db::removed(conn)?)
+                .filter(|key| !plan.remove.contains(key))
+                .map(|key| (Kind::Node, key)),
+        );
+    }
+    for (kind, key) in pending(conn)? {
+        let kind = if kind == "entries" {
+            Kind::Node
+        } else {
+            Kind::Session
+        };
+        out.insert((kind, key));
+    }
+    Ok(out)
+}
+
+impl Guard {
+    fn asks(&self, fx: &Effects) -> bool {
+        !self.settled && big_removal(fx.removed(), self.rows)
+    }
+}
+
+/// Runs the steps of one import.
+struct Steps<'i> {
+    device: &'i str,
+    turns: &'i Turns,
+    guard: Guard,
+    cancel: &'i CancelToken,
+    /// How long the library was held since the last pause, once it was.
+    held: Option<Duration>,
+    done: Done,
+}
+
+impl Steps<'_> {
+    /// Takes in `items`, as many to a step as it has time for.
+    fn run<T>(
+        &mut self,
+        conn: &mut Connection,
+        items: impl Iterator<Item = T>,
+        mut each: impl FnMut(&mut Step<'_>, &mut Done, T) -> Result<()>,
+    ) -> Result<()> {
+        let mut items = items.peekable();
+        while !self.done.held && items.peek().is_some() {
+            if let Some(held) = &mut self.held {
+                self.turns.next(held, self.cancel)?;
             }
+            let hurry = self.turns.hurry();
+            let tx = conn.transaction()?;
+            let mut step = Step::begin(&tx, self.device, self.turns.room())?;
+            while items.peek().is_some() && step.take() {
+                if let Some(item) = items.next() {
+                    each(&mut step, &mut self.done, item)?;
+                }
+            }
+            let (stats, fx, room) = step.end()?;
+            self.done.capture.add(stats);
+            self.done.fx.add(fx);
+            if self.guard.asks(&self.done.fx) {
+                // Not committed: this step takes nothing away.
+                self.done.held = true;
+                return Ok(());
+            }
+            tx.commit()?;
+            drop(hurry);
+            *self.held.get_or_insert_default() += room.lasted();
         }
+        Ok(())
     }
-    for node in lists.iter().filter(|k| !held.contains(*k)) {
-        project_entries(tx, node, &mut fx)?;
-    }
-    for name in &sessions {
-        project_session(tx, name, &mut fx)?;
-    }
-    Ok(fx)
 }
 
 pub(crate) fn count_rows(conn: &Connection) -> Result<usize> {

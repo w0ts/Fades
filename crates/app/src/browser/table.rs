@@ -865,6 +865,6 @@ impl Browser {
             lib.set_track_path(id, &path)
         });
         Self::report(result);
-        self.refresh();
+        self.refresh_changed(&[id]);
     }
 }

@@ -1,5 +1,6 @@
-//! How long each step of `Browser::refresh` takes, on a copy of a real
-//! library.
+//! How long each step of `Browser::refresh` takes, and how long the screen
+//! waits for what a set does to the library, on a made-up library of 20,000
+//! tracks or a copy of a real one.
 
 use std::time::Instant;
 
@@ -15,11 +16,82 @@ fn step<T>(name: &str, work: impl FnOnce() -> T) -> T {
     done
 }
 
+/// A made-up library: 20,000 tracks with 8 cues and a sound vector each, in
+/// 200 playlists.
+fn made_up(path: &std::path::Path) {
+    use fades_library::sound::LEN;
+    let mut lib = Library::open(path).expect("library");
+    let tx = lib.sync_connection().transaction().expect("transaction");
+    tx.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) \
+         INSERT INTO tracks (path, title, artist, album, genre, comment, uid, bpm) \
+         SELECT '/made-up/Artist ' || (i % 700) || '/Track ' || i || '.mp3', \
+         'Track ' || (i * 7919 % 20000), 'Artist ' || (i % 700), 'Album ' || (i % 2000), \
+         'Genre ' || (i % 30), 'a comment of some length', printf('%032x', i), 90 + i % 80 FROM n; \
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 7) \
+         INSERT INTO cues (track_id, position, kind, name, start_s, len_s, hotcue, display_order, repeats) \
+         SELECT t.id, n.i, 0, 'cue ' || n.i, n.i * 30.0, 0, n.i, 0, -1 FROM tracks t, n; \
+         INSERT INTO nodes (parent, position, kind, name, uuid) \
+         SELECT NULL, id / 100, 'playlist', 'list ' || (id / 100), printf('%032x', id) \
+         FROM tracks WHERE id % 100 = 0; \
+         INSERT INTO playlist_entries (node_id, position, track_id, key) \
+         SELECT n.id, t.id % 100, t.id, t.path FROM tracks t JOIN nodes n ON n.position = t.id / 100;",
+    )
+    .expect("tracks, cues and playlists");
+    for id in 1..=20_000_i64 {
+        let vector: Vec<f32> = (0..LEN)
+            .map(|n| ((n as f32 * 7.0 + id as f32 * 131.0) * 0.37).sin() * 0.06)
+            .collect();
+        fades_library::sound::store(&tx, id, fades_separate::embed::MODEL, &vector)
+            .expect("vector");
+    }
+    tx.commit().expect("commit");
+}
+
+/// The library measured: the copy named by `FADES_REFRESH_LIBRARY`, or one
+/// made up in `dir`.
+fn measured(dir: &tempfile::TempDir) -> Browser {
+    let path = std::env::var_os("FADES_REFRESH_LIBRARY").map_or_else(
+        || {
+            let path = dir.path().join("library.sqlite");
+            made_up(&path);
+            path
+        },
+        PathBuf::from,
+    );
+    step("open", || Browser::in_file(&path))
+}
+
 #[test]
-#[ignore = "a measure: FADES_REFRESH_LIBRARY=<copy of a library>"]
+#[ignore = "a measure, on FADES_REFRESH_LIBRARY=<copy of a library> or a made-up one"]
+fn what_the_library_work_of_a_set_costs() {
+    let dir = tempfile::tempdir().expect("folder");
+    let mut b = measured(&dir);
+    // Once for what is read only the first time.
+    b.add_recordings(&[dir.path().join("Recording 0.wav")]);
+    step("recording added", || {
+        b.add_recordings(&[dir.path().join("Recording 1.wav")]);
+    });
+    step("loop added", || {
+        b.add_sample(&dir.path().join("Loop 1.wav"), 120.0, 2.0, Some(0.0))
+    });
+    step("playlist made", || {
+        b.new_playlist(None, NodeKind::Playlist, "New Playlist");
+    });
+    let made = b.nodes.iter().map(|n| n.id).max().expect("playlist");
+    let tracks: Vec<i64> = b.rows.iter().take(3).map(|r| r.id).collect();
+    step("tracks added to it", || b.add_now(made, &tracks));
+    step("its place", || b.move_node(made, None));
+    step("playlist deleted", || {
+        b.answer(super::dialogs::BrowserAsk::DeleteNode(made));
+    });
+}
+
+#[test]
+#[ignore = "a measure, on FADES_REFRESH_LIBRARY=<copy of a library> or a made-up one"]
 fn what_a_refresh_costs() {
-    let path = std::env::var("FADES_REFRESH_LIBRARY").expect("FADES_REFRESH_LIBRARY");
-    let mut b = step("open", || Browser::in_file(std::path::Path::new(&path)));
+    let dir = tempfile::tempdir().expect("folder");
+    let mut b = measured(&dir);
     println!("{} tracks", b.rows.len());
     for _ in 0..3 {
         step("refresh", || b.refresh());

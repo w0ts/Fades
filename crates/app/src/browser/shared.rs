@@ -206,7 +206,9 @@ impl Browser {
         if let Err(e) = done {
             crate::toast::error(e.to_string());
         }
-        self.refresh();
+        self.refresh_changed(&[]);
+        // Whose the tracks are may have changed.
+        self.refresh_soon();
     }
 
     /// Says why `node` cannot be changed, when it cannot.

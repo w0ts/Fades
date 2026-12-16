@@ -4,7 +4,7 @@
 //! A live `SQLite` file cannot be file-synced, so each device exports its
 //! library as **record files** in a synced folder (`records/<device>/...`),
 //! one directory per device so no file is ever written twice, and merges the
-//! other devices' files back in one transaction. The rules are in
+//! other devices' files back, in steps that each leave the library whole. The rules are in
 //! `docs/fades-sync-data.md`; the short version: every field group of every
 //! record has a hybrid logical clock, the later edit wins, deletes are
 //! tombstones that a later edit beats, playlist order is a fractional index,
@@ -26,6 +26,7 @@ pub mod error;
 pub mod exporter;
 pub mod fracindex;
 pub mod given;
+mod import_steps;
 pub mod importer;
 pub mod leaving;
 pub mod let_go;
@@ -37,6 +38,7 @@ pub mod policy;
 pub mod project;
 mod project_lists;
 pub mod record;
+mod rehearsal;
 pub mod scope;
 pub mod scope_db;
 pub mod scope_file;
@@ -52,6 +54,7 @@ pub mod share_lock;
 pub mod snapshot;
 pub mod sound_catch_up;
 pub mod track_map;
+mod turns;
 
 pub use clock::{Clock, Hlc};
 pub use coordinator::{

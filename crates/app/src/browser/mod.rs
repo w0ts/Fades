@@ -59,6 +59,7 @@ mod jobs;
 mod lit;
 mod matches;
 mod next_guests;
+mod own_edits;
 mod playlist_notes;
 mod rating_popup;
 mod reading;
@@ -753,6 +754,10 @@ impl Browser {
         self.lib.as_mut().ok()
     }
 
+    /// Reads the whole library at once, while the screen waits: for when it
+    /// opens or is another one from here on. What changed it elsewhere is
+    /// read on a thread ([`refresh_soon`](Self::refresh_soon)), what the
+    /// person edited row by row ([`refresh_changed`](Self::refresh_changed)).
     pub fn refresh(&mut self) {
         // What a thread still reads is older than this.
         self.reading = None;
@@ -764,54 +769,23 @@ impl Browser {
     /// The library as `read` just now has it, with what is quick to read.
     fn refresh_with(&mut self, read: reading::Read) {
         self.cue_marks.borrow_mut().clear();
-        let Ok(lib) = &mut self.lib else { return };
-        self.recordings = lib.recordings_list().ok();
-        self.loops = lib.loops_list().ok();
         self.sounds = read.sounds;
         self.measures
             .vectors_here(|id| self.sounds.contains_key(&id));
         // The guests' vectors went with the old ones: Next takes them again.
         self.scan.guests.in_next.signature = None;
         self.collections.take_synced(read.synced);
-        self.suggestions.matching.forget_measures();
-        self.shared.reload(lib);
-        let since = crate::played_lately::Stamp::now().day_before();
-        match lib.plays_since(since.date(), since.seconds()) {
-            Ok(plays) => self
-                .lately
-                .load(plays.into_iter().map(|(track, date, seconds)| {
-                    (track, crate::played_lately::Stamp::new(date, seconds))
-                })),
-            Err(e) => log::warn!("cannot read the plays of the last day: {e}"),
-        }
-        match (read.rows, lib.nodes(), lib.history_sessions()) {
-            (Ok(rows), Ok(nodes), Ok(histories)) => {
-                self.index = rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
+        match read.rows {
+            Ok(rows) => {
                 self.by_path = rows.iter().map(|r| (r.path.clone(), r.id)).collect();
                 self.rows = rows;
-                self.update_members();
-                self.nodes = self.shared.named(fades_library::playlists::visible(&nodes));
-                self.load_notes();
-                self.histories = histories;
-                if let Ok(lib) = &mut self.lib {
-                    self.remote.load(lib);
-                }
-                let gone = match &self.source {
-                    Source::Node(id) => !self.nodes.iter().any(|n| n.id == *id),
-                    Source::History(id) => !self.histories.iter().any(|h| h.id == *id),
-                    Source::Remote(device, _) => !self.remote.has(device),
-                    _ => false,
-                };
-                if gone {
-                    self.source = Source::Collection;
-                }
+                self.index_rows();
             }
-            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => crate::toast::error(e.to_string()),
+            Err(e) => crate::toast::error(e.to_string()),
         }
-        self.scan.generation += 1;
-        self.watch_drives();
-        self.refresh_sets();
-        self.recompute();
+        self.rows_changed();
+        self.suggestions.matching.forget_measures();
+        self.refresh_lists();
     }
 
     fn select_track(&mut self, track: i64) {
@@ -912,6 +886,7 @@ impl Browser {
         self.section_jobs.cancel();
         self.measures_rows = usize::MAX;
         self.generated.borrow_mut().clear();
+        // At once: no track may be loaded from where its file was.
         self.refresh();
     }
 
@@ -1079,7 +1054,7 @@ impl Browser {
                 *i = new_id;
             }
         }
-        self.refresh();
+        self.refresh_changed(&[new_id]);
         self.restore_selection(&ids, cursor);
         Some(new_id)
     }
@@ -1635,7 +1610,7 @@ impl Browser {
             .library()?
             .create_node(None, NodeKind::Playlist, PREPARATION, None)
             .ok()?;
-        self.refresh();
+        self.refresh_changed(&[]);
         Some(id)
     }
 

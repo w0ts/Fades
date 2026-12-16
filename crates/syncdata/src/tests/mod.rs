@@ -16,6 +16,7 @@ mod share;
 mod share_in;
 mod share_write;
 mod sound;
+mod steps;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,11 +30,14 @@ use crate::exporter::{ExportOptions, Exporter};
 use crate::importer::{ImportOptions, ImportOutcome, ImportReport, Importer};
 use crate::shard;
 use crate::snapshot::snapshot;
+use crate::turns::Turns;
 
 pub struct Dev {
     pub id: String,
     pub lib: Library,
     pub dir: TempDir,
+    /// How its imports share the library with other writers.
+    pub turns: Turns,
 }
 
 impl Dev {
@@ -44,7 +48,21 @@ impl Dev {
             id: id.to_owned(),
             lib,
             dir: tempfile::tempdir().expect("tempdir"),
+            turns: Turns::default(),
         }
+    }
+
+    /// A device whose library is a file, which other connections can open.
+    pub fn in_file(id: &str) -> Self {
+        let mut d = Self::new(id);
+        d.lib = Library::open(d.library()).expect("library");
+        crate::db::install(d.lib.sync_connection()).expect("install");
+        d
+    }
+
+    /// Where the library of a device [`in_file`](Self::in_file) is.
+    pub fn library(&self) -> PathBuf {
+        self.root().join("library.sqlite")
     }
 
     pub fn root(&self) -> &Path {
@@ -116,6 +134,7 @@ impl Dev {
 
     pub fn try_import(&mut self, opts: &ImportOptions) -> ImportOutcome {
         Importer::new(&self.id, self.root())
+            .with_turns(self.turns.clone())
             .run(&mut self.lib, opts, &CancelToken::new())
             .expect("import")
     }

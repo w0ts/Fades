@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{OptionalExtension as _, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use serde_json::Value;
 
 use crate::capture_lists::is_hidden_name;
@@ -302,8 +302,8 @@ fn set_pending(tx: &Transaction<'_>, kind: &str, key: &str, pending: bool) -> Re
 }
 
 /// Plays still waiting for a track or a list, to be tried again.
-pub fn pending(tx: &Transaction<'_>) -> Result<Vec<(String, String)>> {
-    let mut stmt = tx.prepare("SELECT kind, key FROM sync_pending ORDER BY kind, key")?;
+pub fn pending(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare("SELECT kind, key FROM sync_pending ORDER BY kind, key")?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

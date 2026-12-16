@@ -75,7 +75,7 @@ impl App {
             Ok(0) => {}
             Ok(n) => {
                 log::info!("sent lists: merged {n} lists into Sent");
-                self.browser.refresh();
+                self.browser.refresh_changed(&[]);
             }
             Err(e) => log::warn!("sent lists: cannot merge the old lists: {e}"),
         }
@@ -91,7 +91,7 @@ impl App {
             Ok(0) => {}
             Ok(n) => {
                 log::info!("date lists: removed the {n} lists earlier versions kept");
-                self.browser.refresh();
+                self.browser.refresh_changed(&[]);
             }
             Err(e) => log::warn!("date lists: cannot remove the old lists: {e}"),
         }
@@ -111,7 +111,7 @@ impl App {
             Ok(0) => {}
             Ok(n) => {
                 log::info!("tempos: {n} tracks at 155 BPM or more now given at half");
-                self.browser.refresh();
+                self.browser.refresh_soon();
             }
             Err(e) => log::warn!("tempos: cannot halve the fast tempos: {e}"),
         }

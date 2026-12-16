@@ -1,7 +1,9 @@
 //! Timings at the size of a big library. Run by hand:
 //! `cargo test -p fades-syncdata --release perf -- --ignored --nocapture`.
 
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use super::*;
 
@@ -78,11 +80,7 @@ fn twenty_thousand_tracks_export_import_and_increment() {
 /// vector each, in a file.
 fn with_vectors(id: &str, count: usize) -> Dev {
     use fades_library::sound::{self, LEN, MODEL};
-    let dir = tempfile::tempdir().expect("tempdir");
-    let lib = Library::open(dir.path().join("library.sqlite")).expect("library");
-    let id = id.to_owned();
-    let mut d = Dev { id, lib, dir };
-    crate::db::install(d.lib.sync_connection()).expect("install");
+    let mut d = Dev::in_file(id);
     let conn = d.lib.sync_connection();
     let tx = conn.transaction().expect("tx");
     for i in 0..count {
@@ -173,4 +171,110 @@ fn an_updated_library_catches_up_on_its_sound_vectors() {
         t.elapsed(),
         report.registers_changed
     );
+}
+
+/// The longest a hotcue save of another connection waits while `work` runs,
+/// with how long the work took: the app saves one every frame.
+fn longest_hotcue_wait(library: &Path, work: impl FnOnce()) -> (Duration, Duration) {
+    let path = library.to_owned();
+    let (ready, go) = std::sync::mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let app = std::thread::spawn(move || {
+        let mut lib = Library::open(&path).expect("second connection");
+        lib.add_file(Path::new("/music/on the deck.mp3"))
+            .expect("track");
+        let track = lib
+            .track_by_path("/music/on the deck.mp3")
+            .expect("read")
+            .expect("track")
+            .id;
+        ready.send(()).expect("ready");
+        let (mut longest, mut n) = (Duration::ZERO, 0);
+        while !flag.load(Ordering::Relaxed) {
+            let t = Instant::now();
+            lib.save_cues(track, &[hotcue(n)]).expect("write");
+            longest = longest.max(t.elapsed());
+            n += 1;
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        longest
+    });
+    go.recv().expect("ready");
+    let t = Instant::now();
+    work();
+    let took = t.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    (took, app.join().expect("app"))
+}
+
+fn hotcue(n: u32) -> fades_library::CuePoint {
+    fades_library::CuePoint {
+        kind: 0,
+        name: format!("cue {n}"),
+        start_s: f64::from(n % 300),
+        len_s: 0.0,
+        hotcue: Some(u8::try_from(n % 8).unwrap_or(0)),
+        display_order: 0,
+        repeats: -1,
+        color: None,
+    }
+}
+
+/// Gives every track eight cues, and puts the tracks in lists of a hundred.
+fn with_cues_and_lists(d: &mut Dev) {
+    let tx = d.lib.sync_connection().transaction().expect("tx");
+    tx.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 7) \
+         INSERT INTO cues (track_id, position, kind, name, start_s, len_s, hotcue, display_order, repeats) \
+         SELECT t.id, n.i, 0, 'cue ' || n.i, n.i * 30.0, 0, n.i, 0, -1 FROM tracks t, n; \
+         INSERT INTO nodes (parent, position, kind, name, uuid) \
+         SELECT NULL, id / 100, 'playlist', 'list ' || (id / 100), printf('%032x', id) \
+         FROM tracks WHERE id % 100 = 0; \
+         INSERT INTO playlist_entries (node_id, position, track_id, key) \
+         SELECT n.id, t.id % 100, t.id, t.path FROM tracks t \
+         JOIN nodes n ON n.position = t.id / 100;",
+    )
+    .expect("cues and lists");
+    tx.commit().expect("commit");
+}
+
+#[test]
+#[ignore = "20,000 tracks: run by hand and read the timings"]
+fn a_hotcue_save_while_a_sync_writes() {
+    let mut a = with_vectors("DEV-A", 20_000);
+    with_cues_and_lists(&mut a);
+    let library = a.library();
+    let (took, longest) = longest_hotcue_wait(&library, || {
+        a.export();
+    });
+    println!("first export: {took:?}, longest hotcue save {longest:?}");
+    let mut b = with_vectors("DEV-B", 0);
+    copy_records(a.root(), b.root(), "DEV-A");
+    let library = b.library();
+    let mut step = |name: &str, a: &mut Dev| {
+        copy_records(a.root(), b.root(), "DEV-A");
+        let mut changed = 0;
+        let (took, longest) =
+            longest_hotcue_wait(&library, || changed = b.import().registers_changed);
+        println!("{name}: {took:?}, {changed} changed, longest hotcue save {longest:?}");
+    };
+    step("first import", &mut a);
+    a.set_rating(&format!("{:032x}", 777), 5);
+    a.export();
+    step("import of 1 edit", &mut a);
+    a.sql(
+        "UPDATE tracks SET comment = 'edited' WHERE id <= 2000",
+        params![],
+    );
+    a.export();
+    step("import of 2,000 edits", &mut a);
+    a.sql("UPDATE tracks SET comment = 'again'", params![]);
+    a.export();
+    step("import of 20,000 edits", &mut a);
+    let library = a.library();
+    let (took, longest) = longest_hotcue_wait(&library, || {
+        crate::scope_db::catalog(&mut a.lib).expect("catalog");
+    });
+    println!("list of playlists: {took:?}, longest hotcue save {longest:?}");
 }

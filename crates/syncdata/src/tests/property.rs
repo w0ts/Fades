@@ -1,5 +1,8 @@
 //! Random edits on three devices, synced in random orders, must converge.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom as _;
 use rand::{Rng as _, SeedableRng as _};
@@ -259,7 +262,10 @@ impl EntryCount for fades_library::Library {
 }
 
 fn run(seed: u64, devices: usize, steps: usize) {
-    let mut w = World::new(seed, devices);
+    run_in(World::new(seed, devices), seed, steps);
+}
+
+fn run_in(mut w: World, seed: u64, steps: usize) {
     for i in 0..steps {
         w.step();
         if w.rng.gen_bool(0.25) {
@@ -296,6 +302,73 @@ fn two_devices_converge_after_random_edits() {
 fn three_devices_converge_after_random_edits_in_any_order() {
     for seed in 1000..1000 + seeds(20) {
         run(seed, 3, 80);
+    }
+}
+
+#[test]
+fn devices_that_import_record_by_record_converge_too() {
+    for seed in 2000..2000 + seeds(20) {
+        let mut w = World::new(seed, 3);
+        for d in &mut w.devs {
+            d.turns = Turns::smallest(|| ());
+        }
+        run_in(w, seed, 80);
+    }
+}
+
+/// What the app may do to the library `path` between two steps of an import.
+fn edit_meanwhile(path: &Path, n: u32) {
+    let mut app = Library::open(path).expect("second connection");
+    let first = |app: &mut Library, sql: &str| -> Option<i64> {
+        let conn = app.sync_connection();
+        conn.query_row(sql, [n], |r| r.get(0)).ok()
+    };
+    let track = first(
+        &mut app,
+        "SELECT id FROM tracks ORDER BY (id * 7 + ?1) % 5, id LIMIT 1",
+    );
+    let list = first(
+        &mut app,
+        "SELECT id FROM nodes WHERE kind = 'playlist' ORDER BY (id * 7 + ?1) % 5, id LIMIT 1",
+    );
+    match (n % 5, track, list) {
+        (0, Some(t), _) => app.set_rating(t, (n % 6) as u8).expect("rating"),
+        (1, Some(t), Some(l)) => {
+            app.add_to_playlist(l, &[t]).expect("added");
+        }
+        (2, _, Some(l)) if app.entry_count(l) > 0 => {
+            app.set_entry_comment(l, 0, &format!("note {n}"))
+                .expect("comment");
+        }
+        (3, _, Some(l)) if app.entry_count(l) > 1 => {
+            app.move_playlist_entries(l, &[0], 2).expect("moved");
+        }
+        (4, _, Some(l)) => app
+            .rename_node(l, &format!("renamed meanwhile {n}"))
+            .expect("renamed"),
+        _ => {}
+    }
+}
+
+#[test]
+fn devices_edited_while_they_import_converge_too() {
+    for seed in 3000..3000 + seeds(12) {
+        let mut w = World::new(seed, 3);
+        let edits = Arc::new(AtomicU32::new(0));
+        for d in &mut w.devs {
+            *d = Dev::in_file(&d.id);
+            let (path, edits) = (d.library(), Arc::clone(&edits));
+            d.turns = Turns::smallest(move || {
+                let n = edits.fetch_add(1, Ordering::Relaxed);
+                // Now and then, and not for ever: the devices have to settle.
+                if n % 5 == 0 && n < 150 {
+                    edit_meanwhile(&path, n / 5);
+                }
+            });
+        }
+        run_in(w, seed, 120);
+        let steps = edits.load(Ordering::Relaxed);
+        assert!(steps > 100, "seed {seed}: {steps} steps");
     }
 }
 

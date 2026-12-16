@@ -5,6 +5,7 @@
 //! after the sound stops ([`GRACE`]) they go back to their own number of
 //! workers. Live stems for a playing deck are not paced here.
 
+use std::cell::Cell;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -89,6 +90,45 @@ pub(crate) fn low_turn(pace: &Pace) -> Box<dyn std::any::Any> {
     Box::new((lowered, pace.turn()))
 }
 
+/// The pacer of work that takes [`low_turn`]s: while it holds the library
+/// for writing, which the interface may wait for, its thread is not slow.
+pub(crate) fn pacer(pace: &Pace) -> fades_bep::pace::Pacer {
+    let pace = pace.clone();
+    fades_bep::pace::Pacer::new(move || low_turn(&pace)).with_hurry(|| Box::new(Hurried::now()))
+}
+
+thread_local! {
+    /// The priority this thread had before a [`low_turn`] lowered it.
+    static OWN: Cell<Option<thread_priority::ThreadPriority>> = const { Cell::new(None) };
+}
+
+/// A lowered thread at its own priority again, until this is dropped.
+struct Hurried(bool);
+
+impl Hurried {
+    fn now() -> Self {
+        let own = OWN.get();
+        if let Some(own) = own {
+            set_priority(own);
+        }
+        Self(own.is_some())
+    }
+}
+
+impl Drop for Hurried {
+    fn drop(&mut self) {
+        if self.0 && OWN.get().is_some() {
+            lowest_priority();
+        }
+    }
+}
+
+fn set_priority(priority: thread_priority::ThreadPriority) {
+    if let Err(e) = thread_priority::set_current_thread_priority(priority) {
+        log::debug!("background: priority not given back: {e:?}");
+    }
+}
+
 /// The calling thread's priority before it was lowered, put back on drop.
 struct Lowered(thread_priority::ThreadPriority);
 
@@ -98,15 +138,15 @@ impl Lowered {
             .map_err(|e| log::debug!("background: priority not read: {e:?}"))
             .ok()?;
         lowest_priority();
+        OWN.set(Some(was));
         Some(Self(was))
     }
 }
 
 impl Drop for Lowered {
     fn drop(&mut self) {
-        if let Err(e) = thread_priority::set_current_thread_priority(self.0) {
-            log::debug!("background: priority not given back: {e:?}");
-        }
+        OWN.set(None);
+        set_priority(self.0);
     }
 }
 
@@ -173,6 +213,26 @@ mod tests {
         assert!(!waiting.is_finished(), "one turn at a time during the set");
         drop(held);
         waiting.join().unwrap();
+    }
+
+    #[test]
+    fn a_low_turn_hurries_while_it_holds_the_library() {
+        let pace = Pace::default();
+        pace.set(true);
+        let pacer = pacer(&pace);
+        let now = || thread_priority::get_current_thread_priority().unwrap();
+        let own = now();
+        let turn = pacer.turn();
+        let low = now();
+        let hurry = pacer.hurry();
+        assert_eq!(now(), own);
+        drop(hurry);
+        assert_eq!(now(), low);
+        drop(turn);
+        assert_eq!(now(), own);
+        // Without a turn there is nothing to give back.
+        drop(pacer.hurry());
+        assert_eq!(now(), own);
     }
 
     #[test]

@@ -100,7 +100,7 @@ impl Browser {
             return Self::report(made.map(|_| ()));
         };
         self.refresh_remote();
-        self.refresh();
+        self.refresh_changed(&[]);
         self.show(super::Source::Node(list));
     }
 

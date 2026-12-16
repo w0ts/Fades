@@ -118,18 +118,10 @@ pub(crate) fn removed(conn: &Connection) -> Result<BTreeSet<String>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Lets lists come back (a scope holds them again); `None`: all of them.
-pub(crate) fn forget_removed(tx: &Transaction<'_>, keys: Option<&BTreeSet<String>>) -> Result<()> {
-    match keys {
-        None => {
-            tx.execute("DELETE FROM sync_removed", [])?;
-        }
-        Some(keys) => {
-            for key in keys {
-                tx.execute("DELETE FROM sync_removed WHERE key = ?1", [key])?;
-            }
-        }
-    }
+/// Lets a list come back (a scope holds it again).
+pub(crate) fn forget_removed(tx: &Transaction<'_>, key: &str) -> Result<()> {
+    tx.prepare_cached("DELETE FROM sync_removed WHERE key = ?1")?
+        .execute([key])?;
     Ok(())
 }
 
@@ -140,6 +132,23 @@ fn local_ids(tx: &Transaction<'_>, key: &str) -> Result<Vec<i64>> {
     )?;
     let rows = stmt.query_map([key], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// How many rows the lists `keys` have here, with their entries: what
+/// [`remove_lists`] takes away at most.
+pub(crate) fn rows_of(conn: &Connection, keys: &BTreeSet<String>) -> Result<usize> {
+    let mut rows = 0;
+    for key in keys {
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(DISTINCT n.id) + COUNT(e.rowid) FROM sync_node_keys k \
+             JOIN nodes n ON n.id = k.node_id \
+             LEFT JOIN playlist_entries e ON e.node_id = n.id WHERE k.key = ?1",
+            [key],
+            |r| r.get(0),
+        )?;
+        rows += usize::try_from(n).unwrap_or(0);
+    }
+    Ok(rows)
 }
 
 /// Removes the lists `keys` from this library only (the caller mutes the

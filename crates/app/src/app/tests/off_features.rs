@@ -121,11 +121,13 @@ fn the_loop_button_still_switches_the_loop_with_both_features_off() {
 fn loops_are_saved_only_with_the_loop_recorder_and_those_saved_stay() {
     let mut h = looping("off-loop-save");
     h.app.save_loop_from(LoopDrag::Deck(0));
+    h.app.finish_loop_saves();
     let saved = h.app.browser.loop_tracks();
     assert_eq!(saved.len(), 1);
     switch(&mut h, Feature::LoopRecorder, false);
     h.app.save_loop_from(LoopDrag::Deck(0));
     h.app.save_loop_from(LoopDrag::Recorder);
+    h.app.finish_loop_saves();
     assert_eq!(h.app.browser.loop_tracks(), saved, "none added, none lost");
 }
 

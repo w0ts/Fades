@@ -902,13 +902,29 @@ fn a_track_has_one_identity_taken_from_its_bytes_and_kept() {
 }
 
 /// Several connections write to one library; each waits for the others'
-/// locks long enough that a long import does not fail the analysis.
+/// locks long enough that a long import does not fail the analysis, and
+/// looks often enough to get in when a long write pauses.
 #[test]
 fn a_connection_waits_for_other_writers() {
-    let lib = Library::open_in_memory().unwrap();
-    let ms: i64 = lib
-        .conn
-        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(ms, 30_000);
+    let path = std::env::temp_dir().join(format!("fades-wait-{}.sqlite", std::process::id()));
+    let mut lib = Library::open(&path).unwrap();
+    let other = Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (waiting, waits) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        waiting.send(()).unwrap();
+        lib.create_node(None, NodeKind::Playlist, "New", None)
+    });
+    waits.recv().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(!writer.is_finished(), "the other one still writes");
+    other.execute_batch("ROLLBACK").unwrap();
+    assert!(writer.join().unwrap().is_ok());
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+    }
+    // It gives up after the time it is given, and not before.
+    let tries = i32::try_from(BUSY_WAIT.as_millis() / BUSY_LOOK.as_millis()).unwrap();
+    assert!(wait_a_moment(tries - 1));
+    assert!(!wait_a_moment(tries));
 }

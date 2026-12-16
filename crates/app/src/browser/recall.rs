@@ -37,7 +37,7 @@ pub(super) struct Recall {
     /// Remembered tracks that are in the library again.
     used: Vec<String>,
     /// Tracks changed since the list was last read.
-    gave: bool,
+    gave: Vec<i64>,
 }
 
 impl Default for Recall {
@@ -51,7 +51,7 @@ impl Default for Recall {
             found: VecDeque::new(),
             analyse: Vec::new(),
             used: Vec::new(),
-            gave: false,
+            gave: Vec::new(),
         }
     }
 }
@@ -176,7 +176,7 @@ impl Browser {
             match self.with_lib_value(|lib| lib.give_back(id, &found.kept, &found.uid)) {
                 Ok(true) => {
                     self.recall.used.push(found.name);
-                    self.recall.gave = true;
+                    self.recall.gave.push(id);
                 }
                 Ok(false) => {}
                 Err(e) => log::warn!("deleted tracks: track {id} stays new: {e}"),
@@ -186,9 +186,11 @@ impl Browser {
             self.repaint();
             return;
         }
-        if std::mem::take(&mut self.recall.gave) {
+        let gave = std::mem::take(&mut self.recall.gave);
+        if !gave.is_empty() {
             self.recall.forget_used();
-            self.refresh();
+            self.refresh_changed(&gave);
+            self.refresh_soon();
         }
         if !self.recall.analyse.is_empty() {
             let ids = std::mem::take(&mut self.recall.analyse);

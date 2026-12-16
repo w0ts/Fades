@@ -133,9 +133,18 @@ fn only_a_stand_in_no_share_covers_and_never_edited_here_leaves_the_library() {
     lib.add_to_playlist(node, &[listed]).expect("added");
     let conn = lib.sync_connection();
     let tx = conn.transaction().expect("tx");
-    let gone = forget_uncovered(&tx, MAC, &set(&["PAD"]), &set(&["covered"])).expect("forget");
+    let (devices, covered) = (set(&["PAD"]), set(&["covered"]));
+    let shared = Shared {
+        own: MAC,
+        devices: &devices,
+        covered: &covered,
+    };
+    let gone = uncovered(&tx, &shared, None).expect("looked up");
+    assert_eq!(gone.len(), 1);
+    assert!(forget_uncovered(&tx, &shared, gone[0]).expect("forget"));
+    // Looked at again as it goes: the person may have listed it meanwhile.
+    assert!(!forget_uncovered(&tx, &shared, listed).expect("looked at"));
     tx.commit().expect("commit");
-    assert_eq!(gone, 1);
     let left: Vec<String> = {
         let mut stmt = conn
             .prepare("SELECT uid FROM tracks ORDER BY uid")

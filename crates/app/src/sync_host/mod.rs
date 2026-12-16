@@ -762,8 +762,7 @@ impl SyncHost {
 
     /// A turn of the background's pace for the engine and the rounds.
     fn pacer(&self) -> fades_bep::pace::Pacer {
-        let pace = self.pace.clone();
-        fades_bep::pace::Pacer::new(move || crate::background_pace::low_turn(&pace))
+        crate::background_pace::pacer(&self.pace)
     }
 
     /// One frame: follows the settings, takes the events, ends rounds.
@@ -1324,12 +1323,15 @@ impl SyncHost {
         let text = match round.handle.join() {
             Ok(summary) => {
                 imported = changed_library(&summary);
-                outcome.library_changed = imported || left.moved > 0 || left.trashed > 0;
+                let asks = matches!(summary.import, Some(ImportOutcome::NeedsConfirm(_)));
+                outcome.library_changed = imported || asks || left.moved > 0 || left.trashed > 0;
                 self.log_intake(&summary.shares_back);
                 self.error = None;
                 summary_text(&summary)
             }
             Err(e) => {
+                // What it took in before it broke off stays.
+                outcome.library_changed = true;
                 self.edits.round_failed(Instant::now());
                 format!("Not finished: {e}")
             }

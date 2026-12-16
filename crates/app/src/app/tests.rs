@@ -460,6 +460,10 @@ fn a_saved_loop_joins_loops_with_its_tempo() {
     };
     h.app.finish_loop_capture(&copy);
     assert_eq!(h.app.loop_capture, None);
+    assert!(h.app.browser.loop_tracks().is_empty(), "still written");
+    h.until("the loop is listed", |app| {
+        !app.browser.loop_tracks().is_empty()
+    });
     let tracks = h.app.browser.loop_tracks();
     assert_eq!(tracks.len(), 1);
     let row = h.app.browser.library_track(tracks[0]).unwrap();
@@ -487,6 +491,8 @@ fn a_deck_loop_is_saved_as_a_loop() {
     h.app.flush();
     h.until_engine("the loop is on", |s| s.decks[0].loop_active);
     h.app.save_loop_from(LoopDrag::Deck(0));
+    // As the app does before it closes.
+    h.app.finish_loop_saves();
     let tracks = h.app.browser.loop_tracks();
     assert_eq!(tracks.len(), 1);
     let row = h.app.browser.library_track(tracks[0]).unwrap();

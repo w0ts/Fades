@@ -97,7 +97,7 @@ impl App {
             return;
         }
         let (track, bpm, name) = copied_loop(copy);
-        self.save_loop_file(&track, bpm, &name, Some(0.0));
+        self.save_loop_file(track, bpm, name, Some(0.0));
     }
 
     pub(crate) fn save_loop_from(&mut self, from: LoopDrag) {
@@ -133,29 +133,21 @@ impl App {
         let bpm = sample_capture::bpm(grid, start);
         let anchor = sample_capture::grid_anchor(grid, start);
         let name = sample_capture::name(&name, LocalTime::now());
-        self.save_loop_file(&track, bpm, &name, anchor);
+        self.save_loop_file(track, bpm, name, anchor);
     }
 
-    fn save_loop_file(&mut self, track: &Track, bpm: f64, name: &str, grid_anchor_s: Option<f64>) {
+    fn save_loop_file(&mut self, track: Track, bpm: f64, name: String, grid_anchor_s: Option<f64>) {
         if let Err(away) = crate::storage::folders::ready(&self.settings) {
             crate::toast::error(away);
             return;
         }
-        let samples = crate::storage::folders::samples(&self.settings);
-        let path = match sample_capture::write_wav(&samples, name, track) {
-            Ok(path) => path,
-            Err(e) => {
-                crate::toast::error(format!("Cannot write the loop: {e}"));
-                return;
-            }
-        };
-        if self
-            .browser
-            .add_sample(&path, bpm, track.duration_s(), grid_anchor_s)
-            .is_some()
-        {
-            crate::toast::info(format!("Loop saved to Loops: {name}"));
-        }
+        self.write_loop(super::loop_save::Loop {
+            dir: crate::storage::folders::samples(&self.settings),
+            name,
+            track,
+            bpm,
+            grid_anchor_s,
+        });
     }
 
     fn loop_recorder_press(&mut self, part: LoopRecorderPart, s: &LoopRecorderState) {

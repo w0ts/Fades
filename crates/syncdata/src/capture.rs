@@ -9,8 +9,10 @@
 //! same numbers, an overview redraw).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
-use rusqlite::{Connection, Transaction};
+use fades_bep::CancelToken;
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use serde_json::{Value, json};
 
 use crate::clock::{Clock, Hlc};
@@ -18,6 +20,7 @@ use crate::db;
 use crate::error::Result;
 use crate::record::{EXISTS, Kind, Regs, exists_value, local_differs, visible};
 use crate::track_map;
+use crate::turns::{Room, Turns};
 
 /// What a capture did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,6 +32,14 @@ pub struct CaptureStats {
     /// Tracks left out because their identity could not be worked out (the
     /// file is not readable here).
     pub unidentified: usize,
+}
+
+impl CaptureStats {
+    pub(crate) fn add(&mut self, more: Self) {
+        self.registers += more.registers;
+        self.records += more.records;
+        self.unidentified += more.unidentified;
+    }
 }
 
 /// The state of one capture or merge pass on a transaction.
@@ -131,10 +142,14 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// The dirty rows of a kind, with the latest change time of each key.
-pub fn take_dirty(conn: &Connection, kind: &str) -> Result<Vec<(String, u64)>> {
-    let mut stmt = conn.prepare("SELECT key, ms FROM sync_dirty WHERE kind = ?1 ORDER BY key")?;
-    let rows = stmt.query_map([kind], |r| {
+/// Dirty rows looked at in one go while the library is held.
+const BATCH: i64 = 100;
+
+/// The first dirty rows of a kind, with the latest change time of each key.
+pub(crate) fn take_dirty(conn: &Connection, kind: &str, most: i64) -> Result<Vec<(String, u64)>> {
+    let mut stmt = conn
+        .prepare_cached("SELECT key, ms FROM sync_dirty WHERE kind = ?1 ORDER BY key LIMIT ?2")?;
+    let rows = stmt.query_map(params![kind, most], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
     })?;
     let mut out = Vec::new();
@@ -145,72 +160,153 @@ pub fn take_dirty(conn: &Connection, kind: &str) -> Result<Vec<(String, u64)>> {
     Ok(out)
 }
 
-/// Captures every journalled change. Run inside the caller's transaction.
-pub fn capture(ctx: &mut Ctx<'_>) -> Result<()> {
-    // A file that arrived for a stand-in row first joins it, so the fresh
-    // row's own values are never taken for an edit.
-    track_map::relink(ctx.tx)?;
-    capture_tracks(ctx)?;
-    crate::capture_lists::capture_nodes(ctx)?;
-    crate::capture_lists::capture_entries(ctx)?;
-    crate::capture_lists::capture_sessions(ctx)?;
-    ctx.tx.execute("DELETE FROM sync_dirty", [])?;
+/// Takes `key` off the journal: what it stood for is written down.
+pub(crate) fn captured(conn: &Connection, kind: &str, key: &str) -> Result<()> {
+    conn.prepare_cached("DELETE FROM sync_dirty WHERE kind = ?1 AND key = ?2")?
+        .execute(params![kind, key])?;
     Ok(())
 }
 
-fn capture_tracks(ctx: &mut Ctx<'_>) -> Result<()> {
-    let mut wanted: BTreeMap<String, u64> = BTreeMap::new();
-    for (key, ms) in take_dirty(ctx.tx, "track")? {
-        let uid = if let Some(id) = key.strip_prefix('#').and_then(|n| n.parse::<i64>().ok()) {
-            let row: Option<Option<String>> = rusqlite::OptionalExtension::optional(
-                ctx.tx
-                    .query_row("SELECT uid FROM tracks WHERE id = ?1", [id], |r| r.get(0)),
-            )?;
-            match row {
-                None => continue,
-                Some(None) => {
-                    ctx.stats.unidentified += 1;
-                    continue;
+/// Whether the journal holds anything to capture.
+fn any_dirty(conn: &Connection) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM sync_dirty)")?
+        .query_row([], |r| r.get(0))?)
+}
+
+/// Captures every journalled change. Run inside the caller's transaction.
+pub fn capture(ctx: &mut Ctx<'_>) -> Result<()> {
+    track_map::relink(ctx.tx)?;
+    capture_some(ctx, &mut Room::unlimited()).map(|_| ())
+}
+
+/// Captures what was journalled since a [`capture`] a moment ago.
+pub(crate) fn capture_since(ctx: &mut Ctx<'_>) -> Result<()> {
+    if any_dirty(ctx.tx)? {
+        capture_some(ctx, &mut Room::unlimited())?;
+    }
+    Ok(())
+}
+
+/// Captures the journalled changes there is `room` for; whether that is all
+/// of them. What is left stays in the journal.
+fn capture_some(ctx: &mut Ctx<'_>, room: &mut Room) -> Result<bool> {
+    // In this order: an entry that is gone goes by what is known of its track.
+    let all = capture_tracks(ctx, room)? && {
+        crate::capture_lists::capture_nodes(ctx)?;
+        crate::capture_lists::capture_entries(ctx, room)?
+            && crate::capture_lists::capture_sessions(ctx, room)?
+    };
+    Ok(all)
+}
+
+/// Captures every journalled change, in transactions of its own short enough
+/// for the app to write in between.
+pub(crate) fn capture_in_turns(
+    conn: &mut Connection,
+    device: &str,
+    turns: &Turns,
+    cancel: &CancelToken,
+) -> Result<CaptureStats> {
+    let mut stats = CaptureStats::default();
+    let (mut first, mut held) = (true, Duration::ZERO);
+    loop {
+        let hurry = turns.hurry();
+        let tx = conn.transaction()?;
+        let mut room = turns.room();
+        let mut ctx = Ctx::new(&tx, device)?;
+        if std::mem::take(&mut first) {
+            track_map::relink(&tx)?;
+        }
+        let all = capture_some(&mut ctx, &mut room)?;
+        ctx.finish()?;
+        stats.add(ctx.stats);
+        tx.commit()?;
+        drop(hurry);
+        if all {
+            return Ok(stats);
+        }
+        held += room.lasted();
+        turns.next(&mut held, cancel)?;
+    }
+}
+
+/// The changed tracks of some dirty rows: each one's latest change, and the
+/// rows that stand for it.
+type Wanted = BTreeMap<String, (u64, Vec<String>)>;
+
+fn capture_tracks(ctx: &mut Ctx<'_>, room: &mut Room) -> Result<bool> {
+    loop {
+        // A file that arrived for a stand-in row first joins it, so the
+        // fresh row's own values are never taken for an edit.
+        track_map::relink_changed(ctx.tx, BATCH)?;
+        let dirty = take_dirty(ctx.tx, "track", BATCH)?;
+        if dirty.is_empty() {
+            return Ok(true);
+        }
+        let wanted = wanted_tracks(ctx, dirty)?;
+        let mut done: BTreeSet<String> = BTreeSet::new();
+        for (uid, (ms, keys)) in wanted {
+            if !done.contains(&uid) {
+                if !room.take() {
+                    return Ok(false);
                 }
-                Some(Some(uid)) => uid,
+                done.extend(capture_track(ctx, &uid, ms)?);
+            }
+            for key in keys {
+                captured(ctx.tx, "track", &key)?;
+            }
+        }
+    }
+}
+
+/// The tracks `dirty` stands for. Rows of tracks that cannot be captured go
+/// off the journal: one without an identity comes back when it gets one.
+fn wanted_tracks(ctx: &mut Ctx<'_>, dirty: Vec<(String, u64)>) -> Result<Wanted> {
+    let mut wanted = Wanted::new();
+    for (key, ms) in dirty {
+        let uid = if let Some(id) = key.strip_prefix('#').and_then(|n| n.parse::<i64>().ok()) {
+            let row: Option<Option<String>> = ctx
+                .tx
+                .prepare_cached("SELECT uid FROM tracks WHERE id = ?1")?
+                .query_row([id], |r| r.get(0))
+                .optional()?;
+            if let Some(Some(uid)) = row {
+                uid
+            } else {
+                ctx.stats.unidentified += usize::from(row.is_some());
+                captured(ctx.tx, "track", &key)?;
+                continue;
             }
         } else {
             key.trim_start_matches('=').to_owned()
         };
-        let slot = wanted.entry(uid).or_insert(0);
-        *slot = (*slot).max(ms);
+        let (latest, keys) = wanted.entry(uid).or_default();
+        *latest = (*latest).max(ms);
+        keys.push(key);
     }
-    let mut done: BTreeSet<String> = BTreeSet::new();
-    for (uid, ms) in wanted {
-        if !done.insert(uid.clone()) {
-            continue;
-        }
-        match track_map::find(ctx.tx, &uid)? {
-            None => ctx.record(Kind::Track, &uid, false, &BTreeMap::new(), None, ms)?,
-            Some(id) => {
-                let current: Option<String> =
-                    ctx.tx
-                        .query_row("SELECT uid FROM tracks WHERE id = ?1", [id], |r| r.get(0))?;
-                if current.as_deref() == Some(uid.as_str()) {
-                    let groups = track_map::read(ctx.tx, id)?;
-                    ctx.record(Kind::Track, &uid, true, &groups, None, ms)?;
-                } else if let Some(new_uid) = current {
-                    ctx.record(
-                        Kind::Track,
-                        &uid,
-                        false,
-                        &BTreeMap::new(),
-                        Some(&new_uid),
-                        ms,
-                    )?;
-                    let groups = track_map::read(ctx.tx, id)?;
-                    ctx.record(Kind::Track, &new_uid, true, &groups, None, ms)?;
-                    done.insert(new_uid);
-                }
-            }
-        }
+    Ok(wanted)
+}
+
+/// Captures the track `uid`; also gives the identity it has now, when that
+/// was captured with it.
+fn capture_track(ctx: &mut Ctx<'_>, uid: &str, ms: u64) -> Result<Option<String>> {
+    let gone = BTreeMap::new();
+    let Some(id) = track_map::find(ctx.tx, uid)? else {
+        ctx.record(Kind::Track, uid, false, &gone, None, ms)?;
+        return Ok(None);
+    };
+    let current: Option<String> = ctx
+        .tx
+        .prepare_cached("SELECT uid FROM tracks WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))?;
+    let Some(now) = current else { return Ok(None) };
+    let groups = track_map::read(ctx.tx, id)?;
+    if now != uid {
+        ctx.record(Kind::Track, uid, false, &gone, Some(&now), ms)?;
     }
-    Ok(())
+    ctx.record(Kind::Track, &now, true, &groups, None, ms)?;
+    Ok((now != uid).then_some(now))
 }
 
 /// The current registers of a record (a convenience for the merge side).

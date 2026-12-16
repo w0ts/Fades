@@ -346,8 +346,9 @@ impl Browser {
         self.dupes.job = None;
         match result {
             Ok(scan) => {
-                // Identities read by the search are in the rows from now on.
-                self.refresh();
+                // What else the search wrote (identities) follows.
+                self.refresh_changed(&[]);
+                self.refresh_soon();
                 self.dupes.found = Some(self.found_of(&scan));
             }
             Err(e) => self.dupes.status = e,
@@ -483,7 +484,8 @@ impl Browser {
             self.activity
                 .push(crate::activity::Level::Done, self.dupes.status.clone());
         }
-        self.refresh();
+        let kept: Vec<i64> = done.iter().map(|p| p.keep).collect();
+        self.refresh_changed(&kept);
     }
 
     /// The files of tracks to be merged away, for the trash. Their places

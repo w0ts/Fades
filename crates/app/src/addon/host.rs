@@ -59,7 +59,7 @@ impl Host for App {
     }
 
     fn library_changed(&mut self) {
-        self.browser.refresh();
+        self.browser.refresh_soon();
     }
 
     fn notify(&mut self, text: &str) {

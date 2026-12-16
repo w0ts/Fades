@@ -465,9 +465,23 @@ impl Gate {
         Ok(out)
     }
 
-    /// Works out what is admitted and notes down, before anything is merged,
-    /// which lists and tracks are the host's. The journal is muted.
-    pub(crate) fn admit(&self, tx: &Transaction<'_>, root: &Path) -> Result<Admitted> {
+    /// Every record of the host's cut, under the keys it has here.
+    pub(crate) fn cut(&self, root: &Path) -> Vec<Register> {
+        whole_cut(root, &self.host)
+            .iter()
+            .map(|r| self.localise(r))
+            .collect()
+    }
+
+    /// Works out what is admitted of `registers` (the [`cut`](Self::cut))
+    /// and notes down, before anything is merged, which lists and tracks are
+    /// the host's. The journal is muted.
+    pub(crate) fn admit(
+        &self,
+        tx: &Transaction<'_>,
+        root: &Path,
+        registers: Vec<Register>,
+    ) -> Result<Admitted> {
         let Some(manifest) = self.manifest(root) else {
             return Ok(Admitted::default());
         };
@@ -479,10 +493,6 @@ impl Gate {
                 ..Admitted::default()
             });
         }
-        let registers: Vec<Register> = whole_cut(root, &self.host)
-            .iter()
-            .map(|r| self.localise(r))
-            .collect();
         let mut parents: BTreeMap<&str, Option<&str>> = BTreeMap::new();
         let mut tracks: BTreeSet<&str> = BTreeSet::new();
         let mut entries: Vec<(&str, &str)> = Vec::new();

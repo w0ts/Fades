@@ -200,7 +200,8 @@ impl Browser {
             self.prefer_file_tags(&before);
         }
         self.source = Source::Collection;
-        self.refresh();
+        self.recompute();
+        self.refresh_soon();
     }
 
     fn prefer_file_tags(&mut self, before: &HashSet<i64>) {
@@ -243,7 +244,7 @@ impl Browser {
             }
             Err(e) => crate::toast::error(format!("Import failed: {e}")),
         }
-        self.refresh();
+        self.refresh_soon();
     }
 
     /// Asks where to save, then runs `then` with a path outside the other
@@ -395,7 +396,7 @@ impl Browser {
             }
             Err(e) => crate::toast::error(format!("Import failed: {e}")),
         }
-        self.refresh();
+        self.refresh_soon();
     }
 
     pub(super) fn export_history(&mut self, session: i64, name: &str) {
@@ -441,7 +442,7 @@ impl Browser {
                 "Imported {sessions} histories ({entries} tracks played)"
             ));
         }
-        self.refresh();
+        self.refresh_soon();
     }
 
     /// The music folders' import running, as the status row shows it: the
@@ -600,6 +601,7 @@ impl Browser {
         let mut returning = std::mem::take(&mut import.returning);
         let (mut added, new) = self.bring_back_returning(&mut returning);
         batch.extend(new);
+        let back = !added.is_empty();
         let finished = read_all && returning.is_empty();
         added.extend(match &mut self.lib {
             Ok(lib) if !batch.is_empty() => lib
@@ -622,7 +624,11 @@ impl Browser {
             self.scan.import = None;
         }
         if refresh {
-            self.refresh();
+            self.refresh_changed(&[]);
+        }
+        if back {
+            // Where a track that is back belongs among what syncs brought.
+            self.refresh_soon();
         }
         self.analyse_imported(&added);
         if let Some(folders) = scanned.filter(|f| !f.is_empty()) {
@@ -660,6 +666,15 @@ impl Browser {
     }
 
     pub fn add_files(&mut self, files: &[PathBuf]) -> Vec<i64> {
+        self.add_files_with(files, |_, _| Ok(()))
+    }
+
+    /// Adds the files, makes `edit` with the tracks they are, and shows both.
+    fn add_files_with(
+        &mut self,
+        files: &[PathBuf],
+        edit: impl FnOnce(&mut fades_library::Library, &[i64]) -> fades_library::Result<()>,
+    ) -> Vec<i64> {
         let Ok(lib) = &mut self.lib else {
             return Vec::new();
         };
@@ -669,9 +684,12 @@ impl Browser {
             .filter_map(|f| Some((lib.add_file(f).ok()?, f.clone())))
             .collect();
         let ids: Vec<i64> = added.iter().map(|(id, _)| *id).collect();
+        if !ids.is_empty() {
+            Self::report(edit(lib, &ids));
+        }
         self.message = Some(format!("Added {} file(s)", ids.len()));
         let new = self.not_listed(&added);
-        self.refresh();
+        self.refresh_changed(&ids);
         self.recall(new, &[]);
         ids
     }
@@ -680,11 +698,11 @@ impl Browser {
         let Ok(lib) = &mut self.lib else {
             return vec![None; files.len()];
         };
-        let ids = files
+        let ids: Vec<Option<i64>> = files
             .iter()
             .map(|f| crate::is_audio(f).then(|| lib.add_file(f).ok()).flatten())
             .collect();
-        self.refresh();
+        self.refresh_changed(&[]);
         ids
     }
 
@@ -695,44 +713,32 @@ impl Browser {
         duration_s: f64,
         grid_anchor_s: Option<f64>,
     ) -> Option<i64> {
-        let id = self
-            .add_files(std::slice::from_ref(path))
-            .first()
-            .copied()?;
-        let result = self.with_lib(|lib| {
-            lib.set_sample_type(id, Some(0))?;
-            lib.save_analysis(
-                id,
-                &fades_library::AnalysisUpdate {
-                    bpm: Some(bpm),
-                    grid_anchor_s,
-                    duration_s: Some(duration_s),
-                    ..Default::default()
-                },
-            )?;
+        let added = self.add_files_with(std::slice::from_ref(path), |lib, ids| {
+            for &id in ids {
+                lib.set_sample_type(id, Some(0))?;
+                lib.save_analysis(
+                    id,
+                    &fades_library::AnalysisUpdate {
+                        bpm: Some(bpm),
+                        grid_anchor_s,
+                        duration_s: Some(duration_s),
+                        ..Default::default()
+                    },
+                )?;
+            }
             if grid_anchor_s.is_some() {
-                lib.set_locked(&[id], true)?;
+                lib.set_locked(ids, true)?;
             }
             let loops = lib.loops_list()?;
-            lib.add_to_playlist(loops, &[id])
+            lib.add_to_playlist(loops, ids)
         });
-        Self::report(result);
-        self.refresh();
-        if self.source == Source::Loops {
-            self.recompute();
-        }
-        Some(id)
+        added.first().copied()
     }
 
     pub fn add_recordings(&mut self, files: &[PathBuf]) {
-        let ids = self.add_files(files);
-        if let Some(list) = self.recordings {
-            let result = self.with_lib(|lib| lib.add_to_playlist(list, &ids));
-            Self::report(result);
-        }
-        self.note_lists_held();
-        if self.source == Source::Recordings {
-            self.recompute();
-        }
+        let list = self.recordings;
+        self.add_files_with(files, |lib, ids| {
+            list.map_or(Ok(()), |list| lib.add_to_playlist(list, ids))
+        });
     }
 }

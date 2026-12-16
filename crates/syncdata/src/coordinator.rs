@@ -17,6 +17,7 @@ use fades_bep::{CancelToken, DeviceId};
 use fades_library::Library;
 use fades_library::backup::KEEPS_BACKUPS;
 
+use crate::capture::capture_in_turns;
 use crate::db;
 use crate::error::{Error, Result};
 use crate::exporter::{ExportOptions, ExportReport, Exporter};
@@ -30,6 +31,7 @@ use crate::share_back::{self, BackOut};
 use crate::share_export::{self, GuestShare};
 use crate::share_in::Gate;
 use crate::share_intake::{self, Intake, IntakeReport};
+use crate::turns::Turns;
 
 /// How a wait for the peers ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -439,7 +441,8 @@ impl SyncData {
         // person's own by who wrote the registers.
         let export = if c.library || !c.shares.out.is_empty() || !c.shares.receive.is_empty() {
             let mut lib = self.lock()?;
-            let mut exporter = Exporter::new(&c.device, &c.library_root);
+            let mut exporter =
+                Exporter::new(&c.device, &c.library_root).with_pacer(self.pacer.clone());
             if let Some(p) = published {
                 exporter = exporter.with_scope(p);
             }
@@ -555,7 +558,8 @@ impl SyncData {
                 confirmed: opts.confirmed,
                 device_name: c.device_name.clone(),
             };
-            let mut importer = Importer::new(&c.device, &c.library_root);
+            let mut importer =
+                Importer::new(&c.device, &c.library_root).with_pacer(self.pacer.clone());
             if let Some(source) = &c.scope {
                 importer = importer.with_takes(source.takes());
             }
@@ -585,6 +589,11 @@ impl SyncData {
             Self::check(cancel)?;
             let mut lib = self.lock()?;
             db::install(lib.sync_connection())?;
+            let mut turns = Turns::default();
+            turns.set_pacer(self.pacer.clone());
+            // What the intake captures first is small then: it is one step.
+            capture_in_turns(lib.sync_connection(), &c.device, &turns, cancel)?;
+            let _hurry = turns.hurry();
             let copies = KEEPS_BACKUPS.then_some(c.backup_dir.as_path());
             match share_intake::run(&mut lib, &c.device, intake, copies, &c.device_name) {
                 Ok(report) => {
@@ -669,6 +678,7 @@ impl SyncData {
             };
             let outcome = Importer::new(&c.device, &share.dir)
                 .with_gate(gate)
+                .with_pacer(self.pacer.clone())
                 .run(&mut lib, &options, cancel)?;
             if let ImportOutcome::NeedsConfirm(plan) = &outcome {
                 on(Progress::NeedsConfirm(plan.clone()));

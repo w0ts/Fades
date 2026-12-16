@@ -3,11 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use fades_bep::CancelToken;
+use fades_bep::pace::Pacer;
 use fades_library::Library;
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
-use crate::capture::{CaptureStats, Ctx, capture};
+use crate::capture::{CaptureStats, capture_in_turns};
 use crate::clock::Clock;
 use crate::compact;
 use crate::db;
@@ -16,6 +17,7 @@ use crate::record::{Kind, Register};
 use crate::scope_file::{self, Published};
 use crate::shard;
 use crate::sound_catch_up::{self, Caught};
+use crate::turns::Turns;
 
 /// Options of one export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,7 @@ pub struct Exporter {
     device: String,
     root: PathBuf,
     published: Option<Published>,
+    turns: Turns,
 }
 
 impl Exporter {
@@ -62,7 +65,16 @@ impl Exporter {
             device: device.into(),
             root: root.into(),
             published: None,
+            turns: Turns::default(),
         }
+    }
+
+    /// While the export holds the library for writing, the thread goes at
+    /// the speed `pacer` gives it then.
+    #[must_use]
+    pub fn with_pacer(mut self, pacer: Option<Pacer>) -> Self {
+        self.turns.set_pacer(pacer);
+        self
     }
 
     /// The catalog to publish beside the record files (this library's
@@ -93,16 +105,7 @@ impl Exporter {
         }
         let mut report = ExportReport::default();
         let conn = lib.sync_connection();
-        let stats = {
-            let tx = conn.transaction()?;
-            let mut ctx = Ctx::new(&tx, &self.device)?;
-            capture(&mut ctx)?;
-            ctx.finish()?;
-            let stats = ctx.stats;
-            tx.commit()?;
-            stats
-        };
-        report.capture = stats;
+        report.capture = capture_in_turns(conn, &self.device, &self.turns, cancel)?;
         report.sounds = sound_catch_up::run(conn, &self.device, cancel)?;
         if let Some(p) = &self.published {
             scope_file::write(&self.root, &self.device, p)?;

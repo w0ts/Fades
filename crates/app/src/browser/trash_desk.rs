@@ -323,7 +323,8 @@ impl Browser {
             }
             None
         });
-        self.refresh();
+        self.refresh_changed(&[]);
+        self.refresh_soon();
     }
 
     /// Asks before everything in the trash goes for good: the one question
