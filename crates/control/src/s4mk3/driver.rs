@@ -60,6 +60,21 @@ pub(crate) fn start_on(
     ))
 }
 
+/// A controller with no device behind it, connected before it is handed
+/// back (its link does nothing), for tests of the app around it.
+pub(crate) fn start_connected(
+    layout: &'static Layout,
+    events: EventSender,
+    wake: Waker,
+) -> Result<Box<dyn Controller>, String> {
+    let device = Device::start_on(layout, events, wake, |_, _, _, _, _, _| {})?;
+    device
+        .link()
+        .connected
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(start_device(layout, device))
+}
+
 impl S4Mk3 {
     /// `event` with a jog turn counted in turns.
     fn scaled(&self, event: &InputEvent) -> InputEvent {

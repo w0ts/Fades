@@ -381,17 +381,13 @@ pub fn start(
 }
 
 /// The driver with no controller behind it: it maps and lights as for a
-/// plugged one (it says it is connected) but reaches no device, for tests
-/// of the app around it.
+/// plugged one (it says it is connected, from the moment it is handed
+/// back) but reaches no device, for tests of the app around it.
 pub fn offline(
     events: crate::controller::EventSender,
     wake: crate::controller::Waker,
 ) -> Result<Box<dyn crate::controller::Controller>, String> {
-    crate::s4mk3::driver::start_on(&LAYOUT, events, wake, |_, _, _, _, status, _| {
-        status
-            .connected
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-    })
+    crate::s4mk3::driver::start_connected(&LAYOUT, events, wake)
 }
 
 /// The driver waiting for its controller, as the app starts it when none
