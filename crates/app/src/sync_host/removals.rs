@@ -32,7 +32,8 @@ pub(crate) struct Question {
 /// What the audio to fetch must know of the removals.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Apart {
-    /// Gone here and asked about: not fetched meanwhile.
+    /// Gone here and asked about: not fetched meanwhile. And what left a
+    /// shared collection: not fetched from a device that does not know yet.
     pub aside: BTreeSet<String>,
     /// Kept by the person: fetched again, though they came once already.
     pub back: BTreeSet<String>,
@@ -45,6 +46,8 @@ pub(super) struct Removals {
     replies: Replies,
     /// The tracks to come back here.
     back: BTreeSet<String>,
+    /// The tracks that left and are not here.
+    left: BTreeSet<String>,
     /// What was kept on the disk was read.
     read: bool,
 }
@@ -68,6 +71,7 @@ impl Removals {
         let state = Leaving::read(&state_file(dir));
         self.asks = state.asks();
         self.back = state.back().into_values().flatten().collect();
+        self.left = state.aside;
         self.replies = std::fs::read(replies_file(dir))
             .ok()
             .and_then(|t| serde_json::from_slice(&t).ok())
@@ -83,7 +87,7 @@ impl Removals {
     fn apart(&self) -> Apart {
         let asked = self.asks.values().flat_map(|a| a.tracks.iter());
         Apart {
-            aside: asked.cloned().collect(),
+            aside: asked.chain(&self.left).cloned().collect(),
             back: self.back.clone(),
         }
     }
@@ -188,6 +192,7 @@ impl SyncHost {
         let before = removals.replies.len();
         removals.looked(done.asks.clone());
         removals.back = done.wants.values().flatten().cloned().collect();
+        removals.left.clone_from(&done.aside);
         if removals.replies.len() == before {
             return;
         }

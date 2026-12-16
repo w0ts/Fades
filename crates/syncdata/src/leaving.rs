@@ -1,7 +1,8 @@
 //! Tracks that leave a shared collection, the rules: a track that is no
 //! longer in a shared collection's folders on one device leaves it on the
-//! other too (there its file goes to a folder beside the collection's,
-//! never deleted: the app moves it).
+//! other too. What becomes of its file there is the app's: it goes to the
+//! trash, or is kept for as long as something else there points to it
+//! ([`Kept`]).
 //!
 //! Each device compares the tracks a shared collection holds with those it
 //! held at the last look ([`Shared::looked`]); one that is gone is said as a
@@ -93,9 +94,44 @@ pub struct Shared {
     /// Most of it gone at once, waiting for the person's answer. Its tracks
     /// stay in `members`.
     pub asks: Option<Removal>,
-    /// Tracks the person keeps on the other devices that are to come back
-    /// here: those devices offer them again, whoever added them.
+    /// Tracks that are to come back here (the person keeps them on the other
+    /// devices, or they were put back there and have no file here any more):
+    /// those devices offer them again, whoever added them.
     pub back: BTreeSet<String>,
+    /// Tracks that left on another device and that only playlists hold here:
+    /// looked at again next time, once that device's edits of the playlists
+    /// are in too.
+    pub waits: BTreeSet<String>,
+}
+
+/// A file that stayed on this device though its track left a shared
+/// collection, because something else here pointed to it then. Once nothing
+/// does it goes to the trash, as it would have at once: the only files a
+/// later look ever takes. The state is about this file at this very place
+/// and this track: of any other, or once it is moved, nothing here speaks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    pub file: String,
+    /// The collections it left (their identities).
+    pub from: BTreeSet<String>,
+    /// The device that removed it (its ID).
+    pub by: String,
+    /// It is still in those collections' folders, which are another
+    /// collection's too: it is no member of them any more all the same.
+    pub in_place: bool,
+}
+
+impl Kept {
+    /// Keeps only the collections `still` is true of; whether the state is
+    /// to stay: in the folder of no collection it left, a file is like any
+    /// other.
+    pub fn retain_from(&mut self, still: impl Fn(&String) -> bool) -> bool {
+        if self.in_place {
+            self.from.retain(still);
+        }
+        !(self.in_place && self.from.is_empty())
+    }
 }
 
 /// What a collection's registers ask of this device.
@@ -145,6 +181,12 @@ impl Shared {
 
     fn has_left(&self, uid: &str) -> bool {
         self.left.get(uid).is_some_and(|e| e.on)
+    }
+
+    /// Whether the collection let go of `uid`: it left on some device, and
+    /// this is no first look, which puts both devices' tracks together.
+    pub fn let_go(&self, uid: &str) -> bool {
+        self.looked && self.has_left(uid)
     }
 
     /// With what another device said, the later word of each track's.
@@ -276,6 +318,12 @@ impl Shared {
 #[serde(default)]
 pub struct Leaving {
     pub collections: BTreeMap<String, Shared>,
+    /// The files that stayed, by track. Apart from the collections: one that
+    /// is not shared any more does not take it along.
+    pub kept: BTreeMap<String, Kept>,
+    /// Tracks that left and are not here: not fetched again from a device
+    /// that does not know yet.
+    pub aside: BTreeSet<String>,
 }
 
 impl Leaving {
@@ -521,6 +569,8 @@ mod tests {
         let file = dir.path().join("leaving.json");
         let state = Leaving {
             collections: [("c".to_owned(), pad)].into(),
+            kept: [("u9".to_owned(), Kept::default())].into(),
+            aside: ["u8".to_owned()].into(),
         };
         state.write(&file).expect("written");
         assert_eq!(Leaving::read(&file), state);

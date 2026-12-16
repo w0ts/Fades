@@ -435,6 +435,14 @@ impl SyncHost {
             ticked,
             loaded: self.placing.loaded.clone(),
             fallback: self.config.received_root.clone(),
+            bin: self.config.bin.clone(),
+            names: settings
+                .devices
+                .iter()
+                .map(|d| (d.id.clone(), self.name_of(&d.id, &d.name)))
+                .collect(),
+            records: super::library_root(dir),
+            takes: self.takes_now(settings),
         }
     }
 }

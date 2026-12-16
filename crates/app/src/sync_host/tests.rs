@@ -50,6 +50,11 @@ fn side(name: &str) -> Side {
         things_backup: None,
         device_name: name.to_owned(),
         received_root: dir.path().join("Shared"),
+        // As on iPad, in this side's own folder; never the person's.
+        bin: leaving::Bin {
+            trash: crate::trash::Trash::Own(crate::trash::Own::new(dir.path().join("trash"))),
+            memory: None,
+        },
     };
     Side {
         host: SyncHost::new(config),
@@ -237,6 +242,15 @@ fn run_until(a: &mut Side, b: &mut Side, mut done: impl FnMut(&mut Side, &mut Si
     }
 }
 
+/// What each side did and how it sees the other, for a test that failed.
+fn logs(a: &Side, b: &Side) -> String {
+    let of = |s: &Side| {
+        let view = s.host.view(&s.settings);
+        format!("{:#?}\n{:#?}\n{:#?}", s.host.log, view.devices, view.error)
+    };
+    format!("\n-- a:\n{}\n-- b:\n{}", of(a), of(b))
+}
+
 #[test]
 fn a_device_that_asks_is_accepted_on_the_other_side_and_syncs() {
     let (mut a, mut b) = (side("Studio Mac").called("Mac music"), side("iPad"));
@@ -377,7 +391,8 @@ fn two_hosts_sync_a_library_over_loopback() {
     assert_eq!(
         b.titles(),
         ["Opening"],
-        "the track reached the other device"
+        "the track reached the other device{}",
+        logs(&a, &b)
     );
     let view = b.host.view(&b.settings);
     assert_eq!(view.devices.len(), 1);
@@ -405,7 +420,12 @@ fn two_hosts_sync_a_library_over_loopback() {
         b.tick();
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(b.titles(), ["Opening (edit)"], "the edit followed");
+    assert_eq!(
+        b.titles(),
+        ["Opening (edit)"],
+        "the edit followed{}",
+        logs(&a, &b)
+    );
     // Paused: the node stops, the device stays listed.
     b.settings = b.settings.with_paused(&a_id.to_string(), true);
     b.settings.discoverable = false;

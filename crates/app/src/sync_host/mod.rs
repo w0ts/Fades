@@ -144,6 +144,9 @@ pub(crate) struct Config {
     /// of its own, and the one shared collections are added in (see
     /// `received::destination::default_root`).
     pub received_root: PathBuf,
+    /// Where the files go whose tracks left a shared collection on another
+    /// device.
+    pub bin: leaving::Bin,
 }
 
 impl Config {
@@ -165,6 +168,7 @@ impl Config {
             things_backup: Some(crate::prefs::settings_path().with_file_name("sync-backups")),
             device_name: crate::wifi_sync::system_name(),
             received_root: crate::received::destination::default_root(),
+            bin: leaving::Bin::of_this_device(),
         }
     }
 
@@ -189,6 +193,8 @@ impl Config {
             device_name: "Test device".to_owned(),
             // Never the person's music folder.
             received_root: std::env::temp_dir().join("fades-offline-received"),
+            // One that takes nothing.
+            bin: leaving::Bin::default(),
         }
     }
 }
@@ -405,6 +411,8 @@ pub(crate) struct Outcome {
     /// The folders the tracks that left a shared collection went to: the
     /// app keeps them (what is in them is in no collection).
     pub left_folders: std::collections::BTreeSet<PathBuf>,
+    /// Files went to the trash: its page reads it again.
+    pub trashed: bool,
 }
 
 /// Where the deleting of the tracks without a file stands.
@@ -1366,9 +1374,11 @@ impl SyncHost {
         self.pairs.merge_due = true;
         // A guest's audio the intake linked, a name that changed: placed.
         self.placing.due = true;
+        let mut imported = false;
         let text = match round.handle.join() {
             Ok(summary) => {
-                outcome.library_changed = changed_library(&summary) || left.moved > 0;
+                imported = changed_library(&summary);
+                outcome.library_changed = imported || left.moved > 0 || left.trashed > 0;
                 self.log_intake(&summary.shares_back);
                 self.error = None;
                 summary_text(&summary)
@@ -1379,17 +1389,36 @@ impl SyncHost {
             }
         };
         let at = SystemTime::now();
-        if left.moved > 0 {
-            self.log.add(
-                at,
-                format!("{} files followed a shared collection", left.moved),
-            );
+        self.log_left(&left, at);
+        // What is kept for a playlist goes by the other device's edits of it,
+        // which this round took in.
+        if left.again || left.keeps && imported {
+            self.schedule.note(Why::Arrived, Instant::now());
         }
+        outcome.trashed = left.trashed > 0;
         self.pairs.left_waiting = left.waiting;
         self.removals_looked(&left);
         outcome.left_folders = left.folders;
         self.log.add(at, format!("Sync: {text}"));
         self.last_round = Some((at, text));
+    }
+
+    /// What following the tracks that left the shared collections did.
+    fn log_left(&mut self, left: &leaving::Done, at: SystemTime) {
+        if left.moved > 0 {
+            let text = format!("{} files followed a shared collection", left.moved);
+            self.log.add(at, text);
+        }
+        if left.trashed > 0 {
+            let text = format!(
+                "{} files went to the trash: removed from a shared collection",
+                left.trashed
+            );
+            self.log.add(at, text);
+        }
+        if let Some(why) = &left.refused {
+            self.log.add(at, format!("Not moved to the trash: {why}"));
+        }
     }
 
     /// A line per guest whose changes were taken in or refused.

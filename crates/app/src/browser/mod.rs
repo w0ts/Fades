@@ -94,6 +94,7 @@ mod walk;
 pub use tree::TreeNode;
 pub(crate) use walk::Page;
 
+pub(crate) use files::is_inside_other_app_data;
 pub use files::library_path;
 use table::drag_preview;
 

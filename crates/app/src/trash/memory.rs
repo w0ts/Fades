@@ -82,11 +82,18 @@ impl Memory {
         Self { root }
     }
 
-    /// Remembers `kept`, the track of `who`, whose file was just deleted.
-    pub fn remember(&self, who: &Identity, kept: &KeptTrack, now_ms: u64) -> std::io::Result<()> {
+    /// Remembers `kept`, the track of `who`, whose file is deleted; its file
+    /// here, for [`Memory::forget`].
+    pub fn remember(
+        &self,
+        who: &Identity,
+        kept: &KeptTrack,
+        now_ms: u64,
+    ) -> std::io::Result<String> {
         std::fs::create_dir_all(&self.root)?;
         let name = format!("{now_ms:013}-{}-{}.{EXTENSION}", who.audio_len, who.uid);
-        write_whole(&self.root.join(name), &serde_json::to_vec(kept)?)
+        write_whole(&self.root.join(&name), &serde_json::to_vec(kept)?)?;
+        Ok(name)
     }
 
     /// The names of the tracks here, the first deleted first, and their

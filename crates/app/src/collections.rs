@@ -88,8 +88,9 @@ pub struct Collections {
     /// (a new one is on); read only, never sent back.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     synced_off: Vec<String>,
-    /// The folders the tracks that left a shared collection went to ("Left
-    /// <collection>"): what is in them is in no collection.
+    /// The folders the files went to whose tracks left a shared collection
+    /// ("Kept from <collection>", earlier "Left <collection>"): what is in
+    /// them is in no collection.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     left_folders: Vec<PathBuf>,
     /// No collection of this device is left, only synced ones (written so

@@ -21,6 +21,35 @@ pub fn entry_key_for_track(tx: &rusqlite::Transaction<'_>, track: i64) -> Result
     nml_io::primary_key_of(tx, track)
 }
 
+/// Takes `track` out of the collection with all it is in, as deleting it
+/// does, inside the caller's transaction (which may have muted the journal).
+pub fn drop_track(tx: &Transaction<'_>, track: i64) -> Result<()> {
+    crate::maintenance::delete_track_rows(tx, track)
+}
+
+/// What on this device holds a track besides its collection: the playlists
+/// and the sample sets. (Its plays do not: a history says what was, and
+/// keeps nothing.)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeldIn {
+    pub playlist: bool,
+    pub sample_set: bool,
+}
+
+impl Library {
+    /// What holds the track `id`.
+    pub fn held_in(&self, id: i64) -> Result<HeldIn> {
+        let any = |table: &str| -> Result<bool> {
+            let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE track_id = ?1)");
+            Ok(self.conn.query_row(&sql, [id], |r| r.get(0))?)
+        };
+        Ok(HeldIn {
+            playlist: any("playlist_entries")?,
+            sample_set: any("sample_cells")?,
+        })
+    }
+}
+
 /// A new identity for a playlist.
 pub fn new_list_uuid() -> String {
     nml_io::new_uuid()

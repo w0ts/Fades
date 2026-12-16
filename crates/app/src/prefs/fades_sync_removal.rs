@@ -29,7 +29,7 @@ fn question(q: &Question, devices: &str) -> String {
         q.name,
         tr("are gone from this device."),
         tr("Remove them on"),
-        tr("too? There the files go to the trash."),
+        tr("too? There the files go to the trash, unless something else there uses them."),
         tr("If kept, they come back here."),
     )
 }

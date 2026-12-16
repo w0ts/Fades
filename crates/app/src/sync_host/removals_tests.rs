@@ -29,6 +29,7 @@ fn kept_by_a_round(dir: &Path) -> Removal {
             },
         )]
         .into(),
+        ..Leaving::default()
     };
     state.write(&state_file(dir)).expect("written");
     removal
