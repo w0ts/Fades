@@ -83,12 +83,17 @@ pub fn finish() {
     if !REQUESTED.load(Ordering::SeqCst) {
         return;
     }
-    let targets = targets(
+    let mappings = crate::controls::mappings_path();
+    let mut targets = targets(
         &crate::prefs::settings_path(),
         &crate::prefs::ui_state_path(),
-        &crate::controls::mappings_path(),
+        &mappings,
         &crate::prefs::stem_model_path(),
     );
+    match crate::controls::copies::all(&mappings) {
+        Ok(copies) => targets.files.extend(copies),
+        Err(e) => eprintln!("cannot find the copies of the mappings: {e}"),
+    }
     for file in &targets.files {
         remove(file, fs::remove_file(file));
     }
