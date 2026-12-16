@@ -14,10 +14,13 @@ use super::layout::{Layout, Receiver, TrackTags, path_key, settle};
 use crate::collections::{Collection, Collections};
 use crate::prefs::Settings;
 use crate::received::destination::default_folder;
+use crate::sync_host::placing::staged_senders;
 
 /// Where earlier versions kept what Fades Sync brought, in the imports
 /// folder: `<sender>/<track>/<file>`.
 const SYNC_FOLDER: &str = "Fades Sync";
+/// Whose folder what is there goes to when its sender is known no more.
+const EARLIER_DEVICES: &str = "Earlier devices";
 /// Before the name of whoever sent them, the folders of shared files there.
 const SHARE_PREFIX: &str = "Received from ";
 
@@ -94,7 +97,13 @@ pub(crate) fn sources(places: &Places, settings: &Settings, brought: &[String]) 
     for name in brought {
         let folder = places.imports.join(name);
         if name == SYNC_FOLDER {
-            out.add(folder, Own::Received(None));
+            // The folders there carry the senders' codes.
+            for sender in staged_senders(&settings.fades_sync, &folder) {
+                let name = Own::Received(Some(sender.source.name));
+                out.add(folder.join(sender.dir), name);
+            }
+            let unknown = Own::Received(Some(EARLIER_DEVICES.to_owned()));
+            out.add(folder, unknown);
         } else if let Some(sender) = name.strip_prefix(SHARE_PREFIX) {
             out.add(folder, Own::Received(Some(sender.to_owned())));
         } else if places.imports_are_copies {

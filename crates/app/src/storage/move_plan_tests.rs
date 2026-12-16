@@ -1,5 +1,11 @@
 use super::*;
 
+use fades_bep::DeviceId;
+
+use crate::sync_host::SyncSettings;
+use crate::sync_host::guests::Guest;
+use crate::sync_host::settings::SyncDevice;
+
 const HOME: &str = "/me/Music/Fades";
 
 /// What a test says about the world: files, the tracks among them, what is
@@ -234,6 +240,29 @@ fn music_received_before_goes_to_its_collection_or_its_sender() {
         .track(&format!("{base}/Received from Eve/a.mp3"), "Ada", "Dusk")
         .track(&format!("{base}/Fades Sync/d1/u1/a.mp3"), "Ada", "Noon")
         .file(&format!("{base}/Fades Sync/d1/u2/b.mp3"), 1);
+    // The codes of the folders are names again: a device's and a person's.
+    let (mac, sam) = (DeviceId::from_bytes([2; 32]), DeviceId::from_bytes([3; 32]));
+    case.settings.fades_sync = SyncSettings {
+        devices: vec![SyncDevice {
+            id: mac.to_string(),
+            name: "Studio Mac".to_owned(),
+            ..SyncDevice::default()
+        }],
+        guests: vec![Guest {
+            id: sam.to_string(),
+            name: "Sam".to_owned(),
+            ..Guest::default()
+        }],
+        ..SyncSettings::default()
+    };
+    let (mac, sam) = (mac.short_text(), sam.short_text());
+    let mut case = case
+        .track(&format!("{base}/Fades Sync/{mac}/u3/c.mp3"), "Ada", "Rain")
+        .track(
+            &format!("{base}/Fades Sync/share-{sam}/u4/d.mp3"),
+            "Ada",
+            "Snow",
+        );
     let sent = PathBuf::from(format!("{base}/Fades Sync/d1/u1/a.mp3"));
     case.rows.get_mut(&sent).expect("there").sender = Some("Grace".to_owned());
     assert_eq!(
@@ -243,7 +272,9 @@ fn music_received_before_goes_to_its_collection_or_its_sender() {
             "/me/Music/House/Ada/Singles/Dawn.mp3",
             "/r/Received/Eve/Ada/Singles/Dusk.mp3",
             "/r/Received/Grace/Ada/Singles/Noon.mp3",
-            "/r/Received/d1/u2/b.mp3",
+            "/r/Received/Earlier devices/d1/u2/b.mp3",
+            "/r/Received/Studio Mac/Ada/Singles/Rain.mp3",
+            "/r/Received/Sam/Ada/Singles/Snow.mp3",
         ]
     );
 }

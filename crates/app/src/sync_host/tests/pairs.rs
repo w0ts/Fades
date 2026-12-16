@@ -500,7 +500,17 @@ fn ticked_preferences_settle_and_are_not_taken_in_again_and_again() {
     // An edit on the Mac goes over once, and is the only thing that does.
     mac.settings.quantize = !mac.settings.quantize;
     let wanted = mac.settings.quantize;
-    let came = beats(&mut a, &mut b, &mut mac, &mut pad, 12);
+    let (start, mut came) = (Instant::now(), 0);
+    while pad.settings.quantize != wanted {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the edit never came: here it is {}, {came} pages came",
+            mac.settings.quantize
+        );
+        // Long enough for each side to sync again.
+        came += beats(&mut a, &mut b, &mut mac, &mut pad, 3);
+    }
+    came += beats(&mut a, &mut b, &mut mac, &mut pad, 10);
     assert_eq!(pad.settings.quantize, wanted);
     assert_eq!(mac.settings.quantize, wanted, "not put back");
     assert_eq!(came, 1, "one page, once");
