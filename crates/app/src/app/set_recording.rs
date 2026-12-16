@@ -772,7 +772,17 @@ fn set_toggle(
         Some(icon) => Button::icon_text(icon, label),
         None => Button::new(label),
     };
-    let button = button.lit(on).color(color);
+    // As tall as the bar's other toggles (`widgets::toggle`).
+    let text_size = crate::toolkit::button::TEXT_SIZE;
+    let wide = if icon.is_some() && !label.is_empty() {
+        crate::toolkit::button::icon_text_width(ui, label, text_size)
+    } else {
+        crate::toolkit::button::width(ui, label, text_size)
+    };
+    let button = button
+        .lit(on)
+        .color(color)
+        .size(egui::vec2(wide, widgets::TOGGLE_HEIGHT));
     crate::toolkit::button::fill_row(ui, |ui| ui.add(button))
 }
 
