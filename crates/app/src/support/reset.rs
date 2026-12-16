@@ -24,7 +24,7 @@ pub fn kept(copies: bool) -> [&'static str; 4] {
             "Covers"
         },
         "Own kits",
-        "Recordings, samples, stems and music files",
+        "Recordings, samples, stems and music files, and what is in the Trash",
     ]
 }
 
@@ -117,7 +117,14 @@ mod tests {
         assert!(t.files.contains(&data.join("insights.json")));
         assert!(t.dirs.contains(&data.join("models")));
         assert!(t.dirs.contains(&data.join("Crashlogs")));
-        for kept in ["library.sqlite", "Backup", "Covers", "Kits"] {
+        // (The trash holds how long it keeps files.)
+        for kept in [
+            "library.sqlite",
+            "Backup",
+            "Covers",
+            "Kits",
+            crate::trash::FOLDER,
+        ] {
             let kept = data.join(kept);
             assert!(!t.files.contains(&kept) && !t.dirs.contains(&kept));
         }

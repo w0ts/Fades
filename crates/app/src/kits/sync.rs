@@ -150,10 +150,13 @@ impl KitLibrary {
         Ok(())
     }
 
-    /// Takes away a kit that sync added (undo).
+    /// Takes away a kit another device deleted, or that sync added (undo).
+    /// Not through the trash: sync keeps the kit's bundle itself.
     pub(crate) fn sync_remove(&mut self, id: &str) -> anyhow::Result<()> {
         ensure!(valid_id(id), "not a kit name");
-        self.delete(id)?;
+        ensure!(self.find(id).is_some(), "no such kit");
+        std::fs::remove_dir_all(self.folder(id))?;
+        self.kits.retain(|k| k.id != id);
         self.decoded.clear();
         Ok(())
     }

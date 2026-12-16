@@ -133,6 +133,10 @@ fn discard_takes_the_playlist_and_only_what_it_brought() {
         let path = h.app.browser.library_track(id).unwrap().path;
         std::path::PathBuf::from(fades_library::drives::file_part(&path))
     };
+    let trash = crate::trash::Own::new(h.dir.join(".trash"));
+    h.app
+        .browser
+        .set_trash(crate::trash::Trash::Own(trash.clone()));
     let (one_file, own_file) = (path_of(&mut h, g.one), path_of(&mut h, g.own));
     ask_discard(&mut h);
     let whole = Rect::from_min_size(Pos2::ZERO, h.screen);
@@ -148,7 +152,8 @@ fn discard_takes_the_playlist_and_only_what_it_brought() {
     h.until("the received track leaves the library", |app| {
         app.browser.library_track(g.one).is_none()
     });
-    assert!(!one_file.exists(), "its received audio is deleted");
+    assert!(!one_file.exists(), "its received audio left its place");
+    assert_eq!(trash.list().items.len(), 1, "and is in the trash");
     assert!(drawn(&mut h, "vari bpm").is_none());
     assert!(
         drawn(&mut h, "Salim's Laptop").is_some(),

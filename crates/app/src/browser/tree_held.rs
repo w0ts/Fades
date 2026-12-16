@@ -5,16 +5,17 @@
 //! app's library and the add-ons' pages hide themselves in their own
 //! drawing when there is nothing to show.
 
-use super::{Browser, Source, TreeNode};
+use super::{Browser, ListPage, Source, TreeNode};
 
 /// The items that hide while they hold nothing.
-pub const HIDE_EMPTY: [TreeNode; 6] = [
+pub const HIDE_EMPTY: [TreeNode; 7] = [
     TreeNode::Recordings,
     TreeNode::Loops,
     TreeNode::Sets,
     TreeNode::SampleSets,
     TreeNode::History,
     TreeNode::Archive,
+    TreeNode::Trash,
 ];
 
 /// Whether `item` has something to show, `filled` being the items of
@@ -51,13 +52,15 @@ impl Browser {
             (TreeNode::SampleSets, !self.sets.is_empty()),
             (TreeNode::History, history),
             (TreeNode::Archive, history),
+            (TreeNode::Trash, !self.trash.listing.items.is_empty()),
         ];
         let filled: Vec<TreeNode> = filled
             .into_iter()
             .filter_map(|(item, full)| full.then_some(item))
             .collect();
         let open = match item {
-            TreeNode::Sets => self.sets_page,
+            TreeNode::Sets => self.list_page == Some(ListPage::Sets),
+            TreeNode::Trash => self.list_page == Some(ListPage::Trash),
             TreeNode::History => matches!(self.source, Source::History(_)),
             _ => TreeNode::of(&self.source) == Some(item),
         };
@@ -104,7 +107,14 @@ mod tests {
     use super::*;
     use TreeNode as N;
 
-    const LISTS: [N; 5] = [N::Recordings, N::Loops, N::Sets, N::SampleSets, N::History];
+    const LISTS: [N; 6] = [
+        N::Recordings,
+        N::Loops,
+        N::Sets,
+        N::SampleSets,
+        N::History,
+        N::Trash,
+    ];
 
     #[test]
     fn the_lists_of_what_was_made_or_played_hide_while_empty() {

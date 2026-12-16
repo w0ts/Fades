@@ -437,6 +437,38 @@ tell (Windows for now) counts as external. A drive switched "Not a guest
 drive" stays off, by its name; there is no switch to turn an internal
 partition into a guest.
 
+## Deleted files
+
+Every file the person deletes (a track's file, a recording, a recorded set,
+a merged copy, a drum kit, a sound of one) goes to the trash, through
+`trash::Trash::put`, on a thread. What the app holds about it leaves only
+once the file is there. What the trash refuses stays as it was, and deleting
+it for good is a question of its own.
+
+- **Computers** use the system's Trash: it keeps and empties it, so there
+  is no page and no setting. It gives back only the file, so Fades remembers
+  the track (`trash/memory.rs`, the `.deleted` folder of the app's data, the
+  oldest going beyond 100 MB). The same audio, found by a scan or added by
+  hand under any name, is that track again, unless the collection has that
+  audio already. A file loaded on a deck before it was recognised stays new.
+  Files that come by sharing are not looked up.
+- **iPhone and iPad** use Fades' own (`trash/own.rs`, the `.trash` folder of
+  the app's data). It keeps what the library held too, so Put Back brings a
+  track back with its cues, grid, tags, places and plays, never over another
+  file. **Trash** is the last row of the left pane, shown while it holds
+  something. At the start and once a day, what stayed as long as was chosen
+  is deleted for good, and said in one line. Only what an item's own record
+  names is ever deleted; an item whose record cannot be read stays.
+- **How long** is kept in the trash itself (`trash/keep.rs`), not in the
+  settings: a reset or an unreadable settings file never changes it. A choice
+  that cannot be read shows and acts as Until emptied. After a jump of the
+  clock of more than 60 days nothing is deleted for a day.
+- **A drum kit** goes as its whole folder and comes back beside a kit that
+  took its place. A sound comes back as the last of its kit, with its level
+  and patterns; if the kit is gone, in a new kit of that name.
+- **Empty Trash** is on the page and under Preferences › Library › File
+  management: one question, with the count and the size.
+
 ## Preferences pages
 
 The list on the left, in this order (`prefs::Page::ALL`): Features,

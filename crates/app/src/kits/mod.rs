@@ -2,6 +2,7 @@ pub(crate) mod bundle;
 mod factory;
 pub(crate) mod sync;
 mod synth;
+mod trashed;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,12 +12,13 @@ use anyhow::{Context, bail};
 pub use fades_engine::fx_pattern::Steps;
 use fades_engine::fx_pattern::{PATTERNS, Sound};
 use serde::{Deserialize, Serialize};
+pub use trashed::Change;
 
 use crate::recorder::wav::{Pcm as Format, WavWriter};
 
 pub const DEFAULT_KNOBS: [f32; 4] = [1.0, 0.5, 0.0, 0.5];
 
-const KIT_FILE: &str = "kit.json";
+pub(crate) const KIT_FILE: &str = "kit.json";
 
 pub const EXTENSION: &str = "fkit";
 
@@ -219,15 +221,6 @@ impl KitLibrary {
         Ok(new)
     }
 
-    pub fn delete(&mut self, id: &str) -> anyhow::Result<()> {
-        if self.find(id).is_none() {
-            bail!("no such kit");
-        }
-        std::fs::remove_dir_all(self.folder(id))?;
-        self.kits.retain(|k| k.id != id);
-        Ok(())
-    }
-
     pub fn add_sound(&mut self, id: &str, path: &Path) -> anyhow::Result<()> {
         decode_mono(path)?;
         let mut kit = self.find(id).context("no such kit")?.kit.clone();
@@ -247,20 +240,6 @@ impl KitLibrary {
             level_db: 0.0,
             patterns: [Steps::default(); PATTERNS],
         });
-        self.save(id, &kit)
-    }
-
-    pub fn remove_sound(&mut self, id: &str, index: usize) -> anyhow::Result<()> {
-        let mut kit = self.find(id).context("no such kit")?.kit.clone();
-        if index >= kit.sounds.len() {
-            bail!("no such sound");
-        }
-        let gone = kit.sounds.remove(index);
-        if kit.sounds.iter().all(|s| s.file != gone.file) {
-            let path = self.folder(id).join(&gone.file);
-            self.decoded.remove(&path);
-            std::fs::remove_file(path)?;
-        }
         self.save(id, &kit)
     }
 
@@ -499,13 +478,11 @@ mod tests {
             lib.find(&id).unwrap().kit,
             "a kit file of the earlier name"
         );
-        lib.delete(&from_earlier).unwrap();
+        lib.sync_remove(&from_earlier).unwrap();
 
-        lib.remove_sound(&id, 0).unwrap();
-        assert!(!dir.join("Kits").join(&id).join("kick.wav").exists());
         let dup = lib.duplicate(&id).unwrap();
         assert_eq!(lib.find(&dup).unwrap().kit.name, "Mine copy");
-        lib.delete(&id).unwrap();
+        lib.sync_remove(&id).unwrap();
         assert!(lib.find(&id).is_none());
 
         let again = KitLibrary::open(dir.join("Kits"));
@@ -544,7 +521,7 @@ mod tests {
         for f in &first {
             lib.install_one(f).unwrap();
         }
-        lib.delete(first[0].id).unwrap();
+        lib.sync_remove(first[0].id).unwrap();
         assert_eq!(lib.install_new_factory(1), factory::GENERATION);
         assert!(lib.find(first[0].id).is_none(), "deleted kits stay deleted");
         for f in factory::KITS.iter().filter(|f| f.since > 1) {

@@ -1,10 +1,9 @@
 //! The one entry of the left pane that shows as selected. The pages (Track
-//! Editor, Tagging, Duplicates, Sets, an add-on's) and the Next list each replace the track
+//! Editor, Tagging, Duplicates, Sets, Trash, an add-on's) and the Next list each replace the track
 //! list, so while one is open only its own entry is lit and no source row
 //! is; every row asks here instead of working it out itself.
 
-use super::Browser;
-use super::Source;
+use super::{Browser, ListPage, Source};
 
 /// What the pane lights; the later a variant, the stronger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -18,6 +17,8 @@ pub(super) enum Lit {
     Duplicates,
     /// The Sets page: the recorded sets.
     Sets,
+    /// The Trash page.
+    Trash,
     Editor,
 }
 
@@ -35,7 +36,8 @@ impl Browser {
             (self.addon_page.is_some(), Lit::Addon),
             (self.retag.page, Lit::Tagging),
             (self.dupes.page, Lit::Duplicates),
-            (self.sets_page, Lit::Sets),
+            (self.list_page == Some(ListPage::Sets), Lit::Sets),
+            (self.list_page == Some(ListPage::Trash), Lit::Trash),
             (self.editor_page_open(), Lit::Editor),
         ];
         let open: Vec<Lit> = open.iter().filter(|o| o.0).map(|o| o.1).collect();
@@ -60,15 +62,16 @@ mod tests {
             Lit::Tagging,
             Lit::Duplicates,
             Lit::Sets,
+            Lit::Trash,
             Lit::Editor,
         ];
-        for bits in 0..64u8 {
-            let open: Vec<Lit> = (0..6)
+        for bits in 0..128u8 {
+            let open: Vec<Lit> = (0..7)
                 .filter(|n| bits & (1 << n) != 0)
                 .map(|n| pages[n])
                 .collect();
             let expected = open.last().copied().unwrap_or(Lit::Source);
-            assert_eq!(lit(&open), expected, "{bits:06b}");
+            assert_eq!(lit(&open), expected, "{bits:07b}");
         }
     }
 

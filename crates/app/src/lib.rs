@@ -178,6 +178,7 @@ mod track_sections;
 mod track_store;
 mod transfer_list;
 mod transfer_view;
+mod trash;
 #[cfg(test)]
 mod ui_scan;
 mod undo;
@@ -559,6 +560,11 @@ impl App {
         }
         browser.find_programs();
         browser.open_matching();
+        // Before the import, which finds deleted tracks again.
+        let deleted_to = trash::Trash::of_this_device();
+        let memory = || trash::Memory::new(dirs::data().join(trash::MEMORY_FOLDER));
+        browser.set_memory(deleted_to.own().is_none().then(memory));
+        browser.set_trash(deleted_to);
         if settings.import_folders_at_startup {
             browser.import_music_folders();
         }
@@ -1294,6 +1300,7 @@ impl App {
         self.addon_frame(&ctx);
         self.crash_prompt(&ctx);
         self.reset_prompt(&ctx);
+        self.browser.trash_prompt(&ctx);
         self.recording_prompt(&ctx);
         self.set_prompt(&ctx);
         self.takes_popup(&ctx);

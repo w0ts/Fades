@@ -274,7 +274,7 @@ impl Browser {
         self.close_editor_page();
         self.suggestions.open = false;
         self.dupes.page = false;
-        self.sets_page = false;
+        self.list_page = None;
         self.retag.page = true;
         if self.retag.review.is_none() && self.retag.fill.is_none() {
             self.load_review();

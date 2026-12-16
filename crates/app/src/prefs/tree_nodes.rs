@@ -21,7 +21,8 @@ pub(super) fn library_nodes(ui: &mut Ui, s: &mut Settings) {
     search::heading(ui, "Library nodes");
     let order = ordered(&s.tree_order, &TreeNode::ORDER);
     // A feature that is off takes its nodes with it: no tick to bring back.
-    let off = s.features.tree_nodes(&[]);
+    // (The Trash shows by itself, where it is the app's own and not empty.)
+    let off = s.features.tree_nodes(&[TreeNode::Trash]);
     let offered = |item: &TreeNode| !off.contains(item);
     let first = order.iter().position(offered);
     let last = order.iter().rposition(offered);

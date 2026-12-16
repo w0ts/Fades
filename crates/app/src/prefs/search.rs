@@ -140,7 +140,7 @@ pub(super) fn radio<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, text: 
 pub(super) type Indexed = (Section, String, String);
 
 #[derive(Debug, Default)]
-pub(super) struct Search {
+pub(crate) struct Search {
     pub query: String,
     pub index: Option<Vec<Indexed>>,
 }
