@@ -375,6 +375,14 @@ pub struct ImportReport {
     pub missing_playlist_tracks: usize,
 }
 
+/// How far a library has changed, as one connection sees it: equal to an
+/// earlier one while nobody, this connection included, wrote anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Changes {
+    here: u64,
+    elsewhere: i64,
+}
+
 #[derive(Debug)]
 pub struct Library {
     conn: Connection,
@@ -686,6 +694,16 @@ impl Library {
         remote::migrate(&conn)?;
         automatic_cues::type_section_cues(&conn, false)?;
         Ok(Self { conn })
+    }
+
+    /// How far the library has changed now.
+    pub fn changes(&self) -> Result<Changes> {
+        Ok(Changes {
+            here: self.conn.total_changes(),
+            elsewhere: self
+                .conn
+                .query_row("PRAGMA data_version", [], |r| r.get(0))?,
+        })
     }
 
     pub fn tracks(&self) -> Result<Vec<TrackRow>> {

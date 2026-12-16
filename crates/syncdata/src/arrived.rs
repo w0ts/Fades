@@ -29,16 +29,28 @@ fn has_aliases(conn: &Connection) -> Result<bool> {
 }
 
 /// The condition on `t` (a track row) that it was made here: this device
-/// wrote its existence, under its identity or an earlier one.
+/// wrote its existence, under its identity or an earlier one. Two lookups,
+/// each by the whole key of `sync_state`; CROSS JOIN keeps the track's few
+/// earlier identities first. Any other order reads every register this
+/// device wrote, for each track.
 fn made_here(aliases: bool) -> String {
-    let earlier = if aliases {
-        " OR s.key IN (SELECT a.old_uid FROM uid_aliases a WHERE a.track_id = t.id)"
-    } else {
-        ""
-    };
+    let wrote = "s.kind = ?2 AND s.grp = ?3 AND s.author = ?1";
+    let now = format!("EXISTS (SELECT 1 FROM sync_state s WHERE {wrote} AND s.key = t.uid)");
+    if !aliases {
+        return now;
+    }
     format!(
-        "EXISTS (SELECT 1 FROM sync_state s WHERE s.kind = ?2 AND s.grp = ?3 \
-         AND s.author = ?1 AND (s.key = t.uid{earlier}))"
+        "({now} OR EXISTS (SELECT 1 FROM uid_aliases a CROSS JOIN sync_state s \
+         ON s.key = a.old_uid WHERE a.track_id = t.id AND {wrote}))"
+    )
+}
+
+fn arrived_sql(aliases: bool) -> String {
+    format!(
+        "SELECT t.id FROM tracks t WHERE t.path LIKE ?4 OR (\
+         EXISTS (SELECT 1 FROM sync_state s WHERE s.kind = ?2 AND s.grp = ?3 \
+         AND s.key = t.uid AND s.author != ?1) AND NOT {})",
+        made_here(aliases)
     )
 }
 
@@ -65,12 +77,7 @@ pub fn arrived_tracks(conn: &Connection) -> Result<BTreeSet<i64>> {
         let rows = stmt.query_map([&placeholders], |r| r.get(0))?;
         return Ok(rows.collect::<rusqlite::Result<_>>()?);
     };
-    let sql = format!(
-        "SELECT t.id FROM tracks t WHERE t.path LIKE ?4 OR (\
-         EXISTS (SELECT 1 FROM sync_state s WHERE s.kind = ?2 AND s.grp = ?3 \
-         AND s.key = t.uid AND s.author != ?1) AND NOT {})",
-        made_here(has_aliases(conn)?)
-    );
+    let sql = arrived_sql(has_aliases(conn)?);
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(
         params![own, Kind::Track.as_str(), EXISTS, placeholders],

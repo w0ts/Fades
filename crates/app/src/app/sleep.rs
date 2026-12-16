@@ -286,7 +286,7 @@ impl App {
         #[cfg(target_os = "ios")]
         crate::memory::set_log_quiet(false);
         if std::mem::take(&mut self.idle.library_changed) {
-            self.browser.refresh();
+            self.browser.refresh_soon();
         }
         // The node starts again with the first tick (`SyncHost::tick`).
         self.idle.sync_paused = false;

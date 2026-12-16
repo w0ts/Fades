@@ -61,6 +61,7 @@ mod matches;
 mod next_guests;
 mod playlist_notes;
 mod rating_popup;
+mod reading;
 mod remote;
 pub(crate) use remote::LoadOf;
 mod add_to_list;
@@ -473,6 +474,8 @@ pub struct Browser {
     kit_changes: Vec<crate::kits::Change>,
     /// The track list of one of them, or of a recording, in its place.
     track_list: Option<track_list_page::TrackListPage>,
+    /// The library being read again on a thread of its own.
+    reading: Option<reading::Reading>,
     /// The tracks' sound vectors, for "sounds like" suggestions.
     sounds: HashMap<i64, Vec<f32>>,
     /// The tempo-master deck the smartlists that follow it compare with.
@@ -708,6 +711,7 @@ impl Browser {
             recall: recall::Recall::default(),
             kit_changes: Vec::new(),
             track_list: None,
+            reading: None,
             sounds: HashMap::new(),
             master: None,
             follows_master: false,
@@ -750,16 +754,25 @@ impl Browser {
     }
 
     pub fn refresh(&mut self) {
+        // What a thread still reads is older than this.
+        self.reading = None;
+        let Ok(lib) = &mut self.lib else { return };
+        let read = reading::Read::of(lib, self.collections.devices.as_ref());
+        self.refresh_with(read);
+    }
+
+    /// The library as `read` just now has it, with what is quick to read.
+    fn refresh_with(&mut self, read: reading::Read) {
         self.cue_marks.borrow_mut().clear();
         let Ok(lib) = &mut self.lib else { return };
         self.recordings = lib.recordings_list().ok();
         self.loops = lib.loops_list().ok();
-        self.sounds = lib.sounds(fades_separate::embed::MODEL).unwrap_or_default();
+        self.sounds = read.sounds;
         self.measures
             .vectors_here(|id| self.sounds.contains_key(&id));
         // The guests' vectors went with the old ones: Next takes them again.
         self.scan.guests.in_next.signature = None;
-        self.collections.reload_synced(lib);
+        self.collections.take_synced(read.synced);
         self.suggestions.matching.forget_measures();
         self.shared.reload(lib);
         let since = crate::played_lately::Stamp::now().day_before();
@@ -771,7 +784,7 @@ impl Browser {
                 })),
             Err(e) => log::warn!("cannot read the plays of the last day: {e}"),
         }
-        match (lib.tracks(), lib.nodes(), lib.history_sessions()) {
+        match (read.rows, lib.nodes(), lib.history_sessions()) {
             (Ok(rows), Ok(nodes), Ok(histories)) => {
                 self.index = rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
                 self.by_path = rows.iter().map(|r| (r.path.clone(), r.id)).collect();
@@ -1767,6 +1780,8 @@ mod guest_collection_tests;
 mod list_ui_tests;
 #[cfg(test)]
 mod recall_tests;
+#[cfg(test)]
+mod refresh_cost;
 #[cfg(test)]
 mod sets_page_tests;
 #[cfg(test)]

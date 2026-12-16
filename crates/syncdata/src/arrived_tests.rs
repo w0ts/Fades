@@ -69,6 +69,25 @@ fn a_track_another_device_made_has_arrived_one_made_here_has_not() {
     assert!(!arrived.contains(&own) && !arrived.contains(&merged));
 }
 
+/// One walk through this device's registers for each track took over half a
+/// second on a library of 22,000 tracks.
+#[test]
+fn each_track_is_looked_up_by_its_key_alone() {
+    let mut lib = library();
+    let conn = lib.sync_connection();
+    let sql = format!("EXPLAIN QUERY PLAN {}", arrived_sql(true));
+    let mut stmt = conn.prepare(&sql).expect("plan");
+    let steps: Vec<String> = stmt
+        .query_map(params![MAC, "track", EXISTS, "x%"], |r| r.get(3))
+        .expect("steps")
+        .collect::<rusqlite::Result<_>>()
+        .expect("text");
+    let registers: Vec<&String> = steps.iter().filter(|s| s.contains(" s ")).collect();
+    assert!(registers.len() >= 3, "{steps:?}");
+    let by_key = |s: &&String| s.contains("(kind=? AND key=? AND grp=?)");
+    assert!(registers.iter().all(by_key), "{steps:?}");
+}
+
 #[test]
 fn before_the_first_sync_only_stand_ins_have_arrived() {
     let mut lib = Library::open_in_memory().expect("lib");

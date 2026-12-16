@@ -69,13 +69,37 @@ impl CollectionState {
     /// Reads the collections the listed devices sent (all, until the app
     /// names the devices).
     pub(super) fn reload_synced(&mut self, lib: &mut fades_library::Library) {
+        self.take_synced(Synced::read(lib, self.devices.as_ref()));
+    }
+
+    pub(super) fn take_synced(&mut self, read: Synced) {
+        self.synced = read.collections;
+        self.arrived = read.arrived;
+    }
+}
+
+/// What the other devices' syncs brought, as the library has it.
+#[derive(Debug, Default)]
+pub(super) struct Synced {
+    collections: std::collections::BTreeMap<String, std::collections::BTreeSet<i64>>,
+    arrived: std::collections::BTreeSet<i64>,
+}
+
+impl Synced {
+    /// Reads them: of the devices `listed`, or of all.
+    pub(super) fn read(
+        lib: &mut fades_library::Library,
+        listed: Option<&std::collections::BTreeSet<String>>,
+    ) -> Self {
         let conn = lib.sync_connection();
-        let read = match &self.devices {
+        let read = match listed {
             Some(listed) => fades_syncdata::scope_db::synced_collections_of(conn, listed),
             None => fades_syncdata::scope_db::synced_collections(conn),
         };
-        self.synced = read.unwrap_or_default();
-        self.arrived = fades_syncdata::arrived::arrived_tracks(conn).unwrap_or_default();
+        Self {
+            collections: read.unwrap_or_default(),
+            arrived: fades_syncdata::arrived::arrived_tracks(conn).unwrap_or_default(),
+        }
     }
 }
 

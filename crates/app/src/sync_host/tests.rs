@@ -13,6 +13,7 @@ use super::*;
 mod moves;
 mod pace;
 mod pairs;
+mod plan_cost;
 mod progress;
 mod roles;
 mod share;

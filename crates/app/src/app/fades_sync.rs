@@ -46,6 +46,7 @@ fn partly_read(change: &Change, own: &[u8]) -> bool {
 
 impl App {
     pub(crate) fn tick_fades_sync(&mut self, ctx: &eframe::egui::Context) {
+        self.browser.poll_reading();
         let name = self.settings.wifi_sync.name.clone();
         {
             let mut sync = self.sync.borrow_mut();
@@ -128,7 +129,7 @@ impl App {
             self.browser.trash_changed();
         }
         if outcome.library_changed || lists_merged {
-            self.browser.refresh();
+            self.browser.refresh_soon();
         }
     }
 
