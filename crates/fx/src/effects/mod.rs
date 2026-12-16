@@ -420,6 +420,9 @@ impl Effect for Mirrored {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn start_over(&mut self) {
+        self.0.start_over();
+    }
     fn has_tail(&self) -> bool {
         self.0.has_tail()
     }

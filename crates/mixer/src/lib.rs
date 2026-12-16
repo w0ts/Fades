@@ -16,6 +16,7 @@ pub mod transparent_limiter;
 pub mod wide_bands_eq;
 pub mod wide_isolator;
 pub mod z_filter;
+use fades_dsp::finite::{Place, keep};
 use fades_dsp::{Isolator, Smoothed, Svf};
 use serde::{Deserialize, Serialize};
 
@@ -363,6 +364,13 @@ impl ChannelFilter {
         }
     }
 
+    /// Forgets the sound in every model, keeping the knob.
+    pub fn reset(&mut self) {
+        self.filter.reset();
+        self.club.reset();
+        self.ladder.reset();
+    }
+
     pub fn process(&mut self, audio: &mut [f32], model: FilterModel, resonance: f32, rate: f64) {
         let (frames, _) = audio.as_chunks_mut::<2>();
         for block in frames.chunks_mut(CONTROL_BLOCK) {
@@ -410,6 +418,19 @@ impl Strip {
             balance: [Smoothed::new(1.0, BALANCE_RAMP_S, rate); 2],
             cue: smooth(0.0),
         }
+    }
+
+    /// Forgets the sound in every EQ and filter, keeping the controls.
+    #[cold]
+    fn reset(&mut self) {
+        self.isolator.reset();
+        self.four_band.reset();
+        self.wide.reset();
+        self.classic.reset();
+        self.three_centre.reset();
+        self.sweeping_shelves.reset();
+        self.wide_bands.reset();
+        self.filter.reset();
     }
 }
 
@@ -619,7 +640,7 @@ impl Mixer {
         for (i, input) in inputs.iter_mut().enumerate().take(CHANNELS) {
             let peak = self.post_strip(i, &mut input[..2 * frames], cue);
             let held = self.state.channel_peaks[i] * self.decay_per_frame.powi(frames as i32);
-            self.state.channel_peaks[i] = held.max(peak);
+            self.state.channel_peaks[i] = hold_peak(held, peak);
         }
     }
 
@@ -633,6 +654,8 @@ impl Mixer {
         }
     }
 
+    /// The trim, the EQ and the filter. A block that does not come out as
+    /// numbers is silent, and the channel's filters start over.
     fn pre_strip(&mut self, i: usize, input: &mut [f32]) {
         let rate = self.rate;
         let (model, resonance) = (self.state.filter_model, self.state.filter_resonance);
@@ -664,6 +687,9 @@ impl Mixer {
             }
             strip.filter.end_block();
         }
+        if !keep(Place::Channel, input) {
+            strip.reset();
+        }
     }
 
     fn post_strip(&mut self, i: usize, input: &mut [f32], cue: &mut [f32]) -> f32 {
@@ -686,6 +712,25 @@ impl Mixer {
     }
 
     pub fn finish(&mut self, master: &mut [f32], cue: &mut [f32]) {
+        // Silenced before the look-ahead, the compressor and the cue delay
+        // can hold it; what they already hold plays on.
+        let _ = keep(Place::Master, master);
+        let _ = keep(Place::Master, cue);
+        self.finish_buses(master, cue);
+        if !keep(Place::Master, master) {
+            self.master_dynamics.reset();
+        }
+        if !keep(Place::Master, cue) {
+            self.cue_delay.reset();
+        }
+        let min_gain = self
+            .master_dynamics
+            .limiter_min_gain(self.state.limiter_model);
+        self.state.limiter_db = 20.0 * min_gain.max(1e-6).log10();
+        self.state.compressor_db = 20.0 * self.master_dynamics.squeeze().max(1e-6).log10();
+    }
+
+    fn finish_buses(&mut self, master: &mut [f32], cue: &mut [f32]) {
         let (master, _) = master.as_chunks_mut::<2>();
         let (cue, _) = cue.as_chunks_mut::<2>();
         let mut peak = [0.0f32; 2];
@@ -720,17 +765,15 @@ impl Mixer {
         }
         let decay = self.decay_per_frame.powi(master.len() as i32);
         for (held, new) in self.state.master_peak.iter_mut().zip(peak) {
-            *held = (*held * decay).max(new);
+            *held = hold_peak(*held * decay, new);
         }
-        let min_gain = self
-            .master_dynamics
-            .limiter_min_gain(self.state.limiter_model);
-        self.state.limiter_db = 20.0 * min_gain.max(1e-6).log10();
-        self.state.compressor_db = 20.0 * self.master_dynamics.squeeze().max(1e-6).log10();
     }
 
     pub fn finish_external(&mut self, outputs: &mut [&mut [f32]]) {
         let frames = outputs.first().map_or(0, |o| o.len() / 2);
+        for out in outputs.iter_mut() {
+            let _ = keep(Place::Master, out);
+        }
         let mut peak = [0.0f32; 2];
         for i in 0..frames {
             let gain = self.master_volume.tick() * self.headroom;
@@ -744,7 +787,7 @@ impl Mixer {
         }
         let decay = self.decay_per_frame.powi(frames as i32);
         for (held, new) in self.state.master_peak.iter_mut().zip(peak) {
-            *held = (*held * decay).max(new);
+            *held = hold_peak(*held * decay, new);
         }
         self.state.limiter_db = 0.0;
     }
@@ -761,6 +804,12 @@ fn filter_mode_mix(lp: f32, hp: f32, high: f32) -> f32 {
     } else {
         lp + (hp - lp) * high
     }
+}
+
+/// The level a meter shows: the block's peak, or the last one falling. A
+/// peak that is not a number never sticks on the meter.
+fn hold_peak(held: f32, new: f32) -> f32 {
+    if new.is_finite() { held.max(new) } else { held }
 }
 
 fn mono([l, r]: [f32; 2]) -> [f32; 2] {
@@ -783,6 +832,9 @@ fn db_to_gain(db: f32) -> f32 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod finite_tests;
 
 #[cfg(test)]
 mod switch_clicks;

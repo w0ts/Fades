@@ -209,6 +209,10 @@ impl Delay {
         self.pos = (self.pos + 1) % self.frames.len();
         out
     }
+
+    fn reset(&mut self) {
+        self.frames.fill([0.0; 2]);
+    }
 }
 
 /// A gentle compressor for the master bus, ahead of the limiter: no delay,
@@ -309,6 +313,15 @@ impl StemMaster {
 
     pub fn latency(&self) -> usize {
         self.limiter.latency()
+    }
+
+    /// Forgets the sound it holds, keeping the settings. Allocates nothing.
+    pub fn reset(&mut self) {
+        if let Some(compressor) = &mut self.compressor {
+            compressor.reset();
+        }
+        self.limiter.reset();
+        self.delay.reset();
     }
 
     #[inline]

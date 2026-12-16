@@ -189,6 +189,15 @@ impl MasterDynamics {
         });
     }
 
+    /// Forgets the sound every stage holds, keeping the settings and a fade
+    /// under way. Allocates nothing.
+    pub fn reset(&mut self) {
+        self.compressor.reset();
+        self.limiter.reset();
+        self.transparent.reset();
+        self.classic.reset();
+    }
+
     /// One frame through the compressor and the limiter.
     #[inline]
     pub fn tick(&mut self, frame: [f32; 2]) -> [f32; 2] {

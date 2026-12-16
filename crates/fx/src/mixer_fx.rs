@@ -295,6 +295,23 @@ impl ChannelFx {
         self.clear = true;
     }
 
+    /// Forgets every sound the selected effect holds (the others hold none),
+    /// its filters' too; the button, the knob and a tail under way stay.
+    #[cold]
+    pub fn start_over(&mut self) {
+        let Some(kind) = self.selected else {
+            return;
+        };
+        if let Some(effect) = &mut self.instances[kind.index()] {
+            effect.start_over();
+        }
+        if let Some(color) = &mut self.colors[kind.index()] {
+            color.start_over();
+        }
+        self.colour.reset();
+        self.ring.forget_level();
+    }
+
     pub fn set_on(&mut self, on: bool) {
         if on == self.on {
             return;

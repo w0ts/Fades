@@ -228,6 +228,20 @@ struct Detector {
     until: f64,
 }
 
+impl Detector {
+    fn new() -> Self {
+        Self {
+            band: [Svf::default(); 2],
+            last: 0.0,
+            since: 0.0,
+            periods: [0.0; 6],
+            count: 0,
+            ratio: 1.0,
+            until: 0.0,
+        }
+    }
+}
+
 impl ColorFx {
     /// Starts the noise again from `seed` (never zero: the generator would
     /// stay at zero).
@@ -270,12 +284,7 @@ impl ColorFx {
             gate: [1.0; 4],
             detector: Detector {
                 band,
-                last: 0.0,
-                since: 0.0,
-                periods: [0.0; 6],
-                count: 0,
-                ratio: 1.0,
-                until: 0.0,
+                ..Detector::new()
             },
             mix: (1.0, 0.0),
             reverb: Box::new(ColorReverb::new(rate)),
@@ -310,6 +319,20 @@ impl ColorFx {
         self.hold_left = 0.0;
         self.env = [0.0; 4];
         self.gate = [1.0; 4];
+    }
+
+    /// Forgets every sound it holds, its filters' and the pitch it heard
+    /// too. Allocates nothing.
+    pub fn start_over(&mut self) {
+        self.reset();
+        self.bands.reset();
+        self.detector = Detector {
+            band: self.detector.band,
+            ..Detector::new()
+        };
+        for band in &mut self.detector.band {
+            band.reset();
+        }
     }
 
     /// Jumps to the knob and parameter positions instead of stepping there,

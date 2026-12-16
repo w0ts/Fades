@@ -117,6 +117,11 @@ impl Effect for Delay {
     fn reset(&mut self) {
         self.line.clear();
     }
+
+    fn start_over(&mut self) {
+        self.reset();
+        self.tone.clear();
+    }
 }
 
 #[cfg(test)]

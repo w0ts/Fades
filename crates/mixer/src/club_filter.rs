@@ -271,6 +271,13 @@ impl ClubFilter {
         self.mix = self.target;
     }
 
+    /// Forgets the sound that went through, keeping the knobs.
+    pub fn reset(&mut self) {
+        self.lp = Section::default();
+        self.hp = Section::default();
+        self.update();
+    }
+
     fn update(&mut self) {
         let s = club_setting(self.knob.value, self.resonance.value);
         self.hp.set(true, s.hp_hz, s.damping, s.gain, self.t);

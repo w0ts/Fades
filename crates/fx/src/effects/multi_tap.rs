@@ -213,6 +213,11 @@ impl Effect for MultiTap {
     fn reset(&mut self) {
         self.line.clear();
     }
+
+    fn start_over(&mut self) {
+        self.reset();
+        self.bands.reset();
+    }
 }
 
 #[cfg(test)]

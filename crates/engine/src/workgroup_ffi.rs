@@ -161,6 +161,10 @@ mod imp {
 
     impl Drop for Membership<'_> {
         fn drop(&mut self) {
+            // An instance still open (the worker died inside it) would make
+            // the system end the whole process when the interval goes. With
+            // none open this only returns an error.
+            let _ = self.finish();
             // SAFETY: the token of this thread's join of this live workgroup
             // (the membership cannot leave the thread), used once.
             unsafe { os_workgroup_leave(self.interval.0.as_ptr(), &raw mut *self.token) }

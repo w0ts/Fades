@@ -1,5 +1,6 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
+use fades_dsp::finite::{Place, all_finite, note};
 use std::sync::Arc;
 
 use crate::input_meter::InputMeters;
@@ -41,6 +42,28 @@ impl InputFeed {
             chunk.commit_all();
         }
         self.block[n..want].fill(0.0);
+        self.silence_bad_channels(want);
+    }
+
+    /// Silences, for this block, every device channel with a sample that is
+    /// not a number; the others play as they came.
+    fn silence_bad_channels(&mut self, len: usize) {
+        let block = &mut self.block[..len];
+        if all_finite(block) {
+            return;
+        }
+        note(Place::Input);
+        for ch in 0..self.channels {
+            let bad = block[ch..]
+                .iter()
+                .step_by(self.channels)
+                .any(|x| !x.is_finite());
+            if bad {
+                for x in block[ch..].iter_mut().step_by(self.channels) {
+                    *x = 0.0;
+                }
+            }
+        }
     }
 
     pub fn sample(&self, i: usize, ch: u16) -> f32 {
@@ -178,6 +201,22 @@ mod tests {
         let (mut left, mut right) = ([9.0; 3], [9.0; 3]);
         feed.planar((2, 3), &mut left, &mut right);
         assert_eq!((left, right), ([3.0, 7.0, 0.0], [4.0, 8.0, 0.0]));
+    }
+
+    #[test]
+    fn a_bad_sample_silences_its_device_channel_for_one_block() {
+        let (mut p, c) = rtrb::RingBuffer::<f32>::new(1024);
+        let mut feed = InputFeed::new(c, 3, 64);
+        for v in [0.1, 0.2, 0.3, 0.4, f32::NAN, 0.6, 0.7, 0.8, 0.9] {
+            p.push(v).unwrap();
+        }
+        feed.pull(2);
+        let heard: Vec<f32> = (0..2)
+            .flat_map(|i| [0, 1, 2].map(|ch| feed.sample(i, ch)))
+            .collect();
+        assert_eq!(heard, [0.1, 0.0, 0.3, 0.4, 0.0, 0.6]);
+        feed.pull(1);
+        assert_eq!([0, 1, 2].map(|ch| feed.sample(0, ch)), [0.7, 0.8, 0.9]);
     }
 
     #[test]

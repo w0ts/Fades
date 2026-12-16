@@ -22,15 +22,25 @@
 //! A worker at normal priority would be the worst case, the audio thread
 //! waiting on it. On Apple platforms each worker also joins a work interval
 //! of its own, due with the callback (`workgroup`).
+//!
+//! In a device's callback the wait has an end (`limit_waits`). A channel
+//! still out then is silent for the block, and since its box holds the real
+//! deck, nothing may touch the channels until it is back (`whole`,
+//! `take_back`): the renderer plays silence meanwhile and leaves the
+//! commands in their queue, so nothing lands on the box's spares. A channel
+//! that stays away a second, or whose worker died, is given up (`given_up`)
+//! and the app restarts the engine.
 
 use std::any::Any;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
+use std::time::Duration;
 
 use crossbeam_queue::ArrayQueue;
 use fades_deck::{Deck, STEMS};
+use fades_dsp::finite::{Place, keep};
 use fades_mixer::FilterModel;
 use fades_mixer::stem_strip::StemStrip;
 use fades_sampler::SampleDeck;
@@ -42,6 +52,21 @@ use crate::{DECKS, MAX_BLOCK_FRAMES, SLOTS, workgroup_ffi};
 
 /// Spins of the waiting audio thread before it starts yielding its core.
 const SPINS_BEFORE_YIELD: u32 = 1 << 14;
+
+/// The shortest time the audio thread of a device waits for its workers
+/// (`wait_limit`): dozens of callbacks, all lost anyway by then. A worker
+/// that is only late (a slow wake, a busy core) is back long before.
+const PATIENCE: Duration = Duration::from_millis(250);
+
+/// How long `restart` waits for a channel still out.
+const RESTART_WAIT: Duration = Duration::from_secs(1);
+
+/// The longest wait for the workers in a block of `frames` frames, in ns:
+/// `patience`, or four blocks where that is more (an offline-sized buffer).
+fn wait_limit(patience: Duration, frames: usize, sample_rate: u32) -> u64 {
+    let block = frames as u64 * 1_000_000_000 / u64::from(sample_rate.max(1));
+    (4 * block).max(u64::try_from(patience.as_nanos()).unwrap_or(u64::MAX))
+}
 
 /// What a channel plays this callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +86,8 @@ pub enum OneThread {
     NoRealTime,
     /// The caller asked for no workers.
     Requested,
+    /// A worker died (a failure outside a channel's rendering).
+    WorkerDied,
 }
 
 impl OneThread {
@@ -69,6 +96,7 @@ impl OneThread {
             Self::FewCores => "no performance core to spare",
             Self::NoRealTime => "a worker cannot get real-time priority",
             Self::Requested => "no workers asked for",
+            Self::WorkerDied => "a worker died",
         }
     }
 }
@@ -222,7 +250,9 @@ struct Buffers<'a> {
 }
 
 /// Renders `len` samples of a channel's source into `buffers.out` (and the
-/// stems' bypass share into `buffers.bypass`), with the strip's `filter`.
+/// stems' bypass share into `buffers.bypass`), with the strip's `filter`. A
+/// block that does not come out as numbers is silent, and what made it
+/// starts over: the stretchers and the stems' filters would keep it.
 fn render(
     source: Source,
     deck: &mut Deck,
@@ -232,13 +262,14 @@ fn render(
     len: usize,
     filter: (FilterModel, f32),
 ) {
+    let mut sample = sample;
     let [a, b, c, d, mix] = &mut *buffers.layers;
     let mut stems = [&mut a[..len], &mut b[..len], &mut c[..len], &mut d[..len]];
     let (out, bypass) = (&mut buffers.out[..len], &mut buffers.bypass[..len]);
     match source {
         Source::None => strip.rest(len / 2),
         Source::Sample => {
-            if let Some(sample) = sample {
+            if let Some(sample) = sample.as_deref_mut() {
                 sample.process(&mut stems);
             }
             strip.process(&mut stems, out, bypass, filter);
@@ -264,6 +295,16 @@ fn render(
             deck.process(out);
         }
     }
+    if !(keep(Place::Source, out) & keep(Place::Source, bypass)) {
+        out.fill(0.0);
+        bypass.fill(0.0);
+        strip.reset();
+        match (source, sample) {
+            (Source::Sample, Some(sample)) => sample.restart_sound(),
+            (Source::Deck, _) => deck.restart_sound(),
+            _ => {}
+        }
+    }
 }
 
 struct Shared {
@@ -274,6 +315,8 @@ struct Shared {
     ready: AtomicUsize,
     /// A worker could not get real-time priority.
     no_real_time: AtomicBool,
+    /// A worker died: a channel it had is gone with it.
+    died: AtomicBool,
     /// How long the workers take to wake and to render, and the audio
     /// thread's wait for them (`worker_times`).
     times: Arc<Times>,
@@ -302,6 +345,12 @@ pub(crate) struct ChannelWorkers {
     /// audio thread's wait for them, in ns (`last_block`).
     last_sent: u8,
     last_wait_ns: u32,
+    /// The shortest time after which a channel counts as late (`wait`);
+    /// none: the wait has no end, outside a device's callback.
+    patience: Option<Duration>,
+    /// The frames of silence played while a channel was out.
+    silent_frames: usize,
+    given_up: bool,
 }
 
 impl std::fmt::Debug for ChannelWorkers {
@@ -344,6 +393,7 @@ impl ChannelWorkers {
             stop: AtomicBool::new(false),
             ready: AtomicUsize::new(0),
             no_real_time: AtomicBool::new(false),
+            died: AtomicBool::new(false),
             times: Arc::new(Times::new(sample_rate, period_frames)),
             workgroup: workgroup::choice(),
             period_ticks: workgroup::period_ticks(sample_rate, period_frames),
@@ -374,6 +424,9 @@ impl ChannelWorkers {
             work: std::array::from_fn(|i| Some(Box::new(ChannelWork::new(i, sample_rate)))),
             last_sent: 0,
             last_wait_ns: 0,
+            patience: None,
+            silent_frames: 0,
+            given_up: false,
         }
     }
 
@@ -387,6 +440,8 @@ impl ChannelWorkers {
     pub(crate) fn threads_now(&self) -> ChannelThreads {
         if let Some(why) = self.one_thread {
             ChannelThreads::One(why)
+        } else if self.shared.died.load(Ordering::Acquire) {
+            ChannelThreads::One(OneThread::WorkerDied)
         } else if self.shared.no_real_time.load(Ordering::Acquire) {
             ChannelThreads::One(OneThread::NoRealTime)
         } else if self.expected == 0 {
@@ -399,16 +454,18 @@ impl ChannelWorkers {
     }
 
     /// Whether the workers may be sent channels: every one has real-time
-    /// priority and waits for work. Two atomic loads, nothing more.
+    /// priority and waits for work. Three atomic loads, nothing more.
     fn usable(&self) -> bool {
         self.expected > 0
             && !self.shared.no_real_time.load(Ordering::Relaxed)
+            && !self.shared.died.load(Ordering::Relaxed)
             && self.shared.ready.load(Ordering::Acquire) >= self.expected
     }
 
     /// Renders `frames` frames of every channel's `sources`, side by side
     /// when more than one has something to play. Afterwards `output` holds
-    /// what each rendered.
+    /// what each rendered, and nothing for one that is still out (`whole`).
+    /// Only with every channel home.
     pub(crate) fn render(
         &mut self,
         channels: &mut Channels<'_>,
@@ -478,6 +535,8 @@ impl ChannelWorkers {
                 self.render_in_place(channels, i, filter);
             }
         }
+        #[cfg(test)]
+        late_tests::before_sharing(len, sent);
         while let Some(mut work) = self.shared.todo.pop() {
             sent -= 1;
             // Caught like on a worker: the box goes back, the panic is raised after.
@@ -485,15 +544,20 @@ impl ChannelWorkers {
             self.finish(channels, work);
         }
         let waiting = self.shared.times.now();
-        self.wait(channels, sent);
+        self.wait(channels, sent, waiting, frames);
         self.last_wait_ns = 0;
         if let Some(began) = began {
             let waited = self.shared.times.waited(waiting);
             self.last_wait_ns = u32::try_from(waited).unwrap_or(u32::MAX);
             self.shared.times.rendered(began, frames);
         }
+        self.raise_failure();
+    }
+
+    /// A channel's rendering failed, on whichever thread: fails here, with
+    /// every box that came back in its place.
+    pub(crate) fn raise_failure(&mut self) {
         if let Some(panic) = self.work.iter_mut().flatten().find_map(|w| w.panic.take()) {
-            // A channel failed on a worker: fail here, as it would have.
             std::panic::resume_unwind(panic);
         }
     }
@@ -512,7 +576,9 @@ impl ChannelWorkers {
         dispatch_order(costs, busy)
     }
 
-    /// Renders channel `i` on the audio thread, where it is.
+    /// Renders channel `i` on the audio thread, where it is. A failure is
+    /// kept like a worker's: other channels may be out, and are waited for
+    /// before it is raised.
     fn render_in_place(
         &mut self,
         channels: &mut Channels<'_>,
@@ -522,30 +588,36 @@ impl ChannelWorkers {
         let Some(work) = &mut self.work[i] else {
             return;
         };
-        #[cfg(test)]
-        assert!(
-            tests::FAIL_IN_PLACE.load(std::sync::atomic::Ordering::Relaxed) != work.len,
-            "a channel's render fails in place"
-        );
         let started = self.shared.times.now();
-        render(
-            work.source,
-            &mut channels.decks[i],
-            channels.samples[i].as_deref_mut(),
-            &mut channels.strips[i],
-            &mut Buffers {
-                layers: &mut work.layers,
-                out: &mut work.out,
-                bypass: &mut work.bypass,
-            },
-            work.len,
-            filter,
-        );
+        let rendered = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(test)]
+            assert!(
+                tests::FAIL_IN_PLACE.load(std::sync::atomic::Ordering::Relaxed) != work.len,
+                "a channel's render fails in place"
+            );
+            render(
+                work.source,
+                &mut channels.decks[i],
+                channels.samples[i].as_deref_mut(),
+                &mut channels.strips[i],
+                &mut Buffers {
+                    layers: &mut work.layers,
+                    out: &mut work.out,
+                    bypass: &mut work.bypass,
+                },
+                work.len,
+                filter,
+            );
+        }));
+        work.panic = rendered.err();
         work.ran(&self.shared.times, started, 0);
     }
 
-    /// Waits for the `sent` channels the workers render.
-    fn wait(&mut self, channels: &mut Channels<'_>, mut sent: usize) {
+    /// Waits for the `sent` channels the workers render, since `waiting`,
+    /// in a block of `frames` frames; in a device's callback, or once a
+    /// worker died, no longer than `wait_limit`. The clock is only read once
+    /// the spins are over.
+    fn wait(&mut self, channels: &mut Channels<'_>, mut sent: usize, waiting: u64, frames: usize) {
         let mut spins = 0u32;
         while sent > 0 {
             if let Some(work) = self.shared.done.pop() {
@@ -559,9 +631,91 @@ impl ChannelWorkers {
                     spins += 1;
                     self.shared.times.yielded();
                 }
+                // A dead worker's channel never comes: no wait without end then.
+                let died = self.shared.died.load(Ordering::Relaxed);
+                if let Some(patience) = self.patience.or(died.then_some(PATIENCE)) {
+                    let limit = wait_limit(patience, frames, self.shared.times.sample_rate);
+                    if self.shared.times.now().saturating_sub(waiting) > limit {
+                        worker_times::note_late(sent);
+                        return;
+                    }
+                }
                 std::thread::yield_now();
             }
         }
+    }
+
+    /// The renderer plays in a device's callback from now on: a wait for
+    /// the workers has an end.
+    pub(crate) fn limit_waits(&mut self) {
+        self.patience = Some(PATIENCE);
+    }
+
+    /// Waits as `other` does (an engine rendering inside another's callback).
+    pub(crate) fn wait_like(&mut self, other: &Self) {
+        self.patience = other.patience;
+    }
+
+    /// Whether every channel's box is here, and so its deck, sample deck and
+    /// stem controls in their places: what is there meanwhile are the box's
+    /// spares, and neither commands nor the screen may meet them.
+    pub(crate) fn whole(&self) -> bool {
+        self.work.iter().all(Option::is_some)
+    }
+
+    /// Puts back the channels that came in late, without waiting. Whether
+    /// every one is home now.
+    pub(crate) fn take_back(&mut self, channels: &mut Channels<'_>) -> bool {
+        while let Some(work) = self.shared.done.pop() {
+            self.finish(channels, work);
+        }
+        let whole = self.whole();
+        if whole {
+            (self.silent_frames, self.given_up) = (0, false);
+        }
+        whole
+    }
+
+    /// `frames` frames of silence were played because a channel is out. A
+    /// second of them, or a dead worker, and the channel is given up.
+    pub(crate) fn note_silence(&mut self, frames: usize) {
+        worker_times::note_silent_callback();
+        self.silent_frames = self.silent_frames.saturating_add(frames);
+        let second = self.shared.times.sample_rate as usize;
+        if self.silent_frames >= second || self.shared.died.load(Ordering::Acquire) {
+            self.given_up = true;
+        }
+    }
+
+    /// Whether a channel is out for good: only a new engine plays again.
+    pub(crate) fn given_up(&self) -> bool {
+        self.given_up
+    }
+
+    /// New workers (`planned`) in the place of these, which retire on their
+    /// own. A channel still out is waited for first, a second at most: its
+    /// deck is in it. One that does not come is given up, and nothing is
+    /// replaced. Sleeps, allocates and spawns: never on the audio thread.
+    pub(crate) fn restart(
+        &mut self,
+        channels: &mut Channels<'_>,
+        plan: Threading,
+        period_frames: u32,
+    ) {
+        let nap = Duration::from_millis(5);
+        let mut waited = Duration::ZERO;
+        while !self.take_back(channels) {
+            if waited >= RESTART_WAIT {
+                log::error!("a channel never came back from its worker: the engine has to restart");
+                self.given_up = true;
+                return;
+            }
+            std::thread::sleep(nap);
+            waited += nap;
+        }
+        let patience = self.patience;
+        *self = Self::planned(self.shared.times.sample_rate, plan, period_frames);
+        self.patience = patience;
     }
 
     /// Puts a rendered channel's parts back in their places.
@@ -685,7 +839,21 @@ fn performance_cores() -> Option<usize> {
     })
 }
 
+/// Says when its worker ends by a failure of its own, outside a channel's
+/// rendering (`run_caught`): the channel it had is gone.
+struct Watched<'a>(&'a Shared, usize);
+
+impl Drop for Watched<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.died.store(true, Ordering::Release);
+            log::error!("channel worker {} died", self.1);
+        }
+    }
+}
+
 fn work(shared: &Shared, index: usize, sample_rate: u32, period_frames: u32, total: usize) {
+    let _watched = Watched(shared, index);
     // The user-interactive class first: the real-time policy below must come
     // after, or the class would replace it.
     if !crate::sched_ffi::set_user_interactive() {
@@ -745,6 +913,8 @@ fn work(shared: &Shared, index: usize, sample_rate: u32, period_frames: u32, tot
                     }
                 }
             }
+            #[cfg(test)]
+            late_tests::worker_took(work.len);
             let (started, wake) = shared.times.worker_started(index, free_since);
             work.wake_ns = u32::try_from(wake).unwrap_or(u32::MAX);
             work.run_caught(&shared.times, u8::try_from(index + 1).unwrap_or(u8::MAX));
@@ -810,6 +980,9 @@ fn joined_summary(shared: &Shared, total: usize, last: Joined) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod late_tests;
 
 #[cfg(test)]
 mod tests {
@@ -913,7 +1086,7 @@ mod tests {
         }
     }
 
-    fn engine(workers: usize) -> (Renderer, Controller) {
+    pub(super) fn engine(workers: usize) -> (Renderer, Controller) {
         let (renderer, mut controller) = channel_with_workers(RATE, workers);
         set_up(&mut controller);
         (renderer, controller)
@@ -928,7 +1101,7 @@ mod tests {
     }
 
     /// Waits until the workers have started (or given up).
-    fn started(renderer: &Renderer) -> ChannelThreads {
+    pub(super) fn started(renderer: &Renderer) -> ChannelThreads {
         for _ in 0..500 {
             match renderer.channel_threads() {
                 ChannelThreads::Starting => std::thread::sleep(Duration::from_millis(10)),

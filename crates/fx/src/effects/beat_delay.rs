@@ -207,6 +207,11 @@ impl Effect for BeatDelay {
         self.into = [0.0; 2];
         self.stretch = None;
     }
+
+    fn start_over(&mut self) {
+        self.reset();
+        self.bands.reset();
+    }
 }
 
 #[cfg(test)]

@@ -329,6 +329,12 @@ impl Effect for Echo {
         self.shifter.clear();
         self.reverse_at = 0.0;
     }
+
+    fn start_over(&mut self) {
+        self.reset();
+        self.tone.clear();
+        self.bands.reset();
+    }
 }
 
 #[cfg(test)]

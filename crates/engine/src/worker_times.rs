@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once, Weak};
 use std::time::{Duration, Instant};
 
+use fades_dsp::finite::{self, Place};
+
 /// Workers with a slot of their own (a higher index shares the last).
 pub(crate) const MAX_WORKERS: usize = 8;
 
@@ -27,6 +29,67 @@ static MISSES_SEEN: AtomicU64 = AtomicU64::new(0);
 /// (`fallbacks`), when the reporter last took them.
 static TAKEN_SEEN: AtomicU64 = AtomicU64::new(0);
 static FALLBACKS_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// Channels a worker did not bring back in time (`channel_workers`), and
+/// the callbacks that were silent because one was out, ever.
+static LATE: AtomicU64 = AtomicU64::new(0);
+static SILENT: AtomicU64 = AtomicU64::new(0);
+
+/// `channels` channels were not back in time.
+pub(crate) fn note_late(channels: usize) {
+    LATE.fetch_add(channels as u64, Ordering::Relaxed);
+}
+
+/// A callback was silent because a channel was still out.
+pub(crate) fn note_silent_callback() {
+    SILENT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// What went wrong in the audio path, ever: blocks that were not numbers
+/// (`fades_dsp::finite`, per place), late channels and silent callbacks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Faults {
+    caught: [u64; Place::ALL.len()],
+    late: u64,
+    silent: u64,
+}
+
+impl Faults {
+    fn now() -> Self {
+        Self {
+            caught: finite::caught(),
+            late: LATE.load(Ordering::Relaxed),
+            silent: SILENT.load(Ordering::Relaxed),
+        }
+    }
+
+    /// What came since `seen`.
+    fn since(&self, seen: &Self) -> Self {
+        Self {
+            caught: std::array::from_fn(|i| self.caught[i].saturating_sub(seen.caught[i])),
+            late: self.late.saturating_sub(seen.late),
+            silent: self.silent.saturating_sub(seen.silent),
+        }
+    }
+}
+
+/// The log line: only what there was.
+impl std::fmt::Display for Faults {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "audio faults:")?;
+        for (place, blocks) in Place::ALL.iter().zip(self.caught) {
+            if blocks > 0 {
+                let place = place.name();
+                write!(f, " {blocks} blocks not numbers, silenced ({place});")?;
+            }
+        }
+        if self.late > 0 || self.silent > 0 {
+            let (late, silent) = (self.late, self.silent);
+            write!(f, " {late} channels late, {silent} silent callbacks;")?;
+        }
+        Ok(())
+    }
+}
 
 /// The real stream's numbers of one second.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -329,8 +392,14 @@ pub(crate) fn register(times: &Arc<Times>) {
 }
 
 fn report_forever() {
+    let mut seen = Faults::now();
     loop {
         std::thread::sleep(Duration::from_secs(1));
+        let faults = Faults::now();
+        if faults != seen {
+            log::warn!("{}", faults.since(&seen));
+            seen = faults;
+        }
         let real = Globals::take();
         // Nothing is allocated unless a line is written: the guard is kept
         // while the engines are looked at.
@@ -351,6 +420,29 @@ fn report_forever() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_faults_line_says_only_what_there_was() {
+        let seen = Faults {
+            caught: [1, 0, 0, 0, 2],
+            late: 1,
+            silent: 4,
+        };
+        let mut now = seen;
+        assert_eq!(now.since(&seen), Faults::default());
+        now.caught[4] = 5;
+        let line = now.since(&seen).to_string();
+        let place = Place::ALL[4].name();
+        assert_eq!(
+            line,
+            format!("audio faults: 3 blocks not numbers, silenced ({place});")
+        );
+        (now.caught, now.late, now.silent) = (seen.caught, 2, 14);
+        assert_eq!(
+            now.since(&seen).to_string(),
+            "audio faults: 1 channels late, 10 silent callbacks;"
+        );
+    }
 
     #[test]
     fn a_summary_gives_mean_and_maximum() {

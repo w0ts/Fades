@@ -1,4 +1,5 @@
 use fades_dsp::Smoothed;
+use fades_dsp::finite::{Place, keep};
 
 use crate::effects::color::{self, ColorFx};
 use crate::pad_fx::{LAYERS, PadFxType, PadPreset};
@@ -107,6 +108,10 @@ impl Effect for PadColour {
 
     fn reset(&mut self) {
         self.0.reset();
+    }
+
+    fn start_over(&mut self) {
+        self.0.start_over();
     }
 
     fn set_pad(&mut self, pad: &PadParams) {
@@ -299,6 +304,9 @@ impl PadHost {
                 continue;
             }
             let peak = run(l, buf, &mut self.input[..n], &mut self.sent[..n], ctx);
+            if !keep(Place::Effects, buf) {
+                l.effect.start_over();
+            }
             *quiet = if l.on || peak >= SILENCE {
                 0
             } else {

@@ -91,6 +91,11 @@ impl ZFilter {
         self.knob.set([f32::midpoint(knob.clamp(-1.0, 1.0), 1.0)]);
     }
 
+    /// Forgets the sound that went through, keeping the knob.
+    pub fn reset(&mut self) {
+        self.ladders = [Ladder::default(); 2];
+    }
+
     #[inline]
     pub fn tick(&mut self, frame: &mut [f32; 2]) {
         let [k] = self.knob.tick();

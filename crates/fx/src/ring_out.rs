@@ -66,6 +66,11 @@ impl RingOut {
         self.quiet = 0.0;
     }
 
+    /// Forgets the level only: the clocks run on.
+    pub fn forget_level(&mut self) {
+        self.mean_square = 0.0;
+    }
+
     /// Forgets the level, for an effect that has stopped.
     pub fn clear(&mut self) {
         self.mean_square = 0.0;

@@ -6,6 +6,7 @@ pub mod pattern;
 mod ring_out;
 
 use fades_dsp::Smoothed;
+use fades_dsp::finite::{Place, keep};
 use serde::{Deserialize, Serialize};
 
 pub use effects::{EffectInfo, EffectKind, create};
@@ -38,6 +39,11 @@ pub trait Effect: Send + std::fmt::Debug {
     fn set_param(&mut self, index: usize, value: f32);
     fn set_button(&mut self, index: usize, on: bool);
     fn reset(&mut self);
+    /// Forgets every sound it holds, its filters' too, keeping the controls:
+    /// what it makes next comes from the new sound only. Allocates nothing.
+    fn start_over(&mut self) {
+        self.reset();
+    }
     fn has_tail(&self) -> bool {
         false
     }
@@ -542,6 +548,9 @@ impl Rack {
     pub fn process_mixer_fx(&mut self, channel: usize, buf: &mut [f32], ctx: &Context) {
         if let Some(fx) = self.mixer_fx.get_mut(channel) {
             fx.process(buf, ctx);
+            if !keep(Place::Effects, buf) {
+                fx.start_over();
+            }
         }
     }
 
@@ -662,6 +671,18 @@ impl Rack {
             o[0] = d[0] + (o[0] - d[0]) * w;
             o[1] = d[1] + (o[1] - d[1]) * w;
         }
+        if !keep(Place::Effects, buf) {
+            self.start_over(u, channel, live);
+        }
+    }
+
+    /// The unit's effects that ran on `channel` forget what they hold.
+    #[cold]
+    #[inline(never)]
+    fn start_over(&mut self, u: usize, channel: usize, live: [bool; SLOTS]) {
+        for (slot, _) in self.units[u].slots.iter_mut().zip(live).filter(|(_, l)| *l) {
+            slot.effects[channel].start_over();
+        }
     }
 }
 
@@ -675,3 +696,6 @@ fn set_pattern_knob(p: &mut DrumMachine, knob: usize, v: f32) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod finite_tests;

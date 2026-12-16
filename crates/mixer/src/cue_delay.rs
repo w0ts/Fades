@@ -28,6 +28,11 @@ impl CueDelay {
         self.frames = frames.min(MAX_FRAMES - 1);
     }
 
+    /// Forgets the frames it holds.
+    pub fn reset(&mut self) {
+        self.ring.fill([0.0; 2]);
+    }
+
     /// Puts one frame in, takes the frame from `frames` ago out.
     #[inline]
     pub fn tick(&mut self, frame: [f32; 2]) -> [f32; 2] {

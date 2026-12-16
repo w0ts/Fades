@@ -516,6 +516,14 @@ impl Effect for BeatLfo {
         self.stage_out = [[0.0; MAX_STAGES]; 2];
         self.feedback = [0.0; 2];
     }
+
+    fn start_over(&mut self) {
+        self.reset();
+        self.bands.reset();
+        for filter in &mut self.filters {
+            filter.reset();
+        }
+    }
 }
 
 #[cfg(test)]

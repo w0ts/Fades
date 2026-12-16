@@ -140,6 +140,11 @@ impl Effect for LoFi {
     fn reset(&mut self) {
         self.held = [[0.0; 2]; 2];
     }
+
+    fn start_over(&mut self) {
+        self.reset();
+        self.dc.clear();
+    }
 }
 
 #[cfg(test)]

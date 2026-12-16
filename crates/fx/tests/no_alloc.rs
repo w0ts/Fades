@@ -1,7 +1,9 @@
 //! Every effect's process path runs on the audio thread: none of them may
 //! allocate. Each test builds its effects and commands first (as the
 //! control thread does), then counts the allocations while the rack takes
-//! the commands and renders.
+//! the commands and renders. Each runs twice: with a tone, and with a
+//! sample that is not a number in some blocks, which makes the effects
+//! start over.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -15,6 +17,7 @@ struct Counting;
 
 thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static FREES: Cell<usize> = const { Cell::new(0) };
 }
 
 #[allow(unsafe_code)]
@@ -25,6 +28,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        FREES.with(|c| c.set(c.get() + 1));
         unsafe { System.dealloc(ptr, layout) }
     }
 
@@ -41,6 +45,10 @@ fn allocations() -> usize {
     ALLOCATIONS.with(Cell::get)
 }
 
+fn frees() -> usize {
+    FREES.with(Cell::get)
+}
+
 const RATE: u32 = 44_100;
 const FRAMES: usize = 256;
 /// Blocks rendered after each step: long enough for the slowest effect
@@ -54,11 +62,14 @@ struct Bench {
     buf: Vec<f32>,
     ctx: Context,
     frame: usize,
+    /// Some blocks have a sample that is not a number.
+    bad: bool,
 }
 
 impl Bench {
-    fn new() -> Self {
+    fn new(bad: bool) -> Self {
         Self {
+            bad,
             rack: Rack::new(RATE),
             buf: vec![0.0; 2 * FRAMES],
             ctx: Context {
@@ -71,32 +82,36 @@ impl Bench {
     }
 
     /// Takes `commands` and renders after each one; returns the
-    /// allocations it made.
+    /// allocations it made, and what rendering freed.
     fn run(&mut self, commands: Vec<Command>) -> usize {
         let mut commands = commands.into_iter();
         let before = allocations();
+        let mut freed = 0;
         for command in commands.by_ref() {
             drop(self.rack.handle(command));
+            let before = frees();
             self.render();
+            freed += frees() - before;
         }
-        let made = allocations() - before;
+        let made = allocations() - before + freed;
         drop(commands);
         made
     }
 
     fn render(&mut self) {
         let step = self.ctx.bpm / 60.0 / f64::from(RATE);
-        for _ in 0..BLOCKS {
+        for block in 0..BLOCKS {
+            let bad = self.bad && block % 5 == 4;
             self.ctx.beat_end = self.ctx.beat + FRAMES as f64 * step;
             self.rack.set_clock(self.ctx);
             for ch in 0..CHANNELS {
-                self.tone(ch);
+                self.tone(ch, bad);
                 self.rack.process(ch, &mut self.buf, &self.ctx);
                 self.rack.process_mixer_fx(ch, &mut self.buf, &self.ctx);
                 self.rack.process_post_fader(ch, &mut self.buf, &self.ctx);
             }
             for unit in 0..UNITS {
-                self.tone(unit);
+                self.tone(unit, bad);
                 self.rack.process_send(unit, &mut self.buf, &self.ctx);
             }
             self.frame += FRAMES;
@@ -104,13 +119,16 @@ impl Bench {
         }
     }
 
-    fn tone(&mut self, ch: usize) {
+    fn tone(&mut self, ch: usize, bad: bool) {
         for (i, frame) in self.buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let t = (self.frame + i) as f32 / RATE as f32;
             let hz = 110.0 * (ch + 1) as f32;
             let v = 0.4 * (std::f32::consts::TAU * hz * t).sin();
             frame[0] = v;
             frame[1] = -v;
+        }
+        if bad {
+            self.buf[FRAMES / 2] = f32::NAN;
         }
     }
 }
@@ -150,82 +168,88 @@ fn turn_everything(unit: usize, commands: &mut Vec<Command>) {
 
 #[test]
 fn every_effect_alone_in_a_unit_does_not_allocate() {
-    for (n, kind) in EffectKind::ALL.into_iter().enumerate() {
-        // Each routing in turn: inserted, post-fader, as a send.
-        let routing = [Routing::Insert, Routing::PostFader, Routing::Send][n % 3];
-        let mut bench = Bench::new();
-        let mut commands = vec![
-            Command::SetMode(0, Mode::Single),
-            Command::SetRouting(0, routing),
-            Command::SetEffect {
-                unit: 0,
-                slot: 0,
-                effects: effects(kind),
-            },
-            Command::SetOn(0, true),
-        ];
-        commands.extend(assign_all(0));
-        turn_everything(0, &mut commands);
-        commands.push(Command::SetOn(0, false));
-        assert_eq!(bench.run(commands), 0, "{kind:?} allocated");
+    for bad in [false, true] {
+        for (n, kind) in EffectKind::ALL.into_iter().enumerate() {
+            // Each routing in turn: inserted, post-fader, as a send.
+            let routing = [Routing::Insert, Routing::PostFader, Routing::Send][n % 3];
+            let mut bench = Bench::new(bad);
+            let mut commands = vec![
+                Command::SetMode(0, Mode::Single),
+                Command::SetRouting(0, routing),
+                Command::SetEffect {
+                    unit: 0,
+                    slot: 0,
+                    effects: effects(kind),
+                },
+                Command::SetOn(0, true),
+            ];
+            commands.extend(assign_all(0));
+            turn_everything(0, &mut commands);
+            commands.push(Command::SetOn(0, false));
+            assert_eq!(bench.run(commands), 0, "{kind:?} allocated");
+        }
     }
 }
 
 #[test]
 fn every_effect_in_a_group_does_not_allocate() {
-    let others = EffectKind::ALL
-        .into_iter()
-        .filter(|k| *k != EffectKind::None);
-    for kind in others {
-        let mut bench = Bench::new();
-        let mut commands = vec![Command::SetMode(1, Mode::Group)];
-        let group = [kind, EffectKind::Delay, EffectKind::Reverb];
-        for (slot, k) in group.into_iter().enumerate() {
-            commands.push(Command::SetEffect {
-                unit: 1,
-                slot,
-                effects: effects(k),
-            });
-            commands.push(Command::SetSlotOn(1, slot, true));
-        }
-        commands.push(Command::SetOn(1, true));
-        commands.extend(assign_all(1));
-        // The effect's one knob, then the others left and right of their
-        // middles.
-        for v in [0.2, 0.8, 1.0, 0.0, 0.6] {
-            commands.push(Command::SetAmount(1, 0, v));
-        }
-        for v in [0.1, 0.9, 0.5] {
-            for slot in 1..SLOTS {
-                commands.push(Command::SetAmount(1, slot, v));
+    for bad in [false, true] {
+        let others = EffectKind::ALL
+            .into_iter()
+            .filter(|k| *k != EffectKind::None);
+        for kind in others {
+            let mut bench = Bench::new(bad);
+            let mut commands = vec![Command::SetMode(1, Mode::Group)];
+            let group = [kind, EffectKind::Delay, EffectKind::Reverb];
+            for (slot, k) in group.into_iter().enumerate() {
+                commands.push(Command::SetEffect {
+                    unit: 1,
+                    slot,
+                    effects: effects(k),
+                });
+                commands.push(Command::SetSlotOn(1, slot, true));
             }
+            commands.push(Command::SetOn(1, true));
+            commands.extend(assign_all(1));
+            // The effect's one knob, then the others left and right of their
+            // middles.
+            for v in [0.2, 0.8, 1.0, 0.0, 0.6] {
+                commands.push(Command::SetAmount(1, 0, v));
+            }
+            for v in [0.1, 0.9, 0.5] {
+                for slot in 1..SLOTS {
+                    commands.push(Command::SetAmount(1, slot, v));
+                }
+            }
+            commands.push(Command::SetSlotOn(1, 0, false));
+            assert_eq!(bench.run(commands), 0, "{kind:?} in a group allocated");
         }
-        commands.push(Command::SetSlotOn(1, 0, false));
-        assert_eq!(bench.run(commands), 0, "{kind:?} in a group allocated");
     }
 }
 
 #[test]
 fn every_mixer_fx_does_not_allocate() {
-    for fx in MixerFx::ALL {
-        let mut bench = Bench::new();
-        let mut commands = Vec::new();
-        for ch in 0..CHANNELS {
-            commands.extend([
-                Command::MixerFxSelect(ch, Some(fx)),
-                Command::MixerFxOn(ch, true),
-            ]);
-            for v in [-1.0, -0.4, 0.0, 0.5, 1.0] {
-                commands.push(Command::MixerFxKnob(ch, v));
+    for bad in [false, true] {
+        for fx in MixerFx::ALL {
+            let mut bench = Bench::new(bad);
+            let mut commands = Vec::new();
+            for ch in 0..CHANNELS {
+                commands.extend([
+                    Command::MixerFxSelect(ch, Some(fx)),
+                    Command::MixerFxOn(ch, true),
+                ]);
+                for v in [-1.0, -0.4, 0.0, 0.5, 1.0] {
+                    commands.push(Command::MixerFxKnob(ch, v));
+                }
+                for v in [0.0, 1.0, 0.5] {
+                    commands.push(Command::MixerFxParameter(v));
+                }
+                // Fading or ringing out.
+                commands.push(Command::MixerFxOn(ch, false));
             }
-            for v in [0.0, 1.0, 0.5] {
-                commands.push(Command::MixerFxParameter(v));
-            }
-            // Fading or ringing out.
-            commands.push(Command::MixerFxOn(ch, false));
+            commands.extend((0..CHANNELS).map(|ch| Command::MixerFxSelect(ch, None)));
+            assert_eq!(bench.run(commands), 0, "mixer FX {fx:?} allocated");
         }
-        commands.extend((0..CHANNELS).map(|ch| Command::MixerFxSelect(ch, None)));
-        assert_eq!(bench.run(commands), 0, "mixer FX {fx:?} allocated");
     }
 }
 
@@ -332,16 +356,18 @@ fn pad_commands(kind: PadFxType, channel: usize) -> Vec<Command> {
 
 #[test]
 fn every_pad_fx_does_not_allocate() {
-    let mut played = 0;
-    for (n, kind) in PAD_TYPES.into_iter().enumerate() {
-        let commands = pad_commands(kind, n % CHANNELS);
-        played += usize::from(!commands.is_empty());
-        let mut bench = Bench::new();
-        assert_eq!(bench.run(commands), 0, "pad FX {kind:?} allocated");
+    for bad in [false, true] {
+        let mut played = 0;
+        for (n, kind) in PAD_TYPES.into_iter().enumerate() {
+            let commands = pad_commands(kind, n % CHANNELS);
+            played += usize::from(!commands.is_empty());
+            let mut bench = Bench::new(bad);
+            assert_eq!(bench.run(commands), 0, "pad FX {kind:?} allocated");
+        }
+        let plays = PAD_TYPES
+            .into_iter()
+            .filter(|&k| pad_host::plays(k))
+            .count();
+        assert_eq!(played, plays, "every pad FX that plays was played");
     }
-    let plays = PAD_TYPES
-        .into_iter()
-        .filter(|&k| pad_host::plays(k))
-        .count();
-    assert_eq!(played, plays, "every pad FX that plays was played");
 }

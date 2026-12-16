@@ -24,6 +24,11 @@ impl WideIsolator {
         self.gains.set(knobs.map(|k| 2.0 * k.clamp(0.0, 1.0)));
     }
 
+    /// Forgets the sound that went through, keeping the knobs.
+    pub fn reset(&mut self) {
+        self.split.reset();
+    }
+
     #[inline]
     pub fn tick(&mut self, frame: &mut [f32; 2]) {
         let [lo, mid, hi] = self.gains.tick();

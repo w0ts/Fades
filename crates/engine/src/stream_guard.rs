@@ -71,8 +71,15 @@ impl RenderGuard {
         out.fill(0.0);
         self.panics += 1;
         if self.panics >= PANICS_BEFORE_SILENCE {
-            log::error!("the audio render keeps failing: silence until the audio restarts");
-            self.failed.store(true, Ordering::Relaxed);
+            self.give_up("the audio render keeps failing");
+        }
+    }
+
+    /// Gives the render up, for `why` (logged once): silence from the next
+    /// callback on, and `failed` raised for the app to restart the engine.
+    pub(crate) fn give_up(&self, why: &str) {
+        if !self.failed.swap(true, Ordering::Relaxed) {
+            log::error!("{why}: silence until the audio restarts");
         }
     }
 }
@@ -110,6 +117,20 @@ mod tests {
         assert!(failed.load(Ordering::Relaxed));
         guard.render(&mut out, |o| o.fill(1.0));
         assert_eq!(out, [0.0; 2], "given up: silence, the render is not called");
+    }
+
+    #[test]
+    fn a_render_given_up_is_not_called_again() {
+        let failed = Arc::new(AtomicBool::new(false));
+        let mut guard = RenderGuard::new(Arc::clone(&failed));
+        guard.give_up("a channel is out for good");
+        assert!(
+            failed.load(Ordering::Relaxed),
+            "the app restarts the engine"
+        );
+        let mut out = [0.5f32; 2];
+        guard.render(&mut out, |o| o.fill(1.0));
+        assert_eq!(out, [0.0; 2]);
     }
 
     #[test]

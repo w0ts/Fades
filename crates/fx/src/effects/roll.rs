@@ -300,6 +300,12 @@ impl Effect for Roll {
         self.next_point = None;
         self.valid = false;
     }
+
+    fn start_over(&mut self) {
+        self.reset();
+        self.loop_bands.reset();
+        self.live_bands.reset();
+    }
 }
 
 #[cfg(test)]

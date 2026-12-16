@@ -59,6 +59,11 @@ impl ClassicEq {
         self.left = RAMP;
     }
 
+    /// Forgets the sound that went through, keeping the knobs.
+    pub fn reset(&mut self) {
+        self.stages = [[Stage::default(); 2]; 2];
+    }
+
     #[inline]
     pub fn tick(&mut self, frame: &mut [f32; 2]) {
         if self.left > 0 {

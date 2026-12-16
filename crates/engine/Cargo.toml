@@ -12,6 +12,7 @@ log = "0.4.34"
 rtrb = "0.4.0"
 thiserror.workspace = true
 fades-deck = { path = "../deck" }
+fades-dsp = { path = "../dsp" }
 fades-formats = { path = "../formats" }
 fades-fx = { path = "../fx" }
 fades-link = { path = "../link" }
@@ -30,7 +31,6 @@ workspace = true
 [dev-dependencies]
 fades-decode = { path = "../decode" }
 fades-stretch = { path = "../stretch", features = ["work-counters"] }
-fades-dsp = { path = "../dsp" }
 
 # Its counting allocator counts every thread of the process: without the
 # test harness, whose own thread allocates while the test starts, the only

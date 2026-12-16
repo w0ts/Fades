@@ -534,6 +534,15 @@ impl SampleDeck {
         }
     }
 
+    /// A slot played a sample that is not a number: every player's keylock
+    /// starts afresh where it plays (`Deck::restart_sound`).
+    #[cold]
+    pub fn restart_sound(&mut self) {
+        for slot in &mut self.slots {
+            slot.player.restart_sound();
+        }
+    }
+
     /// Slot `slot`'s player, for the preparer's rounds.
     pub fn player_mut(&mut self, slot: usize) -> Option<&mut Deck> {
         self.slots.get_mut(slot).map(|s| &mut s.player)

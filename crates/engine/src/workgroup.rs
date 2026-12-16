@@ -264,6 +264,8 @@ mod tests {
             assert_eq!(member.finish(), Ok(()));
         }
         assert!(member.finish().is_err(), "nothing open to close");
+        // Left with an instance open, as by a worker that dies.
+        assert!(open(&member, workgroup_ffi::now_ticks(), period));
         drop(member);
         let (none, off) = join(Choice::Off(Why::App), interval.as_ref());
         assert!(none.is_none());

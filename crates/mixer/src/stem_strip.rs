@@ -124,6 +124,14 @@ impl StemStrip {
         }
     }
 
+    /// Forgets the sound in the filters and the meters, keeping the controls.
+    pub fn reset(&mut self) {
+        for filter in &mut self.filters {
+            filter.reset();
+        }
+        self.peaks = [0.0; STEMS];
+    }
+
     fn apply(&mut self, stem: usize) {
         let c = self.controls[stem];
         let (insert, bypass) = c.route_gains();
@@ -180,6 +188,18 @@ mod tests {
         assert!((i - 0.2).abs() < 1e-6 && (b - 0.6).abs() < 1e-6);
         let muted = StemControls { mute: true, ..fx };
         assert_eq!(muted.route_gains(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_strip_that_starts_over_shows_no_level() {
+        let mut strip = StemStrip::new(1_000.0);
+        let mut broken = [[0.5, f32::INFINITY, 0.5, 0.5]; STEMS];
+        let mut stems = broken.each_mut().map(|s| &mut s[..]);
+        let filter = (FilterModel::default(), 0.0);
+        strip.process(&mut stems, &mut [0.0; 4], &mut [0.0; 4], filter);
+        assert!(strip.peaks().iter().all(|&p| p > 0.0));
+        strip.reset();
+        assert_eq!(strip.peaks(), [0.0; STEMS]);
     }
 
     #[test]

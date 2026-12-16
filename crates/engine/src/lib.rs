@@ -16,6 +16,7 @@ pub use fades_deck::{
     streamed::{self, Counters as StreamCounters, Streamed},
     wrap_phase,
 };
+use fades_dsp::finite::{Place, keep};
 use fades_fx::Rack;
 pub use fades_fx::mixer_fx::{DEFAULT_SLOTS as MIXER_FX_SLOTS, MixerFx};
 pub use fades_fx::{
@@ -955,6 +956,13 @@ impl Renderer {
         // The one load the Diagnose switch costs when it is off.
         self.diagnosing = callback_ring::enabled();
         self.nested_ns = 0;
+        if !self.channel_workers.whole() {
+            if !self.channels_home() {
+                self.play_silence(out, channels, started);
+                return;
+            }
+            self.channel_workers.raise_failure();
+        }
         self.take_commands(false);
         self.take_lane(0);
         if channels == 0 {
@@ -962,6 +970,11 @@ impl Renderer {
         }
         let mut done = 0;
         for block in out.chunks_mut(MAX_BLOCK_FRAMES * channels) {
+            if !self.channel_workers.whole() {
+                // A channel of the block before is still out.
+                block.fill(0.0);
+                continue;
+            }
             let frames = block.len() / channels;
             self.block_start =
                 started + Duration::from_secs_f64(done as f64 / f64::from(self.sample_rate));
@@ -1012,7 +1025,9 @@ impl Renderer {
             }
         }
         self.retire_keylocks();
-        self.publish();
+        if self.channel_workers.whole() {
+            self.publish();
+        }
         self.frames += done as u64;
         self.note_stall(started, out.len() / channels);
         let took = started.elapsed();
@@ -1026,10 +1041,50 @@ impl Renderer {
         }
     }
 
+    /// Whether every channel is home from the workers, taking back the ones
+    /// that came in late. Until then nothing may touch the decks, the
+    /// sample decks and the stem strips: spares stand in their places.
+    fn channels_home(&mut self) -> bool {
+        self.channel_workers.whole()
+            || self.channel_workers.take_back(&mut Channels {
+                decks: &mut self.decks,
+                samples: &mut self.sample_deck,
+                strips: &mut self.stem_strips,
+            })
+    }
+
+    /// A callback while a channel is out: silence, and everything stands
+    /// still together (the other decks, the clock, the recording's frames),
+    /// so that nothing is out of step when the channel is back. The commands
+    /// wait in their queue and the screen keeps the last state.
+    fn play_silence(&mut self, out: &mut [f32], channels: usize, started: Instant) {
+        out.fill(0.0);
+        if channels == 0 {
+            return;
+        }
+        let frames = out.len() / channels;
+        self.channel_workers.note_silence(frames);
+        self.note_stall(started, frames);
+        self.record_timing(started.elapsed(), frames);
+    }
+
+    /// This renderer plays in a device's callback from now on: it no longer
+    /// waits without end for a channel worker that hangs.
+    fn limit_waits(&mut self) {
+        self.channel_workers.limit_waits();
+    }
+
+    /// Whether a channel is out for good (its worker hangs or died): only a
+    /// new engine plays again.
+    fn given_up(&self) -> bool {
+        self.channel_workers.given_up()
+    }
+
     /// The device test's engine renders this block too, its sound dropped.
     fn render_shadow(&mut self, frames: usize) {
         if let Some(shadow) = self.shadow.as_deref_mut() {
             shadow.is_shadow = true;
+            shadow.channel_workers.wait_like(&self.channel_workers);
             let started = self.diagnosing.then(Instant::now);
             shadow.render(&mut self.shadow_out[..2 * frames], 2, None);
             if let Some(started) = started {
@@ -1083,8 +1138,12 @@ impl Renderer {
     /// gone): no sound is made, so a load need not wait for its deck's fade,
     /// and the state is published for the screen. The queue never fills up
     /// and no load is lost. Says whether a command may sound though nothing
-    /// plays in the state ([`stirs`]).
+    /// plays in the state ([`stirs`]). Does nothing while a channel is
+    /// still out with its worker: the commands wait.
     pub fn drain_idle(&mut self) -> bool {
+        if !self.channels_home() {
+            return false;
+        }
         // What an outside clock sent meanwhile is read as it comes, not in
         // one burst by the next stream's first callback.
         self.read_midi_clock();
@@ -1427,10 +1486,18 @@ impl Renderer {
     /// `period_frames` frames (their real-time priority is set for one
     /// period). Spawns: only while no callback
     /// can run. The old workers retire on their own, nobody waits for them;
-    /// the new ones are used once they are all ready.
+    /// the new ones are used once they are all ready. A channel still out
+    /// with one of the old ones is waited for, a second at most; if it does
+    /// not come back the engine counts as failed from its next callback.
     pub fn restart_workers(&mut self, period_frames: u32) {
         let plan = ChannelWorkers::plan_for();
-        self.channel_workers = ChannelWorkers::planned(self.sample_rate, plan, period_frames);
+        let mut channels = Channels {
+            decks: &mut self.decks,
+            samples: &mut self.sample_deck,
+            strips: &mut self.stem_strips,
+        };
+        self.channel_workers
+            .restart(&mut channels, plan, period_frames);
     }
 
     /// Forgets when the last callback ran: the next one is not measured
@@ -1625,6 +1692,9 @@ impl Renderer {
             for frame in frames {
                 *frame = master.tick(*frame);
             }
+            if !keep(Place::Channel, out) {
+                master.reset();
+            }
         }
     }
 
@@ -1739,7 +1809,9 @@ impl Renderer {
         let filter = self.mixer.filter_settings();
         self.channel_workers
             .render(&mut channels, sources, filter, frames);
-        if let Some(link) = &mut self.prepare {
+        if let Some(link) = &mut self.prepare
+            && self.channel_workers.whole()
+        {
             let mut players = prepare_link::Players {
                 decks: &mut self.decks,
                 samples: &mut self.sample_deck,
@@ -1865,6 +1937,9 @@ impl Renderer {
         }
         let preview = &mut self.preview_buffer[..len];
         self.preview.process(preview);
+        if !keep(Place::Source, preview) {
+            self.preview.restart_sound();
+        }
         for (c, p) in self.cue[..len].iter_mut().zip(preview.iter()) {
             *c += p;
         }
@@ -1882,6 +1957,8 @@ impl Renderer {
                 _ => source.fill(0.0),
             },
         }
+        // The loop recorder would hold it, and play it again every round.
+        let _ = keep(Place::Master, source);
         self.loop_recorder.process(
             source,
             if external {
@@ -2360,6 +2437,7 @@ fn play(
     let mut down = low_rate::Down::new(engine_rate, device_rate, channel_count);
     let converted = down.is_some();
     if let Ok(mut r) = renderer.lock() {
+        r.limit_waits();
         r.set_main_channels((
             usize::from(opened.info.main.0),
             usize::from(opened.info.main.1),
@@ -2389,6 +2467,9 @@ fn play(
                             r.render(block, channel_count, monitor_channels);
                         }),
                     });
+                    if r.given_up() {
+                        guard.give_up("a channel never came back from its worker");
+                    }
                 }
                 Err(_) => data.fill(0.0),
             }

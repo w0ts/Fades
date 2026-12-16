@@ -1,4 +1,5 @@
 pub mod click;
+pub mod finite;
 
 use std::f64::consts::PI;
 
@@ -49,6 +50,10 @@ impl Biquad {
         z[1] = self.b2 * x - self.a2 * y;
         y
     }
+
+    pub fn reset(&mut self) {
+        self.z = [[0.0; 2]; 2];
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -72,6 +77,11 @@ impl Lr4 {
     pub fn tick(&mut self, ch: usize, x: f32) -> f32 {
         let y = self.a.tick(ch, x);
         self.b.tick(ch, y)
+    }
+
+    pub fn reset(&mut self) {
+        self.a.reset();
+        self.b.reset();
     }
 }
 
@@ -105,6 +115,20 @@ impl Isolator {
         let mid = self.high_lp.tick(ch, rest);
         let high = self.high_hp.tick(ch, rest);
         [low, mid, high]
+    }
+
+    /// Forgets the sound that went through, keeping the crossovers.
+    pub fn reset(&mut self) {
+        for filter in [
+            &mut self.low_lp,
+            &mut self.low_hp,
+            &mut self.high_lp,
+            &mut self.high_hp,
+            &mut self.low_ap_lp,
+            &mut self.low_ap_hp,
+        ] {
+            filter.reset();
+        }
     }
 }
 
