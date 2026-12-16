@@ -463,16 +463,10 @@ impl DeckView {
         }
     }
 
-    /// How far a stem's volume bar is lit, as its meter; none while the stem
-    /// lanes show, which have the waves themselves.
-    pub(crate) fn stem_meter(&self, stem: usize) -> Option<f32> {
-        let shape = self.shape();
-        let lanes = [shape.big_in_deck(), shape.big_above()].contains(&super::BigView::StemLanes);
-        (!lanes || !self.lanes_ready()).then(|| {
-            crate::widgets::meter_share(crate::mixer_view::channel_meter_level(
-                self.stem_peaks[stem],
-            ))
-        })
+    /// How far a stem's volume control is lit, as its meter.
+    pub(crate) fn stem_meter(&self, stem: usize) -> f32 {
+        let peak = self.stem_peaks[stem];
+        crate::widgets::meter_share(crate::mixer_view::channel_meter_level(peak))
     }
 
     /// A stem's controls `lane` tall, as wide as the `tallest` they get.
@@ -510,7 +504,7 @@ impl DeckView {
             .add(
                 toolkit::Level::new(&mut volume, 1.0, shown, BAR)
                     .horizontal()
-                    .meter(self.stem_meter(stem))
+                    .meter(Some(self.stem_meter(stem)))
                     .hit_height(knob_diameter(lane)),
             )
             .on_hover_text(crate::i18n::tr("Stem volume (double-click: full)"));

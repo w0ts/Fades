@@ -296,6 +296,8 @@ pub struct MixerView {
     pub input_peaks: Vec<f32>,
     /// Each deck's stems, while its track has them.
     pub stems: [Option<[crate::screen::StemOverlay; 4]>; 4],
+    /// How far each stem's volume control is lit, as its meter.
+    pub stem_meters: [[f32; fades_engine::STEMS]; 4],
     /// Where each channel sets its stem volumes.
     stem_levels: [StemLevels; 4],
     /// The strips show the EQ and the stem volumes together, always (the
@@ -402,6 +404,7 @@ impl MixerView {
             inputs: 0,
             input_peaks: Vec::new(),
             stems: Default::default(),
+            stem_meters: Default::default(),
             stem_levels: [StemLevels::Deck; 4],
             stem_place: mixer_layout::StemPlace::Switch,
             mixer_fx_slots: MIXER_FX_SLOTS,
@@ -1400,10 +1403,12 @@ impl MixerView {
     fn stems_column(&mut self, ui: &mut Ui, i: usize, actions: &mut Vec<(Action, Trigger)>) {
         ui.set_width(column_width(true));
         if let Some(stems) = self.stems[i].clone() {
-            stem_knobs(ui, i, true, &stems, actions);
+            stem_knobs(ui, i, true, (&stems, &self.stem_meters[i]), actions);
         } else {
             let grey = absent_stems();
-            ui.add_enabled_ui(false, |ui| stem_knobs(ui, i, true, &grey, &mut Vec::new()));
+            ui.add_enabled_ui(false, |ui| {
+                stem_knobs(ui, i, true, (&grey, &[0.0; 4]), &mut Vec::new());
+            });
         }
     }
 
@@ -1494,8 +1499,11 @@ impl MixerView {
             let bands = if self.four_band { 4 } else { 3 };
             let gone = mixer_layout::eq_gone(self.channel(i), self.facts());
             match (&stems, levels) {
-                (Some(s), StemLevels::Faders) => stem_faders(ui, i, (compact, bands), s, actions),
-                (Some(s), _) => stem_knobs(ui, i, compact, s, actions),
+                (Some(s), StemLevels::Faders) => {
+                    let stems = (s, &self.stem_meters[i]);
+                    stem_faders(ui, i, (compact, bands), stems, actions);
+                }
+                (Some(s), _) => stem_knobs(ui, i, compact, (s, &self.stem_meters[i]), actions),
                 (None, _) if gone => {}
                 (None, _) => self.eq(ui, i, compact, send),
             }
@@ -1896,7 +1904,7 @@ fn key_row(
     let keylock = deck.is_some_and(|d| d.keylock);
     let (moved, clicked, knob) = knob_dot(
         ui,
-        (compact, Some(palette().lit)),
+        (compact, Some((palette().lit, None))),
         (&mut key, -1.0..=1.0, 0.0, "KEY"),
         (keylock, palette().lit, "Keylock", "ON"),
         Units {
@@ -1935,7 +1943,7 @@ fn stem_knobs(
     ui: &mut Ui,
     deck: usize,
     compact: bool,
-    stems: &[crate::screen::StemOverlay; 4],
+    (stems, meters): (&[crate::screen::StemOverlay; 4], &[f32; 4]),
     actions: &mut Vec<(Action, Trigger)>,
 ) {
     // A column: the vocals on top, the drums at the bottom.
@@ -1951,7 +1959,7 @@ fn stem_knobs(
         let hint = format!("{} {}", tr("Mute"), s.name);
         let (moved, muted, knob) = knob_dot(
             ui,
-            (compact, Some(colour)),
+            (compact, Some((colour, Some(meters[stem])))),
             (&mut volume, 0.0..=1.0, 1.0, &name),
             (s.muted, s.colour, &hint, KILL),
             Units {
@@ -1977,7 +1985,7 @@ fn stem_faders(
     ui: &mut Ui,
     deck: usize,
     (compact, bands): (bool, u8),
-    stems: &[crate::screen::StemOverlay; 4],
+    (stems, meters): (&[crate::screen::StemOverlay; 4], &[f32; 4]),
     actions: &mut Vec<(Action, Trigger)>,
 ) {
     let mute = 16.0;
@@ -1997,7 +2005,8 @@ fn stem_faders(
             };
             ui.vertical(|ui| {
                 let mut volume = s.volume;
-                let level = Level::new(&mut volume, 1.0, colour, egui::vec2(width, height));
+                let level = Level::new(&mut volume, 1.0, colour, egui::vec2(width, height))
+                    .meter(Some(meters[stem]));
                 let fader = ui.add(level).on_hover_text(&s.name);
                 crate::learn_mode::tag(ui, fader.rect, part(StemPart::Volume));
                 if fader.changed() {
@@ -2084,7 +2093,7 @@ fn fx_knob(
     let colour = palette().sound;
     let (moved, dot, knob) = knob_dot(
         ui,
-        (compact, Some(colour)),
+        (compact, Some((colour, None))),
         (value, -1.0..=1.0, 0.0, label),
         (on, colour, "Filter / mixer FX on / off", "ON"),
         Units {
@@ -2169,10 +2178,11 @@ fn mixer_knob<'a>(
 const KILL: &str = "KILL";
 
 /// A knob with a small switch beside it, level with the knob's centre;
-/// on touch screens the switch is a pill showing `text`.
+/// on touch screens the switch is a pill showing `text`. The knob's arc
+/// comes with its colour and, as a meter, how much of it is lit.
 fn knob_dot(
     ui: &mut Ui,
-    (compact, arc): (bool, Option<eframe::egui::Color32>),
+    (compact, arc): (bool, Option<(eframe::egui::Color32, Option<f32>)>),
     (value, range, default, label): (&mut f32, std::ops::RangeInclusive<f32>, f32, &str),
     (on, color, hint, text): (bool, eframe::egui::Color32, &str, &str),
     units: Units,
@@ -2184,8 +2194,8 @@ fn knob_dot(
     if let Some(readout) = units.readout {
         knob = knob.readout(readout);
     }
-    if let Some(arc) = arc {
-        knob = knob.arc(arc);
+    if let Some((arc, meter)) = arc {
+        knob = knob.arc(arc).meter(meter);
     }
     let knob = ui.add(knob);
     if mixer_layout::KILL_ROW > 0.0 {

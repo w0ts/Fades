@@ -497,7 +497,7 @@ impl App {
         let room = ui.available_rect_before_wrap();
         let main = self.hub_slide.is_none() && self.settings.hub_main;
         let foot = self.hub_foot(ui);
-        self.prepare_mixer();
+        self.prepare_mixer(state);
         self.feed_live_views();
         let live: Vec<bool> = self.decks.iter().map(|d| d.live).collect();
         let count = self.settings.deck_count;
@@ -1770,7 +1770,6 @@ impl App {
                         super::layout::seam(ui);
                     }
                     ui.allocate_ui(vec2(width, heights_of[at]), |ui| {
-                        view.stem_peaks = state.stem_peaks[deck];
                         view.ui(ui, &state.decks[deck], &state.sync, &mut self.outbox);
                     });
                     seamed = false;
@@ -1910,7 +1909,6 @@ impl App {
         view.tint = self.settings.deck_tint.into();
         let foot = ui.max_rect().bottom();
         let used = ui.allocate_ui(vec2(width, height), |ui| {
-            view.stem_peaks = state.stem_peaks[deck];
             view.ui(ui, &state.decks[deck], &state.sync, &mut self.outbox);
         });
         self.hub_trim = (self.hub_trim + used.response.rect.bottom() - foot).clamp(0.0, 400.0);

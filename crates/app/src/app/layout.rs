@@ -448,7 +448,7 @@ impl App {
     /// unit 2, with the master section between them only when
     /// [`MASTER_IN_FX_ROW`] asks for it.
     pub(crate) fn global_row(&mut self, ui: &mut Ui, state: &EngineState) {
-        self.prepare_mixer();
+        self.prepare_mixer(state);
         self.fx.set_pattern_steps(&state.fx);
         let row = egui::UiBuilder::new().sense(egui::Sense::click());
         let response = ui.scope_builder(row, |ui| {
@@ -466,7 +466,7 @@ impl App {
     /// The FX page of a touch screen: the units as cards, as many across as
     /// the room holds (`FxView::touch_page`).
     pub(crate) fn fx_page(&mut self, ui: &mut Ui, state: &EngineState) {
-        self.prepare_mixer();
+        self.prepare_mixer(state);
         self.fx.set_pattern_steps(&state.fx);
         let recorder = self.settings.global_left_loop_recorder
             && self.settings.features.on(Feature::LoopRecorder);
@@ -1247,7 +1247,7 @@ impl App {
     }
 
     pub(crate) fn decks_and_mixer(&mut self, ui: &mut Ui, state: &EngineState) {
-        self.prepare_mixer();
+        self.prepare_mixer(state);
         self.feed_live_views();
         let row_width = visible_width(ui);
         let live: Vec<bool> = self.decks.iter().map(|d| d.live).collect();
@@ -1314,7 +1314,6 @@ impl App {
                             view.place(placed);
                             view.sample_state = state.sample_deck[deck];
                             view.tint = tint;
-                            view.stem_peaks = state.stem_peaks[deck];
                             view.ui(ui, &state.decks[deck], &state.sync, &mut self.outbox);
                             drawn.decks.push((deck, view.card_rect(), view.overflow));
                         } else if let Some(deck) = crate::arrangement::left_empty(
@@ -1415,7 +1414,10 @@ impl App {
     }
 
     /// What the mixer strips need to know this frame.
-    pub(crate) fn prepare_mixer(&mut self) {
+    pub(crate) fn prepare_mixer(&mut self, state: &EngineState) {
+        for (deck, &peaks) in self.decks.iter_mut().zip(&state.stem_peaks) {
+            deck.stem_peaks = peaks;
+        }
         self.mixer.fx_units = self.settings.fx_units;
         self.mixer.inputs = self.engine.as_ref().map_or(0, |e| e.info().inputs);
         crate::mixer_view::read_peaks(
@@ -1429,6 +1431,9 @@ impl App {
             self.decks
                 .get(i)
                 .and_then(crate::deck_view::DeckView::stem_overlays)
+        });
+        self.mixer.stem_meters = std::array::from_fn(|i| {
+            std::array::from_fn(|stem| self.decks.get(i).map_or(0.0, |d| d.stem_meter(stem)))
         });
     }
 }

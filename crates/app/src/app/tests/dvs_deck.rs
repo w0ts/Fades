@@ -149,7 +149,8 @@ fn a_fresh_dvs_deck_says_to_choose_its_input_and_its_panel_sets_it() {
 fn a_dvs_deck_s_mixer_strip_has_no_input_selector() {
     let mut h = Harness::new("dvs mixer input");
     pick(&mut h, 1, DeckType::Timecode);
-    h.app.prepare_mixer();
+    let state = h.app.engine_state();
+    h.app.prepare_mixer(&state);
     assert!(
         !h.app.mixer.live[1],
         "the DVS deck's strip is a track deck's"

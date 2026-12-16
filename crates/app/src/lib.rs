@@ -1283,7 +1283,7 @@ impl App {
         self.share_deck_layout();
         self.share_strips();
         if self.decks_top > 0.0 {
-            self.prepare_mixer();
+            self.prepare_mixer(&state);
             self.decks_room = room.bottom() - self.decks_top - GAP - BROWSER_MIN;
             self.decks_bottom = self.decks_top + self.layout_plan(room.width()).height;
         }

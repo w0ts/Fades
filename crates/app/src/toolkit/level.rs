@@ -14,7 +14,7 @@ const RANGE: RangeInclusive<f32> = 0.0..=1.0;
 /// How strong the colour of the filled part is, and of what a meter in it
 /// leaves unlit.
 const LIT: f32 = 0.85;
-const UNLIT: f32 = 0.35;
+pub(super) const UNLIT: f32 = 0.35;
 
 pub struct Level<'a> {
     value: &'a mut f32,

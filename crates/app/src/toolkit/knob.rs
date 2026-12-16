@@ -56,6 +56,8 @@ pub struct Knob<'a> {
     default: f32,
     label: &'a str,
     arc: Option<Color32>,
+    /// How much of the arc is lit, as a meter; all of it when none.
+    meter: Option<f32>,
     diameter: f32,
     caption: Caption,
     readout: Option<super::value::Readout<'a>>,
@@ -94,6 +96,7 @@ impl<'a> Knob<'a> {
             default,
             label,
             arc: None,
+            meter: None,
             diameter: DIAMETER,
             caption: Caption::Full,
             readout: None,
@@ -116,6 +119,13 @@ impl<'a> Knob<'a> {
     /// Draws the value as an arc in `color` (effects, gain).
     pub fn arc(mut self, color: Color32) -> Self {
         self.arc = Some(color);
+        self
+    }
+
+    /// The arc doubles as a meter: dim, and lit up to `share` of it (0 to
+    /// 1), so a full meter reaches the value.
+    pub fn meter(mut self, share: Option<f32>) -> Self {
+        self.meter = share;
         self
     }
 
@@ -191,15 +201,22 @@ impl Widget for Knob<'_> {
         if let Some(color) = self.arc {
             let zero = drag::arc_origin(&self.range);
             if (frac - zero).abs() > 0.002 {
-                painter.add(Shape::line(
-                    arc(
-                        centre,
-                        radius,
-                        drag::angle(zero.min(frac)),
-                        drag::angle(zero.max(frac)),
-                    ),
-                    Stroke::new(ring, color),
-                ));
+                let (from, to) = (zero.min(frac), zero.max(frac));
+                let part = |to, color| {
+                    painter.add(Shape::line(
+                        arc(centre, radius, drag::angle(from), drag::angle(to)),
+                        Stroke::new(ring, color),
+                    ));
+                };
+                match self.meter {
+                    Some(share) => {
+                        part(to, color.gamma_multiply(super::level::UNLIT));
+                        if share > 0.0 {
+                            part(eframe::egui::lerp(from..=to, share.min(1.0)), color);
+                        }
+                    }
+                    None => part(to, color),
+                }
             }
         }
         let active = response.hovered() || response.dragged();
