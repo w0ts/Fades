@@ -13,6 +13,9 @@ use crate::wifi_sync::request::{self, Request};
 
 impl App {
     pub(crate) fn tick_wifi_sync(&mut self, ctx: &egui::Context) {
+        if self.rests_for_move() {
+            return;
+        }
         self.tick_backup(ctx);
         self.tick_fades_sync(ctx);
         // A deck that plays, a timecode record included: a full sync waits.

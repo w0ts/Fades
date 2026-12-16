@@ -80,29 +80,39 @@ pub(crate) fn control_height(touch: Option<f32>) -> f32 {
     touch.unwrap_or(CONTROL)
 }
 
-/// Draws the open setup over the room `ui` has. Gives what was pressed.
-pub(crate) fn show(ui: &mut Ui, show: &Show<'_>) -> Option<Action> {
+/// Draws `add` in the setup's column, over everything else in the room `ui`
+/// has. It is told the column's size, and whether it is a phone on its
+/// side.
+pub(super) fn column<R>(ui: &mut Ui, phone: bool, add: impl FnOnce(&mut Ui, Vec2, bool) -> R) -> R {
     let room = ui.available_rect_before_wrap();
     // Under the notch and the home indicator too.
     let screen = ui.ctx().viewport_rect();
     ui.painter_at(screen)
         .rect_filled(screen, 0.0, palette().window);
     ui.allocate_rect(room, Sense::hover());
-    let margin = if show.phone { Space::XL } else { Space::PAGE };
+    let margin = if phone { Space::XL } else { Space::PAGE };
     let free = room.shrink(margin);
-    let wide = show.phone && free.width() > free.height();
+    let wide = phone && free.width() > free.height();
     let size = if wide {
         vec2(free.width().min(WIDE), free.height())
-    } else if show.phone {
+    } else if phone {
         free.size()
     } else {
         free.size().min(COLUMN)
     };
     let column = Rect::from_center_size(free.center(), size);
-    let mut pressed = None;
     ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
         ui.set_min_size(size);
         ui.spacing_mut().item_spacing.y = Space::S;
+        add(ui, size, wide)
+    })
+    .inner
+}
+
+/// Draws the open setup over the room `ui` has. Gives what was pressed.
+pub(crate) fn show(ui: &mut Ui, show: &Show<'_>) -> Option<Action> {
+    let mut pressed = None;
+    column(ui, show.phone, |ui, size, wide| {
         header(ui, show.open);
         ui.add_space(if wide { Space::XL } else { Space::XXL });
         let foot = show.control + Space::XL;

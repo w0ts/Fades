@@ -7,15 +7,13 @@
 //! choice (`collection_choice`).
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 use eframe::egui::{Context, Id, Ui};
 
 use crate::App;
-use crate::collections::{Collection, Collections};
+use crate::collections::Collections;
 use crate::i18n::tr;
 use crate::received::answer::{self, Answer};
-use crate::received::destination;
 use crate::received::sweep::Need;
 use crate::toolkit::Space;
 use crate::toolkit::popup::{self, Answer as Pressed, Popup};
@@ -33,13 +31,6 @@ pub(crate) fn collection_choice(ui: &mut Ui, collections: &Collections, chosen: 
     for c in collections.list() {
         crate::widgets::radio(ui, chosen, c.name.clone(), c.name.clone());
     }
-}
-
-/// The folder a collection receives into: its own, or, with none, the one
-/// named after it in the default folder.
-pub(crate) fn resolved(c: &Collection) -> PathBuf {
-    destination::destination(c)
-        .unwrap_or_else(|| destination::default_folder(&destination::default_root(), &c.name))
 }
 
 fn question(need: &Need) -> String {
@@ -126,7 +117,10 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::received::destination::Base;
 
     #[test]
     fn the_last_collection_is_preselected_while_it_exists() {
@@ -143,10 +137,11 @@ mod tests {
         let c = Collections::from_folders(vec![PathBuf::from("/m")])
             .created("Friends")
             .expect("created");
-        assert_eq!(resolved(&c.list()[0]), PathBuf::from("/m"));
+        let base = Base::of(&crate::prefs::Settings::default());
+        assert_eq!(base.folder_of(&c.list()[0]), PathBuf::from("/m"));
         assert_eq!(
-            resolved(&c.list()[1]),
-            destination::default_root().join("Friends")
+            base.folder_of(&c.list()[1]),
+            crate::received::destination::default_root().join("Friends")
         );
     }
 }

@@ -17,6 +17,7 @@ impl App {
         self.browser
             .set_guest_collections(&self.settings.guest_collections);
         let back = self.browser.poll_drives(ctx);
+        self.say_music_folder();
         self.guests_left();
         if back.is_empty() || !self.settings.import_folders_at_startup {
             return;
@@ -25,6 +26,16 @@ impl App {
         if !folders.is_empty() {
             self.browser.import_folders(folders);
         }
+    }
+
+    /// Says once that the music folder is not there: nothing is written
+    /// until it is.
+    fn say_music_folder(&mut self) {
+        let away = self.browser.music_folder_away();
+        if let Some(root) = away.filter(|_| !self.music_folder.away) {
+            crate::toast::warning(crate::storage::folders::away_text(root));
+        }
+        self.music_folder.away = away.is_some();
     }
 
     /// The active collections' music folders as one list (the FOLDERS
@@ -115,7 +126,7 @@ impl App {
 
     /// A picked folder no collection holds any more gives its access back
     /// (on an iPad), unless another setting still uses it.
-    fn release_unused(&self, before: &[PathBuf], after: &[PathBuf]) {
+    pub(super) fn release_unused(&self, before: &[PathBuf], after: &[PathBuf]) {
         let s = &self.settings;
         let other_uses = [
             Some(&s.recordings_dir),
@@ -126,7 +137,8 @@ impl App {
             s.storage_root.as_ref(),
         ];
         for gone in before.iter().filter(|f| !after.contains(f)) {
-            if !other_uses.iter().flatten().any(|u| *u == gone) {
+            let before = s.storage_before.iter().any(|(root, _)| root == gone);
+            if !before && !other_uses.iter().flatten().any(|u| *u == gone) {
                 crate::native_dialog::release_access(gone);
             }
         }

@@ -434,7 +434,7 @@ impl SyncHost {
             shared,
             ticked,
             loaded: self.placing.loaded.clone(),
-            fallback: self.config.received_root.clone(),
+            fallback: self.received_base().root().to_path_buf(),
             bin: self.config.bin.clone(),
             names: settings
                 .devices

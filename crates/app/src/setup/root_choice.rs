@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::prefs::Settings;
+use crate::storage::folders::with_root;
 use crate::storage::move_check::{Check, Checked};
 use crate::storage::root::{MoveState, RootKind};
 
@@ -106,17 +107,18 @@ impl RootChoice {
         let Some(root) = self.chosen() else {
             return settings.clone();
         };
-        let found = self.checked().is_some_and(|c| c.plan.total().files > 0);
+        let next = with_root(settings, root, self.kind);
+        let found = self
+            .checked()
+            .is_some_and(|c| c.plan.total().files + c.plan.later.len() > 0);
         let storage_move = match (found, self.can_move() && self.move_files) {
-            (false, _) => settings.storage_move.clone(),
+            (false, _) => next.storage_move.clone(),
             (true, true) => MoveState::Offered,
             (true, false) => MoveState::Declined,
         };
         Settings {
-            storage_root: Some(root.to_path_buf()),
-            storage_root_kind: self.kind,
             storage_move,
-            ..settings.clone()
+            ..next
         }
     }
 }
@@ -134,6 +136,7 @@ mod tests {
                 to: PathBuf::from("/b"),
                 bytes: 10,
                 group: Group::Music,
+                ..Move::default()
             }],
             copied: 10,
             ..Plan::default()

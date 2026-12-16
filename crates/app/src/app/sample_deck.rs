@@ -382,8 +382,12 @@ impl App {
         name: String,
         bpm: f64,
     ) {
-        let path = match crate::sample_capture::write_wav(&self.settings.samples_dir, &name, &track)
-        {
+        if let Err(away) = crate::storage::folders::ready(&self.settings) {
+            crate::toast::error(away);
+            return;
+        }
+        let samples = crate::storage::folders::samples(&self.settings);
+        let path = match crate::sample_capture::write_wav(&samples, &name, &track) {
             Ok(path) => path,
             Err(e) => {
                 crate::toast::error(format!("Cannot write the sample: {e}"));

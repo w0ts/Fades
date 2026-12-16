@@ -341,6 +341,28 @@ impl Leaving {
         crate::scope_file::replace(file, &text).map(|_| ())
     }
 
+    /// The same with the files that moved on this device at their new
+    /// places (`place`: where a file is now, when it moved). Nothing else
+    /// changes: a file that moved did not leave anything.
+    #[must_use]
+    pub fn with_files_moved(&self, place: impl Fn(&str) -> Option<String>) -> Self {
+        let mut next = self.clone();
+        let follow = |file: &mut String| {
+            if let Some(now) = place(file) {
+                *file = now;
+            }
+        };
+        for shared in next.collections.values_mut() {
+            shared.members.values_mut().for_each(follow);
+            for (home, left) in shared.moved.values_mut() {
+                follow(home);
+                follow(left);
+            }
+        }
+        next.kept.values_mut().for_each(|k| follow(&mut k.file));
+        next
+    }
+
     /// The removals that wait for an answer, by collection.
     pub fn asks(&self) -> BTreeMap<String, Removal> {
         let asked = |(id, s): (&String, &Shared)| Some((id.clone(), s.asks.clone()?));
@@ -386,6 +408,44 @@ mod tests {
 
     fn leaves(s: &Shared, now: &Look) -> Vec<String> {
         s.due(now).leave.into_iter().map(|(uid, _)| uid).collect()
+    }
+
+    /// A file that moves on a device did not leave: what is kept says where
+    /// it is now, and the look after it, in other folders, finds nothing
+    /// gone.
+    #[test]
+    fn files_that_moved_are_followed_and_have_not_left() {
+        let before = Leaving {
+            collections: [(
+                "i".to_owned(),
+                Shared::default().looked(&look(&["a", "b"]), 1, MAC),
+            )]
+            .into(),
+            kept: [(
+                "k".to_owned(),
+                Kept {
+                    file: "/m/Ingrid/b.mp3".to_owned(),
+                    ..Kept::default()
+                },
+            )]
+            .into(),
+            ..Leaving::default()
+        };
+        let place = |f: &str| f.strip_prefix("/m/").map(|rest| format!("/new/{rest}"));
+        let after = before.with_files_moved(place);
+        assert_eq!(after.kept["k"].file, "/new/Ingrid/b.mp3");
+        let now = Look {
+            folders: ["/new/Ingrid".to_owned()].into(),
+            members: ["a", "b"]
+                .map(|u| (u.to_owned(), format!("/new/Ingrid/{u}.mp3")))
+                .into(),
+            ..Look::default()
+        };
+        let shared = &after.collections["i"];
+        assert_eq!(shared.members, now.members);
+        let next = shared.looked(&now, 2, MAC);
+        assert!(next.left.is_empty() && next.asks.is_none());
+        assert_eq!(before.with_files_moved(|_| None), before);
     }
 
     #[test]

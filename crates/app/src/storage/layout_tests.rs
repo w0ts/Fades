@@ -13,6 +13,10 @@ fn tags(artist: &str, album: &str, title: &str, track: Option<u32>) -> TrackTags
     }
 }
 
+fn named(name: &str) -> Collection {
+    Collection::new(name)
+}
+
 fn layout() -> Layout {
     Layout::new(PathBuf::from("/root"))
 }
@@ -104,11 +108,8 @@ fn the_collections_folder_counts_in_the_length() {
         name: long.clone(),
         ..Collection::default()
     };
-    let target = layout().received_target(
-        Receiver::Collection(&c),
-        &tags(&long, &long, &long, None),
-        "mp3",
-    );
+    let folder = layout().receives_in(Receiver::Collection(&c));
+    let target = layout().track_in(&folder, &tags(&long, &long, &long, None), "mp3");
     let inside = target.strip_prefix("/root").expect("in the root");
     assert!(
         inside.to_string_lossy().len() <= MAX_PLACE_BYTES,
@@ -168,7 +169,7 @@ fn every_folder_is_inside_the_root() {
         (l.imported(), "Imported"),
         (l.received(), "Received"),
         (l.staging(), ".staging"),
-        (l.collection("Techno / House"), "Techno House"),
+        (l.collection(&named("Techno / House")), "Techno House"),
     ];
     for (folder, name) in folders {
         assert_eq!(folder, Path::new("/root").join(name));
@@ -178,11 +179,14 @@ fn every_folder_is_inside_the_root() {
 #[test]
 fn a_collection_never_shares_a_folder_of_fades_own() {
     assert_eq!(
-        layout().collection("sets"),
+        layout().collection(&named("sets")),
         Path::new("/root/sets (2)"),
         "any case"
     );
-    assert_eq!(layout().collection("Settings"), Path::new("/root/Settings"));
+    assert_eq!(
+        layout().collection(&named("Settings")),
+        Path::new("/root/Settings")
+    );
 }
 
 #[test]
@@ -198,7 +202,7 @@ fn received_music_goes_to_its_collection_or_its_sender() {
         receive: Some(PathBuf::from("/usb/House/New")),
         ..own.clone()
     };
-    let to = |r| layout().received_target(r, &tags, "mp3");
+    let to = |r| layout().track_in(&layout().receives_in(r), &tags, "mp3");
     assert_eq!(
         to(Receiver::Collection(&own)),
         Path::new("/root/House/Ada/First/05 Dawn.mp3")

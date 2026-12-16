@@ -7,6 +7,7 @@
 
 mod done_view;
 mod models_view;
+pub(crate) mod move_view;
 pub(crate) mod root_choice;
 mod steps;
 mod storage_view;
@@ -27,10 +28,9 @@ use crate::storage::move_plan::Places;
 use crate::storage::root::RootKind;
 use root_choice::RootChoice;
 
-/// Whether people get to see the setup: at launch, and as "Run setup again"
-/// in Preferences. Not before the folders it asks for are the ones Fades
-/// writes to: until then only the tests open it. Remove this constant, and
-/// the two places that ask for it, once they are.
+/// Whether people get to see the setup, at launch and from the Preferences,
+/// and whether a move of their files may start. Only the tests do until it
+/// was tried on a copy of a real library (`storage::move_rehearsal`).
 pub(crate) const READY_FOR_PEOPLE: bool = cfg!(test);
 
 /// What the setup knows of the device. The app's own, or a test's.
@@ -44,6 +44,8 @@ pub(crate) struct Env {
     pub root: PathBuf,
     pub places: Places,
     pub library: Option<PathBuf>,
+    /// Where the log of a move and the copies made before it are kept.
+    pub logs: PathBuf,
     /// The models to offer, as they are on the disk now.
     pub models: fn() -> Vec<ModelRow>,
     /// The system's folder picker.
@@ -68,6 +70,7 @@ impl Env {
                 imports_are_copies: IOS,
             },
             library: Some(crate::browser::library_path()),
+            logs: dirs::data().join("music-move"),
             models: catalog::setup_rows,
             pick: || crate::native_dialog::FileDialog::new().pick_folder(),
         }
@@ -84,8 +87,9 @@ impl Env {
                 imports: root.join("Imported"),
                 imports_are_copies: false,
             },
-            root,
+            root: root.clone(),
             library: None,
+            logs: root.join("music-move"),
             models: Vec::new,
             pick: || None,
         }

@@ -75,8 +75,8 @@ impl SyncHost {
         }
         if !settings.devices.is_empty() {
             let offers = self.offers_here(settings, &next);
-            let root = self.config.received_root.clone();
-            if let Some(added) = sharing::auto_added(&next, &offers, settings, &root) {
+            let base = self.received_base();
+            if let Some(added) = sharing::auto_added(&next, &offers, settings, &base) {
                 next = added;
             }
             let peers = self.shared_peers(settings);

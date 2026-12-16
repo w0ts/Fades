@@ -5,7 +5,7 @@
 //! (`BrowserAction::Collection`).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Ui};
 use fades_library::NodeKind;
@@ -369,19 +369,33 @@ impl Browser {
     ) {
         use crate::folder_choices::{self, Kind};
         crate::widgets::submenu(ui, tr("Received music goes to…"), |ui| {
-            let now = crate::received::destination::destination(collection);
+            let root = self.music_place.root().map(Path::to_path_buf);
+            let now = match root {
+                Some(_) => crate::received::destination::marked(collection),
+                None => crate::received::destination::destination(collection),
+            };
             let mut mark = now.clone();
-            let mut shown: Vec<PathBuf> = collection.folders.clone();
-            let places = folder_choices::places_here(&self.collections.list);
-            let choices = folder_choices::choices(&collection.name, &places);
-            for c in choices.iter().filter(|c| c.kind != Kind::Elsewhere) {
-                if !shown.contains(&c.path) {
-                    shown.push(c.path.clone());
+            if let Some(root) = &root {
+                let own = crate::storage::layout::Layout::new(root.clone()).collection(collection);
+                let label = format!("{} {}", own.display(), tr("(default)"));
+                crate::widgets::radio(ui, &mut mark, None, label);
+                for folder in collection.folders.iter().filter(|f| **f != own) {
+                    let label = folder.display().to_string();
+                    crate::widgets::radio(ui, &mut mark, Some(folder.clone()), label);
                 }
-            }
-            for folder in shown {
-                let label = folder.display().to_string();
-                crate::widgets::radio(ui, &mut mark, Some(folder), label);
+            } else {
+                let mut shown: Vec<PathBuf> = collection.folders.clone();
+                let places = folder_choices::places_here(&self.collections.list);
+                let choices = folder_choices::choices(&collection.name, &places);
+                for c in choices.iter().filter(|c| c.kind != Kind::Elsewhere) {
+                    if !shown.contains(&c.path) {
+                        shown.push(c.path.clone());
+                    }
+                }
+                for folder in shown {
+                    let label = folder.display().to_string();
+                    crate::widgets::radio(ui, &mut mark, Some(folder), label);
+                }
             }
             if mark != now {
                 self.choose_collection(CollectionAction::Receive(index, mark));
@@ -389,10 +403,16 @@ impl Browser {
             }
             if crate::widgets::menu_item(ui, tr(folder_choices::elsewhere_label())).clicked() {
                 let name = collection.name.clone();
+                let chosen = root.is_some();
                 self.dialog.open(
                     || crate::native_dialog::FileDialog::new().pick_folder(),
                     move |b: &mut Self, dir: PathBuf| {
-                        let folder = folder_choices::named_in(&dir, &name);
+                        // With a music folder, the folder picked is meant.
+                        let folder = if chosen {
+                            dir
+                        } else {
+                            folder_choices::named_in(&dir, &name)
+                        };
                         b.choose_collection(CollectionAction::Receive(index, Some(folder)));
                     },
                 );

@@ -37,6 +37,7 @@ pub(crate) const DEVICE_KEYS: &[&str] = &[
     "folder_scans",
     "storage_root",
     "storage_root_kind",
+    "storage_before",
     "storage_move",
     "setup",
     "recordings_dir",

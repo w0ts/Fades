@@ -137,7 +137,12 @@ impl App {
     }
 
     fn save_loop_file(&mut self, track: &Track, bpm: f64, name: &str, grid_anchor_s: Option<f64>) {
-        let path = match sample_capture::write_wav(&self.settings.samples_dir, name, track) {
+        if let Err(away) = crate::storage::folders::ready(&self.settings) {
+            crate::toast::error(away);
+            return;
+        }
+        let samples = crate::storage::folders::samples(&self.settings);
+        let path = match sample_capture::write_wav(&samples, name, track) {
             Ok(path) => path,
             Err(e) => {
                 crate::toast::error(format!("Cannot write the loop: {e}"));

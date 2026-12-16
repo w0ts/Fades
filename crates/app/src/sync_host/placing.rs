@@ -16,7 +16,7 @@ use fades_syncdata::places::{self, Places};
 use super::settings::SyncSettings;
 use super::{Outcome, SyncHost};
 use crate::collections::Collections;
-use crate::received::destination::{self, Destinations};
+use crate::received::destination::{self, Base, Destinations};
 use crate::received::placer::Source;
 use crate::received::sweep::{self, Need, Staged};
 
@@ -99,6 +99,8 @@ pub(super) struct PlaceState {
     /// The collections as the app last handed them in (see
     /// `use_collections`).
     pub collections: Option<Collections>,
+    /// The music folder chosen (see `use_root`).
+    pub root: Option<PathBuf>,
     /// Each collection's folder for received music.
     pub destinations: Destinations,
     /// The music folders of this device (all its collections'), for the
@@ -134,11 +136,28 @@ impl SyncHost {
         if self.placing.collections.as_ref() == Some(collections) {
             return;
         }
-        self.placing.destinations =
-            destination::destinations(collections, &self.config.received_root);
+        self.placing.destinations = destination::destinations(collections, &self.received_base());
         self.placing.music = collections.all_folders();
         self.placing.collections = Some(collections.clone());
         self.placing.due = true;
+    }
+
+    /// The music folder the person chose, if one is: received music goes
+    /// into it from now on.
+    pub fn use_root(&mut self, root: Option<&Path>) {
+        if self.placing.root.as_deref() != root {
+            self.placing.root = root.map(Path::to_path_buf);
+            // The destinations follow at `use_collections`.
+            self.placing.collections = None;
+        }
+    }
+
+    /// Where a collection that says nothing receives.
+    pub(crate) fn received_base(&self) -> Base {
+        self.placing.root.clone().map_or_else(
+            || Base::before(self.config.received_root.clone()),
+            Base::chosen,
+        )
     }
 
     /// The paths the decks have loaded now: their files are not moved
@@ -193,15 +212,25 @@ impl SyncHost {
             if next.list()[i].folders.iter().any(|f| folder.starts_with(f)) {
                 continue;
             }
-            if let Some(with) = next.with_receive(i, Some(folder)) {
+            // In the music folder chosen nothing is marked: it follows that.
+            let with = if self.placing.root.is_some() {
+                next.with_folder(i, folder)
+            } else {
+                next.with_receive(i, Some(folder))
+            };
+            if let Some(with) = with {
                 next = with;
             }
         }
         (&next != collections).then_some(next)
     }
 
-    /// The destination folders for received music now.
+    /// The folders whose files are kept under who sent them. In the music
+    /// folder chosen they are kept by their tags, like any other.
     pub(crate) fn receive_roots(&self) -> Vec<PathBuf> {
+        if self.placing.root.is_some() {
+            return Vec::new();
+        }
         self.placing.destinations.folders()
     }
 
@@ -270,7 +299,7 @@ impl SyncHost {
                 .collect(),
             loaded: self.placing.loaded.clone(),
             hurry: false,
-            default_root: self.config.received_root.clone(),
+            base: self.received_base(),
         };
         let spawned = std::thread::Builder::new()
             .name("received sweep".to_owned())

@@ -27,6 +27,16 @@ pub(crate) enum MoveState {
     },
 }
 
+impl MoveState {
+    /// A worker of it is at the files.
+    pub fn works(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking(_) | Self::Moving(_) | Self::MovingBack(_)
+        )
+    }
+}
+
 /// What the page shows of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MoveView {

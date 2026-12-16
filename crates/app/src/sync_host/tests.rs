@@ -10,6 +10,7 @@ use fades_library::Library;
 use super::settings::Music;
 use super::*;
 
+mod moves;
 mod pace;
 mod pairs;
 mod progress;

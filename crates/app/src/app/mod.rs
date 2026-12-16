@@ -49,6 +49,7 @@ mod sets;
 mod settings;
 mod setup;
 pub(crate) mod sleep;
+pub(crate) mod storage_move;
 mod stream_setup;
 mod tempo_box;
 #[cfg(test)]

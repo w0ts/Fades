@@ -170,9 +170,9 @@ pub(crate) fn load_deck(command: &Command) -> Option<usize> {
 }
 
 impl App {
-    /// Where sets are kept: `Sets` in the recordings folder.
+    /// Where sets are kept.
     pub(crate) fn sets_dir(&self) -> PathBuf {
-        self.recordings_dir().join(set_file::FOLDER)
+        crate::storage::folders::sets(&self.settings)
     }
 
     /// A recording runs (and was not asked to stop).
@@ -236,6 +236,9 @@ impl App {
     /// went in (`poll_set_start`), so no command falls between the two,
     /// however busy the queue.
     fn begin_set_recording(&mut self) {
+        if let Err(away) = crate::storage::folders::ready(&self.settings) {
+            return self.set_failed(away);
+        }
         // What waits goes out first: it belongs to before the set.
         self.flush();
         // The clock's tempo is the engine's: put in at the start.

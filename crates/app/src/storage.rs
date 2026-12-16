@@ -3,9 +3,18 @@
 //! it. On the iPad the folder is in the app's Documents, so the Files app
 //! shows it too.
 
+mod carry;
+pub(crate) mod folders;
 pub(crate) mod layout;
+pub(crate) mod move_begin;
 pub(crate) mod move_check;
+pub(crate) mod move_folders;
+pub(crate) mod move_log;
 pub(crate) mod move_plan;
+#[cfg(all(test, unix))]
+mod move_rehearsal;
+pub(crate) mod move_run;
+pub(crate) mod mover;
 pub(crate) mod root;
 
 use std::io;
@@ -94,16 +103,16 @@ fn name_of(path: &Path) -> String {
 }
 
 /// What picks the folders the library adds: the system's picker, and on a
-/// touch device a copy of each picked folder into [`imports_dir`] (a USB
-/// key may be unplugged, and only copied files can be cleaned up later).
-/// `progress` follows the copy and ends finished, however it ends.
-pub fn pick_music_folders(progress: &Progress) -> Option<Vec<PathBuf>> {
-    let answer = pick_and_copy(progress);
+/// touch device a copy of each picked folder into the folder for imports of
+/// `place` (a USB key may be unplugged, and only copied files can be cleaned
+/// up later). `progress` follows the copy and ends finished, however it ends.
+pub fn pick_music_folders(progress: &Progress, place: &folders::Chosen) -> Option<Vec<PathBuf>> {
+    let answer = pick_and_copy(progress, place);
     progress.finished.store(true, Ordering::Relaxed);
     answer
 }
 
-fn pick_and_copy(progress: &Progress) -> Option<Vec<PathBuf>> {
+fn pick_and_copy(progress: &Progress, place: &folders::Chosen) -> Option<Vec<PathBuf>> {
     let picked = crate::native_dialog::FileDialog::new().pick_folders()?;
     // Given up while the Files app was open: nothing is copied.
     if progress.cancelled() {
@@ -112,10 +121,14 @@ fn pick_and_copy(progress: &Progress) -> Option<Vec<PathBuf>> {
     if !cfg!(target_os = "ios") {
         return Some(picked);
     }
+    if let Err(e) = place.ready() {
+        crate::toast::error(e);
+        return None;
+    }
     progress.started.store(true, Ordering::Relaxed);
     let total: usize = picked.iter().map(|f| count_files(f)).sum();
     progress.counted(total);
-    let root = imports_dir();
+    let root = place.imports();
     let mut copied = Vec::new();
     for folder in &picked {
         match copy_folder_with(folder, &root, progress) {

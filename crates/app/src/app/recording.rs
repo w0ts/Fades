@@ -6,13 +6,9 @@ use crate::recorder::Options;
 use crate::{App, theme, widgets};
 
 impl App {
-    /// Where recordings go (the app's own folder on iPad).
+    /// Where recordings go.
     pub(crate) fn recordings_dir(&self) -> std::path::PathBuf {
-        if cfg!(target_os = "ios") {
-            crate::dirs::recordings()
-        } else {
-            self.settings.recordings_dir.clone()
-        }
+        crate::storage::folders::recordings(&self.settings)
     }
 
     fn recorder_options(&self) -> Options {
@@ -35,6 +31,11 @@ impl App {
             return;
         };
         let rate = engine.info().sample_rate;
+        if let Err(away) = crate::storage::folders::ready(&self.settings) {
+            crate::toast::error(away.clone());
+            self.recorder.set_error(away);
+            return;
+        }
         match self.recorder.start(rate, &self.recorder_options()) {
             Ok(tap) => {
                 self.outbox.push(tap);

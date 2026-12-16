@@ -23,6 +23,7 @@ use super::send::answer_in_background;
 use super::things::ReceiveJob;
 use super::{WifiSync, WifiSyncSettings, keep, timer};
 use crate::i18n::tr;
+use crate::storage::layout::Layout;
 
 /// Which part of an accepted offer is being taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +64,8 @@ pub(super) struct Receiving {
     /// The folder its audio is filed in (a collection's folder for
     /// receiving); `None` keeps it in staging.
     into: Option<PathBuf>,
+    /// The music folder chosen, when one is.
+    layout: Option<Layout>,
 }
 
 /// Where an accepted offer's music goes: the collection picked, and its
@@ -71,6 +74,9 @@ pub(super) struct Receiving {
 pub(crate) struct Into {
     pub collection: String,
     pub folder: PathBuf,
+    /// The music folder chosen, when one is: files are kept in it by their
+    /// tags.
+    pub layout: Option<Layout>,
 }
 
 /// One waiting offer, as the popup shows it.
@@ -263,6 +269,7 @@ impl WifiSync {
                     name,
                     audio: offer.audio,
                     stage,
+                    layout: into.as_ref().and_then(|i| i.layout.clone()),
                     into: into.map(|i| i.folder),
                 });
                 Ok(())
@@ -425,6 +432,7 @@ impl WifiSync {
             items: plan.items,
             dir,
             received: receiving.into.clone(),
+            layout: receiving.layout.clone(),
             name: receiving.name.clone(),
             received_from: Some(device),
         };

@@ -47,10 +47,11 @@ impl App {
             received_asks::preselected(&self.settings.collections, last)
         });
         let collections = &self.settings.collections;
+        let base = destination::Base::of(&self.settings);
         let into = collections
             .index_of(&collection)
             .map(|i| &collections.list()[i])
-            .map(|c| (c, received_asks::resolved(c)));
+            .map(|c| (c, base.folder_of(c)));
         let answer = Popup::new(("wifi-incoming", first.id), "Incoming offer")
             .enter(false)
             .escape(false)
@@ -83,7 +84,11 @@ impl App {
                 ctx.data_mut(|d| d.remove::<String>(pick_id));
                 let into = into.map(|(collection, folder)| {
                     self.mark_receiving(&collection, &folder);
-                    Into { collection, folder }
+                    Into {
+                        collection,
+                        folder,
+                        layout: base.layout(),
+                    }
                 });
                 if let Err(why) = self
                     .wifi
@@ -100,16 +105,23 @@ impl App {
         ctx.request_repaint_after(REFRESH);
     }
 
-    /// A collection with no folder of its own receives in the default
-    /// folder, which joins it.
+    /// The folder a collection receives in joins it when it lies in none of
+    /// its own.
     fn mark_receiving(&mut self, collection: &str, folder: &std::path::Path) {
         let collections = &self.settings.collections;
         let Some(index) = collections.index_of(collection) else {
             return;
         };
-        if destination::destination(&collections.list()[index]).is_none()
-            && let Some(next) = collections.with_receive(index, Some(folder.to_path_buf()))
-        {
+        let mut folders = collections.list()[index].folders.iter();
+        if folders.any(|f| folder.starts_with(f)) {
+            return;
+        }
+        let next = if self.settings.storage_root.is_some() {
+            collections.with_folder(index, folder.to_path_buf())
+        } else {
+            collections.with_receive(index, Some(folder.to_path_buf()))
+        };
+        if let Some(next) = next {
             self.set_collections(next);
         }
     }
@@ -143,11 +155,7 @@ impl App {
                 let wifi = self.wifi.borrow();
                 wifi.use_roots(fades_library::received::Roots {
                     music: self.settings.collections.all_folders(),
-                    received: destination::destinations(
-                        &self.settings.collections,
-                        &destination::default_root(),
-                    )
-                    .folders(),
+                    received: self.sync.borrow().receive_roots(),
                 });
                 drop(wifi);
                 if let Some(receiver) = chosen

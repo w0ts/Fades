@@ -9,14 +9,13 @@
 //! unticked or deleted on one side leaves the other side's as it is.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use fades_syncdata::scope_file::SummaryCollection;
 use fades_syncdata::{CollectionInfo, Takes};
 
 use super::settings::{SyncDevice, SyncSettings};
 use crate::collections::Collections;
-use crate::received::destination;
+use crate::received::destination::Base;
 
 /// What one other device published of its collections, as this one reads
 /// it.
@@ -115,13 +114,13 @@ pub(crate) fn offers(
 }
 
 /// `collections` with the offers of the devices that add them by
-/// themselves added, each into its folder in the default folder `root`.
+/// themselves added, each into its folder (see `Base::folder_for`).
 /// `None` when nothing is added.
 pub(crate) fn auto_added(
     collections: &Collections,
     offers: &[Offer],
     settings: &SyncSettings,
-    root: &Path,
+    base: &Base,
 ) -> Option<Collections> {
     let mut next = collections.clone();
     for offer in offers {
@@ -134,11 +133,11 @@ pub(crate) fn auto_added(
         };
         let pairs = pair_has(from, &offer.info.id);
         let one = pairs
-            .then(|| taken_over(&next, offer, root))
+            .then(|| taken_over(&next, offer, base))
             .flatten()
             .or_else(|| {
                 (pairs || adds_offers(from))
-                    .then(|| added(&next, offer, root))
+                    .then(|| added(&next, offer, base))
                     .flatten()
             });
         if let Some(one) = one {
@@ -148,10 +147,10 @@ pub(crate) fn auto_added(
     (&next != collections).then_some(next)
 }
 
-/// `collections` with one offer added, into its folder in the default
-/// folder `root`; `None` when it is there already.
-pub(crate) fn added(collections: &Collections, offer: &Offer, root: &Path) -> Option<Collections> {
-    let folder = destination::default_folder(root, &offer.info.name);
+/// `collections` with one offer added, into its own folder; `None` when it
+/// is there already.
+pub(crate) fn added(collections: &Collections, offer: &Offer, base: &Base) -> Option<Collections> {
+    let folder = base.folder_for(collections, &offer.info.name);
     let info = &offer.info;
     collections.adopted(&info.id, &info.name, info.named, folder)
 }
@@ -159,7 +158,7 @@ pub(crate) fn added(collections: &Collections, offer: &Offer, root: &Path) -> Op
 /// `collections` with the offer of a collection the pair shares in the place
 /// of the default one, when that is the empty one of a fresh install with
 /// the same name (had it held anything, the two would be a name conflict).
-fn taken_over(collections: &Collections, offer: &Offer, root: &Path) -> Option<Collections> {
+fn taken_over(collections: &Collections, offer: &Offer, base: &Base) -> Option<Collections> {
     let info = &offer.info;
     let first = collections.list().first()?;
     if !collections.untouched_first()
@@ -168,9 +167,11 @@ fn taken_over(collections: &Collections, offer: &Offer, root: &Path) -> Option<C
     {
         return None;
     }
+    // Its own folder, not one beside it: it is that collection now.
+    let folder = base.folder_of(first);
     collections
         .with_id_changed(&first.id, &info.id)?
-        .with_folder(0, destination::default_folder(root, &info.name))
+        .with_folder(0, folder)
 }
 
 /// The names the other devices give the collections this one has too

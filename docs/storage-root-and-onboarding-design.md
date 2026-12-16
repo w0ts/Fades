@@ -1,7 +1,9 @@
 # One storage root, and a first-launch setup: design (stage 1, for review)
 
-Status: 2026-12-16, the User's answers in (section 10). Nothing built. Shares only section 5's
-functions with the two-way sharing rewrite (`docs/two-way-sharing-design.md`).
+Status: 2026-12-16, the User's answers in (section 10). Built: the setup, the connected folders
+and the move (section 11 says where the build differs). Not open to people yet:
+`setup::READY_FOR_PEOPLE` is true in tests only. Shares only section 5's functions with the
+two-way sharing (`docs/two-way-sharing-design.md`).
 
 ## 0. Where things are stored today
 
@@ -64,15 +66,17 @@ covers, waveforms, stem cache, logs, bookmarks, backups' default place stays as 
 - **Taken name:** same content (size + `storage::file_hash`) → it is that file already; other
   content → ` (2)`, ` (3)`. Names compare without case and in NFC (macOS, Windows and iOS
   file systems treat `Abc` and `abc` as one).
-- Collection folder: `clean_part(name)`; a rename of the collection renames its folder (one
-  `rename`, rows repointed, as `placer.rs` does for a renamed sender).
+- Collection folder: `clean_part(name)`, given once and kept with the collection
+  (`Collection::home`). Two names that make the same folder name get ` (2)`, as does one a folder
+  of Fades' own or somebody's folder there has. A rename of the collection moves nothing.
 
 ## 2. Data model (settings)
 
 ```
 storage_root: Option<PathBuf>        // None: not chosen yet (the setup asks)
 storage_root_kind: RootKind          // InFades | DeviceMusic | Custom (iOS); Default | Custom (computers)
-storage_move: MoveState              // Never | Offered | Running(log) | Done(log) | Declined
+storage_before: Vec<(PathBuf, RootKind)>   // the roots chosen before: an undo goes back to the last
+storage_move: MoveState              // Never | Offered | Running(log) | Waiting(log) | Stopped(log) | Done(log) | Undoing(log) | Declined
 setup: SetupState { seen: u32, done: BTreeSet<Step> }   // Step = Root | Models | Test
 ```
 
@@ -279,3 +283,37 @@ Mac (window)                                         iPhone (full screen)
 3. Moved files are renamed to Artist/Album/NN Title (3).
 4. Existing users: the setup once with only the new steps; Models: one Download, untick to
    skip (6).
+
+## 11. As built
+
+- **No folder chosen: every path is as before** (`storage::folders`). With one, the four folders,
+  received music and the iOS imports are the layout's. The four "Choose…" buttons are gone; the
+  pages show the folder in use. The saved fields stay and are read.
+- **The folder is not there** (a drive unplugged, iOS access lost): Fades says so once, and again
+  when something would be written. Nothing is written, there or anywhere else: no recording, set,
+  sample or import starts, stems are not made, received music waits in the data folder. Only
+  Fades' own place ("In Fades") is made again when it is missing, for it is on the device itself.
+- **Modules.** `move_check` looks, `move_plan` decides, `move_folders` follows the collections,
+  `move_begin` copies and writes the log, `mover` and `carry` move, `move_run` has the workers,
+  `app/storage_move.rs` starts and ends it, `setup/move_view.rs` is its page.
+- **One step** is a track with its side files (`.fstem`, `.fades`, `.ftracks` and their earlier
+  names) and its row: all of it goes, or none. On one disk the file gets its second name, the row
+  follows, the first name goes, so a file there already is never replaced. To another disk: a
+  hidden copy, on the disk, compared byte by byte (no hash needed), then named. Finder tags and
+  other extended attributes do not go along to another disk.
+- **While files move** the old and the new folder are both the collection's, so a track is in the
+  same collections at every moment. A track that would change its collections by moving stays, and
+  is listed. The old folder leaves the list once nothing is left in it.
+- **Sharing** rests from before the first file until the settings say it is over, and the app's
+  look for new files at the start waits too. After a crash the next start ends the move first.
+  What sharing remembers (`syncdata::leaving`: members, kept files) is told the new places at the
+  end of every run, before sharing goes on.
+- **A folder a person added inside a folder of Fades' own** stays, as every folder they added.
+- **Undo** for a week, until the next move, or while another root is not chosen; not while a deck
+  has a track. Names taken meanwhile get ` (2)`. The log and the copies (library, settings) are in
+  `<data>/music-move`, and go at the next move.
+- **Staging** stays in the data folder, where the sharing keeps it, not in `<Root>/.staging`.
+- **"Received music goes to ▸"** has the list of 5a once a root is chosen, the earlier one before.
+- **At full size:** `storage/move_rehearsal.rs` makes a move of a made-up library, or of a copy of
+  a real one with small files standing in for the music. It kills the move again and again, then
+  compares every file, row and collection, and undoes it.

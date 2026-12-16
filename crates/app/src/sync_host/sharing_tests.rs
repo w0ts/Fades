@@ -84,7 +84,7 @@ fn an_own_devices_offers_are_added_by_themselves_unless_switched_off() {
         ..SyncDevice::default()
     });
     let offers = offers_of(&here(), &[]);
-    let root = PathBuf::from("/d");
+    let root = Base::before(PathBuf::from("/d"));
     let added = auto_added(&here(), &offers, &settings, &root).expect("added");
     let i = added.index_of_id("t").expect("same identity");
     let c = &added.list()[i];
@@ -157,13 +157,13 @@ fn a_shared_one_takes_the_place_of_the_empty_default_of_the_same_name() {
     };
     let item = fades_syncdata::pair::collection_item("m");
     let on = on.with_ticked("MAC", &item, true, ME);
-    let next = auto_added(&fresh, &offer, &on, Path::new("/d")).expect("added");
+    let next = auto_added(&fresh, &offer, &on, &Base::before(PathBuf::from("/d"))).expect("added");
     assert_eq!(next.list().len(), 1, "no Collection 2");
     assert_eq!(next.list()[0].id, "m");
     assert_eq!(next.list()[0].folders.len(), 1);
     // One with a folder of its own is never taken over.
     let mine = here().with_identities().expect("identity");
-    let next = auto_added(&mine, &offer, &on, Path::new("/d")).expect("added");
+    let next = auto_added(&mine, &offer, &on, &Base::before(PathBuf::from("/d"))).expect("added");
     assert_eq!(next.list().len(), 2);
     assert_eq!(next.list()[0].folders, [PathBuf::from("/m")]);
 }

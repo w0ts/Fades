@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 
 use fades_library::received::Target;
 use fades_library::received::rules::{
-    MAX_PLACE_BYTES, NAMELESS_FILE, clean_part, cut_bytes, file_name, name_key, numbered_names,
+    MAX_PLACE_BYTES, NAMELESS_FILE, clean_part, cut_bytes, file_name, name_key,
 };
 
 use crate::collections::Collection;
-use crate::received::destination::default_folder;
+use crate::received::destination::marked;
 
 const RECEIVED: &str = "Received";
 const IMPORTED: &str = "Imported";
@@ -36,6 +36,10 @@ const OWN: [&str; 7] = [
     STEMS,
 ];
 
+fn is_own(name: &str) -> bool {
+    OWN.iter().any(|o| name_key(o) == name_key(name))
+}
+
 const NO_ARTIST: &str = "Unknown Artist";
 const NO_ALBUM: &str = "Singles";
 /// The bytes a folder name keeps when a place is too long.
@@ -55,6 +59,37 @@ pub(crate) struct TrackTags {
     pub disc: Option<u32>,
     /// The name of the file, without its extension.
     pub file_stem: String,
+}
+
+impl TrackTags {
+    /// Those the library has of the track whose file is `file`.
+    pub fn of(track: &fades_library::TrackRow, file: &Path) -> Self {
+        Self {
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            track: track.track_number,
+            file_stem: stem(file),
+            ..Self::default()
+        }
+    }
+
+    /// Those the file `file` itself has.
+    pub fn read(tags: &fades_library::tags::FileTags, file: &Path) -> Self {
+        Self {
+            title: tags.title.clone(),
+            artist: tags.artist.clone(),
+            album: tags.album.clone(),
+            track: tags.track_number,
+            file_stem: stem(file),
+            ..Self::default()
+        }
+    }
+}
+
+fn stem(file: &Path) -> String {
+    file.file_stem()
+        .map_or_default(|s| s.to_string_lossy().into_owned())
 }
 
 /// Who music is received for.
@@ -113,6 +148,18 @@ fn file_title(tags: &TrackTags) -> String {
     }
 }
 
+/// `path`, then the ones beside it to try while it is taken: `Title
+/// (2).mp3`, `Title (3).mp3`...
+pub(crate) fn numbered(path: &Path) -> impl Iterator<Item = PathBuf> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_owned(), format!(".{ext}")),
+        _ => (name.into_owned(), String::new()),
+    };
+    std::iter::once(path.to_path_buf())
+        .chain((2..=u32::MAX).map(move |n| path.with_file_name(format!("{stem} ({n}){ext}"))))
+}
+
 /// Where the file of a track goes when `path` is its place: there when it
 /// is not `taken`, else beside it as `Title (2).mp3`, `Title (3).mp3`... A
 /// taken name with the `same` content is that file already.
@@ -121,10 +168,7 @@ pub(crate) fn settle(
     taken: impl Fn(&Path) -> bool,
     same: impl Fn(&Path) -> bool,
 ) -> Target {
-    let dir = path.parent().unwrap_or(path);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    for candidate in numbered_names(&name, |n| format!(" ({n})")) {
-        let candidate = dir.join(candidate);
+    for candidate in numbered(path) {
         if !taken(&candidate) {
             return Target::Place(candidate);
         }
@@ -193,34 +237,43 @@ impl Layout {
         self.root.join(STAGING)
     }
 
-    /// The folder of the collection called `name`. One called like a folder
-    /// of Fades' own (`Sets`) gets `Sets (2)`: their files never mix.
-    pub fn collection(&self, name: &str) -> PathBuf {
-        let folder = default_folder(&self.root, name);
-        let own = |p: &Path| {
-            OWN.iter()
-                .any(|o| path_key(p) == path_key(&self.root.join(o)))
-        };
-        match settle(&folder, own, |_| false) {
-            Target::Place(path) | Target::Already(path) => path,
+    /// The folder of `c`: the one it was given, else the one its name makes.
+    pub fn collection(&self, c: &Collection) -> PathBuf {
+        let given = c
+            .home
+            .as_deref()
+            .filter(|h| clean_part(h).as_deref() == Some(h) && !is_own(h));
+        self.root
+            .join(given.map_or_else(|| self.home(c, &|_| false), str::to_owned))
+    }
+
+    /// The folder name `c` gets in the root beside those `taken`: that of a
+    /// folder it has there already, else its own name. One called like a
+    /// folder of Fades' own (`Sets`) gets `Sets (2)`: their files never mix.
+    pub fn home(&self, c: &Collection, taken: &dyn Fn(&str) -> bool) -> String {
+        let free = |name: &str| !is_own(name) && !taken(name);
+        let has = c.receive.iter().chain(&c.folders).find_map(|f| {
+            let name = f.file_name()?.to_str()?;
+            let here = f.parent() == Some(self.root.as_path());
+            (here && clean_part(name).as_deref() == Some(name) && free(name)).then_some(name)
+        });
+        if let Some(name) = has {
+            return name.to_owned();
         }
+        let name = clean_part(&c.name).unwrap_or_else(|| crate::collections::FIRST.to_owned());
+        std::iter::once(name.clone())
+            .chain((2..=u32::MAX).map(|n| format!("{name} ({n})")))
+            .find(|n| free(n))
+            .unwrap_or(name)
     }
 
     /// The folder music received for `to` goes into: the one picked for the
     /// collection, else its own in the root; a person's in `Received`.
     pub fn receives_in(&self, to: Receiver<'_>) -> PathBuf {
         match to {
-            Receiver::Collection(c) => c
-                .receive
-                .clone()
-                .unwrap_or_else(|| self.collection(&c.name)),
+            Receiver::Collection(c) => marked(c).unwrap_or_else(|| self.collection(c)),
             Receiver::Person { sender_folder } => self.received().join(sender_folder),
         }
-    }
-
-    /// Where a track received for `to` goes, by its tags.
-    pub fn received_target(&self, to: Receiver<'_>, tags: &TrackTags, ext: &str) -> PathBuf {
-        self.track_in(&self.receives_in(to), tags, ext)
     }
 
     /// The place of a track in `folder`. The place is shorter below a folder

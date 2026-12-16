@@ -341,6 +341,8 @@ pub struct Settings {
     /// not chosen, every folder below stays where it is.
     pub storage_root: Option<PathBuf>,
     pub storage_root_kind: crate::storage::root::RootKind,
+    /// The music folders chosen before, whose files may still be there.
+    pub storage_before: Vec<(PathBuf, crate::storage::root::RootKind)>,
     pub storage_move: crate::storage::root::MoveState,
     /// What of the setup was gone through (`setup`).
     pub setup: crate::setup::SetupState,
@@ -598,6 +600,7 @@ impl Default for Settings {
             fx_pattern_kits: std::array::from_fn(|_| String::new()),
             storage_root: None,
             storage_root_kind: crate::storage::root::RootKind::default(),
+            storage_before: Vec::new(),
             storage_move: crate::storage::root::MoveState::default(),
             setup: crate::setup::SetupState::default(),
             recordings_dir: default_recordings_dir(),

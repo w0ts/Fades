@@ -372,7 +372,7 @@ impl App {
                 .or_else(|| self.guest_job(deck, true));
             log::warn!(
                 "realtime stems: no place for the stems of track {} on deck {deck} (no local \
-                 file, a stem file, or no fingerprint)",
+                 file, a stem file, no fingerprint, or the music folder is away)",
                 id.map_or_else(|| "?".to_owned(), |id| id.to_string())
             );
             return;

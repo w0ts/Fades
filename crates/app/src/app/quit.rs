@@ -66,6 +66,9 @@ impl App {
         if self.recorder.recording() {
             tasks.push("Recording the mix");
         }
+        if self.moving.works() {
+            tasks.push("Moving your files");
+        }
         tasks
     }
 

@@ -40,6 +40,11 @@ pub struct Collection {
     /// `received::destination`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receive: Option<PathBuf>,
+    /// The name of its folder in the music folder the person chose, given
+    /// once (`with_homes`): a collection renamed keeps it, and no two have
+    /// the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
     /// When it was last named (milliseconds since 1970; 0: not known): the
     /// newest name wins between devices.
     pub named: u64,
@@ -304,6 +309,86 @@ impl Collections {
         folders_of(self.list.iter())
     }
 
+    /// The same collections where what has the first folder of a pair has
+    /// the second too, right after it: the same tracks belong to each, at
+    /// either place.
+    pub fn with_beside(&self, pairs: &[(PathBuf, PathBuf)]) -> Self {
+        let beside = |folders: &[PathBuf]| {
+            let mut out = folders.to_vec();
+            for (one, other) in pairs {
+                if let Some(at) = out.iter().position(|f| f == one)
+                    && !out.iter().any(|f| other.starts_with(f))
+                {
+                    out.insert(at + 1, other.clone());
+                }
+            }
+            out
+        };
+        self.with_lists(beside)
+    }
+
+    /// The same collections without the folders `gone`.
+    pub fn without_folders(&self, gone: &[PathBuf]) -> Self {
+        self.with_lists(|folders| {
+            let kept = folders.iter().filter(|f| !gone.contains(f));
+            kept.cloned().collect()
+        })
+    }
+
+    /// Every list of folders as `change` makes it.
+    fn with_lists(&self, change: impl Fn(&[PathBuf]) -> Vec<PathBuf>) -> Self {
+        let folders_of = |c: &Collection| Collection {
+            folders: change(&c.folders),
+            ..c.clone()
+        };
+        Self {
+            list: self.list.iter().map(folders_of).collect(),
+            left_folders: change(&self.left_folders),
+            ..self.clone()
+        }
+    }
+
+    /// The same collections with the folder for receiving `mark` gives.
+    pub fn with_marks(&self, mark: impl Fn(&Collection) -> Option<PathBuf>) -> Self {
+        let marked = |c: &Collection| Collection {
+            receive: mark(c),
+            ..c.clone()
+        };
+        Self {
+            list: self.list.iter().map(marked).collect(),
+            ..self.clone()
+        }
+    }
+
+    /// The same collections, those of which `lost` is true without their
+    /// folder name in the music folder.
+    pub fn without_homes_where(&self, lost: impl Fn(&Collection, &str) -> bool) -> Self {
+        let kept = |c: &Collection| Collection {
+            home: c.home.clone().filter(|h| !lost(c, h)),
+            ..c.clone()
+        };
+        Self {
+            list: self.list.iter().map(kept).collect(),
+            ..self.clone()
+        }
+    }
+
+    /// The folders of what left a shared collection.
+    pub fn left_folders(&self) -> &[PathBuf] {
+        &self.left_folders
+    }
+
+    /// Who has the track at `path`: the collections (by their place in the
+    /// list) with a folder it is in, and whether it is in one a track left
+    /// a shared collection for.
+    pub fn holders(&self, path: &Path) -> (Vec<usize>, bool) {
+        let inside = |folders: &[PathBuf]| folders.iter().any(|f| path.starts_with(f));
+        let of = (0..self.list.len())
+            .filter(|&i| inside(&self.list[i].folders))
+            .collect();
+        (of, inside(&self.left_folders))
+    }
+
     /// The same collections with each folder (and folder for receiving)
     /// that `moved` gives a new place for at that place.
     pub fn with_folders_moved(&self, moved: impl Fn(&Path) -> Option<PathBuf>) -> Self {
@@ -485,6 +570,28 @@ impl Collections {
         Some(next)
     }
 
+    /// Each collection that has no folder name in the music folder yet given
+    /// the one `name` finds for it beside those taken (in lower case, see
+    /// `storage::layout::Layout::home`); `None` when every one has its own.
+    pub fn with_homes(
+        &self,
+        name: impl Fn(&Collection, &dyn Fn(&str) -> bool) -> String,
+    ) -> Option<Self> {
+        let key = |n: &str| fades_library::received::rules::name_key(n);
+        let mut taken = std::collections::BTreeSet::new();
+        let mut next = self.clone();
+        // One given twice (a copied entry) is the first one's.
+        for c in &mut next.list {
+            c.home = c.home.take().filter(|h| taken.insert(key(h)));
+        }
+        for c in next.list.iter_mut().filter(|c| c.home.is_none()) {
+            let home = name(c, &|n| taken.contains(&key(n)));
+            taken.insert(key(&home));
+            c.home = Some(home);
+        }
+        (&next != self).then_some(next)
+    }
+
     /// `c` added and switched on beside the collections on already.
     fn with_added(&self, c: Collection) -> Self {
         let mut list = self.list.clone();
@@ -515,7 +622,7 @@ impl Collections {
             folders: vec![folder.clone()],
             receive: Some(folder),
             named,
-            shared_with: Vec::new(),
+            ..Collection::default()
         }))
     }
 
@@ -597,6 +704,7 @@ impl Collections {
         let joined = self.list[other].clone();
         let one = &mut next.list[index];
         one.receive = one.receive.take().or(joined.receive);
+        one.home = one.home.take().or(joined.home);
         one.named = joined.named;
         for folder in joined.folders {
             if !one.folders.contains(&folder) {

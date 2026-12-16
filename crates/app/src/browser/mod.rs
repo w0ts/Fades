@@ -482,6 +482,8 @@ pub struct Browser {
     /// The features switched on, for the menus.
     pub features: crate::features::Features,
     stem_dirs: crate::stems::StemDirs,
+    /// The music folder, where the stems and the imports go.
+    music_place: crate::storage::folders::Chosen,
     generated: std::cell::RefCell<HashMap<i64, Option<PathBuf>>>,
     stem_model_ask: stems::ModelAsk,
     /// What the system allowed when a separation was last refused for
@@ -709,6 +711,7 @@ impl Browser {
             master_followed: None,
             features: crate::features::Features::default(),
             stem_dirs: crate::stems::StemDirs::own_only(),
+            music_place: crate::storage::folders::Chosen::default(),
             generated: std::cell::RefCell::default(),
             stem_model_ask: stems::ModelAsk::default(),
             stem_memory_refused: None,
@@ -881,6 +884,17 @@ impl Browser {
 
     pub fn set_context(&mut self, ctx: &egui::Context) {
         self.ctx = Some(ctx.clone());
+    }
+
+    /// The files have other paths now: the list is read again, and what
+    /// waits to be worked on is found anew.
+    pub(crate) fn files_moved(&mut self) {
+        self.measures.cancel();
+        self.beat_grids.cancel();
+        self.section_jobs.cancel();
+        self.measures_rows = usize::MAX;
+        self.generated.borrow_mut().clear();
+        self.refresh();
     }
 
     /// While the app sleeps (`idle_sleep`) the background work takes no new

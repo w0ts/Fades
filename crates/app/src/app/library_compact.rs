@@ -39,6 +39,10 @@ impl App {
         matches!(self.housekeeping.compaction, Compaction::Over)
     }
 
+    pub(crate) fn compaction_runs(&self) -> bool {
+        matches!(self.housekeeping.compaction, Compaction::Running { .. })
+    }
+
     pub(crate) fn update_compaction(&mut self, state: &EngineState) {
         if matches!(self.housekeeping.compaction, Compaction::Over) {
             return;
@@ -52,6 +56,7 @@ impl App {
                 !self.browser.running_tasks().is_empty(),
                 self.sync.borrow().busy(),
                 self.wifi.borrow().pulling(),
+                !self.moving.is_idle(),
             ],
         );
         match &self.housekeeping.compaction {

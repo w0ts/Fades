@@ -173,6 +173,39 @@ impl Library {
         Ok(changed)
     }
 
+    /// Points the rows of the file at `from` (a file added more than once
+    /// has several: `…#2`) at `to`, as [`repoint`] does. Returns how many
+    /// rows changed: none when they were there already.
+    ///
+    /// [`repoint`]: Library::repoint
+    pub fn repoint_file(&mut self, from: &str, to: &str) -> Result<usize> {
+        if from == to {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let changed = muted(&tx, |tx| {
+            let more: Vec<String> = {
+                // `$` comes after `#`: every path that goes on with `#`.
+                let mut stmt = tx.prepare_cached(
+                    "SELECT path FROM tracks WHERE path > ?1 || '#' AND path < ?1 || '$'",
+                )?;
+                let rows = stmt.query_map([from], |r| r.get(0))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let mut update = tx.prepare_cached("UPDATE tracks SET path = ?2 WHERE path = ?1")?;
+            let mut n = update.execute([from, to])?;
+            for path in more {
+                if crate::drives::file_part(&path) == from {
+                    let number = &path[from.len()..];
+                    n += update.execute([path.as_str(), &format!("{to}{number}")])?;
+                }
+            }
+            Ok(n)
+        })?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
     /// Points the senders' destination folders that are `from` or lie
     /// under it at the same place under `to` (a folder renamed). Returns
     /// how many rows changed.
@@ -383,6 +416,27 @@ mod tests {
             0,
             "nothing to change"
         );
+    }
+
+    #[test]
+    fn a_files_rows_follow_it_all_of_them_or_none() {
+        let mut lib = Library::open_in_memory().expect("library");
+        for path in ["/a/x.mp3", "/a/x.mp3#2", "/a/x.mp3 #1.mp3", "/b/taken.mp3"] {
+            lib.conn
+                .execute("INSERT INTO tracks (path, title) VALUES (?1, 'A')", [path])
+                .expect("track");
+        }
+        assert_eq!(lib.repoint_file("/a/x.mp3", "/b/y.mp3").expect("moved"), 2);
+        let paths = |lib: &Library| -> Vec<String> {
+            let rows = lib.tracks().expect("rows");
+            rows.into_iter().map(|t| t.path).collect()
+        };
+        let now = ["/b/y.mp3", "/b/y.mp3#2", "/a/x.mp3 #1.mp3", "/b/taken.mp3"];
+        assert_eq!(paths(&lib), now);
+        assert_eq!(lib.repoint_file("/a/x.mp3", "/b/y.mp3").expect("again"), 0);
+        // Another track has that path: nothing changes.
+        assert!(lib.repoint_file("/b/y.mp3", "/b/taken.mp3").is_err());
+        assert_eq!(paths(&lib), now);
     }
 
     #[test]

@@ -126,6 +126,7 @@ fn accept(receiver: &mut Harness) {
             Some(crate::wifi_sync::receive::Into {
                 collection: "Collection".to_owned(),
                 folder: receiver.dir.join("Received"),
+                layout: None,
             }),
         )
         .unwrap();

@@ -23,6 +23,7 @@ use super::audio::{self, Item};
 use super::rules;
 use super::tablet::{Fetched, Job, Phase, Shared, lock};
 use crate::received::placer::{self, LibraryAccess, Source};
+use crate::storage::layout::{Layout, TrackTags};
 use crate::transfer_list::TransferList;
 
 /// What a transfer needs, taken on the screen's thread.
@@ -35,6 +36,8 @@ pub(crate) struct FetchJob {
     pub dir: PathBuf,
     /// The received folder it is filed in; `None` keeps it in `dir`.
     pub received: Option<PathBuf>,
+    /// The music folder chosen: in it files are kept by their tags.
+    pub layout: Option<Layout>,
     /// The computer's name, for the screen.
     pub name: String,
     /// Set when the audio comes from a person who shared playlists: the
@@ -82,6 +85,7 @@ struct LibrarySink {
     places: HashMap<String, String>,
     /// The received folder and the sender the copies are filed under.
     filing: Option<(PathBuf, Source)>,
+    layout: Option<Layout>,
     /// The giver (device id, name) the copies are marked as received from.
     received_from: Option<(String, String)>,
     /// Where the screen's list of the tracks is told what arrived, and
@@ -108,7 +112,20 @@ impl LibrarySink {
         if let Some((root, source)) = &self.filing {
             let place = self.places.get(uid).map(String::as_str);
             let place = place.filter(|p| !p.is_empty());
-            match placer::spot(&mut self.db, root, source, (path, uid), place, name) {
+            let spot = match &self.layout {
+                Some(layout) => {
+                    let mut tags = TrackTags::read(FileFacts::read(path).tags(), Path::new(name));
+                    if let Some((artist, title)) =
+                        self.names.get(uid).filter(|_| tags.title.is_empty())
+                    {
+                        tags.artist.clone_from(artist);
+                        tags.title.clone_from(title);
+                    }
+                    placer::spot_by_tags(&mut self.db, (layout, root), (path, uid), &tags)
+                }
+                None => placer::spot(&mut self.db, root, source, (path, uid), place, name),
+            };
+            match spot {
                 Ok(Some(spot)) if spot.already => {
                     std::fs::remove_file(path)?;
                     return Ok(Kept::Here);
@@ -296,6 +313,7 @@ pub(super) fn run(shared: &Shared, job: &FetchJob, peer: &Peer, stop: &StopFlag)
             names,
             places,
             filing,
+            layout: job.layout.clone(),
             received_from: job
                 .received_from
                 .clone()

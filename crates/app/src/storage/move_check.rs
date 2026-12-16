@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use fades_library::Library;
 
-use super::layout::{Layout, TrackTags, same_content};
+use super::layout::{Layout, TrackTags, path_key, same_content};
 use super::move_plan::{Found, Places, Plan, Row, Sources, World, plan, sources};
 use crate::prefs::Settings;
 
@@ -86,37 +86,71 @@ impl Check {
 }
 
 fn check(ask: &Ask) -> Checked {
-    let from = sources(&ask.places, &ask.settings, &folders_in(&ask.places.imports));
+    look(ask).0
+}
+
+/// What would move, from which folders, and the files of every track of the
+/// library.
+pub(crate) fn look(ask: &Ask) -> (Checked, Sources, Vec<PathBuf>) {
+    let collections = super::folders::homed(&ask.settings.collections, &ask.root);
+    let settings = Settings {
+        collections: collections.unwrap_or_else(|| ask.settings.collections.clone()),
+        ..(*ask.settings).clone()
+    };
+    let from = sources(&ask.places, &settings, &folders_in(&ask.places.imports));
     let mut found = Vec::new();
+    let inner: BTreeSet<&Path> = from.own.iter().map(|s| s.folder.as_path()).collect();
     for source in &from.own {
-        let inner: BTreeSet<&Path> = from.own.iter().map(|s| s.folder.as_path()).collect();
         walk(&source.folder, &inner, 0, &mut found);
     }
-    let rows = rows(ask.library.as_deref(), &from);
+    let (rows, files) = rows(ask.library.as_deref(), &from, &found);
     let there = nearest(&ask.root);
     let disk = there.and_then(disk_of);
+    // Every file of a source is on one disk, but for a folder mounted in it.
+    let disks = std::cell::RefCell::new(BTreeMap::new());
+    let disk_of_file = |path: &Path| {
+        let folder = path.parent().unwrap_or(path).to_path_buf();
+        let mut disks = disks.borrow_mut();
+        disks
+            .entry(folder)
+            .or_insert_with_key(|f| disk_of(f))
+            .clone()
+    };
     let made = plan(
         &from,
-        &ask.settings.collections,
+        &settings.collections,
         &Layout::new(ask.root.clone()),
         &World {
             found: &found,
             rows: &rows,
             loaded: &ask.loaded,
-            exists: &Path::exists,
+            exists: &|path| fs::symlink_metadata(path).is_ok(),
             same: &|a, b| {
                 same_content(a, b).unwrap_or_else(|e| {
                     log::warn!("setup: cannot compare two files of one name: {e}");
                     false
                 })
             },
-            elsewhere: &|path| disk_of(path) != disk,
+            elsewhere: &|path| disk_of_file(path) != disk,
         },
     );
-    Checked {
+    let checked = Checked {
         plan: made,
         free: there.and_then(crate::wifi_sync::space::free_bytes),
+    };
+    (checked, from, files)
+}
+
+/// Whether `dir` is gone, or has no file that is not hidden. Not known to
+/// be so while its drive is away.
+pub(crate) fn holds_nothing(dir: &Path) -> bool {
+    use crate::music_folders::{FolderState, state_now};
+    if let FolderState::DriveAway(_) = state_now(dir, &crate::drive_watch::Mounts::system()) {
+        return false;
     }
+    let mut found = Vec::new();
+    walk(dir, &BTreeSet::new(), 0, &mut found);
+    found.is_empty()
 }
 
 /// `path`, or the first folder above it that exists.
@@ -182,41 +216,55 @@ fn walk(dir: &Path, others: &BTreeSet<&Path>, depth: usize, out: &mut Vec<Found>
     }
 }
 
-/// The library's tracks in the folders of Fades' own.
-fn rows(library: Option<&Path>, from: &Sources) -> BTreeMap<PathBuf, Row> {
+/// The library's tracks in the folders of Fades' own, by the file found
+/// there, and the files of all its tracks.
+fn rows(
+    library: Option<&Path>,
+    from: &Sources,
+    found: &[Found],
+) -> (BTreeMap<PathBuf, Row>, Vec<PathBuf>) {
     let Some(file) = library.filter(|f| f.is_file()) else {
-        return BTreeMap::new();
+        return Default::default();
     };
-    read_rows(file, from).unwrap_or_else(|e| {
+    read_rows(file, from, found).unwrap_or_else(|e| {
         log::error!("setup: cannot read the library: {e}");
-        BTreeMap::new()
+        Default::default()
     })
 }
 
-fn read_rows(file: &Path, from: &Sources) -> fades_library::Result<BTreeMap<PathBuf, Row>> {
+fn read_rows(
+    file: &Path,
+    from: &Sources,
+    found: &[Found],
+) -> fades_library::Result<(BTreeMap<PathBuf, Row>, Vec<PathBuf>)> {
     let lib = Library::open(file)?;
-    let mut out = BTreeMap::new();
-    for source in &from.own {
-        for (id, path) in lib.tracks_under_folder(&source.folder.to_string_lossy())? {
-            let Some(track) = lib.track_by_path(&path)? else {
-                continue;
-            };
-            let sender = lib.received_giver(id)?.map(|(_, name)| name);
-            let file = fades_library::drives::file_of(&path).to_path_buf();
-            let tags = TrackTags {
-                title: track.title,
-                artist: track.artist,
-                album: track.album,
-                track: track.track_number,
-                file_stem: file
-                    .file_stem()
-                    .map_or_default(|s| s.to_string_lossy().into_owned()),
-                ..TrackTags::default()
-            };
-            out.insert(file, Row { tags, sender });
+    let exact: BTreeSet<&Path> = found.iter().map(|f| f.path.as_path()).collect();
+    // The library may write a name in another way than the disk does.
+    let alike: BTreeMap<String, &Path> = found
+        .iter()
+        .map(|f| (path_key(&f.path), f.path.as_path()))
+        .collect();
+    let (mut rows, mut files) = (BTreeMap::new(), Vec::new());
+    for track in lib.tracks()? {
+        let written = fades_library::drives::file_of(&track.path);
+        let file = if exact.contains(written) {
+            written
+        } else {
+            alike.get(&path_key(written)).copied().unwrap_or(written)
+        };
+        files.push(file.to_path_buf());
+        if from.of(file).is_none() || rows.contains_key(file) {
+            continue;
         }
+        let sender = lib.received_giver(track.id)?.map(|(_, name)| name);
+        let row = Row {
+            tags: TrackTags::of(&track, file),
+            path: written.to_string_lossy().into_owned(),
+            sender,
+        };
+        rows.insert(file.to_path_buf(), row);
     }
-    Ok(out)
+    Ok((rows, files))
 }
 
 #[cfg(test)]

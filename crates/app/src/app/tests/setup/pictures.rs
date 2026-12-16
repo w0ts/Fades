@@ -5,10 +5,14 @@
 use fades_capability::{Capability, Limits, ScenarioResult, cost_order};
 
 use super::*;
+use crate::app::storage_move::Moving;
 use crate::device_test::matrix::Update;
 use crate::device_test::performance::flow::Stage;
+use crate::setup::move_view::Report;
 use crate::storage::move_check::{Check, Checked};
 use crate::storage::move_plan::{Group, Move, Plan};
+use crate::storage::move_run::Answer;
+use crate::storage::mover::{At, Halt, Shared, Way};
 use crate::test_pictures::{self, Textures};
 
 const GB: u64 = 1_000_000_000;
@@ -106,6 +110,7 @@ fn plan() -> Plan {
             to: PathBuf::from(format!("/to/{i}")),
             bytes,
             group,
+            ..Move::default()
         })
     };
     Plan {
@@ -265,6 +270,56 @@ fn existing_user(screen: Screen, shots: &Shots) {
     shots.save(&mut h, "existing-2b-test-refused");
 }
 
+/// The page of the move: how far it is, and what came of it.
+fn the_move(screen: Screen, shots: &Shots) {
+    let mut h = on_screen(screen);
+    let root = h.dir.join("drive");
+    h.app.settings.storage_root = Some(root);
+    let (_open, answer) = Answer::never();
+    h.app.moving = Moving::Running {
+        log: PathBuf::new(),
+        way: Way::There,
+        shared: Arc::new(Shared::showing(At {
+            done: 412,
+            total: 1064,
+            name: "05 Dawn.mp3".to_owned(),
+        })),
+        answer,
+    };
+    shots.save(&mut h, "move-1-running");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let log = crate::storage::move_log::file_in(Path::new("/logs"), now);
+    h.app.settings.storage_move = MoveState::Done(log.clone());
+    let done = Report {
+        moved: 1064,
+        ..Report::nothing(Way::There)
+    };
+    h.app.moving = Moving::Over(done.clone());
+    shots.save(&mut h, "move-2-done");
+    h.app.settings.storage_move = MoveState::Stopped(log);
+    let why = "The library cannot be changed: it is busy".to_owned();
+    h.app.moving = Moving::Over(Report {
+        moved: 412,
+        loaded: 1,
+        stay: vec![
+            (
+                PathBuf::from("/Users/me/Music/Fades/House/Ada/Dawn.mp3"),
+                why,
+            ),
+            (
+                PathBuf::from("/Users/me/Music/Fades/House/Grace/Noon.mp3"),
+                "The file is not there".to_owned(),
+            ),
+        ],
+        halted: Some(Halt::Away(PathBuf::from("/Volumes/Crate/Fades"))),
+        rest: true,
+        ..done
+    });
+    shots.save(&mut h, "move-3-stopped");
+}
+
 #[test]
 #[ignore = "writes pictures; set FADES_SETUP_SHOTS=<dir>"]
 fn pictures_of_the_setup() {
@@ -279,5 +334,6 @@ fn pictures_of_the_setup() {
         };
         new_user(screen, &shots);
         existing_user(screen, &shots);
+        the_move(screen, &shots);
     }
 }

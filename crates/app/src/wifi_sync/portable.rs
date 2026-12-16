@@ -192,6 +192,7 @@ pub(crate) const NEVER: &[&str] = &[
     "main_cd",
     "fx_pattern_kits",
     "storage_root",
+    "storage_before",
     "storage_root_kind",
     "storage_move",
     "setup",

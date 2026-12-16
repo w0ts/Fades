@@ -582,8 +582,9 @@ impl Browser {
     pub(super) fn pick_music_folders(&mut self) {
         let progress = std::sync::Arc::new(crate::storage::Progress::default());
         let shown = progress.clone();
+        let place = self.music_place.clone();
         let opened = self.dialog.open(
-            move || crate::storage::pick_music_folders(&progress),
+            move || crate::storage::pick_music_folders(&progress, &place),
             |b: &mut Self, dirs| {
                 b.add_music_folders(dirs);
             },

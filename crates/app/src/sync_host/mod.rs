@@ -1223,12 +1223,13 @@ impl SyncHost {
         }
     }
 
-    /// The app sleeps (`idle_sleep`): called each beat until it answers.
+    /// The app sleeps (`idle_sleep`) or moves its files, as `why` says in
+    /// the log: called each beat until it answers.
     /// A round that runs finishes first (`None` meanwhile); then the node
     /// stops, with its dialling, discovery and browsing, and the devices
     /// show as not connected. The app does not tick while it sleeps; the
     /// first tick after it wakes starts the node again.
-    pub fn pause(&mut self) -> Option<Outcome> {
+    pub fn pause(&mut self, why: &str) -> Option<Outcome> {
         let mut outcome = Outcome::default();
         self.end_round(&mut outcome);
         if self.round.is_some() {
@@ -1239,8 +1240,7 @@ impl SyncHost {
             self.peers.all_offline();
             self.transfers = crate::transfer_list::TransferList::default();
             self.reach = reach::Reach::default();
-            self.log
-                .add(SystemTime::now(), "Stopped while this device sleeps");
+            self.log.add(SystemTime::now(), why);
         }
         Some(outcome)
     }
@@ -1870,7 +1870,20 @@ impl SyncHost {
             && (self.round.is_some() || self.audio_lines.iter().any(|a| a.have < a.total))
     }
 
-    /// A round runs (tests).
+    /// Nothing of it works on the files now: no round, nothing that is being
+    /// put in its place, and no folder still to join its collection.
+    pub fn files_at_rest(&self) -> bool {
+        self.round.is_none()
+            && self.placing.running.is_none()
+            && self.placing.joined.is_empty()
+            && !self.moving.state.works()
+    }
+
+    /// What it remembers of the files shared (`removals`).
+    pub fn leaving_file(&self) -> Option<PathBuf> {
+        self.config.dir.as_deref().map(removals::state_file)
+    }
+
     /// A round is running.
     pub fn busy(&self) -> bool {
         self.round.is_some()

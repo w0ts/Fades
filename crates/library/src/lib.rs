@@ -587,6 +587,10 @@ pub struct FileFacts {
 }
 
 impl FileFacts {
+    pub fn tags(&self) -> &tags::FileTags {
+        &self.tags
+    }
+
     pub fn read(path: &Path) -> Self {
         Self {
             tags: tags::read(path).unwrap_or_default(),

@@ -53,7 +53,8 @@ fn outcome(show: &Show<'_>, step: Step) -> String {
             if root.can_move() && root.move_files {
                 let files = root.checked().map_or(0, |c| c.plan.total().files);
                 let moving = counted(files, "1 file moves there", "{n} files move there");
-                format!("{folder}. {moving}.")
+                let undo = tr("You can undo it for a week.");
+                format!("{folder}. {moving}. {undo}")
             } else {
                 folder
             }

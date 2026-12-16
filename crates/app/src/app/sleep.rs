@@ -225,7 +225,7 @@ impl App {
     /// Music on its way to this device: a Wi-Fi send pulled, or a sync
     /// moving files.
     pub(crate) fn transferring(&self) -> bool {
-        self.wifi.borrow().pulling() || self.sync.borrow().transferring()
+        self.wifi.borrow().pulling() || self.sync.borrow().transferring() || !self.moving.at_rest()
     }
 
     /// What can wake the app that is not an event of the window: a
@@ -303,7 +303,10 @@ impl App {
             self.audio_answer(done);
         }
         if !self.idle.sync_paused
-            && let Some(outcome) = self.sync.borrow_mut().pause()
+            && let Some(outcome) = self
+                .sync
+                .borrow_mut()
+                .pause("Stopped while this device sleeps")
         {
             self.idle.sync_paused = true;
             self.idle.library_changed |= outcome.library_changed;

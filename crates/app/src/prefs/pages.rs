@@ -1,6 +1,5 @@
 use crate::toolkit::Space;
 use crate::toolkit::text;
-use std::path::PathBuf;
 
 use eframe::egui::{self, RichText, Ui};
 use fades_capability::StemModel;
@@ -579,17 +578,11 @@ pub(super) fn sample_decks(ui: &mut Ui, s: &mut Settings) {
     );
     ui.add_space(Space::L);
     search::title(ui, "Samples Folder");
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(s.samples_dir.display().to_string()).monospace());
-        choose_folder(ui, &mut s.samples_dir);
-    });
+    folder_line(ui, &crate::storage::folders::samples(s));
     text::note(ui, tr("Where captured samples are written."));
     ui.add_space(Space::L);
     search::title(ui, "Sample Sets Folder");
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(s.sets_dir.display().to_string()).monospace());
-        choose_folder(ui, &mut s.sets_dir);
-    });
+    folder_line(ui, &crate::storage::folders::sample_sets(s));
     text::note(ui, tr("Where imported sample sets are kept."));
     ui.add_space(Space::L);
     text::note(
@@ -780,17 +773,42 @@ pub(super) fn file_management_page(
     action
 }
 
-/// A "Choose…" button that replaces `dir` with the folder picked.
-fn choose_folder(ui: &mut Ui, dir: &mut PathBuf) {
-    let button = ui.button(tr("Choose…"));
-    let current = dir.clone();
-    if let Some(picked) = crate::dialog::ask(button.id, button.clicked(), move || {
-        crate::native_dialog::FileDialog::new()
-            .set_directory(current)
-            .pick_folder()
-    }) {
-        *dir = picked;
+/// The music folder, once people may choose one: where it is, and what can
+/// be done about the files moved into it.
+pub(super) fn music_folder(ui: &mut Ui, s: &Settings) -> Option<super::Global> {
+    use super::Global;
+    use crate::setup::move_view::Action;
+    use crate::storage::root::MoveState;
+    if !crate::setup::READY_FOR_PEOPLE {
+        return None;
     }
+    let mut pressed = None;
+    search::title(ui, "Music Folder");
+    ui.horizontal_wrapped(|ui| {
+        let folder = s.storage_root.as_ref();
+        let shown = folder.map_or_else(|| tr("Not chosen").to_owned(), |f| f.display().to_string());
+        ui.label(RichText::new(shown).monospace());
+        let mut add = |ui: &mut Ui, text: &str, action: Global| {
+            if ui.add(crate::toolkit::Button::new(tr(text))).clicked() {
+                pressed = Some(action);
+            }
+        };
+        add(ui, "Change…", Global::MusicFolder);
+        if matches!(s.storage_move, MoveState::Stopped(_) | MoveState::Offered) {
+            add(ui, "Move the rest", Global::Move(Action::Rest));
+        }
+        if crate::storage::folders::undoable(s).is_some() {
+            add(ui, "Undo the move", Global::Move(Action::Undo));
+        }
+    });
+    text::note(ui, tr("Where Fades keeps what it writes."));
+    ui.add_space(Space::L);
+    pressed
+}
+
+/// A folder Fades writes to.
+fn folder_line(ui: &mut Ui, folder: &std::path::Path) {
+    ui.label(RichText::new(folder.display().to_string()).monospace());
 }
 
 /// The realtime stems' settings; true when Clear was pressed.
@@ -875,10 +893,7 @@ fn stem_folders(ui: &mut Ui, s: &mut Settings) {
         .spacing(Space::FORM)
         .show(ui, |ui| {
             search::title(ui, "Stem Files Location");
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(s.stems_dir.display().to_string()).monospace());
-                choose_folder(ui, &mut s.stems_dir);
-            });
+            folder_line(ui, &crate::storage::folders::stems(s));
             ui.end_row();
             search::title(ui, "Save Next to the Track");
             crate::widgets::check(ui, &mut s.stems_beside_track, "").on_hover_text(
@@ -1012,10 +1027,7 @@ pub(super) fn mix_recorder(ui: &mut Ui, s: &mut Settings) {
             // On iOS the app records into its own folder (shown in Files).
             if !cfg!(target_os = "ios") {
                 search::title(ui, "Directory");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(s.recordings_dir.display().to_string()).monospace());
-                    choose_folder(ui, &mut s.recordings_dir);
-                });
+                folder_line(ui, &crate::storage::folders::recordings(s));
                 ui.end_row();
             }
             search::title(ui, "Format");

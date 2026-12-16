@@ -44,8 +44,8 @@ pub(crate) enum Own {
     Stems,
     /// A folder copied in under this name.
     Imported(String),
-    /// The music of the collection with this name.
-    Collection(String),
+    /// The music of the collection at this place in the list.
+    Collection(usize),
     /// Music sent by this person, or in a folder per sender.
     Received(Option<String>),
 }
@@ -68,14 +68,26 @@ pub(crate) struct Sources {
 /// folders inside `places.imports`.
 pub(crate) fn sources(places: &Places, settings: &Settings, brought: &[String]) -> Sources {
     let mut out = Sources::default();
-    let homes = places.homes.iter().chain(&settings.storage_root);
-    for home in homes {
-        out.shelves(&Layout::new(home.clone()));
+    // The music folders chosen before: each collection's folder there has
+    // the name it was given.
+    let chosen: Vec<&PathBuf> = settings
+        .storage_before
+        .iter()
+        .map(|(root, _)| root)
+        .chain(&settings.storage_root)
+        .collect();
+    for home in places.homes.iter().chain(chosen.iter().copied()) {
+        let layout = Layout::new(home.clone());
+        out.shelves(&layout);
         out.add(home.join("Recordings").join("Sets"), Own::Sets);
-        for c in settings.collections.list() {
-            let folder = default_folder(home, &c.name);
+        for (i, c) in settings.collections.list().iter().enumerate() {
+            let folder = if chosen.contains(&home) {
+                layout.collection(c)
+            } else {
+                default_folder(home, &c.name)
+            };
             if c.folders.contains(&folder) || c.receive.as_ref() == Some(&folder) {
-                out.add(folder, Own::Collection(c.name.clone()));
+                out.add(folder, Own::Collection(i));
             }
         }
     }
@@ -97,7 +109,12 @@ pub(crate) fn sources(places: &Places, settings: &Settings, brought: &[String]) 
     ];
     let folders = settings.collections.all_folders();
     for folder in chosen.into_iter().chain(&folders) {
-        if out.of(folder).is_none() && !out.stays.contains(folder) {
+        // One added inside a collection's folder of Fades' own is the
+        // person's too.
+        let theirs = out
+            .of(folder)
+            .is_none_or(|own| matches!(own.own, Own::Collection(_)) && own.folder != *folder);
+        if theirs && !out.stays.contains(folder) {
             out.stays.push(folder.clone());
         }
     }
@@ -121,12 +138,17 @@ impl Sources {
         }
     }
 
-    /// The innermost folder of Fades' own that holds `path`.
-    fn of(&self, path: &Path) -> Option<&Source> {
+    /// The innermost folder of Fades' own that holds `path`; none when it is
+    /// in a folder that stays in there.
+    pub fn of(&self, path: &Path) -> Option<&Source> {
         self.own
             .iter()
             .filter(|s| path.starts_with(&s.folder))
             .max_by_key(|s| s.folder.components().count())
+            .filter(|s| {
+                let stays = |f: &PathBuf| path.starts_with(f) && f.starts_with(&s.folder);
+                !self.stays.iter().any(stays)
+            })
     }
 }
 
@@ -141,6 +163,8 @@ pub(crate) struct Found {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Row {
     pub tags: TrackTags,
+    /// Its path as the library writes it.
+    pub path: String,
     /// Who sent it, when someone did.
     pub sender: Option<String>,
 }
@@ -160,8 +184,9 @@ pub(crate) struct World<'a> {
 }
 
 /// What a file is, for the counts shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Group {
+    #[default]
     Music,
     Received,
     Imported,
@@ -171,12 +196,21 @@ pub(crate) enum Group {
     Stems,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Move {
     pub from: PathBuf,
     pub to: PathBuf,
     pub bytes: u64,
     pub group: Group,
+    /// Its path as the library writes it, when it is a track.
+    pub row: Option<String>,
+    /// The folder of Fades' own it leaves, and the one it goes into.
+    pub source: PathBuf,
+    pub base: PathBuf,
+    /// It keeps its place inside the folder.
+    pub as_is: bool,
+    /// It is kept beside the track before it, and goes with it.
+    pub beside: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -194,6 +228,8 @@ pub(crate) struct Plan {
     pub already: Vec<(PathBuf, PathBuf)>,
     /// Loaded on a deck: they go at the next start.
     pub loaded: Vec<PathBuf>,
+    /// Those and what is beside them, with where they go then.
+    pub later: Vec<Move>,
     /// In the library, but their file was not found.
     pub missing: Vec<PathBuf>,
     /// The folders that stay where they are.
@@ -263,14 +299,15 @@ pub(crate) fn plan(
 }
 
 /// Whether `path` is a file Fades keeps beside a track: its stems, its
-/// library data.
+/// library data, its track list.
 fn is_side_file(path: &Path) -> bool {
+    let mut known = fades_library::library_file::EXTENSIONS
+        .iter()
+        .chain(std::iter::once(&crate::track_list::file::EXTENSION));
     fades_formats::bstem::is_own_stem_file(path)
-        || path.extension().is_some_and(|e| {
-            fades_library::library_file::EXTENSIONS
-                .iter()
-                .any(|x| e.eq_ignore_ascii_case(x))
-        })
+        || path
+            .extension()
+            .is_some_and(|e| known.any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 fn beside_key(path: &Path) -> PathBuf {
@@ -309,6 +346,16 @@ struct Planner<'a> {
     out: Plan,
 }
 
+/// Where a file goes when its name is free there.
+struct Wanted {
+    path: PathBuf,
+    /// The folder of the music folder it goes into.
+    base: PathBuf,
+    group: Group,
+    /// It keeps its place inside the folder it leaves.
+    as_is: bool,
+}
+
 impl Planner<'_> {
     fn add(&mut self, file: &Found, sides: &[&Found]) {
         let Some(source) = self.sources.of(&file.path) else {
@@ -317,28 +364,47 @@ impl Planner<'_> {
         if file.path.starts_with(self.layout.staging()) {
             return;
         }
-        if self.world.loaded.contains(&file.path) {
-            self.out.loaded.push(file.path.clone());
-            return;
-        }
-        let (wanted, group) = self.wanted(file, source);
-        let to = match self.settled(&file.path, &wanted) {
+        let place = self.wanted(file, source);
+        let exts: Vec<&std::ffi::OsStr> = sides
+            .iter()
+            .map(|s| s.path.extension().unwrap_or_default())
+            .collect();
+        let wanted = &place.path;
+        let to = match self.settled(&file.path, wanted, &exts) {
             Target::Place(to) => to,
             Target::Already(there) => {
                 self.out.already.push((file.path.clone(), there));
                 return;
             }
         };
-        self.out.numbered += usize::from(to != wanted && path_key(&to) != path_key(&file.path));
-        for side in sides {
-            let ext = side.path.extension().unwrap_or_default();
-            self.give(side, to.with_extension(ext), group);
+        self.out.numbered += usize::from(to != *wanted && path_key(&to) != path_key(&file.path));
+        let on_deck = self.world.loaded.contains(&file.path);
+        if on_deck {
+            self.out.loaded.push(file.path.clone());
         }
-        self.give(file, to, group);
+        let like = Move {
+            group: place.group,
+            source: source.folder.clone(),
+            base: place.base.clone(),
+            as_is: place.as_is,
+            ..Move::default()
+        };
+        let first = Move {
+            row: self.world.rows.get(&file.path).map(|r| r.path.clone()),
+            ..like.clone()
+        };
+        self.give(file, to.clone(), first, on_deck);
+        for (side, ext) in sides.iter().zip(exts) {
+            let beside = Move {
+                beside: true,
+                ..like.clone()
+            };
+            self.give(side, to.with_extension(ext), beside, on_deck);
+        }
     }
 
     /// Notes that `file` goes to `to`; one there already does not move.
-    fn give(&mut self, file: &Found, to: PathBuf, group: Group) {
+    fn give(&mut self, file: &Found, to: PathBuf, like: Move, on_deck: bool) {
         self.taken.insert(path_key(&to), file.path.clone());
         if path_key(&to) == path_key(&file.path) {
             return;
@@ -346,54 +412,79 @@ impl Planner<'_> {
         if (self.world.elsewhere)(&file.path) {
             self.out.copied += file.bytes;
         }
-        self.out.moves.push(Move {
+        let moves = if on_deck {
+            &mut self.out.later
+        } else {
+            &mut self.out.moves
+        };
+        moves.push(Move {
             from: file.path.clone(),
             to,
             bytes: file.bytes,
-            group,
+            ..like
         });
     }
 
-    /// `wanted`, or a free name beside it. A file's own path is free for it.
-    fn settled(&self, from: &Path, wanted: &Path) -> Target {
-        let own = path_key(from);
+    /// `wanted`, or a name beside it that is free for the file and, with
+    /// their extensions, for those beside it. A file's own path is free
+    /// for it.
+    fn settled(&self, from: &Path, wanted: &Path, beside: &[&std::ffi::OsStr]) -> Target {
         let given = |p: &Path| self.taken.get(&path_key(p));
-        let taken = |p: &Path| given(p).is_some() || (path_key(p) != own && (self.world.exists)(p));
-        let same = |p: &Path| (self.world.same)(from, given(p).map_or(p, PathBuf::as_path));
+        let has = |p: &Path, own: &Path| {
+            given(p).is_some() || (path_key(p) != path_key(own) && (self.world.exists)(p))
+        };
+        let taken = |p: &Path| {
+            has(p, from)
+                || beside
+                    .iter()
+                    .any(|e| has(&p.with_extension(e), &from.with_extension(e)))
+        };
+        let same = |p: &Path| {
+            has(p, from) && (self.world.same)(from, given(p).map_or(p, PathBuf::as_path))
+        };
         settle(wanted, taken, same)
     }
 
     /// Where `file` goes when its name is free there, and what it counts as.
-    fn wanted(&self, file: &Found, source: &Source) -> (PathBuf, Group) {
+    fn wanted(&self, file: &Found, source: &Source) -> Wanted {
         let inside = file.path.strip_prefix(&source.folder).unwrap_or(&file.path);
-        let (folder, group) = match &source.own {
+        let (base, group) = match &source.own {
             Own::Recordings => (self.layout.recordings(), Group::Recordings),
             Own::Sets => (self.layout.sets(), Group::Sets),
             Own::Samples => (self.layout.samples(), Group::Samples),
             Own::SampleSets => (self.layout.sample_sets(), Group::Samples),
             Own::Stems => (self.layout.stems(), Group::Stems),
             Own::Imported(name) => (self.layout.imported().join(name), Group::Imported),
-            Own::Collection(name) => {
-                let folder = self.layout.collection(name);
-                return (self.filed(file, &folder, inside), Group::Music);
-            }
+            Own::Collection(i) => return self.filed(file, *i, inside),
             Own::Received(sender) => return self.received(file, sender.as_deref(), inside),
         };
-        (folder.join(inside), group)
+        Wanted {
+            path: base.join(inside),
+            base,
+            group,
+            as_is: true,
+        }
     }
 
     /// A track of the library goes under its artist and album; any other
     /// file keeps its place in the folder.
-    fn filed(&self, file: &Found, folder: &Path, inside: &Path) -> PathBuf {
-        self.world.rows.get(&file.path).map_or_else(
-            || folder.join(inside),
-            |row| self.layout.track_in(folder, &row.tags, ext(&file.path)),
-        )
+    fn filed(&self, file: &Found, i: usize, inside: &Path) -> Wanted {
+        let base = self.layout.collection(&self.collections.list()[i]);
+        let row = self.world.rows.get(&file.path);
+        Wanted {
+            path: row.map_or_else(
+                || base.join(inside),
+                |row| self.layout.track_in(&base, &row.tags, ext(&file.path)),
+            ),
+            base,
+            group: Group::Music,
+            as_is: false,
+        }
     }
 
     /// Music received before: into the collection that lists its folder,
     /// else into its sender's.
-    fn received(&self, file: &Found, sender: Option<&str>, inside: &Path) -> (PathBuf, Group) {
+    fn received(&self, file: &Found, sender: Option<&str>, inside: &Path) -> Wanted {
         let row = self.world.rows.get(&file.path);
         let (first, rest) = split_first(inside);
         let (named, inside) = sender.map_or((first.as_str(), rest), |s| (s, inside));
@@ -409,11 +500,16 @@ impl Planner<'_> {
                 Group::Received,
             ),
         };
-        let path = row.map_or_else(
-            || self.layout.receives_in(to).join(inside),
-            |row| self.layout.received_target(to, &row.tags, ext(&file.path)),
-        );
-        (path, group)
+        let base = self.layout.receives_in(to);
+        Wanted {
+            path: row.map_or_else(
+                || base.join(inside),
+                |row| self.layout.track_in(&base, &row.tags, ext(&file.path)),
+            ),
+            base,
+            group,
+            as_is: false,
+        }
     }
 
     /// The collection that has `path` in one of its folders. A folder of

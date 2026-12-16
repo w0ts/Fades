@@ -41,7 +41,7 @@ fn all_there() -> Vec<ModelRow> {
 
 /// An app whose setup knows the folders of `h.dir` alone, nothing
 /// downloaded, nothing tested.
-fn fresh(mut h: Harness) -> Harness {
+pub(super) fn fresh(mut h: Harness) -> Harness {
     let home = h.dir.join("home");
     let root = home.join("Music").join("Fades");
     let env = &mut h.app.setup.env;
@@ -54,7 +54,7 @@ fn fresh(mut h: Harness) -> Harness {
     h
 }
 
-fn write(path: &Path, bytes: usize) {
+pub(super) fn write(path: &Path, bytes: usize) {
     std::fs::create_dir_all(path.parent().expect("a parent")).expect("made");
     std::fs::write(path, vec![7; bytes]).expect("written");
 }
@@ -63,12 +63,12 @@ fn shown(h: &mut Harness) -> Vec<String> {
     frame_with_texts(h).into_iter().map(|(t, _)| t).collect()
 }
 
-fn shows(h: &mut Harness, text: &str) -> bool {
+pub(super) fn shows(h: &mut Harness, text: &str) -> bool {
     shown(h).iter().any(|t| t.contains(text))
 }
 
 /// Presses the text that starts with `label`.
-fn press(h: &mut Harness, label: &str) {
+pub(super) fn press(h: &mut Harness, label: &str) {
     let texts = frame_with_texts(h);
     let (_, rect) = texts
         .iter()
@@ -83,7 +83,7 @@ fn step(h: &Harness) -> Option<Step> {
 }
 
 /// The files were looked at.
-fn looked(h: &mut Harness) {
+pub(super) fn looked(h: &mut Harness) {
     h.until("the files are looked at", |app| {
         app.setup.view().is_some_and(|o| o.root.checked().is_some())
     });
@@ -188,7 +188,11 @@ fn going_through_keeps_the_answers() {
         "the skipped test is not answered"
     );
     assert!(h.app.device_test.store.offered);
-    assert!(old.exists(), "nothing was moved");
+    h.until("the set moved", |app| {
+        matches!(app.settings.storage_move, MoveState::Done(_))
+    });
+    let root = h.app.setup.env.root.clone();
+    assert!(!old.exists() && root.join("Sets/night.fset").is_file());
 }
 
 #[test]
@@ -214,7 +218,11 @@ fn another_folder_is_picked_and_the_move_asked_for() {
     assert_eq!(primary(&mut h), Some(Step::Models));
     assert_eq!(h.app.settings.storage_root, Some(folder.clone()));
     assert_eq!(h.app.settings.storage_move, MoveState::Offered);
-    assert!(old.exists() && !folder.exists(), "nothing moved or made");
+    assert!(old.exists(), "nothing moved yet");
+    assert!(
+        folder.join("Recordings").is_dir(),
+        "it is there from now on"
+    );
 }
 
 #[test]

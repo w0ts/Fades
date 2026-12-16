@@ -52,6 +52,7 @@ pub(crate) fn classify(name: &str) -> Class {
         "Backup" | "sync-backups" | "backup-work" | "backup.json" => {
             Class::Exclude("the app's own backups and their bookkeeping")
         }
+        "music-move" => Class::Exclude("the log of a move of files on this device"),
         "bookmarks" => Class::Exclude("this device's file access"),
         "device-capability.json" => Class::Exclude("this device's own test result"),
         "Music" => Class::Exclude("music files"),
@@ -167,6 +168,7 @@ mod tests {
             "stem-cache",
             "stream",
             "session-files",
+            "music-move",
             "Logs",
             "Backup",
             "sync-backups",

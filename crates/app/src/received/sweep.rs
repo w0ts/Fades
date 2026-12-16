@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use fades_library::Library;
 use fades_syncdata::CollectionInfo;
 
-use super::destination::Destinations;
+use super::destination::{Base, Destinations};
 use super::placer::{self, Arrival, LibraryAccess as _, Locked, Placed, Source};
 
 /// Which collection a sender's music goes into.
@@ -60,9 +60,10 @@ pub(crate) struct Job {
     /// Never wait for a place: what has none goes by its file name now
     /// (the one-time move of what arrived before).
     pub hurry: bool,
-    /// The default folder (this device's own): a collection's folder inside it
-    /// is made when music first goes there.
-    pub default_root: PathBuf,
+    /// The folder of those that choose none (this device's own, or the music
+    /// folder chosen): a collection's folder inside it is made when music
+    /// first goes there.
+    pub base: Base,
 }
 
 /// What the person is asked before some files can be placed: only about
@@ -378,15 +379,25 @@ fn place_ready(access: &mut Locked<'_>, (job, ready): (&Job, &Ready), report: &m
         place: ready.place.as_deref(),
         fallback: &ready.name,
     };
-    // The default folder is this device's own: made when first used.
-    let in_default =
-        !job.default_root.as_os_str().is_empty() && ready.root.starts_with(&job.default_root);
+    // The default folder is this device's own: made when first used. The
+    // music folder chosen is never made in its absence: the file waits.
+    let root = job.base.root();
+    let in_default = !root.as_os_str().is_empty() && ready.root.starts_with(root);
+    let layout = job.base.layout();
+    if in_default && layout.is_some() && !crate::storage::folders::is_there(root) {
+        report.waiting += 1;
+        return;
+    }
     if (ready.joins.is_some() || in_default)
         && let Err(e) = std::fs::create_dir_all(&ready.root)
     {
         log::warn!("received: {}: {e}", ready.root.display());
     }
-    match placer::place(access, &ready.root, &arrival) {
+    let placed = match &layout {
+        Some(layout) => placer::place_by_tags(access, layout, &ready.root, &arrival),
+        None => placer::place(access, &ready.root, &arrival),
+    };
+    match placed {
         Ok(Placed::Waiting) => report.waiting += 1,
         Ok(Placed::Moved(_) | Placed::Joined(_)) => {
             report.placed += 1;
@@ -490,7 +501,7 @@ mod tests {
                 .expect("friends")
                 .with_identities()
                 .expect("given");
-            let d = destination::destinations(&c, &self.at("Default"));
+            let d = destination::destinations(&c, &destination::Base::before(self.at("Default")));
             (c, d)
         }
     }
@@ -578,6 +589,45 @@ mod tests {
         assert!(
             b.at("incoming/zzz/u4/four.mp3").is_file(),
             "no sender: kept"
+        );
+    }
+
+    /// Into the music folder chosen, by the tags; while its drive is away
+    /// the music waits, and nothing is made where it should be.
+    #[test]
+    fn in_the_music_folder_music_is_filed_by_tags_and_waits_while_it_is_away() {
+        let b = Bench::new();
+        let (here, _) = b.here();
+        b.stage("share-from-bbb/u3/three.mp3");
+        let base = Base::chosen(b.at("Drive/Fades"));
+        let job = Job {
+            staging: b.at("incoming"),
+            senders: vec![Staged {
+                dir: "share-from-bbb".to_owned(),
+                source: source("bbb", "Sam", Origin::Back),
+                places: None,
+                into: Into::Collection("friends".to_owned()),
+            }],
+            destinations: destination::destinations(&here, &base),
+            base,
+            ..Job::default()
+        };
+        let away = run(&b.lib, &job);
+        assert_eq!((away.placed, away.waiting), (0, 1));
+        assert!(!b.at("Drive").exists() && !b.at("Default").exists());
+        assert!(b.at("incoming/share-from-bbb/u3/three.mp3").is_file());
+
+        std::fs::create_dir_all(b.at("Drive/Fades")).expect("back");
+        let back = run(&b.lib, &job);
+        assert_eq!((back.placed, back.waiting), (1, 0));
+        let file = b.at("Drive/Fades/Friends/Unknown Artist/Singles/T.mp3");
+        assert!(file.is_file());
+        let lib = b.lib.lock().expect("lock");
+        let row = lib.row_at_path(&file.to_string_lossy()).expect("read");
+        assert_eq!(
+            row.expect("there").1.as_deref(),
+            Some("u3"),
+            "the same track"
         );
     }
 

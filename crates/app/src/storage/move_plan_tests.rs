@@ -62,7 +62,11 @@ impl Case {
 
     fn track(self, path: &str, artist: &str, title: &str) -> Self {
         let mut case = self.file(path, 10);
-        case.rows.insert(PathBuf::from(path), row(artist, title));
+        let row = Row {
+            path: path.to_owned(),
+            ..row(artist, title)
+        };
+        case.rows.insert(PathBuf::from(path), row);
         case
     }
 
@@ -103,7 +107,7 @@ fn row(artist: &str, title: &str) -> Row {
             file_stem: "name".to_owned(),
             ..TrackTags::default()
         },
-        sender: None,
+        ..Row::default()
     }
 }
 
@@ -176,6 +180,19 @@ fn a_persons_own_folders_stay() {
     );
 }
 
+/// Also one added inside a folder of Fades' own.
+#[test]
+fn a_folder_added_inside_a_collections_own_stays() {
+    let mine = "/me/Music/Fades/House/Mine";
+    let case = Case::new()
+        .collection("House", &["/me/Music/Fades/House", mine])
+        .track("/me/Music/Fades/House/a.mp3", "Ada", "Dawn")
+        .track("/me/Music/Fades/House/Mine/b.mp3", "Ada", "Dusk");
+    let plan = case.plan("/r");
+    assert_eq!(targets(&plan), ["/r/House/Ada/Singles/Dawn.mp3"]);
+    assert_eq!(plan.stays, [PathBuf::from(mine)]);
+}
+
 #[test]
 fn a_collections_tracks_are_named_by_their_tags() {
     let plan = Case::new()
@@ -189,9 +206,9 @@ fn a_collections_tracks_are_named_by_their_tags() {
     assert_eq!(
         targets(&plan),
         [
+            "/usb/Fades/House/Ada/Singles/Dawn.mp3",
             "/usb/Fades/House/Ada/Singles/Dawn.fstem",
             "/usb/Fades/House/Ada/Singles/Dawn.FADES",
-            "/usb/Fades/House/Ada/Singles/Dawn.mp3",
             "/usb/Fades/House/Grace/raw.fstem",
             "/usb/Fades/House/Grace/x/notes.txt",
         ],
@@ -298,6 +315,9 @@ fn loaded_and_missing_files_are_left_and_named() {
     let plan = case.plan("/r");
     assert_eq!(targets(&plan), Vec::<&str>::new(), "nor what is beside it");
     assert_eq!(plan.loaded, [loaded]);
+    let later: Vec<_> = plan.later.iter().map(|m| m.to.clone()).collect();
+    let on = Path::new("/r/House/Ada/Singles/On.mp3");
+    assert_eq!(later, [on.to_path_buf(), on.with_extension("fstem")]);
     assert_eq!(plan.missing, [gone]);
 }
 

@@ -31,6 +31,12 @@ impl Browser {
         }
     }
 
+    pub(crate) fn set_music_place(&mut self, place: crate::storage::folders::Chosen) {
+        if self.music_place != place {
+            self.music_place = place;
+        }
+    }
+
     fn local_file(&self, id: i64) -> Option<PathBuf> {
         if id < 0 {
             return None;
@@ -105,6 +111,8 @@ impl Browser {
                 let target = fades_library::storage::own_stem_file(&dir, hash);
                 Some((file, vec![target], Some(dir)))
             }
+            // Their folder is away: the deck plays the mix.
+            _ if self.music_place.ready().is_err() => None,
             _ => Some((file.clone(), self.stem_dirs.targets(hash, &file), None)),
         }
     }
@@ -196,6 +204,10 @@ impl Browser {
             crate::toast::error(format!("{FAILED}{}", file.display()));
             return;
         };
+        if let Err(e) = self.music_place.ready() {
+            crate::toast::error(e);
+            return;
+        }
         let targets = self.stem_dirs.targets(hash, &file);
         log::info!("stems: {} -> {}", file.display(), targets[0].display());
         let model = self.stem_jobs.model();

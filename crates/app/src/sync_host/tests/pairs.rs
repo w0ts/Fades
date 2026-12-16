@@ -11,7 +11,7 @@ use super::*;
 
 /// Two own devices on loopback, listed on each other, syncing, nothing
 /// ticked. Each has one collection, its folder `music/home`.
-fn listed(mut a: Side, mut b: Side) -> (Side, Side) {
+pub(super) fn listed(mut a: Side, mut b: Side) -> (Side, Side) {
     for s in [&mut a, &mut b] {
         let home = s.dir.path().join("music").join("home");
         std::fs::create_dir_all(&home).expect("folder");
@@ -35,7 +35,12 @@ fn listed(mut a: Side, mut b: Side) -> (Side, Side) {
 }
 
 /// Ticks both until `done`, or fails saying `what`.
-fn until(a: &mut Side, b: &mut Side, what: &str, mut done: impl FnMut(&Side, &Side) -> bool) {
+pub(super) fn until(
+    a: &mut Side,
+    b: &mut Side,
+    what: &str,
+    mut done: impl FnMut(&Side, &Side) -> bool,
+) {
     let start = Instant::now();
     while !done(a, b) {
         assert!(
@@ -55,22 +60,22 @@ fn until(a: &mut Side, b: &mut Side, what: &str, mut done: impl FnMut(&Side, &Si
 }
 
 /// Ticks both for `seconds`.
-fn for_a_while(a: &mut Side, b: &mut Side, seconds: u64) {
+pub(super) fn for_a_while(a: &mut Side, b: &mut Side, seconds: u64) {
     let start = Instant::now();
     run_until(a, b, |_, _| start.elapsed() > Duration::from_secs(seconds));
 }
 
 /// What `side` says it holds of each shared collection.
-fn held_by(side: &Side) -> std::collections::BTreeMap<String, fades_syncdata::Holds> {
+pub(super) fn held_by(side: &Side) -> std::collections::BTreeMap<String, fades_syncdata::Holds> {
     let own = side.host.peer_summary(&side.id().to_string());
     own.ok().flatten().map_or_default(|s| s.holds)
 }
 
-fn paths(side: &Side) -> Vec<String> {
+pub(super) fn paths(side: &Side) -> Vec<String> {
     query(side, "SELECT path FROM tracks ORDER BY uid")
 }
 
-fn path_of(side: &Side, uid: &str) -> String {
+pub(super) fn path_of(side: &Side, uid: &str) -> String {
     query(
         side,
         &format!("SELECT path FROM tracks WHERE uid = '{uid}'"),
@@ -79,13 +84,13 @@ fn path_of(side: &Side, uid: &str) -> String {
 }
 
 /// `side` has track `uid` with its audio, inside a folder called `name`.
-fn has_in(side: &Side, uid: &str, name: &str) -> bool {
+pub(super) fn has_in(side: &Side, uid: &str, name: &str) -> bool {
     let path = path_of(side, uid);
     let path = std::path::Path::new(&path);
     path.is_file() && path.iter().any(|p| p == name)
 }
 
-fn first_item(side: &Side) -> String {
+pub(super) fn first_item(side: &Side) -> String {
     collection_item(&side.collections.list()[0].id)
 }
 
@@ -151,7 +156,7 @@ fn move_to(side: &Side, uid: &str, folder: &std::path::Path) {
 }
 
 /// What is in `side`'s trash, one of its own in its folder.
-fn trash_of(side: &Side) -> (crate::trash::Own, Vec<crate::trash::Item>) {
+pub(super) fn trash_of(side: &Side) -> (crate::trash::Own, Vec<crate::trash::Item>) {
     let trash = crate::trash::Own::new(side.dir.path().join("trash"));
     let items = trash.list().items;
     (trash, items)
@@ -168,7 +173,7 @@ fn put_back(side: &Side) {
     trash.forget(&items[0].id);
 }
 
-fn both_hold(a: &mut Side, b: &mut Side, tracks: usize) {
+pub(super) fn both_hold(a: &mut Side, b: &mut Side, tracks: usize) {
     let id = a.collections.list()[0].id.clone();
     let seen = |s: &Side| held_by(s).get(&id).map(|h| h.tracks) == Some(tracks);
     until(a, b, "both looked", |a, b| seen(a) && seen(b));
@@ -335,7 +340,7 @@ fn a_playlist_is_edited_on_both_and_lists_of_one_name_merge() {
 }
 
 /// Deletes the tracks `uids` of `side`, rows and files.
-fn delete(side: &Side, uids: &[String]) {
+pub(super) fn delete(side: &Side, uids: &[String]) {
     for uid in uids {
         std::fs::remove_file(path_of(side, uid)).expect("file");
         let mut lib = side.lib.lock().expect("lock");

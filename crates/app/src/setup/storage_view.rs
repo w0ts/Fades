@@ -165,7 +165,10 @@ fn existing(ui: &mut Ui, show: &Show<'_>) -> Option<Action> {
     ui.add_space(Space::S);
     ui.label(summary(&checked.plan));
     ui.add_space(Space::L);
-    let note = tr("Your library follows, and a backup is made first. Nothing is deleted.");
+    let note = tr(
+        "Your library follows. A backup is made first, and every copy is checked before the \
+         old file goes.",
+    );
     let on = root.move_files && root.can_move();
     let response = ui
         .add_enabled_ui(root.can_move(), |ui| {

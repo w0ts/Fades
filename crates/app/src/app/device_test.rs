@@ -335,7 +335,7 @@ impl App {
             && self.reset_ask.is_none()
             && self.quit_ask.is_none()
             && !self.asking_device()
-            && !self.setup.is_open()
+            && !self.full_page()
             && !self.device_test.running()
             && device_test::may_start(&self.device_test_env(state)).is_ok();
         self.update_performance(ctx, state, calm);

@@ -21,6 +21,10 @@ impl App {
     /// Once a frame: opens the setup at launch for who has something new in
     /// it, and follows what the open one waits for.
     pub(crate) fn update_setup(&mut self, ctx: &Context) {
+        // The move's page first.
+        if !self.moving.is_idle() {
+            return;
+        }
         if READY_FOR_PEOPLE && let Some(first_run) = self.setup.launched.take() {
             let who = if first_run {
                 Who::New
@@ -46,6 +50,14 @@ impl App {
         self.prefs.open = false;
         self.performance_look_again();
         self.setup.open(steps, &self.settings);
+    }
+
+    /// Opens the setup's first step alone: where the music folder is.
+    pub(crate) fn change_music_folder(&mut self) {
+        if READY_FOR_PEOPLE && !self.rests_for_move() {
+            self.prefs.open = false;
+            self.setup.open(vec![Step::Root], &self.settings);
+        }
     }
 
     /// Finds out what would move into the folder chosen, off the interface.
@@ -81,19 +93,17 @@ impl App {
         }
     }
 
+    /// The setup or the move of the files has the window to itself.
+    pub(crate) fn full_page(&self) -> bool {
+        self.setup.is_open() || !self.moving.is_idle()
+    }
+
     /// Draws the open setup, instead of the decks, and does what was
     /// pressed.
     pub(crate) fn setup_frame(&mut self, ui: &mut Ui, state: &EngineState) {
         // The browser's work goes on behind it.
         self.prepare_browser(state);
-        let phone = crate::phone::on(ui.ctx());
-        let touch = self.compact_hub().then(|| {
-            if phone {
-                crate::phone::metrics(ui.ctx()).row
-            } else {
-                crate::phone::TOUCH_TARGET
-            }
-        });
+        let (control, phone) = self.setup_sizes(ui.ctx());
         let test = self.setup_test(state);
         let Some(open) = self.setup.view() else {
             return;
@@ -105,7 +115,7 @@ impl App {
                 open,
                 flow: self.device_test.setup.flow(),
                 test,
-                control: view::control_height(touch),
+                control,
                 phone,
             },
         );
@@ -113,6 +123,19 @@ impl App {
             self.setup_pressed(action, ui.ctx(), state);
             ui.ctx().request_repaint();
         }
+    }
+
+    /// A control's least height, and whether this is a phone.
+    pub(super) fn setup_sizes(&self, ctx: &Context) -> (f32, bool) {
+        let phone = crate::phone::on(ctx);
+        let touch = self.compact_hub().then(|| {
+            if phone {
+                crate::phone::metrics(ctx).row
+            } else {
+                crate::phone::TOUCH_TARGET
+            }
+        });
+        (view::control_height(touch), phone)
     }
 
     fn setup_test(&self, state: &EngineState) -> Test {
@@ -164,7 +187,16 @@ impl App {
         };
         let answer = match open.step() {
             Some(Step::Root) => {
-                self.settings = open.root.saved_in(&self.settings);
+                // It is there from now on, or it is not chosen.
+                if let Some(root) = open.root.chosen()
+                    && let Err(e) = crate::storage::folders::prepare(root)
+                {
+                    crate::toast::error(format!("{}: {e}", root.display()));
+                    return;
+                }
+                let next = open.root.saved_in(&self.settings);
+                self.browser.set_collections(next.collections.clone());
+                self.settings = next;
                 Answer::Done
             }
             Some(Step::Models) if !models => Answer::Skipped,
@@ -190,6 +222,7 @@ impl App {
         // Earlier versions open Preferences once while this is not set.
         self.device_test.store.offered = true;
         self.save_device_store();
+        self.move_files_offered();
     }
 
     /// A place from the list. One that needs a folder asks for it at once,

@@ -1,7 +1,7 @@
 //! What the settings keep about the root folder: which kind of place it is,
 //! and how the move of the earlier files into it stands.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +26,37 @@ pub enum MoveState {
     Never,
     /// Asked for, not begun.
     Offered,
-    /// Under way, or stopped halfway: its log.
+    /// Under way, or cut short: its log. It goes on at the next start.
     Running(PathBuf),
+    /// Made, but for what the decks had loaded: that goes at the next
+    /// start.
+    Waiting(PathBuf),
+    /// The person stopped it, or a drive was gone: the rest goes when they
+    /// say so.
+    Stopped(PathBuf),
     /// Made: its log, for the undo.
     Done(PathBuf),
+    /// The undo is under way, or was cut short.
+    Undoing(PathBuf),
     /// The files stay where they are.
     Declined,
+}
+
+impl MoveState {
+    /// The log of the move made or begun last.
+    pub fn log(&self) -> Option<&Path> {
+        match self {
+            Self::Running(log)
+            | Self::Waiting(log)
+            | Self::Stopped(log)
+            | Self::Done(log)
+            | Self::Undoing(log) => Some(log),
+            Self::Never | Self::Offered | Self::Declined => None,
+        }
+    }
+
+    /// Files are on their way: nothing else may look at them.
+    pub fn under_way(&self) -> bool {
+        matches!(self, Self::Running(_) | Self::Undoing(_))
+    }
 }

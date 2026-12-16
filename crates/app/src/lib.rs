@@ -472,6 +472,9 @@ struct App {
     recorded_tracks: app::RecordedTracks,
     midi_clock: midi_clock::MidiClock,
     persist: bool,
+    /// The move of the files into the music folder.
+    moving: app::storage_move::Moving,
+    music_folder: app::storage_move::MusicFolder,
     snapshot: Option<snapshot::Snapshot>,
     stop: stop_signal::StopSignal,
     /// Files handed over by later starts of Fades (none in tests).
@@ -571,7 +574,10 @@ impl App {
         let memory = || trash::Memory::new(dirs::data().join(trash::MEMORY_FOLDER));
         browser.set_memory(deleted_to.own().is_none().then(memory));
         browser.set_trash(deleted_to);
-        if settings.import_folders_at_startup {
+        // Not while files are half moved: after that.
+        let import_waits = settings.import_folders_at_startup
+            && app::storage_move::goes_on(&settings.storage_move);
+        if settings.import_folders_at_startup && !import_waits {
             browser.import_music_folders();
         }
         // Guests' stems of an earlier run go; this run's go at quit.
@@ -584,6 +590,8 @@ impl App {
         app.audio_missing = audio_missing;
         app.gallery = toolkit::Gallery::from_env();
         app.setup = setup::Setup::at_launch(first_run);
+        app.music_folder.import_waits = import_waits;
+        app.resume_move();
         if first_run && let Err(e) = app.settings.save() {
             toast::error(format!("Cannot save the settings: {e}"));
         }
@@ -789,6 +797,8 @@ impl App {
             streaming: None,
             session_files: session_files::SessionFiles::default(),
             setup: setup::Setup::default(),
+            moving: app::storage_move::Moving::default(),
+            music_folder: app::storage_move::MusicFolder::default(),
             full_screen: app::FullScreen::default(),
             master_row_width: 0.0,
             live_key: live_key::Follower::default(),
@@ -1016,11 +1026,13 @@ impl App {
         self.browser
             .stem_jobs_mut()
             .follow_quality(device_test::apply::effective_quality(effective));
+        self.browser
+            .set_music_place(storage::folders::Chosen::of(&self.settings));
         self.browser.set_stem_dirs(crate::stems::StemDirs {
             // iOS keeps stems in the cache only, which is then also where
             // new ones go.
             own: if stems::KEEPS_FILES {
-                self.settings.stems_dir.clone()
+                storage::folders::stems(&self.settings)
             } else {
                 crate::realtime_stems::cache_dir()
             },
@@ -1142,12 +1154,13 @@ impl App {
         // needs and changes what it measures.
         let syncing = self.wifi.borrow().pulling()
             || self.sync.borrow().keeps_awake(&self.settings.fades_sync);
-        let busy = syncing || self.device_test.running();
+        let busy = syncing || self.device_test.running() || !self.moving.at_rest();
         self.keep_awake.update(
             self.settings.keep_screen_awake || busy,
             self.playing.contains(&true) || busy,
         );
         self.pace_background(&state);
+        self.update_move(&ctx);
         self.tick_wifi_sync(&ctx);
         for (deck, playing) in self.decks.iter_mut().zip(self.playing) {
             if !playing {
@@ -1212,7 +1225,7 @@ impl App {
             .inner_margin(egui::Margin::symmetric(12, app::bar_rows::MARGIN));
         // The compact hub runs every screen to the foot of the window (its
         // controls stay above the home indicator: `hub_foot`).
-        let setup = self.setup.is_open();
+        let setup = self.full_page();
         let full_foot = setup || !self.compact_hub();
         self.keep_out_of_safe_area(ui, &state, full_foot);
         if !self.compact_hub() && !setup {
@@ -1246,7 +1259,11 @@ impl App {
         }
         // The browser always shows (in the compact hub, its panel opens beside the mixer).
         if setup {
-            self.setup_frame(ui, &state);
+            if self.moving.is_idle() {
+                self.setup_frame(ui, &state);
+            } else {
+                self.move_frame(ui, &state);
+            }
         } else if self.compact_hub() {
             self.hub_frame(ui, &state);
         } else {

@@ -85,7 +85,9 @@ impl Browser {
     pub(super) fn watch_drives(&mut self) {
         let mounts = self.scan.drives.mounts().clone();
         let tracks = self.rows.iter().map(|r| r.path.as_str());
-        let folders = self.folders.iter().map(|f| f.to_string_lossy());
+        let root = self.music_place.root();
+        let own = self.folders.iter().map(PathBuf::as_path).chain(root);
+        let folders = own.map(Path::to_string_lossy);
         let roots = tracks
             .filter_map(|p| mounts.root_of(p))
             .chain(folders.filter_map(|f| mounts.root_of(&f)))
@@ -93,8 +95,23 @@ impl Browser {
             .collect();
         self.scan.drives.watch(Watched {
             roots,
-            folders: self.folders.iter().cloned().collect(),
+            folders: self
+                .folders
+                .iter()
+                .cloned()
+                .chain(root.map(Path::to_path_buf))
+                .collect(),
         });
+    }
+
+    /// The music folder the person chose, while it is not there (at the
+    /// watch's last look).
+    pub(crate) fn music_folder_away(&self) -> Option<&Path> {
+        let root = self.music_place.root()?;
+        let drives = &self.scan.drives;
+        let away = drives.absent().folders.contains(root)
+            || drives.away(&root.to_string_lossy()).is_some();
+        away.then_some(root)
     }
 
     /// Takes what the drive watch found. When something changed, the

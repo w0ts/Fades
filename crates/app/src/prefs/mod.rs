@@ -61,8 +61,8 @@ pub use groups::Page;
 pub use pages::device_combo;
 use pages::{
     analysis, external_sync, feature_switches, file_management_page, general, global_settings,
-    input_routing, loading, loop_recorder, mix_recorder, mixer_section, output_routing,
-    sample_decks, transport,
+    input_routing, loading, loop_recorder, mix_recorder, mixer_section, music_folder,
+    output_routing, sample_decks, transport,
 };
 pub(crate) use settings::settings_path;
 pub use settings::{
@@ -228,6 +228,10 @@ pub enum Global {
     ResetSettings,
     /// The setup from its first step.
     RunSetup,
+    /// Another music folder.
+    MusicFolder,
+    /// What there is to do about the move into it.
+    Move(crate::setup::move_view::Action),
     ClearStemCache,
     EmptyTrash,
     /// How long Fades' own trash keeps deleted files.
@@ -679,7 +683,9 @@ impl Prefs {
             Section::BrowserDetails => Self::browser_details(ui, s),
             Section::FileManagement => {
                 let asked = self.trash.and_then(|held| trash::section(ui, held));
-                global = file_management_page(ui, s, self.device_test.status.using).or(asked);
+                global = music_folder(ui, s)
+                    .or_else(|| file_management_page(ui, s, self.device_test.status.using))
+                    .or(asked);
                 received_move::section(ui, s, self.sync.as_ref(), self.wifi.as_ref());
             }
             Section::Analysis => analysis(ui, s),

@@ -9,6 +9,8 @@ use std::sync::{Mutex, PoisonError};
 use fades_library::Library;
 use fades_library::received::{self as rules, Origin, ReceivedFile, Sender, Target};
 
+use crate::storage::layout::{Layout, TrackTags, numbered};
+
 /// The library, however the caller holds it, locked only while it is used
 /// (a file is copied with no lock held).
 pub(crate) trait LibraryAccess {
@@ -182,6 +184,46 @@ pub(crate) fn spot(
     }))
 }
 
+/// Where the file `staged` of track `uid` goes in `folder` by its tags, in
+/// the music folder `layout`. `None` while `folder` cannot be reached.
+pub(crate) fn spot_by_tags(
+    lib: &mut impl LibraryAccess,
+    (layout, folder): (&Layout, &Path),
+    (staged, uid): (&Path, &str),
+    tags: &TrackTags,
+) -> Result<Option<Spot>, String> {
+    if !super::reachable(folder) {
+        return Ok(None);
+    }
+    let ext = staged
+        .extension()
+        .map_or_else(String::new, |e| e.to_string_lossy().into_owned());
+    let wanted = layout.track_in(folder, tags, &ext);
+    if let Ok(rel) = wanted.strip_prefix(folder) {
+        fades_bep::pathsafe::refuse_links(folder, rel)
+            .map_err(|e| failed("Not placed under", &wanted, e))?;
+    }
+    for path in numbered(&wanted) {
+        let row = lib
+            .with(|l| l.row_at_path(&text(&path)))
+            .map_err(|e| failed("Not looked up", &path, e))?;
+        let there = std::fs::symlink_metadata(&path).is_ok();
+        let already = match row {
+            None if !there => false,
+            Some((_, of)) if there && of.as_deref() == Some(uid) => true,
+            // Another file, or the place of one that is away now.
+            _ => continue,
+        };
+        let place = String::new();
+        return Ok(Some(Spot {
+            path,
+            already,
+            place,
+        }));
+    }
+    Ok(None)
+}
+
 /// Moves a file: a rename on the same volume; across volumes a copy to a
 /// hidden `.<name>.part` beside the target, renamed when whole, then the
 /// original removed. Makes the target's folder.
@@ -240,9 +282,34 @@ pub(crate) fn place(
     root: &Path,
     a: &Arrival<'_>,
 ) -> Result<Placed, String> {
-    let Some(spot) = spot(lib, root, a.source, (a.staged, a.uid), a.place, a.fallback)? else {
-        return Ok(Placed::Waiting);
-    };
+    match spot(lib, root, a.source, (a.staged, a.uid), a.place, a.fallback)? {
+        Some(spot) => place_at(lib, a, &spot),
+        None => Ok(Placed::Waiting),
+    }
+}
+
+/// As [`place`], in `folder` of the music folder `layout` by the track's
+/// tags.
+pub(crate) fn place_by_tags(
+    lib: &mut impl LibraryAccess,
+    layout: &Layout,
+    folder: &Path,
+    a: &Arrival<'_>,
+) -> Result<Placed, String> {
+    let tags = lib
+        .with(|l| l.track_by_path(&text(a.staged)))
+        .map_err(|e| failed("Not read", a.staged, e))?
+        .map_or_else(TrackTags::default, |t| {
+            TrackTags::of(&t, Path::new(a.fallback))
+        });
+    match spot_by_tags(lib, (layout, folder), (a.staged, a.uid), &tags)? {
+        Some(spot) => place_at(lib, a, &spot),
+        None => Ok(Placed::Waiting),
+    }
+}
+
+/// Puts the file of `a` at `spot` and its row with it.
+fn place_at(lib: &mut impl LibraryAccess, a: &Arrival<'_>, spot: &Spot) -> Result<Placed, String> {
     let mark = |id: i64| ReceivedFile {
         track_id: id,
         origin: a.source.origin,
@@ -259,7 +326,7 @@ pub(crate) fn place(
                 .map_err(|e| e.to_string())
         })
         .map_err(|e| failed("Not linked", &spot.path, e))?;
-        return Ok(Placed::Joined(spot.path));
+        return Ok(Placed::Joined(spot.path.clone()));
     }
     move_file(a.staged, &spot.path).map_err(|e| failed("Not moved to", &spot.path, e))?;
     let pointed = lib.with(|l| -> fades_library::Result<()> {
@@ -273,7 +340,7 @@ pub(crate) fn place(
         }
         return Err(failed("Not repointed to", &spot.path, e));
     }
-    Ok(Placed::Moved(spot.path))
+    Ok(Placed::Moved(spot.path.clone()))
 }
 
 #[cfg(test)]

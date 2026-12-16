@@ -52,6 +52,7 @@ impl App {
             sync.use_pace(&self.browser.background_pace());
             // Received music goes into the collections' folders; a file a
             // deck has loaded stays where it is until it is let go.
+            sync.use_root(self.settings.storage_root.as_deref());
             sync.use_collections(&self.settings.collections);
             sync.use_loaded(
                 self.decks

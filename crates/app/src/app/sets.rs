@@ -69,14 +69,18 @@ impl App {
     }
 
     fn finish_import(&mut self, folder: &Path, mut set: SampleSet, title: &str) {
-        let kept =
-            match set_folder::copy_in(folder, &self.settings.sets_dir, title, LocalTime::now()) {
-                Ok(kept) => kept,
-                Err(e) => {
-                    crate::toast::error(format!("Could not import the Sample Set: {e}"));
-                    return;
-                }
-            };
+        if let Err(away) = crate::storage::folders::ready(&self.settings) {
+            crate::toast::error(away);
+            return;
+        }
+        let sets = crate::storage::folders::sample_sets(&self.settings);
+        let kept = match set_folder::copy_in(folder, &sets, title, LocalTime::now()) {
+            Ok(kept) => kept,
+            Err(e) => {
+                crate::toast::error(format!("Could not import the Sample Set: {e}"));
+                return;
+            }
+        };
         let files = match set_folder::read(&kept) {
             Ok((_, files)) => files,
             Err(e) => {

@@ -171,7 +171,7 @@ impl App {
     pub(crate) fn keep_out_of_safe_area(&mut self, ui: &mut Ui, state: &EngineState, bottom: bool) {
         let mut insets = ui.ctx().input(egui::InputState::safe_area_insets).0;
         // The setup has the screen to itself: no strips beside it.
-        let phone = crate::phone::on(ui.ctx()) && !self.setup.is_open();
+        let phone = crate::phone::on(ui.ctx()) && !self.full_page();
         if phone {
             insets = crate::phone::phone_margins(insets, crate::phone::metrics(ui.ctx())).controls;
         }
