@@ -70,6 +70,7 @@ pub(super) fn drag_and_drop(h: &mut Harness, from: Pos2, to: Pos2) {
 fn a_saved_order_draws_the_pane_and_leads_the_encoder_in_it() {
     let mut h = themed("tree-order-saved");
     h.screen = egui::vec2(1500.0, 2400.0);
+    h.app.browser.fill_empty_items();
     h.app.settings.tree_order = vec![TreeNode::Loops, TreeNode::History, TreeNode::Next];
     h.frame();
     assert_eq!(
@@ -103,6 +104,7 @@ fn a_saved_order_draws_the_pane_and_leads_the_encoder_in_it() {
 fn moving_an_item_up_in_preferences_moves_it_in_the_pane() {
     let mut h = themed("tree-order-prefs");
     h.screen = egui::vec2(1500.0, 2400.0);
+    h.app.browser.fill_empty_items();
     assert_top_to_bottom(&mut h, &["Loops", "History"]);
     h.app.prefs.show_page(Page::Library);
     h.frame();
@@ -137,6 +139,7 @@ fn moving_an_item_up_in_preferences_moves_it_in_the_pane() {
 fn an_item_dragged_by_its_header_moves_in_the_pane_and_is_kept() {
     let mut h = themed("tree-order-drag");
     h.screen = egui::vec2(1500.0, 2400.0);
+    h.app.browser.fill_empty_items();
     h.frame();
     let shapes = frame_with(&mut h, Vec::new());
     let area = pane(&h);
@@ -155,6 +158,55 @@ fn an_item_dragged_by_its_header_moves_in_the_pane_and_is_kept() {
         "kept in the settings"
     );
     assert_top_to_bottom(&mut h, &["History", "Next", "Collections", "Loops"]);
+}
+
+#[test]
+fn an_empty_item_hides_and_comes_back_in_its_place_after_a_drag() {
+    let mut h = themed("tree-order-empty");
+    h.screen = egui::vec2(1500.0, 2400.0);
+    h.frame();
+    let shapes = frame_with(&mut h, Vec::new());
+    let area = pane(&h);
+    let drawn = |start: &str| {
+        texts(&shapes)
+            .iter()
+            .any(|(t, r)| t.starts_with(start) && area.contains(r.center()))
+    };
+    for empty in ["Recordings", "Loops", "History", "All Sample Sets"] {
+        assert!(!drawn(empty), "{empty} hides while empty");
+    }
+    assert!(drawn("PLAYLISTS"), "PLAYLISTS stays, to make a first one");
+    // Tagging dragged above Next, with the empty items hidden.
+    let tagging = text_in(&shapes, area, "Tagging");
+    let next = text_in(&shapes, area, "Next");
+    drag_and_drop(
+        &mut h,
+        tagging.center(),
+        Pos2::new(next.center().x, next.top() - 1.0),
+    );
+    let items = h.app.browser.tree_items().to_vec();
+    assert_eq!(items[0], TreeNode::Tagging, "{items:?}");
+    assert_eq!(
+        items.len(),
+        TreeNode::ORDER.len(),
+        "the hidden keep a place"
+    );
+    let at = |n| items.iter().position(|o| *o == n).unwrap();
+    assert!(at(TreeNode::Recordings) < at(TreeNode::Loops));
+    assert!(at(TreeNode::Loops) < at(TreeNode::History));
+    // Filled, they come back where they were.
+    h.app.browser.fill_empty_items();
+    assert_top_to_bottom(
+        &mut h,
+        &[
+            "Tagging",
+            "Next",
+            "Recordings",
+            "Loops",
+            "History",
+            "PLAYLISTS",
+        ],
+    );
 }
 
 #[test]

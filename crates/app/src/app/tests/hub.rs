@@ -829,9 +829,11 @@ fn every_phone_screen_fits_with_the_safe_area() {
                     let scrolled = high < 450.0 && t.starts_with("Desktop layout");
                     // (The import button stands in the list, under
                     // FOLDERS: where it falls depends on the rows above it,
-                    // one fewer without the system's music library.)
+                    // one fewer without the system's music library, and
+                    // without the empty lists, which hide.)
                     let library = name == "library"
                         && (t.starts_with("Tagging")
+                            || t.starts_with("Duplicates")
                             || t.starts_with("Import from USB")
                             || t.starts_with("AUTO")
                             || t.starts_with("Desktop layout"));

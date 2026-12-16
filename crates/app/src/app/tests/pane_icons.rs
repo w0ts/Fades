@@ -87,6 +87,7 @@ fn full_pane(h: &mut Harness) -> (Vec<ClippedShape>, Rect) {
     h.app.set_music_folders(std::slice::from_ref(&music));
     h.app.browser.set_folders(vec![music]);
     h.app.browser.refresh();
+    h.app.browser.fill_empty_items();
     super::discard_received::given(h);
     let base = h.dir.join("Drives");
     std::fs::create_dir_all(base.join("KEY")).unwrap();

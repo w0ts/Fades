@@ -189,6 +189,7 @@ fn one_page_at_a_time() {
 #[test]
 fn the_tree_encoder_opens_the_page_between_recordings_and_loops() {
     let mut b = with_sets();
+    b.fill_empty_items();
     b.show(Source::Recordings);
     b.move_source(1);
     assert!(b.sets_page, "the Sets row opens its page");

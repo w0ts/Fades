@@ -1041,6 +1041,7 @@ fn node_spots(h: &Harness, shapes: &[egui::epaint::ClippedShape]) -> (Pos2, Pos2
 fn rows_with_and_without_an_arrow_start_their_text_alike() {
     let mut h = themed("collections-aligned");
     setup(&mut h);
+    h.app.browser.fill_empty_items();
     let shapes = pane(&mut h);
     let node = in_pane(&shapes, &h, "Collections").left();
     let leaf = in_pane(&shapes, &h, "Loops").left();

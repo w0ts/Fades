@@ -81,6 +81,7 @@ mod toolbar;
 mod track_menu;
 mod track_menu_view;
 mod tree;
+mod tree_held;
 mod tree_items;
 pub mod tree_order;
 mod walk;
@@ -331,6 +332,8 @@ pub struct Browser {
     nodes: Vec<Node>,
     recordings: Option<i64>,
     loops: Option<i64>,
+    /// Whether Recordings and Loops hold tracks (`note_lists_held`).
+    lists_held: (bool, bool),
     hidden_nodes: Vec<TreeNode>,
     /// The order of the pane's top-level items.
     tree_order: tree_items::TreeOrder,
@@ -570,6 +573,7 @@ impl Browser {
             nodes: Vec::new(),
             recordings: None,
             loops: None,
+            lists_held: (false, false),
             hidden_nodes: Vec::new(),
             tree_order: tree_items::TreeOrder::default(),
             playlist_notes: playlist_notes::NotesState::default(),
@@ -1082,6 +1086,7 @@ impl Browser {
             return;
         }
         self.history_positions.clear();
+        self.note_lists_held();
         self.follows_master = false;
         self.load_entry_comments();
         let source: Vec<i64> = if self.matching() {

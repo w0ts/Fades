@@ -181,6 +181,7 @@ impl Browser {
             // archive is History's.
             TreeNode::Received | TreeNode::Computers | TreeNode::Archive => {}
             TreeNode::DjSoftware if self.touch_sources() => {}
+            empty if !self.item_holds(empty) => {}
             hideable if !self.shown(hideable) => {}
             hideable => self.shown_item_stops(hideable, out),
         }

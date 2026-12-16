@@ -108,7 +108,7 @@ impl Browser {
     fn page_shown(&self, item: TreeNode) -> bool {
         match item {
             TreeNode::AddonPages => !crate::addon::pages().is_empty(),
-            other => self.shown(other),
+            other => self.shown(other) && self.item_holds(other),
         }
     }
 
@@ -131,6 +131,7 @@ impl Browser {
             TreeNode::Archive => {}
             // (Other DJ programs have no place on a touch device.)
             TreeNode::DjSoftware if self.touch_sources() => {}
+            empty if !self.item_holds(empty) => {}
             hideable if !self.shown(hideable) => {}
             TreeNode::Music => self.music_tree(ui),
             TreeNode::SampleSets => self.sets_node(ui),

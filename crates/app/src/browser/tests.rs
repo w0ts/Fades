@@ -36,6 +36,13 @@ fn sources(b: &Browser) -> Vec<Source> {
 fn tree_encoder_stops_at_the_current_session_before_anything_played() {
     let mut b = browser(&["/m/A.mp3"]);
     assert!(
+        !b.stops().contains(&Stop::Group(Group::Archive)),
+        "no History while no session was ever played"
+    );
+    let now = fades_library::clock::LocalTime::now();
+    b.library().unwrap().start_history_session(now).unwrap();
+    b.refresh();
+    assert!(
         !b.stops().contains(&Stop::Group(Group::History)),
         "inside History's fold, closed at first"
     );
@@ -68,6 +75,7 @@ fn tree_encoder_steps_through_the_tree_from_top_to_bottom() {
         .create_node(None, NodeKind::Playlist, "Top", None)
         .unwrap();
     b.refresh();
+    b.fill_empty_items();
     b.folders = vec![PathBuf::from("/m")];
     b.current_history = Some(7);
     assert_eq!(
@@ -226,6 +234,7 @@ fn encoder_push_opens_a_folder_so_the_tree_reaches_its_subfolders() {
 #[test]
 fn hidden_nodes_leave_the_tree_and_the_encoder() {
     let mut b = browser(&["/m/A.mp3"]);
+    b.fill_empty_items();
     b.show(Source::Loops);
     b.set_hidden_nodes(&[TreeNode::Loops, TreeNode::Music]);
     assert_eq!(b.source, Source::Collection, "the hidden list gives way");
@@ -1075,7 +1084,7 @@ fn addon_entries_come_last_in_the_left_pane_after_their_icon() {
         "the page's entry is last but for the Track Editor: {texts:?}"
     );
     assert!(
-        (page.x - at("Loops").x).abs() < 0.5,
+        (page.x - at("Tagging").x).abs() < 0.5,
         "the icon stands before the title, as before every row's"
     );
 }

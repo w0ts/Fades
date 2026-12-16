@@ -788,6 +788,7 @@ impl Browser {
             let result = self.with_lib(|lib| lib.add_to_playlist(list, &ids));
             Self::report(result);
         }
+        self.note_lists_held();
         if self.source == Source::Recordings {
             self.recompute();
         }

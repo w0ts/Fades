@@ -88,6 +88,9 @@ pub(super) fn setup(h: &mut Harness) {
     h.app.set_music_folders(std::slice::from_ref(&root));
     h.app.browser.set_folders(vec![root]);
     h.app.browser.refresh();
+    // (After the first frame, which reads the sets folder.)
+    h.frame();
+    h.app.browser.fill_empty_items();
 }
 
 fn open_arrow(h: &mut Harness, start: &str) {
