@@ -24,7 +24,7 @@ pub(crate) struct Setup {
     flow: Option<Flow>,
     downloads: Option<Downloads>,
     /// What downloads the models; the real one unless a test puts another.
-    fetcher: Option<Arc<dyn Fetcher>>,
+    pub(super) fetcher: Option<Arc<dyn Fetcher>>,
 }
 
 impl std::fmt::Debug for Setup {
@@ -43,6 +43,11 @@ impl Setup {
 
     pub(crate) fn flow(&self) -> Option<&Flow> {
         self.flow.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn flow_mut(&mut self) -> Option<&mut Flow> {
+        self.flow.as_mut()
     }
 }
 
@@ -65,7 +70,8 @@ impl App {
         }
         // Another sample rate or buffer size never opens Preferences (the
         // User): the page says so when opened.
-        let shown = self.prefs.shows(Section::Performance);
+        let in_setup = self.setup.is_open();
+        let shown = in_setup || self.prefs.shows(Section::Performance);
         let setup = &mut self.device_test.setup;
         let busy = setup.downloads.is_some()
             || setup
@@ -73,7 +79,12 @@ impl App {
                 .as_ref()
                 .is_some_and(|f| f.stage() == Stage::Running);
         if shown && setup.flow.is_none() {
-            setup.flow = Some(Flow::new(catalog::rows()));
+            let rows = if in_setup {
+                (self.setup.env.models)()
+            } else {
+                catalog::rows()
+            };
+            setup.flow = Some(Flow::new(rows));
         } else if !shown && !busy {
             // Looked at again when the page is opened again.
             *setup = Setup {
@@ -90,6 +101,21 @@ impl App {
     /// The Download button.
     pub(crate) fn performance_download(&mut self, ctx: &Context) {
         self.start_downloads(ctx);
+    }
+
+    /// Forgets what is on the disk, to look again, unless something runs.
+    pub(super) fn performance_look_again(&mut self) {
+        let setup = &mut self.device_test.setup;
+        if setup.downloads.is_none() && self.device_test.run.is_none() {
+            setup.flow = None;
+        }
+    }
+
+    /// A skipped model is wanted after all.
+    pub(super) fn performance_want(&mut self, model: Model) {
+        if let Some(f) = &mut self.device_test.setup.flow {
+            f.want(model);
+        }
     }
 
     /// A model's Skip.

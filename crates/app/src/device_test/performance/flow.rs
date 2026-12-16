@@ -21,9 +21,12 @@ pub enum Model {
     StemBest,
     /// The compiled Core ML stem model, next to the ONNX files.
     CoreMl,
+    /// The beat model: no part of the test, so the setup alone lists it.
+    Beat,
 }
 
 impl Model {
+    /// The models the test uses, in the list's order.
     pub const ALL: [Self; 3] = [Self::StemFast, Self::StemBest, Self::CoreMl];
 
     /// The name in the list.
@@ -32,6 +35,7 @@ impl Model {
             Self::StemFast => "Stems Fast",
             Self::StemBest => "Stems Best",
             Self::CoreMl => "Core ML",
+            Self::Beat => "Beats",
         }
     }
 }
@@ -356,6 +360,13 @@ impl Flow {
         matches!(fetch, Fetch::Downloading(_))
     }
 
+    /// A skipped model is wanted after all.
+    pub fn want(&mut self, model: Model) {
+        if self.fetch_of(model) == Some(Fetch::Skipped) {
+            self.set_fetch(model, Fetch::Missing);
+        }
+    }
+
     /// The Test button: every scenario of the grid waits (the stem bench
     /// too, with stems). Nothing starts while a download runs or a test is
     /// running.
@@ -673,6 +684,18 @@ mod tests {
         // The failed one can be fetched again.
         assert!(f.can_download());
         assert_eq!(f.download_all(), [Model::StemFast]);
+    }
+
+    #[test]
+    fn a_skipped_model_can_be_wanted_again_and_nothing_else_changes() {
+        let mut f = flow(FRESH);
+        f.skip(Model::StemFast);
+        f.want(Model::StemFast);
+        assert_eq!(f.fetch_of(Model::StemFast), Some(Fetch::Missing));
+        f.download_all();
+        f.finished(Model::StemBest, true);
+        f.want(Model::StemBest);
+        assert_eq!(f.fetch_of(Model::StemBest), Some(Fetch::Installed));
     }
 
     #[test]

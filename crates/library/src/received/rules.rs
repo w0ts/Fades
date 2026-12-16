@@ -16,7 +16,7 @@ const PART_CHARS: usize = 80;
 /// The folder name of a sender that gives no usable name.
 const NAMELESS: &str = "Someone";
 /// The file name of a track whose name cleans to nothing.
-const NAMELESS_FILE: &str = "Track";
+pub const NAMELESS_FILE: &str = "Track";
 
 /// A piece of a file or folder name: no path separators, no characters a
 /// file system refuses, no control characters, no runs of spaces, no dots
@@ -111,7 +111,7 @@ pub fn place_of(path: &str, music_folders: &[PathBuf], received: &[PathBuf]) -> 
 }
 
 /// `text` cut to at most `bytes` bytes, on a character boundary.
-fn cut_bytes(text: &str, bytes: usize) -> &str {
+pub fn cut_bytes(text: &str, bytes: usize) -> &str {
     let mut end = text.len().min(bytes);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -123,6 +123,12 @@ fn cut_bytes(text: &str, bytes: usize) -> &str {
 /// extension the file arrived with, and short enough to leave the place
 /// under [`MAX_PLACE_BYTES`].
 fn file_part(name: &str, ext: &str) -> String {
+    file_name(name, ext, MAX_PLACE_BYTES)
+}
+
+/// The file name made of `name` (its own extension dropped) and `ext`: the
+/// stem cleaned (or "Track"), in at most `room` bytes.
+pub fn file_name(name: &str, ext: &str, room: usize) -> String {
     let ext = clean_name(ext);
     let stem = match name.rsplit_once('.') {
         Some((stem, _)) if !stem.is_empty() => stem,
@@ -134,7 +140,7 @@ fn file_part(name: &str, ext: &str) -> String {
     } else {
         format!(".{ext}")
     };
-    let stem = cut_bytes(&stem, MAX_PLACE_BYTES.saturating_sub(tail.len()));
+    let stem = cut_bytes(&stem, room.saturating_sub(tail.len()));
     format!("{}{tail}", stem.trim_end_matches([' ', '.']))
 }
 
@@ -205,18 +211,27 @@ pub fn sender_folder(name: &str, short_id: &str, taken: impl Fn(&str) -> bool) -
 /// `dir/name`, or `dir/stem 2.ext`, `dir/stem 3.ext`... the first that is
 /// not `taken`.
 pub fn free_path(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
-    let first = dir.join(name);
-    if !taken(&first) {
-        return first;
-    }
+    numbered_names(name, |n| format!(" {n}"))
+        .map(|n| dir.join(n))
+        .find(|p| !taken(p))
+        .unwrap_or_else(|| dir.join(name))
+}
+
+/// The file name `name`, then the ones to try while it is taken: `number`
+/// (from 2 on) goes between its stem and its extension.
+pub fn numbered_names(name: &str, number: impl Fn(u32) -> String) -> impl Iterator<Item = String> {
     let (stem, ext) = match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
         _ => (name, String::new()),
     };
-    (2..=u32::MAX)
-        .map(|n| dir.join(format!("{stem} {n}{ext}")))
-        .find(|p| !taken(p))
-        .unwrap_or(first)
+    std::iter::once(name.to_owned())
+        .chain((2..=u32::MAX).map(move |n| format!("{stem}{}{ext}", number(n))))
+}
+
+/// What two names have in common when a file system that ignores case and
+/// the way accents are written (macOS, Windows, iOS) takes them for one.
+pub fn name_key(name: &str) -> String {
+    name.nfc().flat_map(char::to_lowercase).collect()
 }
 
 /// Where a received file goes.
@@ -255,6 +270,23 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn numbered_names_keep_the_extension() {
+        let names = |name| {
+            numbered_names(name, |n| format!(" ({n})"))
+                .take(3)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("a.b.mp3"), ["a.b.mp3", "a.b (2).mp3", "a.b (3).mp3"]);
+        assert_eq!(names("Folder"), ["Folder", "Folder (2)", "Folder (3)"]);
+    }
+
+    #[test]
+    fn names_compare_without_case_and_accent_form() {
+        assert_eq!(name_key("CAFE\u{301}.MP3"), name_key("caf\u{e9}.mp3"));
+        assert_ne!(name_key("a.mp3"), name_key("b.mp3"));
+    }
 
     fn folders(list: &[&str]) -> Vec<PathBuf> {
         list.iter().map(PathBuf::from).collect()

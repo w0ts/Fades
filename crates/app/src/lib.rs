@@ -142,6 +142,7 @@ mod set_folder;
 mod set_play;
 mod set_stems;
 mod set_takes;
+mod setup;
 mod single_instance;
 mod slip_roll;
 mod smartlist_editor;
@@ -530,6 +531,8 @@ struct App {
     streaming: Option<streaming::Setup>,
     /// The files dropped on decks, until the app closes.
     session_files: session_files::SessionFiles,
+    /// The setup, over the whole window while it is open.
+    setup: setup::Setup,
 }
 
 impl App {
@@ -580,6 +583,7 @@ impl App {
         app.session_files = session_files::SessionFiles::start(session_files::root());
         app.audio_missing = audio_missing;
         app.gallery = toolkit::Gallery::from_env();
+        app.setup = setup::Setup::at_launch(first_run);
         if first_run && let Err(e) = app.settings.save() {
             toast::error(format!("Cannot save the settings: {e}"));
         }
@@ -784,6 +788,7 @@ impl App {
             gallery: None,
             streaming: None,
             session_files: session_files::SessionFiles::default(),
+            setup: setup::Setup::default(),
             full_screen: app::FullScreen::default(),
             master_row_width: 0.0,
             live_key: live_key::Follower::default(),
@@ -1183,6 +1188,7 @@ impl App {
         self.offer_audio(&ctx);
         self.ask_load_over(&ctx);
         self.update_device_test(&ctx, &state);
+        self.update_setup(&ctx);
         self.sample_save_dialogs(&ctx);
         self.set_import_dialog(&ctx);
         self.poll_recorder();
@@ -1206,15 +1212,16 @@ impl App {
             .inner_margin(egui::Margin::symmetric(12, app::bar_rows::MARGIN));
         // The compact hub runs every screen to the foot of the window (its
         // controls stay above the home indicator: `hub_foot`).
-        let full_foot = !self.compact_hub();
+        let setup = self.setup.is_open();
+        let full_foot = setup || !self.compact_hub();
         self.keep_out_of_safe_area(ui, &state, full_foot);
-        if !self.compact_hub() {
+        if !self.compact_hub() && !setup {
             Panel::top("top")
                 .frame(bar)
                 .show(ui, |ui| self.top_bar(ui, &state));
         }
         // The compact hub has no status row: its text would not fit a touch screen.
-        let status_height = if self.compact_hub() {
+        let status_height = if self.compact_hub() || setup {
             0.0
         } else {
             Panel::bottom("status")
@@ -1238,7 +1245,9 @@ impl App {
             self.decks_bottom = self.decks_top + self.layout_plan(room.width()).height;
         }
         // The browser always shows (in the compact hub, its panel opens beside the mixer).
-        if self.compact_hub() {
+        if setup {
+            self.setup_frame(ui, &state);
+        } else if self.compact_hub() {
             self.hub_frame(ui, &state);
         } else {
             self.hub_decks_end();

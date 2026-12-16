@@ -104,6 +104,7 @@ mod set_playback_stems;
 mod set_playback_take;
 mod set_playback_views;
 mod set_recording;
+mod setup;
 mod shared_lists;
 mod start_synced;
 mod status_row;

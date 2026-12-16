@@ -3,6 +3,11 @@
 //! it. On the iPad the folder is in the app's Documents, so the Files app
 //! shows it too.
 
+pub(crate) mod layout;
+pub(crate) mod move_check;
+pub(crate) mod move_plan;
+pub(crate) mod root;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -47,6 +47,7 @@ mod set_playback;
 mod set_recording;
 mod sets;
 mod settings;
+mod setup;
 pub(crate) mod sleep;
 mod stream_setup;
 mod tempo_box;

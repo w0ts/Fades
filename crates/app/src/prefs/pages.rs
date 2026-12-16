@@ -631,6 +631,16 @@ pub(super) fn global_settings(ui: &mut Ui) -> Option<super::Global> {
         {
             action = Some(super::Global::ResetSettings);
         }
+        if crate::setup::READY_FOR_PEOPLE
+            && ui
+                .add(crate::toolkit::Button::new(tr("Run setup again")))
+                .on_hover_text(tr(
+                    "Where Fades keeps your music, the models and the performance test",
+                ))
+                .clicked()
+        {
+            action = Some(super::Global::RunSetup);
+        }
     });
     action
 }

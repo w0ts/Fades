@@ -35,6 +35,10 @@ pub(crate) const DEVICE_KEYS: &[&str] = &[
     "midi_clock_offsets",
     "collections",
     "folder_scans",
+    "storage_root",
+    "storage_root_kind",
+    "storage_move",
+    "setup",
     "recordings_dir",
     "samples_dir",
     "sets_dir",
@@ -174,6 +178,11 @@ mod tests {
             buffer_frames: Some(1024),
             tempo_range: 16.0,
             recordings_dir: PathBuf::from("/elsewhere/Recordings"),
+            storage_root: Some(PathBuf::from("/elsewhere/Fades")),
+            setup: crate::setup::SetupState {
+                seen: crate::setup::VERSION,
+                ..crate::setup::SetupState::default()
+            },
             ..Settings::default()
         };
         let bytes = serde_json::to_vec(&theirs).unwrap();
@@ -181,6 +190,8 @@ mod tests {
         assert_eq!(refused, Vec::<String>::new());
         assert_eq!(merged.buffer_frames, Some(256));
         assert_ne!(merged.recordings_dir, theirs.recordings_dir);
+        assert_eq!(merged.storage_root, None);
+        assert_eq!(merged.setup, mine.setup, "this device is set up by itself");
         assert!((merged.tempo_range - 16.0).abs() < 1e-9);
         let (all, _) = merge_settings(&mine, &bytes, true).unwrap();
         assert_eq!(all.buffer_frames, Some(1024));

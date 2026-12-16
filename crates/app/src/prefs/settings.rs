@@ -337,6 +337,13 @@ pub struct Settings {
     /// layouts and controller profiles.
     pub fx_panel_mode: [FxMode; FX_UNITS],
     pub fx_pattern_kits: [String; FX_UNITS],
+    /// The one folder Fades keeps its files in (`storage::layout`); `None`:
+    /// not chosen, every folder below stays where it is.
+    pub storage_root: Option<PathBuf>,
+    pub storage_root_kind: crate::storage::root::RootKind,
+    pub storage_move: crate::storage::root::MoveState,
+    /// What of the setup was gone through (`setup`).
+    pub setup: crate::setup::SetupState,
     pub recordings_dir: PathBuf,
     pub recording_prefix: String,
     pub recording_split_mb: u32,
@@ -589,6 +596,10 @@ impl Default for Settings {
             fx_routing: [FxRouting::Insert; FX_UNITS],
             fx_panel_mode: [FxMode::Group; FX_UNITS],
             fx_pattern_kits: std::array::from_fn(|_| String::new()),
+            storage_root: None,
+            storage_root_kind: crate::storage::root::RootKind::default(),
+            storage_move: crate::storage::root::MoveState::default(),
+            setup: crate::setup::SetupState::default(),
             recordings_dir: default_recordings_dir(),
             recording_prefix: String::new(),
             recording_split_mb: 650,

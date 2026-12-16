@@ -16,6 +16,7 @@ pub mod job_bar;
 pub mod knob;
 pub mod level;
 pub mod meter;
+pub mod option;
 pub mod page;
 mod panel;
 mod picture;

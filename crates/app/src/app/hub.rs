@@ -170,7 +170,8 @@ impl App {
     /// gain reduction and its threshold, in `strip_width`.
     pub(crate) fn keep_out_of_safe_area(&mut self, ui: &mut Ui, state: &EngineState, bottom: bool) {
         let mut insets = ui.ctx().input(egui::InputState::safe_area_insets).0;
-        let phone = crate::phone::on(ui.ctx());
+        // The setup has the screen to itself: no strips beside it.
+        let phone = crate::phone::on(ui.ctx()) && !self.setup.is_open();
         if phone {
             insets = crate::phone::phone_margins(insets, crate::phone::metrics(ui.ctx())).controls;
         }

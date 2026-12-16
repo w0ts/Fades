@@ -65,6 +65,7 @@ pub fn installed(model: Model) -> bool {
         Model::StemFast => stem_path(Size::Fast).is_file(),
         Model::StemBest => stem_path(Size::Best).is_file(),
         Model::CoreMl => coreml_path().is_dir(),
+        Model::Beat => crate::beat_model::usable().is_some(),
     }
 }
 
@@ -87,6 +88,7 @@ pub fn row(model: Model) -> ModelRow {
             })),
             true,
         ),
+        Model::Beat => (Some(megabytes(crate::beat_model::item().size)), true),
     };
     let fetch = if installed(model) {
         Fetch::Installed
@@ -111,8 +113,13 @@ pub fn rows() -> Vec<ModelRow> {
         .collect()
 }
 
-/// The real downloads: the stem models, each from the models release,
-/// verified by hash.
+/// The models the setup offers: those of the test, and the beat model.
+pub fn setup_rows() -> Vec<ModelRow> {
+    rows().into_iter().chain([row(Model::Beat)]).collect()
+}
+
+/// The real downloads: the stem models and the beat model, each from the
+/// models release, verified by hash.
 #[derive(Debug, Default)]
 pub struct Net;
 
@@ -141,6 +148,9 @@ impl Fetcher for Net {
                 )
             }
             Model::CoreMl => return install_coreml(&mut report, cancel),
+            Model::Beat => {
+                crate::model_bundle::fetch_all(&[crate::beat_model::item()], &mut report, cancel)
+            }
         };
         result.map_err(|e| e.to_string())
     }

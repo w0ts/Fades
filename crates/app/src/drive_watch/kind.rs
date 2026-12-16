@@ -239,13 +239,13 @@ pub fn probe(_mount: &Path) -> DriveKind {
 
 /// The device a mount is on now, to tell a remount at the same place.
 #[cfg(unix)]
-fn device_of(mount: &Path) -> Option<u64> {
+pub fn device_of(mount: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(mount).ok().map(|m| m.dev())
 }
 
 #[cfg(not(unix))]
-fn device_of(_mount: &Path) -> Option<u64> {
+pub fn device_of(_mount: &Path) -> Option<u64> {
     None
 }
 

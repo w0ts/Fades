@@ -123,6 +123,7 @@ impl App {
             Some(&s.sets_dir),
             Some(&s.stems_dir),
             s.foreign_stems_dir.as_ref(),
+            s.storage_root.as_ref(),
         ];
         for gone in before.iter().filter(|f| !after.contains(f)) {
             if !other_uses.iter().flatten().any(|u| *u == gone) {

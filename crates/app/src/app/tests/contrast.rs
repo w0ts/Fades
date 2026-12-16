@@ -128,6 +128,22 @@ fn every_screen_reads() {
         audit(&mut a, name, &mut h);
     }
 
+    // The setup: every step, in a window and on a phone.
+    for (size, touch) in [
+        (egui::vec2(1500.0, 1000.0), false),
+        (egui::vec2(852.0, 393.0), true),
+    ] {
+        let mut h = with_tracks("contrast-setup", size);
+        h.app.settings.compact_hub = touch;
+        h.app.open_setup(crate::setup::Who::Again);
+        for step in ["folder", "models", "test", "ready"] {
+            h.frame();
+            h.frame();
+            audit(&mut a, &format!("setup {step}, touch {touch}"), &mut h);
+            h.app.setup_continue();
+        }
+    }
+
     eprintln!(
         "contrast audit: {} texts judged, {} over images skipped, {} screens, {} states, {} frames",
         a.texts_checked, a.unresolved, a.screens, a.states, a.frames

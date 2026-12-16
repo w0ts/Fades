@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use fades_library::drives::{self, Availability, DriveRoot};
 
-pub use kind::DriveKind;
 use kind::KindCache;
+pub use kind::{DriveKind, device_of};
 
 mod kind;
 

@@ -40,7 +40,7 @@ pub(crate) struct DeviceTestState {
     /// The keylock engine last sent to the decks.
     pub(super) keylock_sent: fades_capability::KeylockQuality,
     effective: Effective,
-    stopped: Option<Abort>,
+    pub(super) stopped: Option<Abort>,
     pub(super) frames: u32,
     /// Tracks separated in the background for decks that were stopped.
     idle_jobs: Vec<i64>,
@@ -335,6 +335,7 @@ impl App {
             && self.reset_ask.is_none()
             && self.quit_ask.is_none()
             && !self.asking_device()
+            && !self.setup.is_open()
             && !self.device_test.running()
             && device_test::may_start(&self.device_test_env(state)).is_ok();
         self.update_performance(ctx, state, calm);

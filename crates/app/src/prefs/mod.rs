@@ -226,6 +226,8 @@ pub enum Global {
     ShowLogFile,
     ShowDvsLogFolder,
     ResetSettings,
+    /// The setup from its first step.
+    RunSetup,
     ClearStemCache,
     EmptyTrash,
     /// How long Fades' own trash keeps deleted files.
