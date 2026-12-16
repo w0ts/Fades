@@ -100,16 +100,58 @@ pub struct Block<'a> {
     pub name: &'a str,
 }
 
+/// How many bands a block's fade is drawn in: enough for its curve.
+const FADE_BANDS: u32 = 6;
+/// How far down a block the foot of its name stands.
+const NAME_FOOT: f32 = 0.8;
+
+/// How much of its colour a block shows `down` (0 to 1) from its top: clear
+/// there, gathering towards the foot, so that the name over it reads.
+fn fade(down: f32) -> f32 {
+    down.clamp(0.0, 1.0).powf(1.5)
+}
+
+/// The colour at a block's foot: `colour`, or as much darker as the name in
+/// `ink` needs (a pale one).
+fn foot(colour: Color32, ink: Color32) -> Color32 {
+    let behind = |c: Color32| Color32::BLACK.lerp_to_gamma(c, fade(NAME_FOOT));
+    let mut foot = colour;
+    while toolkit::ink::ratio(ink, behind(foot)) < toolkit::ink::BODY_RATIO {
+        foot = Color32::BLACK.lerp_to_gamma(foot, 0.95);
+    }
+    foot
+}
+
+/// A block's fill in `rect`: clear at its top, `foot` at its foot.
+fn faded(rect: Rect, foot: Color32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    for band in 0..=FADE_BANDS {
+        let down = band as f32 / FADE_BANDS as f32;
+        let y = egui::lerp(rect.y_range(), down);
+        let colour = foot.gamma_multiply(fade(down));
+        mesh.colored_vertex(pos2(rect.left(), y), colour);
+        mesh.colored_vertex(pos2(rect.right(), y), colour);
+        if band > 0 {
+            let at = 2 * band;
+            mesh.add_triangle(at - 2, at - 1, at);
+            mesh.add_triangle(at - 1, at + 1, at);
+        }
+    }
+    mesh
+}
+
 /// The strip of section blocks in `strip`, which shows the seconds of
-/// `window`: each block in its colour, its name in it where it fits.
+/// `window`: each block rises from its colour at the foot to nothing at the
+/// top, its name in it where it fits.
 pub fn strip(painter: &egui::Painter, strip: Rect, window: (f64, f64), blocks: &[Block<'_>]) {
     let font = toolkit::sans(Type::MICRO);
+    let ink = toolkit::ink::on(Color32::BLACK);
     for block in blocks {
         let Some(at) = span_rect(strip, window, block.span) else {
             continue;
         };
-        painter.rect_filled(at.shrink2(vec2(0.5, 0.0)), 0.0, block.colour);
-        let ink = toolkit::ink::on(block.colour);
+        let fill = faded(at.shrink2(vec2(0.5, 0.0)), foot(block.colour, ink));
+        painter.add(egui::Shape::mesh(fill));
         let room = at.width() - 2.0 * Space::XS;
         let fits = |text: &str| {
             painter
@@ -158,6 +200,43 @@ mod tests {
         assert!((under.top() - wave.bottom()).abs() < 1e-3);
         let low = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, STRIP));
         assert_eq!(split(low, true), (low, None), "too low to share");
+    }
+
+    #[test]
+    fn a_block_is_clear_at_its_top_and_in_its_colour_at_its_foot() {
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(50.0, STRIP));
+        let mesh = faded(rect, Color32::RED);
+        assert!(mesh.is_valid());
+        assert_eq!(mesh.calc_bounds(), rect);
+        assert_eq!(mesh.vertices[0].color.a(), 0);
+        assert_eq!(mesh.vertices.last().unwrap().color, Color32::RED);
+        let alphas: Vec<u8> = mesh.vertices.iter().map(|v| v.color.a()).collect();
+        assert!(alphas.is_sorted());
+    }
+
+    /// The name reads over every part's colour; only a pale one is darkened
+    /// for it.
+    #[test]
+    fn the_name_reads_on_every_part() {
+        use fades_analysis::section_map::PartKind;
+        let ink = toolkit::ink::on(Color32::BLACK);
+        for kind in [
+            PartKind::Intro,
+            PartKind::Groove,
+            PartKind::Build,
+            PartKind::Drop,
+            PartKind::Down,
+            PartKind::Break,
+            PartKind::Vocal,
+            PartKind::Chorus,
+            PartKind::Bridge,
+            PartKind::Outro,
+        ] {
+            let colour = crate::theme::section(Some(kind));
+            assert_eq!(foot(colour, ink), colour, "{kind:?} keeps its own");
+        }
+        let own = crate::theme::section(None);
+        assert_ne!(foot(own, ink), own);
     }
 
     #[test]
