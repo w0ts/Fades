@@ -1049,13 +1049,13 @@ fn padlock(painter: &egui::Painter, center: egui::Pos2, locked: bool, colour: eg
     );
 }
 
-/// A beat line over a waveform: a bar's first beat stands out from the
-/// others. `bar` for a bar's first beat.
+/// A beat line over a waveform, faint so that the waveform reads through
+/// the grid: a bar's first beat (`bar`) stands out from the others.
 fn grid_line(bar: bool, t: &theme::Theme) -> (egui::Color32, f32) {
     if bar {
-        (t.text.gamma_multiply(0.85), 2.0)
+        (t.text.gamma_multiply(0.5), 1.5)
     } else {
-        (t.text.gamma_multiply(0.35), 1.0)
+        (t.text.gamma_multiply(0.2), 1.0)
     }
 }
 
