@@ -772,6 +772,22 @@ pub(super) fn file_management_page(
     action
 }
 
+/// Whether the files there were have moved into the music folder.
+fn files_stand(state: &crate::storage::root::MoveState) -> Option<&'static str> {
+    use crate::storage::root::MoveState;
+    match state {
+        MoveState::Never => None,
+        MoveState::Offered => Some("Your files have not moved there yet."),
+        MoveState::Running(_) | MoveState::Undoing(_) => Some("Your files are moving."),
+        MoveState::Waiting(_) => {
+            Some("Your files are there. What was on a deck moves at the next start.")
+        }
+        MoveState::Stopped(_) => Some("Some of your files are there, the rest has not moved."),
+        MoveState::Done(_) => Some("Your files are there."),
+        MoveState::Declined => Some("The files from before stay where they were."),
+    }
+}
+
 /// The music folder, once people may choose one: where it is, and what can
 /// be done about the files moved into it.
 pub(super) fn music_folder(ui: &mut Ui, s: &Settings) -> Option<super::Global> {
@@ -791,13 +807,21 @@ pub(super) fn music_folder(ui: &mut Ui, s: &Settings) -> Option<super::Global> {
         };
         add(ui, "Change…", Global::MusicFolder);
         if matches!(s.storage_move, MoveState::Stopped(_) | MoveState::Offered) {
-            add(ui, "Move the rest", Global::Move(Action::Rest));
+            let name = if s.storage_move == MoveState::Offered {
+                "Move the files"
+            } else {
+                "Move the rest"
+            };
+            add(ui, name, Global::Move(Action::Rest));
         }
         if crate::storage::folders::undoable(s).is_some() {
             add(ui, "Undo the move", Global::Move(Action::Undo));
         }
     });
     text::note(ui, tr("Where Fades keeps what it writes."));
+    if let Some(stands) = files_stand(&s.storage_move) {
+        text::note(ui, tr(stands));
+    }
     ui.add_space(Space::L);
     pressed
 }

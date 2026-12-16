@@ -173,6 +173,30 @@ fn not_now_leaves_it_to_be_asked_for_in_the_preferences() {
     assert!(track(&mut h).starts_with(&new));
 }
 
+/// Closed before it began: the next start asks, with the same answer ticked.
+#[test]
+fn a_move_that_never_began_is_asked_about_at_the_next_start() {
+    let mut h = with_files("move-asked-again");
+    let old = track(&mut h);
+    let new = h.dir.join("drive");
+    choose(&mut h, &new);
+    h.app.setup.env.places.stay = true;
+    h.app.resume_move();
+    assert!(!h.app.setup.is_open(), "never where files stay");
+    h.app.setup.env.places.stay = false;
+    h.app.resume_move();
+    looked(&mut h);
+    assert!(shows(&mut h, "Move them here"));
+    assert_eq!(track(&mut h), old, "nothing moves before the answer");
+    press(&mut h, "Continue");
+    press(&mut h, "Open Fades");
+    over(&mut h);
+    assert!(track(&mut h).starts_with(&new));
+    h.app.moving = Moving::Idle;
+    h.app.resume_move();
+    assert!(!h.app.setup.is_open() && h.app.moving.is_idle(), "once");
+}
+
 /// A music folder that is not there: said, and nothing is written, there or
 /// anywhere else.
 #[test]

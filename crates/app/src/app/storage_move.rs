@@ -77,12 +77,11 @@ pub(crate) fn goes_on(state: &MoveState) -> bool {
 
 impl App {
     /// At the start: goes on with a move that was cut short, and with the
-    /// files the decks had loaded.
+    /// files the decks had loaded. One that was asked for and never began is
+    /// asked about again.
     pub(crate) fn resume_move(&mut self) {
-        if !goes_on(&self.settings.storage_move) {
-            return;
-        }
         match self.settings.storage_move.clone() {
+            MoveState::Offered if !self.setup.env.places.stay => self.change_music_folder(),
             MoveState::Running(log) | MoveState::Waiting(log) => self.start_move(Start::Rest(log)),
             MoveState::Undoing(log) => self.start_move(Start::Undo(log)),
             _ => {}
