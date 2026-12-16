@@ -131,17 +131,22 @@ impl Idle {
     }
 }
 
-/// Whether anything is playing or running that is heard or that a person
-/// started: a deck, the preview, a sample deck, the loop recorder, the drum
-/// machine. (What is only a tail is the output level's to judge.)
-pub(crate) fn sound_playing(state: &EngineState) -> bool {
-    use fades_engine::loop_recorder::State;
+/// Whether a deck plays; not one whose timecode record stands still.
+pub(crate) fn decks_playing(state: &EngineState) -> bool {
     let timecode = |d: usize| state.timecode.get(d).and_then(Option::as_ref);
     state
         .decks
         .iter()
         .enumerate()
         .any(|(d, deck)| crate::timecode::counts_as_playing(deck.playing, timecode(d)))
+}
+
+/// Whether anything is playing or running that is heard or that a person
+/// started: a deck, the preview, a sample deck, the loop recorder, the drum
+/// machine. (What is only a tail is the output level's to judge.)
+pub(crate) fn sound_playing(state: &EngineState) -> bool {
+    use fades_engine::loop_recorder::State;
+    decks_playing(state)
         || state.preview.playing
         || state.sample_deck.iter().flatten().any(|s| s.playing)
         || matches!(

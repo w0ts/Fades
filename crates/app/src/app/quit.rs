@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use eframe::egui::{Context, ViewportCommand};
 use fades_engine::EngineState;
 
+use super::sleep::decks_playing;
 use crate::App;
 use crate::i18n::tr;
 use crate::modal::{self, Ask};
@@ -23,10 +24,6 @@ pub(crate) enum Quit {
 /// Whether quitting asks first: a deck plays, or tasks run.
 fn asks(state: &EngineState, tasks: &[&str]) -> bool {
     decks_playing(state) || !tasks.is_empty()
-}
-
-fn decks_playing(state: &EngineState) -> bool {
-    state.decks.iter().any(|d| d.playing)
 }
 
 fn question(state: &EngineState, tasks: &[&str]) -> Option<String> {
@@ -187,6 +184,19 @@ mod tests {
             question(&state, &[]).as_deref(),
             Some("Caution! Decks are playing.\n\nQuit?")
         );
+    }
+
+    #[test]
+    fn a_timecode_deck_whose_record_stands_still_does_not_ask() {
+        let mut state = EngineState::default();
+        state.decks[0].playing = true;
+        state.timecode[0] = Some(fades_engine::timecode::TimecodeState::default());
+        assert_eq!(question(&state, &[]), None, "the record stands still");
+        state.timecode[0] = Some(fades_engine::timecode::TimecodeState {
+            pitch: 1.0,
+            ..fades_engine::timecode::TimecodeState::default()
+        });
+        assert!(question(&state, &[]).is_some(), "the record turns");
     }
 
     #[test]
