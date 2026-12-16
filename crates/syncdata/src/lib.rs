@@ -23,6 +23,7 @@ pub mod db;
 pub mod error;
 pub mod exporter;
 pub mod fracindex;
+pub mod given;
 pub mod importer;
 pub mod places;
 pub mod policy;
@@ -46,8 +47,8 @@ pub mod track_map;
 
 pub use clock::{Clock, Hlc};
 pub use coordinator::{
-    EngineTransport, Incoming, Progress, RunOptions, ScopeSource, SettingsStore, Shares,
-    SyncConfig, SyncData, SyncHandle, SyncSummary, SyncTransport, Wait,
+    EngineTransport, Incoming, Progress, RunOptions, ScopeSource, Shares, SyncConfig, SyncData,
+    SyncHandle, SyncSummary, SyncTransport, Wait,
 };
 pub use error::{Error, Result};
 pub use exporter::{ExportOptions, ExportReport, Exporter};
@@ -56,11 +57,11 @@ pub use policy::{
     FOLDER_AUDIO, FOLDER_CATALOG, FOLDER_LIBRARY, FOLDER_SETTINGS, PolicyResolver, audio_folder,
 };
 pub use record::{Kind, Register};
-pub use scope::{Catalog, CatalogList, Left, ListKind, Parts, Resolved, Scope};
+pub use scope::{Catalog, CatalogList, CollectionInfo, Left, ListKind, Parts, Resolved, Scope};
 pub use scope_file::{
     Filter, Local, Published, Summary, SummaryCollection, SummaryList, Take, Taken, Takes,
 };
-pub use settings::{Change, Item, Ledger, SettingsPack, Switches};
+pub use settings::{Change, Item, Ledger, Seen, SettingsPack, SettingsStore, Switches};
 pub use shard::FORMAT;
 pub use share_back::BackOut;
 pub use share_intake::{Intake, IntakeReport, awaited, kept_from, writable_lists};

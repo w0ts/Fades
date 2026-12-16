@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use crate::coordinator::*;
 use crate::policy::{FOLDER_LIBRARY, FOLDER_SETTINGS};
-use crate::settings::{CAT_MAPPINGS, Change, Item, Switches};
+use crate::settings::{
+    CAT_MAPPINGS, Change, Item, Seen, SettingsStore, Switches, add_seen, hash_of,
+};
 
 use super::*;
 
@@ -90,7 +92,7 @@ struct Node {
     data: SyncData,
     lib: Arc<Mutex<Library>>,
     store: Arc<Store>,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 fn nodes() -> [Node; 2] {
@@ -124,6 +126,7 @@ fn nodes() -> [Node; 2] {
             settings_root: paths[i].1.clone(),
             backup_dir: dir.path().join("backups"),
             switches: Switches::default(),
+            before: Switches::default(),
             library: true,
             wait: Duration::from_secs(1),
             identify: false,
@@ -141,7 +144,7 @@ fn nodes() -> [Node; 2] {
             data,
             lib,
             store,
-            _dir: dir,
+            dir,
         });
     }
     let [a, b] = <[Node; 2]>::try_from(out).unwrap_or_else(|_| unreachable!());
@@ -193,6 +196,36 @@ fn two_coordinators_sync_library_and_settings_with_progress_events() {
         seen.iter()
             .any(|p| matches!(p, Progress::Waiting { folder } if folder == FOLDER_LIBRARY))
     );
+}
+
+/// What the app said of a change reaches the ledger of the next round, and
+/// the rounds after it: its own form of the change is no edit.
+#[test]
+fn what_the_app_made_of_a_change_is_not_sent_back() {
+    let [a, b] = nodes();
+    let item = |bytes: &[u8]| Item {
+        category: CAT_MAPPINGS.into(),
+        name: "S4".into(),
+        bytes: bytes.to_vec(),
+    };
+    let round = |n: &Node| {
+        n.data
+            .run_once(RunOptions::default(), &CancelToken::new(), &|_| {})
+            .expect("round")
+            .settings_changes
+    };
+    let sent = Change::Put(item(b"MAP"));
+    a.store.apply(std::slice::from_ref(&sent)).expect("apply");
+    round(&a);
+    assert_eq!(round(&b), 1);
+    b.store.apply(&[Change::Put(item(b"map"))]).expect("apply");
+    let root = b.dir.path().join("set");
+    add_seen(&root, &[Seen::new(&sent, hash_of(Some(b"map")), false)]).expect("said");
+    for _ in 0..3 {
+        assert_eq!((round(&b), round(&a)), (0, 0));
+    }
+    assert!(!b.dir.path().join("set.seen.json").exists(), "read once");
+    assert_eq!(a.store.items(), [item(b"MAP")]);
 }
 
 #[test]
@@ -298,6 +331,7 @@ fn a_round_writes_the_cut_for_a_guest_and_nothing_without_a_share() {
         settings_root: dir.path().join("set"),
         backup_dir: dir.path().join("backups"),
         switches: Switches::default(),
+        before: Switches::default(),
         library: false,
         wait: Duration::from_secs(1),
         identify: false,

@@ -183,9 +183,8 @@ impl ScopeSource for HeadlessScope {
                 peer.to_string(),
                 Local {
                     scope,
-                    remove: BTreeSet::new(),
-                    held: false,
                     no_audio: true,
+                    ..Local::default()
                 },
             );
         }
@@ -355,6 +354,7 @@ fn start(args: &Args) -> Device {
         settings_root: sync_dir.join("settings"),
         backup_dir: args.home.join("backups"),
         switches: fades_syncdata::Switches::default(),
+        before: fades_syncdata::Switches::default(),
         library: true,
         wait: Duration::from_secs(20),
         identify: false,

@@ -61,9 +61,11 @@ pub(crate) mod restore;
 mod runner;
 pub mod scan;
 pub(crate) mod session;
+pub mod standing;
 pub mod state;
 pub(crate) mod sync_session;
 pub mod tls;
+pub mod traffic;
 pub mod vector;
 
 #[cfg(test)]

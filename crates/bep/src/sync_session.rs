@@ -41,6 +41,8 @@ struct FolderSession {
     dir_deletes: Vec<FileInfo>,
     /// Remote versions the resolver deferred: not asked again until they change.
     deferred: HashMap<String, Vec<(u64, u64)>>,
+    /// The byte counters of this folder with the peer.
+    traffic: Arc<crate::traffic::PeerTraffic>,
 }
 
 /// Where a connection was with a folder the engine replaced.
@@ -175,6 +177,7 @@ impl Session<'_> {
                 reported_up_to_date: false,
                 dir_deletes: Vec::new(),
                 deferred: HashMap::new(),
+                traffic: self.engine.traffic.of(self.peer, &rf.id),
             };
             // Our index: only what the peer has not seen.
             let (start, max, files) = folder.with_db(|db| {
@@ -256,6 +259,9 @@ impl Session<'_> {
             }
             Message::Request(request) => {
                 let response = self.serve(&request);
+                if let Some(fsn) = self.folders.get(&request.folder) {
+                    fsn.traffic.add_sent(response.data.len());
+                }
                 conn.send(&Message::Response(response))?;
             }
             Message::Response(response) => {
@@ -263,6 +269,7 @@ impl Session<'_> {
                     return Ok(());
                 };
                 if let Some(fsn) = self.folders.get_mut(&folder_id) {
+                    fsn.traffic.add_received(response.data.len());
                     let folder = Arc::clone(&fsn.folder);
                     let mut ctx = Ctx {
                         engine: self.engine,

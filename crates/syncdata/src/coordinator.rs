@@ -25,7 +25,7 @@ use crate::policy::FOLDER_CATALOG;
 use crate::policy::{FOLDER_LIBRARY, FOLDER_SETTINGS};
 use crate::scope::Catalog;
 use crate::scope_file::{self, Published, Summary, Takes};
-use crate::settings::{Change, Item, Ledger, SettingsPack, Switches};
+use crate::settings::{self, Ledger, SettingsPack, SettingsStore, Switches};
 use crate::share_back::{self, BackOut};
 use crate::share_export::{self, GuestShare};
 use crate::share_in::Gate;
@@ -57,14 +57,6 @@ pub trait SyncTransport: Send + Sync {
     ) -> std::result::Result<Wait, String>;
 }
 
-/// The app's mappings, kits and portable preferences.
-pub trait SettingsStore: Send + Sync {
-    /// Every item that may travel (the app applies its allowlist here).
-    fn items(&self) -> Vec<Item>;
-    /// Applies what other devices changed.
-    fn apply(&self, changes: &[Change]) -> std::result::Result<(), String>;
-}
-
 /// This library as the other devices' pickers see it, and what this device
 /// takes from each of them: the app works it out (it owns the collections
 /// and evaluates smart lists) from the library, on the round's thread,
@@ -79,6 +71,11 @@ pub trait ScopeSource: Send + Sync + std::fmt::Debug {
     ) -> std::result::Result<(Catalog, BTreeMap<String, u64>), String>;
     /// What this device takes from each listed device (by its ID).
     fn takes(&self) -> Takes;
+    /// What this device gives each other one (by its directory name), to
+    /// publish; `None`: not said, as an earlier version.
+    fn gives(&self) -> Option<crate::given::Gives> {
+        None
+    }
 }
 
 /// [`SyncTransport`] for a running `fades_bep::SyncEngine`. A folder counts as
@@ -165,6 +162,9 @@ pub struct SyncConfig {
     /// Where safety copies of the library go.
     pub backup_dir: PathBuf,
     pub switches: Switches,
+    /// The kinds taken of a device that does not say what it gives (an
+    /// earlier version): this device's own switches.
+    pub before: Switches,
     /// The library travels (off: a round does the settings only).
     pub library: bool,
     /// How long to wait for the peers per folder.
@@ -406,8 +406,12 @@ impl SyncData {
         if let Some(root) = &c.catalog_root {
             scope_file::write_summary(root, &c.device, &Summary::of(&catalog, &sizes))?;
         }
-        let takes = scope_file::takes_for(&c.library_root, &source.takes());
-        Ok(Some(Published { catalog, takes }))
+        let takes = scope_file::agreed(&c.library_root, &c.device, &source.takes());
+        Ok(Some(Published {
+            catalog,
+            takes: scope_file::takes_for(&c.library_root, &takes),
+            gives: source.gives(),
+        }))
     }
 
     fn run_inner(
@@ -451,8 +455,10 @@ impl SyncData {
         let pack = SettingsPack::new(&c.device, &c.settings_root, c.switches);
         let mut ledger = self.load_ledger()?;
         if let Some(store) = &self.settings {
-            pack.export(&store.items(), &mut ledger, now_ms())?;
+            settings::take_seen(&c.settings_root, &mut ledger);
+            pack.export(store.as_ref(), &mut ledger, now_ms())?;
             self.save_ledger(&ledger)?;
+            settings::clear_seen(&c.settings_root);
         }
         if c.catalog_root.is_some() {
             // The pickers on the other devices wait for it; never a reason
@@ -500,9 +506,12 @@ impl SyncData {
         }
         summary.shares_in = self.import_shares(opts, cancel, on)?;
         if let Some(store) = &self.settings {
-            let got = pack.import(&mut ledger)?;
-            store.apply(&got.changes).map_err(Error::Transport)?;
+            // What each device gives may have just arrived.
+            let got = self.taking(pack).import(&mut ledger)?;
+            // Before the app has them: until it says what became of them
+            // they are handed to it again.
             self.save_ledger(&ledger)?;
+            store.apply(&got.changes).map_err(Error::Transport)?;
             summary.settings_changes = got.changes.len();
             on(Progress::SettingsApplied {
                 changes: got.changes.len(),
@@ -513,6 +522,23 @@ impl SyncData {
 
     /// Merges the other devices' records into the library, as this
     /// device's choices say.
+    /// `pack` taking from each device the kinds it gives this one.
+    fn taking(&self, pack: SettingsPack) -> SettingsPack {
+        let c = &self.config;
+        let Some(source) = &c.scope else {
+            return pack;
+        };
+        let dirs = pack.dir_names();
+        let from = scope_file::kinds_taken(
+            &c.library_root,
+            &c.device,
+            &source.takes(),
+            c.before,
+            &dirs,
+        );
+        pack.with_sources(from)
+    }
+
     fn import_library(
         &self,
         opts: RunOptions,

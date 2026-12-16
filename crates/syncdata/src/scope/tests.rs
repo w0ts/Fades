@@ -38,6 +38,7 @@ fn catalog() -> Catalog {
         ]
         .into(),
         tracks: set(&["u1", "u2", "u3", "u4", "u5", "u6", "u7"]),
+        collection_info: Vec::new(),
     }
 }
 
@@ -45,7 +46,7 @@ fn parts(collections: &[&str], playlists: &[&str]) -> Scope {
     Scope::Parts(Parts {
         collections: set(collections),
         playlists: set(playlists),
-        unreadable: false,
+        ..Parts::default()
     })
 }
 

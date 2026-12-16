@@ -110,6 +110,8 @@ struct ScopePlan {
     sources: BTreeMap<String, SourceScope>,
     /// Devices not chosen yet: nothing of their records is read.
     held: BTreeSet<String>,
+    /// Those of them that are only held until their catalog is here.
+    waiting: BTreeSet<String>,
     /// Every list must be projected again (a scope grew to the whole
     /// library).
     all: bool,
@@ -127,6 +129,13 @@ struct ScopePlan {
 }
 
 impl ScopePlan {
+    /// The devices whose collections are kept: those taken from, and those
+    /// whose catalog is only not here yet.
+    fn known(&self) -> BTreeSet<String> {
+        let taken = self.sources.keys().chain(&self.waiting);
+        taken.cloned().collect()
+    }
+
     fn filter(&self, device: &str) -> Filter {
         match self.sources.get(device) {
             Some(s) => s.filter.clone(),
@@ -338,7 +347,8 @@ impl Importer {
                 };
                 let r = r.as_ref();
                 let refused = admitted.as_ref().is_some_and(|a| !a.allows(r));
-                if refused || !filter.admits(r.kind, &r.key) {
+                let kept = plan.sources.get(device).is_some_and(|s| s.keeps(r));
+                if refused || kept || !filter.admits(r.kind, &r.key) {
                     continue;
                 }
                 seen += 1;
@@ -364,7 +374,7 @@ impl Importer {
         // A device that is gone, or has nothing chosen, keeps no collections
         // (a share says nothing about the own devices').
         if self.gate.is_none() {
-            let keep: BTreeSet<String> = plan.sources.keys().cloned().collect();
+            let keep = plan.known();
             scope_db::forget_collections_except(tx, &keep)?;
         }
         let projected = project_all(tx, &changed, plan, self.gate.is_some())?;
@@ -399,6 +409,9 @@ impl Importer {
         let all = scope_file::sources(&self.root, self.takes.as_ref(), &self.device);
         for source in all {
             if source.held {
+                if source.problem.is_some() {
+                    plan.waiting.insert(source.device.clone());
+                }
                 plan.held.insert(source.device);
                 continue;
             }
@@ -432,7 +445,7 @@ impl Importer {
             }
             plan.sources.insert(source.device.clone(), source);
         }
-        let keep: BTreeSet<String> = plan.sources.keys().cloned().collect();
+        let keep = plan.known();
         if !scope_db::stale_collection_sources(conn, &keep)?.is_empty() {
             plan.changed = true;
         }

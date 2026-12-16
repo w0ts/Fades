@@ -85,7 +85,7 @@ impl Choice {
                 scope: self.scope.clone(),
                 remove: self.remove.clone(),
                 held: self.held,
-                no_audio: false,
+                ..Local::default()
             },
         )]
         .into()
@@ -98,7 +98,11 @@ fn export_taking(d: &mut Dev, other: &str, choice: &Choice, extra: &dyn Fn(&mut 
     let catalog = catalog_of(d, extra);
     let takes = scope_file::takes_for(d.root(), &choice.takes(other));
     Exporter::new(&d.id, d.root())
-        .with_scope(Published { catalog, takes })
+        .with_scope(Published {
+            catalog,
+            takes,
+            gives: None,
+        })
         .run(
             &mut d.lib,
             ExportOptions {
@@ -500,15 +504,12 @@ fn records_before_the_catalog_bring_nothing_until_it_arrives() {
     deliver(&devs[0], &devs[1]);
     let catalog = scope_file::file_of(devs[1].root(), &shard::device_dir(A));
     fs::remove_file(&catalog).expect("not yet arrived");
+    // Held until its catalog says what it gives: nothing of its files is
+    // read yet, so all of them are read once it is here.
     let report = import_taking(&mut devs[1], A, &choice);
     assert_eq!(track_uids(&mut devs[1]), Vec::<String>::new());
     assert_eq!(list_names(&mut devs[1]), Vec::<String>::new());
-    assert!(
-        report
-            .issues
-            .iter()
-            .any(|i| matches!(i.skip, shard::Skip::Scope(_)))
-    );
+    assert_eq!(report.registers_changed, 0);
     deliver(&devs[0], &devs[1]);
     import_taking(&mut devs[1], A, &choice);
     assert_eq!(list_names(&mut devs[1]), ["P1"]);

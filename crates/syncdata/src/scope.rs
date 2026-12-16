@@ -40,7 +40,11 @@ pub enum Scope {
 /// has on every device), collections by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Parts {
+    /// Collections by name: what earlier versions picked (an identity is
+    /// matched first, see `collection_ids`).
     pub collections: BTreeSet<String>,
+    /// Collections by identity.
+    pub collection_ids: BTreeSet<String>,
     pub playlists: BTreeSet<String>,
     /// The saved choice could not all be read: what could not was left out.
     pub unreadable: bool,
@@ -80,9 +84,11 @@ impl Scope {
             Some("parts") => {
                 let mut unreadable = false;
                 let collections = names(value.get("collections"), &mut unreadable);
+                let collection_ids = names(value.get("collection_ids"), &mut unreadable);
                 let playlists = names(value.get("playlists"), &mut unreadable);
                 Self::Parts(Parts {
                     collections,
+                    collection_ids,
                     playlists,
                     unreadable,
                 })
@@ -97,9 +103,15 @@ impl Scope {
     pub fn to_value(&self) -> Value {
         match self {
             Self::Whole => json!({ "kind": "whole" }),
+            Self::Parts(p) if p.collection_ids.is_empty() => json!({
+                "kind": "parts",
+                "collections": p.collections,
+                "playlists": p.playlists,
+            }),
             Self::Parts(p) => json!({
                 "kind": "parts",
                 "collections": p.collections,
+                "collection_ids": p.collection_ids,
                 "playlists": p.playlists,
             }),
         }
@@ -185,6 +197,59 @@ pub struct Catalog {
     pub collections: BTreeMap<String, BTreeSet<String>>,
     /// Every track's identity.
     pub tracks: BTreeSet<String>,
+    /// Each collection's identity, name and the devices it is shared with
+    /// (its members are under its name in `collections`). Empty in the
+    /// catalog of an earlier version: its collections have no identity,
+    /// and none of them is matched by name.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "readable_infos"
+    )]
+    pub collection_info: Vec<CollectionInfo>,
+}
+
+/// A collection's identity as a catalog or summary publishes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CollectionInfo {
+    /// The identity it has on every device it is shared with.
+    pub id: String,
+    pub name: String,
+    /// When it was last named (milliseconds since 1970; 0: not known).
+    pub named: u64,
+    /// The devices (their IDs) it is shared with.
+    pub to: Vec<String>,
+}
+
+/// The collection identities that read; an entry this version cannot read,
+/// or one without identity, is passed over.
+fn readable_infos<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<CollectionInfo>, D::Error> {
+    let entries = Vec::<Value>::deserialize(d)?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<CollectionInfo>(v).ok())
+        .filter(|c| !c.id.trim().is_empty())
+        .collect())
+}
+
+impl Catalog {
+    /// The identity of each collection that holds track `uid`.
+    pub fn collection_ids_of(&self, uid: &str) -> Vec<&CollectionInfo> {
+        self.collection_info
+            .iter()
+            .filter(|c| {
+                self.collections
+                    .get(&c.name)
+                    .is_some_and(|m| m.contains(uid))
+            })
+            .collect()
+    }
+
+    /// The members of the collection whose identity is `id`.
+    pub fn members_of_id(&self, id: &str) -> Option<&BTreeSet<String>> {
+        let info = self.collection_info.iter().find(|c| c.id == id)?;
+        self.collections.get(&info.name)
+    }
 }
 
 /// What a scope comes to in one library.
@@ -273,6 +338,18 @@ impl Catalog {
             for name in &list.collections {
                 if let Some((n, members)) = self.collection(name) {
                     out.collections.insert(n.clone(), members.clone());
+                }
+            }
+        }
+        for id in &parts.collection_ids {
+            let info = self.collection_info.iter().find(|c| &c.id == id);
+            match info.and_then(|c| self.collections.get_key_value(&c.name)) {
+                Some((n, members)) => {
+                    out.tracks.extend(members.iter().cloned());
+                    out.collections.insert(n.clone(), members.clone());
+                }
+                None => {
+                    out.missing.insert(id.clone());
                 }
             }
         }

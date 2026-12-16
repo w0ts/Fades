@@ -611,6 +611,41 @@ fn what_is_needed_follows_the_patterns() {
     assert!(b.read("two/b.bin").is_none());
 }
 
+/// The files still to come are listed by name and size, sorted, with the
+/// folder's own patterns: the same files `needed` counts.
+#[test]
+fn the_files_still_needed_are_listed_by_name() {
+    let (mut a, mut b) = (Side::new(), Side::new());
+    a.write("two/b.bin", &bytes(3000, 2));
+    a.write("one/a.bin", &bytes(1000, 1));
+    a.write("three/c.bin", &bytes(500, 3));
+    let mut fb = b.folder().with_kind(FolderType::ReceiveOnly);
+    fb.ignore = crate::ignore::allow_only(["one/a.bin", "two/b.bin"]);
+    a.start_engine(a.folder(), Arc::new(ConflictCopyResolver), |c| c);
+    // Every pull round is refused: the files stay needed.
+    b.start_engine(fb, Arc::new(ConflictCopyResolver), |mut c| {
+        c.max_pull_bytes = 1;
+        c
+    });
+    assert_eq!(b.engine().needed_files("nope"), None);
+    connect(&mut a, &mut b);
+    eventually("b knows a's index", || {
+        b.engine()
+            .needed("docs", None)
+            .is_some_and(|n| n.files == 2)
+    });
+    let listed = b.engine().needed_files("docs").unwrap();
+    assert_eq!(
+        listed,
+        [
+            ("one/a.bin".to_owned(), 1000),
+            ("two/b.bin".to_owned(), 3000)
+        ]
+    );
+    let need = b.engine().needed("docs", None).unwrap();
+    assert_eq!(need.bytes, listed.iter().map(|(_, size)| size).sum::<u64>());
+}
+
 /// A send-only folder knows when the receive-only side has a file of it:
 /// what a host waits for before it forgets a removed guest.
 #[test]
@@ -710,5 +745,26 @@ fn a_peer_cannot_request_blocks_of_a_folder_not_offered_to_it() {
         code_of(2),
         Some(crate::proto::ErrorCode::NoError as i32),
         "offered: served"
+    );
+}
+
+#[test]
+fn the_bytes_moved_are_counted_per_peer_both_ways() {
+    let (mut a, mut b) = pair(FolderType::SendReceive, FolderType::SendReceive);
+    let big = bytes(300_000, 5);
+    a.write("one.bin", &big);
+    assert_eq!(a.engine().transferred(b.id).sent, 0, "nothing before");
+    connect(&mut a, &mut b);
+    eventually("b has a's file", || {
+        b.read("one.bin").as_deref() == Some(&big[..])
+    });
+    let len = big.len() as u64;
+    eventually("both sides counted the file's blocks", || {
+        a.engine().transferred(b.id).sent >= len && b.engine().transferred(a.id).received >= len
+    });
+    assert_eq!(
+        a.engine().transferred(b.id).received,
+        0,
+        "b had nothing to send"
     );
 }

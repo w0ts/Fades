@@ -291,6 +291,8 @@ pub struct SyncEngine {
     folders: Mutex<Vec<Arc<Folder>>>,
     generation: AtomicU64,
     pub(crate) cancel: CancelToken,
+    /// The block bytes moved with each peer.
+    pub(crate) traffic: crate::traffic::Traffic,
 }
 
 impl fmt::Debug for SyncEngine {
@@ -323,6 +325,7 @@ impl SyncEngine {
             folders: Mutex::new(Vec::new()),
             generation: AtomicU64::new(1),
             cancel: CancelToken::new(),
+            traffic: crate::traffic::Traffic::default(),
         });
         let weak: Weak<Self> = Arc::downgrade(&engine);
         let cancel = engine.cancel.clone();
@@ -436,6 +439,21 @@ impl SyncEngine {
         folder.with_db(|db| db.peers.get(&peer).map(|v| (v.index_id, v.max_sequence)))
     }
 
+    /// The block bytes received from and sent to `peer` since the engine
+    /// started, over all its connections and folders (cheap: for a screen
+    /// that works out speeds from it).
+    pub fn transferred(&self, peer: DeviceId) -> crate::traffic::Transferred {
+        self.traffic.read(peer)
+    }
+
+    /// [`SyncEngine::transferred`], folder by folder (by folder ID).
+    pub fn transferred_by_folder(
+        &self,
+        peer: DeviceId,
+    ) -> std::collections::BTreeMap<String, crate::traffic::Transferred> {
+        self.traffic.by_folder(peer)
+    }
+
     /// Whether `peer` said it holds the file `name` of the folder as this
     /// device has it now.
     pub fn peer_has(&self, id: &str, name: &str, peer: DeviceId) -> bool {
@@ -458,6 +476,34 @@ impl SyncEngine {
     /// instead, to ask what other patterns would let in). Deletions are not
     /// counted. `None` for a folder that is not shared.
     pub fn needed(&self, id: &str, ignore: Option<&[String]>) -> Option<Need> {
+        self.with_wanted(id, ignore, |wanted| Need {
+            files: wanted.len(),
+            bytes: wanted.values().sum(),
+        })
+    }
+
+    /// The files [`SyncEngine::needed`] counts, by name with their size,
+    /// sorted by name: what is still to come of a folder, with its own
+    /// ignore patterns. `None` for a folder that is not shared.
+    pub fn needed_files(&self, id: &str) -> Option<Vec<(String, u64)>> {
+        self.with_wanted(id, None, |wanted| {
+            let mut files: Vec<(String, u64)> = wanted
+                .iter()
+                .map(|(name, size)| ((*name).to_owned(), *size))
+                .collect();
+            files.sort();
+            files
+        })
+    }
+
+    /// Gives `f` the files the peers offer of a folder that this device
+    /// has not got yet, by name with their largest size (see `needed`).
+    fn with_wanted<R>(
+        &self,
+        id: &str,
+        ignore: Option<&[String]>,
+        f: impl FnOnce(&HashMap<&str, u64>) -> R,
+    ) -> Option<R> {
         let folder = self.find_folder(id)?;
         let other = ignore.map(crate::ignore::Ignore::parse);
         let rules = other.as_ref().unwrap_or(&folder.ignore);
@@ -479,10 +525,7 @@ impl SyncEngine {
                     *slot = (*slot).max(size);
                 }
             }
-            Need {
-                files: wanted.len(),
-                bytes: wanted.values().sum(),
-            }
+            f(&wanted)
         }))
     }
 
