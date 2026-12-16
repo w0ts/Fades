@@ -138,6 +138,19 @@ pub fn went_to(ctx: &egui::Context) -> Option<Layer> {
         .flatten()
 }
 
+/// Where the last frame's Esc went, asked between frames.
+#[cfg(test)]
+pub fn last_went_to(ctx: &egui::Context) -> Option<Layer> {
+    load(ctx).target
+}
+
+/// Whether a popup window, a dialog or a menu was open when the last frame
+/// ended; asked before [`begin`].
+pub fn popup_open(ctx: &egui::Context) -> bool {
+    let state = load(ctx);
+    state.menu || !state.popups.is_empty() || egui::Popup::is_any_open(ctx)
+}
+
 /// The frame of a window [`begin`] was asked for ends: remembers the text
 /// field that has the keyboard, for the next frame's Esc.
 pub fn end(ctx: &egui::Context) {

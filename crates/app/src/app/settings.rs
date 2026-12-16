@@ -57,6 +57,37 @@ impl App {
         self.share_deck_layout();
     }
 
+    /// The stem lanes action: a click on "Stem lanes when available" on the
+    /// deck whose big view the decks share, carried to the four decks.
+    pub(crate) fn toggle_stem_lanes(&mut self) {
+        let sizes = self.decks.each_ref().map(DeckView::size);
+        self.decks[big_view_deck(&sizes)].toggle_stem_lanes();
+        self.share_deck_layout();
+    }
+
+    /// Cmd+F (Ctrl+F off macOS): the library's search box takes the
+    /// keyboard, the compact hub's library opening for it. Not under an open
+    /// dialog or menu, nor in learn mode.
+    pub(crate) fn find_key(&mut self, ctx: &egui::Context, learning: bool) {
+        // Exactly: Ctrl+Cmd+F is full screen.
+        let find = |e: &egui::Event| {
+            matches!(e, egui::Event::Key { key: egui::Key::F, pressed: true, modifiers, .. }
+                if modifiers.matches_exact(egui::Modifiers::COMMAND))
+        };
+        let pressed = ctx.input_mut(|i| {
+            let events = i.events.len();
+            i.events.retain(|e| !find(e));
+            i.events.len() < events
+        });
+        if !pressed || learning || crate::escape::popup_open(ctx) {
+            return;
+        }
+        if self.compact_hub() && !self.library_open() {
+            self.toggle_library();
+        }
+        self.browser.find();
+    }
+
     fn sync_browser_settings(&mut self) {
         let matching = &mut self.browser.suggestions.matching.settings;
         matching.take_rules(&self.settings.matching);

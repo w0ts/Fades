@@ -4710,6 +4710,17 @@
     },
     {
       "action": {
+        "action": "StemLanesToggle"
+      },
+      "device": 1,
+      "input": {
+        "Key": "."
+      },
+      "interaction": "Trigger",
+      "invert": false
+    },
+    {
+      "action": {
         "action": "PlayPause",
         "deck": 0
       },
@@ -6661,6 +6672,16 @@
           },
           "input": {
             "Key": ","
+          },
+          "interaction": "Trigger",
+          "invert": false
+        },
+        {
+          "action": {
+            "action": "StemLanesToggle"
+          },
+          "input": {
+            "Key": "."
           },
           "interaction": "Trigger",
           "invert": false

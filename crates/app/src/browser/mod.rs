@@ -373,6 +373,8 @@ pub struct Browser {
     shared: shared::Shared,
     search: String,
     search_error: Option<String>,
+    /// The search field takes the keyboard in the next frame (`find`).
+    find: bool,
     search_history: Vec<String>,
     view: Vec<i64>,
     view_source: Vec<usize>,
@@ -604,6 +606,7 @@ impl Browser {
             tree_actions: Vec::new(),
             search: String::new(),
             search_error: None,
+            find: false,
             search_history: Vec::new(),
             view: Vec::new(),
             view_source: Vec::new(),

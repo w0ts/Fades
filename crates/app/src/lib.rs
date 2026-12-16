@@ -1054,6 +1054,7 @@ impl App {
         self.undo.begin_frame(&ctx);
         let learning = self.controls.as_ref().is_some_and(Controls::learning);
         learn_mode::begin_frame(&ctx, learning);
+        self.find_key(&ctx, learning);
         // Where this frame's Esc goes: one layer, the topmost (`escape`).
         escape::begin(&ctx, learning, false, self.full_screen.is_on());
         if let Some(snapshot) = &mut self.snapshot {

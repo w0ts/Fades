@@ -43,6 +43,7 @@ mod external_mixer;
 mod fades_sync;
 mod fades_sync_rounds;
 mod favorite_drops;
+mod find_key;
 mod fluid;
 mod folders;
 mod frame_cost;

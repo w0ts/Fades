@@ -86,6 +86,9 @@ impl Browser {
                 self.recompute();
                 search.request_focus();
             }
+            if std::mem::take(&mut self.find) {
+                self.focus_search(&search);
+            }
             #[cfg(test)]
             {
                 self.drawn.search = search.rect;
@@ -102,6 +105,23 @@ impl Browser {
             ui.colored_label(t.danger, format!("Search: {e}"))
                 .on_hover_text(SEARCH_HELP);
         }
+    }
+
+    /// Puts the keyboard in the search field, its text selected: typing
+    /// replaces it. A folded left pane opens.
+    pub(crate) fn find(&mut self) {
+        self.open_sources();
+        self.find = true;
+    }
+
+    fn focus_search(&self, field: &egui::Response) {
+        use egui::text::{CCursor, CCursorRange};
+        field.request_focus();
+        let mut state = TextEdit::load_state(&field.ctx, field.id).unwrap_or_default();
+        let end = CCursor::new(self.search.chars().count());
+        let all = CCursorRange::two(CCursor::new(0), end);
+        state.cursor.set_char_range(Some(all));
+        state.store(&field.ctx, field.id);
     }
 
     /// The x at the right end of the search field, shown while it has text.

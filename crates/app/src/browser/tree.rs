@@ -499,6 +499,12 @@ impl Browser {
         self.touch.sources_hidden = hidden;
     }
 
+    /// Shows the sources pane, to stay.
+    pub(super) fn open_sources(&mut self) {
+        self.touch.peek_until = None;
+        self.touch.sources_hidden = false;
+    }
+
     /// Folds the sources pane away, or shows it.
     pub fn toggle_sources(&mut self) {
         self.touch.peek_until = None;

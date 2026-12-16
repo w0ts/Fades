@@ -270,6 +270,15 @@ impl DeckView {
         self.apply_entry(Entry::Above(wave), false);
     }
 
+    /// The stem lanes action: a click on their entry, where it can be
+    /// clicked (stems switched on).
+    pub(crate) fn toggle_stem_lanes(&mut self) {
+        let lanes = Entry::BigView(BigView::StemLanes);
+        if self.entry_enabled(lanes) {
+            self.apply_entry(lanes, self.parts.big_view == BigView::StemLanes);
+        }
+    }
+
     /// A click on the size `size` in the panel.
     #[cfg(test)]
     pub(crate) fn pick_size(&mut self, size: DeckSize) {
