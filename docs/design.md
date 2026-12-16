@@ -534,16 +534,22 @@ no General page.
     "Tracks · 8.1 MB/s · 4 min left"): they keep their height, a pause reads
     0 B/s, and they go once, 20 s after the last of it. Before the totals are
     known it says "Comparing lists…".
-  - **Share with <name>**, in the open card of an own device, is the only
-    place that says what is shared: **Music** Nothing / Everything / Some,
-    then Controller mappings, Kits (only with the drum machine) and
-    Preferences as three ticks. With Some the ticked collections and
-    playlists are listed with their tracks and size, and Choose… shows all
-    there are, folders indented; a ticked folder takes its playlists along.
-    A collection the device does not take whole says how many tracks it
-    takes. One line says what the device shares with this one; a share left
-    out here has an Add button. Someone else's device keeps its own list,
-    and is asked first. No other section and no tick per device elsewhere.
+  - **Shared with <name>**, in the open card of an own device, is the
+    pair's one list, the same on both devices' cards: Controller mappings,
+    Kits (only with the drum machine) and Preferences as three ticks, then
+    the collections and playlists of both libraries with their tracks here
+    and there, and where one is that only one device has. A tick on either
+    device is a tick on both, and goes both ways; nothing is ticked to
+    begin with. Choose… shows all there are, folders indented; a ticked
+    folder takes its playlists along. Unticking deletes nothing. Two
+    different lists of the same name are asked about on both devices
+    (Merge / Rename the one here / Later), in a Popup and on the card; the
+    first answer counts. Most of a shared collection gone at once on one
+    device is asked about there, the same way (Remove there too / Keep them
+    / Later), and nothing is removed before the answer. The status line is the pair's
+    (`sync_host/pair_line.rs`): both cards say the same. Someone else's
+    device keeps its own list ("Share with"), and is asked first. No other
+    section and no tick per device elsewhere.
   - **Add a device** is one dialog (the Popup pattern, above Preferences
     when they fill the screen): the device ID field (focused), Scan QR
     code (iOS only) and Paste ID, then Cancel (Esc) / Add device (Enter,
@@ -551,18 +557,17 @@ no General page.
     what it gets is ticked on its card. A wrong or own ID
     says why in red and the dialog stays.
   - **The rule of sharing** (`sync_host/given.rs` for what a device is
-    given, `syncdata/src/given.rs` for what is taken): the device that
-    shares decides, and publishes one entry per own device; an own device
-    takes exactly that, audio included, when it fits the free space (with
+    given, `syncdata/src/pair.rs` for the list the two share,
+    `syncdata/src/given.rs` for what is taken): each device publishes what
+    the pair shares; the other takes exactly that, audio included, when it fits the free space (with
     the audio already coming from the other devices) and the
     cellular option allows it. Unticking sends nothing new and deletes
     nothing there. A kind of settings is withheld by the device that
     receives, which passes over the files of a device that does not give it
     that kind: all devices share one settings folder, and a file left out
     of it would read as a deletion.
-    *Settings of an earlier version:* the ticked collections are Some, the
-    three switches that counted for every device count for each until its
-    own are ticked, and what was chosen to come here shares nothing.
+    *Settings of an earlier version:* nothing is carried over: every pair
+    starts with nothing ticked, and what is on a device stays there.
     *A device not updated yet:* what it sends is taken as was chosen here
     before; it takes what was chosen on it, with no more audio than it is
     given, and an unticked kind reaches it unless it is off for every
