@@ -139,7 +139,6 @@ pub fn keep_backup(path: &std::path::Path) {
 #[serde(default)]
 pub struct InputRouting {
     pub decks: [Option<(u16, u16)>; DECKS],
-    pub microphone: Option<(u16, u16)>,
     #[serde(default)]
     pub send: Option<(u16, u16)>,
 }
@@ -253,6 +252,9 @@ pub struct Settings {
     /// header readouts), shared by the two decks of a row like the sizes.
     pub deck_parts: [crate::deck_view::DeckParts; DECKS],
     pub beat_jump_pages: [u8; DECKS],
+    /// Each deck's pad mode, for the next launch (kept apart from the
+    /// layouts).
+    pub pad_modes: [fades_control::pad_modes::PadMode; DECKS],
     pub screen_layout: crate::screen::Layout,
     /// The layout of the 480 × 272 screens.
     pub screen_layout_wide: crate::screen::Layout,
@@ -261,7 +263,6 @@ pub struct Settings {
     pub screen_logo: Option<PathBuf>,
     pub input_routing: InputRouting,
     pub external_mixer: ExternalMixer,
-    pub microphone_gain: f32,
     pub status: crate::status::Status,
     pub bend_sensitivity: f64,
     pub bend_progressive: bool,
@@ -459,8 +460,16 @@ pub struct Settings {
     pub factory_kits: u8,
     #[serde(deserialize_with = "crate::browser::TreeNode::read_list")]
     pub hidden_tree_nodes: Vec<crate::browser::TreeNode>,
+    /// The order of the left pane's top-level items, as moved by the
+    /// person (empty: the default order; an item missing from it takes its
+    /// default place).
+    #[serde(deserialize_with = "crate::browser::TreeNode::read_list")]
+    pub tree_order: Vec<crate::browser::TreeNode>,
     /// Drives that never open as guests, by volume name.
     pub not_guest_drives: Vec<String>,
+    /// The guest drives whose tracks join the Collection list, by volume
+    /// name (kept while the drive is away).
+    pub guest_collections: Vec<String>,
     pub favorites: Vec<String>,
     pub show_favorites: bool,
     pub show_preview_player: bool,
@@ -497,6 +506,12 @@ pub struct Settings {
     /// The big waveforms take the colour of the track's section they show
     /// instead of the chosen style.
     pub tint_by_section: bool,
+    /// The DVS log: what the timecode decks go through, written to a file
+    /// of its own (`timecode::dvs_log`).
+    pub dvs_log: bool,
+    /// With the DVS log on, the decks' raw input around each problem is
+    /// saved beside it.
+    pub dvs_clips: bool,
     /// Each live input deck's trim and what its view shows.
     pub live_input: crate::live_input::LiveInputSettings,
     /// Each deck's timecode control (records on turntables).
@@ -521,6 +536,7 @@ impl Default for Settings {
             deck_sizes: [crate::deck_view::DeckSize::Full; DECKS],
             deck_parts: [crate::deck_view::DeckParts::default(); DECKS],
             beat_jump_pages: [fades_control::pads::BEAT_JUMP_PAGE_START; DECKS],
+            pad_modes: [crate::deck_pad_mode::DeckPadMode::default().mode(); DECKS],
             screen_layout: crate::screen::Layout::Standard,
             screen_layout_wide: crate::screen::Layout::WideDeck,
             screen_idle_logo: true,
@@ -528,7 +544,6 @@ impl Default for Settings {
             screen_logo: None,
             input_routing: InputRouting::default(),
             external_mixer: ExternalMixer::default(),
-            microphone_gain: 1.0,
             status: crate::status::Status::default(),
             bend_sensitivity: 100.0,
             bend_progressive: false,
@@ -646,7 +661,9 @@ impl Default for Settings {
             factory_kits_installed: false,
             factory_kits: 0,
             hidden_tree_nodes: Vec::new(),
+            tree_order: Vec::new(),
             not_guest_drives: Vec::new(),
+            guest_collections: Vec::new(),
             favorites: crate::favorites::defaults(),
             show_favorites: true,
             show_preview_player: true,
@@ -665,6 +682,8 @@ impl Default for Settings {
             fill_hotcues: true,
             deck_tint: true,
             tint_by_section: false,
+            dvs_log: false,
+            dvs_clips: false,
             live_input: crate::live_input::LiveInputSettings::default(),
             timecode: crate::timecode::TimecodeSettings::default(),
         }
@@ -767,6 +786,45 @@ impl Settings {
         settings
     }
 
+    /// The values every load gives, whatever was saved: what is no longer a
+    /// setting, and choices brought to the ones offered now.
+    fn settle(&mut self) {
+        // No longer settings: who can lead the tempo is fixed.
+        self.on_air_master = true;
+        self.sample_decks_master = true;
+        self.own_tempo_start = true;
+        // Nor how a track loads.
+        self.load_only_stopped = true;
+        self.duplicate_same_track = true;
+        self.cue_to_marker = true;
+        self.auto_cue = [true; DECKS];
+        self.auto_cue_level_db = crate::auto_cue::DEFAULT_LEVEL_DB;
+        // Nor importing and analysing, or where else stems and music come from.
+        self.import_folders_at_startup = true;
+        self.auto_analyze_import = true;
+        self.auto_analyze_on_load = true;
+        self.foreign_stems_dir = None;
+        self.music_use_xml = false;
+        // The track end warning is one of a few choices now.
+        self.end_warning_s = crate::track_end::snap_warning_s(self.end_warning_s);
+        self.section_warning_bars =
+            crate::next_cue::snap_warning_bars(self.section_warning_bars);
+        // Removed effects load as an empty slot or as the kept effect that
+        // took their place: lists keep each effect once, and no empty one.
+        self.fx_selection = kept_effects(&self.fx_selection);
+        self.fx_catalogue = kept_effects(&self.fx_catalogue);
+        self.fx_snapshots.remove(&EffectKind::None);
+    }
+
+    /// The settings as they read back after a restart, with the effects this
+    /// version adds: what arrives from another device is kept in this form
+    /// at once, so that no restart changes it.
+    pub(crate) fn into_loaded(mut self) -> Self {
+        self.settle();
+        self.fx_catalogue = add_new_effects(&mut self.fx_selection, &self.fx_catalogue);
+        self
+    }
+
     pub fn from_json(text: &str) -> (Self, Vec<String>) {
         let (mut settings, rejected) = Self::read_fields(text);
         // Files from before the strips had a zoom of their own: the strips
@@ -779,31 +837,7 @@ impl Settings {
         if !text.contains("\"overview_wave_mode\"") {
             settings.overview_wave_mode = settings.wave_mode.without_spectrogram();
         }
-        // No longer settings: who can lead the tempo is fixed.
-        settings.on_air_master = true;
-        settings.sample_decks_master = true;
-        settings.own_tempo_start = true;
-        // Nor how a track loads.
-        settings.load_only_stopped = true;
-        settings.duplicate_same_track = true;
-        settings.cue_to_marker = true;
-        settings.auto_cue = [true; DECKS];
-        settings.auto_cue_level_db = crate::auto_cue::DEFAULT_LEVEL_DB;
-        // Nor importing and analysing, or where else stems and music come from.
-        settings.import_folders_at_startup = true;
-        settings.auto_analyze_import = true;
-        settings.auto_analyze_on_load = true;
-        settings.foreign_stems_dir = None;
-        settings.music_use_xml = false;
-        // The track end warning is one of a few choices now.
-        settings.end_warning_s = crate::track_end::snap_warning_s(settings.end_warning_s);
-        settings.section_warning_bars =
-            crate::next_cue::snap_warning_bars(settings.section_warning_bars);
-        // Removed effects load as an empty slot or as the kept effect that
-        // took their place: lists keep each effect once, and no empty one.
-        settings.fx_selection = kept_effects(&settings.fx_selection);
-        settings.fx_catalogue = kept_effects(&settings.fx_catalogue);
-        settings.fx_snapshots.remove(&EffectKind::None);
+        settings.settle();
         // Files from before the stem quality moved to the Performance page:
         // their own choice of Fast or Best becomes that page's choice.
         settings.limits = migrated_limits(settings.limits, saved_stems_quality(text));
@@ -884,8 +918,22 @@ impl Settings {
                 MainOutput::Auto => None,
                 MainOutput::Channels(l, r) => Some((l, r)),
             },
+            inputs: false,
+            input_session: input_session(),
         }
     }
+}
+
+/// The iPad's audio session plays only, or plays and records while the
+/// inputs are open.
+#[cfg(target_os = "ios")]
+fn input_session() -> Option<fn(bool)> {
+    Some(crate::ios_audio::set_inputs)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn input_session() -> Option<fn(bool)> {
+    None
 }
 
 #[cfg(test)]
@@ -912,6 +960,21 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_the_removed_microphone_still_loads() {
+        let (s, rejected) = super::Settings::from_json(
+            r#"{"deck_count": 4, "microphone_gain": 0.5,
+                "input_routing": {"decks": [[2, 3], null, null, null],
+                                  "microphone": [4, 5], "send": [6, 7]}}"#,
+        );
+        assert!(rejected.is_empty(), "{rejected:?}");
+        assert_eq!(s.deck_count, 4);
+        assert_eq!(s.input_routing.decks[0], Some((2, 3)));
+        assert_eq!(s.input_routing.send, Some((6, 7)));
+        let saved = s.to_json().expect("written");
+        assert!(!saved.contains("microphone"), "no longer written");
+    }
+
+    #[test]
     fn the_diagnose_switch_is_off_until_turned_on_and_reads_tolerantly() {
         assert!(!super::Settings::default().diagnose);
         let (old, rejected) = super::Settings::from_json(r#"{"deck_count": 2}"#);
@@ -922,6 +985,24 @@ mod tests {
         let (bad, rejected) = super::Settings::from_json(r#"{"diagnose": 3, "deck_count": 2}"#);
         assert_eq!(rejected, ["diagnose"]);
         assert!(!bad.diagnose);
+    }
+
+    #[test]
+    fn the_guests_in_the_collection_are_saved_and_older_files_have_none() {
+        let s = super::Settings {
+            guest_collections: vec!["KEY".into()],
+            ..super::Settings::default()
+        };
+        let (back, rejected) = super::Settings::from_json(&s.to_json().expect("written"));
+        assert!(rejected.is_empty(), "{rejected:?}");
+        assert_eq!(back.guest_collections, ["KEY"]);
+        let (old, rejected) = super::Settings::from_json(r#"{"deck_count": 2}"#);
+        assert!(rejected.is_empty(), "{rejected:?}");
+        assert!(old.guest_collections.is_empty(), "files from before");
+        let (bad, rejected) =
+            super::Settings::from_json(r#"{"guest_collections": 3, "deck_count": 4}"#);
+        assert_eq!(rejected, ["guest_collections"]);
+        assert_eq!((bad.deck_count, bad.guest_collections.len()), (4, 0));
     }
 
     #[test]
@@ -1304,6 +1385,27 @@ mod tests {
             later.hidden_tree_nodes,
             [TreeNode::Tagging, TreeNode::Loops],
             "a node of a later version is skipped, the others kept"
+        );
+    }
+
+    #[test]
+    fn tree_order_round_trips_and_an_old_file_has_none() {
+        use crate::browser::TreeNode;
+        let old: Settings = serde_json::from_str(r#"{"deck_count": 2}"#).unwrap();
+        assert!(old.tree_order.is_empty(), "the default order");
+        let s = Settings {
+            tree_order: vec![TreeNode::Playlists, TreeNode::Next, TreeNode::Collections],
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), s);
+        let (later, rejected) =
+            Settings::from_json(r#"{"tree_order": ["Loops", "Somewhere", "Next"]}"#);
+        assert!(rejected.is_empty(), "{rejected:?}");
+        assert_eq!(
+            later.tree_order,
+            [TreeNode::Loops, TreeNode::Next],
+            "an item of a later version is skipped, the others kept"
         );
     }
 

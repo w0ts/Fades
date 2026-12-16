@@ -35,22 +35,29 @@ pub(crate) use collections_menu::Naming;
 mod dialogs;
 mod drives;
 mod external;
+mod favorite_targets;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use external::LIBRARY_XML_HINT;
 pub use external::{Outside, music_source};
+mod dupes;
+mod dupes_compare;
+mod dupes_page;
 mod editor_page;
 mod file_hash;
 mod files;
 mod folder_menu;
 mod follow;
 pub(crate) use files::reveal;
+mod guest_analysis;
 mod guests;
 mod harder_grids;
 pub use guests::GuestLoad;
 mod discard;
 mod inline;
+mod jobs;
 mod lit;
 mod matches;
+mod next_guests;
 mod playlist_notes;
 mod rating_popup;
 mod remote;
@@ -64,6 +71,7 @@ mod retag_page;
 mod retag_review;
 mod score_wash;
 mod section_cues;
+mod sets_page;
 pub(crate) mod shared;
 mod stats_page;
 mod stems;
@@ -73,8 +81,11 @@ mod toolbar;
 mod track_menu;
 mod track_menu_view;
 mod tree;
+mod tree_items;
+pub mod tree_order;
 mod walk;
 pub use tree::TreeNode;
+pub(crate) use walk::Page;
 
 pub use files::library_path;
 use table::drag_preview;
@@ -148,6 +159,15 @@ pub struct SourceDrag(pub Source);
 /// The Next entry of the sidebar dragged onto a favorite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NextDrag;
+
+/// A row of the left pane that opens something other than a list (an
+/// add-on's page, a collection), dragged onto a favorite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetDrag(pub crate::favorites::Target);
+
+/// A top-level item of the left pane dragged by its header, to move it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TreeItemDrag(pub TreeNode);
 
 /// What only a touch screen's library has: the track card, the import of
 /// music (the copy that is running) and the sources pane, which gives the
@@ -238,6 +258,12 @@ pub enum BrowserAction {
         name: String,
         guest: bool,
     },
+    /// The guest drive `name`'s tracks join the Collection list (`on`) or
+    /// leave it.
+    GuestCollection {
+        name: String,
+        on: bool,
+    },
     /// The Track Editor opens with this track (its row's menu).
     EditInTrackEditor(i64),
     /// The Track Editor opens with the track of this deck (its cover
@@ -293,6 +319,8 @@ pub(crate) struct BorderDrawn {
     pub tabs: Option<[egui::Rect; 3]>,
     pub search: egui::Rect,
     pub list: egui::Rect,
+    /// The favorites' row (nothing while it is hidden).
+    pub favorites: egui::Rect,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -304,6 +332,8 @@ pub struct Browser {
     recordings: Option<i64>,
     loops: Option<i64>,
     hidden_nodes: Vec<TreeNode>,
+    /// The order of the pane's top-level items.
+    tree_order: tree_items::TreeOrder,
     source: Source,
     /// The active collections' music folders.
     folders: Vec<PathBuf>,
@@ -316,7 +346,8 @@ pub struct Browser {
     pub(crate) lately: crate::played_lately::PlayedLately,
     history_positions: Vec<(i64, i64)>,
     external: Vec<TrackRow>,
-    external_origin: Vec<Option<usize>>,
+    /// Where each row of `external` came from, when it came from a library.
+    external_origin: Vec<Option<external::Origin>>,
     /// The libraries pulled from paired computers, and the rows of the one shown.
     remote: remote::RemoteState,
     library_xml: Option<external::OutsideLibrary>,
@@ -388,6 +419,10 @@ pub struct Browser {
     section_jobs: crate::section_cues::SectionJobs,
     /// Tracks whose automatic cues changed since the app last asked.
     automatic_changed: Vec<i64>,
+    /// Tracks whose stored key or loudness may have changed (an analysis,
+    /// a rescan, tags written) since the app last asked: the decks holding
+    /// them show the new values.
+    facts_changed: Vec<i64>,
     /// The tracks whose section map was looked for this session.
     maps_asked: std::collections::HashSet<i64>,
     pub(crate) auto_button: auto_button::AutoButton,
@@ -403,6 +438,10 @@ pub struct Browser {
     /// model once their stems are there.
     harder_waiting: HashSet<i64>,
     pub(crate) retag: retag::Retag,
+    /// The Duplicates page and its search.
+    pub(crate) dupes: dupes::Dupes,
+    /// The Sets page (the recorded sets) shows in place of the track list.
+    sets_page: bool,
     /// The tracks' sound vectors, for "sounds like" suggestions.
     sounds: HashMap<i64, Vec<f32>>,
     /// The tempo-master deck the smartlists that follow it compare with.
@@ -428,6 +467,8 @@ pub struct Browser {
     keys: KeyView,
     editing: Option<TrackEdit>,
     found_in: Option<(i64, Vec<i64>)>,
+    /// A track to relocate and the files found for it, to choose from.
+    relocating: Option<(i64, Vec<PathBuf>)>,
     /// "Add to playlist…" open: the picker of the playlist.
     add_picker: Option<add_to_list_view::Picker>,
     preview: Preview,
@@ -530,6 +571,7 @@ impl Browser {
             recordings: None,
             loops: None,
             hidden_nodes: Vec::new(),
+            tree_order: tree_items::TreeOrder::default(),
             playlist_notes: playlist_notes::NotesState::default(),
             shared: shared::Shared::default(),
             source: Source::Collection,
@@ -574,6 +616,7 @@ impl Browser {
                 tabs: None,
                 search: egui::Rect::NOTHING,
                 list: egui::Rect::NOTHING,
+                favorites: egui::Rect::NOTHING,
             },
             tabs_area: None,
             left_width: LEFT_PANE_WIDTH,
@@ -601,6 +644,7 @@ impl Browser {
             keys: KeyView::default(),
             editing: None,
             found_in: None,
+            relocating: None,
             add_picker: None,
             preview: Preview::default(),
             preview_state: fades_engine::DeckState::default(),
@@ -613,6 +657,7 @@ impl Browser {
             file_hashes: file_hash::FileHashes::default(),
             section_jobs: crate::section_cues::SectionJobs::default(),
             automatic_changed: Vec::new(),
+            facts_changed: Vec::new(),
             maps_asked: std::collections::HashSet::new(),
             auto_button: auto_button::AutoButton::default(),
             measures: crate::measure_queue::MeasureQueue::default(),
@@ -621,6 +666,8 @@ impl Browser {
             beat_model_ask: beat_model_ask::BeatModelAsk::default(),
             harder_waiting: HashSet::new(),
             retag: retag::Retag::default(),
+            dupes: dupes::Dupes::default(),
+            sets_page: false,
             sounds: HashMap::new(),
             master: None,
             follows_master: false,
@@ -650,6 +697,7 @@ impl Browser {
         let pace = self.rescan.pace();
         self.analysis.pace = pace.clone();
         self.measures.pace = pace.clone();
+        self.section_jobs.pace = pace.clone();
         self.beat_grids.pace = pace;
         self.refresh();
         self.show(Source::Collection);
@@ -666,6 +714,8 @@ impl Browser {
         self.recordings = lib.recordings_list().ok();
         self.loops = lib.loops_list().ok();
         self.sounds = lib.sounds(fades_separate::embed::MODEL).unwrap_or_default();
+        // The guests' vectors went with the old ones: Next takes them again.
+        self.scan.guests.in_next.signature = None;
         self.collections.reload_synced(lib);
         self.suggestions.matching.forget_measures();
         self.shared.reload(lib);
@@ -806,6 +856,7 @@ impl Browser {
         self.analysis.hold.set(asleep);
         self.measures.hold.set(asleep);
         self.beat_grids.hold.set(asleep);
+        self.section_jobs.hold.set(asleep);
         self.rescan.hold(asleep);
         self.stem_jobs.hold.set(asleep);
     }
@@ -925,6 +976,9 @@ impl Browser {
     }
 
     fn row(&self, id: i64) -> Option<&TrackRow> {
+        if let Some(k) = crate::guests::next_pool::next_index(id) {
+            return self.scan.guests.in_next.pool.rows.get(k);
+        }
         if id < 0 {
             return self.external.get(usize::try_from(-id - 1).ok()?);
         }
@@ -1032,7 +1086,7 @@ impl Browser {
         self.load_entry_comments();
         let source: Vec<i64> = if self.matching() {
             // "Next" leaves out what was played since Fades started.
-            let mut list = self.collection_only(self.suggestions.matching.list());
+            let mut list = self.next_only(self.suggestions.matching.list());
             list.retain(|id| !self.played.contains(id));
             list
         } else {
@@ -1040,7 +1094,7 @@ impl Browser {
                 Source::Folder(dir) => self.list_folder(&dir),
                 Source::External(kind, at) => self.list_external(kind, &at),
                 Source::Remote(device, node) => self.list_remote(&device, node.as_deref()),
-                Source::Collection => self.collection_tracks(),
+                Source::Collection => self.list_collection(),
                 Source::Node(node) => {
                     let scopes = self.collection_scopes();
                     let cx = fades_library::smart::Context {
@@ -1145,6 +1199,8 @@ impl Browser {
         self.follow_master(master);
         self.collect_tag_writes();
         self.continue_folder_import();
+        self.poll_dupes();
+        self.poll_guest_analysis();
         if self.scan.import.is_some() {
             ui.ctx().request_repaint();
         }
@@ -1169,28 +1225,7 @@ impl Browser {
             if !ui.input(|i| i.pointer.any_down()) {
                 self.left_width_settled = self.left_width;
             }
-            if self.addon_page.is_some() {
-                // The add-on page takes the whole right pane; the app draws
-                // it there once the browser is done.
-                let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
-                self.addon_rect = Some(rect);
-                return;
-            }
-            if self.editor_page.open {
-                // The Track Editor takes the right pane too; the app draws
-                // it there.
-                let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
-                self.editor_page.rect = Some(rect);
-                return;
-            }
-            if self.retag.page {
-                let size = ui.available_size();
-                ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
-                    self.tagging_page(ui);
-                });
-                return;
-            }
-            self.list_column(ui, deck_count, &mut actions);
+            self.right_pane(ui, deck_count, &mut actions);
         });
         if !self.touch_sources() {
             self.border_tabs(ui, egui::pos2(border, corner.y));
@@ -1203,11 +1238,57 @@ impl Browser {
         actions
     }
 
-    /// Right of the left pane: the favorites, the preview player and the
-    /// list under Next's bar.
-    fn list_column(&mut self, ui: &mut Ui, deck_count: usize, actions: &mut Vec<BrowserAction>) {
+    /// Right of the left pane: the favorites over whatever it shows, an
+    /// add-on's page, the Track Editor, Tagging, Duplicates, Sets or the
+    /// list.
+    fn right_pane(&mut self, ui: &mut Ui, deck_count: usize, actions: &mut Vec<BrowserAction>) {
         ui.vertical(|ui| {
             self.top_row(ui);
+            self.under_favorites(ui, deck_count, actions);
+            #[cfg(test)]
+            {
+                self.drawn.list = ui.min_rect();
+            }
+        });
+    }
+
+    /// What the right pane shows under the favorites.
+    fn under_favorites(
+        &mut self,
+        ui: &mut Ui,
+        deck_count: usize,
+        actions: &mut Vec<BrowserAction>,
+    ) {
+        let size = ui.available_size();
+        if self.addon_page.is_some() {
+            // The add-on page takes the rest of the right pane; the app
+            // draws it there once the browser is done.
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            self.addon_rect = Some(rect);
+        } else if self.editor_page.open {
+            // The Track Editor too; the app draws it there.
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            self.editor_page.rect = Some(rect);
+        } else if self.retag.page {
+            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                self.tagging_page(ui);
+            });
+        } else if self.dupes.page {
+            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                self.dupes_page(ui);
+            });
+        } else if self.sets_page {
+            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                self.sets_page(ui);
+            });
+        } else {
+            self.list_column(ui, deck_count, actions);
+        }
+    }
+
+    /// The preview player and the list under Next's bar.
+    fn list_column(&mut self, ui: &mut Ui, deck_count: usize, actions: &mut Vec<BrowserAction>) {
+        ui.vertical(|ui| {
             if self.panes.preview_player {
                 let state = self.preview_state;
                 let commands = self.preview.ui(ui, &state);
@@ -1222,6 +1303,7 @@ impl Browser {
                     if !self.touch.bar_hidden {
                         self.matches_bar(ui);
                     }
+                    self.matches_note(ui);
                 }
                 if self.stats_page_open() {
                     // Next's Stats in place of the list, under the bar.
@@ -1246,10 +1328,6 @@ impl Browser {
                     self.touch.across.rect = area.inner_rect;
                 }
             });
-            #[cfg(test)]
-            {
-                self.drawn.list = ui.min_rect();
-            }
         });
     }
 
@@ -1272,6 +1350,7 @@ impl Browser {
         self.beat_model_dialog(ctx);
         self.edit_dialog(ctx);
         self.found_in_dialog(ctx);
+        self.relocate_choice_dialog(ctx);
         self.playlist_picker(ctx);
         self.retag_windows(ctx);
     }
@@ -1279,9 +1358,15 @@ impl Browser {
     /// The row over the list: the favorites, fewer of them on a touch device
     /// (6 on a phone, 8 on a tablet) so their names fit.
     fn top_row(&mut self, ui: &mut Ui) {
+        #[cfg(test)]
+        {
+            self.drawn.favorites = egui::Rect::NOTHING;
+        }
         if !self.panes.favorites && !self.touch.ipad.on {
             return;
         }
+        #[cfg(test)]
+        let top = ui.cursor().min;
         let shown = if self.touch.phone {
             6
         } else if cfg!(target_os = "ios") || self.touch.ipad.on {
@@ -1290,6 +1375,11 @@ impl Browser {
             crate::favorites::SLOTS
         };
         self.favorites_bar(ui, shown);
+        #[cfg(test)]
+        {
+            let bottom = egui::pos2(ui.min_rect().right(), ui.cursor().min.y);
+            self.drawn.favorites = egui::Rect::from_min_max(top, bottom);
+        }
     }
 
     /// The search box over the library tree.
@@ -1404,6 +1494,8 @@ impl Browser {
         match &self.addon_page {
             Some(key) => format!("the add-on page {}/{}", key.addon, key.page),
             None if self.retag.page => "the Tagging page".to_owned(),
+            None if self.dupes.page => "the Duplicates page".to_owned(),
+            None if self.sets_page => "the Sets page".to_owned(),
             None => "the track list".to_owned(),
         }
     }
@@ -1412,6 +1504,8 @@ impl Browser {
         self.addon_page = None;
         self.close_editor_page();
         self.retag.page = false;
+        self.dupes.page = false;
+        self.sets_page = false;
         self.source = source;
         self.suggestions.open = false;
         self.tree_cursor = None;
@@ -1520,160 +1614,6 @@ impl Browser {
         })
     }
 
-    pub fn step_favorite(&mut self, step: i32) {
-        use crate::favorites::{SLOTS, step as next};
-        self.favorites.resize(SLOTS, String::new());
-        let targets: Vec<Option<Source>> = (0..SLOTS)
-            .map(|slot| self.favorite_source(&self.favorites[slot]))
-            .collect();
-        let shown = targets
-            .iter()
-            .position(|t| t.as_ref() == Some(&self.source));
-        let filled: Vec<bool> = targets.iter().map(Option::is_some).collect();
-        if let Some(slot) = next(shown, step, &filled) {
-            let slot = self.favorites[slot].clone();
-            self.show_favorite(&slot);
-        }
-    }
-
-    /// Shows the favourite in `slot`, when that slot holds one.
-    pub fn show_favorite_slot(&mut self, slot: usize) {
-        if let Some(favorite) = self.favorites.get(slot).filter(|f| !f.is_empty()).cloned() {
-            self.show_favorite(&favorite);
-        }
-    }
-
-    fn favorite(&self, slot: &str) -> Option<crate::favorites::Target> {
-        use crate::favorites::{Target, resolve};
-        let target = resolve(&self.nodes, slot)?;
-        let exists = match &target {
-            Target::Archive(id) => self.histories.iter().any(|h| h.id == *id),
-            Target::Set(id) => self.sets.iter().any(|s| s.id == *id),
-            Target::External { library, .. } => self.outside_by_key(library).is_some(),
-            _ => true,
-        };
-        exists.then_some(target)
-    }
-
-    pub(super) fn favorite_source(&self, slot: &str) -> Option<Source> {
-        use crate::favorites::Target;
-        Some(match self.favorite(slot)? {
-            Target::Collection | Target::Search(_) => Source::Collection,
-            Target::History => Source::History(self.current_history?),
-            Target::Recordings => Source::Recordings,
-            Target::Loops => Source::Loops,
-            // Not a list of its own: `show_favorite` opens the suggestions.
-            Target::Next => return None,
-            Target::Node(id) => Source::Node(id),
-            Target::Archive(id) => Source::History(id),
-            Target::Set(id) => Source::Set(id),
-            Target::Folder(dir) => Source::Folder(dir),
-            Target::External { library, at, .. } => {
-                Source::External(self.outside_by_key(&library)?, at)
-            }
-        })
-    }
-
-    pub(super) fn favorite_slot(&self, source: &Source) -> Option<String> {
-        use crate::favorites::{Target, encode};
-        let target = match source {
-            Source::Collection => Target::Collection,
-            Source::History(id) if Some(*id) == self.current_history => Target::History,
-            Source::History(id) => Target::Archive(*id),
-            Source::Recordings => Target::Recordings,
-            Source::Loops => Target::Loops,
-            Source::Node(id) => Target::Node(*id),
-            Source::Set(id) => Target::Set(*id),
-            Source::Folder(dir) => Target::Folder(dir.clone()),
-            Source::External(kind, at) => Target::External {
-                library: self.outside_key(*kind)?,
-                at: at.clone(),
-                name: self.outside_name(*kind, at)?,
-            },
-            // A computer's list is not a favourite: its data comes and goes with the pull.
-            Source::Remote(..) => return None,
-        };
-        encode(&self.nodes, &target)
-    }
-
-    pub(super) fn favorite_label(&self, slot: &str) -> String {
-        use crate::favorites::Target;
-        let Some(target) = self.favorite(slot) else {
-            return String::new();
-        };
-        match target {
-            Target::Collection => "Collection".to_owned(),
-            Target::History => "History".to_owned(),
-            Target::Recordings => "Audio Recordings".to_owned(),
-            Target::Loops => "Loops".to_owned(),
-            Target::Next => "✨ Next".to_owned(),
-            Target::Node(id) => self
-                .nodes
-                .iter()
-                .find(|n| n.id == id)
-                .map_or_else(String::new, |n| n.name.clone()),
-            Target::Archive(id) => self
-                .histories
-                .iter()
-                .find(|h| h.id == id)
-                .map_or_else(String::new, |h| {
-                    archive_groups::display_name(&h.name, tree::archive_year())
-                }),
-            Target::Set(id) => self
-                .sets
-                .iter()
-                .find(|s| s.id == id)
-                .map_or_else(String::new, |s| s.set.title.clone()),
-            Target::Folder(dir) => dir.file_name().map_or_else(
-                || dir.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            ),
-            Target::Search(text) => format!("🔍 {text}"),
-            Target::External { name, .. } => name,
-        }
-    }
-
-    /// Whether the list shown is the favorite's: its list, and for a kept
-    /// search also that search.
-    /// Whether a favorite is the suggestions (Next).
-    pub(super) fn favorite_is_next(&self, slot: &str) -> bool {
-        self.favorite(slot) == Some(crate::favorites::Target::Next)
-    }
-
-    pub(super) fn favorite_shown(&self, slot: &str) -> bool {
-        use crate::favorites::Target;
-        if self.favorite_is_next(slot) {
-            return self.suggestions.open;
-        }
-        let search_ok = match self.favorite(slot) {
-            Some(Target::Search(text)) => self.search.trim() == text,
-            Some(Target::Collection) => self.search.trim().is_empty(),
-            _ => true,
-        };
-        search_ok && self.favorite_source(slot).as_ref() == Some(&self.source)
-    }
-
-    pub(super) fn show_favorite(&mut self, slot: &str) {
-        if self.favorite_is_next(slot) {
-            if !self.suggestions.open {
-                self.retag.page = false;
-                self.close_editor_page();
-                self.toggle_matching();
-            }
-            return;
-        }
-        if let Some(crate::favorites::Target::Search(text)) = self.favorite(slot) {
-            self.search = text;
-            self.show(Source::Collection);
-            return;
-        }
-        match self.favorite_source(slot) {
-            Some(Source::External(kind, at)) => self.open_outside(kind, at),
-            Some(source) => self.show(source),
-            None => {}
-        }
-    }
-
     fn folder_lists(&self, folder: i64) -> Vec<i64> {
         let mut children: Vec<&Node> = self
             .nodes
@@ -1713,8 +1653,17 @@ impl Browser {
         }
     }
 
+    /// The selected tracks as the right-click panel acts on them: a shared
+    /// row stands for this library's copy of its track when there is one.
+    fn acting_selection(&self) -> Vec<i64> {
+        self.selected_rows()
+            .into_iter()
+            .map(|(_, id)| self.menu_track(id))
+            .collect()
+    }
+
     fn resolve_selection(&mut self) -> Vec<i64> {
-        let ids: Vec<i64> = self.selected_rows().into_iter().map(|(_, id)| id).collect();
+        let ids = self.acting_selection();
         ids.into_iter().filter_map(|id| self.resolve(id)).collect()
     }
 
@@ -1746,6 +1695,12 @@ impl Browser {
 #[cfg(test)]
 mod column_width_tests;
 #[cfg(test)]
+mod dupes_tests;
+#[cfg(test)]
+mod guest_collection_tests;
+#[cfg(test)]
 mod list_ui_tests;
+#[cfg(test)]
+mod sets_page_tests;
 #[cfg(test)]
 mod tests;

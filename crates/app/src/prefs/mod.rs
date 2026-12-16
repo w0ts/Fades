@@ -22,6 +22,7 @@ pub(crate) fn screen_inner(full: egui::Rect, insets: egui::epaint::MarginF32) ->
 }
 
 mod dvs;
+mod dvs_log;
 #[cfg(test)]
 mod dvs_tests;
 mod effects;
@@ -30,6 +31,7 @@ mod fades_sync_devices;
 mod fades_sync_guest;
 mod fades_sync_reach;
 pub(crate) mod fades_sync_scope;
+mod fades_sync_share;
 #[cfg(test)]
 mod fades_sync_tests;
 #[cfg(test)]
@@ -46,6 +48,7 @@ mod retag;
 mod screens;
 pub(crate) mod search;
 mod settings;
+mod tree_nodes;
 mod wifi;
 mod wifi_receive;
 
@@ -218,6 +221,7 @@ impl Changes {
 pub enum Global {
     About,
     ShowLogFile,
+    ShowDvsLogFolder,
     ResetSettings,
     ClearStemCache,
 }
@@ -357,8 +361,8 @@ impl Prefs {
         let id = viewport();
         ctx.show_viewport_immediate(id, builder, |root, _| {
             // Esc closes the window when nothing in it takes the Esc first.
-            let escaped =
-                crate::escape::begin(root.ctx(), false, true) == Some(crate::escape::Layer::Window);
+            let escaped = crate::escape::begin(root.ctx(), false, true, false)
+                == Some(crate::escape::Layer::Window);
             egui::CentralPanel::default().show(root, |ui| {
                 changes = self.contents(ui, ctx, settings, audio, controls, kits);
             });
@@ -688,7 +692,9 @@ impl Prefs {
             Section::General => {
                 general(ui, s);
                 ui.add_space(Space::L);
-                global = global_settings(ui);
+                let folder = dvs_log::rows(ui, s);
+                ui.add_space(Space::L);
+                global = global_settings(ui).or(folder);
             }
             other @ Section::Tagging => retag::page(ui, s, other),
         }
@@ -822,6 +828,7 @@ fn controllers(
     controls: &mut Controls,
     previews: &mut screens::Previews,
 ) {
+    controls.offer(&s.features);
     controls.contents(ui, ctx, &mut |ui, controls, name| {
         native_page(ui, s, controls, Some(name), previews);
     });

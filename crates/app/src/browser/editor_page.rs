@@ -24,6 +24,8 @@ impl Browser {
     pub fn open_editor_page(&mut self) {
         self.addon_page = None;
         self.retag.page = false;
+        self.dupes.page = false;
+        self.sets_page = false;
         self.suggestions.open = false;
         self.editor_page.open = true;
     }
@@ -64,6 +66,7 @@ impl Browser {
                 .on_hover_text(tr(
                     "Edit a track's beatgrid, helpers and cue points on a deck of its own. Drop a deck's cover here to edit its track.",
                 ));
+        super::tree_items::carries(&entry, TreeNode::TrackEditor);
         if entry.clicked() {
             self.open_editor_page();
         }

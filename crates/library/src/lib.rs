@@ -4,7 +4,9 @@ pub mod backup;
 pub mod clock;
 mod container;
 pub mod date_lists;
+pub mod drive_analysis;
 pub mod drives;
+pub mod duplicates;
 pub mod energy;
 pub mod exchange;
 pub mod external;
@@ -670,6 +672,7 @@ impl Library {
         conn.execute_batch(grid_versions::SCHEMA)?;
         retag::store::rename_earlier_table(&conn)?;
         conn.execute_batch(retag::store::SCHEMA)?;
+        conn.execute_batch(duplicates::store::SCHEMA)?;
         migrate(&conn)?;
         playlist_notes::migrate(&conn)?;
         conn.execute_batch(remote::SCHEMA)?;
@@ -1063,11 +1066,7 @@ impl Library {
                 r.get(0)
             })
             .optional()?;
-        Ok(raw.flatten().and_then(|xml| {
-            let start = xml.find("AUDIO_ID=\"")? + "AUDIO_ID=\"".len();
-            let len = xml[start..].find('"')?;
-            Some(xml[start..start + len].to_string()).filter(|id| !id.is_empty())
-        }))
+        Ok(raw.flatten().as_deref().and_then(duplicates::audio_id_in))
     }
 
     /// The track's identity across devices (`identity`): the one an earlier

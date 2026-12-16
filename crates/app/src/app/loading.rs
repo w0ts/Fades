@@ -355,6 +355,9 @@ impl App {
                     self.show_deck_after_load(deck);
                 }
                 BrowserAction::GuestDrive { name, guest } => self.switch_guest_drive(&name, guest),
+                BrowserAction::GuestCollection { name, on } => {
+                    self.switch_guest_collection(&name, on);
+                }
                 BrowserAction::EditInTrackEditor(track) => self.edit_in_track_editor(track),
                 BrowserAction::EditDeckInTrackEditor(deck) => self.edit_deck_in_track_editor(deck),
                 BrowserAction::AddDeckToPlaylist { deck, playlist } => {
@@ -562,6 +565,7 @@ impl App {
         }
         self.persist_hotcues(state);
         self.watch_audio(ctx);
+        self.follow_input_readers(state);
         #[cfg(target_os = "ios")]
         self.watch_route(ctx);
         self.midi_clock.watch(
@@ -612,8 +616,7 @@ impl App {
             view.show_stems = features.on(Feature::Stems);
             view.stems_coming = coming[d];
             view.stems_always = always;
-            view.sample_decks = features.on(Feature::SampleDecks);
-            view.timecode_feature = features.on(Feature::Timecode);
+            view.features.clone_from(features);
             view.deck_count = self.settings.deck_count;
             view.warnings = crate::deck_view::Warnings {
                 end_s: self.settings.end_warning_s,
@@ -631,6 +634,7 @@ impl App {
         let cues = self.browser.collect_section_cues();
         self.apply_section_cues(&cues);
         self.update_automatic_cues();
+        self.update_loaded_facts();
         self.tap.expire(self.epoch.elapsed().as_secs_f64());
     }
 

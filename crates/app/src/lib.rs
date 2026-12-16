@@ -14,6 +14,7 @@ mod auto_cue;
 mod auto_gain;
 mod automatic_cues;
 mod automation;
+mod background_jobs;
 mod background_pace;
 mod beat_grid_queue;
 mod beat_model;
@@ -50,17 +51,20 @@ mod drive_watch;
 mod escape;
 mod favorites;
 mod features;
+mod folder_choices;
 mod frame_gap;
 mod fx_menu;
 mod fx_view;
 mod gpu;
 mod grid_edit;
 mod grid_fix;
+mod guest_analysis;
 mod guests;
 mod hub;
 mod i18n;
 mod icon;
 mod idle_sleep;
+mod inputs_wanted;
 #[cfg(target_os = "ios")]
 mod ios_audio;
 #[cfg(target_os = "ios")]
@@ -170,9 +174,13 @@ mod track_editor;
 mod track_end;
 mod track_sections;
 mod track_store;
+mod transfer_list;
+mod transfer_view;
 #[cfg(test)]
 mod ui_scan;
 mod undo;
+#[cfg(not(target_os = "ios"))]
+mod usb_export;
 mod watchdog;
 mod waveform;
 mod wheel;
@@ -213,6 +221,8 @@ pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
     if args.first().map(String::as_str) == Some("--device-test") {
         std::process::exit(device_test::cli::run(&args[1..]));
     }
+    #[cfg(not(target_os = "ios"))]
+    addon::register_builtin(Box::new(usb_export::UsbExport::default()));
     addon::register(addons);
     let carried = dirs::carry_over_earlier();
     // The folders picked in earlier runs, readable again.
@@ -404,6 +414,9 @@ struct App {
     /// stem controls (its A/B/C/D button). Kept for the session only: an
     /// iPad's saved `main_four` neither starts nor stops it.
     phone_shows: app::PhoneShows,
+    /// The side a phone's column shows: its pages or its tools (the switch
+    /// at its foot). Kept for the session; it stays as it was left.
+    phone_column: app::PhoneColumn,
     /// What the main screen's decks and waves overflowed (or left over) the
     /// last frame, taken off (or given to) the waves.
     main_trim: f32,
@@ -571,6 +584,14 @@ impl App {
         );
         app.controls = Some(Controls::detached());
         app.status_source = status_bar::fixed;
+        // The tests that switch Link on never reach the network.
+        app.link = fades_link::Link::with_options(
+            fades_engine::DEFAULT_CLOCK_BPM,
+            fades_link::net::Options {
+                interfaces: fades_link::net::Interfaces::Nowhere,
+                ..Default::default()
+            },
+        );
         // A test machine on battery must not put the wiring tests to sleep.
         app.idle.power = power_source::mains;
         // Loads in the wiring tests stay plain; the automation tests pick a mode.
@@ -629,6 +650,7 @@ impl App {
                 browser.panes.favorites = settings.show_favorites;
                 browser
                     .set_hidden_nodes(&settings.features.tree_nodes(&settings.hidden_tree_nodes));
+                browser.set_tree_order(&settings.tree_order);
                 browser.features.clone_from(&settings.features);
                 browser.panes.preview_player = settings.show_preview_player;
                 browser.row_height = settings.row_height;
@@ -685,6 +707,7 @@ impl App {
             layers_seen: None,
             hub_trim: 0.0,
             phone_shows: app::PhoneShows::Pair,
+            phone_column: app::PhoneColumn::Pages,
             main_trim: 0.0,
             hub_fx_row: None,
             main_fx: None,
@@ -783,6 +806,9 @@ impl App {
         app.restore_deck_layouts();
         for (pages, &page) in app.pad_pages.iter_mut().zip(&app.settings.beat_jump_pages) {
             pages.beat_jump = page.clamp(1, 9);
+        }
+        for (deck, &mode) in app.decks.iter_mut().zip(&app.settings.pad_modes) {
+            deck.pad_mode = crate::deck_pad_mode::DeckPadMode::starting(mode);
         }
         let fx_commands = app.fx.initial_commands();
         app.outbox.extend(fx_commands);
@@ -914,6 +940,10 @@ impl eframe::App for App {
                 "Something went wrong on screen; the audio plays on. See the log.",
             ));
         }
+        // Esc that nothing on screen took leaves full screen.
+        if escape::went_to(ui.ctx()) == Some(escape::Layer::FullScreen) {
+            self.full_screen.switch();
+        }
         self.full_screen.sync(ui.ctx(), frame);
     }
 
@@ -975,12 +1005,7 @@ impl App {
             beside_track: self.settings.stems_beside_track && stems::KEEPS_FILES,
             cache: Some(crate::realtime_stems::cache_dir()),
         });
-        self.browser.set_beat_grids(
-            self.settings
-                .features
-                .on(crate::features::Feature::BeatGrids),
-            (self.beat_model)(),
-        );
+        self.browser.set_beat_model((self.beat_model)());
     }
 
     /// What the browser is told each frame, whether it is drawn under the
@@ -1029,7 +1054,7 @@ impl App {
         let learning = self.controls.as_ref().is_some_and(Controls::learning);
         learn_mode::begin_frame(&ctx, learning);
         // Where this frame's Esc goes: one layer, the topmost (`escape`).
-        escape::begin(&ctx, learning, false);
+        escape::begin(&ctx, learning, false, self.full_screen.is_on());
         if let Some(snapshot) = &mut self.snapshot {
             snapshot.tick(&ctx);
         }
@@ -1091,7 +1116,8 @@ impl App {
         // its network when it sleeps. So does a Performance test: its decks
         // are not the player's, and a locked screen stops the frames it
         // needs and changes what it measures.
-        let syncing = self.wifi.borrow().pulling();
+        let syncing = self.wifi.borrow().pulling()
+            || self.sync.borrow().keeps_awake(&self.settings.fades_sync);
         let busy = syncing || self.device_test.running();
         self.keep_awake.update(
             self.settings.keep_screen_awake || busy,

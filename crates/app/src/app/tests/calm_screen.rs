@@ -77,7 +77,10 @@ fn a_playing_deck_draws_about_thirty_times_a_second_while_its_stems_separate() {
 #[test]
 fn a_running_performance_test_draws_its_page_a_few_times_a_second() {
     let mut h = Harness::new("calm screen test");
-    for _ in 0..3 {
+    // Enough frames for the screen to settle: a scroll bar that shows at
+    // first (the left pane is taller than the test's window) fades in
+    // over a few frames, drawing every refresh until it is done.
+    for _ in 0..30 {
         h.frame();
     }
     let idle = frame_delay(&mut h);
