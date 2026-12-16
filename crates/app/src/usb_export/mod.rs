@@ -9,9 +9,11 @@ mod page;
 mod task;
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+use fades_library::Library;
 use fades_usb::key_guest::{CollectionSource, PlayersKey};
 use fades_usb::own_match::CollectionIndex;
 
@@ -22,34 +24,40 @@ use crate::i18n::tr;
 pub(crate) const NAME: &str = "Fades";
 pub(crate) const PAGE: &str = "usb-export";
 
-/// How often the collection a key is matched against is read again.
+/// How often the collections ticked are looked at again.
 const COLLECTION_EVERY: Duration = Duration::from_secs(30);
 
-/// The collection as a key is matched against it: its tracks' paths, and the content hashes
-/// the library stores, by path.
-#[derive(Debug, Default)]
-struct Known {
-    paths: Vec<String>,
-    hashes: Vec<(String, [u32; 4])>,
-}
+/// The tracks a key is matched against: those of the collections ticked, `None` for every
+/// track.
+type Scope = Option<HashSet<i64>>;
 
 #[derive(Debug, Default)]
 pub(crate) struct UsbExport {
     page: page::UsbExportPage,
-    known: Arc<RwLock<Arc<Known>>>,
-    known_at: Option<Instant>,
+    /// The library's file; `None`: no library to match keys against.
+    library: Option<PathBuf>,
+    scope: Arc<RwLock<Scope>>,
+    scoped_at: Option<Instant>,
 }
 
 impl UsbExport {
-    /// Reads the collection in use again, now and then.
+    /// The page for the library in the file `library`.
+    pub(crate) fn of(library: PathBuf) -> Self {
+        Self {
+            library: Some(library),
+            ..Self::default()
+        }
+    }
+
+    /// Follows the collections ticked, now and then.
     fn follow_collection(&mut self, host: &mut dyn Host) {
         if self
-            .known_at
+            .scoped_at
             .is_some_and(|t| t.elapsed() < COLLECTION_EVERY)
         {
             return;
         }
-        self.known_at = Some(Instant::now());
+        self.scoped_at = Some(Instant::now());
         let active: Vec<String> = host
             .collections()
             .into_iter()
@@ -57,30 +65,27 @@ impl UsbExport {
             .map(|c| c.id)
             .collect();
         // No collection ticked: every track.
-        let scope: Option<HashSet<i64>> =
-            (!active.is_empty()).then(|| host.collection_members(&active));
-        let Some(library) = host.library() else {
-            return;
-        };
-        let read = library.tracks().and_then(|rows| {
-            Ok(Known {
-                paths: rows
-                    .into_iter()
-                    .filter(|r| scope.as_ref().is_none_or(|s| s.contains(&r.id)))
-                    .map(|r| r.path)
-                    .collect(),
-                hashes: library.stem_hashes()?,
-            })
-        });
-        match read {
-            Ok(known) => {
-                if let Ok(mut held) = self.known.write() {
-                    *held = Arc::new(known);
-                }
-            }
-            Err(e) => log::warn!("usb export: cannot read the library to match keys: {e}"),
+        let scope = (!active.is_empty()).then(|| host.collection_members(&active));
+        if let Ok(mut held) = self.scope.write() {
+            *held = scope;
         }
     }
+}
+
+/// A track's path and its content hash.
+type Hashed = (String, [u32; 4]);
+
+/// What a key is matched against: the paths of the tracks in `scope`, and the content hashes
+/// stored. Reads the whole library in the file `library`: for the thread that reads a key.
+fn collection(library: &Path, scope: &Scope) -> fades_library::Result<(Vec<String>, Vec<Hashed>)> {
+    let library = Library::open(library)?;
+    let paths = library
+        .tracks()?
+        .into_iter()
+        .filter(|r| scope.as_ref().is_none_or(|s| s.contains(&r.id)))
+        .map(|r| r.path)
+        .collect();
+    Ok((paths, library.stem_hashes()?))
 }
 
 impl Addon for UsbExport {
@@ -116,12 +121,19 @@ impl Addon for UsbExport {
     }
 
     fn guest_readers(&self) -> Vec<Arc<dyn GuestReader>> {
-        let known = self.known.clone();
+        let (library, scope) = (self.library.clone(), Arc::clone(&self.scope));
         let source: CollectionSource = Arc::new(move || {
-            let Ok(known) = known.read().map(|k| Arc::clone(&k)) else {
+            let Some(library) = &library else {
                 return CollectionIndex::default();
             };
-            CollectionIndex::new(known.paths.iter().cloned(), known.hashes.iter().cloned())
+            let scope = scope.read().map_or(None, |s| s.clone());
+            match collection(library, &scope) {
+                Ok((paths, hashes)) => CollectionIndex::new(paths, hashes),
+                Err(e) => {
+                    log::warn!("usb export: cannot read the library to match keys: {e}");
+                    CollectionIndex::default()
+                }
+            }
         });
         vec![Arc::new(PlayersKey::new(tr("CDJ USB stick"), source))]
     }
@@ -139,6 +151,26 @@ mod tests {
         assert_eq!(readers[0].name(), "CDJ USB stick");
         let key = tempfile::tempdir().expect("key");
         assert!(!readers[0].detect(key.path()));
+    }
+
+    #[test]
+    fn a_key_is_matched_against_the_tracks_of_the_collections_ticked() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("library.sqlite");
+        let mut lib = Library::open(&file).expect("library");
+        let [one, two] = ["one.wav", "two.wav"].map(|name| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"RIFF").expect("track");
+            lib.add_file(&path).expect("added")
+        });
+        lib.set_stem_hash(two, Some([1, 2, 3, 4])).expect("hash");
+        let path = |id| lib.track(id).expect("read").expect("there").path;
+
+        let (paths, hashes) = collection(&file, &None).expect("read");
+        assert_eq!(paths, [path(one), path(two)], "nothing ticked: every track");
+        assert_eq!(hashes, [(path(two), [1, 2, 3, 4])]);
+        let (paths, _) = collection(&file, &Some(HashSet::from([two]))).expect("read");
+        assert_eq!(paths, [path(two)]);
     }
 
     /// The page is the app's own: it shows and draws, and no add-on counts as plugged in.

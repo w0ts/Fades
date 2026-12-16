@@ -231,7 +231,7 @@ pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
         std::process::exit(device_test::cli::run(&args[1..]));
     }
     #[cfg(not(target_os = "ios"))]
-    addon::register_builtin(Box::new(usb_export::UsbExport::default()));
+    addon::register_builtin(Box::new(usb_export::UsbExport::of(browser::library_path())));
     addon::register(addons);
     let carried = dirs::carry_over_earlier();
     // The folders picked in earlier runs, readable again.
