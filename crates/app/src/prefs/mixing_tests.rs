@@ -147,6 +147,31 @@ fn routing_texts(settings: &Settings, channels: u16, size: egui::Vec2) -> Vec<St
 }
 
 #[test]
+fn the_effects_send_and_return_are_in_stereo_or_in_mono() {
+    use super::pages::effect_options;
+    let options = effect_options(4);
+    let names: Vec<_> = options.iter().map(|(_, n)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "None",
+            "Stereo 1/2",
+            "Stereo 3/4",
+            "Mono 1",
+            "Mono 2",
+            "Mono 3",
+            "Mono 4"
+        ]
+    );
+    assert_eq!(options[0].0, None);
+    assert_eq!(options[2].0, Some((2, 3)));
+    assert_eq!(options[5].0, Some((2, 2)));
+    // A device with one input has it in mono, one with none has nothing.
+    assert_eq!(effect_options(1).len(), 2);
+    assert_eq!(effect_options(0).len(), 1);
+}
+
+#[test]
 fn the_output_routing_is_two_dropdowns_main_and_monitor_with_auto_first() {
     use super::pages::{main_options, monitor_options};
     use super::{MainOutput, Monitor};

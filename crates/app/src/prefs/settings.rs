@@ -139,6 +139,7 @@ pub fn keep_backup(path: &std::path::Path) {
 #[serde(default)]
 pub struct InputRouting {
     pub decks: [Option<(u16, u16)>; DECKS],
+    /// The effects' send, left and right; twice the same input is mono.
     #[serde(default)]
     pub send: Option<(u16, u16)>,
 }

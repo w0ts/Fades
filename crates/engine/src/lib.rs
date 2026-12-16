@@ -171,6 +171,7 @@ pub enum Outputs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ExternalOutputs {
+    /// Each output's pair of channels; twice the same one is mono.
     pub decks: [Option<(u16, u16)>; DECKS],
     pub preview: Option<(u16, u16)>,
     pub fx_return: Option<(u16, u16)>,
@@ -201,6 +202,8 @@ pub enum Command {
     /// A live input deck's trim, as a gain (1 is unity); it ramps there
     /// (`live_tap::GainRamp`).
     LiveGain(usize, f32),
+    /// The inputs the external mixer's effect send comes in on, left and
+    /// right; twice the same one is mono.
     SendInput(Option<(u16, u16)>),
     /// The device inputs' feed goes in, or comes off (`None`): the one
     /// replaced goes to be freed (`Engine::want_inputs`).
@@ -1057,6 +1060,11 @@ impl Renderer {
                 .chunks_exact_mut(channels)
                 .zip(audio.as_chunks::<2>().0)
             {
+                if l == r {
+                    // In mono: one channel, as loud as each of the two.
+                    frame[l] += x[0].midpoint(x[1]);
+                    continue;
+                }
                 frame[l] += x[0];
                 frame[r] += x[1];
             }
@@ -3599,6 +3607,49 @@ mod tests {
         renderer.render(&mut out, 8, None);
         let last = &out[out.len() - 8..];
         assert!((last[2] - 1.0).abs() < 0.02, "{last:?}");
+    }
+
+    /// The effects' send on `send`, its return on `back`, with the inputs
+    /// at 0.4 and 0.2: the last frame of four outputs.
+    fn effect_loop(send: (u16, u16), back: (u16, u16)) -> Vec<f32> {
+        let (mut renderer, mut controller) = channel(RATE);
+        let frames = 512;
+        let (mut producer, consumer) = rtrb::RingBuffer::new(2 * frames);
+        for _ in 0..frames {
+            producer.push(0.4).unwrap();
+            producer.push(0.2).unwrap();
+        }
+        let feed = input::InputFeed::new(consumer, 2, frames);
+        let pairs = ExternalOutputs {
+            fx_return: Some(back),
+            ..ExternalOutputs::default()
+        };
+        for command in [
+            Command::Input(Some(Box::new(feed))),
+            Command::SendInput(Some(send)),
+            Command::Outputs(Outputs::External(pairs)),
+        ] {
+            controller.send(command).unwrap();
+        }
+        let mut out = vec![0.0; 4 * frames];
+        renderer.render(&mut out, 4, None);
+        out[out.len() - 4..].to_vec()
+    }
+
+    #[test]
+    fn the_effects_send_and_return_work_in_stereo_and_in_mono() {
+        let near = |got: &[f32], want: [f32; 4]| {
+            assert!(
+                got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3),
+                "{got:?} is not {want:?}"
+            );
+        };
+        near(&effect_loop((0, 1), (2, 3)), [0.0, 0.0, 0.4, 0.2]);
+        // One input goes to both sides.
+        near(&effect_loop((1, 1), (2, 3)), [0.0, 0.0, 0.2, 0.2]);
+        // One output gets both sides, no louder than they are.
+        near(&effect_loop((0, 1), (3, 3)), [0.0, 0.0, 0.0, 0.3]);
+        near(&effect_loop((0, 0), (2, 2)), [0.0, 0.0, 0.4, 0.0]);
     }
 
     #[test]

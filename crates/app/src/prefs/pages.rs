@@ -18,36 +18,37 @@ pub(super) fn input_routing(ui: &mut Ui, s: &mut Settings, audio: Option<&Stream
     if inputs == 0 {
         text::note(ui, tr("The audio device has no inputs."));
     }
-    let row = |ui: &mut Ui, id: &str, title: &str, routing: &mut Option<(u16, u16)>| {
-        ui.horizontal(|ui| {
-            search::title(ui, title);
-            for (side, name) in [(0, "L"), (1, "R")] {
-                let current = routing.map(|(l, r)| if side == 0 { l } else { r });
-                let label = |c: Option<u16>| {
-                    c.map_or_else(
-                        || "None".to_owned(),
-                        |c| format!("{}: Input {}", c + 1, c + 1),
-                    )
-                };
-                select((id, side), format!("{name} {}", label(current)))
-                    .width(110.0)
-                    .show(ui, |ui| {
-                        for c in std::iter::once(None).chain((0..inputs).map(Some)) {
-                            if ui.selectable_label(current == c, label(c)).clicked() {
-                                *routing = match (c, *routing) {
-                                    (None, _) => None,
-                                    (Some(c), Some((l, r))) => {
-                                        Some(if side == 0 { (c, r) } else { (l, c) })
-                                    }
-                                    (Some(c), None) => Some((c, c)),
-                                };
-                            }
-                        }
-                    });
-            }
-        });
-    };
-    row(ui, "send", "Input FX Send (Ext)", &mut s.input_routing.send);
+    ui.horizontal(|ui| {
+        search::title(ui, "Input FX Send (Ext)");
+        effect_select(ui, "send", &mut s.input_routing.send, inputs);
+    });
+}
+
+/// What the effects' send and return list on a device of `channels`
+/// channels: none, each pair in stereo, then each channel in mono (both
+/// sides of the pair the same).
+pub(super) fn effect_options(channels: u16) -> Vec<(Option<(u16, u16)>, String)> {
+    std::iter::once(None)
+        .chain(pairs_of(channels).map(Some))
+        .chain((0..channels).map(|c| Some((c, c))))
+        .map(|pair| (pair, effect_label(pair)))
+        .collect()
+}
+
+fn effect_label(pair: Option<(u16, u16)>) -> String {
+    match pair {
+        None => tr("None").to_owned(),
+        Some((l, r)) if l == r => format!("{} {}", tr("Mono"), l + 1),
+        Some((l, r)) => format!("{} {}", tr("Stereo"), pair_name(l, r)),
+    }
+}
+
+/// The dropdown of the effects' send or return: `channels` channels, in
+/// stereo or mono.
+fn effect_select(ui: &mut Ui, id: &str, pair: &mut Option<(u16, u16)>, channels: u16) {
+    select(id, effect_label(*pair))
+        .width(120.0)
+        .options(ui, pair, effect_options(channels));
 }
 
 pub fn device_combo(ui: &mut Ui, s: &mut Settings, devices: &[String]) -> bool {
@@ -191,7 +192,6 @@ fn external_outputs(ui: &mut Ui, s: &mut Settings, channels: u16) {
         })
         .collect();
     rows.push(("Output Preview".to_owned(), &mut x.preview));
-    rows.push(("Output FX Return".to_owned(), &mut x.fx_return));
     egui::Grid::new("external outputs")
         .num_columns(2)
         .spacing(Space::FORM)
@@ -207,6 +207,9 @@ fn external_outputs(ui: &mut Ui, s: &mut Settings, channels: u16) {
                 );
                 ui.end_row();
             }
+            search::title(ui, "Output FX Return");
+            effect_select(ui, "fx return", &mut x.fx_return, channels);
+            ui.end_row();
         });
 }
 
