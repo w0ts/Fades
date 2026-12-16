@@ -64,11 +64,11 @@ use pages::{
     input_routing, loading, loop_recorder, mix_recorder, mixer_section, music_folder,
     output_routing, sample_decks, transport,
 };
-pub(crate) use settings::settings_path;
 pub use settings::{
     DeviceAudio, DeviceRouting, InputRouting, MainOutput, Monitor, Settings, keep_backup,
     stem_model_path, ui_state_path,
 };
+pub(crate) use settings::{last_whole, settings_path};
 pub(crate) use wifi_receive::{receiving, switch_receive};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

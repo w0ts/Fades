@@ -175,6 +175,7 @@ mod tests {
             "library.sqlite-wal",
             "library.sqlite.running",
             "settings.json.bak",
+            "settings.json.whole.bak",
             "mappings.json.2026-12-16.bak",
             "mappings.before-keys-20261205.json",
             "Music",

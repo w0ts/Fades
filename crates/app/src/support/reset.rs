@@ -44,7 +44,10 @@ fn with_backup(path: PathBuf) -> [PathBuf; 2] {
 }
 
 fn targets(settings: &Path, ui_state: &Path, mappings: &Path, model: &Path) -> Targets {
-    let mut files = vec![settings.with_file_name("insights.json")];
+    let mut files = vec![
+        settings.with_file_name("insights.json"),
+        crate::prefs::last_whole(settings),
+    ];
     for path in [settings, ui_state, mappings] {
         files.extend(with_backup(path.to_owned()));
     }
@@ -117,6 +120,7 @@ mod tests {
             &data.join("models").join("model.onnx"),
         );
         assert!(t.files.contains(&data.join("settings.json.bak")));
+        assert!(t.files.contains(&data.join("settings.json.whole.bak")));
         assert!(t.files.contains(&data.join("ui-state.ron")));
         assert!(t.files.contains(&data.join("mappings.json.bak")));
         assert!(t.files.contains(&data.join("insights.json")));

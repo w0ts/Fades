@@ -17,8 +17,6 @@ use std::sync::{Mutex, PoisonError};
 use fades_library::storage::hash_text;
 use fades_library::{KeptTrack, audio_hash, file_hashes, tag_uid_of};
 
-use super::record::write_whole;
-
 /// The folder's name in the app's data folder.
 pub const FOLDER: &str = ".deleted";
 const EXTENSION: &str = "json";
@@ -92,7 +90,7 @@ impl Memory {
     ) -> std::io::Result<String> {
         std::fs::create_dir_all(&self.root)?;
         let name = format!("{now_ms:013}-{}-{}.{EXTENSION}", who.audio_len, who.uid);
-        write_whole(&self.root.join(&name), &serde_json::to_vec(kept)?)?;
+        fades_formats::files::replace_on_disk(&self.root.join(&name), &serde_json::to_vec(kept)?)?;
         Ok(name)
     }
 

@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use fades_formats::files::replace_on_disk;
 use fades_library::KeptTrack;
 use serde::{Deserialize, Serialize};
 
@@ -77,7 +78,7 @@ impl Record {
     }
 
     pub fn write(&self, dir: &Path) -> std::io::Result<()> {
-        write_whole(&dir.join(FILE), &serde_json::to_vec_pretty(self)?)
+        replace_on_disk(&dir.join(FILE), &serde_json::to_vec_pretty(self)?)
     }
 
     /// Where the file was. An iPad app's folder has another name after a
@@ -91,7 +92,7 @@ impl Record {
 }
 
 pub fn write_track(dir: &Path, kept: &KeptTrack) -> std::io::Result<()> {
-    write_whole(&dir.join(TRACK), &serde_json::to_vec(kept)?)
+    replace_on_disk(&dir.join(TRACK), &serde_json::to_vec(kept)?)
 }
 
 /// The library's rows of the item in `dir`; none when there are none, or
@@ -112,20 +113,4 @@ pub fn remove(dir: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
-}
-
-/// Through a file beside it, renamed once it is whole and on the disk.
-pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let temporary = path.with_extension("writing");
-    let written = std::fs::File::create(&temporary).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, path)
-    });
-    if written.is_err() {
-        drop(std::fs::remove_file(&temporary));
-    }
-    written
 }

@@ -8,7 +8,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::record::write_whole;
 use super::rules::KeepFor;
 
 const FILE: &str = "keep.json";
@@ -46,5 +45,5 @@ pub fn read(root: &Path, holds: bool) -> Kept {
 
 pub fn write(root: &Path, kept: &Kept) -> std::io::Result<()> {
     std::fs::create_dir_all(root)?;
-    write_whole(&root.join(FILE), &serde_json::to_vec_pretty(kept)?)
+    fades_formats::files::replace_on_disk(&root.join(FILE), &serde_json::to_vec_pretty(kept)?)
 }

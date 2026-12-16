@@ -1,6 +1,7 @@
 pub mod bstem;
 pub mod dj_playlists;
 pub mod env;
+pub mod files;
 pub mod interop;
 pub mod mpeg;
 pub mod music_library;

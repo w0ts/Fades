@@ -127,6 +127,42 @@ fn saved_music_folders(text: &str) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Where the settings as they last loaded whole are kept, beside them.
+pub(crate) fn last_whole(path: &std::path::Path) -> PathBuf {
+    let mut copy = path.as_os_str().to_owned();
+    copy.push(".whole.bak");
+    PathBuf::from(copy)
+}
+
+/// The text of the settings file at `path`: as it is when it is a JSON object
+/// (and then a copy is kept), else the copy of the last time it was. `None`
+/// without either.
+fn readable_text(path: &std::path::Path) -> Option<String> {
+    use fades_formats::files;
+
+    let whole = |text: &String| {
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text).is_ok()
+    };
+    let copy = last_whole(path);
+    match std::fs::read_to_string(path) {
+        Ok(text) if whole(&text) => {
+            if std::fs::read_to_string(&copy).ok().as_ref() != Some(&text)
+                && let Err(e) = files::replace_on_disk(&copy, text.as_bytes())
+            {
+                log::warn!("settings: cannot keep a copy: {e}");
+            }
+            return Some(text);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Ok(_) => log::warn!("settings: the file is damaged"),
+        Err(e) => log::warn!("settings: the file cannot be read: {e}"),
+    }
+    keep_backup(path);
+    let text = std::fs::read_to_string(&copy).ok().filter(whole)?;
+    log::warn!("settings: taken from the copy of the last start");
+    Some(text)
+}
+
 pub fn keep_backup(path: &std::path::Path) {
     let mut backup = path.as_os_str().to_owned();
     backup.push(".bak");
@@ -785,7 +821,11 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let Ok(text) = std::fs::read_to_string(settings_path()) else {
+        Self::load_from(&settings_path())
+    }
+
+    fn load_from(path: &std::path::Path) -> Self {
+        let Some(text) = readable_text(path) else {
             return Self::default();
         };
         let text = if cfg!(target_os = "ios") {
@@ -798,7 +838,7 @@ impl Settings {
         let (mut settings, rejected) = Self::from_json(&text);
         if !rejected.is_empty() {
             log::warn!("settings: ignoring unreadable values of {rejected:?}");
-            keep_backup(&settings_path());
+            keep_backup(path);
         }
         settings.fx_catalogue = add_new_effects(&mut settings.fx_selection, &settings.fx_catalogue);
         settings
@@ -904,12 +944,15 @@ impl Settings {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = settings_path();
+        self.save_to(&settings_path())
+    }
+
+    fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let text = self.to_json().map_err(std::io::Error::other)?;
-        std::fs::write(path, text)
+        fades_formats::files::replace(path, text.as_bytes())
     }
 
     /// The master headroom of the mixing mode in use (no longer a setting).
@@ -955,6 +998,60 @@ fn input_session() -> Option<fn(bool)> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Settings, last_whole};
+
+    fn settings_file(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("fades-settings-{name}-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("folder");
+        dir.join("settings.json")
+    }
+
+    fn with_decks(deck_count: usize) -> Settings {
+        Settings {
+            deck_count,
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_damaged_settings_file_gives_the_ones_of_the_last_start() {
+        for damaged in ["", "null", "{\"deck_count\": 4, \"dev", "\u{0}\u{0}\u{0}"] {
+            let path = settings_file("damaged");
+            with_decks(4).save_to(&path).expect("save");
+            assert_eq!(Settings::load_from(&path).deck_count, 4);
+            std::fs::write(&path, damaged).expect("damage");
+            assert_eq!(Settings::load_from(&path).deck_count, 4, "{damaged:?}");
+            assert_eq!(Settings::load_from(&path).deck_count, 4, "and again");
+            std::fs::remove_dir_all(path.parent().expect("folder")).expect("clean");
+        }
+    }
+
+    #[test]
+    fn settings_reset_by_hand_stay_reset() {
+        let path = settings_file("reset");
+        with_decks(4).save_to(&path).expect("save");
+        Settings::load_from(&path);
+        assert!(last_whole(&path).exists());
+        std::fs::remove_file(&path).expect("remove");
+        assert_eq!(
+            Settings::load_from(&path).deck_count,
+            Settings::default().deck_count
+        );
+        std::fs::remove_dir_all(path.parent().expect("folder")).expect("clean");
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_the_settings_whole() {
+        let path = settings_file("fails");
+        with_decks(4).save_to(&path).expect("save");
+        std::fs::create_dir(path.with_file_name("settings.json.part")).expect("in the way");
+        assert!(with_decks(2).save_to(&path).is_err());
+        assert_eq!(Settings::load_from(&path).deck_count, 4);
+        std::fs::remove_dir_all(path.parent().expect("folder")).expect("clean");
+    }
+
     #[test]
     fn the_device_limits_read_tolerantly_and_default_to_automatic() {
         use fades_capability::Choice;

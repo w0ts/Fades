@@ -1612,7 +1612,7 @@ impl MappingSet {
             std::fs::create_dir_all(dir)?;
         }
         let text = self.to_json().map_err(std::io::Error::other)?;
-        std::fs::write(path, text)
+        fades_formats::files::replace(path, text.as_bytes())
     }
 
     /// The set as saved: the rows this build could not read go back at the

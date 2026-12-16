@@ -461,7 +461,7 @@ fn a_clock_set_years_ahead_deletes_nothing_that_day() {
 fn a_look_that_cannot_be_noted_deletes_nothing() {
     let (p, root) = with_one_due();
     // A folder in the way of the file it is written through.
-    fs::create_dir(root.join("keep.writing")).unwrap();
+    fs::create_dir(root.join("keep.json.part")).unwrap();
     assert_eq!(p.own.look(NOW).files, 0);
     assert_eq!(p.own.list().items.len(), 1);
     assert!(p.own.keep_for(KeepFor::Never).is_err(), "and it is said");

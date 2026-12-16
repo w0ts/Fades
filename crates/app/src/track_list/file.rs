@@ -3,9 +3,10 @@
 //! `Recording_….ftracks`). It is read field by field: what cannot be read is
 //! left at its default, what is not known is ignored.
 
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
+use fades_formats::files;
 use serde::{Deserialize, Serialize};
 
 use super::{ListedTrack, TrackList};
@@ -55,14 +56,12 @@ pub fn write(recording: &Path, list: &TrackList, flush: bool) -> io::Result<()> 
         ..Stored::default()
     };
     let path = beside(recording);
-    let temporary = path.with_extension(format!("{EXTENSION}.writing"));
-    let mut file = std::fs::File::create(&temporary)?;
-    file.write_all(&serde_json::to_vec_pretty(&stored)?)?;
+    let bytes = serde_json::to_vec_pretty(&stored)?;
     if flush {
-        file.sync_all()?;
+        files::replace_on_disk(&path, &bytes)
+    } else {
+        files::replace(&path, &bytes)
     }
-    drop(file);
-    std::fs::rename(&temporary, &path)
 }
 
 /// The track list of `recording`; `None` when none was kept.
