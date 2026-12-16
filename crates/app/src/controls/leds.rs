@@ -85,7 +85,7 @@ impl Controls {
 
     pub(super) fn watch_outputs(&mut self) {
         let open: Vec<String> = self.leds.iter().map(|l| l.port.name.clone()).collect();
-        let available = crate::device_scan::timed("the MIDI outputs", midi::output_ports);
+        let available = self.output_ports();
         let (add, gone) = super::port_changes(&self.set.midi_outputs, &open, &available);
         self.leds.retain(|l| !gone.contains(&l.port.name));
         if !add.is_empty() {
@@ -196,7 +196,7 @@ impl Controls {
         }
         if !port.is_empty()
             && !self.set.midi_outputs.iter().any(|n| n == port)
-            && midi::output_ports().iter().any(|n| n == port)
+            && self.output_ports().iter().any(|n| n == port)
         {
             self.set.midi_outputs.push(port.to_owned());
             self.connect_output(port);

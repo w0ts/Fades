@@ -169,7 +169,11 @@ fn finished(closing: Duration, empty: bool) -> bool {
 
 const PORT_CHECK: Duration = Duration::from_secs(2);
 
-/// The wanted outputs that are plugged in, in the wanted order.
+/// Whether the clock goes to some output, plugged in or not.
+fn wants_outputs(enabled: bool, all: bool, chosen: &[String]) -> bool {
+    enabled && (all || !chosen.is_empty())
+}
+
 /// The outputs the clock goes to: every MIDI output present with `all`,
 /// else the chosen ones.
 pub fn wanted(all: bool, chosen: &[String], present: &[String]) -> Vec<String> {
@@ -180,6 +184,7 @@ pub fn wanted(all: bool, chosen: &[String], present: &[String]) -> Vec<String> {
     }
 }
 
+/// The wanted outputs that are plugged in, in the wanted order.
 fn reachable(wanted: &[String], present: &[String]) -> Vec<String> {
     wanted
         .iter()
@@ -315,6 +320,11 @@ pub struct MidiClock {
     checked: Instant,
     /// Lists the output ports off the UI thread: that can wait on `CoreMIDI`.
     scan: crate::audio_watch::Worker<Vec<String>>,
+    /// The settings changed: the next listing comes at once, and what
+    /// cannot be opened is told.
+    asked: bool,
+    /// The fresh engine is told to send once its outputs are open.
+    resend: bool,
 }
 
 impl Default for MidiClock {
@@ -344,6 +354,8 @@ impl Default for MidiClock {
             handlers,
             checked: Instant::now(),
             scan: crate::audio_watch::Worker::new("midi-ports"),
+            asked: false,
+            resend: false,
         }
     }
 }
@@ -361,8 +373,10 @@ impl MidiClock {
         out.push(Command::MidiClock(MidiClockCommand::Input(Some(feed))));
     }
 
-    /// Sends the clock to `ports` while `enabled`. `fresh`: the engine
-    /// was just made, so everything is connected again.
+    /// The settings changed: sends the clock to `ports` (every output with
+    /// `all`) while `enabled`. The outputs are listed off the UI thread and
+    /// opened once that is done (`watch`). `fresh`: the engine was just
+    /// made, so everything is connected again.
     pub fn configure(
         &mut self,
         (enabled, all): (bool, bool),
@@ -377,24 +391,16 @@ impl MidiClock {
         if !enabled {
             self.set_send(false, out);
         }
-        let present = if all {
-            crate::device_scan::timed("the MIDI outputs", fades_control::midi::output_ports)
-        } else {
-            Vec::new()
-        };
-        let chosen = wanted(all, ports, &present);
-        let ports: &[String] = if enabled { &chosen } else { &[] };
-        if self.open_ports() == ports && !fresh {
-            self.apply_offsets(offsets, false, out);
-            return;
+        let wants = wants_outputs(enabled, all, ports);
+        if fresh || (!wants && self.sender.is_some()) {
+            // A fresh engine does not feed the outputs open until now.
+            self.close(out);
         }
-        let errors = self.reopen(ports, out);
         self.apply_offsets(offsets, fresh, out);
-        for e in &errors {
-            crate::toast::error(format!("Cannot open the MIDI clock output: {e}"));
-        }
-        self.error = (!errors.is_empty()).then(|| errors.join("; "));
-        if fresh && self.send {
+        self.error = None;
+        self.asked = wants;
+        self.resend = fresh && wants;
+        if fresh && !wants && self.send {
             out.push(Command::MidiClock(MidiClockCommand::Send(true)));
         }
     }
@@ -443,10 +449,9 @@ impl MidiClock {
         self.sender.as_ref().map_or(&[], |s| s.ports.as_slice())
     }
 
-    /// Closes the outputs and opens `ports`; gives the errors.
-    fn reopen(&mut self, ports: &[String], out: &mut Vec<Command>) -> Vec<String> {
-        // Stopping the old sender waits for its thread, which can wait on
-        // the port: it ends on a thread of its own.
+    /// Closes the outputs. Stopping the sender waits for its thread, which
+    /// can wait on the port: it ends on a thread of its own.
+    fn close(&mut self, out: &mut Vec<Command>) {
         if let Some(old) = self.sender.take() {
             crate::audio_watch::note("closing the MIDI clock output");
             let _ = std::thread::Builder::new()
@@ -454,6 +459,11 @@ impl MidiClock {
                 .spawn(move || old.finish());
         }
         out.push(Command::MidiClock(MidiClockCommand::Tap(None)));
+    }
+
+    /// Closes the outputs and opens `ports`; gives the errors.
+    fn reopen(&mut self, ports: &[String], out: &mut Vec<Command>) -> Vec<String> {
+        self.close(out);
         if ports.is_empty() {
             return Vec::new();
         }
@@ -465,8 +475,8 @@ impl MidiClock {
         errors
     }
 
-    /// Every few seconds: opens the outputs plugged back in, and lets go of
-    /// the ones unplugged.
+    /// At once after the settings changed, then every few seconds: opens
+    /// the outputs chosen or plugged back in, and lets go of the others.
     pub fn watch(
         &mut self,
         (enabled, all): (bool, bool),
@@ -474,34 +484,58 @@ impl MidiClock {
         offsets: Offsets<'_>,
         out: &mut Vec<Command>,
     ) {
-        if !enabled || (!all && ports.is_empty()) {
+        if !wants_outputs(enabled, all, ports) {
             return;
         }
-        let Some(present) = self.scan.poll() else {
-            if !self.scan.busy() && self.checked.elapsed() >= PORT_CHECK {
-                self.checked = Instant::now();
-                self.scan.submit(
-                    "listing the MIDI outputs",
-                    fades_control::midi::output_ports,
-                );
-            }
-            return;
-        };
-        let ports = wanted(all, ports, &present);
-        let reach = reachable(&ports, &present);
-        if reach.as_slice() == self.open_ports() {
+        if let Some(present) = self.scan.poll() {
+            self.take_listing(all, ports, &present, offsets, out);
+        } else if !self.scan.busy() && (self.asked || self.checked.elapsed() >= PORT_CHECK) {
+            self.checked = Instant::now();
+            self.scan.submit(
+                "listing the MIDI outputs",
+                fades_control::midi::output_ports,
+            );
+        }
+    }
+
+    /// The outputs `present` now: the clock goes to the wanted ones among
+    /// them.
+    fn take_listing(
+        &mut self,
+        all: bool,
+        ports: &[String],
+        present: &[String],
+        offsets: Offsets<'_>,
+        out: &mut Vec<Command>,
+    ) {
+        let ports = wanted(all, ports, present);
+        let reach = reachable(&ports, present);
+        let asked = std::mem::take(&mut self.asked);
+        let changed = reach.as_slice() != self.open_ports();
+        if !changed && !asked {
             return;
         }
-        log::info!("MIDI clock outputs now: {reach:?}");
-        let mut errors = self.reopen(&reach, out);
-        self.apply_offsets(offsets, false, out);
+        let mut errors = Vec::new();
+        if changed {
+            log::info!("MIDI clock outputs now: {reach:?}");
+            errors = self.reopen(&reach, out);
+            self.apply_offsets(offsets, false, out);
+        }
         errors.extend(
             ports
                 .iter()
                 .filter(|p| !present.contains(p))
                 .map(|p| format!("{p} unplugged, waiting for it")),
         );
+        if asked {
+            for e in &errors {
+                crate::toast::error(format!("Cannot open the MIDI clock output: {e}"));
+            }
+        }
         self.error = (!errors.is_empty()).then(|| errors.join("; "));
+        if std::mem::take(&mut self.resend) && self.send {
+            out.push(Command::MidiClock(MidiClockCommand::Send(true)));
+        }
     }
 
     /// The clock follows the decks: it starts with the first one playing
@@ -748,22 +782,57 @@ mod tests {
         assert_eq!(feed.pop().map(|m| m.status), Some(0xFA));
     }
 
+    /// The names of the commands sent since the last look.
+    fn sent(out: &mut Vec<Command>) -> Vec<String> {
+        out.drain(..).map(|c| format!("{c:?}")).collect()
+    }
+
     #[test]
-    fn a_missing_port_is_reported() {
+    fn changing_the_settings_asks_for_a_listing_and_waits_for_nothing() {
         let mut clock = MidiClock::default();
         let mut out = Vec::new();
         let own = BTreeMap::new();
-        clock.configure(
-            (true, false),
-            &["no such port".to_owned()],
-            Offsets {
-                own: &own,
-                default: 0,
-            },
-            false,
-            &mut out,
+        let offsets = || Offsets {
+            own: &own,
+            default: 0,
+        };
+        let ports = ["no such port".to_owned()];
+        clock.configure((true, false), &ports, offsets(), false, &mut out);
+        assert!(clock.asked && clock.error.is_none());
+        assert_eq!(sent(&mut out), Vec::<String>::new());
+
+        clock.take_listing(false, &ports, &["Other".to_owned()], offsets(), &mut out);
+        assert!(!clock.asked && clock.sender.is_none());
+        assert_eq!(
+            clock.error.as_deref(),
+            Some("no such port unplugged, waiting for it")
         );
-        assert!(clock.error.is_some());
-        assert!(clock.sender.is_none());
+        assert_eq!(sent(&mut out), Vec::<String>::new(), "nothing to open");
+
+        clock.configure((true, false), &[], offsets(), false, &mut out);
+        assert!(!clock.asked && clock.error.is_none(), "no output chosen");
+    }
+
+    #[test]
+    fn a_fresh_engine_sends_again_once_the_outputs_were_listed() {
+        let mut clock = MidiClock::default();
+        let mut out = Vec::new();
+        let own = BTreeMap::new();
+        let offsets = || Offsets {
+            own: &own,
+            default: 0,
+        };
+        clock.pretend_sending();
+        clock.configure((true, true), &[], offsets(), true, &mut out);
+        assert!(
+            clock.sender.is_none(),
+            "the old engine's outputs are closed"
+        );
+        let send = "MidiClock(Send(true))".to_owned();
+        assert!(!sent(&mut out).contains(&send), "not before they are open");
+        clock.take_listing(true, &[], &[], offsets(), &mut out);
+        assert_eq!(sent(&mut out), [send]);
+        clock.take_listing(true, &[], &[], offsets(), &mut out);
+        assert!(out.is_empty(), "once");
     }
 }

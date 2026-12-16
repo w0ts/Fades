@@ -5,7 +5,6 @@ use crate::toolkit::Space;
 use crate::toolkit::text;
 use eframe::egui::{self, Color32, Ui};
 use fades_control::device::{self, Device, Kind};
-use fades_control::midi;
 use fades_control::profile::Profile;
 use fades_control::table::{Owner, Table};
 
@@ -359,10 +358,11 @@ impl Controls {
             .iter()
             .filter_map(|d| d.in_port.as_deref())
             .collect();
-        let input = midi::input_ports()
+        let input = self
+            .input_ports()
             .into_iter()
             .find(|p| !used.contains(&p.as_str()));
-        let output = input.clone().filter(|p| midi::output_ports().contains(p));
+        let output = input.clone().filter(|p| self.output_ports().contains(p));
         self.set.devices.push(Device::midi(
             device::GENERIC_MIDI,
             input.clone(),
@@ -383,12 +383,12 @@ impl Controls {
             .iter()
             .filter_map(|d| d.in_port.as_deref())
             .collect();
-        let free = instance_port(&profile.ports, &midi::input_ports(), &used);
+        let free = instance_port(&profile.ports, &self.input_ports(), &used);
         let input = free
             .clone()
             .or_else(|| profile.ports.first().cloned())
             .unwrap_or_default();
-        let output = super::profiles::output_for(profile, &input, &midi::output_ports());
+        let output = super::profiles::output_for(profile, &input, &self.output_ports());
         let i = self.set.add_instance(profile, &input, &output);
         self.want_ports(Some(&input), Some(&output), ctx);
         self.message = Some(match free {

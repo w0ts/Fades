@@ -50,41 +50,8 @@ pub(super) struct Manager {
     pub focus_name: bool,
     pub table_draft: Option<(usize, String)>,
     pub focus_table_name: bool,
-    /// The MIDI ports the page offers, listed again every `PORT_LIST`.
-    pub ports: PortLists,
     /// The features on: "Add In…" and "Add Out…" offer only their commands.
     offered: Features,
-}
-
-/// How often the page lists the MIDI ports again: listing them every frame
-/// would stall the UI while a device is plugged in or out.
-const PORT_LIST: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// The MIDI inputs and outputs, as last listed.
-#[derive(Default)]
-pub(super) struct PortLists {
-    listed: Option<(std::time::Instant, Vec<String>, Vec<String>)>,
-}
-
-impl PortLists {
-    /// The ports, listed with `list` when the last listing is `PORT_LIST` old.
-    fn get(
-        &mut self,
-        now: std::time::Instant,
-        list: impl FnOnce() -> (Vec<String>, Vec<String>),
-    ) -> (Vec<String>, Vec<String>) {
-        let fresh = self
-            .listed
-            .as_ref()
-            .is_some_and(|(at, ..)| now.saturating_duration_since(*at) < PORT_LIST);
-        if !fresh {
-            let (inputs, outputs) = list();
-            self.listed = Some((now, inputs, outputs));
-        }
-        self.listed
-            .as_ref()
-            .map_or_default(|(_, i, o)| (i.clone(), o.clone()))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -521,11 +488,7 @@ impl Controls {
         };
         let mut new_in = None;
         let mut new_out = None;
-        let mut ports = std::mem::take(&mut self.manager.ports);
-        let (inputs, outputs) = ports.get(std::time::Instant::now(), || {
-            (self.input_ports(), self.output_ports())
-        });
-        self.manager.ports = ports;
+        let (inputs, outputs) = (self.input_ports(), self.output_ports());
         ui.horizontal(|ui| {
             ui.label(tr("In-Port"));
             new_in = port_combo(ui, "cm-in-port", in_port.as_deref(), "All Ports", inputs)
@@ -1088,22 +1051,6 @@ pub(super) fn hint(notes: &str, tested: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_page_lists_the_ports_again_only_every_two_seconds() {
-        let mut lists = PortLists::default();
-        let mut listings = 0;
-        let mut list = || {
-            listings += 1;
-            (vec![format!("in {listings}")], Vec::new())
-        };
-        let t0 = std::time::Instant::now();
-        assert_eq!(lists.get(t0, &mut list).0, ["in 1"]);
-        let soon = t0 + std::time::Duration::from_millis(500);
-        assert_eq!(lists.get(soon, &mut list).0, ["in 1"], "every frame: kept");
-        assert_eq!(lists.get(t0 + PORT_LIST, &mut list).0, ["in 2"]);
-        assert_eq!(listings, 2);
-    }
 
     #[test]
     fn untested_models_get_a_hint() {

@@ -1,5 +1,4 @@
 use eframe::egui;
-use fades_control::midi;
 use fades_control::profile::{Audio, Profile};
 
 use super::Controls;
@@ -40,16 +39,16 @@ pub(super) fn user_dir() -> std::path::PathBuf {
 
 impl Controls {
     pub(super) fn add_profile(&mut self, profile: &Profile, input: &str, ctx: &egui::Context) {
-        let output = output_for(profile, input, &midi::output_ports());
+        let output = output_for(profile, input, &self.output_ports());
         self.ports.retain(|p| p.name != input);
         self.set.add_profile(profile, input, &output);
-        if midi::input_ports().iter().any(|p| p == input) {
+        if self.input_ports().iter().any(|p| p == input) {
             self.connect(input, ctx);
         }
         if let Some(i) = self.leds.iter().position(|l| l.port.name == output) {
             self.leds.remove(i);
         }
-        if midi::output_ports().contains(&output) {
+        if self.output_ports().contains(&output) {
             self.connect_output(&output);
         }
         self.message = Some(format!("Added {}", profile.name()));

@@ -104,6 +104,11 @@ pub struct Controls {
     set_since: Vec<(Action, f32)>,
     repeat_at: std::time::Instant,
     ports_checked: std::time::Instant,
+    /// The system's MIDI ports as last listed.
+    system_ports: SystemPorts,
+    /// Lists them off the UI thread: that can wait for seconds while a
+    /// device is plugged in or out.
+    port_scan: crate::audio_watch::Worker<SystemPorts>,
     audio_offer: Option<fades_control::profile::Audio>,
     dropouts: fades_control::feedback::DropoutWatch,
     seen_inputs: Vec<String>,
@@ -188,6 +193,8 @@ impl Controls {
             set_since: Vec::new(),
             repeat_at: std::time::Instant::now(),
             ports_checked: std::time::Instant::now(),
+            system_ports: SystemPorts::list(),
+            port_scan: crate::audio_watch::Worker::new("midi-controls"),
             audio_offer: None,
             dropouts: fades_control::feedback::DropoutWatch::default(),
             seen_inputs: Vec::new(),
@@ -271,6 +278,8 @@ impl Controls {
             set_since: Vec::new(),
             repeat_at: std::time::Instant::now(),
             ports_checked: std::time::Instant::now(),
+            system_ports: SystemPorts::default(),
+            port_scan: crate::audio_watch::Worker::new("midi-controls"),
             audio_offer: None,
             dropouts: fades_control::feedback::DropoutWatch::default(),
             seen_inputs: Vec::new(),
@@ -299,22 +308,14 @@ impl Controls {
         self.hold_listed_natives();
     }
 
-    /// The MIDI inputs of the system (none in tests).
+    /// The MIDI inputs of the system as last listed (none in tests).
     fn input_ports(&self) -> Vec<String> {
-        if self.system_midi {
-            midi::input_ports()
-        } else {
-            Vec::new()
-        }
+        self.system_ports.inputs.clone()
     }
 
-    /// The MIDI outputs of the system (none in tests).
-    fn output_ports(&self) -> Vec<String> {
-        if self.system_midi {
-            midi::output_ports()
-        } else {
-            Vec::new()
-        }
+    /// The MIDI outputs of the system as last listed (none in tests).
+    pub(crate) fn output_ports(&self) -> Vec<String> {
+        self.system_ports.outputs.clone()
     }
 
     fn watch_devices(&mut self, ctx: &egui::Context) {
@@ -669,16 +670,30 @@ impl Controls {
     }
 
     fn watch_ports(&mut self, ctx: &egui::Context) {
-        if crate::memory::flags().no_midi_scan {
+        if !self.system_midi || crate::memory::flags().no_midi_scan {
             return;
         }
+        if let Some(ports) = self.port_scan.poll() {
+            self.take_ports(ports, ctx);
+        }
         ctx.request_repaint_after(PORT_CHECK);
-        if self.ports_checked.elapsed() < PORT_CHECK {
+        if self.port_scan.busy() || self.ports_checked.elapsed() < PORT_CHECK {
             return;
         }
         self.ports_checked = std::time::Instant::now();
-        // Listed on the thread that opens the ports; timed, as it can stall.
-        let available = crate::device_scan::timed("the MIDI inputs", midi::input_ports);
+        let wake = ctx.clone();
+        self.port_scan.submit("listing the MIDI ports", move || {
+            let ports = SystemPorts::list();
+            wake.request_repaint();
+            ports
+        });
+    }
+
+    /// The MIDI ports listed afresh: opens the ones plugged in, lets go of
+    /// the ones gone.
+    fn take_ports(&mut self, ports: SystemPorts, ctx: &egui::Context) {
+        self.system_ports = ports;
+        let available = self.input_ports();
         let appeared: Vec<String> = available
             .iter()
             .filter(|p| !self.seen_inputs.contains(p))
@@ -981,7 +996,7 @@ impl Controls {
             if !in_port.is_empty()
                 && in_port != "None"
                 && !self.set.midi_inputs.contains(&in_port)
-                && midi::input_ports().contains(&in_port)
+                && self.system_ports.inputs.contains(&in_port)
             {
                 self.set.midi_inputs.push(in_port);
             }
@@ -1072,6 +1087,23 @@ fn key_mapped(set: &MappingSet, name: &str) -> bool {
     set.mappings
         .iter()
         .any(|m| matches!(&m.input, Input::Key(key) if key == name))
+}
+
+/// The MIDI ports of the system.
+#[derive(Debug, Default)]
+struct SystemPorts {
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+}
+
+impl SystemPorts {
+    /// Asks the system: can take seconds while a device is waking up.
+    fn list() -> Self {
+        Self {
+            inputs: crate::device_scan::timed("the MIDI inputs", midi::input_ports),
+            outputs: crate::device_scan::timed("the MIDI outputs", midi::output_ports),
+        }
+    }
 }
 
 fn port_changes(
@@ -1270,6 +1302,23 @@ mod tests {
         ));
         assert!(key_mapped(&set, "Down"));
         assert!(!key_mapped(&set, "Up"));
+    }
+
+    #[test]
+    fn the_ports_are_those_last_listed_and_the_system_is_not_asked_meanwhile() {
+        let ctx = egui::Context::default();
+        let mut c = Controls::detached();
+        assert!(c.input_ports().is_empty() && c.output_ports().is_empty());
+        let listed = |inputs: &[&str]| SystemPorts {
+            inputs: inputs.iter().map(|&p| p.to_owned()).collect(),
+            outputs: vec!["Out".to_owned()],
+        };
+        c.take_ports(listed(&["No such input"]), &ctx);
+        assert_eq!(c.input_ports(), ["No such input"]);
+        assert_eq!(c.output_ports(), ["Out"]);
+        assert_eq!(c.seen_inputs, ["No such input"]);
+        c.take_ports(listed(&[]), &ctx);
+        assert!(c.input_ports().is_empty() && c.seen_inputs.is_empty());
     }
 
     #[test]

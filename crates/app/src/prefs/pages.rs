@@ -1093,7 +1093,8 @@ pub(super) fn general(ui: &mut Ui, s: &mut Settings) {
     search::check(ui, &mut s.tint_by_section, "Tint the waveform by section");
 }
 
-pub(super) fn external_sync(ui: &mut Ui, s: &mut Settings) {
+/// `present`: the MIDI outputs as last listed.
+pub(super) fn external_sync(ui: &mut Ui, s: &mut Settings, present: &[String]) {
     search::heading(ui, "External Clock Source");
     ui.horizontal(|ui| {
         search::radio(ui, &mut s.clock_source_link, true, "Link");
@@ -1121,7 +1122,7 @@ pub(super) fn external_sync(ui: &mut Ui, s: &mut Settings) {
     (s.midi_clock_send, s.midi_clock_all_ports) = mode;
     if s.midi_clock_send && !s.midi_clock_all_ports {
         search::title(ui, "MIDI Clock Outputs");
-        clock_outputs(ui, &mut s.midi_clock_outputs);
+        clock_outputs(ui, &mut s.midi_clock_outputs, present);
     }
     if s.midi_clock_send {
         ui.horizontal(|ui| {
@@ -1138,17 +1139,14 @@ pub(super) fn external_sync(ui: &mut Ui, s: &mut Settings) {
              last one stopped.",
         ));
         search::title(ui, "MIDI Clock Offsets");
-        clock_offsets(ui, s);
+        clock_offsets(ui, s, present);
     }
 }
 
-/// A switch for each MIDI output the clock can go to; an output switched
-/// on but unplugged stays listed, so it can be switched off.
 /// One offset for each output the MIDI clock goes to, by its name; an
 /// output's offset is kept while it is unplugged.
-fn clock_offsets(ui: &mut Ui, s: &mut Settings) {
-    let present = fades_control::midi::output_ports();
-    let ports = crate::midi_clock::wanted(s.midi_clock_all_ports, &s.midi_clock_outputs, &present);
+fn clock_offsets(ui: &mut Ui, s: &mut Settings, present: &[String]) {
+    let ports = crate::midi_clock::wanted(s.midi_clock_all_ports, &s.midi_clock_outputs, present);
     if ports.is_empty() {
         text::note(ui, tr("No MIDI clock output"));
     }
@@ -1174,8 +1172,9 @@ fn clock_offsets(ui: &mut Ui, s: &mut Settings) {
     });
 }
 
-fn clock_outputs(ui: &mut Ui, outputs: &mut Vec<String>) {
-    let present = fades_control::midi::output_ports();
+/// A switch for each MIDI output the clock can go to; an output switched
+/// on but unplugged stays listed, so it can be switched off.
+fn clock_outputs(ui: &mut Ui, outputs: &mut Vec<String>, present: &[String]) {
     let missing = outputs.iter().filter(|o| !present.contains(o)).cloned();
     let listed: Vec<(String, bool)> = present
         .iter()

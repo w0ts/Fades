@@ -681,7 +681,7 @@ impl Prefs {
             Section::Effects => effects::effects(ui, s),
             Section::MixRecorder => mix_recorder(ui, s),
             Section::LoopRecorder => loop_recorder(ui, s),
-            Section::ExternalSync => external_sync(ui, s),
+            Section::ExternalSync => external_sync(ui, s, &controls.output_ports()),
             Section::FadesSync => fades_sync::section(ui, s, self.sync.as_ref()),
             Section::FadesShare => wifi::share_section(ui, s, self.wifi.as_ref()),
             Section::Backup => backup::section(ui, &mut self.backup),
