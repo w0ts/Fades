@@ -173,6 +173,16 @@ fn note(failed: &mut Failures, addr: Addr, at: At, r: &std::io::Result<()>) {
 
 type Sockets = (UdpSocket, Option<UdpSocket>, UdpSocket);
 
+/// The interfaces Link talks on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interfaces {
+    All,
+    /// The loopback one alone: nothing leaves this machine.
+    Loopback,
+    /// None: no socket is opened and no packet sent.
+    Nowhere,
+}
+
 /// How the sockets are set up: tests use their own ports and no multicast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
@@ -183,8 +193,7 @@ pub struct Options {
     pub multicast: bool,
     /// The multicast group's port: Link's own, or a test's.
     pub group_port: u16,
-    /// Open the loopback interface alone: nothing leaves this machine.
-    pub loopback_only: bool,
+    pub interfaces: Interfaces,
 }
 
 impl Default for Options {
@@ -193,7 +202,7 @@ impl Default for Options {
             unicast_port: UNICAST_PORT,
             multicast: true,
             group_port: PORT,
-            loopback_only: false,
+            interfaces: Interfaces::All,
         }
     }
 }
@@ -393,7 +402,11 @@ impl Watch {
 
 fn rescan(gateways: &mut HashMap<Addr, Gateway>, watch: &mut Watch, options: Options) {
     let mut wanted = interfaces();
-    wanted.retain(|a| !options.loopback_only || a.ip.is_loopback());
+    wanted.retain(|a| match options.interfaces {
+        Interfaces::All => true,
+        Interfaces::Loopback => a.ip.is_loopback(),
+        Interfaces::Nowhere => false,
+    });
     let seen = watch.wanted.get_or_insert_with(OnChange::new);
     if seen.changed(wanted.clone()) {
         let list: Vec<String> = wanted.iter().map(|a| a.ip.to_string()).collect();

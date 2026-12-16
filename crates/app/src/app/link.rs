@@ -186,6 +186,8 @@ impl App {
             text.push(if lead { 'M' } else { 'F' });
         }
         if peers > 0 {
+            // Peers are counted only while Link is on: M or F comes first.
+            text.push(' ');
             text.push_str(&peers.min(99).to_string());
         }
         let link = crate::toolkit::Button::icon_text(crate::toolkit::Icon::Link, &text)

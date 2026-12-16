@@ -245,7 +245,7 @@ mod tests {
         let options = |port| net::Options {
             unicast_port: port,
             multicast: false,
-            loopback_only: true,
+            interfaces: net::Interfaces::Loopback,
             ..net::Options::default()
         };
         let mut a = Link::with_options(120.0, options(pa));
@@ -294,7 +294,7 @@ mod tests {
         let options = |port| net::Options {
             unicast_port: port,
             multicast: false,
-            loopback_only: true,
+            interfaces: net::Interfaces::Loopback,
             ..net::Options::default()
         };
         let mut a = Link::with_options(120.0, options(pa));
@@ -337,7 +337,7 @@ mod tests {
         let options = net::Options {
             unicast_port: 0,
             group_port: free_port(),
-            loopback_only: true,
+            interfaces: net::Interfaces::Loopback,
             ..net::Options::default()
         };
         let mut a = Link::with_options(120.0, options);
