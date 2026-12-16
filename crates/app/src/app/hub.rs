@@ -1854,6 +1854,17 @@ impl App {
         self.row_waves(ui, state, ([Some(deck), None], false), width);
     }
 
+    /// Gives the theme the colours of the covers while the decks are tinted
+    /// by them (`Settings::deck_tint_cover`).
+    pub(crate) fn sync_cover_colours(&self, ctx: &egui::Context) {
+        let on = self.settings.deck_tint && self.settings.deck_tint_cover;
+        let colour = |deck: usize| {
+            let view = self.decks.get(deck).filter(|_| on)?;
+            view.cover_colour()
+        };
+        theme::set_covers(ctx, std::array::from_fn(colour));
+    }
+
     /// The room under the decks (the home indicator's) in the last deck's
     /// colour, so the screen has no black bar at its foot.
     fn paint_main_foot(&self, ui: &Ui, last: Option<usize>, foot: f32) {

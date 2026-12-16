@@ -195,6 +195,7 @@ struct Loaded {
     artist: String,
     comment: String,
     cover: Option<egui::ColorImage>,
+    cover_colour: Option<egui::Color32>,
     cover_texture: Option<egui::TextureHandle>,
     peaks: Peaks,
     track_id: Option<i64>,
@@ -237,6 +238,7 @@ impl Loaded {
             artist: request.artist,
             comment: request.comment,
             cover: None,
+            cover_colour: None,
             cover_texture: None,
             peaks,
             track_id: request.track_id,
@@ -1545,7 +1547,10 @@ impl DeckView {
         }
         // The waveforms follow (`prepare::Step::Waveforms`).
         let mut loaded = Loaded::shown(request, cues, Peaks::silent(frames, rate));
-        loaded.cover = cover;
+        if let Some(cover) = cover {
+            loaded.cover = Some(cover.image);
+            loaded.cover_colour = cover.colour;
+        }
         loaded.stems = stem_info;
         loaded.stem_settings = stem_settings;
         loaded.streamed = streamed;
@@ -2312,6 +2317,19 @@ impl DeckView {
     /// picture): what the phone shows in its island's strip.
     pub fn cover_handle(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         self.loaded.as_mut().and_then(|l| l.cover_handle(ctx))
+    }
+
+    /// Gives the loaded track a cover of `colour`.
+    #[cfg(test)]
+    pub(crate) fn give_cover_colour(&mut self, colour: egui::Color32) {
+        if let Some(loaded) = &mut self.loaded {
+            loaded.cover_colour = Some(colour);
+        }
+    }
+
+    /// The colour of the loaded track's cover.
+    pub fn cover_colour(&self) -> Option<egui::Color32> {
+        self.loaded.as_ref().and_then(|l| l.cover_colour)
     }
 
     /// Whether the deck is drawn on a phone's main screen: its whole-track

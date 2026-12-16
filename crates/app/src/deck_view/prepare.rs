@@ -56,13 +56,26 @@ impl Audio {
     }
 }
 
+/// A track's cover and the colour it is known by.
+pub(super) struct Cover {
+    pub image: egui::ColorImage,
+    pub colour: Option<egui::Color32>,
+}
+
+impl Cover {
+    fn new(image: egui::ColorImage) -> Self {
+        let colour = crate::cover_colour::of(&image);
+        Self { image, colour }
+    }
+}
+
 /// What it takes to start playing.
 pub(super) struct Playable {
     pub audio: Audio,
     /// The track's length and rate.
     pub frames: usize,
     pub rate: u32,
-    pub cover: Option<egui::ColorImage>,
+    pub cover: Option<Cover>,
     /// Present when the deck plays stems.
     pub stems: Option<StemHead>,
     pub auto_cue_s: Option<f64>,
@@ -167,7 +180,8 @@ pub(super) fn prepare(
             let cover = sources
                 .cover
                 .read()
-                .and_then(|b| covers::thumbnail(&b, COVER));
+                .and_then(|b| covers::thumbnail(&b, COVER))
+                .map(Cover::new);
             phase.end("load: cover");
             cover
         });

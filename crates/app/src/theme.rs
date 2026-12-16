@@ -41,6 +41,9 @@ pub struct Theme {
     pub invert_fg: Color32,
     pub decks: [Color32; 4],
     pub decks_ink: [Color32; 4],
+    /// The colour of each deck's cover while the decks are tinted by it
+    /// (`set_covers`): its wash takes it instead of the deck's own colour.
+    pub covers: [Option<Color32>; 4],
     pub play: Color32,
     /// The PLAY button while it plays: a neon green (`play` is the blue of a
     /// mode that is on).
@@ -127,6 +130,7 @@ pub const DARK: Theme = Theme {
     invert_fg: rgb(0x0B0B0C),
     decks: DECKS,
     decks_ink: DECKS_INK_DARK,
+    covers: [None; 4],
     play: BLUE,
     playing: PLAY,
     cue: ORANGE,
@@ -148,6 +152,8 @@ pub const TOUCH_ZOOM: f32 = 1.0;
 /// How much of a deck's colour a block of the deck shows as its
 /// background (`Theme::deck_wash`).
 pub const DECK_WASH: f32 = 0.12;
+/// The same for the colour of a deck's cover.
+pub const COVER_WASH: f32 = 0.2;
 
 /// The colour of each cue type, wherever a cue point shows: pads, marks on
 /// the waveforms and in the browser, the cue list and the controller pads.
@@ -221,10 +227,14 @@ impl Theme {
         self.decks_ink[deck % 4]
     }
 
-    /// The deck's colour dimmed to a background (`DECK_WASH`), for a
-    /// block that belongs to the deck: what sits on it keeps its contrast.
+    /// The deck's colour, or its cover's (`covers`), dimmed to a background
+    /// for a block that belongs to the deck: what sits on it keeps its
+    /// contrast.
     pub fn deck_wash(&self, deck: usize) -> Color32 {
-        self.deck(deck).gamma_multiply(DECK_WASH)
+        match self.covers[deck % 4] {
+            Some(cover) => cover.gamma_multiply(COVER_WASH),
+            None => self.deck(deck).gamma_multiply(DECK_WASH),
+        }
     }
 
     pub fn on(fill: Color32) -> Color32 {
@@ -255,6 +265,14 @@ fn theme_id() -> Id {
 
 pub fn get(ctx: &egui::Context) -> Theme {
     ctx.data(|d| d.get_temp(theme_id())).unwrap_or(DARK)
+}
+
+/// Tints each deck with the colour of its cover; `None`: with its own.
+pub fn set_covers(ctx: &egui::Context, covers: [Option<Color32>; 4]) {
+    let theme = get(ctx);
+    if theme.covers != covers {
+        ctx.data_mut(|d| d.insert_temp(theme_id(), Theme { covers, ..theme }));
+    }
 }
 
 pub const SANS: &str = "inter";

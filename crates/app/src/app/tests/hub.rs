@@ -44,7 +44,7 @@ fn back(h: &mut Harness) {
     tap(h, "Mixer");
 }
 
-fn tap(h: &mut Harness, label: &str) {
+pub(super) fn tap(h: &mut Harness, label: &str) {
     let at = button(h, label);
     click(h, at, egui::PointerButton::Primary);
     h.frame();
