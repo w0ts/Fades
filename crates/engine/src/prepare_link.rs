@@ -430,7 +430,8 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Command, DeckCommand, Stems, Track, channel_with_workers};
+    use crate::{Command, DeckCommand, Stems, SyncCommand, Track, channel_with_workers};
+    use fades_deck::Grid;
 
     const RATE: u32 = 48_000;
     const FRAMES: usize = 256;
@@ -675,5 +676,68 @@ mod tests {
         assert!(worst >= 40_000_000, "measured {worst} ns");
         // 1.5 x 40 ms over blocks of 5.33 ms.
         assert!(times.lead(KeylockEngine::Light, false, FRAMES) >= 12);
+    }
+
+    /// Two keylocked decks on one beat, the second following the first.
+    fn synced_pair(engine: KeylockEngine) -> (crate::Renderer, crate::Controller) {
+        let (mut renderer, mut controller) = channel_with_workers(RATE, 0);
+        renderer.prepare_off_thread().expect("a preparer thread");
+        let mut commands = vec![
+            Command::Sync(SyncCommand::SetMaster(Some(0))),
+            Command::Sync(SyncCommand::SetSync(1, true)),
+        ];
+        for (d, bpm) in [(0, 128.0), (1, 126.0)] {
+            let stems = Stems(std::array::from_fn(tone));
+            commands.extend([
+                Command::Deck(d, DeckCommand::LoadStems(Arc::new(stems))),
+                Command::Deck(d, DeckCommand::SetGrid(Some(Grid::new(bpm, 0.0)))),
+                Command::Deck(d, DeckCommand::SetKeylock(true)),
+            ]);
+            commands.extend(controller.keylock_command(d, engine));
+            commands.push(Command::Deck(d, DeckCommand::Play));
+        }
+        for command in commands {
+            controller.send(command).expect("room in the queue");
+        }
+        play(&mut renderer, 200);
+        (renderer, controller)
+    }
+
+    #[test]
+    fn a_drag_on_the_phase_meter_moves_a_keylocked_deck_by_all_its_steps() {
+        for engine in [KeylockEngine::Light, KeylockEngine::Fine] {
+            let (mut renderer, mut controller) = synced_pair(engine);
+            let phase = |c: &mut crate::Controller| c.state().sync.phase[1];
+            let before = phase(&mut controller);
+            // A step each block, sooner than the one before it lands.
+            for step in 1..=30 {
+                for command in [
+                    Command::Deck(
+                        1,
+                        DeckCommand::BeatJump {
+                            beats: 0.01,
+                            stay_in_loop: true,
+                        },
+                    ),
+                    Command::Sync(SyncCommand::ReleasePhase(1)),
+                ] {
+                    controller.send(command).expect("room in the queue");
+                }
+                play(&mut renderer, 1);
+                let moved = phase(&mut controller) - before;
+                let want = 0.01 * step as f32;
+                assert!(
+                    (moved - want).abs() < 0.002,
+                    "{engine:?}: {moved} of {want}"
+                );
+            }
+            settle(&mut renderer);
+            play(&mut renderer, 60);
+            let moved = phase(&mut controller) - before;
+            assert!(
+                (moved - 0.3).abs() < 0.002,
+                "{engine:?}: {moved} once landed"
+            );
+        }
     }
 }

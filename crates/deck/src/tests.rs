@@ -516,6 +516,26 @@ fn beat_jump_moves_the_playhead_but_not_the_loop() {
 }
 
 #[test]
+fn beat_jumps_that_come_before_the_last_one_landed_add_up() {
+    let mut deck = with_grid(120.0, 0.0);
+    deck.handle(Command::Seek { seconds: 2.0 });
+    deck.handle(Command::Play);
+    let mut out = vec![0.0; 2 * 500];
+    deck.process(&mut out);
+    let before = deck.state().position_s;
+    for _ in 0..4 {
+        deck.handle(Command::BeatJump {
+            beats: 1.0,
+            stay_in_loop: false,
+        });
+    }
+    deck.process(&mut out);
+    let played = 500.0 / f64::from(RATE);
+    let moved = deck.state().position_s - before - played;
+    assert!((moved - 2.0).abs() < 1e-6, "{moved} s of 4 beats");
+}
+
+#[test]
 fn whole_beat_jumps_land_on_the_beat_of_a_grid_with_tempo_markers() {
     let mut deck = Deck::new(RATE);
     deck.handle(Command::Load(ramp(60)));

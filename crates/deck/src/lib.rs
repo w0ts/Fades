@@ -966,19 +966,33 @@ impl Deck {
         if self.track.is_none() {
             return;
         }
-        let target = self.clamp(self.position + self.frames_of_beats(beats));
+        // From the place `beat_position` tells: the caller measured there.
+        let from = self.shown_position();
+        let target = self.clamp(from + self.frames_of_beats_from(from, beats));
         self.jump(target, self.target_transport());
     }
 
-    /// The frames from the playhead to the place `beats` beats away. A grid
-    /// with tempo markers counts the beats where they are, so a whole-beat
-    /// move lands on a beat there too.
-    fn frames_of_beats(&self, beats: f64) -> f64 {
-        self.frames_of_beats_from(self.position, beats)
+    /// Where the deck would be now had the jump under way landed (the
+    /// playhead without one): a move by beats counts from there, so moves
+    /// that come faster than they land add up.
+    fn headed_for(&self) -> f64 {
+        match self.pending {
+            Some(Pending {
+                jump_to: Some(to),
+                then,
+                issued_at,
+                ..
+            }) if then != Transport::Stopped => self.landing_place(to, issued_at, self.position),
+            Some(Pending {
+                jump_to: Some(to), ..
+            }) => to,
+            _ => self.position,
+        }
     }
 
-    /// The frames from `from` to the place `beats` beats away, counted
-    /// where they are; with one tempo, whole beat lengths as always.
+    /// The frames from `from` to the place `beats` beats away. A grid with
+    /// tempo markers counts the beats where they are, so a whole-beat move
+    /// lands on a beat there too; with one tempo, whole beat lengths.
     fn frames_of_beats_from(&self, from: f64, beats: f64) -> f64 {
         match self.variable_grid() {
             Some(grid) => {
@@ -1841,9 +1855,10 @@ impl Deck {
     }
 
     fn beat_jump(&mut self, beats: f64, stay_in_loop: bool) {
-        let mut target = self.position + self.frames_of_beats(beats);
+        let from = self.headed_for();
+        let mut target = from + self.frames_of_beats_from(from, beats);
         if stay_in_loop && let Some(l) = self.looping {
-            target = l.wrap(self.position, target);
+            target = l.wrap(from, target);
         }
         let target = self.clamp(target);
         self.jump(target, self.target_transport());
