@@ -272,6 +272,9 @@ const FLUSH_EVERY: usize = 32;
 #[cfg(not(target_vendor = "apple"))]
 const FLUSH_EVERY: usize = 1;
 
+/// How many bytes wait at most, so a stop never waits long for the drive.
+const FLUSH_BYTES: u64 = 128 << 20;
+
 /// Hands a file's bytes to the drive. On macOS a plain `fsync`; the drive's own cache is
 /// flushed once for a batch of files ([`flush_drive`]), not once a file.
 #[cfg(target_vendor = "apple")]
@@ -293,28 +296,52 @@ fn flush_drive(file: &std::fs::File) -> std::io::Result<()> {
     }
 }
 
-/// Copies written under their `.part` names, waiting for the flush that lets them take
-/// their own.
+/// A copy written under its `.part` name.
+#[derive(Debug)]
+struct Part {
+    file: std::fs::File,
+    tmp: PathBuf,
+    target: PathBuf,
+    name: String,
+}
+
+/// Copies waiting for the flush that lets them take their own names. The drive is waited for
+/// once a batch: waiting after each file leaves a key idle most of the time.
 #[derive(Debug, Default)]
 struct Batch {
-    parts: Vec<(PathBuf, PathBuf, String)>,
-    last: Option<std::fs::File>,
+    parts: Vec<Part>,
+    bytes: u64,
 }
 
 impl Batch {
+    fn add(&mut self, part: Part) {
+        self.bytes += part.file.metadata().map_or(0, |m| m.len());
+        self.parts.push(part);
+    }
+
+    fn full(&self) -> bool {
+        self.parts.len() >= FLUSH_EVERY || self.bytes >= FLUSH_BYTES
+    }
+
     /// Flushes the drive, then renames each copy; returns how many took their name.
     fn land(&mut self, errors: &mut Vec<String>) -> usize {
-        let parts = std::mem::take(&mut self.parts);
-        if let Err(e) = self.last.take().map_or(Ok(()), |f| flush_drive(&f)) {
-            for (tmp, _, name) in parts {
-                let _ = std::fs::remove_file(&tmp);
-                errors.push(format!("{name}: {e}"));
-            }
-            return 0;
-        }
+        let parts = std::mem::take(self).parts;
+        let handed: Vec<_> = parts.iter().map(|p| hand_to_drive(&p.file)).collect();
+        let flushed = parts.last().map_or(Ok(()), |p| flush_drive(&p.file));
         let mut landed = 0;
-        for (tmp, target, name) in parts {
-            match std::fs::rename(&tmp, &target) {
+        for (part, handed) in parts.into_iter().zip(handed) {
+            let Part {
+                file,
+                tmp,
+                target,
+                name,
+            } = part;
+            drop(file);
+            let safe = handed.and_then(|()| match &flushed {
+                Ok(()) => Ok(()),
+                Err(e) => Err(std::io::Error::new(e.kind(), e.to_string())),
+            });
+            match safe.and_then(|()| std::fs::rename(&tmp, &target)) {
                 Ok(()) => landed += 1,
                 Err(e) => {
                     let _ = std::fs::remove_file(&tmp);
@@ -368,15 +395,19 @@ pub fn run_export(
             Ok((file, hash)) => {
                 let source = c.source.to_string_lossy().into_owned();
                 out.hashes.insert((source, audio), hash);
-                batch.last = Some(file);
-                batch.parts.push((tmp, c.target.clone(), name));
+                batch.add(Part {
+                    file,
+                    tmp,
+                    target: c.target.clone(),
+                    name,
+                });
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
                 out.errors.push(format!("{name}: {e}"));
             }
         }
-        if batch.parts.len() >= FLUSH_EVERY {
+        if batch.full() {
             out.count += batch.land(&mut out.errors);
         }
     }
@@ -388,7 +419,7 @@ pub fn run_export(
 const COPY_BUFFER: usize = 1 << 20;
 
 /// The bytes only, no extended attributes: those become `._` sidecars on FAT/exFAT. Returns
-/// the copy, handed to the drive, and the content hash of what was read.
+/// the copy, not yet handed to the drive, and the content hash of what was read.
 fn copy_file(
     from: &Path,
     to: &Path,
@@ -408,7 +439,6 @@ fn copy_file(
         hasher.update(&buffer[..n]);
         dst.write_all(&buffer[..n])?;
     }
-    hand_to_drive(&dst)?;
     Ok((dst, fades_library::storage::hash_text(hasher.finish())))
 }
 
