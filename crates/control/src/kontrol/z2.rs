@@ -17,10 +17,9 @@ const LED_REPORTS: &[(u8, usize)] = &[(0x80, 94), (0x81, 40)];
 /// Hands the LEDs and displays over to the computer.
 const HOST_MODE: &[u8] = &[0xF1, 0x93, 0x40];
 const SINGLE: Option<(u8, u8)> = Some((0x7F, 0x0A));
-/// Channel A and B line/phono inputs, the microphone and the effect send.
+/// Channel A and B line/phono inputs and the effect send.
 const INPUTS: crate::profile::Inputs = crate::profile::Inputs {
     decks: [Some((2, 3)), Some((4, 5)), None, None],
-    microphone: Some((0, 1)),
     send: Some((6, 7)),
 };
 const METER_ON: u8 = 0x7F;
@@ -214,7 +213,6 @@ fn default_mappings() -> Vec<Mapping> {
         xfader_reverse(0),
         xfader_reverse(1),
         map("Mixer.Snap", Action::Snap, Interaction::Toggle),
-        map("Mixer.Mic", Action::MicToggle, Interaction::Trigger),
         map(
             "Mixer.Browse.Push",
             Action::BrowserView,
@@ -522,7 +520,6 @@ mod tests {
         let card = LAYOUT.sound_card.expect("sound card");
         assert_eq!((card.master, card.monitor), ((0, 1), (2, 3)));
         assert_eq!(card.inputs.decks[..2], [Some((2, 3)), Some((4, 5))]);
-        assert_eq!(card.inputs.microphone, Some((0, 1)));
         assert_eq!(card.inputs.send, Some((6, 7)));
     }
 }

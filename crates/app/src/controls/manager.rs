@@ -9,6 +9,7 @@ use fades_control::{
 };
 
 use super::{Controls, KEYBOARD};
+use crate::features::Features;
 use crate::i18n::tr;
 use crate::modal;
 use crate::search_combo::{self, Entry};
@@ -51,6 +52,8 @@ pub(super) struct Manager {
     pub focus_table_name: bool,
     /// The MIDI ports the page offers, listed again every `PORT_LIST`.
     pub ports: PortLists,
+    /// The features on: "Add In…" and "Add Out…" offer only their commands.
+    offered: Features,
 }
 
 /// How often the page lists the MIDI ports again: listing them every frame
@@ -246,6 +249,11 @@ impl Controls {
             Some(Selected::Device(i)) => self.set.devices.get(i).map(|d| (i, d)),
             _ => None,
         }
+    }
+
+    /// The features whose commands the page offers to map.
+    pub fn offer(&mut self, features: &Features) {
+        self.manager.offered.clone_from(features);
     }
 
     pub fn selected_native(&mut self) -> Option<&'static str> {
@@ -704,15 +712,18 @@ impl Controls {
         let mut duplicate = false;
         ui.horizontal(|ui| {
             let editable = self.manager.selected.is_some();
+            let offered = self.manager.offered.clone();
             ui.add_enabled_ui(editable, |ui| {
-                if let Some(action) = commands::menu(ui, "Add In…", |_| true) {
+                if let Some(action) = commands::menu(ui, "Add In…", |a| offered.allows(&a)) {
                     add = Some((action, false));
                 }
                 let midi = self
                     .selected_device()
                     .is_some_and(|(_, d)| d.kind == Kind::Midi);
                 ui.add_enabled_ui(midi, |ui| {
-                    if let Some(action) = commands::menu(ui, "Add Out…", output::supported) {
+                    if let Some(action) = commands::menu(ui, "Add Out…", |a| {
+                        offered.allows(&a) && output::supported(a)
+                    }) {
                         add = Some((action, true));
                     }
                 });

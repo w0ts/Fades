@@ -475,11 +475,12 @@ impl Controls {
     }
 
     /// Per deck, what the pads of a controller with pad modes of its own
-    /// show on it.
+    /// show on it, while it is plugged in (as for [`Self::pad_mode`]).
     pub fn controller_pads(&self) -> [Option<fades_control::pad_modes::ControllerPads>; DECKS] {
         std::array::from_fn(|d| {
             self.devices
                 .iter()
+                .filter(|device| device.connected())
                 .find_map(|device| device.controller_pads(d))
         })
     }
@@ -489,9 +490,14 @@ impl Controls {
         self.devices.iter().any(|d| d.stem_knobs(deck))
     }
 
-    /// Per deck, the pad mode of a controller with pad modes of its own.
+    /// Per deck, the pad mode of a controller with pad modes of its own,
+    /// while it is plugged in: a driver waiting for its controller has no
+    /// say over the deck's mode (the one the User picked stays).
     pub fn pad_mode(&self, deck: usize) -> Option<fades_control::pad_modes::PadMode> {
-        self.devices.iter().find_map(|device| device.pad_mode(deck))
+        self.devices
+            .iter()
+            .filter(|device| device.connected())
+            .find_map(|device| device.pad_mode(deck))
     }
 
     /// Puts the pads of every controller with pad modes of its own in
@@ -564,7 +570,6 @@ impl Controls {
                 }
             }
         }
-        feedback.microphone = app.microphone;
         feedback.snap = snap;
         feedback.audio_overloaded = app.audio_overloaded;
         feedback.fx_units = app.fx_units;
@@ -994,7 +999,6 @@ pub struct AppFeedback {
     pub platters: [fades_control::feedback::PlatterFeedback; DECKS],
     pub tempo_ranges: [u8; DECKS],
     pub loop_sizes: [u8; DECKS],
-    pub microphone: bool,
     pub audio_overloaded: bool,
     pub fx_units: u8,
     /// Decks shown in the app (2 or 4).
@@ -1254,6 +1258,30 @@ mod tests {
         fn owns_input(&self, input: &Input) -> bool {
             matches!(input, Input::Hid(name) if self.layout.has(name))
         }
+        fn pad_mode(&self, _deck: usize) -> Option<fades_control::pad_modes::PadMode> {
+            Some(fades_control::pad_modes::PadMode::HotcuesStems)
+        }
+    }
+
+    #[test]
+    fn only_a_plugged_controller_tells_a_deck_its_pad_mode() {
+        let mut c = Controls::detached();
+        let layout =
+            fades_control::kontrol::layout(fades_control::kontrol::s4mk2::NAME).expect("layout");
+        c.devices.push(Box::new(Native {
+            layout,
+            connected: false,
+        }));
+        assert_eq!(c.pad_mode(0), None, "a driver waiting for its controller");
+        c.devices.push(Box::new(Native {
+            layout,
+            connected: true,
+        }));
+        assert_eq!(
+            c.pad_mode(0),
+            Some(fades_control::pad_modes::PadMode::HotcuesStems),
+            "plugged in"
+        );
     }
 
     #[test]

@@ -80,7 +80,7 @@ cat > "$app/Info.plist" <<PLIST
        app in front: audio, and the controller's accessory link. -->
   <key>UIBackgroundModes</key>
   <array><string>audio</string><string>external-accessory</string></array>
-  <key>NSMicrophoneUsageDescription</key><string>Fades plays the audio inputs of a connected interface, such as a controller's line inputs, through its mixer.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Fades reads the audio inputs of a connected interface, such as a controller's line inputs, while a Live Input deck plays them, a DVS deck follows a timecode record or a recorder records them, and only then.</string>
   <key>NSCameraUsageDescription</key><string>Fades uses the camera only to read the QR code of your other device's ID when you add it to Fades Sync.</string>
   <key>NSLocalNetworkUsageDescription</key><string>Fades finds your other devices on the local network to sync your library with them, and the people nearby you share with.</string>
   <key>NSBonjourServices</key>

@@ -236,7 +236,6 @@ pub struct Feedback {
     pub focus: usize,
     pub tempo_fader_relative: bool,
     pub loop_recorder: LoopRecorderFeedback,
-    pub microphone: bool,
     /// The audio callback is using most of its time budget.
     pub audio_overloaded: bool,
     /// FX units shown in the app (2 or 4).

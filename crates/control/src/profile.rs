@@ -44,20 +44,18 @@ pub struct Audio {
     pub inputs: Inputs,
 }
 
-/// The device's own inputs: a stereo pair per deck, the microphone and the
-/// return of an external effect.
+/// The device's own inputs: a stereo pair per deck and the return of an
+/// external effect.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Inputs {
     pub decks: [Option<(u16, u16)>; 4],
-    pub microphone: Option<(u16, u16)>,
     pub send: Option<(u16, u16)>,
 }
 
 impl Inputs {
     pub const NONE: Self = Self {
         decks: [None; 4],
-        microphone: None,
         send: None,
     };
 

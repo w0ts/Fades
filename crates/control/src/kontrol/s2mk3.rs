@@ -158,7 +158,6 @@ fn meter_leds(feedback: &Feedback, _decoder: &Decoder, leds: &mut Leds) {
 
 fn default_mappings() -> Vec<Mapping> {
     let mut extra = super::side_extras(&LAYOUT);
-    extra.push(map("Mixer.Mic", Action::MicToggle, Interaction::Trigger));
     for channel in [2, 3] {
         extra.push(map(
             "Mixer.Samples",

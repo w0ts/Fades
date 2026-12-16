@@ -522,7 +522,6 @@ fn leds(d: &Decoder, state: &S4State, feedback: &Feedback) -> Leds {
         leds.set(d, &button, colour::MIXER_FX[slot], used);
     }
     leds.set(d, "Mixer.Quant", colour::WHITE, feedback.quantize);
-    leds.set(d, "Mixer.Mic", colour::WHITE, feedback.microphone);
     for (ch, name) in ["A", "B", "C", "D"].iter().enumerate() {
         leds.set(
             d,

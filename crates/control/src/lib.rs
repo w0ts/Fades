@@ -602,7 +602,6 @@ pub enum Action {
         deck: usize,
     },
     FocusToggle,
-    MicToggle,
     #[serde(alias = "FluxedLoop")]
     SlipRoll {
         deck: usize,
@@ -1218,7 +1217,6 @@ impl Action {
             ),
             Self::DeckFocus { deck } => format!("Deck {} Focus", d(deck)),
             Self::FocusToggle => "Toggle Last Focus".into(),
-            Self::MicToggle => "Microphone On/Off".into(),
             Self::SlipRoll { deck, beats } => {
                 format!("Deck {} Loop Roll {}", d(deck), beats_label(beats))
             }

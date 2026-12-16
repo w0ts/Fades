@@ -433,16 +433,24 @@ pub(super) fn all() -> Vec<Action> {
     categories().into_iter().flat_map(|c| c.actions).collect()
 }
 
+/// The categories with the actions `keep` keeps, those left empty out.
+fn kept(keep: impl Fn(Action) -> bool) -> Vec<Category> {
+    categories()
+        .into_iter()
+        .map(|c| Category {
+            actions: c.actions.into_iter().filter(|&a| keep(a)).collect(),
+            ..c
+        })
+        .filter(|c| !c.actions.is_empty())
+        .collect()
+}
+
 pub(super) fn menu(ui: &mut Ui, label: &str, keep: impl Fn(Action) -> bool) -> Option<Action> {
     let mut chosen = None;
     ui.menu_button(tr(label), |ui| {
-        for category in categories() {
-            let actions: Vec<Action> = category.actions.into_iter().filter(|&a| keep(a)).collect();
-            if actions.is_empty() {
-                continue;
-            }
+        for category in kept(keep) {
             ui.menu_button(tr(category.name), |ui| {
-                for action in actions {
+                for action in category.actions {
                     if ui.button(super::bare_name(action)).clicked() {
                         chosen = Some(action);
                         ui.close();
@@ -457,6 +465,33 @@ pub(super) fn menu(ui: &mut Ui, label: &str, keep: impl Fn(Action) -> bool) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_feature_switched_off_takes_its_category_out_of_the_menu() {
+        use crate::features::{Feature, Features};
+        let names = |f: &Features| -> Vec<&str> {
+            kept(|a| f.allows(&a)).into_iter().map(|c| c.name).collect()
+        };
+        let on = Features::default();
+        let before = names(&on);
+        for (feature, category) in [
+            (Feature::SampleDecks, "Sample Deck"),
+            (Feature::DrumMachine, "Drum Machine"),
+            (Feature::LoopRecorder, "Loop Recorder"),
+        ] {
+            assert!(before.contains(&category));
+            let off = on.with(feature, false);
+            let mut without = before.clone();
+            without.retain(|n| *n != category);
+            assert_eq!(names(&off), without);
+            assert!(
+                kept(|a| off.allows(&a))
+                    .iter()
+                    .flat_map(|c| &c.actions)
+                    .all(|a| off.allows(a))
+            );
+        }
+    }
 
     #[test]
     fn every_command_is_offered_once() {

@@ -1,6 +1,5 @@
 use std::sync::LazyLock;
 
-use super::map;
 use super::{analog, button, encoder, jog, level_meter};
 use crate::feedback::Feedback;
 use crate::s4mk3::{Analog, Button, Decoder, Encoder, Jog, Layout, Leds, Shifted, colour};
@@ -195,9 +194,7 @@ fn meter_leds(feedback: &Feedback, _decoder: &Decoder, leds: &mut Leds) {
 }
 
 fn default_mappings() -> Vec<Mapping> {
-    let mut extra = super::side_extras(&LAYOUT);
-    extra.push(map("Mixer.Mic", Action::MicToggle, Interaction::Trigger));
-    super::default_mappings(&LAYOUT, extra)
+    super::default_mappings(&LAYOUT, super::side_extras(&LAYOUT))
 }
 
 fn shifted(name: &str) -> Shifted {
@@ -279,11 +276,6 @@ mod tests {
         assert!(has("Left.Jog Mode.TT") && has("Right.Keylock"));
         assert!(has("Mixer.B.FX Assign 2") && has("Mixer.Mixer FX Select.Filter"));
         assert!(!has("Left.Pad Mode.Pattern"), "the driver's");
-        assert!(
-            defaults
-                .iter()
-                .any(|m| m.input == Input::Hid("Mixer.Mic".into()) && m.action == Action::MicToggle)
-        );
     }
 
     #[test]

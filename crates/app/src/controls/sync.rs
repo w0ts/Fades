@@ -10,7 +10,9 @@
 //! use, are never touched. Stock tables (the rows the app ships) are not
 //! synced: they come with the app.
 
+use fades_control::Mapping;
 use fades_control::device::Kind;
+use fades_control::output::OutMapping;
 use fades_control::table::{self, For, Owner};
 use serde_json::Value;
 
@@ -72,37 +74,75 @@ impl Replaced {
 }
 
 impl Controls {
+    /// The item key of the table at `index`.
+    fn table_key(&self, index: usize) -> Option<String> {
+        let table = self.set.tables.get(index)?;
+        let model = match &table.owner {
+            Owner::Native(_) => "",
+            Owner::Device(id) => &self.set.devices.iter().find(|d| d.id == *id)?.name,
+        };
+        Some(key_of(&self.set.kind_of(&table.owner)?, model, &table.name))
+    }
+
+    /// The person's own tables (not the stock ones) with their keys. Of two
+    /// with one key only the first travels: they cannot be told apart.
+    fn own_tables(&self) -> Vec<(String, usize)> {
+        let mut own: Vec<(String, usize)> = (0..self.set.tables.len())
+            .filter(|&i| !self.set.tables[i].untouched)
+            .filter_map(|i| Some((self.table_key(i)?, i)))
+            .collect();
+        own.sort();
+        own.dedup_by(|b, a| a.0 == b.0);
+        own
+    }
+
+    /// Whether a table's rows can be told from the others': the rows of a
+    /// native controller's table in use are known by its driver.
+    fn readable_table(&self, index: usize) -> bool {
+        let table = &self.set.tables[index];
+        match &table.owner {
+            Owner::Native(name) => !table.active || self.devices.iter().any(|d| d.name() == name),
+            Owner::Device(_) => true,
+        }
+    }
+
+    fn table_item(&self, key: String, index: usize) -> Option<TableItem> {
+        let owns = owns_fn(&self.devices, &self.set.tables[index].owner);
+        let text = self.set.export_table(index, &owns)?;
+        Some(TableItem { key, text })
+    }
+
     /// Every table that is the person's own (not a stock one), as items.
     pub(crate) fn sync_items(&self) -> Vec<TableItem> {
-        let mut out = Vec::new();
-        for (index, table) in self.set.tables.iter().enumerate() {
-            if table.untouched {
-                continue;
-            }
-            let owns = owns_fn(&self.devices, &table.owner);
-            let Some(text) = self.set.export_table(index, &owns) else {
-                continue;
-            };
-            let Ok(file) = table::parse(&text) else {
-                continue;
-            };
-            out.push(TableItem {
-                key: key_of(&file.target, &file.model, &file.name),
-                text,
-            });
-        }
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        out
+        self.own_tables()
+            .into_iter()
+            .filter(|&(_, i)| self.readable_table(i))
+            .filter_map(|(key, i)| self.table_item(key, i))
+            .collect()
+    }
+
+    /// The person's own table of this key, as an item.
+    pub(crate) fn sync_item(&self, key: &str) -> Option<TableItem> {
+        self.own_tables()
+            .into_iter()
+            .find(|(k, i)| k == key && self.readable_table(*i))
+            .and_then(|(key, i)| self.table_item(key, i))
+    }
+
+    /// The keys of the person's own tables that cannot be items now.
+    pub(crate) fn sync_kept(&self) -> Vec<String> {
+        self.own_tables()
+            .into_iter()
+            .filter(|&(_, i)| !self.readable_table(i))
+            .map(|(key, _)| key)
+            .collect()
     }
 
     /// The item key of the table at `index` when it is the person's own (a
     /// stock table is not sent: it comes with the app).
     pub(crate) fn sync_key_of(&self, index: usize) -> Option<String> {
-        let table = self.set.tables.get(index).filter(|t| !t.untouched)?;
-        let owns = owns_fn(&self.devices, &table.owner);
-        let text = self.set.export_table(index, &owns)?;
-        let file = table::parse(&text).ok()?;
-        Some(key_of(&file.target, &file.model, &file.name))
+        self.set.tables.get(index).filter(|t| !t.untouched)?;
+        self.table_key(index)
     }
 
     fn owner_for(&self, target: &For) -> Option<Owner> {
@@ -161,6 +201,9 @@ impl Controls {
                 .iter()
                 .position(|t| t.owner == owner && t.name == file.name);
             match existing {
+                Some(index) if !self.readable_table(index) => done
+                    .skipped
+                    .push((label, "its controller's driver does not run".into())),
                 Some(index) => {
                     let owns = owns_fn(&self.devices, &owner);
                     let old = self.set.export_table(index, &owns);
@@ -231,24 +274,39 @@ impl Controls {
         Ok(name)
     }
 
+    /// For a table in use, another of its controller with the same rows: a
+    /// renamed table arrives as a new one and a removal of the old one, and
+    /// stays in use.
+    fn twin_of(&self, index: usize) -> Option<usize> {
+        let table = self.set.tables.get(index).filter(|t| t.active)?;
+        let owns = owns_fn(&self.devices, &table.owner);
+        let rows = |i: usize| {
+            let file = table::parse(&self.set.export_table(i, &owns)?).ok()?;
+            Some((file.mappings, file.outputs))
+        };
+        let own = rows(index)?;
+        self.set.tables_of(&table.owner).into_iter().find(|&i| {
+            i != index && !self.set.tables[i].untouched && rows(i).as_ref() == Some(&own)
+        })
+    }
+
     /// Puts back what `sync_replace` replaced and takes away what it added
     /// (a table that cannot be deleted, as the last one of its controller,
     /// stays).
     pub(crate) fn sync_restore(&mut self, undo: &Replaced) -> Replaced {
         let mut done = self.sync_replace(&undo.before);
         for key in &undo.added {
-            let found = (0..self.set.tables.len()).find(|&i| {
-                let owns = owns_fn(&self.devices, &self.set.tables[i].owner);
-                self.set
-                    .export_table(i, &owns)
-                    .and_then(|text| table::parse(&text).ok())
-                    .is_some_and(|f| key_of(&f.target, &f.model, &f.name) == *key)
-            });
+            let found =
+                (0..self.set.tables.len()).find(|&i| self.table_key(i).as_ref() == Some(key));
             let Some(index) = found else {
                 continue;
             };
             let owner = self.set.tables[index].owner.clone();
+            let twin = self.twin_of(index);
             let owns = owns_fn(&self.devices, &owner);
+            if let Some(twin) = twin {
+                self.set.activate_table(twin, &owns);
+            }
             if !self.set.delete_table(index, &owns) {
                 done.skipped
                     .push((label_of(key), "it could not be removed".into()));
@@ -259,6 +317,34 @@ impl Controls {
         }
         done
     }
+}
+
+/// The text `now` of an edited table with the rows of `last` this version
+/// cannot read put back at the end; `None` when there are none.
+pub(crate) fn carried(now: &[u8], last: &[u8]) -> Option<Vec<u8>> {
+    fn unread<T: serde::de::DeserializeOwned>(rows: Option<&Value>) -> Vec<Value> {
+        rows.and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|row| T::deserialize(*row).is_err())
+            .cloned()
+            .collect()
+    }
+    let last: Value = serde_json::from_slice(last).ok()?;
+    let lists = [
+        ("mappings", unread::<Mapping>(last.get("mappings"))),
+        ("outputs", unread::<OutMapping>(last.get("outputs"))),
+    ];
+    if lists.iter().all(|(_, rows)| rows.is_empty()) {
+        return None;
+    }
+    let mut table: Value = serde_json::from_slice(now).ok()?;
+    for (list, rows) in lists {
+        if let Some(all) = table.get_mut(list).and_then(Value::as_array_mut) {
+            all.extend(rows);
+        }
+    }
+    serde_json::to_vec_pretty(&table).ok()
 }
 
 /// Why a table is not shared, or the text to share: the comments (free text
