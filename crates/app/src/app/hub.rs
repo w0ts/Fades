@@ -1770,6 +1770,7 @@ impl App {
                         super::layout::seam(ui);
                     }
                     ui.allocate_ui(vec2(width, heights_of[at]), |ui| {
+                        view.stem_peaks = state.stem_peaks[deck];
                         view.ui(ui, &state.decks[deck], &state.sync, &mut self.outbox);
                     });
                     seamed = false;
@@ -1909,6 +1910,7 @@ impl App {
         view.tint = self.settings.deck_tint.into();
         let foot = ui.max_rect().bottom();
         let used = ui.allocate_ui(vec2(width, height), |ui| {
+            view.stem_peaks = state.stem_peaks[deck];
             view.ui(ui, &state.decks[deck], &state.sync, &mut self.outbox);
         });
         self.hub_trim = (self.hub_trim + used.response.rect.bottom() - foot).clamp(0.0, 400.0);

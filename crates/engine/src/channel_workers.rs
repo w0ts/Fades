@@ -236,7 +236,7 @@ fn render(
     let mut stems = [&mut a[..len], &mut b[..len], &mut c[..len], &mut d[..len]];
     let (out, bypass) = (&mut buffers.out[..len], &mut buffers.bypass[..len]);
     match source {
-        Source::None => {}
+        Source::None => strip.rest(len / 2),
         Source::Sample => {
             if let Some(sample) = sample {
                 sample.process(&mut stems);
@@ -259,7 +259,10 @@ fn render(
                 }
             }
         }
-        Source::Deck => deck.process(out),
+        Source::Deck => {
+            strip.rest(len / 2);
+            deck.process(out);
+        }
     }
 }
 

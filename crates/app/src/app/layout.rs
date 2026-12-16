@@ -1298,6 +1298,7 @@ impl App {
                             view.place(placed);
                             view.sample_state = state.sample_deck[deck];
                             view.tint = tint;
+                            view.stem_peaks = state.stem_peaks[deck];
                             view.ui(ui, &state.decks[deck], &state.sync, &mut self.outbox);
                             drawn.decks.push((deck, view.card_rect(), view.overflow));
                         } else if let Some(deck) = crate::arrangement::left_empty(

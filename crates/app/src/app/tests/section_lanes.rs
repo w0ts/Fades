@@ -63,6 +63,34 @@ fn the_stem_lanes_carry_the_cues_and_sections() {
     }
 }
 
+/// A stem's volume bar is its meter too, but where the lanes show: those
+/// have the stems' waves.
+#[test]
+fn the_stem_volumes_are_meters_unless_the_lanes_show() {
+    use fades_engine::{Command, DeckCommand};
+    let mut h = Harness::new("stem-meters");
+    let id = track_with_map(&mut h);
+    stems_for(&mut h, id);
+    load(&mut h, id);
+    let view = |h: &mut Harness, view| {
+        let deck = &mut h.app.decks[0];
+        deck.set_parts(deck.parts().with_big_view(view));
+        h.frame();
+    };
+    view(&mut h, BigView::Waveform);
+    h.until("the stems are there", |app| app.decks[0].lanes_ready());
+    let meter = |app: &crate::App| app.decks[0].stem_meter(0);
+    assert_eq!(meter(&h.app), Some(0.0), "stopped: nothing lit");
+    h.app.outbox.push(Command::Deck(0, DeckCommand::TogglePlay));
+    h.app.flush();
+    // The stems are tones at a quarter of full scale.
+    h.until("the meter is lit", |app| {
+        meter(app).is_some_and(|m| (0.5..0.9).contains(&m))
+    });
+    view(&mut h, BigView::StemLanes);
+    assert_eq!(meter(&h.app), None, "the lanes show");
+}
+
 /// Decks A and B with the same track at 6 s, its whole waveform in the big
 /// strip above the decks, interleaved or not, and a hotcue at 6.5 s.
 fn two_strips(name: &str, interleaved: bool) -> Harness {

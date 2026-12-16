@@ -628,6 +628,8 @@ impl Hold {
 pub struct DeckView {
     pub index: usize,
     pub stem_controls: [fades_engine::StemControls; fades_engine::STEMS],
+    /// The stems' levels now, before their volumes.
+    pub stem_peaks: [f32; fades_engine::STEMS],
     loading: Option<Loading>,
     loaded: Option<Loaded>,
     informer: DeckInformer,
@@ -813,6 +815,7 @@ impl DeckView {
         Self {
             index,
             stem_controls: [fades_engine::StemControls::default(); fades_engine::STEMS],
+            stem_peaks: [0.0; fades_engine::STEMS],
             loading: None,
             loaded: None,
             informer: DeckInformer::default(),

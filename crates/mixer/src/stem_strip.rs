@@ -5,6 +5,9 @@ use crate::{ChannelFilter, FilterModel};
 
 pub const STEMS: usize = 4;
 
+/// The loudest a stem's meter holds.
+const PEAK_MAX: f32 = 4.0;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StemControls {
     pub volume: f32,
@@ -69,6 +72,10 @@ pub struct StemStrip {
     filters: [ChannelFilter; STEMS],
     insert: [Smoothed; STEMS],
     bypass: [Smoothed; STEMS],
+    /// How loud each stem is under its volume (after its filter), falling as
+    /// the channel meters do. A stem that is not heard reads 0 in the end.
+    peaks: [f32; STEMS],
+    fall_per_frame: f32,
 }
 
 impl StemStrip {
@@ -80,6 +87,8 @@ impl StemStrip {
             filters: std::array::from_fn(|_| ChannelFilter::new(rate)),
             insert: [Smoothed::new(insert, 0.01, rate); STEMS],
             bypass: [Smoothed::new(bypass, 0.01, rate); STEMS],
+            peaks: [0.0; STEMS],
+            fall_per_frame: crate::meter_fall(rate as f32),
         };
         for stem in 0..STEMS {
             strip.apply(stem);
@@ -89,6 +98,17 @@ impl StemStrip {
 
     pub fn controls(&self) -> [StemControls; STEMS] {
         self.controls
+    }
+
+    /// Each stem's level before its volume, for its meter.
+    pub fn peaks(&self) -> [f32; STEMS] {
+        self.peaks
+    }
+
+    /// `frames` without stems to play: the meters fall.
+    pub fn rest(&mut self, frames: usize) {
+        let fall = self.fall_per_frame.powi(frames as i32);
+        self.peaks = self.peaks.map(|held| held * fall);
     }
 
     /// The stems whose gains are exactly 0 on both paths and settled there:
@@ -121,19 +141,24 @@ impl StemStrip {
     ) {
         insert.fill(0.0);
         bypass.fill(0.0);
+        self.rest(insert.len() / 2);
         for (k, stem) in stems.iter_mut().enumerate().take(STEMS) {
             self.filters[k].process(stem, model, resonance, self.rate);
             let (frames, _) = stem.as_chunks::<2>();
             let (ins, _) = insert.as_chunks_mut::<2>();
             let (byp, _) = bypass.as_chunks_mut::<2>();
+            let mut peak = self.peaks[k];
             for ((x, i), b) in frames.iter().zip(ins).zip(byp) {
                 let gi = self.insert[k].tick();
                 let gb = self.bypass[k].tick();
                 for ch in 0..2 {
                     i[ch] += x[ch] * gi;
                     b[ch] += x[ch] * gb;
+                    peak = peak.max(x[ch].abs());
                 }
             }
+            // A broken sample (not a number, or endless) never stays in the meter.
+            self.peaks[k] = peak.min(PEAK_MAX);
         }
     }
 }
@@ -196,6 +221,31 @@ mod tests {
             insert[last]
         );
         assert!((bypass[last] - 1.0).abs() < 1e-3, "{}", bypass[last]);
+    }
+
+    #[test]
+    fn each_stem_has_its_level_before_its_volume_and_it_falls_at_rest() {
+        let mut strip = StemStrip::new(1_000.0);
+        let quiet = StemControls {
+            volume: 0.1,
+            ..StemControls::default()
+        };
+        strip.set(1, quiet);
+        let mut stems: Vec<Vec<f32>> = (1..=STEMS).map(|k| vec![-0.2 * k as f32; 200]).collect();
+        let mut views: Vec<&mut [f32]> = stems.iter_mut().map(Vec::as_mut_slice).collect();
+        let (mut insert, mut bypass) = (vec![0.0; 200], vec![0.0; 200]);
+        let filter = (FilterModel::Standard, 0.0);
+        strip.process(&mut views, &mut insert, &mut bypass, filter);
+        for (peak, level) in strip.peaks().into_iter().zip([0.2, 0.4, 0.6, 0.8]) {
+            assert!((peak - level).abs() < 1e-3, "{:?}", strip.peaks());
+        }
+        let mut broken = [vec![f32::NAN; 200], vec![f32::INFINITY; 200]];
+        let mut views: Vec<&mut [f32]> = broken.iter_mut().map(Vec::as_mut_slice).collect();
+        let mut other = StemStrip::new(1_000.0);
+        other.process(&mut views, &mut insert, &mut bypass, filter);
+        assert!(other.peaks().iter().all(|p| p.is_finite()));
+        strip.rest(1_000);
+        assert!((strip.peaks()[3] - 0.08).abs() < 1e-3, "20 dB in a second");
     }
 
     #[test]

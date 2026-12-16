@@ -475,6 +475,12 @@ pub fn tree_trailing_icon(ui: &Ui, row: &Response, icon: Icon) {
     paint_icon(ui.painter(), c, icon, colour);
 }
 
+/// The share of a meter lit at `level`: 48 dB from its start to full scale.
+pub fn meter_share(level: f32) -> f32 {
+    let db = 20.0 * level.max(1e-6).log10();
+    ((db + 48.0) / 48.0).clamp(0.0, 1.0)
+}
+
 /// A level meter rising in `length` points, one 4-point bar per level.
 pub fn meter(ui: &mut Ui, levels: &[f32], length: f32) -> Response {
     meter_along(ui, levels, length, (false, 4.0, 2.0))
@@ -511,8 +517,7 @@ fn meter_along(
     let seg = length / segments as f32;
     let (orange, red) = (segments * 4 / 5, segments - segments / 16 - 1);
     for (i, &level) in levels.iter().enumerate() {
-        let db = 20.0 * level.max(1e-6).log10();
-        let lit = (((db + 48.0) / 48.0).clamp(0.0, 1.0) * segments as f32).ceil() as usize;
+        let lit = (meter_share(level) * segments as f32).ceil() as usize;
         let side = (bar + gap) * i as f32;
         for s in 0..segments {
             // Segment `s` counted from the meter's start (bottom, or left).

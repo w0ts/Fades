@@ -313,6 +313,8 @@ pub struct EngineState {
     pub decks: [DeckState; SLOTS],
     pub preview: DeckState,
     pub mixer: MixerState,
+    /// Each channel's stems' levels, before their volumes.
+    pub stem_peaks: [[f32; STEMS]; SLOTS],
     pub sync: SyncState,
     pub fx: RackState,
     pub ticks: [bool; DECKS],
@@ -1972,6 +1974,7 @@ impl Renderer {
             decks: std::array::from_fn(|i| self.decks[i].state()),
             preview: self.preview.state(),
             mixer: self.mixer.state(),
+            stem_peaks: self.stem_strips.each_ref().map(StemStrip::peaks),
             sync: self.sync.state(),
             fx: self.fx.state(),
             ticks: std::array::from_fn(|i| self.ticks[i]),

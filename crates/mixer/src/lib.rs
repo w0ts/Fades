@@ -445,7 +445,7 @@ impl Mixer {
             cue_volume: smooth(fader_gain(state.cue_volume)),
             master_dynamics: MasterDynamics::new(rate),
             cue_delay: CueDelay::new(),
-            decay_per_frame: 10f32.powf(-20.0 / 20.0 / sample_rate as f32),
+            decay_per_frame: meter_fall(sample_rate as f32),
         };
         for i in 0..CHANNELS {
             mixer.update_level(i);
@@ -766,6 +766,11 @@ fn filter_mode_mix(lp: f32, hp: f32, high: f32) -> f32 {
 fn mono([l, r]: [f32; 2]) -> [f32; 2] {
     let m = f32::midpoint(l, r);
     [m, m]
+}
+
+/// What a meter's held peak is multiplied by each frame: 20 dB a second down.
+fn meter_fall(sample_rate: f32) -> f32 {
+    10f32.powf(-20.0 / 20.0 / sample_rate)
 }
 
 fn db_to_gain(db: f32) -> f32 {

@@ -11,6 +11,11 @@ use super::{drag, palette};
 
 const RANGE: RangeInclusive<f32> = 0.0..=1.0;
 
+/// How strong the colour of the filled part is, and of what a meter in it
+/// leaves unlit.
+const LIT: f32 = 0.85;
+const UNLIT: f32 = 0.35;
+
 pub struct Level<'a> {
     value: &'a mut f32,
     default: f32,
@@ -19,6 +24,8 @@ pub struct Level<'a> {
     horizontal: bool,
     /// The height to react over, when taller than the drawn slot.
     hit_height: f32,
+    /// How much of the filled part is lit, as a meter; all of it when none.
+    meter: Option<f32>,
 }
 
 impl<'a> Level<'a> {
@@ -31,7 +38,15 @@ impl<'a> Level<'a> {
             size,
             horizontal: false,
             hit_height: 0.0,
+            meter: None,
         }
+    }
+
+    /// The filled part doubles as a meter: dim, and lit up to `share` of it
+    /// (0 to 1), so a full meter reaches the value.
+    pub fn meter(mut self, share: Option<f32>) -> Self {
+        self.meter = share;
+        self
     }
 
     /// Reacts over `height` (centred on the slot) when that is taller than
@@ -98,7 +113,16 @@ impl Widget for Level<'_> {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 2.0, p.window);
         let fill = filled(rect, *self.value, self.horizontal);
-        painter.rect_filled(fill, 2.0, self.colour.gamma_multiply(0.85));
+        let lit = self.colour.gamma_multiply(LIT);
+        match self.meter {
+            Some(share) => {
+                painter.rect_filled(fill, 2.0, self.colour.gamma_multiply(UNLIT));
+                painter.rect_filled(filled(fill, share, self.horizontal), 2.0, lit);
+            }
+            None => {
+                painter.rect_filled(fill, 2.0, lit);
+            }
+        }
         let line = if self.horizontal {
             [
                 pos2(fill.right(), rect.top()),
