@@ -98,26 +98,33 @@ impl Session<'_> {
         let cc = self.remote.clone();
         self.update_common(conn, &cc)?;
         loop {
-            // Folders shared since the last turn: the peer hears of them (our
-            // cluster config) before it gets their index, and they are taken
-            // up before the next message, which may already be the peer's
-            // index for them (one for a folder not taken up yet is lost).
-            let generation = crate::node::ConnectionHandler::generation(self.engine);
-            if generation != self.seen_generation {
-                self.seen_generation = generation;
-                conn.refresh_cluster_config()?;
-                let cc = self.remote.clone();
-                self.update_common(conn, &cc)?;
-            }
+            self.take_up_shared(conn)?;
             let message = conn.recv(SLICE)?;
             // Serving, pulling and merging go at the application's pace;
             // waiting for the next message does not hold a turn.
             let _turn = self.engine.turn();
             if let Some(message) = message {
+                // Shared while this waited: first, see there.
+                self.take_up_shared(conn)?;
                 self.on_message(conn, message)?;
             }
             self.tick(conn)?;
         }
+    }
+
+    /// Folders shared since the last turn: the peer hears of them (our
+    /// cluster config) before it gets their index, and they are taken up
+    /// before the next message, which may already be the peer's index for
+    /// them (one for a folder not taken up yet is lost).
+    fn take_up_shared(&mut self, conn: &mut PeerConnection) -> Result<()> {
+        let generation = crate::node::ConnectionHandler::generation(self.engine);
+        if generation == self.seen_generation {
+            return Ok(());
+        }
+        self.seen_generation = generation;
+        conn.refresh_cluster_config()?;
+        let cc = self.remote.clone();
+        self.update_common(conn, &cc)
     }
 
     /// Folders both sides know, that we offer to this peer. New ones start
@@ -193,6 +200,8 @@ impl Session<'_> {
                 };
                 (start, db.max_sequence, db.files_after(start))
             });
+            // A folder shared this very moment: the peer must know of it.
+            conn.refresh_cluster_config()?;
             send_batches(conn, &rf.id, files, start == 0, start)?;
             fsn.sent_seq = max;
             self.folders.insert(rf.id.clone(), fsn);

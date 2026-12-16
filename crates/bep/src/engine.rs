@@ -385,8 +385,10 @@ impl SyncEngine {
                 }
                 None => list.push(folder),
             }
+            // Before the list is let go: whoever finds the folder in it also
+            // sees that the peers have not heard of it yet.
+            self.generation.fetch_add(1, Ordering::SeqCst);
         }
-        self.generation.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 

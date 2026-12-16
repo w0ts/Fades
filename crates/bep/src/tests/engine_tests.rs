@@ -611,6 +611,49 @@ fn what_is_needed_follows_the_patterns() {
     assert!(b.read("two/b.bin").is_none());
 }
 
+/// Both devices begin to share a folder at about the same time, on a running
+/// connection: whichever hears of it first, no index is sent before the
+/// other side knows of the folder (it would be dropped, and waited for).
+#[test]
+fn folders_shared_on_both_sides_at_once_all_arrive() {
+    let (mut a, mut b) = pair(FolderType::SendReceive, FolderType::SendReceive);
+    let ids: Vec<String> = (0..24).map(|n| format!("more-{n}")).collect();
+    let share = |side: &Side, id: &String| {
+        let folder = FolderConfig::new(id, side.dir.path().join(id));
+        side.engine().add_folder(folder).unwrap();
+    };
+    // The files are in the index from the first moment, as when the folder
+    // was shared before: its first index is all there is to send.
+    for id in &ids {
+        a.write(&format!("../{id}/file.bin"), &bytes(100, 1));
+        share(&a, id);
+        a.engine().rescan(id).unwrap();
+        a.engine().remove_folder(id);
+    }
+    connect(&mut a, &mut b);
+    eventually("connected", || {
+        let heard = a.engine().peer_progress("docs", b.id);
+        heard.is_some_and(|(index, _)| index != 0)
+    });
+    let both = [&a, &b];
+    for (n, id) in ids.iter().enumerate() {
+        // Each side first in turn, the other a little later.
+        for side in [both[n % 2], both[(n + 1) % 2]] {
+            share(side, id);
+            std::thread::sleep(Duration::from_millis(n as u64 * 7 % 60));
+        }
+    }
+    let missing = || -> Vec<&String> {
+        let here = |id: &&String| !b.dir.path().join(id).join("file.bin").is_file();
+        ids.iter().filter(here).collect()
+    };
+    let end = Instant::now() + WAIT;
+    while !missing().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(missing(), Vec::<&String>::new(), "never came");
+}
+
 /// The files still to come are listed by name and size, sorted, with the
 /// folder's own patterns: the same files `needed` counts.
 #[test]
