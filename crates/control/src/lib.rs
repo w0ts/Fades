@@ -4,6 +4,7 @@ pub mod device;
 pub mod display;
 pub mod feedback;
 pub mod focus;
+pub mod keyboard;
 pub mod kontrol;
 pub mod loop_recorder;
 pub mod midi;
@@ -52,7 +53,8 @@ pub enum Input {
         kind: MidiKind,
         number: u8,
     },
-    Key(String),
+    /// A key with its modifiers in [`keyboard::key_name`]'s order.
+    Key(#[serde(deserialize_with = "keyboard::read_key")] String),
     Hid(String),
     MidiPair {
         lsb: MidiId,
@@ -1474,27 +1476,6 @@ impl MappingSet {
         if (range.min, range.max) != (0.0, PAIR_MAX) {
             self.pair_ranges.push(range);
         }
-    }
-
-    pub fn default_keyboard() -> Vec<Mapping> {
-        let key = |k: &str, action: Action| {
-            Mapping::new(Input::Key(k.into()), action, action.default_interaction())
-        };
-        vec![
-            key("Q", Action::Cue { deck: 0 }),
-            key("W", Action::PlayPause { deck: 0 }),
-            key("O", Action::Cue { deck: 1 }),
-            key("P", Action::PlayPause { deck: 1 }),
-            key("-", Action::WaveZoom { zoom_in: false }),
-            key("=", Action::WaveZoom { zoom_in: true }),
-            key("Shift+=", Action::WaveZoom { zoom_in: true }),
-            key("+", Action::WaveZoom { zoom_in: true }),
-            key("Tab", Action::LayoutNext),
-            key("M", Action::BigViewPosition),
-            key(",", Action::FxRowToggle),
-            key(".", Action::StemLanesToggle),
-            key("/", Action::InterleaveToggle),
-        ]
     }
 
     pub fn load(path: &Path) -> std::io::Result<(Self, usize)> {

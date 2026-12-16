@@ -83,7 +83,7 @@ fn hold_emits_press_and_release() {
         [(Action::Cue { deck: 0 }, Trigger::Release)]
     );
     assert_eq!(s.map(&key("W", false)), []);
-    assert_eq!(s.map(&key("Z", true)), []);
+    assert_eq!(s.map(&key("Shift+Q", true)), []);
 }
 
 #[test]
@@ -379,10 +379,20 @@ fn unreadable_mappings_are_skipped_not_fatal() {
     );
 }
 
+/// The built-in rows of Q and W.
+fn cue_and_play() -> Vec<Mapping> {
+    let keys = ["Q", "W"].map(|k| Input::Key(k.into()));
+    MappingSet::default_keyboard()
+        .into_iter()
+        .filter(|m| keys.contains(&m.input))
+        .collect()
+}
+
 #[test]
 fn rows_of_a_later_version_survive_a_load_and_a_save() {
     let later = serde_json::json!({"input": {"Key": "Z"}, "action": {"action": "SomethingNew"}});
-    let known = serde_json::to_value(MappingSet::default_keyboard()).unwrap();
+    let stock = cue_and_play();
+    let known = serde_json::to_value(&stock).unwrap();
     let text = serde_json::json!({
         "mappings": [later, known[0], known[1]],
         "tables": [
@@ -393,7 +403,7 @@ fn rows_of_a_later_version_survive_a_load_and_a_save() {
     .to_string();
     let (loaded, skipped) = MappingSet::from_json(&text).unwrap();
     assert_eq!(skipped, 2);
-    assert_eq!(loaded.mappings, MappingSet::default_keyboard()[..2]);
+    assert_eq!(loaded.mappings, stock);
     assert!(loaded.tables[0].mappings.is_empty(), "not used");
     assert_eq!(
         loaded.map(&key("Q", true)),
@@ -992,7 +1002,8 @@ pub(crate) fn removed_action_row() -> serde_json::Value {
 
 #[test]
 fn a_removed_action_is_left_out_and_the_other_mappings_load() {
-    let known = serde_json::to_value(MappingSet::default_keyboard()).unwrap();
+    let stock = cue_and_play();
+    let known = serde_json::to_value(&stock).unwrap();
     let removed = removed_action_row();
     let text = serde_json::json!({
         "mappings": [known[0], removed, known[1]],
@@ -1002,7 +1013,7 @@ fn a_removed_action_is_left_out_and_the_other_mappings_load() {
     .to_string();
     let (loaded, skipped) = MappingSet::from_json(&text).unwrap();
     assert_eq!(skipped, 2, "counted once each, for the one log line");
-    assert_eq!(loaded.mappings, MappingSet::default_keyboard()[..2]);
+    assert_eq!(loaded.mappings, stock);
     assert_eq!(loaded.midi_inputs, ["S4"]);
     assert!(loaded.tables[0].mappings.is_empty(), "nor in its table");
     assert!(

@@ -374,7 +374,7 @@ fn move_action(command: u32, deck: usize, value: i32) -> Option<Action> {
 fn input(device: &Device, control: &str) -> Option<Input> {
     let name = device.name.to_ascii_lowercase();
     if name.contains("keyboard") {
-        return (!control.is_empty()).then(|| Input::Key(control.to_owned()));
+        return (!control.is_empty()).then(|| Input::Key(crate::keyboard::key_name(control)));
     }
     if let Some(model) = native(device) {
         let control = if model == crate::kontrol::s4mk2::NAME {

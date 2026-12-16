@@ -84,7 +84,7 @@ fn the_items_are_the_persons_own_tables_without_ports_or_stock_ones() {
                 .iter()
                 .all(|m| m.port.is_none() && m.device.is_none())
         );
-        assert!(!item.text.contains("\"G\""), "no port in {}", item.key);
+        assert!(!item.text.contains("\"port\""), "no port in {}", item.key);
     }
     assert_eq!(c.set.tables.iter().filter(|t| t.untouched).count(), 1);
 }
@@ -134,7 +134,7 @@ fn a_table_of_the_same_controller_and_name_is_replaced_where_it_stands() {
         .set
         .mappings
         .iter()
-        .find(|m| m.action == Action::Sync { deck: 0 })
+        .find(|m| m.input == note(5) && m.action == Action::Sync { deck: 0 })
         .expect("the new row is live");
     assert_eq!(live.port.as_deref(), Some("G"), "on this device's own port");
     assert!(

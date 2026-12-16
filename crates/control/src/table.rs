@@ -771,7 +771,7 @@ mod tests {
         let m = set
             .mappings
             .iter()
-            .find(|m| m.action == Action::Sync { deck: 0 })
+            .find(|m| m.input == note(9) && m.action == Action::Sync { deck: 0 })
             .unwrap();
         assert_eq!(m.port.as_deref(), Some("G"), "on the device's port");
         assert!(set.outputs.is_empty(), "the LED stays with its table");
@@ -1059,7 +1059,7 @@ mod tests {
         let m = set
             .mappings
             .iter()
-            .find(|m| m.action == Action::Sync { deck: 1 })
+            .find(|m| m.input == note(3) && m.action == Action::Sync { deck: 1 })
             .unwrap();
         assert_eq!(m.port.as_deref(), Some("G"));
         assert_eq!(live(&set, 1), 1, "other devices untouched");

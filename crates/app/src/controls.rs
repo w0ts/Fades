@@ -1229,6 +1229,20 @@ mod tests {
         assert!(key_mapped(&set, "Down"));
         assert!(!key_mapped(&set, "Up"));
     }
+
+    #[test]
+    fn the_shipped_mappings_start_on_the_built_in_keys() {
+        let shipped = include_str!("../assets/default-mappings.json");
+        let (set, _) = MappingSet::from_json(shipped).unwrap();
+        let keys = |set: &MappingSet| {
+            let is_key = |m: &&fades_control::Mapping| matches!(m.input, Input::Key(_));
+            set.mappings.iter().filter(is_key).count()
+        };
+        assert_eq!(keys(&set), 0, "the keys are the app's, not the file's");
+        let mut c = Controls::detached_with(set);
+        c.refresh_stock_tables();
+        assert_eq!(keys(&c.set), MappingSet::default_keyboard().len());
+    }
     use super::*;
 
     use fades_engine::HotcuePoint;
