@@ -126,6 +126,9 @@ pub(super) struct PlaceState {
     pub at: Option<Instant>,
     /// The tracks waiting for their place, since when.
     pub held: BTreeMap<String, Instant>,
+    /// Audio left out of the library by the last run was looked for (see
+    /// `find_unlinked`).
+    pub looked: bool,
 }
 
 impl SyncHost {
@@ -323,6 +326,47 @@ impl SyncHost {
         }
     }
 
+    /// Once after the start: audio that came while the app was not drawn
+    /// (in the background), and was not in the library yet when it closed,
+    /// counts as arrived now. Nothing announces such a file again.
+    pub(super) fn find_unlinked(&mut self, settings: &SyncSettings) {
+        if self.placing.looked || self.schedule.running() {
+            return;
+        }
+        let (Some(lib), Some(staging), Some(dir)) =
+            (&self.library, &self.config.audio_dir, &self.config.dir)
+        else {
+            return;
+        };
+        let Ok(mut lib) = lib.try_lock() else { return };
+        self.placing.looked = true;
+        let waiting = match fades_syncdata::stand_ins(&mut lib) {
+            Ok(waiting) => waiting,
+            Err(e) => {
+                log::warn!("fades sync: the tracks without a file cannot be read: {e}");
+                return;
+            }
+        };
+        let own = staged_senders(settings, dir)
+            .into_iter()
+            .filter(|s| matches!(s.into, sweep::Into::Own { .. }))
+            .map(|s| staging.join(s.dir));
+        let found: Vec<(PathBuf, String)> = own
+            .flat_map(|from| {
+                waiting
+                    .iter()
+                    .filter_map(move |uid| Some((whole_audio(&from.join(uid))?, uid.clone())))
+            })
+            .collect();
+        if !found.is_empty() {
+            log::info!(
+                "fades sync: {} received files were not in the library yet",
+                found.len()
+            );
+            self.audio_arrived.extend(found);
+        }
+    }
+
     /// A file that arrived for a track whose file is here already (another
     /// sender brought it first): no second row; the copy goes.
     pub(super) fn already_here(lib: &fades_library::Library, uid: &str, path: &Path) -> bool {
@@ -344,6 +388,21 @@ impl SyncHost {
         }
         held
     }
+}
+
+/// The audio file in a track's staging folder, once it is whole (one still
+/// coming has a hidden name).
+fn whole_audio(folder: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            let hidden = p
+                .file_name()
+                .is_none_or(|n| n.to_string_lossy().starts_with('.'));
+            !hidden && crate::is_audio(p) && p.is_file()
+        })
 }
 
 /// The places of the tracks' files (identity, path, size): the path inside

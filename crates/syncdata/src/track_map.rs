@@ -393,6 +393,15 @@ pub fn remove_placeholders(lib: &mut fades_library::Library) -> Result<usize> {
     Ok(gone)
 }
 
+/// The tracks (their identities) whose file is not on this device.
+pub fn stand_ins(lib: &mut fades_library::Library) -> Result<Vec<String>> {
+    let conn = lib.sync_connection();
+    let mut stmt =
+        conn.prepare("SELECT uid FROM tracks WHERE path LIKE 'fades-sync:%' AND uid IS NOT NULL")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Gives the stand-in row of track `uid` its file `path` (the file arrived
 /// for it). Returns whether there was such a row.
 pub fn link_file(lib: &mut fades_library::Library, uid: &str, path: &str) -> Result<bool> {

@@ -75,7 +75,7 @@ pub use shard::FORMAT;
 pub use share_back::BackOut;
 pub use share_intake::{Intake, IntakeReport, awaited, kept_from, writable_lists};
 pub use track_map::{
-    PLACEHOLDER_PREFIX, is_placeholder, link_file, relink_library, remove_placeholders,
+    PLACEHOLDER_PREFIX, is_placeholder, link_file, relink_library, remove_placeholders, stand_ins,
     unlink_files,
 };
 

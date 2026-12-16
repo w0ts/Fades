@@ -437,6 +437,53 @@ fn two_hosts_sync_a_library_over_loopback() {
     assert!(view.devices[0].paused);
 }
 
+/// Audio that came while the app was not drawn and was not in the library
+/// yet when it closed: the next start gives it to its track. What is still
+/// coming, or belongs to no track here, is left alone.
+#[test]
+fn audio_left_out_of_the_library_joins_its_track_at_the_next_start() {
+    let (other, mut b) = (side("Mac").id(), side("iPad"));
+    let b_id = b.id();
+    b.settings = b
+        .settings
+        .with_device(&other.to_string(), b_id)
+        .expect("the other on b");
+    let staged = b.dir.path().join("audio").join(other.short_text());
+    let put = |uid: &str, name: &str| {
+        let file = staged.join(uid).join(name);
+        std::fs::create_dir_all(staged.join(uid)).expect("folder");
+        std::fs::write(&file, "audio").expect("file");
+        file
+    };
+    let whole = put("u1", "One.mp3");
+    put("u2", ".syncthing.Two.mp3.tmp");
+    put("u2", ".Two.mp3");
+    let unknown = put("u3", "Three.mp3");
+    for uid in ["u1", "u2"] {
+        b.lib
+            .lock()
+            .expect("lock")
+            .sync_connection()
+            .execute(
+                "INSERT INTO tracks (path, title, uid) VALUES ('fades-sync:' || ?1, ?1, ?1)",
+                [uid],
+            )
+            .expect("insert");
+    }
+    b.tick();
+    let mut lib = b.lib.lock().expect("lock");
+    let rows = lib.rows_of_uid("u1").expect("rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, whole.to_string_lossy());
+    assert_eq!(
+        fades_syncdata::stand_ins(&mut lib).expect("read"),
+        ["u2"],
+        "its file is not whole"
+    );
+    assert_eq!(lib.rows_of_uid("u3").expect("rows").len(), 0);
+    assert!(unknown.is_file());
+}
+
 /// The tracks whose audio arrived and was placed in `side`'s received
 /// folder (`<sender>/<file>`): their files' names without extension.
 fn arrived_audio(side: &Side) -> Vec<String> {

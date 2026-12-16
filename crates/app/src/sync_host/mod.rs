@@ -779,6 +779,7 @@ impl SyncHost {
         self.follow_summaries(settings, now);
         let mut outcome = Outcome::default();
         self.end_round(&mut outcome);
+        self.find_unlinked(settings);
         self.add_arrived_audio(&mut outcome);
         self.place_received(settings, now, &mut outcome);
         outcome.library_changed |= self.follow_move();
