@@ -25,6 +25,8 @@
 //!   on at its last speed (Continue, shown as internal) or stops it. A
 //!   rolling record whose input falls quiet has its needle lifted, whatever
 //!   bits its hum and noise make.
+//! - **Not a timecode record**: what plays before the code was read once, at
+//!   the start and after each lift (music, hum), does not move the deck.
 //! - A synced deck that rolls is held on the clock while the platter stays
 //!   inside the margin (`band`), and follows it beyond. When it takes the
 //!   lead (the master ended), it plays on at the tempo it had, moved by the
@@ -317,6 +319,11 @@ pub struct Drive {
 /// Where the needle is, as the input's level tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Needle {
+    /// Put down, its code not read yet: what plays may not be a timecode
+    /// record, so its speed does not count.
+    Unread,
+    /// On a timecode record: its speed counts even where the code does not
+    /// read.
     Down,
     /// It left a rolling record: the input is quiet, and the bits its hum
     /// and noise make are not the record's.
@@ -429,7 +436,7 @@ impl Policy {
             air_s: 0.0,
             hold_s: 0.0,
             play_level: 0.0,
-            needle: Needle::Down,
+            needle: Needle::Unread,
             put_down_at: None,
             skip_s: 0.0,
             band: Band::default(),
@@ -494,7 +501,7 @@ impl Policy {
         let fresh = trusted && r.record_s.is_some() && r.read_age_s < missing;
         let quiet = p.quiet(r.level, fresh, dt);
         p.watch_lift(r.record_s.filter(|_| trusted), !good || quiet, dt);
-        let trusted = trusted && !p.left_record(good, quiet, fresh);
+        let trusted = p.on_record(good, quiet, fresh) && trusted;
         let held = p.hold(trusted && r.valid_bits < CODE_BACK_BITS, fresh, dt);
         let motion = if held {
             p.motion(dt)
@@ -533,17 +540,22 @@ impl Policy {
         level < LIFT_QUIET * self.play_level
     }
 
-    /// Whether the needle has left the record: the input of a rolling record
-    /// fell `quiet` with no `fresh` read, until the code reads again or bits
-    /// arrive at the playing level. A record slowed by hand is quiet too, but
-    /// is handled by then, so it is never taken for a lift.
-    fn left_record(&mut self, good: bool, quiet: bool, fresh: bool) -> bool {
-        if fresh || (good && !quiet) {
+    /// Whether the needle is on a timecode record: from a `fresh` read until
+    /// it leaves, when the input of a rolling record falls `quiet` without
+    /// one. Bits at the playing level after that are a needle put down, whose
+    /// code is still to be read. A record slowed by hand is quiet too, but is
+    /// handled by then, so it is never taken for a lift.
+    fn on_record(&mut self, good: bool, quiet: bool, fresh: bool) -> bool {
+        if fresh {
             self.needle = Needle::Down;
+        } else if good && !quiet {
+            if self.needle == Needle::Up {
+                self.needle = Needle::Unread;
+            }
         } else if quiet && !self.handling {
             self.needle = Needle::Up;
         }
-        self.needle == Needle::Up
+        self.needle == Needle::Down
     }
 
     /// Times how long the code is missing, and for how much of it the needle
@@ -849,6 +861,14 @@ fn free() -> Drive {
 mod tests {
     use super::*;
 
+    /// A policy whose record's code was read already.
+    fn on_record(s: &Settings) -> Policy {
+        Policy {
+            needle: Needle::Down,
+            ..Policy::new(s)
+        }
+    }
+
     const DT: f64 = 256.0 / 48_000.0;
 
     fn settings(mode: Mode) -> Settings {
@@ -903,7 +923,7 @@ mod tests {
     #[test]
     fn a_rolling_record_that_loses_its_code_plays_on_for_the_hold() {
         let s = settings(Mode::Relative);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         run(&mut p, &locked(1.0, 30.0), &s, 20);
         // A knock: bits arrive, the code does not verify, the speeds are
         // noise.
@@ -929,7 +949,7 @@ mod tests {
     #[test]
     fn a_handled_record_follows_its_speeds_without_the_code() {
         let s = settings(Mode::Relative);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         run(&mut p, &locked(1.0, 30.0), &s, 20);
         // The hand slows it, read in the code: handled from there on.
         run(&mut p, &locked(0.3, 30.1), &s, 2);
@@ -943,7 +963,7 @@ mod tests {
     #[test]
     fn a_steady_platter_rolls_after_30_ms_of_steadiness() {
         let s = settings(Mode::Relative);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         let first = run(&mut p, &reading(1.08), &s, 1);
         assert!(
             matches!(first.motion, Motion::Handle { delta_s } if (delta_s - 1.08 * DT).abs() < 1e-12)
@@ -956,7 +976,7 @@ mod tests {
     #[test]
     fn reverse_and_scratch_speeds_are_handled() {
         let s = settings(Mode::Relative);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         run(&mut p, &reading(1.0), &s, 20);
         let back = run(&mut p, &reading(-1.0), &s, 1);
         assert!(matches!(back.motion, Motion::Handle { delta_s } if delta_s < 0.0));
@@ -967,7 +987,7 @@ mod tests {
     #[test]
     fn a_pitch_fader_move_keeps_rolling_and_a_grab_does_not() {
         let s = settings(Mode::Relative);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         run(&mut p, &reading(1.0), &s, 20);
         // +8 % over a second: a slow change.
         let blocks = (1.0 / DT) as usize;
@@ -984,7 +1004,7 @@ mod tests {
     #[test]
     fn a_short_dropout_keeps_the_speed() {
         let s = settings(Mode::Relative);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         run(&mut p, &reading(1.0), &s, 20);
         let d = run(&mut p, &silent(), &s, 2);
         assert_eq!(d.motion, Motion::Roll { speed: 1.0 });
@@ -1002,7 +1022,7 @@ mod tests {
                 lost,
                 ..settings(Mode::Relative)
             };
-            let mut p = Policy::new(&s);
+            let mut p = on_record(&s);
             run(&mut p, &reading(1.0), &s, 20);
             let grace = (GRACE_S / DT) as usize;
             let d = run(&mut p, &silent(), &s, grace - 1);
@@ -1031,7 +1051,7 @@ mod tests {
     #[test]
     fn a_platter_that_stopped_stops_the_deck() {
         let s = settings(Mode::Relative);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         run(&mut p, &reading(1.0), &s, 20);
         for i in 0..40 {
             let speed = 1.0 - f64::from(i) / 40.0;
@@ -1045,7 +1065,7 @@ mod tests {
     #[test]
     fn no_signal_from_the_start_holds_the_deck() {
         let s = settings(Mode::Relative);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         let d = run(&mut p, &silent(), &s, 3);
         assert_eq!(d.motion, Motion::Handle { delta_s: 0.0 });
     }
@@ -1053,7 +1073,7 @@ mod tests {
     #[test]
     fn internal_mode_leaves_the_deck_alone() {
         let s = settings(Mode::Internal);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         assert_eq!(run(&mut p, &reading(1.0), &s, 5), free());
     }
 
@@ -1085,7 +1105,7 @@ mod tests {
     impl Turntable {
         fn new(s: Settings, synced: bool) -> Self {
             Turntable {
-                p: Policy::new(&s),
+                p: on_record(&s),
                 s,
                 synced,
                 needle: 60.0,
@@ -1338,7 +1358,7 @@ mod tests {
     #[test]
     fn absolute_mode_nudges_small_errors_once_per_nudge() {
         let s = settings(Mode::Absolute);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         run(&mut p, &locked(1.0, 10.0), &s, 20);
         let (next, drive) = p.step(&locked(1.0, 10.1), &deck(), &s, DT);
         assert!(matches!(drive.correction, Correction::Nudge(error) if (error - 0.1).abs() < 1e-9));
@@ -1352,7 +1372,7 @@ mod tests {
             lead_in_s: 2.0,
             ..settings(Mode::Absolute)
         };
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         run(&mut p, &locked(1.0, 12.0), &s, 20);
         // One lone bad read: ignored.
         let drive;
@@ -1393,7 +1413,7 @@ mod tests {
     fn only_the_user_changes_the_mode_not_a_jump_in_the_app_nor_the_label() {
         for synced in [false, true] {
             let s = settings(Mode::Absolute);
-            let mut p = Policy::new(&s);
+            let mut p = on_record(&s);
             let at = |position_s| DeckView {
                 position_s: Some(position_s),
                 synced,
@@ -1441,7 +1461,7 @@ mod tests {
             assert_eq!(p.status().mode, Mode::Absolute);
         }
         // The User's choice is taken at once.
-        let mut p = Policy::new(&settings(Mode::Absolute));
+        let mut p = on_record(&settings(Mode::Absolute));
         let (q, _) = p.step(&locked(1.0, 10.0), &deck(), &settings(Mode::Relative), DT);
         p = q;
         assert_eq!(p.status().mode, Mode::Relative);
@@ -1457,7 +1477,7 @@ mod tests {
             end_s: Some(120.0),
             ..deck()
         };
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         for i in 0..40 {
             let (q, drive) = p.step(&locked(1.0, 130.0 + f64::from(i) * DT), &at_end, &s, DT);
             p = q;
@@ -1465,7 +1485,7 @@ mod tests {
         }
         // A needle further in than the track, the deck elsewhere: it goes
         // to the end, not past it.
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         let inside = DeckView {
             end_s: Some(120.0),
             ..deck()
@@ -1518,7 +1538,7 @@ mod tests {
             end_s: Some(300.0),
             ..deck()
         };
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         let mut record = 300.0;
         let mut seeks = Vec::new();
         // The first read places it; then 10 s of play at the platter's
@@ -1558,7 +1578,7 @@ mod tests {
         // Relative and internal ignore the needle's position.
         for mode in [Mode::Relative, Mode::Internal] {
             let s = Settings { mode, ..s };
-            let mut p = Policy::new(&s);
+            let mut p = on_record(&s);
             for _ in 0..20 {
                 let (q, drive) = p.step(&locked(1.0, 450.0), &view, &s, DT);
                 p = q;
@@ -1592,7 +1612,7 @@ mod tests {
     #[test]
     fn a_handled_absolute_deck_reanchors_its_scratch() {
         let s = settings(Mode::Absolute);
-        let p = Policy::new(&s);
+        let p = on_record(&s);
         // Slow forward: handled. The record says 10.2, the deck 10.0.
         let (_, d) = p.step(&locked(0.2, 10.2), &deck(), &s, DT);
         match d.motion {
@@ -1604,7 +1624,7 @@ mod tests {
     #[test]
     fn a_synced_rolling_deck_is_held_inside_the_margin() {
         let s = settings(Mode::Relative);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         let synced = DeckView {
             synced: true,
             ..deck()
@@ -1619,7 +1639,7 @@ mod tests {
     #[test]
     fn a_synced_platter_that_stopped_starts_again_on_the_clock() {
         let s = settings(Mode::Relative);
-        let mut p = Policy::new(&s);
+        let mut p = on_record(&s);
         let synced = DeckView {
             synced: true,
             ..deck()
