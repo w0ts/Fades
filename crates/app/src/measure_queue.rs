@@ -114,6 +114,12 @@ impl MeasureQueue {
         self.known.extend(tracks);
     }
 
+    /// Those of `tracks` neither known as measured nor asked for.
+    pub fn not_seen(&self, tracks: impl IntoIterator<Item = i64>) -> Vec<i64> {
+        let seen = |id: &i64| self.known.contains(id) || self.asked.contains(id);
+        tracks.into_iter().filter(|id| !seen(id)).collect()
+    }
+
     /// `job` without the measures its track has; `None` when it lacks nothing.
     fn still_needed(&self, mut job: Job) -> Option<Job> {
         job.3.measures &= !self.known.contains(&job.0);
