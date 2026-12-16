@@ -37,6 +37,8 @@ pub(crate) struct SetState {
     pub(super) stems_missing: usize,
     /// A set to delete, once the User says so.
     delete: Option<(Ask<()>, PathBuf)>,
+    /// A set to play, once the User says so.
+    pub(crate) load: Option<(Ask<()>, PathBuf)>,
     /// Whether the sets folder was looked through for leftovers.
     pub(super) looked_for_parts: bool,
     /// Why the last recording failed or what it saved, for SET's hint.
@@ -53,6 +55,9 @@ pub(crate) struct SetState {
     /// SET's question before it starts or stops (and whether it asked to
     /// stop): it always asks.
     pub(crate) ask: Option<(Ask<()>, bool)>,
+    /// Where its button was last drawn.
+    #[cfg(test)]
+    pub(crate) button: Option<egui::Rect>,
 }
 
 /// A recording on its way: the capture opened at the press, and what the
@@ -75,7 +80,7 @@ pub(super) struct Recording {
     recorder: journal::Recorder,
     pub(super) part: PathBuf,
     rate: u32,
-    started: Instant,
+    pub(super) started: Instant,
     /// A live input played while it ran.
     live: bool,
 }
@@ -580,14 +585,19 @@ impl App {
         Some(self.set.tracks.note(id, || track_entry(browser, id)))
     }
 
-    /// SET with the time recorded, beside REC. A failed recording shows
+    /// The set's moves icon with the time recorded, beside REC. A failed recording shows
     /// the warning sign and why on hover.
     pub(crate) fn set_button(&mut self, ui: &mut Ui, t: &theme::Theme, small: bool) {
-        if let Some((label, hint)) = self.set_playback_text() {
+        use super::recording::{WIDEST_CLOCK, clock_text};
+        if let Some(([label, widest], hint)) = self.set_playback_text() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
-            let label = if small { "■".to_owned() } else { label };
-            if widgets::toggle(ui, &label, true, t.mix)
+            let label = if small {
+                ["■"; 2]
+            } else {
+                [&*label, &*widest]
+            };
+            if widgets::toggle_steady(ui, label.into(), true, t.mix)
                 .on_hover_text(hint)
                 .clicked()
             {
@@ -598,11 +608,15 @@ impl App {
             let take = self.take_seconds();
             let label = match take {
                 Some(_) if small => String::new(),
-                Some(s) => format!("{} {}", tr("TAKE"), super::recording::clock_text(s)),
+                Some(s) => format!("{} {}", tr("TAKE"), clock_text(s)),
                 None => tr("TAKES").to_owned(),
             };
+            let widest = match take {
+                Some(_) if !small => format!("{} {WIDEST_CLOCK}", tr("TAKE")),
+                _ => label.clone(),
+            };
             let icon = take.map(|_| Icon::Moves);
-            if set_toggle(ui, icon, &label, (take.is_some(), t.mix))
+            if set_toggle(ui, icon, (&label, &widest), (take.is_some(), t.mix))
                 .on_hover_text(tr("Takes: what is played over the set, and give back"))
                 .clicked()
             {
@@ -623,20 +637,20 @@ impl App {
             _ => tr("Record the set's moves").to_owned(),
         };
         let warn = failed && !recording;
-        let label = match (small, warn) {
+        let time = clock_text(self.set_seconds());
+        let [label, widest] = [&*time, WIDEST_CLOCK].map(|time| match (small, warn) {
             (true, true) => "⚠".to_owned(),
             (true, false) => String::new(),
-            (false, true) => "⚠ SET".to_owned(),
-            (false, false) if recording => {
-                format!("SET {}", super::recording::clock_text(self.set_seconds()))
-            }
-            (false, false) => "SET".to_owned(),
-        };
+            (false, true) => format!("⚠ {time}"),
+            (false, false) => time.to_owned(),
+        });
         let icon = (!warn).then_some(Icon::Moves);
-        if set_toggle(ui, icon, &label, (recording, t.mix))
-            .on_hover_text(hint)
-            .clicked()
+        let button = set_toggle(ui, icon, (&label, &widest), (recording, t.mix));
+        #[cfg(test)]
         {
+            self.set.button = Some(button.rect);
+        }
+        if button.on_hover_text(hint).clicked() {
             self.request_set_toggle();
         }
     }
@@ -653,16 +667,14 @@ impl App {
         if super::recording::show_record_ask(ctx, &mut self.set.ask, running) {
             self.toggle_set_recording();
         }
-        if let Some((ask, path)) = self.set.delete.take() {
-            let mut slot = Some(ask);
-            if modal::show(ctx, &mut slot).is_some() {
-                if let Err(e) = std::fs::remove_file(&path) {
-                    crate::toast::error(format!("{} {e}", tr("Cannot delete the set:")));
-                }
-                self.refresh_set_listing();
-            } else if let Some(ask) = slot {
-                self.set.delete = Some((ask, path));
+        if let Some(path) = confirmed(ctx, &mut self.set.delete) {
+            if let Err(e) = std::fs::remove_file(&path) {
+                crate::toast::error(format!("{} {e}", tr("Cannot delete the set:")));
             }
+            self.refresh_set_listing();
+        }
+        if let Some(path) = confirmed(ctx, &mut self.set.load) {
+            self.play_set(&path);
         }
         let Some((ask, part)) = self.set.recover.take() else {
             return;
@@ -682,6 +694,25 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Asks before a recorded set plays: it empties the decks. Where none
+    /// can play, says why at once.
+    pub(crate) fn ask_play_set(&mut self, path: PathBuf) {
+        if self.set_recording() || self.set_saving() {
+            self.play_set(&path);
+            return;
+        }
+        let text = format!(
+            "{} {}? {}",
+            tr("Load"),
+            file_title(&path),
+            tr("It empties the decks and stops what plays.")
+        );
+        let ask = Ask::new("Load Set", text)
+            .cancel("Cancel")
+            .button("Load", ());
+        self.set.load = Some((ask, path));
     }
 
     /// Asks before deleting a recorded set.
@@ -780,12 +811,24 @@ impl App {
     }
 }
 
-/// A button of SET's: the moves icon, or none, and a text; the last of a
-/// touch column's small buttons, it takes what its row has left.
+/// Shows the question about a set's file; the file once it was answered
+/// yes.
+fn confirmed(ctx: &egui::Context, asking: &mut Option<(Ask<()>, PathBuf)>) -> Option<PathBuf> {
+    let (ask, path) = asking.take()?;
+    let mut slot = Some(ask);
+    if modal::show(ctx, &mut slot).is_some() {
+        return Some(path);
+    }
+    *asking = slot.map(|ask| (ask, path));
+    None
+}
+
+/// A button of SET's: the moves icon, or none, and a text with room for
+/// the `widest` it will show; the last of a touch column's small buttons, it takes what its row has left.
 fn set_toggle(
     ui: &mut Ui,
     icon: Option<Icon>,
-    label: &str,
+    (label, widest): (&str, &str),
     (on, color): (bool, egui::Color32),
 ) -> egui::Response {
     let button = match icon {
@@ -795,11 +838,12 @@ fn set_toggle(
     // As tall as the bar's other toggles (`widgets::toggle`).
     let text_size = crate::toolkit::button::TEXT_SIZE;
     let wide = if icon.is_some() && !label.is_empty() {
-        crate::toolkit::button::icon_text_width(ui, label, text_size)
+        crate::toolkit::button::icon_text_width(ui, widest, text_size)
     } else {
-        crate::toolkit::button::width(ui, label, text_size)
+        crate::toolkit::button::width(ui, widest, text_size)
     };
     let button = button
+        .steady(widest)
         .lit(on)
         .color(color)
         .size(egui::vec2(wide, widgets::TOGGLE_HEIGHT));

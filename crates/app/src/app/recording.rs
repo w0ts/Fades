@@ -127,12 +127,15 @@ impl App {
             )
         });
         let mark = if status.error.is_some() { "⚠" } else { "●" };
-        let label = if small {
-            mark.to_owned()
+        let (label, widest) = if small {
+            (mark.to_owned(), mark.to_owned())
         } else {
-            format!("{mark} {}", clock_text(status.seconds))
+            (
+                format!("{mark} {}", clock_text(status.seconds)),
+                format!("{mark} {WIDEST_CLOCK}"),
+            )
         };
-        if widgets::toggle(ui, &label, recording, t.danger)
+        if widgets::toggle_steady(ui, (&label, &widest), recording, t.danger)
             .on_hover_text(hint)
             .clicked()
         {
@@ -183,6 +186,10 @@ pub(super) fn show_record_ask(
     *asking = slot.map(|ask| (ask, stopping));
     false
 }
+
+/// As wide as any time of `clock_text`: what a button with one keeps room
+/// for.
+pub(super) const WIDEST_CLOCK: &str = "00:00";
 
 /// Seconds recorded as hours, minutes and seconds.
 /// M:SS for the first hour, then H:MM.
