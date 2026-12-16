@@ -63,7 +63,7 @@ fn settings_read_field_by_field() {
     assert!(s.decks[0].on);
     assert_eq!(s.decks[0].record, "traktor_b");
     assert_eq!(s.decks[0].mode, Mode::Absolute);
-    assert_eq!(s.lost, Lost::Continue, "an unknown value: default");
+    assert_eq!(s.lost, Lost::Stop, "an unknown value: default");
     assert!(!s.decks[1].rpm_45, "a broken field: default");
     assert!(s.decks[1].phono, "the field next to it is kept");
     assert_eq!(s.decks[3], DeckTimecode::default(), "a missing deck");

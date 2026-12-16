@@ -151,6 +151,7 @@ impl Rig {
 
 mod knock;
 mod needle;
+mod put_back;
 
 #[test]
 fn the_deck_moves_with_the_record_at_its_speed() {

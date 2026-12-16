@@ -90,9 +90,9 @@ impl Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Lost {
     /// It plays on at its last speed.
-    #[default]
     Continue,
     /// It stops.
+    #[default]
     Stop,
 }
 
@@ -173,7 +173,7 @@ impl Default for DeckTimecode {
             mode: Mode::Relative,
             phono: false,
             invert: None,
-            lost: Lost::Continue,
+            lost: Lost::default(),
             detected: String::new(),
             detected_45: false,
             needle_drop: NeedleDrop::Time,

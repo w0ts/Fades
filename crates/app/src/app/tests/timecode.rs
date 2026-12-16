@@ -347,7 +347,9 @@ fn the_needle_lifted_setting_is_one_for_every_deck_and_old_files_load() {
             ));
         }
     }
-    assert_eq!(h.app.settings.timecode.lost, Lost::Continue);
+    assert_eq!(h.app.settings.timecode.lost, Lost::Stop, "the default");
+    h.app.settings.timecode.lost = Lost::Continue;
+    polled(&mut h);
     // Deck 2's panel sets it (as its row does).
     h.app.feed_dvs_views();
     let mut deck = h.app.decks[1]
@@ -370,7 +372,7 @@ fn the_needle_lifted_setting_is_one_for_every_deck_and_old_files_load() {
         );
         let shown = h.app.decks[d].dvs.as_ref().map(|s| s.deck.lost);
         assert_eq!(shown, Some(Lost::Stop), "deck {}'s panel", d + 1);
-        assert_eq!(h.app.settings.timecode.decks[d].lost, Lost::Continue);
+        assert_eq!(h.app.settings.timecode.decks[d].lost, Lost::default());
     }
     // Saved once, globally; no deck carries it in the file.
     let saved = serde_json::to_value(&h.app.settings).expect("the settings save");
@@ -382,24 +384,24 @@ fn the_needle_lifted_setting_is_one_for_every_deck_and_old_files_load() {
     assert!(rejected.is_empty(), "{rejected:?}");
     assert_eq!(loaded.timecode.lost, Lost::Stop);
     // An earlier file with a different value on each deck: the first DVS
-    // deck's (deck 2) is taken, nothing is rejected.
+    // deck's (deck 2) is taken over the default, nothing is rejected.
     let (old, rejected) = crate::prefs::Settings::from_json(
         r#"{"timecode": {"decks": [
-            {"on": false, "lost": "Continue"},
-            {"on": true, "lost": "Stop", "phono": true},
-            {"on": true, "lost": "Continue"},
+            {"on": false, "lost": "Stop"},
+            {"on": true, "lost": "Continue", "phono": true},
+            {"on": true, "lost": "Stop"},
             {"on": true, "lost": "Explode"}
         ]}}"#,
     );
     assert!(rejected.is_empty(), "{rejected:?}");
-    assert_eq!(old.timecode.lost, Lost::Stop);
+    assert_eq!(old.timecode.lost, Lost::Continue);
     assert!(old.timecode.decks[1].on && old.timecode.decks[1].phono);
-    assert!(old.timecode.decks.iter().all(|d| d.lost == Lost::Continue));
+    assert!(old.timecode.decks.iter().all(|d| d.lost == Lost::default()));
     // No DVS deck: the default.
     let (none, _) = crate::prefs::Settings::from_json(
-        r#"{"timecode": {"decks": [{"on": false, "lost": "Stop"}]}}"#,
+        r#"{"timecode": {"decks": [{"on": false, "lost": "Continue"}]}}"#,
     );
-    assert_eq!(none.timecode.lost, Lost::Continue);
+    assert_eq!(none.timecode.lost, Lost::Stop);
 }
 
 /// A record playing into the harness's input, frame by frame.
