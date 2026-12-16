@@ -1,8 +1,8 @@
 //! The track's sections on a deck (rules in `crate::track_sections`): on
-//! the big waveform a named tag where each starts and the bar numbers
-//! within each, the waveform tinted in each section's colour when the
+//! the big waveform a strip of named blocks along an edge and the bar
+//! numbers within each, the waveform tinted in each section's colour when the
 //! preference asks for it, the strip of blocks under the overview and the
-//! bars left to the next section beside the time. A section's tag is
+//! bars left to the next section beside the time. A section's name is
 //! clicked to go there and right-clicked for its cue menu: a section the
 //! analysis found becomes a cue for the menu, kept only if the menu edits
 //! it; the rest of the map stays the analysis's.
@@ -13,11 +13,13 @@ use fades_engine::{Command, CueKind, DeckCommand, DeckState, Grid, HOTCUES};
 use super::DeckView;
 use crate::automatic_cues::Request;
 use crate::track_sections::{self, Section};
-use crate::waveform::{self, sections as paint};
+use crate::waveform::{self, Edge, sections as paint};
 use crate::{cue_look, theme};
 
 /// A beat's length when the deck has no grid: 120 BPM.
 const DEFAULT_BEAT_S: f64 = 0.5;
+/// The width of the line where a section starts.
+const START_LINE: f32 = 1.5;
 
 impl DeckView {
     /// The section starts of the deck's track: its section cues and the
@@ -48,24 +50,34 @@ impl DeckView {
         self.loaded.as_ref().is_some_and(|l| l.stems.is_some())
     }
 
-    /// The tags of the sections that start in `window` on a big waveform
-    /// in `rect`; a click goes there, a right-click asks for the menu of
-    /// its cue: the cue it returns, when it already is one.
+    /// The sections of `window` on a big waveform in `rect`, along its
+    /// `edge`: a block each, named, and a line where one starts. A click on
+    /// the name goes there, a right-click asks for the menu of its cue: the
+    /// cue it returns, when it already is one.
     pub(super) fn section_marks(
         &self,
         ui: &Ui,
-        (rect, window): (Rect, (f64, f64)),
-        starts: &[Section],
+        ((rect, edge), window): ((Rect, Edge), (f64, f64)),
+        (starts, duration_s): (&[Section], f64),
         out: &mut Vec<Command>,
     ) -> Option<u32> {
         let painter = ui.painter_at(rect);
         let mut menu = None;
-        for (n, start) in starts.iter().enumerate() {
-            let x = waveform::x_of(rect, window, start.start_s);
+        let spans = track_sections::spans(starts, duration_s);
+        for (n, (start, span)) in starts.iter().zip(spans).enumerate() {
             let colour = theme::section(start.kind);
-            let Some(tag) = paint::start_mark(&painter, rect, x, colour, &start.name) else {
+            let x = waveform::x_of(rect, window, start.start_s);
+            let block = paint::Block {
+                span,
+                colour,
+                name: &start.name,
+            };
+            let Some(tag) = paint::big_block(&painter, (rect, edge), window, &block) else {
                 continue;
             };
+            if rect.x_range().contains(x) {
+                waveform::marker(&painter, rect, x, colour, START_LINE);
+            }
             let id = ui.scope_id().with(("section", self.index, n));
             let response = ui
                 .interact(tag, id, Sense::click())

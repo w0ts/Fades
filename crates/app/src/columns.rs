@@ -598,6 +598,7 @@ fn preview_cell(
             len_s: f64::from(mark.len),
             kind: mark.kind,
             pad: mark.hotcue.and_then(|n| n.checked_sub(1)),
+            edge: crate::waveform::Edge::Top,
         };
         crate::waveform::cue_point(
             &painter,

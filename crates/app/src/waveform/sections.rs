@@ -1,12 +1,12 @@
-//! How a track's sections paint over and under its waveforms: a line and a
-//! named tag where each starts, the bar numbers within a section, the strip
-//! of coloured blocks under the overview and the waveform tinted in a
+//! How a track's sections paint over and under its waveforms: the strip of
+//! coloured blocks along a waveform's edge and under the overview, the bar
+//! numbers within a section and the waveform tinted in a
 //! section's colour. Which sections, where and in what colour is decided
 //! in `crate::track_sections`; this only paints.
 
-use eframe::egui::{self, Color32, Rect, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, Rect, pos2, vec2};
 
-use super::{WaveMode, WaveStyle, x_of};
+use super::{Edge, WaveMode, WaveStyle, x_of};
 use crate::toolkit::{self, Space, Type};
 
 /// The height of the strip of section blocks under an overview.
@@ -42,33 +42,6 @@ pub fn span_rect(rect: Rect, window: (f64, f64), (from, to): (f64, f64)) -> Opti
     let left = x_of(rect, window, from).max(rect.left());
     let right = x_of(rect, window, to).min(rect.right());
     (right > left).then(|| Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom())))
-}
-
-/// Where a section starts on a big waveform: a line in its colour and its
-/// name on a tag in that colour at the foot of the line. The tag's rect,
-/// for its clicks; `None` when the start is out of view.
-pub fn start_mark(
-    painter: &egui::Painter,
-    rect: Rect,
-    x: f32,
-    colour: Color32,
-    name: &str,
-) -> Option<Rect> {
-    if x < rect.left() || x > rect.right() {
-        return None;
-    }
-    painter.line_segment(
-        [pos2(x, rect.top()), pos2(x, rect.bottom())],
-        Stroke::new(1.5, colour),
-    );
-    let font = toolkit::sans(Type::MICRO);
-    let ink = toolkit::ink::on(colour);
-    let text = painter.layout_no_wrap(name.to_owned(), font, ink);
-    let size = vec2(text.size().x + 2.0 * Space::S, STRIP);
-    let tag = Rect::from_min_size(pos2(x, rect.bottom() - size.y), size);
-    painter.rect_filled(tag, 0.0, colour);
-    painter.galley(tag.min + vec2(Space::S, Space::XS), text, ink);
-    Some(tag)
 }
 
 /// A bar line's number within its section, small at the top right of the
@@ -122,15 +95,20 @@ fn foot(colour: Color32, ink: Color32) -> Color32 {
     foot
 }
 
-/// A block's fill in `rect`: clear at its top, `foot` at its foot.
-fn faded(rect: Rect, foot: Color32) -> egui::Mesh {
+/// A fill of `rect`, the same along it, going from its inner side to its
+/// `edge`: `colours` are those at its left and right, that far (0 to 1)
+/// towards the edge.
+fn banded(rect: Rect, edge: Edge, colours: impl Fn(f32) -> [Color32; 2]) -> egui::Mesh {
     let mut mesh = egui::Mesh::default();
     for band in 0..=FADE_BANDS {
         let down = band as f32 / FADE_BANDS as f32;
-        let y = egui::lerp(rect.y_range(), down);
-        let colour = foot.gamma_multiply(fade(down));
-        mesh.colored_vertex(pos2(rect.left(), y), colour);
-        mesh.colored_vertex(pos2(rect.right(), y), colour);
+        let y = match edge {
+            Edge::Foot => egui::lerp(rect.y_range(), down),
+            Edge::Top => egui::lerp(rect.y_range(), 1.0 - down),
+        };
+        let [left, right] = colours(down);
+        mesh.colored_vertex(pos2(rect.left(), y), left);
+        mesh.colored_vertex(pos2(rect.right(), y), right);
         if band > 0 {
             let at = 2 * band;
             mesh.add_triangle(at - 2, at - 1, at);
@@ -140,37 +118,132 @@ fn faded(rect: Rect, foot: Color32) -> egui::Mesh {
     mesh
 }
 
+/// A block's fill in `rect`: `foot` at its `edge`, clear at its inner side.
+fn faded(rect: Rect, edge: Edge, foot: Color32) -> egui::Mesh {
+    banded(rect, edge, |down| [foot.gamma_multiply(fade(down)); 2])
+}
+
+/// The ink of the blocks' names: they stand on the waveforms' dark ground.
+fn name_ink() -> Color32 {
+    toolkit::ink::on(Color32::BLACK)
+}
+
 /// The strip of section blocks in `strip`, which shows the seconds of
 /// `window`: each block rises from its colour at the foot to nothing at the
 /// top, its name in it where it fits.
 pub fn strip(painter: &egui::Painter, strip: Rect, window: (f64, f64), blocks: &[Block<'_>]) {
     let font = toolkit::sans(Type::MICRO);
-    let ink = toolkit::ink::on(Color32::BLACK);
+    let ink = name_ink();
     for block in blocks {
         let Some(at) = span_rect(strip, window, block.span) else {
             continue;
         };
-        let fill = faded(at.shrink2(vec2(0.5, 0.0)), foot(block.colour, ink));
+        let foot = foot(block.colour, ink);
+        let fill = faded(at.shrink2(vec2(BLOCK_GAP, 0.0)), Edge::Foot, foot);
         painter.add(egui::Shape::mesh(fill));
-        let room = at.width() - 2.0 * Space::XS;
-        let fits = |text: &str| {
-            painter
-                .layout_no_wrap(text.to_owned(), font.clone(), ink)
-                .size()
-                .x
-                <= room
-        };
-        let shown = crate::cue_look::crop(block.name, fits);
-        if !shown.is_empty() {
-            painter.text(
-                pos2(at.left() + Space::XS, at.center().y),
-                egui::Align2::LEFT_CENTER,
-                shown,
-                font.clone(),
-                ink,
-            );
+        let (text, _) = cropped(painter, block.name, &font, at.width() - 2.0 * Space::XS);
+        let y = at.center().y - text.size().y / 2.0;
+        painter.galley(pos2(at.left() + Space::XS, y), text, ink);
+    }
+}
+
+/// Half the gap between two blocks.
+const BLOCK_GAP: f32 = 0.5;
+
+/// `name` laid out as long as `room` allows, and its width.
+fn cropped(
+    painter: &egui::Painter,
+    name: &str,
+    font: &egui::FontId,
+    room: f32,
+) -> (std::sync::Arc<egui::Galley>, f32) {
+    let lay = |text: String| painter.layout_no_wrap(text, font.clone(), name_ink());
+    let shown = crate::cue_look::crop(name, |text| lay(text.to_owned()).size().x <= room);
+    let text = lay(shown);
+    let width = text.size().x;
+    (text, width)
+}
+
+/// From this many strips' height on, a big waveform's names are larger.
+const ROOMY: f32 = 3.0;
+
+/// The size of the names on a big waveform `height` tall.
+fn name_size(height: f32) -> f32 {
+    if height < ROOMY * STRIP {
+        Type::MICRO
+    } else {
+        Type::CAPTION
+    }
+}
+
+/// The strip of section blocks over a big waveform in `rect`, along its
+/// `edge`.
+pub fn along(rect: Rect, edge: Edge) -> Rect {
+    let height = (name_size(rect.height()) + 2.0 * Space::XS).min(rect.height());
+    match edge {
+        Edge::Top => rect.with_max_y(rect.top() + height),
+        Edge::Foot => rect.with_min_y(rect.bottom() - height),
+    }
+}
+
+/// How much of the waveform the ground behind a name covers.
+const GROUND: f32 = 0.9;
+/// How far into the strip that ground is whole.
+const GROUND_FROM: f32 = 0.25;
+/// How far past the name it fades out.
+const GROUND_TAIL: f32 = Space::XXL;
+
+/// Where a name `need` wide goes in a section from `x0` to `x1` on a
+/// waveform that shows from `left`: at its start, or, once that has gone
+/// by, at the left edge until the section's end pushes it out.
+fn name_left((x0, x1): (f32, f32), need: f32, left: f32) -> f32 {
+    x0.max(left).min(x1 - need).max(x0)
+}
+
+/// One section on a big waveform in `rect` showing `window`, along its
+/// `edge`: its block, as under the overview, and its name, on a dark
+/// ground that the waveform does not show through. The name's place, for
+/// its clicks; `None` when the section is out of view.
+pub fn big_block(
+    painter: &egui::Painter,
+    (rect, edge): (Rect, Edge),
+    window: (f64, f64),
+    block: &Block<'_>,
+) -> Option<Rect> {
+    let strip = along(rect, edge);
+    let shown = span_rect(strip, window, block.span)?;
+    let ends = (
+        x_of(rect, window, block.span.0),
+        x_of(rect, window, block.span.1),
+    );
+    let font = toolkit::sans(name_size(rect.height()));
+    let room = ends.1 - ends.0 - 2.0 * Space::S;
+    let (text, width) = cropped(painter, block.name, &font, room);
+    let need = width + 2.0 * Space::S;
+    let left = name_left(ends, need, rect.left());
+    let name = Rect::from_x_y_ranges(left..=left + need, strip.y_range());
+    let well = crate::theme::get(painter.ctx()).well;
+    let ground = |down: f32| well.gamma_multiply(GROUND * (down / GROUND_FROM).min(1.0));
+    let clipped = painter.with_clip_rect(shown.intersect(painter.clip_rect()));
+    if width > 0.0 {
+        let tail = Rect::from_x_y_ranges(name.right()..=name.right() + GROUND_TAIL, name.y_range());
+        for (place, right) in [(name, 1.0), (tail, 0.0)] {
+            let fill = banded(place, edge, |down| {
+                [ground(down), ground(down).gamma_multiply(right)]
+            });
+            clipped.add(egui::Shape::mesh(fill));
         }
     }
+    let ink = name_ink();
+    let fill = faded(
+        shown.shrink2(vec2(BLOCK_GAP, 0.0)),
+        edge,
+        foot(block.colour, ink),
+    );
+    clipped.add(egui::Shape::mesh(fill));
+    let y = strip.center().y - text.size().y / 2.0;
+    clipped.galley(pos2(left + Space::S, y), text, ink);
+    Some(name.intersect(shown))
 }
 
 /// `rect` split for an overview with a strip of sections under it: the
@@ -205,13 +278,37 @@ mod tests {
     #[test]
     fn a_block_is_clear_at_its_top_and_in_its_colour_at_its_foot() {
         let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(50.0, STRIP));
-        let mesh = faded(rect, Color32::RED);
+        let mesh = faded(rect, Edge::Foot, Color32::RED);
         assert!(mesh.is_valid());
         assert_eq!(mesh.calc_bounds(), rect);
         assert_eq!(mesh.vertices[0].color.a(), 0);
         assert_eq!(mesh.vertices.last().unwrap().color, Color32::RED);
         let alphas: Vec<u8> = mesh.vertices.iter().map(|v| v.color.a()).collect();
         assert!(alphas.is_sorted());
+        let top = faded(rect, Edge::Top, Color32::RED);
+        let edge = top.vertices.last().unwrap();
+        assert_eq!((edge.pos.y, edge.color), (rect.top(), Color32::RED));
+    }
+
+    #[test]
+    fn a_big_waveform_s_strip_keeps_to_its_edge_and_grows_with_it() {
+        let low = Rect::from_min_size(pos2(0.0, 5.0), vec2(100.0, 2.0 * STRIP));
+        let tall = Rect::from_min_size(pos2(0.0, 5.0), vec2(100.0, 8.0 * STRIP));
+        assert_eq!(along(low, Edge::Top).top(), low.top());
+        assert_eq!(along(low, Edge::Foot).bottom(), low.bottom());
+        assert!((along(low, Edge::Foot).height() - STRIP).abs() < 1e-3);
+        assert!(along(tall, Edge::Foot).height() > along(low, Edge::Foot).height());
+        let tiny = Rect::from_min_size(pos2(0.0, 5.0), vec2(100.0, 6.0));
+        assert_eq!(along(tiny, Edge::Top), tiny, "never past the waveform");
+    }
+
+    #[test]
+    fn a_name_waits_at_the_left_until_its_section_ends() {
+        let at = |x0, x1| name_left((x0, x1), 30.0, 10.0);
+        assert!((at(50.0, 200.0) - 50.0).abs() < 1e-3, "at its start");
+        assert!((at(-80.0, 200.0) - 10.0).abs() < 1e-3, "start gone by");
+        assert!((at(-80.0, 25.0) + 5.0).abs() < 1e-3, "pushed out");
+        assert!((at(50.0, 60.0) - 50.0).abs() < 1e-3, "never before it");
     }
 
     /// The name reads over every part's colour; only a pale one is darkened

@@ -215,7 +215,8 @@ impl DeckView {
                 (peaks, state.position_s),
                 (view, &mut zoom_texture),
             );
-            menu = self.big_marks(ui, (rect, window), (state, &starts), out);
+            let sections = (rect, waveform::Edge::Foot);
+            menu = self.big_marks(ui, (rect, window), (state, &starts), sections, out);
             if response.clicked()
                 && let Some(pos) = response.interact_pointer_pos()
             {
@@ -305,22 +306,36 @@ impl DeckView {
     /// Over a big waveform of `window` in `rect`, whichever way it is drawn
     /// (the one waveform or the stem lanes together): the loop, the mix
     /// marks, the grid, the bar numbers within their sections (`starts`),
-    /// the cue point, the cue and section tags and the slip marker. The cue whose menu a right-click asks for.
+    /// the cue point, the cue tags, the sections and the slip marker. The
+    /// sections go along the edge `sections` names of the waveform it
+    /// names (`rect`, or another row of the same seconds), the cue tags at
+    /// the other edge of `rect`. The cue whose menu a right-click asks for.
     pub(super) fn big_marks(
         &self,
         ui: &Ui,
         (rect, window): (Rect, (f64, f64)),
         (state, starts): (&DeckState, &[Section]),
+        sections: (Rect, waveform::Edge),
         out: &mut Vec<Command>,
     ) -> Option<u32> {
+        use waveform::Edge;
         let t = theme::get(ui.ctx());
         let painter = ui.painter_at(rect);
         self.under_marks(&painter, (rect, window), state);
-        self.bar_numbers(&painter, (rect, window), state, starts);
+        let (numbers, cues) = match sections.1 {
+            Edge::Foot => (rect, Edge::Top),
+            // Under the sections' strip.
+            Edge::Top => {
+                let strip = waveform::sections::along(sections.0, Edge::Top);
+                (rect.with_min_y(strip.bottom()), Edge::Foot)
+            }
+        };
+        self.bar_numbers(&painter, (numbers, window), state, starts);
         Self::cue_marker(&painter, rect, window, state, &t);
         let marks = cue_look::without_sections(cue_look::marks(self.cues(), &state.hotcues));
-        let cue = self.cue_marks(ui, (rect, window), (&marks, true), out);
-        let section = self.section_marks(ui, (rect, window), starts, out);
+        let cue = self.cue_marks(ui, ((rect, cues), window), (&marks, true), out);
+        let shown = (starts, state.duration_s);
+        let section = self.section_marks(ui, (sections, window), shown, out);
         slip_marker(&painter, rect, window, state, 3.0, &t);
         section.or(cue)
     }
@@ -371,7 +386,8 @@ impl DeckView {
         let marks = cue_look::without_sections(cue_look::marks(self.cues(), &hotcues));
         // A right-click's cue menu belongs to the decks; here the lane
         // only shows the cues and goes to them.
-        self.cue_marks(ui, (rect, window), (&marks, true), out);
+        let place = ((rect, waveform::Edge::Top), window);
+        self.cue_marks(ui, place, (&marks, true), out);
     }
 
     /// The beat grid of `window` in `rect`, each bar's first beat stronger.
@@ -644,7 +660,8 @@ impl DeckView {
                 }
                 self.paint_tempo_jumps(&painter, (rect, whole), state);
                 Self::cue_marker(&painter, rect, whole, state, &t);
-                menu = self.cue_marks(ui, (rect, whole), (&marks, false), out);
+                let place = ((rect, waveform::Edge::Top), whole);
+                menu = self.cue_marks(ui, place, (&marks, false), out);
                 slip_marker(&painter, rect, whole, state, 1.0, &t);
                 waveform::marker(
                     &painter,
@@ -915,12 +932,12 @@ impl DeckView {
 
     /// The hotcues and memory cues on a waveform, each in its type's colour
     /// and shape, with their names after them when `names` and there is
-    /// room. A click on a tag goes there; a right-click asks for the cue's
-    /// menu: the cue it returns.
+    /// room, the tags along `edge`. A click on a tag goes there; a
+    /// right-click asks for the cue's menu: the cue it returns.
     fn cue_marks(
         &self,
         ui: &Ui,
-        (rect, window): (Rect, (f64, f64)),
+        ((rect, edge), window): ((Rect, waveform::Edge), (f64, f64)),
         (marks, names): (&[cue_look::Mark], bool),
         out: &mut Vec<Command>,
     ) -> Option<u32> {
@@ -943,6 +960,7 @@ impl DeckView {
                 len_s: mark.len_s,
                 kind: mark.kind,
                 pad: mark.pad,
+                edge,
             };
             let Some(tag) = waveform::cue_point(&painter, rect, window, at, colour) else {
                 continue;
@@ -951,7 +969,7 @@ impl DeckView {
             if names && !mark.name.trim().is_empty() && mark.kind != fades_engine::CueKind::Section
             {
                 let name = cue_look::shown_name(&mark.name);
-                waveform::cue_name(&painter, tag, &name, rooms[n], colour);
+                waveform::cue_name(&painter, (tag, edge), &name, rooms[n], colour);
             }
             let Some(id) = mark.id else {
                 continue;

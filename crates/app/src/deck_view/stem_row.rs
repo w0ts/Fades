@@ -412,7 +412,8 @@ impl DeckView {
             if let Some((shown, response)) = &mouse {
                 // The same marks as over the one waveform, across the lanes.
                 let starts = self.section_starts();
-                let menu = self.big_marks(ui, (*shown, window), (state, &starts), out);
+                let sections = (*shown, crate::waveform::Edge::Foot);
+                let menu = self.big_marks(ui, (*shown, window), (state, &starts), sections, out);
                 if let Some(id) = menu {
                     self.open_cue_menu(ui.ctx(), id);
                 }

@@ -12,6 +12,7 @@ use super::parts::Area;
 use super::stem_row::{self, CONTROLS_MAX, CONTROLS_WIDTH, LANE_GAP, stem_look};
 use super::{DeckView, WaveAbove, ZoomKind, strip};
 use crate::theme;
+use crate::waveform::Edge;
 
 /// The rows of a strip `whole` with two decks' stems interleaved: for the
 /// first deck (`upper`) or the second, each stem's row, in display order
@@ -136,6 +137,18 @@ fn letter_aside(height: f32, size: f32, first: bool) -> f32 {
     }
 }
 
+/// Where a deck's sections go over its halves `areas`: at the strip's outer
+/// edge, over the first deck's (`upper`) top half wave and under the second
+/// deck's bottom one. The two decks' cue tags so meet on the line between
+/// them.
+fn sections_at(areas: &[Rect], upper: bool) -> Option<(Rect, Edge)> {
+    if upper {
+        areas.first().map(|&area| (area, Edge::Top))
+    } else {
+        areas.last().map(|&area| (area, Edge::Foot))
+    }
+}
+
 impl DeckView {
     /// Whether the deck shares the strip with the other deck of its row,
     /// interleaved: asked for, and its big view in the big strip above the
@@ -193,7 +206,7 @@ impl DeckView {
             }
             let (area, wave) = whole_half(waves, upper, waves.x_range());
             self.interleaved_wave(ui, (area, wave), window, state);
-            self.interleaved_marks(ui, &[area], (window, state, false), out);
+            self.interleaved_marks(ui, (&[area], upper), (window, state, false), out);
             return;
         }
         let left = wave_left(whole, shared.controls);
@@ -223,10 +236,11 @@ impl DeckView {
             self.interleaved_wave(ui, (area, wave), window, state);
             vec![area]
         };
-        self.interleaved_marks(ui, &areas, (window, state, shared.stems), out);
+        self.interleaved_marks(ui, (&areas, upper), (window, state, shared.stems), out);
     }
 
-    /// Over the deck's halves `areas` showing `window`: a mouse area each
+    /// Over the deck's halves `areas` (the first deck's, `upper`, or the
+    /// second's) showing `window`: a mouse area each
     /// (a right-click opens the panel; on the whole waveform, not on the
     /// stems' lines, `stems`, a drag moves the track and a track dropped
     /// loads to the deck), the marks over every half, and the bar numbers,
@@ -234,7 +248,7 @@ impl DeckView {
     fn interleaved_marks(
         &mut self,
         ui: &mut Ui,
-        areas: &[Rect],
+        (areas, upper): (&[Rect], bool),
         (window, state, stems): ((f64, f64), &DeckState, bool),
         out: &mut Vec<Command>,
     ) {
@@ -260,7 +274,8 @@ impl DeckView {
             return;
         };
         let starts = self.section_starts();
-        if let Some(id) = self.big_marks(ui, (area, window), (state, &starts), out) {
+        let sections = sections_at(areas, upper).unwrap_or((area, Edge::Foot));
+        if let Some(id) = self.big_marks(ui, (area, window), (state, &starts), sections, out) {
             self.open_cue_menu(ui.ctx(), id);
         }
         self.zoom_buttons(ui, area, ZoomKind::Strip);
@@ -348,6 +363,17 @@ mod tests {
         // A phone's: the first deck's goes left, the other stays.
         assert!((letter_aside(6.0, 14.0, true) - 14.0).abs() < 1e-4);
         assert!(letter_aside(6.0, 14.0, false).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_sections_stay_at_the_strip_s_outer_edges() {
+        let x = egui::Rangef::new(0.0, 100.0);
+        let halves = |upper| std::array::from_fn::<_, STEMS, _>(|k| half(whole(), k, upper, x).0);
+        let (above, top) = sections_at(&halves(true), true).unwrap();
+        let (below, foot) = sections_at(&halves(false), false).unwrap();
+        assert_eq!((above.top(), top), (whole().top(), Edge::Top));
+        assert_eq!((below.bottom(), foot), (whole().bottom(), Edge::Foot));
+        assert_eq!(sections_at(&[], true), None);
     }
 
     #[test]

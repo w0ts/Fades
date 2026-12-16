@@ -1037,7 +1037,14 @@ pub fn loop_span(rect: Rect, window: (f64, f64), (start_s, end_s): (f64, f64)) -
     (x1 > x0).then(|| Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom())))
 }
 
-/// The tag of a hotcue at the top of its line; a memory cue's is smaller
+/// The side of a waveform its marks go along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Foot,
+}
+
+/// The tag of a hotcue at the end of its line; a memory cue's is smaller
 /// and carries no number.
 pub const TAG: f32 = 11.0;
 const MEMORY_TAG: f32 = 7.0;
@@ -1055,15 +1062,21 @@ pub struct CueAt {
     pub kind: fades_engine::CueKind,
     /// The hotcue pad (from 0); `None` for a memory cue.
     pub pad: Option<usize>,
+    /// Where on its line the tag goes.
+    pub edge: Edge,
 }
 
 /// Where the tag of a cue whose line is at `x` is drawn, and clicked.
-pub fn tag_rect(rect: Rect, x: f32, pad: bool) -> Rect {
+pub fn tag_rect(rect: Rect, x: f32, pad: bool, edge: Edge) -> Rect {
     let size = if pad { TAG } else { MEMORY_TAG };
-    Rect::from_min_size(pos2(x, rect.top()), egui::vec2(size, size))
+    let top = match edge {
+        Edge::Top => rect.top(),
+        Edge::Foot => rect.bottom() - size,
+    };
+    Rect::from_min_size(pos2(x, top), egui::vec2(size, size))
 }
 
-/// Draws a cue point's mark in `colour`: its line, and at the top a tag in
+/// Draws a cue point's mark in `colour`: its line, and at its edge a tag in
 /// the shape of its type (`cue_look::shape`), with its pad's number; a loop
 /// also lays a band over its length. The tag's place, when it shows.
 pub fn cue_point(
@@ -1079,7 +1092,10 @@ pub fn cue_point(
         && let Some(span) = loop_span(rect, window, (cue.start_s, cue.start_s + cue.len_s))
     {
         painter.rect_filled(span, 0.0, colour.gamma_multiply(LOOP_FILL));
-        let band = Rect::from_min_max(span.min, pos2(span.right(), span.top() + LOOP_BAND));
+        let band = match cue.edge {
+            Edge::Top => span.with_max_y(span.top() + LOOP_BAND),
+            Edge::Foot => span.with_min_y(span.bottom() - LOOP_BAND),
+        };
         painter.rect_filled(band, 0.0, colour);
     }
     let x = x_of(rect, window, cue.start_s);
@@ -1093,7 +1109,7 @@ pub fn cue_point(
         colour,
         if cue.pad.is_some() { 1.5 } else { 1.0 },
     );
-    let tag = tag_rect(rect, x, cue.pad.is_some());
+    let tag = tag_rect(rect, x, cue.pad.is_some(), cue.edge);
     paint_tag(painter, tag, (cue.kind, cue.pad), colour);
     Some(tag)
 }
@@ -1169,9 +1185,15 @@ pub fn paint_tag(
 /// How strongly a loop cue's band tints the waveform under it.
 const LOOP_FILL: f32 = 0.14;
 
-/// Writes a cue's name after its tag, cut to `room` (nothing when not even
+/// Writes a cue's name after its tag at `edge`, cut to `room` (nothing when not even
 /// a letter fits).
-pub fn cue_name(painter: &egui::Painter, tag: Rect, name: &str, room: f32, colour: Color32) {
+pub fn cue_name(
+    painter: &egui::Painter,
+    (tag, edge): (Rect, Edge),
+    name: &str,
+    room: f32,
+    colour: Color32,
+) {
     let font = egui::FontId::proportional(10.5);
     let fits = |text: &str| {
         painter
@@ -1182,8 +1204,11 @@ pub fn cue_name(painter: &egui::Painter, tag: Rect, name: &str, room: f32, colou
     };
     let shown = crate::cue_look::crop(name, fits);
     if !shown.is_empty() {
-        let at = pos2(tag.right() + NAME_GAP, tag.top());
-        painter.text(at, egui::Align2::LEFT_TOP, shown, font, colour);
+        let (y, align) = match edge {
+            Edge::Top => (tag.top(), egui::Align2::LEFT_TOP),
+            Edge::Foot => (tag.bottom(), egui::Align2::LEFT_BOTTOM),
+        };
+        painter.text(pos2(tag.right() + NAME_GAP, y), align, shown, font, colour);
     }
 }
 
@@ -1205,10 +1230,11 @@ mod tests {
     #[test]
     fn a_hotcue_s_tag_is_bigger_than_a_memory_cue_s_and_starts_at_its_line() {
         let rect = Rect::from_min_max(pos2(0.0, 20.0), pos2(100.0, 60.0));
-        let hotcue = tag_rect(rect, 30.0, true);
+        let hotcue = tag_rect(rect, 30.0, true, Edge::Top);
         assert_eq!((hotcue.left(), hotcue.top()), (30.0, 20.0));
         assert_eq!(hotcue.width(), TAG);
-        assert!(tag_rect(rect, 30.0, false).width() < TAG);
+        assert!(tag_rect(rect, 30.0, false, Edge::Top).width() < TAG);
+        assert_eq!(tag_rect(rect, 30.0, true, Edge::Foot).bottom(), 60.0);
     }
 
     #[test]
@@ -1220,6 +1246,7 @@ mod tests {
             len_s: 4.0,
             kind,
             pad: Some(0),
+            edge: Edge::Top,
         };
         let ctx = egui::Context::default();
         let mut tags = Vec::new();

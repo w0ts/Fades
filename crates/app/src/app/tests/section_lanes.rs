@@ -9,7 +9,7 @@ use super::Harness;
 use super::cues::{frame_with, texts};
 use super::track_editor::open_in_editor;
 use super::track_sections::{load, stems_for, track_with_map};
-use crate::deck_view::BigView;
+use crate::deck_view::{BigView, WaveAbove};
 
 /// A cue point of `kind` named `name` at `start_s`, not on a pad.
 fn cue(kind: i32, name: &str, start_s: f64) -> CuePoint {
@@ -60,6 +60,103 @@ fn the_stem_lanes_carry_the_cues_and_sections() {
             at.iter().any(|r| lanes.intersects(*r)),
             "{name} over the lanes {lanes:?}: {at:?}"
         );
+    }
+}
+
+/// Decks A and B with the same track at 6 s, its whole waveform in the big
+/// strip above the decks, interleaved or not, and a hotcue at 6.5 s.
+fn two_strips(name: &str, interleaved: bool) -> Harness {
+    let mut h = Harness::new(name);
+    h.textures = Some(crate::test_pictures::Textures::default());
+    let id = track_with_map(&mut h);
+    for deck in 0..2 {
+        h.app.load_from_library(deck, id);
+    }
+    h.until_engine("both decks have the track and its grid", |s| {
+        s.decks[..2].iter().all(|d| d.loaded && d.grid.is_some())
+    });
+    for deck in 0..2 {
+        let view = &mut h.app.decks[deck];
+        let parts = view
+            .parts()
+            .with_big_view(BigView::Waveform)
+            .with_position(WaveAbove::Big)
+            .with_paired_lanes(interleaved);
+        view.set_parts(parts);
+        let list = view.cues_mut().expect("the track's cues");
+        list.add(CuePoint {
+            hotcue: Some(1),
+            ..cue(CuePoint::CUE, "Vox", 6.5)
+        });
+        let hotcues = list.hotcues();
+        h.app.send_hotcues(deck, hotcues);
+        let seek = fades_engine::DeckCommand::Seek { seconds: 6.0 };
+        h.app.outbox.push(fades_engine::Command::Deck(deck, seek));
+    }
+    h.app.flush();
+    h.until_engine("both decks at 6 s", |s| {
+        s.decks[..2]
+            .iter()
+            .all(|d| (d.position_s - 6.0).abs() < 0.1)
+    });
+    h.until("both decks show the map", |app| {
+        app.decks[..2].iter().all(|d| d.section_starts().len() == 3)
+    });
+    h.frame();
+    h
+}
+
+/// Interleaved, the two decks' cue tags meet on the line between the waves
+/// and the sections keep to the strip's outer edges. A section whose start
+/// has gone by keeps its name at the left.
+#[test]
+fn interleaved_decks_have_their_cues_together_and_their_sections_outside() {
+    let mut h = two_strips("section-interleaved", true);
+    let strip = h.app.decks[0].strip_rect().expect("a strip");
+    let line = strip.center().y;
+    let inside = |h: &mut Harness, text: &str| {
+        let mut at = painted(h, text);
+        at.retain(|r| strip.contains(r.center()));
+        at.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(at.len(), 2, "{text} on each deck: {at:?}");
+        at
+    };
+    let cues = inside(&mut h, "Vox");
+    assert!(cues[0].bottom() <= line + 1.0 && cues[1].top() >= line - 1.0);
+    assert!(cues[1].bottom() - cues[0].top() < 30.0, "{cues:?}");
+    for name in ["Intro", "Build"] {
+        let at = inside(&mut h, name);
+        assert!(
+            at[0].top() - strip.top() < 5.0,
+            "{name}: {at:?} in {strip:?}"
+        );
+        assert!(strip.bottom() - at[1].bottom() < 5.0, "{name}: {at:?}");
+    }
+    let intro = inside(&mut h, "Intro")[0];
+    assert!(
+        (0.0..20.0).contains(&(intro.left() - strip.left())),
+        "{intro:?} at the left of {strip:?}"
+    );
+}
+
+#[test]
+#[ignore = "writes pictures; set FADES_SECTION_SHOTS=<dir>"]
+fn pictures_of_the_strips() {
+    let dir = std::path::PathBuf::from(
+        fades_formats::env::var_os("FADES_SECTION_SHOTS").expect("FADES_SECTION_SHOTS=<dir>"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, interleaved) in [("interleaved", true), ("separate", false)] {
+        let mut h = two_strips(&format!("section-strips-{name}"), interleaved);
+        h.ctx.set_pixels_per_point(2.0);
+        for _ in 0..10 {
+            h.frame();
+        }
+        let strips = [0, 1].map(|d| h.app.decks[d].strip_rect().expect("a strip"));
+        let whole = picture(&mut h);
+        cut(&whole, strips[0].union(strips[1]), 2.0)
+            .save(dir.join(format!("strips-{name}.png")))
+            .unwrap();
     }
 }
 
