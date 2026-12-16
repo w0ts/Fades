@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, Ui};
 use egui_extras::{Column, TableBuilder};
 
-use super::{Browser, BrowserAction, SetListing};
+use super::{Browser, BrowserAction, ListPage, SetListing};
 use crate::i18n::tr;
 use crate::toolkit::ink::{Ink, rich};
 use crate::toolkit::{Button, Icon, Role, page};
@@ -44,13 +44,18 @@ pub(super) fn summary(count: usize) -> String {
 }
 
 /// A cell's text: not selectable, so a click on it falls to its row.
-fn cell(ui: &mut Ui, text: egui::RichText) {
+pub(super) fn cell(ui: &mut Ui, text: egui::RichText) {
     ui.add(egui::Label::new(text).selectable(false).truncate());
 }
 
 /// A row's button: its icon alone, named under the pointer, when the page is
 /// too `narrow` for the texts of all of them.
-fn row_button(ui: &mut Ui, (icon, label): (Icon, &str), role: Role, narrow: bool) -> bool {
+pub(super) fn row_button(
+    ui: &mut Ui,
+    (icon, label): (Icon, &str),
+    role: Role,
+    narrow: bool,
+) -> bool {
     if narrow {
         let button = Button::icon(icon).role(role);
         return ui.add(button).on_hover_text(tr(label)).clicked();
@@ -69,12 +74,17 @@ enum Pick {
 impl Browser {
     /// Shows the Sets page in place of the track list.
     pub(crate) fn open_sets_page(&mut self) {
+        self.open_list_page(ListPage::Sets);
+    }
+
+    /// Shows a page with a table of its own in place of the track list.
+    pub(super) fn open_list_page(&mut self, page: ListPage) {
         self.addon_page = None;
         self.close_editor_page();
         self.retag.page = false;
         self.dupes.page = false;
         self.suggestions.open = false;
-        self.sets_page = true;
+        self.list_page = Some(page);
         self.track_list = None;
     }
 

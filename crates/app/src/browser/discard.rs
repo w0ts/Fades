@@ -63,7 +63,7 @@ pub(super) fn question(name: &str) -> String {
         "{} “{name}”? {}",
         tr("Stop receiving"),
         tr(
-            "Its tracks that are in no other playlist are removed from this library, and the audio received for them is deleted."
+            "Its tracks that are in no other playlist are removed from this library, and the audio received for them goes to the Trash."
         )
     )
 }
@@ -149,7 +149,7 @@ impl Browser {
             self.source = super::Source::Remote(device.to_owned(), None);
         }
         self.refresh_remote();
-        // The copies the share brought in go with their rows.
+        // The copies the share brought in go to the trash with their rows.
         self.delete_tracks(&tracks, true);
     }
 }

@@ -63,10 +63,10 @@ impl Prefs {
 
     fn kit_toolbar(&mut self, ui: &mut Ui, kits: &mut KitLibrary) {
         if let Some(id) = modal::show(ui.ctx(), &mut self.kit.delete_ask) {
-            if let Err(e) = kits.delete(&id) {
-                self.kit.error = Some(e.to_string());
+            match kits.kit_to_trash(&id) {
+                Ok(kit) => self.kits_to_trash.push(kit),
+                Err(e) => self.kit.error = Some(e.to_string()),
             }
-            self.kit.selected = None;
         }
         if modal::show(ui.ctx(), &mut self.kit.restore_ask).is_some() {
             kits.install_factory(true);
@@ -229,8 +229,9 @@ impl Prefs {
             self.add_sounds(id, kit, &files, kits);
         }
         if let Some(i) = remove {
-            match kits.remove_sound(id, i) {
-                Ok(()) => *kit = kits.find(id).map_or_else(|| kit.clone(), |k| k.kit.clone()),
+            match kits.sound_to_trash(id, i) {
+                Ok(Some(file)) => self.kits_to_trash.push(file),
+                Ok(None) => *kit = kits.find(id).map_or_else(|| kit.clone(), |k| k.kit.clone()),
                 Err(e) => self.kit.error = Some(e.to_string()),
             }
         }
@@ -320,7 +321,7 @@ fn ask_delete(kits: &KitLibrary, id: &str) -> Ask<String> {
     let name = kits.find(id).map_or(id, |k| k.kit.name.as_str());
     Ask::destructive(
         "Delete kit",
-        format!("Delete the kit “{name}” and its sound files?"),
+        format!("Move the kit “{name}” and its sound files to the Trash?"),
         "Delete",
         id.to_owned(),
     )

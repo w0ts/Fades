@@ -1,8 +1,7 @@
 //! The Duplicates page with the browser: its entry, the search, and what
 //! each choice does to the library.
 
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::PathBuf;
 
 use eframe::egui;
 use fades_library::{AnalysisUpdate, NodeKind};
@@ -10,6 +9,7 @@ use fades_library::{AnalysisUpdate, NodeKind};
 use super::dupes::{Plan, Then, confirmation};
 use super::list_ui_tests::{browser, click_text, context, frame};
 use super::{Browser, TreeNode};
+use crate::trash::{Own, Trash};
 
 fn texts(b: &mut Browser, ctx: &egui::Context) -> Vec<String> {
     frame(b, ctx, Vec::new())
@@ -114,37 +114,49 @@ fn merging_keeps_the_chosen_copy_in_the_others_places() {
     );
 }
 
-static TRASHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-/// Records the files instead of moving them; a "Locked" one cannot move.
-fn fake_trash(file: &Path) -> Result<(), String> {
-    if file.to_string_lossy().contains("Locked") {
-        return Err("locked".into());
-    }
-    TRASHED.lock().unwrap().push(file.to_path_buf());
-    Ok(())
-}
-
 #[test]
 fn files_go_to_the_trash_only_once_confirmed() {
-    let (mut b, first, second) = twins();
-    b.set_trasher(fake_trash);
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::in_memory();
+    let files = ["Ann - A.mp3", "Bob - B.mp3"].map(|n| dir.path().join(n));
+    for file in &files {
+        std::fs::write(file, b"x").unwrap();
+    }
+    let added = b.add_files(&files);
+    let (first, second) = (added[0], added[1]);
+    let lib = b.library().unwrap();
+    for id in [first, second] {
+        assert!(lib.set_track_uid(id, "same-audio").unwrap());
+    }
+    let list = lib
+        .create_node(None, NodeKind::Playlist, "Friday", None)
+        .unwrap();
+    lib.add_to_playlist(list, &[second]).unwrap();
+    b.refresh();
+    b.set_trash(Trash::Own(Own::new(dir.path().join(".trash"))));
     search(&mut b);
     b.dupes.found.as_mut().unwrap().groups[0].then = Then::Trash;
     b.apply_dupes_group(0);
     assert!(b.ask.is_some(), "asked first");
     assert_eq!(ids(&mut b), [first, second], "nothing done yet");
     let plan = plan_of(&b);
+    let (kept, merged) = (plan.keep, plan.others[0]);
     b.ask = None;
     b.merge_now(&[plan]);
-    assert_eq!(ids(&mut b), [first]);
-    assert!(
-        TRASHED
-            .lock()
-            .unwrap()
-            .contains(&PathBuf::from("/m/Bob - B.mp3")),
-        "the other's file"
-    );
+    b.wait_for_deletion();
+    b.wait_for_trash();
+    assert_eq!(ids(&mut b), [kept]);
+    let file_of = |id| &files[usize::from(id == second)];
+    assert!(file_of(kept).is_file() && !file_of(merged).exists());
+
+    // Put back, it is a track again; the copy kept has its places.
+    let item = b.trash.listing.items[0].id.clone();
+    b.put_back(vec![item]);
+    b.wait_for_trash();
+    assert!(file_of(merged).is_file());
+    assert_eq!(ids(&mut b).len(), 2);
+    let lib = b.library().unwrap();
+    assert_eq!(lib.node_tracks(list).unwrap(), [kept]);
 }
 
 #[test]

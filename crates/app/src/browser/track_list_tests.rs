@@ -158,9 +158,15 @@ fn a_deleted_recording_takes_its_list_along() {
     let mut b = with_recordings(&dir);
     texts(&mut b, &ctx);
     b.selection.select_all(2);
+    let own = crate::trash::Own::new(dir.0.join(".trash"));
+    b.set_trash(crate::trash::Trash::Own(own));
     b.delete_recordings();
+    b.wait_for_deletion();
     let left = std::fs::read_dir(&dir.0).unwrap().count();
-    assert_eq!(left, 0, "the recordings and the list");
+    assert_eq!(
+        left, 1,
+        "only the trash: the recordings and the list are in it"
+    );
 }
 
 #[test]

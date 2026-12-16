@@ -25,7 +25,7 @@ impl Browser {
         self.addon_page = None;
         self.retag.page = false;
         self.dupes.page = false;
-        self.sets_page = false;
+        self.list_page = None;
         self.suggestions.open = false;
         self.editor_page.open = true;
     }

@@ -15,6 +15,7 @@ pub mod grid_versions;
 mod history;
 mod id3_repair;
 pub mod identity;
+pub mod kept;
 pub mod lead;
 pub mod library_file;
 pub mod maintenance;
@@ -53,6 +54,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 pub use audio_hash::{FileHashes, audio_hash, file_hashes};
 pub use history::{GuestPlay, HistoryEntry, HistorySession};
 pub use identity::tag_uid_of;
+pub use kept::KeptTrack;
 pub use sample_deck::SampleSetRow;
 pub use smart::Query;
 

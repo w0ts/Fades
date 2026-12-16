@@ -71,6 +71,7 @@ pub fn of_item(item: TreeNode) -> Option<Target> {
         TreeNode::History => Target::History,
         TreeNode::SampleSets => Target::SampleSets,
         TreeNode::Sets => Target::Page(Page::Sets),
+        TreeNode::Trash => Target::Page(Page::Trash),
         TreeNode::Tagging => Target::Page(Page::Tagging),
         TreeNode::Duplicates => Target::Page(Page::Duplicates),
         TreeNode::TrackEditor => Target::Page(Page::Editor),
@@ -83,6 +84,7 @@ fn page_slot(page: &Page) -> String {
         Page::Tagging => "$PAGE/TAGGING".to_owned(),
         Page::Duplicates => "$PAGE/DUPLICATES".to_owned(),
         Page::Sets => "$PAGE/SETS".to_owned(),
+        Page::Trash => "$PAGE/TRASH".to_owned(),
         Page::Editor => "$PAGE/EDITOR".to_owned(),
         Page::Addon(key) => format!("$PAGE/ADDON/{}/{}", key.addon, key.page),
     }
@@ -93,6 +95,7 @@ fn resolve_page(rest: &str) -> Option<Page> {
         "TAGGING" => Page::Tagging,
         "DUPLICATES" => Page::Duplicates,
         "SETS" => Page::Sets,
+        "TRASH" => Page::Trash,
         "EDITOR" => Page::Editor,
         _ => {
             let (addon, page) = rest.strip_prefix("ADDON/")?.split_once('/')?;
@@ -358,6 +361,7 @@ mod tests {
             Target::Page(Page::Tagging),
             Target::Page(Page::Duplicates),
             Target::Page(Page::Sets),
+            Target::Page(Page::Trash),
             Target::Page(Page::Editor),
             Target::Page(Page::Addon(PageKey {
                 addon: "Tools".into(),

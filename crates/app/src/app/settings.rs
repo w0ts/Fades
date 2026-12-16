@@ -227,6 +227,7 @@ impl App {
             } else {
                 self.prefs.meters.set_audio_load(None);
             }
+            self.prefs.trash = self.browser.trash_held();
             let args = (
                 ctx,
                 &mut self.settings,
@@ -257,6 +258,10 @@ impl App {
                 Some(crate::prefs::Global::ResetSettings) => self.ask_reset(),
                 Some(crate::prefs::Global::ClearStemCache) => {
                     crate::realtime_stems::clear_cache_later();
+                }
+                Some(crate::prefs::Global::EmptyTrash) => self.browser.ask_empty_trash(),
+                Some(crate::prefs::Global::KeepDeletedFor(keep)) => {
+                    self.browser.keep_deleted_for(keep);
                 }
                 None => {}
             }
@@ -352,6 +357,9 @@ impl App {
                 ]
                 .map(Command::Preview),
             );
+        }
+        for (file, what) in std::mem::take(&mut self.prefs.kits_to_trash) {
+            self.browser.trash_of_kit(file, what);
         }
         self.fx.refresh_kits(&mut self.outbox);
     }

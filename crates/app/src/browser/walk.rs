@@ -10,7 +10,7 @@ use fades_library::{Node, NodeKind};
 
 use super::external::node_at;
 use super::files::subfolders;
-use super::{Browser, Outside, Source, TreeNode};
+use super::{Browser, ListPage, Outside, Source, TreeNode};
 
 /// A group of the tree that holds lists but is not a list itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,6 +35,8 @@ pub(crate) enum Page {
     Duplicates,
     /// The recorded sets.
     Sets,
+    /// Fades' own trash.
+    Trash,
     Addon(crate::addon::PageKey),
     Editor,
 }
@@ -222,6 +224,7 @@ impl Browser {
             TreeNode::Tagging => out.push(Stop::Page(Page::Tagging)),
             TreeNode::Duplicates => out.push(Stop::Page(Page::Duplicates)),
             TreeNode::TrackEditor => out.push(Stop::Page(Page::Editor)),
+            TreeNode::Trash => out.push(Stop::Page(Page::Trash)),
             _ => {}
         }
     }
@@ -246,8 +249,11 @@ impl Browser {
             Some(Page::Tagging)
         } else if self.dupes.page {
             Some(Page::Duplicates)
-        } else if self.sets_page {
-            Some(Page::Sets)
+        } else if let Some(page) = self.list_page {
+            Some(match page {
+                ListPage::Sets => Page::Sets,
+                ListPage::Trash => Page::Trash,
+            })
         } else if let Some(key) = &self.addon_page {
             Some(Page::Addon(key.clone()))
         } else {
@@ -263,17 +269,18 @@ impl Browser {
             Page::Tagging => self.open_tagging_page(),
             Page::Duplicates => self.open_dupes_page(),
             Page::Sets => self.open_sets_page(),
+            Page::Trash => self.open_trash_page(),
             Page::Addon(key) => {
                 self.retag.page = false;
                 self.dupes.page = false;
-                self.sets_page = false;
+                self.list_page = None;
                 self.close_editor_page();
                 self.addon_page = Some(key);
             }
             Page::Editor => {
                 self.retag.page = false;
                 self.dupes.page = false;
-                self.sets_page = false;
+                self.list_page = None;
                 self.addon_page = None;
                 self.open_editor_page();
             }
@@ -382,7 +389,7 @@ impl Browser {
             Stop::Next => {
                 if !self.suggestions.open {
                     self.retag.page = false;
-                    self.sets_page = false;
+                    self.list_page = None;
                     self.close_editor_page();
                     self.toggle_matching();
                 }
@@ -395,7 +402,7 @@ impl Browser {
                 }
                 self.addon_page = None;
                 self.retag.page = false;
-                self.sets_page = false;
+                self.list_page = None;
                 self.close_editor_page();
                 self.tree_cursor = Some(group);
             }

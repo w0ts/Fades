@@ -313,6 +313,26 @@ fn deleting_a_track_from_his_collection_removes_nothing_at_the_host() {
 }
 
 #[test]
+fn a_track_put_back_adds_nothing_at_the_host() {
+    let mut a = host();
+    let (mut g, share) = sam(&mut a);
+    let one = g.track_id("u1").expect("u1");
+    let kept = g.lib.keep_track(one).expect("keep").expect("track");
+    g.lib.delete_tracks(&[one]).expect("delete");
+    g.lib
+        .bring_back(&kept, Path::new("/music/u1.mp3"))
+        .expect("back");
+    assert_eq!(titles(&mut g, "P1"), ["One", "Two"]);
+    // Also not with a later edit of the same list.
+    g.add_track(NEW, "Mine");
+    let (p1, mine) = (node(&mut g, "P1"), g.track_id(NEW).expect("new"));
+    g.lib.add_to_playlist(p1, &[mine]).expect("add");
+    let dir = send_back(&mut g, &share);
+    take(&mut a, &intake_of(dir, &share));
+    assert_eq!(titles(&mut a, "P1"), ["One", "Two", "Mine"]);
+}
+
+#[test]
 fn what_a_friend_changes_in_a_shared_list_never_reaches_his_own_devices() {
     let mut a = host();
     let (mut g, share) = sam(&mut a);

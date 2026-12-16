@@ -677,9 +677,9 @@ impl App {
             self.toggle_set_recording();
         }
         if let Some(path) = confirmed(ctx, &mut self.set.delete) {
-            if let Err(e) = std::fs::remove_file(&path) {
-                crate::toast::error(format!("{} {e}", tr("Cannot delete the set:")));
-            }
+            self.browser.trash_file(path);
+        }
+        if self.browser.take_files_moved() {
             self.refresh_set_listing();
         }
         if let Some(path) = confirmed(ctx, &mut self.set.load) {
@@ -728,7 +728,12 @@ impl App {
     pub(crate) fn ask_delete_set(&mut self, path: PathBuf) {
         let ask = Ask::destructive(
             "Delete",
-            format!("{} {}?", tr("Delete the set"), file_title(&path)),
+            format!(
+                "{} {}? {}",
+                tr("Delete the set"),
+                file_title(&path),
+                tr("It goes to the Trash.")
+            ),
             "Delete",
             (),
         );
@@ -784,7 +789,7 @@ impl App {
             "Set recording",
             format!(
                 "{} ({})",
-                tr("A set recording was cut short. Keep it?"),
+                tr("A set recording was cut short. Keep it, or move it to the Trash?"),
                 file_title(&part)
             ),
         )
@@ -811,11 +816,7 @@ impl App {
                 }
                 Err(e) => self.set_failed(format!("{} {e}", tr("Cannot save the set:"))),
             },
-            Recover::Delete => {
-                if let Err(e) = std::fs::remove_file(part) {
-                    log::warn!("set recording: cannot delete {}: {e}", part.display());
-                }
-            }
+            Recover::Delete => self.browser.trash_file(part.to_owned()),
         }
     }
 }
