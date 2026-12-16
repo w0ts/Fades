@@ -593,7 +593,7 @@ impl App {
         if side && matches!(self.hub_slide, Some(Slide::Library | Slide::Fx)) {
             paint_library_foot(ui, room, foot);
         }
-        self.browser.jobs_overlay(ui.ctx());
+        self.hub_tasks(ui.ctx());
         if self.hub_slide != Some(Slide::Library) {
             // The library draws its own dialogs; the other screens need this one.
             self.browser.stem_model_dialog(ui.ctx());
@@ -995,6 +995,18 @@ impl App {
         }
     }
 
+    /// The running tasks: a touch screen has them in its column
+    /// (`hub_meters`), here only their open popup; elsewhere their bars over
+    /// the foot of the screen.
+    fn hub_tasks(&mut self, ctx: &egui::Context) {
+        if phone_library(ctx) {
+            let decks: Vec<_> = self.deck_analysis_job().into_iter().collect();
+            self.browser.jobs_popup(ctx, &decks);
+        } else {
+            self.browser.jobs_overlay(ctx);
+        }
+    }
+
     /// The two small meters of a touch screen's column: the audio load and the
     /// graphics processor. They move with the frames the screen draws
     /// anyway: they ask for none of their own.
@@ -1013,6 +1025,9 @@ impl App {
             ui.add_space(Space::L);
         }
         crate::meters::column(ui, &self.prefs.meters.snapshot(), width, phone);
+        // The tasks running now, under the graphics processor.
+        let decks: Vec<_> = self.deck_analysis_job().into_iter().collect();
+        self.browser.jobs_column(ui, &decks, width);
     }
 
     /// A phone's column under AUTO and MASTER: the clock and the battery,
@@ -1705,20 +1720,12 @@ impl App {
             really,
             shown.len(),
         );
-        // Top to bottom: the decks as the mixer has them (C A B D with four),
-        // the upper half's waves under their decks and the lower half's over
-        // theirs, so the waves meet in the middle.
-        let order: Vec<usize> = mixer_order(DECKS)
-            .into_iter()
-            .filter(|d| shown.contains(d))
-            .collect();
-        for (n, &deck) in order.iter().enumerate() {
-            let last = phone && n + 1 == order.len();
-            let margin = last.then(|| crate::phone::metrics(ui.ctx()).edge.round() as i8);
-            self.decks[deck].set_bottom_margin(margin);
-        }
+        let order = self.main_order(ui.ctx(), &shown, phone);
         let half = order.len() / 2;
         let strip_waves = !lean && self.main_fx.is_some() && plan.strip_above == 0.0;
+        // Two decks interleaved share one strip, where the waves meet.
+        let pairs = self.main_pairs(if lean || strip_waves { &[] } else { &shown }, waves);
+        let paired = |deck: usize| pairs.iter().any(|p| p.contains(&deck));
         let mut used_bottom = top;
         egui::ScrollArea::vertical()
             .id_salt("hub main screen")
@@ -1742,7 +1749,10 @@ impl App {
                 let mut seamed = true;
                 for (n, &deck) in order.iter().enumerate() {
                     let at = shown.iter().position(|&d| d == deck).unwrap_or(0);
-                    if !lean && !strip_waves && n >= half {
+                    if n == half {
+                        seamed = self.main_pair_waves(ui, state, &pairs, (width, seamed));
+                    }
+                    if !lean && !strip_waves && n >= half && !paired(deck) {
                         self.main_wave(ui, state, deck, waves, width);
                         seamed = true;
                     }
@@ -1764,7 +1774,7 @@ impl App {
                     });
                     seamed = false;
                     drawn.decks.push((deck, view.card_rect(), view.overflow));
-                    if !lean && !strip_waves && n < half {
+                    if !lean && !strip_waves && n < half && !paired(deck) {
                         super::layout::seam(ui);
                         self.main_wave(ui, state, deck, waves, width);
                         seamed = true;
@@ -1782,11 +1792,78 @@ impl App {
         self.paint_main_foot(ui, shown.last().copied(), foot);
     }
 
-    /// One deck's big wave, `waves` tall, with the seam after it.
-    fn main_wave(&mut self, ui: &mut Ui, state: &EngineState, deck: usize, waves: f32, width: f32) {
+    /// The decks `shown` from top to bottom, as the mixer has them (C A B D
+    /// with four): the upper half's waves go under their decks and the lower
+    /// half's over theirs, so the waves meet in the middle.
+    fn main_order(&mut self, ctx: &egui::Context, shown: &[usize], phone: bool) -> Vec<usize> {
+        let order: Vec<usize> = mixer_order(DECKS)
+            .into_iter()
+            .filter(|d| shown.contains(d))
+            .collect();
+        for (n, &deck) in order.iter().enumerate() {
+            let last = phone && n + 1 == order.len();
+            let margin = last.then(|| crate::phone::metrics(ctx).edge.round() as i8);
+            self.decks[deck].set_bottom_margin(margin);
+        }
+        order
+    }
+
+    /// The strips of the interleaved `pairs`, one under the other, each with
+    /// the seam after it (and one before the first when none is there yet,
+    /// `seamed`). Returns whether a seam is the last thing drawn.
+    fn main_pair_waves(
+        &mut self,
+        ui: &mut Ui,
+        state: &EngineState,
+        pairs: &[[usize; 2]],
+        (width, mut seamed): (f32, bool),
+    ) -> bool {
+        for pair in pairs {
+            if !seamed {
+                super::layout::seam(ui);
+            }
+            self.row_waves(ui, state, (pair.map(Some), false), width);
+            seamed = true;
+        }
+        seamed
+    }
+
+    /// Gives `deck` its big strip on the main screen, `waves` tall.
+    fn give_main_strip(&mut self, deck: usize, waves: f32) {
         self.decks[deck].give_strip(crate::deck_view::WaveAbove::Big);
         self.decks[deck].set_strip_height(Some(waves));
+    }
+
+    /// The pairs of the decks `shown` that are interleaved, each deck with
+    /// its strip, `waves` tall, given.
+    fn main_pairs(&mut self, shown: &[usize], waves: f32) -> Vec<[usize; 2]> {
+        for &deck in shown {
+            self.give_main_strip(deck, waves);
+        }
+        DECK_PAIRS
+            .into_iter()
+            .filter(|pair| {
+                pair.iter()
+                    .all(|d| shown.contains(d) && self.decks[*d].interleaves())
+            })
+            .collect()
+    }
+
+    /// One deck's big wave, `waves` tall, with the seam after it.
+    fn main_wave(&mut self, ui: &mut Ui, state: &EngineState, deck: usize, waves: f32, width: f32) {
+        self.give_main_strip(deck, waves);
         self.row_waves(ui, state, ([Some(deck), None], false), width);
+    }
+
+    /// Gives the theme the colours of the covers while the decks are tinted
+    /// by them (`Settings::deck_tint_cover`).
+    pub(crate) fn sync_cover_colours(&self, ctx: &egui::Context) {
+        let on = self.settings.deck_tint && self.settings.deck_tint_cover;
+        let colour = |deck: usize| {
+            let view = self.decks.get(deck).filter(|_| on)?;
+            view.cover_colour()
+        };
+        theme::set_covers(ctx, std::array::from_fn(colour));
     }
 
     /// The room under the decks (the home indicator's) in the last deck's
@@ -1815,8 +1892,9 @@ impl App {
         } else {
             (0..self.settings.deck_count.min(DECKS)).collect()
         };
-        for other in waves {
-            self.row_waves(ui, state, ([Some(other), None], false), width);
+        for [a, b] in DECK_PAIRS {
+            let [a, b] = [a, b].map(|d| waves.contains(&d).then_some(d));
+            self.row_waves(ui, state, ([a, b], false), width);
         }
         let split = heights::split(width);
         let shape = self.decks[deck].shape();
@@ -1907,6 +1985,9 @@ fn touch_screen_id() -> egui::Id {
 pub(super) fn draw_as_touch_screen(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(touch_screen_id(), true));
 }
+
+/// The decks that are interleaved with each other.
+const DECK_PAIRS: [[usize; 2]; 2] = [[0, 1], [2, 3]];
 
 fn mixer_order(count: usize) -> Vec<usize> {
     let (outer, inner): (Vec<usize>, Vec<usize>) = (0..count).partition(|&d| d >= 2);

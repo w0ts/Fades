@@ -297,6 +297,15 @@ fn the_system_is_asked_once_per_mount_and_again_after_a_remount() {
     assert_eq!(asked.borrow().len(), 2, "once each");
     cache.kinds(std::slice::from_ref(&b), ask);
     cache.kinds(&both, ask);
-    assert_eq!(*asked.borrow(), [a.clone(), b.clone(), a], "A came back");
+    assert_eq!(
+        *asked.borrow(),
+        [a.clone(), b.clone(), a.clone()],
+        "A came back"
+    );
+    // Asked one by one, each stays known.
+    for mount in [&a, &b, &a, &b] {
+        cache.kind(mount, ask);
+    }
+    assert_eq!(asked.borrow().len(), 3, "none asked again");
     std::fs::remove_dir_all(&base).unwrap();
 }

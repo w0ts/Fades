@@ -73,6 +73,20 @@ impl Library {
         let rows = stmt.query_map(params![family], |r| r.get::<_, i64>(0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
+
+    /// Those of `tracks` with at least one measure of `family`.
+    pub fn measured_of(&self, family: &str, tracks: &[i64]) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT EXISTS (SELECT 1 FROM track_measures WHERE track_id = ?1 AND family = ?2)",
+        )?;
+        let mut out = Vec::new();
+        for &id in tracks {
+            if stmt.query_row(params![id, family], |r| r.get::<_, bool>(0))? {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -100,6 +114,8 @@ mod tests {
         assert_eq!(m["valence"][&id], 6.0);
         assert_eq!(lib.measured("words").unwrap(), HashSet::from([id]));
         assert!(lib.measured("other").unwrap().is_empty());
+        assert_eq!(lib.measured_of("words", &[id, id + 1]).unwrap(), [id]);
+        assert_eq!(lib.measured_of("other", &[id]).unwrap(), [0; 0]);
     }
 
     #[test]

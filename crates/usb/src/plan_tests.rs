@@ -65,6 +65,60 @@ fn tracks_are_filed_by_artist_and_never_collide() {
 }
 
 #[test]
+fn more_files_than_a_batch_all_land_and_one_that_cannot_is_told() {
+    let music = tempfile::tempdir().expect("music");
+    let key = tempfile::tempdir().expect("key");
+    let items: Vec<Source> = (0..70)
+        .map(|i| source(music.path(), &format!("{i}.mp3"), "A", &[i; 9]))
+        .collect();
+    let plan = plan_export(&items, key.path(), &HashMap::new());
+    // A folder where a copy has to go: only that one fails.
+    let blocked = &plan.copies[3].target;
+    std::fs::create_dir_all(blocked.join("in the way")).expect("dir");
+    let copied = run_export(&plan, &mut |_, _, _| {}, &|| false);
+    assert_eq!(copied.count, 69);
+    assert_eq!(copied.errors.len(), 1, "{:?}", copied.errors);
+    assert!(copied.errors[0].starts_with("3.mp3: "));
+    let folder = blocked.parent().expect("folder");
+    let left = std::fs::read_dir(folder).expect("read").flatten();
+    assert!(
+        left.map(|e| e.path())
+            .all(|p| p.extension().is_none_or(|x| x != "part")),
+        "no part file left"
+    );
+}
+
+/// Copies the files of one folder to a drive and tells how long it took, by hand:
+/// `FADES_COPY_FROM=/folder FADES_COPY_TO=/Volumes/X/new-folder`.
+#[test]
+#[ignore = "times a real drive"]
+fn how_fast_a_drive_is_filled() {
+    let var = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
+    let items: Vec<Source> = std::fs::read_dir(var("FADES_COPY_FROM"))
+        .expect("from")
+        .flatten()
+        .enumerate()
+        .map(|(i, e)| Source {
+            path: e.path().to_string_lossy().into_owned(),
+            artist: format!("Artist {i}"),
+            album: "Album".into(),
+        })
+        .collect();
+    let plan = plan_export(&items, &var("FADES_COPY_TO"), &HashMap::new());
+    let bytes = plan.bytes_needed();
+    let start = std::time::Instant::now();
+    let copied = run_export(&plan, &mut |_, _, _| {}, &|| false);
+    let took = start.elapsed().as_secs_f64();
+    assert!(copied.errors.is_empty(), "{:?}", copied.errors);
+    eprintln!(
+        "{} files, {:.0} MB in {took:.1} s: {:.1} MB/s",
+        copied.count,
+        bytes as f64 / 1e6,
+        bytes as f64 / 1e6 / took
+    );
+}
+
+#[test]
 fn a_file_already_flat_on_the_key_stays_there() {
     let music = tempfile::tempdir().expect("music");
     let key = tempfile::tempdir().expect("key");

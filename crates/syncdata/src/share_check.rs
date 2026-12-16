@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use fades_library::playlist_notes::{clean_comment, clean_note};
 use fades_library::playlists::valid_name;
+use fades_library::sound;
 use serde_json::{Value, json};
 
 use crate::clock::Clock;
@@ -220,6 +221,10 @@ pub(crate) fn track_value(group: &str, value: &Value) -> bool {
                 ],
             ) && unique(value, "name")
         }
+        track_map::SOUND => value
+            .as_str()
+            .and_then(sound::unpack)
+            .is_some_and(|v| v.len() == sound::LEN),
         _ => false,
     }
 }
@@ -307,6 +312,12 @@ mod tests {
             "acues",
             &json!({"cues": [], "grid": null, "slots": []})
         ));
+        let vector = |len: usize| json!(sound::pack(&vec![0.5; len]));
+        assert!(track_value(track_map::SOUND, &vector(sound::LEN)));
+        assert!(!track_value(track_map::SOUND, &vector(sound::LEN - 1)));
+        assert!(!track_value(track_map::SOUND, &json!("not a vector")));
+        assert!(!track_value(track_map::SOUND, &json!(null)));
+        assert!(!track_value("sound:another", &vector(sound::LEN)));
     }
 
     /// What `track_map::read` gives for a real row passes, so an honest
@@ -322,6 +333,7 @@ mod tests {
         )
         .expect("track");
         let id = conn.last_insert_rowid();
+        sound::store(conn, id, sound::MODEL, &[0.5; sound::LEN]).expect("vector");
         let groups = track_map::read(conn, id).expect("read");
         for (group, value) in &groups {
             assert!(track_value(group, value), "{group}: {value}");

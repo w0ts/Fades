@@ -265,20 +265,21 @@ impl KindCache {
         ask: impl Fn(&Path) -> DriveKind,
     ) -> Vec<DriveKind> {
         self.known.retain(|path, _| mounts.contains(path));
-        mounts
-            .iter()
-            .map(|mount| {
-                let device = device_of(mount);
-                match self.known.get(mount) {
-                    Some(&(seen, kind)) if seen == device => kind,
-                    _ => {
-                        let kind = ask(mount);
-                        self.known.insert(mount.clone(), (device, kind));
-                        kind
-                    }
-                }
-            })
-            .collect()
+        mounts.iter().map(|m| self.kind(m, &ask)).collect()
+    }
+
+    /// The kind of `mount`, asking `ask` when it is not known. The other
+    /// mounts stay known.
+    pub fn kind(&mut self, mount: &Path, ask: impl Fn(&Path) -> DriveKind) -> DriveKind {
+        let device = device_of(mount);
+        match self.known.get(mount) {
+            Some(&(seen, kind)) if seen == device => kind,
+            _ => {
+                let kind = ask(mount);
+                self.known.insert(mount.to_path_buf(), (device, kind));
+                kind
+            }
+        }
     }
 }
 

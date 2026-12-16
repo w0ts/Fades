@@ -32,6 +32,12 @@ left edge to where the lanes start, so the decks' blocks read apart; the
 controls keep their own fills and do not move, and learn mode greys the
 tint with the rest (tests in `app/tests/stem_wash.rs`).
 
+With "Use the colour of the cover art instead" (General, off at first) the
+same wash takes the colour of the loaded track's cover at 20 %
+(`cover_colour`, `theme::COVER_WASH`): its most vivid hue, brought to one
+brightness. A black and white cover leaves the card plain; a track without
+a cover keeps its deck's colour.
+
 No other colour on a control. Cue points take the colour of their type,
 the same on pads, waveform marks, the browser preview, the cue list and
 controller pads (`theme::cue_type`): Cue blue, Loop green, Load point cyan,

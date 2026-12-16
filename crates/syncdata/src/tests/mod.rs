@@ -6,6 +6,7 @@ mod basic;
 mod compact;
 mod conflicts;
 mod coordinator;
+mod floats;
 mod given;
 mod perf;
 mod property;
@@ -14,6 +15,7 @@ mod scope;
 mod share;
 mod share_in;
 mod share_write;
+mod sound;
 
 use std::fs;
 use std::path::{Path, PathBuf};

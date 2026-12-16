@@ -36,6 +36,7 @@ mod contrast_audit;
 mod controls;
 #[cfg(target_os = "ios")]
 mod coreml_probe;
+mod cover_colour;
 mod covers;
 mod cue_list;
 mod cue_look;
@@ -1082,6 +1083,7 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         phone::sync(&ctx, self.compact_hub());
+        self.sync_cover_colours(&ctx);
         self.watchdog_begin();
         // The next frame is counted from this one's start (`repaint`).
         repaint::set_frame(&ctx, self.separating());

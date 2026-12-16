@@ -77,6 +77,8 @@ pub struct UsbExportPage {
     /// The question before writing: its Yes starts this run.
     confirm: Option<Ask<(Job, Context)>>,
     running: Option<Running>,
+    /// The question before the running export is stopped.
+    confirm_stop: Option<Ask<()>>,
     status: String,
     /// A message box.
     notice: Option<Ask<()>>,
@@ -220,7 +222,8 @@ impl UsbExportPage {
     }
 
     /// The drive, and right after it the export's button: a click exports (after its
-    /// question), or, lit while the export runs, stops it after the current track.
+    /// question), or, lit while the export runs, stops it after the current track (after
+    /// its own question: the button stands where Export was).
     fn toolbar(&mut self, ui: &mut egui::Ui, host: &mut dyn Host, running: bool) {
         let mut run = false;
         page::toolbar(
@@ -252,21 +255,35 @@ impl UsbExportPage {
             return;
         }
         if running {
-            if let Some(r) = &self.running {
-                r.stop.store(true, Ordering::Relaxed);
-            }
+            self.ask_to_stop();
         } else {
             self.prepare(host);
+        }
+    }
+
+    /// Stop was pressed: nothing stops before the question is answered.
+    fn ask_to_stop(&mut self) {
+        let text = tr(
+            "The tracks copied so far stay on the key. The rest is added the next time you export.",
+        );
+        let ask = Ask::new(tr("Stop the export?"), text).cancel(tr("Keep exporting"));
+        self.confirm_stop = Some(ask.danger(tr("Stop"), ()));
+    }
+
+    fn stop_now(&self) {
+        if let Some(r) = &self.running {
+            log::info!("usb export: stopped by the user");
+            r.stop.store(true, Ordering::Relaxed);
         }
     }
 
     fn body(&mut self, ui: &mut egui::Ui, host: &mut dyn Host) {
         widgets::popup_hint(
             ui,
-            "One export, two ways to use the stick — over the same copied audio, with hot \
-             cues, beat grids, BPM, key and ratings:\n• CDJ — the PIONEER database \
-             (export.pdb and OneLibrary). Players read it on their own.\n• Everything else \
-             — PLAYLISTS/<playlist>.m3u8.",
+            "One export for every player — over the same copied audio, with hot cues, beat \
+             grids, BPM, key and ratings:\n• CDJ — the PIONEER database (export.pdb and \
+             OneLibrary).\n• Denon — the Engine library.\n• Everything else — an NML \
+             collection and PLAYLISTS/<playlist>.m3u8.",
         );
         ui.add_space(Space::M);
         self.collections_ui(ui);
@@ -527,15 +544,6 @@ impl UsbExportPage {
                  looks wrong on a player. The BPM, key and beat grid are not analysed again: \
                  they come from the library.",
             ));
-            let engine = widgets::check(ui, &mut self.remembered.engine, tr("Denon (Engine)"))
-                .on_hover_text(tr(
-                    "Also write the library Engine DJ players read, over the same copied audio: \
-                     the tracks, playlists, beat grids, hot cues, loops and overview waveforms. \
-                     Tracks someone else added to it are kept.",
-                ));
-            if engine.changed() {
-                self.save();
-            }
         });
     }
 
@@ -631,7 +639,7 @@ impl UsbExportPage {
             offset_ms: offset,
             pace: self.pace.clone().map(|p| Pace(Arc::new(move || p.turn()))),
             drive_analysis,
-            engine: self.remembered.engine,
+            engine: true,
         };
         // Replace deletes what is on the key and not in the selection: its answer is red.
         let ask = Ask::new(tr("Export to USB"), text).cancel(tr("Cancel"));
@@ -672,13 +680,8 @@ impl UsbExportPage {
         } else {
             tr("Tracks prepared for an earlier export are not decoded again.")
         };
-        let engine = if self.remembered.engine {
-            tr(" and an Engine library")
-        } else {
-            ""
-        };
         format!(
-            "Write {} tracks ({} GB) and a PIONEER database{engine} to\n{}\n\n{lists} playlist(s). {from}\n\n{what}\n\n{caching}\n\nTested on an XDJ-1000. Newer OneLibrary players (CDJ-3000X, XDJ-AZ, …) are untested, so try a spare stick on those.\n\nContinue?",
+            "Write {} tracks ({} GB) and the players' libraries to\n{}\n\n{lists} playlist(s). {from}\n\n{what}\n\n{caching}\n\nTested on an XDJ-1000. Newer OneLibrary players (CDJ-3000X, XDJ-AZ, …) are untested, so try a spare stick on those.\n\nContinue?",
             thousands(tracks.len()),
             gb(need),
             dest.display()
@@ -710,11 +713,13 @@ impl UsbExportPage {
             Ok(Some(outcome)) => outcome,
             Err(()) => {
                 self.running = None;
+                self.confirm_stop = None;
                 return self.warn("Export failed", tr("The export stopped unexpectedly."));
             }
         };
         let context = r.context.clone();
         self.running = None;
+        self.confirm_stop = None;
         self.volumes_at = None;
         ctx.request_repaint();
         self.finish(&outcome, &context);
@@ -760,6 +765,9 @@ impl UsbExportPage {
         if let Some((job, context)) = widgets::ask(ctx, &mut self.confirm) {
             self.launch(job, context);
         }
+        if widgets::ask(ctx, &mut self.confirm_stop).is_some() {
+            self.stop_now();
+        }
         widgets::ask(ctx, &mut self.notice);
     }
 }
@@ -779,6 +787,34 @@ fn today() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exporting() -> UsbExportPage {
+        let running = Running {
+            task: Task::spawn("usb-export-test", Outcome::default),
+            status: Arc::default(),
+            stop: Arc::default(),
+            context: Context {
+                dest: PathBuf::from("/key"),
+                playlists: 1,
+                skipped: 0,
+                collections: Vec::new(),
+            },
+        };
+        UsbExportPage {
+            running: Some(running),
+            ..UsbExportPage::default()
+        }
+    }
+
+    #[test]
+    fn stop_asks_first_and_stops_only_on_the_answer() {
+        let mut page = exporting();
+        page.ask_to_stop();
+        assert!(page.confirm_stop.is_some(), "asked");
+        assert!(!page.stopping(), "still exporting");
+        page.stop_now();
+        assert!(page.stopping());
+    }
 
     #[test]
     fn a_typed_offset_stays_in_its_range_and_half_typed_text_is_no_number() {

@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use fades_library::sound;
 use serde_json::{Value, json};
 
 use super::*;
@@ -167,6 +168,48 @@ fn edit(g: &mut Dev) {
     let mine = g.track_id(NEW).expect("new");
     g.lib.add_to_playlist(p1, &[mine]).expect("add");
     g.lib.remove_from_playlist(p1, 0).expect("remove");
+}
+
+fn vector_of(d: &mut Dev, uid: &str) -> Option<String> {
+    let id = d.track_id(uid).expect("track");
+    let conn = d.lib.sync_connection();
+    let vector = sound::stored(conn, id, sound::MODEL).expect("read")?;
+    sound::pack(&vector)
+}
+
+/// Sam brings a track with its vector to a host that knows the group, and to
+/// one that does not (an earlier version, or a vector of another model): the
+/// track comes either way.
+#[test]
+fn sound_vectors_go_both_ways_and_a_group_not_known_is_left_out_alone() {
+    let vector = |x: f32| {
+        let mut v = vec![0.01; sound::LEN];
+        v[3] = x;
+        v
+    };
+    for (group, dropped) in [(crate::track_map::SOUND, 0), ("sound:unknown", 1)] {
+        let mut a = host();
+        let one = a.track_id("u1").expect("u1");
+        a.lib
+            .save_sound(one, sound::MODEL, &vector(0.5))
+            .expect("save");
+        let (mut g, share) = sam(&mut a);
+        assert_eq!(vector_of(&mut g, "u1"), sound::pack(&vector(0.5)));
+        edit(&mut g);
+        let mine = g.track_id(NEW).expect("new");
+        g.lib
+            .save_sound(mine, sound::MODEL, &vector(0.7))
+            .expect("save");
+        let dir = send_back(&mut g, &share);
+        let file = crate::shard::own_dir(&dir, G).join("track-0000.jsonl");
+        let text = fs::read_to_string(&file).expect("records");
+        assert!(text.contains(crate::track_map::SOUND));
+        fs::write(&file, text.replace(crate::track_map::SOUND, group)).expect("write");
+        let report = take(&mut a, &intake_of(dir, &share));
+        assert_eq!((report.tracks, report.dropped), (1, dropped), "{group}");
+        let here = sound::pack(&vector(0.7)).filter(|_| dropped == 0);
+        assert_eq!(vector_of(&mut a, NEW), here, "{group}");
+    }
 }
 
 #[test]

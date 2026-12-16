@@ -195,6 +195,7 @@ struct Loaded {
     artist: String,
     comment: String,
     cover: Option<egui::ColorImage>,
+    cover_colour: Option<egui::Color32>,
     cover_texture: Option<egui::TextureHandle>,
     peaks: Peaks,
     track_id: Option<i64>,
@@ -237,6 +238,7 @@ impl Loaded {
             artist: request.artist,
             comment: request.comment,
             cover: None,
+            cover_colour: None,
             cover_texture: None,
             peaks,
             track_id: request.track_id,
@@ -1545,7 +1547,10 @@ impl DeckView {
         }
         // The waveforms follow (`prepare::Step::Waveforms`).
         let mut loaded = Loaded::shown(request, cues, Peaks::silent(frames, rate));
-        loaded.cover = cover;
+        if let Some(cover) = cover {
+            loaded.cover = Some(cover.image);
+            loaded.cover_colour = cover.colour;
+        }
         loaded.stems = stem_info;
         loaded.stem_settings = stem_settings;
         loaded.streamed = streamed;
@@ -2018,8 +2023,14 @@ impl DeckView {
                         vec2(width, 0.0),
                         Layout::top_down(Align::Min),
                         |ui| {
+                            let small = self.small_header();
+                            let gap = ui.spacing().item_spacing.y;
+                            if !small {
+                                ui.spacing_mut().item_spacing.y = heights::UNDER_HEADER;
+                            }
                             self.header_band(ui, state, sync, out);
-                            self.body(ui, state, (sync, shape), out);
+                            ui.spacing_mut().item_spacing.y = gap;
+                            self.body(ui, state, (sync, shape, small), out);
                         },
                     );
                     let tempo = ui.allocate_ui_with_layout(
@@ -2049,7 +2060,7 @@ impl DeckView {
                 this.control_row(ui, state, sync, (out, false));
             });
         }
-        let overview = self.perform_overview();
+        let overview = self.perform_overview(self.perform == Perform::Full);
         self.band(ui, overview, |this, ui| {
             this.area(ui, Area::Overview, |this, ui| {
                 this.overview_row(ui, state, false, out);
@@ -2082,6 +2093,19 @@ impl DeckView {
         }
     }
 
+    /// Whether the header is the one line of the small sizes, not the one
+    /// with the cover.
+    fn small_header(&self) -> bool {
+        match self.perform {
+            Perform::Compact => true,
+            Perform::Full => false,
+            Perform::Off => !matches!(
+                self.shape().kind,
+                heights::Kind::Standard { small: false, .. }
+            ),
+        }
+    }
+
     /// The header, in its band: one line in the small sizes.
     fn header_band(
         &mut self,
@@ -2090,14 +2114,7 @@ impl DeckView {
         sync: &SyncState,
         out: &mut Vec<Command>,
     ) {
-        let small = match self.perform {
-            Perform::Compact => true,
-            Perform::Full => false,
-            Perform::Off => !matches!(
-                self.shape().kind,
-                heights::Kind::Standard { small: false, .. }
-            ),
-        };
+        let small = self.small_header();
         let height = match (small, self.perform) {
             (_, Perform::Compact) => heights::PERFORM_HEADER,
             (true, _) => heights::HEADER_SMALL,
@@ -2127,10 +2144,10 @@ impl DeckView {
         &mut self,
         ui: &mut Ui,
         state: &DeckState,
-        (sync, shape): (&SyncState, heights::DeckShape),
+        (sync, shape, small): (&SyncState, heights::DeckShape, bool),
         out: &mut Vec<Command>,
     ) {
-        use heights::{CONTROL_ROW, HOTCUE_ROW, OVERVIEW_ROW, PAD_MODES, TRANSPORT, UNDER_ZOOM};
+        use heights::{CONTROL_ROW, HOTCUE_ROW, PAD_MODES, TRANSPORT, UNDER_ZOOM};
         self.band(ui, CONTROL_ROW, |this, ui| {
             this.control_row(ui, state, sync, (out, false));
         });
@@ -2180,7 +2197,7 @@ impl DeckView {
                 this.stem_controls_row(ui, two_rows, out);
             });
         }
-        self.band(ui, OVERVIEW_ROW, |this, ui| {
+        self.band(ui, heights::overview_row(small), |this, ui| {
             this.area(ui, Area::Overview, |this, ui| {
                 this.overview_row(ui, state, false, out);
             });
@@ -2302,6 +2319,19 @@ impl DeckView {
         self.loaded.as_mut().and_then(|l| l.cover_handle(ctx))
     }
 
+    /// Gives the loaded track a cover of `colour`.
+    #[cfg(test)]
+    pub(crate) fn give_cover_colour(&mut self, colour: egui::Color32) {
+        if let Some(loaded) = &mut self.loaded {
+            loaded.cover_colour = Some(colour);
+        }
+    }
+
+    /// The colour of the loaded track's cover.
+    pub fn cover_colour(&self) -> Option<egui::Color32> {
+        self.loaded.as_ref().and_then(|l| l.cover_colour)
+    }
+
     /// Whether the deck is drawn on a phone's main screen: its whole-track
     /// strip row is as tall as a finger needs (`phone::Metrics::row`) and starts with
     /// the PLAY button.
@@ -2321,12 +2351,13 @@ impl DeckView {
         self.own_shape().stems && !self.phone_row.stems_hidden
     }
 
-    /// The height of the performance deck's whole-track strip row.
-    pub(super) fn perform_overview(&self) -> f32 {
+    /// The height of the performance deck's whole-track strip row, with the
+    /// `full` header or the one line.
+    pub(super) fn perform_overview(&self, full: bool) -> f32 {
         if self.phone_main {
             self.phone_row.height
         } else {
-            heights::PERFORM_OVERVIEW
+            heights::perform_overview(full)
         }
     }
 
@@ -2356,7 +2387,8 @@ impl DeckView {
         } else {
             0.0
         };
-        heights::perform(full, stems) - heights::PERFORM_OVERVIEW + self.perform_overview()
+        heights::perform(full, stems) - heights::perform_overview(full)
+            + self.perform_overview(full)
     }
 
     /// The strip the layout gives the deck (`strip::shared`).

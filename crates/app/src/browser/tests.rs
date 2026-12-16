@@ -1066,6 +1066,7 @@ fn an_addon_picture_turns_blue_while_its_job_runs() {
                 icon: Some(crate::addon::Icon::Drive),
                 picture: crate::addon::Picture::new(2, vec![255; 4]),
                 running: self.0,
+                busy: self.0,
                 ..Default::default()
             }]
         }
@@ -1088,7 +1089,17 @@ fn an_addon_picture_turns_blue_while_its_job_runs() {
             })
             .collect();
         assert_eq!(tinted.len(), 1, "the picture, in place of the icon");
-        (tinted[0], crate::theme::get(&ctx))
+        let theme = crate::theme::get(&ctx);
+        let dots = output
+            .shapes
+            .iter()
+            .filter(|s| {
+                matches!(&s.shape, egui::Shape::Circle(c)
+                    if c.fill == theme.accent_ink && c.radius >= 4.0)
+            })
+            .count();
+        assert_eq!(dots, usize::from(running), "a dot one can see");
+        (tinted[0], theme)
     };
     let (idle, theme) = ink(false);
     assert_ne!(idle, theme.accent_ink);

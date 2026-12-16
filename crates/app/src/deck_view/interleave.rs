@@ -124,6 +124,18 @@ pub fn small_parts(whole: Rect, controls: bool) -> (Rect, Rect, Rect) {
     )
 }
 
+/// How far left of its place a deck's letter, `size` tall, goes: in halves
+/// too short for it (`height`) the two letters stand side by side, the
+/// `first` deck's on the left, and not one on the other.
+fn letter_aside(height: f32, size: f32, first: bool) -> f32 {
+    // (A capital takes about three quarters of its size.)
+    if first && height < size * 0.75 {
+        size
+    } else {
+        0.0
+    }
+}
+
 impl DeckView {
     /// Whether the deck shares the strip with the other deck of its row,
     /// interleaved: asked for, and its big view in the big strip above the
@@ -254,11 +266,13 @@ impl DeckView {
         self.zoom_buttons(ui, area, ZoomKind::Strip);
         let t = theme::get(ui.ctx());
         let playhead = crate::waveform::x_of(area, (0.0, 1.0), super::PLAYHEAD_AT);
+        let size = strip::letter_size(2.0 * area.height());
+        let aside = letter_aside(area.height(), size, self.index.is_multiple_of(2));
         ui.painter().text(
-            strip::letter_end(area, playhead),
+            strip::letter_end(area, playhead) - egui::vec2(aside, 0.0),
             egui::Align2::RIGHT_CENTER,
             self.letter(),
-            egui::FontId::proportional(strip::letter_size(2.0 * area.height())),
+            egui::FontId::proportional(size),
             t.deck_ink(self.index),
         );
     }
@@ -325,6 +339,15 @@ mod tests {
     fn whole() -> Rect {
         // Eight rows of 10 with seven gaps of one.
         Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 8.0 * 10.0 + 7.0 * LANE_GAP))
+    }
+
+    #[test]
+    fn letters_stand_side_by_side_only_in_halves_too_short_for_them() {
+        // A computer's big strip: one over the other.
+        assert!(letter_aside(22.0, 24.0, true).abs() < 1e-4);
+        // A phone's: the first deck's goes left, the other stays.
+        assert!((letter_aside(6.0, 14.0, true) - 14.0).abs() < 1e-4);
+        assert!(letter_aside(6.0, 14.0, false).abs() < 1e-4);
     }
 
     #[test]

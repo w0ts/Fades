@@ -210,7 +210,7 @@ fn an_iphones_tools_fit_without_scrolling_but_for_the_midi_clock_and_takes() {
     }
 }
 
-fn ipad(name: &str) -> Harness {
+pub(super) fn ipad(name: &str) -> Harness {
     let h = tablet(name);
     crate::app::hub::draw_as_touch_screen(&h.ctx);
     h
@@ -229,7 +229,7 @@ fn with_tools(h: &mut Harness, (external, midi, stems): (bool, bool, bool)) {
 }
 
 /// The window as drawn after `frames` frames.
-fn window(h: &mut Harness, pixels: f32, frames: usize) -> image::RgbaImage {
+pub(super) fn window(h: &mut Harness, pixels: f32, frames: usize) -> image::RgbaImage {
     for _ in 0..frames {
         frame(h, pixels);
     }

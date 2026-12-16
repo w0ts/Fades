@@ -1059,6 +1059,14 @@ pub(super) fn general(ui: &mut Ui, s: &mut Settings) {
         &mut s.deck_tint,
         "Tint the decks and the mixer strips with their deck colour",
     );
+    ui.add_enabled_ui(s.deck_tint, |ui| {
+        search::check(
+            ui,
+            &mut s.deck_tint_cover,
+            "Use the colour of the cover art instead",
+        )
+        .on_hover_text(tr("A track without a cover keeps its deck's colour"));
+    });
     search::check(ui, &mut s.tint_by_section, "Tint the waveform by section");
 }
 

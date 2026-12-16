@@ -41,16 +41,7 @@ pub fn job_bar(ui: &mut Ui, job: &Job) -> Option<Clicked> {
 fn sized(ui: &mut Ui, job: &Job, width: f32) -> Option<Clicked> {
     let mut clicked = None;
     let right_to_left = ui.layout().prefer_right_to_left();
-    let mut stop = |ui: &mut Ui| {
-        if job.stoppable
-            && ui
-                .add(Button::new(tr("Stop")))
-                .on_hover_text(tr("Stop this job"))
-                .clicked()
-        {
-            clicked = Some(Clicked::Stop(job.kind));
-        }
-    };
+    let mut stop = |ui: &mut Ui| clicked = stop_button(ui, job).or(clicked);
     if right_to_left {
         stop(ui);
     }
@@ -62,6 +53,49 @@ fn sized(ui: &mut Ui, job: &Job, width: f32) -> Option<Clicked> {
         clicked = Some(Clicked::Bar);
     }
     clicked
+}
+
+/// The Stop button of a job that can stop.
+fn stop_button(ui: &mut Ui, job: &Job) -> Option<Clicked> {
+    let stopped = job.stoppable
+        && ui
+            .add(Button::new(tr("Stop")))
+            .on_hover_text(tr("Stop this job"))
+            .clicked();
+    stopped.then_some(Clicked::Stop(job.kind))
+}
+
+/// The jobs one under the other, each bar as wide as its Stop button leaves.
+pub fn job_list(ui: &mut Ui, jobs: &[Job]) -> Option<Clicked> {
+    let mut clicked = None;
+    for job in jobs {
+        let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(row, layout, |ui| {
+            clicked = stop_button(ui, job).or(clicked);
+            if bar(ui, job, ui.available_width(), Instant::now()).clicked() {
+                clicked = Some(Clicked::Bar);
+            }
+        });
+    }
+    clicked
+}
+
+/// How far the `jobs` are together: the mean of those that can tell.
+fn together(jobs: &[Job]) -> Option<f32> {
+    let known: Vec<f32> = jobs.iter().filter_map(Job::fraction).collect();
+    (!known.is_empty()).then(|| known.iter().sum::<f32>() / known.len() as f32)
+}
+
+/// The jobs as one line of a touch screen's column, `width` wide: how many
+/// run and how far they are together. Whether it was tapped; nothing while
+/// none runs.
+pub fn column(ui: &mut Ui, jobs: &[Job], width: f32) -> bool {
+    if jobs.is_empty() {
+        return false;
+    }
+    let count = jobs.len().to_string();
+    super::meter::progress(ui, (tr("Tasks"), &count), together(jobs), width).clicked()
 }
 
 /// Every job's bar, the first nearest the start of the layout, sharing

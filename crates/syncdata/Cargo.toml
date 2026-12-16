@@ -15,7 +15,8 @@ log = "0.4.34"
 rand = "0.8"
 rusqlite = { version = "0.40.2", features = ["bundled", "serialize"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# Numbers are read back exactly: one a digit off looks like an edit.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.10"
 thiserror.workspace = true
 

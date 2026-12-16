@@ -294,6 +294,7 @@ impl Browser {
             self.measures.library_read = true;
         }
         let Some(ctx) = self.ctx.clone() else { return };
+        self.know_measured();
         let sound_ready = self.sound_ready();
         let jobs: Vec<Job> = self
             .rows
@@ -305,6 +306,19 @@ impl Browser {
             })
             .collect();
         self.measures.later(jobs, &ctx);
+    }
+
+    /// Tracks that came from another device brought their measures: what
+    /// the library has of the tracks not asked for yet is looked up before
+    /// any is measured.
+    fn know_measured(&mut self) {
+        let Ok(lib) = &self.lib else { return };
+        let new = self.rows.iter().map(|r| r.id);
+        let new = self.measures.not_seen(new);
+        match lib.measured_of(crate::matching::SIGNAL, &new) {
+            Ok(measured) => self.measures.knows(measured),
+            Err(e) => log::warn!("measures: which tracks have theirs: {e}"),
+        }
     }
 
     /// Stores the measures the background took, and asks for the tracks

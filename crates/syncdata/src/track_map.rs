@@ -2,12 +2,14 @@
 //!
 //! What travels: tags, key, rating, colour, lock, beat grid, analysis
 //! results, file facts (bitrate, size, import date), the play count, the
-//! user's cues, the automatic cues with their grid and section slots, and
-//! the measures. What never travels: the path, the scan stamp, the waveform
-//! overview and transients (recomputed on each device), the NML copy.
+//! user's cues, the automatic cues with their grid and section slots, the
+//! measures and the sound vector. What never travels: the path, the scan
+//! stamp, the waveform overview and transients (recomputed on each device),
+//! the NML copy.
 
 use std::collections::BTreeMap;
 
+use fades_library::sound;
 use rusqlite::types::{Value as Sql, ValueRef};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params, params_from_iter};
 use serde_json::{Map, Value, json};
@@ -58,8 +60,15 @@ pub const SCALAR: &[(&str, &[&str])] = &[
 /// Every group a track record has.
 pub const GROUPS: &[&str] = &[
     "tags", "key", "rating", "color", "locked", "grid", "analysis", "file", "plays", "cues",
-    "acues", "measures",
+    "acues", "measures", SOUND,
 ];
+
+/// The sound vector's group, named for the model that made it
+/// (`sound::MODEL`): the vector of another model is another group, which
+/// this version keeps, passes on and never writes over its own. Its value is
+/// the text of `sound::pack`. A track without a vector does not have the
+/// group: lacking one says nothing about the other devices' tracks.
+pub const SOUND: &str = "sound:clap-htsat-fused";
 
 pub type Groups = BTreeMap<String, Value>;
 
@@ -159,7 +168,16 @@ pub fn read(conn: &Connection, id: i64) -> Result<Groups> {
         &["family", "name", "value"],
     )?;
     out.insert("measures".into(), Value::Array(measures));
+    if let Some(vector) = read_sound(conn, id)? {
+        out.insert(SOUND.into(), vector);
+    }
     Ok(out)
+}
+
+/// The value of [`SOUND`] for a track, when it has a vector.
+pub(crate) fn read_sound(conn: &Connection, id: i64) -> Result<Option<Value>> {
+    let vector = sound::stored(conn, id, sound::MODEL)?;
+    Ok(vector.and_then(|v| sound::pack(&v)).map(Value::String))
 }
 
 fn field<'a>(obj: &'a Value, name: &str) -> &'a Value {
@@ -250,6 +268,12 @@ pub fn write_group(tx: &Transaction<'_>, id: i64, group: &str, value: &Value) ->
                 &["family", "name", "value"],
             )?;
         }
+        SOUND => {
+            if let Some(vector) = value.as_str().and_then(sound::unpack) {
+                sound::store(tx, id, sound::MODEL, &vector)?;
+            }
+        }
+        // A group of a later version: kept in the registers only.
         _ => {}
     }
     Ok(())

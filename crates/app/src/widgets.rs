@@ -294,7 +294,14 @@ pub fn tree_item_with(
 ) -> Response {
     let lead = tree_lead(tree_arrow_width(ui), false);
     let mark = Some(Mark::Icon(icon));
-    tree_row(ui, selected && tree_lists(ui), mark, false, lead, text)
+    tree_row(
+        ui,
+        selected && tree_lists(ui),
+        mark,
+        Work::default(),
+        lead,
+        text,
+    )
 }
 
 /// The entry that follows a fold arrow on the same row: `icon`, its text.
@@ -306,7 +313,14 @@ pub fn tree_head_item_with(
 ) -> Response {
     let lead = tree_lead(tree_arrow_width(ui), true);
     let mark = Some(Mark::Icon(icon));
-    tree_row(ui, selected && tree_lists(ui), mark, false, lead, text)
+    tree_row(
+        ui,
+        selected && tree_lists(ui),
+        mark,
+        Work::default(),
+        lead,
+        text,
+    )
 }
 
 /// Whether the pane shows its lists (an add-on page open lights none).
@@ -329,7 +343,7 @@ pub fn tree_item_icon(
     icon: Option<Icon>,
     text: impl Into<egui::WidgetText>,
 ) -> Response {
-    tree_item_mark(ui, selected, icon.map(Mark::Icon), false, text)
+    tree_item_mark(ui, selected, icon.map(Mark::Icon), Work::default(), text)
 }
 
 /// What a left-pane entry shows before its text.
@@ -339,25 +353,38 @@ pub enum Mark<'a> {
     Picture(&'a Picture),
 }
 
-/// [`tree_item_icon`] with any mark; while `running` (its job runs) the
-/// mark is in the accent's ink, unless the entry is selected and its bar is
-/// the accent already.
+/// What goes on behind a left-pane entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Its job runs: the mark is in the accent's ink, unless the entry is
+    /// selected and its bar is the accent already.
+    pub running: bool,
+    /// Work under way or waiting for the user: a dot after the name.
+    pub dot: bool,
+}
+
+/// The radius of the dot after a left-pane entry's name, and its distance
+/// from the name.
+const WORK_DOT: f32 = 4.0;
+const WORK_GAP: f32 = 7.0;
+
+/// [`tree_item_icon`] with any mark, and what goes on behind it.
 pub fn tree_item_mark(
     ui: &mut Ui,
     selected: bool,
     icon: Option<Mark<'_>>,
-    running: bool,
+    work: Work,
     text: impl Into<egui::WidgetText>,
 ) -> Response {
     let lead = tree_lead(tree_arrow_width(ui), false);
-    tree_row(ui, selected, icon, running, lead, text)
+    tree_row(ui, selected, icon, work, lead, text)
 }
 
 fn tree_row(
     ui: &mut Ui,
     selected: bool,
     icon: Option<Mark<'_>>,
-    running: bool,
+    work: Work,
     lead: f32,
     text: impl Into<egui::WidgetText>,
 ) -> Response {
@@ -367,10 +394,15 @@ fn tree_row(
     } else {
         0.0
     };
+    let dot = if work.dot {
+        WORK_GAP + 2.0 * WORK_DOT
+    } else {
+        0.0
+    };
     let galley = text.into().into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
-        (ui.available_width() - 2.0 * pad.x - indent - lead).max(0.0),
+        (ui.available_width() - 2.0 * pad.x - indent - lead - dot).max(0.0),
         TextStyle::Button,
     );
     let height = touch_row(ui).unwrap_or(galley.size().y + 2.0 * pad.y);
@@ -401,11 +433,8 @@ fn tree_row(
         } else {
             visuals.text_color()
         };
-        let ink = if running && !selected {
-            theme.accent_ink
-        } else {
-            colour
-        };
+        let lit = if selected { colour } else { theme.accent_ink };
+        let ink = if work.running { lit } else { colour };
         let c = pos2(rect.left() + lead + pad.x + ICON_HALF, rect.center().y);
         match icon {
             Some(Mark::Icon(icon)) => paint_icon(ui.painter(), c, icon, ink),
@@ -418,6 +447,11 @@ fn tree_row(
             tree_text_x(rect.left(), lead, indent),
             rect.center().y - galley.size().y / 2.0,
         );
+        if work.dot {
+            let x = at.x + galley.size().x + WORK_GAP + WORK_DOT;
+            let c = pos2(x, rect.center().y);
+            ui.painter().circle_filled(c, WORK_DOT, lit);
+        }
         ui.painter().galley(at, galley, colour);
     }
     response

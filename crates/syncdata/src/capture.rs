@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{Connection, Transaction};
 use serde_json::{Value, json};
 
-use crate::clock::Hlc;
+use crate::clock::{Clock, Hlc};
 use crate::db;
 use crate::error::Result;
 use crate::record::{EXISTS, Kind, Regs, exists_value, local_differs, visible};
@@ -64,6 +64,18 @@ impl<'a> Ctx<'a> {
 
     fn write(&mut self, kind: Kind, key: &str, group: &str, value: Value, ms: u64) -> Result<()> {
         let clock = self.hlc.tick(ms, self.device);
+        self.write_at(kind, key, group, value, clock)
+    }
+
+    /// Writes one register of this device at `clock`.
+    pub(crate) fn write_at(
+        &mut self,
+        kind: Kind,
+        key: &str,
+        group: &str,
+        value: Value,
+        clock: Clock,
+    ) -> Result<()> {
         self.seq += 1;
         db::put(self.tx, kind, key, group, &(clock, value), self.seq)?;
         self.stats.registers += 1;

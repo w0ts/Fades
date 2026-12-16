@@ -26,9 +26,7 @@ pub fn kind_of(mount: &Path) -> DriveKind {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     cache
         .get_or_insert_with(KindCache::default)
-        .kinds(&[mount.to_path_buf()], kind::probe)
-        .pop()
-        .unwrap_or(DriveKind::Unknown)
+        .kind(mount, kind::probe)
 }
 
 /// How often the drives are looked at.

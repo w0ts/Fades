@@ -76,21 +76,12 @@ fn remembered_choices_read_field_by_field() {
             released_months: 6,
             ..crate::usb_export::dates::DateLists::default()
         },
-        engine: false,
     };
     assert_eq!(Remembered::read_carrying(&r.write(), ""), r);
     assert_eq!(
         Remembered::read_carrying(r#"{"playlists": [1, "x"]}"#, "").playlists,
         ["x"]
     );
-}
-
-#[test]
-fn usb_the_engine_library_is_on_unless_turned_off() {
-    assert!(Remembered::default().engine);
-    assert!(Remembered::read_carrying(r#"{"destination": "/Volumes/X"}"#, "").engine);
-    assert!(Remembered::read_carrying(r#"{"engine": "no"}"#, "").engine);
-    assert!(!Remembered::read_carrying(r#"{"engine": false}"#, "").engine);
 }
 
 #[test]
@@ -375,7 +366,6 @@ fn the_choices_are_kept_in_a_file_and_a_missing_one_is_the_default() {
     let choices = Remembered {
         playlists: vec!["Gigs / Set".into()],
         destination: "/Volumes/STICK".into(),
-        engine: false,
         ..Remembered::default()
     };
     choices.save(dir.path());

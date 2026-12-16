@@ -68,10 +68,20 @@ fn check_parts(h: &Harness, deck: usize, card: eframe::egui::Rect, what: &str) {
         (first.top() - (card.top() + margin)).abs() < NEAR,
         "{what}: deck {deck}'s first part starts under the margin"
     );
-    for pair in bands.windows(2) {
+    // Under the header with the cover a little less.
+    let cover = matches!(
+        view.shape().kind,
+        heights::Kind::Standard { small: false, .. }
+    );
+    for (n, pair) in bands.windows(2).enumerate() {
         let gap = pair[1].top() - pair[0].bottom();
+        let planned = if n == 0 && cover && !view.live {
+            heights::UNDER_HEADER
+        } else {
+            GAP
+        };
         assert!(
-            (gap - GAP).abs() < NEAR,
+            (gap - planned).abs() < NEAR,
             "{what}: deck {deck}'s parts are {gap} px apart: {bands:?}"
         );
     }

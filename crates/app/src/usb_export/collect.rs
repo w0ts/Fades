@@ -259,27 +259,13 @@ pub fn from_collections(names: &[String]) -> String {
 /// The choices the page keeps between runs: the ticked playlists and collections, the
 /// destination and the date playlists'. A file of its own beside the settings
 /// ([`CHOICES_FILE`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Remembered {
     pub playlists: Vec<String>,
     /// The ticked collections' ids; `None` until a choice is made.
     pub collections: Option<Vec<String>>,
     pub destination: String,
     pub dates: DateLists,
-    /// Also write the Engine library; on unless turned off.
-    pub engine: bool,
-}
-
-impl Default for Remembered {
-    fn default() -> Self {
-        Self {
-            playlists: Vec::new(),
-            collections: None,
-            destination: String::new(),
-            dates: DateLists::default(),
-            engine: true,
-        }
-    }
 }
 
 /// The file the choices are kept in, in the app's data folder.
@@ -309,10 +295,6 @@ impl Remembered {
                 .unwrap_or_default()
                 .to_owned(),
             dates: dates.map_or_else(DateLists::default, |d| DateLists::read(&d)),
-            engine: v
-                .get("engine")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(true),
         }
     }
 
@@ -320,7 +302,6 @@ impl Remembered {
         let mut doc = serde_json::json!({
             "playlists": self.playlists,
             "destination": self.destination,
-            "engine": self.engine,
             DATES_KEY: self.dates.to_json(),
         });
         if let Some(ids) = &self.collections {

@@ -186,18 +186,16 @@ impl Browser {
     /// the pane: a click shows the page in place of the track list.
     pub(super) fn tagging_entry(&mut self, ui: &mut Ui) {
         let running = self.retag.job.is_some();
-        let label = if running {
-            format!("{} •", tr("Tagging"))
-        } else {
-            tr("Tagging").to_owned()
-        };
         let mark = Some(crate::widgets::Mark::Icon(crate::toolkit::Icon::Tag));
         let entry = crate::widgets::tree_item_mark(
             ui,
             self.lit() == super::lit::Lit::Tagging,
             mark,
-            running,
-            label,
+            crate::widgets::Work {
+                running,
+                dot: running,
+            },
+            tr("Tagging"),
         )
         .on_hover_text(tr(
             "Look tracks up on Discogs, review the doubtful matches and fill the empty fields",
@@ -212,18 +210,16 @@ impl Browser {
     /// place of the track list.
     pub(super) fn dupes_entry(&mut self, ui: &mut Ui) {
         let running = self.dupes_running();
-        let label = if running {
-            format!("{} •", tr("Duplicates"))
-        } else {
-            tr("Duplicates").to_owned()
-        };
         let mark = Some(crate::widgets::Mark::Icon(crate::toolkit::Icon::Copy));
         let entry = crate::widgets::tree_item_mark(
             ui,
             self.lit() == super::lit::Lit::Duplicates,
             mark,
-            running,
-            label,
+            crate::widgets::Work {
+                running,
+                dot: running,
+            },
+            tr("Duplicates"),
         )
         .on_hover_text(tr(
             "Find the tracks that are one recording and merge them into the copy you keep",
@@ -242,10 +238,9 @@ impl Browser {
         pages: Vec<(crate::addon::PageKey, crate::addon::Page)>,
     ) {
         for (key, page) in pages {
-            let label = if page.busy {
-                format!("{} •", page.title)
-            } else {
-                page.title.clone()
+            let work = crate::widgets::Work {
+                running: page.running,
+                dot: page.busy,
             };
             let open =
                 self.lit() == super::lit::Lit::Addon && self.addon_page.as_ref() == Some(&key);
@@ -254,7 +249,7 @@ impl Browser {
                 // An add-on page without an icon of its own gets a page's.
                 None => Some(crate::widgets::Mark::Icon(page.icon.unwrap_or(Icon::File))),
             };
-            let entry = crate::widgets::tree_item_mark(ui, open, mark, page.running, label)
+            let entry = crate::widgets::tree_item_mark(ui, open, mark, work, &page.title)
                 .on_hover_text(&page.hint);
             let page = super::Page::Addon(key.clone());
             super::tree_items::carries_target(&entry, crate::favorites::Target::Page(page));

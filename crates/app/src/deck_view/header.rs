@@ -397,18 +397,21 @@ impl DeckView {
                     let shown = readouts.column(column, most);
                     for (n, part) in shown.chunks(lines).enumerate() {
                         ui.add_space(gap);
-                        ui.allocate_ui_with_layout(
-                            vec2(width, row),
-                            Layout::top_down(Align::Max),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                // A right-click on a readout opens the header's menu.
-                                ui.style_mut().interaction.selectable_labels = false;
-                                for (i, &readout) in part.iter().enumerate() {
-                                    self.readout_line(ui, (readout, i == 0 && n == 0), state);
-                                }
-                            },
-                        );
+                        // In a place of its own: the room under the last
+                        // line's digits is no part of the header's height.
+                        let (place, _) =
+                            ui.allocate_exact_size(vec2(width, row), Sense::hover());
+                        let builder = egui::UiBuilder::new()
+                            .id_salt(("readouts", width.to_bits(), n))
+                            .max_rect(place)
+                            .layout(Layout::top_down(Align::Max));
+                        let ui = &mut ui.new_child(builder);
+                        ui.spacing_mut().item_spacing.y = if small { 1.0 } else { 0.0 };
+                        // A right-click on a readout opens the header's menu.
+                        ui.style_mut().interaction.selectable_labels = false;
+                        for (i, &readout) in part.iter().enumerate() {
+                            self.readout_line(ui, (readout, i == 0 && n == 0), state);
+                        }
                     }
                 }
                 if compact {
