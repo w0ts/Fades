@@ -29,6 +29,22 @@ fn stamp_time(anchor: &mut Option<(u64, Instant)>, stamp: u64, now: Instant) -> 
 }
 
 const POLL: Duration = Duration::from_micros(500);
+/// The last of the wait for a tick is spent awake: a sleeping thread, even
+/// at real-time priority, wakes some tens of microseconds late. Windows
+/// wakes it up to about a millisecond late.
+const AWAKE: Duration = Duration::from_micros(if cfg!(windows) { 1_000 } else { 50 });
+
+/// How long to sleep with the next message due in `wait` (`None`: nothing
+/// queued); no sleep at all just before it.
+fn sleep_for(wait: Option<Duration>) -> Option<Duration> {
+    match wait {
+        None => Some(POLL),
+        Some(wait) => wait
+            .checked_sub(AWAKE)
+            .filter(|left| !left.is_zero())
+            .map(|left| left.min(POLL)),
+    }
+}
 
 fn send_due(
     feed: &mut MidiClockFeed,
@@ -75,16 +91,36 @@ pub fn lead_and_waits(offsets: &[i32]) -> (i32, Vec<i32>) {
     (lead, offsets.iter().map(|o| lead - o).collect())
 }
 
+/// One output's messages still to send.
+struct Queue {
+    messages: VecDeque<(Instant, u8)>,
+    /// The last message's time by the engine, and the wait it got.
+    last: Option<(Instant, Duration)>,
+}
+
 /// What each output has still to send, each message at the engine's time
 /// plus the output's wait.
 struct Waiting {
-    queues: Vec<VecDeque<(Instant, u8)>>,
+    queues: Vec<Queue>,
+}
+
+/// The wait `passed` after one of `from`, on its way to `to`: it moves no
+/// faster than the engine slides its ticks onto a new offset, so the two
+/// changes of one new offset cancel out and the ticks stay even.
+fn slid_wait(from: Duration, to: Duration, passed: Duration) -> Duration {
+    let most = passed.mul_f64(fades_engine::MIDI_CLOCK_MAX_SLIDE);
+    to.clamp(from.saturating_sub(most), from + most)
 }
 
 impl Waiting {
     fn new(outputs: usize) -> Self {
         Self {
-            queues: (0..outputs).map(|_| VecDeque::with_capacity(64)).collect(),
+            queues: (0..outputs)
+                .map(|_| Queue {
+                    messages: VecDeque::with_capacity(64),
+                    last: None,
+                })
+                .collect(),
         }
     }
 
@@ -92,7 +128,12 @@ impl Waiting {
     fn push(&mut self, m: ClockMessage, waits: &[AtomicI32]) {
         for (queue, wait) in self.queues.iter_mut().zip(waits) {
             let ms = u64::try_from(wait.load(Ordering::Relaxed)).unwrap_or(0);
-            queue.push_back((m.at + Duration::from_millis(ms), m.byte));
+            let wanted = Duration::from_millis(ms);
+            let wait = queue.last.map_or(wanted, |(at, wait)| {
+                slid_wait(wait, wanted, m.at.saturating_duration_since(at))
+            });
+            queue.last = Some((m.at, wait));
+            queue.messages.push_back((m.at + wait, m.byte));
         }
     }
 
@@ -101,12 +142,12 @@ impl Waiting {
     fn send_due(&mut self, now: Instant, mut send: impl FnMut(usize, u8)) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         for (output, queue) in self.queues.iter_mut().enumerate() {
-            while let Some(&(at, byte)) = queue.front() {
+            while let Some(&(at, byte)) = queue.messages.front() {
                 if at > now {
                     next = Some(next.map_or(at, |n| n.min(at)));
                     break;
                 }
-                queue.pop_front();
+                queue.messages.pop_front();
                 send(output, byte);
             }
         }
@@ -184,6 +225,9 @@ impl Sender {
         let spawned = std::thread::Builder::new()
             .name("midi-clock".into())
             .spawn(move || {
+                if let Err(e) = fades_engine::promote_clock_thread() {
+                    log::warn!("MIDI clock without real-time priority: {e}");
+                }
                 let mut waiting = Waiting::new(outputs.len());
                 let mut closing = None;
                 while !stopping.load(Ordering::Relaxed) {
@@ -207,8 +251,11 @@ impl Sender {
                     {
                         break;
                     }
-                    let wait = next.map_or(POLL, |t| t.saturating_duration_since(now));
-                    std::thread::sleep(wait.min(POLL));
+                    let wait = next.map(|t| t.saturating_duration_since(Instant::now()));
+                    match sleep_for(wait) {
+                        Some(time) => std::thread::sleep(time),
+                        None => std::hint::spin_loop(),
+                    }
                 }
             });
         match spawned {
@@ -609,6 +656,37 @@ mod tests {
         let later = now + Duration::from_millis(10);
         assert_eq!(waiting.send_due(later, |o, b| sent.push((o, b))), None);
         assert_eq!(sent, [(0, 0xF8), (1, 0xF8)], "Synth 10 ms later");
+    }
+
+    #[test]
+    fn the_sender_stays_awake_just_before_a_tick() {
+        let us = Duration::from_micros;
+        assert_eq!(sleep_for(None), Some(POLL));
+        assert_eq!(sleep_for(Some(AWAKE)), None);
+        assert_eq!(sleep_for(Some(Duration::ZERO)), None);
+        assert_eq!(sleep_for(Some(AWAKE + us(200))), Some(us(200)));
+        assert_eq!(sleep_for(Some(Duration::from_millis(20))), Some(POLL));
+    }
+
+    #[test]
+    fn a_new_wait_is_slid_onto_and_the_ticks_stay_even() {
+        let waits = [AtomicI32::new(0)];
+        let mut waiting = Waiting::new(1);
+        let (begin, tick) = (Instant::now(), Duration::from_millis(20));
+        let mut times = Vec::new();
+        for k in 0..30u32 {
+            if k == 5 {
+                waits[0].store(10, Ordering::Relaxed);
+            }
+            let at = begin + tick * k;
+            waiting.push(ClockMessage { at, byte: 0xF8 }, &waits);
+            times.push(waiting.queues[0].messages[k as usize].0);
+        }
+        for pair in times.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!(gap.abs_diff(tick) <= Duration::from_millis(1), "{gap:?}");
+        }
+        assert_eq!(times[29], begin + tick * 29 + Duration::from_millis(10));
     }
 
     #[test]

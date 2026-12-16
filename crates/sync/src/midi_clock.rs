@@ -8,6 +8,12 @@ const TICKS_PER_BEAT: f64 = 24.0;
 /// A bar's downbeat passed by no more than this still starts the gear on
 /// that bar (a deck started on the downbeat).
 const DOWNBEAT_SLACK_S: f64 = 0.005;
+/// The most the ticks run faster or slower than the tempo, as a share of
+/// it, while they slide to where they belong. Gear follows that; it does
+/// not follow a tick too many or too few.
+pub const MAX_SLIDE: f64 = 0.05;
+/// How fast the ticks close in on the beat they are off.
+const SLIDE_TIME_S: f64 = 0.05;
 
 /// Where a restarted clock sends its START.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -26,9 +32,13 @@ pub struct ClockSender {
     /// The pending START waits for a bar ([`StartAt::NextBar`]'s beats);
     /// `None`: the next beat.
     bar: Option<f64>,
+    /// The offset asked for, and the one the ticks are at.
     offset_ms: f64,
-    frame: f64,
-    start_at: f64,
+    offset_now_ms: f64,
+    /// Ticks from the block's start to the next one due. Counted on from
+    /// block to block, so that rounding or a beat that steps aside never
+    /// loses a tick nor sends one twice.
+    until: f64,
 }
 
 impl ClockSender {
@@ -84,62 +94,79 @@ impl ClockSender {
         rate: u32,
         mut emit: impl FnMut(f64, u8),
     ) {
+        if bpm <= 0.0 || rate == 0 {
+            return;
+        }
         let len = frames as f64;
-        if bpm > 0.0 && rate > 0 {
-            let rate = f64::from(rate);
-            let beat_len = 60.0 * rate / bpm;
-            let tick = beat_len / TICKS_PER_BEAT;
-            let offset = self.offset_ms * rate / 1000.0;
-            let into = beat * beat_len;
-            if self.pending {
-                match self.bar {
-                    None => {
-                        let s = (-offset - into).rem_euclid(beat_len);
-                        if s > len && s < 3.0 * len {
-                            self.begin(s - len, s, &mut emit);
-                        }
-                    }
-                    Some(shift) => {
-                        let bar_len = BAR_BEATS * beat_len;
-                        // How long ago the bar's first tick was due.
-                        let late = (into + shift * beat_len + offset).rem_euclid(bar_len);
-                        let s = (bar_len - late).rem_euclid(bar_len);
-                        if late <= offset.max(0.0) + DOWNBEAT_SLACK_S * rate {
-                            // On the downbeat: START now, with every tick
-                            // due since, so the gear counts from it.
-                            self.begin(0.0, 1.0, &mut emit);
-                            let mut due = 0.0;
-                            while due <= late {
-                                emit(0.0, TICK);
-                                due += tick;
-                            }
-                        } else if s < 2.0 * len {
-                            self.begin((s - len).max(0.0), s, &mut emit);
-                        }
+        let rate = f64::from(rate);
+        let beat_len = 60.0 * rate / bpm;
+        let tick = beat_len / TICKS_PER_BEAT;
+        if !self.running {
+            self.offset_now_ms = self.offset_ms;
+        }
+        let offset = self.offset_now_ms * rate / 1000.0;
+        let into = beat * beat_len;
+        if self.pending {
+            match self.bar {
+                None => {
+                    let s = (-offset - into).rem_euclid(beat_len);
+                    if s > len && s < 3.0 * len {
+                        self.begin(s - len, s / tick, &mut emit);
                     }
                 }
-            }
-            if self.running {
-                let mut at = (-offset - into).rem_euclid(tick);
-                while at < len {
-                    if self.frame + at >= self.start_at - 0.5 {
-                        emit(at, TICK);
+                Some(shift) => {
+                    let bar_len = BAR_BEATS * beat_len;
+                    // How long ago the bar's first tick was due.
+                    let late = (into + shift * beat_len + offset).rem_euclid(bar_len);
+                    let s = (bar_len - late).rem_euclid(bar_len);
+                    if late <= offset.max(0.0) + DOWNBEAT_SLACK_S * rate {
+                        // On the downbeat: START now, with every tick
+                        // due since, so the gear counts from it.
+                        let due = (late / tick).floor() + 1.0;
+                        self.begin(0.0, due - late / tick, &mut emit);
+                        for _ in 0..due as usize {
+                            emit(0.0, TICK);
+                        }
+                    } else if s < 2.0 * len {
+                        self.begin((s - len).max(0.0), s / tick, &mut emit);
                     }
-                    at += tick;
                 }
             }
         }
-        self.frame += len;
+        if self.running {
+            let due = (-offset - into).rem_euclid(tick) / tick;
+            self.ticks(due, len, rate, tick, &mut emit);
+        }
     }
 
-    /// START at `at`; the ticks run from `first_tick` (both in this
-    /// block's frames).
-    fn begin(&mut self, at: f64, first_tick: f64, emit: &mut impl FnMut(f64, u8)) {
+    /// The block's ticks, `due` being where the beat wants the next one (in
+    /// ticks from the block's start, any whole number more or less). They
+    /// run at the tempo, a little off it to slide onto `due` and onto a
+    /// changed offset.
+    fn ticks(&mut self, due: f64, len: f64, rate: f64, tick: f64, emit: &mut impl FnMut(f64, u8)) {
+        let most = MAX_SLIDE * len / tick;
+        let off = self.until - due;
+        let gain = (len / rate / SLIDE_TIME_S).min(1.0);
+        let slide = ((off - off.round()) * gain).clamp(-most, most);
+        let ms_per_tick = tick * 1000.0 / rate;
+        let earlier = ((self.offset_ms - self.offset_now_ms) / ms_per_tick).clamp(-most, most);
+        self.offset_now_ms += earlier * ms_per_tick;
+        let passed = len / tick + slide + earlier;
+        while self.until < passed {
+            emit(self.until / passed * len, TICK);
+            self.until += 1.0;
+        }
+        self.until -= passed;
+    }
+
+    /// START at `at` (in this block's frames); the first tick is `until`
+    /// ticks from the block's start.
+    fn begin(&mut self, at: f64, until: f64, emit: &mut impl FnMut(f64, u8)) {
         emit(at, START);
         self.running = true;
         self.pending = false;
         self.bar = None;
-        self.start_at = self.frame + first_tick;
+        self.until = until;
     }
 }
 
@@ -194,18 +221,91 @@ mod tests {
     #[test]
     fn every_tick_of_the_block_goes_out() {
         let mut s = running();
-        let out = run(&mut s, 3.0, 2_500);
-        assert_eq!(out, [(0.0, TICK), (1_000.0, TICK), (2_000.0, TICK)]);
-        let out = run(&mut s, 3.0 + 0.5 / 24.0, 1_000);
-        assert_eq!(out, [(500.0, TICK)]);
+        let out = run(&mut s, 0.5 / 24.0, 2_700);
+        assert_eq!(out, [(500.0, TICK), (1_500.0, TICK), (2_500.0, TICK)]);
+        let out = run(&mut s, 3.2 / 24.0, 1_000);
+        assert_eq!(out, [(800.0, TICK)]);
+    }
+
+    /// The gaps between ticks, in ticks of 1000 frames.
+    fn gaps(out: &[(f64, u8)]) -> Vec<f64> {
+        out.windows(2)
+            .map(|t| (t[1].0 - t[0].0) / 1_000.0)
+            .collect()
+    }
+
+    fn assert_even(out: &[(f64, u8)]) {
+        assert!(out.iter().all(|m| m.1 == TICK), "ticks only");
+        for gap in gaps(out) {
+            assert!((gap - 1.0).abs() < 0.06, "a gap of {gap} ticks");
+        }
     }
 
     #[test]
-    fn a_positive_offset_sends_earlier() {
-        let mut s = running();
-        s.set_offset_ms(5.0);
-        let out = run(&mut s, 3.0, 1_000);
-        assert_eq!(out, [(760.0, TICK)]);
+    fn an_offset_changed_while_running_slides_there_and_no_tick_is_lost() {
+        // 30 ms is more than a tick (20.8 ms).
+        for ms in [5.0, 30.0, -30.0] {
+            let mut s = running();
+            s.set_offset_ms(ms);
+            let out = play(&mut s, 0.5 / 24.0, 100);
+            assert_even(&out);
+            let (last, count) = (out[out.len() - 1].0, out.len() as f64);
+            // Tick `count` after the beat's own, `ms` before its time.
+            let want = 500.0 + (count - 1.0) * 1_000.0 - ms * 48.0;
+            assert!((last - want).abs() < 1.0, "{ms} ms: {last} for {want}");
+        }
+    }
+
+    #[test]
+    fn a_tick_on_a_blocks_edge_goes_out_once() {
+        // Tempos and blocks that put ticks on the edge of a block over and
+        // over, where rounding decides which side they fall on.
+        for (rate, frames, bpm) in [
+            (44_100, 64, 140.0),
+            (44_100, 256, 105.0),
+            (48_000, 64, 170.0),
+            (48_000, 128, 150.0),
+            (48_000, 256, 120.0),
+        ] {
+            for start in [0.0, -0.7] {
+                let mut s = ClockSender::default();
+                s.set_send(true, |_, _| {});
+                let step = f64::from(frames) * bpm / (60.0 * f64::from(rate));
+                let tick = 60.0 * f64::from(rate) / bpm / TICKS_PER_BEAT;
+                let (mut beat, mut last) = (start, None::<f64>);
+                let blocks = 600 * rate / frames;
+                for k in 0..blocks {
+                    let from = f64::from(k) * f64::from(frames);
+                    s.block(bpm, beat, frames as usize, rate, |at, b| {
+                        if b == TICK
+                            && let Some(last) = last.replace(from + at)
+                        {
+                            let gap = (from + at - last) / tick;
+                            assert!((gap - 1.0).abs() < 1e-3, "{bpm} BPM: {gap}");
+                        }
+                    });
+                    beat += step;
+                }
+                assert!(last.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_beat_that_steps_aside_is_slid_onto() {
+        // A new lead a fraction of a tick off the old one.
+        for aside in [0.2, -0.2, 0.45, -0.45] {
+            let mut s = running();
+            let before = play(&mut s, 0.5 / 24.0, 50);
+            let beat = (50.5 + aside) / 24.0;
+            let after = play(&mut s, beat, 100);
+            assert_even(&before);
+            assert_even(&after);
+            let across = after[0].0 + 50_000.0 - before[before.len() - 1].0;
+            assert!((across / 1_000.0 - 1.0).abs() < 0.06, "{across}");
+            let last = (after[after.len() - 1].0 / 1_000.0 + 50.5 + aside).rem_euclid(1.0);
+            assert!(last.min(1.0 - last) < 1e-3, "{aside}: {last} off the beat");
+        }
     }
 
     #[test]

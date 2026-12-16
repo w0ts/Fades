@@ -18,6 +18,14 @@ pub struct MidiClockFeed {
 
 const CAPACITY: usize = 256;
 
+/// Puts the calling thread, which sends the clock, at real-time priority: a
+/// tick must leave on time whatever else the computer does.
+pub fn promote_clock_thread() -> Result<(), String> {
+    audio_thread_priority::promote_current_thread_to_real_time(48, 48_000)
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 pub fn midi_clock_tap() -> (MidiClockTap, MidiClockFeed) {
     let (producer, consumer) = rtrb::RingBuffer::new(CAPACITY);
     (MidiClockTap { producer }, MidiClockFeed { consumer })

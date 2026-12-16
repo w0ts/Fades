@@ -84,6 +84,7 @@ pub use beat_clicks::ClickSound;
 pub use channel_workers::{ChannelThreads, OneThread};
 use channel_workers::{ChannelWorkers, Channels, Source};
 use fades_sync::Sync;
+pub use fades_sync::midi_clock::MAX_SLIDE as MIDI_CLOCK_MAX_SLIDE;
 use fades_sync::midi_clock::{ClockSender, StartAt};
 use fades_sync::midi_clock_in::ClockReceiver;
 pub use fades_sync::{
@@ -92,7 +93,7 @@ pub use fades_sync::{
 use metronome::Metronome;
 pub use midi_clock::{
     ClockInput, ClockMessage, MidiClockFeed, MidiClockInFeed, MidiClockSink, MidiClockTap,
-    midi_clock_input, midi_clock_tap,
+    midi_clock_input, midi_clock_tap, promote_clock_thread,
 };
 pub use record::{RecordFeed, RecordTap, record_tap};
 pub use silent_start::{SilentStart, counts_as_playing};
@@ -468,9 +469,10 @@ pub struct Renderer {
     /// The clock's beat of the last block and the beat the MIDI clock was
     /// sent at, to carry on when the clock stands still.
     midi_beat: Option<(f64, f64)>,
-    /// How long after its block began a MIDI clock message goes out, so it
-    /// leaves when the audio is heard (see `heard::next_delay`).
-    midi_delay: Duration,
+    /// When the blocks are heard, which is when their MIDI clock messages
+    /// go out, and that time for the last block.
+    midi_heard: heard::HeardClock,
+    midi_at: Instant,
     midi_clock_tap: Option<MidiClockTap>,
     midi_clock_in: ClockReceiver,
     midi_clock_input: Option<MidiClockInFeed>,
@@ -825,7 +827,8 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
         silence: silent_start::SilenceWatch::default(),
         silent_start: SilentStart::default(),
         midi_beat: None,
-        midi_delay: Duration::ZERO,
+        midi_heard: heard::HeardClock::default(),
+        midi_at: Instant::now(),
         midi_clock_tap: None,
         midi_clock_in: ClockReceiver::default(),
         midi_clock_input: None,
@@ -1353,7 +1356,7 @@ impl Renderer {
     }
 
     fn midi_clock_command(&mut self, command: MidiClockCommand) {
-        let (tap, at) = (&mut self.midi_clock_tap, self.block_start + self.midi_delay);
+        let (tap, at) = (&mut self.midi_clock_tap, self.midi_at);
         let rate = self.sample_rate;
         let emit = |offset: f64, byte: u8| send_clock(tap, at, rate, offset, byte);
         match command {
@@ -1475,13 +1478,13 @@ impl Renderer {
             self.midi_beat = None;
         }
         let rate = self.sample_rate;
-        self.midi_delay = heard::next_delay(
-            self.midi_delay,
+        self.midi_at = self.midi_heard.block(
+            self.block_start,
             Duration::from_micros(u64::try_from(self.output_latency_us).unwrap_or(0)),
             Duration::from_secs_f64(frames as f64 / f64::from(rate.max(1))),
             self.midi_clock.running() && restart.is_none(),
         );
-        let (tap, at) = (&mut self.midi_clock_tap, self.block_start + self.midi_delay);
+        let (tap, at) = (&mut self.midi_clock_tap, self.midi_at);
         if let Some(start) = restart {
             self.midi_clock.restart(start, |offset, byte| {
                 send_clock(tap, at, rate, offset, byte);
@@ -3983,7 +3986,7 @@ mod tests {
         for k in 0..blocks {
             renderer.render(&mut [0.0; 2 * 256], 2, None);
             while let Some(m) = feed.pop() {
-                let into = m.at.saturating_duration_since(renderer.block_start);
+                let into = m.at.saturating_duration_since(renderer.midi_at);
                 let frame = (k * 256) as f64 + into.as_secs_f64() * f64::from(RATE);
                 sent.push((frame, m.byte));
             }
@@ -4132,14 +4135,14 @@ mod tests {
             renderer.render(&mut out, 2, None);
             let state = controller.state().sync;
             while let Some(m) = feed.pop() {
-                let into = m.at.duration_since(renderer.block_start);
-                assert!(into >= latency, "{into:?}");
+                let heard = renderer.midi_at.duration_since(renderer.block_start);
+                assert!(heard >= latency, "{heard:?}");
+                let into = m.at.duration_since(renderer.midi_at);
                 if m.byte != 0xF8 {
                     continue;
                 }
                 // The tick's place in the block is the clock's own.
-                let beat = state.clock_beat
-                    + into.saturating_sub(latency).as_secs_f64() * state.clock_bpm / 60.0;
+                let beat = state.clock_beat + into.as_secs_f64() * state.clock_bpm / 60.0;
                 let off = (beat * 24.0 - (beat * 24.0).round()).abs();
                 assert!(off < 1e-3, "tick {off} off the clock's grid");
                 ticks += 1;
