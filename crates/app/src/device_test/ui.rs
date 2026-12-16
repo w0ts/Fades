@@ -57,6 +57,9 @@ pub struct Status {
     /// The result that applies to this setup, with the limits it gives;
     /// none when the device was never tested.
     pub tested: Option<(Capability, Limits)>,
+    /// No result applies, but the device was tested at another sample rate
+    /// or buffer size.
+    pub other_stream: bool,
     pub auto: Auto,
     /// The model the separations really run on (the app sets it from
     /// `apply::effective_quality`).
@@ -123,6 +126,12 @@ pub fn section(ui: &mut Ui, s: &mut Settings, view: &mut View) {
 /// The last saved result: the grid's rows when it has them, else (a file
 /// from before the grid) the audio cases and the live stems decks as bars.
 fn last_result(ui: &mut Ui, status: &Status) {
+    if status.tested.is_none() && status.other_stream {
+        text::note(
+            ui,
+            tr("Tested at another sample rate or buffer size: test again for the one in use."),
+        );
+    }
     if let Some((capability, _)) = &status.tested {
         header(ui, capability);
         ui.add_space(Space::M);

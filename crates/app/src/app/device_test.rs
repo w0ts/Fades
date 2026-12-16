@@ -31,14 +31,12 @@ pub(crate) struct DeviceTestState {
     /// The first-launch setup.
     pub(super) setup: super::performance::Setup,
     /// The stem model preference the result was matched for.
-    matched_for: Option<(
+    pub(super) matched_for: Option<(
         fades_capability::Choice<StemModel>,
         Option<fades_capability::Stream>,
     )>,
     /// Whether this device has a result for another audio stream only.
     pub(super) on_another_stream: bool,
-    /// The stream Performance was opened again for, once a session.
-    pub(super) asked_for_stream: Option<fades_capability::Stream>,
     /// The keylock engine last sent to the decks.
     pub(super) keylock_sent: fades_capability::KeylockQuality,
     effective: Effective,
@@ -61,11 +59,6 @@ fn start_runner(config: Config, wake: Box<dyn Fn() + Send>) -> Handle {
 }
 
 impl DeviceTestState {
-    /// The audio stream the result was matched for.
-    pub(super) fn matched_stream(&self) -> Option<fades_capability::Stream> {
-        self.matched_for.and_then(|(_, stream)| stream)
-    }
-
     pub(crate) fn new(persist: bool) -> Self {
         Self {
             // Tests never reach the machine's own file.
@@ -83,7 +76,6 @@ impl DeviceTestState {
             setup: super::performance::Setup::default(),
             matched_for: None,
             on_another_stream: false,
-            asked_for_stream: None,
             keylock_sent: fades_capability::KeylockQuality::default(),
             effective: Effective::default(),
             stopped: None,
@@ -413,6 +405,7 @@ impl App {
         let dt = &self.device_test;
         let status = Status {
             tested: dt.tested.clone(),
+            other_stream: dt.on_another_stream,
             auto: dt.tested.as_ref().map_or_else(Auto::default, |(_, l)| {
                 // What the engine in use allows: the tiles show what the
                 // person really gets, the pick or their own choice.
@@ -508,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn a_result_of_another_buffer_size_does_not_apply_and_performance_opens_once() {
+    fn a_result_of_another_buffer_size_does_not_apply_and_preferences_stay_closed() {
         let (mut app, _renderer) = App::offline();
         let state = EngineState::default();
         let ctx = egui::Context::default();
@@ -524,13 +517,11 @@ mod tests {
             "measured on another buffer"
         );
         assert_eq!(app.settings.deck_count, 4, "its limits do not apply");
+        assert!(!app.prefs.open, "never opened by itself (the User)");
         assert!(
-            app.prefs.shows(crate::prefs::Section::Performance),
-            "asked to test again"
+            app.device_test.on_another_stream,
+            "the page says so instead"
         );
-        app.prefs.open = false;
-        app.update_device_test(&ctx, &state);
-        assert!(!app.prefs.open, "once for this stream");
     }
 
     #[test]

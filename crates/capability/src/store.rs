@@ -32,7 +32,7 @@ pub struct Setup {
 
 /// An audio stream's sample rate and buffer size: a callback has the time of
 /// its buffer, so a result measured on another stream says nothing of this one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stream {
     pub sample_rate: u32,
     pub period_frames: u32,
@@ -43,6 +43,9 @@ pub struct Stream {
 pub struct Store {
     /// The first-launch question was asked (once, whatever the answer).
     pub offered: bool,
+    /// The audio streams the test was offered for again (the device was
+    /// tested on another one): each is offered once, across launches.
+    pub asked: Vec<Stream>,
     pub results: Vec<Capability>,
 }
 
@@ -118,6 +121,13 @@ pub fn read(text: &str) -> Loaded {
         .get("offered")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let asked: Vec<Stream> = file
+        .get("asked")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(|s| serde_json::from_value(s.clone()).ok())
+        .collect();
     let entries = file
         .get("results")
         .and_then(Value::as_array)
@@ -126,6 +136,7 @@ pub fn read(text: &str) -> Loaded {
         return Loaded {
             store: Store {
                 offered,
+                asked,
                 results: Vec::new(),
             },
             dropped: entries.len(),
@@ -139,7 +150,11 @@ pub fn read(text: &str) -> Loaded {
             Err(_) => dropped += 1,
         }
     }
-    let mut store = Store { offered, results };
+    let mut store = Store {
+        offered,
+        asked,
+        results,
+    };
     // Through `record`, so a file with two of one device and backend, or
     // more than are kept, is tidied as it loads.
     let all = std::mem::take(&mut store.results);
@@ -154,6 +169,7 @@ pub fn write(store: &Store) -> String {
     let file = json!({
         "version": VERSION,
         "offered": store.offered,
+        "asked": store.asked,
         "results": store.results,
     });
     serde_json::to_string_pretty(&file).unwrap_or_default()
@@ -276,12 +292,18 @@ mod tests {
     fn the_file_round_trips() {
         let mut store = Store {
             offered: true,
+            asked: vec![Stream {
+                sample_rate: 48_000,
+                period_frames: 512,
+            }],
             results: Vec::new(),
         };
         store.record(result(3_700, Backend::Cpu { threads: 2 }, 5));
         let loaded = read(&write(&store));
         assert_eq!(loaded.store, store);
         assert_eq!(loaded.dropped, 0);
+        let older = read(r#"{"version": 1, "offered": true, "results": []}"#);
+        assert!(older.store.asked.is_empty(), "a file from before it");
     }
 
     #[test]
@@ -327,6 +349,7 @@ mod tests {
         let store = Store {
             offered: true,
             results: vec![c],
+            ..Store::default()
         };
         let loaded = read(&write(&store));
         assert_eq!(loaded.store, store);

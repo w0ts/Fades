@@ -52,14 +52,6 @@ pub(crate) fn due(offered: bool, tested: bool, calm: bool) -> bool {
     calm && !offered && !tested
 }
 
-/// Whether Preferences should open on Performance again: the device was
-/// tested on another audio stream (sample rate or buffer size) and not this
-/// one, the page was not opened for this stream yet, and nothing else is in
-/// the way.
-pub(crate) fn due_again(on_another_stream: bool, asked: bool, calm: bool) -> bool {
-    calm && on_another_stream && !asked
-}
-
 impl App {
     /// Once a frame: opens Preferences on Performance the first time and
     /// keeps the page's models current.
@@ -71,12 +63,8 @@ impl App {
             self.save_device_store();
             self.prefs.open_section(ctx, Section::Performance);
         }
-        let stream = self.device_test.matched_stream();
-        let asked = stream.is_some() && self.device_test.asked_for_stream == stream;
-        if due_again(self.device_test.on_another_stream, asked, calm) {
-            self.device_test.asked_for_stream = stream;
-            self.prefs.open_section(ctx, Section::Performance);
-        }
+        // Another sample rate or buffer size never opens Preferences (the
+        // User): the page says so when opened.
         let shown = self.prefs.shows(Section::Performance);
         let setup = &mut self.device_test.setup;
         let busy = setup.downloads.is_some()
@@ -271,16 +259,6 @@ mod tests {
         assert!(!due(true, false, true), "seen once: not again");
         assert!(!due(false, true, true), "a result applies already");
         assert!(!due(false, false, false), "something else is on screen");
-        assert!(due_again(true, false, true));
-        assert!(!due_again(true, true, true), "once a stream");
-        assert!(
-            !due_again(false, false, true),
-            "tested on this stream, or never"
-        );
-        assert!(
-            !due_again(true, false, false),
-            "something else is on screen"
-        );
     }
 
     #[test]
@@ -293,6 +271,36 @@ mod tests {
         }
         assert!(!app.prefs.open);
         assert!(!app.device_test.setup.open());
+    }
+
+    /// The device was tested at another buffer size: Preferences stays
+    /// closed, at this launch and the next.
+    #[test]
+    fn another_stream_never_opens_preferences() {
+        let stream = fades_capability::Stream {
+            sample_rate: 48_000,
+            period_frames: 512,
+        };
+        let launch = |store: fades_capability::Store| {
+            let (mut app, renderer) = App::offline();
+            app.device_test.store = store;
+            app.device_test.matched_for = Some((app.settings.limits.stem_model, Some(stream)));
+            app.device_test.on_another_stream = true;
+            let ctx = egui::Context::default();
+            app.update_performance(&ctx, &EngineState::default(), true);
+            (app, renderer)
+        };
+        let (first, _r1) = launch(app_store());
+        assert!(!first.prefs.open);
+        let (second, _r2) = launch(first.device_test.store.clone());
+        assert!(!second.prefs.open);
+    }
+
+    fn app_store() -> fades_capability::Store {
+        fades_capability::Store {
+            offered: true,
+            ..fades_capability::Store::default()
+        }
     }
 
     #[test]
