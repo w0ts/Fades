@@ -263,6 +263,28 @@ fn a_read_only_list_cannot_be_changed_below_any_screen() {
 }
 
 #[test]
+fn a_track_put_back_returns_to_a_read_only_list() {
+    let mut a = host();
+    let (mut g, share) = sam_with(&mut a, &["P1"]);
+    let p1 = format!("{FOLDER_NAME}/P1");
+    let u1 = g.track_id("u1").expect("u1");
+    let kept = g.lib.keep_track(u1).expect("keep").expect("track");
+    g.lib.delete_tracks(&[u1]).expect("delete");
+    g.lib
+        .bring_back(&kept, Path::new("/music/u1.mp3"))
+        .expect("back");
+    assert_eq!(titles(&mut g, &p1), ["One", "Two"]);
+    let list = node(&mut g, &p1);
+    let g1 = g.track_id("g1").expect("g1");
+    assert!(
+        g.lib.add_to_playlist(list, &[g1]).is_err(),
+        "still locked after"
+    );
+    receive(&mut g, &share);
+    assert_eq!(titles(&mut g, &p1), ["One", "Two"], "once");
+}
+
+#[test]
 fn the_lock_on_the_entries_follows_the_access() {
     let mut a = host();
     let share = cut(&mut a, &["P1"], "read_write");

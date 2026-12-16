@@ -257,7 +257,7 @@ impl Direct {
         if target.commands(v) != produced {
             return;
         }
-        let Some(row) = plain_row(set, &event.input, action) else {
+        let Some(row) = plain_row(set, source, &event.input, action) else {
             return;
         };
         let mapping = &set.mappings[row];
@@ -357,15 +357,16 @@ impl Direct {
     }
 }
 
-/// The one row that maps `input`, when it is a plain absolute row on
+/// The one row that maps `input` of `source`, when it is a plain absolute row on
 /// `action`: no script, no soft takeover, no layer or state gate, not the
 /// focused deck's, no other row on the same input.
-fn plain_row(set: &MappingSet, input: &Input, action: Action) -> Option<usize> {
+fn plain_row(set: &MappingSet, source: &str, input: &Input, action: Action) -> Option<usize> {
+    let native = fades_control::kontrol::named_by_source(source);
     let mut rows = set
         .mappings
         .iter()
         .enumerate()
-        .filter(|(_, m)| &m.input == input);
+        .filter(|(_, m)| &m.input == input && m.is_for(native));
     let (row, m) = rows.next()?;
     let plain = rows.next().is_none()
         && m.action == action

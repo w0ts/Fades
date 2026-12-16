@@ -13,7 +13,7 @@ use lofty::mpeg::MpegFile;
 use lofty::ogg::{OpusFile, VorbisFile};
 use lofty::probe::Probe;
 use lofty::tag::items::Timestamp;
-use lofty::tag::{Accessor, ItemKey, MergeTag, SplitTag, Tag};
+use lofty::tag::{Accessor, ItemKey, MergeTag, SplitTag, Tag, TagType};
 
 use crate::TrackRow;
 
@@ -23,6 +23,10 @@ pub const RATING_EMAIL: &str = "fades";
 /// The same field as written under the app's earlier name: a rating frame
 /// with it is the app's own too, replaced by the current one on writing.
 pub const EARLIER_RATING_EMAIL: &str = "backspn";
+
+/// What a WAV the app's own recorder wrote says made it. The comment of such
+/// a file is its track list, put there for other players.
+pub const RECORDER_SOFTWARE: &str = "Fades";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FileTags {
@@ -109,12 +113,14 @@ fn from_tag(tag: &Tag) -> FileTags {
     let key = text(ItemKey::InitialKey);
     let parsed = MusicalKey::parse(&key);
     let popularity = tag.ratings().next();
+    let own_recording =
+        tag.tag_type() == TagType::RiffInfo && text(ItemKey::EncoderSoftware) == RECORDER_SOFTWARE;
     FileTags {
         title: trimmed(tag.title()),
         artist: trimmed(tag.artist()),
         album: trimmed(tag.album()),
         genre: trimmed(tag.genre()),
-        comment: trimmed(tag.comment()),
+        comment: trimmed(tag.comment().filter(|_| !own_recording)),
         label,
         remixer: text(ItemKey::Remixer),
         producer: text(ItemKey::Producer),
@@ -369,6 +375,18 @@ mod tests {
         assert_eq!(out.key_text, "1m", "Camelot 8A kept as Open Key");
         assert_eq!(out.musical_key, Some(21), "A minor");
         assert_eq!(out.track_number, Some(3));
+    }
+
+    #[test]
+    fn the_track_list_in_an_own_recording_is_no_comment() {
+        let with_comment = |software: &str| {
+            let mut tag = Tag::new(TagType::RiffInfo);
+            tag.insert_text(ItemKey::EncoderSoftware, software.into());
+            tag.set_comment("0:00 Ann - Flow".into());
+            from_tag(&tag).comment
+        };
+        assert_eq!(with_comment(RECORDER_SOFTWARE), "");
+        assert_eq!(with_comment("Another one"), "0:00 Ann - Flow");
     }
 
     fn synchsafe4(value: usize) -> [u8; 4] {

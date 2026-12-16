@@ -9,6 +9,7 @@ mod analysis_queue;
 mod app;
 mod arrangement;
 mod audio_bench;
+mod audio_rest;
 mod audio_watch;
 mod auto_cue;
 mod auto_gain;
@@ -172,10 +173,12 @@ mod test_pictures;
 mod track_edit;
 mod track_editor;
 mod track_end;
+mod track_list;
 mod track_sections;
 mod track_store;
 mod transfer_list;
 mod transfer_view;
+mod trash;
 #[cfg(test)]
 mod ui_scan;
 mod undo;
@@ -463,6 +466,8 @@ struct App {
     #[cfg(target_os = "ios")]
     route_watch: route_watch::RouteWatch,
     recorder: recorder::Recorder,
+    /// The tracks in the master out of the recording that runs.
+    recorded_tracks: app::RecordedTracks,
     midi_clock: midi_clock::MidiClock,
     persist: bool,
     snapshot: Option<snapshot::Snapshot>,
@@ -555,6 +560,11 @@ impl App {
         }
         browser.find_programs();
         browser.open_matching();
+        // Before the import, which finds deleted tracks again.
+        let deleted_to = trash::Trash::of_this_device();
+        let memory = || trash::Memory::new(dirs::data().join(trash::MEMORY_FOLDER));
+        browser.set_memory(deleted_to.own().is_none().then(memory));
+        browser.set_trash(deleted_to);
         if settings.import_folders_at_startup {
             browser.import_music_folders();
         }
@@ -738,6 +748,7 @@ impl App {
             #[cfg(target_os = "macos")]
             menu: None,
             last_saved: Some(settings.clone()),
+            recorded_tracks: app::RecordedTracks::default(),
             recorder: {
                 let r = recorder::Recorder::default();
                 r.set_gain(settings.recording_gain);
@@ -1053,6 +1064,7 @@ impl App {
         self.undo.begin_frame(&ctx);
         let learning = self.controls.as_ref().is_some_and(Controls::learning);
         learn_mode::begin_frame(&ctx, learning);
+        self.find_key(&ctx, learning);
         // Where this frame's Esc goes: one layer, the topmost (`escape`).
         escape::begin(&ctx, learning, false, self.full_screen.is_on());
         if let Some(snapshot) = &mut self.snapshot {
@@ -1281,12 +1293,14 @@ impl App {
         self.watchdog_phase(watchdog::Phase::Background);
         self.background_work(ui.ctx(), &state);
         self.track_played_state(&state);
+        self.list_recorded_tracks(&state);
         self.watchdog_phase(watchdog::Phase::Windows);
         self.gestures.begin(self.outbox.len());
         self.preferences(&ctx);
         self.addon_frame(&ctx);
         self.crash_prompt(&ctx);
         self.reset_prompt(&ctx);
+        self.browser.trash_prompt(&ctx);
         self.recording_prompt(&ctx);
         self.set_prompt(&ctx);
         self.takes_popup(&ctx);

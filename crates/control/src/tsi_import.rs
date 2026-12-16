@@ -374,7 +374,7 @@ fn move_action(command: u32, deck: usize, value: i32) -> Option<Action> {
 fn input(device: &Device, control: &str) -> Option<Input> {
     let name = device.name.to_ascii_lowercase();
     if name.contains("keyboard") {
-        return (!control.is_empty()).then(|| Input::Key(control.to_owned()));
+        return (!control.is_empty()).then(|| Input::Key(crate::keyboard::key_name(control)));
     }
     if let Some(model) = native(device) {
         let control = if model == crate::kontrol::s4mk2::NAME {
@@ -393,13 +393,20 @@ fn input(device: &Device, control: &str) -> Option<Input> {
     midi_input(control)
 }
 
+/// The octave of note 0 in the files: middle C, note 60, is C4 there (the
+/// app's own names start an octave lower).
+const LOWEST_OCTAVE: i32 = -1;
+
 fn midi_input(control: &str) -> Option<Input> {
     let mut parts = control.split('.');
     let channel: u8 = parts.next()?.strip_prefix("Ch")?.parse().ok()?;
     let channel = channel.checked_sub(1).filter(|&c| c < 16)?;
     let (kind, number) = match parts.next()? {
         "CC" => (MidiKind::Cc, parts.next()?.parse().ok()?),
-        "Note" => (MidiKind::Note, midi::note_number(parts.next()?)?),
+        "Note" => (
+            MidiKind::Note,
+            midi::note_from(parts.next()?, LOWEST_OCTAVE)?,
+        ),
         "PitchBend" => (MidiKind::PitchBend, 0),
         _ => return None,
     };
@@ -410,16 +417,26 @@ fn midi_input(control: &str) -> Option<Input> {
     })
 }
 
+/// The system's name of a port the files may write twice: "Box (Box)" is
+/// the port "Box".
+pub fn port_name(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|n| n.split_once(" ("))
+        .filter(|(port, again)| port == again)
+        .map_or(name, |(port, _)| port)
+}
+
 fn port(device: &Device, name: &str) -> Option<String> {
     let kind = device.name.to_ascii_lowercase();
     let midi = !kind.contains("keyboard") && native(device).is_none();
-    (midi && !matches!(name, "" | "None" | "All Ports")).then(|| name.to_owned())
+    (midi && !matches!(name, "" | "None" | "All Ports")).then(|| port_name(name).to_owned())
 }
 
 /// A button that sets a continuous control to a fixed spot (a gain or tempo
 /// knob pushed back to where it starts) becomes a reset: each control's
 /// value scale differs in those files, so its own resting position is the
-/// one that is meant.
+/// one that is meant. An on/off switch held in the file stays held where
+/// the app follows its release ([`Action::is_switch`]).
 fn interaction(mode: u32, set_to_value: bool, action: Action) -> (Interaction, bool) {
     if mode == 7 || (mode == 3 && set_to_value && action.is_continuous()) {
         return (Interaction::Reset, false);
@@ -428,6 +445,7 @@ fn interaction(mode: u32, set_to_value: bool, action: Action) -> (Interaction, b
         let i = match action.default_interaction() {
             Interaction::Hold => Interaction::Hold,
             Interaction::Toggle if mode == 1 => Interaction::Toggle,
+            Interaction::Toggle if mode == 2 && action.is_switch() => Interaction::Hold,
             _ => Interaction::Trigger,
         };
         return (i, false);
@@ -1079,6 +1097,118 @@ mod tests {
     }
 
     #[test]
+    fn notes_import_as_the_numbers_the_controller_sends() {
+        let notes = [
+            ("D#1", 27),
+            ("G#0", 20),
+            ("A0", 21),
+            ("A#0", 22),
+            ("B0", 23),
+            ("D#4", 63),
+            ("E3", 52),
+            ("F3", 53),
+            ("E-1", 4),
+            ("C-1", 0),
+            ("G9", 127),
+        ];
+        let rows = notes
+            .iter()
+            .flat_map(|(name, _)| {
+                let row = m(&format!("Ch01.Note.{name}"), 100, 0, 1, 0);
+                let light = TsiMapping {
+                    output: true,
+                    ..row.clone()
+                };
+                [row, light]
+            })
+            .collect();
+        let r = import(&device("Generic MIDI", rows));
+        assert_eq!(r.skipped, 0);
+        let note = |number| Input::Midi {
+            channel: 0,
+            kind: MidiKind::Note,
+            number,
+        };
+        let sent: Vec<Input> = notes.iter().map(|&(_, number)| note(number)).collect();
+        let inputs: Vec<Input> = r.mappings.into_iter().map(|m| m.input).collect();
+        assert_eq!(inputs, sent);
+        let outputs: Vec<Input> = r.outputs.into_iter().map(|o| o.output).collect();
+        assert_eq!(outputs, sent, "the lights too");
+        let past_the_end = m("Ch01.Note.G#9", 100, 0, 1, 0);
+        assert_eq!(
+            import(&device("Generic MIDI", vec![past_the_end])).skipped,
+            1
+        );
+    }
+
+    #[test]
+    fn a_switch_held_in_the_file_is_on_while_its_note_is() {
+        use crate::Trigger;
+        let mute = crate::StemPart::Mute;
+        let switches = [
+            (119, Action::MonitorCue { channel: 1 }),
+            (369, Action::FxOn { unit: 1 }),
+            (
+                304,
+                Action::EqKill {
+                    channel: 1,
+                    band: 0,
+                },
+            ),
+        ];
+        assert!(
+            Action::Stem {
+                deck: 0,
+                stem: 0,
+                part: mute
+            }
+            .is_switch()
+        );
+        for (command, action) in switches {
+            let r = import(&device(
+                "Generic MIDI",
+                vec![m("Ch01.Note.C3", command, 2, 1, 0)],
+            ));
+            assert_eq!(r.mappings[0].action, action);
+            assert_eq!(r.mappings[0].interaction, Interaction::Hold);
+            let set = crate::MappingSet {
+                mappings: r.mappings,
+                ..crate::MappingSet::default()
+            };
+            let event = |down| crate::InputEvent {
+                input: set.mappings[0].input.clone(),
+                value: f32::from(u8::from(down)),
+                raw: 0,
+                pressed: Some(down),
+            };
+            assert_eq!(set.map(&event(true)), [(action, Trigger::Set(1.0))]);
+            assert_eq!(set.map(&event(false)), [(action, Trigger::Set(0.0))]);
+        }
+        let held = |action: Action| interaction(2, false, action).0;
+        assert_eq!(
+            held(Action::Sync { deck: 0 }),
+            Interaction::Trigger,
+            "a press only: nothing follows its release"
+        );
+        assert_eq!(
+            interaction(0, false, Action::MonitorCue { channel: 0 }).0,
+            Interaction::Trigger
+        );
+    }
+
+    #[test]
+    fn a_port_name_the_file_doubles_is_the_port_s_own() {
+        let mut d = device("Generic MIDI", vec![m("Ch01.CC.007", 102, 3, 2, 0)]);
+        d.in_port = "Test Box (Test Box)".into();
+        d.out_port = "Test Box (Lights)".into();
+        let r = import(&d);
+        assert_eq!(r.mappings[0].port.as_deref(), Some("Test Box"));
+        let entry = r.device.unwrap();
+        assert_eq!(entry.in_port.as_deref(), Some("Test Box"));
+        assert_eq!(entry.out_port.as_deref(), Some("Test Box (Lights)"));
+    }
+
+    #[test]
     fn device_target_mappings_follow_the_focus_or_a_deck() {
         let target = u32::MAX;
         let mut d = device(
@@ -1195,7 +1325,7 @@ mod tests {
         let mut mods = crate::relative::Source::default();
         assert_eq!(
             set.map_source(
-                &note(60, true),
+                &note(48, true),
                 &mut mods,
                 &crate::feedback::Feedback::default(),
                 &|_| None
@@ -1204,7 +1334,7 @@ mod tests {
         );
         assert_eq!(
             set.map_source(
-                &note(36, true),
+                &note(24, true),
                 &mut mods,
                 &crate::feedback::Feedback::default(),
                 &|_| None
@@ -1214,7 +1344,7 @@ mod tests {
         assert_eq!(mods.modifiers.0[0], 1);
         assert_eq!(
             set.map_source(
-                &note(60, true),
+                &note(48, true),
                 &mut mods,
                 &crate::feedback::Feedback::default(),
                 &|_| None
@@ -1222,7 +1352,7 @@ mod tests {
             [(Action::Cue { deck: 0 }, crate::Trigger::Press)]
         );
         set.map_source(
-            &note(36, false),
+            &note(24, false),
             &mut mods,
             &crate::feedback::Feedback::default(),
             &|_| None,
@@ -1622,7 +1752,7 @@ mod tests {
             Input::Midi {
                 channel: 1,
                 kind: MidiKind::Note,
-                number: 60
+                number: 48
             }
         );
         assert_eq!(

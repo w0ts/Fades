@@ -94,6 +94,13 @@ impl<T> Ask<T> {
         self.push(label, None, false)
     }
 
+    /// What its primary answers (tests).
+    #[cfg(test)]
+    pub fn yes(self) -> Option<T> {
+        let primary = self.primary()?;
+        self.answer(primary)
+    }
+
     fn answer(self, i: usize) -> Option<T> {
         self.buttons.into_iter().nth(i).and_then(|b| b.answer)
     }

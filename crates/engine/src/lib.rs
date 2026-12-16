@@ -327,6 +327,8 @@ pub struct EngineState {
     /// How many commands from the queue the audio thread took (compare
     /// with `CommandSender::sent`: all it was sent is in this state).
     pub applied: u64,
+    /// A second engine is rendered inside each callback (`Command::Shadow`).
+    pub shadow: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1063,17 +1065,23 @@ impl Renderer {
     /// Applies the commands waiting while no stream renders (the device is
     /// gone): no sound is made, so a load need not wait for its deck's fade,
     /// and the state is published for the screen. The queue never fills up
-    /// and no load is lost.
-    pub fn drain_idle(&mut self) {
-        self.take_commands(true);
+    /// and no load is lost. Says whether a command may sound though nothing
+    /// plays in the state ([`stirs`]).
+    pub fn drain_idle(&mut self) -> bool {
+        // What an outside clock sent meanwhile is read as it comes, not in
+        // one burst by the next stream's first callback.
+        self.read_midi_clock();
+        let stirred = self.take_commands(true);
         self.retire_keylocks();
         self.publish();
+        stirred
     }
 
     /// Carries out the waiting commands and tells the journal, if one is
-    /// in, how many were carried out by this callback's first frame.
-    fn take_commands(&mut self, idle: bool) {
-        self.drain_commands(idle);
+    /// in, how many were carried out by this callback's first frame. Says
+    /// whether one of them [`stirs`].
+    fn take_commands(&mut self, idle: bool) -> bool {
+        let stirred = self.drain_commands(idle);
         if self.journaled != self.applied {
             self.journaled = self.applied;
             if let Some(journal) = &mut self.journal {
@@ -1086,6 +1094,7 @@ impl Renderer {
         if self.journal.is_some() && self.frames >= self.next_checkpoint {
             self.push_checkpoint();
         }
+        stirred
     }
 
     /// The decks and the clock now, to the journal; the next one a second
@@ -1133,11 +1142,12 @@ impl Renderer {
         self.journaled = through;
     }
 
-    fn drain_commands(&mut self, idle: bool) {
+    fn drain_commands(&mut self, idle: bool) -> bool {
+        let mut stirred = false;
         let mut released = match self.held.take() {
             Some(held) if !idle && self.still_fading(&held) => {
                 self.held = Some(held);
-                return;
+                return stirred;
             }
             held => held,
         };
@@ -1153,15 +1163,16 @@ impl Renderer {
                     Ok(c) if !idle && self.fade_out_first(&c) => {
                         self.applied += 1;
                         self.held = Some(c);
-                        return;
+                        return stirred;
                     }
                     Ok(c) => {
                         self.applied += 1;
                         c
                     }
-                    Err(_) => return,
+                    Err(_) => return stirred,
                 }
             };
+            stirred |= stirs(&command);
             self.note_landing(&command);
             self.apply(command);
         }
@@ -1415,8 +1426,8 @@ impl Renderer {
         self.output_latency_us = i64::try_from(latency.as_micros()).unwrap_or(0);
     }
 
-    /// The MIDI clock in's tempo and beat for this block.
-    fn receive_midi_clock(&mut self, frames: usize) -> (Option<f64>, Option<f64>) {
+    /// Reads what the outside MIDI clock sent since the last look.
+    fn read_midi_clock(&mut self) {
         while let Some(m) = self
             .midi_clock_input
             .as_mut()
@@ -1425,6 +1436,11 @@ impl Renderer {
             let at = self.micros(m.at);
             self.midi_clock_in.handle(m.status, m.spp, at);
         }
+    }
+
+    /// The MIDI clock in's tempo and beat for this block.
+    fn receive_midi_clock(&mut self, frames: usize) -> (Option<f64>, Option<f64>) {
+        self.read_midi_clock();
         let start = self.micros(self.block_start);
         let at = heard::follow_us(start, self.output_latency_us, self.block_us(frames));
         let beat = self.midi_clock_in.beat_at(at);
@@ -1954,6 +1970,7 @@ impl Renderer {
             editor_click: self.editor_clicks.sound(),
             timecode: std::array::from_fn(|i| self.timecode[i].as_ref().map(|t| t.state())),
             applied: self.applied,
+            shadow: self.shadow.is_some(),
         }
     }
 
@@ -2137,6 +2154,25 @@ pub struct Engine {
     inputs_wanted: bool,
     /// `Config::input_session`.
     input_session: Option<fn(bool)>,
+    rest: Rest,
+    /// Made without a device (the tests): a reopen opens nothing.
+    offline: bool,
+}
+
+/// Whether the streams were closed on purpose (`Engine::begin_close`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rest {
+    No,
+    Resting,
+    /// Closed, and a command that came meanwhile may sound
+    /// (`Renderer::drain_idle`).
+    Stirred,
+}
+
+/// Whether a command may make a sound though no deck, sample or loop plays
+/// in the state after it: an effect can (the noises).
+fn stirs(command: &Command) -> bool {
+    matches!(command, Command::Fx(_))
 }
 
 impl std::fmt::Debug for Engine {
@@ -2367,6 +2403,7 @@ impl ReopenJob {
     /// Stops the old streams, opens the device and the new streams. Every
     /// step can wait on the device: not for the UI thread.
     pub fn run(self) -> Result<Reopened, Error> {
+        let began = Instant::now();
         drop(self.old);
         let mut opened = open_device(&self.config, Some(self.rate))?;
         if opened.info.sample_rate != self.rate {
@@ -2390,7 +2427,11 @@ impl ReopenJob {
         )
         .inspect_err(|_| self.lost.store(true, Ordering::Relaxed))?;
         let input = open_input(&mut opened.info, self.inputs);
-        log::info!("audio reopened: {:?}", opened.info);
+        log::info!(
+            "audio reopened in {} ms: {:?}",
+            began.elapsed().as_millis(),
+            opened.info
+        );
         Ok(Reopened {
             stream,
             input,
@@ -2403,6 +2444,7 @@ impl ReopenJob {
 /// `Engine::begin_close`).
 pub struct CloseJob {
     old: (Option<cpal::Stream>, Option<cpal::Stream>),
+    stats: Arc<Stats>,
 }
 
 impl std::fmt::Debug for CloseJob {
@@ -2417,6 +2459,8 @@ impl CloseJob {
     /// stay parked until `ReopenJob::run` starts new ones.
     pub fn run(self) {
         drop(self.old);
+        // No callback runs: the last one's load is nobody's now.
+        self.stats.load_permille.store(0, Ordering::Relaxed);
     }
 }
 
@@ -2474,6 +2518,8 @@ impl Engine {
             input_meters,
             inputs_wanted: config.inputs,
             input_session: config.input_session,
+            rest: Rest::No,
+            offline: false,
         })
     }
 
@@ -2483,20 +2529,44 @@ impl Engine {
         self.lost.load(Ordering::Relaxed) || self.failed.load(Ordering::Relaxed)
     }
 
-    /// While the stream is lost nobody renders, so nobody would take the
-    /// commands from their queue: this does, once per frame. Loads sent
-    /// meanwhile land in their decks and wait there for the next stream.
+    /// While the stream is lost or closed on purpose nobody renders, so
+    /// nobody would take the commands from their queue: this does, once per
+    /// frame. Loads sent meanwhile land in their decks and wait there for the
+    /// next stream; a deck started stands where it is until then.
     /// Does nothing while the stream runs, or when the render thread holds
     /// the renderer.
     pub fn serve_while_lost(&mut self) {
-        if !self.lost() {
+        if !self.lost() && !self.resting() {
             return;
         }
         if let Some(renderer) = &self.renderer
             && let Ok(mut renderer) = renderer.try_lock()
+            && renderer.drain_idle()
+            && self.rest == Rest::Resting
         {
-            renderer.drain_idle();
+            self.rest = Rest::Stirred;
         }
+    }
+
+    /// Whether the streams are closed on purpose (`begin_close`): no device
+    /// is held, and none is lost.
+    pub fn resting(&self) -> bool {
+        self.rest != Rest::No
+    }
+
+    /// Whether the engine rests and a command that came meanwhile may sound
+    /// though nothing plays in the state.
+    pub fn stirred(&self) -> bool {
+        self.rest == Rest::Stirred
+    }
+
+    /// An engine without a device, its renderer inside, closed on purpose
+    /// (tests of what happens while the device is let go of).
+    pub fn offline_resting(sample_rate: u32) -> Self {
+        let (mut engine, renderer) = Self::offline(sample_rate);
+        engine.renderer = Some(Arc::new(Mutex::new(renderer)));
+        engine.rest = Rest::Resting;
+        engine
     }
 
     /// An engine without a device that counts as lost, its renderer inside
@@ -2524,7 +2594,8 @@ impl Engine {
     /// job that may run on any thread. `None`: an engine without a device.
     /// Until `finish_reopen` the engine has no stream.
     pub fn begin_reopen(&mut self, config: &Config) -> Result<Option<ReopenJob>, Error> {
-        let Some(renderer) = self.renderer.clone() else {
+        self.rest = Rest::No;
+        let Some(renderer) = self.renderer.clone().filter(|_| !self.offline) else {
             return Ok(None);
         };
         if self.failed.load(Ordering::Relaxed) {
@@ -2543,16 +2614,20 @@ impl Engine {
         }))
     }
 
-    /// Closes the streams on purpose (the app sleeps): hands them to a job
-    /// that may run on any thread. `None`: no stream is open. Commands
-    /// sent meanwhile wait in their queue for the next stream
-    /// (`begin_reopen`, which opens one again from here).
+    /// Closes the streams on purpose (nothing needs them): hands them to a
+    /// job that may run on any thread. `None`: no stream is open. Commands
+    /// sent meanwhile are taken by `serve_while_lost`, until
+    /// `begin_reopen` opens a stream again from here.
     pub fn begin_close(&mut self) -> Option<CloseJob> {
+        if !self.resting() {
+            self.rest = Rest::Resting;
+        }
         if self.stream.is_none() && self.input.is_none() {
             return None;
         }
         Some(CloseJob {
             old: (self.stream.take(), self.take_input()),
+            stats: Arc::clone(&self.controller.stats),
         })
     }
 
@@ -2606,6 +2681,8 @@ impl Engine {
                 input_meters: None,
                 inputs_wanted: false,
                 input_session: None,
+                rest: Rest::No,
+                offline: true,
             },
             renderer,
         )
@@ -2933,6 +3010,102 @@ mod tests {
             .unwrap();
         engine.serve_while_lost();
         assert!(engine.controller().state().decks[0].loaded);
+    }
+
+    /// Closed on purpose: a deck started meanwhile plays in the state but
+    /// stands still, however long no stream runs, and the next stream starts
+    /// it from there.
+    #[test]
+    fn a_deck_started_while_the_engine_rests_starts_where_it_stood() {
+        let mut engine = Engine::offline_resting(RATE);
+        for command in [
+            DeckCommand::Load(tone_track()),
+            DeckCommand::Seek { seconds: 1.5 },
+        ] {
+            engine.controller().send(Command::Deck(0, command)).unwrap();
+        }
+        engine.serve_while_lost();
+        engine
+            .controller()
+            .send(Command::Deck(0, DeckCommand::Play))
+            .unwrap();
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(5));
+            engine.serve_while_lost();
+        }
+        let state = engine.controller().state().decks[0];
+        assert!(state.playing && (state.position_s - 1.5).abs() < 1e-9);
+        let renderer = engine.renderer.clone().expect("its renderer");
+        let mut out = vec![0.0; 2 * 480];
+        let mut renderer = renderer.lock().expect("the renderer");
+        renderer.render(&mut out, 2, None);
+        let at = engine.controller().state().decks[0].position_s;
+        assert!((1.5..=1.511).contains(&at), "one block on: {at}");
+    }
+
+    #[test]
+    fn a_close_rests_until_a_reopen_and_is_not_a_loss() {
+        let (mut engine, _renderer) = Engine::offline(RATE);
+        assert!(!engine.resting());
+        assert!(engine.begin_close().is_none(), "no stream to hand over");
+        assert!(engine.resting() && !engine.lost());
+        assert!(matches!(engine.begin_reopen(&Config::default()), Ok(None)));
+        assert!(!engine.resting());
+    }
+
+    /// The Link session's tempo reaches the clock without a callback.
+    #[test]
+    fn a_session_tempo_is_taken_while_the_engine_rests() {
+        let mut engine = Engine::offline_resting(RATE);
+        for command in [
+            SyncCommand::SetLink(true),
+            SyncCommand::SetSessionBpm(133.0),
+        ] {
+            engine.controller().send(Command::Sync(command)).unwrap();
+        }
+        engine.serve_while_lost();
+        let bpm = engine.controller().state().sync.clock_bpm;
+        assert!((bpm - 133.0).abs() < 1e-9, "{bpm}");
+    }
+
+    /// An effect can sound with nothing playing (the noises); a fader cannot.
+    #[test]
+    fn an_effect_moved_while_the_engine_rests_stirs_it() {
+        let mut engine = Engine::offline_resting(RATE);
+        let fader = Command::Mixer(fades_mixer::Command::Fader(0, 0.5));
+        engine.controller().send(fader).unwrap();
+        engine.serve_while_lost();
+        assert!(!engine.stirred());
+        let noise = Command::Fx(FxCommand::MixerFxOn(0, true));
+        engine.controller().send(noise).unwrap();
+        engine.serve_while_lost();
+        engine.serve_while_lost();
+        assert!(engine.stirred(), "until a stream opens");
+        assert!(matches!(engine.begin_reopen(&Config::default()), Ok(None)));
+        assert!(!engine.stirred());
+    }
+
+    /// An outside clock that runs while no stream does neither fills its
+    /// queue nor arrives in one burst.
+    #[test]
+    fn an_outside_clock_is_read_while_the_engine_rests() {
+        let mut engine = Engine::offline_resting(RATE);
+        let (sink, feed) = midi_clock_input();
+        engine
+            .controller()
+            .send(Command::MidiClock(MidiClockCommand::Input(Some(feed))))
+            .unwrap();
+        engine.serve_while_lost();
+        sink.push(ClockInput {
+            at: Instant::now(),
+            status: 0xF8,
+            spp: 0,
+        });
+        engine.serve_while_lost();
+        let renderer = engine.renderer.clone().expect("its renderer");
+        let mut renderer = renderer.lock().expect("the renderer");
+        let feed = renderer.midi_clock_input.as_mut().expect("the feed");
+        assert!(feed.pop().is_none(), "nothing left for the first callback");
     }
 
     fn tone_track() -> Arc<Track> {

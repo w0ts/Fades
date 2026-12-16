@@ -69,6 +69,30 @@ pub(crate) fn drop_shared_entries(tx: &Transaction<'_>, track: i64) -> Result<()
     Ok(())
 }
 
+/// Runs `change` on the entries of list `node`. In a list someone else
+/// shared it is not an edit of theirs: the journal is muted for it, as in
+/// [`drop_shared_entries`].
+pub(crate) fn as_shared_list(
+    tx: &Transaction<'_>,
+    node: i64,
+    change: impl FnOnce(&Transaction<'_>) -> Result<()>,
+) -> Result<()> {
+    let shared = has_shares(tx)?
+        && tx.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM ({SHARED_NODES}) WHERE node_id = ?1)"),
+            [node],
+            |r| r.get(0),
+        )?;
+    if !shared {
+        return change(tx);
+    }
+    let muted: i64 = tx.query_row("SELECT muted FROM sync_mute", [], |r| r.get(0))?;
+    tx.execute("UPDATE sync_mute SET muted = 1", [])?;
+    change(tx)?;
+    tx.execute("UPDATE sync_mute SET muted = ?1", params![muted])?;
+    Ok(())
+}
+
 /// Forgets every share taken in, before the whole collection is replaced:
 /// the lists go with it, and a host that still shares them sends them again.
 pub(crate) fn release_shares(tx: &Transaction<'_>) -> Result<()> {

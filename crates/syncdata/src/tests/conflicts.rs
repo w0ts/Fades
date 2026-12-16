@@ -81,6 +81,71 @@ fn a_deleted_track_that_is_added_again_comes_back() {
     assert_eq!(devs[0].snap(), devs[1].snap());
 }
 
+/// A track put back from the trash: its row went with the file and is
+/// written again with everything it had.
+#[test]
+fn a_track_put_back_returns_on_the_other_devices_with_its_places() {
+    let mut devs = two_with_tracks(&["aa01", "aa02"]);
+    devs[0].set_rating("aa01", 4);
+    let list = devs[0].playlist("Set");
+    let ids = ["aa01", "aa02"].map(|u| devs[0].track_id(u).expect("id"));
+    devs[0].lib.add_to_playlist(list, &ids).expect("add");
+    settle(&mut devs);
+    let before = devs[1].snap();
+    let kept = devs[0]
+        .lib
+        .keep_track(ids[0])
+        .expect("keep")
+        .expect("track");
+    devs[0].lib.delete_tracks(&[ids[0]]).expect("delete");
+    settle(&mut devs);
+    assert!(devs[1].track_id("aa01").is_none(), "gone there too");
+    pause();
+    devs[0]
+        .lib
+        .bring_back(&kept, Path::new("/music/DEV-A/aa01.mp3"))
+        .expect("back");
+    settle(&mut devs);
+    assert_eq!(devs[1].snap(), before);
+    assert_eq!(devs[0].snap(), devs[1].snap());
+}
+
+/// A computer finds a deleted track's file again: the track returns on both
+/// devices, once, also when the other one had it back before.
+#[test]
+fn a_deleted_track_found_again_is_one_track_everywhere() {
+    for there_first in [false, true] {
+        let mut devs = two_with_tracks(&["aa01", "aa02"]);
+        devs[0].set_rating("aa01", 4);
+        settle(&mut devs);
+        let before = devs[1].snap();
+        let file = Path::new("/music/DEV-A/found.mp3");
+        let keep = |dev: &mut Dev| {
+            let id = dev.track_id("aa01").expect("id");
+            (id, dev.lib.keep_track(id).expect("keep").expect("track"))
+        };
+        let (id, kept) = keep(&mut devs[0]);
+        let (_, kept_there) = keep(&mut devs[1]);
+        devs[0].lib.delete_tracks(&[id]).expect("delete");
+        settle(&mut devs);
+        assert!(devs[1].track_id("aa01").is_none(), "gone there too");
+        pause();
+        if there_first {
+            let back = Path::new("/music/DEV-B/aa01.mp3");
+            devs[1].lib.bring_back(&kept_there, back).expect("back");
+            settle(&mut devs);
+        }
+        let found = devs[0].lib.bring_back_found(&kept, "aa01", file);
+        assert!(found.expect("found").is_some());
+        settle(&mut devs);
+        assert_eq!(devs[0].snap(), devs[1].snap());
+        assert_eq!(devs[1].snap(), before);
+        for dev in &devs {
+            assert_eq!(dev.lib.tracks().expect("tracks").len(), 2, "{there_first}");
+        }
+    }
+}
+
 #[test]
 fn concurrent_reorders_lose_no_entry() {
     let mut devs = two_with_tracks(&["t1", "t2", "t3", "t4"]);

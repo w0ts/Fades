@@ -50,6 +50,7 @@ mod retag;
 mod screens;
 pub(crate) mod search;
 mod settings;
+mod trash;
 mod tree_nodes;
 mod wifi;
 mod wifi_receive;
@@ -226,6 +227,9 @@ pub enum Global {
     ShowDvsLogFolder,
     ResetSettings,
     ClearStemCache,
+    EmptyTrash,
+    /// How long Fades' own trash keeps deleted files.
+    KeepDeletedFor(crate::trash::KeepFor),
 }
 
 /// The window Preferences open in.
@@ -235,6 +239,8 @@ fn viewport() -> egui::ViewportId {
 
 pub struct Prefs {
     pub open: bool,
+    /// What Fades' own trash holds; none where the system's is used.
+    pub(crate) trash: Option<crate::browser::TrashHeld>,
     /// Where the hub's column of buttons starts, when the screen is to stop
     /// there and leave it as the way back (no Done then).
     pub(crate) beside: Option<f32>,
@@ -248,6 +254,8 @@ pub struct Prefs {
     layouts: layouts::LayoutEditor,
     pub deck_setup: crate::layouts::DeckSetup,
     pub preview: Option<fades_engine::Track>,
+    /// Kits, and sounds of kits, the person deleted.
+    pub(crate) kits_to_trash: Vec<(std::path::PathBuf, crate::trash::What)>,
     pub output_latency: Duration,
     /// The meter strip's sampler (`meters`): runs while the Performance page draws.
     pub(crate) meters: crate::meters::Meters,
@@ -279,6 +287,7 @@ impl Prefs {
             layouts: layouts::LayoutEditor::default(),
             deck_setup: crate::layouts::DeckSetup::default(),
             preview: None,
+            kits_to_trash: Vec::new(),
             output_latency: Duration::ZERO,
             meters: crate::meters::Meters::new(),
             buffer_drag: None,
@@ -287,6 +296,7 @@ impl Prefs {
             sync: None,
             backup: backup::State::default(),
             device_test: crate::device_test::ui::View::default(),
+            trash: None,
         }
     }
 
@@ -666,7 +676,8 @@ impl Prefs {
             Section::DrumMachine => self.drum_machine(ui, kits),
             Section::BrowserDetails => Self::browser_details(ui, s),
             Section::FileManagement => {
-                global = file_management_page(ui, s, self.device_test.status.using);
+                let asked = self.trash.and_then(|held| trash::section(ui, held));
+                global = file_management_page(ui, s, self.device_test.status.using).or(asked);
                 received_move::section(ui, s, self.sync.as_ref(), self.wifi.as_ref());
             }
             Section::Analysis => analysis(ui, s),

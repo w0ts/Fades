@@ -230,7 +230,7 @@ impl Browser {
                     self.addon_page = None;
                     self.retag.page = false;
                     self.dupes.page = false;
-                    self.sets_page = false;
+                    self.list_page = None;
                     self.close_editor_page();
                     self.toggle_matching();
                 }
@@ -281,6 +281,7 @@ fn page_label(page: &Page) -> String {
         Page::Tagging => tr("Tagging").to_owned(),
         Page::Duplicates => tr("Duplicates").to_owned(),
         Page::Sets => tr("Sets").to_owned(),
+        Page::Trash => tr("Trash").to_owned(),
         Page::Editor => tr("Track Editor").to_owned(),
         Page::Addon(key) => crate::addon::pages()
             .into_iter()

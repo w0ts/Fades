@@ -19,7 +19,9 @@ use crate::{theme, widgets};
 use super::dialogs::BrowserAsk;
 use super::files::subfolders;
 use super::walk::{Fold, Group};
-use super::{Browser, BrowserAction, NextDrag, NodeDrag, SetDrag, Source, SourceDrag, TrackDrag};
+use super::{
+    Browser, BrowserAction, ListPage, NextDrag, NodeDrag, SetDrag, Source, SourceDrag, TrackDrag,
+};
 
 const DECK_NAMES: [&str; 4] = ["A", "B", "C", "D"];
 
@@ -54,6 +56,8 @@ pub enum TreeNode {
     LibraryXml,
     /// The add-ons' pages, as one block.
     AddonPages,
+    /// Fades' own trash (iPhone, iPad).
+    Trash,
 }
 
 impl TreeNode {
@@ -105,6 +109,7 @@ impl TreeNode {
             Self::Computers => "Computers",
             Self::LibraryXml => "Library XML",
             Self::AddonPages => "Add-on Pages",
+            Self::Trash => "Trash",
         }
     }
 
@@ -156,8 +161,8 @@ impl Browser {
         if !self.shown(TreeNode::Duplicates) {
             self.dupes.page = false;
         }
-        if !self.shown(TreeNode::Sets) {
-            self.sets_page = false;
+        if !self.shown(TreeNode::Sets) && self.list_page == Some(ListPage::Sets) {
+            self.list_page = None;
         }
         if !self.shown(TreeNode::TrackEditor) {
             self.close_editor_page();
@@ -257,7 +262,7 @@ impl Browser {
                 self.suggestions.open = false;
                 self.retag.page = false;
                 self.dupes.page = false;
-                self.sets_page = false;
+                self.list_page = None;
                 self.close_editor_page();
                 self.addon_page = Some(key);
             }
@@ -295,7 +300,7 @@ impl Browser {
             self.addon_page.is_none()
                 && !self.retag.page
                 && !self.dupes.page
-                && !self.sets_page
+                && self.list_page.is_none()
                 && !self.editor_page_open(),
         );
         // Every level shows its nesting by its indent alone: no line beside
@@ -499,6 +504,12 @@ impl Browser {
         self.touch.sources_hidden = hidden;
     }
 
+    /// Shows the sources pane, to stay.
+    pub(super) fn open_sources(&mut self) {
+        self.touch.peek_until = None;
+        self.touch.sources_hidden = false;
+    }
+
     /// Folds the sources pane away, or shows it.
     pub fn toggle_sources(&mut self) {
         self.touch.peek_until = None;
@@ -673,6 +684,18 @@ impl Browser {
         }
     }
 
+    /// Trash: one row that shows the deleted files on a page in place of
+    /// the track list.
+    pub(super) fn trash_entry(&mut self, ui: &mut Ui) {
+        let lit = self.lit() == super::lit::Lit::Trash;
+        let entry = crate::widgets::tree_item_icon(ui, lit, Some(Icon::Trash), tr("Trash"))
+            .on_hover_text(tr("The files deleted, to put back"));
+        super::tree_items::carries(&entry, TreeNode::Trash);
+        if entry.clicked() {
+            self.open_trash_page();
+        }
+    }
+
     pub(super) fn recordings_node(&mut self, ui: &mut Ui) {
         let response = crate::widgets::tree_item_with(
             ui,
@@ -705,7 +728,7 @@ impl Browser {
         if suggest.clicked() {
             self.retag.page = false;
             self.dupes.page = false;
-            self.sets_page = false;
+            self.list_page = None;
             self.close_editor_page();
             self.toggle_matching();
         }
@@ -1413,11 +1436,16 @@ impl Browser {
             .as_mut()
             .map_err(|e| fades_library::Error::Invalid(e.clone()))?;
         let list = lib.create_playlist_named(None, name)?;
-        let tracks: Vec<i64> = files.iter().filter_map(|f| lib.add_file(f).ok()).collect();
+        let added: Vec<(i64, std::path::PathBuf)> = files
+            .into_iter()
+            .filter_map(|f| Some((lib.add_file(&f).ok()?, f)))
+            .collect();
+        let tracks: Vec<i64> = added.iter().map(|(id, _)| *id).collect();
         lib.add_to_playlist(list, &tracks)?;
+        let new = self.not_listed(&added);
         self.refresh();
         self.show(Source::Node(list));
-        self.analyse_imported(&tracks);
+        self.recall(new, &tracks);
         Ok(())
     }
 

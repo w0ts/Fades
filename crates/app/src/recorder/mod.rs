@@ -1,11 +1,12 @@
 mod format;
 pub(crate) mod wav;
+mod wav_marks;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fades_engine::{Command, RecordFeed, record_tap};
 use fades_library::clock::LocalTime;
@@ -15,8 +16,14 @@ pub use format::Format;
 use format::Kind;
 use wav::WavWriter;
 
+use crate::track_list::embedded::Embedded;
+use crate::track_list::{self, ListedTrack, TrackList};
+
 const RING_SECONDS: f64 = 4.0;
 const POLL: Duration = Duration::from_millis(50);
+/// How often the open file's track list is written while it records: what a
+/// crash can lose of it.
+const LIST_EVERY: Duration = Duration::from_secs(10);
 const MB: u64 = 1024 * 1024;
 const WAV_LIMIT: u64 = u32::MAX as u64 - 64 * MB;
 
@@ -120,10 +127,19 @@ impl Writer {
         }
     }
 
-    fn finish(self) -> std::io::Result<()> {
+    fn finish(&mut self) -> std::io::Result<()> {
         match self {
             Self::Wav(w) => w.finish(),
             Self::Mp3(w) => w.finish(),
+        }
+    }
+
+    /// Puts the track list into the finished file; `false` when not all of
+    /// it fitted.
+    fn embed(&mut self, list: &Embedded) -> std::io::Result<bool> {
+        match self {
+            Self::Wav(w) => w.embed(list).map(|()| true),
+            Self::Mp3(w) => w.embed(&list.chapters, &list.text),
         }
     }
 }
@@ -141,6 +157,8 @@ pub struct Status {
 struct Shared {
     status: Mutex<Status>,
     finished: Mutex<Vec<PathBuf>>,
+    /// The tracks in the master out since the recording started.
+    tracks: Mutex<Vec<ListedTrack>>,
     stop: AtomicBool,
     cut: AtomicBool,
     gain: AtomicU32,
@@ -200,6 +218,7 @@ impl Recorder {
         let (tap, feed) = record_tap(rate, RING_SECONDS);
         self.shared.stop.store(false, Ordering::Relaxed);
         self.shared.cut.store(false, Ordering::Relaxed);
+        self.set_tracks(Vec::new());
         *self.shared.status() = Status {
             recording: true,
             file: Some(path.clone()),
@@ -215,6 +234,8 @@ impl Recorder {
             split_bytes: split_bytes(options),
             writer: Some((writer, path)),
             frames: 0,
+            file_start: 0,
+            listed: Instant::now(),
         };
         self.worker = Some(
             std::thread::Builder::new()
@@ -236,6 +257,21 @@ impl Recorder {
         if self.recording() {
             self.shared.cut.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// How long the recording is, in all its files, as written.
+    pub fn seconds(&self) -> f64 {
+        self.shared.status().seconds
+    }
+
+    /// The tracks in the master out so far, in seconds from the
+    /// recording's start: each file's list is made of them.
+    pub fn set_tracks(&self, tracks: Vec<ListedTrack>) {
+        *self
+            .shared
+            .tracks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = tracks;
     }
 
     pub fn set_error(&self, error: String) {
@@ -282,6 +318,10 @@ struct Job {
     split_bytes: u64,
     writer: Option<(Writer, PathBuf)>,
     frames: u64,
+    /// The frame the open file starts at.
+    file_start: u64,
+    /// When its track list was last written.
+    listed: Instant,
 }
 
 impl Job {
@@ -297,6 +337,10 @@ impl Job {
             }
             if stopping {
                 break;
+            }
+            if self.listed.elapsed() >= LIST_EVERY {
+                self.write_track_list(&self.track_list(), false);
+                self.listed = Instant::now();
             }
             std::thread::sleep(POLL);
         }
@@ -336,24 +380,67 @@ impl Job {
         let name = split_name(&self.first, self.frames / u64::from(self.rate));
         let path = free_path(&self.dir, &name, self.format.extension());
         self.writer = Some((Writer::create(&path, self.format, self.rate)?, path.clone()));
+        self.file_start = self.frames;
         self.shared.status().file = Some(path);
         Ok(())
     }
 
+    /// The open file's track list so far.
+    fn track_list(&self) -> TrackList {
+        let seconds = |frames: u64| frames as f64 / f64::from(self.rate);
+        let tracks = self
+            .shared
+            .tracks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        track_list::part(&tracks, seconds(self.file_start), seconds(self.frames))
+    }
+
+    /// Writes the open file's track list beside it. Failing only leaves
+    /// the file without one: the recording goes on.
+    fn write_track_list(&self, list: &TrackList, last: bool) {
+        let Some((_, path)) = &self.writer else {
+            return;
+        };
+        if let Err(e) = track_list::file::write(path, list, last) {
+            log::warn!("cannot write the track list of {}: {e}", path.display());
+        }
+    }
+
     fn close(&mut self) {
-        if let Some((w, path)) = self.writer.take() {
+        let list = self.track_list();
+        self.write_track_list(&list, true);
+        if let Some((mut w, path)) = self.writer.take() {
             match w.finish() {
-                Ok(()) => self
-                    .shared
-                    .finished
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(path),
+                Ok(()) => {
+                    embed(&mut w, &path, &list);
+                    self.shared
+                        .finished
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(path);
+                }
                 Err(e) => self.shared.status().error = Some(e.to_string()),
             }
         }
     }
 }
+
+/// Puts the track list into the finished recording at `path`. Failing only
+/// leaves it without one.
+fn embed(recording: &mut Writer, path: &Path, list: &TrackList) {
+    match recording.embed(&Embedded::of(list)) {
+        Ok(true) => {}
+        Ok(false) => log::warn!(
+            "the track list of {} is too long to fit whole in it",
+            path.display()
+        ),
+        Err(e) => log::warn!("cannot put the track list into {}: {e}", path.display()),
+    }
+}
+
+#[cfg(test)]
+mod embed_tests;
 
 #[cfg(test)]
 mod tests {
@@ -419,6 +506,58 @@ mod tests {
         let first = fades_decode::decode_file(&files[0]).unwrap();
         assert_eq!(first.frames(), 1000);
         assert!(!rec.status().recording);
+        // No track was played: each has its list, an empty one.
+        let lengths = files
+            .iter()
+            .map(|f| track_list::file::read(f).unwrap().unwrap());
+        let lengths: Vec<_> = lengths.map(|l| (l.length_s, l.tracks.len())).collect();
+        assert_eq!(lengths, [(1.0, 0), (0.5, 0)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_file_of_a_split_recording_gets_its_own_track_list() {
+        let dir = std::env::temp_dir().join(format!("fades-rec-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::default();
+        let options = Options {
+            dir: dir.clone(),
+            prefix: "t".into(),
+            split_mb: 650,
+            format: Format::Pcm16,
+        };
+        let Command::RecordTap(Some(mut tap)) = rec.start(100, &options).unwrap() else {
+            panic!("no tap");
+        };
+        let listed = |title: &str, in_s, out_s| ListedTrack {
+            title: title.into(),
+            in_s,
+            out_s,
+            ..ListedTrack::default()
+        };
+        rec.set_tracks(vec![
+            listed("One", 0.0, 6.0),
+            listed("Two", 3.0, f64::INFINITY),
+        ]);
+        // The ring holds 4 s: 4 s, the cut, 4 s more.
+        assert!(tap.push(&[0.5; 800]));
+        std::thread::sleep(POLL * 3);
+        assert!((rec.seconds() - 4.0).abs() < 1e-9, "{}", rec.seconds());
+        rec.cut();
+        std::thread::sleep(POLL * 3);
+        assert!(tap.push(&[0.5; 800]));
+        std::thread::sleep(POLL * 3);
+        drop(rec.stop());
+        let files = rec.take_finished();
+        let times = |file: &Path| -> Vec<(String, f64, f64)> {
+            let list = track_list::file::read(file).unwrap().unwrap();
+            let tracks = list.tracks.into_iter();
+            tracks.map(|t| (t.title, t.in_s, t.out_s)).collect()
+        };
+        // What the cut leaves under 3 s of is not listed there: Two's first
+        // second, One's last two.
+        assert_eq!(times(&files[0]), [("One".to_owned(), 0.0, 4.0)]);
+        assert_eq!(times(&files[1]), [("Two".to_owned(), 0.0, 4.0)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

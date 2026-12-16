@@ -12,6 +12,8 @@ mp3lame-encoder = "0.3.0"
 
 [dev-dependencies]
 fades-decode = { path = "../decode" }
+# Reads the track list back from a written file.
+lofty = "0.25.4"
 
 [lints]
 workspace = true

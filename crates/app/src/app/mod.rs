@@ -1,5 +1,6 @@
 mod about;
 mod audio_offer;
+mod audio_rest;
 mod auto_performance;
 mod automatic_cues;
 mod automation;
@@ -46,12 +47,13 @@ mod set_playback;
 mod set_recording;
 mod sets;
 mod settings;
-mod sleep;
+pub(crate) mod sleep;
 mod stream_setup;
 mod tempo_box;
 #[cfg(test)]
 mod tests;
 mod track_editor;
+mod track_list;
 mod undo;
 mod update;
 mod watch;
@@ -82,5 +84,6 @@ pub(crate) use set_recording::{SetState, load_deck};
 pub(crate) use sets::SetImport;
 pub(crate) use settings::start_engine;
 pub(crate) use sleep::{Events as ControllerEvents, Idle};
+pub(crate) use track_list::RecordedTracks;
 pub(crate) use undo::Undo;
 pub(crate) use update::UpdateInstall;

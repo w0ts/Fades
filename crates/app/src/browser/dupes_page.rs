@@ -9,7 +9,7 @@ use egui_extras::{Column, TableBuilder};
 use fades_library::TrackRow;
 
 use super::Browser;
-use super::dupes::{self, Group, HAS_TRASH, Then};
+use super::dupes::{self, Group, Then};
 use super::dupes_compare::{self, Mark};
 use crate::columns::BrowserColumn;
 use crate::i18n::tr;
@@ -73,7 +73,7 @@ fn group_line(
             r.col(|_| {});
         }
         r.col(|ui| {
-            for (choice, label, hint) in choices() {
+            for (choice, label, hint) in CHOICES {
                 widgets::radio(ui, then, choice, label).on_hover_text(tr(hint));
             }
             apply = ui.add(Button::new("Apply").role(Role::Primary)).clicked();
@@ -102,26 +102,23 @@ fn header_status(running: bool, reading: Option<(usize, usize)>) -> String {
 }
 
 /// The choices for the tracks not kept, with what each does.
-fn choices() -> Vec<(Then, &'static str, &'static str)> {
-    let mut out = vec![(
+const CHOICES: [(Then, &str, &str); 3] = [
+    (
         Then::Merge,
         "Merge, keep the files",
         "The copy kept takes the others' playlist places, plays, cues (when it has none), the highest rating and the comments. The others leave the collection; their files stay on the disk.",
-    )];
-    if HAS_TRASH {
-        out.push((
-            Then::Trash,
-            "Merge, files to the Trash",
-            "As Merge, then the others' files go to the Trash.",
-        ));
-    }
-    out.push((
+    ),
+    (
+        Then::Trash,
+        "Merge, files to the Trash",
+        "As Merge, then the others' files go to the Trash.",
+    ),
+    (
         Then::Apart,
         "Not duplicates",
         "These tracks are not the same recording: the group is not proposed again.",
-    ));
-    out
-}
+    ),
+];
 
 impl Browser {
     /// The page in the place of the track list.
@@ -332,7 +329,7 @@ mod tests {
         assert_eq!(header_status(false, None), "");
         assert_eq!(header_status(true, None), "Searching");
         assert_eq!(header_status(true, Some((3, 9))), "Reading files 3 / 9");
-        let shown: Vec<Then> = choices().into_iter().map(|c| c.0).collect();
+        let shown: Vec<Then> = CHOICES.into_iter().map(|c| c.0).collect();
         assert_eq!(shown.first(), Some(&Then::Merge), "merging first");
         assert_eq!(shown.last(), Some(&Then::Apart));
     }

@@ -15,6 +15,9 @@ use fades_engine::{
     Command, DECKS, DeckCommand, EngineState, KeylockRange, LoopRange, MixerCommand, SyncCommand,
 };
 
+use super::track_list::{TrackKey, named_entry};
+use crate::browser::Browser;
+use crate::deck_view::DeckView;
 use crate::i18n::tr;
 use crate::modal::{self, Ask};
 use crate::set_file::{self, SetHeader, TrackEntry, TrackRecord};
@@ -25,8 +28,8 @@ use crate::{App, theme, widgets};
 #[derive(Debug, Default)]
 pub(crate) struct SetState {
     pub(super) recording: Option<Recording>,
-    /// The tracks the running recording loads: the library's id, and the
-    /// note its loads carry (its number in the set, plus one).
+    /// The tracks the running recording loads, and the note the loads of
+    /// each carry (its number in the set, plus one).
     tracks: TrackTable,
     /// A part file a crash left, and the question about it.
     recover: Option<(Ask<Recover>, PathBuf)>,
@@ -37,6 +40,8 @@ pub(crate) struct SetState {
     pub(super) stems_missing: usize,
     /// A set to delete, once the User says so.
     delete: Option<(Ask<()>, PathBuf)>,
+    /// A set to play, once the User says so.
+    pub(crate) load: Option<(Ask<()>, PathBuf)>,
     /// Whether the sets folder was looked through for leftovers.
     pub(super) looked_for_parts: bool,
     /// Why the last recording failed or what it saved, for SET's hint.
@@ -53,6 +58,9 @@ pub(crate) struct SetState {
     /// SET's question before it starts or stops (and whether it asked to
     /// stop): it always asks.
     pub(crate) ask: Option<(Ask<()>, bool)>,
+    /// Where its button was last drawn.
+    #[cfg(test)]
+    pub(crate) button: Option<egui::Rect>,
 }
 
 /// A recording on its way: the capture opened at the press, and what the
@@ -75,7 +83,7 @@ pub(super) struct Recording {
     recorder: journal::Recorder,
     pub(super) part: PathBuf,
     rate: u32,
-    started: Instant,
+    pub(super) started: Instant,
     /// A live input played while it ran.
     live: bool,
 }
@@ -89,7 +97,7 @@ pub(super) enum Recover {
 /// The tracks a recording loads, each written once to its file.
 #[derive(Debug, Default)]
 pub(super) struct TrackTable {
-    notes: HashMap<i64, u64>,
+    notes: HashMap<TrackKey, u64>,
     /// Entries not written yet.
     fresh: Vec<TrackRecord>,
     /// The set's tracks before these (an overdub adds to a set's).
@@ -97,8 +105,6 @@ pub(super) struct TrackTable {
 }
 
 impl TrackTable {
-    /// The note of library track `id`, a new entry made by `entry` the
-    /// first time.
     /// A table for the tracks loaded over a set that has `first` already.
     pub(super) fn after(first: usize) -> Self {
         Self {
@@ -114,13 +120,15 @@ impl TrackTable {
         added.into_iter().map(|r| r.entry).collect()
     }
 
-    fn note(&mut self, id: i64, entry: impl FnOnce() -> TrackEntry) -> u64 {
-        if let Some(&note) = self.notes.get(&id) {
+    /// The note of the track `key`, a new entry made by `entry` the first
+    /// time.
+    fn note(&mut self, key: TrackKey, entry: impl FnOnce() -> TrackEntry) -> u64 {
+        if let Some(&note) = self.notes.get(&key) {
             return note;
         }
         let index = self.first + self.notes.len();
         let note = index as u64 + 1;
-        self.notes.insert(id, note);
+        self.notes.insert(key, note);
         self.fresh.push(TrackRecord {
             index,
             entry: entry(),
@@ -128,8 +136,19 @@ impl TrackTable {
         note
     }
 
-    pub(super) fn note_track(&mut self, id: i64, entry: impl FnOnce() -> TrackEntry) -> u64 {
-        self.note(id, entry)
+    /// The note of the track loaded on `deck`, or 0 without one.
+    pub(super) fn note_deck(&mut self, deck: &DeckView, browser: &mut Browser) -> u64 {
+        let Some(key) = TrackKey::on(deck) else {
+            return 0;
+        };
+        let library = match key {
+            TrackKey::Library(id) => Some(id),
+            TrackKey::Elsewhere(_) => None,
+        };
+        self.note(key, || match library {
+            Some(id) => track_entry(browser, id),
+            None => named_entry(deck),
+        })
     }
 
     fn take_fresh(&mut self) -> impl Iterator<Item = Vec<u8>> {
@@ -424,8 +443,9 @@ impl App {
     }
 
     /// The note a load sent to `deck` carries: the set's number for the
-    /// track the deck shows (written to the set the first time), or none
-    /// (a file outside the library, a guest's track).
+    /// track the deck shows (written to the set the first time). A guest's
+    /// track and a file outside the library are in the set by their names
+    /// alone: the set says what played, and that it is missing.
     pub(crate) fn set_note_for_load(&mut self, deck: usize) -> u64 {
         if self.set.playback.is_some() {
             return self.overdub_note_for_load(deck);
@@ -433,15 +453,10 @@ impl App {
         if self.set.recording.is_none() && self.set.starting.is_none() {
             return 0;
         }
-        let Some(id) = self
-            .decks
-            .get(deck)
-            .and_then(crate::deck_view::DeckView::track_id)
-        else {
+        let Some(deck) = self.decks.get(deck) else {
             return 0;
         };
-        let browser = &mut self.browser;
-        let note = self.set.tracks.note(id, || track_entry(browser, id));
+        let note = self.set.tracks.note_deck(deck, &mut self.browser);
         // While the recording starts, its new tracks go in with its start.
         if let Some(recording) = &self.set.recording {
             for record in self.set.tracks.take_fresh() {
@@ -524,8 +539,13 @@ impl App {
                 // A record drives the deck: its drives follow, block by block.
                 out.push((SetEvent::Timecode(d, Some(DeckTimecode::default())), 0));
             }
-            let note = deck.loaded.then(|| self.set_note_for_snapshot(d)).flatten();
-            if let Some(note) = note {
+            let note = if deck.loaded {
+                let tracks = &mut self.set.tracks;
+                tracks.note_deck(&self.decks[d], &mut self.browser)
+            } else {
+                0
+            };
+            if note > 0 {
                 let kind = if deck.stems {
                     MaterialKind::LoadStems
                 } else {
@@ -574,20 +594,19 @@ impl App {
         out
     }
 
-    fn set_note_for_snapshot(&mut self, deck: usize) -> Option<u64> {
-        let id = self.decks[deck].track_id()?;
-        let browser = &mut self.browser;
-        Some(self.set.tracks.note(id, || track_entry(browser, id)))
-    }
-
-    /// SET with the time recorded, beside REC. A failed recording shows
+    /// The set's moves icon with the time recorded, beside REC. A failed recording shows
     /// the warning sign and why on hover.
     pub(crate) fn set_button(&mut self, ui: &mut Ui, t: &theme::Theme, small: bool) {
-        if let Some((label, hint)) = self.set_playback_text() {
+        use super::recording::{WIDEST_CLOCK, clock_text};
+        if let Some(([label, widest], hint)) = self.set_playback_text() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
-            let label = if small { "■".to_owned() } else { label };
-            if widgets::toggle(ui, &label, true, t.mix)
+            let label = if small {
+                ["■"; 2]
+            } else {
+                [&*label, &*widest]
+            };
+            if widgets::toggle_steady(ui, label.into(), true, t.mix)
                 .on_hover_text(hint)
                 .clicked()
             {
@@ -598,11 +617,15 @@ impl App {
             let take = self.take_seconds();
             let label = match take {
                 Some(_) if small => String::new(),
-                Some(s) => format!("{} {}", tr("TAKE"), super::recording::clock_text(s)),
+                Some(s) => format!("{} {}", tr("TAKE"), clock_text(s)),
                 None => tr("TAKES").to_owned(),
             };
+            let widest = match take {
+                Some(_) if !small => format!("{} {WIDEST_CLOCK}", tr("TAKE")),
+                _ => label.clone(),
+            };
             let icon = take.map(|_| Icon::Moves);
-            if set_toggle(ui, icon, &label, (take.is_some(), t.mix))
+            if set_toggle(ui, icon, (&label, &widest), (take.is_some(), t.mix))
                 .on_hover_text(tr("Takes: what is played over the set, and give back"))
                 .clicked()
             {
@@ -623,20 +646,20 @@ impl App {
             _ => tr("Record the set's moves").to_owned(),
         };
         let warn = failed && !recording;
-        let label = match (small, warn) {
+        let time = clock_text(self.set_seconds());
+        let [label, widest] = [&*time, WIDEST_CLOCK].map(|time| match (small, warn) {
             (true, true) => "⚠".to_owned(),
             (true, false) => String::new(),
-            (false, true) => "⚠ SET".to_owned(),
-            (false, false) if recording => {
-                format!("SET {}", super::recording::clock_text(self.set_seconds()))
-            }
-            (false, false) => "SET".to_owned(),
-        };
+            (false, true) => format!("⚠ {time}"),
+            (false, false) => time.to_owned(),
+        });
         let icon = (!warn).then_some(Icon::Moves);
-        if set_toggle(ui, icon, &label, (recording, t.mix))
-            .on_hover_text(hint)
-            .clicked()
+        let button = set_toggle(ui, icon, (&label, &widest), (recording, t.mix));
+        #[cfg(test)]
         {
+            self.set.button = Some(button.rect);
+        }
+        if button.on_hover_text(hint).clicked() {
             self.request_set_toggle();
         }
     }
@@ -653,16 +676,14 @@ impl App {
         if super::recording::show_record_ask(ctx, &mut self.set.ask, running) {
             self.toggle_set_recording();
         }
-        if let Some((ask, path)) = self.set.delete.take() {
-            let mut slot = Some(ask);
-            if modal::show(ctx, &mut slot).is_some() {
-                if let Err(e) = std::fs::remove_file(&path) {
-                    crate::toast::error(format!("{} {e}", tr("Cannot delete the set:")));
-                }
-                self.refresh_set_listing();
-            } else if let Some(ask) = slot {
-                self.set.delete = Some((ask, path));
-            }
+        if let Some(path) = confirmed(ctx, &mut self.set.delete) {
+            self.browser.trash_file(path);
+        }
+        if self.browser.take_files_moved() {
+            self.refresh_set_listing();
+        }
+        if let Some(path) = confirmed(ctx, &mut self.set.load) {
+            self.play_set(&path);
         }
         let Some((ask, part)) = self.set.recover.take() else {
             return;
@@ -684,11 +705,35 @@ impl App {
         }
     }
 
+    /// Asks before a recorded set plays: it empties the decks. Where none
+    /// can play, says why at once.
+    pub(crate) fn ask_play_set(&mut self, path: PathBuf) {
+        if self.set_recording() || self.set_saving() {
+            self.play_set(&path);
+            return;
+        }
+        let text = format!(
+            "{} {}? {}",
+            tr("Load"),
+            file_title(&path),
+            tr("It empties the decks and stops what plays.")
+        );
+        let ask = Ask::new("Load Set", text)
+            .cancel("Cancel")
+            .button("Load", ());
+        self.set.load = Some((ask, path));
+    }
+
     /// Asks before deleting a recorded set.
     pub(crate) fn ask_delete_set(&mut self, path: PathBuf) {
         let ask = Ask::destructive(
             "Delete",
-            format!("{} {}?", tr("Delete the set"), file_title(&path)),
+            format!(
+                "{} {}? {}",
+                tr("Delete the set"),
+                file_title(&path),
+                tr("It goes to the Trash.")
+            ),
             "Delete",
             (),
         );
@@ -744,7 +789,7 @@ impl App {
             "Set recording",
             format!(
                 "{} ({})",
-                tr("A set recording was cut short. Keep it?"),
+                tr("A set recording was cut short. Keep it, or move it to the Trash?"),
                 file_title(&part)
             ),
         )
@@ -771,21 +816,29 @@ impl App {
                 }
                 Err(e) => self.set_failed(format!("{} {e}", tr("Cannot save the set:"))),
             },
-            Recover::Delete => {
-                if let Err(e) = std::fs::remove_file(part) {
-                    log::warn!("set recording: cannot delete {}: {e}", part.display());
-                }
-            }
+            Recover::Delete => self.browser.trash_file(part.to_owned()),
         }
     }
 }
 
-/// A button of SET's: the moves icon, or none, and a text; the last of a
-/// touch column's small buttons, it takes what its row has left.
+/// Shows the question about a set's file; the file once it was answered
+/// yes.
+fn confirmed(ctx: &egui::Context, asking: &mut Option<(Ask<()>, PathBuf)>) -> Option<PathBuf> {
+    let (ask, path) = asking.take()?;
+    let mut slot = Some(ask);
+    if modal::show(ctx, &mut slot).is_some() {
+        return Some(path);
+    }
+    *asking = slot.map(|ask| (ask, path));
+    None
+}
+
+/// A button of SET's: the moves icon, or none, and a text with room for
+/// the `widest` it will show; the last of a touch column's small buttons, it takes what its row has left.
 fn set_toggle(
     ui: &mut Ui,
     icon: Option<Icon>,
-    label: &str,
+    (label, widest): (&str, &str),
     (on, color): (bool, egui::Color32),
 ) -> egui::Response {
     let button = match icon {
@@ -795,11 +848,12 @@ fn set_toggle(
     // As tall as the bar's other toggles (`widgets::toggle`).
     let text_size = crate::toolkit::button::TEXT_SIZE;
     let wide = if icon.is_some() && !label.is_empty() {
-        crate::toolkit::button::icon_text_width(ui, label, text_size)
+        crate::toolkit::button::icon_text_width(ui, widest, text_size)
     } else {
-        crate::toolkit::button::width(ui, label, text_size)
+        crate::toolkit::button::width(ui, widest, text_size)
     };
     let button = button
+        .steady(widest)
         .lit(on)
         .color(color)
         .size(egui::vec2(wide, widgets::TOGGLE_HEIGHT));
@@ -807,7 +861,7 @@ fn set_toggle(
 }
 
 /// A track's entry in a set: its identity and what shows it when missing.
-pub(super) fn track_entry(browser: &mut crate::browser::Browser, id: i64) -> TrackEntry {
+fn track_entry(browser: &mut Browser, id: i64) -> TrackEntry {
     let row = browser.library_track(id);
     let uid = browser
         .library()
@@ -824,7 +878,7 @@ pub(super) fn track_entry(browser: &mut crate::browser::Browser, id: i64) -> Tra
 }
 
 /// The stems' file of library track `id` on this machine, if it has one.
-pub(super) fn stems_here(browser: &crate::browser::Browser, id: i64) -> Option<PathBuf> {
+pub(super) fn stems_here(browser: &Browser, id: i64) -> Option<PathBuf> {
     browser.stems_path(id).filter(|file| file.is_file())
 }
 
@@ -850,11 +904,11 @@ mod tests {
     #[test]
     fn a_track_is_written_once_and_keeps_its_note() {
         let mut table = TrackTable::default();
-        let a = table.note(7, TrackEntry::default);
-        let b = table.note(9, TrackEntry::default);
+        let a = table.note(TrackKey::Library(7), TrackEntry::default);
+        let b = table.note(TrackKey::Elsewhere("/k/b.wav".into()), TrackEntry::default);
         assert_eq!((a, b), (1, 2));
         assert_eq!(table.take_fresh().count(), 2);
-        assert_eq!(table.note(7, || unreachable!()), 1);
+        assert_eq!(table.note(TrackKey::Library(7), || unreachable!()), 1);
         assert_eq!(table.take_fresh().count(), 0);
     }
 

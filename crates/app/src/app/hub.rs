@@ -1438,6 +1438,11 @@ impl App {
         }
     }
 
+    /// The compact hub shows its library.
+    pub(crate) fn library_open(&self) -> bool {
+        self.hub_slide == Some(Slide::Library)
+    }
+
     /// The Library button: opens the library, remembering the screen it
     /// came from; pressed again, goes back to that screen.
     pub(crate) fn toggle_library(&mut self) {

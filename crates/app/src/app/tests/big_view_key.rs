@@ -2,6 +2,7 @@
 //! sizes and positions: the decks' one big view in the deck or above the
 //! decks, a choice of its own that no size changes.
 
+use eframe::egui;
 use fades_control::{Action, Input, MappingSet};
 
 use super::Harness;
@@ -110,6 +111,35 @@ fn m_from_hidden_shows_the_big_view_out_in_the_strip_last_picked() {
         ],
         "Micro stays Micro"
     );
+}
+
+#[test]
+fn period_switches_the_stem_lanes_and_slash_the_interleaving() {
+    let looks = |h: &Harness| h.app.decks.each_ref().map(|d| d.parts().big_view);
+    let mut h = with_sizes("stem-lanes-key", [DeckSize::Full; fades_engine::DECKS]);
+    let set = MappingSet {
+        mappings: MappingSet::default_keyboard(),
+        ..MappingSet::default()
+    };
+    h.app.controls = Some(crate::controls::Controls::detached_with(set));
+    h.frame();
+    assert_eq!(looks(&h), [BigView::StemLanes; 4], "lanes by default");
+    h.tap_key(egui::Key::Period);
+    assert_eq!(looks(&h), [BigView::Waveform; 4], "one press: the waveform");
+    assert_eq!(
+        h.app.settings.deck_parts[3].big_view,
+        BigView::Waveform,
+        "saved"
+    );
+    h.tap_key(egui::Key::Period);
+    assert_eq!(looks(&h), [BigView::StemLanes; 4], "the next: the lanes");
+    let pairs = |h: &Harness| h.app.decks.each_ref().map(|d| d.parts().paired_lanes);
+    let before = pairs(&h);
+    h.tap_key(egui::Key::Slash);
+    assert_eq!(pairs(&h), [!before[0]; 4], "slash: interleaved or not");
+    assert_eq!(looks(&h), [BigView::StemLanes; 4], "the look stays");
+    h.tap_key(egui::Key::Slash);
+    assert_eq!(pairs(&h), before);
 }
 
 #[test]

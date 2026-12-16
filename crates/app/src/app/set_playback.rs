@@ -383,17 +383,19 @@ impl App {
     }
 
     /// The playback's text: the set's name and where it stands.
-    pub(super) fn set_playback_text(&self) -> Option<(String, String)> {
+    pub(super) fn set_playback_text(&self) -> Option<([String; 2], String)> {
         let p = self.set.playback.as_ref()?;
         let rate = f64::from(p.rate.max(1));
         let played = p.marks.played() as f64 / rate;
         let length = p.length as f64 / rate;
-        let label = format!(
-            "■ {} {} / {}",
-            p.title,
-            super::recording::clock_text(played),
-            super::recording::clock_text(length)
-        );
+        let label = |played: &str| {
+            let length = super::recording::clock_text(length);
+            format!("■ {} {played} / {length}", p.title)
+        };
+        let labels = [
+            label(&super::recording::clock_text(played)),
+            label(super::recording::WIDEST_CLOCK),
+        ];
         let mut hint = vec![tr("Stop the set's playback").to_owned()];
         for (d, on) in p.on_decks.iter().enumerate() {
             if let Some(entry) = on.and_then(|i| p.tracks.get(i)) {
@@ -415,7 +417,7 @@ impl App {
                 p.drift * 1000.0
             ));
         }
-        Some((label, hint.join("\n")))
+        Some((labels, hint.join("\n")))
     }
 
     /// Whether the playback fed every move due by `frame` (tests).

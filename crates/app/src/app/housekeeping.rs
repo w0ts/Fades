@@ -24,6 +24,8 @@ impl App {
     pub(crate) fn update_housekeeping(&mut self, state: &EngineState) {
         self.auto_save_layout_changes();
         self.update_compaction(state);
+        self.browser.tick_trash();
+        self.take_kit_changes();
         let now = self.epoch.elapsed().as_secs_f64();
         if now >= self.housekeeping.next_sample_s {
             self.housekeeping.next_sample_s = now + grid_fix::SAMPLE_SECONDS;
@@ -47,6 +49,20 @@ impl App {
             self.merge_sent_lists();
             self.fold_fast_tempos();
         }
+    }
+
+    /// The drum kits follow what the trash did to their files.
+    fn take_kit_changes(&mut self) {
+        let changes = self.browser.take_kit_changes();
+        if changes.is_empty() {
+            return;
+        }
+        for change in changes {
+            if let Err(e) = self.fx.kits.take_change(change) {
+                crate::toast::error(e.to_string());
+            }
+        }
+        self.fx.refresh_kits(&mut self.outbox);
     }
 
     /// Merges the "Sent tracks" lists earlier versions made one per share

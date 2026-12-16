@@ -38,4 +38,14 @@ mod tests {
         assert_eq!(name(Key::Quote, Modifiers::NONE), "'");
         assert_eq!(name(Key::ArrowLeft, Modifiers::SHIFT), "Shift+Left");
     }
+
+    #[test]
+    fn mappings_keep_the_modifiers_in_this_order() {
+        let held = Modifiers::CTRL | Modifiers::SHIFT | Modifiers::ALT;
+        let pressed = name(Key::E, held);
+        assert_eq!(
+            fades_control::keyboard::key_name("Alt+Ctrl+Shift+E"),
+            pressed
+        );
+    }
 }

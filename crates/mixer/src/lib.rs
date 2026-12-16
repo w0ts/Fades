@@ -247,6 +247,28 @@ impl Default for MixerState {
     }
 }
 
+impl MixerState {
+    /// The gain channel `i` goes to the master with: its fader and its side
+    /// of the crossfader, 0 while it is muted (or when there is no such
+    /// channel).
+    pub fn channel_level(&self, i: usize) -> f32 {
+        let Some(ch) = self.channels.get(i) else {
+            return 0.0;
+        };
+        let (a, b) = crossfader_gains(self.crossfader, self.crossfader_curve);
+        let xf = match ch.assign {
+            Assign::Thru => 1.0,
+            Assign::A => a,
+            Assign::B => b,
+        };
+        if ch.mute {
+            0.0
+        } else {
+            fader_gain(ch.fader) * xf
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ChannelFilter {
     filter: Svf,
@@ -570,18 +592,7 @@ impl Mixer {
     }
 
     fn update_level(&mut self, i: usize) {
-        let ch = self.state.channels[i];
-        let (a, b) = crossfader_gains(self.state.crossfader, self.state.crossfader_curve);
-        let xf = match ch.assign {
-            Assign::Thru => 1.0,
-            Assign::A => a,
-            Assign::B => b,
-        };
-        let level = if ch.mute {
-            0.0
-        } else {
-            fader_gain(ch.fader) * xf
-        };
+        let level = self.state.channel_level(i);
         self.strips[i].level.set(level);
     }
 

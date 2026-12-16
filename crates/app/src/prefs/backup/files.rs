@@ -54,6 +54,7 @@ pub(crate) fn classify(name: &str) -> Class {
         "bookmarks" => Class::Exclude("this device's file access"),
         "device-capability.json" => Class::Exclude("this device's own test result"),
         "Music" => Class::Exclude("music files"),
+        crate::trash::FOLDER | crate::trash::MEMORY_FOLDER => Class::Exclude("files deleted here"),
         "fades-share" => Class::Exclude("music on its way here"),
         ".DS_Store" => Class::Exclude("a system file"),
         n if n.starts_with("library.sqlite") => Class::Exclude("the library's working files"),
@@ -170,6 +171,7 @@ mod tests {
             "library.sqlite-wal",
             "library.sqlite.running",
             "settings.json.bak",
+            "mappings.json.2026-12-16.bak",
             "mappings.before-keys-20261205.json",
             "Music",
         ] {
@@ -223,7 +225,7 @@ mod tests {
     fn every_file_the_app_names_is_classified() {
         // Names in the code that are not files of the data folder: files in
         // a kit or a bundle, formats, and test data.
-        const NOT_DATA: [&str; 22] = [
+        const NOT_DATA: [&str; 25] = [
             "manifest.json",
             "kit.json",
             "set.json",
@@ -245,6 +247,10 @@ mod tests {
             "places.json",
             "leaving.json",
             "leaving-answers.json",
+            // Inside the trash, which a backup leaves out whole.
+            "record.json",
+            "track.json",
+            "keep.json",
             // On a USB key the export writes, never in the data folder.
             "export.pdb",
             "track-kommander.json",

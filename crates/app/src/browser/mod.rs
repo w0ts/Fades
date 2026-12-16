@@ -32,6 +32,7 @@ mod collections_tree;
 mod column_fit;
 #[cfg(test)]
 pub(crate) use collections_menu::Naming;
+mod deletion;
 mod dialogs;
 mod drives;
 mod external;
@@ -64,6 +65,7 @@ mod remote;
 pub(crate) use remote::LoadOf;
 mod add_to_list;
 mod add_to_list_view;
+mod recall;
 mod rescan;
 mod retag;
 mod retag_fill;
@@ -78,8 +80,12 @@ mod stems;
 mod table;
 mod tags;
 mod toolbar;
+mod track_list_page;
 mod track_menu;
 mod track_menu_view;
+mod trash_desk;
+mod trash_page;
+pub(crate) use trash_desk::Held as TrashHeld;
 mod tree;
 mod tree_held;
 mod tree_items;
@@ -286,6 +292,15 @@ pub enum BrowserAction {
     DeletePerformanceSet(PathBuf),
 }
 
+/// A page with a table of its own, in place of the track list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListPage {
+    /// The recorded sets.
+    Sets,
+    /// Fades' own trash.
+    Trash,
+}
+
 /// A recorded set as the tree lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetListing {
@@ -373,6 +388,8 @@ pub struct Browser {
     shared: shared::Shared,
     search: String,
     search_error: Option<String>,
+    /// The search field takes the keyboard in the next frame (`find`).
+    find: bool,
     search_history: Vec<String>,
     view: Vec<i64>,
     view_source: Vec<usize>,
@@ -414,7 +431,7 @@ pub struct Browser {
     analysis: AnalysisQueue,
     pub activity: crate::activity::Activity,
     rescan: crate::rescan_queue::RescanQueue,
-    deletion: Option<files::Deletion>,
+    deletion: Option<deletion::Deletion>,
     analysis_dialog: Option<(Vec<i64>, Parts, analysis_scope::Scope)>,
     stem_jobs: crate::stem_jobs::StemJobs,
     /// Stem hashes of track files being worked out off the UI thread.
@@ -443,8 +460,16 @@ pub struct Browser {
     pub(crate) retag: retag::Retag,
     /// The Duplicates page and its search.
     pub(crate) dupes: dupes::Dupes,
-    /// The Sets page (the recorded sets) shows in place of the track list.
-    sets_page: bool,
+    /// The page with a table of its own shown in place of the track list.
+    list_page: Option<ListPage>,
+    /// This device's trash, and what Fades' own holds.
+    trash: trash_desk::Desk,
+    /// Added files that are tracks deleted before.
+    recall: recall::Recall,
+    /// What the trash did to drum kits, for the app to take in.
+    kit_changes: Vec<crate::kits::Change>,
+    /// The track list of one of them, or of a recording, in its place.
+    track_list: Option<track_list_page::TrackListPage>,
     /// The tracks' sound vectors, for "sounds like" suggestions.
     sounds: HashMap<i64, Vec<f32>>,
     /// The tempo-master deck the smartlists that follow it compare with.
@@ -604,6 +629,7 @@ impl Browser {
             tree_actions: Vec::new(),
             search: String::new(),
             search_error: None,
+            find: false,
             search_history: Vec::new(),
             view: Vec::new(),
             view_source: Vec::new(),
@@ -671,7 +697,11 @@ impl Browser {
             harder_waiting: HashSet::new(),
             retag: retag::Retag::default(),
             dupes: dupes::Dupes::default(),
-            sets_page: false,
+            list_page: None,
+            trash: trash_desk::Desk::default(),
+            recall: recall::Recall::default(),
+            kit_changes: Vec::new(),
+            track_list: None,
             sounds: HashMap::new(),
             master: None,
             follows_master: false,
@@ -1006,7 +1036,9 @@ impl Browser {
             self.lib.as_mut().ok()?.import_external_track(&track).ok()?
         } else {
             let path = PathBuf::from(&self.row(id)?.path);
-            self.lib.as_mut().ok()?.add_file(&path).ok()?
+            let id = self.lib.as_mut().ok()?.add_file(&path).ok()?;
+            self.recall(vec![(id, path)], &[]);
+            id
         };
         let (mut ids, mut cursor) = self.remember_selection();
         for i in ids.iter_mut().chain(cursor.iter_mut()) {
@@ -1244,8 +1276,8 @@ impl Browser {
     }
 
     /// Right of the left pane: the favorites over whatever it shows, an
-    /// add-on's page, the Track Editor, Tagging, Duplicates, Sets or the
-    /// list.
+    /// add-on's page, the Track Editor, Tagging, Duplicates, Sets, the Trash
+    /// or the list.
     fn right_pane(&mut self, ui: &mut Ui, deck_count: usize, actions: &mut Vec<BrowserAction>) {
         ui.vertical(|ui| {
             self.top_row(ui);
@@ -1282,9 +1314,10 @@ impl Browser {
             ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
                 self.dupes_page(ui);
             });
-        } else if self.sets_page {
-            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
-                self.sets_page(ui);
+        } else if let Some(page) = self.list_page {
+            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| match page {
+                ListPage::Sets => self.sets_page(ui),
+                ListPage::Trash => self.trash_page(ui),
             });
         } else {
             self.list_column(ui, deck_count, actions);
@@ -1310,6 +1343,11 @@ impl Browser {
                     }
                     self.matches_note(ui);
                 }
+                if self.recording_tracks_shown() {
+                    self.track_list_page(ui);
+                    return;
+                }
+                self.recordings_bar(ui);
                 if self.stats_page_open() {
                     // Next's Stats in place of the list, under the bar.
                     self.suggestions.matching.stats_page(ui);
@@ -1500,7 +1538,8 @@ impl Browser {
             Some(key) => format!("the add-on page {}/{}", key.addon, key.page),
             None if self.retag.page => "the Tagging page".to_owned(),
             None if self.dupes.page => "the Duplicates page".to_owned(),
-            None if self.sets_page => "the Sets page".to_owned(),
+            None if self.list_page == Some(ListPage::Sets) => "the Sets page".to_owned(),
+            None if self.list_page == Some(ListPage::Trash) => "the Trash page".to_owned(),
             None => "the track list".to_owned(),
         }
     }
@@ -1510,7 +1549,8 @@ impl Browser {
         self.close_editor_page();
         self.retag.page = false;
         self.dupes.page = false;
-        self.sets_page = false;
+        self.list_page = None;
+        self.track_list = None;
         self.source = source;
         self.suggestions.open = false;
         self.tree_cursor = None;
@@ -1706,6 +1746,12 @@ mod guest_collection_tests;
 #[cfg(test)]
 mod list_ui_tests;
 #[cfg(test)]
+mod recall_tests;
+#[cfg(test)]
 mod sets_page_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod track_list_tests;
+#[cfg(test)]
+mod trash_tests;

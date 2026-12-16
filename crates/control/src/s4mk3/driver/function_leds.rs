@@ -12,6 +12,7 @@ use crate::{Action, Input};
 /// What pressing the button `name` does now, as far as a light can show it.
 pub(super) fn function(state: &S4State, set: &MappingSet, name: &str) -> Option<Action> {
     let input = Input::Hid(name.to_owned());
+    let native = state.source.native;
     let side = if name.starts_with("Left.") {
         Some(0)
     } else if name.starts_with("Right.") {
@@ -23,7 +24,7 @@ pub(super) fn function(state: &S4State, set: &MappingSet, name: &str) -> Option<
         Some(side) => state.shift[side],
         None => state.shift.contains(&true),
     };
-    if shift_held && !set.overrides(&input) {
+    if shift_held && !set.overrides(&input, native) {
         let shifted = match state.modifier_hooks {
             Some(hooks) => (hooks.shifted)(name, &state.source.modifiers),
             None => (state.shifted)(name),
@@ -34,12 +35,16 @@ pub(super) fn function(state: &S4State, set: &MappingSet, name: &str) -> Option<
     }
     let modifiers = &state.source.modifiers;
     let shown = &state.shown;
-    let on_it: Vec<&crate::Mapping> = set.mappings.iter().filter(|m| m.input == input).collect();
+    let on_it: Vec<&crate::Mapping> = set
+        .mappings
+        .iter()
+        .filter(|m| m.input == input && m.is_for(native))
+        .collect();
     let layer_only = !on_it.is_empty()
         && on_it
             .iter()
             .all(|m| matches!(m.action, Action::Modifier { .. }));
-    if layer_only && !shift_held && !set.overrides(&input) {
+    if layer_only && !shift_held && !set.overrides(&input, native) {
         // A button held for a layer shows what it does with SHIFT.
         return (state.shifted)(name).flatten().map(|(action, _)| action);
     }

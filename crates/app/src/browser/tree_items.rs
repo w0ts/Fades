@@ -143,6 +143,7 @@ impl Browser {
             TreeNode::DjSoftware => self.programs_tree(ui),
             TreeNode::Tagging => self.tagging_entry(ui),
             TreeNode::Duplicates => self.dupes_entry(ui),
+            TreeNode::Trash => self.trash_entry(ui),
         }
     }
 

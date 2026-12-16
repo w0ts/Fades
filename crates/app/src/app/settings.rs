@@ -57,6 +57,45 @@ impl App {
         self.share_deck_layout();
     }
 
+    /// The stem lanes action: a click on "Stem lanes when available" on the
+    /// deck whose big view the decks share, carried to the four decks.
+    pub(crate) fn toggle_stem_lanes(&mut self) {
+        let sizes = self.decks.each_ref().map(DeckView::size);
+        self.decks[big_view_deck(&sizes)].toggle_stem_lanes();
+        self.share_deck_layout();
+    }
+
+    /// The interleave action: a click on its entry on the deck whose big
+    /// view the decks share, carried to the four decks.
+    pub(crate) fn toggle_interleaved(&mut self) {
+        let sizes = self.decks.each_ref().map(DeckView::size);
+        self.decks[big_view_deck(&sizes)].toggle_interleaved();
+        self.share_deck_layout();
+    }
+
+    /// Cmd+F (Ctrl+F off macOS): the library's search box takes the
+    /// keyboard, the compact hub's library opening for it. Not under an open
+    /// dialog or menu, nor in learn mode.
+    pub(crate) fn find_key(&mut self, ctx: &egui::Context, learning: bool) {
+        // Exactly: Ctrl+Cmd+F is full screen.
+        let find = |e: &egui::Event| {
+            matches!(e, egui::Event::Key { key: egui::Key::F, pressed: true, modifiers, .. }
+                if modifiers.matches_exact(egui::Modifiers::COMMAND))
+        };
+        let pressed = ctx.input_mut(|i| {
+            let events = i.events.len();
+            i.events.retain(|e| !find(e));
+            i.events.len() < events
+        });
+        if !pressed || learning || crate::escape::popup_open(ctx) {
+            return;
+        }
+        if self.compact_hub() && !self.library_open() {
+            self.toggle_library();
+        }
+        self.browser.find();
+    }
+
     fn sync_browser_settings(&mut self) {
         let matching = &mut self.browser.suggestions.matching.settings;
         matching.take_rules(&self.settings.matching);
@@ -188,6 +227,7 @@ impl App {
             } else {
                 self.prefs.meters.set_audio_load(None);
             }
+            self.prefs.trash = self.browser.trash_held();
             let args = (
                 ctx,
                 &mut self.settings,
@@ -218,6 +258,10 @@ impl App {
                 Some(crate::prefs::Global::ResetSettings) => self.ask_reset(),
                 Some(crate::prefs::Global::ClearStemCache) => {
                     crate::realtime_stems::clear_cache_later();
+                }
+                Some(crate::prefs::Global::EmptyTrash) => self.browser.ask_empty_trash(),
+                Some(crate::prefs::Global::KeepDeletedFor(keep)) => {
+                    self.browser.keep_deleted_for(keep);
                 }
                 None => {}
             }
@@ -314,6 +358,9 @@ impl App {
                 .map(Command::Preview),
             );
         }
+        for (file, what) in std::mem::take(&mut self.prefs.kits_to_trash) {
+            self.browser.trash_of_kit(file, what);
+        }
         self.fx.refresh_kits(&mut self.outbox);
     }
 
@@ -329,7 +376,13 @@ impl App {
     #[cfg(target_os = "ios")]
     pub(crate) fn watch_route(&mut self, ctx: &eframe::egui::Context) {
         ctx.request_repaint_after(crate::route_watch::CHECK);
-        if !self.route_watch.due() {
+        // Let go of, the session has no route of its own: the one it gets
+        // with the next stream is the starting point.
+        if self.engine.as_ref().is_ok_and(Engine::resting) {
+            self.route_watch.forget();
+            return;
+        }
+        if self.audio_device.worker.busy() || !self.route_watch.due() {
             return;
         }
         let now = crate::ios_audio::route();
@@ -350,7 +403,6 @@ impl App {
             self.audio_answer(done);
         }
         self.send_kept_later();
-        self.wake_audio();
         self.run_waiting_audio();
         if self.audio_device.worker.busy() {
             ctx.request_repaint_after(AUDIO_POLL);
@@ -402,9 +454,9 @@ impl App {
         match done {
             // The device is there: reopen the stream (or start again).
             Done::Present(true) => self.reopen_audio(Origin::Watch),
-            // After a close (the app sleeps) nothing follows: the wake asks
-            // for the reopen (`wake_audio`).
-            Done::Present(false) | Done::Slept => {}
+            // After a close nothing follows: what needs the device asks for
+            // the reopen (`follow_audio_use`).
+            Done::Present(false) | Done::Closed => {}
             Done::Reopened(result) => self.audio_reopened(*result),
             Done::Started(started) => self.finish_restart(*started),
             Done::Inputs(done) => self.inputs_done(*done),
@@ -425,12 +477,14 @@ impl App {
             Ok(None) => {}
             Ok(Some(job)) => {
                 self.audio_device.origin = origin;
-                let sent = self
-                    .audio_device
-                    .worker
-                    .submit("reopening the audio stream", move || {
-                        Done::Reopened(Box::new(job.run()))
-                    });
+                let sent =
+                    self.audio_device
+                        .worker
+                        .submit("reopening the audio stream", move || {
+                            #[cfg(target_os = "ios")]
+                            crate::ios_audio::activate();
+                            Done::Reopened(Box::new(job.run()))
+                        });
                 if !sent {
                     log::error!("cannot hand the reopen to the audio device's thread");
                 }
@@ -454,11 +508,11 @@ impl App {
         match origin {
             // Most likely still waking up: tried again at the next check,
             // without unloading the decks.
-            Origin::Watch if !e.needs_restart() => {
+            Origin::Watch | Origin::Rest if !e.needs_restart() => {
                 log::warn!("audio device back, cannot reopen it yet: {e}");
                 self.audio_device.failures = self.audio_device.failures.saturating_add(1);
             }
-            Origin::Watch => {
+            Origin::Watch | Origin::Rest => {
                 log::warn!("audio device back, restarting the audio: {e}");
                 self.restart_audio(origin);
             }
@@ -497,7 +551,9 @@ impl App {
         {
             if self.audio_device.worker.busy() {
                 self.audio_device.change_waits = true;
-            } else {
+            } else if !engine.resting() {
+                // Let go of, the next stream opens on the device as it is
+                // then.
                 self.reopen_audio(Origin::Change);
             }
             return;
@@ -515,7 +571,7 @@ impl App {
         self.finish_recording();
         self.live_key.forget();
         self.timecode.forget();
-        self.keep_deck_states();
+        self.keep_deck_states(origin);
         let old = std::mem::replace(&mut self.engine, Err(RESTARTING.into()));
         let config = fades_engine::Config {
             inputs: self.audio_device.inputs_wanted,
@@ -529,6 +585,8 @@ impl App {
             .worker
             .submit("restarting the audio", move || {
                 drop(old);
+                #[cfg(target_os = "ios")]
+                crate::ios_audio::activate();
                 Done::Started(Box::new(start(&with)))
             });
         if !sent {
@@ -540,15 +598,18 @@ impl App {
     /// Remembers what the decks hold on the engine about to be given up, for
     /// the next one. An engine that is already gone has nothing newer: what
     /// was kept before stays.
-    fn keep_deck_states(&mut self) {
+    fn keep_deck_states(&mut self, origin: Origin) {
         let Ok(engine) = &mut self.engine else {
             return;
         };
+        // What was pressed while the stream was opening counts too.
+        engine.serve_while_lost();
         let states = engine.controller().state().decks;
-        if self
-            .decks
-            .iter()
-            .any(|d| d.track_id().is_some() || d.is_busy())
+        if origin != Origin::Rest
+            && self
+                .decks
+                .iter()
+                .any(|d| d.track_id().is_some() || d.is_busy())
             && !crate::audio_watch::own_switch_recent(self.audio_device.own_switch)
         {
             crate::toast::warning(crate::i18n::tr(
@@ -563,7 +624,7 @@ impl App {
     fn finish_restart(&mut self, started: Started) {
         (self.engine, self.audio_missing) = started;
         // The device is there: a start that failed is tried again too.
-        if self.audio_device.origin == Origin::Watch {
+        if self.audio_device.origin != Origin::Change {
             self.audio_missing |= self.engine.is_err();
         }
         if self.engine.is_err() {
@@ -613,6 +674,10 @@ impl App {
                 Some(kept) => {
                     let later = &mut self.audio_device.kept.later;
                     self.decks[d].adopt(kept, rate, &mut self.outbox, later);
+                    // The press that asked for the device: it starts here.
+                    if state.playing && self.audio_device.origin == Origin::Rest {
+                        later.push(Command::Deck(d, DeckCommand::Play));
+                    }
                 }
                 None => lost += 1,
             }

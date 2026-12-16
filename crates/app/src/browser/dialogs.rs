@@ -357,8 +357,7 @@ impl Browser {
             .show(ctx, |ui| {
                 popup::lead(ui, "Delete the selected tracks from the collection?");
                 ui.add_space(Space::S);
-                crate::widgets::check(ui, &mut from_disk, "Also delete their files from the disk")
-                    .on_hover_text(tr("The files are deleted for good, not moved to the Trash"));
+                crate::widgets::check(ui, &mut from_disk, "Also move their files to the Trash");
             })
             .answer;
         match answer {
@@ -368,14 +367,11 @@ impl Browser {
                     let count = tracks.len();
                     self.ask = Some(
                         Ask::new(
-                            "Delete from hard drive",
-                            format!(
-                                "Really delete {count} track file(s) from the hard drive? \
-                                 This cannot be undone."
-                            ),
+                            "Move to the Trash",
+                            format!("Move {count} track file(s) to the Trash?"),
                         )
                         .cancel("Cancel")
-                        .danger("Delete Files", BrowserAsk::DeleteFromDisk(tracks)),
+                        .danger("Move to the Trash", BrowserAsk::DeleteFromDisk(tracks)),
                     );
                     return;
                 }

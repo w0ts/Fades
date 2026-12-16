@@ -10,6 +10,7 @@ impl Page {
             Self::Tagging => TreeNode::Tagging,
             Self::Duplicates => TreeNode::Duplicates,
             Self::Sets => TreeNode::Sets,
+            Self::Trash => TreeNode::Trash,
             Self::Addon(_) => TreeNode::AddonPages,
             Self::Editor => TreeNode::TrackEditor,
         }
@@ -19,7 +20,7 @@ impl Page {
 impl TreeNode {
     /// Every top-level item of the pane, in the order it shows them until
     /// the person moves one.
-    pub const ORDER: [Self; 19] = [
+    pub const ORDER: [Self; 20] = [
         Self::Next,
         Self::Collections,
         Self::Music,
@@ -39,6 +40,7 @@ impl TreeNode {
         Self::Duplicates,
         Self::AddonPages,
         Self::TrackEditor,
+        Self::Trash,
     ];
 
     /// Whether the person may hide it (Preferences' show tick).
@@ -50,7 +52,7 @@ impl TreeNode {
     pub fn is_page(self) -> bool {
         matches!(
             self,
-            Self::Tagging | Self::Duplicates | Self::AddonPages | Self::TrackEditor
+            Self::Tagging | Self::Duplicates | Self::AddonPages | Self::TrackEditor | Self::Trash
         )
     }
 
@@ -289,5 +291,6 @@ mod tests {
         assert_eq!(Page::Addon(key).item(), N::AddonPages);
         assert_eq!(Page::Editor.item(), N::TrackEditor);
         assert_eq!(Page::Sets.item(), N::Sets);
+        assert_eq!(Page::Trash.item(), N::Trash);
     }
 }

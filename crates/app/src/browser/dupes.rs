@@ -8,7 +8,7 @@
 //! their sound vectors, which the analysis stores.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -17,6 +17,7 @@ use fades_library::Library;
 use fades_library::duplicates::{self, Facts};
 
 use super::Browser;
+use super::deletion::{Doomed, With};
 use super::dialogs::BrowserAsk;
 use crate::i18n::tr;
 use crate::modal::Ask;
@@ -105,58 +106,15 @@ struct Job {
     started: std::time::Instant,
 }
 
-/// Moves a file to the system's Trash.
-pub(crate) type Trasher = fn(&Path) -> Result<(), String>;
-
 /// The page's state.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Dupes {
     pub page: bool,
     job: Option<Job>,
     pub found: Option<Found>,
     /// What the last merge or search said.
     pub status: String,
-    trasher: Trasher,
 }
-
-impl Default for Dupes {
-    fn default() -> Self {
-        Self {
-            page: false,
-            job: None,
-            found: None,
-            status: String::new(),
-            trasher: system_trash,
-        }
-    }
-}
-
-#[cfg(not(target_os = "ios"))]
-fn system_trash(file: &Path) -> Result<(), String> {
-    #[cfg_attr(
-        not(target_os = "macos"),
-        expect(unused_mut, reason = "set on macOS only")
-    )]
-    let mut context = trash::TrashContext::default();
-    // The system's own call: no request to control the Finder, no sound.
-    #[cfg(target_os = "macos")]
-    trash::macos::TrashContextExtMacos::set_delete_method(
-        &mut context,
-        trash::macos::DeleteMethod::NsFileManager,
-    );
-    context.delete(file).map_err(|e| e.to_string())
-}
-
-#[cfg(target_os = "ios")]
-fn system_trash(_: &Path) -> Result<(), String> {
-    Err("There is no Trash on this device.".into())
-}
-
-/// Whether files can go to the Trash here.
-#[cfg(not(target_os = "ios"))]
-pub(crate) const HAS_TRASH: bool = true;
-#[cfg(target_os = "ios")]
-pub(crate) const HAS_TRASH: bool = false;
 
 /// The groups and how many tracks have no sound vector, from what was read.
 pub(crate) fn scan_of(
@@ -283,7 +241,7 @@ impl Browser {
         self.addon_page = None;
         self.close_editor_page();
         self.retag.page = false;
-        self.sets_page = false;
+        self.list_page = None;
         self.suggestions.open = false;
         self.dupes.page = true;
     }
@@ -483,12 +441,12 @@ impl Browser {
                 );
                 continue;
             }
-            let files: Vec<PathBuf> = plan
-                .others
-                .iter()
-                .filter_map(|&t| self.row(t))
-                .map(|r| PathBuf::from(fades_library::drives::file_part(&r.path)))
-                .collect();
+            // Read before the merge takes the rows and their places.
+            let files = if plan.then == Then::Trash {
+                self.others_files(&plan.others)
+            } else {
+                Vec::new()
+            };
             let result = match plan.then {
                 Then::Apart => {
                     let mut all = plan.others.clone();
@@ -506,9 +464,7 @@ impl Browser {
                         self.undo_notes
                             .push(crate::undo::Note::Removed(plan.others.clone()));
                     }
-                    if plan.then == Then::Trash {
-                        problems.extend(self.to_trash(&files));
-                    }
+                    self.delete_files(files);
                     done.push(plan);
                 }
                 Err(e) => problems.push(e.to_string()),
@@ -530,27 +486,23 @@ impl Browser {
         self.refresh();
     }
 
-    /// Moves the files to the Trash; what could not be moved, said.
-    fn to_trash(&self, files: &[PathBuf]) -> Vec<String> {
-        files
+    /// The files of tracks to be merged away, for the trash. Their places
+    /// in the lists go to the copy kept, so they are not brought back.
+    fn others_files(&self, tracks: &[i64]) -> Vec<Doomed> {
+        let keeps = self.trash.trash().own().is_some();
+        tracks
             .iter()
-            .filter_map(|file| {
-                let shown = file.display();
-                if super::files::is_inside_other_app_data(file) {
-                    return Some(format!(
-                        "The file {shown} was kept: it is inside the other DJ application's data folder."
-                    ));
-                }
-                (self.dupes.trasher)(file)
-                    .err()
-                    .map(|e| format!("The file {shown} could not go to the Trash: {e}"))
+            .filter_map(|&t| {
+                let path = fades_library::drives::file_part(&self.row(t)?.path);
+                let kept = self.lib.as_ref().ok().filter(|_| keeps);
+                Some(Doomed {
+                    kept: kept
+                        .and_then(|lib| lib.keep_track(t).ok().flatten())
+                        .map(fades_library::KeptTrack::without_places),
+                    ..Doomed::new(PathBuf::from(path), With::Nothing)
+                })
             })
             .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_trasher(&mut self, trasher: Trasher) {
-        self.dupes.trasher = trasher;
     }
 
     /// Waits for the search to end (tests): up to a minute, it runs at the

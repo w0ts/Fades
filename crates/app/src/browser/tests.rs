@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::files::{is_inside_other_app_data, remove_files, subfolders};
+use super::files::{is_inside_other_app_data, subfolders};
 use super::table::Pending;
 use super::walk::{Fold, Group, Page, Stop};
 use super::*;
@@ -586,23 +586,6 @@ fn protects_other_app_folder() {
 }
 
 #[test]
-fn removing_files_reports_what_could_not_be_deleted() {
-    let dir = std::env::temp_dir().join(format!("fades-remove-{}", std::process::id()));
-    let other_app = dir.join(fades_formats::interop::DATA_FOLDER);
-    std::fs::create_dir_all(&other_app).unwrap();
-    let gone = dir.join("a.mp3");
-    let kept = other_app.join("b.mp3");
-    std::fs::write(&gone, b"x").unwrap();
-    std::fs::write(&kept, b"x").unwrap();
-    let problems = remove_files(&[gone.clone(), kept.clone(), dir.join("missing.mp3")]);
-    assert!(!gone.exists());
-    assert!(kept.exists(), "never inside the other app's data folder");
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    assert!(problems[1].contains("could not be located"));
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn recordings_join_their_hidden_list_and_not_the_tree() {
     let mut b = browser(&["/m/A.mp3"]);
     b.add_recordings(&[PathBuf::from("/rec/Recording_2026-10-20_21h00m00s.wav")]);
@@ -690,26 +673,6 @@ fn load_next_steps_the_selection() {
     b.step_selection(1);
     assert_eq!(b.step_selection(1), None, "past the end");
     assert_eq!(b.selection.cursor(), Some(2), "the selection stays");
-}
-
-#[test]
-fn deleting_recordings_purges_their_files_but_keeps_the_entries() {
-    let dir = std::env::temp_dir().join(format!("fades-purge-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let (a, b) = (dir.join("Recording_a.wav"), dir.join("Recording_b.wav"));
-    std::fs::write(&a, b"").unwrap();
-    std::fs::write(&b, b"").unwrap();
-    let mut b_ = browser(&[]);
-    b_.add_recordings(&[a.clone(), b.clone()]);
-    b_.show(Source::Recordings);
-    let first = titles(&b_).iter().position(|t| t == "Recording_a").unwrap();
-    b_.selection.select(first);
-    b_.delete_recordings();
-    assert!(!a.exists(), "the file is gone");
-    assert!(b.exists(), "the other stays");
-    assert_eq!(titles(&b_), ["Recording_b"]);
-    assert_eq!(b_.rows.len(), 2, "the collection keeps both entries");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

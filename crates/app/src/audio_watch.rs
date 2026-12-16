@@ -175,8 +175,8 @@ pub(crate) enum Done {
     Present(bool),
     /// The stream opened again, or why not.
     Reopened(Box<Result<fades_engine::Reopened, fades_engine::Error>>),
-    /// The streams are closed (the app sleeps).
-    Slept,
+    /// The streams are closed on purpose (`audio_rest`, or the app sleeps).
+    Closed,
     /// The inputs opened (or not), or closed (`App::follow_input_readers`).
     Inputs(Box<fades_engine::InputsDone>),
     /// The new engine (or why there is none) and whether the device is
@@ -187,11 +187,14 @@ pub(crate) enum Done {
 pub(crate) type Started = (Result<fades_engine::Engine, String>, bool);
 
 /// Who asked for a reopen: the watch for a returning device (it tries again
-/// at its next check), or a change of the device (it restarts the audio).
+/// at its next check), a change of the device (it restarts the audio), or
+/// something that needs the device that was let go of (as the watch, and no
+/// device was lost: a deck started meanwhile plays on a new engine too).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
     Watch,
     Change,
+    Rest,
 }
 
 /// What the decks held when the engine they ran on was given up: the states
@@ -236,6 +239,8 @@ pub(crate) struct AudioDevice {
     /// Whether anything reads the inputs (`inputs_wanted`), as of the last
     /// frame: a new engine starts with them open or closed.
     pub(crate) inputs_wanted: bool,
+    /// When the device is let go of and taken again.
+    pub(crate) rest: crate::audio_rest::Machine,
 }
 
 impl Default for AudioDevice {
@@ -253,6 +258,7 @@ impl Default for AudioDevice {
             own_switch: None,
             kept: KeptDecks::default(),
             inputs_wanted: false,
+            rest: crate::audio_rest::Machine::default(),
         }
     }
 }

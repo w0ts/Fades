@@ -86,6 +86,8 @@ pub struct Source {
     pub(crate) held: Vec<Held>,
     pub(crate) last_midi: Option<(crate::MidiId, u8)>,
     pub port: Option<String>,
+    /// The native controller this is, by model name.
+    pub native: Option<&'static str>,
     /// The mappings with a script whose input just moved (in the layer
     /// they play in), with the event: the caller runs their scripts.
     pub(crate) scripted: Vec<(usize, crate::InputEvent)>,
@@ -97,6 +99,18 @@ impl Source {
             port: Some(port.to_owned()),
             ..Self::default()
         }
+    }
+
+    pub fn for_native(name: &'static str) -> Self {
+        Self {
+            native: Some(name),
+            ..Self::default()
+        }
+    }
+
+    /// Whether mapping `m` is for this controller.
+    pub(crate) fn plays(&self, m: &crate::Mapping) -> bool {
+        crate::on_port(m.port.as_deref(), self.port.as_deref()) && m.is_for(self.native)
     }
 
     /// The scripts to run for the events mapped since the last call, by

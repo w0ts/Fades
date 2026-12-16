@@ -1,20 +1,20 @@
 //! The Sets page, shown in place of the track list: the recorded sets in one
 //! table (title, length, tracks, how many of them are missing). A click on a
-//! row, or its Open, plays the set back; Delete removes it (the app asks
-//! first).
+//! row, or its Open, plays the set back; Track list shows what played when
+//! (`track_list_page`); Delete removes it (the app asks first).
 
 use std::path::PathBuf;
 
 use eframe::egui::{self, Ui};
 use egui_extras::{Column, TableBuilder};
 
-use super::{Browser, BrowserAction, SetListing};
+use super::{Browser, BrowserAction, ListPage, SetListing};
 use crate::i18n::tr;
 use crate::toolkit::ink::{Ink, rich};
 use crate::toolkit::{Button, Icon, Role, page};
 use crate::widgets::{self, Sorted};
 
-/// The table's columns, before the one with Open and Delete.
+/// The table's columns, before the one with the buttons.
 const HEADS: [&str; 4] = ["Title", "Length", "Tracks", "Missing"];
 
 /// A set's cells: its title, its length (minutes:seconds), how many tracks
@@ -44,29 +44,55 @@ pub(super) fn summary(count: usize) -> String {
 }
 
 /// A cell's text: not selectable, so a click on it falls to its row.
-fn cell(ui: &mut Ui, text: egui::RichText) {
+pub(super) fn cell(ui: &mut Ui, text: egui::RichText) {
     ui.add(egui::Label::new(text).selectable(false).truncate());
+}
+
+/// A row's button: its icon alone, named under the pointer, when the page is
+/// too `narrow` for the texts of all of them.
+pub(super) fn row_button(
+    ui: &mut Ui,
+    (icon, label): (Icon, &str),
+    role: Role,
+    narrow: bool,
+) -> bool {
+    if narrow {
+        let button = Button::icon(icon).role(role);
+        return ui.add(button).on_hover_text(tr(label)).clicked();
+    }
+    ui.add(Button::icon_text(icon, label).role(role)).clicked()
 }
 
 /// What a row asked for this frame.
 enum Pick {
     Open(PathBuf),
+    /// The set's track list, and its title.
+    Tracks(PathBuf, String),
     Delete(PathBuf),
 }
 
 impl Browser {
     /// Shows the Sets page in place of the track list.
     pub(crate) fn open_sets_page(&mut self) {
+        self.open_list_page(ListPage::Sets);
+    }
+
+    /// Shows a page with a table of its own in place of the track list.
+    pub(super) fn open_list_page(&mut self, page: ListPage) {
         self.addon_page = None;
         self.close_editor_page();
         self.retag.page = false;
         self.dupes.page = false;
         self.suggestions.open = false;
-        self.sets_page = true;
+        self.list_page = Some(page);
+        self.track_list = None;
     }
 
     /// The page in the place of the track list.
     pub(super) fn sets_page(&mut self, ui: &mut Ui) {
+        if self.track_list.is_some() {
+            return self.track_list_page(ui);
+        }
         page::header(ui, "Sets", "", |_| {});
         let pick = page::content(ui, |ui| self.sets_content(ui));
         page::footer(ui, &summary(self.performance_sets.len()), false, |_| {});
@@ -74,6 +100,7 @@ impl Browser {
             Some(Pick::Open(path)) => self
                 .tree_actions
                 .push(BrowserAction::OpenPerformanceSet(path)),
+            Some(Pick::Tracks(path, title)) => self.open_set_tracks(path, title),
             Some(Pick::Delete(path)) => self
                 .tree_actions
                 .push(BrowserAction::DeletePerformanceSet(path)),
@@ -93,6 +120,7 @@ impl Browser {
     fn sets_table(&self, ui: &mut Ui) -> Option<Pick> {
         let row = self.row_height;
         let width = ui.available_width();
+        let narrow = width < super::track_list_page::NARROW;
         let mut pick = None;
         let mut builder = TableBuilder::new(ui)
             .id_salt("performance-sets")
@@ -125,13 +153,16 @@ impl Browser {
                         }
                         r.col(|ui| cell(ui, rich(missing, Ink::Warn)));
                         r.col(|ui| {
-                            if ui.add(Button::icon_text(Icon::Play, "Open")).clicked() {
+                            if row_button(ui, (Icon::Play, "Open"), Role::Plain, narrow) {
                                 pick = Some(Pick::Open(set.path.clone()));
                             }
-                            if ui
-                                .add(Button::icon_text(Icon::Trash, "Delete").role(Role::Danger))
-                                .clicked()
-                            {
+                            // Never the icon alone: it would not say what it is.
+                            let list = (Icon::Clock, "Track list");
+                            if row_button(ui, list, Role::Plain, false) {
+                                pick = Some(Pick::Tracks(set.path.clone(), set.title.clone()));
+                            }
+                            let delete = (Icon::Trash, "Delete");
+                            if row_button(ui, delete, Role::Danger, narrow) {
                                 pick = Some(Pick::Delete(set.path.clone()));
                             }
                         });

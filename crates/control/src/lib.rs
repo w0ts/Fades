@@ -4,11 +4,13 @@ pub mod device;
 pub mod display;
 pub mod feedback;
 pub mod focus;
+pub mod keyboard;
 pub mod kontrol;
 pub mod loop_recorder;
 pub mod midi;
 pub mod modifier;
 mod move_size;
+mod native_rows;
 pub mod output;
 pub mod pad_modes;
 pub mod pads;
@@ -52,7 +54,8 @@ pub enum Input {
         kind: MidiKind,
         number: u8,
     },
-    Key(String),
+    /// A key with its modifiers in [`keyboard::key_name`]'s order.
+    Key(#[serde(deserialize_with = "keyboard::read_key")] String),
     Hid(String),
     MidiPair {
         lsb: MidiId,
@@ -398,6 +401,12 @@ pub enum Action {
     /// The decks' shared big view in the deck or big above the decks (from
     /// small above or hidden: big above).
     BigViewPosition,
+    /// The stem lanes of the decks' shared big view on or off (off: the
+    /// waveform).
+    StemLanesToggle,
+    /// The two decks of a row interleaved in one strip above the decks, or
+    /// each in its own.
+    InterleaveToggle,
     /// The FX row (the FX units above the decks) shown or hidden.
     FxRowToggle,
     LoadSelected {
@@ -862,6 +871,22 @@ impl Action {
         self.on_deck(0) != self.on_deck(1)
     }
 
+    /// Whether this is an on/off state a control can set as well as flip:
+    /// held, it is on while the control is down and off once it is let go.
+    pub fn is_switch(self) -> bool {
+        matches!(
+            self,
+            Self::MonitorCue { .. }
+                | Self::EqKill { .. }
+                | Self::FxOn { .. }
+                | Self::FxAssign { .. }
+                | Self::Stem {
+                    part: StemPart::Mute,
+                    ..
+                }
+        )
+    }
+
     pub fn default_interaction(self) -> Interaction {
         match self {
             Self::SampleSlot { part, .. } if part.is_held() => Interaction::Hold,
@@ -1087,6 +1112,8 @@ impl Action {
             Self::WaveZoom { zoom_in: false } => "Waveform Zoom Out".into(),
             Self::LayoutNext => "Layout Next".into(),
             Self::BigViewPosition => "Big View: In Deck / Big".into(),
+            Self::StemLanesToggle => "Big View: Stem Lanes / Waveform".into(),
+            Self::InterleaveToggle => "Big View: Interleaved On / Off".into(),
             Self::FxRowToggle => "Show / Hide FX Units".into(),
             Self::LoadSelected { deck } => format!("Load Selected → {}", d(deck)),
             Self::LoadSelectedAs { deck, mode } => format!("{} → {}", mode.label(), d(deck)),
@@ -1277,6 +1304,10 @@ pub struct Mapping {
     pub port: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<u32>,
+    /// The native controller whose row this is, by model name (see
+    /// [`native_rows`]); `None` in older files and for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1330,6 +1361,7 @@ impl Mapping {
             focus: false,
             port: None,
             device: None,
+            native: None,
             comment: String::new(),
             override_factory: false,
             positions: Vec::new(),
@@ -1407,6 +1439,10 @@ pub struct MappingSet {
     /// `None` in files saved before the list: the app works it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub natives: Option<Vec<String>>,
+    /// The native controllers taken out of the list: not listed again by
+    /// themselves when they are plugged in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_natives: Vec<String>,
     /// Mapping rows this build cannot read (an action of a later version,
     /// for one): never used, written back unchanged on save.
     #[serde(skip)]
@@ -1468,25 +1504,6 @@ impl MappingSet {
         }
     }
 
-    pub fn default_keyboard() -> Vec<Mapping> {
-        let key = |k: &str, action: Action| {
-            Mapping::new(Input::Key(k.into()), action, action.default_interaction())
-        };
-        vec![
-            key("Q", Action::Cue { deck: 0 }),
-            key("W", Action::PlayPause { deck: 0 }),
-            key("O", Action::Cue { deck: 1 }),
-            key("P", Action::PlayPause { deck: 1 }),
-            key("-", Action::WaveZoom { zoom_in: false }),
-            key("=", Action::WaveZoom { zoom_in: true }),
-            key("Shift+=", Action::WaveZoom { zoom_in: true }),
-            key("+", Action::WaveZoom { zoom_in: true }),
-            key("Tab", Action::LayoutNext),
-            key("M", Action::BigViewPosition),
-            key(",", Action::FxRowToggle),
-        ]
-    }
-
     pub fn load(path: &Path) -> std::io::Result<(Self, usize)> {
         let text = std::fs::read_to_string(path)?;
         Self::from_json(&text).map_err(std::io::Error::other)
@@ -1512,46 +1529,55 @@ impl MappingSet {
             tables: Vec<serde_json::Value>,
             #[serde(default)]
             natives: Option<serde_json::Value>,
+            #[serde(default)]
+            removed_natives: serde_json::Value,
         }
-        /// The mapping rows this build reads, and the others as they are.
+        /// A list of names; what is not a name is left out.
+        fn names(raw: serde_json::Value) -> Option<Vec<String>> {
+            match raw {
+                serde_json::Value::Array(names) => Some(readable(names)),
+                _ => None,
+            }
+        }
+        /// The mapping rows this build reads (one saved for several native
+        /// controllers is a row for each), and the others as they are.
         fn split(raw: Vec<serde_json::Value>) -> (Vec<Mapping>, Vec<serde_json::Value>) {
             let mut read = Vec::new();
             let mut unread = Vec::new();
             for row in raw {
                 match Mapping::deserialize(&row) {
-                    Ok(m) => read.push(m),
+                    Ok(m) => read.extend(native_rows::read(m, &row)),
                     Err(_) => unread.push(row),
                 }
             }
             (read, unread)
         }
-        type ReadTable = (table::Table, usize, usize, Vec<serde_json::Value>);
+        type ReadTable = (table::Table, usize, Vec<serde_json::Value>);
         fn table(mut raw: serde_json::Value) -> Option<ReadTable> {
             let mut rows = |key: &str| match raw.as_object_mut().and_then(|o| o.remove(key)) {
                 Some(serde_json::Value::Array(rows)) => rows,
                 _ => Vec::new(),
             };
             let (mappings, outputs) = (rows("mappings"), rows("outputs"));
-            let total = mappings.len() + outputs.len();
+            let all_outputs = outputs.len();
             let mut t: table::Table = serde_json::from_value(raw).ok()?;
             let (mappings, unread) = split(mappings);
             t.mappings = mappings;
             t.outputs = readable(outputs);
-            let read = t.mappings.len() + t.outputs.len();
-            Some((t, total, read, unread))
+            let skipped = unread.len() + all_outputs - t.outputs.len();
+            Some((t, skipped, unread))
         }
         let raw: Raw = serde_json::from_str(text)?;
-        let mut total = raw.mappings.len() + raw.outputs.len();
+        let all_outputs = raw.outputs.len();
         let (mappings, main_unread) = split(raw.mappings);
+        let mut skipped = main_unread.len();
         let mut unread: Vec<Unread> = main_unread
             .into_iter()
             .map(|row| Unread { table: None, row })
             .collect();
         let mut tables = Vec::new();
-        let mut read_in_tables = 0;
-        for (t, all, read, rows) in raw.tables.into_iter().filter_map(table) {
-            total += all;
-            read_in_tables += read;
+        for (t, unreadable, rows) in raw.tables.into_iter().filter_map(table) {
+            skipped += unreadable;
             let id = Some(t.id);
             unread.extend(rows.into_iter().map(|row| Unread { table: id, row }));
             tables.push(t);
@@ -1565,13 +1591,11 @@ impl MappingSet {
             port_messages: readable(raw.port_messages),
             devices: readable(raw.devices),
             tables,
-            natives: match raw.natives {
-                Some(serde_json::Value::Array(names)) => Some(readable(names)),
-                _ => None,
-            },
+            natives: raw.natives.and_then(names),
+            removed_natives: names(raw.removed_natives).unwrap_or_default(),
             unread,
         };
-        let skipped = total - set.mappings.len() - set.outputs.len() - read_in_tables;
+        skipped += all_outputs - set.outputs.len();
         Ok((set, skipped))
     }
 
@@ -1584,14 +1608,19 @@ impl MappingSet {
     }
 
     /// The set as saved: the rows this build could not read go back at the
-    /// end of their lists. Rows of a table removed since go with it.
+    /// end of their lists. Rows of a table removed since go with it. A row
+    /// several native controllers have is written once.
     pub fn to_json(&self) -> serde_json::Result<String> {
-        if self.unread.is_empty() {
+        let rows = native_rows::saved(&self.mappings)?;
+        if self.unread.is_empty() && rows.is_none() {
             return serde_json::to_string_pretty(self);
         }
         // Through the text, so every number keeps the digits it is
         // written with.
         let mut value: serde_json::Value = serde_json::from_str(&serde_json::to_string(self)?)?;
+        if let Some(rows) = rows {
+            value["mappings"] = rows;
+        }
         for u in &self.unread {
             if let Some(rows) = saved_rows(&mut value, u.table) {
                 rows.push(u.row.clone());
@@ -1600,27 +1629,31 @@ impl MappingSet {
         serde_json::to_string_pretty(&value)
     }
 
-    pub fn overrides(&self, input: &Input) -> bool {
+    /// Whether a mapping of `native` replaces what its driver does with
+    /// `input`.
+    pub fn overrides(&self, input: &Input, native: Option<&str>) -> bool {
         self.mappings
             .iter()
-            .any(|m| m.override_factory && &m.input == input)
+            .any(|m| m.override_factory && &m.input == input && m.is_for(native))
     }
 
     pub fn upsert(&mut self, mapping: Mapping) {
         self.mappings.retain(|m| {
-            !(m.input == mapping.input && m.action == mapping.action && m.port == mapping.port)
+            !(m.input == mapping.input
+                && m.action == mapping.action
+                && m.port == mapping.port
+                && m.native == mapping.native)
         });
         self.mappings.push(mapping);
     }
 
-    /// The mappings with a script that `event` plays, from a controller
-    /// that keeps no modifier layer of its own here (a native one, whose
-    /// driver maps its controls): input, port and layer as a plain
-    /// mapping checks them.
+    /// The mappings with a script that `event` plays, from `native`, which
+    /// keeps no modifier layer of its own here (its driver maps its
+    /// controls): input and layer as a plain mapping checks them.
     pub fn scripted(
         &self,
         event: &InputEvent,
-        port: Option<&str>,
+        native: &str,
         shown: &feedback::Feedback,
     ) -> Vec<usize> {
         let held = modifier::Modifiers::default();
@@ -1630,7 +1663,8 @@ impl MappingSet {
             .filter(|(_, m)| {
                 !m.script.is_empty()
                     && m.input == event.input
-                    && on_port(m.port.as_deref(), port)
+                    && on_port(m.port.as_deref(), None)
+                    && m.is_for(Some(native))
                     && held.hold(&m.gate.conditions)
                     && state::hold_on(&m.gate.states, shown, self.target_deck(m, shown.focus))
             })
@@ -1669,11 +1703,10 @@ impl MappingSet {
         let Some((before, before_raw)) = previous.filter(|(p, _)| *p != id) else {
             return Pairing::Single;
         };
-        let port = source.port.as_deref();
         let mapped = |input: &Input| {
             self.mappings
                 .iter()
-                .any(|m| &m.input == input && on_port(m.port.as_deref(), port))
+                .any(|m| &m.input == input && source.plays(m))
         };
         let completed = Input::MidiPair {
             lsb: id,
@@ -1714,7 +1747,7 @@ impl MappingSet {
         source.held.retain(|h| h.event.input != event.input);
         let mut out = Vec::new();
         for (i, m) in self.mappings.iter().enumerate() {
-            if m.input != event.input || !on_port(m.port.as_deref(), source.port.as_deref()) {
+            if m.input != event.input || !source.plays(m) {
                 continue;
             }
             if m.auto_repeat
@@ -1881,6 +1914,7 @@ pub fn trigger(m: &Mapping, e: &InputEvent) -> Option<Trigger> {
     match m.interaction {
         Interaction::Trigger | Interaction::Toggle => down.then_some(Trigger::Press),
         Interaction::Reset => down.then_some(Trigger::Reset),
+        Interaction::Hold if m.action.is_switch() => Some(Trigger::Set(f32::from(u8::from(down)))),
         Interaction::Hold => Some(if down {
             Trigger::Press
         } else {

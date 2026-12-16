@@ -895,6 +895,25 @@ pub fn toggle(ui: &mut Ui, text: &str, on: bool, color: Color32) -> Response {
     toggle_lit(ui, text, if on { Lit::On } else { Lit::Off }, color)
 }
 
+/// A mode button with a running time in its text: as wide as with the text
+/// `widest`, so nothing beside it moves.
+pub fn toggle_steady(
+    ui: &mut Ui,
+    (text, widest): (&str, &str),
+    on: bool,
+    color: Color32,
+) -> Response {
+    let wide = crate::toolkit::button::width(ui, widest, TOGGLE_TEXT);
+    ui.add(
+        crate::toolkit::Button::new(text)
+            .steady(widest)
+            .lit(on)
+            .color(color)
+            .text_size(TOGGLE_TEXT)
+            .size(vec2(wide, TOGGLE_HEIGHT)),
+    )
+}
+
 /// A mode button showing an icon, the size of the bar's other icon
 /// buttons.
 pub fn icon_toggle(ui: &mut Ui, icon: crate::toolkit::Icon, on: bool, color: Color32) -> Response {

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -6,9 +6,11 @@ use std::time::{Duration, Instant};
 use fades_library::{FileFacts, Node, NodeKind, TrackRow};
 
 use super::dialogs::BrowserAsk;
+use super::recall::Returning;
 use super::{Browser, Source};
 use crate::background_jobs::{Job, JobKind};
 use crate::modal::Ask;
+use crate::trash::{Found, Index};
 
 pub(super) fn audio_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir).map_or_default(|entries| {
@@ -92,40 +94,6 @@ pub(super) fn is_inside_other_app_data(path: &Path) -> bool {
         .any(|c| c.as_os_str() == fades_formats::interop::DATA_FOLDER)
 }
 
-const DELETE_CHUNK: usize = 50;
-const DELETE_BUDGET: Duration = Duration::from_millis(15);
-
-#[derive(Default)]
-pub(super) struct Deletion {
-    queue: Vec<(i64, Option<PathBuf>)>,
-    problems: Vec<String>,
-    pub(super) done: usize,
-    pub(super) total: usize,
-    pub(super) check_after: bool,
-    started: Option<Instant>,
-}
-
-pub(super) fn remove_files(files: &[PathBuf]) -> Vec<String> {
-    let mut problems = Vec::new();
-    for file in files {
-        let shown = file.display();
-        if is_inside_other_app_data(file) {
-            problems.push(format!(
-                "The track {shown} was not deleted: it is inside the other DJ application's data folder."
-            ));
-        } else if !file.is_file() {
-            problems.push(format!("The track {shown} could not be located!"));
-        } else if let Err(e) = std::fs::remove_file(file) {
-            log::warn!("cannot delete {shown}: {e}");
-            problems.push(format!(
-                "The track {shown} could not be deleted! Make sure that the track is not \
-                 loaded in a deck or opened in another application."
-            ));
-        }
-    }
-    problems
-}
-
 use fades_library::library_file::{
     EXTENSION as LIBRARY_FILE, EXTENSIONS as LIBRARY_FILES, is_library_file,
 };
@@ -137,7 +105,9 @@ const IMPORT_REFRESH: Duration = Duration::from_secs(1);
 mod reading;
 
 pub(super) struct FolderImport {
-    files: Receiver<(PathBuf, FileFacts)>,
+    files: Receiver<(PathBuf, FileFacts, Option<Found>)>,
+    /// New files that are tracks deleted before, not yet taken back.
+    returning: VecDeque<Returning>,
     /// The folders the scan reads: those that are there.
     scanned: Receiver<Vec<PathBuf>>,
     refreshed: Instant,
@@ -472,99 +442,6 @@ impl Browser {
         self.refresh();
     }
 
-    pub(super) fn delete_selection(&mut self) {
-        let tracks: Vec<i64> = self
-            .acting_selection()
-            .into_iter()
-            .filter(|&id| id >= 0)
-            .collect();
-        if tracks.iter().any(|t| self.loaded.contains(t)) {
-            crate::toast::warning(
-                "The track(s) you attempt to delete are currently loaded into the deck(s). \
-                 Please unload them first.",
-            );
-            return;
-        }
-        if !tracks.is_empty() {
-            self.deleting = Some((tracks, false));
-        }
-    }
-
-    pub(super) fn delete_tracks(&mut self, tracks: &[i64], from_disk: bool) {
-        let jobs: Vec<(i64, Option<PathBuf>)> = tracks
-            .iter()
-            .map(|&id| {
-                let file = self
-                    .row(id)
-                    .filter(|_| from_disk)
-                    .map(|t| PathBuf::from(fades_library::drives::file_part(&t.path)));
-                (id, file)
-            })
-            .collect();
-        if jobs.is_empty() {
-            return;
-        }
-        self.selection.clear();
-        let deletion = self.deletion.get_or_insert_with(Deletion::default);
-        deletion.started.get_or_insert_with(Instant::now);
-        deletion.total += jobs.len();
-        deletion.queue.extend(jobs);
-        if let Some(ctx) = &self.ctx {
-            ctx.request_repaint();
-        }
-    }
-
-    pub(super) fn collect_deletion(&mut self) {
-        let Some(mut deletion) = self.deletion.take() else {
-            return;
-        };
-        let start = Instant::now();
-        while !deletion.queue.is_empty() && start.elapsed() < DELETE_BUDGET {
-            let n = deletion.queue.len().min(DELETE_CHUNK);
-            let (ids, files): (Vec<i64>, Vec<Option<PathBuf>>) = deletion.queue.drain(..n).unzip();
-            let result = self.with_lib(|lib| lib.delete_tracks(&ids));
-            if result.is_ok() {
-                self.undo_notes.push(crate::undo::Note::Removed(ids));
-            }
-            Self::report(result);
-            let files: Vec<PathBuf> = files.into_iter().flatten().collect();
-            deletion.problems.extend(remove_files(&files));
-            deletion.done += n;
-        }
-        if !deletion.queue.is_empty() {
-            self.deletion = Some(deletion);
-            if let Some(ctx) = &self.ctx {
-                ctx.request_repaint();
-            }
-            return;
-        }
-        if !deletion.problems.is_empty() {
-            crate::toast::error(deletion.problems.join("\n"));
-        }
-        self.activity.push(
-            crate::activity::Level::Done,
-            format!(
-                "{} {}",
-                crate::i18n::tr("Deleted:"),
-                super::analysis::count(deletion.done)
-            ),
-        );
-        self.refresh();
-        if deletion.check_after {
-            self.check_consistency();
-        }
-    }
-
-    /// The deletion running, as the status row shows it.
-    pub(super) fn deletion_job(&self) -> Option<Job> {
-        let deletion = self.deletion.as_ref()?;
-        let job = Job::new(JobKind::Deletion, "Deleting").counted(deletion.done, deletion.total);
-        Some(match deletion.started {
-            Some(started) => job.since(started),
-            None => job,
-        })
-    }
-
     /// The music folders' import running, as the status row shows it: the
     /// new files read so far (how many there are is not known before).
     pub(super) fn import_job(&self) -> Option<Job> {
@@ -608,6 +485,7 @@ impl Browser {
         }
         let known: HashSet<String> = self.by_path.keys().cloned().collect();
         let mounts = self.scan.drives.mounts().clone();
+        let memory = self.recall.memory().cloned();
         let (tx, rx) = std::sync::mpsc::channel();
         let (scanned_tx, scanned) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -632,15 +510,18 @@ impl Browser {
                         .filter(|p| !known.contains(p.to_string_lossy().as_ref())),
                 );
             }
-            reading::read_in_order(
-                &found,
-                reading::readers(),
-                &FileFacts::read,
-                |file, facts| tx.send((file.to_path_buf(), facts)).is_ok(),
-            );
+            let deleted = memory.map(|m| m.index());
+            let read = |file: &Path| {
+                let was = deleted.as_ref().and_then(|d: &Index| d.find(file));
+                (FileFacts::read(file), was)
+            };
+            reading::read_in_order(&found, reading::readers(), &read, |file, (facts, was)| {
+                tx.send((file.to_path_buf(), facts, was)).is_ok()
+            });
         });
         self.scan.import = Some(FolderImport {
             files: rx,
+            returning: VecDeque::new(),
             scanned,
             refreshed: Instant::now(),
             read: 0,
@@ -653,11 +534,16 @@ impl Browser {
             return;
         };
         let mut batch = Vec::new();
-        let finished = loop {
+        let mut taken = 0;
+        let read_all = loop {
             match import.files.try_recv() {
-                Ok(file) => {
-                    batch.push(file);
-                    if batch.len() >= FOLDER_IMPORT_BATCH {
+                Ok((file, facts, was)) => {
+                    taken += 1;
+                    match was {
+                        Some(was) => import.returning.push_back((file, facts, was)),
+                        None => batch.push((file, facts)),
+                    }
+                    if taken >= FOLDER_IMPORT_BATCH {
                         break false;
                     }
                 }
@@ -665,13 +551,21 @@ impl Browser {
                 Err(TryRecvError::Disconnected) => break true,
             }
         };
-        import.read += batch.len();
-        let added: Vec<i64> = match &mut self.lib {
+        import.read += taken;
+        let mut returning = std::mem::take(&mut import.returning);
+        let (mut added, new) = self.bring_back_returning(&mut returning);
+        batch.extend(new);
+        let finished = read_all && returning.is_empty();
+        added.extend(match &mut self.lib {
             Ok(lib) if !batch.is_empty() => lib
                 .add_read_files(batch)
                 .map_or_default(|ids| ids.into_iter().flatten().collect()),
             _ => Vec::new(),
+        });
+        let Some(import) = &mut self.scan.import else {
+            return;
         };
+        import.returning = returning;
         let refresh =
             finished || (!added.is_empty() && import.refreshed.elapsed() >= IMPORT_REFRESH);
         if refresh {
@@ -724,13 +618,16 @@ impl Browser {
         let Ok(lib) = &mut self.lib else {
             return Vec::new();
         };
-        let ids: Vec<i64> = files
+        let added: Vec<(i64, PathBuf)> = files
             .iter()
             .filter(|f| crate::is_audio(f))
-            .filter_map(|f| lib.add_file(f).ok())
+            .filter_map(|f| Some((lib.add_file(f).ok()?, f.clone())))
             .collect();
+        let ids: Vec<i64> = added.iter().map(|(id, _)| *id).collect();
         self.message = Some(format!("Added {} file(s)", ids.len()));
+        let new = self.not_listed(&added);
         self.refresh();
+        self.recall(new, &[]);
         ids
     }
 
@@ -792,36 +689,5 @@ impl Browser {
         if self.source == Source::Recordings {
             self.recompute();
         }
-    }
-
-    pub(super) fn purge_recordings(&mut self) {
-        if self.selection.len() > 0 {
-            self.ask = Some(Ask::destructive(
-                "Delete",
-                "Attention: The selected file will be PURGED! Do you really want to delete the \
-                 selected tracks?",
-                "Delete",
-                BrowserAsk::PurgeRecordings,
-            ));
-        }
-    }
-
-    pub(super) fn delete_recordings(&mut self) {
-        let Some(list) = self.recordings else { return };
-        let files: Vec<PathBuf> = self
-            .selected_rows()
-            .iter()
-            .filter_map(|&(_, id)| self.row(id))
-            .map(|t| PathBuf::from(&t.path))
-            .collect();
-        let entries = self.selected_entries();
-        self.selection.clear();
-        let result = self.with_lib(|lib| lib.remove_entries(list, &entries));
-        Self::report(result);
-        let problems = remove_files(&files);
-        if !problems.is_empty() {
-            crate::toast::error(problems.join("\n"));
-        }
-        self.recompute();
     }
 }

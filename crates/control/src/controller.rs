@@ -2,6 +2,7 @@ use std::sync::mpsc::Sender;
 
 use crate::display::Frame;
 use crate::feedback::Feedback;
+use crate::relative::Source;
 use crate::{Action, Input, InputEvent, Mapping, MappingSet, Trigger};
 
 pub type EventSender = Sender<(String, InputEvent)>;
@@ -24,6 +25,14 @@ pub trait Controller {
     fn name(&self) -> &'static str;
     fn source(&self) -> &'static str;
     fn connected(&self) -> bool;
+    /// Whether the controller is plugged in, held by the app or not.
+    fn present(&self) -> bool {
+        self.connected()
+    }
+    /// Takes the controller when it is plugged in, or lets it go: its
+    /// lights out, its device closed, free for others. A controller starts
+    /// let go of.
+    fn hold(&mut self, _on: bool) {}
     fn default_mappings(&self) -> Vec<Mapping>;
     fn upgrade_mapping(&self, _mapping: &Mapping) -> Option<Mapping> {
         None
@@ -32,12 +41,17 @@ pub trait Controller {
         false
     }
     fn translate(&mut self, set: &MappingSet, event: &InputEvent) -> Vec<(Action, Trigger)> {
-        set.map(event)
+        self.peek(set, event)
     }
     /// What `translate` would give for `event` now, without changing the
     /// driver's state (the direct path checks its routes with it).
     fn peek(&self, set: &MappingSet, event: &InputEvent) -> Vec<(Action, Trigger)> {
-        set.map(event)
+        set.map_source(
+            event,
+            &mut Source::for_native(self.name()),
+            &Feedback::default(),
+            &|_| None,
+        )
     }
     /// Shows the app's state on the device; `set` tells what each control
     /// does now, for lights that follow it.

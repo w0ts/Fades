@@ -2,6 +2,9 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use super::wav_marks;
+use crate::track_list::embedded::Embedded;
+
 const CHANNELS: u16 = 2;
 
 /// The sample formats of a WAV file.
@@ -122,7 +125,7 @@ impl WavWriter {
         self.data
     }
 
-    pub fn finish(mut self) -> std::io::Result<()> {
+    pub fn finish(&mut self) -> std::io::Result<()> {
         let data = u32::try_from(self.data).unwrap_or(u32::MAX);
         self.file.seek(SeekFrom::Start(0))?;
         self.file.write_all(&header(self.format, self.rate, data))?;
@@ -130,6 +133,36 @@ impl WavWriter {
             .seek(SeekFrom::Start(self.format.header_len() + self.data))?;
         self.file.flush()
     }
+
+    /// Puts the track list into the finished file, after its audio. When
+    /// that fails the file is left as `finish` made it.
+    pub fn embed(&mut self, list: &Embedded) -> std::io::Result<()> {
+        let end = self.format.header_len() + self.data;
+        let mut chunks = wav_marks::chunks(list, self.rate);
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        // The audio's own chunk ends on an even byte too.
+        if !self.data.is_multiple_of(2) {
+            chunks.insert(0, 0);
+        }
+        // The size counts all but itself and the `RIFF` before it.
+        let riff = u32::try_from(end + chunks.len() as u64 - 8).map_err(std::io::Error::other)?;
+        let file = self.file.get_mut();
+        let written = append(file, end, &chunks, riff);
+        if written.is_err() {
+            file.set_len(end)?;
+        }
+        written
+    }
+}
+
+/// Writes `chunks` at `end`, then the file's size with them.
+fn append(file: &mut File, end: u64, chunks: &[u8], riff: u32) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(end))?;
+    file.write_all(chunks)?;
+    file.seek(SeekFrom::Start(4))?;
+    file.write_all(&riff.to_le_bytes())
 }
 
 #[cfg(test)]
@@ -159,6 +192,46 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn one_track() -> Embedded {
+        Embedded {
+            chapters: vec![fades_mp3::Chapter {
+                start_s: 0.0,
+                end_s: 1.0,
+                name: "One".into(),
+            }],
+            text: "0:00 One".into(),
+        }
+    }
+
+    #[test]
+    fn a_list_after_audio_of_an_odd_length_starts_on_an_even_byte() {
+        let path = std::env::temp_dir().join(format!("fades-wav-odd-{}.wav", std::process::id()));
+        let mut w = WavWriter::create(&path, Pcm::Pcm24, 44_100).unwrap();
+        // Half a frame too many: 9 bytes.
+        w.write(&[0.5; 3], 1.0).unwrap();
+        w.finish().unwrap();
+        w.embed(&one_track()).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes[40..44], 9u32.to_le_bytes());
+        assert_eq!(bytes[53..58], *b"\0cue ");
+        assert_eq!(bytes[4..8], (bytes.len() as u32 - 8).to_le_bytes());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_list_that_cannot_go_in_leaves_the_recording_as_it_was() {
+        let path = std::env::temp_dir().join(format!("fades-wav-full-{}.wav", std::process::id()));
+        let mut w = WavWriter::create(&path, Pcm::Pcm16, 44_100).unwrap();
+        w.write(&[0.5; 200], 1.0).unwrap();
+        w.finish().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        // As if the audio took all a WAV file can hold.
+        w.data = u64::from(u32::MAX) - 60;
+        assert!(w.embed(&one_track()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

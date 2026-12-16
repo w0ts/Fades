@@ -15,6 +15,7 @@ pub mod grid_versions;
 mod history;
 mod id3_repair;
 pub mod identity;
+pub mod kept;
 pub mod lead;
 pub mod library_file;
 pub mod maintenance;
@@ -53,6 +54,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 pub use audio_hash::{FileHashes, audio_hash, file_hashes};
 pub use history::{GuestPlay, HistoryEntry, HistorySession};
 pub use identity::tag_uid_of;
+pub use kept::KeptTrack;
 pub use sample_deck::SampleSetRow;
 pub use smart::Query;
 
@@ -1108,6 +1110,16 @@ impl Library {
         self.conn
             .execute("UPDATE tracks SET uid = ?2 WHERE id = ?1", params![id, uid])?;
         Ok(Some(uid))
+    }
+
+    /// The track's identity if it was worked out before: never reads the
+    /// file, unlike [`Library::track_uid`].
+    pub fn known_uid(&self, id: i64) -> Result<Option<String>> {
+        let uid: Option<Option<String>> = self
+            .conn
+            .query_row("SELECT uid FROM tracks WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        Ok(uid.flatten())
     }
 
     /// The local track with this identity (or one it went by before, an

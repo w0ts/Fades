@@ -699,6 +699,8 @@ mod pane_rows;
 mod phone_edges;
 mod phone_four;
 mod phone_touch;
+mod track_list;
+mod trash;
 
 /// The labels of the library's two buttons, which stand in the phone's
 /// island strip.

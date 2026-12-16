@@ -30,6 +30,8 @@ pub(super) enum Pending {
     MoveEntries(i64, Vec<usize>, usize),
     RemoveFromHistory(i64),
     PurgeRecordings,
+    /// A recording's track list, in place of the list.
+    TrackList(i64),
     Rate(u8),
     /// A rating picked in the rating popup, for the tracks it named.
     RateTrack(Vec<i64>, u8),
@@ -750,6 +752,7 @@ impl Browser {
             Pending::DeleteStems(id) => return self.delete_stems(id),
             Pending::DeleteFromCollection => return self.delete_selection(),
             Pending::PurgeRecordings => return self.purge_recordings(),
+            Pending::TrackList(id) => return self.open_recording_tracks(id),
             Pending::RemoveFromHistory(session) => self.remove_selected_from_history(session),
         };
         Self::report(result);

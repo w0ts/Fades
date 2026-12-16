@@ -42,6 +42,8 @@ impl From<MoveSize> for u8 {
 impl MoveSize {
     pub const ULTRA_FINE: Self = Self(0);
     pub const FINE: Self = Self(1);
+    pub const ONE_BEAT: Self = Self(6);
+    /// The active loop's own length.
     pub const LOOP: Self = Self(12);
 
     pub fn new(index: u8) -> Option<Self> {

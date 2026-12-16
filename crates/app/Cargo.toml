@@ -47,8 +47,9 @@ signal-hook = "0.3"
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 fades-usb = { path = "../usb" }
 rfd = "0.17.2"
-# The Duplicates page moves the files of merged copies to the system's Trash.
-trash = "5.2"
+# Deleted files go to the system's Trash. At least this version: earlier ones
+# can delete for good on Windows where the Recycle Bin does not take a file.
+trash = "5.4.2"
 eframe = { version = "0.37.0", features = ["persistence"] }
 
 # On iOS without eframe's `clipboard` feature: its `arboard` has no iOS

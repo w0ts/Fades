@@ -189,19 +189,10 @@ impl App {
     /// The note of a track the User loads on `deck` over a set: its number
     /// in the set, the set's tracks first.
     pub(super) fn overdub_note_for_load(&mut self, deck: usize) -> u64 {
-        let Some(id) = self
-            .decks
-            .get(deck)
-            .and_then(crate::deck_view::DeckView::track_id)
-        else {
+        let (Some(deck), Some(p)) = (self.decks.get(deck), &mut self.set.playback) else {
             return 0;
         };
-        let browser = &mut self.browser;
-        let Some(p) = &mut self.set.playback else {
-            return 0;
-        };
-        p.added
-            .note_track(id, || super::set_recording::track_entry(browser, id))
+        p.added.note_deck(deck, &mut self.browser)
     }
 
     /// The playback stops: its overdub's recorder is asked to stop, and the

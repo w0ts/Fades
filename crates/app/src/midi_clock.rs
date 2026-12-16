@@ -373,6 +373,25 @@ impl MidiClock {
         }
     }
 
+    /// The clock goes out to an output that is not there (the tests open
+    /// no port).
+    #[cfg(test)]
+    pub(crate) fn pretend_sending(&mut self) {
+        self.send = true;
+        self.sender = Some(Sender {
+            ports: Vec::new(),
+            waits: Arc::default(),
+            stop: Arc::default(),
+            finish: Arc::default(),
+            thread: None,
+        });
+    }
+
+    /// Whether the clock goes out to an output now.
+    pub fn sending(&self) -> bool {
+        self.send && self.sender.is_some()
+    }
+
     fn open_ports(&self) -> &[String] {
         self.sender.as_ref().map_or(&[], |s| s.ports.as_slice())
     }

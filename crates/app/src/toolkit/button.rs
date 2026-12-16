@@ -261,6 +261,8 @@ pub struct Button<'a> {
     /// Icon and text from the left edge (a menu row), room for the icon
     /// kept when there is none.
     left: bool,
+    /// The widest text this button will show (`steady`).
+    widest: Option<&'a str>,
 }
 
 impl<'a> Button<'a> {
@@ -277,7 +279,15 @@ impl<'a> Button<'a> {
             role: Role::Plain,
             italic: false,
             left: false,
+            widest: None,
         }
+    }
+
+    /// A button whose text changes while it shows (a running time): as wide
+    /// as with the text `widest`, every text starting at the same place.
+    pub fn steady(mut self, widest: &'a str) -> Self {
+        self.widest = Some(widest);
+        self
     }
 
     /// A button showing an icon and a short text after it.
@@ -441,11 +451,12 @@ impl Widget for Button<'_> {
         let p = palette();
         let font = sans(self.text_size);
         let text = crate::i18n::tr(self.text);
+        let reserved = self.widest.unwrap_or(self.text);
         let natural =
             if (self.icon.is_some() || self.swatch.is_some() || self.left) && !text.is_empty() {
-                icon_text_width(ui, self.text, self.text_size)
+                icon_text_width(ui, reserved, self.text_size)
             } else {
-                width(ui, self.text, self.text_size)
+                width(ui, reserved, self.text_size)
             };
         let size = self
             .size
@@ -493,7 +504,7 @@ impl Widget for Button<'_> {
             // An icon with a text: the icon on the left, the text after it,
             // the pair centred in a button wider than they are.
             Some(icon) if !text.is_empty() => {
-                let group = icon_text_width(ui, self.text, self.text_size) - 2.0 * PADDING;
+                let group = icon_text_width(ui, reserved, self.text_size) - 2.0 * PADDING;
                 let left = if self.left {
                     rect.left() + PADDING
                 } else {
@@ -515,6 +526,13 @@ impl Widget for Button<'_> {
                     Align2::LEFT_CENTER,
                     label,
                 );
+            }
+            None if self.widest.is_some() => {
+                let group = width(ui, reserved, self.text_size) - 2.0 * PADDING;
+                let left = (rect.center().x - group / 2.0).max(rect.left() + PADDING);
+                let label = (text, font, ink, self.italic);
+                let at = pos2(left, rect.center().y);
+                paint_text(&painter, at, Align2::LEFT_CENTER, label);
             }
             None => {
                 let label = (text, font, ink, self.italic);

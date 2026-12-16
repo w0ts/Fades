@@ -7,7 +7,7 @@ use eframe::egui::{self, Event, PointerButton, Pos2, Rect, Shape, vec2};
 
 use super::list_ui_tests::{browser, button, click_text, context, frame};
 use super::walk::{Page, Stop};
-use super::{Browser, BrowserAction, SetListing, Source, TreeNode};
+use super::{Browser, BrowserAction, ListPage, SetListing, Source, TreeNode};
 
 fn texts(b: &mut Browser, ctx: &egui::Context) -> Vec<String> {
     frame(b, ctx, Vec::new())
@@ -111,7 +111,7 @@ fn the_entry_shows_the_sets_in_place_of_the_track_list() {
         "the sets are not rows of the tree: {tree:?}"
     );
     click_text(&mut b, &ctx, "Sets");
-    assert!(b.sets_page);
+    assert_eq!(b.list_page, Some(ListPage::Sets));
     assert_eq!(b.lit(), super::lit::Lit::Sets);
     assert_eq!(b.lit_source(), None, "no source row lit");
     let page = texts(&mut b, &ctx);
@@ -129,7 +129,7 @@ fn the_entry_shows_the_sets_in_place_of_the_track_list() {
     }
     assert!(!page.iter().any(|t| t == "Ann"), "no track list: {page:?}");
     click_text(&mut b, &ctx, "Collections");
-    assert!(!b.sets_page, "a list brings the tracks back");
+    assert!(b.list_page.is_none(), "a list brings the tracks back");
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn a_row_click_or_open_plays_the_set_and_delete_asks_the_app() {
         Vec::<&Path>::new(),
         "Delete does not open the set"
     );
-    assert!(b.sets_page, "the page stays");
+    assert_eq!(b.list_page, Some(ListPage::Sets), "the page stays");
 }
 
 #[test]
@@ -166,23 +166,23 @@ fn one_page_at_a_time() {
     let mut b = with_sets();
     b.open_dupes_page();
     b.open_sets_page();
-    assert!(b.sets_page && !b.dupes.page);
+    assert!(b.list_page == Some(ListPage::Sets) && !b.dupes.page);
     b.open_tagging_page();
-    assert!(!b.sets_page, "Tagging closes it");
+    assert!(b.list_page.is_none(), "Tagging closes it");
     b.open_sets_page();
     assert!(!b.tagging_page_shown());
     b.open_editor_page();
-    assert!(!b.sets_page, "the editor closes it");
+    assert!(b.list_page.is_none(), "the editor closes it");
     b.open_sets_page();
     assert!(!b.editor_page_open());
     b.open_dupes_page();
-    assert!(!b.sets_page, "Duplicates closes it");
+    assert!(b.list_page.is_none(), "Duplicates closes it");
     b.open_sets_page();
     b.show(Source::Loops);
-    assert!(!b.sets_page, "a list closes it");
+    assert!(b.list_page.is_none(), "a list closes it");
     b.open_sets_page();
     b.set_hidden_nodes(&[TreeNode::Sets]);
-    assert!(!b.sets_page, "a hidden entry closes its page");
+    assert!(b.list_page.is_none(), "a hidden entry closes its page");
     assert!(!b.stops().contains(&Stop::Page(Page::Sets)));
 }
 
@@ -192,13 +192,16 @@ fn the_tree_encoder_opens_the_page_between_recordings_and_loops() {
     b.fill_empty_items();
     b.show(Source::Recordings);
     b.move_source(1);
-    assert!(b.sets_page, "the Sets row opens its page");
+    assert!(
+        b.list_page == Some(ListPage::Sets),
+        "the Sets row opens its page"
+    );
     b.move_source(1);
-    assert!(!b.sets_page);
+    assert!(b.list_page.is_none());
     assert_eq!(b.source, Source::Loops);
     b.move_source(-1);
-    assert!(b.sets_page);
+    assert_eq!(b.list_page, Some(ListPage::Sets));
     b.move_source(-1);
-    assert!(!b.sets_page);
+    assert!(b.list_page.is_none());
     assert_eq!(b.source, Source::Recordings);
 }
