@@ -84,13 +84,15 @@ pub(super) fn old_setup_natives(tables: &[Table]) -> Vec<String> {
     names
 }
 
-/// The drivers that were not connected before and are now.
-pub(super) fn plugged_in(before: &[bool], now: &[bool]) -> Vec<usize> {
-    now.iter()
-        .enumerate()
-        .filter(|&(i, &on)| on && !before.get(i).copied().unwrap_or(false))
-        .map(|(i, _)| i)
-        .collect()
+/// The native models plugged in that join the list by themselves: those
+/// neither in it nor taken out of it before.
+pub(super) fn first_seen(
+    plugged: &[&'static str],
+    listed: &[String],
+    removed: &[String],
+) -> Vec<&'static str> {
+    let known = |name: &str| listed.iter().chain(removed).any(|n| n == name);
+    plugged.iter().copied().filter(|n| !known(n)).collect()
 }
 
 /// The In-Port for one more unit of a model: a port of the model that is
@@ -135,24 +137,51 @@ impl Controls {
         }
     }
 
-    /// Puts a native controller in the list when it is plugged in.
-    pub(super) fn list_plugged_natives(&mut self) {
-        let now: Vec<bool> = self.devices.iter().map(|d| d.connected()).collect();
-        let new = plugged_in(&self.plugged, &now);
-        self.plugged = now;
-        let mut changed = false;
-        for i in new {
-            let name = self.devices[i].name();
-            if !self.is_listed_native(name) {
-                self.set
-                    .natives
-                    .get_or_insert_default()
-                    .push(name.to_owned());
-                changed = true;
-            }
+    /// Reads a setup an older version saved: its native controllers, and
+    /// whose each of their rows is.
+    pub(super) fn read_old_natives(&mut self) {
+        self.list_old_natives();
+        self.set.own_native_rows();
+    }
+
+    /// Puts a native controller in the list the first time it is plugged
+    /// in; one taken out of the list stays out.
+    pub(super) fn list_new_natives(&mut self) {
+        let plugged: Vec<&'static str> = self
+            .devices
+            .iter()
+            .filter(|d| d.present())
+            .map(|d| d.name())
+            .collect();
+        let new = first_seen(&plugged, self.listed_natives(), &self.set.removed_natives);
+        if new.is_empty() {
+            return;
         }
-        if changed {
-            self.save();
+        for name in new {
+            self.list_native(name);
+        }
+        self.save();
+    }
+
+    /// Puts the native controller `name` in the list and takes the device.
+    pub(super) fn list_native(&mut self, name: &'static str) {
+        self.set.removed_natives.retain(|n| n != name);
+        if !self.is_listed_native(name) {
+            self.set
+                .natives
+                .get_or_insert_default()
+                .push(name.to_owned());
+        }
+        self.hold_listed_natives();
+    }
+
+    /// The drivers of the controllers in the list take their device; the
+    /// others leave it alone, free to be used as a MIDI controller.
+    pub(super) fn hold_listed_natives(&mut self) {
+        let listed = self.set.natives.as_deref().unwrap_or_default();
+        for d in &mut self.devices {
+            let on = listed.iter().any(|n| n == d.name());
+            d.hold(on);
         }
     }
 
@@ -216,7 +245,7 @@ impl Controls {
             add = self.add_menu(ui);
             remove = ui
                 .add_enabled(self.manager.selected.is_some(), egui::Button::new(tr("Remove")))
-                .on_hover_text(tr("Removes the controller chosen and its mappings"))
+                .on_hover_text(tr("Removes the controller chosen"))
                 .clicked();
             let midi = matches!(self.manager.selected, Some(Selected::Device(i))
                 if self.set.devices.get(i).is_some_and(|d| d.kind == Kind::Midi));
@@ -316,12 +345,7 @@ impl Controls {
                 }
             }
             Add::Native(name) => {
-                if !self.is_listed_native(name) {
-                    self.set
-                        .natives
-                        .get_or_insert_default()
-                        .push(name.to_owned());
-                }
+                self.list_native(name);
                 self.select(Selected::Native(name));
                 self.save();
             }
@@ -428,19 +452,28 @@ impl Controls {
     }
 
     fn ask_remove(&mut self) {
-        let (name, confirm) = match self.manager.selected {
+        let (text, confirm) = match self.manager.selected {
             Some(Selected::Device(i)) => match self.set.devices.get(i) {
-                Some(d) => (d.title(), Confirm::RemoveDevice(i)),
+                Some(d) => (
+                    format!(
+                        "Remove {} and its mappings? A known model plugged in later is added again with its stock mapping.",
+                        d.title()
+                    ),
+                    Confirm::RemoveDevice(i),
+                ),
                 None => return,
             },
-            Some(Selected::Native(name)) => (name.to_owned(), Confirm::RemoveNative(name)),
+            Some(Selected::Native(name)) => (
+                format!(
+                    "Remove {name}? Its mappings are kept for when you add it again. Until then it can be used as a MIDI controller."
+                ),
+                Confirm::RemoveNative(name),
+            ),
             None => return,
         };
         self.manager.ask = Some(modal::Ask::destructive(
             tr("Remove controller"),
-            format!(
-                "Remove {name} and its mappings? A known model plugged in later is added again with its stock mapping."
-            ),
+            text,
             "Remove",
             confirm,
         ));
@@ -462,18 +495,17 @@ impl Controls {
         self.save();
     }
 
-    /// Takes a native controller out of the list: back to its stock
-    /// mapping, the user's own ones deleted, and its controls ignored.
+    /// Takes a native controller out of the list, and keeps it out: its
+    /// device is let go of. Its mappings stay, unused, for when it is added
+    /// again.
     pub(super) fn remove_native(&mut self, name: &'static str) {
-        let owner = Owner::Native(name.to_owned());
-        self.use_stock_of(&owner);
-        let stock = self.set.active_table(&owner).map(|i| self.set.tables[i].id);
-        self.set
-            .tables
-            .retain(|t| t.owner != owner || Some(t.id) == stock);
         if let Some(natives) = &mut self.set.natives {
             natives.retain(|n| n != name);
         }
+        if !self.set.removed_natives.iter().any(|n| n == name) {
+            self.set.removed_natives.push(name.to_owned());
+        }
+        self.hold_listed_natives();
         self.manager.selected = None;
         self.save();
     }
@@ -563,15 +595,12 @@ mod tests {
     }
 
     #[test]
-    fn a_driver_joins_when_it_is_plugged_in() {
-        assert_eq!(plugged_in(&[], &[true, false]), vec![0]);
-        assert_eq!(plugged_in(&[true, false], &[true, true]), vec![1]);
-        assert_eq!(
-            plugged_in(&[true], &[true]),
-            Vec::<usize>::new(),
-            "already there"
-        );
-        assert_eq!(plugged_in(&[true], &[false]), Vec::<usize>::new());
+    fn a_controller_joins_by_itself_the_first_time_it_is_seen() {
+        let none = Vec::<&str>::new();
+        assert_eq!(first_seen(&["S4", "X1"], &s(&["S4"]), &[]), ["X1"]);
+        assert_eq!(first_seen(&["S4"], &s(&["S4"]), &[]), none, "in the list");
+        assert_eq!(first_seen(&["X1"], &[], &s(&["X1"])), none, "taken out");
+        assert_eq!(first_seen(&[], &[], &[]), none);
     }
 
     #[test]

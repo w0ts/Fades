@@ -117,6 +117,14 @@ impl Controller for S4Mk3 {
         self.device.connected()
     }
 
+    fn present(&self) -> bool {
+        self.device.present()
+    }
+
+    fn hold(&mut self, on: bool) {
+        self.device.hold(on);
+    }
+
     fn default_mappings(&self) -> Vec<Mapping> {
         (self.layout.default_mappings)()
     }
@@ -813,6 +821,7 @@ impl S4State {
             stem_knobs: layout.name == crate::kontrol::s4mk2::NAME,
             mk2_pads: crate::s4_options::has_pickers(layout.name),
             s4_family: crate::s4_options::is_s4(layout.name),
+            source: crate::relative::Source::for_native(layout.name),
             ..Self::default()
         }
     }
@@ -1733,7 +1742,7 @@ fn strip_input(
     let Input::Hid(name) = &event.input else {
         return None;
     };
-    if set.overrides(&event.input) {
+    if set.overrides(&event.input, state.source.native) {
         return None;
     }
     let name = name.as_str();
@@ -1806,7 +1815,7 @@ fn translate_controls(
     let Input::Hid(name) = &event.input else {
         return map_table(state, set, event);
     };
-    if set.overrides(&event.input) {
+    if set.overrides(&event.input, state.source.native) {
         return map_table(state, set, event);
     }
     if !name.ends_with(".Shift") {

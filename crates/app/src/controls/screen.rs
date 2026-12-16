@@ -4,6 +4,7 @@
 //! once, like the Controller Manager's.
 
 use fades_control::device::Kind;
+use fades_control::relative::Source;
 use fades_control::screen_learn::{self, ModifierPick, Session};
 use fades_control::table::Owner;
 use fades_control::{Action, Input, InputEvent, Mapping};
@@ -63,14 +64,19 @@ impl Controls {
     /// controls that change the modifier layer and the keyboard's Esc.
     /// Returns whether the event was taken.
     pub fn learn_on_screen(&mut self, source: &str, event: &InputEvent) -> bool {
-        let native = self.devices.iter().any(|d| d.source() == source);
-        let port = (!native && source != KEYBOARD).then_some(source);
+        let native = self
+            .devices
+            .iter()
+            .find(|d| d.source() == source)
+            .map(|d| d.name());
+        let port = (native.is_none() && source != KEYBOARD).then_some(source);
+        let from = native.map_or_else(|| Source::for_port(source), Source::for_native);
         let Some(session) = &mut self.screen_learn else {
             return false;
         };
         if session.armed().is_none()
             || is_escape(source, &event.input)
-            || screen_learn::changes_modifier(&self.set, &event.input, Some(source))
+            || screen_learn::changes_modifier(&self.set, &event.input, &from)
         {
             return false;
         }
@@ -84,6 +90,7 @@ impl Controls {
         let midi = matches!(mapping.input, Input::Midi { .. } | Input::MidiPair { .. });
         mapping.port = port.filter(|_| midi).map(str::to_owned);
         mapping.device = self.device_for(source, &mapping.input);
+        mapping.native = native.map(str::to_owned);
         let (at, replaced) = screen_learn::assign(&mut self.set, mapping);
         self.changed(at);
         let m = &self.set.mappings[at];
@@ -115,10 +122,13 @@ impl Controls {
     }
 
     /// Whose mapping list mapping `m` is in: its device's, or the native
-    /// controller's that owns its input.
+    /// controller's it names (one that has its input when it names none).
     fn owner_of_mapping(&self, m: &Mapping) -> Option<Owner> {
         if let Some(id) = m.device {
             return Some(Owner::Device(id));
+        }
+        if let Some(name) = &m.native {
+            return Some(Owner::Native(name.clone()));
         }
         self.devices
             .iter()

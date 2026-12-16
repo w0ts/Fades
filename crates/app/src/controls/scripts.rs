@@ -147,16 +147,17 @@ impl Controls {
         out
     }
 
-    /// The scripts of a native controller's event: its driver maps the
+    /// The scripts of an event of the native controller `name`: its driver maps the
     /// plain mappings, the scripts run here.
     pub(super) fn native_scripts(
         &mut self,
+        name: &str,
         source: &str,
         event: &InputEvent,
     ) -> Vec<(Action, Trigger)> {
         let calls: Vec<(usize, Cause)> = self
             .set
-            .scripted(event, None, &self.shown)
+            .scripted(event, name, &self.shown)
             .into_iter()
             .map(|at| (at, Cause::Input(event.clone())))
             .collect();

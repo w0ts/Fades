@@ -1,10 +1,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::{Blocks, led_messages};
 use crate::InputEvent;
-use crate::s4mk3::{Decoder, Layout, LinkStatus, Outputs, RETRY};
+use crate::s4mk3::{Decoder, Layout, LinkStatus, Outputs};
 
 type Handle = rusb::DeviceHandle<rusb::GlobalContext>;
 
@@ -39,13 +39,19 @@ pub(crate) fn supervise(
 ) {
     let mut leds = None;
     while running.load(Ordering::Relaxed) {
-        match open(layout) {
+        let held = status.held();
+        let device = find(layout);
+        status.set_present(device.is_some(), wake);
+        match device.filter(|_| held).ok_or(None).and_then(|d| open(&d)) {
             Ok((handle, interface)) => {
                 status.set_problem(None);
                 status.connected.store(true, Ordering::Relaxed);
                 wake();
-                run(layout, &handle, events, outputs, &mut leds, running, wake);
+                let wanted = || running.load(Ordering::Relaxed) && status.held();
+                run(layout, &handle, events, outputs, &mut leds, &wanted, wake);
                 let _ = handle.release_interface(interface);
+                // Closed before the app hears it is let go of.
+                drop(handle);
                 status.connected.store(false, Ordering::Relaxed);
                 wake();
             }
@@ -55,10 +61,7 @@ pub(crate) fn supervise(
             leds = Some(latest.0);
         }
         outputs.drain_unused();
-        let until = Instant::now() + RETRY;
-        while running.load(Ordering::Relaxed) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        status.pause(held, running, || {});
     }
 }
 
@@ -74,10 +77,9 @@ fn interface_of(device: &rusb::Device<rusb::GlobalContext>) -> Option<u8> {
     })
 }
 
-/// Opens the device. Fails without a reason while it is absent, and with
-/// one when it is present but can't be used.
-fn open(layout: &Layout) -> Result<(Handle, u8), Option<&'static str>> {
-    let device = crate::usb::exclusive(|| {
+/// The device, when it is plugged in; not opened.
+fn find(layout: &Layout) -> Option<rusb::Device<rusb::GlobalContext>> {
+    crate::usb::exclusive(|| {
         rusb::devices().ok().and_then(|list| {
             list.iter().find(|d| {
                 d.device_descriptor().is_ok_and(|desc| {
@@ -86,8 +88,11 @@ fn open(layout: &Layout) -> Result<(Handle, u8), Option<&'static str>> {
             })
         })
     })
-    .ok_or(None)?;
-    let interface = interface_of(&device).ok_or(Some("its control interface is missing"))?;
+}
+
+/// Opens the device, or says why it can't be used.
+fn open(device: &rusb::Device<rusb::GlobalContext>) -> Result<(Handle, u8), Option<&'static str>> {
+    let interface = interface_of(device).ok_or(Some("its control interface is missing"))?;
     let handle = device.open().map_err(|e| Some(claim_problem(e)))?;
     let _ = handle.set_auto_detach_kernel_driver(true);
     handle
@@ -111,7 +116,7 @@ fn run(
     events: &Sender<(String, InputEvent)>,
     outputs: &Outputs,
     leds: &mut Option<Vec<u8>>,
-    running: &AtomicBool,
+    wanted: &dyn Fn() -> bool,
     wake: &dyn Fn(),
 ) {
     let source = layout.source;
@@ -121,7 +126,7 @@ fn run(
     let _ = handle.write_bulk(COMMANDS, &[DEVICE_INFO], TIMEOUT);
     let mut sent: Option<Vec<u8>> = None;
     let mut buf = [0u8; 512];
-    while running.load(Ordering::Relaxed) {
+    while wanted() {
         outputs.drain_unused();
         if let Some(latest) = outputs.leds.try_iter().last() {
             *leds = Some(latest.0);

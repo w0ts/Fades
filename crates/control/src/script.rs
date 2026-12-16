@@ -210,7 +210,7 @@ pub enum Run {
     Off,
 }
 
-/// Which script is which: its text, on its mapping's input and port. A
+/// Which script is which: its text, on its mapping's controller and input. A
 /// script edited is a new one (its state starts again, and a script that
 /// was turned off gets another go).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -218,6 +218,7 @@ pub struct ScriptKey {
     pub source: String,
     pub input: Input,
     pub port: Option<String>,
+    pub native: Option<String>,
 }
 
 impl ScriptKey {
@@ -226,6 +227,7 @@ impl ScriptKey {
             source: m.script.clone(),
             input: m.input.clone(),
             port: m.port.clone(),
+            native: m.native.clone(),
         }
     }
 }

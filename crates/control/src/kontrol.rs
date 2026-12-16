@@ -226,9 +226,17 @@ impl Features {
 
 /// The layout of a native controller by its model name, the S4 MK3 included.
 pub fn layout(name: &str) -> Option<&'static Layout> {
-    std::iter::once(&*crate::s4mk3::S4)
-        .chain(layouts())
-        .find(|l| l.name == name)
+    all_layouts().find(|l| l.name == name)
+}
+
+/// The model name of the native controller whose events come from `source`.
+pub fn named_by_source(source: &str) -> Option<&'static str> {
+    all_layouts().find(|l| l.source == source).map(|l| l.name)
+}
+
+/// Every native controller's layout, the S4 MK3 included.
+pub(crate) fn all_layouts() -> impl Iterator<Item = &'static Layout> {
+    std::iter::once(&*crate::s4mk3::S4).chain(layouts())
 }
 
 pub fn features(name: &str) -> Option<Features> {

@@ -178,3 +178,24 @@ fn other_controllers_keep_their_lights() {
     let st = S4State::for_layout(&crate::kontrol::s4mk1::LAYOUT);
     assert!(!st.function_leds);
 }
+
+#[test]
+fn another_controller_s_rows_light_nothing_here() {
+    let f = Feedback::default();
+    let st = state(&f);
+    let row = |native: &str, action| crate::Mapping {
+        native: Some(native.to_owned()),
+        ..crate::Mapping::new(
+            Input::Hid("Left.Sync".into()),
+            action,
+            crate::Interaction::Trigger,
+        )
+    };
+    let mut set = MappingSet {
+        mappings: vec![row(crate::kontrol::x1mk2::NAME, Action::Snap)],
+        ..MappingSet::default()
+    };
+    assert_eq!(function(&st, &set, "Left.Sync"), None);
+    set.mappings.push(row(mk2().name, Action::Quantize));
+    assert_eq!(function(&st, &set, "Left.Sync"), Some(Action::Quantize));
+}
