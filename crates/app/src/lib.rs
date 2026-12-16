@@ -1145,7 +1145,9 @@ impl App {
             self.playing.contains(&true) || busy,
         );
         self.pace_background(&state);
+        self.watchdog_phase(watchdog::Phase::Sync);
         self.tick_wifi_sync(&ctx);
+        self.watchdog_phase(watchdog::Phase::Controls);
         for (deck, playing) in self.decks.iter_mut().zip(self.playing) {
             if !playing {
                 deck.clear_notice(deck_informer::Key::DeckLocked);

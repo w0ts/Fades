@@ -207,7 +207,8 @@ impl SyncHost {
 
     /// Ends a sweep that finished and starts one when due: after arrivals
     /// and rounds, when the settings changed (a name), and every
-    /// [`PLACE_RECHECK`] while files wait. Never while a round runs.
+    /// [`PLACE_RECHECK`] while files wait. Never while a round runs, nor
+    /// while the audio folders are worked out (they go by where files are).
     pub(super) fn place_received(
         &mut self,
         settings: &SyncSettings,
@@ -245,7 +246,10 @@ impl SyncHost {
                 .placing
                 .at
                 .is_none_or(|at| now.saturating_duration_since(at) >= PLACE_RECHECK);
-        if self.placing.running.is_some() || self.schedule.running() || !(self.placing.due || again)
+        if self.placing.running.is_some()
+            || self.planning.is_some()
+            || self.schedule.running()
+            || !(self.placing.due || again)
         {
             return;
         }
@@ -278,50 +282,6 @@ impl SyncHost {
         match spawned {
             Ok(handle) => self.placing.running = Some(Placing { handle }),
             Err(e) => log::warn!("fades sync: no sweep of the received files: {e}"),
-        }
-    }
-
-    /// Writes where each file this device sends sits in its music folders
-    /// (`places.json`), for the receivers to file them the same way: for
-    /// the own devices beside its catalog in the library folder `dir`
-    /// (every track with a file, so the places are there before any audio
-    /// is offered, and only while an own device takes part), for a guest in
-    /// its cut, for a host in what goes back to it (the files `plan`
-    /// offers). Read only: nothing of the files is touched.
-    pub(super) fn publish_places(
-        &self,
-        lib: &mut fades_library::Library,
-        (settings, dir, own): (&SyncSettings, &Path, DeviceId),
-        plan: Option<&super::shares::AudioPlan>,
-    ) {
-        let root = self.receive_roots();
-        let place = |files: &[(String, String, u64)]| places_of(files, &self.placing.music, &root);
-        let write = |at: PathBuf, places: &Places| {
-            if let Err(e) = places::write_at(&at, places) {
-                log::warn!("fades sync: places: {e}");
-            }
-        };
-        if settings.devices.iter().any(|d| settings.takes_part(d)) {
-            match fades_syncdata::scope_db::audio_files(lib.sync_connection()) {
-                Ok(files) => write(
-                    places::records_dir(&super::library_root(dir), &own.to_string()),
-                    &place(&files),
-                ),
-                Err(e) => log::warn!("fades sync: places: {e}"),
-            }
-        }
-        let Some(plan) = plan else { return };
-        for (guest, files) in &plan.guest_send {
-            let at = super::guest_folders::out_dir(dir, *guest);
-            if at.is_dir() {
-                write(at, &place(&sent(files)));
-            }
-        }
-        for (host, files) in &plan.back_send {
-            let at = super::back_folders::out_dir(dir, *host);
-            if at.is_dir() {
-                write(at, &place(&sent(files)));
-            }
         }
     }
 
@@ -371,18 +331,6 @@ pub(crate) fn places_of(
             .or_insert_with(|| fades_library::received::place_of(path, music, received));
     }
     out
-}
-
-/// The files of a folder's send map (`<uid>/<file>` → path) as
-/// (identity, path, size) for `places_of`.
-fn sent(files: &BTreeMap<String, PathBuf>) -> Vec<(String, String, u64)> {
-    files
-        .iter()
-        .filter_map(|(name, path)| {
-            let uid = name.split('/').next()?;
-            Some((uid.to_owned(), path.to_string_lossy().into_owned(), 0))
-        })
-        .collect()
 }
 
 #[cfg(test)]

@@ -42,7 +42,7 @@ impl App {
         if outcome.audio_added || outcome.lists_changed {
             // New tracks joined the library: its list and the matches with
             // the computers' tracks are read again.
-            self.browser.refresh();
+            self.browser.refresh_soon();
         }
         if outcome.pulled || outcome.audio_added {
             self.browser.refresh_remote();

@@ -33,6 +33,8 @@ pub(crate) enum Phase {
     Input,
     /// Controllers, undo, pad modes.
     Controls,
+    /// What the devices' syncs changed, and the audio they share.
+    Sync,
     /// Dialogs and housekeeping windows.
     Dialogs,
     /// The top and status bars and the layout.
@@ -47,11 +49,12 @@ pub(crate) enum Phase {
     Windows,
 }
 
-const PHASES: [Phase; 10] = [
+const PHASES: [Phase; 11] = [
     Phase::Idle,
     Phase::Decks,
     Phase::Input,
     Phase::Controls,
+    Phase::Sync,
     Phase::Dialogs,
     Phase::Panels,
     Phase::Browser,
@@ -67,6 +70,7 @@ impl Phase {
             Self::Decks => "decks",
             Self::Input => "input",
             Self::Controls => "controls",
+            Self::Sync => "sync",
             Self::Dialogs => "dialogs",
             Self::Panels => "panels",
             Self::Browser => "browser",

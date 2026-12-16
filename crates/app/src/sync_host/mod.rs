@@ -43,6 +43,7 @@ pub(crate) mod pair_line;
 pub(crate) mod peers;
 pub(crate) mod pending;
 pub(crate) mod placing;
+mod planning;
 pub(crate) mod rate;
 pub(crate) mod reach;
 pub(crate) mod removals;
@@ -451,6 +452,8 @@ pub(crate) struct SyncHost {
     /// The audio folders as last worked out, and when.
     audio: shares::AudioPlan,
     audio_planned: Option<Instant>,
+    /// The audio folders being worked out on a thread.
+    planning: Option<planning::Planning>,
     /// Work the audio folders out again (a round ended, the settings
     /// changed).
     audio_due: bool,
@@ -569,6 +572,7 @@ impl SyncHost {
             audio_arrived: Vec::new(),
             audio: shares::AudioPlan::default(),
             audio_planned: None,
+            planning: None,
             audio_due: true,
             audio_lines: Vec::new(),
             audio_read: None,
@@ -785,8 +789,10 @@ impl SyncHost {
         self.probe_library(now);
         // A round needs someone to exchange with: a node that only waits to
         // be found has none. What the last one brought is put in first, or
-        // this one would take along what is being replaced.
+        // this one would take along what is being replaced. Nor while the
+        // audio folders are worked out: a round changes what they go by.
         outcome.due = self.arrived.is_empty()
+            && self.planning.is_none()
             && self.running.as_ref().is_some_and(|r| !r.peers.is_empty())
             && self.schedule.start(now);
         outcome
@@ -936,67 +942,6 @@ impl SyncHost {
             peers: peers.to_vec(),
             folders: wanted,
         })
-    }
-
-    /// Works the audio folders out again when due: after a round or a
-    /// change of the settings, and every `AUDIO_RECHECK` while a receive
-    /// folder waits for the other device's list of files (its size is
-    /// checked before anything is let in). The progress lines follow every
-    /// few seconds. Never while a round holds the library.
-    fn plan_audio(&mut self, settings: &SyncSettings, now: Instant) {
-        let since =
-            |at: Option<Instant>| at.map_or(Duration::MAX, |at| now.saturating_duration_since(at));
-        let due =
-            self.audio_due || (self.audio.pending() && since(self.audio_planned) >= AUDIO_RECHECK);
-        if self.schedule.running() || (!due && since(self.audio_read) < PROBE) {
-            return;
-        }
-        let (Some(running), Some(dir), Some(own)) =
-            (&self.running, self.config.dir.clone(), self.device_id())
-        else {
-            return;
-        };
-        let engine = Arc::clone(&running.engine);
-        if due {
-            let Some(lib) = self.library.clone() else {
-                return;
-            };
-            let takes = self.takes_now(settings);
-            let apart = self.apart();
-            let Ok(mut lib) = lib.try_lock() else { return };
-            let planned = shares::plan(
-                &mut lib,
-                settings,
-                (&takes, &apart),
-                &dir,
-                own,
-                self.config.audio_dir.as_deref(),
-                &engine,
-            );
-            self.publish_places(&mut lib, (settings, &dir, own), planned.as_ref().ok());
-            drop(lib);
-            match planned {
-                Ok(plan) => {
-                    if plan != self.audio {
-                        let waited = self.waits_for();
-                        self.audio = plan;
-                        self.followed = None;
-                        // The sender's card says what does not fit here.
-                        if self.waits_for() != waited {
-                            self.schedule.note(Why::Asked, now);
-                        }
-                    }
-                }
-                Err(e) => log::warn!("fades sync: audio: {e}"),
-            }
-            self.audio_due = false;
-            self.audio_planned = Some(now);
-        }
-        self.audio_read = Some(now);
-        let lines = shares::progress(&self.audio, &engine, &mut self.transfers);
-        self.log_audio(&lines);
-        self.audio_lines = lines;
-        self.update_folders(settings);
     }
 
     /// Keeps the node's peers in line: devices gone are removed, new ones
@@ -1886,6 +1831,7 @@ impl SyncHost {
             });
         }
         self.end_placing();
+        self.end_planning();
         self.peers.touch(SystemTime::now());
         if let Some(path) = seen_path(&self.config) {
             self.peers.save_seen(&path);
