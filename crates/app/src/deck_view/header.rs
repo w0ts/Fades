@@ -48,6 +48,22 @@ fn mono(text: &str, size: f32, color: egui::Color32) -> RichText {
 }
 
 const SYNC_PHASE_TOLERANCE: f32 = 0.008;
+
+/// How deck `d`'s SYNC button shows: half lit while the deck is synced but
+/// off the beat.
+fn sync_light(sync: &SyncState, d: usize) -> Lit {
+    match (sync.synced[d], sync.phase_locked[d]) {
+        (false, _) => Lit::Off,
+        (true, true) if sync.phase[d].abs() < SYNC_PHASE_TOLERANCE => Lit::On,
+        (true, _) => Lit::Half,
+    }
+}
+
+/// What a press of deck `d`'s SYNC does, on the screen, a controller or the
+/// keyboard: off when the deck is in sync, else it is brought in sync.
+pub(crate) fn sync_press(sync: &SyncState, d: usize) -> Command {
+    Command::Sync(SyncCommand::SetSync(d, sync_light(sync, d) != Lit::On))
+}
 /// The phase offset: a solid, muted orange block with a bright edge.
 const PHASE_FILL: egui::Color32 = egui::Color32::from_rgb(0x96, 0x55, 0x28);
 const PHASE_EDGE: egui::Color32 = egui::Color32::from_rgb(0xE0, 0x7A, 0x2E);
@@ -649,13 +665,7 @@ impl DeckView {
         compact: bool,
         out: &mut Vec<Command>,
     ) {
-        let synced = sync.synced[self.index];
-        let phase = sync.phase[self.index];
-        let lit = match (synced, sync.phase_locked[self.index]) {
-            (false, _) => Lit::Off,
-            (true, true) if phase.abs() < SYNC_PHASE_TOLERANCE => Lit::On,
-            (true, _) => Lit::Half,
-        };
+        let lit = sync_light(sync, self.index);
         let small = vec2(COMPACT_BUTTON, 22.0);
         let sync_button = if compact {
             toolkit::Button::new("S").state(lit).size(small)
@@ -671,8 +681,7 @@ impl DeckView {
             .on_hover_text(tr("Synchronise the tempo and phase to the tempo master"))
             .clicked()
         {
-            let on = !synced || lit == Lit::Half;
-            out.push(Command::Sync(SyncCommand::SetSync(self.index, on)));
+            out.push(sync_press(sync, self.index));
         }
         let is_master = sync.master == Some(self.index);
         let master = if compact {

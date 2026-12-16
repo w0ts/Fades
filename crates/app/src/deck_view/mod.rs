@@ -78,7 +78,7 @@ pub(crate) use dvs_rows::{
     RowsView as DvsRowsView, deck_rows as dvs_deck_rows, label_width as dvs_label_width,
     needle_rows as dvs_needle_rows, top_rows as dvs_top_rows,
 };
-pub(crate) use header::clock;
+pub(crate) use header::{clock, sync_press};
 pub(crate) use stem_row::{stem_colour, stem_name};
 use waveforms::OverviewKey;
 

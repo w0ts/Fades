@@ -717,6 +717,29 @@ fn jogging_a_synced_deck_leaves_its_phase_lock() {
 }
 
 #[test]
+fn sync_pressed_on_a_controller_brings_a_deck_off_the_beat_back_in_sync() {
+    use fades_engine::{Command, SyncCommand};
+    let mut h = Harness::new("sync-press");
+    let mut press = |synced, locked, phase| {
+        let mut state = h.app.engine_state();
+        state.sync.synced[1] = synced;
+        state.sync.phase_locked[1] = locked;
+        state.sync.phase[1] = phase;
+        h.app.outbox.clear();
+        h.app
+            .execute(Action::Sync { deck: 1 }, Trigger::Press, &state);
+        match h.app.outbox[..] {
+            [Command::Sync(SyncCommand::SetSync(1, on))] => on,
+            _ => panic!("{:?}", h.app.outbox),
+        }
+    };
+    assert!(press(false, false, 0.0), "off: on");
+    assert!(press(true, false, 0.2), "moved off the beat: in sync again");
+    assert!(press(true, true, 0.2), "not on the beat yet: in sync again");
+    assert!(!press(true, true, 0.0), "in sync: off");
+}
+
+#[test]
 fn turning_the_ring_of_a_playing_deck_bends_it_a_little() {
     use fades_engine::{Command, DeckCommand};
     let mut h = Harness::new("jog-bend");

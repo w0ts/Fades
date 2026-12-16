@@ -299,10 +299,7 @@ impl App {
             | Action::PhaseSync { deck: d }
                 if platter_deck(d) => {}
             Action::Sync { deck: d } if pressed && d < DECKS => {
-                out.push(Command::Sync(SyncCommand::SetSync(
-                    d,
-                    !state.sync.synced[d],
-                )));
+                out.push(crate::deck_view::sync_press(&state.sync, d));
             }
             Action::TempoSync { deck: d } if pressed && d < DECKS => {
                 out.push(Command::Sync(SyncCommand::TempoSync(d)));
