@@ -125,6 +125,7 @@ impl WavWriter {
         self.data
     }
 
+    /// Writes the length so far into the file, and leaves it ready for more.
     pub fn finish(&mut self) -> std::io::Result<()> {
         let data = u32::try_from(self.data).unwrap_or(u32::MAX);
         self.file.seek(SeekFrom::Start(0))?;
@@ -192,6 +193,29 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_length_written_on_the_way_changes_nothing_of_the_finished_file() {
+        let dir = std::env::temp_dir().join(format!("fades-wav-way-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let samples = [0.25; 600];
+        for format in [Pcm::Pcm16, Pcm::Pcm24, Pcm::Float32] {
+            let file = |name: &str, lengths: bool| {
+                let path = dir.join(name);
+                let mut w = WavWriter::create(&path, format, 44_100).unwrap();
+                for part in samples.chunks(200) {
+                    w.write(part, 1.0).unwrap();
+                    if lengths {
+                        w.finish().unwrap();
+                    }
+                }
+                w.finish().unwrap();
+                std::fs::read(path).unwrap()
+            };
+            assert_eq!(file("a.wav", true), file("b.wav", false), "{format:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn one_track() -> Embedded {

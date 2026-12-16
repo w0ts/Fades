@@ -24,6 +24,9 @@ const POLL: Duration = Duration::from_millis(50);
 /// How often the open file's track list is written while it records: what a
 /// crash can lose of it.
 const LIST_EVERY: Duration = Duration::from_secs(10);
+/// How often the open file says how long it is: what a crash can lose of the
+/// recording.
+const MARK_EVERY: Duration = Duration::from_secs(1);
 const MB: u64 = 1024 * 1024;
 const WAV_LIMIT: u64 = u32::MAX as u64 - 64 * MB;
 
@@ -124,6 +127,15 @@ impl Writer {
         match self {
             Self::Wav(w) => w.data_bytes(),
             Self::Mp3(w) => w.data_bytes(),
+        }
+    }
+
+    /// Makes the file play up to here, should nothing more come. An MP3 does
+    /// by itself.
+    fn mark(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Wav(w) => w.finish(),
+            Self::Mp3(_) => Ok(()),
         }
     }
 
@@ -236,6 +248,7 @@ impl Recorder {
             frames: 0,
             file_start: 0,
             listed: Instant::now(),
+            marked: Instant::now(),
         };
         self.worker = Some(
             std::thread::Builder::new()
@@ -322,6 +335,8 @@ struct Job {
     file_start: u64,
     /// When its track list was last written.
     listed: Instant,
+    /// When its length was last written into it.
+    marked: Instant,
 }
 
 impl Job {
@@ -362,6 +377,10 @@ impl Job {
         }
         if let Some((w, _)) = &mut self.writer {
             w.write(samples, gain)?;
+            if self.marked.elapsed() >= MARK_EVERY {
+                w.mark()?;
+                self.marked = Instant::now();
+            }
         }
         self.frames += samples.len() as u64 / 2;
         let mut peak = [0.0f32; 2];
@@ -412,16 +431,15 @@ impl Job {
         self.write_track_list(&list, true);
         if let Some((mut w, path)) = self.writer.take() {
             match w.finish() {
-                Ok(()) => {
-                    embed(&mut w, &path, &list);
-                    self.shared
-                        .finished
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(path);
-                }
+                Ok(()) => embed(&mut w, &path, &list),
+                // The file still plays up to its last mark: it is listed too.
                 Err(e) => self.shared.status().error = Some(e.to_string()),
             }
+            self.shared
+                .finished
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(path);
         }
     }
 }
@@ -513,6 +531,39 @@ mod tests {
         let lengths: Vec<_> = lengths.map(|l| (l.length_s, l.tracks.len())).collect();
         assert_eq!(lengths, [(1.0, 0), (0.5, 0)]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recording_cut_short_by_a_crash_plays() {
+        let dir = std::env::temp_dir().join(format!("fades-rec-crash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut rec = Recorder::default();
+        let options = Options {
+            dir: dir.clone(),
+            prefix: "t".into(),
+            split_mb: 650,
+            format: Format::Pcm24,
+        };
+        let Ok(Command::RecordTap(Some(mut tap))) = rec.start(44_100, &options) else {
+            panic!("no tap");
+        };
+        assert!(tap.push(&[0.5; 2_000]));
+        // The file as a crash would leave it, while the recorder goes on.
+        let open = rec.status().file.expect("the open file");
+        let left = dir.join("left.wav");
+        let began = Instant::now();
+        let frames = loop {
+            std::fs::copy(&open, &left).unwrap();
+            let frames = fades_decode::decode_file(&left).map_or(0, |t| t.frames());
+            if frames > 0 || began.elapsed() > Duration::from_secs(60) {
+                break frames;
+            }
+            std::thread::sleep(POLL);
+        };
+        assert!(rec.recording());
+        assert_eq!(frames, 1_000);
+        rec.stop();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
