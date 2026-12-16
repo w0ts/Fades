@@ -1912,6 +1912,7 @@ fn changed_library(summary: &SyncSummary) -> bool {
         return true;
     }
     matches!(&summary.import, Some(ImportOutcome::Applied(r)) if r.registers_changed > 0)
+        || summary.export.sounds.taken > 0
         || summary
             .shares_in
             .iter()

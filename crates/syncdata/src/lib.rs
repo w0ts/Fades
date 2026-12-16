@@ -50,6 +50,7 @@ pub mod share_in;
 pub mod share_intake;
 pub mod share_lock;
 pub mod snapshot;
+pub mod sound_catch_up;
 pub mod track_map;
 
 pub use clock::{Clock, Hlc};

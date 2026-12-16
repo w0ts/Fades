@@ -752,6 +752,8 @@ impl Browser {
         self.recordings = lib.recordings_list().ok();
         self.loops = lib.loops_list().ok();
         self.sounds = lib.sounds(fades_separate::embed::MODEL).unwrap_or_default();
+        self.measures
+            .vectors_here(|id| self.sounds.contains_key(&id));
         // The guests' vectors went with the old ones: Next takes them again.
         self.scan.guests.in_next.signature = None;
         self.collections.reload_synced(lib);

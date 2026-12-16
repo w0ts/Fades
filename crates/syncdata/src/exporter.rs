@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::record::{Kind, Register};
 use crate::scope_file::{self, Published};
 use crate::shard;
+use crate::sound_catch_up::{self, Caught};
 
 /// Options of one export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub struct ExportReport {
     /// Lines appended to the record files.
     pub lines_written: usize,
     pub compacted: bool,
+    /// What an updated library did about its sound vectors, once.
+    pub sounds: Caught,
 }
 
 /// Writes a device's changes into its directory of a synced folder.
@@ -100,6 +103,7 @@ impl Exporter {
             stats
         };
         report.capture = stats;
+        report.sounds = sound_catch_up::run(conn, &self.device, cancel)?;
         if let Some(p) = &self.published {
             scope_file::write(&self.root, &self.device, p)?;
         }

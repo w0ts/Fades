@@ -79,6 +79,12 @@ pub fn input(track: &Track) -> Vec<f32> {
 mod tests {
     use super::*;
 
+    /// The library and the sync know the model by its name.
+    #[test]
+    fn the_library_keeps_the_vectors_of_this_model() {
+        assert_eq!(MODEL, fades_library::sound::MODEL);
+    }
+
     /// Opt-in measure behind the library's "same recording" threshold
     /// (`fades_library::duplicates::SAME_SOUND`):
     /// `FADES_SOUND_MODEL=<…/clap_audio.onnx> FADES_SOUND_FILES="a.flac;a.mp3;b.wav"`

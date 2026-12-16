@@ -164,6 +164,43 @@ fn a_track_that_arrives_with_its_measures_is_not_measured_again() {
     h.app.browser.hold_background(false);
 }
 
+/// Two measured tracks wait for their sound vectors when one vector comes
+/// with a sync: it is used at once, and its track waits no more.
+#[test]
+fn a_sound_vector_that_arrives_is_used_and_not_worked_out_again() {
+    use fades_library::sound::{LEN, MODEL};
+    let mut h = Harness::new("jobs-vector");
+    h.app.browser.hold_background(true);
+    let model = h.dir.join("model.onnx");
+    std::fs::write(&model, b"stands in for the model").unwrap();
+    let shared = h.app.browser.sound_model();
+    shared.lock().unwrap().set_path(Some(model));
+    let ids = h.tracks(&["A", "B"]);
+    for &id in &ids {
+        let lib = h.app.browser.library().unwrap();
+        lib.save_measures(id, crate::matching::SIGNAL, &[("loudness", 0.5)])
+            .unwrap();
+    }
+    h.app.browser.refresh();
+    h.frame();
+    h.frame();
+    let waiting = |h: &Harness| {
+        let jobs = h.app.browser.background_jobs();
+        let job = jobs.iter().find(|j| j.kind == JobKind::Measures);
+        job.and_then(|j| j.total)
+    };
+    assert_eq!(waiting(&h), Some(2), "both lack their vector");
+    for (&id, left) in ids.iter().zip([Some(1), None]) {
+        let lib = h.app.browser.library().unwrap();
+        lib.save_sound(id, MODEL, &[0.5; LEN]).unwrap();
+        h.app.browser.refresh();
+        h.frame();
+        h.frame();
+        assert_eq!(waiting(&h), left);
+    }
+    h.app.browser.hold_background(false);
+}
+
 #[test]
 fn the_bars_show_in_the_status_row_whatever_page_is_open() {
     let mut h = themed("jobs-pages");

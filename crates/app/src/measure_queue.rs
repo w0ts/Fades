@@ -160,6 +160,20 @@ impl MeasureQueue {
         }
     }
 
+    /// Takes in which tracks have their sound vector (`has`): one that came
+    /// from another device while its track waited is not worked out again.
+    pub fn vectors_here(&mut self, has: impl Fn(i64) -> bool) {
+        let Ok(mut shared) = self.shared.lock() else {
+            return;
+        };
+        let before = shared.jobs.len();
+        shared.jobs.retain_mut(|job| {
+            job.3.sound &= !has(job.0);
+            job.3.any()
+        });
+        self.total = self.total.saturating_sub(before - shared.jobs.len());
+    }
+
     /// How many tracks wait.
     pub fn waiting_count(&self) -> usize {
         self.shared.lock().map_or(0, |s| s.jobs.len())
@@ -378,6 +392,30 @@ mod tests {
         assert_eq!(q.waiting_count(), 0);
         q.first(job(2), &ctx);
         assert_eq!(q.waiting_count(), 0, "measured already");
+    }
+
+    #[test]
+    fn a_waiting_track_whose_vector_arrived_lacks_it_no_more() {
+        let ctx = eframe::egui::Context::default();
+        let mut q = MeasureQueue::default();
+        q.hold.set(true);
+        let needs = |measures| Needs {
+            measures,
+            sound: true,
+        };
+        let job = |id: i64, measures| (id, PathBuf::from("/m/a.mp3"), None, needs(measures));
+        // The worker may take the first one before it sees the hold.
+        q.later(vec![job(1, false), job(2, false), job(3, true)], &ctx);
+        q.vectors_here(|id| id != 1);
+        let left: Vec<(i64, Needs)> = {
+            let shared = q.shared.lock().unwrap();
+            shared.jobs.iter().map(|j| (j.0, j.3)).collect()
+        };
+        assert!(left.contains(&(3, MEASURES)), "{left:?}");
+        assert!(left.iter().all(|(id, _)| *id != 2), "{left:?}");
+        assert_eq!(q.total, 2, "the one that left is not counted");
+        q.cancel();
+        q.hold.set(false);
     }
 
     #[test]

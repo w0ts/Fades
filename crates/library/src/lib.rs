@@ -36,7 +36,7 @@ pub mod retag;
 pub mod sample_deck;
 pub mod scan;
 pub mod smart;
-mod sound;
+pub mod sound;
 pub mod storage;
 pub mod suggest;
 pub mod sync_access;

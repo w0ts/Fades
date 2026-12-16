@@ -103,6 +103,7 @@ fn triggers() -> String {
         "automatic_cue_grids",
         "section_cue_slots",
         "track_measures",
+        "sound_vectors",
     ] {
         for (event, row) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
             let name = format!("sync_{table}_{}", event.to_lowercase());

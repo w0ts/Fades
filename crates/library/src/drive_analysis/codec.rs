@@ -7,6 +7,7 @@
 use std::io::{Read as _, Write as _};
 
 use super::{Entry, Sound, TrackAnalysis};
+use crate::sound::{dequantised, quantised};
 
 const MAGIC: &[u8; 8] = b"FADESDA\n";
 /// The layout of the file around the parts.
@@ -167,18 +168,6 @@ fn read_measures(bytes: &[u8], entries: &mut [Entry]) -> Option<()> {
     Some(())
 }
 
-/// A vector as bytes: its largest magnitude over 127, then each number in
-/// that step as a signed byte (a cosine moves by well under a percent).
-fn quantised(vector: &[f32]) -> (f32, Vec<u8>) {
-    let peak = vector.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-    let scale = if peak > 0.0 { peak / 127.0 } else { 1.0 };
-    let bytes = vector
-        .iter()
-        .map(|x| (x / scale).round().clamp(-127.0, 127.0) as i8 as u8)
-        .collect();
-    (scale, bytes)
-}
-
 fn sounds(entries: &[Entry]) -> Vec<u8> {
     let mut models: Vec<&str> = entries
         .iter()
@@ -218,11 +207,7 @@ fn read_sounds(bytes: &[u8], entries: &mut [Entry]) -> Option<()> {
         }
         let dim = r.len()?;
         let scale = r.f32()?;
-        let vector = r
-            .take(dim)?
-            .iter()
-            .map(|b| f32::from(*b as i8) * scale)
-            .collect();
+        let vector = dequantised(scale, r.take(dim)?);
         e.analysis.sound = Some(Sound {
             model: models.get(usize::from(at))?.clone(),
             vector,
