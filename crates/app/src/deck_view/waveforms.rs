@@ -501,10 +501,12 @@ impl DeckView {
         // leaves under the header.
         let tall = if micro {
             ui.available_height().max(OVERVIEW)
-        } else if self.phone_main && self.perform != Perform::Off {
-            self.perform_overview()
-        } else {
+        } else if self.perform != Perform::Off {
+            self.perform_overview(self.perform == Perform::Full)
+        } else if self.small_header() {
             OVERVIEW
+        } else {
+            OVERVIEW + super::heights::OVERVIEW_MORE
         };
         let mut drawn = (None, None);
         let mut dvs_events: Vec<DeckEvent> = Vec::new();
@@ -683,7 +685,7 @@ impl DeckView {
                 }
             }
             if !micro {
-                self.key_control(ui, state, key_width, out);
+                self.key_control(ui, state, (key_width, tall), out);
             }
             Some(response)
         });
@@ -752,7 +754,14 @@ impl DeckView {
         });
     }
 
-    fn key_control(&self, ui: &mut Ui, state: &DeckState, width: f32, out: &mut Vec<Command>) {
+    /// The key with its arrows, `width` wide and as `tall` as the strip.
+    fn key_control(
+        &self,
+        ui: &mut Ui,
+        state: &DeckState,
+        (width, tall): (f32, f32),
+        out: &mut Vec<Command>,
+    ) {
         let t = theme::get(ui.ctx());
         let text = self
             .loaded
@@ -764,19 +773,16 @@ impl DeckView {
             resulting_key(text, state.keylock, state.key_adjust).map(crate::key_view::key_colour);
         ui.spacing_mut().item_spacing.x = 0.0;
         let arrow = |ui: &mut Ui, label: &str, hint: &str| {
-            ui.add_sized(
-                vec2(KEY_ARROW, OVERVIEW),
-                Button::new(label).corner_radius(0.0),
-            )
-            .on_hover_text(crate::i18n::tr(hint))
-            .clicked()
+            ui.add_sized(vec2(KEY_ARROW, tall), Button::new(label).corner_radius(0.0))
+                .on_hover_text(crate::i18n::tr(hint))
+                .clicked()
         };
         if arrow(ui, "‹", "Key a semitone down (heard with keylock)") {
             let to = crate::key_shift::semitone_step(state.key_adjust, false);
             out.push(self.deck(DeckCommand::SetKeyAdjust(to)));
         }
         let (rect, response) =
-            ui.allocate_exact_size(vec2(width - 2.0 * KEY_ARROW, OVERVIEW), Sense::click());
+            ui.allocate_exact_size(vec2(width - 2.0 * KEY_ARROW, tall), Sense::click());
         let painter = ui.painter_at(rect);
         let (fill, ink) = match (state.keylock, colour) {
             (true, Some(c)) => (c.gamma_multiply(0.3), c),

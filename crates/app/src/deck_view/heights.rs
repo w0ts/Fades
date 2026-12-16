@@ -20,13 +20,25 @@ pub fn min_zoom(compact: bool) -> f32 {
 /// Under the big waveform in the deck.
 pub const UNDER_ZOOM: f32 = 2.0;
 
-/// The header with the cover, and the one-line header of the small sizes.
-pub const HEADER: f32 = 63.0;
+/// The header, as tall as its cover, and the one-line header of the small
+/// sizes.
+pub const HEADER: f32 = super::COVER;
 pub const HEADER_SMALL: f32 = 29.0;
+/// Under the header with the cover: less than between the other parts, for
+/// the whole-track strip.
+pub const UNDER_HEADER: f32 = 4.0;
 /// SYNC, MASTER, the phase meter and the bend buttons.
 pub const CONTROL_ROW: f32 = if cfg!(target_os = "ios") { 38.0 } else { 26.0 };
 /// The whole-track strip with the key control.
 pub const OVERVIEW_ROW: f32 = if cfg!(target_os = "ios") { 48.0 } else { 40.0 };
+/// How much taller the whole-track strip is in a deck with the cover.
+pub const OVERVIEW_MORE: f32 = 7.0;
+
+/// The whole-track strip's row, in a `small` deck or one with the cover.
+pub fn overview_row(small: bool) -> f32 {
+    OVERVIEW_ROW + if small { 0.0 } else { OVERVIEW_MORE }
+}
+
 /// PLAY, CUE and the loop controls.
 pub const TRANSPORT: f32 = if cfg!(target_os = "ios") { 46.0 } else { 32.0 };
 /// The hotcue pads and the panel tabs.
@@ -71,8 +83,11 @@ pub const PERFORM_MARGIN: (i8, i8) = (4, 3);
 pub const PERFORM_CARD: f32 =
     (PERFORM_MARGIN.0 + PERFORM_MARGIN.1) as f32 + 2.0 * crate::theme::BORDER;
 /// The whole-track strip of a performance deck: the strip itself, without
-/// the touch room its place in the deck screen leaves.
-pub const PERFORM_OVERVIEW: f32 = 40.0;
+/// the touch room its place in the deck screen leaves; taller with the full
+/// header than in the compact deck.
+pub fn perform_overview(full: bool) -> f32 {
+    if full { 45.0 } else { 40.0 }
+}
 
 /// The performance deck of the compact hub: the header (the full one, or
 /// the one line), the sync row, the stems' controls when it has `stems`
@@ -89,7 +104,7 @@ pub fn perform(full: bool, stems: f32) -> f32 {
     };
     let stems = if stems > 0.0 { stems + gap } else { 0.0 };
     let pads = if full { HOTCUE_ROW } else { PERFORM_PADS };
-    chrome + header + parts + PERFORM_OVERVIEW + pads + stems
+    chrome + header + parts + perform_overview(full) + pads + stems
 }
 /// The tempo fader's column on the deck's right, with its gap.
 pub const TEMPO_SIDE: f32 = super::TEMPO_COLUMN + GAP;
@@ -268,8 +283,10 @@ impl DeckShape {
             Kind::Micro => header(true) + GAP + OVERVIEW_ROW,
             Kind::Sample => header(true) + GAP + SAMPLE_VIEW,
             Kind::Standard { small, .. } => {
-                // Every part sits GAP under the one above it.
-                let mut height = header(small) + GAP + CONTROL_ROW;
+                // Every part sits GAP under the one above it, the first one
+                // closer to the header with the cover.
+                let under = if small { GAP } else { UNDER_HEADER };
+                let mut height = header(small) + under + CONTROL_ROW;
                 // The waveform, or the lanes in its place, stretch: only
                 // their margin. With stems the big view takes the stem
                 // controls' room too, for their column.
@@ -277,7 +294,7 @@ impl DeckShape {
                     height += GAP + UNDER_ZOOM;
                 }
                 height += self.stem_room(split);
-                height += GAP + OVERVIEW_ROW + GAP + TRANSPORT;
+                height += GAP + overview_row(small) + GAP + TRANSPORT;
                 height += GAP + HOTCUE_ROW;
                 if self.pad_modes {
                     height += GAP + PAD_MODES;
@@ -450,6 +467,15 @@ mod tests {
             OVERVIEW_ROW + 30.0,
             "a taller row"
         );
+    }
+
+    #[test]
+    fn the_strip_of_a_deck_with_the_cover_takes_the_room_under_the_header() {
+        // As tall as with a header of 63 and the usual gap and strip.
+        let before = 63.0 + GAP + OVERVIEW_ROW;
+        assert_eq!(HEADER + UNDER_HEADER + overview_row(false), before);
+        assert_eq!(overview_row(true), OVERVIEW_ROW);
+        assert!(perform_overview(true) > perform_overview(false));
     }
 
     #[test]
