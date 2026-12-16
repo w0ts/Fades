@@ -13,6 +13,7 @@ use super::stem_row::{self, CONTROLS_MAX, CONTROLS_WIDTH, LANE_GAP, stem_look};
 use super::{DeckView, WaveAbove, ZoomKind, strip};
 use crate::theme;
 use crate::waveform::Edge;
+use crate::waveform::sections::Sides;
 
 /// The rows of a strip `whole` with two decks' stems interleaved: for the
 /// first deck (`upper`) or the second, each stem's row, in display order
@@ -140,7 +141,7 @@ fn letter_aside(height: f32, size: f32, first: bool) -> f32 {
 /// Where a deck's sections go over its halves `areas`: at the strip's outer
 /// edge, over the first deck's (`upper`) top half wave and under the second
 /// deck's bottom one. The two decks' cue tags so meet on the line between
-/// them.
+/// them; the bar numbers go next to the sections (`Sides::half`).
 fn sections_at(areas: &[Rect], upper: bool) -> Option<(Rect, Edge)> {
     if upper {
         areas.first().map(|&area| (area, Edge::Top))
@@ -274,8 +275,9 @@ impl DeckView {
             return;
         };
         let starts = self.section_starts();
-        let sections = sections_at(areas, upper).unwrap_or((area, Edge::Foot));
-        if let Some(id) = self.big_marks(ui, (area, window), (state, &starts), sections, out) {
+        let (outer, edge) = sections_at(areas, upper).unwrap_or((area, Edge::Foot));
+        let sides = Sides::half(outer, edge);
+        if let Some(id) = self.big_marks(ui, (area, window), (state, &starts), sides, out) {
             self.open_cue_menu(ui.ctx(), id);
         }
         self.zoom_buttons(ui, area, ZoomKind::Strip);

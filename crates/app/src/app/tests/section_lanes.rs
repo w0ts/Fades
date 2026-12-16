@@ -132,6 +132,14 @@ fn interleaved_decks_have_their_cues_together_and_their_sections_outside() {
         );
         assert!(strip.bottom() - at[1].bottom() < 5.0, "{name}: {at:?}");
     }
+    // The bar numbers mirror each other too, next to the sections.
+    let bars = inside(&mut h, "3");
+    let gaps = (
+        bars[0].top() - strip.top(),
+        strip.bottom() - bars[1].bottom(),
+    );
+    assert!((gaps.0 - gaps.1).abs() < 3.0, "{bars:?} in {strip:?}");
+    assert!(gaps.0 < strip.height() / 4.0, "{bars:?} in {strip:?}");
     let intro = inside(&mut h, "Intro")[0];
     assert!(
         (0.0..20.0).contains(&(intro.left() - strip.left())),

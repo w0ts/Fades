@@ -102,7 +102,7 @@ impl DeckView {
     pub(super) fn bar_numbers(
         &self,
         painter: &egui::Painter,
-        (rect, window): (Rect, (f64, f64)),
+        ((rect, edge), window): ((Rect, Edge), (f64, f64)),
         state: &DeckState,
         starts: &[Section],
     ) {
@@ -123,7 +123,7 @@ impl DeckView {
             };
             let number = track_sections::bar_number(grid, starts[section].start_s, at);
             let x = waveform::x_of(rect, window, at);
-            paint::bar_number(painter, rect, (x, spacing), number, ink);
+            paint::bar_number(painter, (rect, edge), (x, spacing), number, ink);
         }
     }
 

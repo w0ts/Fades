@@ -44,11 +44,11 @@ pub fn span_rect(rect: Rect, window: (f64, f64), (from, to): (f64, f64)) -> Opti
     (right > left).then(|| Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom())))
 }
 
-/// A bar line's number within its section, small at the top right of the
-/// line; left out where `spacing` (pixels between bar lines) has no room.
+/// A bar line's number within its section, small at the right of the line,
+/// at its `edge`; left out where `spacing` (pixels between bar lines) has no room.
 pub fn bar_number(
     painter: &egui::Painter,
-    rect: Rect,
+    (rect, edge): (Rect, Edge),
     (x, spacing): (f32, f32),
     number: i64,
     ink: Color32,
@@ -56,9 +56,13 @@ pub fn bar_number(
     if spacing < NUMBER_ROOM || x < rect.left() || x > rect.right() {
         return;
     }
+    let (y, align) = match edge {
+        Edge::Top => (rect.top() + Space::XS, egui::Align2::LEFT_TOP),
+        Edge::Foot => (rect.bottom() - Space::XS, egui::Align2::LEFT_BOTTOM),
+    };
     painter.text(
-        pos2(x + Space::XS, rect.top() + Space::XS),
-        egui::Align2::LEFT_TOP,
+        pos2(x + Space::XS, y),
+        align,
         number.to_string(),
         toolkit::sans(Type::MICRO),
         ink,
@@ -186,6 +190,46 @@ pub fn along(rect: Rect, edge: Edge) -> Rect {
     }
 }
 
+/// Where the marks of a big waveform go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sides {
+    /// The waveform the sections go over (another row of the same seconds
+    /// than the other marks', with stems interleaved), and its edge.
+    pub sections: (Rect, Edge),
+    /// The bar numbers, and the edge they go along.
+    pub numbers: (Rect, Edge),
+    /// The edge of the cue tags.
+    pub cues: Edge,
+}
+
+impl Sides {
+    /// A waveform of its own in `rect`: the sections at its foot, the rest
+    /// at its top.
+    pub fn alone(rect: Rect) -> Self {
+        Self {
+            sections: (rect, Edge::Foot),
+            numbers: (rect, Edge::Top),
+            cues: Edge::Top,
+        }
+    }
+
+    /// A deck's half of an interleaved strip: the sections along its outer
+    /// `edge` in `rect`, the bar numbers next to them, the cue tags at the
+    /// other edge, by the other deck's.
+    pub fn half(rect: Rect, edge: Edge) -> Self {
+        let strip = along(rect, edge);
+        let (inner, cues) = match edge {
+            Edge::Top => (rect.with_min_y(strip.bottom()), Edge::Foot),
+            Edge::Foot => (rect.with_max_y(strip.top()), Edge::Top),
+        };
+        Self {
+            sections: (rect, edge),
+            numbers: (inner, edge),
+            cues,
+        }
+    }
+}
+
 /// How much of the waveform the ground behind a name covers.
 const GROUND: f32 = 0.9;
 /// How far into the strip that ground is whole.
@@ -300,6 +344,17 @@ mod tests {
         assert!(along(tall, Edge::Foot).height() > along(low, Edge::Foot).height());
         let tiny = Rect::from_min_size(pos2(0.0, 5.0), vec2(100.0, 6.0));
         assert_eq!(along(tiny, Edge::Top), tiny, "never past the waveform");
+    }
+
+    #[test]
+    fn the_halves_of_an_interleaved_strip_mirror_each_other() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 40.0));
+        let (top, foot) = (Sides::half(rect, Edge::Top), Sides::half(rect, Edge::Foot));
+        assert_eq!((top.numbers.1, top.cues), (Edge::Top, Edge::Foot));
+        assert_eq!((foot.numbers.1, foot.cues), (Edge::Foot, Edge::Top));
+        let strip = along(rect, Edge::Top).height();
+        assert!((top.numbers.0.top() - strip).abs() < 1e-3);
+        assert!((foot.numbers.0.bottom() - (40.0 - strip)).abs() < 1e-3);
     }
 
     #[test]

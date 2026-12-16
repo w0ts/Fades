@@ -215,8 +215,8 @@ impl DeckView {
                 (peaks, state.position_s),
                 (view, &mut zoom_texture),
             );
-            let sections = (rect, waveform::Edge::Foot);
-            menu = self.big_marks(ui, (rect, window), (state, &starts), sections, out);
+            let sides = waveform::sections::Sides::alone(rect);
+            menu = self.big_marks(ui, (rect, window), (state, &starts), sides, out);
             if response.clicked()
                 && let Some(pos) = response.interact_pointer_pos()
             {
@@ -306,36 +306,27 @@ impl DeckView {
     /// Over a big waveform of `window` in `rect`, whichever way it is drawn
     /// (the one waveform or the stem lanes together): the loop, the mix
     /// marks, the grid, the bar numbers within their sections (`starts`),
-    /// the cue point, the cue tags, the sections and the slip marker. The
-    /// sections go along the edge `sections` names of the waveform it
-    /// names (`rect`, or another row of the same seconds), the cue tags at
-    /// the other edge of `rect`. The cue whose menu a right-click asks for.
+    /// the cue point, the cue tags, the sections and the slip marker, the
+    /// tags, numbers and sections where `sides` says. The cue whose menu a
+    /// right-click asks for.
     pub(super) fn big_marks(
         &self,
         ui: &Ui,
         (rect, window): (Rect, (f64, f64)),
         (state, starts): (&DeckState, &[Section]),
-        sections: (Rect, waveform::Edge),
+        sides: waveform::sections::Sides,
         out: &mut Vec<Command>,
     ) -> Option<u32> {
-        use waveform::Edge;
         let t = theme::get(ui.ctx());
         let painter = ui.painter_at(rect);
         self.under_marks(&painter, (rect, window), state);
-        let (numbers, cues) = match sections.1 {
-            Edge::Foot => (rect, Edge::Top),
-            // Under the sections' strip.
-            Edge::Top => {
-                let strip = waveform::sections::along(sections.0, Edge::Top);
-                (rect.with_min_y(strip.bottom()), Edge::Foot)
-            }
-        };
-        self.bar_numbers(&painter, (numbers, window), state, starts);
+        let numbers = ui.painter_at(sides.numbers.0);
+        self.bar_numbers(&numbers, (sides.numbers, window), state, starts);
         Self::cue_marker(&painter, rect, window, state, &t);
         let marks = cue_look::without_sections(cue_look::marks(self.cues(), &state.hotcues));
-        let cue = self.cue_marks(ui, ((rect, cues), window), (&marks, true), out);
+        let cue = self.cue_marks(ui, ((rect, sides.cues), window), (&marks, true), out);
         let shown = (starts, state.duration_s);
-        let section = self.section_marks(ui, (sections, window), shown, out);
+        let section = self.section_marks(ui, (sides.sections, window), shown, out);
         slip_marker(&painter, rect, window, state, 3.0, &t);
         section.or(cue)
     }
