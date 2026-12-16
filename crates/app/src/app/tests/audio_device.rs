@@ -128,14 +128,36 @@ fn changing_the_device_of_a_running_engine_waits_for_a_busy_worker() {
     panic!("the change was never taken up");
 }
 
-/// The renderer of the engine `renewed_start` made last (a test hands it to
-/// the harness, which renders it).
-static RENEWED: std::sync::Mutex<Option<fades_engine::Renderer>> = std::sync::Mutex::new(None);
+/// The renderers of the engines `renewed_start` made, by the device each
+/// was asked for: each test names its own device, so tests running at the
+/// same time never take each other's (a test hands its renderer to the
+/// harness, which renders it).
+static RENEWED: std::sync::Mutex<Vec<(String, fades_engine::Renderer)>> =
+    std::sync::Mutex::new(Vec::new());
 
-fn renewed_start(_: &fades_engine::Config) -> crate::audio_watch::Started {
+/// The devices of the tests that restart the audio with `renewed_start`.
+const KEEP: &str = "audio-keep";
+const KEEP_FAILED: &str = "audio-keep-failed";
+
+fn keep_devices() -> Vec<String> {
+    vec![KEEP.to_owned(), KEEP_FAILED.to_owned()]
+}
+
+fn renewed_start(config: &fades_engine::Config) -> crate::audio_watch::Started {
     let (engine, renderer) = Engine::offline(48_000);
-    *RENEWED.lock().unwrap() = Some(renderer);
+    let device = config.device.clone().expect("a test's own device");
+    RENEWED.lock().unwrap().push((device, renderer));
     (Ok(engine), false)
+}
+
+/// The renderer of the engine `renewed_start` made for `device`.
+fn renewed(device: &str) -> fades_engine::Renderer {
+    let mut made = RENEWED.lock().unwrap();
+    let at = made
+        .iter()
+        .position(|(d, _)| d == device)
+        .expect("a new engine");
+    made.remove(at).1
 }
 
 fn unplugged_start(_: &fades_engine::Config) -> crate::audio_watch::Started {
@@ -167,7 +189,8 @@ fn wait_for_restart(h: &mut Harness) {
 
 #[test]
 fn restarting_the_audio_keeps_the_decks_loaded_where_they_were() {
-    let (mut h, id) = deck_at_five("audio-keep");
+    let (mut h, id) = deck_at_five(KEEP);
+    h.app.settings.device = Some(KEEP.to_owned());
     h.app.audio_device.start = renewed_start;
     h.app.restart_audio(crate::audio_watch::Origin::Change);
     assert!(h.app.engine.is_err(), "restarting");
@@ -177,7 +200,7 @@ fn restarting_the_audio_keeps_the_decks_loaded_where_they_were() {
         "the view keeps its track while the audio restarts"
     );
     h.until("the new engine is there", |app| app.engine.is_ok());
-    *h.renderer = RENEWED.lock().unwrap().take().expect("a new engine");
+    *h.renderer = renewed(KEEP);
     assert_eq!(h.app.decks[0].track_id(), Some(id));
     h.until_engine("the new engine has the track back, at its tempo", |s| {
         s.decks[0].loaded
@@ -197,7 +220,8 @@ fn restarting_the_audio_keeps_the_decks_loaded_where_they_were() {
 
 #[test]
 fn a_start_that_fails_unloads_nothing_and_the_next_one_brings_the_decks_back() {
-    let (mut h, id) = deck_at_five("audio-keep-failed");
+    let (mut h, id) = deck_at_five(KEEP_FAILED);
+    h.app.settings.device = Some(KEEP_FAILED.to_owned());
     h.app.audio_device.start = unplugged_start;
     h.app.restart_audio(crate::audio_watch::Origin::Change);
     h.until("the start answered", |app| {
@@ -211,7 +235,7 @@ fn a_start_that_fails_unloads_nothing_and_the_next_one_brings_the_decks_back() {
     );
     // The device is back.
     h.app.audio_device.start = renewed_start;
-    h.app.audio_device.list = two_devices;
+    h.app.audio_device.list = keep_devices;
     h.app.audio_device.failures = 0;
     for _ in 0..500 {
         due(&mut h);
@@ -222,7 +246,7 @@ fn a_start_that_fails_unloads_nothing_and_the_next_one_brings_the_decks_back() {
         std::thread::sleep(Duration::from_millis(2));
     }
     wait_for_restart(&mut h);
-    *h.renderer = RENEWED.lock().unwrap().take().expect("a new engine");
+    *h.renderer = renewed(KEEP_FAILED);
     h.until_engine("the track is back where it was", |s| {
         s.decks[0].loaded && (s.decks[0].position_s - 5.0).abs() < 0.2
     });
