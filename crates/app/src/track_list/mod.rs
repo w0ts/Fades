@@ -3,6 +3,7 @@
 //! written by the recorder as it records); a recorded set's is worked out
 //! from the moves it holds ([`of_set`]). [`heard`] is the one rule for both.
 
+pub mod embedded;
 pub mod file;
 pub mod heard;
 mod of_set;

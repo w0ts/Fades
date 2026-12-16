@@ -3,13 +3,18 @@
 //! The recorder's writer thread feeds it interleaved stereo samples; the
 //! encoder (LAME, linked statically, LGPL) runs on that thread, never in
 //! the audio callback. `finish` flushes the last frame and writes the
-//! Xing/Info tag at the start, so players show the right duration.
+//! Xing/Info tag before the music, so players show the right duration;
+//! `embed` then puts the track list in the room kept at the start ([`id3`]).
+
+mod id3;
 
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use mp3lame_encoder::{Bitrate, Builder, Encoder, FlushNoGap, InterleavedPcm, Mode, Quality};
+use mp3lame_encoder::{Bitrate, Builder, Encoder, FlushGap, InterleavedPcm, Mode, Quality};
+
+pub use id3::Chapter;
 
 /// The constant bit rates offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,8 +84,10 @@ impl Mp3Writer {
         builder.set_quality(Quality::Good).map_err(other)?;
         builder.set_to_write_vbr_tag(true).map_err(other)?;
         let encoder = builder.build().map_err(other)?;
+        let mut file = BufWriter::new(File::create(path)?);
+        file.write_all(&id3::tag(&[], "").0)?;
         Ok(Self {
-            file: BufWriter::new(File::create(path)?),
+            file,
             encoder,
             out: Vec::new(),
             scaled: Vec::new(),
@@ -110,23 +117,33 @@ impl Mp3Writer {
         self.written
     }
 
-    /// Flushes the last frame and writes the Xing/Info tag at the start.
-    pub fn finish(mut self) -> io::Result<()> {
+    /// Flushes the last frame and writes the Xing/Info tag over the empty
+    /// frame the encoder left for it: the file is whole.
+    pub fn finish(&mut self) -> io::Result<()> {
         self.out.clear();
         self.out.reserve(7200);
         self.encoder
-            .flush_to_vec::<FlushNoGap>(&mut self.out)
+            .flush_to_vec::<FlushGap>(&mut self.out)
             .map_err(other)?;
         self.file.write_all(&self.out)?;
         self.file.flush()?;
-        let mut tag = Vec::new();
+        let mut tag = Vec::with_capacity(self.encoder.lame_tag_size());
         if self.encoder.lame_tag_encode_to_vec(&mut tag).is_some() {
             let file = self.file.get_mut();
-            file.seek(SeekFrom::Start(self.encoder.id3v2_tag_size() as u64))?;
+            file.seek(SeekFrom::Start(id3::ROOM as u64))?;
             file.write_all(&tag)?;
-            file.seek(SeekFrom::End(0))?;
         }
-        self.file.flush()
+        Ok(())
+    }
+
+    /// Puts the track list into the finished file, in the room kept for it.
+    /// `false` when not all of it fitted.
+    pub fn embed(&mut self, chapters: &[Chapter], text: &str) -> io::Result<bool> {
+        let (tag, whole) = id3::tag(chapters, text);
+        let file = self.file.get_mut();
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&tag)?;
+        Ok(whole)
     }
 }
 

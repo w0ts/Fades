@@ -1,5 +1,6 @@
 mod format;
 pub(crate) mod wav;
+mod wav_marks;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -15,7 +16,8 @@ pub use format::Format;
 use format::Kind;
 use wav::WavWriter;
 
-use crate::track_list::{self, ListedTrack};
+use crate::track_list::embedded::Embedded;
+use crate::track_list::{self, ListedTrack, TrackList};
 
 const RING_SECONDS: f64 = 4.0;
 const POLL: Duration = Duration::from_millis(50);
@@ -125,10 +127,19 @@ impl Writer {
         }
     }
 
-    fn finish(self) -> std::io::Result<()> {
+    fn finish(&mut self) -> std::io::Result<()> {
         match self {
             Self::Wav(w) => w.finish(),
             Self::Mp3(w) => w.finish(),
+        }
+    }
+
+    /// Puts the track list into the finished file; `false` when not all of
+    /// it fitted.
+    fn embed(&mut self, list: &Embedded) -> std::io::Result<bool> {
+        match self {
+            Self::Wav(w) => w.embed(list).map(|()| true),
+            Self::Mp3(w) => w.embed(&list.chapters, &list.text),
         }
     }
 }
@@ -328,7 +339,8 @@ impl Job {
                 break;
             }
             if self.listed.elapsed() >= LIST_EVERY {
-                self.write_track_list(false);
+                self.write_track_list(&self.track_list(), false);
+                self.listed = Instant::now();
             }
             std::thread::sleep(POLL);
         }
@@ -373,42 +385,62 @@ impl Job {
         Ok(())
     }
 
+    /// The open file's track list so far.
+    fn track_list(&self) -> TrackList {
+        let seconds = |frames: u64| frames as f64 / f64::from(self.rate);
+        let tracks = self
+            .shared
+            .tracks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        track_list::part(&tracks, seconds(self.file_start), seconds(self.frames))
+    }
+
     /// Writes the open file's track list beside it. Failing only leaves
     /// the file without one: the recording goes on.
-    fn write_track_list(&mut self, last: bool) {
-        self.listed = Instant::now();
+    fn write_track_list(&self, list: &TrackList, last: bool) {
         let Some((_, path)) = &self.writer else {
             return;
         };
-        let seconds = |frames: u64| frames as f64 / f64::from(self.rate);
-        let list = {
-            let tracks = self
-                .shared
-                .tracks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            track_list::part(&tracks, seconds(self.file_start), seconds(self.frames))
-        };
-        if let Err(e) = track_list::file::write(path, &list, last) {
+        if let Err(e) = track_list::file::write(path, list, last) {
             log::warn!("cannot write the track list of {}: {e}", path.display());
         }
     }
 
     fn close(&mut self) {
-        self.write_track_list(true);
-        if let Some((w, path)) = self.writer.take() {
+        let list = self.track_list();
+        self.write_track_list(&list, true);
+        if let Some((mut w, path)) = self.writer.take() {
             match w.finish() {
-                Ok(()) => self
-                    .shared
-                    .finished
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(path),
+                Ok(()) => {
+                    embed(&mut w, &path, &list);
+                    self.shared
+                        .finished
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(path);
+                }
                 Err(e) => self.shared.status().error = Some(e.to_string()),
             }
         }
     }
 }
+
+/// Puts the track list into the finished recording at `path`. Failing only
+/// leaves it without one.
+fn embed(recording: &mut Writer, path: &Path, list: &TrackList) {
+    match recording.embed(&Embedded::of(list)) {
+        Ok(true) => {}
+        Ok(false) => log::warn!(
+            "the track list of {} is too long to fit whole in it",
+            path.display()
+        ),
+        Err(e) => log::warn!("cannot put the track list into {}: {e}", path.display()),
+    }
+}
+
+#[cfg(test)]
+mod embed_tests;
 
 #[cfg(test)]
 mod tests {
