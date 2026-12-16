@@ -104,7 +104,11 @@ fn choice(ui: &mut Ui, label: &str, on: bool) -> egui::Response {
 
 /// "1 track", "12 tracks · 80 MB": the size only when it is known.
 fn size_words(tracks: usize, bytes: u64) -> String {
-    let unit = if tracks == 1 { tr("track") } else { tr("tracks") };
+    let unit = if tracks == 1 {
+        tr("track")
+    } else {
+        tr("tracks")
+    };
     let count = format!("{} {unit}", group_digits(tracks));
     if bytes == 0 {
         count

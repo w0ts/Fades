@@ -807,8 +807,7 @@ impl Settings {
         self.music_use_xml = false;
         // The track end warning is one of a few choices now.
         self.end_warning_s = crate::track_end::snap_warning_s(self.end_warning_s);
-        self.section_warning_bars =
-            crate::next_cue::snap_warning_bars(self.section_warning_bars);
+        self.section_warning_bars = crate::next_cue::snap_warning_bars(self.section_warning_bars);
         // Removed effects load as an empty slot or as the kept effect that
         // took their place: lists keep each effect once, and no empty one.
         self.fx_selection = kept_effects(&self.fx_selection);

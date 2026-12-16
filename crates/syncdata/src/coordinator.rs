@@ -529,13 +529,8 @@ impl SyncData {
             return pack;
         };
         let dirs = pack.dir_names();
-        let from = scope_file::kinds_taken(
-            &c.library_root,
-            &c.device,
-            &source.takes(),
-            c.before,
-            &dirs,
-        );
+        let from =
+            scope_file::kinds_taken(&c.library_root, &c.device, &source.takes(), c.before, &dirs);
         pack.with_sources(from)
     }
 

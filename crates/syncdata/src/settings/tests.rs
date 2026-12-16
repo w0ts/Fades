@@ -428,10 +428,16 @@ fn a_kind_not_given_is_passed_over_and_rounds_settle() {
     }
     assert_eq!(said[0], (2, 0), "A writes both kinds, B nothing");
     assert_eq!(said[1], (0, 1), "B takes the preferences only");
-    assert!(said[2..].iter().all(|s| *s == (0, 0)), "then silence: {said:?}");
+    assert!(
+        said[2..].iter().all(|s| *s == (0, 0)),
+        "then silence: {said:?}"
+    );
     let b_held = b.held.items();
     assert!(b_held.contains(&item(CAT_PREFS, "Mixer", "p")));
-    assert!(b_held.contains(&item(CAT_MAPPINGS, "Y", "own")), "its own stays");
+    assert!(
+        b_held.contains(&item(CAT_MAPPINGS, "Y", "own")),
+        "its own stays"
+    );
     assert!(!b_held.contains(&item(CAT_MAPPINGS, "X", "m")));
     assert_eq!(a.held.items(), a_items.to_vec(), "nothing of A is touched");
 }

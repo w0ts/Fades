@@ -574,9 +574,10 @@ pub fn kinds_taken(
         .collect();
     dirs.iter()
         .map(|dir| {
-            let kinds = listed.get(dir).copied().unwrap_or_else(|| {
-                given::kinds_through(catalogs.said(dir), &listed, before)
-            });
+            let kinds = listed
+                .get(dir)
+                .copied()
+                .unwrap_or_else(|| given::kinds_through(catalogs.said(dir), &listed, before));
             (dir.clone(), kinds)
         })
         .collect()
@@ -763,9 +764,8 @@ fn relayed(
     let gives = catalogs.of(dir).map(|p| p.gives.clone());
     match gives {
         None => {
-            let says = |s: &SourceScope, c: &mut Catalogs<'_>| {
-                matches!(c.said(&s.device), Said::Told(_))
-            };
+            let says =
+                |s: &SourceScope, c: &mut Catalogs<'_>| matches!(c.said(&s.device), Said::Told(_));
             if chosen.iter().any(|s| says(s, catalogs)) {
                 return SourceScope::waiting(dir);
             }

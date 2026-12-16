@@ -1278,8 +1278,8 @@ impl SyncHost {
             },
         };
         // What the others give is known only once their files are read.
-        let store: Option<Arc<dyn SettingsStore>> = (!chosen.is_empty())
-            .then(|| Arc::clone(&snapshot) as Arc<dyn SettingsStore>);
+        let store: Option<Arc<dyn SettingsStore>> =
+            (!chosen.is_empty()).then(|| Arc::clone(&snapshot) as Arc<dyn SettingsStore>);
         let data = Arc::new(
             SyncData::new(config, library, Arc::new(transport), store).with_pacer(self.pacer()),
         );

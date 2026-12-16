@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 
 use fades_library::smart::{CollectionMembers as _, Context};
 use fades_library::{Library, Query};
-use fades_syncdata::scope_db;
 use fades_syncdata::given::Gives;
+use fades_syncdata::scope_db;
 use fades_syncdata::{Catalog, ListKind, ScopeSource, Takes};
 
 use crate::collections::Collections;

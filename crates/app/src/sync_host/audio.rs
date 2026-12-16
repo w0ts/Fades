@@ -285,19 +285,19 @@ mod tests {
         let mine = Published {
             catalog: tracks,
             takes: BTreeMap::new(),
-            gives: Some(
-                [(shard::device_dir(&old.to_string()), given(some))].into(),
-            ),
+            gives: Some([(shard::device_dir(&old.to_string()), given(some))].into()),
         };
         scope_file::write(dir.path(), &me.to_string(), &mine).expect("write");
         let map = send_map(&mut lib, dir.path(), me, &[old]).expect("map");
-        assert_eq!(map.keys().collect::<Vec<_>>(), ["ua/a.mp3"], "the ticked collection");
+        assert_eq!(
+            map.keys().collect::<Vec<_>>(),
+            ["ua/a.mp3"],
+            "the ticked collection"
+        );
         let map = send_map(&mut lib, dir.path(), me, &[other]).expect("map");
         assert!(map.is_empty(), "a device given nothing is offered nothing");
         let whole = Published {
-            gives: Some(
-                [(shard::device_dir(&old.to_string()), given(Scope::Whole))].into(),
-            ),
+            gives: Some([(shard::device_dir(&old.to_string()), given(Scope::Whole))].into()),
             ..mine
         };
         scope_file::write(dir.path(), &me.to_string(), &whole).expect("write");

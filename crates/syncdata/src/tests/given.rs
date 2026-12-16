@@ -256,9 +256,15 @@ fn unticking_sends_nothing_new_and_deletes_nothing() {
             r.get(0)
         })
         .expect("title");
-    assert_eq!(title, "t1", "no longer given: it stays, and no longer follows");
+    assert_eq!(
+        title, "t1",
+        "no longer given: it stays, and no longer follows"
+    );
     let phone = sides[2].published(PHONE);
-    assert_eq!(phone.takes[&shard::device_dir(MAC)], Take::Tracks(BTreeSet::new()));
+    assert_eq!(
+        phone.takes[&shard::device_dir(MAC)],
+        Take::Tracks(BTreeSet::new())
+    );
 }
 
 #[test]
@@ -271,8 +277,15 @@ fn with_one_device_not_updated_nothing_is_lost_and_rounds_settle() {
     for _ in 0..3 {
         round(&mut sides);
     }
-    assert_eq!(sides[0].uids(), set(&["t1", "t2", "c1", "rest", "phone-own"]));
-    assert!(sides[2].uids().is_superset(&set(&["phone-own", "t1", "t2"])));
+    assert_eq!(
+        sides[0].uids(),
+        set(&["t1", "t2", "c1", "rest", "phone-own"])
+    );
+    assert!(
+        sides[2]
+            .uids()
+            .is_superset(&set(&["phone-own", "t1", "t2"]))
+    );
     // It asks for everything; the Mac offers it only what it gives it.
     let phone = sides[2].published(PHONE);
     let asked = &phone.takes[&shard::device_dir(MAC)];
