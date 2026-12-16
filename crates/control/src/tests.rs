@@ -453,13 +453,13 @@ fn override_factory_map_is_saved_only_when_set() {
         Interaction::Trigger,
     );
     set.mappings.push(m.clone());
-    assert!(!set.overrides(&input));
+    assert!(!set.overrides(&input, None));
     let json = serde_json::to_string(&set).unwrap();
     assert!(!json.contains("override_factory"), "{json}");
     m.override_factory = true;
     set.mappings.push(m);
-    assert!(set.overrides(&input));
-    assert!(!set.overrides(&Input::Hid("Left.Play".into())));
+    assert!(set.overrides(&input, None));
+    assert!(!set.overrides(&Input::Hid("Left.Play".into()), None));
     let json = serde_json::to_string(&set).unwrap();
     let (loaded, _) = MappingSet::from_json(&json).unwrap();
     assert_eq!(loaded, set);

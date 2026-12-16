@@ -433,7 +433,7 @@ fn a_mapping_with_a_script_plays_through_it_not_as_a_plain_mapping() {
     assert_eq!(runs, [0, 2]);
     // A native controller's event: its scripts in every layer that holds
     // with no modifier.
-    assert_eq!(set.scripted(&event, Some("Box"), &shown), [0]);
+    assert_eq!(set.scripted(&event, "Box", &shown), [0]);
 }
 
 #[test]

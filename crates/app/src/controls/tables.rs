@@ -47,10 +47,8 @@ impl Controls {
     }
 
     /// Brings every untouched stock table up to date with its stock rows,
-    /// but a native controller's table in use: controllers share the names
-    /// of their controls, so its rows are put in use when it connects
-    /// ([`Self::refresh_native_stock`]), or one not plugged in would take
-    /// the controls of the one that is.
+    /// but a native controller's table in use: its rows are put in use when
+    /// it connects ([`Self::refresh_native_stock`]).
     pub(super) fn refresh_stock_tables(&mut self) {
         let owners: Vec<Owner> = self
             .set

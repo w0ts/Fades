@@ -1256,6 +1256,17 @@ impl Device {
         self.link.connected.load(Ordering::Relaxed)
     }
 
+    /// Whether the device is plugged in, held by the app or not.
+    pub fn present(&self) -> bool {
+        self.connected() || self.link.present.load(Ordering::Relaxed)
+    }
+
+    /// Takes the device when it is plugged in, or lets it go. A device
+    /// starts let go of.
+    pub fn hold(&self, on: bool) {
+        self.link.held.store(on, Ordering::Relaxed);
+    }
+
     /// The device's link, for the pieces that follow whether it is connected.
     pub(crate) fn link(&self) -> Arc<LinkStatus> {
         Arc::clone(&self.link)
@@ -1348,10 +1359,40 @@ impl Outputs {
 #[derive(Debug, Default)]
 pub(crate) struct LinkStatus {
     pub(crate) connected: AtomicBool,
+    /// Whether the device is plugged in, held or not.
+    present: AtomicBool,
+    /// Whether the app wants the device: without it the device is never
+    /// opened, and let go of when it was.
+    held: AtomicBool,
     problem: std::sync::Mutex<Option<&'static str>>,
 }
 
 impl LinkStatus {
+    pub(crate) fn held(&self) -> bool {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// Notes whether the device is plugged in; `wake` hears of a change.
+    pub(crate) fn set_present(&self, present: bool, wake: &dyn Fn()) {
+        if self.present.swap(present, Ordering::Relaxed) != present {
+            wake();
+        }
+    }
+
+    /// Waits before the device is looked for again: `RETRY`, or less when
+    /// the app stops or changes its mind about holding it. `idle` runs
+    /// meanwhile.
+    pub(crate) fn pause(&self, held: bool, running: &AtomicBool, mut idle: impl FnMut()) {
+        let until = std::time::Instant::now() + RETRY;
+        while running.load(Ordering::Relaxed)
+            && self.held() == held
+            && std::time::Instant::now() < until
+        {
+            idle();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     pub(crate) fn set_problem(&self, problem: Option<&'static str>) {
         if let Ok(mut p) = self.problem.lock() {
             *p = problem;
@@ -1430,21 +1471,23 @@ fn supervise(
     let connected = &status.connected;
     let mut last = Sent::default();
     while running.load(Ordering::Relaxed) {
-        if let Some(session) = accessory::session::open(link.protocol) {
+        let held = status.held();
+        status.set_present(accessory::session::present(link.protocol), wake);
+        let session = held.then(|| accessory::session::open(link.protocol));
+        if let Some(session) = session.flatten() {
             log::info!("{} connected as an accessory", layout.name);
             connected.store(true, Ordering::Relaxed);
             wake();
+            let wanted = || running.load(Ordering::Relaxed) && status.held();
             read_accessory(
-                layout, &link, &session, events, outputs, &mut last, running, wake,
+                layout, &link, &session, events, outputs, &mut last, &wanted, wake,
             );
+            // Closed before the app hears it is let go of.
+            drop(session);
             connected.store(false, Ordering::Relaxed);
             wake();
         }
-        let until = std::time::Instant::now() + RETRY;
-        while running.load(Ordering::Relaxed) && std::time::Instant::now() < until {
-            outputs.keep_latest(&mut last);
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        status.pause(held, running, || outputs.keep_latest(&mut last));
     }
 }
 
@@ -1461,7 +1504,7 @@ fn read_accessory(
     events: &Sender<(String, InputEvent)>,
     outputs: &Outputs,
     last: &mut Sent,
-    running: &AtomicBool,
+    wanted: &dyn Fn() -> bool,
     wake: &dyn Fn(),
 ) {
     use crate::kontrol::accessory;
@@ -1469,7 +1512,7 @@ fn read_accessory(
     let mut decoder = Decoder::new(layout);
     let mut pending: Vec<u8> = Vec::new();
     let mut leds_dirty = last.leds.is_some();
-    while running.load(Ordering::Relaxed) {
+    while wanted() {
         if let Some(latest) = outputs.leds.try_iter().last() {
             last.leds = Some(latest);
             leds_dirty = true;
@@ -1526,7 +1569,8 @@ fn supervise(
     let (vid, pid) = (layout.vendor_id, layout.product_id);
     let mut last = Sent::default();
     while running.load(Ordering::Relaxed) {
-        let opened = {
+        let held = status.held();
+        let (present, opened) = {
             let mut api = hid
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1534,20 +1578,21 @@ fn supervise(
             let present = api
                 .device_list()
                 .any(|d| d.vendor_id() == vid && d.product_id() == pid);
-            present.then(|| api.open(vid, pid).ok()).flatten()
+            let opened = (present && held).then(|| api.open(vid, pid).ok());
+            (present, opened.flatten())
         };
+        status.set_present(present, wake);
         if let Some(device) = opened {
             connected.store(true, Ordering::Relaxed);
             wake();
-            run(layout, &device, events, outputs, &mut last, running, wake);
+            let wanted = || running.load(Ordering::Relaxed) && status.held();
+            run(layout, &device, events, outputs, &mut last, &wanted, wake);
+            // Closed before the app hears it is let go of.
+            drop(device);
             connected.store(false, Ordering::Relaxed);
             wake();
         }
-        let until = std::time::Instant::now() + RETRY;
-        while running.load(Ordering::Relaxed) && std::time::Instant::now() < until {
-            outputs.keep_latest(&mut last);
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        status.pause(held, running, || outputs.keep_latest(&mut last));
     }
 }
 
@@ -1559,7 +1604,7 @@ fn run(
     events: &Sender<(String, InputEvent)>,
     outputs: &Outputs,
     last: &mut Sent,
-    running: &AtomicBool,
+    wanted: &dyn Fn() -> bool,
     wake: &dyn Fn(),
 ) {
     let source = layout.source;
@@ -1595,7 +1640,7 @@ fn run(
     let (mut leds_dirty, mut rings_dirty) = (last.leds.is_some(), last.rings.is_some());
     let mut meters_dirty = last.meters.is_some();
     let mut reports_dirty = last.reports.is_some();
-    while running.load(Ordering::Relaxed) {
+    while wanted() {
         if let Some(latest) = outputs.leds.try_iter().last() {
             last.leds = Some(latest);
             leds_dirty = true;
@@ -2002,6 +2047,27 @@ pub fn shifted(name: &str) -> Option<Option<(Action, Interaction)>> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_starts_let_go_of_and_is_looked_for_at_once_when_wanted() {
+        let status = LinkStatus::default();
+        assert!(!status.held(), "nothing is opened before the app asks");
+        let running = AtomicBool::new(true);
+        let started = std::time::Instant::now();
+        status.pause(false, &running, || {
+            status.held.store(true, Ordering::Relaxed);
+        });
+        assert!(
+            started.elapsed() < RETRY,
+            "it does not wait for the next look"
+        );
+        let woken = std::cell::Cell::new(0);
+        let wake = || woken.set(woken.get() + 1);
+        for present in [true, true, false] {
+            status.set_present(present, &wake);
+        }
+        assert_eq!(woken.get(), 2, "only a change wakes the app");
+    }
 
     #[test]
     fn letting_go_of_an_mk2_switches_all_its_lights_off() {

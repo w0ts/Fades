@@ -8,7 +8,7 @@ use fades_control::display::Frame;
 use fades_control::feedback::{
     BrowserFeedback, Feedback, HotcueKind, MixerKnobs, STEMS, StemFeedback,
 };
-use fades_control::{Action, Input, InputEvent, Learn, MappingSet, Trigger, midi};
+use fades_control::{Action, Input, InputEvent, Learn, Mapping, MappingSet, Trigger, midi};
 use fades_engine::{CueKind, DECKS, EngineState, FxMode};
 
 use crate::i18n::tr;
@@ -110,8 +110,6 @@ pub struct Controls {
     calibration_outcome: Option<calibrate::Outcome>,
     calibration_device: Option<&'static str>,
     dialog: crate::dialog::Then<Controls>,
-    /// Which native drivers were connected at the last frame.
-    plugged: Vec<bool>,
     /// Whether the system's MIDI ports are used (not in tests).
     system_midi: bool,
     /// The mapping scripts: compiled, with their state and timers.
@@ -195,7 +193,6 @@ impl Controls {
             calibration_outcome: None,
             calibration_device: None,
             dialog: crate::dialog::Then::new("controls"),
-            plugged: Vec::new(),
             system_midi: true,
             scripts: fades_control::script::Host::default(),
             script_clock: std::time::Instant::now(),
@@ -205,7 +202,7 @@ impl Controls {
             #[cfg(test)]
             script_skew_ms: 0,
         };
-        controls.list_old_natives();
+        controls.read_old_natives();
         let (user, errors) = fades_control::profile::read_dir(&profiles::user_dir());
         controls.profiles = fades_control::profile::with_user(user);
         if !errors.is_empty() {
@@ -218,6 +215,7 @@ impl Controls {
             controls.connect_output(&name);
         }
         controls.watch_devices(ctx);
+        controls.hold_listed_natives();
         // After the drivers start: a native controller's stock rows come
         // from its driver.
         controls.refresh_stock_tables();
@@ -277,7 +275,6 @@ impl Controls {
             calibration_outcome: None,
             calibration_device: None,
             dialog: crate::dialog::Then::new("controls"),
-            plugged: Vec::new(),
             system_midi: false,
             scripts: fades_control::script::Host::default(),
             script_clock: std::time::Instant::now(),
@@ -285,16 +282,16 @@ impl Controls {
             script_midi_sent: Vec::new(),
             script_skew_ms: 0,
         };
-        controls.list_old_natives();
+        controls.read_old_natives();
         controls
     }
 
     /// Adds a native controller's driver, for the app's tests.
     #[cfg(test)]
     pub fn plug(&mut self, device: Box<dyn Controller>) {
-        self.plugged.push(device.connected());
         self.devices.push(device);
         self.merged.push(false);
+        self.hold_listed_natives();
     }
 
     /// The MIDI inputs of the system (none in tests).
@@ -322,7 +319,6 @@ impl Controls {
                 Ok(device) => {
                     self.devices.push(device);
                     self.merged.push(false);
-                    self.plugged.push(false);
                 }
                 Err(e) => self.message = Some(format!("{}: {e}", model.name)),
             }
@@ -336,9 +332,13 @@ impl Controls {
             .collect();
         for i in fresh {
             self.merged[i] = true;
-            changed |= self.refresh_native_stock(self.devices[i].name());
+            let name = self.devices[i].name();
+            // In the list now: rows that named no controller may be its.
+            changed |= self.set.own_native_rows();
+            changed |= self.refresh_native_stock(name);
             let device = &self.devices[i];
-            for mapping in &mut self.set.mappings {
+            let mine = |m: &Mapping| m.is_for(Some(name));
+            for mapping in self.set.mappings.iter_mut().filter(|m| mine(m)) {
                 if let Some(new) = device.upgrade_mapping(mapping) {
                     *mapping = new;
                     changed = true;
@@ -347,7 +347,14 @@ impl Controls {
             let missing: Vec<_> = device
                 .default_mappings()
                 .into_iter()
-                .filter(|d| !self.set.mappings.iter().any(|m| m.input == d.input))
+                .filter(|d| {
+                    let mut rows = self.set.mappings.iter();
+                    !rows.any(|m| m.input == d.input && mine(m))
+                })
+                .map(|mut d| {
+                    d.native = Some(name.to_owned());
+                    d
+                })
                 .collect();
             changed |= !missing.is_empty();
             self.set.mappings.extend(missing);
@@ -526,7 +533,7 @@ impl Controls {
         turntable: [bool; DECKS],
         app: &AppFeedback,
     ) {
-        self.list_plugged_natives();
+        self.list_new_natives();
         self.merge_default_mappings();
         let mut feedback = Feedback {
             jog_tension: app.jog_tension,
@@ -611,6 +618,8 @@ impl Controls {
     /// from a backup, which keeps the old file first).
     pub(crate) fn replace_set(&mut self, set: MappingSet) {
         self.set = set;
+        self.read_old_natives();
+        self.hold_listed_natives();
         self.set_since.clear();
         self.save();
     }
@@ -732,6 +741,11 @@ impl Controls {
         while let Ok(event) = self.rx.try_recv() {
             events.push(event);
         }
+        for (source, e, _) in &events {
+            // Off by default: RUST_LOG=fades_app::controls=debug shows what
+            // the controllers send, in the log file too.
+            log::debug!("{source}: {} = {} (raw {})", e.input, e.value, e.raw);
+        }
         events
     }
 
@@ -788,7 +802,8 @@ impl Controls {
                 return Vec::new();
             }
             let mut triggers = device.translate(&self.set, event);
-            triggers.extend(self.native_scripts(source, event));
+            let name = device.name();
+            triggers.extend(self.native_scripts(name, source, event));
             return triggers;
         }
         let state = self
@@ -934,17 +949,19 @@ impl Controls {
                 self.set.set_pair_range(r);
             }
             leds += result.outputs.len();
-            self.import_outputs(result.outputs, &device.out_port);
+            let out_port = fades_control::tsi_import::port_name(&device.out_port);
+            self.import_outputs(result.outputs, out_port);
             imported_ports.push(d.in_port.clone());
             self.set.add_device(d);
             self.manager.selected = Some(manager::Selected::Device(self.set.devices.len() - 1));
             self.manager.row = None;
-            if !device.in_port.is_empty()
-                && device.in_port != "None"
-                && !self.set.midi_inputs.contains(&device.in_port)
-                && midi::input_ports().contains(&device.in_port)
+            let in_port = fades_control::tsi_import::port_name(&device.in_port).to_owned();
+            if !in_port.is_empty()
+                && in_port != "None"
+                && !self.set.midi_inputs.contains(&in_port)
+                && midi::input_ports().contains(&in_port)
             {
-                self.set.midi_inputs.push(device.in_port.clone());
+                self.set.midi_inputs.push(in_port);
             }
         }
         self.sync_tables();
@@ -1216,6 +1233,9 @@ fn screen_driver_setup(ui: &mut Ui, device: &dyn Controller) {
 }
 
 #[cfg(test)]
+mod native_tests;
+
+#[cfg(test)]
 mod tests {
 
     #[test]
@@ -1319,7 +1339,6 @@ mod tests {
             let layout = fades_control::kontrol::layout(name).expect("layout");
             c.devices.push(Box::new(Native { layout, connected }));
             c.merged.push(false);
-            c.plugged.push(false);
         }
         c.refresh_stock_tables();
         c.merge_default_mappings();
@@ -1331,7 +1350,14 @@ mod tests {
             .filter(|m| matches!(&m.input, Input::Hid(name) if mk2_layout.has(name)))
             .cloned()
             .collect();
-        assert_eq!(live, (mk2_layout.default_mappings)());
+        let stock: Vec<_> = (mk2_layout.default_mappings)()
+            .into_iter()
+            .map(|m| fades_control::Mapping {
+                native: Some(mk2.to_owned()),
+                ..m
+            })
+            .collect();
+        assert_eq!(live, stock, "the controller's own rows");
         let gain: Vec<_> = live
             .iter()
             .filter(|m| m.input == Input::Hid("Mixer.A.Gain".into()))

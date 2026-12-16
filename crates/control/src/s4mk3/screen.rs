@@ -321,7 +321,9 @@ fn supervise(
         }
         if let Some(Ok((handle, interface, endpoint))) = opened {
             connected.store(true, Ordering::Relaxed);
-            run(panel, &handle, endpoint, frames, running);
+            let held = || device.is_none_or(LinkStatus::held);
+            let wanted = || running.load(Ordering::Relaxed) && held();
+            run(panel, &handle, endpoint, frames, &wanted);
             connected.store(false, Ordering::Relaxed);
             let _ = handle.release_interface(interface);
         }
@@ -422,11 +424,11 @@ fn run(
     handle: &rusb::DeviceHandle<rusb::GlobalContext>,
     endpoint: u8,
     frames: &Receiver<Vec<Frame>>,
-    running: &AtomicBool,
+    wanted: &dyn Fn() -> bool,
 ) {
     let mut last: Vec<Option<Frame>> = vec![None; panel.count];
     loop {
-        let stopping = !running.load(Ordering::Relaxed);
+        let stopping = !wanted();
         let first = if stopping {
             frames.try_recv().ok()
         } else {

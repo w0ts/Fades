@@ -64,7 +64,12 @@ impl MappingSet {
     fn is_live(&self, owner: &Owner, m: &Mapping, owns: Owns) -> bool {
         match owner {
             Owner::Device(id) => self.device_by_id(*id).is_some_and(|d| d.owns(m)),
-            Owner::Native(_) => owns(&m.input),
+            Owner::Native(name) => match &m.native {
+                Some(native) => native == name,
+                // A row that names no controller is any's that has the
+                // control.
+                None => owns(&m.input),
+            },
         }
     }
 
@@ -76,10 +81,14 @@ impl MappingSet {
     }
 
     fn take_live(&mut self, owner: &Owner, owns: Owns) -> (Vec<Mapping>, Vec<OutMapping>) {
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.mappings)
+        let (mut mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.mappings)
             .into_iter()
             .partition(|m| self.is_live(owner, m, owns));
         self.mappings = rest;
+        for m in &mut mine {
+            // The table they go back to says whose they are.
+            m.native = None;
+        }
         let (outs, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.outputs)
             .into_iter()
             .partition(|o| self.is_live_output(owner, o));
@@ -107,6 +116,10 @@ impl MappingSet {
             Owner::Device(id) => self.device_by_id(*id).cloned(),
             Owner::Native(_) => None,
         };
+        let native = match owner {
+            Owner::Native(name) => Some(name.clone()),
+            Owner::Device(_) => None,
+        };
         for mut m in mappings {
             if let Some(d) = &device {
                 m.device = Some(d.id);
@@ -116,6 +129,7 @@ impl MappingSet {
             } else {
                 m.device = None;
             }
+            m.native.clone_from(&native);
             self.mappings.push(m);
         }
         if let Some(d) = device.filter(|d| d.kind == Kind::Midi) {
@@ -186,7 +200,8 @@ impl MappingSet {
             return;
         }
         let (live, _) = self.live_rows(&owner, owns);
-        let untouched = same_rows(&live, defaults);
+        // No row of its own: the stock ones come when it connects.
+        let untouched = live.is_empty() || same_rows(&live, defaults);
         let id = self.next_table_id();
         self.tables.push(Table {
             id,
@@ -540,6 +555,7 @@ impl MappingSet {
         for m in &mut mappings {
             m.port = None;
             m.device = None;
+            m.native = None;
         }
         for o in &mut outputs {
             o.port = None;

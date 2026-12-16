@@ -275,17 +275,18 @@ impl Controls {
         }
     }
 
-    fn rows(&self) -> Vec<(Row, [String; 8], bool)> {
+    pub(super) fn rows(&self) -> Vec<(Row, [String; 8], bool)> {
         let mut rows = Vec::new();
         match self.manager.selected {
             Some(Selected::Native(name)) => {
-                let defaults = self
-                    .devices
-                    .iter()
-                    .find(|d| d.name() == name)
-                    .map_or_default(|d| d.default_mappings());
+                let device = self.devices.iter().find(|d| d.name() == name);
+                let defaults = device.map_or_default(|d| d.default_mappings());
                 for (i, m) in self.set.mappings.iter().enumerate() {
-                    if matches!(m.input, Input::Hid(_)) {
+                    let own = match &m.native {
+                        Some(native) => native == name,
+                        None => device.is_some_and(|d| d.owns_input(&m.input)),
+                    };
+                    if own {
                         rows.push((Row::In(i), in_cells(m), is_factory(m, &defaults)));
                     }
                 }
@@ -948,6 +949,9 @@ impl Controls {
                         .filter(|d| d.kind == Kind::Midi)
                         .and_then(|d| d.in_port.clone());
                     m.device = device.as_ref().map(|d| d.id);
+                    if let Some(Selected::Native(name)) = self.manager.selected {
+                        m.native = Some(name.to_owned());
+                    }
                     self.set.mappings.push(m);
                     self.manager.row = Some(Row::In(self.set.mappings.len() - 1));
                 }

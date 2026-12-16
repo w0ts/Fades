@@ -5,7 +5,8 @@
 //! goes in the list.
 
 use crate::modifier::{COUNT, Condition, MAX, Modifiers};
-use crate::{Action, Input, InputEvent, Learn, Mapping, MappingSet, on_port};
+use crate::relative::Source;
+use crate::{Action, Input, InputEvent, Learn, Mapping, MappingSet};
 
 /// Whether a control on screen can be mapped: every action but the ones
 /// only shown on a controller's lights.
@@ -33,29 +34,30 @@ pub fn drives(m: &Mapping, action: Action) -> bool {
     m.focus && deck_of(action).is_some_and(|d| m.action.on_deck(d) == action)
 }
 
-/// The mappings that drive `action`, by their place in the live list.
+/// The mappings that drive `action`, by their place in the live list
+/// (those of a controller taken out of the list never run).
 pub fn mappings_of(set: &MappingSet, action: Action) -> Vec<usize> {
     set.mappings
         .iter()
         .enumerate()
-        .filter(|(_, m)| drives(m, action))
+        .filter(|(_, m)| drives(m, action) && set.in_use(m))
         .map(|(i, _)| i)
         .collect()
 }
 
 /// Whether anything drives `action`.
 pub fn is_mapped(set: &MappingSet, action: Action) -> bool {
-    set.mappings.iter().any(|m| drives(m, action))
+    set.mappings
+        .iter()
+        .any(|m| drives(m, action) && set.in_use(m))
 }
 
-/// Whether `input` from `port` works a modifier (a SHIFT button): such a
+/// Whether `input` from `source` works a modifier (a SHIFT button): such a
 /// control is never taken by a learn, it keeps changing the layer, so a
 /// control moved while it is held learns in that layer.
-pub fn changes_modifier(set: &MappingSet, input: &Input, port: Option<&str>) -> bool {
+pub fn changes_modifier(set: &MappingSet, input: &Input, source: &Source) -> bool {
     set.mappings.iter().any(|m| {
-        &m.input == input
-            && on_port(m.port.as_deref(), port)
-            && matches!(m.action, Action::Modifier { .. })
+        &m.input == input && source.plays(m) && matches!(m.action, Action::Modifier { .. })
     })
 }
 
@@ -194,13 +196,14 @@ fn same_conditions(a: &[Condition], b: &[Condition]) -> bool {
 }
 
 /// Puts a learned `mapping` into the live list: the control it uses, from
-/// the same port and in the same layer, does only this from now on (its
+/// the same controller and in the same layer, does only this from now on (its
 /// earlier mappings there go). Returns where it was put and how many went.
 pub fn assign(set: &mut MappingSet, mapping: Mapping) -> (usize, usize) {
     let before = set.mappings.len();
     set.mappings.retain(|m| {
         !(m.input == mapping.input
             && m.port == mapping.port
+            && m.is_for(mapping.native.as_deref())
             && same_conditions(&m.gate.conditions, &mapping.gate.conditions))
     });
     let removed = before - set.mappings.len();
@@ -372,9 +375,13 @@ mod tests {
             port: Some("Box".to_owned()),
             ..shift
         }]);
-        assert!(changes_modifier(&set, &note(1), Some("Box")));
-        assert!(!changes_modifier(&set, &note(1), Some("Other")));
-        assert!(!changes_modifier(&set, &note(2), Some("Box")));
+        assert!(changes_modifier(&set, &note(1), &Source::for_port("Box")));
+        assert!(!changes_modifier(
+            &set,
+            &note(1),
+            &Source::for_port("Other")
+        ));
+        assert!(!changes_modifier(&set, &note(2), &Source::for_port("Box")));
     }
 
     #[test]

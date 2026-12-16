@@ -67,16 +67,33 @@ pub(crate) fn open(protocol: &str) -> Option<Session> {
     })
 }
 
+/// Whether an accessory that announces `protocol` is connected. No session
+/// is opened with it.
+pub(crate) fn present(protocol: &str) -> bool {
+    let (answer, wait) = mpsc::channel();
+    let wanted = protocol.to_owned();
+    DispatchQueue::main().exec_async(move || {
+        drop(answer.send(autoreleasepool(|_| announced(&wanted).is_some())));
+    });
+    wait.recv_timeout(ANSWER).unwrap_or(false)
+}
+
+/// On the main queue: the first connected accessory that announces
+/// `protocol`.
+fn announced(protocol: &str) -> Option<Retained<EAAccessory>> {
+    let accessories =
+        unsafe { EAAccessoryManager::sharedAccessoryManager().connectedAccessories() };
+    accessories.iter().find(|accessory| {
+        unsafe { accessory.protocolStrings() }
+            .iter()
+            .any(|name| name.to_string() == protocol)
+    })
+}
+
 /// On the main queue: the accessory and an open session with it.
 fn find(protocol: &str) -> Option<Parts> {
     autoreleasepool(|_| {
-        let accessories =
-            unsafe { EAAccessoryManager::sharedAccessoryManager().connectedAccessories() };
-        let accessory = accessories.iter().find(|accessory| {
-            unsafe { accessory.protocolStrings() }
-                .iter()
-                .any(|name| name.to_string() == protocol)
-        })?;
+        let accessory = announced(protocol)?;
         let session = unsafe {
             EASession::initWithAccessory_forProtocol(
                 EASession::alloc(),
