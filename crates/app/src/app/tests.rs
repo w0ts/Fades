@@ -48,6 +48,7 @@ mod find_key;
 mod fluid;
 mod folders;
 mod frame_cost;
+mod front_page;
 mod fx_menu;
 mod fx_mode;
 mod fx_row;

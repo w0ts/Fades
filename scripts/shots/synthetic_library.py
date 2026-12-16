@@ -4,9 +4,10 @@
 
 Everything it makes is invented: artist and track names, labels, cover art
 (colour gradients with rings or stripes, no text) and the audio itself (a
-kick, hats, a clap, a bass line and a minor chord, all synthesized by ffmpeg
-expressions, at a set tempo and key, with an intro, a break and a drop so the
-analysis finds sections). Nothing is read from the user's music or library.
+kick, hats, a clap, bass lines, chords, an arpeggio and noise, all synthesized
+by ffmpeg expressions, at a set tempo and key, each track in one of a few forms
+with an intro, breaks, builds and drops so the analysis finds sections).
+Nothing is read from the user's music or library.
 
     synthetic_library.py OUT [--repo CHECKOUT] [--models DIR] [--jobs N] [--force]
 
@@ -38,7 +39,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 RATE = 44_100
-BARS = 64
 DEFAULT_MODELS = Path.home() / "Library/Application Support/Fades/models"
 MODEL_SUFFIX = ".onnx"
 DEFAULT_ORT = (
@@ -61,6 +61,7 @@ class Track:
     year: int
     colors: tuple[str, str, str]
     pattern: str  # cover pattern: rings, stripes or waves
+    release: str = ""  # the title when empty
 
 
 # Invented names only. The first two are the decks of the main picture.
@@ -77,6 +78,18 @@ TRACKS = (
     Track("Kilo Marsh", "Marsh Lights", 125, "D#", "Electro", "Northside Tapes", 2024, ("0x0b2e1c", "0x3abf7a", "0xc2ffd9"), "rings"),
     Track("Pale Circuit", "Circuit Garden", 124, "A#", "House", "Low Window", 2025, ("0x24123d", "0x6a4bd6", "0xd9d2ff"), "waves"),
     Track("Amber Relay", "Relay Bloom", 126, "C#", "Techno", "Tidal Room", 2023, ("0x3d2408", "0xd68a2a", "0xffe2b8"), "stripes"),
+    Track("Lumen Field", "Afterimage", 124, "E", "House", "Quiet Orbit", 2024, ("0x3d0a2e", "0xe0459b", "0xffd0ea"), "rings", "Night Signals"),
+    Track("Ivory Transit", "Platform Nine", 126, "A", "Techno", "Northside Tapes", 2025, ("0x05161f", "0x00a6a6", "0xeaffc2"), "stripes", "Last Train Home"),
+    Track("Odd Lantern", "Moth Hour", 122, "D", "Deep House", "Low Window", 2024, ("0x2b1600", "0xff8c1a", "0xfff0b8"), "waves", "Porchlight"),
+    Track("Saltglass", "Undertow", 124, "A", "House", "Tidal Room", 2023, ("0x08304a", "0x2f8fbf", "0xa8e6ff"), "rings", "Harbour Lines"),
+    Track("Wren & Vale", "Soft Machinery", 128, "E", "Electro", "Quiet Orbit", 2025, ("0x1a1033", "0x7b5cff", "0xff8fd8"), "waves", "Soft Machinery EP"),
+    Track("Parallel Coast", "Tin Roof Rain", 123, "G", "Breaks", "Tidal Room", 2022, ("0x10261b", "0x8bc34a", "0xf7ffd9"), "stripes", "Weather Maps"),
+    Track("Cinder Avenue", "Ember Walk", 127, "D", "Techno", "Low Window", 2025, ("0x2a0505", "0xe53935", "0xffcc80"), "rings", "Ember Walk"),
+    Track("Halcyon Post", "Second Delivery", 125, "B", "House", "Northside Tapes", 2021, ("0x332200", "0xffd600", "0xfffbe0"), "stripes", "Return to Sender"),
+    Track("Mirrorball Union", "Silver Shift", 124, "C", "House", "Quiet Orbit", 2025, ("0x1c1f26", "0x90a4ae", "0xffffff"), "rings", "Silver Shift"),
+    Track("Juniper Hex", "Violet Static", 130, "A", "Electro", "Tidal Room", 2024, ("0x14002b", "0x9c27b0", "0x64ffda"), "waves", "Violet Static"),
+    Track("Fennel & Rust", "Garden Level", 121, "F#", "Deep House", "Low Window", 2023, ("0x1b2410", "0x9ccc65", "0xffab91"), "stripes", "Garden Level"),
+    Track("Outer Ferry", "Crossing", 126, "E", "Techno", "Tidal Room", 2022, ("0x001a33", "0x1e88e5", "0xffe082"), "waves", "Timetable"),
 )
 
 
@@ -105,22 +118,61 @@ def root_hz(key: str) -> float:
 
 
 def parts(bpm: float, key: str, noise: int) -> dict[str, str]:
-    """The ffmpeg expression of each part, in t (seconds). `noise` and
-    `noise + 1` name the noise generators (ffmpeg keeps ten: 0 to 9)."""
+    """The ffmpeg expression of each part, in t (seconds). `noise` to
+    `noise + 2` name the noise generators (ffmpeg keeps ten: 0 to 9)."""
     b = 60.0 / bpm
     f0 = root_hz(key)
     f1, f3, f5 = f0 * 4, f0 * 4 * 2 ** (3 / 12), f0 * 4 * 2 ** (7 / 12)
+    # How open the growl is: it moves over eight bars, and with each half beat.
+    opened = f"(0.35+0.3*sin(2*PI*t/{32 * b})+0.35*sin(2*PI*t/{3 * b}))"
+    growl = "+".join(f"sin({2 * n}*PI*{f0}*t)*pow({opened},{n - 1})" for n in range(1, 7))
+    step = f"mod(floor(t/{b / 4}),8)"
+    arp = f"{f1 * 4}*pow(2,(3*eq({step},1)+7*eq({step},2)+12*eq({step},3)+10*eq({step},5)+7*eq({step},6)+15*eq({step},7))/12)"
     return {
         "kick": f"sin(2*PI*(45*mod(t,{b})+3*(1-exp(-30*mod(t,{b})))))*exp(-8*mod(t,{b}))",
-        "hat": f"(2*random({noise})-1)*exp(-70*mod(t+{b / 2},{b}))*0.18",
-        "clap": f"(2*random({noise + 1})-1)*exp(-25*mod(t+{b},{2 * b}))*0.25",
-        "bass": f"(sin(2*PI*{f0}*t)+0.35*sin(4*PI*{f0}*t))*exp(-5*mod(t+{b / 4},{b / 2}))*0.35",
+        "hat": f"(2*random({noise})-1)*exp(-70*mod(t+{b / 2},{b}))*0.3",
+        "clap": f"(2*random({noise + 1})-1)*exp(-25*mod(t+{b},{2 * b}))*0.3",
+        "bass": f"(sin(2*PI*{f0}*t)+0.35*sin(4*PI*{f0}*t))*exp(-5*mod(t+{b / 4},{b / 2}))*0.4",
+        "growl": f"({growl})*exp(-3*mod(t,{b / 2}))*0.3",
         "pad": (
-            f"(sin(2*PI*{f1}*t)+sin(2*PI*{f3}*t)+sin(2*PI*{f5}*t))*0.06"
+            f"(sin(2*PI*{f1}*t)+sin(2*PI*{f3}*t)+sin(2*PI*{f5}*t)+0.5*sin(2*PI*{f1 * 2}*t))*0.09"
             f"*(0.6+0.4*sin(2*PI*t/{8 * b}))"
         ),
-        "lead": f"sin(2*PI*{f1 * 2}*t)*exp(-9*mod(t,{b / 2}))*lt(mod(t,{2 * b}),{1.5 * b})*0.2",
+        "lead": f"sin(2*PI*{f1 * 2}*t)*exp(-9*mod(t,{b / 2}))*lt(mod(t,{2 * b}),{1.5 * b})*0.25",
+        "arp": f"sin(2*PI*({arp})*mod(t,{b / 4}))*exp(-14*mod(t,{b / 4}))*0.35",
+        # Chords on the offbeats, each bar of four brighter than the one before.
+        "stab": (
+            f"(sin(2*PI*{f1 * 2}*t)+sin(2*PI*{f3 * 2}*t)+sin(2*PI*{f5 * 2}*t)"
+            f"+mod(floor(t/{4 * b}),4)*0.5*(sin(2*PI*{f1 * 8}*t)+sin(2*PI*{f5 * 8}*t)))"
+            f"*exp(-9*mod(t+{b / 4},{0.75 * b}))*0.16"
+        ),
+        "air": f"(2*random({noise + 2})-1)*pow(mod(t,{32 * b})/{32 * b},2)*0.35",
     }
+
+
+# A section: its bars and how loud each part is in it.
+Section = tuple[int, dict[str, float]]
+
+INTRO: Section = (16, {"kick": 0.9, "hat": 1.0, "stab": 0.5})
+WARM: Section = (16, {"kick": 1.0, "hat": 1.2, "bass": 1.0, "stab": 0.9})
+VERSE: Section = (16, {"kick": 1.0, "hat": 0.8, "bass": 0.9, "lead": 1.6, "pad": 1.4})
+BREAK: Section = (16, {"pad": 3.0, "lead": 1.4, "stab": 0.8})
+BUILD: Section = (8, {"pad": 1.6, "arp": 1.4, "clap": 1.4, "air": 2.2})
+DROP: Section = (32, {"kick": 1.3, "hat": 1.6, "clap": 1.6, "growl": 1.8, "arp": 1.0, "stab": 1.2})
+SWING: Section = (32, {"kick": 1.3, "hat": 2.0, "clap": 1.4, "bass": 1.4, "arp": 1.8, "stab": 1.4})
+DOWN: Section = (16, {"arp": 1.8, "pad": 2.2, "hat": 1.0})
+OUTRO: Section = (16, {"kick": 1.0, "hat": 0.9, "bass": 0.6})
+
+FORMS: tuple[tuple[Section, ...], ...] = (
+    (INTRO, WARM, BREAK, BUILD, DROP, DOWN, BUILD, SWING, OUTRO),
+    (INTRO, VERSE, BUILD, SWING, BREAK, BUILD, DROP, OUTRO),
+    (DOWN, WARM, DROP, BREAK, BUILD, DROP, OUTRO),
+    (INTRO, WARM, VERSE, DOWN, BUILD, SWING, BREAK, SWING, OUTRO),
+)
+
+
+def form_bars(form: tuple[Section, ...]) -> int:
+    return sum(length for length, _ in form)
 
 
 def bars(first: int, last: int, b: float) -> str:
@@ -128,20 +180,19 @@ def bars(first: int, last: int, b: float) -> str:
     return f"between(floor(t/{4 * b}),{first},{last})"
 
 
-def track_expr(bpm: float, key: str, noise: int) -> str:
-    """A whole track: intro, build, break, drop, outro (64 bars)."""
+def track_expr(bpm: float, key: str, form: tuple[Section, ...], noise: int) -> str:
+    """A whole track: every part at its level in each section of `form`."""
     b = 60.0 / bpm
+    gates: dict[str, list[str]] = {}
+    start = 0
+    for length, levels in form:
+        for name, level in levels.items():
+            gates.setdefault(name, []).append(f"{level}*{bars(start, start + length - 1, b)}")
+        start += length
     p = parts(bpm, key, noise)
-    gates = {
-        "kick": f"({bars(0, 23, b)}+{bars(32, 63, b)})",
-        "hat": f"({bars(0, 23, b)}+{bars(32, 63, b)})",
-        "clap": bars(32, 55, b),
-        "bass": f"({bars(8, 23, b)}+{bars(32, 55, b)})",
-        "pad": bars(8, 55, b),
-        "lead": bars(40, 55, b),
-    }
-    mix = "+".join(f"({p[name]})*{gate}" for name, gate in gates.items())
-    return f"0.45*({mix})"
+    # A part is worked out only where it plays.
+    mix = "+".join(f"if({'+'.join(on)},({p[name]})*({'+'.join(on)}),0)" for name, on in gates.items())
+    return f"0.95*tanh(0.8*({mix}))"
 
 
 def loop_expr(loop: Loop, noise: int) -> str:
@@ -176,17 +227,17 @@ def make_cover(track: Track, index: int, path: Path) -> None:
 
 
 def make_track(track: Track, index: int, cover: Path, path: Path) -> None:
-    expr = track_expr(track.bpm, track.key, noise=0)
-    seconds = BARS * 4 * 60.0 / track.bpm
-    source = f"aevalsrc=exprs='{expr}|{expr.replace('random(0)', 'random(2)')}':s={RATE}:d={seconds:.3f}"
+    form = FORMS[index % len(FORMS)]
+    expr = track_expr(track.bpm, track.key, form, noise=0)
+    seconds = form_bars(form) * 4 * 60.0 / track.bpm
+    source = f"aevalsrc=exprs='{expr}|{expr.replace('random(0)', 'random(3)')}':s={RATE}:d={seconds:.3f}"
     ffmpeg([
         "-f", "lavfi", "-i", source, "-i", str(cover),
         "-map", "0:a", "-map", "1:v", "-c:a", "libmp3lame", "-b:a", "192k", "-c:v", "png",
         "-disposition:v", "attached_pic", "-id3v2_version", "3",
         "-metadata", f"artist={track.artist}", "-metadata", f"title={track.title}",
-        "-metadata", f"album={track.title}", "-metadata", f"genre={track.genre}",
+        "-metadata", f"album={track.release or track.title}", "-metadata", f"genre={track.genre}",
         "-metadata", f"publisher={track.label}", "-metadata", f"date={track.year}",
-        "-metadata", "comment=Synthetic track for the Fades screenshots",
         "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)",
         str(path),
     ])
