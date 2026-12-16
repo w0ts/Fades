@@ -190,6 +190,21 @@ fn a_restart_does_not_extend_receive_and_a_stored_end_is_never_longer_than_twelv
     assert_eq!(view.hours, 1, "an hour that is not offered is the default");
 }
 
+/// The list of the tracks coming showed the one track `name` arriving, and
+/// shows nothing once it came.
+fn listed_as_the_one_arrival(receiver: &Harness, name: &str) {
+    let transfers = receiver.app.wifi.borrow().last_transfers();
+    assert_eq!((transfers.arrived(), transfers.total()), (1, 1));
+    let rows: Vec<_> = transfers.rows().collect();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].name.contains(name), "{}", rows[0].name);
+    assert_eq!(rows[0].state, crate::transfer_list::State::Arrived);
+    assert!(
+        !receiver.app.wifi.borrow().view().transfers.active(),
+        "nothing left to show once all came"
+    );
+}
+
 #[test]
 fn nothing_is_taken_before_accept_and_accept_brings_exactly_the_playlist_with_its_audio() {
     let mut sender = sender_of_shared();
@@ -262,11 +277,9 @@ fn nothing_is_taken_before_accept_and_accept_brings_exactly_the_playlist_with_it
         assert_eq!(names, ["Shared"], "no Private, no other list");
     }
     let folder = receiver.dir.join("Received").join("Sam");
-    assert_eq!(
-        std::fs::read_dir(&folder).unwrap().count(),
-        1,
-        "only Beta is copied"
-    );
+    let copies = std::fs::read_dir(&folder).unwrap().count();
+    assert_eq!(copies, 1, "only Beta is copied");
+    listed_as_the_one_arrival(&receiver, "Beta");
     // Filed under Sam at the place Sam keeps it, and noted as received.
     let beta = receiver
         .app

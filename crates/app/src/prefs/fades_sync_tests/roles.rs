@@ -37,7 +37,7 @@ fn roles_that_differ_show_on_the_card_and_the_button_makes_them_agree() {
         assert!(p.node("Make someone else's").is_none());
         greets(&mut p, 9, Role::Someone);
         assert!(p.shows("Roles differ"), "{size:?}: {:?}", p.texts());
-        assert!(p.shows("it lists this device as someone else's"));
+        assert!(p.shows("Salim lists this device as someone else's"));
         assert!(!p.shows("Someone else ·"), "not called someone else's yet");
         p.click("Make someone else's");
         assert!(p.s.fades_sync.devices.is_empty(), "{:?}", p.texts());
@@ -68,7 +68,7 @@ fn a_guest_that_lists_this_device_as_its_own_shows_it_without_a_button() {
             .expect("guest");
     greets(&mut p, 9, Role::Me);
     assert!(
-        p.shows("it lists this device as its own"),
+        p.shows("Sam lists this device as its own"),
         "{:?}",
         p.texts()
     );
@@ -108,7 +108,7 @@ fn a_request_from_a_device_that_says_someone_else_offers_only_that() {
         fades_bep::NodeEvent::PendingDevice {
             device: other,
             name: "Salim".into(),
-            address: "192.168.1.20:50000".into(),
+            address: "127.0.0.2:50000".into(),
         },
     ] {
         p.handle.borrow_mut().hear_request(&event, &settings);

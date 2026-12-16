@@ -14,9 +14,9 @@ use std::collections::BTreeMap;
 use fades_library::smart::{CollectionMembers as _, Context};
 use fades_library::{Library, Query};
 use fades_syncdata::scope_db;
+use fades_syncdata::given::Gives;
 use fades_syncdata::{Catalog, ListKind, ScopeSource, Takes};
 
-use super::settings::SyncSettings;
 use crate::collections::Collections;
 
 /// The lists, with what the smart lists match, and the collections with
@@ -64,7 +64,24 @@ pub(crate) fn full_catalog(
             .collect();
         catalog.collections.insert(name, members);
     }
+    catalog.collection_info = collection_info(collections);
     Ok(catalog)
+}
+
+/// Each collection of this device's identity, name and the devices it is
+/// shared with, as the catalog publishes them.
+pub(crate) fn collection_info(collections: &Collections) -> Vec<fades_syncdata::CollectionInfo> {
+    collections
+        .list()
+        .iter()
+        .filter(|c| !c.id.is_empty())
+        .map(|c| fades_syncdata::CollectionInfo {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            named: c.named,
+            to: c.shared_with.clone(),
+        })
+        .collect()
 }
 
 /// What a round needs of the choices and the collections.
@@ -72,13 +89,28 @@ pub(crate) fn full_catalog(
 pub(crate) struct ScopeWork {
     takes: Takes,
     collections: Collections,
+    /// What this device gives each own device (see `given`).
+    gives: Option<Gives>,
 }
 
 impl ScopeWork {
-    pub fn new(settings: &SyncSettings, collections: &Collections) -> Self {
+    /// `takes`: what this device takes of each other one (its Music choice
+    /// and the shares added here, see `SyncHost::takes_now`).
+    pub fn new(takes: Takes, collections: &Collections) -> Self {
         Self {
-            takes: settings.takes(),
+            takes,
             collections: collections.clone(),
+            gives: None,
+        }
+    }
+
+    /// The work with what this device gives each own device, published in
+    /// its catalog file.
+    #[must_use]
+    pub fn giving(self, gives: Gives) -> Self {
+        Self {
+            gives: Some(gives),
+            ..self
         }
     }
 }
@@ -97,6 +129,10 @@ impl ScopeSource for ScopeWork {
     fn takes(&self) -> Takes {
         self.takes.clone()
     }
+
+    fn gives(&self) -> Option<Gives> {
+        self.gives.clone()
+    }
 }
 
 #[cfg(test)]
@@ -106,7 +142,7 @@ mod tests {
     use fades_library::NodeKind;
 
     use super::*;
-    use crate::sync_host::settings::SyncDevice;
+    use crate::sync_host::settings::{SyncDevice, SyncSettings};
 
     fn library() -> Library {
         let mut lib = Library::open_in_memory().expect("lib");
@@ -143,7 +179,7 @@ mod tests {
             Some(r#"$COLLECTION == "Gig""#),
         )
         .expect("smart");
-        let work = ScopeWork::new(&SyncSettings::default(), &collections());
+        let work = ScopeWork::new(SyncSettings::default().takes(), &collections());
         let (catalog, sizes) = work.catalog(&mut lib).expect("catalog");
         let smart = catalog
             .lists
@@ -169,10 +205,10 @@ mod tests {
             paused: true,
             ..SyncDevice::default()
         });
-        let takes = ScopeWork::new(&settings, &collections()).takes();
+        let takes = ScopeWork::new(settings.takes(), &collections()).takes();
         assert!(takes["BBB"].held && takes["CCC"].held, "nothing chosen yet");
         let chosen = settings.with_music(crate::sync_host::settings::Music::All);
-        let takes = ScopeWork::new(&chosen, &collections()).takes();
+        let takes = ScopeWork::new(chosen.takes(), &collections()).takes();
         assert!(!takes["BBB"].held && takes["CCC"].held);
     }
 }

@@ -1,6 +1,6 @@
 //! Received music through the app: the Collection menu's mark for
-//! receiving, the answers to the questions about received music, and a
-//! collection renamed here carrying its pairings and people along.
+//! receiving, the one question about someone else's music, and a
+//! collection renamed here carrying its people along.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -16,12 +16,14 @@ use crate::received::answer::Answer;
 use crate::received::sweep::Need;
 use crate::sync_host::guests::Guest;
 use crate::sync_host::moving::MoveView;
-use crate::sync_host::settings::{Paired, SyncDevice};
+use crate::sync_host::settings::SyncDevice;
 use crate::sync_host::{Config, LibrarySource, SyncHost};
 
 fn two_folders(h: &mut Harness) -> (PathBuf, PathBuf) {
     let (a, b) = (h.dir.join("A"), h.dir.join("B"));
-    h.app.settings.collections = Collections::from_folders(vec![a.clone(), b.clone()]);
+    h.app.settings.collections = Collections::from_folders(vec![a.clone(), b.clone()])
+        .with_identities()
+        .expect("given");
     (a, b)
 }
 
@@ -39,53 +41,27 @@ fn the_collection_menu_marks_where_received_music_goes() {
 }
 
 #[test]
-fn an_answer_saves_the_folder_or_the_pairing() {
+fn an_answer_saves_the_collection_someones_music_goes_into() {
     let mut h = Harness::new("received-answer");
-    let (a, _) = two_folders(&mut h);
-    h.app.settings.fades_sync.devices.push(SyncDevice {
-        id: "MAC".to_owned(),
-        ..SyncDevice::default()
+    two_folders(&mut h);
+    h.app.settings.fades_sync.guests.push(Guest {
+        id: "SAM".to_owned(),
+        ..Guest::default()
     });
-    let destination = Need::Destination {
-        collection: FIRST.to_owned(),
-        own: true,
+    let person = Need::Person {
+        id: "SAM".to_owned(),
+        name: "Sam".to_owned(),
     };
     h.app
-        .answer_received(&destination, &Answer::Folder(a.join("Synced")));
-    assert_eq!(
-        h.app.settings.collections.list()[0].receive,
-        Some(a.join("Synced"))
-    );
-    let pairing = Need::Pairing {
-        device: "MAC".to_owned(),
-        name: "Mac".to_owned(),
-        theirs: "Techno".to_owned(),
-    };
-    h.app
-        .answer_received(&pairing, &Answer::NewCollection("Techno".to_owned()));
-    assert!(h.app.settings.collections.index_of("Techno").is_some());
-    assert_eq!(
-        h.app
-            .settings
-            .fades_sync
-            .paired_with("MAC", "Techno")
-            .as_deref(),
-        Some("Techno")
-    );
+        .answer_received(&person, &Answer::Collection(FIRST.to_owned()));
+    assert_eq!(h.app.settings.fades_sync.guests[0].collection, FIRST);
 }
 
 #[test]
-fn renaming_a_collection_here_carries_its_pairings_and_people() {
+fn renaming_a_collection_here_carries_its_people_and_keeps_its_identity() {
     let mut h = Harness::new("received-rename");
     two_folders(&mut h);
-    h.app.settings.fades_sync.devices.push(SyncDevice {
-        id: "MAC".to_owned(),
-        collections: vec![Paired {
-            theirs: "Techno".to_owned(),
-            ours: FIRST.to_owned(),
-        }],
-        ..SyncDevice::default()
-    });
+    let id = h.app.settings.collections.list()[0].id.clone();
     h.app.settings.fades_sync.guests.push(Guest {
         id: "SAM".to_owned(),
         collection: FIRST.to_owned(),
@@ -94,12 +70,14 @@ fn renaming_a_collection_here_carries_its_pairings_and_people() {
     h.app
         .apply_collection_action(CollectionAction::Rename(0, "Club".to_owned()));
     let sync = &h.app.settings.fades_sync;
-    assert_eq!(sync.paired_with("MAC", "Techno").as_deref(), Some("Club"));
     assert_eq!(sync.guests[0].collection, "Club");
+    let c = &h.app.settings.collections.list()[0];
+    assert_eq!((c.id.as_str(), c.name.as_str()), (id.as_str(), "Club"));
+    assert!(c.named > 0, "the newest name wins between devices");
 }
 
 /// Mac's track kept the earlier way, in `Imported/Fades Sync`; Mac's
-/// collection Techno is paired with the one collection here (folder
+/// collection Techno has the identity of the one collection here (folder
 /// `Music`).
 fn received_before(h: &mut Harness) -> (Arc<Mutex<Library>>, i64, PathBuf) {
     received_in(h, false)
@@ -121,20 +99,26 @@ fn received_in(h: &mut Harness, staged: bool) -> (Arc<Mutex<Library>>, i64, Path
     h.app.settings.fades_sync.devices.push(SyncDevice {
         id: mac.to_string(),
         name: "Mac".to_owned(),
-        collections: vec![Paired {
-            theirs: "Techno".to_owned(),
-            ours: FIRST.to_owned(),
-        }],
         ..SyncDevice::default()
     });
     let music = h.dir.join("Music");
     std::fs::create_dir_all(&music).expect("music");
-    h.app.settings.collections = Collections::from_folders(vec![music]);
+    h.app.settings.collections = Collections::from_folders(vec![music])
+        .with_identities()
+        .expect("given");
     let mut published = fades_syncdata::scope_file::Published::default();
     published
         .catalog
         .collections
         .insert("Techno".to_owned(), ["u1".to_owned()].into());
+    published
+        .catalog
+        .collection_info
+        .push(fades_syncdata::CollectionInfo {
+            id: h.app.settings.collections.list()[0].id.clone(),
+            name: "Techno".to_owned(),
+            ..fades_syncdata::CollectionInfo::default()
+        });
     fades_syncdata::scope_file::write(
         &crate::sync_host::library_root(&dir),
         &mac.to_string(),

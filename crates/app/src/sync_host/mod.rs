@@ -20,21 +20,27 @@ pub(crate) mod back_folders;
 pub(crate) mod bonjour;
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 pub(crate) mod bonjour_dnssd;
+pub(crate) mod cellular;
 mod choice;
 pub(crate) mod code;
+pub(crate) mod device_shares;
+pub(crate) mod given;
 pub(crate) mod guest_folders;
 mod guest_picker;
 pub(crate) mod guests;
 pub(crate) mod items;
+mod left_read;
 pub(crate) mod logbook;
 pub(crate) mod moving;
 pub(crate) mod nearby;
 pub(crate) mod nearby_browse;
 pub(crate) mod nearby_follow;
 pub(crate) mod offers;
+pub(crate) mod overall;
 pub(crate) mod peers;
 pub(crate) mod pending;
 pub(crate) mod placing;
+pub(crate) mod rate;
 pub(crate) mod reach;
 pub(crate) mod roles;
 pub(crate) mod schedule;
@@ -42,7 +48,10 @@ pub(crate) mod scope;
 pub(crate) mod scope_edit;
 pub(crate) mod settings;
 pub(crate) mod shares;
+pub(crate) mod sharing;
+mod sharing_host;
 pub(crate) mod texts;
+mod transfer_host;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -59,9 +68,9 @@ use fades_bep::{
 use fades_library::Library;
 use fades_syncdata::share_in::{self, ManifestList};
 use fades_syncdata::{
-    Change, EngineTransport, FOLDER_CATALOG, FOLDER_LIBRARY, FOLDER_SETTINGS, ImportOutcome,
-    ImportPlan, IntakeReport, Item, PolicyResolver, Progress, RunOptions, SettingsStore, Shares,
-    SyncConfig, SyncData, SyncHandle, SyncSummary,
+    EngineTransport, FOLDER_CATALOG, FOLDER_LIBRARY, FOLDER_SETTINGS, ImportOutcome, ImportPlan,
+    IntakeReport, PolicyResolver, Progress, RunOptions, SettingsStore, Shares, SyncConfig,
+    SyncData, SyncHandle, SyncSummary,
 };
 
 use guests::Guest;
@@ -127,6 +136,10 @@ pub(crate) struct Config {
     pub things_backup: Option<PathBuf>,
     /// The name used when the settings give none.
     pub device_name: String,
+    /// The default folder music goes into for a collection with no folder
+    /// of its own, and the one shared collections are added in (see
+    /// `received::destination::default_root`).
+    pub received_root: PathBuf,
 }
 
 impl Config {
@@ -147,6 +160,7 @@ impl Config {
             identify: true,
             things_backup: Some(crate::prefs::settings_path().with_file_name("sync-backups")),
             device_name: crate::wifi_sync::system_name(),
+            received_root: crate::received::destination::default_root(),
         }
     }
 
@@ -169,6 +183,8 @@ impl Config {
             identify: false,
             things_backup: None,
             device_name: "Test device".to_owned(),
+            // Never the person's music folder.
+            received_root: std::env::temp_dir().join("fades-offline-received"),
         }
     }
 }
@@ -333,10 +349,18 @@ pub(crate) struct View {
     /// What the audio files from each device are doing ("Receiving audio
     /// 12 of 340", not enough space…).
     pub audio: Vec<shares::AudioProgress>,
+    /// The audio files coming, file by file (empty while not running).
+    pub transfers: crate::transfer_list::TransferList,
+    /// How far the sync with each device is, by ID (only devices one goes
+    /// on with).
+    pub moving: std::collections::BTreeMap<String, overall::Transfer>,
     /// Devices connected now.
     pub connected: usize,
     /// Devices that asked to connect, waiting for an answer.
     pub requests: Vec<pending::Request>,
+    /// Why the node waits, when it waits for the network (no Wi-Fi while
+    /// cellular data is off for Sync).
+    pub waiting: Option<&'static str>,
 }
 
 impl View {
@@ -415,17 +439,26 @@ pub(crate) struct SyncHost {
     /// last read.
     audio_lines: Vec<shares::AudioProgress>,
     audio_read: Option<Instant>,
+    /// The audio files coming, file by file, over every device.
+    transfers: crate::transfer_list::TransferList,
+    /// How far the sync with each device is.
+    traffic: transfer_host::Traffic,
     /// The settings the folders were last shared for.
     followed: Option<SyncSettings>,
-    /// Another device's list of playlists arrived (the list of Some is
-    /// filled in again).
-    catalog_arrived: bool,
+    /// The other devices' collections as last read (see `sharing_host`),
+    /// read again when a list arrived.
+    shared: std::collections::BTreeMap<
+        String,
+        Option<Vec<fades_syncdata::scope_file::SummaryCollection>>,
+    >,
     /// Files removed with their lists, whose rows become stand-ins.
     unlink: Vec<String>,
     /// The deleting of the tracks without a file here.
     standins: Standins,
     /// Settings that arrived, to put in on the screen's thread.
-    arrived: Vec<Change>,
+    arrived: Vec<items::Arrived>,
+    /// The settings folder, beside which is kept what became of them.
+    seen_root: Option<PathBuf>,
     /// The device ID typed in the Add device dialog (open while
     /// `scope.adding`), and what the last action of the screen has to say.
     pub typed_id: String,
@@ -435,8 +468,7 @@ pub(crate) struct SyncHost {
     pub notice: Option<String>,
     /// The question before a large removal, while it is on show.
     pub ask: Option<crate::modal::Ask<()>>,
-    /// Choosing what to sync: the choice before the start, the list of
-    /// Some and the question when it shrinks.
+    /// The questions of the Fades Sync page, and whether it is on show.
     pub scope: scope_edit::Picker,
     /// Devices that asked to connect, waiting for an answer.
     requests: pending::Requests,
@@ -456,6 +488,9 @@ pub(crate) struct SyncHost {
     reach: reach::Reach,
     /// The network features the node runs with now.
     network: Network,
+    /// Whether a Wi-Fi or wired network is there, and whether the node
+    /// waits for one (see `cellular`).
+    wifi: cellular::WifiWatch,
     /// The question about a device that asked to connect, while on show.
     pub request_ask: Option<crate::modal::Ask<pending::Answer>>,
     /// What each guest offers this device, and when that was last read.
@@ -466,8 +501,8 @@ pub(crate) struct SyncHost {
     /// This library's playlists that can be shared with someone else, and
     /// when they were worked out (see `guest_picker`).
     own_lists: Option<(Instant, fades_syncdata::Summary)>,
-    /// The collections this device had when the list of Some last opened.
-    own_collections: crate::collections::Collections,
+    /// The same with the smart lists and collections (see `own_library`).
+    own_library: Option<fades_syncdata::Summary>,
     /// The camera's answer to a scan for the device ID, while it is open.
     #[cfg(any(target_os = "ios", test))]
     pub scanning: Option<Receiver<crate::camera_scan::Scan>>,
@@ -491,6 +526,7 @@ impl SyncHost {
             None => Identity::generate(),
         }
         .map_err(|e| format!("This device has no sync identity: {e}"));
+        let seen_root = config.dir.as_deref().map(settings_root);
         let peers = seen_path(&config).map_or_else(Peers::default, |p| Peers::load_seen(&p));
         Self {
             config,
@@ -514,11 +550,14 @@ impl SyncHost {
             audio_due: true,
             audio_lines: Vec::new(),
             audio_read: None,
+            transfers: crate::transfer_list::TransferList::default(),
+            traffic: transfer_host::Traffic::default(),
             followed: None,
-            catalog_arrived: false,
+            shared: std::collections::BTreeMap::new(),
             unlink: Vec::new(),
             standins: Standins::Idle,
             arrived: Vec::new(),
+            seen_root,
             typed_id: String::new(),
             add_as: None,
             notice: None,
@@ -533,12 +572,13 @@ impl SyncHost {
             log: logbook::Logbook::default(),
             reach: reach::Reach::default(),
             network: Network::OFF,
+            wifi: cellular::WifiWatch::default(),
             request_ask: None,
             offered: offers::Offered::new(),
             offered_read: None,
             offer_ask: None,
             own_lists: None,
-            own_collections: crate::collections::Collections::default(),
+            own_library: None,
             #[cfg(any(target_os = "ios", test))]
             scanning: None,
             placing: placing::PlaceState::default(),
@@ -704,7 +744,6 @@ impl SyncHost {
         self.requests.settle(settings);
         self.follow_nearby(settings, now);
         self.take_events(settings, now);
-        self.refresh_list(settings);
         let mut outcome = Outcome::default();
         self.end_round(&mut outcome);
         self.add_arrived_audio(&mut outcome);
@@ -713,11 +752,14 @@ impl SyncHost {
         self.unlink_removed(&mut outcome);
         self.remove_standins(&mut outcome);
         self.plan_audio(settings, now);
+        self.sample_traffic(settings, now);
         self.probe_library(now);
         // A round needs someone to exchange with: a node that only waits to
-        // be found has none.
-        outcome.due =
-            self.running.as_ref().is_some_and(|r| !r.peers.is_empty()) && self.schedule.start(now);
+        // be found has none. What the last one brought is put in first, or
+        // this one would take along what is being replaced.
+        outcome.due = self.arrived.is_empty()
+            && self.running.as_ref().is_some_and(|r| !r.peers.is_empty())
+            && self.schedule.start(now);
         outcome
     }
 
@@ -753,9 +795,25 @@ impl SyncHost {
         // With no device the node still runs when this device may be found
         // (and has a folder to keep things in); otherwise nothing runs.
         let findable = settings.discoverable && self.config.dir.is_some();
+        let wifi = !self.config.ios || self.wifi.on_wifi(Instant::now());
+        self.wifi.waiting = !cellular::may_sync(settings.mobile.cellular, wifi);
+        if self.wifi.waiting {
+            if self.running.take().is_some() {
+                self.peers.all_offline();
+                self.transfers = crate::transfer_list::TransferList::default();
+                self.reach = reach::Reach::default();
+                self.log.add(
+                    SystemTime::now(),
+                    "Paused: no Wi-Fi, and cellular data is off for Sync",
+                );
+            }
+            self.error = None;
+            return;
+        }
         if active.is_empty() && !findable {
             if self.running.take().is_some() {
                 self.peers.all_offline();
+                self.transfers = crate::transfer_list::TransferList::default();
                 self.reach = reach::Reach::default();
                 self.log
                     .add(SystemTime::now(), "Stopped: no device to sync with");
@@ -766,6 +824,7 @@ impl SyncHost {
         if self.running.as_ref().is_some_and(|r| r.spec != spec) {
             self.running = None;
             self.peers.all_offline();
+            self.transfers = crate::transfer_list::TransferList::default();
         }
         if self.running.is_none() {
             if self.error.is_some() {
@@ -873,10 +932,12 @@ impl SyncHost {
             let Some(lib) = self.library.clone() else {
                 return;
             };
+            let takes = self.takes_now(settings);
             let Ok(mut lib) = lib.try_lock() else { return };
             let planned = shares::plan(
                 &mut lib,
                 settings,
+                &takes,
                 &dir,
                 own,
                 self.config.audio_dir.as_deref(),
@@ -897,7 +958,7 @@ impl SyncHost {
             self.audio_planned = Some(now);
         }
         self.audio_read = Some(now);
-        let lines = shares::progress(&self.audio, &engine);
+        let lines = shares::progress(&self.audio, &engine, &mut self.transfers);
         self.log_audio(&lines);
         self.audio_lines = lines;
         self.update_folders(settings);
@@ -1030,31 +1091,74 @@ impl SyncHost {
             self.node_event(event, settings, now, wall);
         }
         for event in &sync_events {
-            self.peers.sync_event(event, FOLDER_LIBRARY, wall);
-            match event {
-                SyncEvent::Pulled { folder, name, .. }
-                    if self.audio.arrived(folder, name).is_some() =>
-                {
-                    if let Some(path) = self.audio.arrived(folder, name) {
-                        let uid = name.split('/').next().unwrap_or_default().to_owned();
-                        self.audio_arrived.push((path, uid));
-                    }
-                }
-                SyncEvent::Pulled { folder, .. } if folder == FOLDER_CATALOG => {
-                    self.catalog_arrived = true;
-                }
-                SyncEvent::Pulled { .. } | SyncEvent::Removed { .. } => {
-                    // It may be a list of what someone offers.
-                    self.offered_read = None;
-                    self.schedule.note(Why::Arrived, now);
-                }
-                SyncEvent::FolderError { folder, reason } => {
-                    self.log.add(wall, format!("{folder}: {reason}"));
-                }
-                _ => {}
-            }
+            self.sync_event(event, now, wall);
         }
         self.peers.touch(wall);
+    }
+
+    /// One engine event: audio that arrived (or did not), lists of what
+    /// others offer, folder errors.
+    fn sync_event(&mut self, event: &SyncEvent, now: Instant, wall: SystemTime) {
+        self.peers.sync_event(event, FOLDER_LIBRARY, wall);
+        match event {
+            SyncEvent::Pulled { folder, name, .. }
+                if self.audio.arrived(folder, name).is_some() =>
+            {
+                if let Some(path) = self.audio.arrived(folder, name) {
+                    let uid = name.split('/').next().unwrap_or_default().to_owned();
+                    self.audio_arrived.push((path, uid));
+                }
+                self.transfers.arrive(
+                    &shares::transfer_key(folder, name),
+                    &crate::transfer_list::display_name(name),
+                );
+            }
+            SyncEvent::PullFailed {
+                folder,
+                name,
+                reason,
+            } if self.audio.arrived(folder, name).is_some() => {
+                self.transfers.fail(
+                    &shares::transfer_key(folder, name),
+                    &crate::transfer_list::display_name(name),
+                    reason,
+                );
+            }
+            SyncEvent::Pulled { folder, .. } if folder == FOLDER_CATALOG => {
+                self.shared.clear();
+            }
+            SyncEvent::Pulled { .. } | SyncEvent::Removed { .. } => {
+                // It may be a list of what someone offers.
+                self.offered_read = None;
+                self.schedule.note(Why::Arrived, now);
+            }
+            SyncEvent::FolderError { folder, reason } => {
+                self.log.add(wall, format!("{folder}: {reason}"));
+            }
+            _ => {}
+        }
+    }
+
+    /// An engine event as if the engine had sent it (tests of the app's side).
+    #[cfg(test)]
+    pub fn hear_sync(&mut self, event: &SyncEvent) {
+        self.sync_event(event, Instant::now(), SystemTime::now());
+    }
+
+    /// Audio as if it were planned to come from another device into
+    /// `folder` at `path` (tests of the app's side).
+    #[cfg(test)]
+    pub fn receive_audio(&mut self, peer: DeviceId, folder: &str, path: PathBuf) {
+        self.audio.receive.push(shares::Receive {
+            peer,
+            name: String::new(),
+            folder: folder.to_owned(),
+            path,
+            rules: Vec::new(),
+            open: true,
+            problem: None,
+            share: false,
+        });
     }
 
     /// Looks for edits of the library (the journal's row count), at most
@@ -1094,6 +1198,7 @@ impl SyncHost {
         self.nearby_browse = None;
         if self.running.take().is_some() {
             self.peers.all_offline();
+            self.transfers = crate::transfer_list::TransferList::default();
             self.reach = reach::Reach::default();
             self.log
                 .add(SystemTime::now(), "Stopped while this device sleeps");
@@ -1106,11 +1211,11 @@ impl SyncHost {
         self.schedule.note(Why::Asked, Instant::now());
     }
 
-    /// Starts a round with the items the app took. Does nothing without a
+    /// Starts a round with the things the app took. Does nothing without a
     /// running node.
     pub fn start_round(
         &mut self,
-        items: Vec<Item>,
+        snapshot: items::Snapshot,
         settings: &SyncSettings,
         collections: &crate::collections::Collections,
         name: &str,
@@ -1131,7 +1236,7 @@ impl SyncHost {
         // get this library's list of playlists (written by every round).
         let chosen: Vec<DeviceId> = settings.active().into_iter().map(|(id, _)| id).collect();
         let transport = EngineTransport::new(Arc::clone(&running.engine), chosen.clone());
-        let snapshot = Arc::new(items::Snapshot::new(items));
+        let snapshot = Arc::new(snapshot);
         let library = match self.library() {
             Ok(lib) => lib,
             Err(e) => {
@@ -1140,17 +1245,24 @@ impl SyncHost {
                 return;
             }
         };
+        let takes = self.takes_now(settings);
         let config = SyncConfig {
             device,
             device_name: self.name_for(name),
             library_root: library_root(&dir),
             settings_root: settings_root(&dir),
             backup_dir: safety_copies_dir(&dir),
-            switches: settings.settings,
+            // The kinds given to any own device; each one passes over
+            // the kinds not given to it.
+            switches: given::written(settings),
+            before: settings.settings,
             library: !chosen.is_empty(),
             wait: self.config.wait,
             identify: self.config.identify,
-            scope: Some(Arc::new(scope::ScopeWork::new(settings, collections))),
+            scope: Some(Arc::new(
+                scope::ScopeWork::new(takes, collections)
+                    .giving(given::gives(settings, collections)),
+            )),
             catalog_root: Some(catalog_root(&dir)),
             shares: Shares {
                 out: guest_folders::cuts(settings, &dir, own_id, &self.name_for(name)),
@@ -1165,7 +1277,8 @@ impl SyncHost {
                 back: back_folders::outs(settings, &dir, own_id),
             },
         };
-        let store: Option<Arc<dyn SettingsStore>> = (settings.any_settings() && !chosen.is_empty())
+        // What the others give is known only once their files are read.
+        let store: Option<Arc<dyn SettingsStore>> = (!chosen.is_empty())
             .then(|| Arc::clone(&snapshot) as Arc<dyn SettingsStore>);
         let data = Arc::new(
             SyncData::new(config, library, Arc::new(transport), store).with_pacer(self.pacer()),
@@ -1298,18 +1411,43 @@ impl SyncHost {
 
     /// The settings that arrived, to put in now (once), and where the copy
     /// of what they replace goes.
-    pub fn take_arrived(&mut self) -> (Vec<Change>, Option<PathBuf>) {
+    pub fn take_arrived(&mut self) -> (Vec<items::Arrived>, Option<PathBuf>) {
         (
             std::mem::take(&mut self.arrived),
             self.config.things_backup.clone(),
         )
     }
 
+    /// What became of the settings that arrived: kept for the next round, so
+    /// that it is not taken for an edit (also after a restart).
+    pub fn note_seen(&self, seen: &[fades_syncdata::Seen]) {
+        let Some(root) = &self.seen_root else { return };
+        if let Err(e) = fades_syncdata::settings::add_seen(root, seen) {
+            log::warn!("fades sync: what became of the settings is not kept: {e}");
+        }
+    }
+
     /// Settings as if a round had brought them (tests of the app's side).
     #[cfg(test)]
-    pub fn arrive(&mut self, changes: Vec<Change>, backup: PathBuf) {
-        self.arrived.extend(changes);
+    pub fn arrive(&mut self, changes: Vec<fades_syncdata::Change>, backup: PathBuf) {
+        let arrived = changes
+            .into_iter()
+            .map(|change| items::Arrived { change, held: None })
+            .collect();
+        self.arrive_from(arrived, backup, None);
+    }
+
+    /// The same from a round whose settings folder is `root`.
+    #[cfg(test)]
+    pub fn arrive_from(
+        &mut self,
+        arrived: Vec<items::Arrived>,
+        backup: PathBuf,
+        root: Option<PathBuf>,
+    ) {
+        self.arrived.extend(arrived);
         self.config.things_backup = Some(backup);
+        self.seen_root = root;
     }
 
     /// The LAN addresses of the devices connected directly now, for Link's
@@ -1353,7 +1491,21 @@ impl SyncHost {
         let dir = self.config.dir.clone().expect("a folder");
         fades_syncdata::scope_file::write_summary(&catalog_root(&dir), id, summary)
             .expect("written");
-        self.catalog_arrived = true;
+        self.shared.clear();
+    }
+
+    /// What the device `id` takes of the collections here, as if it had
+    /// said so (tests).
+    #[cfg(test)]
+    pub fn hear_taken(&mut self, id: &str, taken: device_shares::Taken) {
+        self.traffic.hear_taken(id, taken);
+    }
+
+    /// The progress of device `id`'s card, as if it had been worked out
+    /// (tests): what is left, and the bytes of a folder that came and went lately.
+    #[cfg(test)]
+    pub fn hear_progress(&mut self, id: &str, reading: overall::Reading, moved: (&str, u64, u64)) {
+        self.traffic.show(id, reading, moved);
     }
 
     /// A device asking to connect, as if the network had brought it (tests).
@@ -1594,9 +1746,28 @@ impl SyncHost {
             } else {
                 Vec::new()
             },
+            // Emptied whenever the node stops.
+            transfers: self.transfers.clone(),
+            moving: self.traffic.shown(),
             connected,
             requests: self.requests.waiting().to_vec(),
+            waiting: self
+                .wifi
+                .waiting
+                .then_some("Waiting for Wi-Fi: cellular data is off for Sync."),
         }
+    }
+
+    /// Whether the screen is to be kept on: a phone or tablet transferring,
+    /// with its switch on.
+    pub fn keeps_awake(&self, settings: &SyncSettings) -> bool {
+        self.config.ios && settings.mobile.keep_awake && self.transferring()
+    }
+
+    /// Something is on its way: a round runs, or audio files are coming.
+    pub fn transferring(&self) -> bool {
+        self.running.is_some()
+            && (self.round.is_some() || self.audio_lines.iter().any(|a| a.have < a.total))
     }
 
     /// A round runs (tests).

@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -22,6 +23,7 @@ use super::audio::{self, Item};
 use super::rules;
 use super::tablet::{Fetched, Job, Phase, Shared, lock};
 use crate::received::placer::{self, LibraryAccess, Source};
+use crate::transfer_list::TransferList;
 
 /// What a transfer needs, taken on the screen's thread.
 #[derive(Debug, Clone)]
@@ -82,6 +84,10 @@ struct LibrarySink {
     filing: Option<(PathBuf, Source)>,
     /// The giver (device id, name) the copies are marked as received from.
     received_from: Option<(String, String)>,
+    /// Where the screen's list of the tracks is told what arrived, and
+    /// what it calls each track (by uid).
+    shown: Shared,
+    labels: HashMap<String, String>,
 }
 
 /// Where a copy went.
@@ -125,16 +131,40 @@ fn other(e: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::other(e.to_string())
 }
 
+impl LibrarySink {
+    /// The screen's list: `uid` is here.
+    fn arrived(&self, uid: &str) {
+        let name = self.labels.get(uid).map_or(uid, String::as_str);
+        lock(&self.shown).transfers.arrive(uid, name);
+    }
+}
+
 impl AudioSink for LibrarySink {
     fn have(&mut self, uid: &str) -> bool {
-        self.db
+        let here = self
+            .db
             .with(|lib| lib.track_by_uid(uid))
             .ok()
             .flatten()
-            .is_some()
+            .is_some();
+        if here {
+            self.arrived(uid);
+        }
+        here
     }
 
     fn accept(&mut self, wanted: &Wanted, path: &Path) -> std::io::Result<()> {
+        let kept = self.keep_verified(wanted, path);
+        if kept.is_ok() {
+            self.arrived(&wanted.uid);
+        }
+        kept
+    }
+}
+
+impl LibrarySink {
+    /// Files and adds the verified copy of `wanted` at `path`.
+    fn keep_verified(&mut self, wanted: &Wanted, path: &Path) -> std::io::Result<()> {
         let (artist, title) = self.names.get(&wanted.uid).cloned().unwrap_or_default();
         let ext = path
             .extension()
@@ -198,12 +228,42 @@ fn sender_of(job: &FetchJob, peer: &Peer) -> Source {
     }
 }
 
+/// The tracks of a transfer as the screen lists them (by uid), in the
+/// order they come.
+fn labels(items: &[Item]) -> Vec<(String, String)> {
+    items.iter().map(|i| (i.uid.clone(), i.label())).collect()
+}
+
+/// The screen's list of a transfer of `items` that has not begun.
+pub(super) fn planned(items: &[Item]) -> TransferList {
+    let mut list = TransferList::new(items.len());
+    list.set_waiting(labels(items), items.len());
+    list
+}
+
+/// What a transfer tells the shared state as it goes: how far the file
+/// is, and, when the file changes, the tracks still to come in the list.
+fn progress_of(shared: &Shared, items: &[Item]) -> AudioProgressFn {
+    let told = Arc::clone(shared);
+    let files = labels(items);
+    let at = AtomicUsize::new(usize::MAX);
+    AudioProgressFn::new(move |p| {
+        let mut state = lock(&told);
+        if at.swap(p.index, Ordering::Relaxed) != p.index {
+            let rest = files.get(p.index..).unwrap_or_default();
+            state
+                .transfers
+                .set_waiting(rest.iter().cloned(), rest.len());
+        }
+        state.audio = Some(p.clone());
+    })
+}
+
 /// Runs the transfer and leaves its end in the shared state.
 pub(super) fn run(shared: &Shared, job: &FetchJob, peer: &Peer, stop: &StopFlag) {
     let client = job.base.client(stop.clone());
-    let told = Arc::clone(shared);
     let options = AudioOptions {
-        progress: AudioProgressFn::new(move |p| lock(&told).audio = Some(p.clone())),
+        progress: progress_of(shared, &job.items),
         ..AudioOptions::default()
     };
     let wanted: Vec<Wanted> = job
@@ -240,11 +300,19 @@ pub(super) fn run(shared: &Shared, job: &FetchJob, peer: &Peer, stop: &StopFlag)
                 .received_from
                 .clone()
                 .map(|device| (device, job.name.clone())),
+            shown: Arc::clone(shared),
+            labels: labels(&job.items).into_iter().collect(),
         };
         client.fetch_audio(peer, &wanted, &job.dir, &mut sink, &options)
     });
     let phase = match result {
         Ok(report) => {
+            {
+                let list = &mut lock(shared).transfers;
+                for f in &report.failed {
+                    list.fail(&f.uid, &f.label, &f.reason);
+                }
+            }
             job.base.tell_sender(peer, &client, None);
             Phase::Fetched(Fetched {
                 name: job.name.clone(),

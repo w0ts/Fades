@@ -6,8 +6,8 @@
 
 use std::time::Instant;
 
-use fades_syncdata::Change;
-use fades_syncdata::settings::{CAT_KITS, CAT_MAPPINGS, CAT_PREFS};
+use fades_syncdata::settings::{CAT_KITS, CAT_MAPPINGS, CAT_PREFS, hash_of};
+use fades_syncdata::{Change, Seen};
 
 use crate::App;
 use crate::controls::sync::{Replaced, TableItem};
@@ -35,6 +35,15 @@ fn target(change: &Change) -> (&str, String) {
     (category, name)
 }
 
+/// Whether this device read only a part of what arrived (`own`: what it
+/// made of it).
+fn partly_read(change: &Change, own: &[u8]) -> bool {
+    let Change::Put(item) = change else {
+        return false;
+    };
+    items::carried(&item.category, &item.name, own, &item.bytes) != own
+}
+
 impl App {
     pub(crate) fn tick_fades_sync(&mut self, ctx: &eframe::egui::Context) {
         let name = self.settings.wifi_sync.name.clone();
@@ -55,6 +64,20 @@ impl App {
             .sync
             .borrow_mut()
             .tick(&self.settings.fades_sync, &name, Instant::now());
+        // What follows between the own devices by itself, never asked: the
+        // collections they share (with the same identity), the newest
+        // names, the folders music was placed in.
+        // A collection from before identities gets one, kept (and saved).
+        if let Some(next) = self.settings.collections.with_identities() {
+            self.set_collections(next);
+        }
+        let followed = self
+            .sync
+            .borrow_mut()
+            .follow_collections(&self.settings.fades_sync, &self.settings.collections);
+        if let Some(next) = followed {
+            self.set_collections(next);
+        }
         // A device that connected names itself: kept (and saved) where the
         // person gave it no name.
         if let Some(named) = self.sync.borrow().learned_names(&self.settings.fades_sync) {
@@ -84,18 +107,9 @@ impl App {
         self.follow_shares(ctx);
         self.fades_sync_dialogs(ctx);
         if outcome.due {
-            let mappings = self
-                .controls
-                .as_ref()
-                .map_or_default(crate::controls::Controls::sync_items);
-            let items = items::collect(
-                self.settings.fades_sync.settings,
-                &mappings,
-                Some(self.fx.kits.folder_path()),
-                &self.settings,
-            );
+            let snapshot = self.sync_snapshot();
             self.sync.borrow_mut().start_round(
-                items,
+                snapshot,
                 &self.settings.fades_sync,
                 &self.settings.collections,
                 &name,
@@ -104,6 +118,22 @@ impl App {
         if outcome.library_changed {
             self.browser.refresh();
         }
+    }
+
+    /// What a round takes along of this device's settings.
+    pub(crate) fn sync_snapshot(&self) -> items::Snapshot {
+        let mappings = self.controls.as_ref().map(|c| items::Mappings {
+            items: c.sync_items(),
+            kept: c.sync_kept(),
+        });
+        // Every kind: what arrives is compared with what is held here, and
+        // a device may take a kind this one does not give.
+        items::Snapshot::new(
+            fades_syncdata::Switches::default(),
+            mappings,
+            Some(self.fx.kits.folder_path().to_owned()),
+            self.settings.clone(),
+        )
     }
 
     /// Playlists other people shared: those of a device removed here become
@@ -257,8 +287,7 @@ impl App {
         }
     }
 
-    /// The question when a smaller choice of what to sync leaves something
-    /// out: drawn here, anywhere in the app, unless the Fades Sync page
+    /// The question before a device is removed: drawn here, anywhere in the app, unless the Fades Sync page
     /// shows it (in its own window).
     fn fades_sync_dialogs(&mut self, ctx: &eframe::egui::Context) {
         let page_shows = self.sync.borrow().page_shows();
@@ -270,56 +299,88 @@ impl App {
 
     /// Puts in the settings other devices changed. Called before the
     /// settings are compared, so an arrived preference goes through the same
-    /// changes as one the person made.
+    /// changes as one the person made. What became of each is said to the
+    /// next round ([`Seen`]): taking a change in is no edit, and what was
+    /// not taken in stays as it came for the other devices.
     pub(crate) fn apply_fades_sync(&mut self) {
-        let (changes, root) = self.sync.borrow_mut().take_arrived();
-        if changes.is_empty() {
+        let (arrived, root) = self.sync.borrow_mut().take_arrived();
+        if arrived.is_empty() {
             return;
         }
         let Some(root) = root else {
             log::warn!("fades sync: nowhere to keep a copy, so no setting was replaced");
             return;
         };
+        // What the person edited while the round ran is the later edit: it
+        // stays, and the next round sends it.
+        let (changes, edited): (Vec<_>, Vec<_>) = arrived.into_iter().partition(|a| {
+            let held = hash_of(self.own_bytes(&a.change).as_deref());
+            a.held.as_ref().is_none_or(|h| *h == held)
+        });
+        let mut seen: Vec<Seen> = edited
+            .into_iter()
+            .map(|a| Seen::new(&a.change, a.held.unwrap_or_default(), false))
+            .collect();
+        let mut changes: Vec<Change> = changes.into_iter().map(|a| a.change).collect();
+        // Removals last: a renamed mapping is there before its old name goes.
+        changes.sort_by_key(|c| matches!(c, Change::Delete { .. }));
         let before = self.before_changes(&changes);
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        if let Err(e) = backup::write(&root, "Fades Sync", at, &before) {
-            // Nothing is replaced without its copy; the next round brings it again.
+        if !before.is_empty()
+            && let Err(e) = backup::write(&root, "Fades Sync", at, &before)
+        {
+            // Nothing is replaced without its copy; nothing is said of it, so the
+            // next round brings it again.
             log::warn!("fades sync: no copy of the settings could be kept: {e}");
             return;
         }
-        for change in &changes {
-            if let Err(why) = self.apply_sync_change(change) {
+        let refused: Vec<bool> = changes
+            .iter()
+            .map(|change| {
+                let Err(why) = self.apply_sync_change(change) else {
+                    return false;
+                };
                 let (category, name) = target(change);
                 log::warn!("fades sync: {category} {name}: {why}");
-            }
+                true
+            })
+            .collect();
+        // After all of them: one may change what another is here.
+        seen.extend(changes.iter().zip(refused).map(|(change, refused)| {
+            let own = self.own_bytes(change);
+            let partly = refused || own.as_ref().is_some_and(|own| partly_read(change, own));
+            Seen::new(change, hash_of(own.as_deref()), partly)
+        }));
+        self.sync.borrow().note_seen(&seen);
+    }
+
+    /// What this device holds for the item of `change`, as it would travel.
+    fn own_bytes(&self, change: &Change) -> Option<Vec<u8>> {
+        let (category, name) = target(change);
+        match category {
+            CAT_MAPPINGS => self
+                .controls
+                .as_ref()
+                .and_then(|c| c.sync_item(&name))
+                .map(|i| i.text.into_bytes()),
+            CAT_KITS => kit_sync::bundle_in(self.fx.kits.folder_path(), &name).ok(),
+            CAT_PREFS => portable::page(&name).map(|p| portable::encode(&self.settings, p)),
+            _ => None,
         }
     }
 
     /// What the things `changes` touch are now.
     fn before_changes(&self, changes: &[Change]) -> Vec<Before> {
-        let own = self
-            .controls
-            .as_ref()
-            .map_or_default(crate::controls::Controls::sync_items);
         changes
             .iter()
             .map(|change| {
                 let (category, name) = target(change);
-                let bytes = match category {
-                    CAT_MAPPINGS => own
-                        .iter()
-                        .find(|i| i.key == name)
-                        .map(|i| i.text.clone().into_bytes()),
-                    CAT_KITS => kit_sync::bundle_in(self.fx.kits.folder_path(), &name).ok(),
-                    CAT_PREFS => portable::page(&name).map(|p| portable::encode(&self.settings, p)),
-                    _ => None,
-                };
                 Before {
                     cat: category.to_owned(),
                     name,
-                    bytes,
+                    bytes: self.own_bytes(change),
                 }
             })
             .collect()
@@ -364,6 +425,13 @@ impl App {
                 let sent = portable::decode(&item.bytes, page)?;
                 let (next, refused) = portable::applied(&self.settings, page, &sent);
                 self.settings = next;
+                // The library's view keeps these: given to it too, or it
+                // would write its own back.
+                self.browser
+                    .suggestions
+                    .matching
+                    .settings
+                    .clone_from(&self.settings.matching);
                 if refused.is_empty() {
                     Ok(())
                 } else {

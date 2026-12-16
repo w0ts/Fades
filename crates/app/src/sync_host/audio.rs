@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use fades_bep::DeviceId;
 use fades_syncdata::scope_file::{self, Take, Taken};
-use fades_syncdata::{Local, audio_folder, scope_db, shard};
+use fades_syncdata::{Local, audio_folder, given, scope_db, shard};
 
 /// Space kept free on the disk the audio arrives on.
 pub(crate) const SPARE_BYTES: u64 = 512 * 1024 * 1024;
@@ -36,20 +36,24 @@ pub(crate) fn receive_folder(peer: DeviceId, audio_dir: &Path) -> (String, PathB
 
 /// The tracks whose audio the chosen devices `peers` take from this one,
 /// as their catalog files in the library folder `records_root` say
-/// (`None`: every track; a device whose file has not arrived takes none).
+/// (`None`: every track; a device whose file has not arrived takes none),
+/// and no more than this device gives each, as its own catalog file says:
+/// an earlier version asks for what it chose, which may be more.
 fn taken_from_me(
     records_root: &Path,
     own: DeviceId,
     peers: &[DeviceId],
 ) -> Option<BTreeSet<String>> {
     let own_dir = shard::device_dir(&own.to_string());
+    let mine = scope_file::read(records_root, &own_dir).ok().flatten();
     let mut out = BTreeSet::new();
     for peer in peers {
-        let Ok(Some(p)) = scope_file::read(records_root, &shard::device_dir(&peer.to_string()))
-        else {
+        let dir = shard::device_dir(&peer.to_string());
+        let Ok(Some(p)) = scope_file::read(records_root, &dir) else {
             continue;
         };
-        match p.take_of(&own_dir) {
+        let given = mine.as_ref().and_then(|m| m.given_tracks(&dir));
+        match given::offered(&p.take_of(&own_dir), given.as_ref()) {
             Take::Whole => return None,
             Take::Tracks(t) => out.extend(t),
         }
@@ -216,16 +220,6 @@ pub(crate) fn fits(bytes: u64, free: Option<u64>, name: &str) -> Result<(), Stri
     ))
 }
 
-/// The files of a receive folder (`names`, as the engine lists them) that
-/// belong to the tracks `uids`.
-pub(crate) fn files_of(names: &[String], uids: &BTreeSet<String>) -> Vec<String> {
-    names
-        .iter()
-        .filter(|n| n.split('/').next().is_some_and(|u| uids.contains(u)))
-        .cloned()
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use fades_syncdata::scope_file::Published;
@@ -257,8 +251,58 @@ mod tests {
                 .iter()
                 .map(|(d, t)| (shard::device_dir(&d.to_string()), t.clone()))
                 .collect(),
+            gives: None,
         };
         scope_file::write(root, &device.to_string(), &p).expect("write");
+    }
+
+    #[test]
+    fn an_earlier_version_is_offered_only_what_it_is_given() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut lib = library(&[("/music/a.mp3", "ua"), ("/music/b.mp3", "ub")]);
+        let (me, old, other) = (id(1), id(2), id(4));
+        // The earlier version still asks for everything.
+        publish(dir.path(), old, Catalog::default(), &[(me, Take::Whole)]);
+        publish(dir.path(), other, Catalog::default(), &[(me, Take::Whole)]);
+        let tracks = Catalog {
+            tracks: ["ua", "ub"].iter().map(|s| (*s).to_owned()).collect(),
+            collections: [("Tracks".to_owned(), ["ua".to_owned()].into())].into(),
+            collection_info: vec![fades_syncdata::CollectionInfo {
+                id: "t".to_owned(),
+                name: "Tracks".to_owned(),
+                ..fades_syncdata::CollectionInfo::default()
+            }],
+            ..Catalog::default()
+        };
+        let some = Scope::Parts(Parts {
+            collection_ids: ["t".to_owned()].into(),
+            ..Parts::default()
+        });
+        let given = |scope| fades_syncdata::given::Given {
+            scope,
+            kinds: fades_syncdata::Switches::NONE,
+        };
+        let mine = Published {
+            catalog: tracks,
+            takes: BTreeMap::new(),
+            gives: Some(
+                [(shard::device_dir(&old.to_string()), given(some))].into(),
+            ),
+        };
+        scope_file::write(dir.path(), &me.to_string(), &mine).expect("write");
+        let map = send_map(&mut lib, dir.path(), me, &[old]).expect("map");
+        assert_eq!(map.keys().collect::<Vec<_>>(), ["ua/a.mp3"], "the ticked collection");
+        let map = send_map(&mut lib, dir.path(), me, &[other]).expect("map");
+        assert!(map.is_empty(), "a device given nothing is offered nothing");
+        let whole = Published {
+            gives: Some(
+                [(shard::device_dir(&old.to_string()), given(Scope::Whole))].into(),
+            ),
+            ..mine
+        };
+        scope_file::write(dir.path(), &me.to_string(), &whole).expect("write");
+        let map = send_map(&mut lib, dir.path(), me, &[old]).expect("map");
+        assert_eq!(map.len(), 2, "everything");
     }
 
     #[test]
@@ -356,13 +400,11 @@ mod tests {
     }
 
     #[test]
-    fn space_is_checked_with_a_margin_and_the_files_of_tracks_found() {
+    fn space_is_checked_with_a_margin_and_names_are_offered_safely() {
         assert!(fits(10, None, "Mac").is_ok(), "unknown: not stopped");
         assert!(fits(10, Some(SPARE_BYTES + 10), "Mac").is_ok());
         let no = fits(10, Some(SPARE_BYTES), "Mac").expect_err("short");
         assert!(no.contains("Mac") && no.contains("Not enough space"));
-        let names = ["ua/a.mp3".to_owned(), "ub/b.mp3".to_owned(), "x".to_owned()];
-        assert_eq!(files_of(&names, &["ub".to_owned()].into()), ["ub/b.mp3"]);
         let offered = offered_name("ua", Path::new("/m/a\u{0}b.mp3"));
         assert!(offered.starts_with("ua/"));
     }

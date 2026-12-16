@@ -8,7 +8,6 @@
 //! receive}`; this only draws it.
 
 use crate::toolkit::Space;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use eframe::egui::{Context, Id, Ui};
@@ -32,9 +31,9 @@ impl App {
     }
 
     /// The oldest waiting offer, one at a time, with the collection its
-    /// music goes into (the last one picked for that sender first) and,
-    /// when that collection has several folders and none marked, the
-    /// folder.
+    /// music goes into (the last one picked for that sender first): the one
+    /// question about someone else's music. The folder follows from the
+    /// collection (`received::destination`).
     fn show_incoming_offer(&mut self, ctx: &Context) {
         let waiting = self.wifi.borrow().incoming();
         let Some(first) = waiting.first() else {
@@ -42,20 +41,16 @@ impl App {
         };
         let more = waiting.len() - 1;
         let pick_id = Id::unique(("wifi-incoming-into", first.id));
-        let (mut collection, mut folder): (String, Option<PathBuf>) =
-            ctx.data(|d| d.get_temp(pick_id)).unwrap_or_else(|| {
-                let wifi = self.wifi.borrow();
-                let last = wifi.last_collection(&first.from);
-                (
-                    received_asks::preselected(&self.settings.collections, last),
-                    None,
-                )
-            });
+        let mut collection: String = ctx.data(|d| d.get_temp(pick_id)).unwrap_or_else(|| {
+            let wifi = self.wifi.borrow();
+            let last = wifi.last_collection(&first.from);
+            received_asks::preselected(&self.settings.collections, last)
+        });
         let collections = &self.settings.collections;
         let into = collections
             .index_of(&collection)
             .map(|i| &collections.list()[i])
-            .and_then(|c| Some((c, received_asks::resolved(c, folder.as_ref())?)));
+            .map(|c| (c, received_asks::resolved(c)));
         let answer = Popup::new(("wifi-incoming", first.id), "Incoming offer")
             .enter(false)
             .escape(false)
@@ -68,15 +63,6 @@ impl App {
                 ui.add_space(Space::M);
                 popup::hint(ui, "Its music goes into the collection");
                 received_asks::collection_choice(ui, collections, &mut collection);
-                if let Some(c) = collections
-                    .index_of(&collection)
-                    .map(|i| &collections.list()[i])
-                    && destination::destination(c) == destination::Where::Ask
-                {
-                    ui.add_space(Space::S);
-                    popup::hint(ui, "in its folder");
-                    received_asks::folder_choice(ui, pick_id, c, destination::SHARED, &mut folder);
-                }
                 ui.add_space(Space::M);
                 popup::hint(
                     ui,
@@ -90,11 +76,11 @@ impl App {
             })
             .answer;
         let into = into.map(|(c, folder)| (c.name.clone(), folder));
-        ctx.data_mut(|d| d.insert_temp(pick_id, (collection, folder)));
+        ctx.data_mut(|d| d.insert_temp(pick_id, collection));
         let settings = self.settings.wifi_sync.clone();
         match answer {
             Some(Answer::Primary) => {
-                ctx.data_mut(|d| d.remove::<(String, Option<PathBuf>)>(pick_id));
+                ctx.data_mut(|d| d.remove::<String>(pick_id));
                 let into = into.map(|(collection, folder)| {
                     self.mark_receiving(&collection, &folder);
                     Into { collection, folder }
@@ -114,14 +100,14 @@ impl App {
         ctx.request_repaint_after(REFRESH);
     }
 
-    /// A folder picked for a collection that asked becomes its folder for
-    /// receiving.
+    /// A collection with no folder of its own receives in the default
+    /// folder, which joins it.
     fn mark_receiving(&mut self, collection: &str, folder: &std::path::Path) {
         let collections = &self.settings.collections;
         let Some(index) = collections.index_of(collection) else {
             return;
         };
-        if destination::destination(&collections.list()[index]) == destination::Where::Ask
+        if destination::destination(&collections.list()[index]).is_none()
             && let Some(next) = collections.with_receive(index, Some(folder.to_path_buf()))
         {
             self.set_collections(next);
@@ -157,9 +143,11 @@ impl App {
                 let wifi = self.wifi.borrow();
                 wifi.use_roots(fades_library::received::Roots {
                     music: self.settings.collections.all_folders(),
-                    received: destination::folders(&destination::destinations(
+                    received: destination::destinations(
                         &self.settings.collections,
-                    )),
+                        &destination::default_root(),
+                    )
+                    .folders(),
                 });
                 drop(wifi);
                 if let Some(receiver) = chosen

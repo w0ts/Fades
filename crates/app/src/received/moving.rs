@@ -16,7 +16,6 @@ use fades_library::Library;
 use fades_library::received::{Origin, ReceivedFile};
 use serde::{Deserialize, Serialize};
 
-use super::destination;
 use super::placer::{self, LibraryAccess as _, Locked, Source};
 use super::sweep::{self, Known, Need, Ready, Resolved, Waits};
 
@@ -113,7 +112,9 @@ impl DryRun {
     fn add(&mut self, resolved: Resolved) {
         match resolved {
             Resolved::Gone | Resolved::Waits(Waits::Sender | Waits::Place(_)) => {}
-            Resolved::Waits(Waits::Unknown) => self.unknown += 1,
+            Resolved::Waits(Waits::Unknown | Waits::Unadded { .. } | Waits::Old(_)) => {
+                self.unknown += 1;
+            }
             Resolved::Waits(Waits::Loaded) => self.loaded += 1,
             Resolved::Waits(Waits::Need(need)) => {
                 self.waiting += 1;
@@ -196,11 +197,14 @@ fn share_row(
         .get(&id)
         .unwrap_or(&job.share_fallback)
         .clone();
-    let Some(Some(root)) = job.sync.destinations.get(&destination::key(&collection)) else {
-        return Resolved::Waits(Waits::Need(Need::Destination {
-            collection,
-            own: false,
-        }));
+    // A collection deleted since: the fallback one.
+    let dests = &job.sync.destinations;
+    let Some((cid, spot)) = [&collection, &job.share_fallback]
+        .into_iter()
+        .find_map(|name| dests.id_of_name(name))
+        .and_then(|cid| Some((cid, dests.of_id(cid)?)))
+    else {
+        return Resolved::Waits(Waits::Unknown);
     };
     let short: String = id.chars().take(7).collect::<String>().to_uppercase();
     Resolved::Ready(Ready {
@@ -216,7 +220,8 @@ fn share_row(
             short,
             origin: Origin::Share,
         },
-        root: root.clone(),
+        root: spot.folder.clone(),
+        joins: spot.joins.then(|| cid.to_owned()),
         place: None,
     })
 }

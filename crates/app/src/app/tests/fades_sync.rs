@@ -135,7 +135,7 @@ fn a_device_asking_to_connect_is_asked_about_and_only_the_answer_adds_it() {
     let asks = |device, name: &str| fades_bep::NodeEvent::PendingDevice {
         device,
         name: name.into(),
-        address: "192.168.1.20:50000".into(),
+        address: "127.0.0.2:50000".into(),
     };
     let settings = h.app.settings.fades_sync.clone();
     h.app
@@ -231,7 +231,7 @@ fn the_page_asks_about_a_request_itself_while_it_shows() {
         &fades_bep::NodeEvent::PendingDevice {
             device: other,
             name: "iPad".into(),
-            address: "192.168.1.20:50000".into(),
+            address: "127.0.0.2:50000".into(),
         },
         &settings,
     );
@@ -365,4 +365,52 @@ fn how_a_device_lists_this_one_is_kept_in_the_settings() {
     assert!(s.agreed().active().is_empty(), "nothing of the library");
     let view = h.app.sync.borrow().view(s);
     assert_eq!(view.devices[0].roles_differ, Some(Role::Me));
+}
+
+/// An audio file that arrives from another device shows in the Sync
+/// page's list of tracks coming, by its name, marked as arrived; one that
+/// fails shows with its reason; a file of another folder does not show.
+#[test]
+fn an_arrived_audio_file_shows_in_the_list_of_tracks_coming() {
+    use crate::transfer_list::State;
+    use fades_bep::engine::SyncEvent;
+
+    let mut h = Harness::new("fades-sync-transfers");
+    let other = fades_bep::DeviceId::from_bytes([5; 32]);
+    let folder = "fades-audio-test";
+    let path = h.dir.join("audio");
+    let mut sync = h.app.sync.borrow_mut();
+    sync.receive_audio(other, folder, path);
+    sync.hear_sync(&SyncEvent::Pulled {
+        folder: folder.into(),
+        name: "u1/Artist - Title.mp3".into(),
+        bytes: 10,
+    });
+    sync.hear_sync(&SyncEvent::PullFailed {
+        folder: folder.into(),
+        name: "u2/Other.flac".into(),
+        reason: "the device went away".into(),
+    });
+    sync.hear_sync(&SyncEvent::Pulled {
+        folder: "fades-catalog".into(),
+        name: "list.json".into(),
+        bytes: 10,
+    });
+    drop(sync);
+    h.frame();
+    let view = h.app.sync.borrow().view(&h.app.settings.fades_sync);
+    let rows: Vec<(&str, &State)> = view
+        .transfers
+        .rows()
+        .map(|e| (e.name.as_str(), &e.state))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Other", &State::Failed("the device went away".into())),
+            ("Artist - Title", &State::Arrived),
+        ]
+    );
+    assert_eq!(view.transfers.arrived(), 1);
+    assert!(view.transfers.active(), "a failure stays in sight");
 }

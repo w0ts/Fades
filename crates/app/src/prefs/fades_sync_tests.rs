@@ -1,20 +1,22 @@
 //! The Fades Sync page, drawn headless at iPhone width and at full-screen
 //! width: what the banner says, the Add device dialog (Enter adds, Escape
-//! closes), a request's card, Music None / All / Some with the list inline,
-//! and the one gate (the Sync checkbox, enabled once Music is chosen). Widgets
-//! are found by their text through the accessibility tree egui builds.
+//! closes), a request's card and the one gate (the Sync checkbox). What a
+//! device is given is in `share`. Widgets are found by their text through the
+//! accessibility tree egui builds.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use eframe::egui::{self, accesskit};
-use fades_syncdata::{Catalog, CatalogList, ListKind, Summary};
+use fades_syncdata::Summary;
 
 use super::Settings;
 use crate::sync_host::settings::Music;
 use crate::sync_host::{Config, Handle, SyncHost};
 
+mod device_cards;
 mod roles;
+mod share;
 
 const PHONE: egui::Vec2 = egui::vec2(390.0, 4000.0);
 const FULL: egui::Vec2 = egui::vec2(1600.0, 4000.0);
@@ -36,6 +38,8 @@ struct Page {
     nodes: Vec<Node>,
     /// The host's folder (the lists other devices shared land there).
     dir: std::path::PathBuf,
+    /// The textures the frames hand over, kept for a picture.
+    textures: Option<crate::test_pictures::Textures>,
 }
 
 impl Drop for Page {
@@ -83,12 +87,18 @@ impl Page {
             size,
             nodes: Vec::new(),
             dir,
+            textures: None,
         };
         page.frames(2);
         page
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) {
+        self.shapes(events);
+    }
+
+    /// One frame, and what it drew.
+    fn shapes(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
         let input = egui::RawInput {
             events,
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
@@ -98,13 +108,29 @@ impl Page {
         let mut out = self
             .ctx
             .run_ui(input, |ui| super::fades_sync::section(ui, s, Some(handle)));
-        out.textures_delta.clear();
+        match &mut self.textures {
+            Some(textures) => textures.take(out.textures_delta),
+            None => out.textures_delta.clear(),
+        }
         self.nodes = out
             .platform_output
             .accesskit_update
             .map_or_else(Vec::new, |u| {
                 u.nodes.iter().filter_map(|(_, n)| node_of(n)).collect()
             });
+        out.shapes
+    }
+
+    /// The page as a picture, drawn offline (`textures` kept).
+    fn picture(&mut self) -> image::RgbaImage {
+        let shapes = self.shapes(Vec::new());
+        let ppp = self.ctx.pixels_per_point();
+        let prims = self.ctx.tessellate(shapes, ppp);
+        let size = ((self.size.x * ppp) as usize, (self.size.y * ppp) as usize);
+        let mut px = vec![[0.0f32; 4]; size.0 * size.1];
+        let textures = self.textures.as_ref().expect("textures kept");
+        crate::test_pictures::fill(&mut px, size, &prims, (ppp, textures));
+        crate::test_pictures::image(&px, size)
     }
 
     fn frames(&mut self, n: usize) {
@@ -131,26 +157,6 @@ impl Page {
             .rect
             .center();
         self.click_at(pos);
-    }
-
-    /// Opens the Music dropdown and picks `label` in its list.
-    fn pick_music(&mut self, label: &str) {
-        let current = ["None", "All", "Some"]
-            .into_iter()
-            .find(|t| self.node(t).is_some())
-            .unwrap_or_else(|| panic!("no Music dropdown: {:?}", self.texts()));
-        let button = self.node(current).expect("dropdown").rect.center();
-        self.click_at(button);
-        let wanted = crate::i18n::tr(label);
-        let item = self
-            .nodes
-            .iter()
-            .rev()
-            .find(|n| n.text == wanted)
-            .unwrap_or_else(|| panic!("{label} is not in the list: {:?}", self.texts()))
-            .rect
-            .center();
-        self.click_at(item);
     }
 
     fn click_at(&mut self, pos: egui::Pos2) {
@@ -209,28 +215,6 @@ impl Page {
         self.frames(2);
         id
     }
-}
-
-/// One other device's list: two playlists and a collection.
-fn summary() -> Summary {
-    let list = |key: &str, name: &str, track: &str| CatalogList {
-        key: key.to_owned(),
-        id: 0,
-        name: name.to_owned(),
-        kind: ListKind::Playlist,
-        parent: None,
-        query: None,
-        tracks: [track.to_owned()].into_iter().collect(),
-        collections: Vec::new(),
-    };
-    let lists = [list("z", "Zed", "u1"), list("a", "Alpha", "u3")];
-    let catalog = Catalog {
-        lists: lists.into_iter().map(|l| (l.key.clone(), l)).collect(),
-        collections: [("Home".to_owned(), ["u2".to_owned()].into())].into(),
-        tracks: ["u1", "u2", "u3"].iter().map(|s| (*s).to_owned()).collect(),
-    };
-    let sizes = catalog.tracks.iter().map(|u| (u.clone(), 100)).collect();
-    Summary::of(&catalog, &sizes)
 }
 
 #[test]
@@ -325,130 +309,26 @@ fn the_qr_button_toggles_the_qr_below_the_row() {
     assert!(!shown(&p), "toggled off");
 }
 
-/// Nothing syncs before the first choice: the checkbox stays off until
-/// Music is chosen, and only ticking it saves the choice.
+/// Nothing syncs before the checkbox is ticked the first time; after that
+/// it switches syncing off and on.
 #[test]
-fn the_checkbox_waits_for_music_and_only_it_saves_the_choice() {
+fn nothing_syncs_before_the_checkbox() {
     let mut p = Page::new(PHONE, "start");
     p.add_device(9);
-    assert!(p.node("None").is_some(), "None to begin with");
-    p.pick_music("All");
-    assert!(!p.s.fades_sync.chosen(), "not before the tick");
-    assert!(p.s.fades_sync.active().is_empty(), "nothing syncs");
-    assert!(p.node("All").is_some(), "shown as chosen");
+    assert!(!p.s.fades_sync.chosen() && p.s.fades_sync.active().is_empty());
     p.click("Syncing and");
-    assert_eq!(p.s.fades_sync.music, Some(Music::All));
+    assert!(p.s.fades_sync.chosen() && !p.s.fades_sync.off);
     assert_eq!(p.s.fades_sync.active().len(), 1, "syncs now");
     p.click("Syncing and");
-    assert!(
-        p.s.fades_sync.off && p.s.fades_sync.chosen(),
-        "off keeps the choice"
-    );
-    assert!(
-        p.s.fades_sync.active().is_empty(),
-        "nothing flows while off"
-    );
-    p.frames(2);
+    assert!(p.s.fades_sync.off && p.s.fades_sync.chosen());
+    assert!(p.s.fades_sync.active().is_empty(), "nothing flows");
     p.click("Syncing and");
     assert!(!p.s.fades_sync.off);
     assert_eq!(p.s.fades_sync.active().len(), 1, "on again");
 }
 
-/// The items are listed whatever Music says: unticked with None (a tick
-/// makes it Some), all ticked and locked with All.
-#[test]
-fn the_items_are_always_listed() {
-    let mut p = Page::new(PHONE, "items");
-    let id = p.add_device(9);
-    p.connect(9);
-    p.handle.borrow_mut().hear_catalog(&id, &summary());
-    p.handle.borrow_mut().scope.edit = None;
-    p.frames(2);
-    assert!(p.node("None").is_some(), "None to begin with");
-    assert!(p.shows("Zed") && p.shows("Home"), "{:?}", p.texts());
-    assert_eq!(p.node("Zed").and_then(|n| n.on), Some(false));
-    p.click("Zed");
-    assert!(matches!(
-        p.handle.borrow().scope.draft,
-        Some(Music::Picked(_))
-    ));
-    assert!(p.node("Some").is_some(), "the dropdown follows");
-    p.pick_music("All");
-    let zed = p.node("Zed").expect("Zed");
-    assert!(zed.disabled && zed.on == Some(true), "all ticked, locked");
-}
-
-/// The first tick with nothing picked saves None: the records, no audio.
-#[test]
-fn the_first_tick_without_a_pick_saves_none() {
-    let mut p = Page::new(PHONE, "first");
-    p.add_device(9);
-    p.click("Syncing and");
-    assert_eq!(p.s.fades_sync.music, Some(Music::NoAudio));
-    assert!(p.s.fades_sync.chosen() && !p.s.fades_sync.off);
-}
-
-/// Music None before the start, then Some: with no device connected it
-/// says to connect one, with a device connected whose list has not come it
-/// waits for it, and once the list is there a tick is the choice.
-#[test]
-fn music_some_shows_the_other_devices_lists_inline() {
-    let mut p = Page::new(PHONE, "some");
-    assert!(p.node("None").is_some(), "None to begin with");
-    p.pick_music("Some");
-    assert!(p.shows("Connect a device first"), "{:?}", p.texts());
-    let id = p.add_device(9);
-    p.connect(9);
-    p.handle.borrow_mut().scope.edit = None;
-    p.frames(2);
-    assert!(p.shows("to share its list"), "{:?}", p.texts());
-    p.handle.borrow_mut().hear_catalog(&id, &summary());
-    p.handle.borrow_mut().scope.edit = None;
-    p.frames(2);
-    assert!(p.shows("Zed") && p.shows("Home"), "{:?}", p.texts());
-    p.click("Zed");
-    let draft = p.handle.borrow().scope.draft.clone();
-    let Some(Music::Picked(parts)) = draft else {
-        panic!("Some with Zed: {draft:?}");
-    };
-    assert_eq!(parts.playlists.len(), 1, "Zed ticked");
-    assert!(!p.s.fades_sync.chosen(), "still not before the tick");
-    p.click("Syncing and");
-    assert!(matches!(p.s.fades_sync.music, Some(Music::Picked(_))));
-}
-
-/// After the start, a smaller choice that leaves lists out asks first;
-/// Keep them applies it and keeps what came before.
-#[test]
-fn a_smaller_choice_after_the_start_asks_first() {
-    let mut p = Page::new(PHONE, "smaller");
-    let id = p.add_device(9);
-    p.handle.borrow_mut().hear_catalog(&id, &summary());
-    p.handle.borrow_mut().scope.edit = None;
-    p.s.fades_sync = p.s.fades_sync.with_music(Music::All);
-    p.frames(2);
-    p.pick_music("Some");
-    assert_eq!(
-        p.s.fades_sync.music,
-        Some(Music::All),
-        "Some alone changes nothing"
-    );
-    p.click("Zed");
-    assert!(
-        p.handle.borrow().scope.ask.is_some(),
-        "asked: {:?}",
-        p.texts()
-    );
-    assert_eq!(p.s.fades_sync.music, Some(Music::All), "not yet");
-    p.key(egui::Key::Enter); // Keep them, the first answer
-    assert!(matches!(p.s.fades_sync.music, Some(Music::Picked(_))));
-    assert!(p.handle.borrow().scope.ask.is_none(), "answered");
-    let removes = &p.s.fades_sync.devices[0].remove;
-    assert!(removes.is_empty(), "kept: {removes:?}");
-}
-
 /// The add button (plus) opens the dialog; Escape closes it with
-/// nothing added; Enter adds the typed ID, which then takes what to sync from the page.
+/// nothing added; Enter adds the typed ID.
 #[test]
 fn the_add_dialog_adds_with_enter_and_closes_with_escape() {
     for size in [PHONE, FULL] {
@@ -518,7 +398,7 @@ fn a_request_card_accepts_and_nothing_syncs_before_the_choice() {
         &fades_bep::NodeEvent::PendingDevice {
             device: other,
             name: "iPad".into(),
-            address: "192.168.1.20:50000".into(),
+            address: "127.0.0.2:50000".into(),
         },
         &settings,
     );
@@ -570,7 +450,7 @@ fn the_add_dialog_lists_nearby_devices_and_a_tap_adds_one() {
     let own = p.own();
     let heard = |device, name: &str| fades_bep::mdns::Found {
         device,
-        addresses: vec!["192.168.1.20".parse().expect("ip")],
+        addresses: vec!["127.0.0.2".parse().expect("ip")],
         port: 22000,
         name: Some(name.to_owned()),
     };
@@ -630,7 +510,7 @@ fn the_add_dialog_lists_nearby_devices_and_a_tap_adds_one() {
     let devices = &p.s.fades_sync.devices;
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].id, other.to_string());
-    assert_eq!(devices[0].address, "192.168.1.20:22000", "the dial hint");
+    assert_eq!(devices[0].address, "127.0.0.2:22000", "the dial hint");
     tick(&mut p);
     assert!(!p.handle.borrow().browsing(), "stops with the dialog");
 }
@@ -655,7 +535,7 @@ fn a_nearby_tap_adds_in_the_chosen_role() {
         .expect("queue")
         .push_back(fades_bep::mdns::Found {
             device: other,
-            addresses: vec!["192.168.1.20".parse().expect("ip")],
+            addresses: vec!["127.0.0.2".parse().expect("ip")],
             port: 22000,
             name: Some("Sam's Mac".to_owned()),
         });
@@ -682,22 +562,21 @@ fn a_nearby_tap_adds_in_the_chosen_role() {
     assert!(p.s.fades_sync.devices.is_empty(), "not one of my own");
     let guest = &p.s.fades_sync.guests[0];
     assert_eq!(guest.id, other.to_string());
-    assert_eq!(guest.address, "192.168.1.20:22000", "the dial hint");
+    assert_eq!(guest.address, "127.0.0.2:22000", "the dial hint");
     assert_eq!(guest.shares.len(), 0);
 }
 
-/// The page order: Devices above What to sync.
+/// One list of devices: no other section says what is shared.
 #[test]
-fn devices_come_above_what_to_sync() {
+fn the_devices_are_the_only_list() {
     let mut p = Page::new(PHONE, "order");
     p.add_device(9);
-    let devices = p.node("DEVICES").map(|n| n.rect.top());
-    let what = p.node("WHAT TO SYNC").map(|n| n.rect.top());
-    let (Some(devices), Some(what)) = (devices, what) else {
-        panic!("headings not drawn: {:?}", p.texts());
-    };
-    assert!(devices < what, "{devices} above {what}");
+    assert!(p.node("DEVICES").is_some(), "{:?}", p.texts());
     assert!(p.shows("(1)"), "the count in the heading: {:?}", p.texts());
+    for gone in ["SHARES", "WHAT TO SYNC", "Kits", "Controller mappings"] {
+        assert!(p.node(gone).is_none(), "{gone}: {:?}", p.texts());
+    }
+    assert!(p.node("Remove tracks without audio").is_some());
 }
 
 /// A device card is its header row (name left, status right, in one row
@@ -709,7 +588,12 @@ fn a_device_card_opens_on_a_click_with_its_buttons_inside() {
     p.add_device(9);
     p.add_device(8);
     p.connect(9);
-    let head = p.nodes.iter().find(|n| n.text == "iPad").cloned();
+    // The whole header is a button of that name too: its label is the
+    // narrower of the two.
+    let named = p.nodes.iter().filter(|n| n.text == "iPad");
+    let head = named
+        .min_by(|a, b| a.rect.width().total_cmp(&b.rect.width()))
+        .cloned();
     let status = p.nodes.iter().find(|n| n.text.contains("Relay ·")).cloned();
     let (Some(head), Some(status)) = (head, status) else {
         panic!("header not drawn: {:?}", p.texts());
@@ -774,7 +658,7 @@ fn a_request_accepted_as_someone_else_shares_only_what_is_ticked() {
         &fades_bep::NodeEvent::PendingDevice {
             device: other,
             name: "Sam".into(),
-            address: "192.168.1.20:50000".into(),
+            address: "127.0.0.2:50000".into(),
         },
         &settings,
     );
@@ -792,14 +676,14 @@ fn a_request_accepted_as_someone_else_shares_only_what_is_ticked() {
     assert!(p.shows("Nothing is shared with this device yet."));
     // The card opens with its tick list; nothing is ticked.
     p.click("Sam");
-    assert!(p.shows("You share"), "{:?}", p.texts());
+    assert!(p.node("SHARE WITH SAM").is_some(), "{:?}", p.texts());
     assert!(!p.shows("Sam shares"), "it shares nothing: {:?}", p.texts());
     assert!(p.node("Road mix").is_some_and(|n| n.on == Some(false)));
     p.click("Road mix");
     let shares = &p.s.fades_sync.guests[0].shares;
     assert_eq!(shares.len(), 1, "{:?}", p.texts());
     assert_eq!(shares[0].access, crate::sync_host::guests::Access::Read);
-    assert!(p.shows("1 playlist shared"), "{:?}", p.texts());
+    assert!(p.shows("You share 1 playlist"), "{:?}", p.texts());
     assert!(p.node("Road mix").is_some_and(|n| n.on == Some(true)));
     // The level of a ticked list.
     p.click("Read and write");
@@ -860,7 +744,7 @@ fn a_request_accepted_as_my_own_device_is_listed_as_before() {
         &fades_bep::NodeEvent::PendingDevice {
             device: other,
             name: "iPad".into(),
-            address: "192.168.1.20:50000".into(),
+            address: "127.0.0.2:50000".into(),
         },
         &settings,
     );
@@ -868,27 +752,4 @@ fn a_request_accepted_as_my_own_device_is_listed_as_before() {
     p.click("Accept as my own device");
     assert_eq!(p.s.fades_sync.devices.len(), 1);
     assert_eq!(p.s.fades_sync.guests.len(), 0);
-}
-
-/// This device's stored list is the picture of its last round: a
-/// collection it no longer has is not offered under "This device".
-#[test]
-fn a_collection_this_device_no_longer_has_is_not_listed() {
-    let mut p = Page::new(PHONE, "own-gone");
-    let other = p.add_device(9);
-    p.connect(9);
-    p.handle
-        .borrow_mut()
-        .hear_catalog(&other, &Summary::default());
-    let own = p.own().to_string();
-    p.handle.borrow_mut().hear_catalog(&own, &summary());
-    p.s.collections = crate::collections::Collections::default();
-    p.handle.borrow_mut().scope.edit = None;
-    p.frames(2);
-    assert!(p.shows("Zed"), "its lists stay: {:?}", p.texts());
-    assert!(!p.shows("Home"), "the removed collection: {:?}", p.texts());
-    p.s.collections = p.s.collections.created("Home").expect("created");
-    p.handle.borrow_mut().scope.edit = None;
-    p.frames(2);
-    assert!(p.shows("Home"), "a collection it has: {:?}", p.texts());
 }

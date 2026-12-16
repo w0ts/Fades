@@ -5,8 +5,10 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use crate::transfer_list::{TransferList, display_name};
 
 /// The folder the imported music is copied into.
 pub fn imports_dir() -> PathBuf {
@@ -19,22 +21,11 @@ pub fn imports_dir() -> PathBuf {
 pub struct Progress {
     /// The Files sheet is closed and the copy has begun.
     started: AtomicBool,
-    /// Every file is counted before the first is copied.
-    total: AtomicUsize,
-    copied: AtomicUsize,
-    failed: AtomicUsize,
     cancelled: AtomicBool,
     finished: AtomicBool,
-    current: Mutex<String>,
-}
-
-/// What the screen shows of a [`Progress`] at one moment.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Snapshot {
-    pub copied: usize,
-    pub total: usize,
-    pub failed: usize,
-    pub current: String,
+    /// The files, one by one: every file is counted before the first is
+    /// copied (until then its total is 0).
+    files: Mutex<TransferList>,
 }
 
 impl Progress {
@@ -55,35 +46,46 @@ impl Progress {
         self.cancelled.load(Ordering::Relaxed)
     }
 
-    pub fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            copied: self.copied.load(Ordering::Relaxed),
-            total: self.total.load(Ordering::Relaxed),
-            failed: self.failed.load(Ordering::Relaxed),
-            current: self
-                .current
-                .lock()
-                .map_or_else(|_| String::new(), |c| c.clone()),
-        }
+    /// The files as they stand now.
+    pub fn snapshot(&self) -> TransferList {
+        self.files().clone()
     }
 
-    fn name(&self, name: &str) {
-        if let Ok(mut current) = self.current.lock() {
-            name.clone_into(&mut current);
-        }
+    fn files(&self) -> MutexGuard<'_, TransferList> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The files are counted: `total` of them are to be copied.
+    fn counted(&self, total: usize) {
+        *self.files() = TransferList::new(total);
+    }
+
+    /// The file `path` is being copied: it heads the files to come.
+    fn copying(&self, path: &Path) {
+        let mut files = self.files();
+        let left = files
+            .total()
+            .saturating_sub(files.arrived() + files.failed());
+        let shown = (key_of(path), name_of(path));
+        files.set_waiting([shown], left);
+    }
+
+    fn copied(&self, path: &Path) {
+        self.files().arrive(&key_of(path), &name_of(path));
+    }
+
+    fn failed(&self, path: &Path, reason: &str) {
+        self.files().fail(&key_of(path), &name_of(path), reason);
     }
 }
 
-impl Snapshot {
-    /// How far the copy is, 0 to 1.
-    #[allow(clippy::cast_precision_loss, reason = "a file count shown as a bar")]
-    pub fn fraction(&self) -> f32 {
-        if self.total == 0 {
-            0.0
-        } else {
-            (self.copied + self.failed) as f32 / self.total as f32
-        }
-    }
+/// What the list of an import knows a file by, and calls it.
+fn key_of(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn name_of(path: &Path) -> String {
+    display_name(&path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 /// What picks the folders the library adds: the system's picker, and on a
@@ -98,13 +100,16 @@ pub fn pick_music_folders(progress: &Progress) -> Option<Vec<PathBuf>> {
 
 fn pick_and_copy(progress: &Progress) -> Option<Vec<PathBuf>> {
     let picked = crate::native_dialog::FileDialog::new().pick_folders()?;
+    // Given up while the Files app was open: nothing is copied.
+    if progress.cancelled() {
+        return None;
+    }
     if !cfg!(target_os = "ios") {
         return Some(picked);
     }
     progress.started.store(true, Ordering::Relaxed);
-    progress.name("Counting the files…");
     let total: usize = picked.iter().map(|f| count_files(f)).sum();
-    progress.total.store(total, Ordering::Relaxed);
+    progress.counted(total);
     let root = imports_dir();
     let mut copied = Vec::new();
     for folder in &picked {
@@ -116,7 +121,7 @@ fn pick_and_copy(progress: &Progress) -> Option<Vec<PathBuf>> {
             return None;
         }
     }
-    let failed = progress.snapshot().failed;
+    let failed = progress.snapshot().failed();
     if failed > 0 {
         crate::toast::warning(format!("{failed} files could not be copied"));
     }
@@ -193,15 +198,16 @@ fn copy_tree(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
             copy_tree(&entry.path(), &target, progress)?;
             continue;
         }
-        progress.name(&name.to_string_lossy());
-        match std::fs::copy(entry.path(), target) {
-            Ok(_) => progress.copied.fetch_add(1, Ordering::Relaxed),
+        let source = entry.path();
+        progress.copying(&source);
+        match std::fs::copy(&source, target) {
+            Ok(_) => progress.copied(&source),
             Err(e) if e.kind() == io::ErrorKind::StorageFull => return Err(e),
             Err(e) => {
-                log::warn!("{}: not copied: {e}", entry.path().display());
-                progress.failed.fetch_add(1, Ordering::Relaxed)
+                log::warn!("{}: not copied: {e}", source.display());
+                progress.failed(&source, &e.to_string());
             }
-        };
+        }
     }
     Ok(())
 }
@@ -259,11 +265,14 @@ mod tests {
         std::fs::write(key.join("sub/b.mp3"), b"b").unwrap();
         assert_eq!(count_files(&key), 2);
         let progress = Progress::default();
-        progress.total.store(2, Ordering::Relaxed);
+        progress.counted(2);
         let to = copy_folder_with(&key, &base.join("Imported"), &progress).unwrap();
         let seen = progress.snapshot();
-        assert_eq!((seen.copied, seen.failed), (2, 0));
+        assert_eq!((seen.arrived(), seen.failed(), seen.waiting()), (2, 0, 0));
         assert!((seen.fraction() - 1.0).abs() < f32::EPSILON);
+        let mut names: Vec<&str> = seen.rows().map(|e| e.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["a", "b"], "each file by its name");
         assert!(to.exists());
         let stopped = Progress::default();
         stopped.cancel();

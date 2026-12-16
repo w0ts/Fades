@@ -1,33 +1,35 @@
 //! The sweep: every row whose file is still in a staging folder is placed
-//! in the tree (what just arrived, what waited for its destination to be
-//! chosen or reachable, the audio a guest brought back and the intake
-//! linked), and every sender's folder follows its name. Each file goes into
-//! a collection's folder for received music (`destination`): an own
-//! device's by the pairing of the collection the track has there, someone
-//! else's into the collection picked for them. What cannot be placed yet
-//! waits in staging, playable, and the sweep says what it needs to be
-//! asked. A file a deck has loaded is never moved. Runs on a worker thread;
-//! the library is locked only while it is read or written.
+//! in the tree (what just arrived, what waited for its collection or its
+//! folder, the audio a guest brought back and the intake linked), and every
+//! sender's folder follows its name. Each file goes into a collection's
+//! folder for received music (`destination`): an own device's into the
+//! collection here with the identity of the one the track has there,
+//! someone else's into the collection picked for them. What cannot be
+//! placed yet waits in staging, playable: its collection not added here, a
+//! device whose Fades is too old to name its collections, a folder not
+//! reachable. Nothing is asked between the own devices. A file a deck has
+//! loaded is never moved. Runs on a worker thread; the library is locked
+//! only while it is read or written.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use fades_library::Library;
+use fades_syncdata::CollectionInfo;
 
-use super::destination::{self, Destinations};
+use super::destination::Destinations;
 use super::placer::{self, Arrival, LibraryAccess as _, Locked, Placed, Source};
-use crate::sync_host::settings::Paired;
 
 /// Which collection a sender's music goes into.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Into {
     /// Someone else's: the collection picked for them (empty: not yet).
     Collection(String),
-    /// An own device's: each track by the collection it has there, paired
-    /// with one here. Its catalog (in the library folder `root`) says
-    /// which.
-    Paired { pairs: Vec<Paired>, root: PathBuf },
+    /// An own device's: each track into the collection here with the
+    /// identity of the one it has there. Its catalog (in the library folder
+    /// `root`) says which.
+    Own { root: PathBuf },
 }
 
 /// The files of one sender in staging: `<staging>/<dir>/<uid>/<file>`.
@@ -58,43 +60,40 @@ pub(crate) struct Job {
     /// Never wait for a place: what has none goes by its file name now
     /// (the one-time move of what arrived before).
     pub hurry: bool,
+    /// The default folder (this device's own): a collection's folder inside it
+    /// is made when music first goes there.
+    pub default_root: PathBuf,
 }
 
-/// What the person is asked before some files can be placed.
+/// What the person is asked before some files can be placed: only about
+/// someone else's music (nothing is asked between the own devices).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Need {
-    /// The collection has no folder for received music yet (`own`: the
-    /// music comes from the own devices).
-    Destination { collection: String, own: bool },
-    /// Own device `device` (named `name`): its collection `theirs` is not
-    /// paired with one here.
-    Pairing {
-        device: String,
-        name: String,
-        theirs: String,
-    },
     /// Someone else's music, and no collection picked for them.
     Person { id: String, name: String },
-    /// Own device `device` renamed its paired collection `old` to `new`.
-    Rename {
-        device: String,
-        name: String,
-        old: String,
-        new: String,
-    },
 }
 
 /// What a sweep did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Report {
     pub placed: usize,
-    /// Left in staging until their destination is chosen or reachable (or
-    /// the sender is listed again, or their place comes, or a deck lets go).
+    /// Left in staging until their collection is added or their folder is
+    /// reachable (or the sender is listed again, or their place comes, or a
+    /// deck lets go).
     pub waiting: usize,
     pub failed: usize,
     /// The tracks left waiting for their place.
     pub held: Vec<String>,
     pub needs: BTreeSet<Need>,
+    /// The collections of the own devices (by device ID) whose music came
+    /// and that are not here: its music waits until they are added.
+    pub unadded: BTreeMap<String, BTreeMap<String, CollectionInfo>>,
+    /// The own devices (their names) whose Fades is too old to name its
+    /// collections: their music waits, playable, until it is updated.
+    pub old: BTreeSet<String>,
+    /// The folders music was placed in that are not yet one of their
+    /// collection's (collection identity, folder): they join it.
+    pub joined: BTreeSet<(String, PathBuf)>,
 }
 
 fn parts(rel: &Path) -> Vec<String> {
@@ -103,27 +102,30 @@ fn parts(rel: &Path) -> Vec<String> {
         .collect()
 }
 
-/// What a sender's catalog says: each track's collections there, and the
-/// names of all its collections.
+/// What a sender's catalog says: each track's collections there, by
+/// identity. `old`: its collections have no identity (an earlier Fades).
 #[derive(Default)]
 struct Theirs {
-    of_track: BTreeMap<String, Vec<String>>,
-    names: Vec<String>,
+    of_track: BTreeMap<String, Vec<CollectionInfo>>,
+    old: bool,
 }
 
 fn theirs(staged: &Staged) -> Option<Theirs> {
-    let Into::Paired { root, .. } = &staged.into else {
+    let Into::Own { root } = &staged.into else {
         return None;
     };
     let dir = fades_syncdata::shard::device_dir(&staged.source.id);
     let catalog = fades_syncdata::scope_file::read(root, &dir).ok()??.catalog;
     let mut out = Theirs {
-        names: catalog.collections.keys().cloned().collect(),
+        old: catalog.collection_info.is_empty() && !catalog.collections.is_empty(),
         ..Theirs::default()
     };
-    for (name, uids) in catalog.collections {
-        for uid in uids {
-            out.of_track.entry(uid).or_default().push(name.clone());
+    for info in &catalog.collection_info {
+        for uid in catalog.collections.get(&info.name).into_iter().flatten() {
+            out.of_track
+                .entry(uid.clone())
+                .or_default()
+                .push(info.clone());
         }
     }
     Some(out)
@@ -155,71 +157,54 @@ impl<'a> Known<'a> {
         }
     }
 
-    /// The destination folder of track `uid` of `staged`, or what has to
-    /// be asked first. `None` with nothing to ask: not known yet.
-    fn destination(&self, staged: &Staged, uid: &str) -> Result<Option<PathBuf>, Need> {
+    /// The collection here and the folder track `uid` of `staged` goes
+    /// into, or why it waits.
+    fn destination(&self, staged: &Staged, uid: &str) -> Result<Target, Waits> {
         let dests = &self.job.destinations;
-        let ours = match &staged.into {
-            Into::Collection(name) if dests.contains_key(&destination::key(name)) => name.clone(),
-            Into::Collection(_) => {
-                return Err(Need::Person {
+        let id = match &staged.into {
+            Into::Collection(name) => dests.id_of_name(name).ok_or_else(|| {
+                Waits::Need(Need::Person {
                     id: staged.source.id.clone(),
                     name: staged.source.name.clone(),
-                });
-            }
-            Into::Paired { pairs, .. } => {
-                let Some(names) = self
-                    .theirs
-                    .get(staged.dir.as_str())
-                    .and_then(|t| t.of_track.get(uid))
-                else {
-                    return Ok(None);
+                })
+            })?,
+            Into::Own { .. } => {
+                let Some(theirs) = self.theirs.get(staged.dir.as_str()) else {
+                    return Err(Waits::Unknown);
                 };
-                let found = names
-                    .iter()
-                    .find_map(|n| destination::paired(pairs, n, dests));
-                match (found, names.first()) {
-                    (Some(ours), _) => ours.to_owned(),
-                    (None, Some(theirs)) => {
-                        return Err(Need::Pairing {
+                if theirs.old {
+                    return Err(Waits::Old(staged.source.name.clone()));
+                }
+                let Some(infos) = theirs.of_track.get(uid).filter(|i| !i.is_empty()) else {
+                    return Err(Waits::Unknown);
+                };
+                match infos.iter().find(|i| dests.of_id(&i.id).is_some()) {
+                    Some(info) => info.id.as_str(),
+                    None => {
+                        return Err(Waits::Unadded {
                             device: staged.source.id.clone(),
-                            name: staged.source.name.clone(),
-                            theirs: theirs.clone(),
+                            info: infos[0].clone(),
                         });
                     }
-                    (None, None) => return Ok(None),
                 }
             }
         };
-        match dests.get(&destination::key(&ours)) {
-            Some(Some(folder)) => Ok(Some(folder.clone())),
-            _ => Err(Need::Destination {
-                collection: ours,
-                own: matches!(staged.into, Into::Paired { .. }),
-            }),
-        }
+        let spot = dests.of_id(id).ok_or(Waits::Unknown)?;
+        Ok(Target {
+            collection: id.to_owned(),
+            root: spot.folder.clone(),
+            joins: spot.joins,
+        })
     }
+}
 
-    /// The renames the own devices made of their paired collections.
-    fn renames(&self) -> Vec<Need> {
-        self.job
-            .senders
-            .iter()
-            .filter_map(|s| {
-                let Into::Paired { pairs, .. } = &s.into else {
-                    return None;
-                };
-                let names = &self.theirs.get(s.dir.as_str())?.names;
-                let (old, new) = destination::renamed(pairs, names)?;
-                Some(Need::Rename {
-                    device: s.source.id.clone(),
-                    name: s.source.name.clone(),
-                    old,
-                    new,
-                })
-            })
-            .collect()
-    }
+/// Where a file goes: the collection here (its identity) and its folder
+/// for received music.
+struct Target {
+    collection: String,
+    root: PathBuf,
+    /// The folder is not one of the collection's yet.
+    joins: bool,
 }
 
 /// Each sender whose name changed gets its folders renamed, in every
@@ -234,7 +219,7 @@ fn follow_names(access: &mut Locked<'_>, job: &Job) {
         };
         let root = PathBuf::from(&kept.root);
         if kept.name != staged.source.name
-            && destination::usable(&root)
+            && super::destination::usable(&root)
             && let Err(e) = placer::folder_of(access, &root, &staged.source)
         {
             log::warn!("received: {e}");
@@ -248,7 +233,6 @@ pub(crate) fn run(lib: &Mutex<Library>, job: &Job) -> Report {
     let mut report = Report::default();
     follow_names(&mut access, job);
     let known = Known::new(job);
-    report.needs.extend(known.renames());
     let staging = job.staging.to_string_lossy().into_owned();
     let rows = match access.with(|l| l.tracks_under_folder(&staging)) {
         Ok(rows) => rows,
@@ -267,10 +251,20 @@ pub(crate) fn run(lib: &Mutex<Library>, job: &Job) -> Report {
                         report.needs.insert(need);
                     }
                     Waits::Place(uid) => report.held.push(uid),
+                    Waits::Unadded { device, info } => {
+                        report
+                            .unadded
+                            .entry(device)
+                            .or_default()
+                            .insert(info.id.clone(), info);
+                    }
+                    Waits::Old(name) => {
+                        report.old.insert(name);
+                    }
                     Waits::Sender | Waits::Loaded | Waits::Unknown => {}
                 }
             }
-            Resolved::Ready(ready) => place_ready(&mut access, &ready, &mut report),
+            Resolved::Ready(ready) => place_ready(&mut access, (job, &ready), &mut report),
         }
     }
     report
@@ -285,6 +279,9 @@ pub(crate) struct Ready {
     pub source: Source,
     /// The destination folder (a collection's folder for receiving).
     pub root: PathBuf,
+    /// The collection it goes into (identity), when the folder is not one
+    /// of its folders yet (it joins once a file is there).
+    pub joins: Option<String>,
     /// The place it was sent with, when one is known.
     pub place: Option<String>,
     /// Its file name, used when no place is known.
@@ -300,10 +297,18 @@ pub(crate) enum Waits {
     Loaded,
     /// Its place has not come yet (track `uid`).
     Place(String),
-    /// Something must be asked first.
+    /// Something must be asked first (someone else's music only).
     Need(Need),
     /// Its collection on the sending device is not known yet.
     Unknown,
+    /// Its collection on own device `device` is not added here.
+    Unadded {
+        device: String,
+        info: CollectionInfo,
+    },
+    /// The own device (its name) runs a Fades too old to name its
+    /// collections.
+    Old(String),
 }
 
 /// What a row under `job.staging` is ready for.
@@ -337,10 +342,9 @@ impl Known<'_> {
             // On a deck: moved once it is let go.
             return Resolved::Waits(Waits::Loaded);
         }
-        let root = match self.destination(staged, uid) {
-            Ok(Some(root)) => root,
-            Ok(None) => return Resolved::Waits(Waits::Unknown),
-            Err(need) => return Resolved::Waits(Waits::Need(need)),
+        let target = match self.destination(staged, uid) {
+            Ok(target) => target,
+            Err(why) => return Resolved::Waits(why),
         };
         let place = self
             .places
@@ -356,7 +360,8 @@ impl Known<'_> {
             file,
             uid: uid.clone(),
             source: staged.source.clone(),
-            root,
+            root: target.root,
+            joins: target.joins.then_some(target.collection),
             place,
             name: name.clone(),
         })
@@ -364,7 +369,7 @@ impl Known<'_> {
 }
 
 /// Places one ready file.
-fn place_ready(access: &mut Locked<'_>, ready: &Ready, report: &mut Report) {
+fn place_ready(access: &mut Locked<'_>, (job, ready): (&Job, &Ready), report: &mut Report) {
     let arrival = Arrival {
         row: ready.row,
         uid: &ready.uid,
@@ -373,10 +378,21 @@ fn place_ready(access: &mut Locked<'_>, ready: &Ready, report: &mut Report) {
         place: ready.place.as_deref(),
         fallback: &ready.name,
     };
+    // The default folder is this device's own: made when first used.
+    let in_default =
+        !job.default_root.as_os_str().is_empty() && ready.root.starts_with(&job.default_root);
+    if (ready.joins.is_some() || in_default)
+        && let Err(e) = std::fs::create_dir_all(&ready.root)
+    {
+        log::warn!("received: {}: {e}", ready.root.display());
+    }
     match placer::place(access, &ready.root, &arrival) {
         Ok(Placed::Waiting) => report.waiting += 1,
         Ok(Placed::Moved(_) | Placed::Joined(_)) => {
             report.placed += 1;
+            if let Some(id) = &ready.joins {
+                report.joined.insert((id.clone(), ready.root.clone()));
+            }
             // The track's folder in staging goes when it is empty (the
             // engine then lets nothing more in for it).
             if let Some(folder) = ready.file.parent() {
@@ -395,6 +411,8 @@ mod tests {
     use fades_library::received::Origin;
 
     use super::*;
+    use crate::collections::Collections;
+    use crate::received::destination;
 
     fn source(id: &str, name: &str, origin: Origin) -> Source {
         Source {
@@ -420,14 +438,23 @@ mod tests {
         lib.sync_connection().last_insert_rowid()
     }
 
-    /// Writes the catalog own device `id` published, with its collections.
-    fn catalog(root: &Path, id: &str, collections: &[(&str, &[&str])]) {
+    /// Writes the catalog own device `id` published: its collections
+    /// (identity, name, members); `None` as identity: an earlier Fades,
+    /// which names none.
+    fn catalog(root: &Path, id: &str, collections: &[(Option<&str>, &str, &[&str])]) {
         let mut published = fades_syncdata::scope_file::Published::default();
-        for (name, uids) in collections {
+        for (cid, name, uids) in collections {
             published.catalog.collections.insert(
                 (*name).to_owned(),
                 uids.iter().map(|u| (*u).to_owned()).collect(),
             );
+            if let Some(cid) = cid {
+                published.catalog.collection_info.push(CollectionInfo {
+                    id: (*cid).to_owned(),
+                    name: (*name).to_owned(),
+                    ..CollectionInfo::default()
+                });
+            }
         }
         fades_syncdata::scope_file::write(root, id, &published).expect("catalog");
     }
@@ -452,34 +479,52 @@ mod tests {
         fn stage(&self, rel: &str) -> i64 {
             stage(&self.lib, &self.at("incoming"), rel)
         }
+
+        /// The collections here: Club (folder `Club`), and Friends with
+        /// no folder; the destinations with the default folder `Default`.
+        fn here(&self) -> (Collections, Destinations) {
+            let c = Collections::from_folders(vec![self.at("Club")])
+                .renamed(0, "Club")
+                .expect("renamed")
+                .created("Friends")
+                .expect("friends")
+                .with_identities()
+                .expect("given");
+            let d = destination::destinations(&c, &self.at("Default"));
+            (c, d)
+        }
     }
 
-    fn pairs(theirs: &str, ours: &str) -> Vec<Paired> {
-        vec![Paired {
-            theirs: theirs.to_owned(),
-            ours: ours.to_owned(),
-        }]
-    }
-
-    fn mac(b: &Bench, pairs: Vec<Paired>) -> Staged {
+    fn mac(b: &Bench) -> Staged {
         Staged {
             dir: "aaa".to_owned(),
             source: source("aaa", "Mac", Origin::Sync),
             places: Some(b.at("mac-records")),
-            into: Into::Paired {
-                pairs,
+            into: Into::Own {
                 root: b.at("library"),
             },
         }
     }
 
     #[test]
-    fn a_sweep_files_each_track_into_its_collection_or_says_what_to_ask() {
+    fn an_own_devices_track_goes_into_the_collection_with_its_identity_unasked() {
         let b = Bench::new();
+        let (here, destinations) = b.here();
+        let club = here.list()[0].id.clone();
         b.stage("aaa/u1/one.mp3");
-        b.stage("share-from-bbb/u2/two.mp3");
-        b.stage("zzz/u3/three.mp3");
-        catalog(&b.at("library"), "aaa", &[("Techno", &["u1"])]);
+        b.stage("aaa/u2/two.mp3");
+        b.stage("share-from-bbb/u3/three.mp3");
+        b.stage("zzz/u4/four.mp3");
+        // Same identity as Club here, another name there; "Techno" is not
+        // here.
+        catalog(
+            &b.at("library"),
+            "aaa",
+            &[
+                (Some(club.as_str()), "Club Mac", &["u1"]),
+                (Some("techno-id"), "Techno", &["u2"]),
+            ],
+        );
         let places = [("u1".to_owned(), "Live/one.mp3".to_owned())].into();
         fades_syncdata::places::write_at(&b.at("mac-records"), &places).expect("places");
         let sam = Staged {
@@ -490,37 +535,33 @@ mod tests {
         };
         let job = Job {
             staging: b.at("incoming"),
-            senders: vec![mac(&b, Vec::new()), sam.clone()],
-            destinations: [
-                ("club".to_owned(), Some(b.at("Club"))),
-                ("friends".to_owned(), None),
-            ]
-            .into(),
+            senders: vec![mac(&b), sam.clone()],
+            destinations,
+            impatient: BTreeSet::from(["u2".to_owned()]),
             ..Job::default()
         };
-        // Nothing paired, no collection for Sam: both asked, nothing moved.
         let first = run(&b.lib, &job);
-        assert_eq!((first.placed, first.waiting), (0, 3));
+        assert_eq!((first.placed, first.waiting), (1, 3));
+        assert!(b.at("Club/Mac/Live/one.mp3").is_file());
         assert_eq!(
             first.needs,
-            BTreeSet::from([
-                Need::Pairing {
-                    device: "aaa".to_owned(),
-                    name: "Mac".to_owned(),
-                    theirs: "Techno".to_owned()
-                },
-                Need::Person {
-                    id: "bbb".to_owned(),
-                    name: "Sam".to_owned()
-                },
-            ])
+            BTreeSet::from([Need::Person {
+                id: "bbb".to_owned(),
+                name: "Sam".to_owned()
+            }]),
+            "only someone else's music is asked about"
         );
-        // Paired with Club, Sam's music into Friends (no folder yet).
+        assert_eq!(
+            first.unadded["aaa"].keys().collect::<Vec<_>>(),
+            ["techno-id"],
+            "a collection not added here waits for it, unasked"
+        );
+        // Sam's music into Friends, which has no folder: the default one.
         let job = Job {
             senders: vec![
-                mac(&b, pairs("Techno", "Club")),
+                mac(&b),
                 Staged {
-                    into: Into::Collection("Friends".to_owned()),
+                    into: Into::Collection("friends".to_owned()),
                     ..sam
                 },
             ],
@@ -528,52 +569,60 @@ mod tests {
         };
         let second = run(&b.lib, &job);
         assert_eq!(second.placed, 1);
-        assert!(b.at("Club/Mac/Live/one.mp3").is_file());
+        assert!(b.at("Default/Friends/Sam/three.mp3").is_file());
+        let friends = here.list()[1].id.clone();
         assert_eq!(
-            second.needs,
-            BTreeSet::from([Need::Destination {
-                collection: "Friends".to_owned(),
-                own: false
-            }])
+            second.joined,
+            BTreeSet::from([(friends, b.at("Default/Friends"))])
         );
-        // Friends gets a folder made in one of its own: Sam's file goes
-        // there.
-        std::fs::create_dir_all(b.at("Mine")).expect("dir");
-        let mut job = job;
-        job.destinations
-            .insert("friends".to_owned(), Some(b.at("Mine/Shared")));
-        assert_eq!(run(&b.lib, &job).placed, 1);
-        assert!(b.at("Mine/Shared/Sam/two.mp3").is_file());
         assert!(
-            b.at("incoming/zzz/u3/three.mp3").is_file(),
+            b.at("incoming/zzz/u4/four.mp3").is_file(),
             "no sender: kept"
         );
-        // Mac renames Techno: proposed here.
-        catalog(&b.at("library"), "aaa", &[("Techno 2024", &["u1"])]);
+    }
+
+    #[test]
+    fn an_older_fades_names_no_collection_and_its_music_waits() {
+        let b = Bench::new();
+        let (_, destinations) = b.here();
+        b.stage("aaa/u1/one.mp3");
+        catalog(&b.at("library"), "aaa", &[(None, "Club", &["u1"])]);
+        let job = Job {
+            staging: b.at("incoming"),
+            senders: vec![mac(&b)],
+            destinations,
+            hurry: true,
+            ..Job::default()
+        };
+        let report = run(&b.lib, &job);
+        assert_eq!((report.placed, report.waiting), (0, 1));
         assert_eq!(
-            run(&b.lib, &job).needs,
-            BTreeSet::from([Need::Rename {
-                device: "aaa".to_owned(),
-                name: "Mac".to_owned(),
-                old: "Techno".to_owned(),
-                new: "Techno 2024".to_owned()
-            }])
+            report.old,
+            BTreeSet::from(["Mac".to_owned()]),
+            "never matched by name"
         );
+        assert!(report.needs.is_empty());
     }
 
     #[test]
     fn a_file_a_deck_has_loaded_or_without_its_place_waits() {
         let b = Bench::new();
+        let (here, destinations) = b.here();
         b.stage("aaa/u1/one.mp3");
-        catalog(&b.at("library"), "aaa", &[("Techno", &["u1"])]);
+        let club = here.list()[0].id.clone();
+        catalog(
+            &b.at("library"),
+            "aaa",
+            &[(Some(club.as_str()), "Techno", &["u1"])],
+        );
         let loaded = b
             .at("incoming/aaa/u1/one.mp3")
             .to_string_lossy()
             .into_owned();
         let job = Job {
             staging: b.at("incoming"),
-            senders: vec![mac(&b, pairs("Techno", "Club"))],
-            destinations: [("club".to_owned(), Some(b.at("Club")))].into(),
+            senders: vec![mac(&b)],
+            destinations,
             loaded: BTreeSet::from([loaded]),
             ..Job::default()
         };
@@ -596,12 +645,18 @@ mod tests {
     #[test]
     fn a_renamed_sender_has_its_folder_renamed_in_each_destination() {
         let b = Bench::new();
+        let (here, destinations) = b.here();
         b.stage("aaa/u1/one.mp3");
-        catalog(&b.at("library"), "aaa", &[("Techno", &["u1"])]);
+        let club = here.list()[0].id.clone();
+        catalog(
+            &b.at("library"),
+            "aaa",
+            &[(Some(club.as_str()), "Techno", &["u1"])],
+        );
         let job = Job {
             staging: b.at("incoming"),
-            senders: vec![mac(&b, pairs("Techno", "Club"))],
-            destinations: [("club".to_owned(), Some(b.at("Club")))].into(),
+            senders: vec![mac(&b)],
+            destinations,
             impatient: BTreeSet::from(["u1".to_owned()]),
             ..Job::default()
         };

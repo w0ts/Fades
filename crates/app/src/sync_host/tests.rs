@@ -11,6 +11,7 @@ use super::settings::Music;
 use super::*;
 
 mod pace;
+mod progress;
 mod roles;
 mod share;
 
@@ -40,6 +41,7 @@ fn side(name: &str) -> Side {
         identify: false,
         things_backup: None,
         device_name: name.to_owned(),
+        received_root: dir.path().join("Shared"),
     };
     Side {
         host: SyncHost::new(config),
@@ -67,6 +69,10 @@ impl Side {
     }
 
     fn tick(&mut self) -> Outcome {
+        // As the app does: every collection has its identity.
+        if let Some(next) = self.collections.with_identities() {
+            self.collections = next;
+        }
         self.host.use_collections(&self.collections);
         let out = self.host.tick(&self.settings, "", Instant::now());
         self.answer_needs();
@@ -77,14 +83,19 @@ impl Side {
             self.settings = next;
         }
         if out.due {
-            self.host
-                .start_round(Vec::new(), &self.settings, &self.collections, "");
+            self.host.start_round(
+                items::Snapshot::default(),
+                &self.settings,
+                &self.collections,
+                "",
+            );
         }
         out
     }
 
-    /// Answers what the sweep asks: everything goes into the first
-    /// collection here.
+    /// Answers what the sweep asks (someone else's music goes into the
+    /// first collection here), and follows what the own devices' music
+    /// brings by itself, as the app does.
     fn answer_needs(&mut self) {
         use crate::received::sweep::Need;
         let first = self.collections.list()[0].name.clone();
@@ -94,13 +105,15 @@ impl Side {
                 continue;
             }
             self.settings = match &need {
-                Need::Pairing { device, theirs, .. } => {
-                    self.settings.with_paired(device, theirs, &first)
-                }
                 Need::Person { id, .. } => self.settings.with_guest_collection(id, &first),
-                Need::Destination { .. } | Need::Rename { .. } => continue,
             };
             self.answered.push(need);
+        }
+        if let Some(next) = self
+            .host
+            .follow_collections(&self.settings, &self.collections)
+        {
+            self.collections = next;
         }
     }
 
@@ -198,7 +211,7 @@ fn a_device_that_asks_is_accepted_on_the_other_side_and_syncs() {
         .with_device(&b_id.to_string(), a_id)
         .and_then(|s| s.with_address(&b_id.to_string(), &format!("127.0.0.1:{port}")))
         .expect("b on a")
-        .with_music(Music::All);
+        .giving_all();
     run_until(&mut a, &mut b, |_, b| b.host.request().is_some());
     let request = b.host.request().expect("b is asked");
     assert_eq!((request.id, request.name.as_str()), (a_id, "Studio Mac"));
@@ -217,7 +230,7 @@ fn a_device_that_asks_is_accepted_on_the_other_side_and_syncs() {
         start.elapsed() > Duration::from_secs(2)
     });
     assert!(b.titles().is_empty(), "nothing before the choice");
-    b.settings = b.settings.with_music(Music::All);
+    b.settings = b.settings.giving_all();
     run_until(&mut a, &mut b, |_, b| {
         b.titles() == ["Opening"] && !b.host.busy()
     });
@@ -304,7 +317,7 @@ fn two_hosts_sync_a_library_over_loopback() {
         .settings
         .with_device(&b_id.to_string(), a_id)
         .expect("b on a")
-        .with_music(Music::All);
+        .giving_all();
     a.tick();
     let port = a.host.listen_port().expect("a listens");
     b.settings = b
@@ -312,7 +325,7 @@ fn two_hosts_sync_a_library_over_loopback() {
         .with_device(&a_id.to_string(), b_id)
         .and_then(|s| s.with_address(&a_id.to_string(), &format!("127.0.0.1:{port}")))
         .expect("a on b")
-        .with_music(Music::All);
+        .giving_all();
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(90) {
         a.tick();
@@ -367,7 +380,7 @@ fn two_hosts_sync_a_library_over_loopback() {
 /// folder (`<sender>/<file>`): their files' names without extension.
 fn arrived_audio(side: &Side) -> Vec<String> {
     let mut out = Vec::new();
-    let root = side.dir.path().join("Received");
+    let root = side.dir.path().join("Shared");
     for from in std::fs::read_dir(&root).into_iter().flatten().flatten() {
         for path in walk(&from.path()) {
             if let Some(stem) = path.file_stem() {
@@ -379,22 +392,30 @@ fn arrived_audio(side: &Side) -> Vec<String> {
     out
 }
 
-/// B's audio from A was placed in B's received folder, under A's folder,
-/// where A has it in its music folders (A's places); nothing waits in
-/// staging, and the rows point at the placed files.
+/// B's audio from A was placed in the default folder, in the folder of
+/// the collection it has on A (added on B with A's identity, unasked),
+/// under A's folder, where A has it in its music folders (A's places);
+/// nothing waits in staging, and the rows point at the placed files.
 fn assert_placed(b: &Side, a_id: DeviceId) {
     let mut placed_files: Vec<String> = Vec::new();
-    for sender in std::fs::read_dir(b.dir.path().join("Received"))
-        .expect("received")
-        .flatten()
-    {
-        for file in walk(&sender.path()) {
-            let rel = file.strip_prefix(sender.path()).expect("inside");
-            placed_files.push(rel.to_string_lossy().replace('\\', "/"));
-        }
+    let root = b.dir.path().join("Shared");
+    for file in walk(&root) {
+        let rel = file.strip_prefix(&root).expect("inside");
+        placed_files.push(rel.to_string_lossy().replace('\\', "/"));
     }
     placed_files.sort();
-    assert_eq!(placed_files, ["Live/u3.mp3", "u1.mp3", "u2.mp3"]);
+    // A's own name for it names the folder (it is "Collection 2" here:
+    // B has a "Collection" of its own); A's folder is named by its short
+    // ID while it has given no name.
+    let a = a_id.short_text();
+    assert_eq!(
+        placed_files,
+        [
+            format!("Collection/{a}/u1.mp3"),
+            format!("Collection/{a}/u2.mp3"),
+            format!("Gig/{a}/Live/u3.mp3")
+        ]
+    );
     let placed: i64 = b
         .lib
         .lock()
@@ -403,7 +424,7 @@ fn assert_placed(b: &Side, a_id: DeviceId) {
         .query_row(
             "SELECT COUNT(*) FROM tracks t JOIN received_files f ON f.track_id = t.id \
              WHERE t.path LIKE ?1 AND f.origin = 'sync'",
-            [format!("{}%", b.dir.path().join("Received").display())],
+            [format!("{}%", b.dir.path().join("Shared").display())],
             |r| r.get(0),
         )
         .expect("count");
@@ -494,19 +515,19 @@ fn an_empty_device_gets_only_the_picked_lists_their_tracks_and_audio() {
     assert!(b.titles().is_empty(), "no track record before the choice");
     assert_eq!(b.list_names(), Vec::<String>::new());
     assert_eq!(arrived_audio(&b), Vec::<String>::new());
-    let merged = b.host.peers_catalog(&b.settings, &b.collections);
-    assert_eq!(merged.lists.len(), 3);
-    // B picks P1 and P2 (Music: Some).
-    let picks = summary
+    // A shares P1 and P2 with B (Some), and B starts syncing.
+    let picks: Vec<String> = summary
         .lists
         .iter()
         .filter(|l| l.name == "P1" || l.name == "P2")
         .map(|l| l.key.clone())
         .collect();
-    b.settings = b.settings.with_music(Music::Picked(fades_syncdata::Parts {
-        playlists: picks,
-        ..fades_syncdata::Parts::default()
-    }));
+    let b_text = b_id.to_string();
+    a.settings = picks.iter().fold(a.settings.clone(), |s, key| {
+        s.with_shared_list(&b_text, key, true)
+    });
+    a.host.sync_now();
+    b.settings = b.settings.with_music(Music::NoAudio);
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(150) {
         a.tick();
@@ -541,17 +562,29 @@ fn an_empty_device_gets_only_the_picked_lists_their_tracks_and_audio() {
         .expect("count");
     assert_eq!(linked, 3);
     assert_placed(&b, a_id);
-    // B was asked once where each of A's collections with audio goes.
-    let mut asked: Vec<&str> = b
-        .answered
-        .iter()
-        .filter_map(|n| match n {
-            crate::received::sweep::Need::Pairing { theirs, .. } => Some(theirs.as_str()),
-            _ => None,
-        })
-        .collect();
-    asked.sort_unstable();
-    assert_eq!(asked, ["Collection", "Gig"], "{:?}", b.answered);
+    // Nothing was asked: A's collections with audio here were added with
+    // A's identities.
+    assert!(b.answered.is_empty(), "{:?}", b.answered);
+    for c in a.collections.list() {
+        assert!(b.collections.index_of_id(&c.id).is_some(), "{}", c.name);
+    }
+    // A renames Gig: B follows, unasked (the newest name wins).
+    let gig = a.collections.list()[1].id.clone();
+    a.collections = a.collections.renamed(1, "Gig 2025").expect("renamed");
+    let start = Instant::now();
+    let named = |b: &Side| {
+        b.collections
+            .index_of_id(&gig)
+            .is_some_and(|i| b.collections.list()[i].name == "Gig 2025")
+    };
+    while start.elapsed() < Duration::from_secs(60) && !named(&b) {
+        a.host.sync_now();
+        a.tick();
+        b.tick();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(named(&b), "{:?}", b.collections.list());
+    assert_eq!(b.answered, Vec::new());
     // A's originals are untouched.
     assert!(a.dir.path().join("music/gig/u4.mp3").is_file());
     assert!(a.dir.path().join("music/home/u1.mp3").is_file());

@@ -21,6 +21,7 @@ use fades_syncdata::{FOLDER_CATALOG, FOLDER_LIBRARY, FOLDER_SETTINGS};
 use super::audio;
 use super::settings::{SyncDevice, SyncSettings};
 use crate::i18n::tr;
+use crate::transfer_list::{TransferList, display_name};
 
 /// The audio coming from one chosen device.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,13 +127,13 @@ pub(crate) fn configs(
         "Fades library",
         &chosen,
     );
-    if settings.any_settings() {
-        add(
-            FolderConfig::new(FOLDER_SETTINGS, super::settings_root(dir)),
-            "Fades settings",
-            &chosen,
-        );
-    }
+    // Each device says which kinds it gives which device: the folder goes
+    // with every device that takes part, whatever this one writes.
+    add(
+        FolderConfig::new(FOLDER_SETTINGS, super::settings_root(dir)),
+        "Fades settings",
+        &chosen,
+    );
     if !plan.send.is_empty() {
         add(
             FolderConfig::mapped(
@@ -164,6 +165,7 @@ pub(crate) fn configs(
 pub(crate) fn plan(
     lib: &mut fades_library::Library,
     settings: &SyncSettings,
+    takes: &fades_syncdata::Takes,
     dir: &Path,
     own: DeviceId,
     audio_dir: Option<&Path>,
@@ -186,8 +188,13 @@ pub(crate) fn plan(
             back_closed,
         });
     };
-    let takes = settings.takes();
+    // What each device gives this one, as its catalog file says; for an
+    // earlier version, what was chosen here.
+    let takes = fades_syncdata::scope_file::agreed(&root, &own.to_string(), takes);
     let mut receive = Vec::new();
+    // What the folders opened so far will bring: all of them land on one
+    // disk, so the space is checked for them together.
+    let mut coming: u64 = 0;
     for d in settings.devices.iter().filter(|d| settings.takes_part(d)) {
         let (Ok(peer), Some(local)) = (DeviceId::parse(&d.id), takes.get(&d.id)) else {
             continue;
@@ -215,8 +222,11 @@ pub(crate) fn plan(
             Some(need) => {
                 let disk = crate::wifi_sync::audio::existing_ancestor(&path);
                 let free = crate::wifi_sync::space::free_bytes(disk);
-                match audio::fits(need.bytes, free, &name) {
-                    Ok(()) => (open_rules, true, None),
+                match audio::fits(coming.saturating_add(need.bytes), free, &name) {
+                    Ok(()) => {
+                        coming = coming.saturating_add(need.bytes);
+                        (open_rules, true, None)
+                    }
                     Err(why) => (closed, false, Some(why)),
                 }
             }
@@ -258,31 +268,56 @@ pub(crate) struct AudioProgress {
     pub total: usize,
 }
 
-/// What the audio folders are doing, one entry per device.
-pub(crate) fn progress(plan: &AudioPlan, engine: &SyncEngine) -> Vec<AudioProgress> {
+/// The key a file of a receive folder has in the transfer list.
+pub(crate) fn transfer_key(folder: &str, name: &str) -> String {
+    format!("{folder}/{name}")
+}
+
+/// What the audio folders are doing, one entry per device; `list` is given
+/// the files still to come of every folder that has some, and the counts.
+pub(crate) fn progress(
+    plan: &AudioPlan,
+    engine: &SyncEngine,
+    list: &mut TransferList,
+) -> Vec<AudioProgress> {
     let mut out = Vec::new();
+    let mut waiting: Vec<(String, String)> = Vec::new();
+    let (mut have_all, mut total_all) = (0, 0);
     for r in &plan.receive {
-        let entry = |line: String, have, total| AudioProgress {
+        let entry = |line: String, (have, total)| AudioProgress {
             device: r.peer.to_string(),
             line,
             have,
             total,
         };
         if let Some(p) = &r.problem {
-            out.push(entry(p.clone(), 0, 0));
+            out.push(entry(p.clone(), (0, 0)));
             continue;
         }
         if !r.open {
             let line = tr("Waiting for the list of audio files…").to_owned();
-            out.push(entry(line, 0, 0));
+            out.push(entry(line, (0, 0)));
             continue;
         }
         let have = engine.local_files(&r.folder).len();
-        let need = engine.needed(&r.folder, None).map_or(0, |n| n.files);
+        let needed = engine.needed_files(&r.folder).unwrap_or_default();
+        let need = needed.len();
         if need > 0 {
-            out.push(entry(audio_line(have, have + need), have, have + need));
+            out.push(entry(audio_line(have, have + need), (have, have + need)));
+            have_all += have;
+            total_all += have + need;
+            waiting.extend(
+                needed
+                    .into_iter()
+                    .map(|(name, _)| (transfer_key(&r.folder, &name), display_name(&name))),
+            );
         }
     }
+    list.set_counts(have_all, total_all);
+    let still: BTreeSet<&str> = waiting.iter().map(|(key, _)| key.as_str()).collect();
+    list.retain_failed(|key| still.contains(key));
+    let count = waiting.len();
+    list.set_waiting(waiting, count);
     out
 }
 

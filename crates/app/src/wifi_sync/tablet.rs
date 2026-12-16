@@ -65,6 +65,8 @@ pub(crate) struct TabletState {
     /// Counts the audio transfers that ended, whatever way: tracks may have
     /// been added to the library.
     pub fetched: u64,
+    /// The tracks of the last audio transfer, file by file.
+    pub transfers: crate::transfer_list::TransferList,
 }
 
 pub(crate) type Shared = Arc<Mutex<TabletState>>;
@@ -185,6 +187,7 @@ impl Tablet {
             let mut state = lock(&self.shared);
             state.progress = None;
             state.audio = None;
+            state.transfers = crate::transfer_list::TransferList::default();
             state.rows.clear();
             state.phase = Phase::Pulling(String::new());
         }
@@ -206,6 +209,7 @@ impl Tablet {
         {
             let mut state = lock(&self.shared);
             state.audio = None;
+            state.transfers = super::fetch::planned(&job.items);
             state.phase = Phase::Fetching(job.name.clone());
         }
         let thread = std::thread::Builder::new()

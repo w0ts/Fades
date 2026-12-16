@@ -225,8 +225,11 @@ impl App {
         let state = looking.then(|| self.engine_state());
         let inputs = Inputs {
             now,
-            // A Performance test plays decks of its own that no player sees.
-            playing: state.as_ref().is_some_and(sound_playing) || self.device_test.running(),
+            // A Performance test plays decks of its own that no player sees;
+            // a transfer under way would stop with the sync node.
+            playing: state.as_ref().is_some_and(sound_playing)
+                || self.device_test.running()
+                || self.transferring(),
             peak: state.as_ref().map_or([0.0; 2], |s| s.mixer.master_peak),
             last_input: self.idle.last_input,
             on_battery,
@@ -242,6 +245,12 @@ impl App {
         }
         self.sleeping_frame(ui);
         true
+    }
+
+    /// Music on its way to this device: a Wi-Fi send pulled, or a sync
+    /// moving files.
+    pub(crate) fn transferring(&self) -> bool {
+        self.wifi.borrow().pulling() || self.sync.borrow().transferring()
     }
 
     /// What can wake the app that is not an event of the window: a

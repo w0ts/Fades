@@ -224,6 +224,9 @@ pub(crate) struct View {
     pub givers: Vec<ComputerView>,
     /// Receive from other people: the timer, what waits, who is blocked.
     pub receive: ReceiveView,
+    /// The tracks being brought over, file by file: while a transfer runs,
+    /// and after it while some failed (else empty).
+    pub transfers: crate::transfer_list::TransferList,
 }
 
 /// What a tick tells the app.
@@ -377,6 +380,12 @@ impl WifiSync {
     #[cfg(test)]
     pub fn tablet_phase(&self) -> Phase {
         self.tablet.state().phase
+    }
+
+    /// The tracks of the last audio transfer, file by file (tests).
+    #[cfg(test)]
+    pub fn last_transfers(&self) -> crate::transfer_list::TransferList {
+        self.tablet.state().transfers
     }
 
     /// Something accepted is being taken: the screen stays on.
@@ -582,7 +591,14 @@ impl WifiSync {
             .filter(|(fingerprint, _)| self.store.givers.contains(&fingerprint.to_hex()))
             .map(|(fingerprint, name)| ComputerView { fingerprint, name })
             .collect();
+        let transfers = self.tablet.state().transfers;
+        let transfers = if self.tablet.busy() || transfers.failed() > 0 {
+            transfers
+        } else {
+            crate::transfer_list::TransferList::default()
+        };
         View {
+            transfers,
             givers,
             receive: self.receive_view(),
             error: self.error.clone(),

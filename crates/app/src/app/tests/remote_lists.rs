@@ -160,3 +160,72 @@ fn a_computer_s_playlist_keeps_its_order_and_forgetting_it_returns_to_the_collec
     assert_eq!(devices, Vec::new());
     assert_eq!(h.app.browser.library_cues(p.cued).len(), 1);
 }
+
+#[test]
+fn a_row_whose_track_is_here_gets_the_full_panel_of_the_local_track() {
+    let mut h = Harness::new("remote-menu-here");
+    let p = pulled(&mut h);
+    h.app.browser.show_remote(DEVICE, None);
+    let bare = row_for(&h, Some(p.bare));
+    assert_eq!(h.app.browser.menu_acts_on(bare), p.bare);
+    let labels = h.app.browser.menu_labels(bare);
+    for full in [
+        "Add to playlist…",
+        "Analyze",
+        "Edit… (1)",
+        "Delete (1)",
+        "Lock",
+    ] {
+        assert!(labels.iter().any(|l| l == full), "{full}: {labels:?}");
+    }
+    assert!(
+        matches!(
+            h.app.browser.menu_click(bare, "A"),
+            Some(crate::browser::BrowserAction::Load { deck: 0, track }) if track == bare
+        ),
+        "a deck loads the row: the computer's cues come when the copy has none"
+    );
+    h.app.browser.menu_click(bare, "Lock");
+    assert!(
+        h.app.browser.library_track(p.bare).unwrap().locked,
+        "the local track"
+    );
+    let lib = h.app.browser.library().unwrap();
+    assert_eq!(lib.tracks().unwrap().len(), 2, "no row added");
+    assert_eq!(
+        lib.remote_tracks(DEVICE, 0, 10).unwrap().len(),
+        3,
+        "the computer's list is left as it was"
+    );
+}
+
+#[test]
+fn add_to_playlist_on_a_row_whose_track_is_here_adds_the_local_track() {
+    let mut h = Harness::new("remote-menu-add");
+    let p = pulled(&mut h);
+    let lib = h.app.browser.library().unwrap();
+    let mine = lib.create_playlist_named(None, "Mine").unwrap();
+    h.app.browser.refresh();
+    h.app.browser.show_remote(DEVICE, None);
+    let bare = row_for(&h, Some(p.bare));
+    h.app.browser.menu_click(bare, "Add to playlist…");
+    assert_eq!(h.app.browser.playlist_picker_tracks(), [p.bare]);
+    h.app.browser.pick_in_picker(mine);
+    let lib = h.app.browser.library().unwrap();
+    assert_eq!(lib.node_tracks(mine).unwrap(), [p.bare]);
+    assert_eq!(lib.tracks().unwrap().len(), 2, "no row added");
+}
+
+#[test]
+fn a_row_whose_audio_is_not_here_keeps_the_short_panel_and_changes_nothing() {
+    let mut h = Harness::new("remote-menu-away");
+    pulled(&mut h);
+    h.app.browser.show_remote(DEVICE, None);
+    let away = row_for(&h, None);
+    assert_eq!(h.app.browser.menu_acts_on(away), away);
+    let labels = h.app.browser.menu_labels(away);
+    assert_eq!(labels, ["A", "B", "Preview", "Edit in Track Editor"]);
+    assert!(h.app.browser.menu_click(away, "Add to playlist…").is_none());
+    assert!(!h.app.browser.playlist_picker_open());
+    assert_eq!(h.app.browser.library().unwrap().tracks().unwrap().len(), 2);
+}

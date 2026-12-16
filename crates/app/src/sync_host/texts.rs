@@ -123,7 +123,7 @@ pub(crate) fn device_line(
 ) -> String {
     let since = |at: SystemTime| ago(now.duration_since(at).unwrap_or_default());
     if d.paused {
-        return tr("Paused: nothing is exchanged with it.").to_owned();
+        return tr("Paused: nothing is exchanged.").to_owned();
     }
     if !chosen {
         return tr("Not syncing.").to_owned();
@@ -146,17 +146,31 @@ pub(crate) fn device_line(
     }
 }
 
-/// What a guest's card says of the sharing: how many playlists, or that
-/// nothing is shared yet.
+/// What a guest's card says of the sharing, both ways: the playlists this
+/// library shares with it and those it shares here, or that nothing is
+/// shared either way yet.
 pub(crate) fn guest_line(d: &DeviceView) -> String {
-    let n = d.guest.as_ref().map_or(0, |g| g.shares.len());
     if d.paused {
-        return tr("Paused: nothing is shared with it.").to_owned();
+        return tr("Paused: nothing is shared.").to_owned();
     }
-    match n {
-        0 => tr("Nothing is shared with this device yet.").to_owned(),
-        1 => format!("1 {}", tr("playlist shared")),
-        n => format!("{} {}", group_digits(n), tr("playlists shared")),
+    let name = super::device_shares::short_name(&shown_name(&d.name, &d.id));
+    let ours = d.guest.as_ref().map_or(0, |g| g.shares.len());
+    let theirs = d.theirs.iter().filter(|t| t.accepted == Some(true)).count();
+    let count = |n: usize| match n {
+        1 => format!("1 {}", tr("playlist")),
+        n => format!("{} {}", group_digits(n), tr("playlists")),
+    };
+    match (ours, theirs) {
+        (0, 0) => tr("Nothing is shared with this device yet.").to_owned(),
+        (n, 0) => format!("{} {}", tr("You share"), count(n)),
+        (0, n) => format!("{name} {} {}", tr("shares"), count(n)),
+        (o, t) => format!(
+            "{} {} · {name} {} {}",
+            tr("You share"),
+            count(o),
+            tr("shares"),
+            count(t)
+        ),
     }
 }
 
@@ -270,7 +284,7 @@ pub(crate) fn request_question(request: &super::pending::Request) -> String {
     let what = if request.said == Some(super::guests::Role::Someone) {
         "It lists this device as someone else's, so it can only be someone else's here. It gets nothing until you tick the playlists to share with it."
     } else {
-        "Choose what it is. One of your own devices syncs with this one what you chose under What to sync. Someone else's gets nothing until you tick the playlists to share with it. It gets nothing until you accept."
+        "Choose what it is. One of your own devices gets what you tick for it on its card. Someone else's gets nothing until you tick the playlists to share with it. It gets nothing until you accept."
     };
     format!("{}. {}", request_title(request), tr(what))
 }
@@ -284,16 +298,17 @@ pub(crate) fn accept_label(role: super::guests::Role) -> &'static str {
 }
 
 /// What a card says when the roles differ (see `roles`): `here` is the
-/// role picked on this device.
-pub(crate) fn roles_differ(here: super::guests::Role) -> &'static str {
-    match here {
+/// role picked on this device, `name` the other one's.
+pub(crate) fn roles_differ(here: super::guests::Role, name: &str) -> String {
+    let says = match here {
         super::guests::Role::Me => {
-            "Roles differ: it lists this device as someone else's. Only the playlists it shares come, after you accept them."
+            "lists this device as someone else's. Only the playlists it shares come, after you accept them."
         }
         super::guests::Role::Someone => {
-            "Roles differ: it lists this device as its own. Nothing of its library comes."
+            "lists this device as its own. Nothing of its library comes."
         }
-    }
+    };
+    format!("{} {name} {}", tr("Roles differ:"), tr(says))
 }
 
 #[cfg(test)]
@@ -512,12 +527,25 @@ mod tests {
             list: l.into(),
             access: Access::Read,
         };
+        let theirs = |accepted| crate::sync_host::offers::Theirs {
+            list: "v".into(),
+            since: 0,
+            name: "vari bpm".into(),
+            accepted,
+        };
+        // Only what it shares here, as on Salim's card.
+        d.theirs = vec![theirs(Some(true)), theirs(None)];
+        assert_eq!(guest_line(&d), "Studio Mac shares 1 playlist");
         guest.shares = vec![share("a")];
         d.guest = Some(guest.clone());
-        assert_eq!(guest_line(&d), "1 playlist shared");
+        assert_eq!(
+            guest_line(&d),
+            "You share 1 playlist · Studio Mac shares 1 playlist"
+        );
+        d.theirs.clear();
         guest.shares = vec![share("a"), share("b")];
         d.guest = Some(guest);
-        assert_eq!(guest_line(&d), "2 playlists shared");
+        assert_eq!(guest_line(&d), "You share 2 playlists");
         d.paused = true;
         assert!(guest_line(&d).starts_with("Paused"));
     }

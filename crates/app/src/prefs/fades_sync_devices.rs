@@ -21,7 +21,7 @@ use crate::sync_host::peers::Link;
 use crate::sync_host::pending::{Answer, Request};
 use crate::sync_host::roles;
 use crate::sync_host::settings::parse_device;
-use crate::sync_host::{DeviceView, Handle, SyncHost, View, texts};
+use crate::sync_host::{DeviceView, Handle, SyncHost, View, overall, texts};
 use crate::toolkit::Button;
 use crate::toolkit::button::Icon;
 use crate::toolkit::ink::Ink;
@@ -54,17 +54,34 @@ pub(super) fn area(ui: &mut Ui, s: &mut Settings, handle: &Handle, view: &View) 
     }
     let now = SystemTime::now();
     let chosen = s.fades_sync.flowing();
-    for d in &view.devices {
-        device_card(
+    let old = handle.borrow_mut().update_wanted(&s.fades_sync);
+    for name in old {
+        super::wifi::problem(
             ui,
-            s,
-            handle,
-            d,
-            view.audio_of(&d.id),
-            (chosen, view.working()),
-            now,
+            &format!(
+                "{} {name}. {}",
+                tr("Update Fades on"),
+                tr("Its music waits here, playable, until then.")
+            ),
         );
     }
+    for d in &view.devices {
+        let live = Live {
+            audio: view.audio_of(&d.id),
+            transfer: view.transfer_of(&d.id),
+        };
+        // Between two rounds of a sync that goes on it is syncing too.
+        let syncing = view.working() || live.transfer.on();
+        device_card(ui, s, handle, d, &live, (chosen, syncing), now);
+    }
+}
+
+/// What a card shows of the device's activity, beside its settings.
+struct Live<'a> {
+    /// What its audio coming is doing, in a line ("Receiving audio 12 of 340").
+    audio: Option<&'a str>,
+    /// How far the sync with it is, both ways.
+    transfer: overall::Transfer,
 }
 
 /// The one device whose card is open, kept in egui's memory.
@@ -154,7 +171,7 @@ fn roles_row(ui: &mut Ui, s: &mut Settings, handle: &Handle, d: &DeviceView, nam
     };
     ui.add(
         egui::Label::new(crate::toolkit::ink::rich(
-            tr(texts::roles_differ(here)),
+            texts::roles_differ(here, name),
             Ink::Danger,
         ))
         .wrap(),
@@ -176,10 +193,11 @@ fn device_card(
     s: &mut Settings,
     handle: &Handle,
     d: &DeviceView,
-    audio: Option<&str>,
+    live: &Live,
     (chosen, syncing): (bool, bool),
     now: SystemTime,
 ) {
+    let audio = live.audio;
     let t = crate::theme::get(ui.ctx());
     let name = texts::shown_name(&d.name, &d.id);
     let open = ui
@@ -224,10 +242,15 @@ fn device_card(
             ui.ctx().data_mut(|m| m.insert_temp(open_id(), next));
         }
         roles_row(ui, s, handle, d, &name);
+        if !d.paused {
+            transfer_rows(ui, &live.transfer);
+        }
         if open {
             ui.add_space(Space::S);
-            details(ui, s, d, now);
+            super::fades_sync_share::section(ui, s, handle, d, &name);
             super::fades_sync_guest::section(ui, s, handle, d, &name);
+            ui.add_space(Space::S);
+            details(ui, s, d, now);
             footer(ui, s, handle, d, &name);
         }
     });
@@ -267,6 +290,16 @@ fn header(ui: &mut Ui, d: &DeviceView, name: &str, line: &str, ink: Ink) -> egui
     let head = ui.interact(shown.response.rect, key, Sense::click());
     head.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     head.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// How far the sync with the device is: for each direction what is there of
+/// how much, a bar, and the speed under it. Nothing while nothing syncs.
+fn transfer_rows(ui: &mut Ui, transfer: &overall::Transfer) {
+    for row in overall::rows(transfer) {
+        text::note(ui, row.line);
+        crate::toolkit::page::progress(ui, row.part);
+        text::hint(ui, row.detail);
+    }
 }
 
 /// A line of the expanded card: the label on the left, the value right.

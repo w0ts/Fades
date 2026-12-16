@@ -52,11 +52,16 @@ pub(super) fn removed(h: &Holdings) -> Vec<i64> {
         .collect()
 }
 
+/// The menu entry that stops receiving a playlist and deletes its tracks.
+pub(super) const STOP_AND_DELETE: &str = "Stop receiving and delete its tracks…";
+/// The menu entry that stops receiving it and keeps it as the user's own.
+pub(super) const STOP_AND_KEEP: &str = "Stop receiving, keep as my playlist";
+
 /// The question before a discard.
 pub(super) fn question(name: &str) -> String {
     format!(
         "{} “{name}”? {}",
-        tr("Discard"),
+        tr("Stop receiving"),
         tr(
             "Its tracks that are in no other playlist are removed from this library, and the audio received for them is deleted."
         )
@@ -72,15 +77,31 @@ impl Browser {
         key: &str,
         name: &str,
     ) {
-        if crate::widgets::menu_item(ui, tr("Discard")).clicked() {
+        if crate::widgets::menu_item(ui, tr(STOP_AND_KEEP)).clicked() {
+            self.keep_received(device, key, name);
+            ui.close();
+        }
+        if crate::widgets::menu_item(ui, tr(STOP_AND_DELETE)).clicked() {
             self.ask = Some(Ask::destructive(
-                tr("Discard"),
+                tr("Stop receiving"),
                 question(name),
-                "Discard",
+                "Delete",
                 BrowserAsk::Discard(device.to_owned(), key.to_owned()),
             ));
             ui.close();
         }
+    }
+
+    /// Stops receiving `device`'s playlist `key` and keeps it as a playlist
+    /// of this library, with the tracks of it this library has.
+    pub(super) fn keep_received(&mut self, device: &str, key: &str, name: &str) {
+        let made = self.with_lib_value(|lib| lib.remote_keep_as_playlist(device, key, name));
+        let Ok(list) = made else {
+            return Self::report(made.map(|_| ()));
+        };
+        self.refresh_remote();
+        self.refresh();
+        self.show(super::Source::Node(list));
     }
 
     /// What decides the tracks that go with `device`'s playlist `key`.
@@ -172,6 +193,6 @@ mod tests {
 
     #[test]
     fn the_question_names_the_playlist() {
-        assert!(question("vari bpm").starts_with("Discard “vari bpm”? Its tracks"));
+        assert!(question("vari bpm").starts_with("Stop receiving “vari bpm”? Its tracks"));
     }
 }

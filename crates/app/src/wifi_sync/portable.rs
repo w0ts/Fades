@@ -152,6 +152,10 @@ pub(crate) const NEVER: &[&str] = &[
     "deck_sizes",
     "deck_parts",
     "beat_jump_pages",
+    "pad_modes",
+    // A log of this device's own turntables, for finding a fault.
+    "dvs_log",
+    "dvs_clips",
     "screen_layout",
     "screen_layout_wide",
     "screen_idle_logo",
@@ -159,7 +163,6 @@ pub(crate) const NEVER: &[&str] = &[
     "screen_logo",
     "input_routing",
     "external_mixer",
-    "microphone_gain",
     "status",
     "slip_pause",
     "auto_master",
@@ -225,7 +228,9 @@ pub(crate) const NEVER: &[&str] = &[
     "factory_kits_installed",
     "factory_kits",
     "hidden_tree_nodes",
+    "tree_order",
     "not_guest_drives",
+    "guest_collections",
     "favorites",
     "show_favorites",
     "show_preview_player",
@@ -304,6 +309,52 @@ pub(crate) fn decode(bytes: &[u8], page: &PageDef) -> Result<Map<String, Value>,
         .collect())
 }
 
+/// The page `now`, edited here, with what this version cannot read of
+/// `last` (the page it was made from) put back; `None` when there is nothing
+/// of the kind.
+pub(crate) fn carried(page: &PageDef, now: &[u8], last: &[u8]) -> Option<Vec<u8>> {
+    let last: Value = serde_json::from_slice(last).ok()?;
+    let sent = last.get("values")?.as_object()?;
+    let (read, refused) = applied(&Settings::default(), page, sent);
+    let mut read = values(&read, page);
+    read.retain(|key, _| !refused.contains(key));
+    let mut payload: Value = serde_json::from_slice(now).ok()?;
+    let own = payload.get_mut("values")?;
+    let next = with_unread(own, &Value::Object(read), last.get("values")?);
+    if next == *own {
+        return None;
+    }
+    *own = next;
+    serde_json::to_vec_pretty(&payload).ok()
+}
+
+/// `now` with what `last` holds and `read` (the same as this version reads
+/// it) does not: fields as they came, names in a list at its end.
+fn with_unread(now: &Value, read: &Value, last: &Value) -> Value {
+    match (now, read, last) {
+        (Value::Object(now), Value::Object(read), Value::Object(last)) => {
+            let mut next = now.clone();
+            for (key, value) in last {
+                match (read.get(key), now.get(key)) {
+                    (None, _) => next.insert(key.clone(), value.clone()),
+                    (Some(read), Some(now)) => {
+                        next.insert(key.clone(), with_unread(now, read, value))
+                    }
+                    (Some(_), None) => None,
+                };
+            }
+            Value::Object(next)
+        }
+        (Value::Array(now), Value::Array(read), Value::Array(last)) => {
+            let unread = last
+                .iter()
+                .filter(|v| v.is_string() && !read.contains(v) && !now.contains(v));
+            Value::Array(now.iter().chain(unread).cloned().collect())
+        }
+        _ => now.clone(),
+    }
+}
+
 /// The settings with the values of `sent` for the page's keys: a new value,
 /// the old ones untouched. A value that does not read back (a later
 /// version's) is left out and the rest still applies. Returns the new
@@ -332,7 +383,7 @@ pub(crate) fn applied(
             current[*key] = old;
         }
     }
-    (result, refused)
+    (result.into_loaded(), refused)
 }
 
 #[cfg(test)]

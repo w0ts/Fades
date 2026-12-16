@@ -20,7 +20,7 @@ fn during_a_set_a_round_waits_its_turn_and_then_syncs() {
         .settings
         .with_device(&a_id.to_string(), b_id)
         .expect("a on b")
-        .with_music(Music::All);
+        .giving_all();
     b.tick();
     let port = b.host.listen_port().expect("b listens");
     a.settings = a
@@ -28,7 +28,7 @@ fn during_a_set_a_round_waits_its_turn_and_then_syncs() {
         .with_device(&b_id.to_string(), a_id)
         .and_then(|s| s.with_address(&b_id.to_string(), &format!("127.0.0.1:{port}")))
         .expect("b on a")
-        .with_music(Music::All);
+        .giving_all();
     let start = Instant::now();
     run_until(&mut a, &mut b, |_, _| {
         start.elapsed() > Duration::from_secs(5)

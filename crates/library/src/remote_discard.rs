@@ -79,6 +79,28 @@ impl Library {
         tx.commit()?;
         Ok(())
     }
+
+    /// Makes `device`'s playlist `node_key` a playlist of this library,
+    /// named `name`, holding in order the tracks of it this library has;
+    /// the shared one is then discarded, its tracks kept. Returns the new
+    /// playlist.
+    pub fn remote_keep_as_playlist(
+        &mut self,
+        device: &str,
+        node_key: &str,
+        name: &str,
+    ) -> Result<i64> {
+        let uids = self.remote_playlist_uids(device, node_key)?;
+        let local: Vec<i64> = self
+            .remote_tracks_of(device, &uids)?
+            .into_iter()
+            .filter_map(|l| l.local_id)
+            .collect();
+        let list = self.create_playlist_named(None, name)?;
+        self.add_to_playlist(list, &local)?;
+        self.remote_discard(device, node_key)?;
+        Ok(list)
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +190,36 @@ mod tests {
             .unwrap();
         lib.add_to_playlist(list, &[ids[0]]).unwrap();
         assert_eq!(lib.lists_holding(&ids).unwrap(), [(ids[0], list)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_shared_playlist_kept_becomes_one_of_this_library() {
+        let mut lib = Library::open_in_memory().unwrap();
+        given(&mut lib);
+        let dir = crate::test_files::scratch("keep-shared");
+        let ids: Vec<i64> = ["b", "a"]
+            .map(|uid| {
+                let path = dir.join(format!("{uid}.flac"));
+                std::fs::write(&path, uid.as_bytes().repeat(64)).unwrap();
+                let id = lib
+                    .add_read_files(vec![(path, crate::FileFacts::default())])
+                    .unwrap()[0]
+                    .unwrap();
+                lib.set_track_uid(id, uid).unwrap();
+                id
+            })
+            .into();
+        let list = lib.remote_keep_as_playlist(GIVER, "set", "Set").unwrap();
+        // "Set" lists a then b; both are here (c, not in it, is not).
+        assert_eq!(lib.node_tracks(list).unwrap(), [ids[1], ids[0]]);
+        let names: Vec<String> = lib
+            .remote_playlists(GIVER)
+            .unwrap()
+            .into_iter()
+            .map(|n| n.name)
+            .collect();
+        assert_eq!(names, ["Late"], "the shared one is gone");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

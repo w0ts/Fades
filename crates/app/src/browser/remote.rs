@@ -11,15 +11,15 @@
 //! own: nothing local is ever overwritten, and no edit of a row reaches
 //! either library (`resolve` gives nothing for them).
 
-use crate::toolkit::Space;
 use std::collections::HashMap;
 
 use eframe::egui::{self, Ui};
 use fades_library::remote::{ROLE_GIVER, RemoteCue, RemoteListing, RemoteNode, RemoteTrack};
 use fades_library::{CuePoint, Library, TrackRow};
 
-use super::{Browser, Source};
+use super::{Browser, Source, SourceDrag, TreeNode};
 use crate::i18n::tr;
+use crate::toolkit::Icon;
 use crate::widgets::{self, StyledMenu};
 
 /// How many rows are read from the pulled tables at a time.
@@ -196,6 +196,21 @@ impl Browser {
     }
 
     /// Shows a computer's tracks, or one of its playlists (by key).
+    /// The name of a computer's library (`list` none) or of one of its
+    /// lists (not a folder), while it is there.
+    pub(super) fn remote_name(&self, device: &str, list: Option<&str>) -> Option<String> {
+        let computer = self.remote.computers.iter().find(|c| c.id == device)?;
+        let Some(key) = list else {
+            return Some(computer.name.clone());
+        };
+        self.remote
+            .nodes
+            .get(device)?
+            .iter()
+            .find(|n| n.key == key && n.kind != "folder")
+            .map(|n| n.name.clone())
+    }
+
     pub(crate) fn show_remote(&mut self, device: &str, node: Option<&str>) {
         self.show(Source::Remote(device.to_owned(), node.map(str::to_owned)));
     }
@@ -236,6 +251,12 @@ impl Browser {
             return None;
         }
         self.remote.rows.get(usize::try_from(-id - 1).ok()?)
+    }
+
+    /// This library's track with the same audio as the remote row `id`
+    /// (matched by identity when the list was read), when there is one.
+    pub(super) fn local_copy(&self, id: i64) -> Option<i64> {
+        self.remote_row(id)?.local
     }
 
     /// Why the remote row `id` shows greyed: its audio is not on this device.
@@ -288,46 +309,64 @@ impl Browser {
         LoadOf::Here { local, cues }
     }
 
-    /// RECEIVED and COMPUTERS in the left pane: each person or computer with
-    /// its playlists.
-    pub(super) fn remote_tree(&mut self, ui: &mut Ui) {
-        let (received, computers): (Vec<_>, Vec<_>) = self
+    /// RECEIVED (`received`) or COMPUTERS in the left pane: each person or
+    /// computer with its playlists.
+    pub(super) fn remote_section(&mut self, ui: &mut Ui, received: bool) {
+        let rows: Vec<Computer> = self
             .remote
             .computers
-            .clone()
-            .into_iter()
-            .partition(|c| c.received);
-        if !received.is_empty() {
-            ui.add_space(Space::L);
-            let open = ui
-                .horizontal(|ui| widgets::fold_caption(ui, "received", "RECEIVED").0)
-                .inner;
-            if open {
-                for giver in received {
-                    self.computer_entry(ui, &giver);
-                }
-            }
-        }
-        if computers.is_empty() {
+            .iter()
+            .filter(|c| c.received == received)
+            .cloned()
+            .collect();
+        if rows.is_empty() {
             return;
         }
-        ui.add_space(Space::L);
+        let (key, icon, text, item) = if received {
+            ("received", Icon::Download, "RECEIVED", TreeNode::Received)
+        } else {
+            (
+                "computers",
+                Icon::Computer,
+                "COMPUTERS",
+                TreeNode::Computers,
+            )
+        };
         let open = ui
-            .horizontal(|ui| widgets::fold_caption(ui, "computers", "COMPUTERS").0)
+            .horizontal(|ui| {
+                let (open, caption) = widgets::fold_caption(ui, key, icon, text);
+                super::tree_items::carries(&caption, item);
+                open
+            })
             .inner;
         if !open {
             return;
         }
-        for computer in computers {
-            self.computer_entry(ui, &computer);
-        }
+        super::tree::one_step_in(ui, |ui| {
+            for row in rows {
+                self.computer_entry(ui, &row);
+            }
+        });
     }
 
     fn computer_entry(&mut self, ui: &mut Ui, computer: &Computer) {
-        let header = egui::CollapsingHeader::new(caption(computer))
-            .id_salt(("computer", &computer.id))
-            .default_open(true);
-        crate::theme::collapsing(ui, header, |ui| {
+        let id = ui.make_persistent_id(("computer", &computer.id));
+        let state =
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+        let mut label = None;
+        let mut header = state.show_header(ui, |ui| {
+            label = Some(widgets::tree_head_item_with(
+                ui,
+                false,
+                Icon::Computer,
+                caption(computer),
+            ));
+        });
+        if label.is_some_and(|l| l.clicked()) {
+            let open = header.is_open();
+            header.set_open(!open);
+        }
+        header.body(|ui| {
             let all =
                 matches!(self.lit_source(), Some(Source::Remote(d, None)) if *d == computer.id);
             let label = format!(
@@ -335,12 +374,15 @@ impl Browser {
                 tr("All tracks"),
                 crate::wifi_sync::rules::group_digits(computer.total)
             );
-            let entry = widgets::tree_item(ui, all, label).on_hover_text(format!(
-                "{} {} {}",
-                crate::wifi_sync::rules::group_digits(computer.here),
-                tr("of its tracks are on this device"),
-                tr("(the others are listed greyed)")
-            ));
+            let entry = widgets::tree_item_with(ui, all, Icon::Note, label)
+                .interact(egui::Sense::drag())
+                .on_hover_text(format!(
+                    "{} {} {}",
+                    crate::wifi_sync::rules::group_digits(computer.here),
+                    tr("of its tracks are on this device"),
+                    tr("(the others are listed greyed)")
+                ));
+            entry.dnd_set_drag_payload(SourceDrag(Source::Remote(computer.id.clone(), None)));
             if entry.clicked() {
                 self.show_remote(&computer.id, None);
             }
@@ -361,21 +403,40 @@ impl Browser {
         });
         for node in children {
             if node.kind == "folder" {
-                let header = egui::CollapsingHeader::new(&node.name)
-                    .id_salt(("computer-folder", device, &node.key))
-                    .default_open(false);
-                crate::theme::collapsing(ui, header, |ui| {
+                let id = ui.make_persistent_id(("computer-folder", device, &node.key));
+                let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                    ui.ctx(),
+                    id,
+                    false,
+                );
+                let mut label = None;
+                let mut header = state.show_header(ui, |ui| {
+                    label = Some(widgets::tree_head_item_with(
+                        ui,
+                        false,
+                        Icon::Folder,
+                        &node.name,
+                    ));
+                });
+                if label.is_some_and(|l| l.clicked()) {
+                    let open = header.is_open();
+                    header.set_open(!open);
+                }
+                header.body(|ui| {
                     self.remote_subtree(ui, device, Some(&node.key));
                 });
             } else {
                 let icon = if node.kind == "smartlist" {
-                    "⚙"
+                    Icon::Smartlist
                 } else {
-                    "♫"
+                    Icon::Playlist
                 };
                 let selected = matches!(self.lit_source(),
                     Some(Source::Remote(d, Some(k))) if d == device && *k == node.key);
-                let entry = widgets::tree_item(ui, selected, format!("{icon} {}", node.name));
+                let entry = widgets::tree_item_with(ui, selected, icon, &node.name)
+                    .interact(egui::Sense::drag());
+                let source = Source::Remote(device.to_owned(), Some(node.key.clone()));
+                entry.dnd_set_drag_payload(SourceDrag(source));
                 if entry.clicked() {
                     self.show_remote(device, Some(&node.key));
                 }

@@ -48,13 +48,34 @@ pub struct SyncDevice {
         skip_serializing_if = "Option::is_none"
     )]
     pub peer_role: Option<super::guests::Role>,
-    /// Each of its collections paired with one here: the music of its
-    /// collection goes into the paired one (see `received::destination`).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// Earlier versions paired its collections with ones here by name. The
+    /// collections are matched by identity now: what an earlier file holds
+    /// is read and dropped, never used.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "dropped_pairs"
+    )]
     pub collections: Vec<Paired>,
+    /// What this device shares with it (see `given`). What comes from it is
+    /// chosen on it; the choice made here by an earlier version (`scope`,
+    /// `audio_files`) counts until it is updated.
+    #[serde(deserialize_with = "super::given::readable")]
+    pub shared: super::given::Shared,
+    /// Whether what it offers (the collections it shares with this device)
+    /// is added here by itself, into the default folder; `None`: as its
+    /// role says (on for the own devices).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub add_offers: Option<bool>,
 }
 
-/// A collection of another own device and the one here its music goes into.
+/// The name pairings of an earlier version, read and dropped.
+fn dropped_pairs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Paired>, D::Error> {
+    serde::de::IgnoredAny::deserialize(d)?;
+    Ok(Vec::new())
+}
+
+/// A collection of another own device and the one here its music went into
+/// (earlier versions; kept so their files read).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Paired {
@@ -219,6 +240,34 @@ pub struct SyncSettings {
     /// nothing meant for the person's own devices reaches them.
     #[serde(deserialize_with = "super::guests::readable_guests")]
     pub guests: Vec<super::guests::Guest>,
+    /// How a phone or tablet syncs.
+    pub mobile: Mobile,
+    /// The collections other devices offer that the person chose to ignore
+    /// (their identities): not listed as offered, never added by
+    /// themselves.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
+}
+
+/// How a phone or tablet syncs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mobile {
+    /// Sync may use cellular data; off by default: it waits for a Wi-Fi or
+    /// wired network.
+    pub cellular: bool,
+    /// The screen is kept on while a sync transfers, so the device does not
+    /// lock and stop it. On by default.
+    pub keep_awake: bool,
+}
+
+impl Default for Mobile {
+    fn default() -> Self {
+        Self {
+            cellular: false,
+            keep_awake: true,
+        }
+    }
 }
 
 /// A device whose request to connect was rejected.
@@ -260,6 +309,8 @@ impl Default for SyncSettings {
             off: false,
             refused: Vec::new(),
             guests: Vec::new(),
+            mobile: Mobile::default(),
+            ignored: Vec::new(),
         }
     }
 }
@@ -304,12 +355,6 @@ impl SyncSettings {
                 .filter(|f| !(ios && *f == Feature::LocalDiscovery))
                 .collect(),
         )
-    }
-
-    /// Whether anything of the settings travels.
-    pub(crate) fn any_settings(&self) -> bool {
-        let s = self.settings;
-        s.mappings || s.kits || s.prefs
     }
 
     /// Whether the person has chosen what to sync (the Music choice, made
@@ -390,6 +435,8 @@ impl SyncSettings {
                     remove: d.remove.clone(),
                     held: !self.takes_part(d),
                     no_audio: d.audio_files == AudioFiles::Left,
+                    // An own device takes all it is given.
+                    refused: BTreeSet::new(),
                 };
                 (d.id.clone(), local)
             })
@@ -457,27 +504,6 @@ impl SyncSettings {
         changed.then_some(next)
     }
 
-    /// The settings with what this device gets from device `id` set to
-    /// `scope` (one device's part of a Music choice: see
-    /// `scope_edit::applied`). `remove`: lists the person chose to remove
-    /// here now; `holds`: every list the new choice holds (those leave the
-    /// lists to remove). The audio files are left as they were.
-    pub(crate) fn with_scope(
-        &self,
-        id: &str,
-        scope: &Scope,
-        remove: &BTreeSet<String>,
-        holds: &BTreeSet<String>,
-    ) -> Self {
-        let mut next = self.clone();
-        for d in next.devices.iter_mut().filter(|d| d.id == id) {
-            d.scope = scope.clone();
-            d.remove.extend(remove.iter().cloned());
-            d.remove.retain(|k| !holds.contains(k) && !scope.is_whole());
-        }
-        next
-    }
-
     /// The settings without the device `id`.
     pub(crate) fn without_device(&self, id: &str) -> Self {
         let mut next = self.clone();
@@ -525,61 +551,11 @@ impl SyncSettings {
         }
     }
 
-    /// The settings with what this device gets from every other one chosen
-    /// at once (the page's Music choice): every listed device takes it, and
-    /// the devices added later too; from now on things flow. Lists removed
-    /// here stay removed only while the new choice leaves them out (a
-    /// choice that grows calls `with_scope` per device with what it holds).
-    /// Device `id`'s collection `theirs` paired with `ours` here (any
-    /// earlier pairing of `theirs` replaced).
-    pub(crate) fn with_paired(&self, id: &str, theirs: &str, ours: &str) -> Self {
-        let mut next = self.clone();
-        let same = |p: &Paired| p.theirs.to_lowercase() == theirs.to_lowercase();
-        for d in next.devices.iter_mut().filter(|d| d.id == id) {
-            d.collections.retain(|p| !same(p));
-            d.collections.push(Paired {
-                theirs: theirs.to_owned(),
-                ours: ours.to_owned(),
-            });
-        }
-        next
-    }
-
-    /// The collection here own device `id`'s collection `theirs` is
-    /// paired with.
-    pub(crate) fn paired_with(&self, id: &str, theirs: &str) -> Option<String> {
-        let device = self.devices.iter().find(|d| d.id == id)?;
-        device
-            .collections
-            .iter()
-            .find(|p| p.theirs.to_lowercase() == theirs.to_lowercase())
-            .map(|p| p.ours.clone())
-    }
-
-    /// Own device `id` renamed its collection `old` to `new`: the pairing
-    /// follows it.
-    pub(crate) fn with_pair_renamed(&self, id: &str, old: &str, new: &str) -> Self {
-        let mut next = self.clone();
-        for d in next.devices.iter_mut().filter(|d| d.id == id) {
-            for p in &mut d.collections {
-                if p.theirs.to_lowercase() == old.to_lowercase() {
-                    new.clone_into(&mut p.theirs);
-                }
-            }
-        }
-        next
-    }
-
-    /// A collection here renamed: its pairings and the people's choices
-    /// follow it.
+    /// A collection here renamed: the people's choices follow it (the own
+    /// devices know it by its identity).
     pub(crate) fn with_collection_renamed(&self, old: &str, new: &str) -> Self {
         let mut next = self.clone();
         let was = |n: &str| n.to_lowercase() == old.to_lowercase();
-        for p in next.devices.iter_mut().flat_map(|d| &mut d.collections) {
-            if was(&p.ours) {
-                new.clone_into(&mut p.ours);
-            }
-        }
         for g in next.guests.iter_mut().filter(|g| was(&g.collection)) {
             new.clone_into(&mut g.collection);
         }
@@ -595,6 +571,10 @@ impl SyncSettings {
         next
     }
 
+    /// The settings with what this device takes of every other one set at
+    /// once, and of the devices added later; from now on things flow. It
+    /// counts for the devices that do not say what they share (an earlier
+    /// version).
     pub(crate) fn with_music(&self, music: Music) -> Self {
         let mut next = self.clone();
         let (scope, audio_files) = music.applied();
@@ -705,7 +685,7 @@ mod tests {
     #[test]
     fn everything_is_on_and_an_old_file_reads_the_same() {
         let s = SyncSettings::default();
-        assert!(s.any_settings());
+        assert_eq!(s.settings, Switches::default());
         assert!(Feature::ALL.iter().all(|f| s.feature_on(*f)));
         let read: SyncSettings = serde_json::from_str("{}").expect("empty");
         assert_eq!(read, s);
@@ -854,28 +834,6 @@ mod tests {
         ))
         .expect("tolerant");
         assert!(!odd.devices[0].scope.is_whole() && odd.devices[0].scope.unreadable());
-        let parts = Scope::Parts(fades_syncdata::Parts {
-            playlists: ["p1".to_owned()].into(),
-            ..fades_syncdata::Parts::default()
-        });
-        let gone: BTreeSet<String> = ["p2".to_owned(), "p3".to_owned()].into();
-        let id2 = id(2).to_string();
-        let small = s.with_scope(&id2, &parts, &gone, &["p1".to_owned()].into());
-        assert_eq!(small.devices[0].remove, gone);
-        let text = serde_json::to_string(&small).expect("json");
-        assert_eq!(
-            serde_json::from_str::<SyncSettings>(&text).expect("back"),
-            small
-        );
-        let grown = small.with_scope(
-            &id2,
-            &parts,
-            &BTreeSet::new(),
-            &["p1".to_owned(), "p2".to_owned()].into(),
-        );
-        assert_eq!(grown.devices[0].remove, ["p3".to_owned()].into());
-        let whole = grown.with_scope(&id2, &Scope::Whole, &BTreeSet::new(), &BTreeSet::new());
-        assert!(whole.devices[0].remove.is_empty());
     }
 
     #[test]

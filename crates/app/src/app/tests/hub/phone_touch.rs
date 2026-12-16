@@ -411,10 +411,10 @@ fn in_column(h: &mut Harness, label: &str) -> Option<f32> {
         .map(|(_, r)| r.top())
 }
 
-/// A phone too short for its column, with Link and REC in it.
-fn short_phone(name: &str) -> Harness {
+/// A phone `high` tall, short for its column, with Link and REC in it.
+fn short_phone(name: &str, high: f32) -> Harness {
     use crate::features::Feature;
-    let mut h = touched(name, egui::vec2(812.0, 300.0));
+    let mut h = touched(name, egui::vec2(812.0, high));
     h.app.settings.features = h
         .app
         .settings
@@ -437,26 +437,31 @@ fn drag(h: &mut Harness, from: egui::Pos2, to: egui::Pos2) {
 }
 
 #[test]
-fn a_finger_on_the_tempo_scrolls_a_phones_column_every_time_and_keeps_the_tempo() {
-    let mut h = short_phone("column-scroll");
+fn a_finger_scrolls_a_phones_tools_every_time_and_a_drag_on_the_tempo_keeps_it() {
+    let mut h = short_phone("column-scroll", 200.0);
+    // The tools are on the column's other side.
+    h.app.phone_column = crate::app::PhoneColumn::Tools;
     let bpm = h.app.clock_bpm;
     let rest = in_column(&mut h, "AUTO").expect("AUTO");
+    let tempo = place(&mut h, "120.00").expect("the tempo box").center();
+    // The tools scroll under a finger; the tempo stays at the foot.
+    // A finger in the tools, over the tempo at the foot.
+    let start = tempo - egui::vec2(0.0, 60.0);
     for round in 0..3 {
-        let tempo = place(&mut h, "120.00").expect("the tempo box").center();
-        drag(&mut h, tempo, tempo - egui::vec2(0.0, 150.0));
+        drag(&mut h, start, start - egui::vec2(0.0, 150.0));
         let up = in_column(&mut h, "AUTO").expect("AUTO");
         assert!(
             up < rest - 20.0,
             "round {round}: no scroll up ({rest} -> {up})"
         );
-        let at = egui::pos2(tempo.x, h.screen.y * 0.6);
-        drag(&mut h, at, at + egui::vec2(0.0, 150.0));
+        drag(&mut h, start, start + egui::vec2(0.0, 150.0));
         let down = in_column(&mut h, "AUTO").expect("AUTO");
         assert!(
             (down - rest).abs() < 1.0,
             "round {round}: not back ({rest} -> {down})"
         );
     }
+    drag(&mut h, tempo, tempo - egui::vec2(0.0, 150.0));
     assert!(
         (h.app.clock_bpm - bpm).abs() < f64::EPSILON,
         "the tempo moved"
@@ -465,7 +470,9 @@ fn a_finger_on_the_tempo_scrolls_a_phones_column_every_time_and_keeps_the_tempo(
 
 #[test]
 fn a_phones_preferences_keep_the_column_and_have_no_title_or_done() {
-    let mut h = short_phone("prefs-column");
+    let mut h = short_phone("prefs-column", 300.0);
+    // The tools are on the column's other side.
+    h.app.phone_column = crate::app::PhoneColumn::Tools;
     h.app.prefs.open = true;
     settle_with_insets(&mut h);
     let drawn = texts(&mut h);
@@ -475,7 +482,7 @@ fn a_phones_preferences_keep_the_column_and_have_no_title_or_done() {
 
 #[test]
 fn a_phones_controllers_page_stays_left_of_the_column() {
-    let mut h = short_phone("prefs-controllers");
+    let mut h = short_phone("prefs-controllers", 300.0);
     h.app.prefs.open = true;
     h.app.prefs.show_page(crate::prefs::Page::Controllers);
     settle_with_insets(&mut h);
@@ -498,7 +505,7 @@ fn a_phones_controllers_page_stays_left_of_the_column() {
 }
 
 #[test]
-fn a_four_deck_phones_column_scrolls_to_its_meters() {
+fn a_four_deck_phones_column_shows_its_meters_on_the_pages_side_only() {
     let mut h = touched("four-meters", egui::vec2(874.0, 402.0));
     h.app.settings.deck_count = 4;
     settle_with_insets(&mut h);
@@ -508,11 +515,9 @@ fn a_four_deck_phones_column_scrolls_to_its_meters() {
             .into_iter()
             .any(|(t, r)| t == "GPU" && r.bottom() <= bottom)
     };
-    assert!(
-        !visible(&mut h),
-        "this column is full: the meters start below"
-    );
-    let tempo = place(&mut h, "120.00").expect("the tempo box").center();
-    drag(&mut h, tempo, tempo - egui::vec2(0.0, 150.0));
-    assert!(visible(&mut h), "a drag brings the meters up");
+    assert!(visible(&mut h), "pages: the meters show without a scroll");
+    h.app.phone_column = crate::app::PhoneColumn::Tools;
+    settle_with_insets(&mut h);
+    let shown = texts(&mut h).into_iter().any(|(t, _)| t == "GPU");
+    assert!(!shown, "tools: the meters are on the pages side only");
 }

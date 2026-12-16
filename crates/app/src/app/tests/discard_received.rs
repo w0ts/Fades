@@ -16,13 +16,13 @@ const GIVER: &str = "salim-laptop";
 
 /// Salim shared "vari bpm" (tracks One and Two, received with their audio)
 /// and "Other" (Two). One of the User's own tracks is in "vari bpm" too.
-struct Given {
+pub(super) struct Given {
     one: i64,
     two: i64,
     own: i64,
 }
 
-fn given(h: &mut Harness) -> Given {
+pub(super) fn given(h: &mut Harness) -> Given {
     let ids = h.tracks(&["One", "Two", "Own"]);
     let lib = h.app.browser.library().unwrap();
     for (id, uid) in ids.iter().zip(["u-one", "u-two", "u-own"]) {
@@ -67,16 +67,21 @@ fn drawn(h: &mut Harness, start: &str) -> Option<Rect> {
         .map(|(_, r)| r)
 }
 
-/// Right-clicks "vari bpm" and picks Discard: the question is up.
-fn ask_discard(h: &mut Harness) {
+/// Right-clicks "vari bpm" and picks the menu entry starting `entry`.
+fn pick(h: &mut Harness, entry: &str) {
     h.frame();
-    let row = drawn(h, "♫ vari bpm").expect("the received playlist is listed");
+    let row = drawn(h, "vari bpm").expect("the received playlist is listed");
     click(h, row.center(), egui::PointerButton::Secondary);
-    let item = drawn(h, "Discard").expect("its menu offers Discard");
+    let item = drawn(h, entry).expect("its menu offers the entry");
     click(h, item.center(), egui::PointerButton::Primary);
     h.frame();
+}
+
+/// Picks "Stop receiving and delete": the question is up.
+fn ask_discard(h: &mut Harness) {
+    pick(h, "Stop receiving and delete");
     assert!(
-        drawn(h, "Discard “vari bpm”? Its tracks").is_some(),
+        drawn(h, "Stop receiving “vari bpm”? Its tracks").is_some(),
         "the question names the playlist"
     );
 }
@@ -107,11 +112,11 @@ fn cancel_keeps_a_received_playlist() {
     click(&mut h, cancel.center(), egui::PointerButton::Primary);
     h.frame();
     assert!(
-        drawn(&mut h, "Discard “vari bpm”?").is_none(),
+        drawn(&mut h, "Stop receiving “vari bpm”?").is_none(),
         "the question is gone"
     );
     assert_eq!(names(&mut h), ["Other", "vari bpm"]);
-    assert!(drawn(&mut h, "♫ vari bpm").is_some());
+    assert!(drawn(&mut h, "vari bpm").is_some());
     let tracks = h.app.browser.library().unwrap().tracks().unwrap();
     assert!(
         [g.one, g.two, g.own]
@@ -130,22 +135,21 @@ fn discard_takes_the_playlist_and_only_what_it_brought() {
     };
     let (one_file, own_file) = (path_of(&mut h, g.one), path_of(&mut h, g.own));
     ask_discard(&mut h);
-    // The question's button is the lowest "Discard" (its title is the other).
     let whole = Rect::from_min_size(Pos2::ZERO, h.screen);
     let button = texts(&frame_with(&mut h, Vec::new()))
         .into_iter()
-        .filter(|(t, r)| t == "Discard" && whole.contains(r.center()))
+        .filter(|(t, r)| t == "Delete" && whole.contains(r.center()))
         .map(|(_, r)| r)
         .max_by(|a, b| a.center().y.total_cmp(&b.center().y))
-        .expect("the Discard button");
+        .expect("the Delete button");
     click(&mut h, button.center(), egui::PointerButton::Primary);
     h.frame();
-    assert_eq!(names(&mut h), ["Other"], "Discard takes it");
+    assert_eq!(names(&mut h), ["Other"], "it is no longer received");
     h.until("the received track leaves the library", |app| {
         app.browser.library_track(g.one).is_none()
     });
     assert!(!one_file.exists(), "its received audio is deleted");
-    assert!(drawn(&mut h, "♫ vari bpm").is_none());
+    assert!(drawn(&mut h, "vari bpm").is_none());
     assert!(
         drawn(&mut h, "Salim's Laptop").is_some(),
         "the heading stays"
@@ -163,5 +167,29 @@ fn discard_takes_the_playlist_and_only_what_it_brought() {
     h.app.browser.refresh_remote();
     h.frame();
     assert_eq!(names(&mut h), ["Other"]);
-    assert!(drawn(&mut h, "♫ vari bpm").is_none());
+    assert!(drawn(&mut h, "vari bpm").is_none());
+}
+
+#[test]
+fn a_received_playlist_kept_becomes_the_users_own() {
+    let mut h = themed("discard-keep");
+    let g = given(&mut h);
+    pick(&mut h, "Stop receiving, keep as my playlist");
+    assert_eq!(names(&mut h), ["Other"], "it is no longer received");
+    let lib = h.app.browser.library().unwrap();
+    let list = lib
+        .nodes()
+        .unwrap()
+        .into_iter()
+        .find(|n| n.name == "vari bpm")
+        .expect("a playlist of the User's own")
+        .id;
+    assert_eq!(lib.node_tracks(list).unwrap(), [g.one, g.two, g.own]);
+    let tracks = lib.tracks().unwrap();
+    assert!(
+        [g.one, g.two, g.own]
+            .iter()
+            .all(|id| tracks.iter().any(|t| t.id == *id)),
+        "no track is deleted"
+    );
 }

@@ -51,7 +51,6 @@ fn activate(settings: &mut Settings, offer: &Offer) {
 fn routing(inputs: &fades_control::profile::Inputs) -> crate::prefs::InputRouting {
     crate::prefs::InputRouting {
         decks: std::array::from_fn(|d| inputs.decks.get(d).copied().flatten()),
-        microphone: inputs.microphone,
         send: inputs.send,
     }
 }
@@ -293,7 +292,6 @@ mod tests {
         assert_eq!(s.input_routing, before, "no inputs: routing untouched");
         let inputs = fades_control::profile::Inputs {
             decks: [Some((2, 3)), Some((4, 5)), None, None],
-            microphone: Some((0, 1)),
             send: Some((6, 7)),
         };
         let mixer = Audio {
@@ -304,7 +302,6 @@ mod tests {
         activate(&mut s, &Offer::Controller(mixer));
         assert_eq!(s.input_routing.decks[1], Some((4, 5)));
         assert_eq!(s.input_routing.decks[2], None);
-        assert_eq!(s.input_routing.microphone, Some((0, 1)));
         assert_eq!(s.input_routing.send, Some((6, 7)));
     }
 

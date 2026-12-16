@@ -101,6 +101,12 @@ pub(super) fn section(ui: &mut Ui, s: &mut Settings, handle: &Handle, view: &Vie
         }
     });
     status(ui, s, view, now);
+    if view.transfers.active() {
+        ui.add_space(Space::S);
+        crate::transfer_view::show(ui, "wifi-receive", &view.transfers, tr("tracks"));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(500));
+    }
     blocked(ui, handle, view);
     received(ui, s, handle, view);
 }

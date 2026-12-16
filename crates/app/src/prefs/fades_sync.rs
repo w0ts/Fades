@@ -1,9 +1,8 @@
 //! The Fades Sync page of Preferences: this person's own devices, by device
 //! ID, laid out one job per area, top to bottom: the banner (where things
 //! stands, with the Sync checkbox and Discoverable), this device's name and ID,
-//! Devices (requests to connect, a card per device, Add device), What to sync
-//! (one list for this device, Music at the bottom) and Diagnostics (folded:
-//! one log and the few facts). The logic is `crate::sync_host`; this only draws it.
+//! Devices (requests to connect, a card per device with what is shared with
+//! it, Add device) and Diagnostics (folded: one log and the few facts). The logic is `crate::sync_host`; this only draws it.
 
 use crate::toolkit::text;
 use crate::toolkit::{Space, Width};
@@ -33,17 +32,19 @@ pub(super) fn qr_id() -> egui::Id {
 
 pub(super) fn section(ui: &mut Ui, s: &mut Settings, handle: Option<&Handle>) {
     let Some(handle) = handle else {
-        for title in ["Devices", "What to sync", "Diagnostics"] {
+        for title in ["Devices", "Diagnostics"] {
             search::title(ui, title);
         }
         return;
     };
     let view = handle.borrow().view(&s.fades_sync);
     banner(ui, s, handle, &view);
+    if view.ios {
+        mobile(ui, s);
+    }
+    super::fades_sync_scope::remove_row(ui, handle);
     ui.add_space(Space::XL);
     super::fades_sync_devices::area(ui, s, handle, &view);
-    ui.add_space(Space::XL);
-    super::fades_sync_scope::what(ui, s, handle);
     ui.add_space(Space::XL);
     reach::diagnostics(ui, s, handle, &view);
     // Not while search draws the page unseen, onto a copy of the settings.
@@ -79,8 +80,7 @@ fn facts(s: &Settings, view: &View) -> texts::Facts {
 /// name with its pencil, and the Device ID's Copy and QR buttons. Where
 /// things stand is the bar button's tooltip (`banner_text`); only a problem,
 /// a question and the progress of a round are written under the row. Ticking
-/// Sync the first time saves what Music below shows (None to begin with), and
-/// only then does anything flow. After that it switches syncing on and off,
+/// Sync the first time starts syncing; after that it switches it on and off,
 /// and the rounds run by themselves.
 fn banner(ui: &mut Ui, s: &mut Settings, handle: &Handle, view: &View) {
     let mut on = s.fades_sync.flowing();
@@ -97,11 +97,20 @@ fn banner(ui: &mut Ui, s: &mut Settings, handle: &Handle, view: &View) {
         if let Some(error) = &view.error {
             problem(ui, &format!("{} {error}", tr("Not syncing:")));
         }
+        if let Some(why) = view.waiting {
+            problem(ui, tr(why));
+        }
         if view.confirm.is_some() {
             problem(ui, tr("Waiting for your answer to a question."));
         }
-        if let (true, Some(step)) = (view.working(), &view.progress) {
+        // The cards of the devices that sync say it better, and this line
+        // would come and go with every round above them.
+        let alone = view.moving.is_empty();
+        if let (true, Some(step)) = (view.working() && alone, &view.progress) {
             text::hint(ui, texts::progress(step));
+        }
+        if view.transfers.active() {
+            crate::transfer_view::show(ui, "fades-sync", &view.transfers, tr("tracks"));
         }
         if let Err(why) = &view.id {
             problem(ui, why);
@@ -113,24 +122,42 @@ fn banner(ui: &mut Ui, s: &mut Settings, handle: &Handle, view: &View) {
     }
 }
 
+/// How a phone or tablet syncs: over cellular data or not, and the screen
+/// kept on while files come.
+fn mobile(ui: &mut Ui, s: &mut Settings) {
+    ui.horizontal_wrapped(|ui| {
+        search::check_with(
+            ui,
+            &mut s.fades_sync.mobile.cellular,
+            "Use cellular data",
+            "cellular mobile data 4g 5g wifi wi-fi network",
+        );
+        search::check_with(
+            ui,
+            &mut s.fades_sync.mobile.keep_awake,
+            "Keep the screen on while syncing",
+            "screen awake lock sleep transfer",
+        );
+    });
+}
+
 /// The banner's sentence for the bar's tooltip.
 pub(crate) fn banner_text(s: &Settings, view: &View) -> String {
     texts::banner(&facts(s, view))
 }
 
 /// Syncing switched on or off, as the checkbox does it (the bar's Sync
-/// button too): the first time it saves what Music shows and starts.
+/// button too). Nothing flows before the first time.
 pub(crate) fn switch_sync(s: &mut Settings, handle: &Handle, on: bool) {
     let mut host = handle.borrow_mut();
-    let draft = host.scope.draft.clone();
     if s.fades_sync.chosen() {
         s.fades_sync = s.fades_sync.with_off(!on);
         host.note(if on { "Syncing on" } else { "Syncing off" });
     } else {
-        // The first tick saves what Music shows: None unless another was picked.
-        s.fades_sync = s.fades_sync.with_music(draft.unwrap_or(Music::NoAudio));
-        host.scope.draft = None;
-        host.note("What to sync chosen: syncing starts");
+        // Each device says what it shares; an earlier version's choice of
+        // what comes here starts with nothing.
+        s.fades_sync = s.fades_sync.with_music(Music::NoAudio);
+        host.note("Syncing starts");
     }
     if on {
         host.sync_now();
@@ -187,7 +214,7 @@ fn device_id(ui: &mut Ui, view: &View) {
     let shown = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(qr_id()).unwrap_or(false));
-    search::title_with(ui, "Device ID:", "id identity code copy qr");
+    search::title_whole(ui, "Device ID:", "id identity code copy qr");
     if icon_button(ui, Icon::Copy, "Copy ID", false).clicked() {
         crate::clipboard::copy(ui.ctx(), id);
     }

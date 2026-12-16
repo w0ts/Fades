@@ -14,7 +14,7 @@ use fades_library::received::Origin;
 use fades_syncdata::places::{self, Places};
 
 use super::settings::SyncSettings;
-use super::{Outcome, SyncHost, audio};
+use super::{Outcome, SyncHost};
 use crate::collections::Collections;
 use crate::received::destination::{self, Destinations};
 use crate::received::placer::Source;
@@ -50,12 +50,7 @@ pub(crate) fn staged_senders(settings: &SyncSettings, dir: &Path) -> Vec<Staged>
             Origin::Share => None,
         };
         let into = match origin {
-            Origin::Sync => sweep::Into::Paired {
-                pairs: settings
-                    .devices
-                    .iter()
-                    .find(|d| DeviceId::parse(&d.id).ok() == Some(id))
-                    .map_or_else(Vec::new, |d| d.collections.clone()),
+            Origin::Sync => sweep::Into::Own {
                 root: super::library_root(dir),
             },
             Origin::ShareIn | Origin::Back | Origin::Share => sweep::Into::Collection(
@@ -113,6 +108,14 @@ pub(super) struct PlaceState {
     pub loaded: BTreeSet<String>,
     /// What the last sweep needs the person to answer.
     pub needs: BTreeSet<Need>,
+    /// The own devices' collections whose music came and are not here
+    /// (by device ID, then identity).
+    pub unadded: BTreeMap<String, BTreeMap<String, fades_syncdata::CollectionInfo>>,
+    /// The own devices whose Fades is too old to name its collections.
+    pub old: BTreeSet<String>,
+    /// Folders music was placed in that join their collection (identity,
+    /// folder), until the app has added them.
+    pub joined: BTreeSet<(String, PathBuf)>,
     pub running: Option<Placing>,
     /// Something arrived or changed: sweep at the next chance.
     pub due: bool,
@@ -131,7 +134,8 @@ impl SyncHost {
         if self.placing.collections.as_ref() == Some(collections) {
             return;
         }
-        self.placing.destinations = destination::destinations(collections);
+        self.placing.destinations =
+            destination::destinations(collections, &self.config.received_root);
         self.placing.music = collections.all_folders();
         self.placing.collections = Some(collections.clone());
         self.placing.due = true;
@@ -155,15 +159,46 @@ impl SyncHost {
     }
 
     /// What the sweeps need the person to answer before some files can be
-    /// placed (a collection's folder, a pairing, a person's collection, a
-    /// rename to follow).
+    /// placed (only which collection someone else's music goes into).
     pub fn received_needs(&self) -> impl Iterator<Item = &Need> {
         self.placing.needs.union(&self.moving.needs)
     }
 
+    /// The own devices' collections whose music waits because they are not
+    /// added here (device ID, then identity).
+    pub fn unadded(&self) -> &BTreeMap<String, BTreeMap<String, fades_syncdata::CollectionInfo>> {
+        &self.placing.unadded
+    }
+
+    /// The own devices (names) whose music waits for Fades to be updated
+    /// there.
+    pub fn too_old(&self) -> &BTreeSet<String> {
+        &self.placing.old
+    }
+
+    /// The collections with a folder the sweep placed music in that is not
+    /// one of theirs: `collections` with those folders added, when any is
+    /// missing. Taken once.
+    pub fn joined_folders(&mut self, collections: &Collections) -> Option<Collections> {
+        let joined = std::mem::take(&mut self.placing.joined);
+        let mut next = collections.clone();
+        for (id, folder) in joined {
+            let Some(i) = next.index_of_id(&id) else {
+                continue;
+            };
+            if next.list()[i].folders.iter().any(|f| folder.starts_with(f)) {
+                continue;
+            }
+            if let Some(with) = next.with_receive(i, Some(folder)) {
+                next = with;
+            }
+        }
+        (&next != collections).then_some(next)
+    }
+
     /// The destination folders for received music now.
     pub(crate) fn receive_roots(&self) -> Vec<PathBuf> {
-        destination::folders(&self.placing.destinations)
+        self.placing.destinations.folders()
     }
 
     /// Ends a sweep that finished and starts one when due: after arrivals
@@ -181,6 +216,9 @@ impl SyncHost {
                     out.library_changed |= report.placed > 0;
                     self.placing.waiting = report.waiting > 0;
                     self.placing.needs = report.needs;
+                    self.placing.unadded = report.unadded;
+                    self.placing.old = report.old;
+                    self.placing.joined.extend(report.joined);
                     let held = &mut self.placing.held;
                     held.retain(|uid, _| report.held.contains(uid));
                     for uid in report.held {
@@ -224,6 +262,7 @@ impl SyncHost {
                 .collect(),
             loaded: self.placing.loaded.clone(),
             hurry: false,
+            default_root: self.config.received_root.clone(),
         };
         let spawned = std::thread::Builder::new()
             .name("received sweep".to_owned())
@@ -287,60 +326,6 @@ impl SyncHost {
         }
     }
 
-    /// Deletes the audio sync brought from device `id` for the tracks
-    /// `uids` (the person chose to remove them with their lists): the files
-    /// the engine lists in its staging folder (and in the folder of earlier
-    /// versions), and the received files of that device where the library
-    /// has them now; never another file. The engine forgets them, so they
-    /// come again if the tracks are taken again. The rows become stand-ins.
-    pub fn remove_audio(&mut self, id: &str, uids: &BTreeSet<String>) {
-        let Ok(peer) = DeviceId::parse(id) else {
-            return;
-        };
-        let mut gone = Vec::new();
-        if let (Some(running), Some(audio_dir)) = (&self.running, self.config.audio_dir.clone()) {
-            let (folder, path) = audio::receive_folder(peer, &audio_dir);
-            let names = audio::files_of(&running.engine.local_files(&folder), uids);
-            let legacy = self
-                .config
-                .legacy_audio_dir
-                .as_ref()
-                .map(|l| l.join(peer.short_text()));
-            for dir in std::iter::once(path).chain(legacy) {
-                for name in &names {
-                    remove_file(&dir.join(name), &dir, &mut gone);
-                }
-            }
-            running.engine.forget(&folder, &names);
-        }
-        if let Some(lib) = self.library.clone() {
-            let lib = lib
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match lib.received_files_of(&peer.to_string()) {
-                Ok(files) => {
-                    let mine: Vec<_> = files
-                        .into_iter()
-                        .filter(|f| f.uid.as_ref().is_some_and(|u| uids.contains(u)))
-                        .filter(|f| !fades_syncdata::is_placeholder(&f.path))
-                        .collect();
-                    for f in &mine {
-                        let file = PathBuf::from(&f.path);
-                        let dir = file.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-                        remove_file(&file, &dir, &mut gone);
-                    }
-                    let ids: Vec<i64> = mine.iter().map(|f| f.track_id).collect();
-                    if let Err(e) = lib.forget_received_files(&ids) {
-                        log::warn!("fades sync: received files: {e}");
-                    }
-                }
-                Err(e) => log::warn!("fades sync: received files: {e}"),
-            }
-        }
-        self.unlink.extend(gone);
-        self.audio_due = true;
-    }
-
     /// A file that arrived for a track whose file is here already (another
     /// sender brought it first): no second row; the copy goes.
     pub(super) fn already_here(lib: &fades_library::Library, uid: &str, path: &Path) -> bool {
@@ -390,21 +375,6 @@ fn sent(files: &BTreeMap<String, PathBuf>) -> Vec<(String, String, u64)> {
             Some((uid.to_owned(), path.to_string_lossy().into_owned(), 0))
         })
         .collect()
-}
-
-/// Removes a received file and, when it is left empty, its folder (not
-/// `stop`); a removed file's path is added to `gone`.
-fn remove_file(file: &Path, stop: &Path, gone: &mut Vec<String>) {
-    if !file.is_file() {
-        return;
-    }
-    match std::fs::remove_file(file) {
-        Ok(()) => gone.push(file.to_string_lossy().into_owned()),
-        Err(e) => log::warn!("fades sync: {}: {e}", file.display()),
-    }
-    if let Some(parent) = file.parent().filter(|p| *p != stop) {
-        let _ = std::fs::remove_dir(parent);
-    }
 }
 
 #[cfg(test)]

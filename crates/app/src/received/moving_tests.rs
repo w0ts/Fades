@@ -6,6 +6,7 @@ use fades_library::Library;
 use fades_library::received::Origin;
 
 use super::*;
+use crate::received::destination::Destinations;
 use crate::received::sweep::{Into, Staged};
 
 struct Tree {
@@ -70,7 +71,11 @@ impl Tree {
                     places: Some(self.at("records")),
                     into: Into::Collection("Collection".to_owned()),
                 }],
-                destinations: [("collection".to_owned(), Some(self.at("Music/Synced")))].into(),
+                destinations: Destinations::default().with(
+                    "collection-id",
+                    "Collection",
+                    self.at("Music/Synced"),
+                ),
                 hurry: true,
                 ..sweep::Job::default()
             },
@@ -180,17 +185,15 @@ fn what_fades_share_kept_goes_under_its_giver() {
     let mut job = t.job();
     job.share_collections
         .insert("abcdef0123".to_owned(), "Friends".to_owned());
-    // Friends has no folder for receiving: asked, not moved.
-    job.sync.destinations.insert("friends".to_owned(), None);
+    // Friends is not here (deleted since): the fallback collection, never
+    // a question.
     let dry = dry_run(&t.lib, &job);
-    assert_eq!(dry.waiting, 1);
-    assert!(dry.needs.contains(&Need::Destination {
-        collection: "Friends".to_owned(),
-        own: false
-    }));
-    job.sync
-        .destinations
-        .insert("friends".to_owned(), Some(t.at("Music/Shared")));
+    assert_eq!((dry.waiting, dry.ready.len()), (0, 1));
+    assert_eq!(dry.ready[0].root, t.at("Music/Synced"));
+    job.sync.destinations =
+        job.sync
+            .destinations
+            .with("friends-id", "Friends", t.at("Music/Shared"));
     let dry = dry_run(&t.lib, &job);
     let done = run(&t.lib, &job, &dry.ready, &t.at("move.jsonl"));
     assert_eq!(done.moved, 1);
