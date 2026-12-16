@@ -23,12 +23,17 @@ const LOG_HEIGHT: f32 = 240.0;
 
 /// The switch, next to Sync in the banner.
 pub(super) fn switch(ui: &mut Ui, s: &mut Settings) {
+    let mut on = s.fades_sync.findable();
+    let was = on;
     search::check_with(
         ui,
-        &mut s.fades_sync.discoverable,
+        &mut on,
         "discoverable",
         "discoverable listen announce pending accept request find name rename device",
     );
+    if on != was {
+        s.fades_sync = s.fades_sync.with_findable(on);
+    }
 }
 
 /// Each network feature: its switch and the words search finds it by.

@@ -223,12 +223,11 @@ pub struct SyncSettings {
     /// The network features turned off (all run by default).
     #[serde(deserialize_with = "known_features")]
     pub network_off: BTreeSet<Feature>,
-    /// Discoverable: listen and announce (with the
-    /// network features that are on) even with no device listed, so a
-    /// device that adds this one by its ID can ask to connect. On by
-    /// default; off with no device listed, nothing listens and nothing is
-    /// contacted.
+    /// Discoverable as saved; [`Self::findable`] says whether it holds.
     pub discoverable: bool,
+    /// The person switched Discoverable themselves, or gave this device's
+    /// ID to another one.
+    pub discoverable_chosen: bool,
     /// Syncing switched off (the checkbox on the page): the choice is kept,
     /// and nothing flows with any device until it is on again.
     pub off: bool,
@@ -306,6 +305,7 @@ impl Default for SyncSettings {
             music: None,
             network_off: BTreeSet::new(),
             discoverable: true,
+            discoverable_chosen: false,
             off: false,
             refused: Vec::new(),
             guests: Vec::new(),
@@ -355,6 +355,34 @@ impl SyncSettings {
                 .filter(|f| !(ios && *f == Feature::LocalDiscovery))
                 .collect(),
         )
+    }
+
+    /// Whether this device listens and announces itself (with the network
+    /// features that are on) even with no device listed, so a device that
+    /// adds this one by its ID can ask to connect. Only once the person uses
+    /// Fades Sync or Fades Share, or asked for it: before that nothing
+    /// listens and nothing is contacted.
+    pub(crate) fn findable(&self) -> bool {
+        let used = self.chosen() || !self.devices.is_empty() || !self.guests.is_empty();
+        self.discoverable && (self.discoverable_chosen || used)
+    }
+
+    /// These settings with Discoverable switched by the person.
+    pub(crate) fn with_findable(&self, on: bool) -> Self {
+        Self {
+            discoverable: on,
+            discoverable_chosen: true,
+            ..self.clone()
+        }
+    }
+
+    /// These settings once this device's ID was given to another device,
+    /// which can then reach it; a Discoverable switched off stays off.
+    pub(crate) fn with_id_given(&self) -> Self {
+        Self {
+            discoverable_chosen: true,
+            ..self.clone()
+        }
     }
 
     /// Whether the person has chosen what to sync (the Music choice, made
@@ -937,10 +965,36 @@ mod tests {
     }
 
     #[test]
-    fn this_device_is_findable_by_default_and_earlier_settings_read_so() {
-        assert!(SyncSettings::default().discoverable);
-        let old: SyncSettings = serde_json::from_str(r#"{"audio":true}"#).expect("earlier");
-        assert!(old.discoverable && old.refused.is_empty());
+    fn this_device_is_findable_only_once_sync_is_used_or_it_was_asked_for() {
+        let fresh = SyncSettings::default();
+        assert!(!fresh.findable(), "a new install reaches nothing");
+        let old: SyncSettings =
+            serde_json::from_str(r#"{"audio":true,"discoverable":true}"#).expect("earlier");
+        assert!(!old.findable(), "saved by itself, never used");
+        assert_eq!(old.refused, SyncSettings::default().refused);
+
+        assert!(fresh.with_findable(true).findable(), "switched on");
+        assert!(fresh.with_id_given().findable(), "its ID was given");
+        assert!(fresh.with_music(Music::NoAudio).findable(), "Sync is on");
+        let me = id(1);
+        let paired = fresh.with_device(&id(2).to_string(), me).expect("a device");
+        assert!(paired.findable(), "a device is listed");
+        let shared = fresh
+            .with_guest_accepted(id(2), "Sam", me)
+            .expect("a friend");
+        assert!(shared.findable(), "a friend is listed");
+
+        let off = paired.with_findable(false);
+        assert!(
+            !off.findable() && !off.with_id_given().findable(),
+            "stays off"
+        );
+        let earlier_off: SyncSettings =
+            serde_json::from_str(r#"{"discoverable":false}"#).expect("earlier");
+        assert!(
+            !earlier_off.with_id_given().findable(),
+            "switched off before"
+        );
         let odd: SyncSettings = serde_json::from_str(&format!(
             r#"{{"refused":[{{"id":"{}","name":"x"}}, 7, "junk"]}}"#,
             id(4)

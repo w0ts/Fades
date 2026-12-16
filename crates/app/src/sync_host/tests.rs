@@ -216,20 +216,19 @@ impl Side {
 }
 
 #[test]
-fn with_no_device_and_the_switch_off_nothing_runs_and_the_id_is_shown() {
+fn until_sync_is_used_nothing_runs_and_the_id_is_shown() {
     let mut a = side("A");
-    a.settings.discoverable = false;
     a.tick();
     let view = a.host.view(&a.settings);
     assert!(!view.running);
     assert!(view.listen_port.is_none(), "nothing listens");
     assert_eq!(view.id.as_deref().ok(), Some(a.id().to_string().as_str()));
-    // Findable (the default): it listens with no device, and starts no round.
-    a.settings.discoverable = true;
+    // Findable: it listens with no device, and starts no round.
+    a.settings = a.settings.with_findable(true);
     assert!(!a.tick().due);
     assert!(a.host.listen_port().is_some(), "listens to be asked");
     assert!(!a.host.busy());
-    a.settings.discoverable = false;
+    a.settings = a.settings.with_findable(false);
     a.tick();
     assert!(a.host.listen_port().is_none(), "off again: nothing listens");
 }
@@ -258,7 +257,8 @@ fn a_device_that_asks_is_accepted_on_the_other_side_and_syncs() {
     let (mut a, mut b) = (side("Studio Mac").called("Mac music"), side("iPad"));
     a.add_track("aa01", "Opening");
     let (a_id, b_id) = (a.id(), b.id());
-    // B lists nobody but may be found; A adds B by ID and address.
+    // B lists nobody but gave its ID; A adds B by it and an address.
+    b.settings = b.settings.with_id_given();
     b.tick();
     let port = b.host.listen_port().expect("b listens with no device");
     a.settings = a
@@ -297,6 +297,7 @@ fn a_device_that_asks_is_accepted_on_the_other_side_and_syncs() {
 fn a_rejected_device_is_not_asked_about_again() {
     let (mut a, mut b) = (side("Stranger"), side("iPad"));
     let (a_id, b_id) = (a.id(), b.id());
+    b.settings = b.settings.with_id_given();
     b.tick();
     let port = b.host.listen_port().expect("listens");
     a.settings = a

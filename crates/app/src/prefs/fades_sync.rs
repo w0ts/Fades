@@ -92,7 +92,7 @@ fn banner(ui: &mut Ui, s: &mut Settings, handle: &Handle, view: &View) {
             reach::switch(ui, s);
             ui.label(tr("as"));
             name(ui, s, handle);
-            device_id(ui, view);
+            device_id(ui, s, view);
         });
         if let Some(error) = &view.error {
             problem(ui, &format!("{} {error}", tr("Not syncing:")));
@@ -207,7 +207,9 @@ fn name(ui: &mut Ui, s: &mut Settings, handle: &Handle) {
 }
 
 /// "Device ID:" with the Copy and QR buttons; the ID itself is not shown.
-fn device_id(ui: &mut Ui, view: &View) {
+/// Either makes this device discoverable: the one that gets the ID asks it
+/// to connect.
+fn device_id(ui: &mut Ui, s: &mut Settings, view: &View) {
     let Ok(id) = &view.id else {
         return;
     };
@@ -217,9 +219,13 @@ fn device_id(ui: &mut Ui, view: &View) {
     search::title_whole(ui, "Device ID:", "id identity code copy qr");
     if icon_button(ui, Icon::Copy, "Copy ID", false).clicked() {
         crate::clipboard::copy(ui.ctx(), id);
+        s.fades_sync = s.fades_sync.with_id_given();
     }
     if icon_button(ui, Icon::Qr, "QR code", shown).clicked() {
         ui.ctx().data_mut(|d| d.insert_temp(qr_id(), !shown));
+        if !shown {
+            s.fades_sync = s.fades_sync.with_id_given();
+        }
     }
 }
 

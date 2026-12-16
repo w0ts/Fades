@@ -279,6 +279,26 @@ fn sync_discoverable_name_and_id_buttons_share_one_line() {
 }
 
 #[test]
+fn this_device_becomes_discoverable_when_asked_to_or_when_its_id_is_given() {
+    let ticked = |p: &Page| p.node("discoverable").and_then(|n| n.on);
+    let mut p = Page::new(FULL, "discoverable");
+    assert_eq!(ticked(&p), Some(false), "looking at the page is not asking");
+    p.click("discoverable");
+    assert_eq!(ticked(&p), Some(true));
+    p.click("discoverable");
+    assert_eq!(ticked(&p), Some(false));
+    p.click("Copy ID");
+    assert_eq!(ticked(&p), Some(false), "switched off stays off");
+
+    for button in ["Copy ID", "QR code"] {
+        let mut p = Page::new(FULL, "discoverable-id");
+        p.click(button);
+        p.frames(2);
+        assert_eq!(ticked(&p), Some(true), "{button}");
+    }
+}
+
+#[test]
 fn the_pencil_renames_with_enter_and_escape_cancels() {
     let mut p = Page::new(FULL, "rename");
     p.click("Rename this device");

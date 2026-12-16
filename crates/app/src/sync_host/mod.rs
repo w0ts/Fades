@@ -825,11 +825,11 @@ impl SyncHost {
         let spec = Spec {
             name: name.to_owned(),
             network,
-            discoverable: settings.discoverable,
+            discoverable: settings.findable(),
         };
         // With no device the node still runs when this device may be found
         // (and has a folder to keep things in); otherwise nothing runs.
-        let findable = settings.discoverable && self.config.dir.is_some();
+        let findable = settings.findable() && self.config.dir.is_some();
         let wifi = !self.config.ios || self.wifi.on_wifi(Instant::now());
         self.wifi.waiting = !cellular::may_sync(settings.mobile.cellular, wifi);
         if self.wifi.waiting {
