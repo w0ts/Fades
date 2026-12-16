@@ -157,6 +157,7 @@ mod tests {
         let sources = Sources {
             path: path.clone(),
             cover: crate::covers::Source::None,
+            read_tags: false,
             stems: Some(stems.clone()),
             output_rate: 48_000,
             auto_cue_db: None,

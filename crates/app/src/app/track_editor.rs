@@ -85,8 +85,11 @@ impl App {
             self.edit_in_track_editor(id);
             return;
         }
-        let state = self.engine_state().decks[deck];
-        if let Some(mut request) = self.decks[deck].guest_copy(&state) {
+        let view = &self.decks[deck];
+        if view.guest().is_some_and(crate::guests::GuestTrack::dropped) {
+            return;
+        }
+        if let Some(mut request) = view.guest_copy() {
             self.browser.open_editor_page();
             request.duplicate_of = None;
             self.load_editor(request);

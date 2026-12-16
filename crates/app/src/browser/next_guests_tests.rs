@@ -84,7 +84,10 @@ fn next_lists_a_guest_track_its_drive_file_describes() {
     let load = b
         .guest_load(guest_row)
         .expect("loads as from the guest list");
-    assert_eq!((load.play.guest, load.track.title.as_str()), (id, "Omega"));
+    assert_eq!(
+        (load.play.guest, load.track.title.as_str()),
+        (crate::guests::Whose::Drive(id), "Omega")
+    );
     assert!(b.read_only(guest_row), "never imported");
     assert!(b.next_notes().is_empty(), "a drive with its file");
 }

@@ -76,7 +76,8 @@ fn a_file_outside_the_library_loads_on_the_other_deck_too() {
     let file = silent_wav(&h.dir, "Outside");
     h.app.load_dropped_file(0, file.clone());
     h.until("deck A loads the file", |app| app.decks[0].cues().is_some());
-    assert_eq!(h.app.decks[0].plain_file(), Some(file));
+    let on_a = h.app.decks[0].loaded_names().map(|n| n.2.to_path_buf());
+    assert_eq!(on_a, Some(file));
     h.app.load_from_deck(1, 0);
     h.until("deck B loads it", |app| app.decks[1].cues().is_some());
     assert_eq!(h.app.decks[1].track_id(), None);

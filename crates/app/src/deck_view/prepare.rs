@@ -24,6 +24,8 @@ use crate::waveform::Peaks;
 pub(super) struct Sources {
     pub path: PathBuf,
     pub cover: covers::Source,
+    /// Reads the file's tags too.
+    pub read_tags: bool,
     pub stems: Option<PathBuf>,
     pub output_rate: u32,
     /// Places the cue where the sound starts, at this level (dB).
@@ -64,6 +66,8 @@ pub(super) struct Playable {
     /// Present when the deck plays stems.
     pub stems: Option<StemHead>,
     pub auto_cue_s: Option<f64>,
+    /// What the file's tags say, when they were asked for.
+    pub tags: Option<fades_library::external::ExternalTrack>,
 }
 
 /// The whole decoded track, and its stems when they were asked for and
@@ -167,6 +171,9 @@ pub(super) fn prepare(
             phase.end("load: cover");
             cover
         });
+        let tags = sources
+            .read_tags
+            .then(|| scope.spawn(|| crate::guests::files::read(&sources.path)));
         let decoding = Decoding {
             mix,
             stems,
@@ -178,6 +185,7 @@ pub(super) fn prepare(
         decoding.wait_for_start(&woken);
         let (mut playable, decoding) = decoding.start(sources.auto_cue_db)?;
         playable.cover = joined(cover);
+        playable.tags = tags.map(joined);
         phase.end("load: first block");
         let streamed = match &playable.audio {
             Audio::Streamed(s) => Some(s.clone()),
@@ -303,6 +311,7 @@ impl Decoding<'_, '_> {
             cover: None,
             stems,
             auto_cue_s,
+            tags: None,
         };
         Ok((playable, self))
     }
@@ -394,6 +403,7 @@ mod tests {
         let mut sources = Sources {
             path: path.clone(),
             cover: covers::Source::None,
+            read_tags: false,
             stems: None,
             output_rate: 48_000,
             auto_cue_db: Some(-60),

@@ -56,7 +56,8 @@ impl App {
     }
 
     /// A file dropped on a deck: it loads there and stays out of the
-    /// collection. A file the library already holds loads as its track.
+    /// collection (`session_files`). A file the library already holds loads
+    /// as its track.
     pub(crate) fn load_dropped_file(&mut self, deck: usize, path: PathBuf) {
         if !self.may_load(deck) {
             return;
@@ -69,11 +70,7 @@ impl App {
         if let Some(track) = known {
             self.load_from_library(deck, track.id);
         } else {
-            let mut request = LoadRequest::file(path);
-            request.analysis = self.settings.load_analysis();
-            request.stream = self.stream_setup(deck);
-            self.decks[deck].load(request);
-            self.reset_on_load(deck, LoadSource::Other);
+            self.load_outside_file(deck, path);
         }
     }
 
@@ -388,6 +385,7 @@ impl App {
                         self.browser.find_automatic_cues(track_id);
                     }
                 }
+                DeckEvent::DroppedAnalyzed(deck) => self.keep_dropped(deck),
                 DeckEvent::ShowInBrowser(track) => self.browser.jump_to_track(track),
                 DeckEvent::TapGrid {
                     deck,
@@ -728,6 +726,7 @@ impl App {
 
     pub(crate) fn store_grid(&mut self, deck: usize, map: &TempoMap) {
         let Some(track_id) = self.view(deck).track_id() else {
+            self.keep_dropped(deck);
             return;
         };
         let before = self.editable_grid(track_id);
@@ -801,7 +800,8 @@ impl App {
                 continue;
             }
             let library = self.decks[deck].track_id();
-            // A guest's hotcues follow in memory and are never stored.
+            // A guest's hotcues follow in memory and are never stored
+            // (a dropped file's stay for the session).
             let guest = self.decks[deck].guest().map(|_| track_store::GUEST_TRACK);
             let Some(track_id) = library.or(guest) else {
                 continue;
@@ -818,7 +818,6 @@ impl App {
                 && self.decks[deck]
                     .cues_mut()
                     .is_some_and(|cues| cues.sync_hotcues(&changed))
-                && library.is_some()
             {
                 self.save_cues(deck);
             }
@@ -828,6 +827,7 @@ impl App {
     pub(crate) fn save_cues(&mut self, deck: usize) {
         let view = self.view(deck);
         let (Some(track_id), Some(cues)) = (view.track_id(), view.cues()) else {
+            self.keep_dropped(deck);
             return;
         };
         let cues: Vec<_> = cues.cues().cloned().collect();

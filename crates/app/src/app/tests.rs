@@ -93,6 +93,7 @@ mod row_edges;
 mod s4mk2;
 mod scrub;
 mod section_lanes;
+mod session_files;
 mod set_capture;
 mod set_confirm;
 mod set_playback;

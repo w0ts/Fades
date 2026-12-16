@@ -151,6 +151,7 @@ fn load_footprint_prepare_steps() {
     let sources = super::prepare::Sources {
         path,
         cover: crate::covers::Source::None,
+        read_tags: false,
         stems: None,
         output_rate: 48_000,
         auto_cue_db: Some(-40),

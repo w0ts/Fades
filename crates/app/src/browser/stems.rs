@@ -179,6 +179,15 @@ impl Browser {
         }
     }
 
+    /// The model alone, asked for by a track outside the library: its deck
+    /// separates it once the model is there.
+    fn download_stem_model(&mut self) {
+        if let Some(ctx) = self.ctx.clone() {
+            let model = self.stem_jobs.model();
+            self.stem_jobs.add([Job::Download(model)], &ctx);
+        }
+    }
+
     fn queue_stems(&mut self, id: i64, download: bool) {
         let (Some(file), Some(ctx)) = (self.local_file(id), self.ctx.clone()) else {
             return;
@@ -355,7 +364,11 @@ impl Browser {
         match answer {
             Some(Answer::Primary) => {
                 self.stem_model_ask.track = None;
-                self.queue_stems(track, true);
+                if track < 0 {
+                    self.download_stem_model();
+                } else {
+                    self.queue_stems(track, true);
+                }
             }
             Some(_) => {
                 self.stem_model_ask.track = None;

@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn a_guest_track_is_played_and_left_like_any_other() {
         let guest = Played::Guest(GuestTrack {
-            guest: 1,
+            guest: crate::guests::Whose::Drive(1),
             play: fades_library::GuestPlay {
                 title: "Theirs".into(),
                 ..Default::default()

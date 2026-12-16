@@ -11,6 +11,7 @@ use super::{Harness, silent_wav};
 use crate::addon::{self, Addon, GuestRead, GuestReader};
 use crate::browser::BrowserAction;
 use crate::drive_watch::{DriveKind, Mounts};
+use crate::guests::Whose;
 use crate::guests::loader::Update;
 use crate::stem_jobs::Finished;
 use fades_library::outside::guest::GuestKind;
@@ -581,7 +582,10 @@ fn a_ticked_guest_joins_the_collection_list_read_only_and_keeps_its_tick_unplugg
     assert_eq!(h.app.browser.resolve(opener), None, "never imported");
     h.app.load_from_library(0, opener);
     h.until("deck A plays the guest's track", |app| {
-        app.decks[0].guest().is_some_and(|g| g.guest == id) && !app.decks[0].is_busy()
+        app.decks[0]
+            .guest()
+            .is_some_and(|g| g.guest == Whose::Drive(id))
+            && !app.decks[0].is_busy()
     });
     assert_eq!(h.library_rows(), 1, "no library row");
 

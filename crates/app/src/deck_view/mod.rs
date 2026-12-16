@@ -427,6 +427,15 @@ impl PanelTab {
     }
 }
 
+/// Where a load's names, comment and key come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Names {
+    /// The request has them.
+    Given,
+    /// The file's tags, read as it loads.
+    InTags,
+}
+
 #[derive(Debug, Clone)]
 pub struct LoadRequest {
     pub path: PathBuf,
@@ -448,6 +457,7 @@ pub struct LoadRequest {
     pub duplicate_of: Option<usize>,
     pub analysis: Option<AnalysisOptions>,
     pub cover: covers::Source,
+    pub names: Names,
     pub stems: Option<PathBuf>,
     pub output_rate: u32,
     /// A guest's track (`track_id` is then `None`).
@@ -468,6 +478,7 @@ impl LoadRequest {
         );
         Self {
             cover: covers::Source::File(path.clone()),
+            names: Names::Given,
             path,
             title: name.clone(),
             name,
@@ -525,6 +536,8 @@ pub enum DeckEvent {
         analysis: Box<Analysis>,
         keep_grid: bool,
     },
+    /// The analysis of a dropped file reached this deck.
+    DroppedAnalyzed(usize),
     Overview {
         track_id: i64,
         overview: Vec<u8>,
@@ -1001,6 +1014,7 @@ impl DeckView {
         let sources = prepare::Sources {
             path: request.path.clone(),
             cover: request.cover.clone(),
+            read_tags: request.names == Names::InTags,
             stems: request.stems.clone(),
             output_rate: request.output_rate,
             auto_cue_db: self
@@ -1344,15 +1358,19 @@ impl DeckView {
     }
 
     /// The guest's track the deck plays, to load it on another deck: as it
-    /// was loaded, with the cues as they are now (edits stay in memory).
-    pub fn guest_copy(&self, state: &DeckState) -> Option<LoadRequest> {
+    /// was loaded, with the cues, the grid and what the analysis found as
+    /// they are now (edits stay in memory).
+    pub fn guest_copy(&self) -> Option<LoadRequest> {
         let loaded = self.loaded.as_ref()?;
         let mut request = LoadRequest::clone(loaded.guest.as_ref()?);
         request.cues = loaded.cues.cues().cloned().collect();
-        if let Some(map) = self.grid(state).and_then(Grid::to_map) {
+        if let Some(map) = self.grid.as_ref().and_then(Grid::to_map) {
             request.tempo = Some(map);
         }
+        request.key_text.clone_from(&loaded.key_text);
+        request.lufs = loaded.lufs;
         request.cue_s = None;
+        request.duplicate_of = None;
         Some(request)
     }
 
@@ -1490,7 +1508,12 @@ impl DeckView {
             cover,
             stems,
             auto_cue_s,
+            tags,
         } = playable;
+        let request = match &tags {
+            Some(tags) => crate::track_store::with_tags(request, tags),
+            None => request,
+        };
         let cues = CueList::new(&request.cues);
         let stem_settings = stems.as_ref().map(|head| head.settings);
         let streamed = match &audio {
@@ -1695,11 +1718,17 @@ impl DeckView {
                 }
                 LoadEvent::Analyzed(analysis) => {
                     let known_grid = loading.request.tempo.is_some();
+                    let guest = loading.request.guest.as_ref();
+                    let dropped = guest.is_some_and(crate::guests::GuestTrack::dropped);
                     if !known_grid {
-                        let grid = analysis
-                            .beatgrid
-                            .and_then(|g| TempoMap::constant(g.bpm, g.anchor_s))
-                            .map(Grid::shared);
+                        // (A library track's changing tempo comes with its
+                        // stored map: `App::save_analysis`.)
+                        let changing = analysis.tempo_map.clone().filter(|_| dropped);
+                        let steady = || {
+                            let g = analysis.beatgrid?;
+                            TempoMap::constant(g.bpm, g.anchor_s)
+                        };
+                        let grid = changing.or_else(steady).map(Grid::shared);
                         let command = self.set_grid(grid);
                         out.push(command);
                     }
@@ -1722,6 +1751,8 @@ impl DeckView {
                                 analysis,
                                 keep_grid: known_grid,
                             });
+                        } else if dropped {
+                            events.push(DeckEvent::DroppedAnalyzed(self.index));
                         }
                     }
                     self.loading = None;

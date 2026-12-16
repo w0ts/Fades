@@ -1,11 +1,14 @@
 //! Guests' tracks on the decks: they load without joining the collection
 //! (no library row, no analysis stored, no overview, no hotcues saved: edits
-//! stay in memory until the track is unloaded), and the drives' switch.
+//! stay in memory until the track is unloaded), and the drives' switch. The
+//! files dropped on decks load the same way (`session_files`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::browser::GuestLoad;
 use crate::deck_view::LoadRequest;
+use crate::guests::Whose;
+use crate::load_resets::LoadSource;
 use crate::stems::{self, LoadAs};
 use crate::{App, guests, track_store};
 
@@ -27,8 +30,7 @@ impl App {
 
     /// Loads on `deck` the guest's track deck `from` plays, as it is now.
     pub(crate) fn duplicate_guest(&mut self, deck: usize, from: usize, how: LoadAs) {
-        let state = self.engine_state().decks[from];
-        let Some(mut request) = self.decks[from].guest_copy(&state) else {
+        let Some(mut request) = self.decks[from].guest_copy() else {
             return;
         };
         if !self.may_load(deck) {
@@ -36,7 +38,30 @@ impl App {
         }
         request.duplicate_of = Some(from);
         self.start_guest(deck, request, how);
-        self.reset_on_load(deck, crate::load_resets::LoadSource::Other);
+        self.reset_on_load(deck, LoadSource::Other);
+    }
+
+    /// Loads the file `path`, which the library does not hold, on `deck`:
+    /// with what the session knows of it already, else analysed and
+    /// separated as a track is, under the same settings.
+    pub(super) fn load_outside_file(&mut self, deck: usize, path: PathBuf) {
+        let mut request = self.session_files.request(path);
+        request.cue_s =
+            track_store::load_cue(&request.cues).filter(|_| self.settings.cue_to_marker);
+        self.ask_for_stem_model(track_store::GUEST_TRACK);
+        self.start_guest(deck, request, LoadAs::Primary);
+        self.reset_on_load(deck, LoadSource::Other);
+    }
+
+    /// The session keeps the dropped file on `deck` as the deck has it now
+    /// (its analysis, cues and grid); any other track is left alone.
+    pub(super) fn keep_dropped(&mut self, deck: usize) {
+        let view = self.view(deck);
+        if view.guest().is_some_and(guests::GuestTrack::dropped)
+            && let Some(request) = view.guest_copy()
+        {
+            self.session_files.keep(request);
+        }
     }
 
     fn start_guest(&mut self, deck: usize, mut request: LoadRequest, how: LoadAs) -> u64 {
@@ -45,7 +70,7 @@ impl App {
         let separated = request
             .guest
             .as_ref()
-            .and_then(|g| self.browser.guest_stem_file(g.guest, &request.path))
+            .and_then(|g| self.guest_stems(g.guest, &request.path))
             .filter(|f| f.is_file());
         request.stems = stems::stems_to_play(&request.path, separated.as_deref(), preference, how);
         request.output_rate = self.output_rate();
@@ -87,7 +112,21 @@ impl App {
     /// to: the job's track number, the file, and its scratch stem file.
     pub(crate) fn guest_stem_place(&self, deck: usize) -> Option<(i64, PathBuf, PathBuf)> {
         let (guest, file) = self.decks[deck].coming_guest()?;
-        let target = self.browser.guest_stem_file(guest.guest, file)?;
-        Some((guests::stems::job_track(file), file.to_path_buf(), target))
+        let target = self.guest_stems(guest.guest, file)?;
+        let job = guests::stems::job_track(match guest.guest {
+            Whose::Drive(_) => file,
+            // The stem file's: a dropped file that changed since is another
+            // track under the same path.
+            Whose::Dropped(_) => &target,
+        });
+        Some((job, file.to_path_buf(), target))
+    }
+
+    /// The scratch stem file of the track `file` of `whose`.
+    fn guest_stems(&self, whose: Whose, file: &Path) -> Option<PathBuf> {
+        match whose {
+            Whose::Drive(guest) => self.browser.guest_stem_file(guest, file),
+            Whose::Dropped(number) => self.session_files.stem_file(number),
+        }
     }
 }
