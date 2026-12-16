@@ -92,6 +92,7 @@ mod s4mk2;
 mod scrub;
 mod section_lanes;
 mod set_capture;
+mod set_confirm;
 mod set_playback;
 mod set_playback_controls;
 mod set_playback_cues;

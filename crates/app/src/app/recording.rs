@@ -53,41 +53,23 @@ impl App {
             return;
         }
         let stopping = self.recorder.recording();
-        let ask = if stopping {
-            let text = format!(
-                "{} {}",
-                tr("Stop recording?"),
-                tr_clock(self.recorder.status().seconds)
-            );
-            Ask::new("Recording", text)
-                .cancel("Keep Recording")
-                .button("Stop and Save", ())
-        } else {
-            Ask::new("Recording", tr("Start recording?"))
-                .cancel("Cancel")
-                .button("Record", ())
-        };
-        self.rec_ask = Some((ask, stopping));
+        let seconds = stopping.then(|| self.recorder.status().seconds);
+        self.rec_ask = Some((
+            record_ask(
+                "Recording",
+                ("Start recording?", "Stop recording?"),
+                seconds,
+            ),
+            stopping,
+        ));
     }
 
     /// Shows the REC question; it closes itself when the recording
     /// changed state meanwhile (an error stopped it).
     pub(crate) fn recording_prompt(&mut self, ctx: &eframe::egui::Context) {
-        let Some((_, stopping)) = &self.rec_ask else {
-            return;
-        };
-        if *stopping != self.recorder.recording() {
-            self.rec_ask = None;
-            return;
-        }
-        let Some((ask, stopping)) = self.rec_ask.take() else {
-            return;
-        };
-        let mut slot = Some(ask);
-        if modal::show(ctx, &mut slot).is_some() {
+        let running = self.recorder.recording();
+        if show_record_ask(ctx, &mut self.rec_ask, running) {
             self.toggle_recording();
-        } else if let Some(ask) = slot {
-            self.rec_ask = Some((ask, stopping));
         }
     }
 
@@ -159,8 +141,47 @@ impl App {
     }
 }
 
-fn tr_clock(seconds: f64) -> String {
-    format!("{} {}", clock_text(seconds), tr("recorded"))
+/// The question before a recorder starts or stops: `start`, or `stop`
+/// with the time recorded when `seconds` is given (it runs). REC's and
+/// SET's.
+pub(super) fn record_ask(
+    title: &str,
+    (start, stop): (&str, &str),
+    seconds: Option<f64>,
+) -> Ask<()> {
+    match seconds {
+        Some(seconds) => {
+            let text = format!("{} {} {}", tr(stop), clock_text(seconds), tr("recorded"));
+            Ask::new(title, text)
+                .cancel("Keep Recording")
+                .button("Stop and Save", ())
+        }
+        None => Ask::new(title, tr(start))
+            .cancel("Cancel")
+            .button("Record", ()),
+    }
+}
+
+/// Shows a recorder's question (and whether it asked to stop); true once
+/// it was answered yes. It closes itself when the recorder changed state
+/// meanwhile (`running`: an error or another way stopped it).
+pub(super) fn show_record_ask(
+    ctx: &eframe::egui::Context,
+    asking: &mut Option<(Ask<()>, bool)>,
+    running: bool,
+) -> bool {
+    let Some((ask, stopping)) = asking.take() else {
+        return false;
+    };
+    if stopping != running {
+        return false;
+    }
+    let mut slot = Some(ask);
+    if modal::show(ctx, &mut slot).is_some() {
+        return true;
+    }
+    *asking = slot.map(|ask| (ask, stopping));
+    false
 }
 
 /// Seconds recorded as hours, minutes and seconds.

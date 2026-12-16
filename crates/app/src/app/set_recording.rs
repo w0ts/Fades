@@ -50,6 +50,9 @@ pub(crate) struct SetState {
     /// SET was pressed: the capture runs, and the recording starts once
     /// the audio thread handed over its state as the capture went in.
     starting: Option<Starting>,
+    /// SET's question before it starts or stops (and whether it asked to
+    /// stop): it always asks.
+    pub(crate) ask: Option<(Ask<()>, bool)>,
 }
 
 /// A recording on its way: the capture opened at the press, and what the
@@ -181,6 +184,19 @@ impl App {
                 frames as f64 / f64::from(r.rate)
             }
         })
+    }
+
+    /// What SET asks for: a question first, always; the recording starts
+    /// or stops once it is answered (`set_prompt`).
+    pub(crate) fn request_set_toggle(&mut self) {
+        if self.set_saving() {
+            return;
+        }
+        let stopping = self.set_recording();
+        let seconds = stopping.then(|| self.set_seconds());
+        let texts = ("Start recording the set?", "Stop recording the set?");
+        let ask = super::recording::record_ask("Set recording", texts, seconds);
+        self.set.ask = Some((ask, stopping));
     }
 
     pub(crate) fn toggle_set_recording(&mut self) {
@@ -621,7 +637,7 @@ impl App {
             .on_hover_text(hint)
             .clicked()
         {
-            self.toggle_set_recording();
+            self.request_set_toggle();
         }
     }
 
@@ -632,6 +648,10 @@ impl App {
             self.set.looked_for_parts = true;
             self.ask_next_part();
             self.refresh_set_listing();
+        }
+        let running = self.set_recording();
+        if super::recording::show_record_ask(ctx, &mut self.set.ask, running) {
+            self.toggle_set_recording();
         }
         if let Some((ask, path)) = self.set.delete.take() {
             let mut slot = Some(ask);
