@@ -661,10 +661,13 @@ impl DeckView {
         };
         let small = vec2(COMPACT_BUTTON, 22.0);
         let sync_button = if compact {
-            ui.add(toolkit::Button::new("S").state(lit).size(small))
+            toolkit::Button::new("S").state(lit).size(small)
         } else {
-            ui.add(toolkit::Button::new("SYNC").state(lit))
+            toolkit::Button::new("SYNC").state(lit)
         };
+        let sync_button = ui
+            .add_enabled(!self.exact(), sync_button)
+            .on_disabled_hover_text(tr(crate::timecode::exact::HINT));
         let deck = self.index;
         crate::learn_mode::tag(ui, sync_button.rect, Action::Sync { deck });
         if sync_button
@@ -700,13 +703,10 @@ impl DeckView {
         let synced = sync.synced[self.index];
         let phase = sync.phase[self.index];
         let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::drag());
-        let hint = self.dvs_hint_in(ui, rect);
-        if hint.is_none() {
-            if thin {
-                phase_line(ui, rect, phase, &t);
-            } else {
-                phase_meter(ui, rect, phase, &t);
-            }
+        if thin {
+            phase_line(ui, rect, phase, &t);
+        } else {
+            phase_meter(ui, rect, phase, &t);
         }
         for (now, what) in [
             (response.drag_started(), "starts"),
@@ -727,9 +727,7 @@ impl DeckView {
         }
         response
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-            .on_hover_text(hint.unwrap_or_else(|| {
-                tr("Phase offset to the tempo master; drag to adjust").to_owned()
-            }));
+            .on_hover_text(tr("Phase offset to the tempo master; drag to adjust"));
     }
 
     /// The two bend arrows, `width` wide each.

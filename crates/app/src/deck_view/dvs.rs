@@ -1,15 +1,15 @@
 //! A DVS deck's own setup: the DVS button, in the transport row where PLAY
 //! is on other decks, opens the panel with the deck's DVS settings
 //! (`dvs_rows`: record, speed, input pair, then the signal band, then
-//! phono, polarity, needle lifted, needle drop; the mode is the deck's
+//! phono, polarity, needle lifted, absolute mode; the mode is the deck's
 //! ABS/REL/INT button, beside it), saved per deck. The signal band stacks
 //! what the decoder reads beside the input scope and meter, always shown.
-//! The sync row says what to do
-//! while the deck cannot read its record yet. The deck's mixer strip shows
-//! the same input pair.
+//! The button is grey while the deck cannot read its record; its tooltip
+//! and the panel say what to do. The deck's mixer strip shows the same
+//! input pair.
 
 use crate::toolkit::Space;
-use eframe::egui::{self, RichText, Ui, text::LayoutJob};
+use eframe::egui::{self, RichText, Ui};
 
 use super::{DeckEvent, DeckView};
 use crate::i18n::tr;
@@ -41,6 +41,12 @@ pub(crate) struct DvsSetup {
 }
 
 impl DvsSetup {
+    /// Whether the DVS button is lit: the decoder runs and its input
+    /// carries a signal.
+    fn lit(&self) -> bool {
+        self.monitor.active && self.hint().is_none()
+    }
+
     /// What the deck says while it cannot read a record: a device without
     /// inputs, no input chosen, or a chosen pair that is silent (with the
     /// pair that carries a signal, when one does).
@@ -96,7 +102,16 @@ fn signal_pair(peaks: &[f32], inputs: u16, except: Option<(u16, u16)>) -> Option
 }
 
 impl DeckView {
-    /// The deck's DVS button, lit while the decoder runs, `size` (in the
+    /// Whether only the record moves the deck (`timecode::exact`): its
+    /// cues, loops, jumps and SYNC are greyed.
+    pub(super) fn exact(&self) -> bool {
+        self.dvs
+            .as_deref()
+            .is_some_and(|s| crate::timecode::exact::is_exact(s.deck.mode, s.deck.needle_drop))
+    }
+
+    /// The deck's DVS button, lit while the decoder runs on an input with a
+    /// signal and grey otherwise (the tooltip says why), `size` (in the
     /// transport row, where PLAY is on other decks); a click opens the
     /// setup. A change goes to the app as an event.
     pub(super) fn dvs_button(&mut self, ui: &mut Ui, size: egui::Vec2) {
@@ -113,13 +128,13 @@ impl DeckView {
         let button = ui
             .add(
                 toolkit::Button::icon(Icon::Turntable)
-                    .lit(setup.monitor.active)
+                    .lit(setup.lit())
                     .color(t.deck(self.index))
                     .size(size),
             )
-            .on_hover_text(tr(
+            .on_hover_text(tr(setup.hint().as_deref().unwrap_or(
                 "DVS: this deck plays from a timecode record (click: its setup)",
-            ));
+            )));
         let deck = self.index;
         crate::learn_mode::tag(ui, button.rect, fades_control::Action::TimecodeOn { deck });
         let mut edited = (setup.deck.clone(), setup.routing);
@@ -138,31 +153,6 @@ impl DeckView {
         });
         setup.into_iter().chain(calibrate).collect()
     }
-
-    /// What the deck says while it cannot read its record yet, painted on
-    /// one line in `rect` (the room the sync row's phase meter has), cut
-    /// with an ellipsis to fit: it takes no room of its own, so the deck
-    /// keeps its size and its controls their places. The whole text, for
-    /// the tooltip, while there is one.
-    pub(super) fn dvs_hint_in(&self, ui: &Ui, rect: egui::Rect) -> Option<String> {
-        let hint = tr(&self.dvs.as_deref().and_then(DvsSetup::hint)?).to_owned();
-        let t = crate::theme::get(ui.ctx());
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let galley = ui
-            .painter()
-            .layout_job(one_line(&hint, font, t.cue, rect.width()));
-        let at = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
-        ui.painter_at(rect).galley(at, galley, t.cue);
-        Some(hint)
-    }
-}
-
-/// `text` on one line no wider than `width`, cut with an ellipsis when it
-/// is longer.
-fn one_line(text: &str, font: egui::FontId, color: egui::Color32, width: f32) -> LayoutJob {
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-    job
 }
 
 /// The scope's size in the panel; the input meter beside it is as tall.
@@ -254,90 +244,6 @@ fn signal_band(ui: &mut Ui, setup: &DvsSetup, d: usize) -> Option<Calibrate> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::learn_mode::{self, Target};
-
-    /// One frame of `deck` drawn alone, 600 px wide, learn mode on: every
-    /// control it named, and its bands.
-    fn drawn(ctx: &egui::Context, deck: &mut DeckView) -> (Vec<Target>, Vec<egui::Rect>) {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 900.0),
-            )),
-            ..egui::RawInput::default()
-        };
-        let mut targets = Vec::new();
-        let mut output = ctx.run_ui(input, |ui| {
-            learn_mode::begin_frame(ui.ctx(), true);
-            ui.allocate_ui(egui::vec2(600.0, 800.0), |ui| {
-                let state = fades_engine::DeckState::default();
-                let sync = fades_engine::SyncState::default();
-                deck.ui(ui, &state, &sync, &mut Vec::new());
-            });
-            targets = learn_mode::take_targets(ui.ctx());
-        });
-        output.textures_delta.clear();
-        (targets, deck.bands.clone())
-    }
-
-    #[test]
-    fn a_long_hint_leaves_every_control_of_the_deck_where_it_was() {
-        let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts());
-        crate::theme::apply(&ctx);
-        let mut deck = DeckView::new(0);
-        let read = DvsSetup {
-            inputs: 2,
-            routing: Some((0, 1)),
-            peaks: vec![0.2, 0.2],
-            ..DvsSetup::default()
-        };
-        assert_eq!(read.hint(), None);
-        let silent = DvsSetup {
-            peaks: vec![0.0, 0.0],
-            ..read.clone()
-        };
-        assert!(silent.hint().is_some_and(|h| h.len() > 60), "a long hint");
-        deck.dvs = Some(Box::new(read));
-        drawn(&ctx, &mut deck);
-        let without = drawn(&ctx, &mut deck);
-        deck.dvs = Some(Box::new(silent));
-        drawn(&ctx, &mut deck);
-        let with = drawn(&ctx, &mut deck);
-        assert!(!without.0.is_empty(), "the deck named its controls");
-        assert_eq!(with, without, "the same controls at the same places");
-    }
-
-    #[test]
-    fn a_hint_longer_than_its_room_is_cut_with_an_ellipsis() {
-        let ctx = egui::Context::default();
-        let mut cut = None;
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let font = egui::FontId::proportional(13.0);
-            let long =
-                "No signal on IN 1-2: is the record playing, and the turntable connected there?";
-            let short =
-                ui.painter()
-                    .layout_job(one_line("IN", font.clone(), egui::Color32::WHITE, 120.0));
-            let long = ui
-                .painter()
-                .layout_job(one_line(long, font, egui::Color32::WHITE, 120.0));
-            let shown = |g: &egui::Galley| -> String {
-                g.rows
-                    .iter()
-                    .flat_map(|r| r.glyphs.iter().map(|g| g.chr))
-                    .collect()
-            };
-            cut = Some((shown(&short), shown(&long), long.rows.len(), long.size().x));
-        });
-        output.textures_delta.clear();
-        let (short, long, rows, width) = cut.expect("laid out");
-        assert_eq!(short, "IN", "a text that fits stays whole");
-        assert!(
-            rows == 1 && long.ends_with('…') && width <= 120.0 + 0.5,
-            "{long}: {rows} rows, {width} px"
-        );
-    }
 
     #[test]
     fn a_dvs_deck_without_an_input_says_what_to_do() {
@@ -383,6 +289,29 @@ mod tests {
         // A signal on one side only still counts as a signal.
         setup.peaks = vec![0.2, 0.0, 0.0, 0.0, 0.0, 0.0];
         assert_eq!(setup.hint(), None);
+    }
+
+    #[test]
+    fn the_dvs_button_is_lit_only_while_the_input_has_a_signal() {
+        let mut setup = DvsSetup {
+            inputs: 2,
+            routing: Some((0, 1)),
+            peaks: vec![0.2, 0.2],
+            monitor: DeckMonitor {
+                active: true,
+                ..DeckMonitor::default()
+            },
+            ..DvsSetup::default()
+        };
+        assert!(setup.lit());
+        setup.peaks = vec![0.0, 0.0];
+        assert!(!setup.lit(), "a silent input");
+        setup.peaks = vec![0.2, 0.2];
+        setup.routing = None;
+        assert!(!setup.lit(), "no input chosen");
+        setup.routing = Some((0, 1));
+        setup.monitor.active = false;
+        assert!(!setup.lit(), "the decoder is off");
     }
 
     /// A saved pair the device does not have (another interface plugged

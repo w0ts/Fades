@@ -508,8 +508,8 @@ wire_enum!(LostSignal {
     2 => Stop,
 });
 wire_enum!(NeedleMap {
-    1 => Time,
-    2 => WholeTrack,
+    1 => Exact,
+    2 => Adaptive,
 });
 wire_struct!(Margin {
     out: f64,

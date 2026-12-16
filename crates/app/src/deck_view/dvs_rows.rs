@@ -43,7 +43,7 @@ const LABELS: [&str; 10] = [
     "Input Level",
     "Polarity",
     "Needle Lifted",
-    "Needle Drop",
+    "Absolute Mode",
     "Balance",
     "Phase",
 ];
@@ -102,8 +102,8 @@ pub(crate) fn top_rows(
     });
 }
 
-/// The rows under the signal band: phono, polarity, the lifted and the
-/// dropped needle.
+/// The rows under the signal band: phono, polarity, the lifted needle
+/// and the absolute mode.
 pub(crate) fn bottom_rows(ui: &mut Ui, deck: &mut DeckTimecode, d: usize) {
     grid(ui, "dvs grid below", d).show(ui, |ui| {
         deck_cells(ui, deck, d);
@@ -117,7 +117,7 @@ pub(crate) fn deck_rows(ui: &mut Ui, deck: &mut DeckTimecode, d: usize) {
     grid(ui, "dvs grid deck", d).show(ui, |ui| deck_cells(ui, deck, d));
 }
 
-/// The lifted and the dropped needle, every deck's, in a grid of their own
+/// The lifted needle and the absolute mode, every deck's, in a grid of their own
 /// (the DVS page).
 pub(crate) fn needle_rows(ui: &mut Ui, deck: &mut DeckTimecode) {
     grid(ui, "dvs grid needle", 0).show(ui, |ui| needle_cells(ui, deck));
@@ -135,7 +135,7 @@ fn deck_cells(ui: &mut Ui, deck: &mut DeckTimecode, d: usize) {
     ui.end_row();
 }
 
-/// The lifted and the dropped needle, two rows of a grid.
+/// The lifted needle and the absolute mode, two rows of a grid.
 fn needle_cells(ui: &mut Ui, deck: &mut DeckTimecode) {
     ui.label(tr("Needle Lifted")).on_hover_text(tr(
         "Every deck: plays on at its last speed, or stops, while the needle is up",
@@ -146,18 +146,15 @@ fn needle_cells(ui: &mut Ui, deck: &mut DeckTimecode) {
     });
     ui.end_row();
 
-    ui.label(tr("Needle Drop")).on_hover_text(tr(
-        "Absolute mode, every deck: the record's time is the track's time, \
-         or the share of the record side is the share of the track",
+    ui.label(tr("Absolute Mode")).on_hover_text(tr(
+        "Every deck in ABS. Exact: the record's time is the track's time, \
+         without cues, loops or SYNC. Adaptive: the record side spans the \
+         track, cues, loops and SYNC work, and a needle drop counts from \
+         where the deck is",
     ));
     ui.horizontal(|ui| {
-        crate::widgets::radio(ui, &mut deck.needle_drop, NeedleDrop::Time, "Time");
-        crate::widgets::radio(
-            ui,
-            &mut deck.needle_drop,
-            NeedleDrop::WholeTrack,
-            "Whole track",
-        );
+        crate::widgets::radio(ui, &mut deck.needle_drop, NeedleDrop::Exact, "Exact");
+        crate::widgets::radio(ui, &mut deck.needle_drop, NeedleDrop::Adaptive, "Adaptive");
     });
     ui.end_row();
 }

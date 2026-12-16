@@ -50,9 +50,9 @@ impl Renderer {
         }
     }
 
-    /// A deck command from the app moved deck `ch`: an absolute deck keeps
-    /// the User's jump (it turns relative). Sync's moves and the record's
-    /// own seeks do not come this way.
+    /// A deck command from the app moved deck `ch`: an adaptive deck keeps
+    /// the User's jump, an exact one goes back to the needle. Sync's moves
+    /// and the record's own seeks do not come this way.
     pub(crate) fn user_jumped(&mut self, ch: usize) {
         if let Some(Some(tc)) = self.timecode.get_mut(ch) {
             tc.set_user_jumped();
@@ -103,6 +103,8 @@ impl Renderer {
                     track: state.generation,
                     user_jumped: false,
                     synced: sync.synced[ch] && sync.master != Some(ch),
+                    leads: sync.synced[ch] && sync.master == Some(ch),
+                    tempo: state.tempo,
                 };
                 // A jog that holds the deck (a scratch this deck did not
                 // start) has it until it lets go.

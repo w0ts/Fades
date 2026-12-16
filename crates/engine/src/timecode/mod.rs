@@ -82,7 +82,7 @@ impl Default for DeckTimecode {
             mode: Mode::Relative,
             lost: LostSignal::Continue,
             margin: Margin::default(),
-            needle: NeedleMap::Time,
+            needle: NeedleMap::Exact,
             correction: Correction::NONE,
             tuning: Tuning::default(),
         }

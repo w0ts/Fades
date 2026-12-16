@@ -186,11 +186,7 @@ fn the_record_is_detected_from_the_input_and_read() {
     let generator = Generator::new(format, 0, def.length - 1);
     let start = Instant::now();
     let mut at = 0usize;
-    while h.app.settings.timecode.decks[0].detected != def.name {
-        assert!(
-            start.elapsed() < Duration::from_secs(120),
-            "timed out: the record detected"
-        );
+    let mut play = || {
         for _ in 0..FRAMES {
             let position = 1000.0 + at as f64 * f64::from(def.resolution) / 44_100.0;
             let (l, r) = generator.frame(position);
@@ -198,6 +194,13 @@ fn the_record_is_detected_from_the_input_and_read() {
             let _ = producer.push(l);
             let _ = producer.push(r);
         }
+    };
+    while h.app.settings.timecode.decks[0].detected != def.name {
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "timed out: the record detected"
+        );
+        play();
         h.frame();
     }
     assert!(!h.app.settings.timecode.decks[0].detected_45);
@@ -208,6 +211,18 @@ fn the_record_is_detected_from_the_input_and_read() {
         h.app.timecode.deck_monitor(0).points.len() > 100,
         "the scope fills"
     );
+    // The DVS page names the record too while it is read.
+    h.app.settings.compact_hub = true;
+    h.app.prefs.show_page(crate::prefs::Page::Dvs);
+    let name = format!("{} (detected)", crate::timecode::record_label(def.name));
+    let whole = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, h.screen);
+    let mut named = false;
+    for _ in 0..50 {
+        play();
+        let shapes = super::cues::frame_with(&mut h, Vec::new());
+        named |= !super::cues::text_at(&shapes, &name, whole).is_empty();
+    }
+    assert!(named, "the page says {name}");
 }
 
 #[test]
@@ -281,43 +296,52 @@ fn the_deck_s_mode_is_saved_and_every_new_decoder_takes_it() {
 fn the_needle_drop_setting_is_one_for_every_deck_and_saved() {
     use crate::timecode::NeedleDrop;
     let mut h = timecode_on("timecode needle drop", 0);
-    assert_eq!(h.app.settings.timecode.needle_drop, NeedleDrop::Time);
+    assert_eq!(h.app.settings.timecode.needle_drop, NeedleDrop::Exact);
     poll_until(&mut h, "the decoder", |c| {
         matches!(c, Command::Timecode(0, Some(t))
-            if t.settings().needle == fades_engine::timecode::NeedleMap::Time)
+            if t.settings().needle == fades_engine::timecode::NeedleMap::Exact)
     });
     // Deck 2's panel sets it (as its row does): every deck takes it.
     h.app.feed_dvs_views();
     let shown = h.app.decks[0].dvs.as_ref().map(|s| s.deck.needle_drop);
-    assert_eq!(shown, Some(NeedleDrop::Time));
+    assert_eq!(shown, Some(NeedleDrop::Exact));
     let mut deck = h.app.settings.timecode.decks[1].clone();
-    deck.needle_drop = NeedleDrop::WholeTrack;
+    deck.needle_drop = NeedleDrop::Adaptive;
     h.app.apply_dvs_setup(1, (deck, None));
-    assert_eq!(h.app.settings.timecode.needle_drop, NeedleDrop::WholeTrack);
+    assert_eq!(h.app.settings.timecode.needle_drop, NeedleDrop::Adaptive);
     assert_eq!(
         h.app.settings.timecode.decks[1].needle_drop,
-        NeedleDrop::Time,
+        NeedleDrop::Exact,
         "not kept per deck"
     );
     let sent = polled(&mut h);
     assert!(
         sent.iter()
             .any(|c| matches!(c, Command::TimecodeSettings(0, s)
-            if s.needle == fades_engine::timecode::NeedleMap::WholeTrack)),
+            if s.needle == fades_engine::timecode::NeedleMap::Adaptive)),
         "every deck's engine settings: {sent:?}"
     );
-    // Saved, and read back; old files and a broken value read as time.
+    // Saved, and read back; old files and a broken value read as exact.
     let saved = serde_json::to_string(&h.app.settings).expect("the settings save");
     let loaded: crate::prefs::Settings = serde_json::from_str(&saved).expect("and load");
-    assert_eq!(loaded.timecode.needle_drop, NeedleDrop::WholeTrack);
+    assert_eq!(loaded.timecode.needle_drop, NeedleDrop::Adaptive);
     let old: crate::prefs::Settings =
         serde_json::from_str(r#"{"timecode": {"decks": [{"on": true}]}}"#).expect("old");
-    assert_eq!(old.timecode.needle_drop, NeedleDrop::Time);
+    assert_eq!(old.timecode.needle_drop, NeedleDrop::Exact);
     assert!(old.timecode.decks[0].on);
+    // The setting's earlier names.
+    for (name, now) in [
+        ("Time", NeedleDrop::Exact),
+        ("WholeTrack", NeedleDrop::Adaptive),
+    ] {
+        let text = format!(r#"{{"timecode": {{"needle_drop": "{name}"}}}}"#);
+        let earlier: crate::prefs::Settings = serde_json::from_str(&text).expect("earlier");
+        assert_eq!(earlier.timecode.needle_drop, now, "{name}");
+    }
     let broken: crate::prefs::Settings =
         serde_json::from_str(r#"{"timecode": {"decks": [{"on": true}], "needle_drop": 3}}"#)
             .expect("broken");
-    assert_eq!(broken.timecode.needle_drop, NeedleDrop::Time);
+    assert_eq!(broken.timecode.needle_drop, NeedleDrop::Exact);
     assert!(broken.timecode.decks[0].on);
 }
 
@@ -498,4 +522,34 @@ fn a_dvs_deck_ignores_the_buttons_it_no_longer_shows() {
     h.app
         .execute(Action::PlayPause { deck: 1 }, Trigger::Press, &state);
     assert!(!h.app.outbox.is_empty(), "a deck of tracks still plays");
+}
+
+/// In Exact nothing but the record moves the deck: turning to it lets go of
+/// SYNC, and a hot cue, a loop or SYNC asked from anywhere does not reach
+/// the engine. In Adaptive they do.
+#[test]
+fn an_exact_deck_takes_no_jump_loop_or_sync_and_an_adaptive_one_does() {
+    use crate::timecode::NeedleDrop;
+    use fades_engine::{DeckCommand, SyncCommand};
+    let mut h = timecode_on("timecode exact", 0);
+    h.app.settings.timecode.needle_drop = NeedleDrop::Adaptive;
+    h.app.settings.timecode.decks[0].mode = Mode::Absolute;
+    h.until_engine("the engine's timecode deck", |s| s.timecode[0].is_some());
+    assert_eq!(h.app.exact_decks(), [false; fades_engine::DECKS]);
+    let sync_on = || Command::Sync(SyncCommand::SetSync(0, true));
+    h.app.outbox.push(sync_on());
+    h.until_engine("SYNC on in Adaptive", |s| s.sync.synced[0]);
+    h.app.settings.timecode.needle_drop = NeedleDrop::Exact;
+    h.until_engine("SYNC let go in Exact", |s| !s.sync.synced[0]);
+    h.app.outbox.push(sync_on());
+    h.app
+        .outbox
+        .push(Command::Deck(0, DeckCommand::SetSlip(true)));
+    h.until_engine("what is allowed arrives", |s| s.decks[0].slip);
+    assert!(!h.app.engine_state().sync.synced[0], "SYNC was refused");
+    // The other decks, and this one in REL, are as before.
+    assert!(h.app.exact_decks()[0] && !h.app.exact_decks()[1]);
+    h.app.settings.timecode.decks[0].mode = Mode::Relative;
+    h.app.outbox.push(sync_on());
+    h.until_engine("SYNC on in REL", |s| s.sync.synced[0]);
 }

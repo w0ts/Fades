@@ -160,6 +160,8 @@ struct DeckRun {
     /// Auto measuring the input, and what the panel says of it.
     measure: Option<Measure>,
     auto: AutoView,
+    /// The record alone moves the deck (`exact`).
+    exact: bool,
 }
 
 /// What a DVS deck's panel shows of its signal.
@@ -397,6 +399,13 @@ impl App {
             // input is chosen or a record read.
             let dvs = self.deck_type(d) == crate::status::DeckType::Timecode;
             let run = &mut self.timecode.decks[d];
+            let exact = dvs && run.wanted.is_some() && self.settings.timecode.exact(d);
+            if exact && !std::mem::replace(&mut run.exact, exact) {
+                let synced = state.sync.synced[d];
+                self.outbox
+                    .extend(super::exact::let_go(d, &state.decks[d], synced));
+            }
+            run.exact = exact;
             run.state = state.timecode[d].filter(|_| run.wanted.is_some());
             let read = run.state.filter(|s| s.signal != engine::Signal::None);
             run.pitches.push(now, read.map(|s| s.pitch));

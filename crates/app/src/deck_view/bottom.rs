@@ -105,6 +105,13 @@ fn shows_slice_size(mode: PadMode) -> bool {
     mode == PadMode::Freeze
 }
 
+/// Why the controls in `rect` are greyed on an exact DVS deck, on hover.
+fn exact_hint(ui: &Ui, rect: Rect, id: (usize, &str)) {
+    ui.interact(rect, egui::Id::unique(id), Sense::hover())
+        .on_disabled_hover_text(tr(crate::timecode::exact::HINT))
+        .on_hover_text(tr(crate::timecode::exact::HINT));
+}
+
 impl DeckView {
     pub(super) fn bottom_bar(&mut self, ui: &mut Ui, state: &DeckState, out: &mut Vec<Command>) {
         let p = palette();
@@ -161,6 +168,12 @@ impl DeckView {
                     }));
                 }
             }
+            // An exact DVS deck goes where its record is, nowhere else.
+            let exact = self.exact();
+            let from = ui.cursor().min;
+            if exact {
+                ui.disable();
+            }
             let rev = ui
                 .add(hold("REV", state.reverse, p.lit))
                 .on_hover_text(tr("Reverse while held"));
@@ -170,6 +183,10 @@ impl DeckView {
             }
             ui.add_space(GROUP_GAP * s);
             self.loop_controls(ui, state, (h, s), out);
+            if exact {
+                let row = Rect::from_min_max(from, ui.min_rect().max);
+                exact_hint(ui, row, (self.index, "exact transport"));
+            }
         });
     }
 
@@ -344,10 +361,16 @@ impl DeckView {
             let tail = pad_row_tail(gap, freeze.is_some(), tabs);
             let (width, s) = hotcue_widths(ui.available_width(), gap, tail);
             ui.spacing_mut().item_spacing.x = gap * s;
-            if let Some(view) = freeze {
-                self.slice_pads(ui, (view, state.freeze.is_some()), width, out);
-            } else {
-                self.hotcue_pads(ui, state, width, out);
+            let exact = self.exact();
+            let pads = ui.add_enabled_ui(!exact, |ui| {
+                if let Some(view) = freeze {
+                    self.slice_pads(ui, (view, state.freeze.is_some()), width, out);
+                } else {
+                    self.hotcue_pads(ui, state, width, out);
+                }
+            });
+            if exact {
+                exact_hint(ui, pads.response.rect, (self.index, "exact pads"));
             }
             let picker = self.pad_mode_picker(ui, mode, s);
             let slice = freeze.map(|view| self.slice_size(ui, (view.size_index, s), out));

@@ -56,10 +56,10 @@ impl DeckView {
             {
                 self.move_size = MoveSize::LOOP;
             }
+            let movable = state.loaded && !self.exact();
             let mut down = None;
             for (label, steps) in [("◀", -1), ("▶", 1)] {
-                let button =
-                    ui.add_enabled(state.loaded, Button::new(label).min_size(vec2(32.0, h)));
+                let button = ui.add_enabled(movable, Button::new(label).min_size(vec2(32.0, h)));
                 if button.is_pointer_button_down_on() {
                     down = Some(steps);
                 }

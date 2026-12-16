@@ -67,7 +67,7 @@ const LABELS: [&str; 8] = [
     "Input Level",
     "Polarity",
     "Needle Lifted",
-    "Needle Drop",
+    "Absolute Mode",
 ];
 
 /// The signal band in the panel's two columns, under the Input row and

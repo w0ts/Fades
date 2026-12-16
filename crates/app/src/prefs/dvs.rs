@@ -20,13 +20,14 @@ use crate::toolkit::{self, Space, text};
 /// The tuning sliders' length.
 const SLIDER: f32 = 240.0;
 
-/// The page, with the device's `inputs` for the input pairs.
-pub(super) fn section(ui: &mut Ui, s: &mut Settings, inputs: u16) {
+/// The page, with the device's `inputs` for the input pairs and what each
+/// deck reads now (`monitors`).
+pub(super) fn section(ui: &mut Ui, s: &mut Settings, inputs: u16, monitors: &[DeckMonitor; DECKS]) {
     every_deck(ui, &mut s.timecode);
     ui.add_space(Space::XL);
     calibrations(ui, s);
     ui.add_space(Space::XL);
-    decks(ui, s, inputs);
+    decks(ui, s, inputs, monitors);
 }
 
 /// One tuning slider: its title, more words it is found by, its hover, its
@@ -186,7 +187,7 @@ fn calibrations(ui: &mut Ui, s: &mut Settings) {
 }
 
 /// Each DVS deck's own settings, as its DVS panel shows them.
-fn decks(ui: &mut Ui, s: &mut Settings, inputs: u16) {
+fn decks(ui: &mut Ui, s: &mut Settings, inputs: u16, monitors: &[DeckMonitor; DECKS]) {
     search::heading(ui, "Decks");
     ui.add_space(Space::M);
     let dvs: Vec<usize> = (0..DECKS).filter(|&d| s.timecode.decks[d].on).collect();
@@ -197,7 +198,6 @@ fn decks(ui: &mut Ui, s: &mut Settings, inputs: u16) {
         );
         return;
     }
-    let monitor = DeckMonitor::default();
     for d in dvs {
         text::caption(
             ui,
@@ -209,7 +209,7 @@ fn decks(ui: &mut Ui, s: &mut Settings, inputs: u16) {
             let view = DvsRowsView {
                 inputs,
                 peaks: &[],
-                monitor: &monitor,
+                monitor: &monitors[d],
             };
             dvs_top_rows(ui, &mut deck, &mut routing, d, view);
             dvs_deck_rows(ui, &mut deck, d);

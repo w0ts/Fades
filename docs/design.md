@@ -526,7 +526,7 @@ no General page.
   mixer's right-click panel, under the columns.
 - **DVS** is listed while the DVS feature is on: Every Deck (Knock
   Tolerance, Needle Lift, Needle Drop Distance, Smoothing, Defaults, then
-  Needle Lifted and Needle Drop), Calibration (each input pair's Balance,
+  Needle Lifted and Absolute Mode), Calibration (each input pair's Balance,
   Phase and Reset; Auto runs from the deck's DVS button) and Decks (each
   DVS deck's record, speed, input, input level and polarity). The deck's
   DVS panel edits the same settings.
@@ -695,19 +695,23 @@ Sample, Live Input and DVS (a turntable icon). A DVS deck is a track deck
 the record on a turntable moves; picking it turns the Timecode feature on,
 so the entry never depends on that switch. Its transport row has a DVS
 button where PLAY is on other decks (the turntable icon, lit in the deck's
-colour while the record's code is read). While the deck cannot read its
-record, what to do shows in the sync row in place of the phase meter, in
-`cue` orange on one line cut with an ellipsis (the whole text in the
-tooltip): it takes no room of its own, so the deck keeps its size and its
-controls their places. The DVS button opens the deck's DVS panel,
+colour while its input has a signal, grey otherwise: no signal, no input
+chosen). What to do then is in the button's tooltip and at the top of its
+panel; the deck itself shows no message. The DVS button opens the deck's DVS panel,
 the one place its DVS settings are
 made and kept per deck: record, speed, input pair (the live input deck's
 list, stereo pairs only, with a meter per input; no mixer strip has an
 input selector),
 then the signal band, then phono, polarity, what a lifted needle does
-(Needle Lifted: Play on or Stop) and where a dropped needle puts an
-absolute deck (Needle Drop: Time or Whole track). Needle Lifted and Needle
-Drop are each one setting for every deck, shown in each panel: a change in
+(Needle Lifted: Play on or Stop) and how a deck in ABS follows its needle
+(Absolute Mode). Exact: the record's time is the track's time and only the
+record moves the deck, so its hot cues, loops, REV, beat jumps and SYNC are
+greyed, with the reason on hover, and do nothing from any source; MASTER
+stays. Adaptive: the record side spans the track, cues, loops and SYNC work,
+and a needle drop counts from where the deck is: the groove the needle left
+is the playhead, the first and last 10 s of the side are the track's start
+and end. Needle Lifted and Absolute
+Mode are each one setting for every deck, shown in each panel: a change in
 one deck's panel changes it for all. The whole panel
 is one two-column layout: the labels in a column as wide as the widest,
 the values in a second column starting at the same x on every row,

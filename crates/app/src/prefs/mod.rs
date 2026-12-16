@@ -259,6 +259,9 @@ pub struct Prefs {
     kit: kits::KitEditor,
     layouts: layouts::LayoutEditor,
     pub deck_setup: crate::layouts::DeckSetup,
+    /// What each deck reads of its record, for the DVS page (set by the app
+    /// each frame the page shows).
+    pub(crate) dvs: [crate::timecode::DeckMonitor; DECKS],
     pub preview: Option<fades_engine::Track>,
     /// Kits, and sounds of kits, the person deleted.
     pub(crate) kits_to_trash: Vec<(std::path::PathBuf, crate::trash::What)>,
@@ -292,6 +295,7 @@ impl Prefs {
             kit: kits::KitEditor::default(),
             layouts: layouts::LayoutEditor::default(),
             deck_setup: crate::layouts::DeckSetup::default(),
+            dvs: std::array::from_fn(|_| crate::timecode::DeckMonitor::default()),
             preview: None,
             kits_to_trash: Vec::new(),
             output_latency: Duration::ZERO,
@@ -653,7 +657,9 @@ impl Prefs {
             Section::AudioSetup => restart = self.audio_setup(ui, s, audio),
             Section::OutputRouting => restart = output_routing(ui, s, audio),
             Section::InputRouting => input_routing(ui, s, audio),
-            Section::Dvs => dvs::section(ui, s, audio.map_or(0, |a| a.inputs)),
+            Section::Dvs => {
+                dvs::section(ui, s, audio.map_or(0, |a| a.inputs), &self.dvs);
+            }
             Section::Transport => {
                 transport(ui, s, controls.native_connected(fades_control::s4mk3::NAME));
             }

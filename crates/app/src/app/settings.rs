@@ -228,6 +228,9 @@ impl App {
                 self.prefs.meters.set_audio_load(None);
             }
             self.prefs.trash = self.browser.trash_held();
+            if self.prefs.shows(crate::prefs::Section::Dvs) {
+                self.prefs.dvs = std::array::from_fn(|d| self.timecode.deck_monitor(d));
+            }
             let args = (
                 ctx,
                 &mut self.settings,

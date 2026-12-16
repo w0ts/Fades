@@ -8,6 +8,7 @@
 pub(crate) mod calibration;
 mod diagnose;
 pub(crate) mod dvs_log;
+pub(crate) mod exact;
 mod run;
 pub(crate) mod scope;
 pub(crate) mod stability;
@@ -105,21 +106,26 @@ impl Lost {
     }
 }
 
-/// Where the needle puts an absolute deck: one setting for every deck.
+/// How an absolute deck follows its needle: one setting for every deck
+/// (named by where a needle drop lands, its first use).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum NeedleDrop {
-    /// The record's time is the track's time.
+    /// The record's time is the track's time, and only the record moves the
+    /// deck (`exact`).
     #[default]
-    Time,
-    /// The share of the record side is the share of the track.
-    WholeTrack,
+    #[serde(alias = "Time")]
+    Exact,
+    /// The record side spans the track; cues, loops and SYNC work, and a
+    /// needle drop counts from where the deck is.
+    #[serde(alias = "WholeTrack")]
+    Adaptive,
 }
 
 impl NeedleDrop {
     pub fn engine(self) -> engine::NeedleMap {
         match self {
-            Self::Time => engine::NeedleMap::Time,
-            Self::WholeTrack => engine::NeedleMap::WholeTrack,
+            Self::Exact => engine::NeedleMap::Exact,
+            Self::Adaptive => engine::NeedleMap::Adaptive,
         }
     }
 }
@@ -176,7 +182,7 @@ impl Default for DeckTimecode {
             lost: Lost::default(),
             detected: String::new(),
             detected_45: false,
-            needle_drop: NeedleDrop::Time,
+            needle_drop: NeedleDrop::default(),
         }
     }
 }
@@ -237,7 +243,7 @@ impl DeckTimecode {
 #[serde(from = "TimecodeFile")]
 pub struct TimecodeSettings {
     pub decks: [DeckTimecode; DECKS],
-    /// Where the needle puts an absolute deck, for every deck.
+    /// How an absolute deck follows its needle, for every deck.
     pub needle_drop: NeedleDrop,
     /// What a deck does when the needle is lifted, for every deck.
     pub lost: Lost,

@@ -867,9 +867,16 @@ impl App {
             self.backlog.clear();
             return;
         }
-        self.deck_watch.note(&self.outbox, Instant::now());
+        // What an exact DVS deck's record does not allow goes no further.
+        let exact = self.exact_decks();
+        let (origins, commands): (Vec<_>, Vec<_>) = origins
+            .into_iter()
+            .zip(self.outbox.drain(..))
+            .filter(|(_, c)| !timecode::exact::refuses(exact, c))
+            .unzip();
+        self.deck_watch.note(&commands, Instant::now());
         let mut pending = std::mem::take(&mut self.backlog);
-        pending.extend(origins.into_iter().zip(self.outbox.drain(..)));
+        pending.extend(origins.into_iter().zip(commands));
         // While a set plays, what it holds is the set's.
         if let Some(mask) = self.set_takeover() {
             pending.retain(|(origin, c)| set_play::passes_during_playback(*origin, c, &mask));

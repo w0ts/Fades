@@ -149,6 +149,8 @@ impl Rig {
     }
 }
 
+mod adaptive;
+mod handover;
 mod knock;
 mod needle;
 mod put_back;
@@ -638,7 +640,7 @@ fn a_deck_placed_by_share_lands_at_the_needle_s_share_and_stays_absolute() {
     // second, so it is within a second of the share.
     let mut rig = Rig::new(DeckTimecode {
         mode: Mode::Absolute,
-        needle: NeedleMap::WholeTrack,
+        needle: NeedleMap::Adaptive,
         ..DeckTimecode::default()
     });
     rig.play(1.0, |_| 1.0);
@@ -732,8 +734,8 @@ fn a_new_decoder_for_another_record_keeps_the_absolute_mode() {
 #[test]
 fn a_needle_lifted_and_dropped_elsewhere_puts_an_absolute_deck_there() {
     // The User's report: Absolute, the needle lifted (the deck stops, or
-    // plays on) and put down elsewhere, further in or back; Needle Drop by
-    // time or by share of the track; the deck synced or not; the record at
+    // plays on) and put down elsewhere, further in or back; exact
+    // or adaptive; the deck synced or not; the record at
     // 33 or 45 rpm. The deck lands where the needle is within 50 ms and
     // stays there. The needle's place is the record's time at its own
     // speed (at 45 rpm a second of play is 1.35 seconds of code).
@@ -742,7 +744,7 @@ fn a_needle_lifted_and_dropped_elsewhere_puts_an_absolute_deck_there() {
     for rpm_45 in [false, true] {
         let speed = if rpm_45 { SPEED_45 } else { SPEED_33 };
         let side = f64::from(def.safe) / f64::from(def.resolution) / speed;
-        for needle in [NeedleMap::Time, NeedleMap::WholeTrack] {
+        for needle in [NeedleMap::Exact, NeedleMap::Adaptive] {
             for sync in ["off", "alone", "follows"] {
                 // Moves of whole bars, and of parts of a beat.
                 for (lost, lift_s, moved_s) in [
@@ -767,23 +769,37 @@ fn a_needle_lifted_and_dropped_elsewhere_puts_an_absolute_deck_there() {
                         _ => {}
                     }
                     rig.play(2.0, |_| 1.0);
+                    // Where the deck takes the needle to be: it moves on at
+                    // the platter's speed until the deck stops.
+                    let on_s = if lost == LostSignal::Stop {
+                        super::policy::GRACE_S
+                    } else {
+                        lift_s
+                    };
+                    let groove = rig.cycles / f64::from(def.resolution) / speed + on_s;
                     rig.silent = true;
                     rig.play(lift_s, |_| 1.0);
                     rig.silent = false;
+                    let playhead = rig.position();
                     rig.cycles += moved_s * speed * f64::from(def.resolution);
                     rig.play(0.15, |_| 1.0);
                     let jumps = rig.controller.state().decks[0].jumps;
                     // The needle's place now, in the record's time.
                     let record = rig.cycles / f64::from(def.resolution) / speed;
-                    let wanted = needle_to_track(record, 0.0, side, Some(120.0), needle);
+                    let wanted = match needle {
+                        NeedleMap::Exact => record,
+                        NeedleMap::Adaptive => {
+                            super::policy::adapted(record, (groove, playhead), (0.0, side), 120.0)
+                        }
+                    };
                     // By share the deck plays at the platter's speed from
                     // where it landed, 0.15 s away from the share. A deck
                     // following another lands in phase with the master on
                     // the beat nearest the needle: up to half a beat (0.25 s
                     // at 120 BPM) away (the User, 2026-12-06).
                     let slack = match (needle, sync) {
-                        (NeedleMap::WholeTrack, "follows") => 0.4,
-                        (NeedleMap::WholeTrack, _) => 0.15,
+                        (NeedleMap::Adaptive, "follows") => 0.4,
+                        (NeedleMap::Adaptive, _) => 0.15,
                         (_, "follows") => 0.25,
                         _ => 0.0,
                     };
@@ -796,7 +812,11 @@ fn a_needle_lifted_and_dropped_elsewhere_puts_an_absolute_deck_there() {
                         "{} rpm {needle:?} {lost:?} sync {sync} lift {lift_s} moved {moved_s}",
                         if rpm_45 { 45 } else { 33 }
                     );
-                    let drift = if needle == NeedleMap::Time { 0.05 } else { 0.5 };
+                    let drift = if needle == NeedleMap::Exact {
+                        0.05
+                    } else {
+                        0.5
+                    };
                     // In phase: under 10 ms (0.02 beat at 120 BPM), on
                     // landing and two seconds on.
                     let phase_after = rig.controller.state().sync.phase[0];
@@ -827,7 +847,7 @@ fn an_absolute_deck_scrubs_with_the_record_moved_by_hand() {
     // without jumps, synced or not, and stay Absolute.
     let def = FORMAT.definition();
     let mut failures = Vec::new();
-    for (needle, synced, rpm_45) in [NeedleMap::Time, NeedleMap::WholeTrack]
+    for (needle, synced, rpm_45) in [NeedleMap::Exact, NeedleMap::Adaptive]
         .into_iter()
         .flat_map(|n| {
             [
@@ -901,7 +921,7 @@ fn a_needle_skipping_grooves_leaves_an_absolute_deck_playing() {
     // record each at 33 rpm), and a big jump after a 0.1 s dropout (dust).
     let revolution = 1.8 * 2000.0;
     let mut failures = Vec::new();
-    for needle in [NeedleMap::Time, NeedleMap::WholeTrack] {
+    for needle in [NeedleMap::Exact, NeedleMap::Adaptive] {
         for synced in [false, true] {
             for (dust_s, by) in [
                 (0.0, revolution),
@@ -931,7 +951,7 @@ fn a_needle_skipping_grooves_leaves_an_absolute_deck_playing() {
                 // deck is handled for a few blocks, and by share a hand's
                 // move is a share of the track (about a sixth of a second
                 // a second here), so it falls a few tens of ms behind.
-                let slack = if dust_s > 0.0 && needle == NeedleMap::WholeTrack {
+                let slack = if dust_s > 0.0 && needle == NeedleMap::Adaptive {
                     0.1
                 } else {
                     0.05
