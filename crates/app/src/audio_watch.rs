@@ -177,6 +177,8 @@ pub(crate) enum Done {
     Reopened(Box<Result<fades_engine::Reopened, fades_engine::Error>>),
     /// The streams are closed (the app sleeps).
     Slept,
+    /// The inputs opened (or not), or closed (`App::follow_input_readers`).
+    Inputs(Box<fades_engine::InputsDone>),
     /// The new engine (or why there is none) and whether the device is
     /// missing.
     Started(Box<Started>),
@@ -225,9 +227,15 @@ pub(crate) struct AudioDevice {
     pub(crate) failures: u32,
     /// The loss of the audio was told to the person (once per loss).
     pub(crate) told_lost: bool,
+    /// When the app last switched the audio session itself (`OWN_SWITCH`):
+    /// the output it drops comes back without a word.
+    pub(crate) own_switch: Option<Instant>,
     /// What the decks held when the audio was lost, for the engine that
     /// comes next (`Kept`): the audio restarts without unloading them.
     pub(crate) kept: KeptDecks,
+    /// Whether anything reads the inputs (`inputs_wanted`), as of the last
+    /// frame: a new engine starts with them open or closed.
+    pub(crate) inputs_wanted: bool,
 }
 
 impl Default for AudioDevice {
@@ -242,7 +250,9 @@ impl Default for AudioDevice {
             origin: Origin::Watch,
             failures: 0,
             told_lost: false,
+            own_switch: None,
             kept: KeptDecks::default(),
+            inputs_wanted: false,
         }
     }
 }
@@ -255,6 +265,15 @@ impl AudioDevice {
 }
 
 /// The longest wait between two looks for a device that is not ready.
+/// How long after the app switched the audio session itself a dropped
+/// output is its own doing (the switch and the reopen take about a second).
+pub(crate) const OWN_SWITCH: Duration = Duration::from_secs(3);
+
+/// Whether the app switched the audio session itself within `OWN_SWITCH`.
+pub(crate) fn own_switch_recent(at: Option<Instant>) -> bool {
+    at.is_some_and(|at| at.elapsed() < OWN_SWITCH)
+}
+
 const BACKOFF_MAX: Duration = Duration::from_secs(16);
 
 /// How long to wait before the next look after `failures` in a row: `every`
@@ -267,6 +286,15 @@ pub(crate) fn backoff(every: Duration, failures: u32) -> Duration {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_session_switch_is_the_apps_own_doing_for_a_moment() {
+        assert!(!own_switch_recent(None));
+        assert!(own_switch_recent(Some(Instant::now())));
+        let long_ago = Instant::now().checked_sub(OWN_SWITCH + Duration::from_secs(1));
+        assert!(!own_switch_recent(long_ago));
+    }
+
     use super::*;
     use std::sync::mpsc::sync_channel;
     use std::time::Instant;

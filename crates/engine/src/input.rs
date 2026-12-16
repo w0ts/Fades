@@ -88,7 +88,9 @@ impl std::fmt::Debug for Opened {
     }
 }
 
-pub fn open(name: &str, rate: u32, max_frames: usize) -> Option<Opened> {
+/// The input device called `name` and its channel count at `rate`, found
+/// without opening anything.
+fn find(name: &str, rate: u32) -> Option<(cpal::Device, u16)> {
     let host = cpal::default_host();
     let device = host
         .input_devices()
@@ -105,7 +107,17 @@ pub fn open(name: &str, rate: u32, max_frames: usize) -> Option<Opened> {
         log::info!("audio input: {name} has none at {rate} Hz (offers {offered:?})");
         return None;
     };
-    let channels = supported.channels();
+    Some((device, supported.channels()))
+}
+
+/// How many inputs the device called `name` has at `rate` (0: none), read
+/// from its configurations: no stream opens.
+pub fn channels(name: &str, rate: u32) -> u16 {
+    find(name, rate).map_or(0, |(_, channels)| channels)
+}
+
+pub fn open(name: &str, rate: u32, max_frames: usize) -> Option<Opened> {
+    let (device, channels) = find(name, rate)?;
     let config = StreamConfig {
         channels,
         sample_rate: rate,

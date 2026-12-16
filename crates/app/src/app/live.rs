@@ -95,9 +95,6 @@ impl App {
                 .then(|| routing.decks[d].unwrap_or(NO_INPUT));
             self.outbox.push(Command::LiveInput(d, input));
         }
-        let gain = self.settings.microphone_gain;
-        self.outbox
-            .push(Command::Microphone(routing.microphone.map(|r| (r, gain))));
         self.outbox.push(Command::SendInput(routing.send));
     }
 }

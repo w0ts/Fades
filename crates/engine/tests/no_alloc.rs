@@ -514,3 +514,61 @@ fn clone_command(c: &Command) -> Command {
         other => panic!("not a direct command: {other:?}"),
     }
 }
+
+#[test]
+fn the_dvs_log_does_not_allocate() {
+    use fades_engine::timecode::log::dvs_tap;
+    use fades_engine::timecode::{DeckTimecode, Format, Table, TimecodeDeck, decoder_config};
+    let rate = 44_100u32;
+    let block = 256usize;
+    let (mut renderer, mut controller) = channel(rate);
+    let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(block * 4 * 16);
+    renderer.set_input(Some(fades_engine::input::InputFeed::new(consumer, 4, 4096)));
+    let table = Arc::new(Table::build(Format::TraktorA));
+    let config = decoder_config(Format::TraktorA, rate, false, false);
+    let samples: Vec<f32> = (0..rate * 30)
+        .flat_map(|i| [(i as f32 * 0.02).sin(), (i as f32 * 0.03).sin()])
+        .collect();
+    let track = Arc::new(Track::from_stereo(rate, samples));
+    controller
+        .send(Command::Deck(0, DeckCommand::Load(track)))
+        .unwrap();
+    let deck = TimecodeDeck::for_engine(table, config, (2, 3), DeckTimecode::default());
+    controller.send(Command::Timecode(0, Some(deck))).unwrap();
+    // Play, back, stop, a lifted needle.
+    let input = timecode_input(4.0, rate, |t| match t {
+        t if t < 2.0 => 1.0,
+        t if t < 2.5 => -1.0,
+        _ => 0.0,
+    });
+    let silence = vec![0.0f32; 4 * rate as usize];
+    let mut out = vec![0.0f32; 2 * block];
+    let mut render = |producer: &mut rtrb::Producer<f32>, frames: &[f32]| {
+        for chunk in frames.chunks(4 * block) {
+            for &v in chunk {
+                if producer.push(v).is_err() {
+                    break;
+                }
+            }
+            renderer.render(&mut out, 2, None);
+        }
+    };
+    render(&mut producer, &input);
+    let (tap, mut feed) = dvs_tap(rate, true);
+    let before = allocations();
+    controller.send(Command::DvsLog(Some(tap))).unwrap();
+    render(&mut producer, &input);
+    render(&mut producer, &silence);
+    render(&mut producer, &input);
+    controller.send(Command::DvsLog(None)).unwrap();
+    render(&mut producer, &input);
+    assert_eq!(allocations() - before, 0, "the DVS log allocated");
+    let mut records = 0;
+    while feed.events.pop().is_ok() {
+        records += 1;
+    }
+    assert!(records > 3, "{records} records");
+    let mut audio = Vec::new();
+    feed.clips.as_mut().unwrap()[0].drain(&mut audio);
+    assert!(!audio.is_empty(), "the raw input went out");
+}

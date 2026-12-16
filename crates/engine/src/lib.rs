@@ -49,6 +49,8 @@ mod channel_schedule;
 mod channel_workers;
 mod heard;
 pub mod input;
+mod input_demand;
+pub use input_demand::{InputsDone, InputsJob};
 pub mod input_meter;
 pub mod journal;
 mod lane;
@@ -142,6 +144,14 @@ pub struct Config {
     pub monitor: Option<(u16, u16)>,
     /// The channels of the main mix; none: the first pair.
     pub main: Option<(u16, u16)>,
+    /// Whether `Engine::start` opens the device's inputs; from then on
+    /// `Engine::want_inputs` decides.
+    pub inputs: bool,
+    /// Told `true` before the inputs are counted or opened, and whether they
+    /// are wanted before the output opens and after they close (the iPad's
+    /// audio session: play only, or play and record). Runs on the thread
+    /// that opens the streams.
+    pub input_session: Option<fn(bool)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -190,8 +200,10 @@ pub enum Command {
     /// A live input deck's trim, as a gain (1 is unity); it ramps there
     /// (`live_tap::GainRamp`).
     LiveGain(usize, f32),
-    Microphone(Option<((u16, u16), f32)>),
     SendInput(Option<(u16, u16)>),
+    /// The device inputs' feed goes in, or comes off (`None`): the one
+    /// replaced goes to be freed (`Engine::want_inputs`).
+    Input(Option<Box<input::InputFeed>>),
     RecordSource(RecordSource),
     LoopRecorder(loop_recorder::Command),
     Outputs(Outputs),
@@ -208,6 +220,9 @@ pub enum Command {
     Timecode(usize, Option<Box<timecode::TimecodeDeck>>),
     /// A timecode deck's mode, lost-signal choice and margin.
     TimecodeSettings(usize, timecode::DeckTimecode),
+    /// The DVS log's tap goes in, or comes off (`None`); the one replaced
+    /// goes to be freed (`timecode::log`).
+    DvsLog(Option<Box<timecode::log::DvsTap>>),
     /// A second engine rendered inside each callback, its sound dropped: the
     /// device test's decks (`device_test`), built and driven from outside
     /// through its own controller, so the callback's load is the real one
@@ -271,6 +286,8 @@ pub enum Garbage {
     LoopCopy(Box<loop_recorder::LoopCopy>),
     /// A timecode deck taken off (it holds its record's table).
     Timecode(Box<timecode::TimecodeDeck>),
+    /// The DVS log's tap taken off.
+    DvsLog(Box<timecode::log::DvsTap>),
     /// The shadow engine taken off (`Command::Shadow`): its worker threads
     /// stop when it is dropped.
     Shadow(Box<Renderer>),
@@ -281,6 +298,8 @@ pub enum Garbage {
     Journal(Box<journal::Journal>),
     /// A set's playback lane taken off, with what it still held.
     Lane(Box<Lane>),
+    /// The inputs' feed taken off (`Command::Input`).
+    Input(Box<input::InputFeed>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -454,10 +473,9 @@ pub struct Renderer {
     link_timeline: Option<fades_link::Timeline>,
     link_clock_us: Option<i64>,
     output_latency_us: i64,
-    input: Option<input::InputFeed>,
+    input: Option<Box<input::InputFeed>>,
     live: [Option<(u16, u16)>; SLOTS],
     live_taps: live_tap::Taps,
-    microphone: Option<((u16, u16), f32)>,
     send_input: Option<(u16, u16)>,
     record_source: RecordSource,
     loop_recorder: loop_recorder::LoopRecorder,
@@ -470,6 +488,8 @@ pub struct Renderer {
     held_frames: usize,
     /// The player decks under a timecode record's control.
     timecode: [Option<Box<timecode::TimecodeDeck>>; DECKS],
+    /// The DVS log's tap, while the log is on (`timecode::log`).
+    dvs: Option<Box<timecode::log::DvsTap>>,
     /// The device test's engine, rendered after this one's blocks with its
     /// sound dropped (`Command::Shadow`).
     shadow: Option<Box<Renderer>>,
@@ -809,7 +829,6 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
         input: None,
         live: [None; SLOTS],
         live_taps,
-        microphone: None,
         send_input: None,
         record_source: RecordSource::Master,
         loop_recorder: loop_recorder::LoopRecorder::new(sample_rate),
@@ -820,6 +839,7 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
         held: None,
         held_frames: 0,
         timecode: std::array::from_fn(|_| None),
+        dvs: None,
         shadow: None,
         is_shadow: false,
         shadow_home: None,
@@ -1205,8 +1225,12 @@ impl Renderer {
                 self.deck_input_command(c);
             }
             Command::LiveGain(ch, gain) => self.live_taps.set_gain(ch, gain),
-            Command::Microphone(mic) => self.microphone = mic,
             Command::SendInput(send) => self.send_input = send,
+            Command::Input(feed) => {
+                if let Some(old) = std::mem::replace(&mut self.input, feed) {
+                    drop(self.garbage.push(Garbage::Input(old)));
+                }
+            }
             Command::RecordSource(source) => self.record_source = source,
             Command::Outputs(outputs) => self.outputs = outputs,
             Command::LoopRecorder(c) => {
@@ -1242,6 +1266,11 @@ impl Renderer {
             Command::Reseed(seed) => self.reseed(seed),
             Command::Lane(lane) => self.set_lane(lane),
             Command::Replay(m) => self.replay(m),
+            Command::DvsLog(tap) => {
+                if let Some(old) = std::mem::replace(&mut self.dvs, tap) {
+                    drop(self.garbage.push(Garbage::DvsLog(old)));
+                }
+            }
             Command::Take(key) => self.take_over(key),
             Command::GiveBack(key) => {
                 if let Some(lane) = &self.lane {
@@ -1354,8 +1383,10 @@ impl Renderer {
         (frames as f64 * 1e6 / f64::from(self.sample_rate)) as i64
     }
 
+    /// Puts the inputs' feed in place directly, for a renderer no callback
+    /// runs (the engine sends `Command::Input`).
     pub fn set_input(&mut self, feed: Option<input::InputFeed>) {
-        self.input = feed;
+        self.input = feed.map(Box::new);
     }
 
     /// What renders the channels now: the workers, once they are ready, or
@@ -1799,19 +1830,6 @@ impl Renderer {
                 *m += wet - dry;
             }
         }
-        let aux = &mut self.loop_source[..len];
-        aux.fill(0.0);
-        if let (Some(feed), Some(((l, r), gain))) = (&self.input, self.microphone) {
-            for (i, frame) in aux.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                frame[0] = feed.sample(i, l) * gain;
-                frame[1] = feed.sample(i, r) * gain;
-            }
-            if !external {
-                for (m, x) in master.iter_mut().zip(aux.iter()) {
-                    *m += x;
-                }
-            }
-        }
         let preview = &mut self.preview_buffer[..len];
         self.preview.process(preview);
         for (c, p) in self.cue[..len].iter_mut().zip(preview.iter()) {
@@ -1830,7 +1848,6 @@ impl Renderer {
                 }
                 _ => source.fill(0.0),
             },
-            loop_recorder::Source::Aux => {}
         }
         self.loop_recorder.process(
             source,
@@ -2114,8 +2131,12 @@ pub struct Engine {
     failed: Arc<AtomicBool>,
     #[allow(dead_code)]
     input: Option<cpal::Stream>,
-    /// Each device input's level; none without inputs.
+    /// Each device input's level; none while the inputs are closed.
     input_meters: Option<Arc<input_meter::InputMeters>>,
+    /// Whether the inputs are to be open (`want_inputs`).
+    inputs_wanted: bool,
+    /// `Config::input_session`.
+    input_session: Option<fn(bool)>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -2285,18 +2306,27 @@ fn play(
     Ok(stream)
 }
 
-/// Opens the device's inputs, if it has any: their stream and their level
-/// meters.
-fn open_input(
-    info: &mut StreamInfo,
-    renderer: &Arc<Mutex<Renderer>>,
-) -> Option<(cpal::Stream, Arc<input_meter::InputMeters>)> {
+/// Counts the device's inputs without opening them (the channel choices),
+/// and sets the session for whether they are wanted, before the output
+/// opens. The session is switched only to what is wanted, never there and
+/// back just to count: each switch is a route change, which reopens the
+/// device, which would count again (a reopen every few seconds). Without
+/// inputs wanted the count is what the playing session shows.
+fn count_inputs(info: &mut StreamInfo, wanted: bool, session: Option<fn(bool)>) {
+    if let Some(session) = session {
+        session(wanted);
+    }
+    info.inputs = input::channels(&info.device, info.sample_rate);
+}
+
+/// Opens the device's inputs, if it has any and they are wanted.
+fn open_input(info: &mut StreamInfo, wanted: bool) -> Option<input::Opened> {
+    if !wanted {
+        return None;
+    }
     let opened = input::open(&info.device, info.sample_rate, MAX_BLOCK_FRAMES)?;
     info.inputs = opened.channels;
-    if let Ok(mut r) = renderer.lock() {
-        r.set_input(Some(opened.feed));
-    }
-    Some((opened.stream, opened.meters))
+    Some(opened)
 }
 
 /// A reopen of the stream, ready to run on any thread (see
@@ -2309,6 +2339,7 @@ pub struct ReopenJob {
     lost: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
     old: (Option<cpal::Stream>, Option<cpal::Stream>),
+    inputs: bool,
 }
 
 impl std::fmt::Debug for ReopenJob {
@@ -2320,7 +2351,7 @@ impl std::fmt::Debug for ReopenJob {
 /// What a `ReopenJob` opened.
 pub struct Reopened {
     stream: cpal::Stream,
-    input: Option<(cpal::Stream, Arc<input_meter::InputMeters>)>,
+    input: Option<input::Opened>,
     info: StreamInfo,
 }
 
@@ -2341,6 +2372,7 @@ impl ReopenJob {
         if opened.info.sample_rate != self.rate {
             return Err(Error::RateUnavailable(self.rate));
         }
+        count_inputs(&mut opened.info, self.inputs, self.config.input_session);
         // The stream is stopped: new workers for the new buffer's period and
         // started and ready before the callbacks begin.
         if let Ok(mut r) = self.renderer.lock() {
@@ -2357,7 +2389,7 @@ impl ReopenJob {
             &self.failed,
         )
         .inspect_err(|_| self.lost.store(true, Ordering::Relaxed))?;
-        let input = open_input(&mut opened.info, &self.renderer);
+        let input = open_input(&mut opened.info, self.inputs);
         log::info!("audio reopened: {:?}", opened.info);
         Ok(Reopened {
             stream,
@@ -2418,11 +2450,18 @@ impl Engine {
             // The decks start their keylock in place, as they did before.
             log::warn!("no keylock preparer thread: {e}");
         }
+        count_inputs(&mut opened.info, config.inputs, config.input_session);
+        // Before any callback runs: the feed goes straight in.
+        let (input, input_meters) = open_input(&mut opened.info, config.inputs)
+            .map(|o| {
+                renderer.set_input(Some(o.feed));
+                (o.stream, o.meters)
+            })
+            .unzip();
         let renderer = Arc::new(Mutex::new(renderer));
         let lost = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
         let stream = play(&mut opened, &renderer, &controller.stats, &lost, &failed)?;
-        let (input, input_meters) = open_input(&mut opened.info, &renderer).unzip();
         log::info!("audio started: {:?}", opened.info);
         Ok(Self {
             stream: Some(stream),
@@ -2433,6 +2472,8 @@ impl Engine {
             failed,
             input,
             input_meters,
+            inputs_wanted: config.inputs,
+            input_session: config.input_session,
         })
     }
 
@@ -2489,7 +2530,7 @@ impl Engine {
         if self.failed.load(Ordering::Relaxed) {
             return Err(Error::RenderFailed);
         }
-        self.input_meters = None;
+        self.input_session = config.input_session;
         Ok(Some(ReopenJob {
             config: config.clone(),
             rate: self.info.sample_rate,
@@ -2497,7 +2538,8 @@ impl Engine {
             stats: Arc::clone(&self.controller.stats),
             lost: Arc::clone(&self.lost),
             failed: Arc::clone(&self.failed),
-            old: (self.stream.take(), self.input.take()),
+            old: (self.stream.take(), self.take_input()),
+            inputs: self.inputs_wanted,
         }))
     }
 
@@ -2509,9 +2551,8 @@ impl Engine {
         if self.stream.is_none() && self.input.is_none() {
             return None;
         }
-        self.input_meters = None;
         Some(CloseJob {
-            old: (self.stream.take(), self.input.take()),
+            old: (self.stream.take(), self.take_input()),
         })
     }
 
@@ -2526,8 +2567,10 @@ impl Engine {
         match done {
             Ok(done) => {
                 self.stream = Some(done.stream);
-                (self.input, self.input_meters) = done.input.unzip();
                 self.info = done.info;
+                if let Some(opened) = done.input {
+                    self.put_input(opened);
+                }
                 Ok(())
             }
             Err(e) => {
@@ -2561,6 +2604,8 @@ impl Engine {
                 failed: Arc::new(AtomicBool::new(false)),
                 input: None,
                 input_meters: None,
+                inputs_wanted: false,
+                input_session: None,
             },
             renderer,
         )
@@ -2570,8 +2615,8 @@ impl Engine {
         &self.info
     }
 
-    /// Each device input's level meter; none when the device has no
-    /// inputs (or the engine plays offline).
+    /// Each device input's level meter; none while the inputs are closed
+    /// (not wanted, or the device has none, or the engine plays offline).
     pub fn input_meters(&self) -> Option<&input_meter::InputMeters> {
         self.input_meters.as_deref()
     }
@@ -2694,6 +2739,32 @@ mod editor_tests;
 #[cfg(test)]
 mod tests {
 
+    /// Counting the inputs sets the session once, to what is wanted: never
+    /// to play and record and back, which on iOS is a route change each
+    /// time, and a route change reopens the device (a reopen loop).
+    #[test]
+    fn counting_the_inputs_switches_the_session_only_to_what_is_wanted() {
+        use std::sync::Mutex;
+        static CALLS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+        fn session(on: bool) {
+            CALLS.lock().expect("calls").push(on);
+        }
+        let mut info = StreamInfo {
+            device: "no such device here".to_owned(),
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_frames: None,
+            monitor: None,
+            main: (0, 1),
+            sample_rates: Vec::new(),
+            buffer_range: None,
+            inputs: 0,
+        };
+        super::count_inputs(&mut info, false, Some(session));
+        super::count_inputs(&mut info, true, Some(session));
+        assert_eq!(*CALLS.lock().expect("calls"), vec![false, true]);
+    }
+
     /// The app runs the device calls on a thread of its own.
     #[test]
     fn the_engine_and_a_reopen_can_move_to_another_thread() {
@@ -2701,6 +2772,8 @@ mod tests {
         sendable::<Engine>();
         sendable::<ReopenJob>();
         sendable::<CloseJob>();
+        sendable::<InputsJob>();
+        sendable::<InputsDone>();
         sendable::<Reopened>();
     }
 

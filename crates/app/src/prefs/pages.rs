@@ -48,17 +48,7 @@ pub(super) fn input_routing(ui: &mut Ui, s: &mut Settings, audio: Option<&Stream
             }
         });
     };
-    row(
-        ui,
-        "mic",
-        "Input Microphone",
-        &mut s.input_routing.microphone,
-    );
     row(ui, "send", "Input FX Send (Ext)", &mut s.input_routing.send);
-    ui.horizontal(|ui| {
-        search::title(ui, "Microphone gain");
-        ui.add(egui::Slider::new(&mut s.microphone_gain, 0.0..=2.0));
-    });
 }
 
 pub fn device_combo(ui: &mut Ui, s: &mut Settings, devices: &[String]) -> bool {
@@ -669,42 +659,10 @@ pub fn tags_serialization(ui: &mut Ui, s: &mut Settings) {
     });
 }
 
-/// The lines the library nodes are laid out in.
-const NODE_LINES: usize = 3;
-
 impl Prefs {
-    fn library_nodes(ui: &mut Ui, s: &mut Settings) {
-        search::heading(ui, "Library nodes");
-        // In three lines, the nodes in aligned columns.
-        let columns = crate::browser::TreeNode::ALL.len().div_ceil(NODE_LINES);
-        egui::Grid::new("library nodes")
-            .num_columns(columns)
-            .spacing(Space::DENSE)
-            .show(ui, |ui| {
-                for (i, node) in crate::browser::TreeNode::ALL.into_iter().enumerate() {
-                    let mut shown = !s.hidden_tree_nodes.contains(&node);
-                    if search::check(ui, &mut shown, node.name()).changed() {
-                        s.hidden_tree_nodes.retain(|n| *n != node);
-                        if !shown {
-                            s.hidden_tree_nodes.push(node);
-                        }
-                    }
-                    if (i + 1) % columns == 0 {
-                        ui.end_row();
-                    }
-                }
-            });
-        text::note(
-            ui,
-            crate::i18n::tr(
-                "Untick a node to hide it from LIBRARY; nothing is deleted. Collection always shows.",
-            ),
-        );
-    }
-
     pub(super) fn browser_details(ui: &mut Ui, s: &mut Settings) {
         // The columns are chosen with a right-click on a column header.
-        Self::library_nodes(ui, s);
+        super::tree_nodes::library_nodes(ui, s);
         ui.add_space(Space::L);
         egui::Grid::new("keys")
             .num_columns(2)

@@ -403,11 +403,6 @@ impl App {
                 }
                 out.extend(commands.into_iter().map(|c| deck(d, c)));
             }
-            Action::MicToggle if pressed => {
-                let at_zero_db = (self.settings.microphone_gain - 1.0).abs() < f32::EPSILON;
-                self.settings.microphone_gain = if at_zero_db { 0.0 } else { 1.0 };
-                self.send_inputs();
-            }
             Action::LoopSize { deck: d, beats } if pressed => {
                 if let Some(view) = self.decks.get_mut(d) {
                     view.set_loop_beats(beats);
@@ -914,7 +909,6 @@ impl App {
                     focus: self.focus.deck,
                     platters,
                     tempo_ranges: std::array::from_fn(|d| self.decks[d].tempo_range_index()),
-                    microphone: (self.settings.microphone_gain - 1.0).abs() < f32::EPSILON,
                     audio_overloaded,
                     fx_units: u8::try_from(self.settings.fx_units).unwrap_or(2),
                     deck_count: u8::try_from(self.settings.deck_count).unwrap_or(4),

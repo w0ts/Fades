@@ -80,6 +80,10 @@ impl App {
                 .clone_from(&self.browser.columns);
         }
         self.browser.panes.favorites = self.settings.show_favorites;
+        if let Some(order) = self.browser.take_moved_tree_order() {
+            self.settings.tree_order = order;
+        }
+        self.browser.set_tree_order(&self.settings.tree_order);
         self.browser.set_hidden_nodes(
             &self
                 .settings
@@ -117,6 +121,7 @@ impl App {
         self.settings.deck_tempo_ranges = std::array::from_fn(|d| self.decks[d].tempo_range());
         self.share_deck_layout();
         self.settings.beat_jump_pages = std::array::from_fn(|d| self.pad_pages[d].beat_jump);
+        self.settings.pad_modes = std::array::from_fn(|d| self.decks[d].pad_mode.kept());
         self.settings.xfader_curve = self.mixer.curve();
         self.sync_fx_settings();
         self.sync_browser_settings();
@@ -201,12 +206,15 @@ impl App {
             };
             restart = changes.restart_audio;
             self.apply_deck_types(changes.deck_types);
+            // The loop recorder switched off is no source to capture from.
+            self.validate_capture_sources();
             if let Some(i) = changes.load_layout {
                 self.switch_layout(i);
             }
             match changes.global {
                 Some(crate::prefs::Global::About) => self.about.open = true,
                 Some(crate::prefs::Global::ShowLogFile) => Self::show_log_file(),
+                Some(crate::prefs::Global::ShowDvsLogFolder) => self.show_dvs_log_folder(),
                 Some(crate::prefs::Global::ResetSettings) => self.ask_reset(),
                 Some(crate::prefs::Global::ClearStemCache) => {
                     crate::realtime_stems::clear_cache_later();
@@ -253,9 +261,7 @@ impl App {
         {
             self.send_loop_recorder_settings();
         }
-        if s.input_routing != before.input_routing
-            || (s.microphone_gain - before.microphone_gain).abs() > f32::EPSILON
-        {
+        if s.input_routing != before.input_routing {
             self.send_inputs();
         }
         if sample_settings_changed(&before, &s) {
@@ -317,7 +323,9 @@ impl App {
 
     /// On the iPad: reads the audio route now and then; a plugged or
     /// unplugged interface moves the audio to it (the inputs are opened
-    /// with the channel count the route had when the audio started).
+    /// with the channel count the route had when they opened). Switching
+    /// the session between play only and play and record (`set_inputs`)
+    /// changes the route too, and so reopens the audio here.
     #[cfg(target_os = "ios")]
     pub(crate) fn watch_route(&mut self, ctx: &eframe::egui::Context) {
         ctx.request_repaint_after(crate::route_watch::CHECK);
@@ -351,8 +359,10 @@ impl App {
             Ok(engine) => engine.lost(),
             Err(_) => self.audio_missing,
         };
-        // Said once per loss; the decks stay as they are meanwhile.
-        if waiting && !self.audio_device.told_lost {
+        // Said once per loss; the decks stay as they are meanwhile. A drop
+        // the app caused itself is not a loss to tell.
+        let own = crate::audio_watch::own_switch_recent(self.audio_device.own_switch);
+        if waiting && !self.audio_device.told_lost && !own {
             crate::toast::warning(crate::i18n::tr(
                 "Audio device lost: the decks stay loaded, paused where they were.",
             ));
@@ -397,6 +407,7 @@ impl App {
             Done::Present(false) | Done::Slept => {}
             Done::Reopened(result) => self.audio_reopened(*result),
             Done::Started(started) => self.finish_restart(*started),
+            Done::Inputs(done) => self.inputs_done(*done),
         }
     }
 
@@ -506,7 +517,10 @@ impl App {
         self.timecode.forget();
         self.keep_deck_states();
         let old = std::mem::replace(&mut self.engine, Err(RESTARTING.into()));
-        let config = self.settings.audio_config();
+        let config = fades_engine::Config {
+            inputs: self.audio_device.inputs_wanted,
+            ..self.settings.audio_config()
+        };
         let start = self.audio_device.start;
         self.audio_device.origin = origin;
         let with = config.clone();
@@ -535,6 +549,7 @@ impl App {
             .decks
             .iter()
             .any(|d| d.track_id().is_some() || d.is_busy())
+            && !crate::audio_watch::own_switch_recent(self.audio_device.own_switch)
         {
             crate::toast::warning(crate::i18n::tr(
                 "Audio device lost: the decks stay loaded, paused where they were.",

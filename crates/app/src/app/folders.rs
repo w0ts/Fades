@@ -14,6 +14,8 @@ impl App {
     pub(crate) fn update_drives(&mut self, ctx: &eframe::egui::Context) {
         self.browser
             .set_not_guest_drives(&self.settings.not_guest_drives);
+        self.browser
+            .set_guest_collections(&self.settings.guest_collections);
         let back = self.browser.poll_drives(ctx);
         self.guests_left();
         if back.is_empty() || !self.settings.import_folders_at_startup {
@@ -53,7 +55,6 @@ impl App {
         let synced = self.browser.synced_collection_names();
         let next = match action {
             CollectionAction::Toggle(index) => current.toggled(index),
-            CollectionAction::ToggleSynced(name) => current.synced_toggled(&name, &synced),
             CollectionAction::Create(name) => Self::named(current.created(&name)),
             CollectionAction::Rename(index, name) => {
                 let next = Self::named(current.renamed(index, &name));
@@ -72,7 +73,17 @@ impl App {
             CollectionAction::AddFolder(index, folder) => current.with_folder(index, folder),
             CollectionAction::RemoveFolder(index, folder) => current.without_folder(index, &folder),
             CollectionAction::MoveFolder(folder, to) => current.moved_folder(&folder, to),
-            CollectionAction::Receive(index, folder) => current.with_receive(index, folder),
+            CollectionAction::Receive(index, folder) => {
+                // A folder picked from the list is made now, while its
+                // drive is there (never later, in its absence).
+                if let Some(f) = folder.as_ref().filter(|f| !f.exists())
+                    && let Err(e) = std::fs::create_dir_all(f)
+                {
+                    crate::toast::warning(format!("{}: {e}", f.display()));
+                    return;
+                }
+                current.with_receive(index, folder)
+            }
         };
         let Some(next) = next else { return };
         let before = current.folders();

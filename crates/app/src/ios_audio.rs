@@ -1,8 +1,10 @@
-//! The iPad's audio session. A new session only plays; a USB audio
-//! interface's inputs (a DJ controller's line and phono inputs) show up
-//! only once the session is set to play and record, and the first capture
-//! makes iPadOS ask for the microphone (`NSMicrophoneUsageDescription` in
-//! the app's `Info.plist`, written by `scripts/ios-bundle.sh`).
+//! The iPad's audio session. A session that only plays has no inputs; a
+//! USB audio interface's inputs (a DJ controller's line and phono inputs)
+//! show up only while the session plays and records, and the first capture
+//! makes iPadOS ask for access to the audio inputs
+//! (`NSMicrophoneUsageDescription` in the app's `Info.plist`, written by
+//! `scripts/ios-bundle.sh`). The engine switches between the two
+//! (`set_inputs`): play and record only while something reads the inputs.
 
 #![allow(
     unsafe_code,
@@ -11,36 +13,69 @@
 
 use objc2_avf_audio::{
     AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord,
-    AVAudioSessionPortDescription, AVAudioSessionPortUSBAudio,
+    AVAudioSessionCategoryPlayback, AVAudioSessionPortDescription, AVAudioSessionPortUSBAudio,
 };
 use objc2_foundation::NSArray;
 
-/// Sets the session to play and record, sound out of the speaker when no
-/// interface is plugged in, and activates it. Call before the engine opens
-/// its streams, and after the log opens. A failure is logged: the app then
-/// plays as before, without inputs.
+/// Sets the session to play only and activates it; the engine's start
+/// switches it to play and record when the inputs are wanted
+/// (`set_inputs`), before its streams open. Starting in play and record
+/// would switch it back once the streams run: a route change, which
+/// reopens the device. Call before the engine opens its streams, and after
+/// the log opens. A failure is logged: the app then plays as before.
 pub(crate) fn prepare() {
+    set_inputs(false);
+    // SAFETY: the shared session is the process's singleton.
+    let result = unsafe {
+        AVAudioSession::sharedInstance()
+            .setActive_error(true)
+            .map_err(|e| e.to_string())
+    };
+    if let Err(why) = result {
+        log::warn!("audio session: {why}");
+    }
+    log::info!("audio route: {}", route());
+}
+
+/// Plays and records (`on`), sound out of the speaker when no interface is
+/// plugged in, a USB interface's inputs preferred; or only plays. Nothing
+/// changes when the session is already so. Called by the engine on the
+/// thread that opens the streams (`Config::input_session`). A failure is
+/// logged: the inputs then stay as they were.
+pub(crate) fn set_inputs(on: bool) {
     // SAFETY: the shared session is the process's singleton, and the
-    // category constant is a valid, immutable AVFoundation symbol.
+    // category constants are valid, immutable AVFoundation symbols.
     let result = unsafe {
         let session = AVAudioSession::sharedInstance();
-        match AVAudioSessionCategoryPlayAndRecord {
+        let (category, options) = if on {
+            (
+                AVAudioSessionCategoryPlayAndRecord,
+                AVAudioSessionCategoryOptions::DefaultToSpeaker,
+            )
+        } else {
+            (
+                AVAudioSessionCategoryPlayback,
+                AVAudioSessionCategoryOptions::empty(),
+            )
+        };
+        match category {
+            Some(category) if *session.category() == *category => Ok(false),
             Some(category) => session
-                .setCategory_withOptions_error(
-                    category,
-                    AVAudioSessionCategoryOptions::DefaultToSpeaker,
-                )
-                .and_then(|()| session.setActive_error(true))
+                .setCategory_withOptions_error(category, options)
+                .map(|()| true)
                 .map_err(|e| e.to_string()),
-            None => Err("the play-and-record category is missing".to_owned()),
+            None => Err("the category is missing".to_owned()),
         }
     };
     match result {
-        Ok(()) => log::info!("audio session: play and record"),
+        Ok(false) => {}
+        Ok(true) if on => log::info!("audio session: play and record"),
+        Ok(true) => log::info!("audio session: play only"),
         Err(why) => log::warn!("audio session: {why}"),
     }
-    prefer_usb_input();
-    log::info!("audio route: {}", route());
+    if on {
+        prefer_usb_input();
+    }
 }
 
 /// Makes a plugged-in USB audio interface the session's input: the iPad
