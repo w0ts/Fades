@@ -1542,7 +1542,7 @@ impl App {
     ) -> crate::mixer_view::Drawn {
         self.mixer.drawn_columns.clear();
         self.mixer.drawn_routing = [None; DECKS];
-        self.mixer.tint = self.settings.deck_tint;
+        self.mixer.tint = self.settings.deck_tint.into();
         let mut actions = Vec::new();
         let size = vec2(row.width + CARD_MARGINS, height);
         let drawn = ui
@@ -1765,7 +1765,7 @@ impl App {
                         compact: true,
                     });
                     view.sample_state = state.sample_deck[deck];
-                    view.tint = self.settings.deck_tint;
+                    view.tint = self.settings.deck_tint.into();
                     if !seamed {
                         super::layout::seam(ui);
                     }
@@ -1906,7 +1906,7 @@ impl App {
         let view = &mut self.decks[deck];
         view.place(shape.place(height, short, split));
         view.sample_state = state.sample_deck[deck];
-        view.tint = self.settings.deck_tint;
+        view.tint = self.settings.deck_tint.into();
         let foot = ui.max_rect().bottom();
         let used = ui.allocate_ui(vec2(width, height), |ui| {
             view.ui(ui, &state.decks[deck], &state.sync, &mut self.outbox);

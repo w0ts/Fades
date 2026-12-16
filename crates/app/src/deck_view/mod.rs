@@ -791,8 +791,8 @@ pub struct DeckView {
     strip_height: Option<f32>,
     /// How tall the card drew last as a performance deck, and as which.
     perform_drawn: Option<(Perform, f32)>,
-    /// The card takes a wash of the deck colour (a preference).
-    pub tint: bool,
+    /// The tint behind the card (a preference).
+    pub(crate) tint: crate::deck_tint::Tint,
     pub live: bool,
     /// The live input's meter, trim, spectrum and scope, while `live`
     /// (`App::feed_live_views`).
@@ -906,7 +906,7 @@ impl DeckView {
             phone_row: PhoneRow::FINGER,
             strip_height: None,
             perform_drawn: None,
-            tint: true,
+            tint: crate::deck_tint::Tint::Deck,
             automatic: crate::automatic_cues::Marks::default(),
         }
     }
@@ -1781,14 +1781,7 @@ impl DeckView {
 
     pub fn ui(&mut self, ui: &mut Ui, state: &DeckState, sync: &SyncState, out: &mut Vec<Command>) {
         let t = theme::get(ui.ctx());
-        // The card takes a wash of the deck's colour, like the block behind
-        // the stems' controls.
         let frame = theme::card(&t);
-        let frame = if self.tint {
-            frame.fill(frame.fill.blend(t.deck_wash(self.index)))
-        } else {
-            frame
-        };
         let compact = self.perform == Perform::Compact;
         let frame = if compact {
             let (top, bottom) = heights::PERFORM_MARGIN;
@@ -1832,6 +1825,9 @@ impl DeckView {
         self.lanes_drawn.clear();
         self.clear_stem_squares(ui.ctx());
         let response = frame.show(ui, |ui| {
+            // The tint, like the block behind the stems' controls: painted
+            // over the whole card, once it is known.
+            let wash = ui.painter().add(egui::Shape::Noop);
             ui.set_width(ui.available_width());
             ui.set_min_height(inner);
             ui.spacing_mut().item_spacing.y = match self.perform {
@@ -1842,8 +1838,12 @@ impl DeckView {
             self.area(ui, Area::Deck, |this, ui| {
                 this.card(ui, state, sync, inner, out);
             });
+            wash
         });
         let card = &response.response;
+        let body = card.rect.shrink(theme::BORDER);
+        let tint = self.tint.shape(&t, self.index, body);
+        ui.painter().set(response.inner, tint);
         if self.perform != Perform::Off {
             self.perform_drawn = Some((self.perform, card.rect.height()));
         }

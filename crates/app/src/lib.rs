@@ -43,6 +43,7 @@ mod cue_list;
 mod cue_look;
 mod deck_informer;
 mod deck_pad_mode;
+mod deck_tint;
 mod deck_view;
 mod deck_watch;
 mod density;

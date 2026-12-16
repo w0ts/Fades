@@ -1259,6 +1259,13 @@ impl App {
                 self.row_waves(ui, state, (arrangement.decks[n], false), row_width);
             }
             let mut drawn = DrawnRow::default();
+            let left = ui.cursor().left();
+            let tint = crate::deck_tint::Tint::of_row(
+                self.settings.deck_tint,
+                self.settings.deck_tint_cover,
+                [0, 1].map(|side| row.decks[side].map(|(deck, _)| deck)),
+                egui::Rangef::new(left, left + row_width),
+            );
             ui.horizontal_top(|ui| {
                 for column in 0..3 {
                     if column > 0 {
@@ -1271,7 +1278,7 @@ impl App {
                         // the contents: egui counts it from the cursor.
                         ui.set_min_height(row.height);
                         if column == 1 {
-                            self.mixer.tint = self.settings.deck_tint;
+                            self.mixer.tint = tint;
                             drawn.mixer = Some(self.mixer.ui(
                                 ui,
                                 &arrangement.mixer[n],
@@ -1290,7 +1297,7 @@ impl App {
                             let view = &mut self.decks[deck];
                             view.place(placed);
                             view.sample_state = state.sample_deck[deck];
-                            view.tint = self.settings.deck_tint;
+                            view.tint = tint;
                             view.ui(ui, &state.decks[deck], &state.sync, &mut self.outbox);
                             drawn.decks.push((deck, view.card_rect(), view.overflow));
                         } else if let Some(deck) = crate::arrangement::left_empty(

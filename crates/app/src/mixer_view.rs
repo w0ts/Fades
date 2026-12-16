@@ -282,8 +282,8 @@ pub struct MixerView {
     /// Where this frame drew each mini strip's columns: channel, column,
     /// left edge (tests).
     pub(crate) drawn_columns: Vec<(usize, MiniColumn, f32)>,
-    /// The strips take a wash of their deck colour (the deck tint).
-    pub tint: bool,
+    /// The tint behind the strips.
+    pub(crate) tint: crate::deck_tint::Tint,
     /// Where this frame drew each channel's FX routing row: its top
     /// (tests).
     pub(crate) drawn_routing: [Option<f32>; 4],
@@ -396,7 +396,7 @@ impl MixerView {
             fx_units: 2,
             four_band: false,
             drawn_columns: Vec::new(),
-            tint: true,
+            tint: crate::deck_tint::Tint::Deck,
             drawn_routing: [None; 4],
             live: [false; 4],
             inputs: 0,
@@ -711,9 +711,7 @@ impl MixerView {
         let card = scope.inner;
         let (strips, wash, spans) = card.inner;
         self.slots = slot_edges(&spans, card.response.rect);
-        if self.tint {
-            paint_washes(ui, wash, &self.slots, card.response.rect);
-        }
+        paint_washes(ui, (wash, self.tint), &self.slots, card.response.rect);
         for i in 0..4 {
             if std::mem::take(&mut self.fx_dirty[i]) {
                 self.fx_commands(i, out);
@@ -1822,7 +1820,7 @@ fn slot_edges(spans: &[(usize, f32, f32)], card: egui::Rect) -> Vec<(usize, f32,
 /// The deck tints behind the strips, one per slot, over the card's body.
 fn paint_washes(
     ui: &Ui,
-    wash: egui::layers::ShapeIdx,
+    (wash, tint): (egui::layers::ShapeIdx, crate::deck_tint::Tint),
     slots: &[(usize, f32, f32)],
     card: egui::Rect,
 ) {
@@ -1832,7 +1830,7 @@ fn paint_washes(
         .iter()
         .map(|&(i, left, right)| {
             let rect = egui::Rect::from_x_y_ranges(left..=right, y);
-            egui::Shape::rect_filled(rect, 0.0, t.deck_wash(i))
+            tint.shape(&t, i, rect)
         })
         .collect();
     ui.painter().set(wash, egui::Shape::Vec(shapes));
