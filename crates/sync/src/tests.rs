@@ -285,6 +285,57 @@ fn a_jump_by_part_of_a_beat_leaves_the_phase_lock_and_stays_where_it_went() {
     assert!((gap - 0.25).abs() < 1e-6, "not pulled back: {gap}");
 }
 
+/// A deck moved off the master's phase, as by a drag on the phase meter,
+/// after playing a while there.
+fn moved_off_phase(beats: f64) -> (Sync, [Deck; 2]) {
+    let mut decks = [deck(128.0, 0.0), deck(126.0, 0.0)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetMaster(Some(0)));
+    sync.handle(Command::SetSync(1, true));
+    decks[0].handle(DeckCommand::Play);
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 100);
+    sync.jumped(1, beats);
+    decks[1].handle(DeckCommand::BeatJump {
+        beats,
+        stay_in_loop: true,
+    });
+    run(&mut sync, &mut decks, 50);
+    (sync, decks)
+}
+
+#[test]
+fn a_deck_moved_off_the_phase_starts_again_where_it_was_on_the_meter() {
+    for beats in [0.2, -0.3] {
+        // The master moves on by different parts of a beat meanwhile.
+        for stopped in [17, 40, 61, 83] {
+            let (mut sync, mut decks) = moved_off_phase(beats);
+            let shown = sync.state().phase[1];
+            assert!((f64::from(shown) - beats).abs() < 1e-3, "{shown}");
+            decks[1].handle(DeckCommand::Pause);
+            run(&mut sync, &mut decks, stopped);
+            decks[1].handle(DeckCommand::Play);
+            run(&mut sync, &mut decks, 20);
+            let s = sync.state();
+            assert!((s.phase[1] - shown).abs() < 1e-3, "{}", s.phase[1]);
+            assert!(!s.phase_locked[1], "still the User's own phase");
+        }
+    }
+}
+
+#[test]
+fn sync_pressed_again_forgets_the_phase_the_deck_was_moved_to() {
+    let (mut sync, mut decks) = moved_off_phase(0.2);
+    sync.handle(Command::SetSync(1, true));
+    run(&mut sync, &mut decks, 50);
+    sync.handle(Command::ReleasePhase(1));
+    decks[1].handle(DeckCommand::Pause);
+    run(&mut sync, &mut decks, 33);
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 20);
+    assert!(phase_gap(&decks[0], &decks[1]) < 0.01);
+}
+
 #[test]
 fn bending_a_synced_deck_keeps_tempo_sync_and_drops_phase_lock() {
     let mut decks = [deck(128.0, 0.0), deck(126.0, 0.0)];

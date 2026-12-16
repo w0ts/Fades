@@ -102,6 +102,10 @@ pub struct Sync {
     multiple: [Option<f64>; MAX_DECKS],
     /// The deck's next line-up is by the nearest beat (`AlignBeat`).
     beat_only: [bool; MAX_DECKS],
+    /// Where each deck last played against the clock, in beats (what the
+    /// phase meter showed): a deck moved off the phase on purpose starts
+    /// there again after a stop.
+    own_phase: [f64; MAX_DECKS],
 }
 
 /// The user's choices on who leads and how a start follows.
@@ -184,6 +188,7 @@ impl Default for Sync {
             retempo_master: false,
             multiple: [None; MAX_DECKS],
             beat_only: [false; MAX_DECKS],
+            own_phase: [0.0; MAX_DECKS],
         }
     }
 }
@@ -196,6 +201,7 @@ impl Sync {
                 self.state.phase_locked[deck] = on;
                 self.needs_alignment[deck] = on;
                 self.multiple[deck] = None;
+                self.own_phase[deck] = 0.0;
             }
             Command::Bend(deck, factor)
                 if deck < MAX_DECKS && factor.is_finite() && factor > 0.0 =>
@@ -348,15 +354,19 @@ impl Sync {
             }
             self.loaded_new[i] = false;
             if self.state.synced[i] && Some(i) != self.state.master && !waits {
-                let phase_lock = reference && self.state.phase_locked[i];
-                self.follow(i, deck, phase_lock, bar);
+                let goal = self.phase_goal(i).filter(|_| reference);
+                self.follow(i, deck, goal, bar);
             }
-            self.state.phase[i] = if reference && deck.is_playing() && Some(i) != self.state.master
-            {
-                self.phase_of(i, deck).unwrap_or(0.0) as f32
+            let phase = if reference && deck.is_playing() && Some(i) != self.state.master {
+                self.phase_of(i, deck).unwrap_or(0.0)
             } else {
                 0.0
             };
+            self.state.phase[i] = phase as f32;
+            // Kept while the deck is stopped, or has nothing to be against.
+            if reference && deck.is_playing() {
+                self.own_phase[i] = phase;
+            }
             self.was_playing[i] = candidates[i].playing;
         }
     }
@@ -413,9 +423,21 @@ impl Sync {
         if before.0 != loaded.0 {
             self.state.phase_locked[i] = self.state.synced[i];
             self.loaded_new[i] = true;
+            self.own_phase[i] = 0.0;
         }
         self.needs_alignment[i] = self.state.synced[i];
         self.multiple[i] = None;
+    }
+
+    /// The phase synced deck `i` is brought to now: the clock's while it is
+    /// locked to it; moved off it on purpose, the deck is only put back
+    /// where it was (`own_phase`) as it starts, and else left alone.
+    fn phase_goal(&self, i: usize) -> Option<f64> {
+        if self.state.phase_locked[i] {
+            Some(0.0)
+        } else {
+            (!self.was_playing[i]).then_some(self.own_phase[i])
+        }
     }
 
     fn phase_reference(&self, candidates: &[Candidate]) -> bool {
@@ -556,8 +578,8 @@ impl Sync {
 
     /// Deck `i` follows the clock: the clock's tempo times its multiple
     /// over its own tempo at the playhead, with a pull of up to 1 % onto
-    /// the clock's beat.
-    fn follow(&mut self, i: usize, deck: &mut Deck, phase_lock: bool, bar: Option<f64>) {
+    /// `goal` beats from the clock's beat (`None`: the tempo only).
+    fn follow(&mut self, i: usize, deck: &mut Deck, goal: Option<f64>, bar: Option<f64>) {
         let Some(bpm) = deck.local_bpm() else {
             return;
         };
@@ -577,11 +599,11 @@ impl Sync {
         self.multiple[i] = Some(multiple);
         let tempo = clock_bpm * multiple / bpm * self.bend[i];
         let away = deck.state().reverse || deck.state().scratching;
-        if !deck.is_playing() || !phase_lock || away {
+        let Some(goal) = goal.filter(|_| deck.is_playing() && !away) else {
             deck.set_tempo(tempo);
             return;
-        }
-        let error = wrap_phase(self.state.clock_beat * multiple - beat);
+        };
+        let error = wrap_phase(self.state.clock_beat * multiple + goal - beat);
         if engaging || self.master_jumped || error.abs() > JUMP_THRESHOLD_BEATS {
             // On engaging, beat one of the follower's bar goes onto beat
             // one of the master's bar. Not when the follower counts two

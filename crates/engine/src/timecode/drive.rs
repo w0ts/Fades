@@ -292,8 +292,7 @@ fn stood_still(speed: f64) -> bool {
 
 /// What sync hears when the hand lets the record go. Decision 5: the
 /// hand's move on a playing record is kept, like a jog nudge. A start from
-/// standstill is not one: a synced deck starts on the clock's phase, like
-/// a press of play, even when it was held still while playing.
+/// standstill is not one: a synced deck starts on the clock's phase, even when it was held still while playing.
 fn let_go_sync(ch: usize, nudging: bool, synced: bool) -> Option<SyncCommand> {
     if nudging {
         Some(SyncCommand::ReleasePhase(ch))
