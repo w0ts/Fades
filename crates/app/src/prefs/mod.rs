@@ -27,9 +27,11 @@ mod dvs_log;
 mod dvs_tests;
 mod effects;
 mod fades_sync;
+pub(crate) mod fades_sync_ask;
 mod fades_sync_devices;
 mod fades_sync_guest;
 mod fades_sync_reach;
+mod fades_sync_removal;
 pub(crate) mod fades_sync_scope;
 mod fades_sync_share;
 #[cfg(test)]

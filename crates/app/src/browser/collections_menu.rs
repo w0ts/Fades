@@ -55,6 +55,11 @@ pub(super) struct CollectionState {
     /// The collections other devices sent with their synced smart lists:
     /// name and the rows of their members here.
     pub(super) synced: std::collections::BTreeMap<String, std::collections::BTreeSet<i64>>,
+    /// The rows of the tracks another device added: never loose ones of
+    /// this device's first collection.
+    pub(super) arrived: std::collections::BTreeSet<i64>,
+    /// The first collection holds a track.
+    pub(super) first_holds: bool,
     /// The listed devices (their records folder names) whose collections
     /// count; `None` until the app says: all rows count.
     pub(super) devices: Option<std::collections::BTreeSet<String>>,
@@ -70,6 +75,7 @@ impl CollectionState {
             None => fades_syncdata::scope_db::synced_collections(conn),
         };
         self.synced = read.unwrap_or_default();
+        self.arrived = fades_syncdata::arrived::arrived_tracks(conn).unwrap_or_default();
     }
 }
 
@@ -118,6 +124,13 @@ impl Browser {
             m.extend(self.held_by_ticked_guests());
             m
         });
+        let first = Picked {
+            own: vec![0],
+            ..Picked::default()
+        };
+        self.collections.first_holds = self
+            .members_of(&first)
+            .map_or(!self.rows.is_empty(), |m| !m.is_empty());
         if members != self.collections.members {
             self.collections.members = members;
             self.collections.members_version += 1;
@@ -128,9 +141,12 @@ impl Browser {
     /// when they hold every track.
     fn members_of(&self, picked: &Picked) -> Option<HashSet<i64>> {
         let tracks = self.rows.iter().map(|r| (r.id, r.path.as_str()));
-        self.collections
-            .list
-            .members_of(picked, &self.collections.synced, tracks)
+        self.collections.list.members_of(
+            picked,
+            &self.collections.synced,
+            &self.collections.arrived,
+            tracks,
+        )
     }
 
     /// The collections in order, then those only another device sent, for
@@ -182,6 +198,7 @@ impl Browser {
             .list
             .scopes()
             .with_synced(&self.collections.synced)
+            .with_arrived(&self.collections.arrived)
     }
 
     /// Whether the smartlist `query` names a collection (`is`): its list

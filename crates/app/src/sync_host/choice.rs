@@ -11,7 +11,7 @@ const PAGE_GONE: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl SyncHost {
     /// The name to show for listed device `id` (`given`: the settings').
-    pub(super) fn name_of(&self, id: &str, given: &str) -> String {
+    pub(crate) fn name_of(&self, id: &str, given: &str) -> String {
         let announced = DeviceId::parse(id)
             .ok()
             .and_then(|d| self.peers.announced(d))

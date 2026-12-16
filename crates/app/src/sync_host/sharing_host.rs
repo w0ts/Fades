@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fades_syncdata::Takes;
+use fades_syncdata::{Summary, Takes};
 
 use super::SyncHost;
 use super::settings::SyncSettings;
@@ -14,36 +14,28 @@ use super::sharing::{self, Offer, Peer};
 use crate::collections::Collections;
 
 impl SyncHost {
+    /// The summary device `id` published (this one's own included), read
+    /// once per arrival.
+    pub(crate) fn summary_of(&mut self, id: &str) -> Option<&Summary> {
+        if !self.shared.contains_key(id) {
+            let read = self.peer_summary(id).ok().flatten();
+            self.shared.insert(id.to_owned(), read);
+        }
+        self.shared.get(id).and_then(Option::as_ref)
+    }
+
     /// Each listed device's published collections (read again after a
     /// list arrived).
     pub(crate) fn shared_peers(&mut self, settings: &SyncSettings) -> Vec<Peer> {
-        let mut cache = std::mem::take(&mut self.shared);
-        let out = settings
+        settings
             .devices
             .iter()
-            .map(|d| {
-                let collections = cache
-                    .entry(d.id.clone())
-                    .or_insert_with(|| {
-                        let summary = self.peer_summary(&d.id).ok().flatten();
-                        summary.map(|s| s.collections)
-                    })
-                    .clone();
-                Peer {
-                    id: d.id.clone(),
-                    name: self.name_of(&d.id, &d.name),
-                    collections,
-                }
+            .map(|d| Peer {
+                id: d.id.clone(),
+                name: self.name_of(&d.id, &d.name),
+                collections: self.summary_of(&d.id).map(|s| s.collections.clone()),
             })
-            .collect();
-        self.shared = cache;
-        out
-    }
-
-    /// This device's ID as text (empty before it has one).
-    fn own_text(&self) -> String {
-        self.device_id()
-            .map_or_else(String::new, |id| id.to_string())
+            .collect()
     }
 
     /// What the other devices offer this one now (see `sharing::offers`).
@@ -54,7 +46,14 @@ impl SyncHost {
     ) -> Vec<Offer> {
         let peers = self.shared_peers(settings);
         let own = self.own_text();
-        sharing::offers(&peers, &own, collections, &settings.ignored, self.unadded())
+        // What a pair shares is on both devices, whatever was ignored once.
+        let ignored: Vec<String> = settings
+            .ignored
+            .iter()
+            .filter(|id| !settings.devices.iter().any(|d| sharing::pair_has(d, id)))
+            .cloned()
+            .collect();
+        sharing::offers(&peers, &own, collections, &ignored, self.unadded())
     }
 
     /// The collections after what follows by itself: the offers of the
@@ -65,7 +64,12 @@ impl SyncHost {
         settings: &SyncSettings,
         collections: &Collections,
     ) -> Option<Collections> {
-        let mut next = collections.clone();
+        // A merge answered on the other device comes first: the collection
+        // that stays is this one's, not one to add.
+        let followed = self.followed_pairs(settings);
+        let settings = followed.as_ref().unwrap_or(settings);
+        let mut next =
+            Self::merged_collections(settings, collections).unwrap_or_else(|| collections.clone());
         if let Some(joined) = self.joined_folders(&next) {
             next = joined;
         }
@@ -93,24 +97,24 @@ impl SyncHost {
         names.into_iter().collect()
     }
 
-    /// What the device `id` shares with this one, added here or not.
-    pub(crate) fn shared_here(&mut self, settings: &SyncSettings, id: &str) -> Vec<Offer> {
-        let peers = self.shared_peers(settings);
-        let own = self.own_text();
-        peers
-            .iter()
-            .find(|p| p.id == id)
-            .map_or_else(Vec::new, |p| sharing::shared_by(p, &own))
-    }
-
-    /// Where the folders of collections other devices share are made.
-    pub(crate) fn received_root(&self) -> &std::path::Path {
-        &self.config.received_root
-    }
-
-    /// What this device takes of each other one: its Music choice, and the
-    /// collections shared with it that are added here.
+    /// What this device takes of each other one: what it is given, the
+    /// collections shared with it that are added here, and whether what
+    /// the two share is known the same on both.
     pub(crate) fn takes_now(&mut self, settings: &SyncSettings) -> Takes {
+        let held = self.held_now(settings);
+        let audio_here = self.audio_here();
+        let mut takes = self.takes_chosen(settings);
+        for d in &settings.devices {
+            let settled = self.settled(d, &held);
+            if let Some(local) = takes.get_mut(&d.id) {
+                local.settled = settled;
+                local.audio_here.clone_from(&audio_here);
+            }
+        }
+        takes
+    }
+
+    fn takes_chosen(&mut self, settings: &SyncSettings) -> Takes {
         let Some(collections) = self.placing.collections.clone() else {
             return settings.takes();
         };

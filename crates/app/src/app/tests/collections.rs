@@ -483,7 +483,24 @@ fn the_pane_lists_only_this_devices_collections_a_shared_one_marked() {
     let mut h = themed("collections-pane");
     setup(&mut h);
     let (_, _) = synced(&mut h);
-    let gig = h.app.settings.collections.with_shared(1, "PAD", true);
+    // Gig ticked in the pair with the iPad: marked as shared.
+    let id = h.app.settings.collections.list()[1].id.clone();
+    let sync = &mut h.app.settings.fades_sync;
+    sync.devices.push(crate::sync_host::settings::SyncDevice {
+        id: "PAD".to_owned(),
+        ..Default::default()
+    });
+    *sync = sync.with_ticked(
+        "PAD",
+        &fades_syncdata::pair::collection_item(&id),
+        true,
+        "ME",
+    );
+    let gig = h
+        .app
+        .settings
+        .collections
+        .with_shares_marked(&[(id, vec!["PAD".to_owned()])].into());
     h.app.set_collections(gig.expect("shared"));
     let shapes = pane(&mut h);
     let first = row(&h, &shapes, false, FIRST);

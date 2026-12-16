@@ -27,6 +27,15 @@ impl Clock {
         }
     }
 
+    /// A clock for a change made at `now_ms` by `device`, past `latest` (the
+    /// latest one it has to win over).
+    pub fn after(latest: Option<&Self>, now_ms: u64, device: &str) -> Self {
+        match latest {
+            Some(l) if l.wall >= now_ms => Self::new(l.wall, l.counter.saturating_add(1), device),
+            _ => Self::new(now_ms, 0, device),
+        }
+    }
+
     /// `<wall:16 digits>-<counter:8 digits>-<device>`: the text order is the
     /// clock order, so SQL can compare clocks as text.
     pub fn text(&self) -> String {

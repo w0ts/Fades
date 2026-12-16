@@ -69,10 +69,20 @@ fn collections_a_set_of_two_holds_their_folders_together() {
             synced: Vec::new()
         }
     );
-    let got = c.members_of(&picked, &BTreeMap::new(), TRACKS.into_iter());
+    let got = c.members_of(
+        &picked,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        TRACKS.into_iter(),
+    );
     assert_eq!(sorted(got), Some(vec![2, 3]), "no loose track: no first");
     let with_first = c.picked(&ids(&c, &["Collection", "USB"]), &[]);
-    let got = c.members_of(&with_first, &BTreeMap::new(), TRACKS.into_iter());
+    let got = c.members_of(
+        &with_first,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        TRACKS.into_iter(),
+    );
     assert_eq!(sorted(got), Some(vec![1, 2, 4, 5, 6]), "the loose ones too");
 }
 
@@ -83,17 +93,17 @@ fn collections_a_set_holds_its_folders_and_the_synced_ones_with_it() {
     let names: Vec<String> = sent.keys().cloned().collect();
     let vinyl = c.picked(&ids(&c, &["Vinyl"]), &names);
     assert_eq!(vinyl.synced, ["Vinyl"], "the namesake another device sent");
-    let got = c.members_of(&vinyl, &sent, TRACKS.into_iter());
+    let got = c.members_of(&vinyl, &sent, &BTreeSet::new(), TRACKS.into_iter());
     assert_eq!(sorted(got), Some(vec![3, 6]));
     let first = c.picked(&ids(&c, &["Collection"]), &names);
-    let got = c.members_of(&first, &sent, TRACKS.into_iter());
+    let got = c.members_of(&first, &sent, &BTreeSet::new(), TRACKS.into_iter());
     assert_eq!(
         sorted(got),
         Some(vec![1, 4]),
         "the first does not take in what a synced collection holds"
     );
     let mp3 = c.picked(&["synced:MP3".to_owned()], &names);
-    let got = c.members_of(&mp3, &sent, TRACKS.into_iter());
+    let got = c.members_of(&mp3, &sent, &BTreeSet::new(), TRACKS.into_iter());
     assert_eq!(sorted(got), Some(vec![5]));
 }
 
@@ -104,12 +114,13 @@ fn collections_the_active_set_is_what_the_collection_list_shows() {
     let names: Vec<String> = sent.keys().cloned().collect();
     let active = c.active_picked(&names);
     assert_eq!(active.own, [1]);
-    let got = c.members_of(&active, &sent, TRACKS.into_iter());
+    let got = c.members_of(&active, &sent, &BTreeSet::new(), TRACKS.into_iter());
     assert_eq!(sorted(got), Some(vec![2, 5, 6]), "USB and every synced one");
     let one = Collections::from_folders(vec![PathBuf::from("/Music")]);
     let all = one.members_of(
         &one.active_picked(&[]),
         &BTreeMap::new(),
+        &BTreeSet::new(),
         TRACKS.into_iter(),
     );
     assert_eq!(all, None, "one collection holds every track");
@@ -146,6 +157,25 @@ fn collections_unknown_ids_and_guest_drives_count_for_nothing() {
     let c = three();
     let picked = c.picked(&["KEY".to_owned(), "synced:Gone".to_owned()], &[]);
     assert_eq!(picked, Picked::default());
-    let got = c.members_of(&picked, &BTreeMap::new(), TRACKS.into_iter());
+    let got = c.members_of(
+        &picked,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        TRACKS.into_iter(),
+    );
     assert_eq!(sorted(got), Some(Vec::new()));
+}
+
+#[test]
+fn a_track_that_arrived_is_no_loose_track_of_the_first_collection() {
+    let one = Collections::from_folders(vec![PathBuf::from("/Music")])
+        .created("Other")
+        .expect("created");
+    let first = Picked {
+        own: vec![0],
+        ..Picked::default()
+    };
+    let tracks = [(1, "/Music/a.mp3"), (2, "/else/b.mp3"), (3, "/else/c.mp3")];
+    let got = one.members_of(&first, &BTreeMap::new(), &[3].into(), tracks.into_iter());
+    assert_eq!(sorted(got), Some(vec![1, 2]));
 }

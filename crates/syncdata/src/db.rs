@@ -208,6 +208,31 @@ pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// What still has to go out, as one value that moves with every edit: how
+/// many records, when the last was edited, and a sum of the times (a record
+/// edited again replaces its row, so the count alone stays). `None`: nothing
+/// waits. Counts the journal, and what is written down but not exported: a
+/// round writes down again after its export, and so takes an edit made
+/// meanwhile off the journal without having sent it.
+pub fn unsynced(conn: &Connection) -> Result<Option<(i64, i64, i64)>> {
+    // The sum is of the time of day: thousands of rows cannot overflow it.
+    let (edited, last, sum): (i64, i64, i64) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(MAX(ms), 0), COALESCE(SUM(ms % 86400000), 0) FROM sync_dirty",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let (written, seq): (i64, i64) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM sync_state \
+         WHERE author = (SELECT value FROM sync_meta WHERE key = 'device') \
+         AND seq > COALESCE((SELECT CAST(value AS INTEGER) FROM sync_meta \
+             WHERE key = 'exported_seq'), 0)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let rows = edited + written;
+    Ok((rows > 0).then_some((rows, last, sum + seq)))
+}
+
 pub fn set_muted(conn: &Connection, muted: bool) -> Result<()> {
     conn.execute("UPDATE sync_mute SET muted = ?1", [i64::from(muted)])?;
     Ok(())

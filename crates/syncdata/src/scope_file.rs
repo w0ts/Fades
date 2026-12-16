@@ -174,7 +174,7 @@ pub fn file_of(root: &Path, dir: &str) -> PathBuf {
 }
 
 /// Replaces `path` with `text` (never half written) when it differs.
-pub(crate) fn replace(path: &Path, text: &str) -> Result<bool> {
+pub fn replace(path: &Path, text: &str) -> Result<bool> {
     if fs::read(path).is_ok_and(|old| old == text.as_bytes()) {
         return Ok(false);
     }
@@ -256,6 +256,56 @@ pub struct Summary {
     /// Every track, and every audio file's size.
     pub tracks: usize,
     pub bytes: u64,
+    /// What this device shares with each other own device, by that one's
+    /// directory name (see `pair`).
+    #[serde(
+        deserialize_with = "crate::pair::readable_pairs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub pairs: BTreeMap<String, crate::pair::Pair>,
+    /// Syncing is switched off on this device.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// The devices (directory names) this one paused.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub paused: BTreeSet<String>,
+    /// The audio that does not fit here, by its sender's directory name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub waiting: BTreeMap<String, Short>,
+    /// What this device has of each shared collection (by its identity):
+    /// every track with its audio here, whichever device added it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub holds: BTreeMap<String, Holds>,
+    /// The tracks that left each shared collection (see `leaving`).
+    #[serde(
+        deserialize_with = "crate::pair::readable_left",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub left: BTreeMap<String, crate::leaving::Left>,
+    /// The collections most of which went at once here: the person is asked
+    /// on this device (how many tracks; see `leaving::Removal`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub asks: BTreeMap<String, usize>,
+    /// The tracks this device wants back of each shared collection, whoever
+    /// added them (see `leaving::Shared::back`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub wants: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Tracks with their audio here, and its size.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Holds {
+    pub tracks: usize,
+    pub bytes: u64,
+}
+
+/// Audio that does not fit on a device: what it needs and what is free.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Short {
+    pub need: u64,
+    pub free: u64,
 }
 
 impl Summary {
@@ -312,6 +362,7 @@ impl Summary {
             collections,
             tracks: catalog.tracks.len(),
             bytes: bytes(&catalog.tracks),
+            ..Self::default()
         }
     }
 }
@@ -351,6 +402,13 @@ pub struct Local {
     pub no_audio: bool,
     /// Collections left out here (by identity), whatever is given.
     pub refused: BTreeSet<String>,
+    /// What the two devices share is known on both and is the same list, so
+    /// a track it does not cover is really no longer shared. Off by
+    /// default: nothing is let go on a guess (see `arrived`).
+    pub settled: bool,
+    /// Tracks whose audio file is on this device though their row does not
+    /// have it yet (it just came): never let go.
+    pub audio_here: BTreeSet<String>,
 }
 
 /// This device's choices, by the other devices' IDs.
@@ -617,11 +675,21 @@ pub struct SourceScope {
     /// The lists, entries and tracks whose removal there is not followed
     /// here: this device's own, given to it.
     pub kept: Filter,
+    /// Its version says what it gives, and which tracks left what is shared
+    /// (`leaving`): a track deleted there is followed by that alone, its row
+    /// here never goes with the one there.
+    pub tells: bool,
     /// Not chosen yet: its records are not read at all. With a `problem`:
     /// only until its catalog is here.
     pub held: bool,
     /// Why the choice cannot be applied fully yet.
     pub problem: Option<String>,
+}
+
+/// Whether a register takes a track out of the library (and does not say
+/// which other identity it has now).
+fn bare_track_removal(r: &crate::record::Register) -> bool {
+    r.kind == Kind::Track && r.value.get("moved_to").is_none()
 }
 
 impl SourceScope {
@@ -632,6 +700,7 @@ impl SourceScope {
             collections: None,
             remove: BTreeSet::new(),
             kept: Filter::nothing(),
+            tells: false,
             held: false,
             problem: None,
         }
@@ -649,7 +718,7 @@ impl SourceScope {
     pub(crate) fn keeps(&self, r: &crate::record::Register) -> bool {
         r.group == crate::record::EXISTS
             && !crate::record::is_alive(&r.value)
-            && self.kept.admits(r.kind, &r.key)
+            && (self.kept.admits(r.kind, &r.key) || self.tells && bare_track_removal(r))
     }
 
     /// Adds what comes back edited: the lists and tracks `own` gives this
@@ -732,7 +801,10 @@ pub fn sources(records_root: &Path, takes: Option<&Takes>, own: &str) -> Vec<Sou
                 None => relayed(&dir, &listed, &mut catalogs),
             };
             let theirs = catalogs.of(&dir);
-            let source = with_catalog_collections(source, theirs, &mine.catalog);
+            let source = SourceScope {
+                tells: theirs.is_some_and(|t| t.gives.is_some()),
+                ..with_catalog_collections(source, theirs, &mine.catalog)
+            };
             match theirs.filter(|t| t.gives.is_some() && listed.contains_key(&dir)) {
                 Some(theirs) if !source.held => source.with_back(&mine, theirs),
                 _ => source,

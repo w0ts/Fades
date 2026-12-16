@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use fades_bep::standing::Amount;
 
 use super::*;
-use crate::sync_host::device_shares::Taken;
 use crate::sync_host::overall::Reading;
 
 const MB: u64 = 1_000_000;
@@ -40,36 +39,10 @@ impl Page {
             .s
             .collections
             .adopted(key, name, 1, PathBuf::from("/d").join(name))
-            .and_then(|c| {
-                let i = c.index_of_id(key)?;
-                c.with_shared(i, id, true)
-            })
-            .expect("shared");
-        self.frames(2);
-    }
-
-    /// Device `bytes` (`id`) says it takes the first `takes` of the 2,414
-    /// tracks of the collection `key`, and its sync is over.
-    pub(super) fn takes(&mut self, (bytes, id): (u8, &str), key: &str, takes: usize) {
-        let tracks = |n: usize| (0..n).map(|i| format!("u{i}")).collect();
-        let own = fades_syncdata::Catalog {
-            collections: [(key.to_owned(), tracks(2_414))].into(),
-            collection_info: vec![fades_syncdata::scope::CollectionInfo {
-                id: key.to_owned(),
-                name: key.to_owned(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let take = fades_syncdata::Take::Tracks(tracks(takes));
-        {
-            let mut host = self.handle.borrow_mut();
-            host.hear_taken(id, Taken::new(Some(&take), Some(&own)));
-            host.hear_sync(&fades_bep::engine::SyncEvent::UpToDate {
-                folder: fades_syncdata::FOLDER_LIBRARY.to_owned(),
-                peer: fades_bep::DeviceId::from_bytes([bytes; 32]),
-            });
-        }
+            .expect("added");
+        let own = self.own().to_string();
+        let item = fades_syncdata::pair::collection_item(key);
+        self.s.fades_sync = self.s.fades_sync.with_ticked(id, &item, true, &own);
         self.frames(2);
     }
 
@@ -86,6 +59,7 @@ fn a_syncing_card_keeps_its_height_whatever_the_numbers() {
     for size in [PHONE, FULL] {
         let mut p = Page::new(size, "card-progress");
         let id = p.syncing_device(9);
+        p.share("t", "Tracks", &id);
         assert!(!p.shows("Receiving"), "nothing to sync: no line");
         // Diagnostics stands under the cards: it moves when a card grows.
         let below = |p: &Page| {
@@ -122,7 +96,7 @@ fn a_syncing_card_keeps_its_height_whatever_the_numbers() {
             .into_iter()
             .map(|(reading, moved)| {
                 p.progress(&id, reading, moved);
-                assert!(p.shows("Connected, syncing"), "{:?}", p.texts());
+                assert!(p.shows("Syncing…"), "{:?}", p.texts());
                 below(&p)
             })
             .collect();

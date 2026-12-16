@@ -69,7 +69,21 @@ impl App {
                 }
                 next
             }
-            CollectionAction::Delete(index) => current.deleted(index, &synced),
+            CollectionAction::Delete(index) => {
+                let next = current.deleted(index, &synced);
+                // A collection deleted here is no longer shared: nothing of
+                // it is deleted on the other devices.
+                if next.is_some()
+                    && let Some(gone) = current.list().get(index)
+                {
+                    let own = self.sync.borrow().own_text();
+                    self.settings.fades_sync = self
+                        .settings
+                        .fades_sync
+                        .with_collection_unticked(&gone.id, &own);
+                }
+                next
+            }
             CollectionAction::AddFolder(index, folder) => current.with_folder(index, folder),
             CollectionAction::RemoveFolder(index, folder) => current.without_folder(index, &folder),
             CollectionAction::MoveFolder(folder, to) => current.moved_folder(&folder, to),

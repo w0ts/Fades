@@ -272,6 +272,7 @@ pub(crate) fn receive_plan(
             }
         };
         out.push(super::shares::Receive {
+            short: None,
             peer: host,
             name,
             folder,

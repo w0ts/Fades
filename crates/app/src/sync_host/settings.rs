@@ -56,11 +56,11 @@ pub struct SyncDevice {
         deserialize_with = "dropped_pairs"
     )]
     pub collections: Vec<Paired>,
-    /// What this device shares with it (see `given`). What comes from it is
-    /// chosen on it; the choice made here by an earlier version (`scope`,
-    /// `audio_files`) counts until it is updated.
-    #[serde(deserialize_with = "super::given::readable")]
-    pub shared: super::given::Shared,
+    /// What this device and it share, both ways (see `given`). Each tick
+    /// here is the pair's; the other device's copy is folded in when its
+    /// summary arrives. What the version before shared with it (`shared`)
+    /// is passed over: every pair starts empty.
+    pub pair: fades_syncdata::pair::Pair,
     /// Whether what it offers (the collections it shares with this device)
     /// is added here by itself, into the default folder; `None`: as its
     /// role says (on for the own devices).
@@ -436,7 +436,7 @@ impl SyncSettings {
                     held: !self.takes_part(d),
                     no_audio: d.audio_files == AudioFiles::Left,
                     // An own device takes all it is given.
-                    refused: BTreeSet::new(),
+                    ..fades_syncdata::Local::default()
                 };
                 (d.id.clone(), local)
             })

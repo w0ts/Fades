@@ -16,6 +16,14 @@ pub(crate) struct Picker {
     /// When the Fades Sync page last drew: while it shows, its questions
     /// and requests draw there; else the app draws them.
     pub page_seen: Option<std::time::Instant>,
+    /// The name conflicts put off with Later (device ID, item): asked again
+    /// on the device's card only, until the app starts again.
+    pub later: std::collections::BTreeSet<(String, String)>,
+    /// The questions about most of a collection gone at once put off with
+    /// Later (the collection, the removal), likewise.
+    pub removals_later: std::collections::BTreeSet<(String, u64)>,
+    /// The name being typed to settle a name conflict.
+    pub renaming: Option<crate::prefs::fades_sync_ask::Renaming>,
 }
 
 /// A summary's lists and collections, and which are ticked.

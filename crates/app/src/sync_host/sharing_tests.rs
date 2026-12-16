@@ -141,3 +141,29 @@ fn the_shares_added_here_are_taken_beside_the_music_choice() {
     let takes: Takes = [("MAC".to_owned(), held.clone())].into();
     assert_eq!(with_shares(takes, &shares)["MAC"], held, "not chosen yet");
 }
+
+#[test]
+fn a_shared_one_takes_the_place_of_the_empty_default_of_the_same_name() {
+    let fresh = Collections::from_folders(Vec::new())
+        .with_identities()
+        .expect("identity");
+    let offer = shared_by(&peer("MAC", vec![shared("m", "Collection", 5, &[ME])]), ME);
+    let on = SyncSettings {
+        devices: vec![SyncDevice {
+            id: "MAC".to_owned(),
+            ..SyncDevice::default()
+        }],
+        ..SyncSettings::default()
+    };
+    let item = fades_syncdata::pair::collection_item("m");
+    let on = on.with_ticked("MAC", &item, true, ME);
+    let next = auto_added(&fresh, &offer, &on, Path::new("/d")).expect("added");
+    assert_eq!(next.list().len(), 1, "no Collection 2");
+    assert_eq!(next.list()[0].id, "m");
+    assert_eq!(next.list()[0].folders.len(), 1);
+    // One with a folder of its own is never taken over.
+    let mine = here().with_identities().expect("identity");
+    let next = auto_added(&mine, &offer, &on, Path::new("/d")).expect("added");
+    assert_eq!(next.list().len(), 2);
+    assert_eq!(next.list()[0].folders, [PathBuf::from("/m")]);
+}

@@ -4,7 +4,8 @@
 //! A set holds the tracks inside its collections' folders (and, with the
 //! first collection, the loose ones), plus the tracks of the collections
 //! other devices sent that go with it. A track a collection of another
-//! device holds is in that one, not also loose in the first collection.
+//! device holds is in that one, not also loose in the first collection; a
+//! track another device added is never a loose one.
 //! Guest drives are not library tracks and never count here.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -35,18 +36,20 @@ pub struct Picked {
 impl Collections {
     /// The ids of `tracks` (id, path) the collections `picked` hold
     /// together; `synced`: the collections other devices sent (name and
-    /// members). `None` when they hold every track whatever its path.
+    /// members); `arrived`: the tracks another device added, never loose
+    /// ones here. `None` when they hold every track whatever its path.
     pub fn members_of<'a>(
         &self,
         picked: &Picked,
         synced: &BTreeMap<String, BTreeSet<i64>>,
+        arrived: &BTreeSet<i64>,
         tracks: impl Iterator<Item = (i64, &'a str)>,
     ) -> Option<HashSet<i64>> {
         let (folders, scope) = self.scope_for(&picked.own);
-        if synced.is_empty() {
+        if synced.is_empty() && arrived.is_empty() {
             return scope.members(tracks, &folders);
         }
-        let claimed: HashSet<i64> = synced.values().flatten().copied().collect();
+        let claimed: HashSet<i64> = synced.values().flatten().chain(arrived).copied().collect();
         let shown: HashSet<i64> = picked
             .synced
             .iter()

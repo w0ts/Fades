@@ -1,17 +1,19 @@
-//! What is shared with an own device, in its open card: the music, what is
-//! ticked under Some, the kinds of settings, and what the device shares with
-//! this one (the rules are `sync_host::given`, tested there).
+//! What is shared with an own device, in its open card: the kinds of
+//! settings, the collections and playlists of both devices, and the
+//! question about two of one name (the rules are `sync_host::given`, tested
+//! there).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use fades_library::{Library, NodeKind};
+use fades_syncdata::leaving::Reply;
+use fades_syncdata::pair::{Pair, collection_item};
 use fades_syncdata::scope_file::SummaryCollection;
 
 use super::*;
 use crate::features::Feature;
 use crate::sync_host::LibrarySource;
-use crate::sync_host::given::MusicKind;
 
 const PAD: egui::Vec2 = egui::vec2(820.0, 4000.0);
 
@@ -75,26 +77,49 @@ fn opened(size: egui::Vec2, name: &str) -> (Page, String) {
     (p, id)
 }
 
+impl Page {
+    /// What is shared with the `i`th device listed.
+    fn pair(&self, i: usize) -> &Pair {
+        &self.s.fades_sync.devices[i].pair
+    }
+
+    /// Device `id` has one collection, `name`, of 12 tracks.
+    fn hears(&mut self, id: &str, name: &str, key: &str) {
+        let theirs = Summary {
+            collections: vec![SummaryCollection {
+                id: key.to_owned(),
+                name: name.to_owned(),
+                tracks: 12,
+                bytes: 90_000_000,
+                ..SummaryCollection::default()
+            }],
+            ..Summary::default()
+        };
+        self.handle.borrow_mut().hear_catalog(id, &theirs);
+        self.frames(2);
+    }
+}
+
 fn ticked(p: &Page, text: &str) -> Option<bool> {
     p.node(text).and_then(|n| n.on)
 }
 
 #[test]
-fn the_card_says_what_is_shared_with_the_device() {
+fn the_card_has_one_list_for_both_devices() {
     for size in [PHONE, PAD, FULL] {
-        let (mut p, id) = opened(size, "share");
-        assert!(p.node("SHARE WITH IPAD").is_some(), "{:?}", p.texts());
-        assert!(p.node("Tracks (collection)").is_none(), "Nothing yet");
-        p.click("Some");
+        let (mut p, _) = opened(size, "share");
+        p.s.fades_sync = p.s.fades_sync.with_music(Music::NoAudio);
+        p.frames(2);
+        assert!(p.node("SHARED WITH IPAD").is_some(), "{:?}", p.texts());
         assert!(p.shows("Nothing is ticked yet."), "{:?}", p.texts());
+        assert!(p.shows("Nothing shared yet"), "{:?}", p.texts());
+        // Nothing is chosen for the person: no Everything any more.
+        assert!(p.node("Everything").is_none() && p.node("Some").is_none());
         assert!(p.shows("2 414 tracks · ") || p.shows("2,414 tracks · "));
         p.click("Tracks (collection)");
-        let i = p.s.collections.index_of_id("t").expect("there");
-        assert!(p.s.collections.list()[i].shared_with(&id));
+        assert!(p.pair(0).on(&collection_item("t")));
         p.click("Road mix");
-        let shared = p.s.fades_sync.devices[0].shared.clone();
-        assert_eq!(shared.music, Some(MusicKind::Some));
-        assert_eq!(shared.playlists.len(), 1);
+        assert_eq!(p.pair(0).ticked().count(), 2);
         // The list stays until Done, then only what is ticked is on show.
         assert!(p.node("Summer (folder)").is_some(), "{:?}", p.texts());
         p.click("Done");
@@ -107,86 +132,155 @@ fn the_card_says_what_is_shared_with_the_device() {
         for node in &p.nodes {
             assert!(node.rect.max.x <= size.x, "{node:?} at {size:?}");
         }
-        p.click("Everything");
-        assert!(p.node("Road mix").is_none(), "{:?}", p.texts());
-        p.click("Some");
-        assert_eq!(ticked(&p, "Road mix"), Some(true), "the ticks are kept");
     }
 }
 
 #[test]
-fn a_collection_the_device_takes_in_part_says_how_much() {
-    let (mut p, id) = opened(PHONE, "share-part");
-    p.share("t2", "Warm-up", &id);
-    p.takes((9, &id), "t2", 751);
-    assert!(p.shows("751 taken there"), "{:?}", p.texts());
-    p.takes((9, &id), "t2", 2_414);
-    assert!(!p.shows("taken there"), "all of it: {:?}", p.texts());
+fn what_is_only_on_the_other_device_can_be_ticked_here() {
+    let (mut p, id) = opened(PHONE, "share-theirs");
+    p.hears(&id, "Field notes", "theirs");
+    assert!(p.shows("12 tracks · "), "{:?}", p.texts());
+    assert!(p.shows("on iPad"), "{:?}", p.texts());
+    p.click("Field notes (collection)");
+    assert!(p.pair(0).on(&collection_item("theirs")));
+    p.click("Field notes (collection)");
+    assert!(!p.pair(0).on(&collection_item("theirs")), "unticked again");
 }
 
 #[test]
-fn unticking_the_collection_stops_sharing_it() {
-    let (mut p, id) = opened(PHONE, "share-off");
-    p.share("o", "Warm-up", &id);
-    assert_eq!(ticked(&p, "Warm-up (collection)"), Some(true));
-    p.click("Warm-up (collection)");
-    let i = p.s.collections.index_of_id("o").expect("still here");
-    assert!(!p.s.collections.list()[i].shared_with(&id));
-}
-
-#[test]
-fn the_kinds_of_settings_are_per_device() {
+fn the_kinds_of_settings_are_per_pair_and_start_off() {
     let (mut p, _) = opened(PHONE, "share-kinds");
     let other = p.add_device(8);
-    assert_eq!(ticked(&p, "Preferences"), Some(true), "as before");
+    assert_eq!(ticked(&p, "Preferences"), Some(false), "nothing to begin");
     p.click("Preferences");
-    assert_eq!(ticked(&p, "Preferences"), Some(false));
+    assert_eq!(ticked(&p, "Preferences"), Some(true));
+    let kinds = p.pair(0).kinds();
+    assert!(kinds.prefs && !kinds.mappings && !kinds.kits);
     let s = &p.s.fades_sync;
-    let kinds = s.devices[0].shared.kinds.expect("chosen");
-    assert!(!kinds.prefs && kinds.mappings && kinds.kits);
     let same = s.devices.iter().find(|d| d.id == other).expect("listed");
-    assert_eq!(same.shared.kinds, None, "the other device keeps its own");
+    assert!(same.pair.is_empty(), "the other pair keeps its own");
 }
 
 #[test]
 fn the_kits_are_offered_only_with_the_drum_machine() {
     let (mut p, _) = opened(PHONE, "share-kits");
-    assert_eq!(ticked(&p, "Kits"), Some(true));
+    p.click("Kits");
     p.s.features = p.s.features.with(Feature::DrumMachine, false);
     p.frames(2);
     assert!(p.node("Kits").is_none(), "{:?}", p.texts());
     p.click("Preferences");
-    let kinds = p.s.fades_sync.devices[0].shared.kinds.expect("chosen");
-    assert!(kinds.kits, "the choice is kept");
+    assert!(p.pair(0).kinds().kits, "the choice is kept");
+}
+
+/// Both have a collection "Tracks", the one here ticked.
+fn same_name(test: &str) -> (Page, String) {
+    let (mut p, id) = opened(PHONE, test);
+    p.s.fades_sync = p.s.fades_sync.with_music(Music::NoAudio);
+    p.hears(&id, "tracks", "theirs");
+    p.click("Tracks (collection)");
+    (p, id)
 }
 
 #[test]
-fn a_share_from_the_device_is_said_and_one_left_out_can_be_added() {
-    let (mut p, id) = opened(PHONE, "share-theirs");
-    let own = p.own().to_string();
+fn two_of_one_name_ask_in_a_dialog_and_later_leaves_it_on_the_card() {
+    let (mut p, _) = same_name("share-conflict");
+    assert!(p.shows("Same name on both devices"), "{:?}", p.texts());
+    assert!(p.shows("Needs your answer"), "{:?}", p.texts());
+    // Escape is Later.
+    p.key(egui::Key::Escape);
+    assert!(!p.shows("Same name on both devices"), "{:?}", p.texts());
+    assert!(p.shows("Needs your answer"), "still on the card");
+    p.click("Merge into one collection");
+    assert!(!p.shows("Needs your answer"), "{:?}", p.texts());
+    assert_eq!(p.pair(0).merges().len(), 1);
+}
+
+/// 50 of the 60 tracks of "Tracks", shared with the iPad, went here.
+fn most_gone(size: egui::Vec2, test: &str) -> (Page, String) {
+    let (mut p, id) = opened(size, test);
+    p.s.fades_sync = p.s.fades_sync.with_music(Music::NoAudio);
+    p.frames(2);
+    p.click("Tracks (collection)");
+    gone_at(&p, 7);
+    p.frames(2);
+    (p, id)
+}
+
+fn gone_at(p: &Page, at: u64) {
+    let removal = fades_syncdata::leaving::Removal {
+        at,
+        tracks: (0..50).map(|n| format!("u{n}")).collect(),
+        of: 60,
+    };
+    p.handle.borrow_mut().hear_removal("t", removal);
+}
+
+const ASKED: &str = "Remove on the other device too?";
+
+#[test]
+fn most_of_a_collection_gone_asks_and_each_answer_is_kept() {
+    for (button, reply) in [
+        ("Remove there too", Reply::Remove),
+        ("Keep them", Reply::Keep),
+    ] {
+        let (mut p, _) = most_gone(FULL, "share-gone");
+        assert!(p.shows(ASKED), "{:?}", p.texts());
+        assert!(
+            p.shows("50 of 60 tracks of \"Tracks\" are gone from this device. Remove them on iPad"),
+            "{:?}",
+            p.texts()
+        );
+        assert!(p.shows("Needs your answer"), "{:?}", p.texts());
+        // Enter is no answer; Escape is Later: the card keeps asking.
+        p.key(egui::Key::Enter);
+        assert!(p.shows(ASKED), "{:?}", p.texts());
+        p.key(egui::Key::Escape);
+        assert!(!p.shows(ASKED), "{:?}", p.texts());
+        assert_eq!(p.handle.borrow_mut().reply_of("t"), None);
+        assert!(p.shows("Needs your answer"), "still on the card");
+        p.click(button);
+        assert_eq!(p.handle.borrow_mut().reply_of("t"), Some(reply));
+        assert!(!p.shows("Needs your answer"), "{:?}", p.texts());
+        assert!(p.node(button).is_none(), "{:?}", p.texts());
+        // A later one is another question.
+        gone_at(&p, 9);
+        p.frames(2);
+        assert!(p.shows(ASKED), "{:?}", p.texts());
+    }
+}
+
+#[test]
+fn the_other_devices_card_says_where_the_answer_is_waited_for() {
+    let (mut p, id) = opened(PHONE, "share-gone-there");
+    p.s.fades_sync = p.s.fades_sync.with_music(Music::NoAudio);
+    p.frames(2);
+    p.click("Tracks (collection)");
     let theirs = Summary {
-        collections: vec![SummaryCollection {
-            id: "theirs".to_owned(),
-            name: "Field notes".to_owned(),
-            tracks: 12,
-            bytes: 90_000_000,
-            to: vec![own],
-            ..SummaryCollection::default()
-        }],
+        asks: [("t".to_owned(), 50)].into(),
         ..Summary::default()
     };
-    p.s.fades_sync.ignored = vec!["theirs".to_owned()];
     p.handle.borrow_mut().hear_catalog(&id, &theirs);
     p.frames(2);
     assert!(
-        p.shows("iPad shares with this device: Field notes"),
+        p.shows("Waiting for your answer on iPad"),
         "{:?}",
         p.texts()
     );
-    p.click("Add");
-    assert!(p.s.collections.index_of_id("theirs").is_some());
-    assert_eq!(p.s.fades_sync.ignored.len(), 0);
-    assert!(p.node("Add").is_none(), "{:?}", p.texts());
+    assert!(!p.shows(ASKED) && p.node("Keep them").is_none());
+}
+
+#[test]
+fn renaming_the_one_here_settles_it() {
+    let (mut p, _) = same_name("share-rename");
+    p.key(egui::Key::Escape);
+    p.click("Rename the one here…");
+    p.frame(vec![egui::Event::Text(" at home".to_owned())]);
+    p.frames(2);
+    p.key(egui::Key::Enter);
+    let i = p.s.collections.index_of_id("t").expect("still here");
+    assert_eq!(p.s.collections.list()[i].name, "Tracks at home");
+    assert!(!p.shows("Needs your answer"), "{:?}", p.texts());
+    assert!(p.pair(0).merges().is_empty(), "nothing is merged");
 }
 
 /// The open card with each choice, on a phone, a tablet and a wide window.
@@ -197,13 +291,17 @@ fn pictures_of_what_is_shared() {
         fades_formats::env::var_os("FADES_SYNC_SHOTS").expect("FADES_SYNC_SHOTS=<dir>"),
     );
     std::fs::create_dir_all(&dir).expect("folder");
-    for state in ["nothing", "everything", "some", "choose"] {
+    for state in ["nothing", "some", "choose", "conflict", "gone", "gone-card"] {
         for (wide, size) in [
             ("phone", egui::vec2(390.0, 844.0)),
             ("pad", egui::vec2(820.0, 900.0)),
             ("mac", egui::vec2(1200.0, 900.0)),
         ] {
-            let (mut p, id) = opened(size, "share-pictures");
+            let (mut p, id) = if state.starts_with("gone") {
+                most_gone(size, "share-pictures")
+            } else {
+                opened(size, "share-pictures")
+            };
             p.textures = Some(crate::test_pictures::Textures::default());
             p.ctx.set_pixels_per_point(2.0);
             p.ctx.set_fonts(crate::theme::fonts());
@@ -212,10 +310,15 @@ fn pictures_of_what_is_shared() {
             p.connect(9);
             p.frames(2);
             match state {
-                "everything" => p.click("Everything"),
+                "conflict" => {
+                    p.hears(&id, "tracks", "theirs");
+                    p.click("Tracks (collection)");
+                    p.key(egui::Key::Escape);
+                }
+                "gone-card" => p.key(egui::Key::Escape),
                 "some" | "choose" => {
-                    p.share("t2", "Warm-up", &id);
-                    p.click("Choose…");
+                    p.hears(&id, "Field notes", "theirs");
+                    p.click("Tracks (collection)");
                     p.click("Road mix");
                     if state == "some" {
                         p.click("Done");

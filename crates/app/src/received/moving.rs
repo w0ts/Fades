@@ -16,7 +16,7 @@ use fades_library::Library;
 use fades_library::received::{Origin, ReceivedFile};
 use serde::{Deserialize, Serialize};
 
-use super::placer::{self, LibraryAccess as _, Locked, Source};
+use super::placer::{self, LibraryAccess, Locked, Source};
 use super::sweep::{self, Known, Need, Ready, Resolved, Waits};
 
 /// The folder name Fades Share gave each giver's files before.
@@ -235,7 +235,7 @@ fn stems_beside(track: &Path) -> [PathBuf; 2] {
     ]
 }
 
-fn moves_stems(from: &Path, to: &Path) {
+pub(crate) fn moves_stems(from: &Path, to: &Path) {
     for (old, new) in stems_beside(from).into_iter().zip(stems_beside(to)) {
         if old.is_file()
             && !new.exists()
@@ -343,7 +343,7 @@ fn remove_emptied(file: &Path, base: &Path) {
     }
 }
 
-fn append(log: &Path, line: &Moved) -> Result<(), String> {
+pub(crate) fn append(log: &Path, line: &Moved) -> Result<(), String> {
     let text = serde_json::to_string(line).map_err(|e| e.to_string())?;
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -370,17 +370,21 @@ pub(crate) fn read_log(log: &Path) -> Vec<Moved> {
         .collect()
 }
 
-fn path_of(access: &mut Locked<'_>, row: i64) -> Option<String> {
+fn path_of(access: &mut impl LibraryAccess, row: i64) -> Option<String> {
     access.with(|l| l.path_of_row(row)).ok().flatten()
 }
 
 /// After a stop halfway: a row still at its old path whose file is gone
 /// from there and is at the new one points at the new one. How many.
 pub(crate) fn resume(lib: &Mutex<Library>, log: &Path) -> usize {
-    let mut access = Locked(lib);
+    resume_in(&mut Locked(lib), log)
+}
+
+/// [`resume`] for a library however the caller holds it.
+pub(crate) fn resume_in(access: &mut impl LibraryAccess, log: &Path) -> usize {
     let mut done = 0;
     for m in read_log(log) {
-        let at_old = path_of(&mut access, m.row).as_deref() == Some(&*m.from.to_string_lossy());
+        let at_old = path_of(access, m.row).as_deref() == Some(&*m.from.to_string_lossy());
         if at_old && !m.from.exists() && m.to.is_file() {
             let pointed =
                 access.with(|l| l.repoint(&[(m.row, m.to.to_string_lossy().into_owned())]));

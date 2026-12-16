@@ -91,6 +91,9 @@ impl Browser {
     pub(super) fn collection_rows(&mut self, ui: &mut Ui) {
         let collections = self.collections.list.clone();
         for (index, c) in collections.list().iter().enumerate() {
+            if collections.hidden_row(index, self.collections.first_holds) {
+                continue;
+            }
             let on = collections.is_active(index);
             let action = RowAction::Collection(CollectionAction::Toggle(index));
             let menu = Some((&collections, index));

@@ -70,6 +70,13 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// Says that a record that was gone exists again, from now.
+    pub(crate) fn exists_again(&mut self, kind: Kind, key: &str) -> Result<()> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let ms = now.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
+        self.write(kind, key, EXISTS, exists_value(true), ms)
+    }
+
     /// Brings one record's registers in line with what the library holds.
     /// `alive`: the record is in the library; `groups`: its current field
     /// groups; `moved_to`: for a record that is gone because its identity

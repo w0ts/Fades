@@ -245,6 +245,7 @@ pub(crate) fn receive_plan(
             }
         };
         out.push(Receive {
+            short: None,
             peer: guest,
             name,
             folder,

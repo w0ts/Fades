@@ -30,9 +30,14 @@ pub(super) fn remove_row(ui: &mut Ui, handle: &Handle) {
     });
 }
 
-/// The question before a device is removed, while it is open. Drawn by the
-/// Fades Sync page while it shows, else by the app.
+/// The question before a device is removed, while it is open, and the ones
+/// about most of a collection gone at once and two lists of the same name. Drawn by the Fades Sync page while it
+/// shows, else by the app.
 pub(crate) fn dialogs(ctx: &egui::Context, s: &mut Settings, handle: &Handle) {
+    // One question at a time.
+    if !super::fades_sync_removal::dialog(ctx, s, handle) {
+        super::fades_sync_ask::dialog(ctx, s, handle);
+    }
     let mut host = handle.borrow_mut();
     let Some((id, name, ask)) = host.scope.forget.take() else {
         return;

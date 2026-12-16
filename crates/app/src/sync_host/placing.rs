@@ -151,6 +151,10 @@ impl SyncHost {
         }
         self.placing.loaded = paths.map(str::to_owned).collect();
         self.placing.due = true;
+        if std::mem::take(&mut self.pairs.left_waiting) > 0 {
+            self.schedule
+                .note(super::schedule::Why::Arrived, Instant::now());
+        }
     }
 
     /// An answer about received music came: sweep at the next chance.
@@ -226,6 +230,10 @@ impl SyncHost {
                     }
                     if report.placed > 0 {
                         self.audio_due = true;
+                        // The own devices are told what is here now.
+                        if settings.devices.iter().any(|d| settings.takes_part(d)) {
+                            self.schedule.note(super::schedule::Why::Edited, now);
+                        }
                     }
                 }
                 Err(_) => log::warn!("fades sync: the received files sweep stopped"),

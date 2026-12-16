@@ -9,26 +9,39 @@
 //!   device's choices.
 //! - [`full_catalog`] is the library as a choice sees it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use fades_library::smart::{CollectionMembers as _, Context};
 use fades_library::{Library, Query};
 use fades_syncdata::given::Gives;
 use fades_syncdata::scope_db;
-use fades_syncdata::{Catalog, ListKind, ScopeSource, Takes};
+use fades_syncdata::{Catalog, ListKind, ScopeSource, Summary, Takes};
 
+use super::leaving;
 use crate::collections::Collections;
 
+/// The collections (by identity) shared with each own device (their IDs).
+pub(crate) type SharedTo = BTreeMap<String, Vec<String>>;
+
 /// The lists, with what the smart lists match, and the collections with
-/// their members.
+/// their members. `shared`: whom each collection is shared with; `wanted`:
+/// what those devices want back of it.
 pub(crate) fn full_catalog(
     lib: &mut Library,
     collections: &Collections,
+    (shared, wanted): (&SharedTo, &WantedBack),
 ) -> Result<Catalog, String> {
     let mut catalog = scope_db::catalog(lib).map_err(|e| e.to_string())?;
     let uids = scope_db::track_uids(lib.sync_connection()).map_err(|e| e.to_string())?;
     let tracks = lib.tracks().map_err(|e| e.to_string())?;
-    let scopes = collections.scopes();
+    // A track that came from another device belongs to the collection it has
+    // there, not to the local one its file happens to sit in; and it is
+    // never one of this device's own, even once no device sends it any
+    // more (whoever sent it, listed or not).
+    let mut arrived = fades_syncdata::arrived::arrived_tracks(lib.sync_connection())
+        .map_err(|e| e.to_string())?;
+    let scopes = collections.scopes().with_arrived(&arrived);
     let cx = Context {
         collections: Some(&scopes),
         ..Context::default()
@@ -47,30 +60,49 @@ pub(crate) fn full_catalog(
             .filter_map(|t| uids.get(&t.id).cloned())
             .collect();
     }
-    // A track that came from another device belongs to the collection it has
-    // there, not to the local one its file happens to sit in.
-    let arrived: std::collections::BTreeSet<i64> =
+    arrived.extend(
         scope_db::synced_collections(lib.sync_connection())
             .map_err(|e| e.to_string())?
             .into_values()
-            .flatten()
-            .collect();
-    for name in scopes.names() {
-        let members = tracks
+            .flatten(),
+    );
+    let untouched = collections.untouched_first()
+        && shared
+            .get(&collections.list()[0].id)
+            .is_none_or(Vec::is_empty);
+    for (i, name) in scopes.names().into_iter().enumerate() {
+        // One that arrived is offered again where another device lost it.
+        let wanted = collections.list().get(i).and_then(|c| wanted.get(&c.id));
+        let offered = |id: &i64| {
+            !arrived.contains(id)
+                || wanted.is_some_and(|w| uids.get(id).is_some_and(|uid| w.contains(uid)))
+        };
+        let members: BTreeSet<String> = tracks
             .iter()
-            .filter(|t| !arrived.contains(&t.id))
+            .filter(|t| offered(&t.id))
             .filter(|t| scopes.holds(&name, t) == Some(true))
             .filter_map(|t| uids.get(&t.id).cloned())
             .collect();
+        // The empty collection of a fresh install is nothing to share, nor
+        // one of the same name as another device's.
+        if i == 0 && untouched && members.is_empty() {
+            continue;
+        }
         catalog.collections.insert(name, members);
     }
-    catalog.collection_info = collection_info(collections);
+    catalog.collection_info = collection_info(collections, shared)
+        .into_iter()
+        .filter(|c| catalog.collections.contains_key(&c.name))
+        .collect();
     Ok(catalog)
 }
 
 /// Each collection of this device's identity, name and the devices it is
 /// shared with, as the catalog publishes them.
-pub(crate) fn collection_info(collections: &Collections) -> Vec<fades_syncdata::CollectionInfo> {
+pub(crate) fn collection_info(
+    collections: &Collections,
+    shared: &SharedTo,
+) -> Vec<fades_syncdata::CollectionInfo> {
     collections
         .list()
         .iter()
@@ -79,7 +111,7 @@ pub(crate) fn collection_info(collections: &Collections) -> Vec<fades_syncdata::
             id: c.id.clone(),
             name: c.name.clone(),
             named: c.named,
-            to: c.shared_with.clone(),
+            to: shared.get(&c.id).cloned().unwrap_or_default(),
         })
         .collect()
 }
@@ -91,7 +123,27 @@ pub(crate) struct ScopeWork {
     collections: Collections,
     /// What this device gives each own device (see `given`).
     gives: Option<Gives>,
+    /// Whom each collection is shared with.
+    shared: SharedTo,
+    /// What the summary says besides the lists: the pairs, whether this
+    /// device syncs, what waits for space (see `SyncHost::summary_extras`).
+    extras: Summary,
+    /// The tracks other own devices want back, by shared collection.
+    wanted: WantedBack,
+    /// Following the tracks that left a shared collection, when files may
+    /// move.
+    leave: Option<leaving::Job>,
+    /// What following them found and did, for the summary and the app.
+    left: LeftHere,
 }
+
+/// The tracks (identities) other own devices want back of each shared
+/// collection (its identity), whoever added them.
+pub(crate) type WantedBack = BTreeMap<String, BTreeSet<String>>;
+
+/// What a round's look at the shared collections did, read by the host once
+/// the round ends.
+pub(crate) type LeftHere = Arc<Mutex<leaving::Done>>;
 
 impl ScopeWork {
     /// `takes`: what this device takes of each other one (its Music choice
@@ -101,23 +153,59 @@ impl ScopeWork {
             takes,
             collections: collections.clone(),
             gives: None,
+            shared: SharedTo::new(),
+            extras: Summary::default(),
+            wanted: WantedBack::new(),
+            leave: None,
+            left: LeftHere::default(),
+        }
+    }
+
+    /// The work following what left the shared collections; what it did is
+    /// put in `left`.
+    #[must_use]
+    pub fn leaving(self, job: leaving::Job, left: &LeftHere) -> Self {
+        Self {
+            leave: Some(job),
+            left: Arc::clone(left),
+            ..self
         }
     }
 
     /// The work with what this device gives each own device, published in
-    /// its catalog file.
+    /// its catalog file, and whom each collection is shared with.
     #[must_use]
-    pub fn giving(self, gives: Gives) -> Self {
+    pub fn giving(self, gives: Gives, shared: SharedTo) -> Self {
         Self {
             gives: Some(gives),
+            shared,
             ..self
         }
+    }
+
+    /// The work offering again what other own devices want back.
+    #[must_use]
+    pub fn offering(self, wanted: WantedBack) -> Self {
+        Self { wanted, ..self }
+    }
+
+    /// The work with what the summary says besides the lists.
+    #[must_use]
+    pub fn telling(self, extras: Summary) -> Self {
+        Self { extras, ..self }
     }
 }
 
 impl ScopeSource for ScopeWork {
     fn catalog(&self, lib: &mut Library) -> Result<(Catalog, BTreeMap<String, u64>), String> {
-        let catalog = full_catalog(lib, &self.collections)?;
+        let mut collections = None;
+        if let Some(job) = &self.leave {
+            let done = leaving::run(lib, &self.collections, job)?;
+            collections = self.collections.with_left_folders(done.folders.iter());
+            *self.left.lock().unwrap_or_else(PoisonError::into_inner) = done;
+        }
+        let collections = collections.as_ref().unwrap_or(&self.collections);
+        let catalog = full_catalog(lib, collections, (&self.shared, &self.wanted))?;
         let sizes = scope_db::audio_files(lib.sync_connection())
             .map_err(|e| e.to_string())?
             .into_iter()
@@ -132,6 +220,25 @@ impl ScopeSource for ScopeWork {
 
     fn gives(&self) -> Option<Gives> {
         self.gives.clone()
+    }
+
+    fn summary(&self, summary: Summary) -> Summary {
+        let left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        Summary {
+            holds: left.holds.clone(),
+            left: left.left.clone(),
+            asks: left
+                .asks
+                .iter()
+                .map(|(id, a)| (id.clone(), a.tracks.len()))
+                .collect(),
+            wants: left.wants.clone(),
+            pairs: self.extras.pairs.clone(),
+            off: self.extras.off,
+            paused: self.extras.paused.clone(),
+            waiting: self.extras.waiting.clone(),
+            ..summary
+        }
     }
 }
 

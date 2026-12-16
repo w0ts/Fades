@@ -76,6 +76,11 @@ pub trait ScopeSource: Send + Sync + std::fmt::Debug {
     fn gives(&self) -> Option<crate::given::Gives> {
         None
     }
+    /// The summary this device publishes, with what only the app knows
+    /// added (what it shares with each own device, whether it syncs).
+    fn summary(&self, summary: Summary) -> Summary {
+        summary
+    }
 }
 
 /// [`SyncTransport`] for a running `fades_bep::SyncEngine`. A folder counts as
@@ -404,7 +409,8 @@ impl SyncData {
             Error::Invalid(format!("the list of playlists cannot be worked out: {e}"))
         })?;
         if let Some(root) = &c.catalog_root {
-            scope_file::write_summary(root, &c.device, &Summary::of(&catalog, &sizes))?;
+            let summary = source.summary(Summary::of(&catalog, &sizes));
+            scope_file::write_summary(root, &c.device, &summary)?;
         }
         let takes = scope_file::agreed(&c.library_root, &c.device, &source.takes());
         Ok(Some(Published {

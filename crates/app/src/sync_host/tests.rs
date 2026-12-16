@@ -11,6 +11,7 @@ use super::settings::Music;
 use super::*;
 
 mod pace;
+mod pairs;
 mod progress;
 mod roles;
 mod share;
@@ -24,6 +25,13 @@ struct Side {
     /// The questions about received music answered so far (each answered
     /// as the person would: into the first collection here).
     answered: Vec<crate::received::sweep::Need>,
+}
+
+/// `collections` with the first called "Own" and identities given: each
+/// side names its own one differently where it shares it (`Side::called`).
+fn named(collections: &crate::collections::Collections) -> crate::collections::Collections {
+    let named = collections.renamed(0, "Own").expect("a free name");
+    named.with_identities().unwrap_or(named)
 }
 
 fn side(name: &str) -> Side {
@@ -55,26 +63,61 @@ fn side(name: &str) -> Side {
             ..SyncSettings::default()
         },
         // One folder: what is received goes there, under its sender.
-        collections: crate::collections::Collections::from_folders(vec![
+        collections: named(&crate::collections::Collections::from_folders(vec![
             dir.path().join("Received"),
-        ]),
+        ])),
         dir,
         answered: Vec::new(),
     }
 }
 
 impl Side {
+    /// This side's first collection under its own name, so two sides have no
+    /// two collections of the same name.
+    fn called(mut self, name: &str) -> Self {
+        self.collections = self.collections.renamed(0, name).expect("a free name");
+        self
+    }
+
+    /// Syncing on, and this side's collections ticked with every device.
+    fn share_all(&mut self) {
+        let own = self.id().to_string();
+        self.settings = self.settings.sharing_all(&self.collections, &own);
+    }
+
+    /// `item` ticked or unticked for the pair with `peer`, on this side.
+    fn tick_item(&mut self, peer: DeviceId, item: &str, on: bool) {
+        let own = self.id().to_string();
+        self.settings = self.settings.with_ticked(&peer.to_string(), item, on, &own);
+    }
+
     fn id(&self) -> DeviceId {
         self.host.device_id().expect("identity")
     }
 
     fn tick(&mut self) -> Outcome {
+        self.tick_with(items::Snapshot::default)
+    }
+
+    /// One frame, as the app's: `things` is what a round takes along of
+    /// its settings.
+    fn tick_with(&mut self, things: impl FnOnce() -> items::Snapshot) -> Outcome {
         // As the app does: every collection has its identity.
         if let Some(next) = self.collections.with_identities() {
             self.collections = next;
         }
+        let followed = self.host.follow_pairs(&self.settings, &self.collections);
+        if let Some(next) = followed.settings {
+            self.settings = next;
+        }
+        if let Some(next) = followed.collections {
+            self.collections = next;
+        }
         self.host.use_collections(&self.collections);
         let out = self.host.tick(&self.settings, "", Instant::now());
+        if let Some(next) = self.collections.with_left_folders(out.left_folders.iter()) {
+            self.collections = next;
+        }
         self.answer_needs();
         if let Some(next) = self.host.learned_roles(&self.settings) {
             self.settings = next;
@@ -83,12 +126,8 @@ impl Side {
             self.settings = next;
         }
         if out.due {
-            self.host.start_round(
-                items::Snapshot::default(),
-                &self.settings,
-                &self.collections,
-                "",
-            );
+            self.host
+                .start_round(things(), &self.settings, &self.collections, "");
         }
         out
     }
@@ -200,7 +239,7 @@ fn run_until(a: &mut Side, b: &mut Side, mut done: impl FnMut(&mut Side, &mut Si
 
 #[test]
 fn a_device_that_asks_is_accepted_on_the_other_side_and_syncs() {
-    let (mut a, mut b) = (side("Studio Mac"), side("iPad"));
+    let (mut a, mut b) = (side("Studio Mac").called("Mac music"), side("iPad"));
     a.add_track("aa01", "Opening");
     let (a_id, b_id) = (a.id(), b.id());
     // B lists nobody but may be found; A adds B by ID and address.
@@ -210,8 +249,8 @@ fn a_device_that_asks_is_accepted_on_the_other_side_and_syncs() {
         .settings
         .with_device(&b_id.to_string(), a_id)
         .and_then(|s| s.with_address(&b_id.to_string(), &format!("127.0.0.1:{port}")))
-        .expect("b on a")
-        .giving_all();
+        .expect("b on a");
+    a.share_all();
     run_until(&mut a, &mut b, |_, b| b.host.request().is_some());
     let request = b.host.request().expect("b is asked");
     assert_eq!((request.id, request.name.as_str()), (a_id, "Studio Mac"));
@@ -230,7 +269,7 @@ fn a_device_that_asks_is_accepted_on_the_other_side_and_syncs() {
         start.elapsed() > Duration::from_secs(2)
     });
     assert!(b.titles().is_empty(), "nothing before the choice");
-    b.settings = b.settings.giving_all();
+    b.settings = b.settings.with_music(Music::NoAudio);
     run_until(&mut a, &mut b, |_, b| {
         b.titles() == ["Opening"] && !b.host.busy()
     });
@@ -310,14 +349,14 @@ fn a_connected_device_names_itself_unless_the_person_named_it() {
 
 #[test]
 fn two_hosts_sync_a_library_over_loopback() {
-    let (mut a, mut b) = (side("Studio Mac"), side("Laptop"));
+    let (mut a, mut b) = (side("Studio Mac").called("Mac music"), side("Laptop"));
     a.add_track("aa01", "Opening");
     let (a_id, b_id) = (a.id(), b.id());
     a.settings = a
         .settings
         .with_device(&b_id.to_string(), a_id)
-        .expect("b on a")
-        .giving_all();
+        .expect("b on a");
+    a.share_all();
     a.tick();
     let port = a.host.listen_port().expect("a listens");
     b.settings = b
@@ -325,7 +364,7 @@ fn two_hosts_sync_a_library_over_loopback() {
         .with_device(&a_id.to_string(), b_id)
         .and_then(|s| s.with_address(&a_id.to_string(), &format!("127.0.0.1:{port}")))
         .expect("a on b")
-        .giving_all();
+        .with_music(Music::NoAudio);
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(90) {
         a.tick();
@@ -404,16 +443,15 @@ fn assert_placed(b: &Side, a_id: DeviceId) {
         placed_files.push(rel.to_string_lossy().replace('\\', "/"));
     }
     placed_files.sort();
-    // A's own name for it names the folder (it is "Collection 2" here:
-    // B has a "Collection" of its own); A's folder is named by its short
-    // ID while it has given no name.
+    // A's own name for it names the folder; A's folder is named by its
+    // short ID while it has given no name.
     let a = a_id.short_text();
     assert_eq!(
         placed_files,
         [
-            format!("Collection/{a}/u1.mp3"),
-            format!("Collection/{a}/u2.mp3"),
-            format!("Gig/{a}/Live/u3.mp3")
+            format!("Gig/{a}/Live/u3.mp3"),
+            format!("Home/{a}/u1.mp3"),
+            format!("Home/{a}/u2.mp3")
         ]
     );
     let placed: i64 = b
@@ -454,11 +492,15 @@ fn full_side(name: &str) -> Side {
     let mut a = side(name);
     let home = a.dir.path().join("music").join("home");
     let gig = a.dir.path().join("music").join("gig");
-    a.collections = crate::collections::Collections::from_folders(vec![home])
-        .created("Gig")
-        .expect("created")
-        .with_folder(1, gig)
-        .expect("folder");
+    a.collections = named(
+        &crate::collections::Collections::from_folders(vec![home])
+            .created("Gig")
+            .expect("created")
+            .with_folder(1, gig)
+            .expect("folder"),
+    )
+    .renamed(0, "Home")
+    .expect("a free name");
     let ids: Vec<i64> = [
         ("home", "u1", "One"),
         ("home", "u2", "Two"),
@@ -522,10 +564,9 @@ fn an_empty_device_gets_only_the_picked_lists_their_tracks_and_audio() {
         .filter(|l| l.name == "P1" || l.name == "P2")
         .map(|l| l.key.clone())
         .collect();
-    let b_text = b_id.to_string();
-    a.settings = picks.iter().fold(a.settings.clone(), |s, key| {
-        s.with_shared_list(&b_text, key, true)
-    });
+    for key in &picks {
+        a.tick_item(b_id, &fades_syncdata::pair::list_item(key), true);
+    }
     a.host.sync_now();
     b.settings = b.settings.with_music(Music::NoAudio);
     let start = Instant::now();

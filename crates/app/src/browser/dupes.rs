@@ -553,10 +553,11 @@ impl Browser {
         self.dupes.trasher = trasher;
     }
 
-    /// Waits for the search to end (tests).
+    /// Waits for the search to end (tests): up to a minute, it runs at the
+    /// lowest priority beside every other test.
     #[cfg(test)]
     pub(crate) fn wait_for_dupes(&mut self) {
-        for _ in 0..500 {
+        for _ in 0..6000 {
             self.poll_dupes();
             if self.dupes.job.is_none() {
                 return;

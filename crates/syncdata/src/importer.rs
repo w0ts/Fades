@@ -29,7 +29,7 @@ use crate::project::{Effects, project_track};
 use crate::project_lists::{pending, project_entries, project_nodes, project_session};
 use crate::record::{Cell, Kind, Register, merge};
 use crate::scope_db;
-use crate::scope_file::{self, Filter, SourceScope, Takes};
+use crate::scope_file::{self, Filter, Local, SourceScope, Takes};
 use crate::shard::{self, Read, Skip};
 use crate::share_in::{Admitted, Gate};
 
@@ -134,6 +134,32 @@ impl ScopePlan {
     fn known(&self) -> BTreeSet<String> {
         let taken = self.sources.keys().chain(&self.waiting);
         taken.cloned().collect()
+    }
+
+    /// The tracks still shared with any device, or whose audio is here;
+    /// `None` (nothing is let go) unless all of it is known: every listed
+    /// device's list settled on both sides (`agreed`: as their catalogs
+    /// have it), its catalog here and read, and none taken whole.
+    fn covered(&self, agreed: &Takes) -> Option<BTreeSet<String>> {
+        let known = |(id, l): (&String, &Local)| {
+            l.settled && !l.held && self.sources.contains_key(&shard::device_dir(id))
+        };
+        if agreed.is_empty() || !self.held.is_empty() || !agreed.iter().all(known) {
+            return None;
+        }
+        let mut out: BTreeSet<String> = agreed
+            .values()
+            .flat_map(|l| l.audio_here.iter().cloned())
+            .collect();
+        for s in self.sources.values() {
+            match &s.filter {
+                Filter::Parts { tracks, .. } if s.problem.is_none() => {
+                    out.extend(tracks.iter().cloned());
+                }
+                _ => return None,
+            }
+        }
+        Some(out)
     }
 
     fn filter(&self, device: &str) -> Filter {
@@ -383,6 +409,7 @@ impl Importer {
         fx.nodes_removed += projected.nodes_removed;
         fx.entries_removed += projected.entries_removed;
         fx.plays_removed += projected.plays_removed;
+        self.let_go(tx, plan, &mut fx)?;
         // After the projection: the rows carry their new identities.
         if changed.iter().any(|(kind, _)| *kind == Kind::Track) {
             compact::prune_moved(tx)?;
@@ -395,6 +422,22 @@ impl Importer {
         report.registers_seen = seen;
         report.registers_changed = changed_regs;
         Ok((stats, (rows_before, fx)))
+    }
+
+    /// The stand-ins (rows without audio here) of the own devices' tracks
+    /// that are no longer shared leave the library; a track with its audio
+    /// here always stays.
+    fn let_go(&self, tx: &Transaction<'_>, plan: &ScopePlan, fx: &mut Effects) -> Result<()> {
+        let Some(takes) = self.takes.as_ref().filter(|_| self.gate.is_none()) else {
+            return Ok(());
+        };
+        let agreed = scope_file::agreed(&self.root, &self.device, takes);
+        if let Some(covered) = plan.covered(&agreed) {
+            let devices: BTreeSet<String> = plan.sources.keys().cloned().collect();
+            fx.tracks_removed +=
+                crate::arrived::forget_uncovered(tx, &self.device, &devices, &covered)?;
+        }
+        Ok(())
     }
 
     /// Works out what this device's choices change. A choice that grew

@@ -8,7 +8,7 @@ use fades_syncdata::{ImportPlan, IntakeReport, Progress};
 use super::DeviceView;
 use super::peers::Link;
 use crate::i18n::tr;
-use crate::wifi_sync::rules::{ago, group_digits};
+use crate::wifi_sync::rules::group_digits;
 
 /// Where the choice of what to sync stands.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -109,40 +109,6 @@ pub(crate) fn connection_at(d: &DeviceView, now: SystemTime) -> &'static str {
             }
             _ => tr("Not connected"),
         },
-    }
-}
-
-/// What a device is doing: its audio coming (`audio`), a round running with
-/// it (`syncing`), up to date and since when, or when it was last seen.
-pub(crate) fn device_line(
-    d: &DeviceView,
-    chosen: bool,
-    audio: Option<&str>,
-    syncing: bool,
-    now: SystemTime,
-) -> String {
-    let since = |at: SystemTime| ago(now.duration_since(at).unwrap_or_default());
-    if d.paused {
-        return tr("Paused: nothing is exchanged.").to_owned();
-    }
-    if !chosen {
-        return tr("Not syncing.").to_owned();
-    }
-    if let Some(line) = audio {
-        return line.to_owned();
-    }
-    // A round is running: not up to date, whatever the last one said.
-    if syncing && d.state.link != Link::Offline {
-        return tr("Connected, syncing…").to_owned();
-    }
-    match (d.state.link, d.state.up_to_date, d.state.synced_at) {
-        (Link::Offline, ..) => match d.state.last_seen {
-            Some(at) => format!("{} {}", tr("Last seen"), since(at)),
-            None => tr("Not seen yet").to_owned(),
-        },
-        (_, true, Some(at)) => format!("{}, {}", tr("Up to date"), since(at)),
-        (_, true, None) => tr("Up to date").to_owned(),
-        (_, false, _) => tr("Connected, syncing…").to_owned(),
     }
 }
 
@@ -341,7 +307,6 @@ mod tests {
     #[test]
     fn a_device_says_how_it_is_connected_and_what_it_does() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
-        let then = now - Duration::from_secs(120);
         let relay = device(Link::Relay, Some(now), false);
         assert_eq!(connection(&relay), "Relay");
         assert_eq!(
@@ -365,41 +330,6 @@ mod tests {
                 now
             ),
             "Not connected"
-        );
-        let mut synced = relay.clone();
-        synced.state.synced_at = Some(then);
-        assert_eq!(
-            device_line(&synced, true, None, false, now),
-            "Up to date, 2 min ago"
-        );
-        assert_eq!(
-            device_line(&synced, true, Some("Receiving audio 12 of 340"), false, now),
-            "Receiving audio 12 of 340"
-        );
-        assert!(device_line(&synced, false, None, false, now).starts_with("Not syncing"));
-        assert_eq!(
-            device_line(&synced, true, None, true, now),
-            "Connected, syncing…",
-            "a running round beats the last one's up to date"
-        );
-        let old = now - Duration::from_secs(600);
-        assert_eq!(
-            device_line(
-                &device(Link::Offline, Some(old), false),
-                true,
-                None,
-                false,
-                now
-            ),
-            "Last seen 10 min ago"
-        );
-        assert_eq!(
-            device_line(&device(Link::Offline, None, false), true, None, false, now),
-            "Not seen yet"
-        );
-        assert!(
-            device_line(&device(Link::Local, None, true), true, None, false, now)
-                .starts_with("Paused")
         );
         assert_eq!(shown_name("", "ABCDEFGHIJ"), "ABCDEFG");
         assert_eq!(shown_name("iPad", "ABCDEFGHIJ"), "iPad");

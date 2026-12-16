@@ -64,6 +64,14 @@ impl App {
             .sync
             .borrow_mut()
             .tick(&self.settings.fades_sync, &name, Instant::now());
+        if let Some(next) = self
+            .settings
+            .collections
+            .with_left_folders(outcome.left_folders.iter())
+        {
+            self.set_collections(next);
+        }
+        let lists_merged = self.follow_pairs();
         // What follows between the own devices by itself, never asked: the
         // collections they share (with the same identity), the newest
         // names, the folders music was placed in.
@@ -115,9 +123,26 @@ impl App {
                 &name,
             );
         }
-        if outcome.library_changed {
+        if outcome.library_changed || lists_merged {
             self.browser.refresh();
         }
+    }
+
+    /// Follows the pairs: what another own device ticked, unticked or
+    /// answered counts here too, this device does its part of a merge, and
+    /// the shared collections are marked. Returns whether lists merged.
+    fn follow_pairs(&mut self) -> bool {
+        let followed = self
+            .sync
+            .borrow_mut()
+            .follow_pairs(&self.settings.fades_sync, &self.settings.collections);
+        if let Some(next) = followed.settings {
+            self.settings.fades_sync = next;
+        }
+        if let Some(next) = followed.collections {
+            self.set_collections(next);
+        }
+        followed.lists_merged
     }
 
     /// What a round takes along of this device's settings.

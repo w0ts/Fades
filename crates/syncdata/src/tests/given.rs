@@ -298,3 +298,97 @@ fn with_one_device_not_updated_nothing_is_lost_and_rounds_settle() {
     );
     assert_eq!(round(&mut sides), (0, 0), "nothing more to say");
 }
+
+/// Every side's lists settled (both devices know the pair's one list).
+fn settle(sides: &mut [Side]) {
+    for side in sides {
+        for local in side.before.values_mut() {
+            local.settled = true;
+        }
+    }
+}
+
+/// The iPad after syncing, with the audio of t1 copied to it.
+fn pad_with_audio_of_t1() -> Vec<Side> {
+    let mut sides = present_state();
+    for _ in 0..3 {
+        round(&mut sides);
+    }
+    let copied = crate::track_map::link_file(&mut sides[1].dev.lib, "t1", "/pad/Tracks/t1.mp3");
+    assert!(copied.expect("linked"));
+    sides
+}
+
+#[test]
+fn starting_empty_keeps_all_audio_here_and_lets_only_the_stand_ins_go() {
+    let mut sides = pad_with_audio_of_t1();
+    settle(&mut sides);
+    // Every pair starts empty: the Mac gives nothing any more.
+    sides[0].gives = Some(gives(&[(PAD, Given::nothing()), (PHONE, Given::nothing())]));
+    for _ in 0..2 {
+        round(&mut sides);
+    }
+    assert_eq!(sides[1].uids(), set(&["pad-own", "t1"]), "t2, c1: no audio");
+    assert_eq!(sides[2].uids(), set(&["phone-own"]));
+    assert_eq!(sides[0].uids(), set(&["t1", "t2", "c1", "rest"]), "the Mac");
+    // Shared again: everything is back, the copied file still t1's.
+    sides[0].gives = Some(gives(&[(PAD, collections(&["tracks", "compos"]))]));
+    for _ in 0..2 {
+        round(&mut sides);
+    }
+    assert_eq!(sides[1].uids(), set(&["pad-own", "t1", "t2", "c1"]));
+    let path: String = sides[1]
+        .dev
+        .lib
+        .sync_connection()
+        .query_row("SELECT path FROM tracks WHERE uid = 't1'", [], |r| r.get(0))
+        .expect("t1");
+    assert_eq!(path, "/pad/Tracks/t1.mp3");
+}
+
+#[test]
+fn nothing_goes_while_a_list_is_unknown_or_audio_just_came() {
+    let all = set(&["pad-own", "t1", "t2", "c1"]);
+    let empty = || Some(gives(&[(PAD, Given::nothing())]));
+    // The pair is not known the same on both sides yet.
+    let mut sides = pad_with_audio_of_t1();
+    sides[0].gives = empty();
+    round(&mut sides);
+    assert_eq!(sides[1].uids(), all, "not settled");
+    // The Mac runs an earlier version again: it says nothing.
+    let mut sides = pad_with_audio_of_t1();
+    settle(&mut sides);
+    sides[0].gives = None;
+    round(&mut sides);
+    assert_eq!(sides[1].uids(), all, "an earlier version");
+    // Its catalog is missing, or cannot be read.
+    for damaged in [None, Some("not json")] {
+        let mut sides = pad_with_audio_of_t1();
+        settle(&mut sides);
+        let file = scope_file::file_of(sides[1].dev.root(), &shard::device_dir(MAC));
+        match damaged {
+            None => std::fs::remove_file(&file).expect("removed"),
+            Some(text) => std::fs::write(&file, text).expect("damaged"),
+        }
+        sides[1].import();
+        assert_eq!(sides[1].uids(), all, "catalog {damaged:?}");
+    }
+    // A listed device nothing has come from yet.
+    let mut sides = pad_with_audio_of_t1();
+    sides[1]
+        .before
+        .insert("DEV-NEW".to_owned(), Local::default());
+    settle(&mut sides);
+    sides[0].gives = empty();
+    round(&mut sides);
+    assert_eq!(sides[1].uids(), all, "a device not heard yet");
+    // t2's file came, its row does not know yet.
+    let mut sides = pad_with_audio_of_t1();
+    settle(&mut sides);
+    for local in sides[1].before.values_mut() {
+        local.audio_here = set(&["t2"]);
+    }
+    sides[0].gives = empty();
+    round(&mut sides);
+    assert_eq!(sides[1].uids(), set(&["pad-own", "t1", "t2"]));
+}

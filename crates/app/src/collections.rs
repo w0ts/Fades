@@ -43,8 +43,11 @@ pub struct Collection {
     /// When it was last named (milliseconds since 1970; 0: not known): the
     /// newest name wins between devices.
     pub named: u64,
-    /// The own devices it is shared with, by their IDs.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// The own devices it is shared with, by their IDs: what the pairs
+    /// tick (`SyncDevice::pair`), marked here for the left pane by
+    /// [`Collections::with_shares_marked`]. Never written: an earlier
+    /// version's ticks are read and replaced (every pair starts empty).
+    #[serde(skip_serializing)]
     pub shared_with: Vec<String>,
 }
 
@@ -70,11 +73,6 @@ impl Collection {
             ..Self::default()
         }
     }
-
-    /// Whether it is shared with the device `device` (its ID).
-    pub fn shared_with(&self, device: &str) -> bool {
-        self.shared_with.iter().any(|d| d == device)
-    }
 }
 
 /// The collections and those in use. Always at least one collection (or
@@ -90,6 +88,10 @@ pub struct Collections {
     /// (a new one is on); read only, never sent back.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     synced_off: Vec<String>,
+    /// The folders the tracks that left a shared collection went to ("Left
+    /// <collection>"): what is in them is in no collection.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left_folders: Vec<PathBuf>,
     /// No collection of this device is left, only synced ones (written so
     /// that an empty list is told from a missing one).
     bare: bool,
@@ -104,6 +106,7 @@ struct Saved {
     /// first collection is on. A saved empty list means none is on.
     active: Option<Active>,
     synced_off: Vec<String>,
+    left_folders: Vec<PathBuf>,
     bare: bool,
 }
 
@@ -124,6 +127,7 @@ impl From<Saved> for Collections {
         });
         let mut whole = Self::whole(saved.list, active.as_deref(), saved.bare);
         whole.synced_off = saved.synced_off;
+        whole.left_folders = saved.left_folders;
         whole
     }
 }
@@ -192,6 +196,15 @@ impl Collections {
             list,
             active,
             synced_off,
+            left_folders: Vec::new(),
+        }
+    }
+
+    /// The parts, with what these collections keep besides them.
+    fn rebuilt(&self, list: Vec<Collection>, active: Vec<usize>, synced_off: Vec<String>) -> Self {
+        Self {
+            left_folders: self.left_folders.clone(),
+            ..Self::assemble(list, active, synced_off)
         }
     }
 
@@ -241,6 +254,21 @@ impl Collections {
             None => vec![0],
         };
         Self::assemble(kept, active, Vec::new())
+    }
+
+    /// With `folders` as folders the tracks that left a shared collection
+    /// went to; `None` when they are all known.
+    pub fn with_left_folders<'a>(
+        &self,
+        folders: impl Iterator<Item = &'a PathBuf>,
+    ) -> Option<Self> {
+        let mut next = self.clone();
+        for folder in folders {
+            if !next.left_folders.contains(folder) {
+                next.left_folders.push(folder.clone());
+            }
+        }
+        (next.left_folders != self.left_folders).then_some(next)
     }
 
     pub fn list(&self) -> &[Collection] {
@@ -312,7 +340,7 @@ impl Collections {
         if next.list.is_empty() {
             // Folders back after the last collection was deleted: the
             // first collection is made again.
-            next = Self::assemble(
+            next = self.rebuilt(
                 vec![Collection::new(FIRST)],
                 vec![0],
                 self.synced_off.clone(),
@@ -408,11 +436,7 @@ impl Collections {
         } else {
             active_set(self.active.iter().copied().chain([index]), self.list.len())
         };
-        Some(Self::assemble(
-            self.list.clone(),
-            active,
-            self.synced_off.clone(),
-        ))
+        Some(self.rebuilt(self.list.clone(), active, self.synced_off.clone()))
     }
 
     /// Whether the collection other devices sent called `name` is on.
@@ -468,7 +492,7 @@ impl Collections {
             self.active.iter().copied().chain([list.len() - 1]),
             list.len(),
         );
-        Self::assemble(list, active, self.synced_off.clone())
+        self.rebuilt(list, active, self.synced_off.clone())
     }
 
     /// The collection another device shares, added here with its identity
@@ -541,14 +565,55 @@ impl Collections {
         changed.then_some(next)
     }
 
-    /// Collection `index` shared with device `device` or not.
-    pub fn with_shared(&self, index: usize, device: &str, on: bool) -> Option<Self> {
+    /// The collections with each one marked shared with the devices
+    /// `shared` names for its identity; `None` when nothing changes.
+    pub fn with_shares_marked(
+        &self,
+        shared: &std::collections::BTreeMap<String, Vec<String>>,
+    ) -> Option<Self> {
         let mut next = self.clone();
-        let c = next.list.get_mut(index)?;
-        c.shared_with.retain(|d| d != device);
-        if on {
-            c.shared_with.push(device.to_owned());
+        for c in &mut next.list {
+            c.shared_with = shared.get(&c.id).cloned().unwrap_or_default();
         }
+        (&next != self).then_some(next)
+    }
+
+    /// The collection with the identity `from` known by `into` from now on
+    /// (two collections of the same name on two devices merged into one:
+    /// its folders and members stay). When `into` is here already the two
+    /// become one with the folders of both, in the place of the first of
+    /// them. `None` when `from` is not here.
+    pub fn with_id_changed(&self, from: &str, into: &str) -> Option<Self> {
+        if from.is_empty() || into.is_empty() || from == into {
+            return None;
+        }
+        let index = self.index_of_id(from)?;
+        let mut next = self.clone();
+        into.clone_into(&mut next.list[index].id);
+        let Some(other) = self.index_of_id(into) else {
+            return Some(next);
+        };
+        let joined = self.list[other].clone();
+        let one = &mut next.list[index];
+        one.receive = one.receive.take().or(joined.receive);
+        one.named = joined.named;
+        for folder in joined.folders {
+            if !one.folders.contains(&folder) {
+                one.folders.push(folder);
+            }
+        }
+        let (keep, drop) = (index.min(other), index.max(other));
+        next.list.swap(index, keep);
+        next.list.remove(drop);
+        let mut active: Vec<usize> = self
+            .active
+            .iter()
+            .map(|&i| if i == drop { keep } else { i })
+            .map(|i| if i > drop { i - 1 } else { i })
+            .collect();
+        active.sort_unstable();
+        active.dedup();
+        next.active = active;
         Some(next)
     }
 
@@ -583,7 +648,7 @@ impl Collections {
         if active.is_empty() && !self.active.is_empty() && !list.is_empty() {
             active.push(0);
         }
-        Some(Self::assemble(list, active, off))
+        Some(self.rebuilt(list, active, off))
     }
 
     /// The membership of the collections `set` together: their folders,
@@ -598,8 +663,24 @@ impl Collections {
         let scope = Scope {
             home: set.contains(&0),
             others: folders_of(outside.into_iter().map(|(_, c)| c)),
+            left: self.left_folders.clone(),
         };
         (folders, scope)
+    }
+
+    /// Whether collection `index` stays out of the left pane: the default
+    /// collection of a fresh install, while it has no folder and `holds`
+    /// nothing.
+    pub fn hidden_row(&self, index: usize, holds: bool) -> bool {
+        index == 0 && !holds && self.untouched_first()
+    }
+
+    /// Whether the first collection is the default one as a fresh install
+    /// makes it: its name, no folder.
+    pub fn untouched_first(&self) -> bool {
+        self.list
+            .first()
+            .is_some_and(|c| c.name == FIRST && c.folders.is_empty())
     }
 
     /// The membership of the active collections together (tests).
@@ -694,6 +775,8 @@ pub struct Scope {
     pub home: bool,
     /// The other collections' folders.
     pub others: Vec<PathBuf>,
+    /// The folders of what left a shared collection: never loose tracks.
+    pub left: Vec<PathBuf>,
 }
 
 impl Default for Scope {
@@ -701,6 +784,7 @@ impl Default for Scope {
         Self {
             home: true,
             others: Vec::new(),
+            left: Vec::new(),
         }
     }
 }
@@ -713,10 +797,17 @@ impl Scope {
     }
 
     /// As `holds`; `claimed`: a collection other devices sent holds the
-    /// track, so the first collection does not take it in as a loose one.
+    /// track, or another device added it, so the first collection does not
+    /// take it in as a loose one.
     pub fn holds_unclaimed(&self, path: &str, folders: &[PathBuf], claimed: bool) -> bool {
         folders.iter().any(|f| is_under(path, f))
-            || (self.home && !claimed && !self.others.iter().any(|f| is_under(path, f)))
+            || (self.home
+                && !claimed
+                && !self
+                    .others
+                    .iter()
+                    .chain(&self.left)
+                    .any(|f| is_under(path, f)))
     }
 
     /// The ids of `tracks` (id, path) the set holds; `None` when it holds
@@ -727,7 +818,7 @@ impl Scope {
         tracks: impl Iterator<Item = (i64, &'a str)>,
         folders: &[PathBuf],
     ) -> Option<HashSet<i64>> {
-        if self.home && self.others.is_empty() {
+        if self.home && self.others.is_empty() && self.left.is_empty() {
             return None;
         }
         Some(

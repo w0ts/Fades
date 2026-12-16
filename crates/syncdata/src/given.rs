@@ -104,11 +104,16 @@ impl Said<'_> {
 /// paused, or syncing is off).
 pub fn taken(said: Said<'_>, own: &str, before: &Local) -> Local {
     if before.held || said == Said::Older {
-        return before.clone();
+        return Local {
+            // An earlier version does not say what it no longer gives.
+            settled: false,
+            ..before.clone()
+        };
     }
     let Some(given) = said.to(own) else {
         return Local {
             held: true,
+            settled: false,
             ..before.clone()
         };
     };

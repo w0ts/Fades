@@ -16,11 +16,12 @@ use crate::i18n::tr;
 use crate::sync_host::guests::Role;
 use crate::sync_host::nearby::Device;
 use crate::sync_host::nearby_follow::NearbyView;
+use crate::sync_host::pair_line::PairState;
 use crate::sync_host::peers::Link;
 use crate::sync_host::pending::{Answer, Request};
 use crate::sync_host::roles;
 use crate::sync_host::settings::parse_device;
-use crate::sync_host::{DeviceView, Handle, SyncHost, View, overall, texts};
+use crate::sync_host::{DeviceView, Handle, SyncHost, View, overall, pair_line, texts};
 use crate::toolkit::Button;
 use crate::toolkit::button::Icon;
 use crate::toolkit::ink::Ink;
@@ -52,7 +53,6 @@ pub(super) fn area(ui: &mut Ui, s: &mut Settings, handle: &Handle, view: &View) 
         return;
     }
     let now = SystemTime::now();
-    let chosen = s.fades_sync.flowing();
     let old = handle.borrow_mut().update_wanted(&s.fades_sync);
     for name in old {
         super::wifi::problem(
@@ -69,9 +69,7 @@ pub(super) fn area(ui: &mut Ui, s: &mut Settings, handle: &Handle, view: &View) 
             audio: view.audio_of(&d.id),
             transfer: view.transfer_of(&d.id),
         };
-        // Between two rounds of a sync that goes on it is syncing too.
-        let syncing = view.working() || live.transfer.on();
-        device_card(ui, s, handle, d, &live, (chosen, syncing), now);
+        device_card(ui, s, handle, d, &live, now);
     }
 }
 
@@ -88,18 +86,30 @@ fn open_id() -> egui::Id {
     egui::Id::unique("fades-sync-device-open")
 }
 
-/// What a device's status says, as an ink: up to date is good, syncing is
-/// the accent, offline and paused are faint, and a sync that is off is dim.
-pub(super) fn status_ink(d: &DeviceView, chosen: bool, syncing: bool, audio: bool) -> Ink {
-    if d.paused || d.state.link == Link::Offline {
-        Ink::Faint
-    } else if !chosen {
-        Ink::Dim
-    } else if audio || syncing || !d.state.up_to_date {
-        Ink::Accent
-    } else {
-        Ink::Good
-    }
+/// The status of the pair with an own device, the same on both devices'
+/// cards (see `pair_line`), and its ink.
+fn pair_status(
+    s: &Settings,
+    handle: &Handle,
+    d: &DeviceView,
+    (live, name): (&Live, &str),
+    at: SystemTime,
+) -> (String, Ink) {
+    let facts = handle.borrow_mut().pair_facts(&s.fades_sync, &d.id);
+    let now = pair_line::Now {
+        connected: d.state.link != Link::Offline,
+        last_seen: d.state.last_seen,
+        busy: !d.state.up_to_date || live.transfer.on() || live.audio.is_some(),
+        synced: d.state.synced_at,
+    };
+    let state = pair_line::pair_state(&facts, &now);
+    let line = pair_line::pair_line(state, name, live.audio, (&now, at));
+    // Paused and away say how it is connected themselves.
+    let line = match state {
+        PairState::Paused | PairState::Away => line,
+        _ => format!("{} · {line}", texts::connection(d)),
+    };
+    (line, pair_line::pair_ink(state))
 }
 
 /// A guest's status ink: good while connected, faint while paused or away.
@@ -193,10 +203,8 @@ fn device_card(
     handle: &Handle,
     d: &DeviceView,
     live: &Live,
-    (chosen, syncing): (bool, bool),
     now: SystemTime,
 ) {
-    let audio = live.audio;
     let t = crate::theme::get(ui.ctx());
     let name = texts::shown_name(&d.name, &d.id);
     let open = ui
@@ -204,28 +212,19 @@ fn device_card(
         .data(|m| m.get_temp::<String>(open_id()))
         .as_deref()
         == Some(d.id.as_str());
-    let line = if d.guest.is_some() {
-        format!(
+    let (line, ink) = if d.guest.is_some() {
+        let line = format!(
             "{} · {} · {}",
             tr("Someone else"),
             texts::connection(d),
             texts::guest_line(d)
-        )
+        );
+        (line, guest_ink(d))
     } else if d.roles_differ.is_some() {
-        format!("{} · {}", tr("Roles differ"), texts::connection(d))
+        let line = format!("{} · {}", tr("Roles differ"), texts::connection(d));
+        (line, Ink::Danger)
     } else {
-        format!(
-            "{} · {}",
-            texts::connection(d),
-            texts::device_line(d, chosen, audio, syncing, now)
-        )
-    };
-    let ink = if d.roles_differ.is_some() {
-        Ink::Danger
-    } else if d.guest.is_some() {
-        guest_ink(d)
-    } else {
-        status_ink(d, chosen, syncing, audio.is_some())
+        pair_status(s, handle, d, (live, &name), now)
     };
     let frame = crate::theme::card(&t);
     let frame = if open {

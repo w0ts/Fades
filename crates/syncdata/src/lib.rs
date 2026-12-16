@@ -14,6 +14,8 @@
 //! [`PolicyResolver`] for the engine, and [`SyncData`], which runs
 //! export, engine, import on a worker thread.
 
+pub mod arrived;
+pub mod bring_back;
 pub mod capture;
 mod capture_lists;
 pub mod clock;
@@ -25,6 +27,9 @@ pub mod exporter;
 pub mod fracindex;
 pub mod given;
 pub mod importer;
+pub mod leaving;
+pub mod list_merge;
+pub mod pair;
 pub mod places;
 pub mod policy;
 pub mod project;
@@ -59,7 +64,8 @@ pub use policy::{
 pub use record::{Kind, Register};
 pub use scope::{Catalog, CatalogList, CollectionInfo, Left, ListKind, Parts, Resolved, Scope};
 pub use scope_file::{
-    Filter, Local, Published, Summary, SummaryCollection, SummaryList, Take, Taken, Takes,
+    Filter, Holds, Local, Published, Short, Summary, SummaryCollection, SummaryList, Take, Taken,
+    Takes,
 };
 pub use settings::{Change, Item, Ledger, Seen, SettingsPack, SettingsStore, Switches};
 pub use shard::FORMAT;

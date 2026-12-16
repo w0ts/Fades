@@ -327,9 +327,24 @@ fn each_collection_keeps_an_identity_of_its_own() {
             .is_none(),
         "not newer"
     );
-    let shared = followed.with_shared(i, "PAD", true).unwrap();
-    assert!(shared.list()[i].shared_with("PAD"));
-    assert!(!shared.with_shared(i, "PAD", false).unwrap().list()[i].shared_with("PAD"));
+    let marks = [("mac-id".to_owned(), vec!["PAD".to_owned()])].into();
+    let shared = followed.with_shares_marked(&marks).unwrap();
+    assert_eq!(shared.list()[i].shared_with, ["PAD"]);
+    assert!(shared.with_shares_marked(&marks).is_none(), "once");
+    let none = std::collections::BTreeMap::new();
+    let unmarked = shared.with_shares_marked(&none).unwrap();
+    assert_eq!(
+        unmarked.list()[i].shared_with,
+        [] as [std::string::String; 0]
+    );
+    // Merged with a namesake of another device: its identity is the other's.
+    let merged = followed.with_id_changed("mac-id", "pad-id").unwrap();
+    assert_eq!(merged.index_of_id("pad-id"), Some(i));
+    assert_eq!(merged.list()[i].folders, [PathBuf::from("/d/a")]);
+    assert!(merged.with_id_changed("mac-id", "x").is_none(), "not here");
+    assert!(merged.with_id_changed("pad-id", "pad-id").is_none());
+    let text = serde_json::to_string(&shared).expect("written");
+    assert!(!text.contains("PAD"), "the mark is never written");
 }
 
 #[test]
@@ -388,4 +403,57 @@ fn a_collection_another_device_sent_answers_too() {
         Some(true)
     );
     assert_eq!(scopes.holds("USB", &row(9, "/Music/a.mp3")), Some(false));
+}
+
+#[test]
+fn a_merge_with_a_collection_already_here_joins_their_folders() {
+    let c = Collections::from_folders(vec![PathBuf::from("/Music")])
+        .adopted("x", "Other", 1, PathBuf::from("/d/Other"))
+        .unwrap()
+        .adopted("pad", "House 2", 5, PathBuf::from("/d/House"))
+        .unwrap()
+        .with_identities()
+        .unwrap();
+    let own = c.list()[0].id.clone();
+    let one = c.with_id_changed(&own, "pad").unwrap();
+    let names: Vec<&str> = one.list().iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Collection", "Other"], "in the first one's place");
+    assert_eq!(one.list()[0].id, "pad");
+    let folders = ["/Music", "/d/House"].map(PathBuf::from);
+    assert_eq!(one.list()[0].folders, folders, "no folder is lost");
+    assert!((0..2).all(|i| one.is_active(i)));
+    // The other way round it stays first too.
+    let back = c.with_id_changed("pad", &own).unwrap();
+    assert_eq!(back.list()[0].id, own);
+    assert_eq!(back.list()[0].folders.len(), 2);
+    assert_eq!(back.list().len(), 2);
+}
+
+#[test]
+fn the_default_collection_shows_once_it_holds_something() {
+    let fresh = Collections::from_folders(Vec::new());
+    assert!(fresh.hidden_row(0, false), "a fresh install: nothing in it");
+    assert!(!fresh.hidden_row(0, true), "a loose track");
+    let with = Collections::from_folders(vec![PathBuf::from("/m")]);
+    assert!(!with.hidden_row(0, false), "a folder was picked");
+    let named = fresh.renamed(0, "Tracks").unwrap();
+    assert!(!named.hidden_row(0, false), "the person named it");
+    assert!(!fresh.created("B").unwrap().hidden_row(1, false));
+}
+
+#[test]
+fn what_is_in_a_left_folder_is_in_no_collection() {
+    let c = Collections::from_folders(vec![PathBuf::from("/m/House")]);
+    let left = c.with_left_folders([PathBuf::from("/m/Left House")].iter());
+    let left = left.expect("kept");
+    let text = serde_json::to_string(&left).unwrap();
+    let left: Collections = serde_json::from_str(&text).unwrap();
+    let (folders, scope) = left.scope_for(&[0]);
+    let holds = |path: &str| scope.holds_unclaimed(path, &folders, false);
+    assert!(holds("/m/House/a.mp3") && holds("/elsewhere/b.mp3"));
+    assert!(!holds("/m/Left House/c.mp3"));
+    assert!(
+        !scope.holds_unclaimed("/elsewhere/b.mp3", &folders, true),
+        "arrived"
+    );
 }

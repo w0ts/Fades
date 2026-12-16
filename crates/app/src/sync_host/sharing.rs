@@ -47,6 +47,11 @@ pub(crate) fn adds_offers(d: &SyncDevice) -> bool {
     d.add_offers.unwrap_or(true)
 }
 
+/// Whether the pair with `d` shares the collection `id`.
+pub(crate) fn pair_has(d: &SyncDevice, id: &str) -> bool {
+    d.pair.on(&fades_syncdata::pair::collection_item(id))
+}
+
 /// The collections `peer` shares with this device (`own`, its ID), with
 /// their counts.
 pub(crate) fn shared_by(peer: &Peer, own: &str) -> Vec<Offer> {
@@ -120,15 +125,24 @@ pub(crate) fn auto_added(
 ) -> Option<Collections> {
     let mut next = collections.clone();
     for offer in offers {
-        let adds = settings
+        let from = settings
             .devices
             .iter()
-            .any(|d| d.id == offer.device && adds_offers(d) && !d.paused);
-        if !adds {
+            .find(|d| d.id == offer.device && !d.paused);
+        let Some(from) = from else {
             continue;
-        }
-        if let Some(added) = added(&next, offer, root) {
-            next = added;
+        };
+        let pairs = pair_has(from, &offer.info.id);
+        let one = pairs
+            .then(|| taken_over(&next, offer, root))
+            .flatten()
+            .or_else(|| {
+                (pairs || adds_offers(from))
+                    .then(|| added(&next, offer, root))
+                    .flatten()
+            });
+        if let Some(one) = one {
+            next = one;
         }
     }
     (&next != collections).then_some(next)
@@ -140,6 +154,23 @@ pub(crate) fn added(collections: &Collections, offer: &Offer, root: &Path) -> Op
     let folder = destination::default_folder(root, &offer.info.name);
     let info = &offer.info;
     collections.adopted(&info.id, &info.name, info.named, folder)
+}
+
+/// `collections` with the offer of a collection the pair shares in the place
+/// of the default one, when that is the empty one of a fresh install with
+/// the same name (had it held anything, the two would be a name conflict).
+fn taken_over(collections: &Collections, offer: &Offer, root: &Path) -> Option<Collections> {
+    let info = &offer.info;
+    let first = collections.list().first()?;
+    if !collections.untouched_first()
+        || !first.name.eq_ignore_ascii_case(info.name.trim())
+        || collections.index_of_id(&info.id).is_some()
+    {
+        return None;
+    }
+    collections
+        .with_id_changed(&first.id, &info.id)?
+        .with_folder(0, destination::default_folder(root, &info.name))
 }
 
 /// The names the other devices give the collections this one has too

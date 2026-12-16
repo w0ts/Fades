@@ -16,9 +16,10 @@ use fades_bep::DeviceId;
 use fades_bep::engine::SyncEngine;
 use fades_bep::folder::FolderConfig;
 use fades_bep::proto::FolderType;
-use fades_syncdata::{FOLDER_CATALOG, FOLDER_LIBRARY, FOLDER_SETTINGS};
+use fades_syncdata::{FOLDER_CATALOG, FOLDER_LIBRARY, FOLDER_SETTINGS, Short};
 
 use super::audio;
+use super::removals::Apart;
 use super::settings::{SyncDevice, SyncSettings};
 use crate::i18n::tr;
 use crate::transfer_list::{TransferList, display_name};
@@ -37,6 +38,8 @@ pub(crate) struct Receive {
     pub open: bool,
     /// Why it is held back (not enough space).
     pub problem: Option<String>,
+    /// What it needs and what is free, while it does not fit.
+    pub short: Option<Short>,
     /// It comes from a host's cut of playlists shared with this device
     /// (`guest_folders`), not from one of the own devices: it does not
     /// depend on the Music choice.
@@ -98,6 +101,64 @@ pub(crate) fn shown(d: &SyncDevice) -> String {
     }
 }
 
+/// What of each sync folder travels, as ignore patterns: the files Fades
+/// writes there for the devices `dirs` (this one and those listed, by
+/// directory name), and nothing that ended up beside them (a desktop's or a
+/// tool's files, parts of a file being written), nor what a device no longer
+/// listed left there.
+struct Travels {
+    catalog: Vec<String>,
+    library: Vec<String>,
+    settings: Vec<String>,
+}
+
+impl Travels {
+    fn new(dirs: &BTreeSet<String>) -> Self {
+        // A hidden file first, then what each device wrote, then the rest.
+        let hidden = || std::iter::once(".*".to_owned());
+        let rest = |lines: &[&str]| lines.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        let each = |make: &dyn Fn(&String) -> Vec<String>| -> Vec<String> {
+            dirs.iter().flat_map(make).collect()
+        };
+        Self {
+            catalog: hidden()
+                .chain(each(&|d| vec![format!("!/{d}.json")]))
+                .chain(rest(&["*"]))
+                .collect(),
+            library: hidden()
+                .chain(each(&|d| {
+                    vec![
+                        format!("!/records/{d}/*.jsonl"),
+                        format!("!/records/{d}/*.json"),
+                        format!("/records/{d}/*"),
+                        format!("!/records/{d}"),
+                    ]
+                }))
+                .chain(rest(&["/records/*", "!/records/", "*"]))
+                .collect(),
+            settings: hidden()
+                .chain(each(&|d| {
+                    vec![
+                        format!("!/settings/{d}/*/*.json"),
+                        format!("/settings/{d}/*/*"),
+                        format!("!/settings/{d}/*/"),
+                        format!("/settings/{d}/*"),
+                        format!("!/settings/{d}"),
+                    ]
+                }))
+                .chain(rest(&["/settings/*", "!/settings/", "*"]))
+                .collect(),
+        }
+    }
+}
+
+/// The folder `id` at `path`, letting through only `files`.
+fn only(id: &str, path: PathBuf, files: Vec<String>) -> FolderConfig {
+    let mut cfg = FolderConfig::new(id, path);
+    cfg.ignore = files;
+    cfg
+}
+
 /// The folders to share now.
 pub(crate) fn configs(
     settings: &SyncSettings,
@@ -107,6 +168,12 @@ pub(crate) fn configs(
 ) -> Vec<FolderConfig> {
     let connecting = ids(settings, SyncDevice::connects);
     let chosen = ids(settings, |d| settings.takes_part(d));
+    let listed = settings.devices.iter().map(|d| d.id.clone());
+    let dirs = std::iter::once(own.to_string())
+        .chain(listed)
+        .map(|id| fades_syncdata::shard::device_dir(&id))
+        .collect();
+    let travels = Travels::new(&dirs);
     let mut out = Vec::new();
     let mut add = |mut cfg: FolderConfig, label: &str, devices: &[DeviceId]| {
         // No device: not shared (an empty list would mean every device).
@@ -118,19 +185,19 @@ pub(crate) fn configs(
         out.push(cfg);
     };
     add(
-        FolderConfig::new(FOLDER_CATALOG, dir.join(FOLDER_CATALOG)),
+        only(FOLDER_CATALOG, dir.join(FOLDER_CATALOG), travels.catalog),
         "Fades catalog",
         &connecting,
     );
     add(
-        FolderConfig::new(FOLDER_LIBRARY, super::library_root(dir)),
+        only(FOLDER_LIBRARY, super::library_root(dir), travels.library),
         "Fades library",
         &chosen,
     );
     // Each device says which kinds it gives which device: the folder goes
     // with every device that takes part, whatever this one writes.
     add(
-        FolderConfig::new(FOLDER_SETTINGS, super::settings_root(dir)),
+        only(FOLDER_SETTINGS, super::settings_root(dir), travels.settings),
         "Fades settings",
         &chosen,
     );
@@ -160,12 +227,17 @@ pub(crate) fn configs(
     out
 }
 
+/// The free space said on both cards is cut to this: it changes all the
+/// time, and each change said would travel.
+const FREE_STEP: u64 = 100_000_000;
+
 /// Works out the audio folders: what this device offers, and from each
-/// chosen device what it takes, let in once the space is checked.
+/// chosen device what it takes, let in once the space is checked. `apart`:
+/// tracks not to fetch now, or to fetch again (see `removals`).
 pub(crate) fn plan(
     lib: &mut fades_library::Library,
     settings: &SyncSettings,
-    takes: &fades_syncdata::Takes,
+    (takes, apart): (&fades_syncdata::Takes, &Apart),
     dir: &Path,
     own: DeviceId,
     audio_dir: Option<&Path>,
@@ -199,12 +271,16 @@ pub(crate) fn plan(
         let (Ok(peer), Some(local)) = (DeviceId::parse(&d.id), takes.get(&d.id)) else {
             continue;
         };
-        let want = audio::wanted(lib, &root, peer, local)?;
+        let mut want = audio::wanted(lib, &root, peer, local)?;
+        want.retain(|uid| !apart.aside.contains(uid));
         let (folder, path) = audio::receive_folder(peer, audio_dir);
         let here = audio::present(&path);
         if want.is_empty() && here.is_empty() {
             continue;
         }
+        fetch_again(engine, &folder, |uid| {
+            apart.back.contains(uid) && want.contains(uid) && !here.contains(uid)
+        });
         let all: BTreeSet<&String> = want.iter().chain(here.iter()).collect();
         let open_rules = audio::rules(all);
         let closed = audio::rules(&here);
@@ -217,6 +293,7 @@ pub(crate) fn plan(
             .peer_progress(&folder, peer)
             .is_some_and(|(_, sequence)| sequence > 0);
         let need = engine.needed(&folder, Some(&open_rules)).filter(|_| known);
+        let mut short = None;
         let (rules, open, problem) = match need {
             None => (closed, false, None),
             Some(need) => {
@@ -227,11 +304,18 @@ pub(crate) fn plan(
                         coming = coming.saturating_add(need.bytes);
                         (open_rules, true, None)
                     }
-                    Err(why) => (closed, false, Some(why)),
+                    Err(why) => {
+                        short = Some(Short {
+                            need: need.bytes,
+                            free: free.unwrap_or_default() / FREE_STEP * FREE_STEP,
+                        });
+                        (closed, false, Some(why))
+                    }
                 }
             }
         };
         receive.push(Receive {
+            short,
             peer,
             name,
             folder,
@@ -253,6 +337,20 @@ pub(crate) fn plan(
         back_receive,
         back_closed,
     })
+}
+
+/// Lets the files of the tracks `again` come through `folder` once more:
+/// they arrived before and were moved to their place, so the engine takes
+/// them as here.
+fn fetch_again(engine: &SyncEngine, folder: &str, again: impl Fn(&str) -> bool) {
+    let held = engine.local_files(folder);
+    let names: Vec<String> = held
+        .into_iter()
+        .filter(|name| name.split('/').next().is_some_and(&again))
+        .collect();
+    if !names.is_empty() {
+        engine.forget(folder, &names);
+    }
 }
 
 /// What the audio coming from one device is doing.
@@ -354,6 +452,53 @@ mod tests {
     }
 
     #[test]
+    fn only_the_files_fades_writes_for_listed_devices_travel() {
+        use fades_bep::ignore::Ignore;
+        let t = Travels::new(&["MAC".to_owned(), "PAD".to_owned()].into());
+        let (catalog, library, settings) = (
+            Ignore::parse(&t.catalog),
+            Ignore::parse(&t.library),
+            Ignore::parse(&t.settings),
+        );
+        for (rules, name) in [
+            (&catalog, "MAC.json"),
+            (&library, "records/MAC/track-0001.jsonl"),
+            (&library, "records/PAD/catalog.json"),
+            (&library, "records/PAD/places.json"),
+            (&settings, "settings/PAD/prefs/6d6978.json"),
+        ] {
+            assert!(!rules.is_ignored(name, false), "{name}");
+            let mut at = name;
+            while let Some((dir, _)) = at.rsplit_once('/') {
+                assert!(!rules.is_ignored(dir, true), "{dir}");
+                at = dir;
+            }
+        }
+        for rules in [&catalog, &library, &settings] {
+            for stray in [
+                ".DS_Store",
+                "note.txt",
+                ".ruff_cache/0.1/x.json",
+                "records/.DS_Store",
+                "records/MAC/.DS_Store",
+                "records/MAC/track-0001.jsonl.part",
+                "records/MAC/old/x.json",
+                "settings/MAC/x.json",
+                "settings/MAC/prefs/.cache/x.json",
+                "settings/MAC/prefs/6d.json.part",
+                // Of a device no longer listed.
+                "GONE.json",
+                "records/GONE/track-0001.jsonl",
+                "settings/GONE/prefs/6d6978.json",
+            ] {
+                assert!(rules.is_ignored(stray, false), "{stray}");
+            }
+            assert!(rules.is_ignored(".ruff_cache", true));
+        }
+        assert!(library.is_ignored("records/GONE", true));
+    }
+
+    #[test]
     fn before_a_choice_only_the_catalog_is_shared() {
         let dir = Path::new("/sync");
         let s = with(vec![device(2)]);
@@ -386,6 +531,7 @@ mod tests {
                 rules: audio::rules(&["u2".to_owned()]),
                 open: true,
                 problem: None,
+                short: None,
                 share: false,
             }],
             ..AudioPlan::default()

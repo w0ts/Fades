@@ -21,6 +21,8 @@ use super::{Collections, Scope};
 pub struct CollectionScopes {
     each: Vec<(String, Vec<PathBuf>, Scope)>,
     synced: BTreeMap<String, BTreeSet<i64>>,
+    /// The tracks another device added: never loose ones here.
+    arrived: BTreeSet<i64>,
 }
 
 impl Collections {
@@ -38,6 +40,7 @@ impl Collections {
         CollectionScopes {
             each,
             synced: BTreeMap::new(),
+            arrived: BTreeSet::new(),
         }
     }
 }
@@ -62,6 +65,13 @@ impl CollectionScopes {
         self.synced.clone_from(synced);
         self
     }
+
+    /// With the tracks another device added (their rows).
+    #[must_use]
+    pub fn with_arrived(mut self, arrived: &BTreeSet<i64>) -> Self {
+        self.arrived.clone_from(arrived);
+        self
+    }
 }
 
 impl CollectionMembers for CollectionScopes {
@@ -71,7 +81,9 @@ impl CollectionMembers for CollectionScopes {
             .each
             .iter()
             .find(|(n, ..)| n.eq_ignore_ascii_case(name))
-            .map(|(_, folders, scope)| scope.holds(&track.path, folders));
+            .map(|(_, folders, scope)| {
+                scope.holds_unclaimed(&track.path, folders, self.arrived.contains(&track.id))
+            });
         let sent = self
             .synced
             .iter()

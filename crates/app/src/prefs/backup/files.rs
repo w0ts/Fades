@@ -223,7 +223,7 @@ mod tests {
     fn every_file_the_app_names_is_classified() {
         // Names in the code that are not files of the data folder: files in
         // a kit or a bundle, formats, and test data.
-        const NOT_DATA: [&str; 20] = [
+        const NOT_DATA: [&str; 22] = [
             "manifest.json",
             "kit.json",
             "set.json",
@@ -243,6 +243,8 @@ mod tests {
             "seen.json",
             "share.json",
             "places.json",
+            "leaving.json",
+            "leaving-answers.json",
             // On a USB key the export writes, never in the data folder.
             "export.pdb",
             "track-kommander.json",

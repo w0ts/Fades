@@ -5,7 +5,8 @@
 //! - A device connected, or the other devices' files changed: soon
 //!   ([`SOON`]).
 //! - The library changed here: once it has been quiet for [`QUIET`], but no
-//!   later than [`AT_MOST`] after the first change of a burst.
+//!   later than [`AT_MOST`] after the first change of a burst. An edit is
+//!   noted once, not for as long as it waits ([`Edits`]).
 //! - Never two rounds at once; what happens during a round makes the next.
 
 use std::time::{Duration, Instant};
@@ -85,6 +86,40 @@ impl Schedule {
     }
 }
 
+/// What the journal of unsynced edits looks like (see
+/// `fades_syncdata::db::unsynced`): another value after every edit, `None`
+/// when there are none.
+pub(crate) type Mark = Option<(i64, i64, i64)>;
+
+/// The edits already noted: the library is looked at every few seconds, and
+/// one edit that waits for its round is not a new one at each look.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Edits {
+    seen: Mark,
+    /// A round failed: what it left unsynced is noted again from then on.
+    again: Option<Instant>,
+}
+
+impl Edits {
+    /// Whether a look at `now` that finds `mark` found something to sync
+    /// that was not noted yet.
+    pub fn look(&mut self, mark: Mark, now: Instant) -> bool {
+        let retry = self.again.is_some_and(|at| now >= at);
+        let new = mark.is_some() && (mark != self.seen || retry);
+        self.seen = mark;
+        if new || mark.is_none() {
+            self.again = None;
+        }
+        new
+    }
+
+    /// A round ended without finishing: the edits it did not send go out
+    /// with a later one, not at once again and again.
+    pub fn round_failed(&mut self, now: Instant) {
+        self.again = Some(now + AT_MOST);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +170,76 @@ mod tests {
         }
         assert!(s.running());
         assert!(now <= t + AT_MOST + Duration::from_secs(1), "{:?}", now - t);
+    }
+
+    /// The looks of a minute, every 2 s, at a library whose journal is
+    /// `mark` at each second: when each round starts.
+    fn rounds(mark: impl Fn(u64) -> Mark) -> Vec<u64> {
+        let (mut s, mut edits) = (Schedule::default(), Edits::default());
+        let t = Instant::now();
+        let mut out = Vec::new();
+        for second in (0..120).step_by(2) {
+            let now = t + Duration::from_secs(second);
+            if edits.look(mark(second), now) {
+                s.note(Why::Edited, now);
+            }
+            if s.start(now) {
+                out.push(second);
+                s.finished();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn one_edit_goes_out_after_the_quiet_while_not_after_a_minute() {
+        // Edited at 10 s; the journal keeps it until the round.
+        assert_eq!(rounds(|s| (s >= 10).then_some((1, 5, 5))), [16]);
+    }
+
+    #[test]
+    fn an_edit_in_the_place_of_another_is_seen() {
+        // At 12 s the one row is replaced (the same track edited again): the
+        // quiet while starts again.
+        let mark = |s| match s {
+            0..10 => None,
+            10..12 => Some((1, 5, 5)),
+            _ => Some((1, 7, 7)),
+        };
+        assert_eq!(rounds(mark), [18]);
+        // A round took the first; another edit, as many rows as before.
+        let mark = |s| match s {
+            0..10 => None,
+            10..20 => Some((1, 5, 5)),
+            _ => Some((1, 9, 9)),
+        };
+        assert_eq!(rounds(mark), [16, 26]);
+    }
+
+    #[test]
+    fn edits_that_go_on_still_wait_no_longer_than_at_most() {
+        let count = |s: u64| i64::try_from(s).ok();
+        assert_eq!(rounds(|s| count(s).map(|n| (n, n, n)))[0], 60);
+    }
+
+    #[test]
+    fn what_a_failed_round_left_goes_out_later() {
+        let mut edits = Edits::default();
+        let t = Instant::now();
+        let left = Some((3, 5, 12));
+        assert!(edits.look(left, t) && !edits.look(left, t + QUIET));
+        let failed = t + Duration::from_secs(20);
+        edits.round_failed(failed);
+        assert!(!edits.look(left, failed + QUIET), "not at once");
+        assert!(edits.look(left, failed + AT_MOST));
+        assert!(!edits.look(left, failed + AT_MOST + QUIET), "noted once");
+        // A new edit does not wait for that.
+        edits.round_failed(failed + AT_MOST);
+        assert!(edits.look(Some((4, 9, 21)), failed + AT_MOST + QUIET));
+        // All sent meanwhile: nothing to send again.
+        edits.round_failed(failed);
+        assert!(!edits.look(None, failed + AT_MOST));
+        assert_eq!(edits, Edits::default());
     }
 
     #[test]

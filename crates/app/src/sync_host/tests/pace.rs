@@ -8,7 +8,7 @@ use crate::background_pace::Pace;
 
 #[test]
 fn during_a_set_a_round_waits_its_turn_and_then_syncs() {
-    let (mut a, mut b) = (side("Studio Mac"), side("Laptop"));
+    let (mut a, mut b) = (side("Studio Mac").called("Mac music"), side("Laptop"));
     a.add_track("aa01", "Opening");
     let (a_id, b_id) = (a.id(), b.id());
     // A deck plays on B, and other background work has the one turn.
@@ -20,15 +20,15 @@ fn during_a_set_a_round_waits_its_turn_and_then_syncs() {
         .settings
         .with_device(&a_id.to_string(), b_id)
         .expect("a on b")
-        .giving_all();
+        .with_music(Music::NoAudio);
     b.tick();
     let port = b.host.listen_port().expect("b listens");
     a.settings = a
         .settings
         .with_device(&b_id.to_string(), a_id)
         .and_then(|s| s.with_address(&b_id.to_string(), &format!("127.0.0.1:{port}")))
-        .expect("b on a")
-        .giving_all();
+        .expect("b on a");
+    a.share_all();
     let start = Instant::now();
     run_until(&mut a, &mut b, |_, _| {
         start.elapsed() > Duration::from_secs(5)

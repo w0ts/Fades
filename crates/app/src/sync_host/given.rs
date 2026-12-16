@@ -1,231 +1,231 @@
-//! What this device shares with each of the person's own devices, chosen on
-//! that device's card: the music (Nothing / Everything / Some) and the kinds
-//! of settings. One rule, [`given`], says what it comes to; the device that
-//! receives takes exactly that (`fades_syncdata::given`).
+//! What this device shares with each of the person's own devices: the
+//! pair's one list (`fades_syncdata::pair`), the same on both devices. Each
+//! device gives the other exactly the pair's ticked collections and lists
+//! (and kinds of settings), so both share the same things both ways; the
+//! device that receives takes what it is given (`fades_syncdata::given`).
 //!
-//! The ticked collections are kept with the collections
-//! (`Collection::shared_with`), the ticked playlists and the rest with the
-//! device ([`Shared`]). Nothing here is migrated: settings of an earlier
-//! version have no choice, and read as Some with the collections ticked in
-//! them (Nothing without any) and the switches of the settings that counted
-//! for every device.
+//! A ticked item in a name conflict is held: given by neither device until
+//! one answers. Before both devices' summaries are here, no music is given:
+//! a conflict cannot be told yet.
+//!
+//! Earlier versions kept a per-device choice here (`shared`) and on the
+//! collections (`shared_with`): read, never carried over. Every pair starts
+//! empty.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use fades_syncdata::given::{Given, Gives};
+use fades_syncdata::pair::{self, Pair};
 use fades_syncdata::{ListKind, Parts, Scope, Summary, Switches};
-use serde::{Deserialize, Serialize};
 
-use super::device_shares::{Taken, Taking};
 use super::scope_edit::{Row, ScopeEdit};
 use super::settings::{SyncDevice, SyncSettings};
 use crate::collections::Collections;
 
-/// The music a device is given.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MusicKind {
-    Nothing,
-    /// The whole library, with every audio file.
-    Everything,
-    /// The ticked collections and playlists, with their tracks and audio.
-    Some,
+/// What is held back of each device's pair (by its ID): the items in a name
+/// conflict. A device missing here has no music given at all yet.
+pub(crate) type Held = BTreeMap<String, BTreeSet<String>>;
+
+/// The items of `pair` held back, from this device's summary and the
+/// other's; `None` until both are here.
+pub(crate) fn held(
+    pair: &Pair,
+    own: Option<&Summary>,
+    theirs: Option<&Summary>,
+) -> Option<BTreeSet<String>> {
+    let (own, theirs) = (own?, theirs?);
+    Some(pair::held(&pair::conflicts(pair, own, theirs)))
 }
 
-/// What was chosen for one own device.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Shared {
-    /// `None`: as the ticks say.
-    #[serde(deserialize_with = "readable", skip_serializing_if = "Option::is_none")]
-    pub music: Option<MusicKind>,
-    /// The ticked playlists, smart lists and folders, by key.
-    #[serde(
-        deserialize_with = "readable",
-        skip_serializing_if = "BTreeSet::is_empty"
-    )]
-    pub playlists: BTreeSet<String>,
-    /// `None`: the switches that counted for every device before.
-    #[serde(
-        deserialize_with = "readable_kinds",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub kinds: Option<Switches>,
-}
-
-/// A part that cannot be read is as if it was not there: it never costs the
-/// rest, and shares nothing that was not ticked.
-pub(crate) fn readable<'de, D, T>(d: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned + Default,
-{
-    let value = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-/// The kinds, each read by itself: one that cannot be read is not shared.
-fn readable_kinds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Switches>, D::Error> {
-    let value = serde_json::Value::deserialize(d)?;
-    let on = |name: &str| value[name].as_bool().unwrap_or(false);
-    Ok((!value.is_null()).then(|| Switches {
-        mappings: on("mappings"),
-        kits: on("kits"),
-        prefs: on("prefs"),
-    }))
-}
-
-/// The kinds of settings device `d` is given.
-pub(crate) fn kinds(d: &SyncDevice, settings: &SyncSettings) -> Switches {
-    d.shared.kinds.unwrap_or(settings.settings)
-}
-
-/// The music choice of device `d`, as its card shows it.
-pub(crate) fn music(d: &SyncDevice, collections: &Collections) -> MusicKind {
-    d.shared.music.unwrap_or_else(|| {
-        let ticked = collections.list().iter().any(|c| c.shared_with(&d.id));
-        if ticked || !d.shared.playlists.is_empty() {
-            MusicKind::Some
-        } else {
-            MusicKind::Nothing
-        }
-    })
-}
-
-/// What device `d` is given: the one rule.
-pub(crate) fn given(d: &SyncDevice, settings: &SyncSettings, collections: &Collections) -> Given {
-    let scope = match music(d, collections) {
-        MusicKind::Nothing => Scope::Parts(Parts::default()),
-        MusicKind::Everything => Scope::Whole,
-        MusicKind::Some => Scope::Parts(Parts {
-            collection_ids: collections
-                .list()
-                .iter()
-                .filter(|c| !c.id.is_empty() && c.shared_with(&d.id))
-                .map(|c| c.id.clone())
-                .collect(),
-            playlists: d.shared.playlists.clone(),
-            ..Parts::default()
-        }),
-    };
+/// What device `d` is given: the pair's ticked items but those `held`
+/// (`None`: no music yet), and its kinds of settings.
+pub(crate) fn given(d: &SyncDevice, held: Option<&BTreeSet<String>>) -> Given {
+    let parts = held.map_or_else(Parts::default, |held| d.pair.parts(held));
     Given {
-        scope,
-        kinds: kinds(d, settings),
+        scope: Scope::Parts(parts),
+        kinds: d.pair.kinds(),
     }
 }
 
 /// What this device gives each own device, by its directory name, as its
 /// catalog file says it.
-pub(crate) fn gives(settings: &SyncSettings, collections: &Collections) -> Gives {
+pub(crate) fn gives(settings: &SyncSettings, held: &Held) -> Gives {
     settings
         .devices
         .iter()
         .map(|d| {
             let dir = fades_syncdata::shard::device_dir(&d.id);
-            (dir, given(d, settings, collections))
+            (dir, given(d, held.get(&d.id)))
         })
         .collect()
 }
 
-/// The kinds of settings this device writes: those it gives any own device
-/// that takes part. The settings folder is one for every device, so each
-/// device that receives passes over the kinds not given to it.
+/// The kinds of settings this device writes: those it shares with any own
+/// device that takes part. The settings folder is one for every device, so
+/// each device that receives passes over the kinds not given to it.
 pub(crate) fn written(settings: &SyncSettings) -> Switches {
     settings
         .devices
         .iter()
         .filter(|d| settings.takes_part(d))
-        .fold(Switches::NONE, |all, d| all.or(kinds(d, settings)))
+        .fold(Switches::NONE, |all, d| all.or(d.pair.kinds()))
 }
 
-/// One thing that can be ticked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Item {
-    /// By its place among the collections.
-    Collection(usize),
-    /// By its key.
-    List(String),
+/// The collections (by identity) shared with each device, by its ID: what
+/// this device's summary says to the other ones (`SummaryCollection::to`),
+/// so a device adds a shared collection it does not have yet. Not one a
+/// name conflict holds back.
+pub(crate) fn shared_collections(
+    settings: &SyncSettings,
+    held: &Held,
+) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for d in &settings.devices {
+        let Some(held) = held.get(&d.id) else {
+            continue;
+        };
+        for id in d.pair.parts(held).collection_ids {
+            out.entry(id).or_default().push(d.id.clone());
+        }
+    }
+    out
 }
 
-/// One line of the choice of Some.
+/// The collections (by identity) ticked with each device, held back or
+/// not: the mark in the left pane.
+pub(crate) fn ticked_collections(settings: &SyncSettings) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for d in &settings.devices {
+        for id in d
+            .pair
+            .ticked()
+            .filter_map(|i| i.strip_prefix(pair::COLLECTION))
+        {
+            out.entry(id.to_owned()).or_default().push(d.id.clone());
+        }
+    }
+    out
+}
+
+/// One collection or list of the pair's block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Line {
-    pub item: Item,
+    /// Its item id (see `pair`).
+    pub item: String,
     pub name: String,
+    /// `None`: a collection.
     pub kind: Option<ListKind>,
     pub depth: usize,
-    /// Its tracks and their audio's size, once counted.
-    pub size: Option<(usize, u64)>,
+    /// Its tracks and their audio's size on this device and on the other,
+    /// when it is there.
+    pub here: Option<(usize, u64)>,
+    pub there: Option<(usize, u64)>,
     pub on: bool,
     /// It goes along with a ticked folder above it.
     pub within: bool,
-    /// How much of it the device takes, as it said.
-    pub taking: Taking,
+    /// A name conflict holds it back.
+    pub held: bool,
 }
 
-/// The lines for a device: the collections, then the playlists as a tree.
-/// `lists`: what this library holds; `taken`: what the device said it takes.
+impl Line {
+    /// Its tracks and size: the larger of the two sides.
+    pub fn size(&self) -> Option<(usize, u64)> {
+        match (self.here, self.there) {
+            (Some(h), Some(t)) => Some((h.0.max(t.0), h.1.max(t.1))),
+            (h, t) => h.or(t),
+        }
+    }
+}
+
+/// The lines of a pair: both libraries' collections (this device's in
+/// order, then those only the other has), then both libraries' lists as one
+/// tree, each once. `own`: this library's summary; `theirs`: the other's.
 pub(crate) fn lines(
-    given: &Given,
+    pair: &Pair,
+    held: &BTreeSet<String>,
     collections: &Collections,
-    lists: &Summary,
-    taken: &Taken,
+    own: &Summary,
+    theirs: &Summary,
 ) -> Vec<Line> {
-    let nothing = Parts::default();
-    let picked = match &given.scope {
-        Scope::Parts(picked) => picked,
-        Scope::Whole => &nothing,
+    // Of a shared collection, all that is there; else what the device's own
+    // summary offers of it.
+    let count = |s: &Summary, id: &str| {
+        let offered = s.collections.iter().find(|c| c.id == id);
+        let holds = s.holds.get(id).map(|h| (h.tracks, h.bytes));
+        holds.or(offered.map(|c| (c.tracks, c.bytes)))
     };
-    let counted: BTreeMap<&str, (usize, u64)> = lists
-        .collections
-        .iter()
-        .map(|c| (c.id.as_str(), (c.tracks, c.bytes)))
-        .collect();
+    let line = |item: String, name: &str, kind, depth, here, there| Line {
+        on: pair.on(&item),
+        held: held.contains(&item),
+        item,
+        name: name.to_owned(),
+        kind,
+        depth,
+        here,
+        there,
+        within: false,
+    };
+    // Not the empty collection of a fresh install.
+    let shown = |i: usize, id: &str| {
+        let holds = count(own, id).is_some_and(|(tracks, _)| tracks > 0);
+        !collections.hidden_row(i, holds) || pair.on(&pair::collection_item(id))
+    };
     let mut out: Vec<Line> = collections
         .list()
         .iter()
         .enumerate()
-        .filter(|(_, c)| !c.id.is_empty())
-        .map(|(i, c)| Line {
-            item: Item::Collection(i),
-            name: c.name.clone(),
-            kind: None,
-            depth: 0,
-            size: counted.get(c.id.as_str()).copied(),
-            on: picked.collection_ids.contains(&c.id),
-            within: false,
-            taking: taken.of(&c.id),
+        .filter(|(i, c)| !c.id.is_empty() && shown(*i, &c.id))
+        .map(|(_, c)| {
+            let item = pair::collection_item(&c.id);
+            let here = Some(count(own, &c.id).unwrap_or((0, 0)));
+            line(item, &c.name, None, 0, here, count(theirs, &c.id))
         })
         .collect();
+    for c in theirs.collections.iter().filter(|c| !c.id.is_empty()) {
+        if collections.index_of_id(&c.id).is_none() {
+            let item = pair::collection_item(&c.id);
+            out.push(line(
+                item,
+                &c.name,
+                None,
+                0,
+                None,
+                Some((c.tracks, c.bytes)),
+            ));
+        }
+    }
+    let both = Summary::merged([own, theirs]);
+    let size_in = |s: &Summary, key: &str| {
+        s.lists
+            .iter()
+            .find(|l| l.key == key)
+            .map(|l| (l.tracks, l.bytes))
+    };
     // The depth of the ticked folder the rows are in, while they are.
     let mut folder: Option<usize> = None;
-    for row in ScopeEdit::new(lists, Parts::default()).rows() {
+    for row in ScopeEdit::new(&both, Parts::default()).rows() {
         let Row::List {
             key,
             name,
             kind,
             depth,
-            tracks,
-            bytes,
+            ..
         } = row
         else {
             continue;
         };
         folder = folder.filter(|f| depth > *f);
         let within = folder.is_some();
-        let ticked = picked.playlists.contains(&key);
+        let item = pair::list_item(&key);
+        let ticked = pair.on(&item);
         if ticked && !within {
             folder = Some(depth);
         }
+        let (here, there) = (size_in(own, &key), size_in(theirs, &key));
         out.push(Line {
-            item: Item::List(key),
-            name,
-            kind: Some(kind),
-            depth,
-            size: Some((tracks, bytes)),
             on: ticked || within,
             within,
-            taking: Taking::Unknown,
+            ..line(item, &name, Some(kind), depth, here, there)
         });
     }
     out
@@ -238,219 +238,84 @@ pub(crate) fn total(lines: &[Line]) -> (usize, usize, u64) {
         .iter()
         .filter(|l| l.on && !l.within)
         .fold((0, 0, 0), |(n, tracks, bytes), l| {
-            let (t, b) = l.size.unwrap_or_default();
+            let (t, b) = l.size().unwrap_or_default();
             (n + 1, tracks + t, bytes + b)
         })
 }
 
-/// Whether the device goes on with what was chosen on it before this version
-/// and nobody chose here yet what it is given: it took more than the ticks.
-pub(crate) fn chosen_there(d: &SyncDevice, collections: &Collections, taken: &Taken) -> bool {
-    d.shared.music.is_none()
-        && (taken.whole() || (taken.some() && music(d, collections) == MusicKind::Nothing))
-}
-
 impl SyncSettings {
-    /// These settings with what device `id` is given changed.
-    pub(crate) fn with_shared(&self, id: &str, change: impl Fn(&Shared) -> Shared) -> Self {
+    /// These settings with what this device and device `id` share changed.
+    pub(crate) fn with_pair(&self, id: &str, change: impl Fn(&Pair) -> Pair) -> Self {
         let mut next = self.clone();
         for d in next.devices.iter_mut().filter(|d| d.id == id) {
-            d.shared = change(&d.shared);
+            d.pair = change(&d.pair);
         }
         next
     }
 
-    /// These settings with a playlist, smart list or folder ticked or
-    /// unticked for device `id`.
-    pub(crate) fn with_shared_list(&self, id: &str, key: &str, on: bool) -> Self {
-        self.with_shared(id, |was| {
-            let mut playlists = was.playlists.clone();
-            if on {
-                playlists.insert(key.to_owned());
-            } else {
-                playlists.remove(key);
+    /// These settings with `item` ticked or unticked for the pair with
+    /// device `id`, by this device (`own`, its ID) now.
+    pub(crate) fn with_ticked(&self, id: &str, item: &str, on: bool, own: &str) -> Self {
+        let now = crate::collections::now_ms();
+        self.with_pair(id, |p| p.with_item(item, on, now, own))
+    }
+
+    /// These settings with the collection `id` unticked for every pair that
+    /// shares it.
+    pub(crate) fn with_collection_unticked(&self, id: &str, own: &str) -> Self {
+        let item = pair::collection_item(id);
+        self.devices
+            .iter()
+            .filter(|d| d.pair.on(&item))
+            .fold(self.clone(), |s, d| s.with_ticked(&d.id, &item, false, own))
+    }
+
+    /// These settings with a kind of settings ticked or unticked for the
+    /// pair with device `id`.
+    pub(crate) fn with_kind_ticked(&self, id: &str, kind: &str, on: bool, own: &str) -> Self {
+        let now = crate::collections::now_ms();
+        self.with_pair(id, |p| p.with_kind(kind, on, now, own))
+    }
+
+    /// These settings with each device's pair folded with what the device
+    /// published of it (`theirs`, by device ID); `None` when nothing
+    /// changes.
+    pub(crate) fn with_pairs_followed(&self, theirs: &BTreeMap<String, Pair>) -> Option<Self> {
+        let mut next = self.clone();
+        let mut changed = false;
+        for d in &mut next.devices {
+            let Some(other) = theirs.get(&d.id) else {
+                continue;
+            };
+            let merged = d.pair.merged(other);
+            if merged != d.pair {
+                d.pair = merged;
+                changed = true;
             }
-            Shared {
-                music: Some(MusicKind::Some),
-                playlists,
-                ..was.clone()
-            }
-        })
+        }
+        changed.then_some(next)
     }
 }
 
 #[cfg(test)]
 impl SyncSettings {
-    /// Syncing on, and everything given to every own device listed: tests
-    /// of two hosts where each takes all of the other.
-    pub(crate) fn giving_all(&self) -> Self {
-        let on = self.with_music(super::settings::Music::All);
-        on.devices.iter().fold(on.clone(), |all, d| {
-            all.with_shared(&d.id, |was| Shared {
-                music: Some(MusicKind::Everything),
-                ..was.clone()
-            })
+    /// Syncing on, and every collection of `collections` ticked with every
+    /// own device listed: tests of two hosts.
+    pub(crate) fn sharing_all(&self, collections: &Collections, own: &str) -> Self {
+        let on = self.with_music(super::settings::Music::NoAudio);
+        let ids: Vec<String> = on.devices.iter().map(|d| d.id.clone()).collect();
+        ids.iter().fold(on, |all, id| {
+            collections
+                .list()
+                .iter()
+                .filter(|c| !c.id.is_empty())
+                .fold(all, |s, c| {
+                    s.with_ticked(id, &pair::collection_item(&c.id), true, own)
+                })
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use fades_syncdata::{SummaryCollection, SummaryList};
-
-    use super::*;
-
-    const PAD: &str = "PAD";
-
-    fn collections(ticked: bool) -> Collections {
-        let c = Collections::from_folders(vec![PathBuf::from("/m")])
-            .adopted("t", "Tracks", 1, PathBuf::from("/t"))
-            .expect("added");
-        let i = c.index_of_id("t").expect("there");
-        c.with_shared(i, PAD, ticked).expect("ticked")
-    }
-
-    /// Settings as an earlier version wrote them, everything taken here.
-    fn earlier() -> SyncSettings {
-        serde_json::from_str(
-            r#"{"devices":[{"id":"PAD","name":"iPad","scope":{"kind":"whole"}}],
-                "settings":{"mappings":true,"kits":false,"prefs":true},
-                "music":{"kind":"all"}}"#,
-        )
-        .expect("read")
-    }
-
-    fn some(ids: &[&str], lists: &[&str]) -> Scope {
-        let set = |of: &[&str]| of.iter().map(|s| (*s).to_owned()).collect();
-        Scope::Parts(Parts {
-            collection_ids: set(ids),
-            playlists: set(lists),
-            ..Parts::default()
-        })
-    }
-
-    #[test]
-    fn earlier_settings_share_what_was_ticked_and_no_more() {
-        let s = earlier();
-        let d = &s.devices[0];
-        let now = given(d, &s, &collections(true));
-        assert_eq!(now.scope, some(&["t"], &[]), "the ticked collection");
-        assert_eq!(now.kinds, s.settings, "the switches of every device");
-        // All was what came HERE: it shares nothing from here.
-        let now = given(d, &s, &collections(false));
-        assert_eq!(now.scope, some(&[], &[]));
-        assert_eq!(music(d, &collections(false)), MusicKind::Nothing);
-        // What was chosen here stays, for a device not updated yet.
-        assert!(d.scope.is_whole() && s.chosen());
-        let text = serde_json::to_string(&s).expect("written");
-        assert_eq!(
-            serde_json::from_str::<SyncSettings>(&text).expect("read"),
-            s
-        );
-    }
-
-    #[test]
-    fn the_choice_says_what_a_device_is_given() {
-        let s = earlier().with_shared_list(PAD, "p1", true);
-        let c = collections(true);
-        assert_eq!(given(&s.devices[0], &s, &c).scope, some(&["t"], &["p1"]));
-        let set = |kind| {
-            s.with_shared(PAD, |was| Shared {
-                music: Some(kind),
-                ..was.clone()
-            })
-        };
-        let all = set(MusicKind::Everything);
-        assert_eq!(given(&all.devices[0], &all, &c).scope, Scope::Whole);
-        let none = set(MusicKind::Nothing);
-        assert_eq!(given(&none.devices[0], &none, &c).scope, some(&[], &[]));
-        assert_eq!(
-            none.devices[0].shared.playlists, s.devices[0].shared.playlists,
-            "the ticks are kept for Some"
-        );
-        let off = s.with_shared_list(PAD, "p1", false);
-        assert_eq!(given(&off.devices[0], &off, &c).scope, some(&["t"], &[]));
-    }
-
-    #[test]
-    fn the_kinds_are_per_device_once_chosen() {
-        let kinds_now = Switches {
-            mappings: false,
-            ..Switches::default()
-        };
-        let s = earlier().with_shared(PAD, |was| Shared {
-            kinds: Some(kinds_now),
-            ..was.clone()
-        });
-        assert_eq!(kinds(&s.devices[0], &s), kinds_now);
-        assert!(s.settings.mappings, "the old switches stay");
-    }
-
-    #[test]
-    fn a_part_that_cannot_be_read_costs_only_itself() {
-        let read: Shared = serde_json::from_str(
-            r#"{"music":"later","playlists":["p1"],"kinds":{"mappings":"x","prefs":true}}"#,
-        )
-        .expect("read");
-        assert_eq!(read.music, None);
-        assert_eq!(read.playlists, ["p1".to_owned()].into());
-        let kinds = read.kinds.expect("chosen");
-        assert!(kinds.prefs && !kinds.mappings && !kinds.kits, "{kinds:?}");
-    }
-
-    fn library() -> Summary {
-        let list = |key: &str, kind, parent: Option<&str>, tracks| SummaryList {
-            key: key.to_owned(),
-            name: key.to_owned(),
-            kind: Some(kind),
-            parent: parent.map(str::to_owned),
-            tracks,
-            bytes: 10,
-        };
-        Summary {
-            lists: vec![
-                list("a folder", ListKind::Folder, None, 5),
-                list("inside", ListKind::Playlist, Some("a folder"), 5),
-                list("z", ListKind::Playlist, None, 2),
-            ],
-            collections: vec![SummaryCollection {
-                id: "t".to_owned(),
-                name: "Tracks".to_owned(),
-                tracks: 7,
-                bytes: 70,
-                ..SummaryCollection::default()
-            }],
-            ..Summary::default()
-        }
-    }
-
-    #[test]
-    fn a_ticked_folder_takes_its_playlists_along_and_counts_once() {
-        let s = earlier().with_shared_list(PAD, "a folder", true);
-        let c = collections(true);
-        let now = given(&s.devices[0], &s, &c);
-        let lines = lines(&now, &c, &library(), &Taken::default());
-        let seen = |name: &str| {
-            let l = lines.iter().find(|l| l.name == name).expect(name);
-            (l.on, l.within)
-        };
-        assert_eq!(seen("Tracks"), (true, false));
-        assert_eq!(seen("a folder"), (true, false));
-        assert_eq!(seen("inside"), (true, true));
-        assert_eq!(seen("z"), (false, false));
-        assert_eq!(total(&lines), (2, 12, 80));
-    }
-
-    #[test]
-    fn a_choice_made_on_the_other_device_before_is_told_until_one_is_made_here() {
-        let whole = Taken::new(Some(&fades_syncdata::Take::Whole), None);
-        let s = earlier();
-        assert!(chosen_there(&s.devices[0], &collections(true), &whole));
-        let made = s.with_shared_list(PAD, "p1", true);
-        assert!(!chosen_there(&made.devices[0], &collections(true), &whole));
-        let silent = Taken::default();
-        assert!(!chosen_there(&s.devices[0], &collections(false), &silent));
-    }
-}
+#[path = "given_tests.rs"]
+mod tests;

@@ -81,12 +81,6 @@ impl Traffic {
             .collect()
     }
 
-    /// As if the device `id` had said what it takes (tests of the page).
-    #[cfg(test)]
-    pub fn hear_taken(&mut self, id: &str, taken: super::device_shares::Taken) {
-        self.left.hear_taken(id, taken);
-    }
-
     /// What was last read as left with the device `id` (tests).
     #[cfg(test)]
     pub fn reading(&self, id: &str) -> Option<Reading> {
@@ -154,12 +148,7 @@ impl SyncHost {
         self.traffic.read = Some(now);
     }
 
-    /// How much the device `id` takes of the collections here, as it said.
-    pub fn taken_by(&self, id: &str) -> super::device_shares::Taken {
-        self.traffic.left.taken(id)
-    }
-
-    /// Has what is left with the devices `listed` read (and what they take)
+    /// Has what is left with the devices `listed` read
     /// while the page shows; what is left is let go once it does not.
     fn read_left(&mut self, listed: &[(String, DeviceId)], now: Instant) {
         if !self.page_shows() {

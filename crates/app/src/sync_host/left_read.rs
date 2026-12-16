@@ -14,7 +14,6 @@ use fades_bep::engine::SyncEngine;
 use fades_bep::standing::{Amount, Want};
 use fades_syncdata::{Take, places, scope_file, shard};
 
-use super::device_shares::Taken;
 use super::overall::Reading;
 
 /// The least time between the starts of two readings.
@@ -56,10 +55,8 @@ struct Says {
 #[derive(Debug, Default)]
 struct Heard {
     /// The files it was read from, as they were.
-    stamps: [Stamp; 3],
+    stamps: [Stamp; 2],
     says: Option<Says>,
-    /// How much it takes of each collection here.
-    taken: Taken,
 }
 
 impl Says {
@@ -108,24 +105,19 @@ fn has(root: &Path, peer: DeviceId) -> Option<BTreeSet<String>> {
 
 /// What `peer` says, read again when a file changed since `before`.
 fn heard(root: &Path, own: DeviceId, peer: DeviceId, before: Option<Heard>) -> Heard {
-    let list = |id: DeviceId| scope_file::file_of(root, &shard::device_dir(&id.to_string()));
     let stamps = [
-        stamp(&list(peer)),
+        stamp(&scope_file::file_of(
+            root,
+            &shard::device_dir(&peer.to_string()),
+        )),
         stamp(&places::records_dir(root, &peer.to_string()).join(places::PLACES_FILE)),
-        stamp(&list(own)),
     ];
     if let Some(before) = before.filter(|b| b.stamps == stamps) {
         return before;
     }
     let take = take(root, own, peer);
-    // This device's own list is large: not read for a device that says nothing.
-    let lists = take.as_ref().and_then(|_| {
-        let published = scope_file::read(root, &shard::device_dir(&own.to_string())).ok()??;
-        Some(published.catalog)
-    });
     Heard {
         stamps,
-        taken: Taken::new(take.as_ref(), lists.as_ref()),
         says: take
             .zip(has(root, peer))
             .map(|(take, has)| Says { take, has }),
@@ -195,9 +187,6 @@ fn read_all(
 #[derive(Debug, Default)]
 pub(super) struct Reader {
     readings: BTreeMap<String, Reading>,
-    /// How much each device takes of the collections here (kept when the
-    /// page goes: it opens again with it).
-    taken: BTreeMap<String, Taken>,
     said: Said,
     started: Option<Instant>,
     running: Option<Receiver<(BTreeMap<String, Reading>, Said)>>,
@@ -207,17 +196,6 @@ impl Reader {
     /// What was last read of the device `id`.
     pub fn of(&self, id: &str) -> Option<Reading> {
         self.readings.get(id).copied()
-    }
-
-    /// How much the device `id` takes of the collections here.
-    pub fn taken(&self, id: &str) -> Taken {
-        self.taken.get(id).cloned().unwrap_or_default()
-    }
-
-    /// As if the device `id` had said so (tests of the page).
-    #[cfg(test)]
-    pub fn hear_taken(&mut self, id: &str, taken: Taken) {
-        self.taken.insert(id.to_owned(), taken);
     }
 
     /// Lets go of what was read as left (the page is gone).
@@ -237,10 +215,6 @@ impl Reader {
             match running.try_recv() {
                 Ok((readings, said)) => {
                     self.readings = readings;
-                    self.taken = said
-                        .iter()
-                        .map(|(id, heard)| (id.to_string(), heard.taken.clone()))
-                        .collect();
                     self.said = said;
                 }
                 Err(TryRecvError::Empty) => return,
@@ -300,7 +274,6 @@ mod tests {
         scope_file::write(dir.path(), &peer.to_string(), &published).expect("written");
         let told = heard(dir.path(), own, peer, None);
         assert_eq!(told.says, None, "no list of what it has");
-        assert_eq!(told.taken, Taken::new(Some(&Take::Whole), None));
         let at = places::records_dir(dir.path(), &peer.to_string());
         places::write_at(&at, &[("u1".to_owned(), "a.mp3".to_owned())].into()).expect("written");
         let heard = says(dir.path()).expect("both here");

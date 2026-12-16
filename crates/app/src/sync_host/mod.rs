@@ -29,6 +29,7 @@ pub(crate) mod guest_folders;
 mod guest_picker;
 pub(crate) mod guests;
 pub(crate) mod items;
+pub(crate) mod leaving;
 mod left_read;
 pub(crate) mod logbook;
 pub(crate) mod moving;
@@ -37,11 +38,14 @@ pub(crate) mod nearby_browse;
 pub(crate) mod nearby_follow;
 pub(crate) mod offers;
 pub(crate) mod overall;
+mod pair_host;
+pub(crate) mod pair_line;
 pub(crate) mod peers;
 pub(crate) mod pending;
 pub(crate) mod placing;
 pub(crate) mod rate;
 pub(crate) mod reach;
+pub(crate) mod removals;
 pub(crate) mod roles;
 pub(crate) mod schedule;
 pub(crate) mod scope;
@@ -75,7 +79,7 @@ use fades_syncdata::{
 
 use guests::Guest;
 use peers::{DeviceState, Peers};
-use schedule::{Schedule, Why};
+use schedule::{Edits, Schedule, Why};
 use settings::{Feature, Network};
 pub use settings::{SyncDevice, SyncSettings};
 
@@ -305,6 +309,8 @@ struct Round {
     handle: SyncHandle,
     snapshot: Arc<items::Snapshot>,
     progress: Receiver<Progress>,
+    /// What following the tracks that left a shared collection did.
+    left: scope::LeftHere,
 }
 
 /// One device, for the screen.
@@ -396,6 +402,9 @@ pub(crate) struct Outcome {
     pub due: bool,
     /// The library was changed by an import: the browser reads it again.
     pub library_changed: bool,
+    /// The folders the tracks that left a shared collection went to: the
+    /// app keeps them (what is in them is in no collection).
+    pub left_folders: std::collections::BTreeSet<PathBuf>,
 }
 
 /// Where the deleting of the tracks without a file stands.
@@ -414,6 +423,8 @@ pub(crate) struct SyncHost {
     library: Option<Arc<Mutex<Library>>>,
     running: Option<Running>,
     schedule: Schedule,
+    /// The library's edits already noted for a round.
+    edits: Edits,
     peers: Peers,
     round: Option<Round>,
     progress: Option<Progress>,
@@ -445,16 +456,18 @@ pub(crate) struct SyncHost {
     traffic: transfer_host::Traffic,
     /// The settings the folders were last shared for.
     followed: Option<SyncSettings>,
-    /// The other devices' collections as last read (see `sharing_host`),
-    /// read again when a list arrived.
-    shared: std::collections::BTreeMap<
-        String,
-        Option<Vec<fades_syncdata::scope_file::SummaryCollection>>,
-    >,
+    /// The devices' summaries as last read, this one's included (see
+    /// `sharing_host`), read again when a list arrived or a round wrote this
+    /// one's.
+    shared: std::collections::BTreeMap<String, Option<fades_syncdata::Summary>>,
     /// Files removed with their lists, whose rows become stand-ins.
     unlink: Vec<String>,
     /// The deleting of the tracks without a file here.
     standins: Standins,
+    /// Where following what the own devices share stands.
+    pairs: pair_host::Following,
+    /// Most of a shared collection gone at once, and what was answered.
+    removals: removals::Removals,
     /// Settings that arrived, to put in on the screen's thread.
     arrived: Vec<items::Arrived>,
     /// The settings folder, beside which is kept what became of them.
@@ -534,6 +547,7 @@ impl SyncHost {
             library: None,
             running: None,
             schedule: Schedule::default(),
+            edits: Edits::default(),
             peers,
             round: None,
             progress: None,
@@ -556,6 +570,12 @@ impl SyncHost {
             shared: std::collections::BTreeMap::new(),
             unlink: Vec::new(),
             standins: Standins::Idle,
+            pairs: pair_host::Following {
+                came: true,
+                merge_due: true,
+                ..pair_host::Following::default()
+            },
+            removals: removals::Removals::default(),
             arrived: Vec::new(),
             seen_root,
             typed_id: String::new(),
@@ -744,6 +764,7 @@ impl SyncHost {
         self.requests.settle(settings);
         self.follow_nearby(settings, now);
         self.take_events(settings, now);
+        self.follow_summaries(settings, now);
         let mut outcome = Outcome::default();
         self.end_round(&mut outcome);
         self.add_arrived_audio(&mut outcome);
@@ -933,11 +954,12 @@ impl SyncHost {
                 return;
             };
             let takes = self.takes_now(settings);
+            let apart = self.apart();
             let Ok(mut lib) = lib.try_lock() else { return };
             let planned = shares::plan(
                 &mut lib,
                 settings,
-                &takes,
+                (&takes, &apart),
                 &dir,
                 own,
                 self.config.audio_dir.as_deref(),
@@ -948,8 +970,13 @@ impl SyncHost {
             match planned {
                 Ok(plan) => {
                     if plan != self.audio {
+                        let waited = self.waits_for();
                         self.audio = plan;
                         self.followed = None;
+                        // The sender's card says what does not fit here.
+                        if self.waits_for() != waited {
+                            self.schedule.note(Why::Asked, now);
+                        }
                     }
                 }
                 Err(e) => log::warn!("fades sync: audio: {e}"),
@@ -1001,12 +1028,16 @@ impl SyncHost {
         if self.followed.as_ref() == Some(settings) {
             return;
         }
+        // What is shared with an own device, a pause or the switch changed:
+        // the next round says so to the other devices, at once.
         if self
             .followed
             .as_ref()
-            .is_some_and(|f| f.devices != settings.devices)
+            .is_some_and(|f| f.devices != settings.devices || f.off != settings.off)
         {
             self.audio_due = true;
+            self.pairs.merge_due = true;
+            self.schedule.note(Why::Asked, Instant::now());
         }
         // What is shared with someone else changed: the cut is written in
         // the next round, which this asks for.
@@ -1126,6 +1157,7 @@ impl SyncHost {
             }
             SyncEvent::Pulled { folder, .. } if folder == FOLDER_CATALOG => {
                 self.shared.clear();
+                self.pairs.came = true;
             }
             SyncEvent::Pulled { .. } | SyncEvent::Removed { .. } => {
                 // It may be a list of what someone offers.
@@ -1150,6 +1182,7 @@ impl SyncHost {
     #[cfg(test)]
     pub fn receive_audio(&mut self, peer: DeviceId, folder: &str, path: PathBuf) {
         self.audio.receive.push(shares::Receive {
+            short: None,
             peer,
             name: String::new(),
             folder: folder.to_owned(),
@@ -1161,8 +1194,8 @@ impl SyncHost {
         });
     }
 
-    /// Looks for edits of the library (the journal's row count), at most
-    /// every [`PROBE`], never while a round holds the library.
+    /// Looks for new edits of the library (its journal), at most every
+    /// [`PROBE`], never while a round holds the library.
     fn probe_library(&mut self, now: Instant) {
         if self.running.is_none()
             || self.schedule.running()
@@ -1175,11 +1208,9 @@ impl SyncHost {
         self.probed = Some(now);
         let Some(lib) = &self.library else { return };
         let Ok(mut lib) = lib.try_lock() else { return };
-        let edited: i64 = lib
-            .sync_connection()
-            .query_row("SELECT COUNT(*) FROM sync_dirty", [], |r| r.get(0))
-            .unwrap_or(0);
-        if edited > 0 {
+        // (Nothing before the journal exists: the first round makes it.)
+        let mark = fades_syncdata::db::unsynced(lib.sync_connection()).unwrap_or_default();
+        if self.edits.look(mark, now) {
             self.schedule.note(Why::Edited, now);
         }
     }
@@ -1245,7 +1276,24 @@ impl SyncHost {
                 return;
             }
         };
+        let held = self.held_now(settings);
+        self.pairs.saw = self.seen_now(settings);
         let takes = self.takes_now(settings);
+        let left = scope::LeftHere::default();
+        let scope_work = scope::ScopeWork::new(takes, collections)
+            .giving(
+                given::gives(settings, &held),
+                given::shared_collections(settings, &held),
+            )
+            .offering(self.wanted_back(settings, &held))
+            .telling(self.summary_extras(settings));
+        // Not while the received music moves to another folder: what a
+        // collection holds is in between.
+        let scope_work = if self.move_view() == moving::MoveView::Busy {
+            scope_work
+        } else {
+            scope_work.leaving(self.leave_job(settings, &held, &dir), &left)
+        };
         let config = SyncConfig {
             device,
             device_name: self.name_for(name),
@@ -1259,10 +1307,7 @@ impl SyncHost {
             library: !chosen.is_empty(),
             wait: self.config.wait,
             identify: self.config.identify,
-            scope: Some(Arc::new(
-                scope::ScopeWork::new(takes, collections)
-                    .giving(given::gives(settings, collections)),
-            )),
+            scope: Some(Arc::new(scope_work)),
             catalog_root: Some(catalog_root(&dir)),
             shares: Shares {
                 out: guest_folders::cuts(settings, &dir, own_id, &self.name_for(name)),
@@ -1294,6 +1339,7 @@ impl SyncHost {
             handle,
             snapshot,
             progress: rx,
+            left,
         });
     }
 
@@ -1312,20 +1358,36 @@ impl SyncHost {
             return;
         };
         self.schedule.finished();
+        // This device's summary was written again.
+        self.shared.clear();
         self.arrived.extend(round.snapshot.take());
+        let left = std::mem::take(&mut *round.left.lock().unwrap_or_else(PoisonError::into_inner));
         self.audio_due = true;
+        self.pairs.merge_due = true;
         // A guest's audio the intake linked, a name that changed: placed.
         self.placing.due = true;
         let text = match round.handle.join() {
             Ok(summary) => {
-                outcome.library_changed = changed_library(&summary);
+                outcome.library_changed = changed_library(&summary) || left.moved > 0;
                 self.log_intake(&summary.shares_back);
                 self.error = None;
                 summary_text(&summary)
             }
-            Err(e) => format!("Not finished: {e}"),
+            Err(e) => {
+                self.edits.round_failed(Instant::now());
+                format!("Not finished: {e}")
+            }
         };
         let at = SystemTime::now();
+        if left.moved > 0 {
+            self.log.add(
+                at,
+                format!("{} files followed a shared collection", left.moved),
+            );
+        }
+        self.pairs.left_waiting = left.waiting;
+        self.removals_looked(&left);
+        outcome.left_folders = left.folders;
         self.log.add(at, format!("Sync: {text}"));
         self.last_round = Some((at, text));
     }
@@ -1492,13 +1554,6 @@ impl SyncHost {
         fades_syncdata::scope_file::write_summary(&catalog_root(&dir), id, summary)
             .expect("written");
         self.shared.clear();
-    }
-
-    /// What the device `id` takes of the collections here, as if it had
-    /// said so (tests).
-    #[cfg(test)]
-    pub fn hear_taken(&mut self, id: &str, taken: device_shares::Taken) {
-        self.traffic.hear_taken(id, taken);
     }
 
     /// The progress of device `id`'s card, as if it had been worked out
