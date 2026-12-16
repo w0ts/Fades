@@ -33,6 +33,23 @@ pub fn nudge_scale(sensitivity: f64, seconds_per_turn: f64) -> f64 {
     bend_factor(sensitivity) * BEND_SECONDS_PER_TURN / seconds_per_turn.max(1e-3)
 }
 
+/// Beats in a bar: what a scan of a playing deck moves by.
+const BAR: f64 = 4.0;
+/// The shortest time between two moves of a scan: each is heard, and has
+/// landed before the next one is asked for.
+pub const SCAN_STEP: Duration = Duration::from_millis(120);
+/// A wheel at rest this long starts a new scan: the part of a bar left over
+/// is forgotten.
+const SCAN_REST: Duration = Duration::from_secs(1);
+
+/// Turns of the wheel on their way to whole bars (`Jog::scan`).
+#[derive(Debug, Clone, Copy, Default)]
+struct Scan {
+    beats: f64,
+    turned: Option<Instant>,
+    moved: Option<Instant>,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Jog {
     pub turntable: bool,
@@ -47,6 +64,7 @@ pub struct Jog {
     /// The deck position a search started from and the target it was sent
     /// to (see [`Jog::search`]).
     searched: Option<(f64, f64)>,
+    scan: Scan,
 }
 
 impl Jog {
@@ -154,6 +172,48 @@ impl Jog {
         let target = (from + seconds).max(0.0);
         self.searched = Some((position_s, target));
         target
+    }
+
+    /// Scans a playing deck: `beats` of a turn are added up, and the deck
+    /// moves by the whole bars `scanned` gives, so it stays on the beat and
+    /// on the bar.
+    pub fn scan(&mut self, beats: f64, now: Instant) {
+        let rested = self
+            .scan
+            .turned
+            .is_none_or(|at| now.saturating_duration_since(at) >= SCAN_REST);
+        let before = if rested { 0.0 } else { self.scan.beats };
+        self.scan.beats = before + beats;
+        self.scan.turned = Some(now);
+    }
+
+    /// The beats a scan moves the deck by now, if any: whole bars, within
+    /// the beats there are `behind` and `ahead` of the playhead.
+    pub fn scanned(&mut self, behind: f64, ahead: f64, now: Instant) -> Option<f64> {
+        let soon = self
+            .scan
+            .moved
+            .is_some_and(|at| now.saturating_duration_since(at) < SCAN_STEP);
+        if soon || !self.scans() {
+            return None;
+        }
+        let whole = |beats: f64| (beats / BAR).trunc() * BAR;
+        let wanted = whole(self.scan.beats);
+        self.scan.beats -= wanted;
+        self.scan.moved = Some(now);
+        let beats = wanted.clamp(-whole(behind.max(0.0)), whole(ahead.max(0.0)));
+        (beats.abs() >= BAR).then_some(beats)
+    }
+
+    /// The deck stopped, or its grid went: what was turned does not move it
+    /// once it plays again.
+    pub fn forget_scan(&mut self) {
+        self.scan = Scan::default();
+    }
+
+    /// Whether a scan still has a bar or more to move the deck by.
+    pub fn scans(&self) -> bool {
+        self.scan.beats.abs() >= BAR
     }
 
     pub fn tick(&mut self, now: Instant) -> (Option<DeckCommand>, bool) {
@@ -348,6 +408,48 @@ mod tests {
             "a new report: on from where the deck is"
         );
         assert!(jog.search(1.0, -5.0).abs() < 1e-9, "not before the start");
+    }
+
+    #[test]
+    fn a_scan_moves_by_whole_bars_and_loses_nothing_on_the_way() {
+        let mut jog = Jog::new(false);
+        let t0 = Instant::now();
+        let mut moved = Vec::new();
+        for k in 0..30 {
+            let now = t0 + Duration::from_millis(16) * k;
+            jog.scan(1.5, now);
+            moved.extend(jog.scanned(1_000.0, 1_000.0, now));
+        }
+        assert!(moved.len() <= 5, "one every {SCAN_STEP:?}: {moved:?}");
+        moved.extend(jog.scanned(1_000.0, 1_000.0, t0 + Duration::from_secs(1)));
+        assert!(moved.iter().all(|b| b % BAR == 0.0), "{moved:?}");
+        let total: f64 = moved.iter().sum();
+        assert!((total - 44.0).abs() < 1e-9, "45 beats turned: {total}");
+        assert!(!jog.scans());
+    }
+
+    #[test]
+    fn a_scan_stays_inside_the_track_on_the_bar() {
+        let t0 = Instant::now();
+        for (turned, moved) in [(-40.0, Some(-8.0)), (40.0, Some(12.0)), (3.0, None)] {
+            let mut jog = Jog::new(false);
+            jog.scan(turned, t0);
+            assert_eq!(jog.scanned(9.7, 14.2, t0), moved);
+        }
+        let mut jog = Jog::new(false);
+        jog.scan(-40.0, t0);
+        assert_eq!(jog.scanned(2.0, 100.0, t0), None, "no bar before it");
+    }
+
+    #[test]
+    fn a_part_of_a_bar_is_forgotten_after_a_rest() {
+        let t0 = Instant::now();
+        let mut jog = Jog::new(false);
+        jog.scan(3.0, t0);
+        jog.scan(3.0, t0 + SCAN_REST);
+        assert!(!jog.scans());
+        jog.scan(3.0, t0 + SCAN_REST + SCAN_STEP);
+        assert!(jog.scans());
     }
 
     #[test]

@@ -891,3 +891,30 @@ fn with_two_decks_only_the_first_two_channels_load() {
         [(Action::MonitorCue { channel: 2 }, Trigger::Press)]
     );
 }
+
+#[test]
+fn a_hand_on_the_wheel_under_shift_searches_and_does_not_hold_the_deck() {
+    let (mut st, set) = stock();
+    st.shown.s4.jog_touch = true;
+    let touch = (Action::JogTouch { deck: 0 }, Trigger::Press);
+    let release = (Action::JogTouch { deck: 0 }, Trigger::Release);
+    assert_eq!(
+        tap(&mut st, &set, "Left.Jog.Touch"),
+        [touch, release],
+        "without SHIFT it holds"
+    );
+    st.shift[0] = true;
+    assert_eq!(translate(&mut st, &set, &press("Left.Jog.Touch", true)), []);
+    assert!(matches!(
+        translate(&mut st, &set, &turn("Left.Jog.Turn", 8.0))[..],
+        [(Action::JogSearch { deck: 0 }, Trigger::Delta(_))]
+    ));
+    st.shift[0] = false;
+    translate(&mut st, &set, &press("Left.Jog.Touch", true));
+    st.shift[0] = true;
+    assert_eq!(
+        translate(&mut st, &set, &press("Left.Jog.Touch", false)),
+        [release],
+        "a touch made before SHIFT is let go of"
+    );
+}

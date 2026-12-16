@@ -738,6 +738,8 @@ struct S4State {
     pulse_from: std::time::Instant,
     /// An S4 (MK1, MK2, MK3): the S4 options apply.
     s4_family: bool,
+    /// Its wheels are platters that turn by themselves.
+    motors: bool,
 }
 
 impl Default for S4State {
@@ -799,6 +801,7 @@ impl Default for S4State {
             double_shift: [DoubleShift::default(); 2],
             pulse_from: std::time::Instant::now(),
             s4_family: false,
+            motors: false,
         }
     }
 }
@@ -821,6 +824,7 @@ impl S4State {
             stem_knobs: layout.name == crate::kontrol::s4mk2::NAME,
             mk2_pads: crate::s4_options::has_pickers(layout.name),
             s4_family: crate::s4_options::is_s4(layout.name),
+            motors: layout.motors,
             source: crate::relative::Source::for_native(layout.name),
             ..Self::default()
         }
@@ -1868,6 +1872,15 @@ fn translate_controls(
                 state.touched[side] = false;
                 return Vec::new();
             }
+            "Jog.Touch"
+                if event.pressed == Some(true) && state.shift[side] && searches(state, side) =>
+            {
+                // SHIFT and the wheel search: the hand on it does not hold
+                // the deck. A release still goes out, for a touch made
+                // before SHIFT.
+                state.touched[side] = false;
+                return Vec::new();
+            }
             "Jog.Touch" => {
                 state.touched[side] = event.pressed == Some(true);
                 if !state.scratch_on_touch[side] {
@@ -1952,6 +1965,16 @@ fn translate_controls(
         _ => true,
     });
     triggers
+}
+
+/// Whether the wheel of `side` searches the track while SHIFT is held.
+fn searches(state: &S4State, side: usize) -> bool {
+    let turn = crate::s4mk3::STRIP_TURN[side];
+    !state.motors
+        && matches!(
+            (state.shifted)(turn),
+            Some(Some((Action::JogSearch { .. }, _)))
+        )
 }
 
 fn fx_select_toggle(state: &mut S4State, slot: &str, pressed: bool) -> Vec<(Action, Trigger)> {

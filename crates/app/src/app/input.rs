@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use fades_control::{Action, MoveMode, Trigger};
-use fades_engine::{Command, DECKS, DeckCommand, EngineState, Grid, SyncCommand};
+use fades_engine::{Command, DECKS, DeckCommand, DeckState, EngineState, Grid, SyncCommand};
 
 use crate::browser::BrowserAction;
 use crate::controls::Controls;
@@ -95,6 +95,18 @@ impl BrowseMode {
             _ => false,
         }
     }
+}
+
+/// The jump a scan of the playing deck `s` makes now (`Jog::scan`).
+fn scan_jump(jog: &mut jog::Jog, s: &DeckState) -> Option<DeckCommand> {
+    let per_second = s.grid.filter(|_| s.playing)?.local_bpm / 60.0;
+    let behind = s.position_s * per_second;
+    let ahead = (s.duration_s - s.position_s) * per_second;
+    let beats = jog.scanned(behind, ahead, Instant::now())?;
+    Some(DeckCommand::BeatJump {
+        beats,
+        stay_in_loop: false,
+    })
 }
 
 impl App {
@@ -710,8 +722,18 @@ impl App {
                 if let Trigger::Delta(turns) = trigger {
                     let s = &state.decks[d];
                     let jog = &mut self.jog[d];
-                    let seconds =
-                        jog.search(s.position_s, f64::from(turns) * SEARCH_SECONDS_PER_TURN);
+                    let moved = f64::from(turns) * SEARCH_SECONDS_PER_TURN;
+                    // A playing deck is scanned by whole bars: it stays in
+                    // sync. One without a grid, or held, has no beat to keep.
+                    if let Some(grid) = s.grid.filter(|_| s.playing)
+                        && !platter_deck(d)
+                        && !jog.holds()
+                    {
+                        jog.scan(moved * grid.local_bpm / 60.0, Instant::now());
+                        out.extend(scan_jump(jog, s).map(|c| deck(d, c)));
+                        return;
+                    }
+                    let seconds = jog.search(s.position_s, moved);
                     out.push(deck(d, DeckCommand::Seek { seconds }));
                     // A deck held under the jog would pull back to where the
                     // hand took it: it is taken again where the search lands.
@@ -888,6 +910,31 @@ impl App {
         self.watch_audio(ctx);
     }
 
+    /// What the jog wheels still do after their last turn: a scrub that
+    /// ended lets go of its deck, a scan catches up.
+    fn tick_jogs(&mut self, ctx: &egui::Context, state: &EngineState, now: Instant) {
+        for d in 0..DECKS {
+            let (command, pending) = self.jog[d].tick(now);
+            if let Some(c) = command {
+                self.outbox.push(Command::Deck(d, c));
+            }
+            if pending {
+                ctx.request_repaint_after(jog::IDLE);
+            }
+            let s = &state.decks[d];
+            if !s.playing || s.grid.is_none() {
+                self.jog[d].forget_scan();
+            }
+            // What a scan turned too fast to move at once.
+            if let Some(c) = scan_jump(&mut self.jog[d], s) {
+                self.outbox.push(Command::Deck(d, c));
+            }
+            if self.jog[d].scans() {
+                ctx.request_repaint_after(jog::SCAN_STEP);
+            }
+        }
+    }
+
     fn carry_out_events(
         &mut self,
         ctx: &egui::Context,
@@ -906,15 +953,7 @@ impl App {
             self.execute(action, trigger, state);
         }
         let now = Instant::now();
-        for d in 0..DECKS {
-            let (command, pending) = self.jog[d].tick(now);
-            if let Some(c) = command {
-                self.outbox.push(Command::Deck(d, c));
-            }
-            if pending {
-                ctx.request_repaint_after(jog::IDLE);
-            }
-        }
+        self.tick_jogs(ctx, state, now);
         self.tick_platters(ctx, state, now);
         self.tick_link(ctx, state);
         let turntable = self.jog.map(|j| j.turntable);

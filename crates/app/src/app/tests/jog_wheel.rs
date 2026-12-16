@@ -92,11 +92,46 @@ fn a_controller_plays_the_decks_while_the_window_is_hidden() {
         );
         let app = &mut h.app;
         drop(h.ctx.run_logic(&hidden(minimized), |ctx| {
-            app.handle_controls_while_hidden(ctx)
+            app.handle_controls_while_hidden(ctx);
         }));
         h.app.engine.as_mut().unwrap().serve_while_lost();
         let deck = h.app.engine_state().decks[0];
         assert!(deck.playing, "minimized: {minimized}");
         assert!(deck.position_s > before + 0.1, "{}", deck.position_s);
     }
+}
+
+/// The beat jumps waiting to go to deck A.
+fn jumps(h: &Harness) -> Vec<f64> {
+    h.app
+        .outbox
+        .iter()
+        .filter_map(|c| match c {
+            Command::Deck(0, DeckCommand::BeatJump { beats, .. }) => Some(*beats),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_search_of_a_playing_deck_moves_it_by_whole_bars() {
+    let mut h = Harness::new("jog-scan");
+    super::cues::loaded(&mut h);
+    h.app.outbox.push(Command::Deck(0, DeckCommand::Play));
+    h.until_engine("playing", |s| s.decks[0].playing);
+    let state = h.app.engine_state();
+    h.app.outbox.clear();
+    // 80 s a turn at 120 BPM: 160 beats.
+    h.app
+        .execute(Action::JogSearch { deck: 0 }, Trigger::Delta(0.06), &state);
+    assert_eq!(jumps(&h), [8.0], "9.6 beats turned: two bars");
+    assert_eq!(h.app.outbox.len(), 1, "no seek, no hold");
+    // Turned again at once: the rest waits for its step, and a stop ends it.
+    h.app
+        .execute(Action::JogSearch { deck: 0 }, Trigger::Delta(0.06), &state);
+    assert!(h.app.jog[0].scans());
+    h.app.outbox.push(Command::Deck(0, DeckCommand::Pause));
+    h.until_engine("stopped", |s| !s.decks[0].playing);
+    h.frame();
+    assert!(!h.app.jog[0].scans(), "nothing left for the next play");
 }
