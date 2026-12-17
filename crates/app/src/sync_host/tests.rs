@@ -243,6 +243,23 @@ fn run_until(a: &mut Side, b: &mut Side, mut done: impl FnMut(&mut Side, &mut Si
     }
 }
 
+/// The stand-ins take the files; their staging folders go once each file
+/// was moved, by the sweep's own thread (a second at least, a minute at
+/// most).
+fn settle_staging(b: &mut Side, from: DeviceId) {
+    let staged = b.dir.path().join("audio").join(from.short_text());
+    let start = Instant::now();
+    for tick in 0.. {
+        if (tick >= 20 && audio::present(&staged).is_empty())
+            || start.elapsed() > Duration::from_secs(60)
+        {
+            break;
+        }
+        b.tick();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// What each side did and how it sees the other, for a test that failed.
 fn logs(a: &Side, b: &Side) -> String {
     let of = |s: &Side| {
@@ -655,11 +672,7 @@ fn an_empty_device_gets_only_the_picked_lists_their_tracks_and_audio() {
         "the picked tracks only"
     );
     assert_eq!(arrived_audio(&b), ["u1", "u2", "u3"], "their audio only");
-    // The stand-ins took the files.
-    for _ in 0..20 {
-        b.tick();
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    settle_staging(&mut b, a_id);
     let linked: i64 = b
         .lib
         .lock()

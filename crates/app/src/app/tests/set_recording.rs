@@ -120,6 +120,17 @@ fn a_part_left_by_a_crash_is_kept_as_a_set() {
     let mut h = with_sets("set-rec-crash");
     start(&mut h);
     render(&mut h, 8);
+    // Its first moves reach the disk (the recorder writes on a thread of
+    // its own, every few seconds): a crash loses what came after.
+    let part = h.app.set.recording.as_ref().unwrap().part.clone();
+    h.until("the part holds the first moves", |_| {
+        std::fs::read(&part).is_ok_and(|bytes| {
+            set_file::compose(fades_engine::journal::codec::read_stream(&bytes))
+                .moves
+                .iter()
+                .any(|m| matches!(m.event, SetEvent::Reseed(_)))
+        })
+    });
     // The app goes away without stopping: the part stays.
     let recording = h.app.set.recording.take().unwrap();
     let part = recording.part.clone();
