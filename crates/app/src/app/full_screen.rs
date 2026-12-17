@@ -18,7 +18,8 @@ pub(crate) struct FullScreen {
     top_band: f32,
     /// The camera housing, in points, while the app covers a screen with one.
     notch: Option<super::notch::Notch>,
-    switch: bool,
+    /// A switch asked, and by what (for the log).
+    switch: Option<&'static str>,
 }
 
 impl FullScreen {
@@ -46,9 +47,22 @@ impl FullScreen {
         self.notch = Some(notch);
     }
 
-    /// Asks to switch full screen on or off at the end of the frame.
-    pub(crate) fn switch(&mut self) {
-        self.switch = true;
+    /// Asks to switch full screen on or off at the end of the frame;
+    /// `by` names what asked ("the button", "Esc"…) in the log.
+    pub(crate) fn switch(&mut self, by: &'static str) {
+        self.switch = Some(by);
+    }
+
+    /// Reads the window's state after a frame: on or off, and a line in
+    /// the log when it changed, with what asked for it, or that the app
+    /// did not.
+    fn settle(&mut self, on: bool, asked: Option<&'static str>, how: &str) {
+        if on != self.on {
+            let state = if on { "on" } else { "off" };
+            let by = asked.unwrap_or("nothing in the app");
+            log::info!("full screen {state}: asked by {by} ({how})");
+        }
+        self.on = on;
     }
 
     /// Does an asked switch and reads the window's state. Once a frame,
@@ -57,9 +71,10 @@ impl FullScreen {
     pub(crate) fn sync(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         use winit::platform::macos::WindowExtMacOS;
         let system = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        let switch = std::mem::take(&mut self.switch);
+        let asked = self.switch.take();
+        let switch = asked.is_some();
         let Some(window) = frame.winit_window() else {
-            self.on = system;
+            self.settle(system, asked, "no window");
             return;
         };
         if switch && system {
@@ -82,7 +97,8 @@ impl FullScreen {
             self.top_band = 0.0;
             self.notch = None;
         }
-        self.on = system || covering;
+        let how = format!("system's full screen {system}, covering {covering}");
+        self.settle(system || covering, asked, &how);
     }
 
     /// Does an asked switch and reads the window's state. Once a frame,
@@ -90,10 +106,11 @@ impl FullScreen {
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn sync(&mut self, ctx: &egui::Context, _frame: &eframe::Frame) {
         let system = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        if std::mem::take(&mut self.switch) {
+        let asked = self.switch.take();
+        if asked.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!system));
         }
-        self.on = system;
+        self.settle(system, asked, "the system's full screen");
     }
 }
 

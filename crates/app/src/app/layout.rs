@@ -409,7 +409,7 @@ impl App {
             .on_hover_text(tr("Full screen"))
             .clicked()
         {
-            self.full_screen.switch();
+            self.full_screen.switch("the button");
         }
     }
 

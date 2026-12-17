@@ -186,7 +186,7 @@ impl App {
                     menu::MenuCommand::ReportProblem => Self::report_problem(),
                     menu::MenuCommand::ShowLogFile => Self::show_log_file(),
                     menu::MenuCommand::ResetSettings => reset = true,
-                    menu::MenuCommand::ToggleFullScreen => self.full_screen.switch(),
+                    menu::MenuCommand::ToggleFullScreen => self.full_screen.switch("the menu"),
                 }
             }
             menu.sync(

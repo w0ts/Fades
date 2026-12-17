@@ -993,7 +993,7 @@ impl eframe::App for App {
         }
         // Esc that nothing on screen took leaves full screen.
         if escape::went_to(ui.ctx()) == Some(escape::Layer::FullScreen) {
-            self.full_screen.switch();
+            self.full_screen.switch("Esc");
         }
         self.full_screen.sync(ui.ctx(), frame);
     }
