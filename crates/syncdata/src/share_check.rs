@@ -11,7 +11,7 @@ use fades_library::sound;
 use serde_json::{Value, json};
 
 use crate::clock::Clock;
-use crate::record::EXISTS;
+use crate::record::{EXISTS, Kind, Register};
 use crate::track_map;
 
 /// The most changes of a guest applied in one round; the rest wait.
@@ -36,6 +36,48 @@ pub(crate) fn clock_ok(clock: &Clock, guest: &str, now_ms: u64) -> bool {
     clock.device == guest
         && clock.wall <= now_ms.saturating_add(MAX_AHEAD_MS)
         && clock.counter <= MAX_COUNTER
+}
+
+/// The milliseconds since 1970 now, the time clocks are told in.
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Whether a record of a list the host shares may be taken in: a clock not
+/// from the future (it would win over every later edit and drag this
+/// device's clock along) and a value of the shape this app writes. The host
+/// is someone else: what it sends is checked as a guest's is.
+pub(crate) fn host_record(r: &Register, now_ms: u64) -> bool {
+    let clock =
+        r.clock.wall <= now_ms.saturating_add(MAX_AHEAD_MS) && r.clock.counter <= MAX_COUNTER;
+    clock && host_value(r.kind, &r.group, &r.value)
+}
+
+fn host_value(kind: Kind, group: &str, value: &Value) -> bool {
+    let text = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .is_some_and(|s| s.len() <= MAX_TEXT_BYTES)
+    };
+    let text_or_null = |v: Option<&Value>| v.is_none_or(Value::is_null) || text(v);
+    match (kind, group) {
+        (_, EXISTS) => value.get("alive").is_some_and(Value::is_boolean),
+        // Another model's sound vector is kept and passed on as it is.
+        (Kind::Track, group) if group != track_map::SOUND && group.starts_with("sound:") => {
+            value.as_str().is_some_and(|s| s.len() <= MAX_TEXT_BYTES)
+        }
+        (Kind::Track, group) => track_value(group, value),
+        (Kind::Entry, group) => entry_value(group, value).is_some(),
+        (Kind::Node, "info") => {
+            text(value.get("name")) && text(value.get("kind")) && text_or_null(value.get("query"))
+        }
+        (Kind::Node, "notes") => text(value.get("notes")),
+        (Kind::Node, "place") => {
+            text_or_null(value.get("parent")) && entry_value("pos", value).is_some()
+        }
+        _ => false,
+    }
 }
 
 /// A track identity as it may appear in a guest's entry: letters and digits
@@ -243,6 +285,48 @@ mod tests {
         assert!(!ok(1_000_001 + MAX_AHEAD_MS, 0, "G"), "far ahead");
         assert!(!ok(5, 0, "HOST"), "someone else's clock");
         assert!(!ok(5, u32::MAX, "G"), "a counter that would stick");
+    }
+
+    #[test]
+    fn a_hosts_record_is_taken_only_with_a_present_clock_and_the_shape_written_here() {
+        let now = 1_000_000;
+        let record = |kind, group: &str, value: Value, wall| Register {
+            kind,
+            key: "k".into(),
+            group: group.into(),
+            clock: Clock::new(wall, 0, "HOST"),
+            value,
+        };
+        let ok = |kind, group, value| host_record(&record(kind, group, value, now), now);
+        assert!(ok(Kind::Track, "rating", json!({"rating": 3})));
+        assert!(
+            !ok(Kind::Track, "rating", json!({"rating": "x"})),
+            "a wrong type"
+        );
+        assert!(!ok(Kind::Track, "rating", json!({"rating": 3, "more": 1})));
+        assert!(!ok(Kind::Track, "unknown", json!({})));
+        assert!(
+            ok(Kind::Track, "sound:another-model", json!("AAAA")),
+            "kept"
+        );
+        assert!(ok(Kind::Track, EXISTS, json!({"alive": false})));
+        assert!(ok(Kind::Entry, "pos", json!({"order": "V1"})));
+        assert!(!ok(Kind::Entry, "pos", json!({"order": 7})));
+        let info = json!({"name": "Warm up", "kind": "playlist", "query": null});
+        assert!(ok(Kind::Node, "info", info.clone()));
+        assert!(!ok(
+            Kind::Node,
+            "info",
+            json!({"name": 1, "kind": "playlist"})
+        ));
+        assert!(ok(
+            Kind::Node,
+            "place",
+            json!({"parent": null, "order": "a0"})
+        ));
+        assert!(!ok(Kind::Session, "row", json!({})), "not shared");
+        let ahead = record(Kind::Node, "info", info, now + MAX_AHEAD_MS + 1);
+        assert!(!host_record(&ahead, now), "from the future");
     }
 
     #[test]

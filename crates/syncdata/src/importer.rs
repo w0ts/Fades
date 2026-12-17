@@ -416,8 +416,13 @@ impl Importer {
         let admitted = self.prepare(conn, plan, &mut steps)?;
         let waiting = Waiting::read(conn)?;
         let units = records.chunk_by(|(a, _), (b, _)| a.unit() == b.unit());
+        let now = crate::share_check::now_ms();
         steps.run(conn, units, |step, done, unit| {
-            let mine = |r: &Register| admitted.as_ref().is_none_or(|a| a.allows(r));
+            let mine = |r: &Register| {
+                admitted
+                    .as_ref()
+                    .is_none_or(|a| a.allows(r) && crate::share_check::host_record(r, now))
+            };
             // A share's records go by keys of the host's here.
             let localised: Option<Vec<Register>> = self
                 .gate

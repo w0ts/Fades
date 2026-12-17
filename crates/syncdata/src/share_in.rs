@@ -30,6 +30,7 @@ use crate::error::Result;
 use crate::project::Effects;
 use crate::record::{Kind, Register};
 use crate::shard;
+use crate::share_check;
 use crate::share_export::{MANIFEST, SHARE_FORMAT};
 use crate::share_lock::{self, READ, READ_WRITE};
 use crate::track_map;
@@ -283,6 +284,7 @@ impl Admitted {
 
 /// Every register of the host's cut, read whole.
 pub(crate) fn whole_cut(root: &Path, host: &str) -> Vec<Register> {
+    let now = share_check::now_ms();
     let dir = shard::own_dir(root, host);
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -294,6 +296,7 @@ pub(crate) fn whole_cut(root: &Path, host: &str) -> Vec<Register> {
         .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
         .filter_map(|p| shard::read(p, "", 0).ok())
         .flat_map(|r| r.registers)
+        .filter(|r| share_check::host_record(r, now))
         .collect()
 }
 
