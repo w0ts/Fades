@@ -45,6 +45,29 @@ pub(crate) fn activate() {
     }
 }
 
+/// Asks the session for a buffer of `frames` at `rate` and says how many
+/// frames it gives: the system may round it or keep a floor of its own.
+/// Called by the engine before the output opens (`Config::session_buffer`).
+/// A refusal is logged: the session keeps the buffer it had.
+pub(crate) fn set_buffer(frames: u32, rate: u32) -> u32 {
+    let wanted = f64::from(frames) / f64::from(rate.max(1));
+    // SAFETY: the shared session is the process's singleton.
+    let (result, got) = unsafe {
+        let session = AVAudioSession::sharedInstance();
+        let result = session
+            .setPreferredIOBufferDuration_error(wanted)
+            .map_err(|e| e.to_string());
+        (result, session.IOBufferDuration() * session.sampleRate())
+    };
+    if let Err(why) = result {
+        log::warn!("audio session: cannot set a buffer of {frames} frames: {why}");
+    }
+    // A duration from a whole number of frames: rounded, not cut.
+    let got = got.round().clamp(1.0, f64::from(u32::MAX)) as u32;
+    log::info!("audio session: asked for {frames} frames at {rate} Hz, got {got}");
+    got
+}
+
 /// Lets go of the session once the streams are closed: another app's music
 /// may go on. Not for the UI thread. A failure is logged: the session then
 /// stays with the app.

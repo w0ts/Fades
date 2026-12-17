@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, ErrorKind, SampleFormat, StreamConfig, SupportedBufferSize};
+use cpal::{ErrorKind, SampleFormat, StreamConfig, SupportedBufferSize};
 use fades_deck::Deck;
 pub use fades_deck::{
     Command as DeckCommand, CueKind, CueLanding, CueMove, DeckState, FineKeylock, FreezeView, Grid,
@@ -69,6 +69,7 @@ mod prepare_link;
 pub use prepare_link::PrepareTimes;
 mod record;
 mod sched_ffi;
+mod session_buffer;
 mod shadow_return;
 pub use shadow_return::ShadowReturn;
 mod silent_start;
@@ -156,6 +157,11 @@ pub struct Config {
     /// audio session: play only, or play and record). Runs on the thread
     /// that opens the streams.
     pub input_session: Option<fn(bool)>,
+    /// Sets the device's buffer itself instead of through the audio
+    /// library, which holds the iPad's to 256 frames and more: asked for
+    /// frames at a rate, the frames the device gives. Runs on the thread
+    /// that opens the streams, before the output opens.
+    pub session_buffer: Option<fn(u32, u32) -> u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -2388,11 +2394,16 @@ fn open_device(config: &Config, rate: Option<u32>, ask: Ask) -> Result<Opened, E
         SupportedBufferSize::Range { min, max } => Some((*min, *max)),
         SupportedBufferSize::Unknown => None,
     };
-    let buffer_size = buffer_range.map_or(BufferSize::Default, |(min, max)| {
-        BufferSize::Fixed(requested.clamp(min, max))
-    });
+    let session = config
+        .session_buffer
+        .map(|set| move |frames: u32| set(frames, stream_rate));
+    let buffer = session_buffer::choose(
+        buffer_range,
+        requested,
+        session.as_ref().map(|s| s as &dyn Fn(u32) -> u32),
+    );
     let stream_config = StreamConfig {
-        buffer_size,
+        buffer_size: buffer.size,
         ..supported.config()
     };
     if !stream_is_usable(stream_config.sample_rate, stream_config.channels) {
@@ -2406,14 +2417,13 @@ fn open_device(config: &Config, rate: Option<u32>, ask: Ask) -> Result<Opened, E
         device: device_name,
         sample_rate,
         channels: stream_config.channels,
-        buffer_frames: match buffer_size {
-            BufferSize::Fixed(n) => Some(in_engine(n)),
-            BufferSize::Default => None,
-        },
+        buffer_frames: buffer.frames.map(in_engine),
         monitor: monitor_channels(config.monitor, stream_config.channels, main),
         main,
         sample_rates,
-        buffer_range: buffer_range.map(|(min, max)| (in_engine(min), in_engine(max))),
+        buffer_range: buffer
+            .range
+            .map(|(min, max)| (in_engine(min), in_engine(max))),
         inputs: 0,
         low_rate: (sample_rate != stream_rate).then_some(stream_rate),
     };

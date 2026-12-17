@@ -973,8 +973,21 @@ impl Settings {
             },
             inputs: false,
             input_session: input_session(),
+            session_buffer: session_buffer(),
         }
     }
+}
+
+/// The iPad's buffer is set on its audio session, which goes below the
+/// 256 frames the audio library holds it to.
+#[cfg(target_os = "ios")]
+fn session_buffer() -> Option<fn(u32, u32) -> u32> {
+    Some(crate::ios_audio::set_buffer)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn session_buffer() -> Option<fn(u32, u32) -> u32> {
+    None
 }
 
 /// The iPad's audio session plays only, or plays and records while the
