@@ -58,11 +58,14 @@ fn a_click_on_the_audio_figures_clears_the_dropouts() {
     let texts = frame_with_texts(&mut h);
     let (_, at) = texts.iter().find(|(t, _)| t.contains("overruns")).unwrap();
     click(&mut h, at.center(), eframe::egui::PointerButton::Primary);
+    // Read after the click: the engine may count more late blocks
+    // meanwhile, and the bar shows only those.
+    let after = h.app.engine.as_mut().unwrap().controller().stats();
+    assert!(after.overruns >= before, "the engine keeps its own count");
     assert!(
-        h.app.audio_health.dropouts(&stats).overruns < before,
+        h.app.audio_health.dropouts(&after).overruns <= after.overruns - before,
         "cleared"
     );
-    assert!(counted(&mut h) >= before, "the engine keeps its own count");
 }
 
 #[test]

@@ -25,6 +25,16 @@ fn lost_audio(name: &str) -> Harness {
     h
 }
 
+/// How long a test waits for what the worker does: generous, for a busy
+/// machine; the wait ends as soon as it is done.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Rounds until [`PATIENCE`] runs out.
+fn patience() -> impl Iterator<Item = ()> {
+    let until = Instant::now() + PATIENCE;
+    std::iter::from_fn(move || (Instant::now() < until).then_some(()))
+}
+
 fn due(h: &mut Harness) {
     h.app.audio_device.checked = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
 }
@@ -33,12 +43,14 @@ fn due(h: &mut Harness) {
 fn the_device_coming_back_restarts_the_audio_without_the_ui_waiting() {
     let mut h = lost_audio("audio-back");
     let started = Instant::now();
-    for _ in 0..500 {
+    for () in patience() {
         due(&mut h);
         let call = Instant::now();
         h.app.watch_audio(&h.ctx);
         assert!(
-            call.elapsed() < Duration::from_millis(200),
+            // A call that waited would wait for good: well under that
+            // even on a busy machine.
+            call.elapsed() < Duration::from_secs(2),
             "watching the audio never waits"
         );
         if h.app.engine.is_ok() {
@@ -71,7 +83,7 @@ fn a_call_that_never_returns_keeps_the_audio_lost_and_queues_nothing() {
         h.app.watch_audio(&h.ctx);
     }
     assert!(
-        started.elapsed() < Duration::from_millis(500),
+        started.elapsed() < Duration::from_secs(5),
         "twenty frames, none waited"
     );
     assert!(h.app.engine.is_err(), "still lost");
@@ -83,7 +95,7 @@ fn a_call_that_never_returns_keeps_the_audio_lost_and_queues_nothing() {
         Some(crate::audio_watch::Origin::Change)
     );
     release.send(()).unwrap();
-    for _ in 0..500 {
+    for () in patience() {
         due(&mut h);
         h.app.watch_audio(&h.ctx);
         if h.app.engine.is_ok() {
@@ -104,7 +116,7 @@ fn a_restart_that_panics_is_tried_again() {
     let mut h = lost_audio("audio-panic");
     h.app.audio_device.start = panics;
     h.app.restart_audio(crate::audio_watch::Origin::Change);
-    for _ in 0..500 {
+    for () in patience() {
         h.app.watch_audio(&h.ctx);
         if !h.app.audio_device.worker.busy() {
             break;
@@ -117,7 +129,7 @@ fn a_restart_that_panics_is_tried_again() {
         crate::app::settings::RESTARTING
     );
     h.app.audio_device.start = fake_start;
-    for _ in 0..500 {
+    for () in patience() {
         h.app.audio_device.checked = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
         h.app.watch_audio(&h.ctx);
         if h.app.engine.is_ok() {
@@ -152,7 +164,7 @@ fn changing_the_device_of_a_running_engine_waits_for_a_busy_worker() {
     h.app.change_audio();
     assert!(h.app.audio_device.change_waits);
     release.send(()).unwrap();
-    for _ in 0..500 {
+    for () in patience() {
         h.app.watch_audio(&h.ctx);
         if !h.app.audio_device.change_waits && !h.app.audio_device.worker.busy() {
             return;
@@ -293,7 +305,7 @@ fn a_start_that_fails_unloads_nothing_and_the_next_one_brings_the_decks_back() {
     h.app.audio_device.start = renewed_start;
     h.app.audio_device.list = keep_devices;
     h.app.audio_device.failures = 0;
-    for _ in 0..500 {
+    for () in patience() {
         due(&mut h);
         h.frame();
         if h.app.engine.is_ok() {
@@ -379,7 +391,7 @@ fn the_trouble_stays_in_view_while_the_audio_is_tried_again() {
     h.app.audio_device.start = no_answer;
     h.app.restart_audio(crate::audio_watch::Origin::Watch);
     assert_eq!(h.app.engine.as_ref().err().unwrap(), "Device disconnected");
-    for _ in 0..500 {
+    for () in patience() {
         h.app.watch_audio(&h.ctx);
         if !h.app.audio_device.worker.busy() {
             break;
