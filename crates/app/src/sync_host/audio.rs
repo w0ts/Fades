@@ -8,7 +8,9 @@
 //! - Receiving: from each chosen device, a receive-only folder that keeps
 //!   what arrived (a deletion over there never removes it here), in
 //!   `<audio folder>/<its short ID>/`, limited by ignore patterns to the
-//!   tracks this device takes from it and has no audio of yet.
+//!   tracks this device takes from it and waits for: listed here (a
+//!   stand-in row) with no audio yet. A track deleted here is not waited
+//!   for, so its audio is never fetched again.
 //! - Before letting a folder pull, the host asks the engine what the
 //!   patterns would bring and checks the free space (see [`fits`]).
 
@@ -148,8 +150,9 @@ pub(crate) fn guest_files(
 }
 
 /// The tracks whose audio this device wants from `peer` now: what it takes
-/// of it (resolved against its catalog file), less those whose audio is
-/// already here. Empty while its catalog has not arrived, or with no audio.
+/// of it (resolved against its catalog file) that waits here for its audio
+/// (a stand-in row), less those whose audio is here already. Empty while
+/// its catalog or the tracks' records have not arrived, or with no audio.
 pub(crate) fn wanted(
     lib: &mut fades_library::Library,
     records_root: &Path,
@@ -173,16 +176,32 @@ pub(crate) fn wanted(
         .into_iter()
         .map(|(uid, _, _)| uid)
         .collect();
-    Ok(taken.difference(&here).cloned().collect())
+    let waiting: BTreeSet<String> = fades_syncdata::stand_ins(lib)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .collect();
+    Ok(taken
+        .into_iter()
+        .filter(|uid| waiting.contains(uid) && !here.contains(uid))
+        .collect())
 }
 
-/// The track folders already in a receive folder (they keep syncing).
+/// The track folders of a receive folder that hold a file (they keep
+/// syncing). A folder whose file was filed away is left empty: it is not
+/// counted, so the file is not fetched again.
 pub(crate) fn present(dir: &Path) -> BTreeSet<String> {
+    let holds_a_file = |path: &Path| {
+        std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .next()
+            .is_some()
+    };
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().is_dir())
+        .filter(|e| e.path().is_dir() && holds_a_file(&e.path()))
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|n| !n.starts_with(".st") && !n.starts_with(".syncthing."))
         .collect()
@@ -343,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_wanted_is_what_is_taken_less_what_is_here() {
+    fn what_is_wanted_is_what_is_taken_and_waits_here_for_its_audio() {
         let dir = tempfile::tempdir().expect("dir");
         let mut lib = library(&[("/music/a.mp3", "ua"), ("fades-sync:ub", "ub")]);
         let mac = id(3);
@@ -355,7 +374,11 @@ mod tests {
         publish(dir.path(), mac, cat, &[]);
         let whole = Local::default();
         let got = wanted(&mut lib, dir.path(), mac, &whole).expect("wanted");
-        assert_eq!(got, ["ub".to_owned(), "uc".to_owned()].into());
+        assert_eq!(
+            got,
+            ["ub".to_owned()].into(),
+            "uc is not listed here: not yet come, or deleted here"
+        );
         let some = Local {
             scope: Scope::Parts(Parts {
                 collections: ["Gig".to_owned()].into(),
@@ -384,6 +407,23 @@ mod tests {
             wanted(&mut lib, dir.path(), mac, &held)
                 .expect("w")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn only_track_folders_that_hold_a_file_are_present() {
+        let dir = tempfile::tempdir().expect("dir");
+        for (folder, file) in [("ua", Some("a.mp3")), ("ub", None), (".stfolder", None)] {
+            let path = dir.path().join(folder);
+            std::fs::create_dir_all(&path).expect("dir");
+            if let Some(file) = file {
+                std::fs::write(path.join(file), b"audio").expect("file");
+            }
+        }
+        assert_eq!(
+            present(dir.path()),
+            ["ua".to_owned()].into(),
+            "ub's file was filed away: its folder is not present"
         );
     }
 

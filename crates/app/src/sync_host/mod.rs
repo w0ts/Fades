@@ -14,6 +14,7 @@
 //!
 //! Fades Share (other people) is separate: `wifi_sync`.
 
+mod arrival;
 pub(crate) mod audio;
 pub(crate) mod back_folders;
 #[cfg(any(target_os = "ios", target_os = "macos", test))]
@@ -1415,8 +1416,9 @@ impl SyncHost {
             .unwrap_or_else(|| id.chars().take(7).collect())
     }
 
-    /// Audio files the engine brought: added to the library, each joining
-    /// the stand-in row of its track when there is one.
+    /// Audio files the engine brought: each joins the stand-in row of its
+    /// track; one that no row waits for came late and is removed (see
+    /// `arrival`).
     fn add_arrived_audio(&mut self, outcome: &mut Outcome) {
         if self.audio_arrived.is_empty() || self.schedule.running() {
             return;
@@ -1438,10 +1440,9 @@ impl SyncHost {
                 Ok(false) => {}
                 Err(e) => log::warn!("fades sync: {}: {e}", path.display()),
             }
-            let known = lib.track_by_path(&text).ok().flatten();
-            let added = known.map_or_else(|| lib.add_file(&path), |row| Ok(row.id));
-            match added.and_then(|id| lib.track_uid(id)) {
-                Ok(_) => outcome.library_changed = true,
+            match arrival::settle(&mut lib, &path, &uid) {
+                Ok(arrival::Late::Kept(_)) => outcome.library_changed = true,
+                Ok(arrival::Late::Dropped) => {}
                 Err(e) => log::warn!("fades sync: {}: {e}", path.display()),
             }
         }
