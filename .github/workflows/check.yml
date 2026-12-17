@@ -20,11 +20,63 @@ jobs:
   check:
     strategy:
       fail-fast: false
+      # The Mac and Windows checks run on our own machines (the User's Mac
+      # and the Windows PC), as the release's packages do: GitHub's own Macs
+      # are often not free and are slow enough to time tests out.
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - os: macos
+            runner: [self-hosted, macOS]
+          - os: ubuntu-latest
+            runner: ubuntu-latest
+          - os: windows
+            runner: [self-hosted, Windows]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
+
+      # The Mac's runner runs as the Mac's user, with that user's rustup. Its
+      # proxies go first on the PATH. Half the cores, lowest priority: someone
+      # works on that Mac.
+      - name: Rust on the Mac
+        if: runner.os == 'macOS' && runner.environment == 'self-hosted'
+        run: |
+          for dir in "$HOME/.cargo/bin" /opt/homebrew/opt/rustup/bin /usr/local/opt/rustup/bin; do
+            if [ -x "$dir/rustup" ] || [ -x "$dir/rustc" ]; then proxies="$dir"; break; fi
+          done
+          if [ -z "${proxies:-}" ]; then
+            echo "::error::No rustup on this Mac"
+            exit 1
+          fi
+          echo "$proxies" >> "$GITHUB_PATH"
+          echo "CARGO_BUILD_JOBS=$(( $(sysctl -n hw.ncpu) / 2 ))" >> "$GITHUB_ENV"
+
+      # The Windows machine's runner has rustup in its tool cache (installed
+      # by the release workflow).
+      - name: Rust on the Windows machine
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TOOL_CACHE 'rust'
+          $env:RUSTUP_HOME = Join-Path $root 'rustup'
+          $env:CARGO_HOME = Join-Path $root 'cargo'
+          $bin = Join-Path $env:CARGO_HOME 'bin'
+          if (-not (Test-Path (Join-Path $bin 'rustup.exe'))) { throw "No rustup in $bin: run the release workflow once" }
+          "RUSTUP_HOME=$env:RUSTUP_HOME" >> $env:GITHUB_ENV
+          "CARGO_HOME=$env:CARGO_HOME" >> $env:GITHUB_ENV
+          Add-Content $env:GITHUB_PATH $bin
+
+      # The Fine keylock's bindings are generated with libclang.
+      - name: libclang on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dirs = @("$env:ProgramFiles\LLVM\bin")
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          if ($vs) { $dirs += "$vs\VC\Tools\Llvm\x64\bin" }
+          $dir = $dirs | Where-Object { Test-Path (Join-Path $_ 'libclang.dll') } | Select-Object -First 1
+          if (-not $dir) { throw "No libclang.dll in $($dirs -join ', ')" }
+          "LIBCLANG_PATH=$dir" >> $env:GITHUB_ENV
       - name: Linux packages
         if: runner.os == 'Linux'
         run: |
@@ -35,6 +87,7 @@ jobs:
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
       - name: Check
         shell: bash
-        run: scripts/check.sh
+        run: if [ "$RUNNER_OS" = macOS ]; then nice -n 19 scripts/check.sh; else scripts/check.sh; fi
