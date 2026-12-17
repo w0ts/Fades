@@ -334,7 +334,13 @@ fn a_taken_name_gets_a_number_and_the_file_there_stays() {
     let beside = old.with_file_name("two (2).mp3");
     assert_eq!(fs::read_to_string(&beside).expect("read"), "two");
     let now = device.rows();
-    let (path, _) = now.values().find(|r| r.0.contains("two")).expect("a row");
+    // By its file name: a folder above can hold "two" too ("NetworkService").
+    let is_two = |p: &str| {
+        Path::new(p)
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("two"))
+    };
+    let (path, _) = now.values().find(|r| is_two(&r.0)).expect("a row");
     assert_eq!(Path::new(path), beside);
     assert_eq!(now.len(), rows.len());
     assert!(files.len() < device.files().len(), "nothing was lost");
