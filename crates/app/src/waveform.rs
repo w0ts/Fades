@@ -175,7 +175,6 @@ mod spans;
 pub mod spectro;
 pub use fine::{Fine, FineOutline};
 pub use palette::{PaletteChoice, WavePalette, paint_swatch};
-pub use sections::{section_tint, set_section_tint};
 use spans::Spans;
 
 const LOW_HZ: f32 = 200.0;

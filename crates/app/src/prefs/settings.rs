@@ -481,8 +481,6 @@ pub struct Settings {
     pub retag: crate::retag::RetagSettings,
     pub auto_analyze_import: bool,
     pub auto_analyze_on_load: bool,
-    /// The screen stays on while a deck plays.
-    pub keep_screen_awake: bool,
     /// The Diagnose recorder (`spikes`) writes a file around each audio
     /// spike. Off until turned on (earlier files have none: off).
     pub diagnose: bool,
@@ -551,9 +549,6 @@ pub struct Settings {
     pub deck_tint: bool,
     /// The wash takes the colour of the loaded track's cover instead.
     pub deck_tint_cover: bool,
-    /// The big waveforms take the colour of the track's section they show
-    /// instead of the chosen style.
-    pub tint_by_section: bool,
     /// The DVS log: what the timecode decks go through, written to a file
     /// of its own (`timecode::dvs_log`).
     pub dvs_log: bool,
@@ -697,7 +692,6 @@ impl Default for Settings {
             retag: crate::retag::RetagSettings::default(),
             auto_analyze_import: true,
             auto_analyze_on_load: true,
-            keep_screen_awake: true,
             diagnose: false,
             bpm_range_mode: 9,
             key_notation: 2,
@@ -735,7 +729,6 @@ impl Default for Settings {
             fill_hotcues: true,
             deck_tint: true,
             deck_tint_cover: false,
-            tint_by_section: false,
             dvs_log: false,
             dvs_clips: false,
             live_input: crate::live_input::LiveInputSettings::default(),
@@ -1227,24 +1220,6 @@ mod tests {
             Choice::Manual(KeylockQuality::Fine),
             "kept once"
         );
-    }
-
-    #[test]
-    fn keeping_the_screen_on_is_on_by_default_and_read_tolerantly() {
-        assert!(Settings::default().keep_screen_awake);
-        let (s, rejected) = Settings::from_json(r#"{"row_height": 30.0}"#);
-        assert!(s.keep_screen_awake, "files from before the switch");
-        assert!(rejected.is_empty(), "{rejected:?}");
-        let (s, _) = Settings::from_json(r#"{"keep_screen_awake": false}"#);
-        assert!(!s.keep_screen_awake);
-        let (s, rejected) =
-            Settings::from_json(r#"{"keep_screen_awake": "yes", "row_height": 30.0}"#);
-        assert!(s.keep_screen_awake, "unreadable: the default");
-        assert!(
-            (s.row_height - 30.0).abs() < f32::EPSILON,
-            "the rest is kept"
-        );
-        assert_eq!(rejected, ["keep_screen_awake"]);
     }
 
     #[test]

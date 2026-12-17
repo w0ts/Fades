@@ -1,41 +1,17 @@
 //! How a track's sections paint over and under its waveforms: the strip of
-//! coloured blocks along a waveform's edge and under the overview, the bar
-//! numbers within a section and the waveform tinted in a
-//! section's colour. Which sections, where and in what colour is decided
+//! coloured blocks along a waveform's edge and under the overview and the
+//! bar numbers within a section. Which sections, where and in what colour is decided
 //! in `crate::track_sections`; this only paints.
 
 use eframe::egui::{self, Color32, Rect, pos2, vec2};
 
-use super::{Edge, WaveMode, WaveStyle, x_of};
+use super::{Edge, x_of};
 use crate::toolkit::{self, Space, Type};
 
 /// The height of the strip of section blocks under an overview.
 pub const STRIP: f32 = Type::MICRO + 2.0 * Space::XS;
 /// The narrowest gap between two bar lines that still shows their numbers.
 const NUMBER_ROOM: f32 = 14.0;
-
-fn tint_id() -> egui::Id {
-    egui::Id::unique("fades-section-tint")
-}
-
-/// Whether the big waveforms take their section's colour (Preferences).
-pub fn set_section_tint(ctx: &egui::Context, on: bool) {
-    ctx.data_mut(|d| d.insert_temp(tint_id(), on));
-}
-
-pub fn section_tint(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp(tint_id())).unwrap_or(false)
-}
-
-/// `style` drawn in one colour: a section's.
-#[must_use]
-pub fn tinted(style: &WaveStyle, colour: Color32) -> WaveStyle {
-    WaveStyle {
-        mode: WaveMode::Mono,
-        colors: [colour; 3],
-        ..*style
-    }
-}
 
 /// The part of `rect` between the times `from` and `to` of `window`.
 pub fn span_rect(rect: Rect, window: (f64, f64), (from, to): (f64, f64)) -> Option<Rect> {
@@ -397,18 +373,5 @@ mod tests {
         let part = span_rect(rect, (0.0, 10.0), (5.0, 20.0)).unwrap();
         assert!((part.left() - 50.0).abs() < 1e-3 && (part.right() - 100.0).abs() < 1e-3);
         assert_eq!(span_rect(rect, (0.0, 10.0), (12.0, 20.0)), None);
-    }
-
-    #[test]
-    fn a_tinted_waveform_is_one_colour() {
-        let style = WaveStyle {
-            mode: WaveMode::Spectrum,
-            colors: [Color32::RED, Color32::GREEN, Color32::BLUE],
-            direct: true,
-        };
-        let tint = tinted(&style, Color32::YELLOW);
-        assert_eq!(tint.mode, WaveMode::Mono);
-        assert_eq!(tint.colors, [Color32::YELLOW; 3]);
-        assert!(tint.direct);
     }
 }

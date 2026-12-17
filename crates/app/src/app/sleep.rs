@@ -277,8 +277,7 @@ impl App {
         #[cfg(target_os = "ios")]
         crate::memory::set_log_quiet(true);
         // The screen is let go of: nothing plays.
-        self.keep_awake
-            .update(self.settings.keep_screen_awake, false);
+        self.keep_awake.update(false);
         ctx.request_repaint_after(HEARTBEAT);
     }
 
@@ -314,8 +313,7 @@ impl App {
             self.idle.sync_paused = true;
             self.idle.library_changed |= outcome.library_changed;
         }
-        self.keep_awake
-            .update(self.settings.keep_screen_awake, false);
+        self.keep_awake.update(false);
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.33);

@@ -598,42 +598,45 @@ pub(super) fn sample_decks(ui: &mut Ui, s: &mut Settings) {
 }
 
 pub(super) fn global_settings(ui: &mut Ui) -> Option<super::Global> {
+    use crate::toolkit::Button;
     let mut action = None;
-    ui.horizontal(|ui| {
-        if ui
-            .add(crate::toolkit::Button::new(tr("About Fades")))
-            .on_hover_text(tr(
-                "Shows the version, the day it was built and the website",
-            ))
+    let button = |ui: &mut Ui, label: &str, hint: &str| {
+        ui.add(Button::new(tr(label)))
+            .on_hover_text(tr(hint))
             .clicked()
-        {
+    };
+    ui.horizontal(|ui| {
+        if button(
+            ui,
+            "About Fades",
+            "Shows the version, the day it was built and the website",
+        ) {
             action = Some(super::Global::About);
         }
-        ui.hyperlink_to(tr("Fades Website"), crate::support::WEBSITE);
-        if ui
-            .button(tr("Show Log File"))
-            .on_hover_text(tr("Shows the log file in the file manager"))
-            .clicked()
-        {
+        if button(ui, "Fades Website", "Opens the website in the browser") {
+            ui.ctx()
+                .open_url(egui::OpenUrl::new_tab(crate::support::WEBSITE));
+        }
+        if button(
+            ui,
+            "Show Log File",
+            "Shows the log file in the file manager",
+        ) {
             action = Some(super::Global::ShowLogFile);
         }
-        if ui
-            .button(tr("Reset All Settings…"))
-            .on_hover_text(tr(
-                "Deletes all of Fades' configuration and restarts it as on first launch; \
-                 the music library stays",
-            ))
-            .clicked()
-        {
+        if button(
+            ui,
+            "Reset All Settings…",
+            "Deletes all of Fades' configuration and restarts it as on first launch; \
+             the music library stays",
+        ) {
             action = Some(super::Global::ResetSettings);
         }
-        if ui
-            .add(crate::toolkit::Button::new(tr("Run setup again")))
-            .on_hover_text(tr(
-                "Where Fades keeps your music, the models and the performance test",
-            ))
-            .clicked()
-        {
+        if button(
+            ui,
+            "Run Setup Again",
+            "Where Fades keeps your music, the models and the performance test",
+        ) {
             action = Some(super::Global::RunSetup);
         }
     });
@@ -1065,18 +1068,6 @@ pub(super) fn mix_recorder(ui: &mut Ui, s: &mut Settings) {
 
 /// The General page: what holds for the whole app on this device.
 pub(super) fn general(ui: &mut Ui, s: &mut Settings) {
-    egui::Grid::new("general")
-        .num_columns(2)
-        .spacing(Space::FORM)
-        .show(ui, |ui| {
-            search::title(ui, "Keep the screen on");
-            crate::widgets::check(ui, &mut s.keep_screen_awake, "While a deck plays")
-                .on_hover_text(tr(
-                    "No screen saver or display sleep while a deck plays; when nothing plays the \
-                 system's own settings apply",
-                ));
-            ui.end_row();
-        });
     search::check(
         ui,
         &mut s.deck_tint,
@@ -1090,7 +1081,6 @@ pub(super) fn general(ui: &mut Ui, s: &mut Settings) {
         )
         .on_hover_text(tr("A track without a cover keeps its deck's colour"));
     });
-    search::check(ui, &mut s.tint_by_section, "Tint the waveform by section");
 }
 
 /// `present`: the MIDI outputs as last listed.

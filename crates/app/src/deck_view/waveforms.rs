@@ -272,22 +272,12 @@ impl DeckView {
         (view, texture): (&str, &mut Option<egui::TextureHandle>),
     ) {
         let style = waveform::WaveStyle::get(ui.ctx());
-        let starts = self.section_starts();
-        let tinted = Self::paint_tinted(painter, (rect, window), (peaks, position_s), &starts);
-        let drawn = tinted
-            || self
-                .spectro_sources(ui.ctx(), style.mode)
-                .is_some_and(|sources| {
-                    let id = self.spectro_id(view);
-                    waveform::spectro::paint(
-                        painter,
-                        rect,
-                        sources,
-                        (window, position_s),
-                        &style,
-                        id,
-                    )
-                });
+        let drawn = self
+            .spectro_sources(ui.ctx(), style.mode)
+            .is_some_and(|sources| {
+                let id = self.spectro_id(view);
+                waveform::spectro::paint(painter, rect, sources, (window, position_s), &style, id)
+            });
         if drawn {
             return;
         }

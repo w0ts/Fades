@@ -460,9 +460,3 @@ fn a_track_without_a_map_gets_one_when_it_loads() {
         !app.decks[0].section_starts().is_empty()
     });
 }
-
-#[test]
-fn the_tint_preference_is_off_by_default() {
-    let h = Harness::new("sections-tint");
-    assert!(!h.app.settings.tint_by_section);
-}

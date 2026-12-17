@@ -28,24 +28,17 @@ fn play_pause(h: &mut Harness, playing: bool) {
 #[test]
 fn the_screen_stays_on_while_a_deck_plays() {
     let (mut h, screen) = loaded("keep-awake");
-    assert!(h.app.settings.keep_screen_awake, "on by default");
     assert!(!screen.held.get(), "loaded, not playing");
     play_pause(&mut h, true);
     assert!(screen.held.get(), "playing");
     h.frame();
     assert_eq!(screen.holds.get(), 1, "held once, not every frame");
-    h.app.settings.keep_screen_awake = false;
-    h.frame();
-    assert!(!screen.held.get(), "the switch off");
-    h.app.settings.keep_screen_awake = true;
-    h.frame();
-    assert!(screen.held.get());
     play_pause(&mut h, false);
     assert!(
         !screen.held.get(),
         "stopped: the system's settings apply again"
     );
-    assert_eq!((screen.holds.get(), screen.releases.get()), (2, 2));
+    assert_eq!((screen.holds.get(), screen.releases.get()), (1, 1));
 }
 
 #[test]

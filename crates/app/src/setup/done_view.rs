@@ -13,7 +13,7 @@ use crate::toolkit::option::{Choice, Mark};
 
 pub(super) fn question() -> (&'static str, String) {
     let about =
-        tr("Change any of this later: Preferences \u{203a} General \u{203a} Run setup again.");
+        tr("Change any of this later: Preferences \u{203a} General \u{203a} Run Setup Again.");
     (tr("Ready"), about.to_owned())
 }
 

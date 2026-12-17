@@ -127,7 +127,7 @@ fn run_setup_again_is_in_the_general_preferences() {
     h.app.prefs.show_page(crate::prefs::Page::General);
     h.frame();
     h.frame();
-    press(&mut h, "Run setup again");
+    press(&mut h, "Run Setup Again");
     assert_eq!(step(&h), Some(Step::Root));
     assert!(!h.app.prefs.open);
 }

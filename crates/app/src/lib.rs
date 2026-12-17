@@ -1123,7 +1123,6 @@ impl App {
         }
         self.settings.wave_style(&theme::get(&ctx)).set(&ctx);
         waveform::WaveStyle::set_overview_mode(&ctx, self.settings.overview_wave_mode);
-        waveform::set_section_tint(&ctx, self.settings.tint_by_section);
         waveform::PaletteChoice {
             palette: self.settings.wave_palette,
             custom: self.settings.wave_custom,

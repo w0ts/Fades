@@ -127,30 +127,6 @@ impl DeckView {
         }
     }
 
-    /// The waveform of `window` tinted in each section's colour: whether
-    /// it was painted (the preference is on and the track has sections).
-    pub(super) fn paint_tinted(
-        painter: &egui::Painter,
-        (rect, window): (Rect, (f64, f64)),
-        (peaks, position_s): (&waveform::Peaks, f64),
-        starts: &[Section],
-    ) -> bool {
-        if starts.is_empty() || !waveform::section_tint(painter.ctx()) {
-            return false;
-        }
-        let style = waveform::WaveStyle::get(painter.ctx());
-        let end = window.1.max(starts.last().map_or(0.0, |s| s.start_s));
-        for (start, span) in starts.iter().zip(track_sections::spans(starts, end + 1.0)) {
-            let Some(part) = paint::span_rect(rect, window, span) else {
-                continue;
-            };
-            let tint = paint::tinted(&style, theme::section(start.kind));
-            let clipped = painter.with_clip_rect(part.intersect(painter.clip_rect()));
-            waveform::paint(&clipped, rect, peaks, window, position_s, &tint);
-        }
-        true
-    }
-
     /// The strip of section blocks in `strip`, which shows the seconds of
     /// `window` (the whole track under the overview) of a track
     /// `duration_s` long.

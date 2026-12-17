@@ -1,5 +1,4 @@
-//! Keeps the screen on while a deck plays (the Preferences switch, on by
-//! default), on mains power or on battery. While nothing plays the system's
+//! Keeps the screen on while a deck plays, on mains power or on battery. While nothing plays the system's
 //! own screen saver and display sleep stay as they are.
 //!
 //! The screen is held on by an [`Inhibitor`], a trait so the wiring is
@@ -10,11 +9,6 @@
 mod helper;
 mod system;
 
-/// Whether the screen is to be kept on: the switch on and a deck playing.
-pub fn wanted(switch_on: bool, playing: bool) -> bool {
-    switch_on && playing
-}
-
 /// Holds the screen on until released.
 pub trait Inhibitor: std::fmt::Debug {
     /// Holds the screen on; an error says why it could not.
@@ -22,7 +16,7 @@ pub trait Inhibitor: std::fmt::Debug {
     fn release(&mut self);
 }
 
-/// The switch's state machine: holds the screen on when it is wanted and
+/// The state machine: holds the screen on when it is wanted and
 /// releases it as soon as it no longer is.
 #[derive(Debug)]
 pub struct KeepAwake {
@@ -51,9 +45,10 @@ impl KeepAwake {
         Self::new(Box::new(system::NoInhibitor))
     }
 
-    /// One frame: the switch and whether a deck plays.
-    pub fn update(&mut self, switch_on: bool, playing: bool) {
-        let want = wanted(switch_on, playing);
+    /// One frame: whether a deck plays (or something else needs the
+    /// screen on).
+    pub fn update(&mut self, playing: bool) {
+        let want = playing;
         if want == self.held {
             if !want {
                 self.failed = false;
@@ -137,31 +132,23 @@ mod tests {
     use super::fake::FakeInhibitor;
     use super::*;
 
-    #[test]
-    fn the_screen_stays_on_only_while_playing_with_the_switch_on() {
-        assert!(wanted(true, true));
-        assert!(!wanted(false, true), "switch off");
-        assert!(!wanted(true, false), "nothing playing");
-    }
-
     fn keep() -> (KeepAwake, FakeInhibitor) {
         let inhibitor = FakeInhibitor::default();
         (KeepAwake::new(Box::new(inhibitor.clone())), inhibitor)
     }
 
     #[test]
-    fn it_holds_once_and_releases_on_stop_and_switch_off() {
+    fn it_holds_once_and_releases_on_stop() {
         let (mut keep, fake) = keep();
-        keep.update(true, true);
-        keep.update(true, true);
+        keep.update(true);
+        keep.update(true);
         assert!(keep.held() && fake.held.get());
         assert_eq!(fake.holds.get(), 1, "held once, not every frame");
-        keep.update(true, false);
+        keep.update(false);
         assert!(!fake.held.get(), "stopped");
-        keep.update(true, true);
+        keep.update(true);
         assert!(fake.held.get(), "playing again");
-        keep.update(false, true);
-        assert!(!fake.held.get(), "switch off");
+        keep.update(false);
         assert_eq!((fake.holds.get(), fake.releases.get()), (2, 2));
     }
 
@@ -170,20 +157,20 @@ mod tests {
         let (mut keep, fake) = keep();
         fake.fails.set(true);
         for _ in 0..10 {
-            keep.update(true, true);
+            keep.update(true);
         }
         assert_eq!(fake.holds.get(), 1);
         assert!(!keep.held());
-        keep.update(true, false);
+        keep.update(false);
         fake.fails.set(false);
-        keep.update(true, true);
+        keep.update(true);
         assert!(keep.held(), "tried again at the next start");
     }
 
     #[test]
     fn dropping_it_releases_the_screen() {
         let (mut keep, fake) = keep();
-        keep.update(true, true);
+        keep.update(true);
         drop(keep);
         assert!(!fake.held.get());
     }

@@ -106,10 +106,7 @@ impl App {
         let syncing = self.wifi.borrow().pulling()
             || self.sync.borrow().keeps_awake(&self.settings.fades_sync);
         let busy = syncing || self.device_test.running() || !self.moving.at_rest();
-        self.keep_awake.update(
-            self.settings.keep_screen_awake || busy,
-            self.playing.contains(&true) || busy,
-        );
+        self.keep_awake.update(self.playing.contains(&true) || busy);
         self.pace_background(state);
     }
 

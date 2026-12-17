@@ -99,7 +99,10 @@ fn dvs_is_the_first_switch_of_the_general_page_and_not_on_the_audio_page() {
     let mut s = Settings::default();
     let features = page_titles(Page::General, &mut s, None);
     let at = |row: &str| features.iter().position(|t| t == row);
-    assert!(at(DVS) < at("Keep the screen on"), "{features:?}");
+    assert!(
+        at(DVS) < at("Tint the decks and the mixer strips with their deck colour"),
+        "{features:?}"
+    );
     assert_eq!(at("Features"), Some(0), "{features:?}");
     assert_eq!(features.iter().filter(|t| *t == DVS).count(), 1);
     let audio = page_titles(Page::Audio, &mut s, None);
@@ -132,12 +135,16 @@ fn the_decks_page_has_no_dvs_rows() {
 }
 
 #[test]
-fn the_general_page_keeps_the_screen_on_and_is_the_first_page() {
+fn the_general_page_has_no_screen_or_section_tint_switch_and_is_the_first_page() {
     let mut s = Settings::default();
     let titles = page_titles(Page::General, &mut s, None);
-    assert_eq!(
-        titles.iter().filter(|t| *t == "Keep the screen on").count(),
-        1,
+    for gone in ["Keep the screen on", "Tint the waveform by section"] {
+        assert!(!titles.iter().any(|t| t == gone), "{gone}: {titles:?}");
+    }
+    assert!(
+        titles
+            .iter()
+            .any(|t| t == "Tint the decks and the mixer strips with their deck colour"),
         "{titles:?}"
     );
     assert!(!titles.iter().any(|t| t == "Theme"), "{titles:?}");

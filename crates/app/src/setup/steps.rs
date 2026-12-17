@@ -58,7 +58,7 @@ pub(crate) enum Who {
     New,
     /// Fades was used here before: what there is already.
     Existing { models: bool, tested: bool },
-    /// "Run setup again".
+    /// "Run Setup Again".
     Again,
 }
 
