@@ -41,12 +41,13 @@ impl Feature {
     ];
 
     /// Whether this build has the feature at all: a phone's or tablet's has
-    /// no sample decks, loop recorder or drum machine, whatever was saved.
+    /// no sample decks, loop recorder, drum machine or live key readout,
+    /// whatever was saved.
     pub fn built_in(self) -> bool {
         !(cfg!(target_os = "ios")
             && matches!(
                 self,
-                Self::SampleDecks | Self::DrumMachine | Self::LoopRecorder
+                Self::SampleDecks | Self::DrumMachine | Self::LoopRecorder | Self::LiveKey
             ))
     }
 
