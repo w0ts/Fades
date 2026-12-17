@@ -73,6 +73,7 @@ mod shadow_return;
 pub use shadow_return::ShadowReturn;
 mod silent_start;
 mod stream_guard;
+mod stream_life;
 pub mod takeover;
 pub mod timecode;
 mod warm_up;
@@ -2234,7 +2235,9 @@ impl Controller {
 
 pub struct Engine {
     #[allow(dead_code)]
-    stream: Option<cpal::Stream>,
+    stream: Option<stream_life::Output>,
+    /// Notices a stream that stopped without an error (`watch_callbacks`).
+    callback_watch: stream_life::CallbackWatch,
     renderer: Option<Arc<Mutex<Renderer>>>,
     controller: Controller,
     info: StreamInfo,
@@ -2428,7 +2431,9 @@ fn play(
     stats: &Arc<Stats>,
     lost: &Arc<AtomicBool>,
     failed: &Arc<AtomicBool>,
-) -> Result<cpal::Stream, Error> {
+) -> Result<stream_life::Output, Error> {
+    let live = stream_life::Live::new();
+    let (plays, reports) = (live.clone(), live.clone());
     let (stats, error_stats) = (Arc::clone(stats), Arc::clone(stats));
     let (renderer, lost) = (Arc::clone(renderer), Arc::clone(lost));
     let mut guard = stream_guard::RenderGuard::new(Arc::clone(failed));
@@ -2450,6 +2455,10 @@ fn play(
     let stream = opened.device.build_output_stream::<f32, _, _>(
         opened.config,
         move |data, info| {
+            if !plays.on() {
+                data.fill(0.0);
+                return;
+            }
             let ts = info.timestamp();
             if let Some(latency) = ts.playback.checked_duration_since(ts.callback) {
                 let nanos = u64::try_from(latency.as_nanos()).unwrap_or(u64::MAX);
@@ -2475,6 +2484,8 @@ fn play(
             }
         },
         move |err| match err.kind() {
+            // Replaced: what it says is no longer about the engine's stream.
+            _ if !reports.on() => log::info!("audio: a stream given up: {err}"),
             ErrorKind::Xrun => {
                 error_stats.xruns.fetch_add(1, Ordering::Relaxed);
             }
@@ -2498,7 +2509,10 @@ fn play(
     if let Ok(n) = stream.buffer_size() {
         opened.info.buffer_frames = Some(low_rate::frames_at(n, device_rate, engine_rate));
     }
-    Ok(stream)
+    Ok(stream_life::Output {
+        _stream: stream,
+        live,
+    })
 }
 
 /// Counts the device's inputs without opening them (the channel choices),
@@ -2533,7 +2547,7 @@ pub struct ReopenJob {
     stats: Arc<Stats>,
     lost: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
-    old: (Option<cpal::Stream>, Option<cpal::Stream>),
+    old: stream_life::Streams,
     inputs: bool,
 }
 
@@ -2545,7 +2559,7 @@ impl std::fmt::Debug for ReopenJob {
 
 /// What a `ReopenJob` opened.
 pub struct Reopened {
-    stream: cpal::Stream,
+    stream: stream_life::Output,
     input: Option<input::Opened>,
     info: StreamInfo,
 }
@@ -2563,7 +2577,7 @@ impl ReopenJob {
     /// step can wait on the device: not for the UI thread.
     pub fn run(mut self) -> Result<Reopened, Error> {
         let began = Instant::now();
-        drop(std::mem::take(&mut self.old));
+        stream_life::close(std::mem::take(&mut self.old), stream_life::CLOSE_WAIT);
         let opened = match self.open(Ask::Wanted) {
             Err(Error::RateUnavailable(_)) => self.open(Ask::AsItIs),
             opened => opened,
@@ -2613,7 +2627,7 @@ impl ReopenJob {
 /// A close of the streams, ready to run on any thread (see
 /// `Engine::begin_close`).
 pub struct CloseJob {
-    old: (Option<cpal::Stream>, Option<cpal::Stream>),
+    old: stream_life::Streams,
     stats: Arc<Stats>,
 }
 
@@ -2628,28 +2642,17 @@ impl CloseJob {
     /// thread. The channel workers have nothing to wait for from then on and
     /// stay parked until `ReopenJob::run` starts new ones.
     pub fn run(self) {
-        drop(self.old);
-        // No callback runs: the last one's load is nobody's now.
+        stream_life::close(self.old, stream_life::CLOSE_WAIT);
+        // No callback renders: the last one's load is nobody's now.
         self.stats.load_permille.store(0, Ordering::Relaxed);
     }
 }
 
 impl Drop for Engine {
-    /// The streams are closed on a thread of their own: stopping a stream
-    /// whose device went away can block in `CoreAudio` for good (seen at
-    /// quit, 2026-12-09), and the app must still be able to end. A
-    /// closing thread that never returns does not hold the process.
+    /// Nothing waits for the streams to close: stopping one can block for
+    /// good, and the app must still be able to end.
     fn drop(&mut self) {
-        let (stream, input) = (self.stream.take(), self.input.take());
-        if stream.is_none() && input.is_none() {
-            return;
-        }
-        let closing = std::thread::Builder::new()
-            .name("audio-close".to_owned())
-            .spawn(move || drop((stream, input)));
-        if let Err(e) = closing {
-            log::warn!("audio: could not close the streams on their own thread: {e}");
-        }
+        stream_life::close((self.stream.take(), self.input.take()), Duration::ZERO);
     }
 }
 
@@ -2687,6 +2690,7 @@ impl Engine {
         log::info!("audio started: {:?}", opened.info);
         Ok(Self {
             stream: Some(stream),
+            callback_watch: stream_life::CallbackWatch::default(),
             renderer: Some(renderer),
             controller,
             info: opened.info,
@@ -2705,6 +2709,32 @@ impl Engine {
     /// app reopens it, or restarts the engine when `reopen` says so.
     pub fn lost(&self) -> bool {
         self.lost.load(Ordering::Relaxed) || self.failed.load(Ordering::Relaxed)
+    }
+
+    /// Looks whether the open stream still asks for audio, and counts it as
+    /// lost when it stopped without an error (a driver or the system's audio
+    /// service can go that way). Called every frame. Not on iOS, where the
+    /// system holds a stream back during a call and the app follows its
+    /// audio session instead.
+    pub fn watch_callbacks(&mut self, now: Instant) {
+        if self.stream.is_none() || self.lost() || self.resting() || cfg!(target_os = "ios") {
+            self.callback_watch.reset();
+            return;
+        }
+        let callbacks = self.controller.stats.callbacks.load(Ordering::Relaxed);
+        if self.callback_watch.stopped(callbacks, now) {
+            log::warn!("audio device lost: it stopped asking for audio without an error");
+            self.callback_watch.reset();
+            self.lost.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// A job of this engine ended without an answer. If it was to open the
+    /// output, there is none now: the engine counts as lost.
+    pub fn call_failed(&mut self) {
+        if self.stream.is_none() && !self.resting() && !self.offline {
+            self.lost.store(true, Ordering::Relaxed);
+        }
     }
 
     /// While the stream is lost or closed on purpose nobody renders, so
@@ -2820,6 +2850,7 @@ impl Engine {
         match done {
             Ok(done) => {
                 self.stream = Some(done.stream);
+                self.callback_watch.reset();
                 self.info = done.info;
                 if let Some(opened) = done.input {
                     self.put_input(opened);
@@ -2851,6 +2882,7 @@ impl Engine {
         (
             Self {
                 stream: None,
+                callback_watch: stream_life::CallbackWatch::default(),
                 renderer: None,
                 controller,
                 info,

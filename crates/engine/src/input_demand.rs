@@ -7,7 +7,7 @@
 //! queue, and the feed it replaces goes back through the garbage queue to
 //! be freed off the audio thread.
 
-use crate::{Command, Engine, MAX_BLOCK_FRAMES, input};
+use crate::{Command, Engine, MAX_BLOCK_FRAMES, input, stream_life};
 
 /// An input stream to open or to close, ready to run on any thread
 /// (`Engine::want_inputs`, `Engine::finish_inputs`).
@@ -39,7 +39,7 @@ impl InputsJob {
     /// Closes the old stream, or opens the inputs. Every step can wait on
     /// the device: not for the UI thread.
     pub fn run(self) -> InputsDone {
-        drop(self.old);
+        stream_life::close((None, self.old), stream_life::CLOSE_WAIT);
         let Some((device, rate)) = self.open else {
             if let Some(session) = self.session {
                 session(false);
