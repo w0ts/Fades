@@ -158,13 +158,10 @@ impl Matching {
             ui.allocate_ui(vec2(ui.available_width(), ROW), |ui| {
                 ui.horizontal(|ui| {
                     let mut shown = self.settings.card(d.key).shown;
-                    if ui
+                    let mut toggled = ui
                         .add_enabled(!d.locked(), egui::Checkbox::new(&mut shown, ""))
                         .on_hover_text(d.about)
-                        .changed()
-                    {
-                        self.settings.card_mut(d.key).shown = shown;
-                    }
+                        .changed();
                     let tint = wash.as_ref().and_then(|p| {
                         if p.keep.contains(&d.key) {
                             Some(Color32::from_rgb(0x00, 0xe6, 0x76))
@@ -177,12 +174,25 @@ impl Matching {
                     let ink = if shown { t.text } else { t.text_faint };
                     let name = RichText::new(d.name()).color(tint.unwrap_or(ink));
                     let left = egui::Layout::left_to_right(egui::Align::Center);
-                    ui.allocate_ui_with_layout(vec2(130.0, 16.0), left, |ui| {
+                    // The name and the bar tick the box too.
+                    let sense = if d.locked() {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    };
+                    let label = ui.allocate_ui_with_layout(vec2(130.0, 16.0), left, |ui| {
                         ui.set_width(130.0);
-                        ui.add(egui::Label::new(name).truncate());
+                        ui.add(egui::Label::new(name).truncate().sense(sense))
                     });
                     let width = (ui.available_width() - 40.0).max(60.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(width, 10.0), Sense::hover());
+                    let (rect, bar_click) = ui.allocate_exact_size(vec2(width, 10.0), sense);
+                    if label.inner.clicked() || bar_click.clicked() {
+                        shown = !shown;
+                        toggled = true;
+                    }
+                    if toggled {
+                        self.settings.card_mut(d.key).shown = shown;
+                    }
                     if let Some(score) = f.rank_score(d) {
                         ui.painter().rect_filled(rect, 0.0, t.control);
                         let w = rect.width() * (score / 100.0) as f32;
