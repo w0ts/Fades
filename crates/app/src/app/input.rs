@@ -889,28 +889,6 @@ impl App {
         self.carry_out_events(ctx, &events, state);
     }
 
-    /// While the window is covered or minimized no frame is drawn, but the
-    /// controllers still play the decks. Without the keyboard: its events
-    /// go to the window, and the context still holds the last frame's.
-    pub(crate) fn handle_controls_while_hidden(&mut self, ctx: &egui::Context) {
-        let hidden = ctx.input(|i| i.viewport().visible() == Some(false));
-        if !hidden || self.idle.asleep() {
-            return;
-        }
-        let Some(controls) = &mut self.controls else {
-            return;
-        };
-        let events = controls.take_device_events();
-        if !events.is_empty() {
-            self.idle.touch();
-        }
-        let state = self.engine_state();
-        self.carry_out_events(ctx, &events, &state);
-        self.flush_with_controls();
-        // What they start may need the audio device again.
-        self.watch_audio(ctx);
-    }
-
     /// What the jog wheels still do after their last turn: a scrub that
     /// ended lets go of its deck, a scan catches up.
     fn tick_jogs(&mut self, ctx: &egui::Context, state: &EngineState, now: Instant) {
@@ -936,7 +914,7 @@ impl App {
         }
     }
 
-    fn carry_out_events(
+    pub(crate) fn carry_out_events(
         &mut self,
         ctx: &egui::Context,
         events: &crate::app::ControllerEvents,

@@ -50,6 +50,8 @@ struct Running {
     task: Task<Outcome>,
     status: Arc<Mutex<Status>>,
     stop: Arc<AtomicBool>,
+    /// It replaces the key's library (else it adds to it).
+    replaces: bool,
     context: Context,
 }
 
@@ -263,9 +265,13 @@ impl UsbExportPage {
 
     /// Stop was pressed: nothing stops before the question is answered.
     fn ask_to_stop(&mut self) {
-        let text = tr(
-            "The tracks copied so far stay on the key. The rest is added the next time you export.",
-        );
+        let text = if self.running.as_ref().is_some_and(|r| r.replaces) {
+            tr("The key keeps the library it has now. The next export replaces it.")
+        } else {
+            tr(
+                "The tracks copied so far stay on the key. The rest is added the next time you export.",
+            )
+        };
         let ask = Ask::new(tr("Stop the export?"), text).cancel(tr("Keep exporting"));
         self.confirm_stop = Some(ask.danger(tr("Stop"), ()));
     }
@@ -692,12 +698,14 @@ impl UsbExportPage {
         let status = Arc::new(Mutex::new(Status::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (s, st) = (status.clone(), stop.clone());
+        let replaces = !job.options.merge;
         let task = Task::spawn("usb-export", move || job::run(job, &s, &st));
         self.status.clear();
         self.running = Some(Running {
             task,
             status,
             stop,
+            replaces,
             context,
         });
     }
@@ -728,12 +736,16 @@ impl UsbExportPage {
     fn finish(&mut self, outcome: &Outcome, context: &Context) {
         let Some(report) = outcome.report.as_ref() else {
             tr("Export stopped.").clone_into(&mut self.status);
-            self.notice = Some(notice(
-                tr("Export stopped"),
+            let text = if outcome.kept_library {
+                tr(
+                    "The key keeps the library it had.\n\nThe tracks copied before you stopped are on it but in no playlist: the next export uses them.",
+                )
+            } else {
                 tr(
                     "Nothing was written to the key.\n\nTracks analysed before you stopped were kept, so starting again will not decode them a second time.",
-                ),
-            ));
+                )
+            };
+            self.notice = Some(notice(tr("Export stopped"), text));
             return;
         };
         if report.db_path.is_none() {
@@ -790,6 +802,7 @@ mod tests {
 
     fn exporting() -> UsbExportPage {
         let running = Running {
+            replaces: false,
             task: Task::spawn("usb-export-test", Outcome::default),
             status: Arc::default(),
             stop: Arc::default(),

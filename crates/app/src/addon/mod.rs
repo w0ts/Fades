@@ -139,6 +139,11 @@ pub trait Addon {
         let _ = (ctx, host);
     }
 
+    /// What it is doing now that quitting would cut off, as the quit question lists it.
+    fn quit_task(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The app is quitting.
     fn quit(&mut self) {}
 
@@ -346,6 +351,11 @@ pub(crate) fn start(services: &Services, host: &mut dyn Host) {
     each(|r| r.addon.start(services.clone(), host));
 }
 
+/// What the add-ons are doing that quitting would cut off.
+pub(crate) fn quit_tasks() -> Vec<&'static str> {
+    ADDONS.with_borrow(|all| all.iter().filter_map(|r| r.addon.quit_task()).collect())
+}
+
 pub(crate) fn quit() {
     each(|r| r.addon.quit());
 }
@@ -512,6 +522,29 @@ mod tests {
         let found = track_catalogue().map(|c| c.name());
         unregister_all();
         assert_eq!(found.as_deref(), Some("Elsewhere"));
+    }
+
+    struct Writes;
+
+    impl Addon for Writes {
+        fn name(&self) -> String {
+            "writes".into()
+        }
+
+        fn quit_task(&self) -> Option<&'static str> {
+            Some("Exporting to the USB key")
+        }
+    }
+
+    #[test]
+    fn quitting_asks_about_what_an_addon_is_doing() {
+        unregister_all();
+        register(vec![Box::new(Probe::default()), Box::new(Writes)]);
+        let (app, _renderer) = crate::App::offline();
+        let text = app.cut_off_by_closing(&fades_engine::EngineState::default());
+        unregister_all();
+        let text = text.expect("something runs");
+        assert!(text.contains("• Exporting to the USB key"), "{text}");
     }
 
     /// The public app names no outside catalogue: the one it once carried lives in an

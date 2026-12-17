@@ -21,6 +21,7 @@ pub(crate) mod direct;
 mod leds;
 mod list;
 mod manager;
+mod ports;
 mod profiles;
 mod screen;
 mod scripts;
@@ -103,12 +104,10 @@ pub struct Controls {
     stem_decks: [Option<usize>; DECKS],
     set_since: Vec<(Action, f32)>,
     repeat_at: std::time::Instant,
-    ports_checked: std::time::Instant,
     /// The system's MIDI ports as last listed.
-    system_ports: SystemPorts,
-    /// Lists them off the UI thread: that can wait for seconds while a
-    /// device is plugged in or out.
-    port_scan: crate::audio_watch::Worker<SystemPorts>,
+    system_ports: ports::SystemPorts,
+    /// Lists, opens and closes them off the UI thread.
+    port_work: ports::PortWork,
     audio_offer: Option<fades_control::profile::Audio>,
     dropouts: fades_control::feedback::DropoutWatch,
     seen_inputs: Vec<String>,
@@ -192,9 +191,8 @@ impl Controls {
             stem_decks: [None; DECKS],
             set_since: Vec::new(),
             repeat_at: std::time::Instant::now(),
-            ports_checked: std::time::Instant::now(),
-            system_ports: SystemPorts::list(),
-            port_scan: crate::audio_watch::Worker::new("midi-controls"),
+            system_ports: ports::SystemPorts::default(),
+            port_work: ports::PortWork::default(),
             audio_offer: None,
             dropouts: fades_control::feedback::DropoutWatch::default(),
             seen_inputs: Vec::new(),
@@ -218,12 +216,6 @@ impl Controls {
         controls.profiles = fades_control::profile::with_user(user);
         if !errors.is_empty() {
             controls.message = Some(format!("Cannot read profiles: {}", errors.join("; ")));
-        }
-        for name in controls.set.midi_inputs.clone() {
-            controls.connect(&name, ctx);
-        }
-        for name in controls.set.midi_outputs.clone() {
-            controls.connect_output(&name);
         }
         controls.watch_devices(ctx);
         controls.hold_listed_natives();
@@ -277,9 +269,8 @@ impl Controls {
             stem_decks: [None; DECKS],
             set_since: Vec::new(),
             repeat_at: std::time::Instant::now(),
-            ports_checked: std::time::Instant::now(),
-            system_ports: SystemPorts::default(),
-            port_scan: crate::audio_watch::Worker::new("midi-controls"),
+            system_ports: ports::SystemPorts::default(),
+            port_work: ports::PortWork::default(),
             audio_offer: None,
             dropouts: fades_control::feedback::DropoutWatch::default(),
             seen_inputs: Vec::new(),
@@ -656,60 +647,6 @@ impl Controls {
         }
     }
 
-    fn connect(&mut self, name: &str, ctx: &egui::Context) {
-        if !self.input_ports().iter().any(|p| p == name) {
-            log::info!("MIDI input {name:?} not present yet");
-            return;
-        }
-        let wake = ctx.clone();
-        let clock = self.clock.as_ref().map(|handlers| handlers());
-        match midi::Port::open(name, self.tx.clone(), move || wake.request_repaint(), clock) {
-            Ok(port) => self.ports.push(port),
-            Err(e) => self.message = Some(e),
-        }
-    }
-
-    fn watch_ports(&mut self, ctx: &egui::Context) {
-        if !self.system_midi || crate::memory::flags().no_midi_scan {
-            return;
-        }
-        if let Some(ports) = self.port_scan.poll() {
-            self.take_ports(ports, ctx);
-        }
-        ctx.request_repaint_after(PORT_CHECK);
-        if self.port_scan.busy() || self.ports_checked.elapsed() < PORT_CHECK {
-            return;
-        }
-        self.ports_checked = std::time::Instant::now();
-        let wake = ctx.clone();
-        self.port_scan.submit("listing the MIDI ports", move || {
-            let ports = SystemPorts::list();
-            wake.request_repaint();
-            ports
-        });
-    }
-
-    /// The MIDI ports listed afresh: opens the ones plugged in, lets go of
-    /// the ones gone.
-    fn take_ports(&mut self, ports: SystemPorts, ctx: &egui::Context) {
-        self.system_ports = ports;
-        let available = self.input_ports();
-        let appeared: Vec<String> = available
-            .iter()
-            .filter(|p| !self.seen_inputs.contains(p))
-            .cloned()
-            .collect();
-        self.seen_inputs.clone_from(&available);
-        self.recognize(&appeared, ctx);
-        let open: Vec<String> = self.ports.iter().map(|p| p.name.clone()).collect();
-        let (add, gone) = port_changes(&self.set.midi_inputs, &open, &available);
-        self.ports.retain(|p| !gone.contains(&p.name));
-        for name in add {
-            self.connect(&name, ctx);
-        }
-        self.watch_outputs();
-    }
-
     pub fn events(&mut self, ctx: &egui::Context) -> Vec<(String, InputEvent, direct::Routed)> {
         self.watch_ports(ctx);
         let mut events = Vec::new();
@@ -1080,48 +1017,11 @@ pub struct AppFeedback {
     pub hotcue_colours: [[Option<[u8; 3]>; fades_engine::HOTCUES]; DECKS],
 }
 
-const PORT_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// Whether a keyboard mapping uses the key named `name`.
 fn key_mapped(set: &MappingSet, name: &str) -> bool {
     set.mappings
         .iter()
         .any(|m| matches!(&m.input, Input::Key(key) if key == name))
-}
-
-/// The MIDI ports of the system.
-#[derive(Debug, Default)]
-struct SystemPorts {
-    inputs: Vec<String>,
-    outputs: Vec<String>,
-}
-
-impl SystemPorts {
-    /// Asks the system: can take seconds while a device is waking up.
-    fn list() -> Self {
-        Self {
-            inputs: crate::device_scan::timed("the MIDI inputs", midi::input_ports),
-            outputs: crate::device_scan::timed("the MIDI outputs", midi::output_ports),
-        }
-    }
-}
-
-fn port_changes(
-    wanted: &[String],
-    open: &[String],
-    available: &[String],
-) -> (Vec<String>, Vec<String>) {
-    let add = wanted
-        .iter()
-        .filter(|n| available.contains(n) && !open.contains(n))
-        .cloned()
-        .collect();
-    let gone = open
-        .iter()
-        .filter(|n| !available.contains(n))
-        .cloned()
-        .collect();
-    (add, gone)
 }
 
 /// The pads of a deck in the mode its controller is in.
@@ -1305,23 +1205,6 @@ mod tests {
     }
 
     #[test]
-    fn the_ports_are_those_last_listed_and_the_system_is_not_asked_meanwhile() {
-        let ctx = egui::Context::default();
-        let mut c = Controls::detached();
-        assert!(c.input_ports().is_empty() && c.output_ports().is_empty());
-        let listed = |inputs: &[&str]| SystemPorts {
-            inputs: inputs.iter().map(|&p| p.to_owned()).collect(),
-            outputs: vec!["Out".to_owned()],
-        };
-        c.take_ports(listed(&["No such input"]), &ctx);
-        assert_eq!(c.input_ports(), ["No such input"]);
-        assert_eq!(c.output_ports(), ["Out"]);
-        assert_eq!(c.seen_inputs, ["No such input"]);
-        c.take_ports(listed(&[]), &ctx);
-        assert!(c.input_ports().is_empty() && c.seen_inputs.is_empty());
-    }
-
-    #[test]
     fn the_shipped_mappings_start_on_the_built_in_keys() {
         let shipped = include_str!("../assets/default-mappings.json");
         let (set, _) = MappingSet::from_json(shipped).unwrap();
@@ -1458,11 +1341,11 @@ mod tests {
     #[test]
     fn ports_plugged_in_open_and_unplugged_ones_close() {
         let s = |v: &[&str]| v.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-        let (add, gone) = port_changes(&s(&["X1", "MPK"]), &s(&["MPK"]), &s(&["X1", "MPK"]));
+        let (add, gone) = ports::port_changes(&s(&["X1", "MPK"]), &s(&["MPK"]), &s(&["X1", "MPK"]));
         assert_eq!((add, gone), (s(&["X1"]), s(&[])));
-        let (add, gone) = port_changes(&s(&["X1", "MPK"]), &s(&["X1", "MPK"]), &s(&["X1"]));
+        let (add, gone) = ports::port_changes(&s(&["X1", "MPK"]), &s(&["X1", "MPK"]), &s(&["X1"]));
         assert_eq!((add, gone), (s(&[]), s(&["MPK"])));
-        let (add, _) = port_changes(&s(&[]), &s(&[]), &s(&["X1"]));
+        let (add, _) = ports::port_changes(&s(&[]), &s(&[]), &s(&["X1"]));
         assert_eq!(add, Vec::<String>::new());
     }
 

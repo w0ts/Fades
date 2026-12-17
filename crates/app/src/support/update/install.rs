@@ -215,6 +215,23 @@ fn fetch_checked(
     Ok(file)
 }
 
+/// A plan that leads nowhere, for the tests of what happens around one.
+#[cfg(test)]
+pub fn stand_in() -> Plan {
+    Plan::Mac(mac::Swap {
+        script: "/nowhere/update.sh".into(),
+        pid: 0,
+        app: "/nowhere/Fades.app".into(),
+        places: mac::Places {
+            update: "/nowhere/update".into(),
+            aside: "/nowhere/aside".into(),
+            trash: "/nowhere/trash".into(),
+            keep: "/nowhere/keep".into(),
+        },
+        log: "/nowhere/log".into(),
+    })
+}
+
 /// The plan to run once the app has quit.
 static ARMED: Mutex<Option<Plan>> = Mutex::new(None);
 

@@ -137,3 +137,14 @@ fn the_setting_is_on_by_default_and_old_files_get_it() {
     let old: crate::prefs::Settings = serde_json::from_str("{}").expect("an old file");
     assert!(old.confirm_recording);
 }
+
+#[test]
+fn a_recording_that_fails_turns_rec_off_and_says_why() {
+    let mut h = themed("rec-fails");
+    h.app.toggle_recording();
+    h.app.recorder.fail("the disk is full");
+    h.until("REC goes off", |app| !app.recorder.recording());
+    let status = h.app.recorder.status();
+    assert_eq!(status.error.as_deref(), Some("the disk is full"));
+    assert!(h.app.recorder.last.is_some(), "what was written is listed");
+}

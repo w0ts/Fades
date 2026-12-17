@@ -133,8 +133,10 @@ fn run(s: &mut Side, m: &Moving, way: Way, loaded: &[String]) -> usize {
 /// The side that paused listens on another port now, which the other is
 /// told, as the search on a real network does.
 fn reached_again(a: &mut Side, b: &mut Side) {
-    a.tick();
-    b.tick();
+    // The node that paused has stopped before the next one starts.
+    run_until(a, b, |a, b| {
+        a.host.listen_port().is_some() && b.host.listen_port().is_some()
+    });
     tell(a, b);
     tell(b, a);
 }

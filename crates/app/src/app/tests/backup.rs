@@ -536,3 +536,30 @@ fn unreadable_parts_of_a_backup_are_said_and_leave_what_is_here() {
     );
     assert_eq!(std::fs::read_dir(&kits).unwrap().count(), 1, "no leftovers");
 }
+
+#[test]
+fn a_library_that_does_not_open_is_restored_and_kept_aside() {
+    let (mut h, config) = app_with_data("backup-damaged", Duration::from_secs(3600));
+    let zip = backed_up(&mut h, &config);
+    let db = h.dir.join("library.db");
+    h.app.browser = Browser::in_memory();
+    let damaged = b"no library here".repeat(400);
+    std::fs::write(&db, &damaged).unwrap();
+    for side in ["-wal", "-shm"] {
+        drop(std::fs::remove_file(
+            h.dir.join(format!("library.db{side}")),
+        ));
+    }
+    h.app.browser = Browser::damaged_at(&db);
+    dry_run(&mut h, &zip);
+    let Dialog::Done(text) = applied(&mut h) else {
+        panic!("{:?}", h.app.prefs.backup.dialog);
+    };
+    assert!(text.contains("did not open is kept as"), "{text}");
+    assert_eq!(tracks_here(&mut h), 3);
+    assert_eq!(
+        std::fs::read(h.dir.join("library.db.damaged")).unwrap(),
+        damaged
+    );
+    assert_eq!(Library::open(&db).unwrap().tracks().unwrap().len(), 3);
+}

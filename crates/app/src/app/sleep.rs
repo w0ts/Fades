@@ -304,9 +304,7 @@ impl App {
     fn sleeping_frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         ctx.request_repaint_after(HEARTBEAT);
-        if let Some(done) = self.audio_device.worker.poll() {
-            self.audio_answer(done);
-        }
+        self.poll_audio_device();
         if !self.idle.sync_paused
             && let Some(outcome) = self
                 .sync

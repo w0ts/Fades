@@ -3,6 +3,8 @@
 //! place it, a track without a map falls back to the fade, and older
 //! settings still read.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use fades_analysis::section_map::PartKind;
@@ -216,6 +218,45 @@ fn auto_dj_starts_the_transition_on_the_planned_bar() {
     let at = bar_of_a(&mut h);
     assert!((7.95..8.5).contains(&at), "B started at A's bar {at}");
     assert!(h.app.engine_state().sync.synced[1], "in sync");
+}
+
+/// The window is covered or minimized from the moment Auto DJ is switched on:
+/// no frame is drawn, and the next track is still loaded, planned and
+/// started. The hidden window asks for its next turn after a while, never at
+/// once (nothing would slow that loop down).
+#[test]
+fn auto_dj_goes_on_while_the_window_is_hidden() {
+    let (mut h, _) = a_playing(
+        "automix-hidden",
+        &[
+            (0.0, PartKind::Intro),
+            (8.0, PartKind::Drop),
+            (24.0, PartKind::Outro),
+        ],
+        10.0,
+    );
+    let at_once = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&at_once);
+    h.ctx.set_request_repaint_callback(move |info| {
+        if info.delay.is_zero() {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    h.app.automation_request(AutoRequest::Choose(Mode::AutoDj));
+    let start = Instant::now();
+    let mut turns = 0;
+    while !h.app.engine_state().decks[1].playing {
+        assert!(start.elapsed() < super::WAIT, "timed out");
+        h.hidden_frame();
+        turns += 1;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(h.app.engine_state().sync.synced[1], "in sync");
+    let at_once = at_once.load(Ordering::Relaxed);
+    assert!(
+        at_once * 4 < turns,
+        "{at_once} of {turns} turns asked at once"
+    );
 }
 
 /// The one of B and C that Auto DJ did not pick.

@@ -1001,8 +1001,8 @@ impl eframe::App for App {
     /// Runs before each frame, and alone while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.guard_hidden_quit(ctx);
-        if !support::crash::survive(|| self.handle_controls_while_hidden(ctx)) {
-            log::error!("a controller's move failed while the window was hidden");
+        if !support::crash::survive(|| self.run_while_hidden(ctx)) {
+            log::error!("a step failed while the window was hidden");
         }
     }
 
@@ -1129,64 +1129,20 @@ impl App {
             custom: self.settings.wave_custom,
         }
         .set(&ctx);
-        let mut events = Vec::new();
-        for deck in 0..DECKS {
-            events.extend(self.decks[deck].poll(&mut self.outbox));
-            // What the User dropped or edited on the deck: gestures.
-            self.gestures.begin(self.outbox.len());
-            if let Some(path) = self.decks[deck].pending_open.take() {
-                self.open_file(deck, path);
-            }
-            if let Some(track) = self.decks[deck].pending_track.take() {
-                // A drop from the list: from Next while it shows, as a click.
-                self.load_selected(deck, track, crate::stems::LoadAs::Primary);
-            }
-            if std::mem::take(&mut self.decks[deck].pending_save_loop) {
-                self.save_loop_from(sample_view::LoopDrag::Deck(deck));
-            }
-            for (id, edit) in self.decks[deck].take_cue_edits() {
-                self.edit_cue(deck, id, &edit);
-            }
-            self.gestures.end(self.outbox.len());
-        }
-        events.extend(self.editor.view.poll(&mut self.outbox));
-        self.poll_sample_deck();
-        self.handle_deck_events(events);
+        self.poll_decks();
         self.watchdog_phase(watchdog::Phase::Input);
         self.gestures.begin(self.outbox.len());
         self.handle_input(&ctx);
         self.gestures.end(self.outbox.len());
         self.flush();
-        let mut loop_copy = None;
-        if let Ok(engine) = &mut self.engine {
-            engine.serve_while_lost();
-            engine.controller().collect_garbage();
-            loop_copy = engine.controller().take_loop_copy();
-        }
-        if let Some(copy) = loop_copy {
-            self.finish_loop_capture(&copy);
-        }
+        self.serve_engine();
         let state = self.engine_state();
         self.watchdog_audio(&state);
         for line in self.deck_watch.observe(&state, Instant::now()) {
             log::info!("{line}");
         }
         self.watchdog_phase(watchdog::Phase::Controls);
-        self.playing = std::array::from_fn(|d| {
-            timecode::counts_as_playing(state.decks[d].playing, state.timecode[d].as_ref())
-        });
-        // A sync that is running keeps the screen on too: the iPad suspends
-        // its network when it sleeps. So does a Performance test: its decks
-        // are not the player's, and a locked screen stops the frames it
-        // needs and changes what it measures.
-        let syncing = self.wifi.borrow().pulling()
-            || self.sync.borrow().keeps_awake(&self.settings.fades_sync);
-        let busy = syncing || self.device_test.running() || !self.moving.at_rest();
-        self.keep_awake.update(
-            self.settings.keep_screen_awake || busy,
-            self.playing.contains(&true) || busy,
-        );
-        self.pace_background(&state);
+        self.note_playing(&state);
         self.watchdog_phase(watchdog::Phase::Sync);
         self.update_move(&ctx);
         self.tick_wifi_sync(&ctx);
@@ -1233,12 +1189,7 @@ impl App {
         self.update_setup(&ctx);
         self.sample_save_dialogs(&ctx);
         self.set_import_dialog(&ctx);
-        self.poll_recorder();
-        self.poll_loop_saves(&ctx);
-        self.poll_set_recording();
-        self.poll_set_playback();
-        self.follow_live_key();
-        self.poll_timecode(&state);
+        self.poll_takes(&ctx, &state);
         dialog::set_repaint(&ctx);
         dialog::Then::finish(self, |app| &mut app.dialog);
         self.browser.finish_dialog();
@@ -1367,7 +1318,7 @@ impl App {
         self.recording_prompt(&ctx);
         self.set_prompt(&ctx);
         self.takes_popup(&ctx);
-        self.update_prompts(&ctx);
+        self.update_prompts(&ctx, &state);
         self.about_box(&ctx);
         self.palette_editor.window(&ctx, &mut self.settings);
         if let Some(gallery) = &mut self.gallery {

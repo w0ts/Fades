@@ -1,7 +1,8 @@
 //! The new-version notice in the app's bar and the install that follows a
-//! click on Install and Restart: a question while a deck plays, then a
-//! popup with the download's progress, then the app quits and the update
-//! starts it again ([`crate::support::update::install`]).
+//! click on Install and Restart: a popup with the download's progress, then
+//! the app quits and the update starts it again
+//! ([`crate::support::update::install`]). Whatever the quit would cut off by
+//! then (a deck that plays, a recording) is asked about first.
 
 use crate::toolkit::Space;
 use eframe::egui::{Context, Ui, ViewportCommand};
@@ -11,19 +12,22 @@ use crate::App;
 use crate::i18n::tr;
 use crate::modal::{self, Ask};
 use crate::support::github;
-use crate::support::update::install::{self, Install, Installs, Stage};
+use crate::support::update::install::{self, Install, Installs, Plan, Stage};
 use crate::support::update::{self, Found};
 use crate::toolkit::popup::{self, Answer, Popup};
 use crate::toolkit::{Button, Role, page};
 
 const TITLE: &str = "Install Update";
-const PLAYING: &str = "A deck is playing. Install and restart now?";
+const READY: &str = "The update is ready. Restart now?";
 
 /// The install's questions and progress.
 #[derive(Debug, Default)]
 pub(crate) struct UpdateInstall {
-    /// Asked before installing while a deck plays.
-    playing: Option<Ask<()>>,
+    /// Downloaded and checked, with its version: installed once the app
+    /// quits for it.
+    ready: Option<(String, Plan)>,
+    /// Asked before quitting for it while that would cut something off.
+    restart: Option<Ask<()>>,
     /// Why this copy cannot install the update itself.
     refusal: Option<Ask<()>>,
     /// The download under way.
@@ -110,7 +114,7 @@ impl App {
                 ))
                 .clicked()
         {
-            self.ask_install(&found, state.decks.iter().any(|d| d.playing));
+            self.ask_install(ui.ctx(), &found, state);
         }
         if ui
             .small_button("×")
@@ -121,7 +125,7 @@ impl App {
         }
     }
 
-    fn ask_install(&mut self, found: &Found, playing: bool) {
+    fn ask_install(&mut self, ctx: &Context, found: &Found, state: &EngineState) {
         match found.installs {
             Installs::No(reason) => {
                 self.update_install.refusal = Some(
@@ -130,12 +134,14 @@ impl App {
                         .button("Open Release Page", ()),
                 );
             }
-            Installs::Yes if playing => {
-                self.update_install.playing = Some(
-                    Ask::new(TITLE, tr(PLAYING))
-                        .cancel("Cancel")
-                        .button("Install", ()),
-                );
+            Installs::Yes
+                if self
+                    .update_install
+                    .ready
+                    .as_ref()
+                    .is_some_and(|(v, _)| v == found.release.version()) =>
+            {
+                self.install_ready(ctx, state);
             }
             Installs::Yes => self.begin_install(found),
             Installs::Link => {}
@@ -148,17 +154,42 @@ impl App {
         self.update_install.open = true;
     }
 
+    /// The update is downloaded: quits for it, or asks first when that cuts
+    /// something off. It may have started since the click: a download takes
+    /// minutes.
+    fn install_ready(&mut self, ctx: &Context, state: &EngineState) {
+        match self.cut_off_by_closing(state) {
+            None => self.quit_to_install(ctx),
+            Some(text) => {
+                self.update_install.restart = Some(
+                    Ask::new(TITLE, text + tr(READY))
+                        .cancel("Later")
+                        .button("Restart Now", ()),
+                );
+            }
+        }
+    }
+
+    fn quit_to_install(&mut self, ctx: &Context) {
+        let Some((_, plan)) = self.update_install.ready.take() else {
+            return;
+        };
+        install::arm(plan);
+        self.quit = super::Quit::Confirmed;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
     /// The install's popups, every frame.
-    pub(crate) fn update_prompts(&mut self, ctx: &Context) {
+    pub(crate) fn update_prompts(&mut self, ctx: &Context, state: &EngineState) {
         if std::mem::take(&mut self.update_install.recheck) && self.update_install.running.is_none()
         {
+            // Another source may offer another version.
+            self.update_install.ready = None;
             self.start_update_check();
         }
         let found = self.update.found.clone();
-        if modal::show(ctx, &mut self.update_install.playing).is_some()
-            && let Some(found) = &found
-        {
-            self.begin_install(found);
+        if modal::show(ctx, &mut self.update_install.restart).is_some() {
+            self.quit_to_install(ctx);
         }
         if modal::show(ctx, &mut self.update_install.refusal).is_some()
             && let Some(found) = &found
@@ -166,21 +197,22 @@ impl App {
             github::open(found.release.url());
         }
         if let Some(found) = &found {
-            self.install_popup(ctx, found);
+            self.install_popup(ctx, found, state);
         }
     }
 
-    fn install_popup(&mut self, ctx: &Context, found: &Found) {
+    fn install_popup(&mut self, ctx: &Context, found: &Found, state: &EngineState) {
         if !self.update_install.open {
             return;
         }
         let outcome = self.update_install.running.as_ref().and_then(Install::poll);
         match outcome {
             Some(Ok(plan)) => {
-                install::arm(plan);
-                self.update_install = UpdateInstall::default();
-                self.quit = super::Quit::Confirmed;
-                ctx.send_viewport_cmd(ViewportCommand::Close);
+                self.update_install = UpdateInstall {
+                    ready: Some((found.release.version().to_owned(), plan)),
+                    ..UpdateInstall::default()
+                };
+                self.install_ready(ctx, state);
                 return;
             }
             Some(Err(e)) => {
@@ -264,21 +296,33 @@ mod tests {
     }
 
     #[test]
-    fn a_playing_deck_asks_first_and_a_copy_that_cannot_install_says_why() {
+    fn a_copy_that_cannot_install_says_why() {
         let (mut app, _renderer) = App::offline();
-        app.ask_install(&found(Installs::Yes), true);
-        assert!(app.update_install.playing.is_some());
-        assert!(
-            app.update_install.running.is_none(),
-            "nothing downloads before the yes"
-        );
-        app.ask_install(
-            &found(Installs::No("this copy runs from a build folder.")),
-            false,
-        );
+        let (ctx, state) = (Context::default(), EngineState::default());
+        let no = Installs::No("this copy runs from a build folder.");
+        app.ask_install(&ctx, &found(no), &state);
         assert!(app.update_install.refusal.is_some());
         assert!(app.update_install.running.is_none());
         app.recheck_updates();
         assert!(app.update_install.recheck);
+    }
+
+    #[test]
+    fn a_deck_started_during_the_download_is_asked_about_before_the_app_closes() {
+        let (mut app, _renderer) = App::offline();
+        let ctx = Context::default();
+        let mut state = EngineState::default();
+        state.decks[1].playing = true;
+        let version = found(Installs::Yes).release.version().to_owned();
+        app.update_install.ready = Some((version, install::stand_in()));
+        app.install_ready(&ctx, &state);
+        assert_eq!(app.quit, super::super::Quit::Free, "the set goes on");
+        assert!(app.update_install.restart.take().is_some(), "asked");
+        assert!(app.update_install.ready.is_some(), "Later keeps it");
+        // Asked for again once the set is over: no second download.
+        state.decks[1].playing = false;
+        app.ask_install(&ctx, &found(Installs::Yes), &state);
+        assert!(app.update_install.running.is_none());
+        assert_eq!(app.quit, super::super::Quit::Confirmed);
     }
 }

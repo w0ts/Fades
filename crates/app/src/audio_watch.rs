@@ -4,6 +4,7 @@
 //! the worker one call at a time and polls for its answer each frame; while a
 //! call is out, the audio shows as lost. A call that never returns keeps the
 //! worker busy for good: nothing queues behind it, and the log says so once.
+//! A call that panics is a failed call: the worker is free again.
 //!
 //! `note` keeps the names of the last device calls for the UI watchdog, so a
 //! frozen screen says what it was waiting for.
@@ -12,6 +13,8 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use crate::support::crash::survive;
 
 /// A call still out after this is logged, once.
 pub(crate) const SLOW_CALL: Duration = Duration::from_secs(5);
@@ -64,9 +67,12 @@ type Job<R> = Box<dyn FnOnce() -> R + Send>;
 pub(crate) struct Worker<R> {
     name: &'static str,
     calls: Option<Sender<Job<R>>>,
-    answers: Receiver<R>,
-    answers_to: Sender<R>,
+    /// `None`: the call panicked.
+    answers: Receiver<Option<R>>,
+    answers_to: Sender<Option<R>>,
     out: Option<Out>,
+    /// The last call panicked (`take_failure`).
+    failed: bool,
 }
 
 #[derive(Debug)]
@@ -86,6 +92,7 @@ impl<R: Send + 'static> Worker<R> {
             answers,
             answers_to,
             out: None,
+            failed: false,
         }
     }
 
@@ -96,7 +103,9 @@ impl<R: Send + 'static> Worker<R> {
             .name(self.name.to_owned())
             .spawn(move || {
                 for job in jobs {
-                    if answers.send(job()).is_err() {
+                    let mut answer = None;
+                    survive(|| answer = Some(job()));
+                    if answers.send(answer).is_err() {
                         return;
                     }
                 }
@@ -134,7 +143,7 @@ impl<R: Send + 'static> Worker<R> {
             .as_ref()
             .is_some_and(|calls| calls.send(Box::new(call)).is_ok());
         if !sent {
-            // The thread ended (a panic): a new one next time.
+            // The thread is gone: a new one next time.
             self.calls = None;
             return false;
         }
@@ -152,8 +161,15 @@ impl<R: Send + 'static> Worker<R> {
     pub(crate) fn poll(&mut self) -> Option<R> {
         match self.answers.try_recv() {
             Ok(answer) => {
-                self.out = None;
-                return Some(answer);
+                let out = self.out.take();
+                if answer.is_none() {
+                    self.failed = true;
+                    log::error!(
+                        "audio device call failed: {}",
+                        out.map_or("unknown", |o| o.what)
+                    );
+                }
+                return answer;
             }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
         }
@@ -165,6 +181,12 @@ impl<R: Send + 'static> Worker<R> {
             log::warn!("audio device call is taking long: {}", out.what);
         }
         None
+    }
+
+    /// Whether a call ended without an answer (a panic) since this was
+    /// last asked.
+    pub(crate) fn take_failure(&mut self) -> bool {
+        std::mem::take(&mut self.failed)
     }
 }
 
@@ -207,6 +229,9 @@ pub(crate) struct KeptDecks {
     /// frames still to wait.
     pub(crate) later: Vec<fades_engine::Command>,
     pub(crate) wait_frames: u8,
+    /// A recording ran when the audio restarted: it goes on in a new file
+    /// once an engine runs again.
+    pub(crate) record_again: bool,
 }
 
 /// The audio device's calls: one at a time on the worker, with what waits
@@ -348,6 +373,23 @@ mod tests {
         assert_eq!(wait(&mut worker), 1);
         assert!(worker.submit("third", || 3), "free again");
         assert_eq!(wait(&mut worker), 3);
+    }
+
+    #[test]
+    fn a_call_that_panics_fails_and_frees_the_worker() {
+        let mut worker = Worker::<u8>::new("test-panic");
+        assert!(worker.submit("panicking", || panic!("a driver's bug")));
+        let until = Instant::now() + Duration::from_secs(5);
+        while worker.busy() {
+            assert_eq!(worker.poll(), None, "there is no answer");
+            assert!(Instant::now() < until, "busy for good");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(worker.take_failure());
+        assert!(!worker.take_failure(), "told once");
+        assert!(worker.submit("the next", || 7));
+        assert_eq!(wait(&mut worker), 7);
+        assert!(!worker.take_failure());
     }
 
     #[test]

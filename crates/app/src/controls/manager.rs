@@ -333,7 +333,7 @@ impl Controls {
         ui.add_space(Space::L);
         ui.separator();
         if self.manager.selected.is_some() {
-            self.editor(ui, ctx, native);
+            self.editor(ui, native);
         } else {
             text::note(ui, tr("Choose a controller in the list, or add one."));
         }
@@ -352,7 +352,6 @@ impl Controls {
     fn editor(
         &mut self,
         ui: &mut Ui,
-        ctx: &egui::Context,
         native: &mut dyn FnMut(&mut Ui, &mut Controls, &'static str),
     ) {
         let Some(row) = self
@@ -377,7 +376,7 @@ impl Controls {
                 if self.set.devices[i].kind == Kind::Midi {
                     ui.add_space(Space::M);
                     text::heading(ui, &tr("Ports").to_uppercase());
-                    self.port_row(ui, i, ctx);
+                    self.port_row(ui, i);
                 }
             }
             None => {}
@@ -481,7 +480,7 @@ impl Controls {
         });
     }
 
-    fn port_row(&mut self, ui: &mut Ui, i: usize, ctx: &egui::Context) {
+    fn port_row(&mut self, ui: &mut Ui, i: usize) {
         let (in_port, out_port) = {
             let d = &self.set.devices[i];
             (d.in_port.clone(), d.out_port.clone())
@@ -500,21 +499,13 @@ impl Controls {
         if let Some(port) = new_in
             && self.move_in_port(i, port.as_deref())
         {
-            if let Some(new) = &port
-                && !self.ports.iter().any(|p| p.name == *new)
-            {
-                self.connect(new, ctx);
-            }
+            self.ask_ports();
             self.save();
         }
         if let Some(port) = new_out
             && self.move_out_port(i, port.as_deref())
         {
-            if let Some(new) = &port
-                && !self.leds.iter().any(|l| l.port.name == *new)
-            {
-                self.connect_output(new);
-            }
+            self.ask_ports();
             self.resend_leds();
             self.save();
         }

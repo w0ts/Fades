@@ -20,11 +20,15 @@ impl App {
     /// live one, and shows what would change.
     pub(super) fn prepare_restore(&mut self, ctx: &egui::Context, zip: std::path::PathBuf) {
         self.drop_prepared();
-        let Some(live) = self
-            .browser
-            .library()
-            .and_then(|l| l.live_for_restore().ok())
-        else {
+        // A library that does not open is compared as an empty one.
+        let live = match self.browser.library() {
+            Some(lib) => lib.live_for_restore().ok(),
+            None => self
+                .browser
+                .damaged_library()
+                .map(|_| fades_library::backup::Live::default()),
+        };
+        let Some(live) = live else {
             self.prefs.backup.dialog = Some(Dialog::Failed("The library is not open.".to_owned()));
             return;
         };
@@ -78,8 +82,18 @@ impl App {
         }
         let archive = Archive::open_quick(&p.zip).map_err(|e| e.to_string())?;
         let cfg = self.prefs.backup.config.clone();
+        // A library that does not open cannot be backed up: it is set aside.
+        let damaged = match self.browser.library() {
+            Some(_) => None,
+            None => Some(
+                self.browser
+                    .damaged_library()
+                    .ok_or("The library is not open.")?
+                    .to_owned(),
+            ),
+        };
         // 1. What is here now, as a backup in the backup folder.
-        if cfg.keeps {
+        if cfg.keeps && damaged.is_none() {
             self.backup_before_restore().map_err(|e| {
                 format!("Could not back up what is here, so nothing was replaced: {e}")
             })?;
@@ -96,9 +110,7 @@ impl App {
             format!("Could not keep a copy of the current settings, so nothing was replaced: {e}")
         })?;
         // 3. The library, swapped in one step.
-        let lib = self.browser.library().ok_or("The library is not open.")?;
-        lib.adopt_file(&p.target)
-            .map_err(|e| format!("{e}. The current library is as it was."))?;
+        let aside = self.swap_library(&p.target, damaged.as_deref())?;
         self.browser.refresh();
         // 4. The settings.
         let notes = self.put_in_settings(&archive, with_device);
@@ -106,11 +118,36 @@ impl App {
             "Restored the library ({} tracks, {} playlists). Restart Fades so every part reads it.",
             p.plan.backup.tracks, p.plan.backup.playlists
         );
+        if let Some(aside) = aside {
+            text = format!(
+                "{text}\nThe library that did not open is kept as {}.",
+                aside.display()
+            );
+        }
         for note in notes {
             text.push('\n');
             text.push_str(&note);
         }
         Ok(text)
+    }
+
+    /// Puts the restored library file in place of the open one, or of the
+    /// `damaged` one that did not open (kept aside: where it went).
+    fn swap_library(
+        &mut self,
+        target: &std::path::Path,
+        damaged: Option<&std::path::Path>,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        let as_it_was = |e| format!("{e}. The current library is as it was.");
+        let Some(live) = damaged else {
+            let lib = self.browser.library().ok_or("The library is not open.")?;
+            lib.adopt_file(target).map_err(as_it_was)?;
+            return Ok(None);
+        };
+        let (lib, aside) =
+            fades_library::backup::replace_damaged(live, target).map_err(as_it_was)?;
+        self.browser.adopt_library(lib);
+        Ok(Some(aside))
     }
 
     fn before_restoring(&self, archive: &Archive, p: &Prepared) -> Vec<Before> {

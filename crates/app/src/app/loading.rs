@@ -746,7 +746,10 @@ impl App {
         };
         let stored = lib
             .save_grid_map(track_id, map)
-            .inspect_err(|e| log::warn!("cannot store grid: {e}"))
+            .inspect_err(|e| {
+                log::warn!("cannot store grid: {e}");
+                crate::toast::error(crate::i18n::tr("The beatgrid could not be saved."));
+            })
             .unwrap_or(false);
         let cues = stored.then(|| lib.cues(track_id).ok()).flatten();
         self.browser.refresh_track(track_id);
@@ -843,7 +846,10 @@ impl App {
     pub(crate) fn write_cues(&mut self, track_id: i64, cues: &[fades_library::CuePoint]) -> bool {
         let stored = self.browser.library().is_some_and(|lib| {
             lib.save_cues(track_id, cues)
-                .inspect_err(|e| log::warn!("cannot store cue points: {e}"))
+                .inspect_err(|e| {
+                    log::warn!("cannot store cue points: {e}");
+                    crate::toast::error(crate::i18n::tr("The cue points could not be saved."));
+                })
                 .is_ok()
         });
         self.browser.refresh_track(track_id);

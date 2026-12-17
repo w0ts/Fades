@@ -345,6 +345,8 @@ pub(crate) struct BorderDrawn {
 #[allow(clippy::struct_excessive_bools)]
 pub struct Browser {
     lib: Result<Library, String>,
+    /// The library's file when it did not open: a restore can replace it.
+    damaged: Option<PathBuf>,
     rows: Vec<TrackRow>,
     index: HashMap<i64, usize>,
     nodes: Vec<Node>,
@@ -566,7 +568,9 @@ impl Browser {
                 path.display()
             ));
         }
+        let failed = lib.is_err();
         let mut browser = Self::with_library(lib);
+        browser.damaged = failed.then_some(path);
         browser.folders = folders;
         browser.scan.drives = crate::drive_watch::DriveWatch::system();
         browser.watch_drives();
@@ -602,6 +606,7 @@ impl Browser {
     fn with_library(lib: Result<Library, String>) -> Self {
         Self {
             lib,
+            damaged: None,
             rows: Vec::new(),
             index: HashMap::new(),
             nodes: Vec::new(),
@@ -752,6 +757,27 @@ impl Browser {
 
     pub fn library(&mut self) -> Option<&mut Library> {
         self.lib.as_mut().ok()
+    }
+
+    /// The library file, when it is there but did not open.
+    pub fn damaged_library(&self) -> Option<&std::path::Path> {
+        self.damaged.as_deref().filter(|_| self.lib.is_err())
+    }
+
+    /// Takes `lib` (restored in place of a damaged one) as the library.
+    pub fn adopt_library(&mut self, lib: Library) {
+        self.lib = Ok(lib);
+        self.damaged = None;
+        self.refresh();
+        self.show(Source::Collection);
+    }
+
+    /// A browser whose library file at `path` did not open.
+    #[cfg(test)]
+    pub fn damaged_at(path: &std::path::Path) -> Self {
+        let mut browser = Self::with_library(Err("file is not a database".to_owned()));
+        browser.damaged = Some(path.to_owned());
+        browser
     }
 
     /// Reads the whole library at once, while the screen waits: for when it

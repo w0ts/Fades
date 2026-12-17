@@ -431,6 +431,8 @@ pub(crate) struct SyncHost {
     identity: Result<Identity, String>,
     library: Option<Arc<Mutex<Library>>>,
     running: Option<Running>,
+    /// The node given up last, while it stops.
+    stopping: Option<std::thread::JoinHandle<()>>,
     schedule: Schedule,
     /// The library's edits already noted for a round.
     edits: Edits,
@@ -557,6 +559,7 @@ impl SyncHost {
             identity,
             library: None,
             running: None,
+            stopping: None,
             schedule: Schedule::default(),
             edits: Edits::default(),
             peers,
@@ -798,6 +801,28 @@ impl SyncHost {
         outcome
     }
 
+    /// Gives the node up on a thread of its own: stopping waits for its
+    /// connections, and the other side of one can be anybody. Whether one ran.
+    fn stop_node(&mut self) -> bool {
+        let Some(running) = self.running.take() else {
+            return false;
+        };
+        match std::thread::Builder::new()
+            .name("sync-node-stop".into())
+            .spawn(move || drop(running))
+        {
+            Ok(stopping) => self.stopping = Some(stopping),
+            Err(e) => log::warn!("fades sync: stopped without a thread of its own: {e}"),
+        }
+        true
+    }
+
+    /// Whether the last node still stops: the next one listens on the same
+    /// port, so it waits.
+    fn node_stops(&self) -> bool {
+        self.stopping.as_ref().is_some_and(|s| !s.is_finished())
+    }
+
     /// Starts, restarts or stops the node, and keeps its devices and folders
     /// in line with the settings.
     fn follow(&mut self, settings: &SyncSettings, name: &str) {
@@ -833,7 +858,7 @@ impl SyncHost {
         let wifi = !self.config.ios || self.wifi.on_wifi(Instant::now());
         self.wifi.waiting = !cellular::may_sync(settings.mobile.cellular, wifi);
         if self.wifi.waiting {
-            if self.running.take().is_some() {
+            if self.stop_node() {
                 self.peers.all_offline();
                 self.transfers = crate::transfer_list::TransferList::default();
                 self.reach = reach::Reach::default();
@@ -846,7 +871,7 @@ impl SyncHost {
             return;
         }
         if active.is_empty() && !findable {
-            if self.running.take().is_some() {
+            if self.stop_node() {
                 self.peers.all_offline();
                 self.transfers = crate::transfer_list::TransferList::default();
                 self.reach = reach::Reach::default();
@@ -857,12 +882,12 @@ impl SyncHost {
             return;
         }
         if self.running.as_ref().is_some_and(|r| r.spec != spec) {
-            self.running = None;
+            self.stop_node();
             self.peers.all_offline();
             self.transfers = crate::transfer_list::TransferList::default();
         }
         if self.running.is_none() {
-            if self.error.is_some() {
+            if self.error.is_some() || self.node_stops() {
                 return;
             }
             match self.start(spec, &active, settings) {
@@ -1181,7 +1206,7 @@ impl SyncHost {
             return None;
         }
         self.nearby_browse = None;
-        if self.running.take().is_some() {
+        if self.stop_node() {
             self.peers.all_offline();
             self.transfers = crate::transfer_list::TransferList::default();
             self.reach = reach::Reach::default();
@@ -1853,6 +1878,11 @@ impl SyncHost {
         self.peers.touch(SystemTime::now());
         if let Some(path) = seen_path(&self.config) {
             self.peers.save_seen(&path);
+        }
+        if let Some(stopping) = self.stopping.take() {
+            run_within("sync node", QUIT_WAIT, move || {
+                drop(stopping.join());
+            });
         }
         if let Some(running) = self.running.take() {
             run_within("sync node", QUIT_WAIT, move || drop(running));

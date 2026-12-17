@@ -99,6 +99,10 @@ impl Host {
         }
     }
 
+    pub fn end_announcement(&mut self) {
+        self.receiver = None;
+    }
+
     pub fn announced_receiver(&self) -> bool {
         self.receiver.is_some()
     }

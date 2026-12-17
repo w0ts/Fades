@@ -405,8 +405,9 @@ impl App {
     /// device is back. Nothing here waits on the device: every call that can
     /// goes to the worker, and the audio shows as lost until it answers.
     pub(crate) fn watch_audio(&mut self, ctx: &eframe::egui::Context) {
-        if let Some(done) = self.audio_device.worker.poll() {
-            self.audio_answer(done);
+        self.poll_audio_device();
+        if let Ok(engine) = &mut self.engine {
+            engine.watch_callbacks(std::time::Instant::now());
         }
         self.send_kept_later();
         self.run_waiting_audio();
@@ -474,6 +475,32 @@ impl App {
         kept.wait_frames = kept.wait_frames.saturating_sub(1);
         if kept.wait_frames == 0 {
             self.outbox.append(&mut kept.later);
+        }
+    }
+
+    /// Takes what the audio device's worker brought back, or that its call
+    /// failed without an answer.
+    pub(crate) fn poll_audio_device(&mut self) {
+        if let Some(done) = self.audio_device.worker.poll() {
+            self.audio_answer(done);
+        }
+        if self.audio_device.worker.take_failure() {
+            self.audio_call_failed();
+        }
+    }
+
+    /// A call to the device ended in a panic: what it was opening is gone,
+    /// so the audio counts as lost and is tried again at the next check.
+    fn audio_call_failed(&mut self) {
+        self.audio_device.failures = self.audio_device.failures.saturating_add(1);
+        match &mut self.engine {
+            Ok(engine) => engine.call_failed(),
+            Err(trouble) => {
+                self.audio_missing = true;
+                if trouble == RESTARTING {
+                    *trouble = crate::i18n::tr("The audio device failed. See the log.").into();
+                }
+            }
         }
     }
 
@@ -595,6 +622,8 @@ impl App {
             self.audio_device.restart_waits = Some(origin);
             return;
         }
+        // A recording whose writing already failed is not started again.
+        self.audio_device.kept.record_again |= self.recorder.recording() && !self.recorder.ended();
         self.finish_recording();
         self.live_key.forget();
         self.timecode.forget();
@@ -687,6 +716,14 @@ impl App {
         self.send_inputs();
         self.send_loop_recorder_settings();
         self.hand_decks_over(old);
+        if std::mem::take(&mut self.audio_device.kept.record_again) {
+            self.toggle_recording();
+            if self.recorder.recording() {
+                crate::toast::info(crate::i18n::tr(
+                    "The audio restarted: the recording goes on in a new file.",
+                ));
+            }
+        }
     }
 
     /// Loads the tracks the old decks held on the new engine, each paused

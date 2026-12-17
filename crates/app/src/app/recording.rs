@@ -88,6 +88,13 @@ impl App {
     }
 
     pub(crate) fn poll_recorder(&mut self) {
+        if self.recorder.ended() {
+            let why = self.recorder.status().error.unwrap_or_default();
+            crate::toast::error(format!("{} {why}", tr("The recording stopped:")));
+            // Its files so far are kept and listed; REC goes off.
+            self.finish_recording();
+            return;
+        }
         let files = self.recorder.take_finished();
         if !files.is_empty() {
             self.browser.add_recordings(&files);

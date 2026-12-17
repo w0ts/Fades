@@ -1,4 +1,3 @@
-use eframe::egui;
 use fades_control::profile::{Audio, Profile};
 
 use super::Controls;
@@ -38,27 +37,21 @@ pub(super) fn user_dir() -> std::path::PathBuf {
 }
 
 impl Controls {
-    pub(super) fn add_profile(&mut self, profile: &Profile, input: &str, ctx: &egui::Context) {
+    pub(super) fn add_profile(&mut self, profile: &Profile, input: &str) {
         let output = output_for(profile, input, &self.output_ports());
-        self.ports.retain(|p| p.name != input);
+        // Opened afresh, with the profile's first messages.
+        self.retire_inputs(|p| p != input);
         self.set.add_profile(profile, input, &output);
-        if self.input_ports().iter().any(|p| p == input) {
-            self.connect(input, ctx);
-        }
-        if let Some(i) = self.leds.iter().position(|l| l.port.name == output) {
-            self.leds.remove(i);
-        }
-        if self.output_ports().contains(&output) {
-            self.connect_output(&output);
-        }
+        self.retire_outputs(|p| p != output);
+        self.ask_ports();
         self.message = Some(format!("Added {}", profile.name()));
         self.audio_offer.clone_from(&profile.audio);
         self.save();
     }
 
-    pub(super) fn recognize(&mut self, inputs: &[String], ctx: &egui::Context) {
+    pub(super) fn recognize(&mut self, inputs: &[String]) {
         for (input, profile) in unmapped_known(&self.profiles, inputs, |p| self.set.has_port(p)) {
-            self.add_profile(&profile, &input, ctx);
+            self.add_profile(&profile, &input);
         }
     }
 

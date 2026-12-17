@@ -211,6 +211,16 @@ impl Harness {
         self.ui_frame();
     }
 
+    /// The audio goes on and the window is minimized: no frame is drawn.
+    fn hidden_frame(&mut self) {
+        let mut out = vec![0.0; 2 * 512];
+        self.renderer.render(&mut out, 2, None);
+        let app = &mut self.app;
+        drop(self.ctx.run_logic(&jog_wheel::hidden(true), |ctx| {
+            app.run_while_hidden(ctx);
+        }));
+    }
+
     /// A frame of the interface alone, the audio left to the test.
     fn ui_frame(&mut self) {
         let input = egui::RawInput {

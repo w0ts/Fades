@@ -26,7 +26,8 @@ fn asks(state: &EngineState, tasks: &[&str]) -> bool {
     decks_playing(state) || !tasks.is_empty()
 }
 
-fn question(state: &EngineState, tasks: &[&str]) -> Option<String> {
+/// What closing the app would cut off; `None`: nothing.
+fn cut_off(state: &EngineState, tasks: &[&str]) -> Option<String> {
     if !asks(state, tasks) {
         return None;
     }
@@ -46,8 +47,11 @@ fn question(state: &EngineState, tasks: &[&str]) -> Option<String> {
         text.push_str(tr(STOPS));
         text.push_str("\n\n");
     }
-    text.push_str(tr(QUIT));
     Some(text)
+}
+
+fn question(state: &EngineState, tasks: &[&str]) -> Option<String> {
+    cut_off(state, tasks).map(|text| text + tr(QUIT))
 }
 
 /// Brings the window back from the Dock or from behind others, to show the
@@ -66,7 +70,14 @@ impl App {
         if self.moving.works() {
             tasks.push("Moving your files");
         }
+        tasks.extend(crate::addon::quit_tasks());
         tasks
+    }
+
+    /// What closing the app now would cut off, for a close that something
+    /// else than the person starts.
+    pub(crate) fn cut_off_by_closing(&self, state: &EngineState) -> Option<String> {
+        cut_off(state, &self.running_tasks())
     }
 
     /// Holds back a close the question must answer first. `true`: held.

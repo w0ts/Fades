@@ -263,6 +263,8 @@ pub(crate) struct WifiSync {
     /// identities go one track at a time while sound plays.
     pace: crate::background_pace::Pace,
     host: Option<host::Host>,
+    /// The listener given up last, while it stops.
+    stopping: Option<std::thread::JoinHandle<()>>,
     hasher: Option<hasher::Hasher>,
     tablet: tablet::Tablet,
     /// The name the running host was started under.
@@ -314,6 +316,7 @@ impl WifiSync {
             playing: Arc::new(AtomicBool::new(false)),
             pace: crate::background_pace::Pace::default(),
             host: None,
+            stopping: None,
             hasher: None,
             tablet: tablet::Tablet::default(),
             running_name: String::new(),
@@ -557,11 +560,22 @@ impl WifiSync {
         self.failed.start = true;
     }
 
+    /// Stops the listener on a thread of its own: it waits for the open
+    /// connections, and the other side of one can be anybody. The next
+    /// listener takes a port of its own meanwhile.
     fn stop_host(&mut self) {
-        if self.host.is_none() {
+        let Some(mut host) = self.host.take() else {
             return;
+        };
+        // Before the next listener announces itself under the same name.
+        host.end_announcement();
+        let stopping = std::thread::Builder::new()
+            .name("wifisync-stop".into())
+            .spawn(move || drop(host));
+        match stopping {
+            Ok(stopping) => self.stopping = Some(stopping),
+            Err(e) => log::warn!("wifi sync: stopped without a thread of its own: {e}"),
         }
-        self.host = None;
         log::info!("wifi sync: stopped listening");
     }
 
@@ -637,6 +651,12 @@ impl WifiSync {
     pub fn shutdown(&mut self) {
         let started = std::time::Instant::now();
         self.stop_host();
+        if let Some(stopping) = self.stopping.take() {
+            use crate::bounded::{QUIT_WAIT, run_within};
+            run_within("wifi sync listener", QUIT_WAIT, move || {
+                drop(stopping.join());
+            });
+        }
         self.hasher = None;
         self.sender.shutdown();
         // A device paired since the last frame is kept too.

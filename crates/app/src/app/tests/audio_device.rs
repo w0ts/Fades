@@ -94,6 +94,40 @@ fn a_call_that_never_returns_keeps_the_audio_lost_and_queues_nothing() {
     panic!("the audio did not come back once the call returned");
 }
 
+/// A driver's bug in the middle of a restart: the audio stays lost and is
+/// tried again, instead of the worker staying busy for good.
+#[test]
+fn a_restart_that_panics_is_tried_again() {
+    fn panics(_: &fades_engine::Config) -> crate::audio_watch::Started {
+        panic!("a driver's bug")
+    }
+    let mut h = lost_audio("audio-panic");
+    h.app.audio_device.start = panics;
+    h.app.restart_audio(crate::audio_watch::Origin::Change);
+    for _ in 0..500 {
+        h.app.watch_audio(&h.ctx);
+        if !h.app.audio_device.worker.busy() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(h.app.audio_missing, "looked at again");
+    assert_ne!(
+        h.app.engine.as_ref().err().unwrap(),
+        crate::app::settings::RESTARTING
+    );
+    h.app.audio_device.start = fake_start;
+    for _ in 0..500 {
+        h.app.audio_device.checked = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        h.app.watch_audio(&h.ctx);
+        if h.app.engine.is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the audio did not come back after the failed call");
+}
+
 #[test]
 fn a_device_still_missing_changes_nothing() {
     let mut h = lost_audio("audio-missing");
@@ -139,6 +173,7 @@ static RENEWED: std::sync::Mutex<Vec<(String, fades_engine::Renderer)>> =
 const KEEP: &str = "audio-keep";
 const KEEP_FAILED: &str = "audio-keep-failed";
 const KEEP_PLAYING: &str = "audio-keep-playing";
+const RECORDING: &str = "audio-keep-recording";
 
 fn keep_devices() -> Vec<String> {
     vec![KEEP.to_owned(), KEEP_FAILED.to_owned()]
@@ -359,4 +394,20 @@ fn the_trouble_stays_in_view_while_the_audio_is_tried_again() {
     h.app.restart_audio(crate::audio_watch::Origin::Change);
     let shown = h.app.engine.as_ref().err().unwrap();
     assert_eq!(shown, crate::app::settings::RESTARTING);
+}
+
+#[test]
+fn a_recording_goes_on_in_a_new_file_after_the_audio_restarted() {
+    let mut h = Harness::new(RECORDING);
+    h.app.settings.device = Some(RECORDING.to_owned());
+    h.app.audio_device.start = renewed_start;
+    h.app.toggle_recording();
+    let first = h.app.recorder.status().file;
+    h.app.restart_audio(crate::audio_watch::Origin::Change);
+    assert!(!h.app.recorder.recording(), "the first file is closed");
+    h.until("the new engine is there", |app| app.engine.is_ok());
+    *h.renderer = renewed(RECORDING);
+    assert!(h.app.recorder.recording(), "recording again");
+    assert_ne!(h.app.recorder.status().file, first, "in a file of its own");
+    h.app.finish_recording();
 }

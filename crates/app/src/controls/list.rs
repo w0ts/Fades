@@ -266,7 +266,7 @@ impl Controls {
             }
         });
         if let Some(add) = add {
-            self.add(add, ctx);
+            self.add(add);
         }
         if remove {
             self.ask_remove();
@@ -330,17 +330,17 @@ impl Controls {
         pick
     }
 
-    fn add(&mut self, add: Add, ctx: &egui::Context) {
+    fn add(&mut self, add: Add) {
         match add {
             Add::Keyboard => {
                 self.set.add_keyboard();
                 self.select(Selected::Device(0));
                 self.save();
             }
-            Add::GenericMidi => self.add_generic(ctx),
+            Add::GenericMidi => self.add_generic(),
             Add::Profile(i) => {
                 if let Some(profile) = self.profiles.get(i).cloned() {
-                    self.add_model(&profile, ctx);
+                    self.add_model(&profile);
                 }
             }
             Add::Native(name) => {
@@ -351,7 +351,7 @@ impl Controls {
         }
     }
 
-    fn add_generic(&mut self, ctx: &egui::Context) {
+    fn add_generic(&mut self) {
         let used: Vec<&str> = self
             .set
             .devices
@@ -369,14 +369,14 @@ impl Controls {
             output.clone(),
         ));
         self.set.sync_devices();
-        self.want_ports(input.as_deref(), output.as_deref(), ctx);
+        self.want_ports(input.as_deref(), output.as_deref());
         self.select(Selected::Device(self.set.devices.len() - 1));
         self.manager.focus_name = true;
         self.save();
     }
 
     /// Adds one more unit of a MIDI model, next to those already there.
-    fn add_model(&mut self, profile: &Profile, ctx: &egui::Context) {
+    fn add_model(&mut self, profile: &Profile) {
         let used: Vec<&str> = self
             .set
             .devices
@@ -390,7 +390,7 @@ impl Controls {
             .unwrap_or_default();
         let output = super::profiles::output_for(profile, &input, &self.output_ports());
         let i = self.set.add_instance(profile, &input, &output);
-        self.want_ports(Some(&input), Some(&output), ctx);
+        self.want_ports(Some(&input), Some(&output));
         self.message = Some(match free {
             Some(_) => format!("Added {}", profile.name()),
             None => format!(
@@ -404,23 +404,18 @@ impl Controls {
     }
 
     /// Opens the ports a new controller listens and answers on.
-    fn want_ports(&mut self, input: Option<&str>, output: Option<&str>, ctx: &egui::Context) {
-        if let Some(input) = input.filter(|p| !p.is_empty()) {
-            if !self.set.midi_inputs.iter().any(|p| p == input) {
-                self.set.midi_inputs.push(input.to_owned());
-            }
-            if !self.ports.iter().any(|p| p.name == input) {
-                self.connect(input, ctx);
-            }
+    fn want_ports(&mut self, input: Option<&str>, output: Option<&str>) {
+        if let Some(input) = input.filter(|p| !p.is_empty())
+            && !self.set.midi_inputs.iter().any(|p| p == input)
+        {
+            self.set.midi_inputs.push(input.to_owned());
         }
-        if let Some(output) = output.filter(|p| !p.is_empty()) {
-            if !self.set.midi_outputs.iter().any(|p| p == output) {
-                self.set.midi_outputs.push(output.to_owned());
-            }
-            if !self.leds.iter().any(|l| l.port.name == output) {
-                self.connect_output(output);
-            }
+        if let Some(output) = output.filter(|p| !p.is_empty())
+            && !self.set.midi_outputs.iter().any(|p| p == output)
+        {
+            self.set.midi_outputs.push(output.to_owned());
         }
+        self.ask_ports();
     }
 
     /// Closes an In-Port no controller listens on any more.
@@ -434,7 +429,7 @@ impl Controls {
             return;
         }
         self.set.midi_inputs.retain(|p| p != port);
-        self.ports.retain(|p| p.name != port);
+        self.retire_inputs(|p| p != port);
     }
 
     /// Closes an Out-Port no controller answers on any more.
@@ -656,7 +651,6 @@ mod tests {
 
     #[test]
     fn two_units_of_one_model_and_removing_one() {
-        let ctx = egui::Context::default();
         let mut c = Controls::detached();
         c.set.sync_devices();
         let flx4 = fades_control::profile::for_port("DDJ-FLX4").unwrap();
@@ -665,8 +659,8 @@ mod tests {
             .iter()
             .position(|p| p.name() == flx4.name())
             .unwrap();
-        c.add(Add::Profile(i), &ctx);
-        c.add(Add::Profile(i), &ctx);
+        c.add(Add::Profile(i));
+        c.add(Add::Profile(i));
         let units: Vec<&Device> = c
             .set
             .devices
@@ -693,13 +687,12 @@ mod tests {
 
     #[test]
     fn the_keyboard_can_be_removed_and_added_again() {
-        let ctx = egui::Context::default();
         let mut c = Controls::detached();
         c.set.sync_devices();
         c.remove_device(0);
         c.sync_tables();
         assert_eq!(c.list_rows(), Vec::new());
-        c.add(Add::Keyboard, &ctx);
+        c.add(Add::Keyboard);
         c.sync_tables();
         let rows = c.list_rows();
         assert_eq!(rows.len(), 1);

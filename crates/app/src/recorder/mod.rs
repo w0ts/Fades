@@ -213,6 +213,19 @@ impl Recorder {
         self.worker.is_some()
     }
 
+    /// Whether the recording ended by itself (a write failed): REC is
+    /// still on, but nothing is written any more.
+    pub fn ended(&self) -> bool {
+        self.worker.as_ref().is_some_and(JoinHandle::is_finished)
+    }
+
+    /// Has the writing end as a failed write would.
+    #[cfg(test)]
+    pub fn fail(&self, why: &str) {
+        self.shared.status().error = Some(why.to_owned());
+        self.shared.stop.store(true, Ordering::Relaxed);
+    }
+
     pub fn set_gain(&self, knob: f32) {
         self.shared
             .gain

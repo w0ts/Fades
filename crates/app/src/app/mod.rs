@@ -14,6 +14,7 @@ mod fades_sync;
 mod folders;
 mod full_screen;
 mod guests;
+mod hidden;
 mod history;
 mod housekeeping;
 mod hub;

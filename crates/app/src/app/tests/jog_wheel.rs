@@ -50,7 +50,7 @@ fn row(input: &str, action: Action, interaction: Interaction) -> Mapping {
     Mapping::new(Input::Hid(input.into()), action, interaction)
 }
 
-fn hidden(minimized: bool) -> egui::RawInput {
+pub(super) fn hidden(minimized: bool) -> egui::RawInput {
     let mut input = egui::RawInput::default();
     let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
     root.minimized = Some(minimized);
@@ -92,7 +92,7 @@ fn a_controller_plays_the_decks_while_the_window_is_hidden() {
         );
         let app = &mut h.app;
         drop(h.ctx.run_logic(&hidden(minimized), |ctx| {
-            app.handle_controls_while_hidden(ctx);
+            app.run_while_hidden(ctx);
         }));
         h.app.engine.as_mut().unwrap().serve_while_lost();
         let deck = h.app.engine_state().decks[0];

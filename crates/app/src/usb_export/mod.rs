@@ -120,6 +120,10 @@ impl Addon for UsbExport {
         self.follow_collection(host);
     }
 
+    fn quit_task(&self) -> Option<&'static str> {
+        self.page.busy().then_some("Exporting to the USB key")
+    }
+
     fn guest_readers(&self) -> Vec<Arc<dyn GuestReader>> {
         let (library, scope) = (self.library.clone(), Arc::clone(&self.scope));
         let source: CollectionSource = Arc::new(move || {

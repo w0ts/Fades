@@ -19,27 +19,24 @@ impl Controls {
         self.set.port_messages.iter().find(|m| m.port == name)
     }
 
-    pub(super) fn connect_output(&mut self, name: &str) {
-        if !self.output_ports().iter().any(|p| p == name) {
-            log::info!("MIDI output {name:?} not present yet");
-            return;
-        }
-        match midi::Output::open(name) {
-            Ok(mut port) => {
-                for message in self.port_messages(name).map_or_default(|m| m.on_connect()) {
-                    if let Err(e) = port.send(message) {
-                        log::warn!("MIDI output {name}: {e}");
-                    }
-                }
-                self.leds.push(Led {
-                    port,
-                    sent: output::Sender::default(),
-                    keep_alive: session::KeepAlive::new(Instant::now()),
-                    opened: Instant::now(),
-                });
+    /// Takes a port just opened into use: its first messages, then the
+    /// lights.
+    pub(super) fn start_output(&mut self, mut port: midi::Output) {
+        for message in self
+            .port_messages(&port.name)
+            .map_or_default(|m| m.on_connect())
+        {
+            if let Err(e) = port.send(message) {
+                log::warn!("MIDI output {}: {e}", port.name);
             }
-            Err(e) => self.message = Some(e),
         }
+        self.leds.push(Led {
+            port,
+            sent: output::Sender::default(),
+            keep_alive: session::KeepAlive::new(Instant::now()),
+            opened: Instant::now(),
+        });
+        self.resend_leds();
     }
 
     fn close_output(&self, led: &mut Led) {
@@ -81,19 +78,6 @@ impl Controls {
             })
             .map(|l| l.keep_alive.next(now))
             .min()
-    }
-
-    pub(super) fn watch_outputs(&mut self) {
-        let open: Vec<String> = self.leds.iter().map(|l| l.port.name.clone()).collect();
-        let available = self.output_ports();
-        let (add, gone) = super::port_changes(&self.set.midi_outputs, &open, &available);
-        self.leds.retain(|l| !gone.contains(&l.port.name));
-        if !add.is_empty() {
-            for name in add {
-                self.connect_output(&name);
-            }
-            self.resend_leds();
-        }
     }
 
     pub(super) fn send_leds(&mut self, feedback: &Feedback) {
@@ -199,7 +183,7 @@ impl Controls {
             && self.output_ports().iter().any(|n| n == port)
         {
             self.set.midi_outputs.push(port.to_owned());
-            self.connect_output(port);
+            self.ask_ports();
         }
         self.resend_leds();
     }
@@ -208,6 +192,7 @@ impl Controls {
         if let Some(i) = self.leds.iter().position(|l| l.port.name == name) {
             let mut led = self.leds.remove(i);
             self.close_output(&mut led);
+            self.retire_output(led.port);
         }
     }
 }
