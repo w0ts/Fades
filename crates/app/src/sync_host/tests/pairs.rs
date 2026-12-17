@@ -396,7 +396,11 @@ fn most_of_a_collection_gone_waits_for_an_answer_on_that_device() {
         while asked(&mut a).is_empty() {
             assert!(
                 start.elapsed() < Duration::from_secs(90),
-                "{time}: A did not ask{}",
+                "{time}: A did not ask: {}{}",
+                a.host
+                    .leaving_file()
+                    .and_then(|f| std::fs::read_to_string(f).ok())
+                    .unwrap_or_default(),
                 super::logs(&a, &b)
             );
             a.tick();

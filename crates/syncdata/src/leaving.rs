@@ -30,6 +30,10 @@ pub type Left = BTreeMap<String, Entry>;
 /// No more than this many tracks gone at once are always taken as removed.
 const FEW: usize = 20;
 
+/// Tracks found gone within this long of each other count as one removal:
+/// a look while files are still being deleted sees only part of them.
+const AT_ONCE_MS: u64 = 10 * 60 * 1000;
+
 /// Most of a collection gone at once here: the person is asked whether it
 /// leaves the other devices too.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +106,9 @@ pub struct Shared {
     /// looked at again next time, once that device's edits of the playlists
     /// are in too.
     pub waits: BTreeSet<String>,
+    /// The tracks a look here found gone and passed on, with when (ms):
+    /// those of the last [`AT_ONCE_MS`] count with the next ones found.
+    pub recent: BTreeMap<String, u64>,
 }
 
 /// A file that stayed on this device though its track left a shared
@@ -170,12 +177,25 @@ impl Shared {
             return (next, BTreeSet::new());
         };
         next.members.retain(|uid, _| !asked.tracks.contains(uid));
+        next.recent.retain(|uid, _| !asked.tracks.contains(uid));
         match r.reply {
             Reply::Remove => {
                 next.say_left(&asked.tracks, now_ms, device);
                 (next, BTreeSet::new())
             }
-            Reply::Keep => (next, asked.tracks),
+            Reply::Keep => {
+                // Pieces passed on before the question stay there too.
+                let passed: Vec<String> = asked
+                    .tracks
+                    .iter()
+                    .filter(|u| self.has_left(u))
+                    .cloned()
+                    .collect();
+                for uid in passed {
+                    next.say(&uid, false, now_ms, device);
+                }
+                (next, asked.tracks)
+            }
         }
     }
 
@@ -242,8 +262,12 @@ impl Shared {
             missing.into_iter().cloned().partition(|u| self.has_left(u));
         next.gone.extend(said);
         next.asks = None;
+        // What this device passed on lately and is still gone.
+        next.recent.retain(|uid, at| {
+            now_ms.saturating_sub(*at) < AT_ONCE_MS && !now.members.contains_key(uid)
+        });
         if self.folders.is_subset(&now.folders) {
-            next.asks = self.to_ask(&unsaid, now_ms);
+            next.asks = self.to_ask(&unsaid, &next.recent, now_ms);
             if next.asks.is_some() {
                 // Still of the collection until the answer.
                 let kept = unsaid.iter().filter_map(|u| self.members.get_key_value(u));
@@ -251,6 +275,8 @@ impl Shared {
                     .extend(kept.map(|(u, f)| (u.clone(), f.clone())));
             } else {
                 next.say_left(&unsaid, now_ms, device);
+                next.recent
+                    .extend(unsaid.iter().map(|u| (u.clone(), now_ms)));
             }
         }
         let back = now
@@ -267,25 +293,41 @@ impl Shared {
     }
 
     /// The question about the tracks `gone` now and not said: most of the
-    /// collection at once, or more of what is asked about already (which
-    /// waits for its answer however few come to be left of it).
-    fn to_ask(&self, gone: &BTreeSet<String>, now_ms: u64) -> Option<Removal> {
+    /// collection at once (with what was passed on in the last minutes,
+    /// `recent`), or more of what is asked about already (which waits for
+    /// its answer however few come to be left of it).
+    fn to_ask(
+        &self,
+        gone: &BTreeSet<String>,
+        recent: &BTreeMap<String, u64>,
+        now_ms: u64,
+    ) -> Option<Removal> {
         let before = self.asks.as_ref();
         let waits = before.is_some_and(|a| !a.tracks.is_disjoint(gone));
-        let large = gone.len() > FEW && gone.len() * 2 > self.members.len();
-        if !waits && !large {
+        if waits {
+            return Some(self.removal(gone.clone(), self.members.len(), now_ms));
+        }
+        if gone.is_empty() {
             return None;
         }
-        let at = match before {
-            Some(a) if a.tracks == *gone => a.at,
+        let pieces = gone.len() + recent.len();
+        let of = self.members.len() + recent.len();
+        if pieces > FEW && pieces * 2 > of {
+            let tracks = gone.iter().chain(recent.keys()).cloned().collect();
+            return Some(self.removal(tracks, of, now_ms));
+        }
+        None
+    }
+
+    /// The question about `tracks` of a collection of `of`: the one asked
+    /// already when it is about the same tracks.
+    fn removal(&self, tracks: BTreeSet<String>, of: usize, now_ms: u64) -> Removal {
+        let at = match self.asks.as_ref() {
+            Some(a) if a.tracks == tracks => a.at,
             Some(a) => now_ms.max(a.at + 1),
             None => now_ms,
         };
-        Some(Removal {
-            at,
-            tracks: gone.clone(),
-            of: self.members.len(),
-        })
+        Removal { at, tracks, of }
     }
 
     /// What the registers ask of this device, where `now` is what the
@@ -543,6 +585,43 @@ mod tests {
         let small = Shared::default().looked(&look(&all), 1, MAC);
         let next = small.looked(&look(&[]), 2, MAC);
         assert_eq!((next.asks, next.left.len()), (None, 20));
+    }
+
+    /// A large removal seen in pieces (a look while files were still being
+    /// deleted): the pieces of the last 10 minutes count together, and Keep
+    /// brings the pieces already passed on back too.
+    #[test]
+    fn most_of_it_gone_in_pieces_within_ten_minutes_is_asked_about() {
+        let uids: Vec<String> = (0..60).map(|n| format!("u{n:02}")).collect();
+        let all: Vec<&str> = uids.iter().map(String::as_str).collect();
+        let full = Shared::default().looked(&look(&all), 1, MAC);
+        let first = full.looked(&look(&all[15..]), 2, MAC);
+        assert_eq!(
+            (first.asks.is_none(), first.left.len()),
+            (true, 15),
+            "few: passed on"
+        );
+        let minute = 60_000;
+        let second = first.looked(&look(&all[35..]), 2 + 5 * minute, MAC);
+        let removal = second
+            .asks
+            .clone()
+            .expect("35 of 60 within 10 minutes: asked");
+        assert_eq!((removal.tracks.len(), removal.of), (35, 60));
+        assert_eq!(
+            second.left.len(),
+            15,
+            "the second piece waits for the answer"
+        );
+        let (kept, back) = second.replied(&reply(&second, Reply::Keep), 3 + 5 * minute, MAC);
+        assert_eq!(back.len(), 35, "all of it comes back here");
+        assert!(
+            kept.left.values().all(|e| !e.on),
+            "and stays on the other devices"
+        );
+        // Pieces further apart are each a removal of their own.
+        let later = first.looked(&look(&all[35..]), 2 + 11 * minute, MAC);
+        assert_eq!((later.asks, later.left.len()), (None, 35));
     }
 
     #[test]
