@@ -1911,7 +1911,7 @@ checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
 name = "fades-analysis"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ebur128",
  "fades-decode",
@@ -1923,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "fades-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "fades-bep"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "lz4_flex",
@@ -2000,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "fades-capability"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2008,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "fades-control"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "dispatch2",
@@ -2027,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "fades-deck"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fades-decode",
  "fades-dsp",
@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "fades-decode"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fades-formats",
  "opus",
@@ -2049,11 +2049,11 @@ dependencies = [
 
 [[package]]
 name = "fades-dsp"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "fades-encode"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fades-analysis",
  "fades-decode",
@@ -2064,7 +2064,7 @@ dependencies = [
 
 [[package]]
 name = "fades-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "audio_thread_priority",
  "cpal",
@@ -2089,7 +2089,7 @@ dependencies = [
 
 [[package]]
 name = "fades-formats"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "quick-xml 0.42.0",
  "serde",
@@ -2099,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "fades-fx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fades-dsp",
  "serde",
@@ -2108,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "fades-library"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2132,7 +2132,7 @@ dependencies = [
 
 [[package]]
 name = "fades-link"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "if-addrs 0.13.4",
  "log",
@@ -2141,7 +2141,7 @@ dependencies = [
 
 [[package]]
 name = "fades-mixer"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fades-dsp",
  "serde",
@@ -2149,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "fades-mp3"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fades-decode",
  "lofty",
@@ -2158,7 +2158,7 @@ dependencies = [
 
 [[package]]
 name = "fades-sampler"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fades-deck",
  "fades-decode",
@@ -2169,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "fades-separate"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "block2 0.6.2",
  "fades-analysis",
@@ -2190,7 +2190,7 @@ dependencies = [
 
 [[package]]
 name = "fades-stretch"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rubberband",
  "signalsmith-stretch",
@@ -2198,7 +2198,7 @@ dependencies = [
 
 [[package]]
 name = "fades-sync"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fades-deck",
  "fades-formats",
@@ -2206,7 +2206,7 @@ dependencies = [
 
 [[package]]
 name = "fades-syncdata"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "fades-bep",
@@ -2223,11 +2223,11 @@ dependencies = [
 
 [[package]]
 name = "fades-timecode"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "fades-usb"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2257,7 +2257,7 @@ dependencies = [
 
 [[package]]
 name = "fades-wifisync"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "fades-bep",
