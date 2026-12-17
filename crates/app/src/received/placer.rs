@@ -328,18 +328,19 @@ fn place_at(lib: &mut impl LibraryAccess, a: &Arrival<'_>, spot: &Spot) -> Resul
         .map_err(|e| failed("Not linked", &spot.path, e))?;
         return Ok(Placed::Joined(spot.path.clone()));
     }
-    move_file(a.staged, &spot.path).map_err(|e| failed("Not moved to", &spot.path, e))?;
-    let pointed = lib.with(|l| -> fades_library::Result<()> {
-        l.repoint(&[(a.row, text(&spot.path))])?;
-        l.mark_received_file(&mark(a.row))
-    });
-    if let Err(e) = pointed {
-        // The row still names staging: the file goes back there.
-        if let Err(back) = move_file(&spot.path, a.staged) {
-            log::warn!("received: {} not moved back: {back}", spot.path.display());
+    // The row names the place before the file is there: a scan that finds
+    // the file then knows it, and never adds it as a new track.
+    lib.with(|l| l.repoint(&[(a.row, text(&spot.path))]))
+        .map_err(|e| failed("Not repointed to", &spot.path, e))?;
+    if let Err(e) = move_file(a.staged, &spot.path) {
+        // The file stayed in staging: its row names it there again.
+        if let Err(back) = lib.with(|l| l.repoint(&[(a.row, text(a.staged))])) {
+            log::warn!("received: {} not pointed back: {back}", a.staged.display());
         }
-        return Err(failed("Not repointed to", &spot.path, e));
+        return Err(failed("Not moved to", &spot.path, e));
     }
+    lib.with(|l| l.mark_received_file(&mark(a.row)))
+        .map_err(|e| failed("Not marked", &spot.path, e))?;
     Ok(Placed::Moved(spot.path.clone()))
 }
 
@@ -432,6 +433,67 @@ mod tests {
         let kept = lib.received_file(row).expect("q").expect("kept");
         assert_eq!(kept.place, "Techno/2024/a.mp3");
         assert_eq!(kept.origin, Origin::Sync);
+    }
+
+    /// The library as a folder scan running at every moment sees it: before
+    /// each use, any file under `root` that no row names is added, as new.
+    struct Scanning<'a> {
+        lib: &'a Mutex<Library>,
+        root: PathBuf,
+    }
+
+    impl LibraryAccess for Scanning<'_> {
+        fn with<T>(&mut self, f: impl FnOnce(&mut Library) -> T) -> T {
+            let mut lib = self.lib.lock().expect("lock");
+            let found: Vec<PathBuf> = walk(&self.root);
+            for path in found {
+                lib.add_file(&path).expect("scanned");
+            }
+            f(&mut lib)
+        }
+    }
+
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.extend(walk(&path));
+            } else {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    /// A scan that finds the file the moment it lands takes it for the
+    /// arrival's row: one row, with the sender's identity.
+    #[test]
+    fn a_scan_while_a_file_lands_never_takes_it_for_a_new_track() {
+        let t = Tree::new();
+        let (row, staged) = t.staged("u1", "u1.mp3");
+        let a = Arrival {
+            row,
+            uid: "u1",
+            staged: &staged,
+            source: &salim(),
+            place: Some("a.mp3"),
+            fallback: "u1.mp3",
+        };
+        let mut scanning = Scanning {
+            lib: &t.lib,
+            root: t.root(),
+        };
+        let placed = place(&mut scanning, &t.root(), &a).expect("placed");
+        let want = under(&t.root(), "Salim/a.mp3");
+        assert_eq!(placed, Placed::Moved(want.clone()));
+        assert_eq!(t.path_of(row), text(&want));
+        let mut lib = t.lib.lock().expect("lock");
+        let rows: i64 = lib
+            .sync_connection()
+            .query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(rows, 1, "no second row for the same audio");
     }
 
     #[test]

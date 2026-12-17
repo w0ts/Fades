@@ -312,9 +312,19 @@ fn move_one(
             to: spot.path.clone(),
         },
     )?;
-    placer::move_file(&r.file, &spot.path).map_err(|e| format!("{}: {e}", r.file.display()))?;
-    let pointed = access.with(|l| -> fades_library::Result<()> {
-        l.repoint(&[(r.row, spot.path.to_string_lossy().into_owned())])?;
+    // The row names the place before the file is there: a scan that finds
+    // the file then knows it, and never adds it as a new track.
+    access
+        .with(|l| l.repoint(&[(r.row, spot.path.to_string_lossy().into_owned())]))
+        .map_err(|e| format!("{}: {e}", spot.path.display()))?;
+    if let Err(e) = placer::move_file(&r.file, &spot.path) {
+        let back = r.file.to_string_lossy().into_owned();
+        if let Err(not) = access.with(|l| l.repoint(&[(r.row, back)])) {
+            log::warn!("moving: {} not pointed back: {not}", r.file.display());
+        }
+        return Err(format!("{}: {e}", r.file.display()));
+    }
+    let marked = access.with(|l| {
         l.mark_received_file(&ReceivedFile {
             track_id: r.row,
             origin: r.source.origin,
@@ -322,9 +332,11 @@ fn move_one(
             place: spot.place.clone(),
         })
     });
-    if let Err(e) = pointed {
-        let _ = placer::move_file(&spot.path, &r.file);
-        return Err(format!("{}: {e}", spot.path.display()));
+    if let Err(e) = marked {
+        log::warn!(
+            "moving: {} not marked as received: {e}",
+            spot.path.display()
+        );
     }
     moves_stems(&r.file, &spot.path);
     remove_emptied(&r.file, base);
