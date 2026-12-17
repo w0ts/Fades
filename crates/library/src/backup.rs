@@ -31,7 +31,9 @@ use sha2::{Digest, Sha256};
 use zip::write::FileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-pub use restore::{Counts, Live, LiveTrack, Plan, audio_exists, remove_library_files};
+pub use restore::{
+    Counts, Live, LiveTrack, Plan, audio_exists, remove_library_files, replace_damaged,
+};
 pub use retention::{DAYS_KEPT, MONTHS_KEPT, Pruned, apply_retention, to_delete};
 pub use time::Day;
 

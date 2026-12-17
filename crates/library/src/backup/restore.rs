@@ -10,7 +10,7 @@
 //! reported as missing audio when that file is not there.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, params};
 
@@ -380,6 +380,65 @@ impl Archive {
         drop(lib);
         Ok(plan)
     }
+}
+
+/// Puts the restored library `new_file` in place of the library file at
+/// `live`, which does not open: it is not removed but kept beside, under a
+/// name of its own (with its side files). Gives the library, open, and where
+/// the damaged file went. If anything fails, `live` is as it was.
+pub fn replace_damaged(live: &Path, new_file: &Path) -> Result<(Library, PathBuf)> {
+    // A link stays one: the file it leads to is set aside and replaced.
+    let live = &std::fs::canonicalize(live).unwrap_or_else(|_| live.to_owned());
+    holds_a_library(new_file)?;
+    Library::open(new_file)?
+        .conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    let with = |path: &Path, suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let aside = (1..=999)
+        .map(|n| match n {
+            1 => with(live, ".damaged"),
+            n => with(live, &format!(".damaged-{n}")),
+        })
+        .find(|p| !p.exists())
+        .ok_or_else(|| {
+            BackupError::Library("no free name to set the damaged library aside".to_owned())
+        })?;
+    let suffixes = ["", "-wal", "-shm", "-journal"];
+    let mut moved = Vec::new();
+    let put_back = |moved: &[&str]| {
+        for suffix in moved {
+            drop(std::fs::rename(with(&aside, suffix), with(live, suffix)));
+        }
+    };
+    for suffix in suffixes {
+        match std::fs::rename(with(live, suffix), with(&aside, suffix)) {
+            Ok(()) => moved.push(suffix),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !suffix.is_empty() => {}
+            Err(e) => {
+                put_back(&moved);
+                return Err(BackupError::Library(format!(
+                    "the damaged library could not be set aside: {e}"
+                )));
+            }
+        }
+    }
+    if let Err(e) = std::fs::rename(new_file, live) {
+        put_back(&moved);
+        return Err(BackupError::Library(format!(
+            "the restored library could not be put in place: {e}"
+        )));
+    }
+    let lib = Library::open(live).map_err(|e| {
+        BackupError::Library(format!(
+            "the restored library is in place but did not open ({e}); the damaged one is kept as {}",
+            aside.display()
+        ))
+    })?;
+    Ok((lib, aside))
 }
 
 /// An error unless `file` exists and already has the tracks of a library.

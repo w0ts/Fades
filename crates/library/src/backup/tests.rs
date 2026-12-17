@@ -854,3 +854,26 @@ fn the_only_backup_is_never_deleted() {
     );
     assert!(only.exists());
 }
+
+#[test]
+fn a_library_that_does_not_open_is_set_aside_and_the_restored_one_takes_its_place() {
+    let dir = Dir::new("swap-damaged");
+    let live_path = dir.path().join("live.sqlite");
+    let lib = library_at(&live_path);
+    let listed = make_backup(dir.path(), &lib, day(2026, 12, 8), true);
+    drop(lib);
+    let damaged = b"not a library any more".repeat(400);
+    std::fs::write(&live_path, &damaged).unwrap();
+    let target = dir.path().join("new.sqlite");
+    Archive::open(&listed.path)
+        .unwrap()
+        .prepare_library(&Live::default(), &|_| true, &target)
+        .unwrap();
+    let missing = dir.path().join("missing.sqlite");
+    assert!(replace_damaged(&live_path, &missing).is_err());
+    assert_eq!(std::fs::read(&live_path).unwrap(), damaged, "as it was");
+    let (lib, aside) = replace_damaged(&live_path, &target).unwrap();
+    assert_eq!(lib.tracks().unwrap().len(), 3);
+    assert_eq!(std::fs::read(&aside).unwrap(), damaged, "kept, not removed");
+    assert!(!target.exists());
+}

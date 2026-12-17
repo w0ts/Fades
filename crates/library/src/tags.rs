@@ -225,9 +225,62 @@ pub(crate) fn edit<F: AudioFile>(path: &Path, change: impl FnOnce(&mut F)) -> Re
     };
     drop(file);
     change(&mut audio);
-    audio
-        .save_to_path(path, WriteOptions::new().parse_options(parse_options()))
-        .map_err(|e| e.to_string())
+    through_copy(path, |copy| {
+        audio
+            .save_to_path(copy, WriteOptions::new().parse_options(parse_options()))
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// What a file being tagged is called beside it until it takes the file's place.
+const TAGGING: &str = ".fades-tagging";
+
+/// Changes the file at `path` through a copy beside it, put in its place once
+/// written and on the disk: a crash or a full disk midway leaves the file as
+/// it was, never half written. A player reading the file meanwhile goes on
+/// with the old one.
+fn through_copy(
+    path: &Path,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    // A link stays one: the file it leads to is replaced.
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(TAGGING);
+    let copy = path.with_file_name(name);
+    match std::fs::copy(path, &copy) {
+        Ok(_) => {}
+        // A file that may be changed in a folder that may not: in place, as
+        // the only way there is.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            drop(std::fs::remove_file(&copy));
+            return write(path);
+        }
+        Err(e) => {
+            drop(std::fs::remove_file(&copy));
+            return Err(e.to_string());
+        }
+    }
+    let done = write(&copy).and_then(|()| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&copy)
+            .and_then(|f| f.sync_all())
+            .and_then(|()| std::fs::rename(&copy, path))
+            .map_err(|e| e.to_string())
+    });
+    // The new name on the disk too (where a folder can be synced).
+    #[cfg(unix)]
+    if done.is_ok()
+        && let Some(folder) = path.parent()
+        && let Err(e) = std::fs::File::open(folder).and_then(|f| f.sync_all())
+    {
+        log::debug!("tags: the folder of {} not synced: {e}", path.display());
+    }
+    if done.is_err() {
+        drop(std::fs::remove_file(&copy));
+    }
+    done
 }
 
 /// The file as lofty reads it from a repaired copy of its bytes, when its
@@ -349,6 +402,29 @@ mod tests {
         assert_eq!(release_date(2024, Some(10), Some(4)), "2024/10/4");
         assert_eq!(release_date(2024, Some(3), None), "2024/3");
         assert_eq!(release_date(1999, None, None), "1999");
+    }
+
+    #[test]
+    fn tags_go_in_through_a_copy_and_a_failed_write_leaves_the_file_as_it_was() {
+        let dir = crate::test_files::scratch("tags-through-copy");
+        let path = dir.join("Song.wav");
+        std::fs::write(&path, crate::test_files::fixtures::wav()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let failed = through_copy(&path, |copy| {
+            std::fs::write(copy, b"half").unwrap();
+            Err("the disk is full".to_owned())
+        });
+        assert_eq!(failed.unwrap_err(), "the disk is full");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "untouched");
+        let track = TrackRow {
+            title: "Flow".into(),
+            ..TrackRow::default()
+        };
+        write(&path, &track, KeyNotation::OpenKey).unwrap();
+        assert_eq!(read(&path).unwrap().title, "Flow");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "nothing left beside it");
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     #[test]
