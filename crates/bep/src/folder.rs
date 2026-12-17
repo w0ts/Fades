@@ -171,6 +171,17 @@ impl Db {
         self.dirty = true;
     }
 
+    /// What a peer that holds our records up to `after` is sent next, oldest
+    /// first, and what it holds once it has them: the last record sent. A
+    /// record forgotten before it went out leaves a number nobody is told
+    /// of, so the next update follows the last record sent, not the highest
+    /// number given out.
+    pub fn news_after(&self, after: i64) -> (Vec<FileInfo>, i64) {
+        let files = self.files_after(after);
+        let held = files.last().map_or(after, |f| f.sequence);
+        (files, held)
+    }
+
     /// Our records with a sequence above `after`, oldest first.
     pub fn files_after(&self, after: i64) -> Vec<FileInfo> {
         let mut list: Vec<FileInfo> = self

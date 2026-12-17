@@ -392,7 +392,17 @@ fn most_of_a_collection_gone_waits_for_an_answer_on_that_device() {
     let gone = &uids[1..23];
     for (reply, time) in [(Reply::Keep, "first"), (Reply::Remove, "second")] {
         delete(&a, gone);
-        run_until(&mut a, &mut b, |a, _| !asked(a).is_empty());
+        let start = Instant::now();
+        while asked(&mut a).is_empty() {
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "{time}: A did not ask{}",
+                super::logs(&a, &b)
+            );
+            a.tick();
+            b.tick();
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let q = asked(&mut a).remove(0);
         assert_eq!((q.gone, q.of), (22, 24), "{time}");
         // The other card says so too, and nothing goes or comes meanwhile.
@@ -403,7 +413,12 @@ fn most_of_a_collection_gone_waits_for_an_answer_on_that_device() {
         assert_eq!(facts(&mut a, &b_text), Some(On::Here));
         assert_eq!(facts(&mut b, &a_text), Some(On::There));
         for_a_while(&mut a, &mut b, 8);
-        assert_eq!(b.titles().len(), 24, "{time}: nothing left B");
+        assert_eq!(
+            b.titles().len(),
+            24,
+            "{time}: nothing left B: {:?}",
+            b.titles()
+        );
         assert!(uids.iter().all(|u| has_in(&b, u, "Ingrid")), "{time}");
         assert_eq!(a.titles().len(), 2, "{time}: nor came back");
         a.host.reply_removal(&q, reply);

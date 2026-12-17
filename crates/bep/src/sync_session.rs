@@ -187,7 +187,7 @@ impl Session<'_> {
                 traffic: self.engine.traffic.of(self.peer, &rf.id),
             };
             // Our index: only what the peer has not seen.
-            let (start, max, files) = folder.with_db(|db| {
+            let (start, held, files) = folder.with_db(|db| {
                 let start = if let Some(c) = &carried {
                     c.sent_seq.min(db.max_sequence)
                 } else if about_us.0 == db.index_id
@@ -198,12 +198,13 @@ impl Session<'_> {
                 } else {
                     0
                 };
-                (start, db.max_sequence, db.files_after(start))
+                let (files, held) = db.news_after(start);
+                (start, held, files)
             });
             // A folder shared this very moment: the peer must know of it.
             conn.refresh_cluster_config()?;
             send_batches(conn, &rf.id, files, start == 0, start)?;
-            fsn.sent_seq = max;
+            fsn.sent_seq = held;
             self.folders.insert(rf.id.clone(), fsn);
         }
         let gone: Vec<String> = self
@@ -478,18 +479,18 @@ fn send_batches(
 impl FolderSession {
     /// Sends records that got a sequence since the last message.
     fn ship_local_changes(&mut self, conn: &mut PeerConnection) -> Result<()> {
-        let (max, files) = self.folder.with_db(|db| {
+        let (files, held) = self.folder.with_db(|db| {
             if db.max_sequence > self.sent_seq {
-                (db.max_sequence, db.files_after(self.sent_seq))
+                db.news_after(self.sent_seq)
             } else {
-                (db.max_sequence, Vec::new())
+                (Vec::new(), self.sent_seq)
             }
         });
         if files.is_empty() {
             return Ok(());
         }
         send_batches(conn, &self.folder.cfg.id, files, false, self.sent_seq)?;
-        self.sent_seq = max;
+        self.sent_seq = held;
         Ok(())
     }
 

@@ -9,6 +9,7 @@ mod net_tests;
 mod peer;
 mod pending_tests;
 mod restore_tests;
+mod sequence_tests;
 
 use std::path::Path;
 use std::time::Duration;
