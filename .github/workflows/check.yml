@@ -35,6 +35,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # The bash steps need Git's bash, which the Windows machine's runner
+      # service does not have on its PATH.
+      - name: Bash on Windows
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH "$env:ProgramFiles\Git\bin"
+
       # The Mac's runner runs as the Mac's user, with that user's rustup. Its
       # proxies go first on the PATH. Half the cores: someone works on that
       # Mac (the analysis tests starve below other work at the lowest priority).
