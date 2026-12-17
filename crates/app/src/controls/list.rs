@@ -47,8 +47,19 @@ impl Type {
 pub(super) struct Row {
     pub pick: Selected,
     pub name: String,
+    /// The comment that tells two units apart; empty for none.
+    pub comment: String,
     pub kind: Type,
     pub connected: bool,
+}
+
+/// What a row's own buttons asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowAction {
+    Pick,
+    Learn,
+    Duplicate,
+    Remove,
 }
 
 /// What Add… puts in the list.
@@ -202,7 +213,8 @@ impl Controls {
             .enumerate()
             .map(|(i, d)| Row {
                 pick: Selected::Device(i),
-                name: d.title(),
+                name: d.name.clone(),
+                comment: d.comment.trim().to_owned(),
                 kind: Type::of(d.kind),
                 connected: d.kind == Kind::Keyboard || midi_connected(d.in_port.as_deref(), &open),
             })
@@ -212,6 +224,7 @@ impl Controls {
                 rows.push(Row {
                     pick: Selected::Native(d.name()),
                     name: d.name().to_owned(),
+                    comment: String::new(),
                     kind: Type::Native,
                     connected: d.connected(),
                 });
@@ -220,43 +233,30 @@ impl Controls {
         rows
     }
 
-    /// The list, with Add… and Remove under it.
+    /// The list, each row with its own Learn, Duplicate and Remove, and
+    /// under it the + that adds one and the .tsi import.
     pub(super) fn controller_list(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let rows = self.list_rows();
-        let mut picked = None;
+        let learning = self.learning();
+        let mut asked = None;
         for row in &rows {
             let chosen = self.manager.selected.as_ref() == Some(&row.pick);
-            if list_row(ui, row, chosen).clicked() {
-                picked = Some(row.pick.clone());
+            if let Some(action) = list_row(ui, row, chosen, chosen && learning) {
+                asked = Some((row.pick.clone(), action));
             }
         }
         if rows.is_empty() {
             text::note(ui, tr("No controller set up: add one."));
         }
-        if let Some(pick) = picked {
-            self.select(pick);
+        if let Some((pick, action)) = asked {
+            self.act_on_row(&pick, action);
         }
         ui.add_space(Space::S);
         let mut add = None;
-        let mut remove = false;
-        let mut duplicate = false;
         ui.horizontal(|ui| {
             add = self.add_menu(ui);
-            remove = ui
-                .add_enabled(self.manager.selected.is_some(), egui::Button::new(tr("Remove")))
-                .on_hover_text(tr("Removes the controller chosen"))
-                .clicked();
-            let midi = matches!(self.manager.selected, Some(Selected::Device(i))
-                if self.set.devices.get(i).is_some_and(|d| d.kind == Kind::Midi));
-            duplicate = ui
-                .add_enabled(midi, egui::Button::new(tr("Duplicate")))
-                .on_hover_text(tr(
-                    "Another one of the controller chosen with the same mappings, for a second unit: give it its own In-Port",
-                ))
-                .clicked();
-            self.learn_toggle(ui);
             if ui
-                .button(tr("Import .tsi…"))
+                .add(crate::toolkit::Button::new(tr("Import .tsi…")))
                 .on_hover_text(tr(
                     "Adds the controllers of a .tsi settings file with their mappings (the file is only read)",
                 ))
@@ -268,26 +268,22 @@ impl Controls {
         if let Some(add) = add {
             self.add(add);
         }
-        if remove {
-            self.ask_remove();
-        }
-        if duplicate && let Some(Selected::Device(i)) = self.manager.selected {
-            self.duplicate_device(i);
-        }
     }
 
-    /// Learn mode on and off: map a control on screen to one on the
-    /// controller (`learn_mode`).
-    fn learn_toggle(&mut self, ui: &mut Ui) {
-        let on = self.learning();
-        let accent = crate::theme::get(ui.ctx()).accent;
-        if crate::widgets::toggle(ui, tr("LEARN"), on, accent)
-            .on_hover_text(tr(
-                "MIDI learn: click a control on screen, then move one on the controller (Esc leaves)",
-            ))
-            .clicked()
-        {
-            self.set_learning(!on);
+    /// A row's button: it chooses the row's controller, then acts on it.
+    fn act_on_row(&mut self, pick: &Selected, action: RowAction) {
+        let learning = self.learning();
+        let was_chosen = self.manager.selected.as_ref() == Some(pick);
+        self.select(pick.clone());
+        match action {
+            RowAction::Pick => {}
+            RowAction::Learn => self.set_learning(!(learning && was_chosen)),
+            RowAction::Duplicate => {
+                if let Selected::Device(i) = *pick {
+                    self.duplicate_device(i);
+                }
+            }
+            RowAction::Remove => self.ask_remove(),
         }
     }
 
@@ -324,10 +320,8 @@ impl Controls {
         if !has_keyboard {
             entries.push(Entry::item(Add::Keyboard, tr(device::KEYBOARD), false));
         }
-        let (response, pick) =
-            search_combo::show(ui, "controllers-add", tr("Add…"), 200.0, &entries);
-        response.on_hover_text(tr("Adds a controller to the list"));
-        pick
+        let plus = crate::toolkit::add_button(ui, "Add a controller");
+        search_combo::from_button(ui, &plus, 200.0, &entries)
     }
 
     fn add(&mut self, add: Add) {
@@ -508,7 +502,11 @@ impl Controls {
 
 /// One controller in the list: its connected dot, name and type; the one
 /// chosen is lit in the mode blue.
-fn list_row(ui: &mut Ui, row: &Row, chosen: bool) -> egui::Response {
+/// One controller's row: its connection dot, name, comment and type, and
+/// its own buttons at the right: Learn, Duplicate (a MIDI controller's
+/// only) and Remove. `learning`: Learn is on for this row. What was asked.
+fn list_row(ui: &mut Ui, row: &Row, chosen: bool, learning: bool) -> Option<RowAction> {
+    use crate::toolkit::{Button, Icon};
     let p = crate::toolkit::palette();
     let size = egui::vec2(ui.available_width().min(560.0), ROW_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -523,6 +521,7 @@ fn list_row(ui: &mut Ui, row: &Row, chosen: bool) -> egui::Response {
     } else {
         p.text
     };
+    let faint = if chosen { ink } else { p.text_dim };
     let dot = rect.left_center() + egui::vec2(12.0, 0.0);
     let fill = if row.connected {
         CONNECTED
@@ -530,26 +529,80 @@ fn list_row(ui: &mut Ui, row: &Row, chosen: bool) -> egui::Response {
         p.text_faint
     };
     painter.circle_filled(dot, 4.0, fill);
-    painter.text(
+    let name = painter.text(
         rect.left_center() + egui::vec2(26.0, 0.0),
         egui::Align2::LEFT_CENTER,
         &row.name,
         crate::toolkit::sans(crate::toolkit::Type::BODY),
         ink,
     );
+    if !row.comment.is_empty() {
+        painter.text(
+            name.right_center() + egui::vec2(Space::M, 0.0),
+            egui::Align2::LEFT_CENTER,
+            &row.comment,
+            crate::toolkit::sans(crate::toolkit::Type::BODY),
+            faint,
+        );
+    }
+    // The buttons, right to left: Remove, Duplicate, Learn.
+    let side = ROW_HEIGHT - 4.0;
+    let slot = |n: f32| {
+        let right = rect.right() - 2.0 - n * (side + 2.0);
+        egui::Rect::from_min_size(
+            egui::pos2(right - side, rect.center().y - side / 2.0),
+            egui::vec2(side, side),
+        )
+    };
+    let mut asked = None;
+    let button = Button::icon(Icon::Trash).size(egui::vec2(side, side));
+    if ui
+        .put(slot(0.0), button)
+        .on_hover_text(tr("Remove this controller"))
+        .clicked()
+    {
+        asked = Some(RowAction::Remove);
+    }
+    if row.kind == Type::Midi {
+        let button = Button::icon(Icon::Copy).size(egui::vec2(side, side));
+        if ui
+            .put(slot(1.0), button)
+            .on_hover_text(tr(
+                "Another one of this controller with the same mappings, for a second unit: give it its own In-Port",
+            ))
+            .clicked()
+        {
+            asked = Some(RowAction::Duplicate);
+        }
+    }
+    let button = Button::icon(Icon::Wand)
+        .lit(learning)
+        .size(egui::vec2(side, side));
+    if ui
+        .put(slot(2.0), button)
+        .on_hover_text(tr(
+            "MIDI learn: click a control on screen, then move one on the controller (Esc leaves)",
+        ))
+        .clicked()
+    {
+        asked = Some(RowAction::Learn);
+    }
     painter.text(
-        rect.right_center() - egui::vec2(10.0, 0.0),
+        slot(2.0).left_center() - egui::vec2(Space::M, 0.0),
         egui::Align2::RIGHT_CENTER,
         row.kind.label().to_uppercase(),
         crate::toolkit::digits(crate::toolkit::Type::SMALL),
-        if chosen { ink } else { p.text_dim },
+        faint,
     );
     let state = if row.connected {
         tr("Connected")
     } else {
         tr("Not connected")
     };
-    response.on_hover_text(format!("{} · {state}", row.kind.label()))
+    let picked = response
+        .on_hover_text(format!("{} · {state}", row.kind.label()))
+        .clicked();
+    asked.or(picked.then_some(RowAction::Pick))
 }
 
 #[cfg(test)]
@@ -647,6 +700,46 @@ mod tests {
             ]
         );
         assert_eq!(rows[1].pick, Selected::Device(1));
+    }
+
+    #[test]
+    fn a_rows_buttons_choose_its_controller_and_act_on_it() {
+        let mut c = Controls::detached();
+        c.set.sync_devices();
+        c.set
+            .devices
+            .push(Device::midi("Knobs", Some("K".into()), None));
+        c.act_on_row(&Selected::Device(1), RowAction::Duplicate);
+        assert_eq!(c.set.devices.len(), 3, "a second unit");
+        assert_eq!(
+            c.manager.selected,
+            Some(Selected::Device(2)),
+            "the copy chosen"
+        );
+        c.act_on_row(&Selected::Device(1), RowAction::Learn);
+        assert_eq!(c.manager.selected, Some(Selected::Device(1)));
+        assert!(c.learning());
+        c.act_on_row(&Selected::Device(1), RowAction::Learn);
+        assert!(!c.learning(), "its Learn again: off");
+        c.act_on_row(&Selected::Device(0), RowAction::Remove);
+        assert_eq!(c.manager.selected, Some(Selected::Device(0)));
+        assert!(c.manager.ask.is_some(), "asked before removing");
+        assert_eq!(c.set.devices.len(), 3, "nothing removed yet");
+    }
+
+    #[test]
+    fn a_row_shows_the_comment_apart_from_the_name() {
+        let mut c = Controls::detached();
+        c.set.sync_devices();
+        let mut knobs = Device::midi("Knobs", Some("K".into()), None);
+        knobs.comment = " left ".into();
+        c.set.devices.push(knobs);
+        let rows = c.list_rows();
+        assert_eq!(
+            (rows[1].name.as_str(), rows[1].comment.as_str()),
+            ("Knobs", "left")
+        );
+        assert_eq!(rows[0].comment, "", "none");
     }
 
     #[test]

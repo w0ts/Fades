@@ -199,9 +199,43 @@ fn list<T: Clone>(
     max_height: f32,
     entries: &[Entry<T>],
 ) -> (Response, Option<T>) {
+    let inner = combo.show(ui, |ui| contents(ui, id, width, max_height, entries));
+    if inner.inner.is_none() {
+        ui.data_mut(|d| d.remove::<String>(id.with("query")));
+    }
+    (inner.response, inner.inner.flatten())
+}
+
+/// The same list opened by `button` (an add button's +) instead of a
+/// select of its own: what was picked in it.
+pub fn from_button<T: Clone>(
+    ui: &mut Ui,
+    button: &Response,
+    width: f32,
+    entries: &[Entry<T>],
+) -> Option<T> {
+    let id = button.id.with("search list");
+    let shown = egui::Popup::menu(button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| contents(ui, id, width, MAX_HEIGHT, entries));
+    if let Some(inner) = shown {
+        return inner.inner;
+    }
+    ui.data_mut(|d| d.remove::<String>(id.with("query")));
+    None
+}
+
+/// The open list: the search field, then the entries it matches.
+fn contents<T: Clone>(
+    ui: &mut Ui,
+    id: egui::Id,
+    width: f32,
+    max_height: f32,
+    entries: &[Entry<T>],
+) -> Option<T> {
     let query_id = id.with("query");
     let mut chosen = None;
-    let inner = combo.show(ui, |ui| {
+    {
         ui.set_min_width(width);
         let opened = ui.data(|d| d.get_temp::<String>(query_id).is_none());
         let mut query = ui
@@ -270,11 +304,8 @@ fn list<T: Clone>(
         if chosen.is_some() {
             ui.close();
         }
-    });
-    if inner.inner.is_none() {
-        ui.data_mut(|d| d.remove::<String>(query_id));
     }
-    (inner.response, chosen)
+    chosen
 }
 
 #[cfg(test)]

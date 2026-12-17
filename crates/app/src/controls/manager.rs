@@ -1109,7 +1109,7 @@ mod tests {
             "PORTS",
             "MAPPING",
             "CONFIGURATION",
-            "Remove",
+            "Import .tsi…",
             "Export…",
         ] {
             assert!(texts.iter().any(|t| t == part), "{part} in {texts:?}");
