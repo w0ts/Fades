@@ -2260,6 +2260,7 @@ name = "fades-wifisync"
 version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "fades-bep",
  "fades-formats",
  "fades-library",
  "flate2",

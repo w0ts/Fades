@@ -152,7 +152,14 @@ fn serve_incoming(shared: &Arc<Shared>, tcp: TcpStream, addr: SocketAddr) {
     let secured = tcp
         .set_nonblocking(false)
         .map_err(Error::Io)
-        .and_then(|()| tls::accept(&shared.identity, tcp, shared.tuning.handshake_timeout));
+        .and_then(|()| {
+            tls::accept(
+                &shared.identity,
+                tcp,
+                shared.tuning.handshake_timeout,
+                &|| shared.stopping(),
+            )
+        });
     shared.pending.fetch_sub(1, Ordering::SeqCst);
     let (io, id) = match secured {
         Ok(found) => found,
@@ -303,7 +310,12 @@ fn tls_by_role(
     expected: DeviceId,
 ) -> Result<Box<dyn Io>> {
     if server_socket {
-        let (io, found) = tls::accept(&shared.identity, tcp, shared.tuning.handshake_timeout)?;
+        let (io, found) = tls::accept(
+            &shared.identity,
+            tcp,
+            shared.tuning.handshake_timeout,
+            &|| shared.stopping(),
+        )?;
         if found == expected {
             Ok(io)
         } else {

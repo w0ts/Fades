@@ -204,7 +204,9 @@ impl Client {
 
     fn handshake(&self, tcp: TcpStream, expected: Fingerprint) -> Result<Session> {
         let tls::Secured { mut io, peer } =
-            tls::connect(&self.identity, expected, tcp, HANDSHAKE_TIMEOUT)?;
+            tls::connect(&self.identity, expected, tcp, HANDSHAKE_TIMEOUT, &|| {
+                self.stop.is_stopped()
+            })?;
         debug_assert_eq!(
             peer, expected,
             "the verifier accepts only the expected certificate"

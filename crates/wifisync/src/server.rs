@@ -1,8 +1,8 @@
 //! The desktop's side: listens, pairs new devices, and streams the library
 //! to paired ones. Blocking sockets on threads, ended by a [`StopFlag`].
 
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -100,6 +100,9 @@ pub struct ServerOptions {
     pub bind: SocketAddr,
     /// Connections served at once; more are dropped at once.
     pub max_connections: usize,
+    /// And from one address: a machine that opens connections and says nothing
+    /// leaves room for the others.
+    pub max_per_address: usize,
     /// A silent connection is closed after this long.
     pub idle: Duration,
     /// Whether the devices of this person may pair and read (the "Share this
@@ -129,7 +132,8 @@ impl Default for ServerOptions {
             gate: None,
             pacer: None,
             bind: SocketAddr::from(([0, 0, 0, 0], 0)),
-            max_connections: 4,
+            max_connections: 16,
+            max_per_address: 4,
             idle: Duration::from_secs(30),
             devices: Arc::new(AtomicBool::new(true)),
             outgoing: Outgoing::new(),
@@ -147,7 +151,8 @@ struct Shared {
     options: ServerOptions,
     pairing: Mutex<Option<PairingSession>>,
     stop: StopFlag,
-    active: AtomicUsize,
+    /// Where each open connection comes from.
+    active: Mutex<Vec<IpAddr>>,
     served: AtomicU64,
     refused: AtomicU64,
     pairings: AtomicU64,
@@ -191,7 +196,7 @@ impl Server {
             options,
             pairing: Mutex::new(None),
             stop,
-            active: AtomicUsize::new(0),
+            active: Mutex::new(Vec::new()),
             served: AtomicU64::new(0),
             refused: AtomicU64::new(0),
             pairings: AtomicU64::new(0),
@@ -232,7 +237,7 @@ impl Server {
     /// What the server has done so far.
     pub fn stats(&self) -> ServerStats {
         ServerStats {
-            connections: self.shared.active.load(Ordering::SeqCst),
+            connections: lock(&self.shared.active).len(),
             pulls_served: self.shared.served.load(Ordering::SeqCst),
             pulls_refused: self.shared.refused.load(Ordering::SeqCst),
             pairings: self.shared.pairings.load(Ordering::SeqCst),
@@ -263,29 +268,57 @@ impl Drop for Server {
     }
 }
 
+/// One open connection's place among those allowed, given back when dropped.
+struct Seat {
+    shared: Arc<Shared>,
+    from: IpAddr,
+}
+
+impl Seat {
+    /// `None`: no room, in all or for this address.
+    fn take(shared: &Arc<Shared>, from: IpAddr) -> Option<Self> {
+        let mut active = lock(&shared.active);
+        let options = &shared.options;
+        let same = active.iter().filter(|ip| **ip == from).count();
+        if active.len() >= options.max_connections || same >= options.max_per_address {
+            return None;
+        }
+        active.push(from);
+        Some(Self {
+            shared: Arc::clone(shared),
+            from,
+        })
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let mut active = lock(&self.shared.active);
+        if let Some(at) = active.iter().position(|ip| *ip == self.from) {
+            active.swap_remove(at);
+        }
+    }
+}
+
 fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
     let mut handles: Vec<JoinHandle<()>> = Vec::new();
     while !shared.stop.is_stopped() {
         match listener.accept() {
-            Ok((tcp, _)) => {
-                if shared.active.load(Ordering::SeqCst) >= shared.options.max_connections {
+            Ok((tcp, from)) => {
+                let Some(seat) = Seat::take(shared, from.ip()) else {
                     log::warn!("wifisync: too many connections, one dropped");
                     continue;
-                }
-                shared.active.fetch_add(1, Ordering::SeqCst);
-                let worker = Arc::clone(shared);
+                };
                 let spawned = std::thread::Builder::new()
                     .name("wifisync-conn".into())
                     .spawn(move || {
-                        if let Err(e) = serve(&worker, tcp) {
+                        if let Err(e) = serve(&seat.shared, tcp) {
                             log::debug!("wifisync: connection ended: {e}");
                         }
-                        worker.active.fetch_sub(1, Ordering::SeqCst);
                     });
                 match spawned {
                     Ok(handle) => handles.push(handle),
                     Err(e) => {
-                        shared.active.fetch_sub(1, Ordering::SeqCst);
                         log::warn!("wifisync: cannot start a connection thread: {e}");
                     }
                 }
@@ -374,7 +407,10 @@ fn serve(shared: &Shared, tcp: TcpStream) -> Result<()> {
     tcp.set_nonblocking(false)?;
     // Where the other side is comes from the connection, never from a message.
     let remote = tcp.peer_addr().map_or_default(|a| a.ip().to_string());
-    let tls::Secured { mut io, peer } = tls::accept(&shared.identity, tcp, HANDSHAKE_TIMEOUT)?;
+    let tls::Secured { mut io, peer } =
+        tls::accept(&shared.identity, tcp, HANDSHAKE_TIMEOUT, &|| {
+            shared.stop.is_stopped()
+        })?;
     // The token of the offer this connection took (by `answer accept`): it
     // reads that offer and nothing else, and ends the moment the offer does
     // (cancelled, expired, finished).
@@ -818,4 +854,38 @@ fn serve_item(
         return missing(io);
     }
     items::send_item(io, cat, name, &bytes, || ctl.ended())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_address_cannot_take_every_place() {
+        let shared = Arc::new(Shared {
+            identity: Identity::generate().unwrap(),
+            pins: Pins::new(),
+            library: Arc::new(Mutex::new(Library::open_in_memory().unwrap())),
+            options: ServerOptions {
+                max_connections: 3,
+                max_per_address: 2,
+                ..ServerOptions::default()
+            },
+            pairing: Mutex::new(None),
+            stop: StopFlag::new(),
+            active: Mutex::new(Vec::new()),
+            served: AtomicU64::new(0),
+            refused: AtomicU64::new(0),
+            pairings: AtomicU64::new(0),
+            last_pull: Mutex::new(None),
+        });
+        let [silent, friend, third] = [1, 2, 3].map(|n| IpAddr::from([127, 0, 0, n]));
+        let first = Seat::take(&shared, silent).unwrap();
+        let _second = Seat::take(&shared, silent).unwrap();
+        assert!(Seat::take(&shared, silent).is_none(), "its share is full");
+        let _friend = Seat::take(&shared, friend).expect("room for others");
+        assert!(Seat::take(&shared, third).is_none(), "full in all");
+        drop(first);
+        assert!(Seat::take(&shared, third).is_some(), "a place given back");
+    }
 }

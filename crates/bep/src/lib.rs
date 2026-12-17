@@ -36,6 +36,7 @@ pub mod error;
 pub mod folder;
 pub mod folder_scan;
 pub mod frame;
+pub mod handshake;
 pub mod identity;
 pub mod ignore;
 pub(crate) mod link;

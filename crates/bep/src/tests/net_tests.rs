@@ -554,7 +554,8 @@ fn https_server(identity: Identity) -> (u16, std::thread::JoinHandle<(String, De
     let handle = std::thread::spawn(move || {
         let (tcp, _) = listener.accept().unwrap();
         let (mut s, client) =
-            crate::tls::accept_with(&identity, tcp, Duration::from_secs(5), &[]).unwrap();
+            crate::tls::accept_with(&identity, tcp, Duration::from_secs(5), &[], &|| false)
+                .unwrap();
         let mut raw = Vec::new();
         let mut buf = [0u8; 4096];
         while !raw.windows(4).any(|w| w == b"\r\n\r\n") {

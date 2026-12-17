@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
@@ -17,6 +17,7 @@ use rustls::{
 };
 
 use crate::device_id::DeviceId;
+use crate::handshake;
 use crate::identity::Identity;
 use crate::{Error, Result};
 
@@ -118,7 +119,7 @@ fn explain(e: std::io::Error, expected: DeviceId, seen: &Mutex<Option<DeviceId>>
             Error::WrongDevice { expected, found }
         }
         (Some(other), _) => Error::Tls(other.to_string()),
-        (None, _) => Error::Io(e),
+        (None, _) => io_error(e),
     }
 }
 
@@ -139,12 +140,8 @@ pub(crate) fn connect(
     let conn = ClientConnection::new(client_config(identity, expected, seen.clone())?, name)
         .map_err(|e| Error::Tls(e.to_string()))?;
     let mut stream = StreamOwned::new(conn, tcp);
-    while stream.conn.is_handshaking() {
-        stream
-            .conn
-            .complete_io(&mut stream.sock)
-            .map_err(|e| explain(e, expected, &seen))?;
-    }
+    handshake::complete(&mut stream.conn, &stream.sock, handshake_timeout, &|| false)
+        .map_err(|e| explain(e, expected, &seen))?;
     if stream.conn.alpn_protocol() != Some(ALPN) {
         return Err(Error::Tls(
             "the other side did not agree to the protocol name bep/1.0".into(),
@@ -301,21 +298,22 @@ pub(crate) fn client_stream(
     let conn =
         ClientConnection::new(Arc::new(config), name).map_err(|e| Error::Tls(e.to_string()))?;
     let mut stream = StreamOwned::new(conn, tcp);
-    let started = Instant::now();
-    while stream.conn.is_handshaking() {
-        let expected = match trust {
-            Trust::Pin(id) => id,
-            _ => DeviceId::from_bytes([0; 32]),
-        };
-        stream
-            .conn
-            .complete_io(&mut stream.sock)
-            .map_err(|e| explain(e, expected, &seen))?;
-        if started.elapsed() > timeout {
-            return Err(Error::Timeout("the secure handshake took too long".into()));
-        }
-    }
+    let expected = match trust {
+        Trust::Pin(id) => id,
+        _ => DeviceId::from_bytes([0; 32]),
+    };
+    handshake::complete(&mut stream.conn, &stream.sock, timeout, &|| false)
+        .map_err(|e| explain(e, expected, &seen))?;
     Ok(stream)
+}
+
+/// A handshake past its limit is a timeout of ours, not a broken socket.
+fn io_error(e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::TimedOut {
+        Error::Timeout(e.to_string())
+    } else {
+        Error::Io(e)
+    }
 }
 
 fn server_error(e: std::io::Error) -> Error {
@@ -323,7 +321,7 @@ fn server_error(e: std::io::Error) -> Error {
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>())
         .map(ToString::to_string);
-    text.map_or(Error::Io(e), Error::Tls)
+    text.map_or_else(|| io_error(e), Error::Tls)
 }
 
 /// Runs the server side of the handshake. The client must present a
@@ -334,32 +332,14 @@ pub(crate) fn accept_with(
     tcp: TcpStream,
     handshake_timeout: Duration,
     alpn: &[&[u8]],
+    stopped: &dyn Fn() -> bool,
 ) -> Result<(StreamOwned<ServerConnection, TcpStream>, DeviceId)> {
     tcp.set_nodelay(true)?;
     tcp.set_read_timeout(Some(handshake_timeout))?;
     tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let provider = provider();
-    let verifier = AnyClient(provider.signature_verification_algorithms);
-    let chain = vec![CertificateDer::from(identity.cert_der().to_vec())];
-    let mut config = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| Error::Tls(e.to_string()))?
-        .with_client_cert_verifier(Arc::new(verifier))
-        .with_single_cert(chain, identity.key())
-        .map_err(|e| Error::Tls(e.to_string()))?;
-    config.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
-    let conn = ServerConnection::new(Arc::new(config)).map_err(|e| Error::Tls(e.to_string()))?;
-    let mut stream = StreamOwned::new(conn, tcp);
-    let started = Instant::now();
-    while stream.conn.is_handshaking() {
-        stream
-            .conn
-            .complete_io(&mut stream.sock)
-            .map_err(server_error)?;
-        if started.elapsed() > handshake_timeout {
-            return Err(Error::Timeout("the secure handshake took too long".into()));
-        }
-    }
+    let mut stream = StreamOwned::new(server_connection(identity, alpn)?, tcp);
+    handshake::complete(&mut stream.conn, &stream.sock, handshake_timeout, stopped)
+        .map_err(server_error)?;
     if !alpn.is_empty()
         && stream
             .conn
@@ -379,14 +359,30 @@ pub(crate) fn accept_with(
     Ok((stream, id))
 }
 
+/// The server side of a connection: our certificate, any client's, TLS 1.3.
+pub(crate) fn server_connection(identity: &Identity, alpn: &[&[u8]]) -> Result<ServerConnection> {
+    let provider = provider();
+    let verifier = AnyClient(provider.signature_verification_algorithms);
+    let chain = vec![CertificateDer::from(identity.cert_der().to_vec())];
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| Error::Tls(e.to_string()))?
+        .with_client_cert_verifier(Arc::new(verifier))
+        .with_single_cert(chain, identity.key())
+        .map_err(|e| Error::Tls(e.to_string()))?;
+    config.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
+    ServerConnection::new(Arc::new(config)).map_err(|e| Error::Tls(e.to_string()))
+}
+
 /// The BEP server side: ALPN `bep/1.0` required, reads with short timeouts
 /// afterwards. Returns the stream and the device ID the client proved.
 pub(crate) fn accept(
     identity: &Identity,
     tcp: TcpStream,
     handshake_timeout: Duration,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<(Box<dyn Io>, DeviceId)> {
-    let (stream, id) = accept_with(identity, tcp, handshake_timeout, &[ALPN])?;
+    let (stream, id) = accept_with(identity, tcp, handshake_timeout, &[ALPN], stopped)?;
     stream.sock.set_read_timeout(Some(POLL))?;
     Ok((Box::new(stream), id))
 }

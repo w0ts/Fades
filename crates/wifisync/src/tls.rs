@@ -171,16 +171,19 @@ pub(crate) fn client_config(
     Ok(Arc::new(config))
 }
 
-/// Runs the handshake to its end, then returns the peer's fingerprint and
-/// switches the socket to short reads so loops can check the stop flag.
-fn finish<C, S>(mut stream: StreamOwned<C, TcpStream>) -> Result<Secured>
+/// Runs the handshake to its end (within `limit`, or until `stopped`), then
+/// returns the peer's fingerprint and switches the socket to short reads so
+/// loops can check the stop flag.
+fn finish<C, S>(
+    mut stream: StreamOwned<C, TcpStream>,
+    limit: Duration,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Secured>
 where
     C: DerefMut + Deref<Target = ConnectionCommon<S>> + Send + 'static,
     S: SideData + 'static,
 {
-    while stream.conn.is_handshaking() {
-        stream.conn.complete_io(&mut stream.sock)?;
-    }
+    fades_bep::handshake::complete(&mut stream.conn, &stream.sock, limit, stopped)?;
     let peer = stream
         .conn
         .peer_certificates()
@@ -198,10 +201,11 @@ pub(crate) fn accept(
     identity: &Identity,
     tcp: TcpStream,
     handshake_timeout: Duration,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Secured> {
     prepare(&tcp, handshake_timeout)?;
     let conn = ServerConnection::new(server_config(identity)?).map_err(|e| tls_error(&e))?;
-    finish(StreamOwned::new(conn, tcp))
+    finish(StreamOwned::new(conn, tcp), handshake_timeout, stopped)
 }
 
 pub(crate) fn connect(
@@ -209,12 +213,13 @@ pub(crate) fn connect(
     expected: Fingerprint,
     tcp: TcpStream,
     handshake_timeout: Duration,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Secured> {
     prepare(&tcp, handshake_timeout)?;
     let name = ServerName::try_from(CERT_NAME).map_err(|e| Error::Tls(e.to_string()))?;
     let conn = ClientConnection::new(client_config(identity, expected)?, name)
         .map_err(|e| tls_error(&e))?;
-    finish(StreamOwned::new(conn, tcp))
+    finish(StreamOwned::new(conn, tcp), handshake_timeout, stopped)
 }
 
 fn prepare(tcp: &TcpStream, handshake_timeout: Duration) -> Result<()> {
