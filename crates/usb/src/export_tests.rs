@@ -285,3 +285,63 @@ fn steps_come_in_order_and_unchanged_tracks_cost_nothing() {
         want.into_iter().map(Some).collect::<Vec<_>>()
     );
 }
+
+/// Stops once `after` files are copied.
+struct StopsAfter {
+    after: usize,
+    copied: usize,
+}
+
+impl Progress for StopsAfter {
+    fn copying(&mut self, done: usize, _: usize, _: &str) {
+        self.copied = self.copied.max(done);
+    }
+    fn should_stop(&self) -> bool {
+        self.copied >= self.after
+    }
+}
+
+#[test]
+fn a_replace_stopped_halfway_leaves_the_key_its_library() {
+    let music = tempfile::tempdir().expect("music");
+    let key = tempfile::tempdir().expect("key");
+    let dest = key.path();
+    let run = |names: &[&str], merge: bool, progress: &mut dyn Progress| {
+        let mut tracks: Vec<_> = names
+            .iter()
+            .map(|n| track(music.path(), n, "A", n.as_bytes()))
+            .collect();
+        let members = (0..tracks.len()).collect();
+        export(
+            &mut tracks,
+            dest,
+            &seed::build(),
+            &set(members),
+            &options(merge),
+            0.0,
+            progress,
+        )
+        .0
+    };
+    assert!(run(&["One.mp3", "Two.mp3"], false, &mut Quiet).ok());
+    let players = [pdb_path(dest), dest.join(DB_DIR).join(onelibrary::DB_NAME)];
+    let before = players.clone().map(|p| std::fs::read(p).expect("written"));
+    let mut stops = StopsAfter {
+        after: 1,
+        copied: 0,
+    };
+    let names = ["Three.mp3", "Four.mp3", "Five.mp3"];
+    let report = run(&names, false, &mut stops);
+    assert!(report.kept_library && report.db_path.is_none());
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let after = players.map(|p| std::fs::read(p).expect("still there"));
+    assert!(before == after, "both databases as they were");
+    for name in ["One.mp3", "Two.mp3"] {
+        assert!(dest.join("Contents/A/Unknown Album").join(name).is_file());
+    }
+    // Adding to the key: what was copied before the stop is listed.
+    stops.copied = 0;
+    let report = run(&names, true, &mut stops);
+    assert!(!report.kept_library && report.db_path.is_some());
+    assert!(report.on_key > 2, "{}", report.on_key);
+}

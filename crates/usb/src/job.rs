@@ -174,6 +174,9 @@ pub struct Outcome {
     /// NML files written: the collection and the playlists.
     pub nml_written: usize,
     pub stopped: bool,
+    /// Stopped before anything on the key was replaced: it keeps the library it had, with
+    /// no file removed. The audio copied so far stays beside it.
+    pub kept_library: bool,
     pub orphans_found: usize,
     pub orphans_bytes: u64,
     pub orphans_removed: usize,
@@ -429,6 +432,10 @@ pub fn run(mut job: Job, status: &Mutex<Status>, stop: &AtomicBool) -> Outcome {
         &mut rep,
     );
     out.stopped = stop.load(Ordering::Relaxed);
+    if report.kept_library {
+        out.kept_library = true;
+        return out;
+    }
     rep.doing(Step::Finishing, "Writing .m3u8 playlists…");
     match write_playlists(&job.dest, &job.tracks, &job.playlists) {
         Ok(written) => out.m3u_written = written.len(),

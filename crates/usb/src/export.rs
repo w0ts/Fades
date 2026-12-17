@@ -66,6 +66,9 @@ pub struct DeviceReport {
     pub unchanged: usize,
     /// Tracks whose cues changed but whose waveform was reused.
     pub reused: usize,
+    /// Stopped before a new library could replace the key's: the key keeps the one it had,
+    /// and every file it lists.
+    pub kept_library: bool,
 }
 
 impl DeviceReport {
@@ -234,6 +237,11 @@ pub fn export(
         .collect();
     reuse_waveforms(tracks, &wanted, &decisions, &existing, dest);
     let analysed = write_analysis(tracks, &wanted, dest, &mut report, progress);
+    // A part of the selection must not take the place of a whole library.
+    if !options.merge && progress.should_stop() {
+        report.kept_library = true;
+        return (report, files);
+    }
     let unfinished: BTreeSet<usize> = wanted
         .iter()
         .copied()
