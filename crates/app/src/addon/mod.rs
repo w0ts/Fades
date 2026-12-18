@@ -18,7 +18,7 @@ pub mod mark;
 
 use crate::toolkit::Space;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -293,6 +293,12 @@ pub trait Host {
     /// Told again about a file, it asks nothing twice.
     fn look_up_new(&mut self, files: &[PathBuf]) {
         let _ = files;
+    }
+    /// The formats files were made from, by their path ("FLAC" for an MP3 encoded from
+    /// one): the track list's Quality column says it. Takes the place of what was told
+    /// before.
+    fn came_from(&mut self, origins: HashMap<String, String>) {
+        let _ = origins;
     }
     /// A short message for the user.
     fn notify(&mut self, text: &str);

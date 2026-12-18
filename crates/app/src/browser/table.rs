@@ -344,6 +344,7 @@ impl Browser {
                             None
                         },
                         stems: stems.as_deref(),
+                        came_from: self.came_from(&track.path),
                     };
                     let mut wave = None;
                     let mut cells = Vec::with_capacity(columns.len());

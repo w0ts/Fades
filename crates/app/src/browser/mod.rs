@@ -417,6 +417,9 @@ pub struct Browser {
     addon_rect: Option<egui::Rect>,
     /// The rows of the add-on's list shown, as the add-on last gave them.
     addon_list: Option<addon_list::AddonList>,
+    /// The formats files were made from, by path, as an add-on told
+    /// (`addon::Host::came_from`).
+    origins: HashMap<String, String>,
     /// Where the last frame put the border tabs and what stands by them.
     #[cfg(test)]
     pub(crate) drawn: BorderDrawn,
@@ -662,6 +665,7 @@ impl Browser {
             addon_page: None,
             addon_rect: None,
             addon_list: None,
+            origins: HashMap::new(),
             #[cfg(test)]
             drawn: BorderDrawn {
                 tabs: None,

@@ -146,6 +146,7 @@ impl Browser {
             cues: &[],
             cover: None,
             stems: stems.as_deref(),
+            came_from: self.came_from(&track.path),
         };
         column.rich(n, track, &cx, t)
     }

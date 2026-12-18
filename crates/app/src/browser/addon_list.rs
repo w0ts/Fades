@@ -1,9 +1,10 @@
 //! A list an add-on keeps under its entry of the left pane, shown in the
 //! track list as a playlist is: the library's tracks as everywhere, and a
 //! row of its own, greyed, for each track the library has not. Two columns
-//! are the add-on's (`BrowserColumn::OF_ADDONS`) and always shown here.
+//! are filled by the add-on (`BrowserColumn::OF_ADDONS`) and always shown here.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui::{self, RichText, Ui, text::LayoutJob};
@@ -142,6 +143,16 @@ impl Browser {
         }
         self.forget_covers(&before);
         ids
+    }
+
+    /// Keeps what an add-on says its files were made from, by their path.
+    pub(crate) fn keep_origins(&mut self, origins: HashMap<String, String>) {
+        self.origins = origins;
+    }
+
+    /// The format the file `path` was made from, when an add-on told.
+    pub(super) fn came_from(&self, path: &str) -> Option<&str> {
+        self.origins.get(path).map(String::as_str)
     }
 
     /// The library's track with the file `path`.
@@ -314,6 +325,12 @@ impl Browser {
 
     pub(crate) fn source(&self) -> &Source {
         &self.source
+    }
+
+    /// Shows `column`, as its entry in the columns menu does (tests).
+    pub(crate) fn show_column(&mut self, column: BrowserColumn) {
+        assert!(self.column_offered(column), "{column:?} is in the menu");
+        self.columns.set_shown(column, true);
     }
 
     /// Types `text` in the search box (tests).

@@ -1,6 +1,6 @@
 //! The app's side of the add-on hook: what it lends an add-on, and where it calls it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -84,6 +84,10 @@ impl Host for App {
 
     fn look_up_new(&mut self, files: &[PathBuf]) {
         self.browser.look_up_new(files);
+    }
+
+    fn came_from(&mut self, origins: HashMap<String, String>) {
+        self.browser.keep_origins(origins);
     }
 
     fn notify(&mut self, text: &str) {

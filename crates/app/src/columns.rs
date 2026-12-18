@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::toolkit::Type;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -6,7 +7,7 @@ use std::path::Path;
 
 use eframe::egui::{self, RichText, Ui};
 use egui_extras::Column;
-use fades_library::TrackRow;
+use fades_library::{TrackRow, duplicates};
 use serde::{Deserialize, Serialize};
 
 use crate::key_view::KeyView;
@@ -125,11 +126,13 @@ pub enum BrowserColumn {
     /// What an add-on says of its list's rows, only in such a list
     /// (`addon::ListRow`).
     Sync,
+    /// The file's format and bitrate ([`quality`]); in an add-on's list,
+    /// what the add-on says of it.
     Quality,
 }
 
 impl BrowserColumn {
-    /// The columns an add-on's list always shows, and no other list has.
+    /// The columns an add-on's list always shows, as the add-on fills them.
     pub const OF_ADDONS: [Self; 2] = [Self::Sync, Self::Quality];
 
     pub const ALL: [Self; 38] = [
@@ -345,8 +348,8 @@ impl BrowserColumn {
             | Self::BpmMatch
             | Self::KeyMatch
             | Self::Sync
-            | Self::Quality
             | Self::PlaylistComment => Ordering::Equal,
+            Self::Quality => quality_rank(a).cmp(&quality_rank(b)),
             Self::Color => a.color.cmp(&b.color),
             Self::Title => text(&a.title, &b.title),
             Self::Artist => text(&a.artist, &b.artist),
@@ -431,8 +434,8 @@ impl BrowserColumn {
             | Self::BpmMatch
             | Self::KeyMatch
             | Self::Sync
-            | Self::Quality
             | Self::PlaylistComment => String::new(),
+            Self::Quality => quality(track),
             Self::Color => fades_library::smart::COLOR_NAMES[usize::from(track.color.min(7))]
                 .replace("None", ""),
         }
@@ -499,6 +502,11 @@ impl BrowserColumn {
                 .size(Type::CAPTION),
             Self::Number => RichText::new(text).color(t.text_dim).size(Type::CAPTION),
             Self::Location => RichText::new(text).color(t.text_dim),
+            Self::Quality => {
+                let from = cx.came_from.filter(|f| !text.starts_with(*f));
+                let from = from.map_or_else(String::new, |f| format!(" {} {f}", tr("from")));
+                RichText::new(format!("{text}{from}")).color(plain)
+            }
             Self::Key => RichText::new(text)
                 .monospace()
                 .size(Type::CAPTION)
@@ -520,6 +528,28 @@ impl BrowserColumn {
         };
         Some(rich)
     }
+}
+
+/// A file's quality in short: "FLAC" for one that keeps all its audio,
+/// "MP3 320" for one that does not.
+pub fn quality(track: &TrackRow) -> String {
+    let lossless = duplicates::is_lossless(track);
+    let format = match duplicates::extension(&track.path).as_str() {
+        "aif" | "aiff" | "aifc" => "AIFF".to_owned(),
+        "wav" | "wave" => "WAV".to_owned(),
+        "m4a" | "mp4" if lossless => "ALAC".to_owned(),
+        other => other.to_uppercase(),
+    };
+    match track.bitrate {
+        Some(rate) if !lossless && !format.is_empty() => format!("{format} {}", rate / 1000),
+        _ => format,
+    }
+}
+
+/// The better file is the greater: lossless, then the higher bitrate.
+fn quality_rank(track: &TrackRow) -> (bool, u32) {
+    let lossless = duplicates::is_lossless(track);
+    (lossless, track.bitrate.unwrap_or(0))
 }
 
 fn modified_text(track: &TrackRow) -> String {
@@ -555,6 +585,9 @@ pub struct CellContext<'a> {
     pub cues: &'a [CueMark],
     pub cover: Option<egui::TextureId>,
     pub stems: Option<&'a std::path::Path>,
+    /// The format the file was made from, when an add-on told
+    /// (`addon::Host::came_from`).
+    pub came_from: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -933,6 +966,53 @@ mod tests {
         );
         assert_eq!(super::short_folder("/Music/a.mp3"), "Music");
         assert_eq!(super::short_folder("a.mp3"), "");
+    }
+
+    #[test]
+    fn the_quality_says_the_format_and_what_a_lossy_file_keeps() {
+        let track = |path: &str, bitrate| TrackRow {
+            path: path.into(),
+            bitrate,
+            ..TrackRow::default()
+        };
+        let mp3 = track("/m/a.mp3", Some(320_000));
+        let low = track("/m/b.MP3", Some(128_000));
+        let flac = track("/m/c.flac", None);
+        for (t, says) in [
+            (&mp3, "MP3 320"),
+            (&low, "MP3 128"),
+            (&flac, "FLAC"),
+            (&track("/m/d.aif", Some(1_411_000)), "AIFF"),
+            (&track("/m/e.m4a", Some(957_000)), "ALAC"),
+            (&track("/m/f.m4a", Some(256_000)), "M4A 256"),
+            (&track("/m/g.mp3", None), "MP3"),
+            (&track("", None), ""),
+        ] {
+            let text = BrowserColumn::Quality.text(0, t, KeyView::default());
+            assert_eq!(text, says, "{}", t.path);
+        }
+        let order = |a, b| BrowserColumn::Quality.compare(a, b);
+        assert!(order(&low, &mp3).is_lt() && order(&mp3, &flac).is_lt());
+    }
+
+    #[test]
+    fn the_quality_says_what_a_file_was_made_from() {
+        let mp3 = TrackRow {
+            path: "/m/a.mp3".into(),
+            bitrate: Some(320_000),
+            ..TrackRow::default()
+        };
+        let says = |came_from| {
+            let cx = CellContext {
+                came_from,
+                ..CellContext::default()
+            };
+            let cell = BrowserColumn::Quality.rich(0, &mp3, &cx, &crate::theme::DARK);
+            cell.expect("a text").text().to_owned()
+        };
+        assert_eq!(says(Some("FLAC")), "MP3 320 from FLAC");
+        assert_eq!(says(Some("MP3")), "MP3 320");
+        assert_eq!(says(None), "MP3 320");
     }
 
     #[test]

@@ -150,7 +150,7 @@ impl Browser {
         let rest = columns.into_iter().filter(|c| {
             !MATCH_COLUMNS.contains(c)
                 && (offered || *c != BrowserColumn::PlaylistComment)
-                && (addons || !BrowserColumn::OF_ADDONS.contains(c))
+                && (addons || *c != BrowserColumn::Sync)
         });
         let mut rest: Vec<BrowserColumn> = rest.collect();
         if rest.is_empty() && !self.matching() {

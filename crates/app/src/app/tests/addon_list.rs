@@ -242,3 +242,22 @@ fn a_right_click_has_the_track_lists_panel_and_the_add_ons_entries() {
     addon::unregister_all();
     assert!(own.is_some() && lists.is_none(), "no file: its own only");
 }
+
+#[test]
+fn the_quality_column_is_offered_in_every_list() {
+    let mut h = Harness::new("quality-column");
+    let ids = h.tracks(&["One"]);
+    h.app.browser.show_column(BrowserColumn::Quality);
+    let path = h.app.browser.library_track(ids[0]).expect("there").path;
+    let origins = [(path, "FLAC".to_owned())].into_iter().collect();
+    addon::Host::came_from(&mut *h.app, origins);
+    h.frame();
+    let columns = h.app.browser.drawn_columns();
+    assert!(columns.contains(&BrowserColumn::Quality), "{columns:?}");
+    assert!(!columns.contains(&BrowserColumn::Sync), "{columns:?}");
+    let shown = texts(&frame_with(&mut h, Vec::new()));
+    assert!(
+        shown.iter().any(|(t, _)| t.ends_with("from FLAC")),
+        "{shown:?}"
+    );
+}
