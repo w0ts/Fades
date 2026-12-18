@@ -305,24 +305,52 @@ fn what_another_device_still_brings_stays() {
     assert_eq!(d.run(&job).trashed, 0);
 }
 
-/// The other device has u1 in a collection of its own that is not shared:
-/// u1 counts as no track of the shared one here, and its file stays.
-#[test]
-fn a_track_of_an_unshared_collection_there_is_not_counted() {
-    let mut d = Disk::shared();
-    d.written_down();
-    fades_syncdata::db::set_meta(d.lib.sync_connection(), "device", "MAC").expect("device");
-    d.lib
-        .sync_connection()
-        .execute("UPDATE sync_state SET author = ?1", [PAD])
-        .expect("added by the other device");
-    let info = |id: &str, name: &str| CollectionInfo {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        ..CollectionInfo::default()
-    };
-    let publish = |d: &Disk, shared: &[&str], unshared: &[&str]| {
+impl Disk {
+    /// u1 and u2 came from the other device.
+    fn added_there() -> Self {
+        let mut d = Self::shared();
+        d.written_down();
+        fades_syncdata::db::set_meta(d.lib.sync_connection(), "device", "MAC").expect("device");
+        d.author(PAD);
+        d
+    }
+
+    fn author(&mut self, device: &str) {
+        self.lib
+            .sync_connection()
+            .execute("UPDATE sync_state SET author = ?1", [device])
+            .expect("author");
+    }
+
+    /// The other device merged a file of track `other` into `uid`: the file
+    /// here took that identity, which this device wrote down itself.
+    fn merged(&mut self, uid: &str, other: &str) {
+        let row = self.row(uid).expect("row");
+        let conn = self.lib.sync_connection();
+        conn.execute(
+            "INSERT INTO uid_aliases (old_uid, track_id) VALUES (?1, ?2)",
+            (other, row),
+        )
+        .expect("merged");
+        conn.execute("UPDATE sync_state SET author = 'MAC' WHERE key = ?1", [uid])
+            .expect("written here");
+        let gone = format!(r#"{{"alive":false,"moved_to":"{uid}"}}"#);
+        let said = conn.execute(
+            "UPDATE sync_state SET value = ?1 WHERE key = ?2 AND grp = '@'",
+            [&gone, other],
+        );
+        assert_eq!(said.expect("said there"), 1);
+    }
+
+    /// The other device has the tracks `shared` in the shared collection,
+    /// and `unshared` in one of its own.
+    fn publish(&self, shared: &[&str], unshared: &[&str]) {
         let set = |uids: &[&str]| uids.iter().map(|u| (*u).to_owned()).collect();
+        let info = |id: &str, name: &str| CollectionInfo {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            ..CollectionInfo::default()
+        };
         let given = Given {
             scope: Scope::Parts(Parts {
                 collection_ids: set(&["c"]),
@@ -344,27 +372,109 @@ fn a_track_of_an_unshared_collection_there_is_not_counted() {
             gives: Some([(fades_syncdata::shard::device_dir("MAC"), given)].into()),
             ..Published::default()
         };
-        scope_file::write(&d.dir.path().join("records"), PAD, &published).expect("written");
-    };
-    let job = Job {
-        takes: [(PAD.to_owned(), Local::default())].into(),
-        ..d.job(Left::new())
-    };
-    publish(&d, &["u2"], &["u1"]);
-    let done = d.run(&job);
+        scope_file::write(&self.dir.path().join("records"), PAD, &published).expect("written");
+    }
+
+    /// A round that takes what the other device shares.
+    fn round(&mut self) -> Done {
+        let job = Job {
+            takes: [(PAD.to_owned(), Local::default())].into(),
+            ..self.job(Left::new())
+        };
+        self.run(&job)
+    }
+}
+
+/// The other device has u1 in a collection of its own that is not shared:
+/// u1 counts as no track of the shared one here, and its file stays.
+#[test]
+fn a_track_of_an_unshared_collection_there_is_not_counted() {
+    let mut d = Disk::added_there();
+    d.publish(&["u2"], &["u1"]);
+    let done = d.round();
     assert_eq!(done.holds["c"].tracks, 1);
     assert_eq!(done.holds["c"].bytes, 1024);
     assert_eq!((done.moved, done.trashed), (0, 0));
     assert!(done.left.is_empty() && d.at("Ingrid/Set/u1.mp3").is_file());
-    publish(&d, &["u1", "u2"], &[]);
-    assert_eq!(d.run(&job).holds["c"].tracks, 2, "shared there now");
+    d.publish(&["u1", "u2"], &[]);
+    assert_eq!(d.round().holds["c"].tracks, 2, "shared there now");
     // One this device added counts, wherever the other has it.
-    publish(&d, &["u2"], &["u1"]);
-    d.lib
-        .sync_connection()
-        .execute("UPDATE sync_state SET author = 'MAC'", [])
-        .expect("added here");
-    assert_eq!(d.run(&job).holds["c"].tracks, 2);
+    d.publish(&["u2"], &["u1"]);
+    d.author("MAC");
+    assert_eq!(d.round().holds["c"].tracks, 2);
+}
+
+/// u1 and u2 were merged there: u1 is in an unshared collection, u2 in the
+/// shared one. Both files are here.
+#[test]
+fn a_second_copy_goes_to_the_trash_and_nothing_is_said_of_it() {
+    let mut d = Disk::added_there();
+    d.merged("u1", "u2");
+    d.publish(&["u2"], &["u1"]);
+    let done = d.round();
+    assert_eq!((done.trashed, done.moved), (1, 0));
+    assert_eq!(done.holds["c"].tracks, 1);
+    assert!(!d.at("Ingrid/Set/u1.mp3").exists() && d.row("u1").is_none());
+    assert!(d.at("Ingrid/Set/u2.mp3").is_file() && d.row("u2").is_some());
+    let device = "iPad".to_owned();
+    assert_eq!(d.in_trash()[0].reason, Reason::Sharing { device });
+    for _ in 0..2 {
+        let again = d.round();
+        assert!(again.left.is_empty() && again.aside.is_empty());
+        assert_eq!((again.trashed, again.holds["c"].tracks), (0, 1));
+    }
+}
+
+#[test]
+fn only_a_sure_second_copy_goes() {
+    // The copy that is shared is not in the collection there.
+    let mut d = Disk::added_there();
+    d.merged("u1", "u2");
+    d.publish(&[], &["u1", "u2"]);
+    assert_eq!(d.round().trashed, 0);
+    // Its file is not here.
+    let mut d = Disk::added_there();
+    d.merged("u1", "u2");
+    d.publish(&["u2"], &["u1"]);
+    std::fs::remove_file(d.at("Ingrid/Set/u2.mp3")).expect("removed");
+    assert_eq!(d.round().trashed, 0);
+    // This device added it.
+    let mut d = Disk::added_there();
+    d.merged("u1", "u2");
+    d.publish(&["u2"], &["u1"]);
+    d.author("MAC");
+    assert_eq!(d.round().trashed, 0);
+    // A deck has it.
+    d.author(PAD);
+    let job = Job {
+        takes: [(PAD.to_owned(), Local::default())].into(),
+        loaded: [d.path_of("u1")].into(),
+        ..d.job(Left::new())
+    };
+    let done = d.run(&job);
+    assert_eq!((done.trashed, done.waiting), (0, 1));
+    // A playlist has it, until it does not.
+    let list = d.playlist("Friday", "u1");
+    for _ in 0..3 {
+        let done = d.round();
+        assert_eq!((done.trashed, done.moved), (0, 0));
+    }
+    assert!(d.at("Ingrid/Set/u1.mp3").is_file());
+    d.lib.remove_from_playlist(list, 0).expect("taken off");
+    assert_eq!(d.round().trashed, 1);
+}
+
+/// Said to have left, it would be taken out of the shared collection there
+/// on the day it is put in it.
+#[test]
+fn one_the_person_deletes_is_not_said_to_have_left() {
+    let mut d = Disk::added_there();
+    d.publish(&["u2"], &["u1"]);
+    d.round();
+    d.delete(1..=1);
+    assert!(d.round().left.is_empty());
+    d.delete(2..=2);
+    assert!(d.round().left["c"]["u2"].on, "a track of it still is");
 }
 
 #[test]

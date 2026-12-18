@@ -86,6 +86,44 @@ pub fn arrived_tracks(conn: &Connection) -> Result<BTreeSet<i64>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The identities of the tracks here that another device merged a track
+/// into, which then took that identity here too. This device wrote the new
+/// identity down itself as it followed, so they are none of
+/// [`arrived_tracks`]. Nothing before this library first synced.
+pub fn merged_elsewhere(conn: &Connection) -> Result<BTreeSet<String>> {
+    let installed = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_state'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if !(installed && has_aliases(conn)?) {
+        return Ok(BTreeSet::new());
+    }
+    let Some(own) = db::meta(conn, "device")? else {
+        return Ok(BTreeSet::new());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT t.uid, s.value FROM uid_aliases a CROSS JOIN sync_state s \
+         ON s.kind = ?1 AND s.grp = ?2 AND s.key = a.old_uid \
+         JOIN tracks t ON t.id = a.track_id WHERE t.uid IS NOT NULL AND s.author != ?3",
+    )?;
+    let rows = stmt.query_map(params![Kind::Track.as_str(), EXISTS, own], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = BTreeSet::new();
+    for row in rows {
+        let (uid, value) = row?;
+        let value: serde_json::Value = serde_json::from_str(&value).unwrap_or_default();
+        if value.get("moved_to").and_then(|to| to.as_str()) == Some(uid.as_str()) {
+            out.insert(uid);
+        }
+    }
+    Ok(out)
+}
+
 /// Whose stand-ins may leave the library: see [`uncovered`].
 #[derive(Debug)]
 pub(crate) struct Shared<'a> {

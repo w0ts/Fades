@@ -12,6 +12,8 @@ use crate::shard;
 /// What one device brings.
 #[derive(Debug, Clone, Default)]
 struct Offer {
+    /// Its ID.
+    device: String,
     /// Each collection's members, by its identity.
     collections: BTreeMap<String, BTreeSet<String>>,
     /// The tracks of everything else it gives.
@@ -24,9 +26,11 @@ struct Offer {
 pub struct Offers(Vec<Offer>);
 
 impl Offer {
-    fn of(catalog: Catalog, scope: &Scope) -> Self {
+    fn of(device: &str, catalog: Catalog, scope: &Scope) -> Self {
+        let device = device.to_owned();
         let Scope::Parts(parts) = scope else {
             return Self {
+                device,
                 rest: catalog.tracks,
                 ..Self::default()
             };
@@ -41,6 +45,7 @@ impl Offer {
             .iter()
             .filter(|c| !parts.collection_ids.contains(&c.id));
         Self {
+            device,
             collections: parts.collection_ids.iter().filter_map(members).collect(),
             rest: catalog.resolve(&rest).tracks,
             unshared: kept
@@ -62,7 +67,7 @@ impl Offers {
             offers
                 .filter_map(|(id, local)| {
                     let published = scope_file::read(root, &shard::device_dir(id)).ok()??;
-                    Some(Offer::of(published.catalog, &local.scope))
+                    Some(Offer::of(id, published.catalog, &local.scope))
                 })
                 .collect(),
         )
@@ -75,6 +80,12 @@ impl Offers {
             let mut others = o.collections.iter().filter(|(id, _)| !left.contains(*id));
             o.rest.contains(uid) || others.any(|(_, members)| members.contains(uid))
         })
+    }
+
+    /// The device (its ID) that shares `uid` in the collection `id`.
+    pub fn sharing(&self, uid: &str, id: &str) -> Option<&str> {
+        let has = |o: &&Offer| o.collections.get(id).is_some_and(|m| m.contains(uid));
+        self.0.iter().find(has).map(|o| o.device.as_str())
     }
 
     /// Whether `uid`, a track another device added, is no track of the shared
@@ -130,7 +141,7 @@ mod tests {
             playlists: set(&["p"]),
             ..Parts::default()
         });
-        let offers = Offers(vec![Offer::of(catalog, &parts)]);
+        let offers = Offers(vec![Offer::of("MAC", catalog, &parts)]);
         let left = set(&["c"]);
         assert!(offers.bring("u1", &left), "in the playlist");
         assert!(!offers.bring("u2", &left), "only where it left");
@@ -138,6 +149,9 @@ mod tests {
         assert!(offers.bring("u3", &left), "in the other collection");
         assert!(!offers.bring("u3", &set(&["c", "d"])));
         assert!(!offers.bring("u4", &left), "not shared");
+        assert_eq!(offers.sharing("u2", "c"), Some("MAC"));
+        assert_eq!(offers.sharing("u2", "d"), None);
+        assert_eq!(offers.sharing("u4", "e"), None, "not shared");
         assert!(offers.only_unshared("u4", "c"));
         assert!(!offers.only_unshared("u1", "c"), "a member");
         assert!(!offers.only_unshared("u3", "c"), "of two shared ones");

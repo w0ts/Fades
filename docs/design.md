@@ -582,7 +582,10 @@ no General page.
     each device; a file path rule also goes by where the other device has the
     file (`syncdata/src/place_db.rs`), as each files its music its own way.
     A shared collection's counts leave out a track the other device has only
-    in a collection that is not shared. Unticking deletes nothing. Two
+    in a collection that is not shared. When that track is a second copy of
+    one that is shared (they were merged there), and both files are here, the
+    second one goes to the trash, unless something here uses it
+    (`sync_host/leaving/copies.rs`). Unticking deletes nothing. Two
     different lists of the same name are asked about on both devices
     (Merge / Rename the one here / Later), in a Popup and on the card; the
     first answer counts. Most of a shared collection gone at once on one

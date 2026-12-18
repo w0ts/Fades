@@ -92,6 +92,15 @@ pub fn track_uids(conn: &Connection) -> Result<BTreeMap<i64, String>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The identities the track `row` also answers for: those of the files
+/// merged into it, and those it went by before.
+pub fn earlier_uids(conn: &Connection, row: i64) -> Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT old_uid FROM uid_aliases WHERE track_id = ?1 ORDER BY old_uid")?;
+    let rows = stmt.query_map([row], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Every track that has its audio file here: identity, path and size in
 /// bytes (as far as known). Stand-in rows are left out.
 pub fn audio_files(conn: &Connection) -> Result<Vec<(String, String, u64)>> {

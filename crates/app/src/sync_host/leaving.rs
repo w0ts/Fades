@@ -8,6 +8,8 @@
 //!   row following. Where that would take it out of another collection it
 //!   stays in its place, and only counts as out of this one.
 //! - Nothing does: it goes to the trash ([`to_trash`]).
+//! - A second copy of a track that is shared goes to the trash too
+//!   ([`copies`]).
 //! - A file that stayed goes to the trash at the round after its last
 //!   pointer went ([`Kept`]). No other file ever does.
 //!
@@ -16,6 +18,7 @@
 //! each move is written to a log before it is made, so a stop halfway is
 //! resumed.
 
+mod copies;
 mod pointers;
 mod to_trash;
 
@@ -123,7 +126,7 @@ type Files = Vec<(String, String, u64)>;
 /// What collection `index` holds: its tracks with their audio here.
 /// `arrived`: the tracks another device added (never loose ones); `out`:
 /// those that left it though their files stayed in its folder. `elsewhere`:
-/// whether a track that arrived belongs to a collection that is not shared:
+/// whether a track of another device belongs to one that is not shared:
 /// it is looked at like the others, and not counted.
 fn look(
     collections: &Collections,
@@ -142,7 +145,7 @@ fn look(
     };
     for (uid, path, bytes) in files {
         if !out.contains(uid) && scope.holds_unclaimed(path, &folders, arrived.contains(uid)) {
-            if !(arrived.contains(uid) && elsewhere(uid)) {
+            if !elsewhere(uid) {
                 holds.tracks += 1;
                 holds.bytes += bytes;
             }
@@ -260,6 +263,8 @@ struct Run<'a> {
     /// With the folders kept files went to in this look.
     collections: Collections,
     arrived: &'a BTreeSet<String>,
+    /// The tracks another device merged one into: from there too.
+    merged: &'a BTreeSet<String>,
     /// The shared collections with what every device says of them, and those
     /// looked at already as this look leaves them.
     shared: BTreeMap<String, Shared>,
@@ -290,10 +295,17 @@ impl Run<'_> {
         uids.collect()
     }
 
+    /// Whether `uid` came from another device, and is there in a collection
+    /// that is not shared rather than in `id`.
+    fn stray(&self, uid: &str, id: &str) -> bool {
+        (self.arrived.contains(uid) || self.merged.contains(uid))
+            && self.offers().only_unshared(uid, id)
+    }
+
     fn look(&mut self, index: usize, id: &str) -> Result<(Files, (Look, Holds)), String> {
         let files = self.files()?;
         let out = self.out_of(id);
-        let elsewhere = |uid: &str| self.offers().only_unshared(uid, id);
+        let elsewhere = |uid: &str| self.stray(uid, id);
         let these = (&files, self.arrived, &out);
         let found = look(&self.collections, index, these, elsewhere);
         Ok((files, found))
@@ -325,6 +337,20 @@ impl Run<'_> {
         if !(due.leave.is_empty() && due.back.is_empty()) {
             (_, (now, holds)) = self.look(index, id)?;
         }
+        if self.second_copies(id, &shared, &now)? {
+            (_, (now, holds)) = self.look(index, id)?;
+        }
+        // What is in no shared collection there did not leave this one when
+        // it goes: nothing is said of it, or it would be taken out there once
+        // the person puts it in.
+        let strays: Vec<String> = shared
+            .members
+            .keys()
+            .filter(|uid| !now.members.contains_key(*uid))
+            .filter(|uid| self.offers().only_unshared(uid, id))
+            .cloned()
+            .collect();
+        shared.members.retain(|uid, _| !strays.contains(uid));
         self.done.holds.insert(id.clone(), holds);
         now.in_place = shared
             .members
@@ -362,20 +388,26 @@ impl Run<'_> {
         let_go.map(|(id, _)| id.clone()).collect()
     }
 
-    /// What still points to `file`, the one of track `uid`, here.
-    fn pointers(&self, uid: &str, row: i64, file: &Path) -> Result<BTreeSet<Pointer>, String> {
-        let left = self.left(uid);
+    /// What still points to `file`, the one of track `uid`, here, other than
+    /// the collections `left`.
+    fn pointers(
+        &self,
+        uid: &str,
+        row: i64,
+        file: &Path,
+        left: &BTreeSet<String>,
+    ) -> Result<BTreeSet<Pointer>, String> {
         let arrived = self.arrived.contains(uid);
         let held = self.lib.held_in(row).map_err(|e| e.to_string())?;
         let places = Places::new(&self.collections);
         let found = [
             (
                 Pointer::Collection,
-                !places.holding(file, &left, arrived).is_empty(),
+                !places.holding(file, left, arrived).is_empty(),
             ),
             (Pointer::SampleSet, held.sample_set),
             (Pointer::Playlist, held.playlist),
-            (Pointer::Brought, self.offers().bring(uid, &left)),
+            (Pointer::Brought, self.offers().bring(uid, left)),
         ];
         Ok(found.into_iter().filter(|f| f.1).map(|f| f.0).collect())
     }
@@ -420,7 +452,7 @@ impl Run<'_> {
         if is_inside_other_app_data(file) {
             return self.stay(shared, &leaver, by);
         }
-        let pointers = match self.pointers(uid, row, file) {
+        let pointers = match self.pointers(uid, row, file, &self.left(uid)) {
             Ok(pointers) => pointers,
             Err(e) => return log::warn!("fades sync: {text}: {e}"),
         };
@@ -610,7 +642,7 @@ impl Run<'_> {
             if !file.is_file() || is_inside_other_app_data(file) {
                 continue;
             }
-            match self.pointers(&uid, row, file) {
+            match self.pointers(&uid, row, file, &self.left(&uid)) {
                 Ok(pointers) if pointers.is_empty() => {}
                 Ok(_) => continue,
                 Err(e) => {
@@ -652,6 +684,8 @@ pub(crate) fn run(lib: &mut Library, collections: &Collections, job: &Job) -> Re
         .kept
         .retain(|_, k| k.retain_from(|id| job.ticked.contains(id)));
     let arrived = arrived_uids(lib)?;
+    let merged = fades_syncdata::arrived::merged_elsewhere(lib.sync_connection())
+        .map_err(|e| e.to_string())?;
     let shared: BTreeMap<String, Shared> = job
         .shared
         .iter()
@@ -669,6 +703,7 @@ pub(crate) fn run(lib: &mut Library, collections: &Collections, job: &Job) -> Re
         job,
         collections: collections.clone(),
         arrived: &arrived,
+        merged: &merged,
         kept: std::mem::take(&mut state.kept),
         shared,
         offers: OnceCell::new(),
