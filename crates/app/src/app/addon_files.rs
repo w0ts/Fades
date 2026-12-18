@@ -1,5 +1,5 @@
 //! The add-ons in files of their own ([`crate::addon::files`]): opened when the app starts,
-//! asked about once, and added from a file the person picks.
+//! asked about once, and fetched anew when the app was changed without them.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use crate::toast;
 
 const TITLE: &str = "Add-on";
 const CANNOT_OPEN: &str =
-    "Cannot open {addon}. Add its file again: Preferences, General, Add an Add-on…";
+    "Cannot open {addon}. Put its add-on app in Applications again and restart Fades.";
 const OTHER_BUILD: &str = "{addon} is made for another version of Fades: it does not open.";
 
 /// How often a file being fetched is looked after.
@@ -75,7 +75,9 @@ impl App {
     /// Opens the add-ons the person said yes to, before the add-ons start. The others are
     /// asked about once the window is there.
     pub(crate) fn open_addon_files(&mut self, opener: Opener) {
-        self.open_addon_files_in(opener, files::folder());
+        let folder = files::folder();
+        files::follow(&folder, &files::held(&files::places()), opener.build);
+        self.open_addon_files_in(opener, folder);
     }
 
     fn open_addon_files_in(&mut self, opener: Opener, folder: PathBuf) {
@@ -93,7 +95,16 @@ impl App {
                     }
                 }
                 Fate::Asks => self.addon_files.asking.push_back(file),
-                Fate::OtherBuild => self.fetch_addon_file(file),
+                Fate::OtherBuild => {
+                    let answers = &self.settings.addon_answers;
+                    match answers.iter().find(|a| a.sha256 == file.sha256) {
+                        Some(answer) if !answer.open => {}
+                        None if file.mark.origin.is_some() => {
+                            self.addon_files.asking.push_back(file);
+                        }
+                        _ => self.fetch_addon_file(file),
+                    }
+                }
                 Fate::Off => {}
             }
         }
@@ -258,6 +269,11 @@ impl App {
         if !yes {
             return;
         }
+        let build = self.addon_files.source.as_ref().map(|(o, _)| o.build);
+        if build != Some(file.mark.build.as_str()) {
+            self.fetch_addon_file(file.clone());
+            return;
+        }
         if let Err(e) = files::unblock(file) {
             log::error!("add-ons: cannot unblock {}: {e}", file.path.display());
             toast::error(named(CANNOT_OPEN, file));
@@ -309,48 +325,6 @@ impl App {
             true,
         );
         Ok(Some(path))
-    }
-
-    pub(crate) fn pick_addon_file(&mut self) {
-        self.dialog.open(
-            || {
-                crate::native_dialog::FileDialog::new()
-                    .add_filter(tr("Add-ons"), &[files::EXTENSION])
-                    .pick_file()
-            },
-            |app, path: PathBuf| app.add_addon_file(&path),
-        );
-    }
-
-    /// Copies the add-on at `path` into the folder and asks about it.
-    fn add_addon_file(&mut self, path: &Path) {
-        let Some((opener, folder)) = self.addon_files.source.clone() else {
-            return;
-        };
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let copied = match files::look(path) {
-            Ok(Some(file)) if file.mark.build != opener.build => {
-                toast::error(named(OTHER_BUILD, &file));
-                return;
-            }
-            Ok(Some(_)) => std::fs::read(path)
-                .and_then(|bytes| files::put(&folder, &name, &bytes))
-                .and_then(|path| files::look(&path)),
-            Ok(None) => Ok(None),
-            Err(e) => Err(e),
-        };
-        match copied {
-            Ok(Some(file)) => {
-                self.addon_files.files.retain(|f| f.path != file.path);
-                self.addon_files.files.push(file.clone());
-                self.list_addon_files();
-                self.ask_about_addon(file);
-            }
-            Ok(None) => {
-                toast::error(tr("{file} is not an add-on for Fades.").replace("{file}", &name));
-            }
-            Err(e) => toast::error(format!("{name}: {e}")),
-        }
     }
 }
 

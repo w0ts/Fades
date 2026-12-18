@@ -1,5 +1,9 @@
-//! Add-ons in files of their own, opened when the app starts: which of the files in the
-//! add-ons folder are opened, asked about or left alone.
+//! Add-ons in files of their own, opened when the app starts: which of them are opened,
+//! asked about or left alone.
+//!
+//! An add-on is an app of its own that holds just its file ([`HELD`]), put where apps are.
+//! The app opens a copy of that file from its add-ons folder: the copy for this very build
+//! may be one an update fetched. Without the add-on's app its copies go.
 //!
 //! Only a program that shares the app's code with its add-ons can open them; it hands over
 //! how ([`Opener`]). Every other build has none, and the folder is never read.
@@ -20,6 +24,8 @@ use crate::support::update::Version;
 
 /// What an add-on's file ends with.
 pub const EXTENSION: &str = "dylib";
+/// Where an add-on's app holds its file.
+const HELD: &str = "Contents/Add-on";
 /// Names the files opened, until the app has started with them: those still in it at the
 /// next start may have ended the app.
 const OPENING: &str = ".opening";
@@ -62,6 +68,67 @@ pub enum Fate {
 /// The folder the add-ons are in, beside the settings.
 pub fn folder() -> PathBuf {
     crate::prefs::settings_path().with_file_name("Add-ons")
+}
+
+/// Where add-ons' apps are looked for: beside the running app and in the two folders apps
+/// are put in.
+pub fn places() -> Vec<PathBuf> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.ancestors().nth(4).map(Path::to_owned));
+    let own = std::env::home_dir().map(|home| home.join("Applications"));
+    let mut places = vec![PathBuf::from("/Applications")];
+    places.extend(own);
+    places.extend(beside);
+    places.sort();
+    places.dedup();
+    places
+}
+
+/// The add-ons held by the apps in `places`.
+pub fn held(places: &[PathBuf]) -> Vec<AddonFile> {
+    let mut folders: Vec<PathBuf> = places
+        .iter()
+        .filter_map(|place| std::fs::read_dir(place).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|app| app.path().join(HELD))
+        .filter(|folder| folder.is_dir())
+        .collect();
+    folders.sort();
+    folders.iter().flat_map(|folder| scan(folder)).collect()
+}
+
+/// Makes `folder` follow the add-ons `held` by apps: their files are copied into it, and the
+/// copies of every other add-on are deleted. A held file for another build is copied only
+/// when there is none of its add-on yet: it says where the one for this build is.
+pub fn follow(folder: &Path, held: &[AddonFile], build: &str) {
+    let failed = |path: &Path, e: &io::Error| log::warn!("add-ons: {}: {e}", path.display());
+    let mut copies = scan(folder);
+    copies.retain(|copy| {
+        let stays = held.iter().any(|h| h.mark.name == copy.mark.name);
+        if !stays && let Err(e) = std::fs::remove_file(&copy.path) {
+            failed(&copy.path, &e);
+        }
+        stays
+    });
+    for file in held {
+        let mut same = copies.iter().filter(|c| c.mark.name == file.mark.name);
+        let there = if file.mark.build == build {
+            same.any(|c| c.sha256 == file.sha256)
+        } else {
+            same.next().is_some()
+        };
+        if there {
+            continue;
+        }
+        // Named after its bytes: another version never takes the place of an open one.
+        let name = format!("{}.{EXTENSION}", &file.sha256[..16]);
+        let copied = std::fs::read(&file.path).and_then(|bytes| put(folder, &name, &bytes));
+        if let Err(e) = copied {
+            failed(&file.path, &e);
+        }
+    }
 }
 
 /// The file at `path`, when it is an add-on.
@@ -386,6 +453,39 @@ mod tests {
         std::fs::write(&path, other).unwrap();
         assert!(unblock(&file).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), other, "left as it was");
+    }
+
+    #[test]
+    fn the_folder_follows_the_addons_apps() {
+        let dir = tempfile::tempdir().unwrap();
+        let (apps, folder) = (dir.path().join("apps"), dir.path().join("Add-ons"));
+        let hold = |version: &str, build: &str| {
+            let bytes = mark::mark("Trial", version, build, NOWHERE);
+            put(&apps.join("Trial.app").join(HELD), "trial.dylib", &bytes).unwrap();
+        };
+        let look_again = || {
+            follow(&folder, &held(std::slice::from_ref(&apps)), BUILD);
+            let mut versions: Vec<String> =
+                scan(&folder).into_iter().map(|f| f.mark.version).collect();
+            versions.sort();
+            versions
+        };
+        std::fs::create_dir_all(apps.join("Another.app/Contents")).unwrap();
+        assert_eq!(look_again(), Vec::<String>::new(), "no add-on's app");
+
+        hold("1.0.0", EARLIER);
+        assert_eq!(look_again(), ["1.0.0"], "says where the next one is");
+        let fetched = mark::mark("Trial", "1.1.0", BUILD, NOWHERE);
+        put(&folder, "fetched.dylib", &fetched).unwrap();
+        assert_eq!(look_again(), ["1.0.0", "1.1.0"], "the fetched one stays");
+        hold("1.0.1", EARLIER);
+        assert_eq!(look_again(), ["1.0.0", "1.1.0"]);
+        hold("1.2.0", BUILD);
+        assert_eq!(look_again(), ["1.0.0", "1.1.0", "1.2.0"]);
+        assert_eq!(look_again().len(), 3, "copied once");
+
+        std::fs::remove_dir_all(apps.join("Trial.app")).unwrap();
+        assert_eq!(look_again(), Vec::<String>::new(), "its app is gone");
     }
 
     #[test]
