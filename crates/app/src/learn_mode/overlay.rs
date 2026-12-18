@@ -115,11 +115,12 @@ pub(crate) fn show(
         view.targets = targets.to_vec();
     }
     grey::grey_frame(ctx);
-    let screen = ctx.content_rect();
+    // The whole screen, past a phone's safe area: controls reach there too.
+    let screen = ctx.viewport_rect();
     egui::Area::new(Id::unique("learn mode overlay"))
         .order(Order::Foreground)
         .fixed_pos(screen.min)
-        .constrain(false)
+        .constrain_to(screen)
         .fade_in(false)
         .show(ctx, |ui| {
             let blocker = ui.interact(
@@ -148,7 +149,15 @@ pub(crate) fn show(
                     .on_hover_ui_at_pointer(|ui| hint(ui, controls, t.action));
             }
             let done = live::done(ctx);
-            bar(ui, controls, screen, done);
+            let room = bar_room(ctx.content_rect(), done);
+            let rect = bar_place(room, targets, crate::phone::on(ctx));
+            bar(
+                ui,
+                controls,
+                rect,
+                done.is_some_and(|d| d.touch),
+                done.is_none(),
+            );
             if done.is_some_and(|d| done_button(ui, d.rect)) {
                 controls.set_learning(false);
             }
@@ -323,25 +332,37 @@ fn script_column(ui: &mut Ui, controls: &mut Controls, view: &mut View, at: usiz
     ui.add(egui::Label::new(egui::RichText::new(note).size(10.5).color(colour)).wrap());
 }
 
-/// The bar at the bottom: LEARN, what to do now, the modifier picker and,
-/// where the settings button's place has no Done, DONE. It stays left of the
-/// column that `placed` stands in.
-fn bar(ui: &mut Ui, controls: &mut Controls, screen: Rect, placed: Option<live::Done>) {
+/// Where the bar may stand: left of the column Done stands in.
+fn bar_room(screen: Rect, done: Option<live::Done>) -> Rect {
+    done.map_or(screen, |d| screen.with_max_x(d.rect.left() - BAR_MARGIN))
+}
+
+/// The bar's place in `room`: at the bottom, and on a phone, where it would
+/// cover a whole row of controls, at the top, unless more of the `targets`
+/// are there.
+fn bar_place(room: Rect, targets: &[Target], phone: bool) -> Rect {
+    let size = vec2(BAR_WIDTH.min(room.width() - 2.0 * BAR_MARGIN), BAR_HEIGHT);
+    let from_edge = BAR_MARGIN + BAR_HEIGHT / 2.0;
+    let at = |y| Rect::from_center_size(egui::pos2(room.center().x, y), size);
+    let (top, bottom) = (at(room.top() + from_edge), at(room.bottom() - from_edge));
+    let covered = |bar: Rect| targets.iter().filter(|t| bar.intersects(t.rect)).count();
+    if phone && covered(top) <= covered(bottom) {
+        top
+    } else {
+        bottom
+    }
+}
+
+/// The bar in `rect`: LEARN, what to do now, the modifier picker and, with
+/// `leave` (the screen has no Done in the settings button's place), DONE.
+/// A click on it goes to nothing under it.
+fn bar(ui: &mut Ui, controls: &mut Controls, rect: Rect, touch: bool, leave: bool) {
     let Some(session) = controls.learn_session() else {
         return;
     };
-    let touch = placed.is_some_and(|d| d.touch);
     let (line, pick) = (status(session.stage(), touch), session.pick);
-    let screen = placed.map_or(screen, |d| screen.with_max_x(d.rect.left() - BAR_MARGIN));
     let t = theme::get(ui.ctx());
-    let width = BAR_WIDTH.min(screen.width() - 2.0 * BAR_MARGIN);
-    let rect = Rect::from_center_size(
-        egui::pos2(
-            screen.center().x,
-            screen.bottom() - BAR_MARGIN - BAR_HEIGHT / 2.0,
-        ),
-        vec2(width, BAR_HEIGHT),
-    );
+    ui.interact(rect, ui.auto_id_with("learn bar"), Sense::click_and_drag());
     ui.painter().rect(
         rect,
         0.0,
@@ -365,7 +386,7 @@ fn bar(ui: &mut Ui, controls: &mut Controls, screen: Rect, placed: Option<live::
     let mut picked = None;
     let mut done = false;
     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        done = placed.is_none()
+        done = leave
             && ui
                 .add(toolkit::Button::new(tr("DONE")))
                 .on_hover_text(tr("Leave learn mode (Esc)"))
@@ -421,6 +442,28 @@ mod tests {
             let line = status(&stage, true);
             assert!(!line.contains("Esc") && !line.contains("lick"), "{line}");
         }
+    }
+
+    #[test]
+    fn the_bar_goes_to_the_top_only_on_a_phone_and_where_it_covers_less() {
+        let room = Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 400.0));
+        let target = |y| Target {
+            rect: Rect::from_center_size(egui::pos2(400.0, y), vec2(20.0, 20.0)),
+            action: Action::Crossfader,
+        };
+        let (high, low) = (target(20.0), target(380.0));
+        let top = |targets: &[Target], phone| {
+            let bar = bar_place(room, targets, phone);
+            assert!(room.contains_rect(bar));
+            bar.center().y < room.center().y
+        };
+        assert!(top(&[low], true));
+        assert!(top(&[], true));
+        assert!(!top(&[high, high, low], true));
+        assert!(
+            !top(&[low], false),
+            "a bigger screen keeps it at the bottom"
+        );
     }
 
     #[test]

@@ -107,6 +107,48 @@ fn a_tap_on_a_control_arms_it_and_does_not_play() {
 }
 
 #[test]
+fn on_the_phones_mixer_the_bar_covers_no_control_and_takes_its_own_taps() {
+    let mut h = learn(touched("learn-bar-phone", IPHONE));
+    tap_text(&mut h, "Mixer");
+    let word = place(&mut h, "LEARN").expect("the bar is drawn");
+    let row = word.y_range();
+    let under: Vec<Action> = h
+        .app
+        .learn_view
+        .targets
+        .iter()
+        .filter(|t| t.rect.y_range().intersects(row))
+        .map(|t| t.action)
+        .collect();
+    assert!(under.is_empty(), "{under:?}");
+    // The deck tabs are under it: a tap on the bar opens none.
+    super::phone_touch::finger(&mut h, word.center(), &[word.center()]);
+    place(&mut h, "Done");
+    assert_eq!(h.app.hub_slide, None);
+    assert!(learning(&mut h));
+}
+
+#[test]
+fn the_screens_edges_are_learn_modes_too() {
+    let mut h = learn(touched("learn-edges", IPHONE));
+    tap_text(&mut h, "Mixer");
+    // The switch reaches under the safe area: its lowest part works.
+    let switch = place(&mut h, "Tools").expect("the switch").center();
+    let floor = h.ctx.content_rect().bottom();
+    let low = egui::pos2(switch.x, floor + 2.0);
+    assert!(floor + 2.0 < h.screen.y, "the safe area has a foot");
+    super::phone_touch::finger(&mut h, low, &[low]);
+    place(&mut h, "Done");
+    assert_eq!(h.app.phone_column, PhoneColumn::Tools);
+    // The main fader stands beside the safe area: it stays put.
+    let before = h.app.mixer.status().master_volume;
+    let from = egui::pos2(h.ctx.content_rect().left() / 2.0, h.screen.y * 0.3);
+    let to = from + egui::vec2(0.0, h.screen.y * 0.4);
+    super::phone_touch::finger(&mut h, from, &[from, to]);
+    assert!((h.app.mixer.status().master_volume - before).abs() < f32::EPSILON);
+}
+
+#[test]
 #[ignore = "writes pictures; set FADES_LEARN_SHOTS=<dir>"]
 fn pictures_of_learn_mode_on_the_touch_screens() {
     let dir = std::path::PathBuf::from(
@@ -121,8 +163,10 @@ fn pictures_of_learn_mode_on_the_touch_screens() {
         ("ipad", ipad("learn-shot-ipad"), 2.0),
         ("iphone-tools", phone(PhoneColumn::Tools), 3.0),
         ("iphone-pages", phone(PhoneColumn::Pages), 3.0),
+        ("iphone-main", phone(PhoneColumn::Pages), 3.0),
     ] {
         let mut h = learn(h);
+        h.app.settings.hub_main = name == "iphone-main";
         h.textures = Some(crate::test_pictures::Textures::default());
         window(&mut h, pixels, 4)
             .save(dir.join(format!("learn-{name}.png")))
