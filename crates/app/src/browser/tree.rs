@@ -16,6 +16,7 @@ use crate::smartlist_editor::{self, SmartlistEditor};
 use crate::toolkit::popup::{self, Answer as PopupAnswer, Popup};
 use crate::{theme, widgets};
 
+use super::addon_list::{page_mark, page_work};
 use super::dialogs::BrowserAsk;
 use super::files::subfolders;
 use super::walk::{Fold, Group};
@@ -231,24 +232,20 @@ impl Browser {
     }
 
     /// The add-ons' pages, one entry each: a click shows the page in place
-    /// of the track list.
+    /// of the track list, or opens the lists under it.
     pub(super) fn addon_entries(
         &mut self,
         ui: &mut Ui,
         pages: Vec<(crate::addon::PageKey, crate::addon::Page)>,
     ) {
         for (key, page) in pages {
-            let work = crate::widgets::Work {
-                running: page.running,
-                dot: page.busy,
-            };
+            if let Some(lists) = &page.lists {
+                self.addon_lists(ui, &key, &page, lists);
+                continue;
+            }
+            let (mark, work) = (Some(page_mark(&page)), page_work(&page));
             let open =
                 self.lit() == super::lit::Lit::Addon && self.addon_page.as_ref() == Some(&key);
-            let mark = match &page.picture {
-                Some(picture) => Some(crate::widgets::Mark::Picture(picture)),
-                // An add-on page without an icon of its own gets a page's.
-                None => Some(crate::widgets::Mark::Icon(page.icon.unwrap_or(Icon::File))),
-            };
             let entry = crate::widgets::tree_item_mark(ui, open, mark, work, &page.title)
                 .on_hover_text(&page.hint);
             let page = super::Page::Addon(key.clone());

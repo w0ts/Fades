@@ -26,6 +26,8 @@ pub(super) enum Group {
     History,
     /// A section caption of the pane (PLAYLISTS, FOLDERS, GUESTS), by key.
     Caption(&'static str),
+    /// An add-on's entry with lists (`addon_list::group`).
+    Addon(egui::Id),
 }
 
 /// A page the pane opens in place of the track list.
@@ -57,7 +59,10 @@ impl Fold {
     /// closed.
     fn opens_by_default(&self) -> bool {
         match self {
-            Self::Group(group) => matches!(group, Group::Playlists(_) | Group::Caption(_)),
+            Self::Group(group) => matches!(
+                group,
+                Group::Playlists(_) | Group::Caption(_) | Group::Addon(_)
+            ),
             Self::Outside(_, at) => at.is_empty(),
             Self::Dir(_) => false,
         }
@@ -174,11 +179,7 @@ impl Browser {
                     });
                 }
             }
-            TreeNode::AddonPages => out.extend(
-                crate::addon::pages()
-                    .into_iter()
-                    .map(|(key, _)| Stop::Page(Page::Addon(key))),
-            ),
+            TreeNode::AddonPages => self.addon_stops(out),
             // The encoder does not stop in what other devices share; the
             // archive is History's.
             TreeNode::Received | TreeNode::Computers | TreeNode::Archive => {}
@@ -186,6 +187,26 @@ impl Browser {
             empty if !self.item_holds(empty) => {}
             hideable if !self.shown(hideable) => {}
             hideable => self.shown_item_stops(hideable, out),
+        }
+    }
+
+    /// The add-ons' pages, and the lists of those that are open.
+    fn addon_stops(&self, out: &mut Vec<Stop>) {
+        for (key, page) in crate::addon::pages() {
+            let Some(lists) = page.lists else {
+                out.push(Stop::Page(Page::Addon(key)));
+                continue;
+            };
+            let group = super::addon_list::group(&key);
+            out.push(Stop::Group(group));
+            if self.is_open(&Fold::Group(group)) {
+                out.extend(lists.into_iter().map(|l| {
+                    Stop::Source(Source::Addon(crate::addon::ListKey {
+                        page: key.clone(),
+                        list: l.id,
+                    }))
+                }));
+            }
         }
     }
 

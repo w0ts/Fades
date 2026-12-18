@@ -324,6 +324,9 @@ impl Browser {
                 .iter()
                 .find(|n| n.id == *id)
                 .map_or_else(String::new, |n| n.name.clone()),
+            Source::Addon(key) => {
+                crate::addon::list_entry(key).map_or_else(String::new, |list| list.name)
+            }
             _ => self.collection_title(),
         };
         self.save_path(

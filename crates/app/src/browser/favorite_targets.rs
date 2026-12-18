@@ -47,6 +47,7 @@ impl Browser {
             Target::CollectionOf(id) => self.collection_index(id).is_some(),
             Target::GuestCollection(name) => self.guest_collection(name).is_some(),
             Target::Remote { device, list } => self.remote_name(device, list.as_deref()).is_some(),
+            Target::Addon(key) => crate::addon::list_entry(key).is_some(),
             _ => true,
         };
         exists.then_some(target)
@@ -55,7 +56,7 @@ impl Browser {
     /// Whether `page`'s entry is in the pane.
     fn page_exists(&self, page: &Page) -> bool {
         match page {
-            Page::Addon(key) => crate::addon::pages().iter().any(|(k, _)| k == key),
+            Page::Addon(key) => crate::addon::page(key).is_some_and(|p| p.lists.is_none()),
             other => self.shown(other.item()),
         }
     }
@@ -107,6 +108,7 @@ impl Browser {
                 Source::External(self.outside_by_key(&library)?, at)
             }
             Target::Remote { device, list } => Source::Remote(device, list),
+            Target::Addon(key) => Source::Addon(key),
         })
     }
 
@@ -129,6 +131,7 @@ impl Browser {
                 device: device.clone(),
                 list: list.clone(),
             },
+            Source::Addon(key) => Target::Addon(key.clone()),
         };
         crate::favorites::encode(&self.nodes, &target)
     }
@@ -186,6 +189,9 @@ impl Browser {
             Target::Remote { device, list } => self
                 .remote_name(&device, list.as_deref())
                 .unwrap_or_default(),
+            Target::Addon(key) => {
+                crate::addon::list_entry(&key).map_or_else(String::new, |l| l.name)
+            }
         }
     }
 
@@ -283,9 +289,6 @@ fn page_label(page: &Page) -> String {
         Page::Sets => tr("Sets").to_owned(),
         Page::Trash => tr("Trash").to_owned(),
         Page::Editor => tr("Track Editor").to_owned(),
-        Page::Addon(key) => crate::addon::pages()
-            .into_iter()
-            .find(|(k, _)| k == key)
-            .map_or_else(String::new, |(_, page)| page.title),
+        Page::Addon(key) => crate::addon::page(key).map_or_else(String::new, |p| p.title),
     }
 }

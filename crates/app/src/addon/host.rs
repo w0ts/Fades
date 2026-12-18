@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::{CollectionInfo, Host, Icon, PageTracks, Secrets, Services};
+use super::{CollectionInfo, Host, ListKey, PageKey, Secrets, Services};
 use crate::App;
 use crate::deck_view::DeckView;
 use crate::retag::secrets::Secrets as Keys;
@@ -34,20 +34,14 @@ impl Host for App {
         self.browser.track_of_file(path)
     }
 
-    fn list_tracks(&mut self, tracks: PageTracks) -> Option<usize> {
-        self.browser.list_page_tracks(tracks)
-    }
-
-    fn track_menu(
-        &mut self,
-        row: &egui::Response,
-        id: Option<i64>,
-        caption: &str,
-        entries: &[(Icon, String)],
-    ) -> Option<usize> {
-        let decks = self.settings.deck_count;
-        self.browser
-            .page_track_menu(row, id, decks, (caption, entries))
+    fn show_list(&mut self, addon: &str, page: &str, list: &str) {
+        self.browser.show_addon_list(ListKey {
+            page: PageKey {
+                addon: addon.to_owned(),
+                page: page.to_owned(),
+            },
+            list: list.to_owned(),
+        });
     }
 
     fn loaded_tracks(&self) -> Vec<i64> {

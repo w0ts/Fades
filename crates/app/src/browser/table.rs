@@ -260,6 +260,7 @@ impl Browser {
         let reorderable =
             in_playlist.filter(|_| self.sort.is_empty() && self.search.trim().is_empty());
         let mut pending: Vec<Pending> = Vec::new();
+        let mut of_addon = None;
         self.list_keys(ui, &mut pending);
         let mut inline = self.inline.take();
         let mut inline_shown = false;
@@ -268,7 +269,7 @@ impl Browser {
         let ctx = ui.ctx().clone();
         // The rows' left and right edges: the score washes span them.
         let row_span = ui.available_rect_before_wrap().x_range();
-        let columns = self.shown_columns(self.columns.visible());
+        let columns = self.drawn_columns();
         self.fit_on_double_click(ui, &columns);
         let last_column = columns.last().copied();
         let mut builder = TableBuilder::new(ui);
@@ -375,6 +376,7 @@ impl Browser {
                                 }
                             } else if self.match_cell(ui, column, id)
                                 || self.comment_cell(ui, column, n)
+                                || self.addon_cell(ui, column, n)
                             {
                             } else if let Some(rect) = column.cell(ui, n, track, &cx, &t) {
                                 wave = Some(rect);
@@ -491,7 +493,13 @@ impl Browser {
                             pending: &mut pending,
                             actions: &mut *actions,
                         };
-                        track_menu_view::show(ui, &panel, &mut out);
+                        let Some(on) = self.addon_selection() else {
+                            track_menu_view::show(ui, &panel, &mut out);
+                            return;
+                        };
+                        if let Some(entry) = Self::addon_panel(ui, &on, &panel, &mut out) {
+                            of_addon = Some((on, entry));
+                        }
                     });
                 });
             });
@@ -499,6 +507,9 @@ impl Browser {
             self.drawn_rows = rows;
         }
 
+        if let Some(((key, rows), entry)) = of_addon {
+            crate::addon::rows_picked(&key, &rows, entry);
+        }
         match (inline, inline_end) {
             (Some(edit), Some(true)) => self.commit_edit(&edit),
             (Some(edit), None) if !inline_shown => self.commit_edit(&edit),
@@ -602,7 +613,7 @@ impl Browser {
             return;
         };
         let drawn: Vec<BrowserColumn> = self
-            .shown_columns(self.columns.visible())
+            .drawn_columns()
             .into_iter()
             .filter(|&c| super::matches::movable(c))
             .collect();

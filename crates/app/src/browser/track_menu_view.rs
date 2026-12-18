@@ -73,7 +73,6 @@ impl Browser {
             can_generate_stems: count == 1 && self.can_generate_stems(id),
             has_own_stems: count == 1 && self.has_own_stems(id),
             list: match (playlist, &self.source, self.loops) {
-                _ if self.page_tracks().is_some() => List::Other,
                 (_, Source::History(session), _) if self.read_only(id) => {
                     List::GuestPlayed(*session)
                 }

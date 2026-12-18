@@ -31,11 +31,15 @@ pub fn sort_clicked(sorting: &[(BrowserColumn, bool)], column: BrowserColumn) ->
     }
 }
 
-pub fn compare_by(sorting: &[(BrowserColumn, bool)], a: &TrackRow, b: &TrackRow) -> Ordering {
+/// By each criterion of `sorting` in turn, as `compare` orders its column.
+pub fn compare_with(
+    sorting: &[(BrowserColumn, bool)],
+    compare: impl Fn(BrowserColumn) -> Ordering,
+) -> Ordering {
     sorting
         .iter()
         .map(|&(c, ascending)| {
-            let o = c.compare(a, b);
+            let o = compare(c);
             if ascending { o } else { o.reverse() }
         })
         .find(|o| o.is_ne())
@@ -118,10 +122,17 @@ pub enum BrowserColumn {
     KeyMatch,
     /// The comment of the playlist entry, only in a regular playlist.
     PlaylistComment,
+    /// What an add-on says of its list's rows, only in such a list
+    /// (`addon::ListRow`).
+    Sync,
+    Quality,
 }
 
 impl BrowserColumn {
-    pub const ALL: [Self; 36] = [
+    /// The columns an add-on's list always shows, and no other list has.
+    pub const OF_ADDONS: [Self; 2] = [Self::Sync, Self::Quality];
+
+    pub const ALL: [Self; 38] = [
         Self::Number,
         Self::BpmMatch,
         Self::KeyMatch,
@@ -158,6 +169,8 @@ impl BrowserColumn {
         Self::FileSize,
         Self::FileName,
         Self::Location,
+        Self::Sync,
+        Self::Quality,
     ];
 
     pub fn defaults() -> Vec<Self> {
@@ -212,6 +225,8 @@ impl BrowserColumn {
             Self::BpmMatch => "✨ BPM",
             Self::KeyMatch => "✨ Key",
             Self::PlaylistComment => "Playlist comment",
+            Self::Sync => "Sync",
+            Self::Quality => "Quality",
         }
     }
 
@@ -250,6 +265,8 @@ impl BrowserColumn {
             | Self::Comment2
             | Self::PlaylistComment
             | Self::Location
+            | Self::Sync
+            | Self::Quality
             | Self::Stems => free(200.0),
         }
     }
@@ -327,6 +344,8 @@ impl BrowserColumn {
             | Self::Stems
             | Self::BpmMatch
             | Self::KeyMatch
+            | Self::Sync
+            | Self::Quality
             | Self::PlaylistComment => Ordering::Equal,
             Self::Color => a.color.cmp(&b.color),
             Self::Title => text(&a.title, &b.title),
@@ -411,6 +430,8 @@ impl BrowserColumn {
             | Self::Stems
             | Self::BpmMatch
             | Self::KeyMatch
+            | Self::Sync
+            | Self::Quality
             | Self::PlaylistComment => String::new(),
             Self::Color => fades_library::smart::COLOR_NAMES[usize::from(track.color.min(7))]
                 .replace("None", ""),
@@ -812,10 +833,15 @@ impl ColumnLayout {
     }
 
     pub fn visible(&self) -> Vec<BrowserColumn> {
+        self.visible_with(&[])
+    }
+
+    /// The columns shown, with `always` in their places.
+    pub fn visible_with(&self, always: &[BrowserColumn]) -> Vec<BrowserColumn> {
         self.order
             .iter()
             .copied()
-            .filter(|c| !self.hidden.contains(c))
+            .filter(|c| !self.hidden.contains(c) || always.contains(c))
             .collect()
     }
 
@@ -1003,8 +1029,9 @@ mod tests {
         };
         let (a, b) = (row("Ann", "B"), row("Ann", "A"));
         let s = [(BrowserColumn::Artist, true), (BrowserColumn::Title, false)];
-        assert_eq!(compare_by(&s, &a, &b), Ordering::Less);
-        assert_eq!(compare_by(&s[..1], &a, &b), Ordering::Equal);
+        assert_eq!(compare_with(&s, |c| c.compare(&a, &b)), Ordering::Less);
+        let first = compare_with(&s[..1], |c| c.compare(&a, &b));
+        assert_eq!(first, Ordering::Equal);
     }
 
     #[test]
