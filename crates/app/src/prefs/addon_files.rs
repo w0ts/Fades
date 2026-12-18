@@ -1,11 +1,11 @@
-//! The add-ons in files of their own: a switch each, and a button that adds one.
+//! The add-ons in files of their own: a switch each.
 
 use eframe::egui::Ui;
 
 use crate::addon::files::{self, AddonFile, Answer};
 use crate::i18n::tr;
 use crate::prefs::{Global, search};
-use crate::toolkit::{Button, text};
+use crate::toolkit::text;
 
 /// A file, as the list shows it.
 #[derive(Debug, Clone)]
@@ -16,6 +16,9 @@ pub(crate) struct Listed {
 }
 
 pub(super) fn rows(ui: &mut Ui, answers: &mut Vec<Answer>, listed: &[Listed]) -> Option<Global> {
+    if listed.is_empty() {
+        return None;
+    }
     let mut action = None;
     search::heading(ui, "Add-ons");
     for (place, Listed { file, fits }) in listed.iter().enumerate() {
@@ -39,13 +42,6 @@ pub(super) fn rows(ui: &mut Ui, answers: &mut Vec<Answer>, listed: &[Listed]) ->
                 *answers = files::answered(answers, &file.sha256, false);
             }
         }
-    }
-    if ui
-        .add(Button::new(tr("Add an Add-on…")))
-        .on_hover_text(tr("Adds an add-on from its file"))
-        .clicked()
-    {
-        action = Some(Global::AddAddon);
     }
     action
 }

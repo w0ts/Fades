@@ -230,8 +230,6 @@ pub enum Global {
     ResetSettings,
     /// The setup from its first step.
     RunSetup,
-    /// An add-on from a file.
-    AddAddon,
     /// The add-on at this place in the list was switched on: asked about like a new one.
     AskAddon(usize),
     /// Another music folder.
