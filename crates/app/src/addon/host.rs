@@ -60,6 +60,12 @@ impl Host for App {
 
     fn library_changed(&mut self) {
         self.browser.refresh_soon();
+        // Not while files are half moved: after that.
+        if !self.moving.at_rest() {
+            self.music_folder.import_waits = true;
+        } else if !self.music_folder.import_waits {
+            self.browser.import_music_folders();
+        }
     }
 
     fn notify(&mut self, text: &str) {

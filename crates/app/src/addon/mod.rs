@@ -202,7 +202,8 @@ pub trait Host {
     /// same times: read the files again, forget their stems, and analyse them again
     /// (tempo and grid too; locked ones stay as they are).
     fn audio_replaced(&mut self, ids: &[i64]);
-    /// Tracks or playlists were added or changed: refresh the browser.
+    /// Tracks, playlists or files in the music folders were added or changed: refresh
+    /// the browser and add the music folders' new files to the library.
     fn library_changed(&mut self);
     /// A short message for the user.
     fn notify(&mut self, text: &str);

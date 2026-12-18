@@ -142,6 +142,40 @@ fn a_drive_away_keeps_its_tracks_and_a_drive_back_is_scanned_once() {
     h.until("deck A loads it", |app| app.decks[0].track_id() == Some(id));
 }
 
+/// A file an add-on puts in a music folder while the app runs is a track of
+/// the library at once, with its import date, not only at the next start.
+#[test]
+fn a_file_an_addon_puts_in_a_music_folder_joins_the_library() {
+    let mut h = Harness::new("addon-file");
+    let folder = h.dir.join("Music");
+    let inside = folder.join("2026-12");
+    std::fs::create_dir_all(&inside).unwrap();
+    h.app.set_music_folders(std::slice::from_ref(&folder));
+    h.frame();
+    let file = silent_wav(&inside, "Fetched");
+    crate::addon::Host::library_changed(&mut *h.app);
+    h.until("the folders are read", |app| {
+        app.settings.folder_scans.contains_key(&folder)
+    });
+    let id = h.in_collection(&file).expect("a track of the library");
+    let track = h.app.browser.library().unwrap().track(id).unwrap().unwrap();
+    assert!(!track.import_date.is_empty(), "with its import date");
+}
+
+/// While files are being moved nothing looks for new ones.
+#[test]
+fn an_addons_change_waits_for_a_move_of_the_files() {
+    let mut h = Harness::new("addon-file-moving");
+    let folder = h.dir.join("Music");
+    std::fs::create_dir_all(&folder).unwrap();
+    h.app.set_music_folders(std::slice::from_ref(&folder));
+    h.frame();
+    h.app.music_folder.import_waits = true;
+    silent_wav(&folder, "Fetched");
+    crate::addon::Host::library_changed(&mut *h.app);
+    assert_eq!(h.app.browser.running_tasks(), [] as [&str; 0]);
+}
+
 #[test]
 fn a_playing_deck_keeps_playing_when_its_drive_goes() {
     let mut h = Harness::new("drive-playing");
