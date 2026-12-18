@@ -70,7 +70,7 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         self.tempo_screen(ui, state, rect, &t, PHONE_TEMPO_SIZE);
         let switch = crate::toolkit::Button::new(tr(self.phone_column.switch_label())).size(size);
-        if ui.add(switch).clicked() {
+        if crate::learn_mode::live::clicked(&ui.add(switch)) {
             self.phone_column = self.phone_column.other();
         }
     }

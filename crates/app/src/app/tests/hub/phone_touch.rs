@@ -44,7 +44,11 @@ fn texts(h: &mut Harness) -> Vec<(String, egui::Rect)> {
 /// point, one frame per step (a touch and the pointer events that go with
 /// it, as the app gets them on the phone). Returns the texts of the last
 /// frame.
-fn finger(h: &mut Harness, at: egui::Pos2, path: &[egui::Pos2]) -> Vec<(String, egui::Rect)> {
+pub(super) fn finger(
+    h: &mut Harness,
+    at: egui::Pos2,
+    path: &[egui::Pos2],
+) -> Vec<(String, egui::Rect)> {
     let insets = insets();
     let down = vec![
         touch(at, egui::TouchPhase::Start),
@@ -67,7 +71,7 @@ fn finger(h: &mut Harness, at: egui::Pos2, path: &[egui::Pos2]) -> Vec<(String, 
 }
 
 /// A tap of a finger on the text `label`.
-fn tap_text(h: &mut Harness, label: &str) {
+pub(super) fn tap_text(h: &mut Harness, label: &str) {
     let at = place(h, label)
         .unwrap_or_else(|| panic!("no {label} drawn"))
         .center();
@@ -89,7 +93,7 @@ fn settle_with_insets(h: &mut Harness) {
 }
 
 /// The topmost text `label` as the last frame drew it.
-fn place(h: &mut Harness, label: &str) -> Option<egui::Rect> {
+pub(super) fn place(h: &mut Harness, label: &str) -> Option<egui::Rect> {
     texts(h)
         .into_iter()
         .filter(|(t, _)| t == label)
@@ -100,7 +104,7 @@ fn place(h: &mut Harness, label: &str) -> Option<egui::Rect> {
 /// A phone's harness: a fingertip's reach as on iOS (`interact_radius`),
 /// and the screen touched once, which egui needs before it lets a list
 /// scroll under a finger.
-fn touched(name: &str, native: egui::Vec2) -> Harness {
+pub(super) fn touched(name: &str, native: egui::Vec2) -> Harness {
     let mut h = phone_of(name, native);
     h.ctx
         .all_styles_mut(|s| s.interaction.interact_radius = 14.0);

@@ -693,6 +693,7 @@ fn frame_with_input(
 mod column_buttons;
 mod interleaved;
 mod jobs;
+mod learn;
 mod mixer_stems;
 mod pair_buttons;
 mod pair_meters;

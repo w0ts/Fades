@@ -7,10 +7,12 @@
 //!
 //! The views name their controls with [`tag`] as they draw them (only
 //! while learn mode is on); [`overlay::show`] draws over everything at the
-//! end of the frame and takes the pointer, so nothing under it moves.
+//! end of the frame and takes the pointer, so nothing under it moves but
+//! the buttons that change the page ([`live`]).
 
 mod details;
 mod grey;
+pub(crate) mod live;
 pub(crate) mod overlay;
 
 use eframe::egui::{self, Color32, Id, Pos2, Rect, Stroke, Ui};
@@ -42,6 +44,7 @@ pub(crate) fn begin_frame(ctx: &egui::Context, on: bool) {
         d.insert_temp(on_id(), on);
         d.remove_temp::<Vec<Target>>(targets_id());
     });
+    live::begin_frame(ctx, on);
 }
 
 /// Whether learn mode is on this frame.

@@ -3,7 +3,8 @@
 //! mapped (yellow when mapped), a bar at the bottom with what to do next
 //! and the modifier picker, the pointer's hint and the right-click mapping
 //! panel. The overlay takes every click and drag, so nothing under it
-//! moves while learning.
+//! moves while learning; the buttons that change the page get theirs back
+//! ([`live`]), and Done glows in the settings button's place.
 
 use eframe::egui::{
     self, Align, Id, Key, Layout, Modifiers, Order, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder,
@@ -14,13 +15,13 @@ use fades_control::modifier::MAX;
 use fades_control::screen_learn::{ModifierPick, Stage};
 
 use super::details::{self, Edit};
-use super::{Target, YELLOW, grey, look, outline, target_at};
+use super::{Target, YELLOW, grey, live, look, outline, target_at};
 use crate::controls::Controls;
 use crate::deck_view::layout_menu::{ROW_GAP, panel_button};
 use crate::i18n::tr;
 use crate::select::select;
 use crate::toolkit::Icon;
-use crate::{menu_columns, theme, toolkit, widgets};
+use crate::{menu_columns, repaint, theme, toolkit, widgets};
 
 /// What the overlay keeps from one frame to the next.
 #[derive(Debug, Default)]
@@ -42,9 +43,16 @@ const BAR_MARGIN: f32 = 4.0;
 /// The widest the bar gets.
 const BAR_WIDTH: f32 = 900.0;
 
-/// The line in the bar: what to do now.
-pub(crate) fn status(stage: &Stage) -> String {
+/// How long Done's glow takes to come and go, in seconds.
+const GLOW_PERIOD: f64 = 1.6;
+/// How far Done's glow reaches.
+const GLOW_REACH: u8 = 16;
+
+/// The line in the bar: what to do now; a `touch` screen has no Esc and no
+/// right-click.
+pub(crate) fn status(stage: &Stage, touch: bool) -> String {
     match stage {
+        Stage::Picking if touch => tr("Tap a control to map it · hold it: its mapping").to_owned(),
         Stage::Picking => {
             tr("Click a control to map it · right-click: its mapping · Esc: leave").to_owned()
         }
@@ -52,12 +60,20 @@ pub(crate) fn status(stage: &Stage) -> String {
             "{} {} · {}",
             tr("Move a control on the controller for"),
             learn.action.label(),
-            tr("Esc: cancel")
+            if touch {
+                tr("tap it again: cancel")
+            } else {
+                tr("Esc: cancel")
+            }
         ),
         Stage::Captured { action, input } => format!(
             "{input} → {} · {}",
             action.label(),
-            tr("click another control")
+            if touch {
+                tr("tap another control")
+            } else {
+                tr("click another control")
+            }
         ),
     }
 }
@@ -115,6 +131,7 @@ pub(crate) fn show(
             let hovered = pointer.and_then(|p| target_at(targets, p));
             paint_targets(ui, controls, targets, hovered);
             if blocker.clicked()
+                && !pointer.is_some_and(|at| live::hand_on(ctx, at))
                 && let Some(t) = hovered
             {
                 controls.learn_click(t.action);
@@ -130,8 +147,41 @@ pub(crate) fn show(
                     .clone()
                     .on_hover_ui_at_pointer(|ui| hint(ui, controls, t.action));
             }
-            bar(ui, controls, screen);
+            let done = live::done(ctx);
+            bar(ui, controls, screen, done);
+            if done.is_some_and(|d| done_button(ui, d.rect)) {
+                controls.set_learning(false);
+            }
         });
+}
+
+/// How strong Done's glow is at `seconds`: from 0 to 1 and back.
+fn glow(seconds: f64) -> f32 {
+    let turn = (seconds / GLOW_PERIOD).fract() as f32 * std::f32::consts::TAU;
+    0.5 - 0.5 * turn.cos()
+}
+
+/// Done in the settings button's place, glowing: the way out of learn mode.
+/// Returns whether it was pressed.
+fn done_button(ui: &mut Ui, rect: Rect) -> bool {
+    let accent = theme::get(ui.ctx()).accent;
+    let glow = glow(ui.input(|i| i.time));
+    let shadow = egui::Shadow {
+        offset: [0, 0],
+        blur: GLOW_REACH,
+        spread: GLOW_REACH / 4,
+        color: accent.gamma_multiply(0.25 + 0.75 * glow),
+    };
+    ui.painter()
+        .add(shadow.as_shape(rect, toolkit::button::RADIUS));
+    let button = toolkit::Button::new(tr("Done"))
+        .lit(true)
+        .color(accent.lerp_to_gamma(egui::Color32::WHITE, 0.3 * glow))
+        .size(rect.size());
+    repaint::Pace::After(repaint::SEPARATING_FRAME).request(ui.ctx());
+    ui.put(rect, button)
+        .on_hover_text(tr("Leave learn mode (Esc)"))
+        .clicked()
 }
 
 /// The outline of every control: yellow when mapped, white and thick
@@ -273,13 +323,16 @@ fn script_column(ui: &mut Ui, controls: &mut Controls, view: &mut View, at: usiz
     ui.add(egui::Label::new(egui::RichText::new(note).size(10.5).color(colour)).wrap());
 }
 
-/// The bar at the bottom: LEARN, what to do now, the modifier picker and
-/// DONE.
-fn bar(ui: &mut Ui, controls: &mut Controls, screen: Rect) {
+/// The bar at the bottom: LEARN, what to do now, the modifier picker and,
+/// where the settings button's place has no Done, DONE. It stays left of the
+/// column that `placed` stands in.
+fn bar(ui: &mut Ui, controls: &mut Controls, screen: Rect, placed: Option<live::Done>) {
     let Some(session) = controls.learn_session() else {
         return;
     };
-    let (line, pick) = (status(session.stage()), session.pick);
+    let touch = placed.is_some_and(|d| d.touch);
+    let (line, pick) = (status(session.stage(), touch), session.pick);
+    let screen = placed.map_or(screen, |d| screen.with_max_x(d.rect.left() - BAR_MARGIN));
     let t = theme::get(ui.ctx());
     let width = BAR_WIDTH.min(screen.width() - 2.0 * BAR_MARGIN);
     let rect = Rect::from_center_size(
@@ -312,10 +365,11 @@ fn bar(ui: &mut Ui, controls: &mut Controls, screen: Rect) {
     let mut picked = None;
     let mut done = false;
     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        done = ui
-            .add(toolkit::Button::new(tr("DONE")))
-            .on_hover_text(tr("Leave learn mode (Esc)"))
-            .clicked();
+        done = placed.is_none()
+            && ui
+                .add(toolkit::Button::new(tr("DONE")))
+                .on_hover_text(tr("Leave learn mode (Esc)"))
+                .clicked();
         select("learn-modifier", pick_text(pick))
             .width(150.0)
             .show(ui, |ui| {
@@ -347,9 +401,9 @@ mod tests {
 
     #[test]
     fn the_bar_says_what_to_do_at_each_step() {
-        assert!(status(&Stage::Picking).starts_with("Click a control"));
+        assert!(status(&Stage::Picking, false).starts_with("Click a control"));
         let volume = Action::Volume { channel: 0 };
-        let armed = status(&Stage::Armed(Learn::new(volume)));
+        let armed = status(&Stage::Armed(Learn::new(volume)), false);
         assert!(armed.contains(&volume.label()), "{armed}");
         assert!(armed.contains("Esc"));
         let input = Input::Midi {
@@ -357,11 +411,23 @@ mod tests {
             kind: MidiKind::Cc,
             number: 7,
         };
-        let done = status(&Stage::Captured {
+        let captured = Stage::Captured {
             action: volume,
             input,
-        });
+        };
+        let done = status(&captured, false);
         assert!(done.starts_with("Ch01 CC 007 → "), "{done}");
+        for stage in [Stage::Picking, Stage::Armed(Learn::new(volume)), captured] {
+            let line = status(&stage, true);
+            assert!(!line.contains("Esc") && !line.contains("lick"), "{line}");
+        }
+    }
+
+    #[test]
+    fn dones_glow_comes_and_goes() {
+        assert!(glow(0.0) < 0.01);
+        assert!(glow(GLOW_PERIOD / 2.0) > 0.99);
+        assert!(glow(GLOW_PERIOD * 7.0) < 0.01);
     }
 
     #[test]

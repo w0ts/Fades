@@ -11,6 +11,7 @@ use super::DrawnRow;
 use crate::deck_view::heights;
 use crate::hub::{self, Slide};
 use crate::i18n::tr;
+use crate::learn_mode::live;
 use crate::mixer_layout::{self, CARD_MARGINS, RowMixer, STRIP_GAP};
 use crate::suggest_panel;
 use crate::{App, theme, watchdog};
@@ -873,7 +874,7 @@ impl App {
             } else if side {
                 let back = column_button(tr("Main"), on_main);
                 // Over the preferences it only goes back.
-                if ui.add_sized(size, back).clicked() && !(self.leave_prefs() && on_main) {
+                if live::clicked(&ui.add_sized(size, back)) && !(self.leave_prefs() && on_main) {
                     // From the library, back to the main screen; on it, over
                     // to the mixer.
                     if on_main {
@@ -898,7 +899,7 @@ impl App {
                 }
                 false
             } else {
-                ui.add_sized(size, column_button("FX", open)).clicked()
+                live::clicked(&ui.add_sized(size, column_button("FX", open)))
             };
             let pressed = pressed && !(self.leave_prefs() && open);
             if pressed && on_main {
@@ -920,7 +921,7 @@ impl App {
                 }
                 if main_screen && !touch {
                     let label = format!("{} {}", self.main_deck_count(phone), tr("decks"));
-                    if ui.add_sized(size, column_button(&label, false)).clicked() {
+                    if live::clicked(&ui.add_sized(size, column_button(&label, false))) {
                         self.settings.main_four = !self.settings.main_four;
                     }
                 }
@@ -969,7 +970,7 @@ impl App {
                     if self.phone_column == super::PhoneColumn::Tools {
                         self.phone_tools_grid(ui, state, size);
                     } else {
-                        self.phone_foot(ui, width);
+                        self.phone_foot(ui, size);
                     }
                 } else {
                     crate::toolkit::button::fill_size(ui, vec2(width, TOUCH_BUTTON), |ui| {
@@ -1032,8 +1033,13 @@ impl App {
 
     /// A phone's column under AUTO and MASTER: the clock and the battery,
     /// then the same two meters as an iPad's; where they do not fit, the
-    /// column scrolls to them.
-    fn phone_foot(&mut self, ui: &mut Ui, width: f32) {
+    /// column scrolls to them. In learn mode Done stands over them: the gear
+    /// is on the tools side.
+    fn phone_foot(&mut self, ui: &mut Ui, size: egui::Vec2) {
+        if crate::learn_mode::is_on(ui.ctx()) {
+            self.hub_gear_button(ui, size);
+        }
+        let width = size.x;
         self.phone_status(ui, width);
         self.hub_meters(ui, width);
     }
@@ -1131,7 +1137,7 @@ impl App {
                 MainChoice::Cd => pair_indicators(ui, response.rect, (state, warning_s), 2),
                 MainChoice::All => {}
             }
-            if response.clicked() {
+            if live::clicked(&response) {
                 self.leave_prefs();
                 self.settings.hub_main = true;
                 self.hub_slide = None;
@@ -1152,7 +1158,7 @@ impl App {
             tr("Mixer"),
             self.hub_slide.is_none() && !self.settings.hub_main,
         );
-        if ui.add_sized(size, mixer).clicked() {
+        if live::clicked(&ui.add_sized(size, mixer)) {
             self.leave_prefs();
             self.settings.hub_main = false;
             self.hub_slide = None;
@@ -1208,7 +1214,7 @@ impl App {
                 let at = main.rect.shrink2(vec2(6.0, 0.0));
                 tab_meter(ui, at, main.rect.bottom() - 10.0, (level, cut));
             }
-            if main.clicked() {
+            if live::clicked(&main) {
                 // Off the main screens, back to the one last used; on one,
                 // over to the other.
                 if self.hub_slide.take().is_none() {
@@ -1427,7 +1433,7 @@ impl App {
                     egui::FontId::proportional(Type::CAPTION),
                     ink,
                 );
-                if response.clicked() {
+                if live::clicked(&response) {
                     self.hub_slide = hub::tapped(self.hub_slide, Slide::Deck(deck));
                 }
             }
@@ -1440,6 +1446,7 @@ impl App {
     }
 
     /// The preferences: an icon, drawn here because the fonts have no gear.
+    /// In learn mode its place is Done's.
     pub(super) fn hub_gear_button(&mut self, ui: &mut Ui, size: egui::Vec2) {
         let response = ui.add(
             crate::toolkit::Button::new("")
@@ -1449,6 +1456,7 @@ impl App {
         let colour = ui.style().interact(&response).fg_stroke.color;
         draw_gear(ui.painter(), response.rect.center(), colour);
         self.hub_gear = response.rect;
+        live::place_done(&response, phone_library(ui.ctx()));
         if response.on_hover_text(tr("Preferences")).clicked() {
             self.prefs.toggle();
         }
@@ -1518,7 +1526,7 @@ impl App {
 
     fn hub_button(&mut self, ui: &mut Ui, label: &str, slide: Slide, size: egui::Vec2) {
         let on = self.hub_slide == Some(slide);
-        if ui.add_sized(size, column_button(label, on)).clicked() {
+        if live::clicked(&ui.add_sized(size, column_button(label, on))) {
             // Over the preferences, the shown screen's button only goes back.
             if self.leave_prefs() && on {
                 return;
