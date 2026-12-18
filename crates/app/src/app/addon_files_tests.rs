@@ -117,10 +117,8 @@ fn the_file_for_another_build_stays_shut_until_the_right_one_opens() {
     let listed = app.prefs.addon_files.clone().unwrap();
     assert!(!listed[0].fits);
 
-    let source = tempfile::tempdir().unwrap();
-    let new = source.path().join("b.dylib");
-    std::fs::write(&new, mark("Stand-in", "1.0.0", BUILD)).unwrap();
-    app.add_addon_file(&new);
+    files::put(dir.path(), "b.dylib", &mark("Stand-in", "1.0.0", BUILD)).unwrap();
+    app.open_addon_files_in(opener(), dir.path().to_owned());
     let file = app.addon_files.asking.pop_front().unwrap();
     assert_eq!(file.path, dir.path().join("b.dylib"));
     app.answer_addon_file(&file, true);
@@ -148,15 +146,21 @@ fn a_newer_file_of_an_open_addon_takes_its_place_at_the_next_start() {
 }
 
 #[test]
-fn a_file_that_is_no_addon_is_not_added() {
+fn an_addon_for_another_version_is_asked_about_before_its_next_file_is_fetched() {
     let dir = tempfile::tempdir().unwrap();
+    let version = crate::support::version();
+    let older = mark::mark("Stand-in", version, "older", ["o/r", "R", ""]);
+    files::put(dir.path(), "a.dylib", &older).unwrap();
     let mut app = app_in(dir.path());
-    let source = tempfile::tempdir().unwrap();
-    let other = source.path().join("c.dylib");
-    std::fs::write(&other, b"something else").unwrap();
-    app.add_addon_file(&other);
-    assert!(app.addon_files.asking.is_empty());
-    assert!(!dir.path().join("c.dylib").exists());
+    let file = app.addon_files.asking.pop_front().expect("asked about");
+    assert!(app.addon_files.fetching.is_empty(), "nothing before a yes");
+    app.answer_addon_file(&file, false);
+    app.open_addon_files_in(opener(), dir.path().to_owned());
+    assert!(app.addon_files.asking.is_empty(), "a no is kept");
+    // A yes to a file of this very version: there is no other to fetch, and it stays shut.
+    app.answer_addon_file(&file, true);
+    assert!(app.addon_files.fetching.is_empty());
+    assert!(!present());
 }
 
 #[test]

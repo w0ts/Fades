@@ -652,12 +652,14 @@ no General page.
   rows (how its edition gets new versions) are drawn on that page through
   `Addon::updates_ui`.
 - **Add-ons in files of their own** (the Mac app, `addon::files`) have a
-  section at the end of the General page: a switch for each, with its name
-  and version, and "Add an Add-on…". One made for another version of the app
-  has a note in place of the switch. Switching one on asks the same question
-  as adding it; the question waits while the setup fills the window.
-  macOS blocks a downloaded add-on: the question says so, and after "Add" the
-  app unblocks that one file itself, with no Terminal step. After the app was
+  section at the end of the General page while there are any: a switch for
+  each, with its name and version. One made for another version of the app
+  has a note in place of the switch. An add-on is an app of its own in
+  Applications that only holds it: the app finds it there at its start and asks
+  once, and once its app is deleted the next start is without it. Switching
+  one on asks the same question; the question waits while the setup fills the
+  window. macOS blocks a downloaded add-on: the question says so, and after
+  "Add" the app unblocks it itself, with no Terminal step. After the app was
   changed by hand, an add-on in use that says where its files come from is
   fetched for the new version without a question; a toast says it fits again.
 - A page with no section to show (every one switched off, or not on this
