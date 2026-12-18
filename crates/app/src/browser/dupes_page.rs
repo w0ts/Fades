@@ -273,8 +273,7 @@ impl Browser {
                                 });
                             }
                             r.col(|ui| {
-                                ui.label(rich(path.as_str(), Ink::Faint))
-                                    .on_hover_text(&path);
+                                ui.label(rich(path.as_str(), plain)).on_hover_text(&path);
                             });
                             if r.response().clicked() {
                                 keep = id;
