@@ -27,6 +27,9 @@ impl App {
                 let cues = track.map_or_else(Vec::new, |t| self.browser.automatic_cues(t));
                 if let Some(t) = track {
                     self.browser.find_section_map(t, &cues);
+                    if deck != EDITOR {
+                        self.browser.check_bar_one(t);
+                    }
                 }
                 self.view_mut(deck).automatic.set(track, cues);
             }

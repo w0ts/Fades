@@ -8,6 +8,7 @@
 
 use fades_formats::tempo::{Anchor, Beats as _, TempoMap};
 
+use super::bar_one::bar_votes;
 use super::count::count;
 use super::fold::folded;
 use super::measure::{Curve, spread};
@@ -37,9 +38,6 @@ pub const KEEP_S: f64 = 0.005;
 /// and the model's are compared, and the track's tempo is tried for the
 /// steady grid.
 const SAME_BEAT: f64 = 0.01;
-/// Downbeats within this of a beat of the track's grid vote for its bar
-/// one, s.
-const DOWNBEAT_REACH_S: f64 = 0.035;
 
 /// Where the chosen grid comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,17 +229,15 @@ fn same_beat(a: f64, b: f64) -> bool {
 /// `map` numbered so its bar ones fall where most `downbeats` are; as it
 /// is without downbeats near its beats.
 pub fn with_bar_one(map: &TempoMap, downbeats: &[f64]) -> TempoMap {
-    let mut votes = [0usize; 4];
-    for &d in downbeats {
-        let beat = map.beat_at(d);
-        let nearest = beat.round();
-        if (map.time_of(nearest) - d).abs() <= DOWNBEAT_REACH_S {
-            votes[nearest.rem_euclid(4.0) as usize] += 1;
-        }
+    let votes = bar_votes(map, downbeats);
+    match (0..4).filter(|&r| votes[r] > 0).max_by_key(|&r| votes[r]) {
+        Some(shift) => renumbered(map, shift),
+        None => map.clone(),
     }
-    let Some(shift) = (0..4).filter(|&r| votes[r] > 0).max_by_key(|&r| votes[r]) else {
-        return map.clone();
-    };
+}
+
+/// `map` with beat `shift` of its bars as bar one.
+pub(super) fn renumbered(map: &TempoMap, shift: usize) -> TempoMap {
     let anchors = map
         .anchors()
         .iter()

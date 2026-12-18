@@ -90,8 +90,24 @@ impl Browser {
         }
     }
 
+    /// `track`'s grid changed: the sections and automatic cues found on the
+    /// earlier one are looked for again on it, and the pads filled from them
+    /// follow. A track never looked at is left for when it is loaded.
+    pub(super) fn sections_on_new_grid(&mut self, track: i64) {
+        let looked_at = self
+            .lib
+            .as_ref()
+            .is_ok_and(|lib| matches!(lib.automatic_cues(track), Ok(Some(_))));
+        if !looked_at {
+            return;
+        }
+        if let Some(job) = self.section_job(track) {
+            self.queue_sections(vec![job], Purpose::Map);
+        }
+    }
+
     /// The section job of `track`: its file and its stored grid.
-    fn section_job(&self, track: i64) -> Option<Job> {
+    pub(super) fn section_job(&self, track: i64) -> Option<Job> {
         let row = self.row_or_library(track)?;
         let grid = fades_library::grid::track_map(&row, &[])?;
         let file = fades_library::paths::local_file(&row.path)?;

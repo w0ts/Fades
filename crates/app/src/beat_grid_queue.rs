@@ -1,13 +1,17 @@
 //! Beat grids from the beat model for the tracks the user asks for
-//! ([`BeatGridQueue::now`]), one track at a time on one thread at the
-//! lowest priority, paced with the other background work: while a deck
-//! plays it waits for its turn ([`crate::background_pace`]). The model
+//! ([`BeatGridQueue::now`]), and bar one alone for the tracks just analysed
+//! or loaded ([`BeatGridQueue::later`]), one track at a time on one thread
+//! at the lowest priority, paced with the other background work: while a
+//! deck plays it waits for its turn ([`crate::background_pace`]). The model
 //! finds the beats and downbeats, and the rule
 //! ([`fades_analysis::flexgrid::choose`]) gives a steady grid, or one with
 //! tempo changes where it clearly sits better. The onsets come from the
 //! track's drum stem when it has one. Nothing is taken unless the model is
 //! there.
-//! "Analyse harder" ([`Job::harder`]) runs the model on the track's stems
+//! [`What::BarOne`] keeps the tempo and every beat of the track's grid and
+//! only numbers its bars, where the model's downbeats and the low end agree
+//! ([`flexgrid::settled`]).
+//! "Analyse harder" ([`What::Harder`]) runs the model on the track's stems
 //! instead and keeps a grid from them only when it is clearly tighter
 //! ([`flexgrid::harder`]).
 
@@ -28,6 +32,17 @@ use crate::background_jobs::{Job as BackgroundJob, JobKind};
 /// The model's threads: a background pass, never in the way of the decks.
 const THREADS: usize = 1;
 
+/// What a track is taken for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum What {
+    /// "Analyse beat grid": a grid from the model.
+    Grid,
+    /// "Analyse harder": the model runs on the stems (needs them).
+    Harder,
+    /// The grid it has, only its bar one looked for.
+    BarOne,
+}
+
 /// A track to give a grid.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
@@ -37,16 +52,20 @@ pub struct Job {
     pub stems: Option<PathBuf>,
     /// The grid it has.
     pub today: Option<TempoMap>,
-    /// "Analyse harder": the model runs on the stems (needs `stems`).
-    pub harder: bool,
+    pub what: What,
+    /// The grid whose bar lines stand where the model and the low end do not
+    /// agree on them: the track's own, or the one it had before an analysis
+    /// that took the model's word alone.
+    pub before: Option<TempoMap>,
 }
 
 /// A track's new grid; `Ok(None)` when it keeps the one it has.
 #[derive(Debug)]
 pub struct Done {
     pub track: i64,
-    /// The job ran on the stems ([`Job::harder`]).
-    pub harder: bool,
+    pub what: What,
+    /// The grid the track had when it was asked ([`Job::today`]).
+    pub today: Option<TempoMap>,
     pub result: Result<Option<TempoMap>, String>,
 }
 
@@ -58,8 +77,8 @@ pub type Run = fn(&Job, &Path, &mut Option<BeatModel>) -> Result<Option<TempoMap
 struct Shared {
     jobs: VecDeque<Job>,
     running: bool,
-    /// The track the worker took last, and whether "Analyse harder" asked.
-    current: Option<(i64, bool)>,
+    /// The track the worker took last, and what for.
+    current: Option<(i64, What)>,
 }
 
 #[derive(Debug)]
@@ -117,11 +136,26 @@ impl BeatGridQueue {
         if !self.ready() {
             return false;
         }
-        self.queue(jobs, wake);
+        self.queue(jobs, true, wake);
         true
     }
 
-    fn queue(&mut self, jobs: Vec<Job>, wake: &eframe::egui::Context) {
+    /// Queues `job`, which nobody asked for, after those waiting; left out
+    /// when its track already waits or is being looked at. Returns whether it
+    /// was taken: not while the model is not there.
+    pub fn later(&mut self, job: Job, wake: &eframe::egui::Context) -> bool {
+        let waits = self.shared.lock().is_ok_and(|s| {
+            let working = s.current.is_some_and(|(track, _)| track == job.track);
+            working || s.jobs.iter().any(|j| j.track == job.track)
+        });
+        if !self.ready() || waits {
+            return false;
+        }
+        self.queue(vec![job], false, wake);
+        true
+    }
+
+    fn queue(&mut self, jobs: Vec<Job>, first: bool, wake: &eframe::egui::Context) {
         if jobs.is_empty() {
             return;
         }
@@ -141,8 +175,12 @@ impl BeatGridQueue {
                 if !shared.running {
                     shared.current = None;
                 }
-                for job in jobs.into_iter().rev() {
-                    shared.jobs.push_front(job);
+                if first {
+                    for job in jobs.into_iter().rev() {
+                        shared.jobs.push_front(job);
+                    }
+                } else {
+                    shared.jobs.extend(jobs);
                 }
                 !std::mem::replace(&mut shared.running, true)
             }
@@ -168,22 +206,22 @@ impl BeatGridQueue {
         (busy && self.finished < self.total).then_some((self.finished, self.total))
     }
 
-    /// The run as the status row shows it, `name` naming its tracks;
-    /// "Analysing harder" while that is what runs.
+    /// The run as the status row shows it, `name` naming its tracks, and
+    /// what runs.
     pub fn job(&self, name: &dyn Fn(i64) -> String) -> Option<BackgroundJob> {
         let (done, total) = self.job_count()?;
-        let (current, harder) = self.shared.lock().ok().map_or((None, false), |s| {
-            let harder = s
+        let (current, what) = self.shared.lock().ok().map_or((None, What::Grid), |s| {
+            let what = s
                 .current
-                .map(|(_, harder)| harder)
-                .or_else(|| s.jobs.front().map(|j| j.harder))
-                .unwrap_or(false);
-            (s.current.map(|(track, _)| track), harder)
+                .map(|(_, what)| what)
+                .or_else(|| s.jobs.front().map(|j| j.what))
+                .unwrap_or(What::Grid);
+            (s.current.map(|(track, _)| track), what)
         });
-        let label = if harder {
-            "Analysing harder"
-        } else {
-            "Beat grids"
+        let label = match what {
+            What::Grid => "Beat grids",
+            What::Harder => "Analysing harder",
+            What::BarOne => "Bar lines",
         };
         Some(
             BackgroundJob::new(JobKind::BeatGrids, label)
@@ -223,7 +261,7 @@ impl BeatGridQueue {
                     let job = shared.lock().ok().and_then(|mut s| {
                         let job = s.jobs.pop_front();
                         s.running = job.is_some();
-                        s.current = job.as_ref().map(|j| (j.track, j.harder));
+                        s.current = job.as_ref().map(|j| (j.track, j.what));
                         job
                     });
                     let Some(job) = job else { break };
@@ -234,7 +272,8 @@ impl BeatGridQueue {
                     if done
                         .send(Done {
                             track: job.track,
-                            harder: job.harder,
+                            what: job.what,
+                            today: job.today,
                             result,
                         })
                         .is_err()
@@ -265,8 +304,10 @@ fn grid_of(
     model_path: &Path,
     model: &mut Option<BeatModel>,
 ) -> Result<Option<TempoMap>, String> {
-    if job.harder {
-        return harder_grid_of(job, model_path, model);
+    match job.what {
+        What::Grid => {}
+        What::Harder => return harder_grid_of(job, model_path, model),
+        What::BarOne => return bar_one_of(job, model_path, model),
     }
     let track = fades_decode::decode_file(&job.file).map_err(|e| e.to_string())?;
     let mono = mono_at_analysis_rate(&track);
@@ -285,7 +326,7 @@ fn grid_of(
         BpmRange::AUTOMATIC_SHOWN,
     )
     .ok()
-    .map(|c| c.map))
+    .map(|c| flexgrid::settled(&c.map, &found.downbeats, &mono, job.before.as_ref())))
 }
 
 /// The beats and downbeats the model at `model_path` finds in `mono`.
@@ -302,6 +343,29 @@ fn beats_in(
     };
     let act = loaded.activations(mono).map_err(|e| e.to_string())?;
     Ok(fades_analysis::beats::detect(&act))
+}
+
+/// The grid `job`'s track has, its bar one where it should be
+/// ([`flexgrid::settled`]).
+fn bar_one_of(
+    job: &Job,
+    model_path: &Path,
+    model: &mut Option<BeatModel>,
+) -> Result<Option<TempoMap>, String> {
+    let Some(today) = &job.today else {
+        return Ok(None);
+    };
+    let track = fades_decode::decode_file(&job.file).map_err(|e| e.to_string())?;
+    let mono = mono_at_analysis_rate(&track);
+    drop(track);
+    let found = beats_in(&mono, model_path, model)?;
+    let before = job.before.as_ref();
+    Ok(Some(flexgrid::settled(
+        today,
+        &found.downbeats,
+        &mono,
+        before,
+    )))
 }
 
 /// "Analyse harder" on `job`'s track: the model on its drums and bass
@@ -330,7 +394,9 @@ fn harder_grid_of(
         beats_in(&low, model_path, model)?,
         beats_in(&drums, model_path, model)?,
     ];
-    Ok(flexgrid::harder(&mix, &found, today))
+    let before = job.before.as_ref();
+    Ok(flexgrid::harder(&mix, &found, today)
+        .map(|map| flexgrid::settled(&map, &found[0].downbeats, &mix, before)))
 }
 
 #[cfg(test)]
@@ -344,7 +410,8 @@ mod tests {
             file: PathBuf::from(format!("/m/{track}.mp3")),
             stems: None,
             today: None,
-            harder: false,
+            before: None,
+            what: What::Grid,
         }
     }
 
@@ -390,7 +457,7 @@ mod tests {
         );
         assert!(bar.stoppable);
         let harder = Job {
-            harder: true,
+            what: What::Harder,
             ..job(3)
         };
         assert!(q.now(vec![harder], &ctx));
@@ -411,6 +478,29 @@ mod tests {
         );
         assert_eq!(done(&mut q, 1)[0].track, 4);
         assert!(q.job(&|t| t.to_string()).is_none(), "finished");
+    }
+
+    #[test]
+    fn a_track_nobody_asked_for_goes_last_and_only_once() {
+        let ctx = eframe::egui::Context::default();
+        let mut q = BeatGridQueue::with_run(|_, _, _| Ok(None));
+        let bars = |track| Job {
+            what: What::BarOne,
+            ..job(track)
+        };
+        assert!(!q.later(bars(1), &ctx), "no model");
+        q.model = Some(PathBuf::from("/models/beats.onnx"));
+        q.hold.set(true);
+        assert!(q.later(bars(1), &ctx));
+        assert!(!q.later(bars(1), &ctx), "it waits already");
+        assert_eq!(
+            q.job(&|t| t.to_string()).map(|b| b.label),
+            Some("Bar lines".into())
+        );
+        assert!(q.now(vec![job(2)], &ctx), "asked for: before it");
+        q.hold.set(false);
+        let got: Vec<(i64, What)> = done(&mut q, 2).iter().map(|d| (d.track, d.what)).collect();
+        assert_eq!(got, [(2, What::Grid), (1, What::BarOne)]);
     }
 
     #[test]

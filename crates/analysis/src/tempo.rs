@@ -108,9 +108,23 @@ pub fn estimate(env: &Envelopes, range: BpmRange) -> Option<Beatgrid> {
     }
     let coarse = consensus(&window_votes(&novelty, range))?;
     let bpm = quantize(refine_tempo(&novelty, coarse));
-    let anchor_s =
-        (resolve_half_beat(env, phase(&novelty, bpm), bpm) - GRID_LEAD_S).rem_euclid(60.0 / bpm);
-    Some(Beatgrid { bpm, anchor_s })
+    let beat_s = resolve_half_beat(env, phase(&novelty, bpm), bpm);
+    Some(Beatgrid {
+        bpm,
+        anchor_s: first_beat(beat_s - GRID_LEAD_S, 60.0 / bpm),
+    })
+}
+
+/// The first beat of the file for a beat at `anchor_s`, `period_s` apart.
+/// A track that starts on a beat has it up to the grid's lead before the
+/// file: that beat stays the first, at 0 s, rather than the one after it.
+fn first_beat(anchor_s: f64, period_s: f64) -> f64 {
+    let first = anchor_s.rem_euclid(period_s);
+    if period_s - first <= GRID_LEAD_S {
+        0.0
+    } else {
+        first
+    }
 }
 
 pub fn novelty(env: &Envelopes) -> Vec<f32> {
@@ -376,6 +390,16 @@ mod tests {
                 grid.anchor_s
             );
         }
+    }
+
+    #[test]
+    fn a_beat_at_the_start_of_the_file_stays_the_first_beat() {
+        let period = 60.0 / 136.0;
+        assert_eq!(first_beat(-0.0003, period), 0.0);
+        assert_eq!(first_beat(period - 0.0003, period), 0.0);
+        assert!((first_beat(0.1, period) - 0.1).abs() < 1e-12);
+        let late = period - 0.01;
+        assert!((first_beat(late, period) - late).abs() < 1e-12);
     }
 
     #[test]

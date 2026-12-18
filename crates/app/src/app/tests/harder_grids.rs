@@ -9,7 +9,7 @@ use fades_formats::tempo::TempoMap;
 
 use super::Harness;
 use super::beat_grids::{jumping_grid, long_track, stored};
-use crate::beat_grid_queue::BeatGridQueue;
+use crate::beat_grid_queue::{BeatGridQueue, What};
 
 /// A track with a placed 121 BPM grid, the separation stand-in, and the
 /// beat model "there", run by `run`.
@@ -40,7 +40,7 @@ fn said(h: &Harness, start: &str) -> bool {
 
 /// The stand-in model: the jumping grid, from stems only.
 const ON_STEMS: crate::beat_grid_queue::Run =
-    |job, _, _| Ok((job.harder && job.stems.is_some()).then(jumping_grid));
+    |job, _, _| Ok((job.what == What::Harder && job.stems.is_some()).then(jumping_grid));
 
 #[test]
 fn a_track_without_stems_is_separated_then_takes_the_tighter_grid_and_keeps_the_one_it_had() {

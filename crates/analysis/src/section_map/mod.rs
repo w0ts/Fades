@@ -21,7 +21,7 @@ mod tests;
 
 use fades_formats::tempo::TempoMap;
 
-pub use levels::{from_mix, from_stems};
+pub use levels::{from_mix, from_stems, low_end};
 
 /// What a part of a track is. Stored by [`PartKind::key`]; the list is
 /// open: a later version may add kinds, and an unknown key is kept as text

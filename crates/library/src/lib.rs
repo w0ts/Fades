@@ -714,6 +714,7 @@ impl Library {
         conn.execute_batch(automatic_cues::SCHEMA)?;
         automatic_cues::migrate(&conn)?;
         conn.execute_batch(grid_versions::SCHEMA)?;
+        grid_versions::migrate(&conn)?;
         retag::store::rename_earlier_table(&conn)?;
         conn.execute_batch(retag::store::SCHEMA)?;
         conn.execute_batch(duplicates::store::SCHEMA)?;

@@ -17,6 +17,7 @@ mod automix;
 mod background_jobs;
 mod background_pace;
 mod backup;
+mod bar_one;
 mod beat_grids;
 mod big_view_key;
 mod busy_model;

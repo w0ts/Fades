@@ -10,6 +10,7 @@
 //! ([`folded`]), fitted steady and with tempo changes ([`fit`]), and the
 //! grid chosen ([`choose`]).
 
+mod bar_one;
 mod choose;
 mod count;
 mod fold;
@@ -22,6 +23,7 @@ mod phase;
 mod segments;
 mod stretches;
 
+pub use bar_one::{bar_one, bar_votes, bass_votes, settled};
 pub use choose::{Choice, Judged, Kept, Source, choose};
 pub use count::count;
 pub use fold::folded;

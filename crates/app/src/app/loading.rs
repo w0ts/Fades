@@ -384,6 +384,9 @@ impl App {
                     if !(self.settings.fill_hotcues && self.browser.fill_section_cues(track_id)) {
                         self.browser.find_automatic_cues(track_id);
                     }
+                    if !keep_grid {
+                        self.browser.find_bar_one(track_id);
+                    }
                 }
                 DeckEvent::DroppedAnalyzed(deck) => self.keep_dropped(deck),
                 DeckEvent::ShowInBrowser(track) => self.browser.jump_to_track(track),

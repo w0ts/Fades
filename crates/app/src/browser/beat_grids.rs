@@ -1,6 +1,7 @@
 //! The beat grid analysis in the browser: which tracks it takes, and where
 //! its grids go. "Analyse beat grid" in a track's menu takes the tracks picked and
-//! replaces their grid; nothing is analysed on its own. A grid it gives is
+//! replaces their grid; on its own only bar one is looked for (`bar_one`).
+//! A grid it gives is
 //! stored with the one the track had before
 //! ([`fades_library::grid_versions`]), and goes to the decks holding the
 //! track.
@@ -11,7 +12,7 @@ use fades_formats::tempo::TempoMap;
 
 use super::{AnalysedGrid, Browser};
 use crate::activity::Level;
-use crate::beat_grid_queue::{Done, Job};
+use crate::beat_grid_queue::{Done, Job, What};
 use crate::i18n::tr;
 
 impl Browser {
@@ -27,16 +28,16 @@ impl Browser {
             return None;
         }
         let file = fades_library::paths::local_file(&row.path)?;
+        let lib = self.lib.as_ref().ok();
+        let today = lib.and_then(|lib| lib.tempo_map(id).ok().flatten());
+        let before = lib.and_then(|lib| lib.grid_before_unsettled(id).ok().flatten());
         Some(Job {
             track: id,
             stems: self.generated_stems(id),
-            today: self
-                .lib
-                .as_ref()
-                .ok()
-                .and_then(|lib| lib.tempo_map(id).ok().flatten()),
+            before: before.or_else(|| today.clone()),
+            today,
             file,
-            harder: false,
+            what: What::Grid,
         })
     }
 
@@ -85,11 +86,15 @@ impl Browser {
     }
 
     pub(crate) fn store_beat_grid(&mut self, done: Done) -> Option<AnalysedGrid> {
+        if done.what == What::BarOne {
+            return self.store_bar_one(done);
+        }
         let track = done.track;
+        let harder = done.what == What::Harder;
         let name = self.track_label(track);
         let map = match done.result {
             Ok(Some(map)) => map,
-            Ok(None) if done.harder => {
+            Ok(None) if harder => {
                 self.harder_kept(&name);
                 return None;
             }
@@ -114,7 +119,8 @@ impl Browser {
         self.tags_changed(&[track]);
         match stored {
             Ok(true) => {
-                if done.harder {
+                self.sections_on_new_grid(track);
+                if harder {
                     self.harder_found(&name);
                 } else {
                     self.activity

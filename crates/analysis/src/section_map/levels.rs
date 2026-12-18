@@ -25,6 +25,12 @@ const MID: (f32, f32) = (200.0, 2000.0);
 /// The high end: hats, snares, noise rises.
 const HIGH: (f32, f32) = (5000.0, 10_000.0);
 
+/// The low end (kick and bass) of each frame of `mono`, every [`HOP`].
+pub fn low_end(mono: &[f32]) -> Vec<f32> {
+    let [low] = bands(mono, [LOW]);
+    low
+}
+
 /// The bar levels of a track from its mix, on `bars` ([`super::bar_starts`]):
 /// no voice.
 pub fn from_mix(track: &Track, bars: &[f64]) -> Vec<BarLevels> {

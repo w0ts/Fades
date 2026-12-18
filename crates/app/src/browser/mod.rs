@@ -22,6 +22,7 @@ mod analysis_scope;
 mod archive_groups;
 pub(crate) mod auto_button;
 mod automatic_cues;
+mod bar_one;
 mod beat_grids;
 mod beat_model_ask;
 pub(crate) mod border_tabs;

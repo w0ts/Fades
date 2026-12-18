@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use super::Browser;
 use crate::activity::Level;
-use crate::beat_grid_queue::Job;
+use crate::beat_grid_queue::{Job, What};
 use crate::i18n::tr;
 
 impl Browser {
@@ -26,7 +26,7 @@ impl Browser {
         let job = self.beat_grid_job(id)?;
         Some(Job {
             stems: Some(stems),
-            harder: true,
+            what: What::Harder,
             ..job
         })
     }

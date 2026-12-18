@@ -1,6 +1,6 @@
 //! The beat grid analysis through the whole app: off out of the box; when
-//! on, the tracks asked for from the menu get their grid, nothing else is
-//! analysed on its own, and the Track Editor goes between a track's
+//! on, the tracks asked for from the menu get their grid, no other track
+//! gets one on its own (bar one alone: `bar_one`), and the Track Editor goes between a track's
 //! analysed grid and the one it had.
 
 use std::path::PathBuf;

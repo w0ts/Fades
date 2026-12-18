@@ -160,6 +160,9 @@ impl Browser {
                     if self.fill_hotcues && saved.is_ok() {
                         self.fill_section_cues(done.track);
                     }
+                    if grid_set {
+                        self.find_bar_one(done.track);
+                    }
                     saved
                 }
                 Err(e) => {

@@ -83,6 +83,14 @@ impl Browser {
     pub fn collect_section_cues(&mut self) -> Vec<(i64, Vec<CuePoint>)> {
         let mut changed = Vec::new();
         for found in self.section_jobs.poll() {
+            // Found on a grid the track no longer has: looked for again.
+            if !found.from_store
+                && let Some(job) = self.section_job(found.track)
+                && job.2 != found.grid
+            {
+                self.queue_sections(vec![job], found.purpose);
+                continue;
+            }
             let all = match found.sections {
                 Ok(s) => s,
                 Err(e) => {
