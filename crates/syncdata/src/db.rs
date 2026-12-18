@@ -8,7 +8,8 @@
 //! `sync_pending` (lists with entries whose track is not here yet),
 //! `sync_removed` (lists removed here at another device's request, see
 //! `scope_file`), `sync_collections` (collection definitions other devices
-//! sent) and `sync_mute` (set while a merge writes, so it does not count as
+//! sent), `sync_places` (where the files sit on the other devices, see
+//! `place_db`) and `sync_mute` (set while a merge writes, so it does not count as
 //! an edit). The lists shared by someone else have tables of their own (see
 //! `share_lock`).
 
@@ -44,6 +45,10 @@ CREATE TABLE IF NOT EXISTS sync_removed (key TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sync_collections (
     source TEXT NOT NULL, name TEXT NOT NULL, uid TEXT NOT NULL,
     PRIMARY KEY (source, name, uid)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_places (
+    source TEXT NOT NULL, uid TEXT NOT NULL, place TEXT NOT NULL,
+    PRIMARY KEY (source, uid)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sync_mute (muted INTEGER NOT NULL);
 INSERT INTO sync_mute (muted) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM sync_mute);

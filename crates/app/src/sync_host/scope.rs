@@ -42,8 +42,11 @@ pub(crate) fn full_catalog(
     let mut arrived = fades_syncdata::arrived::arrived_tracks(lib.sync_connection())
         .map_err(|e| e.to_string())?;
     let scopes = collections.scopes().with_arrived(&arrived);
+    let places = fades_syncdata::place_db::elsewhere(lib.sync_connection(), None)
+        .map_err(|e| e.to_string())?;
     let cx = Context {
         collections: Some(&scopes),
+        places: Some(&places),
         ..Context::default()
     };
     for list in catalog
@@ -308,6 +311,30 @@ mod tests {
         assert_eq!(catalog.collections["Gig"], ["ua".to_owned()].into());
         assert_eq!(sizes.get("ua"), Some(&2048));
         assert!(!sizes.contains_key("uc"), "a stand-in has no audio here");
+    }
+
+    /// Its folder has that name on the other device only.
+    #[test]
+    fn a_file_path_list_counts_the_tracks_filed_elsewhere_here() {
+        let mut lib = library();
+        lib.create_node(
+            None,
+            NodeKind::Smartlist,
+            "Ingrid",
+            Some(r#"$FILEPATH % "Ingrid""#),
+        )
+        .expect("smart");
+        let conn = lib.sync_connection();
+        fades_syncdata::db::install(conn).expect("install");
+        conn.execute(
+            "INSERT INTO sync_places (source, uid, place) VALUES ('MAC', 'ua', '(ingrid)/A.mp3')",
+            [],
+        )
+        .expect("place");
+        let work = ScopeWork::new(SyncSettings::default().takes(), &collections());
+        let (catalog, _) = work.catalog(&mut lib).expect("catalog");
+        let list = catalog.lists.values().find(|l| l.name == "Ingrid");
+        assert_eq!(list.expect("smart").tracks, ["ua".to_owned()].into());
     }
 
     #[test]

@@ -29,6 +29,7 @@ use crate::compact;
 use crate::db;
 use crate::error::{Error, Result};
 use crate::import_steps::{Step, Waiting, has_list, may_remove, moved_to};
+use crate::place_db;
 use crate::project::Effects;
 use crate::project_lists::pending;
 use crate::record::{Kind, Register};
@@ -95,6 +96,9 @@ pub struct ImportReport {
     /// What came from someone else's share changed (its lists, who from,
     /// or that some are no longer shared).
     pub shares_changed: bool,
+    /// Where files sit on the other devices changed: what a smart list's
+    /// file path rule matches may have.
+    pub places_changed: bool,
 }
 
 /// The result of an import.
@@ -324,6 +328,11 @@ impl Importer {
             files_read: reads.len(),
             ..ImportReport::default()
         };
+        // A share's places only say where its files go.
+        if self.gate.is_none() {
+            report.places_changed =
+                place_db::follow(conn, &self.root, plan.sources.keys(), &plan.known())?;
+        }
         let first = db::meta(conn, "imported_once")?.is_none();
         if reads.is_empty() && !plan.changed {
             return Ok(ImportOutcome::Applied(report));

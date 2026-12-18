@@ -578,7 +578,9 @@ no General page.
     and there, and where one is that only one device has. A tick on either
     device is a tick on both, and goes both ways; nothing is ticked to
     begin with. Choose… shows all there are, folders indented; a ticked
-    folder takes its playlists along. Unticking deletes nothing. Two
+    folder takes its playlists along. A smart list works out its own tracks on
+    each device; a file path rule also goes by where the other device has the
+    file (`syncdata/src/place_db.rs`), as each files its music its own way. Unticking deletes nothing. Two
     different lists of the same name are asked about on both devices
     (Merge / Rename the one here / Later), in a Popup and on the card; the
     first answer counts. Most of a shared collection gone at once on one

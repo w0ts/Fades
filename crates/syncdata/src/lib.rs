@@ -33,6 +33,7 @@ pub mod let_go;
 pub mod list_merge;
 pub mod offers;
 pub mod pair;
+pub mod place_db;
 pub mod places;
 pub mod policy;
 pub mod project;

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use fades_formats::nml::MusicalKey;
@@ -366,6 +366,10 @@ pub struct Context<'a> {
     /// Which collection holds a track, for the rules on `COLLECTION`.
     /// Without it no collection exists: `is` matches nothing.
     pub collections: Option<&'a dyn CollectionMembers>,
+    /// Where a track's file sits on the person's other devices, by its row,
+    /// for the rules on `FILEPATH`: a synced list made for the folders of one
+    /// device finds the same tracks on another, which files them elsewhere.
+    pub places: Option<&'a HashMap<i64, Vec<String>>>,
 }
 
 /// What a rule on `COLLECTION` asks of the app, which owns the collections.
@@ -383,6 +387,7 @@ impl Default for Context<'_> {
             today: days_from_civil(i64::from(now.year), now.month, now.day),
             master: None,
             collections: None,
+            places: None,
         }
     }
 }
@@ -522,7 +527,7 @@ impl Term {
                     A::CatalogNo => &track.catalog_no,
                     A::Comment => &track.comment,
                     A::Comment2 => &track.comment2,
-                    A::FilePath => crate::drives::file_part(&track.path),
+                    A::FilePath => return self.path_matches(track, cx),
                     A::FileName => file_name(&track.path),
                     A::Genre => &track.genre,
                     A::Label => &track.label,
@@ -607,6 +612,23 @@ impl Term {
             return false;
         };
         compare(lhs as f64, self.op, rhs as f64, 0.0)
+    }
+
+    /// A rule on the file path holds for the path here or for the track's
+    /// place on another device; `is not` and `does not contain` hold when
+    /// none of them says otherwise. An order compares the path here alone.
+    fn path_matches(&self, track: &TrackRow, cx: &Context) -> bool {
+        let here = self.text_matches(crate::drives::file_part(&track.path));
+        let mut places = cx
+            .places
+            .and_then(|p| p.get(&track.id))
+            .into_iter()
+            .flatten();
+        match self.op {
+            Op::Ne | Op::NotContains => here && places.all(|p| self.text_matches(p)),
+            Op::Lt | Op::Le | Op::Gt | Op::Ge => here,
+            _ => here || places.any(|p| self.text_matches(p)),
+        }
     }
 
     fn text_matches(&self, text: &str) -> bool {
@@ -946,6 +968,7 @@ mod tests {
             today,
             master: None,
             collections: None,
+            places: None,
         };
         let t = TrackRow {
             import_date: "2025/3/8".into(),
@@ -962,6 +985,40 @@ mod tests {
             Some(days_from_civil(2024, 3, 20))
         );
         assert_eq!(civil_from_days(today), (2025, 3, 20));
+    }
+
+    #[test]
+    fn a_file_path_rule_knows_the_place_on_another_device() {
+        let t = TrackRow {
+            id: 7,
+            path: "/pad/Rill/Molar/26 Molar.mp3".into(),
+            ..TrackRow::default()
+        };
+        let places = HashMap::from([(7, vec!["28-12-24 (ingrid)/Molar.mp3".to_owned()])]);
+        let cx = Context {
+            places: Some(&places),
+            ..Context::default()
+        };
+        let q = |s: &str| Query::parse(s).unwrap();
+        let ingrid = q(r#"$FILEPATH % "Ingrid""#);
+        assert!(ingrid.matches_in(&t, &cx));
+        assert!(!ingrid.matches(&t), "the path here alone does not");
+        assert!(q(r#"$FILEPATH % "Rill""#).matches_in(&t, &cx), "nor lost");
+        let not = |text: &str| {
+            Query::from_terms(
+                vec![Term {
+                    attribute: Attribute::FilePath,
+                    op: Op::NotContains,
+                    value: text.into(),
+                }],
+                true,
+            )
+        };
+        assert!(!not("ingrid").matches_in(&t, &cx));
+        assert!(!not("rill").matches_in(&t, &cx));
+        assert!(not("salim").matches_in(&t, &cx));
+        let other = TrackRow { id: 8, ..t.clone() };
+        assert!(!ingrid.matches_in(&other, &cx), "only that track's places");
     }
 
     #[test]
@@ -985,6 +1042,7 @@ mod tests {
             today: 0,
             master: None,
             collections: None,
+            places: None,
         };
         let q = Query::parse("$PLAYED == TRUE").unwrap();
         assert!(q.matches_in(&t, &cx));

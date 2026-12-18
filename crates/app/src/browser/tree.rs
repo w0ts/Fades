@@ -1169,6 +1169,7 @@ impl Browser {
                 let scopes = self.collection_scopes();
                 let cx = fades_library::smart::Context {
                     collections: Some(&scopes),
+                    places: Some(&self.collections.places),
                     ..fades_library::smart::Context::default()
                 };
                 let tracks = self
@@ -1455,6 +1456,7 @@ impl Browser {
             played: Some(&self.played),
             master: self.master,
             collections: Some(&scopes),
+            places: Some(&self.collections.places),
             ..fades_library::smart::Context::default()
         };
         let (rows, members) = (&self.rows, self.collections.members.as_ref());

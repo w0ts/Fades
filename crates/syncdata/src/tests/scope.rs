@@ -589,6 +589,25 @@ fn collections_published_after_the_tracks_came_are_filled_in_later() {
     assert_eq!(synced_uids(&mut devs[1]), want);
 }
 
+/// The places come with the records; a round that brings nothing else says
+/// that they changed, once.
+#[test]
+fn the_places_of_the_other_devices_files_are_taken_in() {
+    let mut devs = setup();
+    let pair = Pair::of(Choice::whole());
+    rounds(&mut devs, &pair);
+    let at = crate::places::records_dir(devs[0].root(), A);
+    let places = [("u1".to_owned(), "(ingrid)/One.mp3".to_owned())].into();
+    crate::places::write_at(&at, &places).expect("written");
+    deliver(&devs[0], &devs[1]);
+    assert!(import_taking(&mut devs[1], A, &pair.b_takes).places_changed);
+    let id = devs[1].track_id("u1").expect("track");
+    let conn = devs[1].lib.sync_connection();
+    let found = crate::place_db::elsewhere(conn, None).expect("read");
+    assert_eq!(found[&id], ["(ingrid)/One.mp3"]);
+    assert!(!import_taking(&mut devs[1], A, &pair.b_takes).places_changed);
+}
+
 fn shared_mp3(devs: &mut [Dev; 2]) -> Pair<'static> {
     let mut pair = Pair::of(Choice::whole());
     pair.a_extra = &mp3;

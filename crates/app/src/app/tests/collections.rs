@@ -1042,6 +1042,39 @@ fn a_synced_collection_of_a_device_that_is_not_listed_is_not_shown() {
     assert_eq!(h.app.browser.synced_collection_names(), ["Collection"]);
 }
 
+/// A smart list made for a folder of one device: the same tracks are filed
+/// under other names here, and the list still finds them.
+#[test]
+fn a_file_path_list_shows_the_tracks_a_listed_device_has_in_that_folder() {
+    let mut h = Harness::new("collections-places");
+    let own = h.app.sync.borrow().device_id().expect("id");
+    let other = fades_bep::DeviceId::from_bytes([7; 32]).to_string();
+    let lib = h.app.browser.library().unwrap();
+    let query = r#"$FILEPATH % "Ingrid""#;
+    let list = lib
+        .create_node(None, NodeKind::Smartlist, "Ingrid", Some(query))
+        .unwrap();
+    let conn = lib.sync_connection();
+    fades_syncdata::db::install(conn).unwrap();
+    conn.execute(
+        "INSERT INTO tracks (path, uid, title) VALUES ('/pad/Rill/26 Molar.mp3', 'u1', 'Molar')",
+        [],
+    )
+    .unwrap();
+    let id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO sync_places (source, uid, place) VALUES (?1, 'u1', '(ingrid)/Molar.mp3')",
+        [fades_syncdata::shard::device_dir(&other)],
+    )
+    .unwrap();
+    h.app.browser.refresh();
+    assert_eq!(h.app.browser.menu_tracks(Some(list)), Vec::<i64>::new());
+    let sync = &h.app.settings.fades_sync;
+    h.app.settings.fades_sync = sync.with_device(&other, own).expect("added");
+    h.frame();
+    assert_eq!(h.app.browser.menu_tracks(Some(list)), [id]);
+}
+
 /// The Collection node's row: its label, the arrow before it and the +
 /// at the end of the pane (centres).
 fn node_spots(h: &Harness, shapes: &[egui::epaint::ClippedShape]) -> (Pos2, Pos2, Pos2) {

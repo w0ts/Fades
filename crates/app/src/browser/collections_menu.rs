@@ -4,7 +4,7 @@
 //! the settings keep the list, and the app applies the menu's choices
 //! (`BrowserAction::Collection`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Ui};
@@ -58,6 +58,9 @@ pub(super) struct CollectionState {
     /// The rows of the tracks another device added: never loose ones of
     /// this device's first collection.
     pub(super) arrived: std::collections::BTreeSet<i64>,
+    /// Where the tracks' files sit on the other devices, for the rules on
+    /// the file path.
+    pub(super) places: HashMap<i64, Vec<String>>,
     /// The first collection holds a track.
     pub(super) first_holds: bool,
     /// The listed devices (their records folder names) whose collections
@@ -78,11 +81,13 @@ impl CollectionState {
         for tracks in self.synced.values_mut() {
             tracks.retain(|id| here.contains(id));
         }
+        self.places.retain(|id, _| here.contains(id));
     }
 
     pub(super) fn take_synced(&mut self, read: Synced) {
         self.synced = read.collections;
         self.arrived = read.arrived;
+        self.places = read.places;
     }
 }
 
@@ -91,6 +96,7 @@ impl CollectionState {
 pub(super) struct Synced {
     collections: std::collections::BTreeMap<String, std::collections::BTreeSet<i64>>,
     arrived: std::collections::BTreeSet<i64>,
+    places: HashMap<i64, Vec<String>>,
 }
 
 impl Synced {
@@ -107,6 +113,7 @@ impl Synced {
         Self {
             collections: read.unwrap_or_default(),
             arrived: fades_syncdata::arrived::arrived_tracks(conn).unwrap_or_default(),
+            places: fades_syncdata::place_db::elsewhere(conn, listed).unwrap_or_default(),
         }
     }
 }

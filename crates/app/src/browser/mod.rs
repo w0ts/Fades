@@ -1172,6 +1172,7 @@ impl Browser {
                         played: Some(&self.played),
                         master: self.master,
                         collections: Some(&scopes),
+                        places: Some(&self.collections.places),
                         ..fades_library::smart::Context::default()
                     };
                     let folder = self
@@ -1217,6 +1218,7 @@ impl Browser {
                     played: Some(&self.played),
                     master: self.master,
                     collections: Some(&scopes),
+                    places: Some(&self.collections.places),
                     ..fades_library::smart::Context::default()
                 };
                 order.retain(|&i| {
