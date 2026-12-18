@@ -115,13 +115,7 @@ impl App {
     fn open_addon_file(&mut self, file: &AddonFile) -> Option<Box<dyn crate::addon::Addon>> {
         let (opener, folder) = self.addon_files.source.clone()?;
         self.addon_files.untried = 2;
-        // The same file downloaded again is blocked again: the yes to it still counts.
-        let opened = files::open(&opener, &folder, file).or_else(|e| {
-            log::warn!("add-ons: {e}; trying again with the file written anew");
-            files::unblock(file).map_err(|again| format!("{e}; {again}"))?;
-            files::open(&opener, &folder, file)
-        });
-        match opened {
+        match files::open(&opener, &folder, file) {
             Ok(addon) => {
                 log::info!("add-ons: opened {}", file.path.display());
                 self.addon_files.open.push(file.mark.name.clone());

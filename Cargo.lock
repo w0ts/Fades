@@ -1964,6 +1964,7 @@ dependencies = [
  "rfd",
  "rtrb",
  "rusqlite",
+ "rustix 1.1.5",
  "serde",
  "serde_json",
  "sha2",

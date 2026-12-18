@@ -177,6 +177,19 @@ pub fn put(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether macOS marked the file at `path` as downloaded. Opening it then fails, and macOS
+/// shows a warning of its own.
+#[cfg(target_os = "macos")]
+fn blocked(path: &Path) -> bool {
+    // An empty buffer asks for the mark's length only.
+    rustix::fs::getxattr(path, "com.apple.quarantine", &mut [0u8; 0][..]).is_ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn blocked(_: &Path) -> bool {
+    false
+}
+
 /// Writes `file` anew in its place, when it still holds the bytes the person said yes to.
 /// macOS marks a downloaded file and does not let an app open it as a library; the copy the
 /// app writes has no such mark.
@@ -210,6 +223,10 @@ pub fn open(opener: &Opener, folder: &Path, file: &AddonFile) -> Result<Box<dyn 
         .open(folder.join(OPENING))
         .and_then(|mut f| writeln!(f, "{}", file.sha256))
         .map_err(|e| format!("{}: {e}", folder.display()))?;
+    // The same file downloaded again is blocked again: the yes to it still counts.
+    if blocked(&file.path) {
+        unblock(file).map_err(|e| format!("{}: {e}", file.path.display()))?;
+    }
     (opener.open)(&file.path)
 }
 
@@ -318,8 +335,14 @@ mod tests {
                 String::from_utf8(out.stdout).unwrap()
             };
             xattr(&["-w", "com.apple.quarantine", "0083;00000000;Test;"]);
-            assert!(xattr(&[]).contains("com.apple.quarantine"));
-            unblock(&file).unwrap();
+            assert!(blocked(&path));
+            // The mark is gone before the opener sees the file.
+            let opener = Opener {
+                build: BUILD,
+                open: |path| Err(format!("blocked: {}", blocked(path))),
+            };
+            let seen = open(&opener, dir.path(), &file).err();
+            assert_eq!(seen.as_deref(), Some("blocked: false"));
             assert!(!xattr(&[]).contains("com.apple.quarantine"));
         }
         unblock(&file).unwrap();
