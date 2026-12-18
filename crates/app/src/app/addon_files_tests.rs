@@ -6,6 +6,9 @@ use super::*;
 use crate::addon::{Addon, Host, Services, present, unregister_all};
 
 const BUILD: &str = "0.5.0 new 1.100.1";
+/// Two add-ons' files, named as on this system.
+const A: &str = if cfg!(windows) { "a.dll" } else { "a.dylib" };
+const B: &str = if cfg!(windows) { "b.dll" } else { "b.dylib" };
 
 fn mark(name: &str, version: &str, build: &str) -> [u8; mark::LEN] {
     mark::mark(name, version, build, [""; 3])
@@ -42,7 +45,7 @@ fn app_in(folder: &Path) -> App {
 #[test]
 fn an_addon_opens_after_a_yes_and_at_every_later_start() {
     let dir = tempfile::tempdir().unwrap();
-    files::put(dir.path(), "a.dylib", &mark("Stand-in", "1.0.0", BUILD)).unwrap();
+    files::put(dir.path(), A, &mark("Stand-in", "1.0.0", BUILD)).unwrap();
     let mut app = app_in(dir.path());
     assert!(!present(), "asked first");
     let file = app.addon_files.asking.pop_front().unwrap();
@@ -66,9 +69,21 @@ fn an_addon_opens_after_a_yes_and_at_every_later_start() {
 }
 
 #[test]
+fn the_question_speaks_of_a_block_only_where_there_is_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = files::put(dir.path(), A, &mark("Stand-in", "1.0.0", BUILD)).unwrap();
+    let file = files::look(&path).unwrap().unwrap();
+    let plain = question_text(&file, false, false);
+    assert!(plain.starts_with("Stand-in 1.0.0 is not part of Fades."));
+    assert!(!plain.contains("macOS"));
+    assert!(question_text(&file, false, true).contains("macOS blocks"));
+    assert!(question_text(&file, true, false).starts_with("Fades closed while"));
+}
+
+#[test]
 fn the_question_waits_for_the_setup() {
     let dir = tempfile::tempdir().unwrap();
-    files::put(dir.path(), "a.dylib", &mark("Stand-in", "1.0.0", BUILD)).unwrap();
+    files::put(dir.path(), A, &mark("Stand-in", "1.0.0", BUILD)).unwrap();
     let mut app = app_in(dir.path());
     app.change_music_folder();
     assert!(app.full_page());
@@ -81,7 +96,7 @@ fn the_question_waits_for_the_setup() {
 #[test]
 fn a_file_changed_after_the_question_does_not_open() {
     let dir = tempfile::tempdir().unwrap();
-    let path = files::put(dir.path(), "a.dylib", &mark("Stand-in", "1.0.0", BUILD)).unwrap();
+    let path = files::put(dir.path(), A, &mark("Stand-in", "1.0.0", BUILD)).unwrap();
     let mut app = app_in(dir.path());
     let file = app.addon_files.asking.pop_front().unwrap();
     std::fs::write(&path, mark("Stand-in", "1.0.1", BUILD)).unwrap();
@@ -93,7 +108,7 @@ fn a_file_changed_after_the_question_does_not_open() {
 #[test]
 fn a_no_is_kept() {
     let dir = tempfile::tempdir().unwrap();
-    files::put(dir.path(), "a.dylib", &mark("Stand-in", "1.0.0", BUILD)).unwrap();
+    files::put(dir.path(), A, &mark("Stand-in", "1.0.0", BUILD)).unwrap();
     let mut app = app_in(dir.path());
     let file = app.addon_files.asking.pop_front().unwrap();
     app.answer_addon_file(&file, false);
@@ -110,17 +125,17 @@ fn a_no_is_kept() {
 #[test]
 fn the_file_for_another_build_stays_shut_until_the_right_one_opens() {
     let dir = tempfile::tempdir().unwrap();
-    let old = files::put(dir.path(), "a.dylib", &mark("Stand-in", "0.9.0", "older")).unwrap();
+    let old = files::put(dir.path(), A, &mark("Stand-in", "0.9.0", "older")).unwrap();
     let mut app = app_in(dir.path());
     assert!(app.addon_files.asking.is_empty());
     assert!(old.exists(), "kept: the earlier app may still need it");
     let listed = app.prefs.addon_files.clone().unwrap();
     assert!(!listed[0].fits);
 
-    files::put(dir.path(), "b.dylib", &mark("Stand-in", "1.0.0", BUILD)).unwrap();
+    files::put(dir.path(), B, &mark("Stand-in", "1.0.0", BUILD)).unwrap();
     app.open_addon_files_in(opener(), dir.path().to_owned());
     let file = app.addon_files.asking.pop_front().unwrap();
-    assert_eq!(file.path, dir.path().join("b.dylib"));
+    assert_eq!(file.path, dir.path().join(B));
     app.answer_addon_file(&file, true);
     assert!(present());
     assert!(old.exists(), "for going back to the earlier app");
@@ -131,11 +146,11 @@ fn the_file_for_another_build_stays_shut_until_the_right_one_opens() {
 #[test]
 fn a_newer_file_of_an_open_addon_takes_its_place_at_the_next_start() {
     let dir = tempfile::tempdir().unwrap();
-    let first = files::put(dir.path(), "a.dylib", &mark("Stand-in", "1.0.0", BUILD)).unwrap();
+    let first = files::put(dir.path(), A, &mark("Stand-in", "1.0.0", BUILD)).unwrap();
     let mut app = app_in(dir.path());
     let file = app.addon_files.asking.pop_front().unwrap();
     app.answer_addon_file(&file, true);
-    let second = files::put(dir.path(), "b.dylib", &mark("Stand-in", "1.0.1", BUILD)).unwrap();
+    let second = files::put(dir.path(), B, &mark("Stand-in", "1.0.1", BUILD)).unwrap();
     let file = files::look(&second).unwrap().unwrap();
     app.addon_files.files.push(file.clone());
     app.answer_addon_file(&file, true);
@@ -150,7 +165,7 @@ fn an_addon_for_another_version_is_asked_about_before_its_next_file_is_fetched()
     let dir = tempfile::tempdir().unwrap();
     let version = crate::support::version();
     let older = mark::mark("Stand-in", version, "older", ["o/r", "R", ""]);
-    files::put(dir.path(), "a.dylib", &older).unwrap();
+    files::put(dir.path(), A, &older).unwrap();
     let mut app = app_in(dir.path());
     let file = app.addon_files.asking.pop_front().expect("asked about");
     assert!(app.addon_files.fetching.is_empty(), "nothing before a yes");
@@ -166,10 +181,10 @@ fn an_addon_for_another_version_is_asked_about_before_its_next_file_is_fetched()
 #[test]
 fn the_file_an_update_brings_opens_at_the_next_start_without_a_question() {
     let dir = tempfile::tempdir().unwrap();
-    let old = files::put(dir.path(), "a.dylib", &mark("Stand-in", "0.9.0", "older")).unwrap();
+    let old = files::put(dir.path(), A, &mark("Stand-in", "0.9.0", "older")).unwrap();
     let mut app = app_in(dir.path());
     let update = tempfile::tempdir().unwrap();
-    let new = update.path().join("b.dylib");
+    let new = update.path().join(B);
     std::fs::write(&new, mark("Stand-in", "1.0.0", BUILD)).unwrap();
     app.keep_updated_addon(&new).unwrap();
     assert!(old.exists(), "the copy running now still opens it");
@@ -183,16 +198,16 @@ fn the_file_an_update_brings_opens_at_the_next_start_without_a_question() {
 #[test]
 fn the_file_fetched_for_this_build_opens_at_once_and_one_that_does_not_fit_is_not_kept() {
     let dir = tempfile::tempdir().unwrap();
-    let old = files::put(dir.path(), "a.dylib", &mark("Stand-in", "0.9.0", "older")).unwrap();
+    let old = files::put(dir.path(), A, &mark("Stand-in", "0.9.0", "older")).unwrap();
     let mut app = app_in(dir.path());
     let old_file = files::look(&old).unwrap().unwrap();
-    let name = || "b.dylib".to_owned();
+    let name = || B.to_owned();
     for wrong in [
         mark("Stand-in", "1.0.0", "another"),
         mark("Other", "1.0.0", BUILD),
     ] {
         app.use_fetched_addon(&old_file, Ok(Some((name(), wrong.to_vec()))));
-        assert!(!dir.path().join("b.dylib").exists());
+        assert!(!dir.path().join(B).exists());
     }
     app.use_fetched_addon(&old_file, Ok(None));
     app.use_fetched_addon(&old_file, Err("offline".into()));

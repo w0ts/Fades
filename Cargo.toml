@@ -19,7 +19,7 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
-# The Mac app's: its code is a library shared with its add-ons (crates/shared),
+# The Mac and Windows apps': their code is a library shared with add-ons (crates/shared),
 # and link-time optimisation cannot make one.
 [profile.shared]
 inherits = "dist"
@@ -69,3 +69,7 @@ cast_possible_wrap = "allow"
 # (see vendor/winit/src/platform_impl/ios/view.rs).
 [patch.crates-io]
 winit = { path = "vendor/winit" }
+# A copy of ort-sys 2.0.0-rc.15 whose Windows DLLs are spelled in lower case
+# (vendor/ort-sys/src/internal/dirs.rs), as every other crate spells them: with
+# two spellings rustc cannot link a program around a Rust DLL ("The file exists").
+ort-sys = { path = "vendor/ort-sys" }

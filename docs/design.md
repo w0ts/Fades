@@ -651,12 +651,13 @@ no General page.
   one is plugged in. Its rows come from `Addon::settings_ui`; its update
   rows (how its edition gets new versions) are drawn on that page through
   `Addon::updates_ui`.
-- **Add-ons in files of their own** (the Mac app, `addon::files`) have a
+- **Add-ons in files of their own** (macOS and Windows, `addon::files`) have a
   section at the end of the General page while there are any: a switch for
   each, with its name and version. One made for another version of the app
   has a note in place of the switch. An add-on is an app of its own in
-  Applications that only holds it: the app finds it there at its start and asks
-  once, and once its app is deleted the next start is without it. Switching
+  Applications (on Windows one with its own installer) that only holds it: the
+  app finds it there at its start and asks once, and once its app is deleted
+  the next start is without it. Switching
   one on asks the same question; the question waits while the setup fills the
   window. macOS blocks a downloaded add-on: the question says so, and after
   "Add" the app unblocks it itself, with no Terminal step. After the app was

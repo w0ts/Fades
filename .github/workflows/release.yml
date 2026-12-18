@@ -186,13 +186,16 @@ jobs:
         shell: bash
         run: rustup update stable --no-self-update
 
-      # One version on the Mac: an add-on only fits an app built with the same
-      # compiler (crates/shared).
-      - name: The Mac app's toolchain
-        if: runner.os == 'macOS'
+      # One version on macOS and Windows: an add-on only fits an app built with
+      # the same compiler (crates/shared).
+      - name: The apps' toolchain
+        if: runner.os != 'Linux'
+        shell: bash
         run: |
           version="$(cat packaging/macos/rust-version)"
-          rustup toolchain install "$version" --profile minimal --target x86_64-apple-darwin --no-self-update
+          targets=()
+          if [ "$RUNNER_OS" = macOS ]; then targets=(--target x86_64-apple-darwin); fi
+          rustup toolchain install "$version" --profile minimal ${targets[@]+"${targets[@]}"} --no-self-update
           echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
 
       # Only on GitHub's runners: the cache's cleanup would prune the shared
@@ -229,16 +232,22 @@ jobs:
           curl -fsSL -o "$dir/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
           chmod 0755 "$dir/AppRun-x86_64"
 
-      # The installers are built with the dist profile (link-time
+      # The Linux packages are built with the dist profile (link-time
       # optimisation): the packager's before-packaging-command builds it and
       # its binaries-dir points at target/dist (crates/app/Cargo.toml).
       - name: Package
-        if: runner.os != 'macOS'
+        if: runner.os == 'Linux'
         working-directory: crates/app
         shell: bash
         run: cargo packager --profile dist --formats ${{ matrix.formats }}
 
-      # The Mac app shares its code with its add-ons, in a library of its own.
+      # The macOS and Windows apps share their code with their add-ons, in a
+      # library of its own.
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: packaging/windows/installer.sh
+
       - name: Mac app
         if: runner.os == 'macOS'
         run: nice -n 19 packaging/macos/app.sh

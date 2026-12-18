@@ -49,16 +49,18 @@ pub fn installer_name(prefix: &str, version: &str, platform: Platform) -> String
     format!("{prefix}_{version}_{}", platform.suffix())
 }
 
-/// The name of the add-on's file of `version` for this kind of Mac:
-/// `Name_1.2.3_apple_arm64.dylib`. An add-on may have none for Intel Macs.
+/// The name of the add-on's file of `version` for this system and kind of Mac:
+/// `Name_1.2.3_apple_arm64.dylib`, `Name_1.2.3_windows_x86_64.dll`. An add-on may have none
+/// for Intel Macs.
 pub fn addon_name(prefix: &str, version: &str) -> String {
+    let system = if cfg!(windows) { "windows" } else { "apple" };
     let arch = if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {
         "x86_64"
     };
     format!(
-        "{prefix}_{version}_apple_{arch}.{}",
+        "{prefix}_{version}_{system}_{arch}.{}",
         crate::addon::files::EXTENSION
     )
 }
@@ -141,6 +143,14 @@ mod tests {
         assert_eq!(pick(&assets, &other), None);
         assert!(Platform::Mac.installs() && Platform::Windows.installs());
         assert!(!Platform::Linux.installs());
+    }
+
+    #[test]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn an_addons_file_on_windows_is_no_installer() {
+        let name = addon_name("Extra", "0.0.2");
+        assert_eq!(name, "Extra_0.0.2_windows_x86_64.dll");
+        assert_ne!(name, installer_name("Extra", "0.0.2", Platform::Windows));
     }
 
     #[test]
