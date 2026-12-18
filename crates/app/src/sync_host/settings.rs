@@ -255,8 +255,8 @@ pub struct Mobile {
     /// Sync may use cellular data; off by default: it waits for a Wi-Fi or
     /// wired network.
     pub cellular: bool,
-    /// The screen is kept on while a sync transfers, so the device does not
-    /// lock and stop it. On by default.
+    /// The screen is kept on while a sync copies music, so the device does
+    /// not lock and stop it. On by default.
     pub keep_awake: bool,
 }
 

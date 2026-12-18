@@ -1816,10 +1816,11 @@ impl SyncHost {
         }
     }
 
-    /// Whether the screen is to be kept on: a phone or tablet transferring,
-    /// with its switch on.
+    /// Whether the screen is to be kept on: a phone or tablet copying music,
+    /// with its switch on. Not for a round alone, nor for music that waits
+    /// for a device: each hold starts the system's lock time again.
     pub fn keeps_awake(&self, settings: &SyncSettings) -> bool {
-        self.config.ios && settings.mobile.keep_awake && self.transferring()
+        self.config.ios && settings.mobile.keep_awake && self.copying_audio()
     }
 
     /// A phone or a tablet.

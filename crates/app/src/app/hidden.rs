@@ -99,7 +99,7 @@ impl App {
         self.playing = std::array::from_fn(|d| {
             timecode::counts_as_playing(state.decks[d].playing, state.timecode[d].as_ref())
         });
-        // A sync that is running keeps the screen on too: the iPad suspends
+        // A sync that copies music keeps the screen on too: the iPad suspends
         // its network when it sleeps. So does a Performance test: its decks
         // are not the player's, and a locked screen stops the frames it
         // needs and changes what it measures.

@@ -71,3 +71,27 @@ fn with_nothing_shared_no_audio_is_waited_for() {
     let total = sent.outgoing.expect("known").total;
     assert!(total < 300_000, "the records only: {total}");
 }
+
+/// A phone or tablet: the exchange of the lists alone must not start the
+/// screen's time again, or a device that is up to date never locks.
+#[test]
+fn only_music_on_its_way_keeps_the_screen_on_not_a_round() {
+    let (mut a, mut b) = paired(false);
+    run_until(&mut a, &mut b, |a, _| a.host.busy());
+    a.host.pretend_mobile(true);
+    assert!(!a.host.keeps_awake(&a.settings), "a round, no music");
+    let nothing = Reading {
+        comparing: false,
+        incoming: None,
+        outgoing: None,
+    };
+    let peer = b.id().to_string();
+    let music = ("fades-audio-X", 1_000_000, 0);
+    a.host.hear_progress(&peer, nothing, music);
+    assert!(a.host.keeps_awake(&a.settings), "music comes");
+    a.settings.mobile.keep_awake = false;
+    assert!(!a.host.keeps_awake(&a.settings), "switched off");
+    a.settings.mobile.keep_awake = true;
+    a.host.pretend_mobile(false);
+    assert!(!a.host.keeps_awake(&a.settings), "a computer");
+}
