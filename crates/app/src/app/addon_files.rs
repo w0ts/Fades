@@ -3,20 +3,30 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 use eframe::egui::Context;
 
 use crate::App;
 use crate::addon::files::{self, AddonFile, Fate, Opener};
+use crate::addon::mark::{self, Origin};
 use crate::i18n::tr;
 use crate::modal::{self, Ask};
 use crate::prefs::AddonListed;
+use crate::support::update::{UpdateSource, install};
 use crate::toast;
 
 const TITLE: &str = "Add-on";
 const CANNOT_OPEN: &str =
     "Cannot open {addon}. Add its file again: Preferences, General, Add an Add-on…";
 const OTHER_BUILD: &str = "{addon} is made for another version of Fades: it does not open.";
+
+/// How often a file being fetched is looked after.
+const FETCH_PACE: Duration = Duration::from_millis(250);
+
+/// An add-on's file for this build: its name and bytes; `None`: there is none.
+type Fetched = Result<Option<(String, Vec<u8>)>, String>;
 
 #[derive(Debug, Default)]
 pub(crate) struct AddonFiles {
@@ -31,6 +41,8 @@ pub(crate) struct AddonFiles {
     ask: Option<Ask<()>>,
     /// The names of those open now.
     open: Vec<String>,
+    /// The files for this build being fetched, each for one of another build.
+    fetching: Vec<(AddonFile, Receiver<Fetched>)>,
     /// Frames still to be drawn before those opened count as working.
     untried: u8,
 }
@@ -81,11 +93,92 @@ impl App {
                     }
                 }
                 Fate::Asks => self.addon_files.asking.push_back(file),
-                Fate::OtherBuild => toast::warning(named(OTHER_BUILD, &file)),
+                Fate::OtherBuild => self.fetch_addon_file(file),
                 Fate::Off => {}
             }
         }
         self.list_addon_files();
+    }
+
+    /// The app was changed without `file`, which is for another build: fetches the one for
+    /// this build from where `file` says, if the person had said yes to it.
+    fn fetch_addon_file(&mut self, file: AddonFile) {
+        let app = crate::support::version();
+        let origin = files::fetches(&file, app, &self.settings.addon_answers).cloned();
+        let offline = fades_formats::env::var_os("FADES_NO_UPDATE_CHECK").is_some();
+        let Some(Origin {
+            repo,
+            prefix,
+            token,
+        }) = origin.filter(|_| !offline)
+        else {
+            toast::warning(named(OTHER_BUILD, &file));
+            return;
+        };
+        let source = UpdateSource::new(&repo, &prefix, &file.mark.name).with_token(&token);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            tx.send(install::addon_for(&source, app)).ok();
+        });
+        self.addon_files.fetching.push((file, rx));
+    }
+
+    /// Takes the files fetched.
+    fn take_fetched_addons(&mut self, ctx: &Context) {
+        for (file, rx) in std::mem::take(&mut self.addon_files.fetching) {
+            match rx.try_recv() {
+                Ok(fetched) => self.use_fetched_addon(&file, fetched),
+                Err(TryRecvError::Empty) => {
+                    self.addon_files.fetching.push((file, rx));
+                    ctx.request_repaint_after(FETCH_PACE);
+                }
+                Err(TryRecvError::Disconnected) => toast::warning(named(OTHER_BUILD, &file)),
+            }
+        }
+    }
+
+    /// Opens the file fetched in place of `old`. The person said yes to `old`, which says
+    /// where its files come from: not asked about again.
+    fn use_fetched_addon(&mut self, old: &AddonFile, fetched: Fetched) {
+        let Some((opener, _)) = self.addon_files.source.clone() else {
+            return;
+        };
+        let (name, bytes) = match fetched {
+            Ok(Some(file)) => file,
+            Ok(None) => {
+                toast::warning(named(OTHER_BUILD, old));
+                return;
+            }
+            Err(e) => {
+                log::warn!("add-ons: {}: {e}", old.mark.name);
+                toast::error(format!("{}: {e}", old.mark.name));
+                return;
+            }
+        };
+        let fits =
+            mark::read(&bytes).is_some_and(|m| m.build == opener.build && m.name == old.mark.name);
+        if !fits {
+            toast::warning(named(OTHER_BUILD, old));
+            return;
+        }
+        let kept = self
+            .keep_addon_file(&name, &bytes)
+            .and_then(|path| path.map_or(Ok(None), |path| files::look(&path)));
+        match kept {
+            Ok(Some(file)) => {
+                self.addon_files.files.retain(|f| f.path != file.path);
+                self.addon_files.files.push(file.clone());
+                if !self.addon_files.open.contains(&file.mark.name)
+                    && let Some(addon) = self.open_addon_file(&file)
+                {
+                    self.plug_addon_in(addon);
+                    toast::info(named("{addon} now fits this version of Fades.", &file));
+                }
+                self.list_addon_files();
+            }
+            Ok(None) => {}
+            Err(e) => toast::error(format!("{name}: {e}")),
+        }
     }
 
     /// What Preferences list.
@@ -140,6 +233,7 @@ impl App {
                 files::started(folder);
             }
         }
+        self.take_fetched_addons(ctx);
         // After the setup, which fills the window.
         if self.setup.launched.is_some() || self.full_page() {
             return;
@@ -198,18 +292,23 @@ impl App {
     /// next start. It comes from where the add-on in use says it updates from: not asked
     /// about again.
     pub(crate) fn keep_updated_addon(&mut self, path: &Path) -> std::io::Result<()> {
-        let Some((_, folder)) = &self.addon_files.source else {
-            return Ok(());
-        };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let bytes = std::fs::read(path)?;
-        files::put(folder, &name, &bytes)?;
+        self.keep_addon_file(&name, &bytes).map(drop)
+    }
+
+    /// Puts the add-on's file `bytes` in the folder as `name`, with a yes to it; where it is.
+    fn keep_addon_file(&mut self, name: &str, bytes: &[u8]) -> std::io::Result<Option<PathBuf>> {
+        let Some((_, folder)) = &self.addon_files.source else {
+            return Ok(None);
+        };
+        let path = files::put(folder, name, bytes)?;
         self.settings.addon_answers = files::answered(
             &self.settings.addon_answers,
-            &fades_library::backup::sha256_hex(&bytes),
+            &fades_library::backup::sha256_hex(bytes),
             true,
         );
-        Ok(())
+        Ok(Some(path))
     }
 
     pub(crate) fn pick_addon_file(&mut self) {

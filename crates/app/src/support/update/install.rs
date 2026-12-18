@@ -198,6 +198,39 @@ fn fetch_addon(
     fetch_named(http, source, release, &name, dir, shared)
 }
 
+/// The file for the app's `version` of the add-on whose files come from `source`, downloaded
+/// and checked: its name and bytes. `None`: it has none.
+pub fn addon_for(
+    source: &UpdateSource,
+    version: &str,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    // A folder of its own: the updates' folder is emptied while this runs.
+    let dir = super::super::folder("Add-on files").join(&source.asset_prefix);
+    let found = find_addon(&Network::default(), source, version, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    found
+}
+
+fn find_addon(
+    http: &dyn Http,
+    source: &UpdateSource,
+    version: &str,
+    dir: &Path,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    let name = asset::addon_name(&source.asset_prefix, version);
+    let releases = net::releases(http, source)?;
+    let Some(release) = releases
+        .iter()
+        .find(|r| r.version() == version && asset::pick(&r.assets, &name).is_some())
+    else {
+        return Ok(None);
+    };
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = fetch_addon(http, source, release, dir, &Shared::default())?;
+    let bytes = std::fs::read(&file).map_err(|e| format!("{name}: {e}"))?;
+    Ok(Some((name, bytes)))
+}
+
 /// Downloads `release`'s installer for `platform` into `dir` and checks it
 /// against the SHA-256 published next to it; its path.
 fn fetch_checked(
@@ -380,5 +413,32 @@ mod tests {
         assert!(fetch(b"other").unwrap_err().contains("checksum"));
         assert!(!dir.path().join(&name).exists());
         assert_eq!(fetch(b"addon").unwrap(), dir.path().join(&name));
+    }
+
+    #[test]
+    fn the_addons_file_for_this_very_version_is_found() {
+        let source = UpdateSource::new("o/a", "Extra", "").with_token("tok");
+        let name = asset::addon_name("Extra", "0.0.2");
+        let newer = asset::addon_name("Extra", "0.0.3");
+        let files = |id: u64, name: &str| {
+            serde_json::json!([
+                {"id": id, "name": name, "size": 5},
+                {"id": id + 1, "name": format!("{name}.sha256"), "size": 5},
+            ])
+        };
+        let releases = serde_json::json!([
+            {"tag_name": "v0.0.3", "html_url": "", "assets": files(3, &newer)},
+            {"tag_name": "v0.0.2", "html_url": "", "assets": files(1, &name)},
+        ]);
+        let listed = format!("{}  {name}\n", fades_library::backup::sha256_hex(b"addon"));
+        let http = Fake::default()
+            .answer(&source.releases_url(), 200, releases.to_string().as_bytes())
+            .answer(&source.asset_url(1), 200, b"addon")
+            .answer(&source.asset_url(2), 200, listed.as_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let find = |version| find_addon(&http, &source, version, dir.path()).unwrap();
+        let found = find("0.0.2");
+        assert_eq!(found, Some((name, b"addon".to_vec())));
+        assert_eq!(find("0.0.4"), None);
     }
 }

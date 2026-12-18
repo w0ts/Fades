@@ -49,11 +49,16 @@ pub fn installer_name(prefix: &str, version: &str, platform: Platform) -> String
     format!("{prefix}_{version}_{}", platform.suffix())
 }
 
-/// The name of the add-on's file of `version` for the Mac app:
-/// `Name_1.2.3_apple_universal.dylib`.
+/// The name of the add-on's file of `version` for this kind of Mac:
+/// `Name_1.2.3_apple_arm64.dylib`. An add-on may have none for Intel Macs.
 pub fn addon_name(prefix: &str, version: &str) -> String {
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
     format!(
-        "{prefix}_{version}_apple_universal.{}",
+        "{prefix}_{version}_apple_{arch}.{}",
         crate::addon::files::EXTENSION
     )
 }

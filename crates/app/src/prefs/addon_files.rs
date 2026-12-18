@@ -66,6 +66,7 @@ mod tests {
                     name: name.into(),
                     version: "1.0.0".into(),
                     build: "build".into(),
+                    origin: None,
                 },
                 sha256: name.into(),
             },
