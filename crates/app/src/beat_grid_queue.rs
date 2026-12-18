@@ -8,8 +8,9 @@
 //! tempo changes where it clearly sits better. The onsets come from the
 //! track's drum stem when it has one. Nothing is taken unless the model is
 //! there.
-//! [`What::BarOne`] keeps the tempo and every beat of the track's grid and
-//! only numbers its bars, where the model's downbeats and the low end agree
+//! [`What::BarOne`] keeps the tempo of the track's grid, and its beats unless
+//! they are half a beat off ([`flexgrid::off_the_half_beat`]), and numbers its
+//! bars where the model's downbeats and the low end agree
 //! ([`flexgrid::settled`]).
 //! "Analyse harder" ([`What::Harder`]) runs the model on the track's stems
 //! instead and keeps a grid from them only when it is clearly tighter
@@ -359,9 +360,17 @@ fn bar_one_of(
     let mono = mono_at_analysis_rate(&track);
     drop(track);
     let found = beats_in(&mono, model_path, model)?;
-    let before = job.before.as_ref();
+    // A grid straight from the tempo analysis may be half a beat off; its
+    // bar lines then say nothing.
+    let moved = (job.before == job.today)
+        .then(|| flexgrid::off_the_half_beat(today, &found.beats, &mono))
+        .flatten();
+    let (grid, before) = match &moved {
+        Some(moved) => (moved, None),
+        None => (today, job.before.as_ref()),
+    };
     Ok(Some(flexgrid::settled(
-        today,
+        grid,
         &found.downbeats,
         &mono,
         before,

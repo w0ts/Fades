@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use fades_analysis::Analysis;
 use fades_control::{Action, Trigger};
 use fades_engine::{Command, DECKS, DeckCommand, DeckState, EngineState, Grid};
-use fades_formats::tempo::TempoMap;
+use fades_formats::tempo::{Beats as _, TempoMap};
 
 use crate::browser::{AnalysedGrid, BrowserAction};
 use crate::deck_view::{DeckEvent, DeckPlay, LayoutEdit, LoadRequest, Tapped};
@@ -12,6 +12,10 @@ use crate::grid_edit::{self, GridEdit};
 use crate::load_resets::{self, LoadSource};
 use crate::stems::{self, LoadAs};
 use crate::{App, tap_tempo, track_store};
+
+/// A grid whose beats move by more than this share of a beat makes a synced
+/// deck jump.
+const BEAT_MOVES: f64 = 0.02;
 
 impl App {
     /// Whether a load onto `deck` over a playing track is refused now.
@@ -641,7 +645,17 @@ impl App {
     }
 
     pub(crate) fn apply_analysed_grids(&mut self, grids: &[AnalysedGrid], state: &EngineState) {
-        for g in grids {
+        let held = std::mem::take(&mut self.held_grids);
+        let still = |g: &AnalysedGrid| {
+            let row = self.browser.library_track(g.track);
+            row.is_some_and(|r| r.grid_map == g.map)
+        };
+        let held: Vec<AnalysedGrid> = held.into_iter().filter(still).collect();
+        for g in held.iter().chain(grids) {
+            if self.would_jump(g, state) {
+                self.held_grids.push(g.clone());
+                continue;
+            }
             for deck in Self::slots() {
                 if self.view(deck).track_id() != Some(g.track) || self.view(deck).locked() {
                     continue;
@@ -675,6 +689,26 @@ impl App {
                 self.give_cues(g.track, &cues);
             }
         }
+    }
+
+    /// Whether giving the decks `g`, which nobody asked for, would move the
+    /// beats under a playing one: synced, it would jump. Such a grid waits
+    /// until the deck stops.
+    fn would_jump(&self, g: &AnalysedGrid, state: &EngineState) -> bool {
+        let Some(map) = g.map.as_ref().filter(|_| g.unasked) else {
+            return false;
+        };
+        Self::slots().any(|d| {
+            let deck = &state.decks[d];
+            let here = self.view(d).track_id() == Some(g.track) && deck.playing;
+            here && self.view(d).grid(deck).is_some_and(|old| {
+                let Some(old) = old.to_map() else {
+                    return false;
+                };
+                let moved = map.beat_at(deck.position_s) - old.beat_at(deck.position_s);
+                (moved - moved.round()).abs() > BEAT_MOVES
+            })
+        })
     }
 
     /// Gives the decks holding a track its newly stored cues.

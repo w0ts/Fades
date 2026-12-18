@@ -3,7 +3,8 @@
 //! model finds the bars, so a track just analysed, and a track loaded on a
 //! deck that still has the grid of that analysis, has its bars numbered from
 //! the model's downbeats where the low end agrees, in the background. The
-//! tempo and the beats stay where they are.
+//! tempo stays, and the beats too unless the model finds them halfway between
+//! the grid's: the tempo analysis took the off-beat for the beat.
 //!
 //! A grid the analysis gave has no stored map; one the user edited, or the
 //! beat grid analysis gave, has one. The grids the beat grid analysis of
@@ -98,6 +99,9 @@ impl Browser {
                 .push(Level::Done, format!("{} {name}", tr("Bar lines moved:")));
         }
         let end = self.row_or_library(track).and_then(|r| r.duration_s);
-        Some(analysed(track, map, end))
+        Some(AnalysedGrid {
+            unasked: true,
+            ..analysed(track, map, end)
+        })
     }
 }

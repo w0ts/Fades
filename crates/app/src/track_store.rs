@@ -378,6 +378,7 @@ mod tests {
             bpm,
             anchor_s,
             map: None,
+            unasked: false,
         };
         let tempo = analysed_grid(&g(Some(126.0), None), Some(&old)).unwrap();
         assert_eq!(tempo, TempoMap::constant(126.0, 0.3).unwrap());

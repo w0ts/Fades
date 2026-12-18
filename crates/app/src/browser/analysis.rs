@@ -19,6 +19,8 @@ pub struct AnalysedGrid {
     /// The tempo map stored for a track whose tempo changes: the decks
     /// take it as it is.
     pub map: Option<fades_formats::tempo::TempoMap>,
+    /// Found without the user asking: a playing deck is not moved by it.
+    pub unasked: bool,
 }
 
 impl Browser {
@@ -150,6 +152,7 @@ impl Browser {
                             bpm: update.bpm,
                             anchor_s: update.grid_anchor_s,
                             map,
+                            unasked: false,
                         });
                     }
                     self.refresh_track(done.track);

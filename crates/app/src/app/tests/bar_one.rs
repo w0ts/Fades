@@ -206,3 +206,40 @@ fn an_earlier_versions_analysed_grid_is_looked_at_once_and_an_edited_one_never()
     load_and_wait(&mut h, id);
     assert_eq!(stored(&mut h, id), Some(edited));
 }
+
+#[test]
+fn a_grid_found_half_a_beat_off_waits_for_the_playing_deck_to_stop() {
+    let mut h = Harness::new("bar-one-playing");
+    let id = ready(&mut h, "Playing", |job, _, _| {
+        let half = |map: &TempoMap| TempoMap::constant(map.bpm(), 0.35).unwrap();
+        Ok(job.today.as_ref().map(half))
+    });
+    h.app.browser.hold_background(true);
+    load_and_wait(&mut h, id);
+    let deck = |command| fades_engine::Command::Deck(0, command);
+    h.app.outbox.push(deck(fades_engine::DeckCommand::Play));
+    h.app.flush();
+    h.until_engine("it plays", |s| s.decks[0].playing);
+    h.app.browser.hold_background(false);
+    let moved = TempoMap::constant(120.0, 0.35).unwrap();
+    h.until("found and stored", |app| {
+        app.browser
+            .library_track(id)
+            .is_some_and(|t| t.grid_map.as_ref() == Some(&moved))
+    });
+    for _ in 0..20 {
+        h.frame();
+    }
+    let state = h.app.engine_state();
+    let shown = h
+        .app
+        .view(0)
+        .grid(&state.decks[0])
+        .and_then(fades_engine::Grid::to_map);
+    assert_eq!(shown, Some(imported()), "not under a playing deck");
+    h.app.outbox.push(deck(fades_engine::DeckCommand::Pause));
+    h.app.flush();
+    h.until_grid(0, "once it stops", |g| {
+        g.map().is_some_and(|m| **m == moved)
+    });
+}

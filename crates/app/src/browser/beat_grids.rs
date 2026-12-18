@@ -149,6 +149,7 @@ pub(crate) fn analysed(track: i64, map: TempoMap, duration_s: Option<f64>) -> An
         bpm: Some(map.main_bpm(end)),
         anchor_s: Some(map.first_bar_s()),
         map: Some(map),
+        unasked: false,
     }
 }
 

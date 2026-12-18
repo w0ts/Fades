@@ -424,6 +424,8 @@ struct App {
     playing: [bool; DECKS],
     /// When sound was last heard playing (`background_pace::paced`).
     last_sound: Option<Instant>,
+    /// Grids waiting for the deck that plays their track to stop.
+    held_grids: Vec<browser::AnalysedGrid>,
     watch: [Option<track_store::Watch>; DECKS],
     decks_bottom: f32,
     /// The compact hub's open panel (`hub`).
@@ -754,6 +756,7 @@ impl App {
             motor_decks: [false; DECKS],
             playing: [false; DECKS],
             last_sound: None,
+            held_grids: Vec::new(),
             watch: std::array::from_fn(|_| None),
             decks_bottom: 0.0,
             hub_slide: None,
