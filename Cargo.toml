@@ -19,6 +19,12 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
+# The Mac app's: its code is a library shared with its add-ons (crates/shared),
+# and link-time optimisation cannot make one.
+[profile.shared]
+inherits = "dist"
+lto = "off"
+
 # Everyday builds carry no debugger information: on macOS each build leaves its
 # object files behind for the debugger, under new names, and nothing deletes
 # them (hundreds of GB in a week). A panic still says its file and line. To step

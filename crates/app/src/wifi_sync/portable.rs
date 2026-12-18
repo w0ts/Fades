@@ -241,6 +241,7 @@ pub(crate) const NEVER: &[&str] = &[
     "micro_decks_with_browser",
     "show_tooltips",
     "dismissed_version",
+    "addon_answers",
     "track_editor_wave",
     "wave_zoom_s",
     "strip_zoom_s",

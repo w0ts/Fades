@@ -45,6 +45,7 @@ pub(crate) fn classify(name: &str) -> Class {
         "secrets.json" | "secrets.key" | EARLIER_KEY_FILE | "addon.json" | "wifi-sync.json"
         | "fades-sync" => Class::Exclude(SECRET),
         "models" => Class::Exclude("downloaded models"),
+        "Add-ons" => Class::Exclude("add-ons made for one build of the app"),
         "stem-cache" | "coreml-cache" | "stream" | "Covers" | "usb-waveforms"
         | "export-seed.pdb" => Class::Exclude(CACHE),
         "session-files" => Class::Exclude("files dropped on decks in a session"),

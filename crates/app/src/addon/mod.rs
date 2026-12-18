@@ -12,7 +12,9 @@
 //! decks) and keeps what it needs from [`Services`] (the encrypted keys, the network, the
 //! data folder), handed over once at start.
 
+pub mod files;
 mod host;
+pub mod mark;
 
 use crate::toolkit::Space;
 use std::cell::RefCell;
@@ -399,7 +401,7 @@ thread_local! {
     static ADDONS: RefCell<Vec<Registered>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Plugs `addons` in (once, before the window opens).
+/// Plugs `addons` in, not started yet.
 pub(crate) fn register(addons: Vec<Box<dyn Addon>>) {
     ADDONS.with_borrow_mut(|all| {
         all.extend(addons.into_iter().map(|addon| Registered {
@@ -407,6 +409,12 @@ pub(crate) fn register(addons: Vec<Box<dyn Addon>>) {
             builtin: false,
         }));
     });
+}
+
+/// Plugs `addon` in while the app runs, and starts it.
+pub(crate) fn plug_in(mut addon: Box<dyn Addon>, services: Services, host: &mut dyn Host) {
+    addon.start(services, host);
+    register(vec![addon]);
 }
 
 /// Plugs a page of the app's own in, the way an add-on's is.

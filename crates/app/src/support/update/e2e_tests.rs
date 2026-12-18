@@ -402,15 +402,14 @@ fn the_installer_is_kept_only_when_it_matches_and_the_token_stays_with_the_api()
     // on this test binary, which is no app bundle, the preparation), the
     // update's folder is gone afterwards.
     for (image, listed) in [(b"image", b"image"), (b"imagf", b"image")] {
-        let release = plus_release(&server, &source, image, listed);
+        let found = Found {
+            release: plus_release(&server, &source, image, listed),
+            source: source.clone(),
+            addon: None,
+            installs: Installs::Yes,
+        };
         let work = scratch("run");
-        let result = run(
-            &server.client(),
-            &release,
-            &source,
-            &work,
-            &Shared::default(),
-        );
+        let result = run(&server.client(), &found, &work, &Shared::default());
         let error = result.unwrap_err();
         assert!(!error.contains(TOKEN));
         assert!(!work.exists(), "nothing is left after a failed install");
