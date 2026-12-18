@@ -15,7 +15,7 @@ use fades_library::backup::sha256_hex as sha256;
 use serde::{Deserialize, Serialize};
 
 use super::Addon;
-use super::mark::{self, Mark};
+use super::mark::{self, Mark, Origin};
 use crate::support::update::Version;
 
 /// What an add-on's file ends with.
@@ -114,6 +114,16 @@ pub fn fate(file: &AddonFile, build: &str, answers: &[Answer], ended: &[String])
     }
 }
 
+/// Where to fetch the file for this build of the app from, for a `file` of another build:
+/// only one the person said yes to, and not for the version it is already of.
+pub fn fetches<'a>(file: &'a AddonFile, app: &str, answers: &[Answer]) -> Option<&'a Origin> {
+    let said_yes = answers.iter().any(|a| a.sha256 == file.sha256 && a.open);
+    file.mark
+        .origin
+        .as_ref()
+        .filter(|_| said_yes && file.mark.version != app)
+}
+
 /// `answers` with the one about `sha256` set to `open`.
 #[must_use]
 pub fn answered(answers: &[Answer], sha256: &str, open: bool) -> Vec<Answer> {
@@ -129,14 +139,16 @@ pub fn answered(answers: &[Answer], sha256: &str, open: bool) -> Vec<Answer> {
         .collect()
 }
 
-/// The files to speak of: one of each add-on, the one for `build` when there is one. (An
-/// update puts the next file beside the one in use, each for its own build of the app.)
+/// The files to speak of: one of each add-on, the one for `build` when there is one, else the
+/// newest. (An update puts the next file beside the one in use, each for its own build of the
+/// app.)
 pub fn current(files: Vec<AddonFile>, build: &str) -> Vec<AddonFile> {
+    let rank = |f: &AddonFile| (f.mark.build == build, Version::parse(&f.mark.version));
     let mut kept: Vec<AddonFile> = Vec::new();
     for file in files {
         match kept.iter_mut().find(|k| k.mark.name == file.mark.name) {
             None => kept.push(file),
-            Some(k) if k.mark.build != build && file.mark.build == build => *k = file,
+            Some(k) if rank(&file) > rank(k) => *k = file,
             Some(_) => {}
         }
     }
@@ -245,6 +257,7 @@ mod tests {
 
     const BUILD: &str = "0.5.0 new 1.100.1";
     const EARLIER: &str = "0.4.0 old 1.100.1";
+    const NOWHERE: [&str; 3] = [""; 3];
 
     fn file(path: &str, name: &str, build: &str) -> AddonFile {
         AddonFile {
@@ -253,6 +266,7 @@ mod tests {
                 name: name.into(),
                 version: "1.0.0".into(),
                 build: build.into(),
+                origin: None,
             },
             sha256: sha256(path.as_bytes()),
         }
@@ -286,6 +300,24 @@ mod tests {
     }
 
     #[test]
+    fn only_a_file_said_yes_to_leads_to_its_next_one() {
+        let mut a = file("a", "Trial", EARLIER);
+        let yes = answered(&[], &a.sha256, true);
+        assert_eq!(
+            fetches(&a, "0.5.0", &yes),
+            None,
+            "it does not say from where"
+        );
+        let origin = ["o/trial", "Trial", ""];
+        a.mark = mark::read(&mark::mark("Trial", "0.4.0", EARLIER, origin)).unwrap();
+        assert!(fetches(&a, "0.5.0", &yes).is_some());
+        assert_eq!(fetches(&a, "0.5.0", &[]), None, "never asked about");
+        let no = answered(&[], &a.sha256, false);
+        assert_eq!(fetches(&a, "0.5.0", &no), None, "switched off");
+        assert_eq!(fetches(&a, "0.4.0", &yes), None, "the same file again");
+    }
+
+    #[test]
     fn a_file_that_ended_the_app_is_asked_about_again() {
         let a = file("a", "Trial", BUILD);
         let yes = answered(&[], &a.sha256, true);
@@ -312,7 +344,9 @@ mod tests {
         let mut oldest = file("0", "Trial", "0.3.0 older 1.100.1");
         oldest.mark.version = "0.9.0".into();
         let with_oldest = [vec![oldest.clone()], all.clone()].concat();
-        assert_eq!(outdated(&with_oldest, &ours), [oldest.path]);
+        assert_eq!(outdated(&with_oldest, &ours), [oldest.path.clone()]);
+        let left = current(vec![oldest, earlier.clone()], BUILD);
+        assert_eq!(left, [earlier], "the newest of those for other builds");
         let newer = file("4", "Trial", BUILD);
         assert_eq!(replaced(&all, &newer), std::slice::from_ref(&ours.path));
         assert_eq!(replaced(&all, &ours), Vec::<PathBuf>::new());
@@ -321,7 +355,7 @@ mod tests {
     #[test]
     fn only_the_bytes_said_yes_to_are_unblocked() {
         let dir = tempfile::tempdir().unwrap();
-        let bytes = mark::mark("Trial", "1.0.0", BUILD);
+        let bytes = mark::mark("Trial", "1.0.0", BUILD, NOWHERE);
         let path = put(dir.path(), "trial.dylib", &bytes).unwrap();
         let file = look(&path).unwrap().unwrap();
         #[cfg(target_os = "macos")]
@@ -348,7 +382,7 @@ mod tests {
         unblock(&file).unwrap();
         assert_eq!(look(&path).unwrap().as_ref(), Some(&file), "the same bytes");
 
-        let other = mark::mark("Trial", "1.0.1", BUILD);
+        let other = mark::mark("Trial", "1.0.1", BUILD, NOWHERE);
         std::fs::write(&path, other).unwrap();
         assert!(unblock(&file).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), other, "left as it was");
@@ -361,7 +395,7 @@ mod tests {
         assert_eq!(scan(&folder), []);
         assert_eq!(ended_the_app(&folder), Vec::<String>::new());
 
-        let bytes = mark::mark("Trial", "1.0.0", BUILD);
+        let bytes = mark::mark("Trial", "1.0.0", BUILD, NOWHERE);
         let path = put(&folder, "trial.dylib", &bytes).unwrap();
         put(&folder, "other.dylib", b"not an add-on").unwrap();
         put(&folder, "notes.txt", &bytes).unwrap();

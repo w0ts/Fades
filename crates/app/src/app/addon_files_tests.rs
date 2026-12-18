@@ -3,10 +3,13 @@
 use std::path::Path;
 
 use super::*;
-use crate::addon::mark::mark;
 use crate::addon::{Addon, Host, Services, present, unregister_all};
 
 const BUILD: &str = "0.5.0 new 1.100.1";
+
+fn mark(name: &str, version: &str, build: &str) -> [u8; mark::LEN] {
+    mark::mark(name, version, build, [""; 3])
+}
 
 #[derive(Default)]
 struct StandIn;
@@ -170,6 +173,37 @@ fn the_file_an_update_brings_opens_at_the_next_start_without_a_question() {
     app.open_addon_files_in(opener(), dir.path().to_owned());
     assert!(present());
     assert!(app.addon_files.asking.is_empty());
+    unregister_all();
+}
+
+#[test]
+fn the_file_fetched_for_this_build_opens_at_once_and_one_that_does_not_fit_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = files::put(dir.path(), "a.dylib", &mark("Stand-in", "0.9.0", "older")).unwrap();
+    let mut app = app_in(dir.path());
+    let old_file = files::look(&old).unwrap().unwrap();
+    let name = || "b.dylib".to_owned();
+    for wrong in [
+        mark("Stand-in", "1.0.0", "another"),
+        mark("Other", "1.0.0", BUILD),
+    ] {
+        app.use_fetched_addon(&old_file, Ok(Some((name(), wrong.to_vec()))));
+        assert!(!dir.path().join("b.dylib").exists());
+    }
+    app.use_fetched_addon(&old_file, Ok(None));
+    app.use_fetched_addon(&old_file, Err("offline".into()));
+    assert!(!present());
+
+    let (tx, rx) = mpsc::channel();
+    app.addon_files.fetching.push((old_file, rx));
+    app.take_fetched_addons(&Context::default());
+    assert_eq!(app.addon_files.fetching.len(), 1, "still on its way");
+    let right = mark("Stand-in", "1.0.0", BUILD).to_vec();
+    tx.send(Ok(Some((name(), right)))).unwrap();
+    app.take_fetched_addons(&Context::default());
+    assert!(present(), "without a restart");
+    assert!(app.prefs.addon_files.clone().unwrap()[0].fits);
+    assert!(app.settings.addon_answers[0].open, "and at the next start");
     unregister_all();
 }
 

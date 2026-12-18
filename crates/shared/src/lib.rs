@@ -13,14 +13,15 @@ pub const BUILD: &str = env!("FADES_BUILD");
 /// The name of the function an add-on's library gives the app.
 pub const ENTRY: &[u8] = b"fades_addon";
 
-/// Makes a library an add-on: its name and version, and the function that makes it.
+/// Makes a library an add-on: its name and version, where its files for other builds are
+/// (`fades_app::addon::mark::mark`) and the function that makes it.
 #[macro_export]
 macro_rules! addon {
-    ($name:expr, $version:expr, $make:path) => {
+    ($name:expr, $version:expr, $origin:expr, $make:path) => {
         #[used]
         #[unsafe(no_mangle)]
         pub static FADES_ADDON_MARK: [u8; $crate::fades_app::addon::mark::LEN] =
-            $crate::fades_app::addon::mark::mark($name, $version, $crate::BUILD);
+            $crate::fades_app::addon::mark::mark($name, $version, $crate::BUILD, $origin);
 
         #[unsafe(no_mangle)]
         pub fn fades_addon() -> Box<dyn $crate::fades_app::addon::Addon> {
