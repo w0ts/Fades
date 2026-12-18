@@ -273,7 +273,9 @@ pub struct Summary {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub waiting: BTreeMap<String, Short>,
     /// What this device has of each shared collection (by its identity):
-    /// every track with its audio here, whichever device added it.
+    /// every track with its audio here, whichever device added it, but those
+    /// a device sharing it has only in a collection that is not shared (see
+    /// `offers`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub holds: BTreeMap<String, Holds>,
     /// The tracks that left each shared collection (see `leaving`).

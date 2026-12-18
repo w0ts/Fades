@@ -122,11 +122,14 @@ type Files = Vec<(String, String, u64)>;
 
 /// What collection `index` holds: its tracks with their audio here.
 /// `arrived`: the tracks another device added (never loose ones); `out`:
-/// those that left it though their files stayed in its folder.
+/// those that left it though their files stayed in its folder. `elsewhere`:
+/// whether a track that arrived belongs to a collection that is not shared:
+/// it is looked at like the others, and not counted.
 fn look(
     collections: &Collections,
     index: usize,
     (files, arrived, out): (&Files, &BTreeSet<String>, &BTreeSet<String>),
+    elsewhere: impl Fn(&str) -> bool,
 ) -> (Look, Holds) {
     let (folders, scope) = collections.scope_for(&[index]);
     let mut holds = Holds::default();
@@ -139,8 +142,10 @@ fn look(
     };
     for (uid, path, bytes) in files {
         if !out.contains(uid) && scope.holds_unclaimed(path, &folders, arrived.contains(uid)) {
-            holds.tracks += 1;
-            holds.bytes += bytes;
+            if !(arrived.contains(uid) && elsewhere(uid)) {
+                holds.tracks += 1;
+                holds.bytes += bytes;
+            }
             look.members.insert(uid.clone(), path.clone());
         }
     }
@@ -288,7 +293,9 @@ impl Run<'_> {
     fn look(&mut self, index: usize, id: &str) -> Result<(Files, (Look, Holds)), String> {
         let files = self.files()?;
         let out = self.out_of(id);
-        let found = look(&self.collections, index, (&files, self.arrived, &out));
+        let elsewhere = |uid: &str| self.offers().only_unshared(uid, id);
+        let these = (&files, self.arrived, &out);
+        let found = look(&self.collections, index, these, elsewhere);
         Ok((files, found))
     }
 

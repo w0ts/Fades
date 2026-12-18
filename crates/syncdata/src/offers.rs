@@ -16,6 +16,8 @@ struct Offer {
     collections: BTreeMap<String, BTreeSet<String>>,
     /// The tracks of everything else it gives.
     rest: BTreeSet<String>,
+    /// The members of its collections that are not shared with this device.
+    unshared: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -34,9 +36,18 @@ impl Offer {
             collection_ids: BTreeSet::new(),
             ..parts.clone()
         });
+        let kept = catalog
+            .collection_info
+            .iter()
+            .filter(|c| !parts.collection_ids.contains(&c.id));
         Self {
             collections: parts.collection_ids.iter().filter_map(members).collect(),
             rest: catalog.resolve(&rest).tracks,
+            unshared: kept
+                .filter_map(|c| catalog.collections.get(&c.name))
+                .flatten()
+                .cloned()
+                .collect(),
         }
     }
 }
@@ -64,6 +75,18 @@ impl Offers {
             let mut others = o.collections.iter().filter(|(id, _)| !left.contains(*id));
             o.rest.contains(uid) || others.any(|(_, members)| members.contains(uid))
         })
+    }
+
+    /// Whether `uid`, a track another device added, is no track of the shared
+    /// collection `id`: a device sharing it has the track in a collection
+    /// that is not shared with this one, and none has it in this one.
+    pub fn only_unshared(&self, uid: &str, id: &str) -> bool {
+        let mut sharing = self
+            .0
+            .iter()
+            .filter_map(|o| Some((o, o.collections.get(id)?)));
+        let unshared = sharing.clone().any(|(o, _)| o.unshared.contains(uid));
+        unshared && !sharing.any(|(_, members)| members.contains(uid))
     }
 }
 
@@ -115,5 +138,10 @@ mod tests {
         assert!(offers.bring("u3", &left), "in the other collection");
         assert!(!offers.bring("u3", &set(&["c", "d"])));
         assert!(!offers.bring("u4", &left), "not shared");
+        assert!(offers.only_unshared("u4", "c"));
+        assert!(!offers.only_unshared("u1", "c"), "a member");
+        assert!(!offers.only_unshared("u3", "c"), "of two shared ones");
+        assert!(!offers.only_unshared("u9", "c"), "in no collection there");
+        assert!(!offers.only_unshared("u4", "e"), "nothing is said of it");
     }
 }

@@ -5,7 +5,9 @@
 use fades_library::NodeKind;
 use fades_syncdata::given::Given;
 use fades_syncdata::scope_file::{self, Published};
-use fades_syncdata::{Catalog, CatalogList, Local, Parts, Scope, ScopeSource as _, Switches};
+use fades_syncdata::{
+    Catalog, CatalogList, CollectionInfo, Local, Parts, Scope, ScopeSource as _, Switches,
+};
 
 use super::*;
 use crate::trash::{Item, Memory, Reason};
@@ -301,6 +303,68 @@ fn what_another_device_still_brings_stays() {
     let done = d.run(&job);
     assert_eq!((done.moved, done.trashed), (1, 0));
     assert_eq!(d.run(&job).trashed, 0);
+}
+
+/// The other device has u1 in a collection of its own that is not shared:
+/// u1 counts as no track of the shared one here, and its file stays.
+#[test]
+fn a_track_of_an_unshared_collection_there_is_not_counted() {
+    let mut d = Disk::shared();
+    d.written_down();
+    fades_syncdata::db::set_meta(d.lib.sync_connection(), "device", "MAC").expect("device");
+    d.lib
+        .sync_connection()
+        .execute("UPDATE sync_state SET author = ?1", [PAD])
+        .expect("added by the other device");
+    let info = |id: &str, name: &str| CollectionInfo {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        ..CollectionInfo::default()
+    };
+    let publish = |d: &Disk, shared: &[&str], unshared: &[&str]| {
+        let set = |uids: &[&str]| uids.iter().map(|u| (*u).to_owned()).collect();
+        let given = Given {
+            scope: Scope::Parts(Parts {
+                collection_ids: set(&["c"]),
+                ..Parts::default()
+            }),
+            kinds: Switches::NONE,
+        };
+        let published = Published {
+            catalog: Catalog {
+                collections: [
+                    ("Ingrid".to_owned(), set(shared)),
+                    ("All".to_owned(), set(unshared)),
+                ]
+                .into(),
+                collection_info: vec![info("c", "Ingrid"), info("all", "All")],
+                tracks: set(&["u1", "u2"]),
+                ..Catalog::default()
+            },
+            gives: Some([(fades_syncdata::shard::device_dir("MAC"), given)].into()),
+            ..Published::default()
+        };
+        scope_file::write(&d.dir.path().join("records"), PAD, &published).expect("written");
+    };
+    let job = Job {
+        takes: [(PAD.to_owned(), Local::default())].into(),
+        ..d.job(Left::new())
+    };
+    publish(&d, &["u2"], &["u1"]);
+    let done = d.run(&job);
+    assert_eq!(done.holds["c"].tracks, 1);
+    assert_eq!(done.holds["c"].bytes, 1024);
+    assert_eq!((done.moved, done.trashed), (0, 0));
+    assert!(done.left.is_empty() && d.at("Ingrid/Set/u1.mp3").is_file());
+    publish(&d, &["u1", "u2"], &[]);
+    assert_eq!(d.run(&job).holds["c"].tracks, 2, "shared there now");
+    // One this device added counts, wherever the other has it.
+    publish(&d, &["u2"], &["u1"]);
+    d.lib
+        .sync_connection()
+        .execute("UPDATE sync_state SET author = 'MAC'", [])
+        .expect("added here");
+    assert_eq!(d.run(&job).holds["c"].tracks, 2);
 }
 
 #[test]
