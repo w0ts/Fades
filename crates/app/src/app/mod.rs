@@ -7,8 +7,6 @@ mod automation;
 pub(crate) mod bar_icons;
 pub(crate) mod bar_rows;
 mod centre;
-#[cfg(target_os = "macos")]
-mod covering;
 mod cues;
 mod device_test;
 mod direct;
@@ -20,7 +18,6 @@ mod hidden;
 mod history;
 mod housekeeping;
 mod hub;
-mod notch;
 mod performance;
 mod phone_column;
 pub(crate) use hub::{HubForm, PhoneShows};

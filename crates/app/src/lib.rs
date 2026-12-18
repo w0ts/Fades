@@ -976,6 +976,9 @@ impl Drop for App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        // Only the iOS window is set up from it.
+        #[cfg(not(target_os = "ios"))]
+        let _ = frame;
         if cfg!(target_os = "ios") {
             self.publish_memory_counters();
         }
@@ -995,7 +998,7 @@ impl eframe::App for App {
         if escape::went_to(ui.ctx()) == Some(escape::Layer::FullScreen) {
             self.full_screen.switch("Esc");
         }
-        self.full_screen.sync(ui.ctx(), frame);
+        self.full_screen.sync(ui.ctx());
     }
 
     /// Runs before each frame, and alone while the window is hidden.

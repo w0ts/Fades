@@ -5,7 +5,6 @@ use eframe::egui::{self, Key, Modifiers};
 
 use super::Harness;
 use super::layout::themed;
-use crate::app::notch::Notch;
 use crate::escape::{Layer, last_went_to};
 
 fn press(h: &mut Harness, key: Key, modifiers: Modifiers) {
@@ -37,8 +36,7 @@ fn command() -> Modifiers {
 #[test]
 fn the_key_takes_the_search_box_and_esc_lets_go_then_leaves_full_screen() {
     let mut h = themed("find-key");
-    let notch = Notch::of_screen(1200.0, (507.5, 507.5), 32.0).expect("a housing");
-    h.app.full_screen.cover_for_test(notch);
+    h.app.full_screen.on_for_test();
     h.frame();
     assert!(!h.ctx.text_edit_focused());
     press(&mut h, Key::F, command());

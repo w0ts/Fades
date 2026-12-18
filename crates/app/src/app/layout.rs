@@ -194,30 +194,13 @@ impl App {
 
     /// The bar's controls; `contained`: in a container of their own (the
     /// compact hub's), not in a bar at the window's top, so with no room kept
-    /// for the window buttons or the camera housing, and no moving the window
-    /// by the bar.
+    /// for the window buttons, and no moving the window by the bar.
     pub(crate) fn top_bar_in(&mut self, ui: &mut Ui, state: &EngineState, contained: bool) {
         let t = theme::get(ui.ctx());
         let full = contained || self.full_screen.is_on();
         let left = ui.cursor().left();
         let span = (left, left + ui.available_width());
         let spacing = ui.spacing().item_spacing.x;
-        // Covering a screen with a camera housing: the bar takes the strip
-        // beside it when its groups fit there.
-        let around = self
-            .full_screen
-            .notch()
-            .filter(|_| !contained && self.master_in_bar())
-            .and_then(|notch| super::notch::around(span, notch, self.bar_widths, spacing));
-        if let Some(around) = around {
-            self.bar_around_notch(ui, state, &t, around);
-            return;
-        }
-        ui.add_space(if contained {
-            0.0
-        } else {
-            self.full_screen.top_band()
-        });
         let at = left + super::full_screen::window_buttons_room(full, WINDOW_BUTTONS);
         let rows = if self.master_in_bar() {
             bar_rows::rows(span, at, self.bar_widths, spacing)
@@ -270,32 +253,6 @@ impl App {
         });
     }
 
-    /// The bar in the strip beside a camera housing, in one row as tall as
-    /// the strip: the tools left of the housing, the master section and the
-    /// right side right of it.
-    fn bar_around_notch(
-        &mut self,
-        ui: &mut Ui,
-        state: &EngineState,
-        t: &theme::Theme,
-        around: super::notch::Around,
-    ) {
-        if self.bar_rows != 1 {
-            self.bar_rows = 1;
-            ui.ctx().request_repaint();
-        }
-        let grab = window_grab(ui, false, around.row);
-        widgets::panel_menu(&grab, |ui| self.panels_menu(ui));
-        let row = vec2(ui.available_width(), around.row);
-        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
-            ui.set_min_height(around.row);
-            self.centred_master_row(ui, state, t, (BarPart::Tools, around.tools), true);
-            ui.add_space((around.rest.0 - ui.cursor().left()).max(0.0));
-            self.centred_master_row(ui, state, t, (BarPart::Master, around.rest), true);
-            self.bar_right(ui, state, t);
-        });
-    }
-
     /// The bar right of the master section: the update notice (and the
     /// preferences off macOS), then on the right the layout, the tooltips
     /// switch and REC.
@@ -311,7 +268,10 @@ impl App {
         }
         let between = ui.cursor().left() - after_row;
         let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            self.fullscreen_button(ui, t.accent);
+            // On macOS the window's own green button does it.
+            if cfg!(not(target_os = "macos")) {
+                self.fullscreen_button(ui, t.accent);
+            }
             // As tall as the bar's buttons, its text centred in them.
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = widgets::TOGGLE_HEIGHT;
@@ -340,8 +300,8 @@ impl App {
         remember(ui, &mut self.bar_widths.others, others);
     }
 
-    /// The master section's `part`, centred in `area` (across the bar,
-    /// or a side of a camera housing) from its width at the last frame (one
+    /// The master section's `part`, centred in `area` (across the bar)
+    /// from its width at the last frame (one
     /// more frame is drawn when that width changes), clear of the bar's
     /// right side.
     fn centred_master_row(

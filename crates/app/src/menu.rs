@@ -129,7 +129,6 @@ impl AppMenu {
         let four_decks = CheckMenuItem::with_id(FOUR_DECKS, "4 Decks", true, false, None);
         let decks = Submenu::new("Decks", true);
         decks.append_items(&[&two_decks, &four_decks])?;
-        // The app's own full screen (see `app::FullScreen`), not the system's.
         let fullscreen = MenuItem::with_id(
             FULL_SCREEN,
             "Toggle Full Screen",

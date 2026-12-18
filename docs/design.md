@@ -194,13 +194,10 @@ reduction line, a point apart) are all 22 px tall. Tests
 `every_control_of_the_bar_sits_on_one_centre_line` and
 `the_buttons_of_the_bar_are_all_as_tall`.
 
-While the app covers a screen with a camera housing (its own full screen on
-macOS), the bar takes the strip beside the housing (`app::notch`): the
-tools, transport, tempo and sync left of it, the master section and the
-right side right of it, each centred in its side, nothing under the housing,
-the row as tall as the strip. When a side does not hold its groups, the bar
-goes under the strip as usual and the strip stays empty in the bar's colour.
-Tests in `app/tests/notch_bar.rs`.
+Full screen is the system's own on every platform (`app::full_screen`). On
+macOS the window's green button switches it and the bar has no button for it;
+off macOS the bar has one, last on the right. The menu's Toggle Full Screen
+(macOS) and Esc, when nothing else takes it, switch it too.
 
 When its controls do not fit across the window, the bar takes **two rows**
 instead of squeezing or dropping any (`app::bar_rows`): the first holds the
