@@ -107,6 +107,8 @@ pub struct Part {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct BarLevels {
     pub kick: f32,
+    /// The low end, the kick's included: with stems, wherever the separator
+    /// put it (see `levels`).
     pub bass: f32,
     /// The drums apart from the kick: hats, snares, rolls.
     pub drums: f32,

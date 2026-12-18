@@ -66,6 +66,17 @@ fn a_found_map_is_kept_with_the_automatic_cues_and_read_back() {
     });
     assert!(map_from_stems(&finer));
     assert!(!map_from_stems(&[]), "no map at all");
+    let earlier: Vec<AutomaticCue> = finer
+        .iter()
+        .map(|c| AutomaticCue {
+            strength: 1.0,
+            ..c.clone()
+        })
+        .collect();
+    assert!(
+        !map_from_stems(&earlier),
+        "found from stems under the earlier rules: looked for again"
+    );
     let shown = starts(None, &stored, NEAR);
     let names: Vec<(&str, Option<PartKind>, Option<u32>)> = shown
         .iter()

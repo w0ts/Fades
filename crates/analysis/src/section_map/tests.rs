@@ -284,6 +284,59 @@ fn stems_give_the_voice_and_need_all_four() {
     assert!(from_stems(&four[..3], &bars).is_none());
 }
 
+/// A low note held at 120 BPM, each bar at its own level.
+fn low_note(levels: &[f64]) -> Audio {
+    let rate = crate::signal::ANALYSIS_RATE;
+    let bar_s = 2.0;
+    let samples: Vec<f32> = (0..(levels.len() as f64 * bar_s * f64::from(rate)) as usize)
+        .flat_map(|i| {
+            let t = i as f64 / f64::from(rate);
+            let level = levels[(t / bar_s) as usize];
+            let s = (level * (std::f64::consts::TAU * 55.0 * t).sin()) as f32;
+            [s, s]
+        })
+        .collect();
+    Audio::from_stereo(rate, samples)
+}
+
+#[test]
+fn a_low_end_left_in_the_drums_stem_is_still_the_bass() {
+    // Hard techno: the separator keeps the rumble with the kick, and the
+    // bass stem holds only a little spill that comes and goes.
+    let on: Vec<bool> = (0..64).map(|b| !(24..40).contains(&b)).collect();
+    let spill: Vec<f64> = (0..64)
+        .map(|b| if on[b] && b / 8 % 2 == 0 { 0.02 } else { 0.001 })
+        .collect();
+    let silent = low_note(&[0.0; 64]);
+    let four = [bass_mix(&on), low_note(&spill), silent.clone(), silent];
+    let map = TempoMap::constant(120.0, 0.0).unwrap();
+    let bars = bar_starts(&map, 128.0);
+    let levels = from_stems(&four, &bars).expect("four stems");
+    assert_eq!(
+        kinds(&parts(&levels)),
+        [
+            (PartKind::Groove, 24),
+            (PartKind::Build, 16),
+            (PartKind::Drop, 24)
+        ]
+    );
+}
+
+#[test]
+fn a_bass_line_in_its_own_stem_marks_where_it_comes_in() {
+    let kick = bass_mix(&[true; 48]);
+    let line: Vec<f64> = (0..48).map(|b| if b < 16 { 0.0 } else { 0.4 }).collect();
+    let silent = low_note(&[0.0; 48]);
+    let four = [kick, low_note(&line), silent.clone(), silent];
+    let map = TempoMap::constant(120.0, 0.0).unwrap();
+    let bars = bar_starts(&map, 96.0);
+    let levels = from_stems(&four, &bars).expect("four stems");
+    assert_eq!(
+        kinds(&parts(&levels)),
+        [(PartKind::Intro, 16), (PartKind::Groove, 32)]
+    );
+}
+
 /// Bar levels written by the app's opt-in real-data test
 /// (`FADES_SECTIONS_DUMP`): one track a line, `id|label|bar seconds|source|`
 /// then the bars.

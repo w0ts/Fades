@@ -4,6 +4,11 @@
 //! The kick is the low end's rise from frame to frame (a kick hits, a bass
 //! line holds), the rest of the drums the high end's rise; the bass, the
 //! other instruments and the voice are how loud they are.
+//!
+//! With stems too, the bass is the low end of the drums and the bass stem
+//! together: on hard kicks with a rumble the separator leaves the whole low
+//! end in the drums, and the bass stem holds only spill, which says nothing
+//! about the parts.
 
 use fades_decode::Track;
 
@@ -53,17 +58,27 @@ pub fn from_stems(stems: &[Track], bars: &[f64]) -> Option<Vec<BarLevels>> {
         let [all] = bands(&mono, [(LOW.0, HIGH.1)]);
         all
     };
-    let (kick, hits, beat) = {
+    let (drums_low, hits, beat) = {
         let mono = mono_at_analysis_rate(drums);
         let [low, high, all] = bands(&mono, [LOW, (2000.0, HIGH.1), (LOW.0, HIGH.1)]);
-        (rises(&low), rises(&high), all)
+        (low, rises(&high), all)
     };
-    let bass = level(bass);
+    let kick = rises(&drums_low);
+    let (bass_low, bass_all) = {
+        let mono = mono_at_analysis_rate(bass);
+        let [low, all] = bands(&mono, [LOW, (LOW.0, HIGH.1)]);
+        (low, all)
+    };
     let other = level(other);
     let vocal = level(vocals);
-    let n = kick.len().min(bass.len()).min(other.len()).min(vocal.len());
+    let n = kick
+        .len()
+        .min(bass_all.len())
+        .min(other.len())
+        .min(vocal.len());
+    let bass: Vec<f32> = (0..n).map(|i| drums_low[i] + bass_low[i]).collect();
     let loud: Vec<f32> = (0..n)
-        .map(|i| beat[i] + bass[i] + other[i] + vocal[i])
+        .map(|i| beat[i] + bass_all[i] + other[i] + vocal[i])
         .collect();
     // The hits on their own scale; the stems' levels on one scale, so how
     // much of the whole the voice is still shows.

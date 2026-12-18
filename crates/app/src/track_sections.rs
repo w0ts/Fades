@@ -39,9 +39,14 @@ pub struct FoundMap {
     pub from_stems: bool,
 }
 
-/// What a stored section's strength says: found from stems (1) or from
-/// the mix (0, also every map kept before this was told apart).
-const FROM_STEMS: f32 = 1.0;
+/// What a stored section's strength says: found from stems (2) or from
+/// the mix (0, also every map kept before this was told apart). 1 is a map
+/// found from stems while the bass stem alone was taken for the low end
+/// (wrong on tracks whose low end is in the drums stem): looked for again.
+const FROM_STEMS: f32 = 2.0;
+/// The least strength of a map found from stems under today's rules:
+/// between the earlier mark and [`FROM_STEMS`].
+const FROM_STEMS_LEAST: f32 = 1.5;
 
 /// The section map of a decoded track on `map`: from its four stems when
 /// given (drums, bass, other, vocals), else from the mix.
@@ -72,10 +77,11 @@ pub fn to_store(found: &FoundMap) -> Vec<AutomaticCue> {
         .collect()
 }
 
-/// Whether the stored map in `cues` was found from stems.
+/// Whether the stored map in `cues` was found from stems, under today's
+/// rules.
 pub fn map_from_stems(cues: &[AutomaticCue]) -> bool {
     cues.iter()
-        .any(|c| is_section(c) && c.strength >= FROM_STEMS * 0.5)
+        .any(|c| is_section(c) && c.strength >= FROM_STEMS_LEAST)
 }
 
 /// `stored` with `found` as its section map in place of any it had; the
