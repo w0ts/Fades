@@ -4,12 +4,23 @@
 
 use fades_engine::loop_recorder::Source;
 
-/// Opening the inputs drops the output for a moment: the iPhone and iPad
-/// switch their audio session to record.
-#[cfg(target_os = "ios")]
-pub(crate) const OPENING_DROPS_OUTPUT: bool = true;
-#[cfg(not(target_os = "ios"))]
-pub(crate) const OPENING_DROPS_OUTPUT: bool = false;
+/// What opening the inputs does to the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Opening {
+    /// Nothing.
+    KeepsOutput,
+    /// Drops it for a moment: the iPhone and iPad switch their audio
+    /// session to record.
+    DropsOutput,
+}
+
+impl Opening {
+    /// On this device.
+    #[cfg(target_os = "ios")]
+    pub(crate) const HERE: Self = Self::DropsOutput;
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) const HERE: Self = Self::KeepsOutput;
+}
 
 /// What could read the inputs this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -22,29 +33,41 @@ pub(crate) struct InputReaders {
     pub(crate) send: Option<(u16, u16)>,
     /// What the loop recorder records: Ext reads `send`.
     pub(crate) loop_source: Source,
-    /// Whether a Preferences page with the input meters or the timecode
-    /// calibration is open.
+    /// Whether Preferences need the inputs.
     pub(crate) input_page: InputPage,
 }
 
-/// A Preferences page that shows the inputs.
+/// What of Preferences is on the screen, as far as the inputs go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PrefsShown {
+    /// A page about the inputs: Audio or DVS.
+    pub(crate) page: bool,
+    /// The open list of the input pairs (Input FX Send).
+    pub(crate) pairs: bool,
+}
+
+/// Whether Preferences need the inputs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum InputPage {
-    /// None is open.
+    /// They do not.
     #[default]
     Closed,
-    /// One is open.
+    /// They do.
     Open,
-    /// One is open, but opening the inputs would cut the playing music for
-    /// a moment (the iPhone and iPad switch their audio session to record).
+    /// They do, but opening the inputs would cut the playing music for a
+    /// moment (the iPhone and iPad switch their audio session to record).
     OpenWouldCutMusic,
 }
 
 impl InputPage {
-    /// The page for `open`, when opening the inputs drops the output
-    /// (`drops`) and a deck plays (`playing`).
-    pub(crate) fn of(open: bool, drops: bool, playing: bool) -> Self {
-        match (open, drops && playing) {
+    /// What `shown` needs, when opening the inputs does `opening` to the
+    /// output and a deck plays (`playing`). Where it drops the output it
+    /// also takes the device from another app: a page alone does not, only
+    /// the list of the pairs, which are not known before.
+    pub(crate) fn of(shown: PrefsShown, opening: Opening, playing: bool) -> Self {
+        let drops = opening == Opening::DropsOutput;
+        let needed = if drops { shown.pairs } else { shown.page };
+        match (needed, drops && playing) {
             (false, _) => Self::Closed,
             (true, false) => Self::Open,
             (true, true) => Self::OpenWouldCutMusic,
@@ -63,6 +86,29 @@ pub(crate) fn inputs_wanted(readers: &InputReaders) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PAGE: PrefsShown = PrefsShown {
+        page: true,
+        pairs: false,
+    };
+    const PAIRS: PrefsShown = PrefsShown {
+        page: true,
+        pairs: true,
+    };
+
+    #[test]
+    fn a_page_alone_does_not_take_the_device_where_that_drops_the_output() {
+        for playing in [false, true] {
+            assert_eq!(
+                InputPage::of(PAGE, Opening::DropsOutput, playing),
+                InputPage::Closed
+            );
+            assert_eq!(
+                InputPage::of(PAGE, Opening::KeepsOutput, playing),
+                InputPage::Open
+            );
+        }
+    }
 
     #[test]
     fn nothing_reading_keeps_the_inputs_closed() {
@@ -100,11 +146,21 @@ mod tests {
 
     #[test]
     fn a_page_does_not_cut_the_music_to_open_them() {
-        assert_eq!(InputPage::of(false, true, true), InputPage::Closed);
-        assert_eq!(InputPage::of(true, false, true), InputPage::Open, "no drop");
-        assert_eq!(InputPage::of(true, true, false), InputPage::Open, "silent");
+        let none = PrefsShown::default();
+        assert_eq!(
+            InputPage::of(none, Opening::DropsOutput, true),
+            InputPage::Closed
+        );
+        assert_eq!(
+            InputPage::of(PAIRS, Opening::KeepsOutput, true),
+            InputPage::Open
+        );
+        assert_eq!(
+            InputPage::of(PAIRS, Opening::DropsOutput, false),
+            InputPage::Open
+        );
         let playing = InputReaders {
-            input_page: InputPage::of(true, true, true),
+            input_page: InputPage::of(PAIRS, Opening::DropsOutput, true),
             ..InputReaders::default()
         };
         assert!(!inputs_wanted(&playing), "a deck plays");

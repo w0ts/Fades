@@ -213,6 +213,7 @@ impl App {
         }
         // Drawn anew by the hub each frame it shows the column.
         self.prefs.beside = self.hub_column_left.take();
+        self.prefs.input_pairs_open = false;
         if self.prefs.open {
             self.prefs.deck_setup = self.deck_setup();
         }

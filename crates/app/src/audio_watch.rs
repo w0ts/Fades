@@ -264,6 +264,8 @@ pub(crate) struct AudioDevice {
     /// Whether anything reads the inputs (`inputs_wanted`), as of the last
     /// frame: a new engine starts with them open or closed.
     pub(crate) inputs_wanted: bool,
+    /// What opening the inputs does to the output; the tests set it.
+    pub(crate) opening_inputs: crate::inputs_wanted::Opening,
     /// When the device is let go of and taken again.
     pub(crate) rest: crate::audio_rest::Machine,
 }
@@ -283,6 +285,7 @@ impl Default for AudioDevice {
             own_switch: None,
             kept: KeptDecks::default(),
             inputs_wanted: false,
+            opening_inputs: crate::inputs_wanted::Opening::HERE,
             rest: crate::audio_rest::Machine::default(),
         }
     }

@@ -266,6 +266,9 @@ pub struct Prefs {
     /// Kits, and sounds of kits, the person deleted.
     pub(crate) kits_to_trash: Vec<(std::path::PathBuf, crate::trash::What)>,
     pub output_latency: Duration,
+    /// Whether the list of the input pairs is open (the app clears it
+    /// before each frame's drawing).
+    pub(crate) input_pairs_open: bool,
     /// The meter strip's sampler (`meters`): runs while the Performance page draws.
     pub(crate) meters: crate::meters::Meters,
     buffer_drag: Option<u32>,
@@ -299,6 +302,7 @@ impl Prefs {
             preview: None,
             kits_to_trash: Vec::new(),
             output_latency: Duration::ZERO,
+            input_pairs_open: false,
             meters: crate::meters::Meters::new(),
             buffer_drag: None,
             model: next::Model::default(),
@@ -656,7 +660,7 @@ impl Prefs {
         match page {
             Section::AudioSetup => restart = self.audio_setup(ui, s, audio),
             Section::OutputRouting => restart = output_routing(ui, s, audio),
-            Section::InputRouting => input_routing(ui, s, audio),
+            Section::InputRouting => self.input_pairs_open = input_routing(ui, s, audio),
             Section::Dvs => {
                 dvs::section(ui, s, audio.map_or(0, |a| a.inputs), &self.dvs);
             }

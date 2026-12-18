@@ -108,18 +108,26 @@ impl<'a> Select<'a> {
         value: &mut T,
         items: impl IntoIterator<Item = (T, L)>,
     ) -> Response {
+        self.choose(ui, value, items).response
+    }
+
+    /// `options`, and whether the list is open.
+    pub fn choose<'b, T: PartialEq, L: IntoAtoms<'b>>(
+        self,
+        ui: &mut Ui,
+        value: &mut T,
+        items: impl IntoIterator<Item = (T, L)>,
+    ) -> InnerResponse<bool> {
         let mut changed = false;
-        let mut response = self
-            .show(ui, |ui| {
-                for (option, label) in items {
-                    changed |= ui.selectable_value(value, option, label).changed();
-                }
-            })
-            .response;
+        let mut shown = self.show(ui, |ui| {
+            for (option, label) in items {
+                changed |= ui.selectable_value(value, option, label).changed();
+            }
+        });
         if changed {
-            response.mark_changed();
+            shown.response.mark_changed();
         }
-        response
+        InnerResponse::new(shown.inner.is_some(), shown.response)
     }
 }
 

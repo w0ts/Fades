@@ -8,20 +8,25 @@ use fades_engine::{EqModel, FilterModel, LimiterModel, StreamInfo};
 use crate::deck_view::TEMPO_RANGES;
 use crate::features::Feature;
 use crate::i18n::tr;
+use crate::inputs_wanted::Opening;
 
 use super::search;
 use super::{MainOutput, Monitor, Prefs, Settings};
 use crate::select::select;
 
-pub(super) fn input_routing(ui: &mut Ui, s: &mut Settings, audio: Option<&StreamInfo>) {
+/// The effects' send. True while its list of the input pairs is open.
+pub(super) fn input_routing(ui: &mut Ui, s: &mut Settings, audio: Option<&StreamInfo>) -> bool {
     let inputs = audio.map_or(0, |a| a.inputs);
-    if inputs == 0 {
+    // Where opening the inputs drops the output they are counted only while
+    // they are open: none yet says nothing about the device.
+    if inputs == 0 && Opening::HERE == Opening::KeepsOutput {
         text::note(ui, tr("The audio device has no inputs."));
     }
     ui.horizontal(|ui| {
         search::title(ui, "Input FX Send (Ext)");
-        effect_select(ui, "send", &mut s.input_routing.send, inputs);
-    });
+        effect_select(ui, "send", &mut s.input_routing.send, inputs)
+    })
+    .inner
 }
 
 /// What the effects' send and return list on a device of `channels`
@@ -44,11 +49,12 @@ fn effect_label(pair: Option<(u16, u16)>) -> String {
 }
 
 /// The dropdown of the effects' send or return: `channels` channels, in
-/// stereo or mono.
-fn effect_select(ui: &mut Ui, id: &str, pair: &mut Option<(u16, u16)>, channels: u16) {
+/// stereo or mono. True while its list is open.
+fn effect_select(ui: &mut Ui, id: &str, pair: &mut Option<(u16, u16)>, channels: u16) -> bool {
     select(id, effect_label(*pair))
         .width(120.0)
-        .options(ui, pair, effect_options(channels));
+        .choose(ui, pair, effect_options(channels))
+        .inner
 }
 
 pub fn device_combo(ui: &mut Ui, s: &mut Settings, devices: &[String]) -> bool {
