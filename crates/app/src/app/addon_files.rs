@@ -18,8 +18,11 @@ use crate::support::update::{UpdateSource, install};
 use crate::toast;
 
 const TITLE: &str = "Add-on";
-const CANNOT_OPEN: &str =
-    "Cannot open {addon}. Put its add-on app in Applications again and restart Fades.";
+const CANNOT_OPEN: &str = if cfg!(windows) {
+    "Cannot open {addon}. Install it again and restart Fades."
+} else {
+    "Cannot open {addon}. Put its add-on app in Applications again and restart Fades."
+};
 const OTHER_BUILD: &str = "{addon} is made for another version of Fades: it does not open.";
 
 /// How often a file being fetched is looked after.
@@ -54,21 +57,30 @@ fn named(text: &str, file: &AddonFile) -> String {
     )
 }
 
+/// What the question about `file` says. `ended`: it may have ended the app the last time.
+/// `blocks`: this system blocks downloaded add-ons.
+fn question_text(file: &AddonFile, ended: bool, blocks: bool) -> String {
+    let parts = [
+        ended.then(|| named("Fades closed while it opened {addon} the last time.", file)),
+        Some(named(
+            "{addon} is not part of Fades. It can do everything Fades can: use your files, the \
+             network and the audio inputs.",
+            file,
+        )),
+        blocks.then(|| {
+            tr("macOS blocks downloaded add-ons. If you add this one, Fades unblocks it for you.")
+                .to_owned()
+        }),
+        Some(tr("Add it only if you trust who gave it to you.").to_owned()),
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+}
+
 /// The question about `file`.
 fn question(file: &AddonFile, ended: bool) -> Ask<()> {
-    let text = named(
-        "{addon} is not part of Fades. It can do everything Fades can: use your files, the \
-         network and the audio inputs.\n\nmacOS blocks downloaded add-ons. If you add this one, \
-         Fades unblocks it for you.\n\nAdd it only if you trust who gave it to you.",
-        file,
-    );
-    let text = if ended {
-        let before = named("Fades closed while it opened {addon} the last time.", file);
-        format!("{before}\n\n{text}")
-    } else {
-        text
-    };
-    Ask::new(TITLE, text).cancel("Don't Add").button("Add", ())
+    Ask::new(TITLE, question_text(file, ended, cfg!(target_os = "macos")))
+        .cancel("Don't Add")
+        .button("Add", ())
 }
 
 impl App {

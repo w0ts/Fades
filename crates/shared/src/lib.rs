@@ -1,8 +1,8 @@
-//! The app's code as one library, shared by the Mac app and its add-ons (`Cargo.toml`).
+//! The app's code as one library, shared by the app and its add-ons (`Cargo.toml`).
 //!
 //! An add-on is a `cdylib` that links to this one, built from the same sources with the
 //! same compiler ([`BUILD`]), and says what it is with [`addon!`].
-#![cfg(target_os = "macos")]
+#![cfg(shares)]
 
 pub use fades_app;
 

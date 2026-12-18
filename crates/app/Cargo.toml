@@ -115,7 +115,9 @@ description = "DJ software"
 category = "Music"
 copyright = "Copyright (C) 2026 w0ts"
 license-file = "../../LICENSE"
-# The installers use the workspace's dist profile (link-time optimisation).
+# The Linux packages use the workspace's dist profile (link-time optimisation);
+# on macOS and Windows packaging/macos/app.sh and packaging/windows/installer.sh
+# pack a program of their own.
 before-packaging-command = "cargo build --profile dist -p fades-app"
 binaries = [{ path = "Fades", main = true }]
 out-dir = "../../target/packages"
@@ -125,6 +127,15 @@ formats = ["app", "dmg", "nsis", "deb", "appimage"]
 # Filled on Windows by packaging/windows/runtime.sh and on Linux by
 # packaging/linux/onnxruntime.sh; on macOS it matches nothing.
 resources = ["../../target/runtime/*"]
+
+# An update over another version: Rust's library is named after its compiler,
+# so the one before may have another name.
+[package.metadata.packager.nsis]
+preinstall-section = """
+Section "Earlier files"
+  Delete "$INSTDIR\\std-*.dll"
+SectionEnd
+"""
 
 [package.metadata.packager.macos]
 info-plist-path = "../../packaging/macos/Info.plist"

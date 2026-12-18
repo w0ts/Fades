@@ -23,9 +23,13 @@ use super::mark::{self, Mark, Origin};
 use crate::support::update::Version;
 
 /// What an add-on's file ends with.
-pub const EXTENSION: &str = "dylib";
+pub const EXTENSION: &str = if cfg!(windows) { "dll" } else { "dylib" };
 /// Where an add-on's app holds its file.
-const HELD: &str = "Contents/Add-on";
+const HELD: &str = if cfg!(windows) {
+    "Add-on"
+} else {
+    "Contents/Add-on"
+};
 /// Names the files opened, until the app has started with them: those still in it at the
 /// next start may have ended the app.
 const OPENING: &str = ".opening";
@@ -70,16 +74,26 @@ pub fn folder() -> PathBuf {
     crate::prefs::settings_path().with_file_name("Add-ons")
 }
 
-/// Where add-ons' apps are looked for: beside the running app and in the two folders apps
-/// are put in.
+/// The folder the app at `exe` is in: `exe` is in `Contents/MacOS` of it, on Windows in its
+/// own folder.
+fn beside(exe: &Path) -> Option<PathBuf> {
+    let up = if cfg!(windows) { 2 } else { 4 };
+    exe.ancestors().nth(up).map(Path::to_owned)
+}
+
+/// Where add-ons' apps are looked for: beside the running app and where apps are put, on
+/// Windows by an installer for one user.
 pub fn places() -> Vec<PathBuf> {
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.ancestors().nth(4).map(Path::to_owned));
-    let own = std::env::home_dir().map(|home| home.join("Applications"));
-    let mut places = vec![PathBuf::from("/Applications")];
-    places.extend(own);
-    places.extend(beside);
+    let mut places: Vec<PathBuf> = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .into_iter()
+            .collect()
+    } else {
+        let own = std::env::home_dir().map(|home| home.join("Applications"));
+        std::iter::once("/Applications".into()).chain(own).collect()
+    };
+    places.extend(std::env::current_exe().ok().and_then(|exe| beside(&exe)));
     places.sort();
     places.dedup();
     places
@@ -269,15 +283,19 @@ fn blocked(_: &Path) -> bool {
     false
 }
 
-/// Writes `file` anew in its place, when it still holds the bytes the person said yes to.
-/// macOS marks a downloaded file and does not let an app open it as a library; the copy the
-/// app writes has no such mark.
+/// Writes a `file` macOS blocks anew in its place, when it still holds the bytes the person
+/// said yes to. macOS marks a downloaded file and does not let an app open it as a library;
+/// the copy the app writes has no such mark. (One not blocked stays: Windows does not let
+/// anyone write over a library that is open.)
 pub fn unblock(file: &AddonFile) -> io::Result<()> {
     let bytes = std::fs::read(&file.path)?;
     if sha256(&bytes) != file.sha256 {
         return Err(io::Error::other(
             "the file changed since it was asked about",
         ));
+    }
+    if !blocked(&file.path) {
+        return Ok(());
     }
     let (Some(folder), Some(name)) = (file.path.parent(), file.path.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -325,6 +343,11 @@ mod tests {
     const BUILD: &str = "0.5.0 new 1.100.1";
     const EARLIER: &str = "0.4.0 old 1.100.1";
     const NOWHERE: [&str; 3] = [""; 3];
+
+    /// The name of an add-on's file on this system.
+    fn lib(name: &str) -> String {
+        format!("{name}.{EXTENSION}")
+    }
 
     fn file(path: &str, name: &str, build: &str) -> AddonFile {
         AddonFile {
@@ -423,7 +446,7 @@ mod tests {
     fn only_the_bytes_said_yes_to_are_unblocked() {
         let dir = tempfile::tempdir().unwrap();
         let bytes = mark::mark("Trial", "1.0.0", BUILD, NOWHERE);
-        let path = put(dir.path(), "trial.dylib", &bytes).unwrap();
+        let path = put(dir.path(), &lib("trial"), &bytes).unwrap();
         let file = look(&path).unwrap().unwrap();
         #[cfg(target_os = "macos")]
         {
@@ -456,12 +479,32 @@ mod tests {
     }
 
     #[test]
+    fn an_addons_app_beside_the_app_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, addon) = if cfg!(windows) {
+            ("Fades/Fades.exe", "Trial/Add-on")
+        } else {
+            (
+                "Fades.app/Contents/MacOS/Fades",
+                "Trial.app/Contents/Add-on",
+            )
+        };
+        let place = beside(&dir.path().join(exe)).unwrap();
+        assert_eq!(place, dir.path());
+        let bytes = mark::mark("Trial", "1.0.0", BUILD, NOWHERE);
+        let path = put(&dir.path().join(addon), &lib("trial"), &bytes).unwrap();
+        let found = held(&[place]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, path);
+    }
+
+    #[test]
     fn the_folder_follows_the_addons_apps() {
         let dir = tempfile::tempdir().unwrap();
         let (apps, folder) = (dir.path().join("apps"), dir.path().join("Add-ons"));
         let hold = |version: &str, build: &str| {
             let bytes = mark::mark("Trial", version, build, NOWHERE);
-            put(&apps.join("Trial.app").join(HELD), "trial.dylib", &bytes).unwrap();
+            put(&apps.join("Trial.app").join(HELD), &lib("trial"), &bytes).unwrap();
         };
         let look_again = || {
             follow(&folder, &held(std::slice::from_ref(&apps)), BUILD);
@@ -476,7 +519,7 @@ mod tests {
         hold("1.0.0", EARLIER);
         assert_eq!(look_again(), ["1.0.0"], "says where the next one is");
         let fetched = mark::mark("Trial", "1.1.0", BUILD, NOWHERE);
-        put(&folder, "fetched.dylib", &fetched).unwrap();
+        put(&folder, &lib("fetched"), &fetched).unwrap();
         assert_eq!(look_again(), ["1.0.0", "1.1.0"], "the fetched one stays");
         hold("1.0.1", EARLIER);
         assert_eq!(look_again(), ["1.0.0", "1.1.0"]);
@@ -496,8 +539,8 @@ mod tests {
         assert_eq!(ended_the_app(&folder), Vec::<String>::new());
 
         let bytes = mark::mark("Trial", "1.0.0", BUILD, NOWHERE);
-        let path = put(&folder, "trial.dylib", &bytes).unwrap();
-        put(&folder, "other.dylib", b"not an add-on").unwrap();
+        let path = put(&folder, &lib("trial"), &bytes).unwrap();
+        put(&folder, &lib("other"), b"not an add-on").unwrap();
         put(&folder, "notes.txt", &bytes).unwrap();
         let found = scan(&folder);
         assert_eq!(found.len(), 1);
