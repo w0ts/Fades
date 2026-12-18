@@ -115,6 +115,53 @@ pub fn newest_release(releases: Vec<Release>, current: &str) -> Option<Release> 
     releases.into_iter().find(|r| r.tag == tag)
 }
 
+/// Those of the app's `releases` the add-on of `addon` has a file for in `theirs`.
+fn with_addon(releases: Vec<Release>, addon: &UpdateSource, theirs: &[Release]) -> Vec<Release> {
+    releases
+        .into_iter()
+        .filter(|r| addon_release(r, addon, theirs).is_some())
+        .collect()
+}
+
+/// The one of `theirs` with the add-on's file for the app's `release`.
+fn addon_release<'a>(
+    release: &Release,
+    addon: &UpdateSource,
+    theirs: &'a [Release],
+) -> Option<&'a Release> {
+    let name = asset::addon_name(&addon.asset_prefix, release.version());
+    theirs
+        .iter()
+        .find(|r| r.tag == release.tag && asset::pick(&r.assets, &name).is_some())
+}
+
+/// The newest release above this version from `updates`.
+fn look(http: &dyn net::Http, updates: Updates, current: &str) -> Result<Option<Found>, String> {
+    let (source, addon) = match updates {
+        Updates::App => (UpdateSource::app(), None),
+        Updates::From(source) => (source, None),
+        Updates::AppWith(addon) => (UpdateSource::app(), Some(addon)),
+        Updates::Off => return Ok(None),
+    };
+    let releases = net::releases(http, &source)?;
+    let (releases, addon) = match addon {
+        None => (releases, None),
+        Some(addon) => {
+            let theirs = net::releases(http, &addon)?;
+            (with_addon(releases, &addon, &theirs), Some((addon, theirs)))
+        }
+    };
+    Ok(newest_release(releases, current).map(|release| Found {
+        addon: addon.and_then(|(source, theirs)| {
+            let release = addon_release(&release, &source, &theirs)?.clone();
+            Some((source, release))
+        }),
+        release,
+        source,
+        installs: install::installs(),
+    }))
+}
+
 pub fn shows(release: &Release, dismissed: Option<&str>) -> bool {
     dismissed != Some(release.version())
 }
@@ -124,6 +171,8 @@ pub fn shows(release: &Release, dismissed: Option<&str>) -> bool {
 pub struct Found {
     pub release: Release,
     pub source: UpdateSource,
+    /// The add-on that updates with it: where from, and its release.
+    pub addon: Option<(UpdateSource, Release)>,
     pub installs: Installs,
 }
 
@@ -141,23 +190,16 @@ impl Check {
         if fades_formats::env::var_os("FADES_NO_UPDATE_CHECK").is_some() {
             return Self::none();
         }
-        let source = match updates() {
-            Updates::App => UpdateSource::app(),
-            Updates::From(source) => source,
-            Updates::Off => return Self::none(),
-        };
+        let updates = updates();
+        if matches!(updates, Updates::Off) {
+            return Self::none();
+        }
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             install::clean();
-            let found = net::releases(&net::Network::default(), &source)
+            let found = look(&net::Network::default(), updates, super::version())
                 .inspect_err(|e| log::info!("new-version check: {e}"))
-                .ok()
-                .and_then(|list| newest_release(list, super::version()))
-                .map(|release| Found {
-                    release,
-                    source,
-                    installs: install::installs(),
-                });
+                .unwrap_or_default();
             tx.send(found).ok();
         });
         Self {
@@ -194,6 +236,58 @@ mod tests {
 
     fn tags(list: &[&str]) -> Vec<String> {
         list.iter().map(|&t| t.to_owned()).collect()
+    }
+
+    /// GitHub's list of releases: each a tag and its files.
+    fn list(releases: &[(&str, &[String])]) -> Vec<u8> {
+        let releases: Vec<_> = releases
+            .iter()
+            .map(|(tag, files)| {
+                let assets: Vec<_> = files
+                    .iter()
+                    .flat_map(|f| [f.clone(), format!("{f}.sha256")])
+                    .enumerate()
+                    .map(|(id, name)| serde_json::json!({"id": id, "name": name, "size": 1}))
+                    .collect();
+                serde_json::json!({"tag_name": tag, "html_url": "", "assets": assets})
+            })
+            .collect();
+        serde_json::to_vec(&releases).unwrap()
+    }
+
+    #[test]
+    fn with_an_addon_only_a_version_it_has_a_file_for_is_offered() {
+        let addon = UpdateSource::new("o/a", "Extra", "Extra").with_token("tok");
+        let app = UpdateSource::app().releases_url();
+        let ours = list(&[("v0.0.4", &[]), ("v0.0.3", &[]), ("v0.0.2", &[])]);
+        let file = |v| vec![asset::addon_name("Extra", v)];
+        let (two, three) = (file("0.0.2"), file("0.0.3"));
+        let theirs = list(&[("v0.0.4", &[]), ("v0.0.3", &three), ("v0.0.2", &two)]);
+        let http = net::tests::Fake::default().answer(&app, 200, &ours).answer(
+            &addon.releases_url(),
+            200,
+            &theirs,
+        );
+
+        let with = |source: &UpdateSource| Updates::AppWith(source.clone());
+        let found = look(&http, with(&addon), "0.0.1").unwrap().unwrap();
+        assert_eq!(found.release.tag, "v0.0.3", "0.0.4 has no file yet");
+        assert_eq!(found.source.product, "Fades");
+        let (from, release) = found.addon.unwrap();
+        assert_eq!(
+            (from.repo.as_str(), release.tag.as_str()),
+            ("o/a", "v0.0.3")
+        );
+        assert_eq!(http.token_sent_to(), [addon.releases_url()]);
+        assert!(look(&http, with(&addon), "0.0.3").unwrap().is_none());
+
+        let alone = look(&http, Updates::App, "0.0.1").unwrap().unwrap();
+        assert_eq!(alone.release.tag, "v0.0.4");
+        assert!(alone.addon.is_none());
+
+        // The add-on's releases cannot be read: the app stays as it is.
+        let cut_off = net::tests::Fake::default().answer(&app, 200, &ours);
+        assert!(look(&cut_off, with(&addon), "0.0.1").is_err());
     }
 
     #[test]

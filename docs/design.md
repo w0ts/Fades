@@ -642,6 +642,13 @@ no General page.
   one is plugged in. Its rows come from `Addon::settings_ui`; its update
   rows (how its edition gets new versions) are drawn on that page through
   `Addon::updates_ui`.
+- **Add-ons in files of their own** (the Mac app, `addon::files`) have a
+  section at the end of the General page: a switch for each, with its name
+  and version, and "Add an Add-on…". One made for another version of the app
+  has a note in place of the switch. Switching one on asks the same question
+  as adding it; the question waits while the setup fills the window.
+  macOS blocks a downloaded add-on: the question says so, and after "Add" the
+  app unblocks that one file itself, with no Terminal step.
 - A page with no section to show (every one switched off, or not on this
   system) leaves the list. Search finds every setting and opens its page.
   Which page is open is not saved: Preferences open on the Audio page.

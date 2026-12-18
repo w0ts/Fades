@@ -4,6 +4,10 @@ cd "$(dirname "$0")/.."
 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+if [[ "$(uname)" == Darwin ]]; then
+    # The Mac app's program, which an everyday build leaves out (crates/shared).
+    cargo clippy -p fades-shared --features program -- -D warnings
+fi
 cargo test --workspace --no-fail-fast
 
 # The older BACKSPN_ names are read too (crates/formats/src/env.rs).

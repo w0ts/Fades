@@ -16,6 +16,7 @@
 | `crates/timecode` | Timecode record and CD decoder: pitch, direction and position from a stereo input. GPL-3.0-only (see `NOTICE`) |
 | `crates/usb` | USB export: the libraries, analysis files and covers DJ players read from a key (parts under MIT, see `NOTICE`) |
 | `crates/app` | The egui application |
+| `crates/shared` | The Mac app's program and the library with the app's code it shares with add-ons in files of their own (`packaging/macos/shared.sh`) |
 
 ## Checks
 

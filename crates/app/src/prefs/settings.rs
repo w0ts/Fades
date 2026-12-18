@@ -521,6 +521,8 @@ pub struct Settings {
     pub micro_decks_with_browser: bool,
     pub show_tooltips: bool,
     pub dismissed_version: Option<String>,
+    /// What the person said about the add-ons' files.
+    pub addon_answers: Vec<crate::addon::files::Answer>,
     pub wave_mode: WaveMode,
     /// The mode of the decks' track overviews, apart from the big view's.
     pub overview_wave_mode: WaveMode,
@@ -717,6 +719,7 @@ impl Default for Settings {
             micro_decks_with_browser: true,
             show_tooltips: true,
             dismissed_version: None,
+            addon_answers: Vec::new(),
             wave_mode: WaveMode::default(),
             overview_wave_mode: WaveMode::default(),
             wave_palette: WavePalette::default(),

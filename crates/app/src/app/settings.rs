@@ -260,6 +260,8 @@ impl App {
                 Some(crate::prefs::Global::ShowDvsLogFolder) => self.show_dvs_log_folder(),
                 Some(crate::prefs::Global::ResetSettings) => self.ask_reset(),
                 Some(crate::prefs::Global::RunSetup) => self.open_setup(crate::setup::Who::Again),
+                Some(crate::prefs::Global::AskAddon(place)) => self.addon_switched_on(place),
+                Some(crate::prefs::Global::AddAddon) => self.pick_addon_file(),
                 Some(crate::prefs::Global::MusicFolder) => self.change_music_folder(),
                 Some(crate::prefs::Global::Move(action)) => self.move_pressed(action),
                 Some(crate::prefs::Global::ClearStemCache) => {

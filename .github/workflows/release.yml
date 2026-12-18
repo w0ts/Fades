@@ -186,9 +186,14 @@ jobs:
         shell: bash
         run: rustup update stable --no-self-update
 
-      - name: Intel target
+      # One version on the Mac: an add-on only fits an app built with the same
+      # compiler (crates/shared).
+      - name: The Mac app's toolchain
         if: runner.os == 'macOS'
-        run: rustup target add x86_64-apple-darwin
+        run: |
+          version="$(cat packaging/macos/rust-version)"
+          rustup toolchain install "$version" --profile minimal --target x86_64-apple-darwin --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
 
       # Only on GitHub's runners: the cache's cleanup would prune the shared
       # Cargo home of the organization's machines.
@@ -226,16 +231,17 @@ jobs:
 
       # The installers are built with the dist profile (link-time
       # optimisation): the packager's before-packaging-command builds it and
-      # its binaries-dir points at target/dist (crates/app/Cargo.toml);
-      # universal.sh builds the Intel binary with it too.
+      # its binaries-dir points at target/dist (crates/app/Cargo.toml).
       - name: Package
+        if: runner.os != 'macOS'
         working-directory: crates/app
         shell: bash
-        run: ${{ runner.os == 'macOS' && 'nice -n 19' || '' }} cargo packager --profile dist --formats ${{ matrix.formats }}
+        run: cargo packager --profile dist --formats ${{ matrix.formats }}
 
-      - name: Universal app
+      # The Mac app shares its code with its add-ons, in a library of its own.
+      - name: Mac app
         if: runner.os == 'macOS'
-        run: BUILD_PROFILE=dist nice -n 19 packaging/macos/universal.sh "target/packages/$PRODUCT.app"
+        run: nice -n 19 packaging/macos/app.sh
 
       - name: Signing keychain
         if: runner.os == 'macOS' && env.DEVELOPER_ID == 'true'

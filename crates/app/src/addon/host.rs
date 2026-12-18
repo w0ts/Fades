@@ -123,6 +123,14 @@ impl App {
         self.browser.set_guest_readers(super::guest_readers());
     }
 
+    /// Plugs `addon` in while the app runs: started, and asked for what the start asks.
+    pub(crate) fn plug_addon_in(&mut self, addon: Box<dyn super::Addon>) {
+        let services = self.addon_services();
+        super::plug_in(addon, services, self);
+        self.browser.set_guest_readers(super::guest_readers());
+        self.recheck_updates();
+    }
+
     /// The add-ons' work and windows, every frame.
     pub(crate) fn addon_frame(&mut self, ctx: &egui::Context) {
         super::frame(ctx, self);

@@ -1,4 +1,5 @@
 mod about;
+mod addon_files;
 mod audio_offer;
 mod audio_rest;
 mod auto_performance;
@@ -66,6 +67,7 @@ mod wifi_things;
 mod window_move;
 
 pub(crate) use about::About;
+pub(crate) use addon_files::AddonFiles;
 pub(crate) use audio_offer::AudioOffer;
 pub(crate) use automation::Automation;
 pub(crate) use device_test::DeviceTestState;

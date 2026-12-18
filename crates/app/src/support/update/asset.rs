@@ -49,6 +49,15 @@ pub fn installer_name(prefix: &str, version: &str, platform: Platform) -> String
     format!("{prefix}_{version}_{}", platform.suffix())
 }
 
+/// The name of the add-on's file of `version` for the Mac app:
+/// `Name_1.2.3_apple_universal.dylib`.
+pub fn addon_name(prefix: &str, version: &str) -> String {
+    format!(
+        "{prefix}_{version}_apple_universal.{}",
+        crate::addon::files::EXTENSION
+    )
+}
+
 /// The installer called `name` and its `.sha256` file, when the release has
 /// both.
 pub fn pick<'a>(assets: &'a [Asset], name: &str) -> Option<(&'a Asset, &'a Asset)> {

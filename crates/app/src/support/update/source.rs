@@ -18,6 +18,9 @@ pub enum Updates {
     App,
     /// An edition's own releases.
     From(UpdateSource),
+    /// The app's own releases, each with the add-on's file for it from the add-on's
+    /// releases: one without is not offered, since the add-on would not open in it.
+    AppWith(UpdateSource),
     /// No check at all (an edition that cannot read its releases now).
     Off,
 }
