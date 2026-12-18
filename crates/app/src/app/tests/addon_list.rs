@@ -1,42 +1,29 @@
-//! An add-on's page with a list of the library's tracks: its rows load,
-//! drag and open the right-click panel as the track list's do.
+//! The lists an add-on keeps under its entry of the left pane: they open in
+//! the track list as playlists do, with the tracks the library has not.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use eframe::egui::{self, Pos2, Rect, vec2};
+use eframe::egui::{self, Color32, Pos2, Rect};
 use fades_control::{Action, Trigger};
 
 use super::Harness;
 use super::cues::{frame_with, texts};
-use crate::addon::{self, Addon, Host, Icon, Page, PageKey, PageTracks};
+use crate::addon::{self, Addon, Host, Icon, ListEntry, ListKey, ListRow, Page, PageKey, RowMark};
+use crate::browser::{LoadOf, Source};
+use crate::columns::BrowserColumn;
 
-/// The page's list and what came of it.
-#[derive(Default)]
+/// The add-on's list and what came of it.
 struct State {
-    /// The rows: a library track, or one that is missing.
-    rows: Vec<Option<i64>>,
-    /// The row picked.
-    at: Option<usize>,
-    /// Where each row was drawn.
-    places: Vec<Rect>,
-    picked: Option<usize>,
+    rows: Option<Arc<[ListRow]>>,
+    /// The places the panel was opened on, and the entry picked.
+    picked: Option<(Vec<usize>, usize)>,
+    /// The next tick shows the list.
+    asks: bool,
 }
 
 struct Lists(Rc<RefCell<State>>);
-
-impl State {
-    fn tracks(&self) -> PageTracks {
-        let before = |row: usize| self.rows[..row].iter().flatten().count();
-        let cursor = self.at.filter(|&r| self.rows[r].is_some()).map(before);
-        PageTracks {
-            ids: self.rows.iter().flatten().copied().collect(),
-            selected: cursor.into_iter().collect(),
-            cursor,
-            next: self.at.map_or(0, before),
-        }
-    }
-}
 
 impl Addon for Lists {
     fn name(&self) -> String {
@@ -44,56 +31,87 @@ impl Addon for Lists {
     }
 
     fn pages(&self) -> Vec<Page> {
+        let gone = self.0.borrow().rows.is_none();
+        let list = ListEntry {
+            id: "a".into(),
+            name: "Linked list".into(),
+            marks: vec![("−1".into(), Color32::RED)],
+            ..ListEntry::default()
+        };
         vec![Page {
-            id: "list".into(),
-            title: "A List".into(),
+            id: "page".into(),
+            title: "My Lists".into(),
+            lists: Some((!gone).then_some(list).into_iter().collect()),
+            add_hint: "Link a list".into(),
             ..Page::default()
         }]
     }
 
-    fn page_ui(&mut self, _: &str, ui: &mut egui::Ui, host: &mut dyn Host) {
-        let mut state = self.0.borrow_mut();
-        if let Some(to) = host.list_tracks(state.tracks()) {
-            let mut with_track = (0..state.rows.len()).filter(|&r| state.rows[r].is_some());
-            let row = with_track.nth(to);
-            state.at = row;
+    fn list_rows(&mut self, page: &str, list: &str) -> Option<Arc<[ListRow]>> {
+        assert_eq!((page, list), ("page", "a"));
+        self.0.borrow().rows.clone()
+    }
+
+    fn tick(&mut self, _: &egui::Context, host: &mut dyn Host) {
+        if std::mem::take(&mut self.0.borrow_mut().asks) {
+            host.show_list("lists", "page", "a");
         }
-        state.places.clear();
-        for (n, id) in state.rows.clone().into_iter().enumerate() {
-            let size = vec2(300.0, 24.0);
-            let (rect, row) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-            state.places.push(rect);
-            if row.secondary_clicked() {
-                state.at = Some(n);
-            }
-            if let Some(id) = id.filter(|_| row.drag_started()) {
-                addon::drag_tracks(&row, id, "Dragged".into(), vec![id]);
-            }
-            let own = [(Icon::Wave, "Measure it".to_owned())];
-            if let Some(entry) = host.track_menu(&row, id, "The page", &own) {
-                state.picked = Some(entry);
-            }
-        }
+    }
+
+    fn rows_menu(&mut self, _: &str, _: &str, rows: &[usize]) -> Vec<(Icon, String)> {
+        vec![(Icon::Wave, format!("Measure row {rows:?}"))]
+    }
+
+    fn rows_picked(&mut self, _: &str, _: &str, rows: &[usize], entry: usize) {
+        self.0.borrow_mut().picked = Some((rows.to_vec(), entry));
     }
 }
 
-/// The page open over a library of three tracks; its list is the last, a
-/// missing one, and the first.
+fn key() -> ListKey {
+    ListKey {
+        page: PageKey {
+            addon: "lists".into(),
+            page: "page".into(),
+        },
+        list: "a".into(),
+    }
+}
+
+fn row(file: String, title: &str, sync: &str, order: f64) -> ListRow {
+    let mark = |text: &str| RowMark {
+        text: text.into(),
+        colour: Color32::WHITE,
+        tip: String::new(),
+        order,
+    };
+    ListRow {
+        file,
+        title: title.into(),
+        sync: mark(sync),
+        quality: mark(&format!("quality {order}")),
+        ..ListRow::default()
+    }
+}
+
+/// A library of three tracks, and the add-on's list shown over it: its last,
+/// a missing one, and its first.
 fn opened(name: &str) -> (Harness, Rc<RefCell<State>>, Vec<i64>) {
     addon::unregister_all();
     let mut h = Harness::new(name);
     let ids = h.tracks(&["One", "Two", "Three"]);
     h.frame();
-    h.app.browser.jump_to_track(ids[1]);
+    let path = |id| h.app.browser.library_track(id).expect("there").path;
     let state = Rc::new(RefCell::new(State {
-        rows: vec![Some(ids[2]), None, Some(ids[0])],
-        ..State::default()
+        rows: Some(Arc::from([
+            row(path(ids[2]), "Three", "in folder", 3.0),
+            row(String::new(), "Wanted", "missing", 1.0),
+            row(path(ids[0]), "One", "in folder", 2.0),
+        ])),
+        picked: None,
+        asks: false,
     }));
     addon::register(vec![Box::new(Lists(state.clone()))]);
-    h.app.browser.open_addon_page(PageKey {
-        addon: "lists".into(),
-        page: "list".into(),
-    });
+    h.app.browser.show_source(Source::Addon(key()));
     h.frame();
     h.frame();
     (h, state, ids)
@@ -115,85 +133,131 @@ fn button(at: Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
     }
 }
 
+/// Where `text` is drawn now.
+fn place(h: &mut Harness, text: &str) -> Option<Rect> {
+    let shown = texts(&frame_with(h, Vec::new()));
+    shown.into_iter().find(|(t, _)| t == text).map(|(_, r)| r)
+}
+
+fn click(h: &mut Harness, at: Pos2, with: egui::PointerButton) {
+    let events = vec![egui::Event::PointerMoved(at), button(at, with, true)];
+    frame_with(h, events);
+    frame_with(h, vec![button(at, with, false)]);
+    frame_with(h, Vec::new());
+}
+
 #[test]
-fn a_controller_walks_and_loads_the_pages_tracks_not_the_list_behind() {
-    let (mut h, state, ids) = opened("addon-list-load");
+fn it_shows_in_the_track_list_under_the_add_ons_entry() {
+    let (mut h, state, ids) = opened("addon-list-shown");
+    assert_eq!(h.app.browser.view_ids(), [ids[2], -2, ids[0]]);
+    let columns = h.app.browser.drawn_columns();
+    assert!(columns.ends_with(&BrowserColumn::OF_ADDONS), "{columns:?}");
+    for text in ["My Lists", "Linked list−1", "Wanted", "missing"] {
+        assert!(place(&mut h, text).is_some(), "{text}");
+    }
+    let (entry, list) = (
+        place(&mut h, "My Lists").expect("entry"),
+        place(&mut h, "Linked list−1").expect("list"),
+    );
+    assert!(list.left() > entry.left() && list.top() > entry.top());
+
+    click(&mut h, entry.center(), egui::PointerButton::Primary);
+    assert!(place(&mut h, "Linked list−1").is_none(), "folded");
+    assert_eq!(h.app.browser.view_ids().len(), 3, "the list stays");
+
+    state.borrow_mut().rows = None;
+    h.frame();
+    h.frame();
+    addon::unregister_all();
+    assert_eq!(h.app.browser.source(), &Source::Collection, "unlinked");
+    assert_eq!(h.app.browser.view_ids().len(), 3);
+    let columns = h.app.browser.drawn_columns();
+    assert!(!columns.contains(&BrowserColumn::Sync), "{columns:?}");
+}
+
+#[test]
+fn a_controller_loads_its_tracks_and_not_a_missing_one() {
+    let (mut h, _, ids) = opened("addon-list-load");
     browse(&mut h, 1.0);
-    assert_eq!(state.borrow().at, Some(0), "the page follows");
     h.press(Action::LoadSelected { deck: 0 });
     h.until("deck A loads", |app| {
         app.decks[0].track_id() == Some(ids[2])
     });
     browse(&mut h, 1.0);
-    assert_eq!(state.borrow().at, Some(2), "past the missing one");
+    let missing = h.app.browser.selected().expect("a row of its own");
+    assert_eq!(h.app.browser.load_target(missing), LoadOf::NotHere);
+    assert_eq!(h.app.browser.resolve(missing), None, "never added");
+    addon::unregister_all();
+}
 
-    state.borrow_mut().at = Some(1);
+#[test]
+fn the_add_on_shows_its_list_unfolded() {
+    let (mut h, state, ids) = opened("addon-list-asked");
+    let entry = place(&mut h, "My Lists").expect("entry");
+    click(&mut h, entry.center(), egui::PointerButton::Primary);
+    h.app.browser.show_source(Source::Collection);
     h.frame();
-    assert_eq!(h.app.browser.selected(), None, "nothing to load there");
-    browse(&mut h, -1.0);
-    assert_eq!(state.borrow().at, Some(0), "up from the missing one");
+    state.borrow_mut().asks = true;
+    h.frame();
+    h.frame();
+    let listed = place(&mut h, "Linked list−1").is_some();
+    addon::unregister_all();
+    assert!(listed, "unfolded");
+    assert_eq!(h.app.browser.view_ids(), [ids[2], -2, ids[0]]);
+}
 
-    h.app.browser.close_addon_page();
+#[test]
+fn it_is_searched_and_sorted_by_the_add_ons_columns() {
+    let (mut h, state, ids) = opened("addon-list-sort");
+    h.app.browser.set_search("missing");
+    assert_eq!(h.app.browser.view_ids(), [-2]);
+    h.app.browser.set_search("");
+    h.app.browser.sort_by(BrowserColumn::Quality);
+    assert_eq!(h.app.browser.view_ids(), [-2, ids[0], ids[2]]);
+
+    // The missing one arrives: the same places, now the library's track.
+    let path = h.app.browser.library_track(ids[1]).expect("there").path;
+    let mut rows = state.borrow().rows.clone().expect("rows").to_vec();
+    rows[1].file = path;
+    state.borrow_mut().rows = Some(Arc::from(rows));
     h.frame();
     addon::unregister_all();
-    assert_eq!(h.app.browser.selected(), Some(ids[1]), "as it was left");
-    assert_eq!(h.app.browser.view_ids().len(), 3);
-}
-
-/// What the right-click on the page's row `row` shows.
-fn menu_on(h: &mut Harness, state: &Rc<RefCell<State>>, row: usize) -> Vec<(String, Rect)> {
-    let at = state.borrow().places[row].center();
-    let secondary = egui::PointerButton::Secondary;
-    let events = vec![egui::Event::PointerMoved(at), button(at, secondary, true)];
-    frame_with(h, events);
-    frame_with(h, vec![button(at, secondary, false)]);
-    frame_with(h, Vec::new());
-    texts(&frame_with(h, Vec::new()))
+    assert_eq!(h.app.browser.view_ids(), [ids[1], ids[0], ids[2]]);
 }
 
 #[test]
-fn a_right_click_opens_the_track_lists_panel_with_the_pages_entries() {
-    let (mut h, state, ids) = opened("addon-list-menu");
-    let shown = menu_on(&mut h, &state, 0);
-    let place = |text: &str| shown.iter().find(|(t, _)| t == text).map(|(_, r)| *r);
-    assert!(place("Add to playlist…").is_some(), "{shown:?}");
-    assert_eq!(h.app.browser.selected(), Some(ids[2]), "it acts on the row");
-    let own = place("Measure it").expect("the page's entry").center();
-    let primary = egui::PointerButton::Primary;
-    let events = vec![egui::Event::PointerMoved(own), button(own, primary, true)];
-    frame_with(&mut h, events);
-    frame_with(&mut h, vec![button(own, primary, false)]);
+fn a_right_click_has_the_track_lists_panel_and_the_add_ons_entries() {
+    let (mut h, state, _) = opened("addon-list-menu");
+    let on = place(&mut h, "Three").expect("the row").center();
+    click(&mut h, on, egui::PointerButton::Secondary);
+    assert!(place(&mut h, "Add to playlist…").is_some());
+    let own = place(&mut h, "Measure row [0]").expect("the add-on's");
+    click(&mut h, own.center(), egui::PointerButton::Primary);
+    assert_eq!(state.borrow().picked, Some((vec![0], 0)));
+
+    let on = place(&mut h, "Wanted").expect("the row").center();
+    click(&mut h, on, egui::PointerButton::Secondary);
+    let own = place(&mut h, "Measure row [1]");
+    let lists = place(&mut h, "Add to playlist…");
     addon::unregister_all();
-    assert_eq!(state.borrow().picked, Some(0));
+    assert!(own.is_some() && lists.is_none(), "no file: its own only");
 }
 
 #[test]
-fn a_missing_tracks_right_click_has_the_pages_entries_only() {
-    let (mut h, state, _) = opened("addon-list-menu-missing");
-    let shown = menu_on(&mut h, &state, 1);
-    addon::unregister_all();
-    let has = |text: &str| shown.iter().any(|(t, _)| t == text);
-    assert!(has("Measure it") && !has("Add to playlist…"), "{shown:?}");
-}
-
-#[test]
-fn a_row_dragged_onto_a_deck_loads_there() {
-    let (mut h, state, ids) = opened("addon-list-drag");
-    let from = state.borrow().places[2].center();
-    let to = h.app.decks[1]
-        .card_rect()
-        .expect("deck B was drawn")
-        .center();
-    let primary = egui::PointerButton::Primary;
-    let events = vec![egui::Event::PointerMoved(from), button(from, primary, true)];
-    frame_with(&mut h, events);
-    for step in [0.3, 0.7, 1.0] {
-        let at = from + (to - from) * step;
-        frame_with(&mut h, vec![egui::Event::PointerMoved(at)]);
-    }
-    frame_with(&mut h, vec![button(to, primary, false)]);
-    addon::unregister_all();
-    h.until("deck B loads", |app| {
-        app.decks[1].track_id() == Some(ids[0])
-    });
+fn the_quality_column_is_offered_in_every_list() {
+    let mut h = Harness::new("quality-column");
+    let ids = h.tracks(&["One"]);
+    h.app.browser.show_column(BrowserColumn::Quality);
+    let path = h.app.browser.library_track(ids[0]).expect("there").path;
+    let origins = [(path, "FLAC".to_owned())].into_iter().collect();
+    addon::Host::came_from(&mut *h.app, origins);
+    h.frame();
+    let columns = h.app.browser.drawn_columns();
+    assert!(columns.contains(&BrowserColumn::Quality), "{columns:?}");
+    assert!(!columns.contains(&BrowserColumn::Sync), "{columns:?}");
+    let shown = texts(&frame_with(&mut h, Vec::new()));
+    assert!(
+        shown.iter().any(|(t, _)| t.ends_with("from FLAC")),
+        "{shown:?}"
+    );
 }

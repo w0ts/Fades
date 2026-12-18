@@ -131,6 +131,9 @@ impl Browser {
             let entry = *self.view_source.get(n)?;
             return Some(RichText::new(self.comment_at(entry)));
         }
+        if let Some(mark) = self.addon_mark(column, n) {
+            return Some(RichText::new(&mark.text));
+        }
         let track = self.row(id)?;
         let stems = (column == BrowserColumn::Stems)
             .then(|| self.stems_path(id))
@@ -143,6 +146,7 @@ impl Browser {
             cues: &[],
             cover: None,
             stems: stems.as_deref(),
+            came_from: self.came_from(&track.path),
         };
         column.rich(n, track, &cx, t)
     }

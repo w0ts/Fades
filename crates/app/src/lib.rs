@@ -225,6 +225,44 @@ pub const AUDIO_EXTENSIONS: &[&str] = &[
 
 /// Runs the app until its window closes, with `addons` plugged in (none in the plain build).
 pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
+    start(addons, None)
+}
+
+/// [`run`] for a program that opens the add-ons in the add-ons folder, with `opener`.
+pub fn run_opening(opener: addon::files::Opener) -> eframe::Result {
+    start(Vec::new(), Some(opener))
+}
+
+/// The window the app opens in.
+fn viewport() -> egui::ViewportBuilder {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Fades")
+        .with_inner_size([1500.0, 860.0])
+        .with_min_inner_size([1000.0, 600.0]);
+    if cfg!(target_os = "macos") {
+        // No system title bar: the window buttons sit in the app's own bar.
+        viewport = viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false);
+    }
+    if fades_formats::env::var_os("FADES_SNAPSHOT").is_some() {
+        // A snapshot window must not get in the way of whoever works on
+        // the machine: no focus, and behind every other window.
+        viewport = viewport
+            .with_active(false)
+            .with_window_level(egui::WindowLevel::AlwaysOnBottom);
+    }
+    if let Some(icon) = icon::app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+    viewport
+}
+
+fn start(
+    addons: Vec<Box<dyn addon::Addon>>,
+    opener: Option<addon::files::Opener>,
+) -> eframe::Result {
     // `Fades --device-test`: the device test in a terminal, no window.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--device-test") {
@@ -268,29 +306,8 @@ pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
     }
     support::crash::install();
     let crash = support::crash::take_pending(&previous);
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Fades")
-        .with_inner_size([1500.0, 860.0])
-        .with_min_inner_size([1000.0, 600.0]);
-    if cfg!(target_os = "macos") {
-        // No system title bar: the window buttons sit in the app's own bar.
-        viewport = viewport
-            .with_fullsize_content_view(true)
-            .with_titlebar_shown(false)
-            .with_title_shown(false);
-    }
-    if fades_formats::env::var_os("FADES_SNAPSHOT").is_some() {
-        // A snapshot window must not get in the way of whoever works on
-        // the machine: no focus, and behind every other window.
-        viewport = viewport
-            .with_active(false)
-            .with_window_level(egui::WindowLevel::AlwaysOnBottom);
-    }
-    if let Some(icon) = icon::app_icon() {
-        viewport = viewport.with_icon(icon);
-    }
     let options = eframe::NativeOptions {
-        viewport,
+        viewport: viewport(),
         persistence_path: Some(prefs::ui_state_path()),
         wgpu_options: gpu::configuration(),
         ..Default::default()
@@ -301,6 +318,9 @@ pub fn run(addons: Vec<Box<dyn addon::Addon>>) -> eframe::Result {
             options,
             Box::new(move |cc| {
                 let mut app = App::new();
+                if let Some(opener) = opener {
+                    app.open_addon_files(opener);
+                }
                 app.start_addons();
                 app.start_update_check();
                 app.stop = stop_signal::StopSignal::listen(cc.egui_ctx.clone());
@@ -506,6 +526,8 @@ struct App {
     crash_ask: Option<modal::Ask<app::CrashAnswer>>,
     update: support::update::Check,
     update_install: app::UpdateInstall,
+    /// The add-ons in files of their own, when this program opens them.
+    addon_files: app::AddonFiles,
     /// The About box.
     about: app::About,
     dialog: dialog::Then<App>,
@@ -801,6 +823,7 @@ impl App {
             crash_ask: None,
             update: support::update::Check::none(),
             update_install: app::UpdateInstall::default(),
+            addon_files: app::AddonFiles::default(),
             about: app::About::default(),
             gallery: None,
             streaming: None,
@@ -1321,6 +1344,7 @@ impl App {
         self.set_prompt(&ctx);
         self.takes_popup(&ctx);
         self.update_prompts(&ctx, &state);
+        self.addon_file_prompts(&ctx);
         self.about_box(&ctx);
         self.palette_editor.window(&ctx, &mut self.settings);
         if let Some(gallery) = &mut self.gallery {

@@ -1,12 +1,12 @@
 //! The app's side of the add-on hook: what it lends an add-on, and where it calls it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
 
-use super::{CollectionInfo, Host, Icon, PageTracks, Secrets, Services};
+use super::{CollectionInfo, Host, ListKey, PageKey, Secrets, Services};
 use crate::App;
 use crate::deck_view::DeckView;
 use crate::retag::secrets::Secrets as Keys;
@@ -34,20 +34,14 @@ impl Host for App {
         self.browser.track_of_file(path)
     }
 
-    fn list_tracks(&mut self, tracks: PageTracks) -> Option<usize> {
-        self.browser.list_page_tracks(tracks)
-    }
-
-    fn track_menu(
-        &mut self,
-        row: &egui::Response,
-        id: Option<i64>,
-        caption: &str,
-        entries: &[(Icon, String)],
-    ) -> Option<usize> {
-        let decks = self.settings.deck_count;
-        self.browser
-            .page_track_menu(row, id, decks, (caption, entries))
+    fn show_list(&mut self, addon: &str, page: &str, list: &str) {
+        self.browser.show_addon_list(ListKey {
+            page: PageKey {
+                addon: addon.to_owned(),
+                page: page.to_owned(),
+            },
+            list: list.to_owned(),
+        });
     }
 
     fn loaded_tracks(&self) -> Vec<i64> {
@@ -90,6 +84,10 @@ impl Host for App {
 
     fn look_up_new(&mut self, files: &[PathBuf]) {
         self.browser.look_up_new(files);
+    }
+
+    fn came_from(&mut self, origins: HashMap<String, String>) {
+        self.browser.keep_origins(origins);
     }
 
     fn notify(&mut self, text: &str) {
@@ -145,6 +143,14 @@ impl App {
         let services = self.addon_services();
         super::start(&services, self);
         self.browser.set_guest_readers(super::guest_readers());
+    }
+
+    /// Plugs `addon` in while the app runs: started, and asked for what the start asks.
+    pub(crate) fn plug_addon_in(&mut self, addon: Box<dyn super::Addon>) {
+        let services = self.addon_services();
+        super::plug_in(addon, services, self);
+        self.browser.set_guest_readers(super::guest_readers());
+        self.recheck_updates();
     }
 
     /// The add-ons' work and windows, every frame.

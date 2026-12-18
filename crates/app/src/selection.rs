@@ -56,12 +56,6 @@ impl Selection {
         }
     }
 
-    /// No row under the cursor: nothing to load or to act on next.
-    pub fn drop_cursor(&mut self) {
-        self.cursor = None;
-        self.anchor = None;
-    }
-
     pub fn set_cursor(&mut self, row: usize) {
         self.rows.insert(row);
         self.cursor = Some(row);

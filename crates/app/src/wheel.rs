@@ -11,6 +11,9 @@ use eframe::egui::{Event, MouseWheelUnit, Vec2};
 /// The largest step the toolkit applies at once, a little under its limit.
 const STEP: f32 = 7.5;
 
+/// The points of wheel that zoom by a factor e.
+const ZOOM_POINTS: f32 = 200.0;
+
 /// `events` with every wheel step in lines, or in points larger than
 /// [`STEP`], cut into steps in points of at most [`STEP`]. `line` is the
 /// points one line scrolls. Page steps and everything else pass unchanged.
@@ -47,6 +50,26 @@ pub fn unsmoothed(events: Vec<Event>, line: f32) -> Vec<Event> {
         }));
     }
     out
+}
+
+/// How far `events` zoom what the pointer is over (above 1, in): the wheel
+/// with Ctrl or Cmd held, or a trackpad's pinch. `None` when they do not.
+pub fn zoom(events: &[Event]) -> Option<f32> {
+    let by = |event: &Event| match event {
+        Event::Zoom(by) => Some(*by),
+        Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta,
+            modifiers,
+            ..
+        } if modifiers.ctrl || modifiers.command => Some((delta.y / ZOOM_POINTS).exp()),
+        _ => None,
+    };
+    events
+        .iter()
+        .filter_map(by)
+        .reduce(|all, by| all * by)
+        .filter(|by| *by > 0.0)
 }
 
 /// How many steps of at most [`STEP`] make up `points`; at least one.
@@ -100,5 +123,31 @@ mod tests {
         let key = Event::Text("a".into());
         let out = unsmoothed(vec![small.clone(), page.clone(), key.clone()], 40.0);
         assert_eq!(out, vec![small, page, key]);
+    }
+    #[test]
+    fn the_wheel_zooms_with_ctrl_and_a_pinch_without() {
+        let held = |modifiers, y| {
+            let Event::MouseWheel {
+                unit,
+                phase,
+                source,
+                ..
+            } = wheel(MouseWheelUnit::Point, Vec2::ZERO)
+            else {
+                unreachable!("a wheel event");
+            };
+            Event::MouseWheel {
+                unit,
+                delta: vec2(0.0, y),
+                phase,
+                source,
+                modifiers,
+            }
+        };
+        assert!(zoom(&[held(Modifiers::CTRL, 7.0)]) > Some(1.0), "up: in");
+        let out = zoom(&[held(Modifiers::COMMAND, -7.0)]);
+        assert!(out.is_some_and(|by| by < 1.0), "down: out");
+        assert_eq!(zoom(&[held(Modifiers::NONE, 7.0)]), None);
+        assert_eq!(zoom(&[Event::Zoom(1.5)]), Some(1.5));
     }
 }

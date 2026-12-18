@@ -61,7 +61,6 @@ mod lit;
 mod matches;
 mod next_guests;
 mod own_edits;
-mod page_list;
 mod playlist_notes;
 mod rating_popup;
 mod reading;
@@ -69,6 +68,7 @@ mod remote;
 pub(crate) use remote::LoadOf;
 mod add_to_list;
 mod add_to_list_view;
+mod addon_list;
 mod recall;
 mod rescan;
 mod retag;
@@ -158,6 +158,8 @@ pub enum Source {
     /// A computer's library pulled over Wi-Fi sync (its device id), whole or
     /// one of its playlists (by key): read only.
     Remote(String, Option<String>),
+    /// A list an add-on keeps under its entry.
+    Addon(crate::addon::ListKey),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,8 +416,11 @@ pub struct Browser {
     addon_page: Option<crate::addon::PageKey>,
     /// Where that page goes this frame, kept by `ui` for the app to draw in.
     addon_rect: Option<egui::Rect>,
-    /// The tracks that page lists, shown in place of the track list's.
-    page_list: Option<page_list::PageList>,
+    /// The rows of the add-on's list shown, as the add-on last gave them.
+    addon_list: Option<addon_list::AddonList>,
+    /// The formats files were made from, by path, as an add-on told
+    /// (`addon::Host::came_from`).
+    origins: HashMap<String, String>,
     /// Where the last frame put the border tabs and what stands by them.
     #[cfg(test)]
     pub(crate) drawn: BorderDrawn,
@@ -660,7 +665,8 @@ impl Browser {
             panes: Panes::default(),
             addon_page: None,
             addon_rect: None,
-            page_list: None,
+            addon_list: None,
+            origins: HashMap::new(),
             #[cfg(test)]
             drawn: BorderDrawn {
                 tabs: None,
@@ -1148,10 +1154,6 @@ impl Browser {
     }
 
     fn recompute(&mut self) {
-        if self.page_tracks().is_some() {
-            // The page says what it lists; the track list is built when it is left.
-            return self.note_lists_held();
-        }
         let (ids, cursor) = self.remember_selection();
         self.rebuild_view();
         self.restore_selection(&ids, cursor);
@@ -1175,6 +1177,7 @@ impl Browser {
                 Source::Folder(dir) => self.list_folder(&dir),
                 Source::External(kind, at) => self.list_external(kind, &at),
                 Source::Remote(device, node) => self.list_remote(&device, node.as_deref()),
+                Source::Addon(key) => self.list_addon(&key),
                 Source::Collection => self.list_collection(),
                 Source::Node(node) => {
                     let scopes = self.collection_scopes();
@@ -1233,7 +1236,9 @@ impl Browser {
                 };
                 order.retain(|&i| {
                     self.row(source[i]).is_some_and(|t| {
-                        playlist_notes::search_hit(&query, t, &cx, self.comment_at(i))
+                        let more = self.addon_text(i);
+                        let more = more.as_deref().unwrap_or_else(|| self.comment_at(i));
+                        playlist_notes::search_hit(&query, t, &cx, more)
                     })
                 });
             }
@@ -1242,22 +1247,33 @@ impl Browser {
                 order.clear();
             }
         }
-        let sorting = self.sorting();
-        if !sorting.is_empty() {
-            let (rows, index, external) = (&self.rows, &self.index, &self.external);
-            let get = |id: i64| {
-                if id < 0 {
-                    &external[(-id - 1) as usize]
-                } else {
-                    &rows[index[&id]]
-                }
-            };
-            order.sort_by(|&a, &b| {
-                crate::columns::compare_by(sorting, get(source[a]), get(source[b]))
-            });
-        }
+        self.sort_entries(&source, &mut order);
         self.view = order.iter().map(|&i| source[i]).collect();
         self.view_source = order;
+    }
+
+    /// Puts `order`, places in `source`, in the order the list is sorted by.
+    fn sort_entries(&self, source: &[i64], order: &mut [usize]) {
+        let sorting = self.sorting();
+        if sorting.is_empty() {
+            return;
+        }
+        let (rows, index, external) = (&self.rows, &self.index, &self.external);
+        let get = |id: i64| {
+            if id < 0 {
+                &external[(-id - 1) as usize]
+            } else {
+                &rows[index[&id]]
+            }
+        };
+        let marks = self.addon_rows();
+        order.sort_by(|&a, &b| {
+            crate::columns::compare_with(sorting, |c| {
+                marks
+                    .and_then(|rows| addon_list::compare(c, rows.get(a)?, rows.get(b)?))
+                    .unwrap_or_else(|| c.compare(get(source[a]), get(source[b])))
+            })
+        });
     }
 
     /// Acts on the answer of a file dialog the browser opened.
@@ -1291,7 +1307,7 @@ impl Browser {
                 "This file cannot be played: {title}. It may be missing, damaged or in a format the app cannot read."
             ));
         }
-        self.settle_page_list();
+        self.follow_addon_list();
         self.keyboard(ui, deck_count, playing, &mut actions);
         self.addon_rect = None;
         self.editor_page.rect = None;
@@ -1304,7 +1320,7 @@ impl Browser {
             if !ui.input(|i| i.pointer.any_down()) {
                 self.left_width_settled = self.left_width;
             }
-            self.settle_page_list();
+            self.follow_addon_list();
             self.right_pane(ui, deck_count, &mut actions);
         });
         if !self.touch_sources() {
@@ -1391,6 +1407,7 @@ impl Browser {
                     return;
                 }
                 self.recordings_bar(ui);
+                self.addon_bar(ui);
                 if self.stats_page_open() {
                     // Next's Stats in place of the list, under the bar.
                     self.suggestions.matching.stats_page(ui);
@@ -1496,11 +1513,6 @@ impl Browser {
         if ui.ctx().text_edit_focused() || self.view.is_empty() || self.ask.is_some() {
             return;
         }
-        // So does a window open over a page that lists its own tracks.
-        let on_page = self.page_tracks().is_some();
-        if on_page && crate::escape::popup_open(ui.ctx()) {
-            return;
-        }
         let none = egui::Modifiers::NONE;
         let (up, down, page_up, page_down, home, end, enter, f2) = ui.input_mut(|i| {
             (
@@ -1524,7 +1536,7 @@ impl Browser {
         if end {
             self.move_selection(i32::MAX);
         }
-        if (enter || f2) && !on_page && self.inplace_edit && self.edit_selected() {
+        if (enter || f2) && self.inplace_edit && self.edit_selected() {
             return;
         }
         if enter && let Some(track) = self.selected() {
@@ -1539,7 +1551,8 @@ impl Browser {
         }
         let next = match self.selection.cursor() {
             Some(i) => (i as i64 + i64::from(delta)).clamp(0, self.view.len() as i64 - 1) as usize,
-            None => self.row_without_cursor(delta),
+            None if delta == i32::MAX => self.view.len() - 1,
+            None => 0,
         };
         self.selection.select(next);
         self.scroll_to_selected = true;
@@ -1548,8 +1561,8 @@ impl Browser {
     pub fn step_selection(&mut self, step: i32) -> Option<i64> {
         let row = match self.selection.cursor() {
             Some(c) => c.checked_add_signed(step as isize)?,
-            None if step > 0 => self.row_without_cursor(step),
-            None => self.page_tracks()?.next.checked_sub(1)?,
+            None if step > 0 => 0,
+            None => return None,
         };
         let id = *self.view.get(row)?;
         self.selection.select(row);
@@ -1624,7 +1637,8 @@ impl Browser {
             | Source::History(_)
             | Source::Set(_)
             | Source::External(..)
-            | Source::Remote(..) => None,
+            | Source::Remote(..)
+            | Source::Addon(_) => None,
         }
     }
 

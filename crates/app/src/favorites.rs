@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use fades_library::Node;
 
-use crate::addon::PageKey;
+use crate::addon::{ListKey, PageKey};
 use crate::browser::{Page, TreeNode};
 
 pub const SLOTS: usize = 12;
@@ -63,6 +63,8 @@ pub enum Target {
         device: String,
         list: Option<String>,
     },
+    /// A list of an add-on's.
+    Addon(ListKey),
 }
 
 /// What a top-level item of the pane opens, for one dragged by its header.
@@ -109,6 +111,17 @@ fn resolve_page(rest: &str) -> Option<Page> {
                 page: page.to_owned(),
             })
         }
+    })
+}
+
+/// "add-on/page/list".
+fn resolve_list(rest: &str) -> Option<ListKey> {
+    let mut parts = rest.splitn(3, '/').map(str::to_owned);
+    let (addon, page, list) = (parts.next()?, parts.next()?, parts.next()?);
+    let whole = !addon.is_empty() && !page.is_empty() && !list.is_empty();
+    whole.then_some(ListKey {
+        page: PageKey { addon, page },
+        list,
     })
 }
 
@@ -188,6 +201,10 @@ pub fn encode(nodes: &[Node], target: &Target) -> Option<String> {
             device,
             list: Some(key),
         } => format!("$REMOTE/{device}/{key}"),
+        Target::Addon(key) => {
+            let PageKey { addon, page } = &key.page;
+            format!("$ADDON/{addon}/{page}/{}", key.list)
+        }
     })
 }
 
@@ -208,6 +225,9 @@ pub fn resolve(nodes: &[Node], slot: &str) -> Option<Target> {
     }
     if let Some(rest) = slot.strip_prefix("$PAGE/") {
         return resolve_page(rest).map(Target::Page);
+    }
+    if let Some(rest) = slot.strip_prefix("$ADDON/") {
+        return resolve_list(rest).map(Target::Addon);
     }
     if let Some(rest) = slot.strip_prefix("$REMOTE/") {
         return resolve_remote(rest);
@@ -309,6 +329,20 @@ mod tests {
             uuid: None,
             query: None,
         }
+    }
+
+    #[test]
+    fn an_add_ons_list_round_trips_whatever_its_id() {
+        let key = ListKey {
+            page: PageKey {
+                addon: "An add-on".into(),
+                page: "lists".into(),
+            },
+            list: "a/b c".into(),
+        };
+        let slot = encode(&[], &Target::Addon(key.clone())).expect("a slot");
+        assert_eq!(resolve(&[], &slot), Some(Target::Addon(key)));
+        assert_eq!(resolve(&[], "$ADDON/An add-on/lists/"), None);
     }
 
     #[test]

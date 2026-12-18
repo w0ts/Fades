@@ -1,0 +1,43 @@
+[package]
+name = "fades-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The app's code as one library that the Mac app shares with its add-ons, so there is one
+# copy of everything in it (SQLite above all: two copies in one program damage a library).
+# Built with `-C prefer-dynamic` by packaging/macos/shared.sh; empty on other systems.
+[lib]
+crate-type = ["dylib"]
+test = false
+doctest = false
+
+# The program around it, the Mac app's executable. Only a build with `-C prefer-dynamic`
+# can link it, so an everyday build of the workspace leaves it out.
+[[bin]]
+name = "Fades-shared"
+path = "src/main.rs"
+required-features = ["program"]
+test = false
+
+[features]
+program = []
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fades-app = { path = "../app" }
+eframe = { version = "0.37.0", features = ["persistence"] }
+libloading = "0.8"
+# Not used here: the versions and features an add-on's own packages need of packages the
+# app has too. Another version, or other features, is another package to an add-on.
+either = "1"
+futures-core = "0.3"
+futures-sink = "0.3"
+jiff = "0.2.38"
+mio = { version = "1", features = ["os-ext"] }
+tracing = "0.1"
+uuid = "1.29.3"
+
+[lints]
+workspace = true

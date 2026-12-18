@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use super::asset::{self, Platform};
 use super::net::{self, Http, Network};
 use super::source::UpdateSource;
-use super::{Release, mac, windows};
+use super::{Found, Release, mac, windows};
 use crate::i18n::tr;
 
 /// Whether this copy installs its updates itself.
@@ -81,6 +81,14 @@ pub enum Plan {
     Windows(windows::Run),
 }
 
+/// An update downloaded and checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ready {
+    pub plan: Plan,
+    /// The file of the add-on that updates with it.
+    pub addon: Option<PathBuf>,
+}
+
 /// Where an install stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -102,18 +110,17 @@ struct Shared {
 #[derive(Debug)]
 pub struct Install {
     shared: Arc<Shared>,
-    answer: Receiver<Result<Plan, String>>,
+    answer: Receiver<Result<Ready, String>>,
 }
 
 impl Install {
-    /// Downloads, checks and readies `release` from `source`, in the
-    /// background.
-    pub fn start(release: &Release, source: &UpdateSource) -> Self {
+    /// Downloads, checks and readies `found`, in the background.
+    pub fn start(found: &Found) -> Self {
         let shared = Arc::new(Shared::default());
         let (tx, rx) = mpsc::channel();
-        let (release, source, work) = (release.clone(), source.clone(), shared.clone());
+        let (found, work) = (found.clone(), shared.clone());
         std::thread::spawn(move || {
-            let result = run(&Network::default(), &release, &source, &work_dir(), &work);
+            let result = run(&Network::default(), &found, &work_dir(), &work);
             tx.send(result).ok();
         });
         Self { shared, answer: rx }
@@ -131,7 +138,7 @@ impl Install {
     }
 
     /// The outcome, once there is one.
-    pub fn poll(&self) -> Option<Result<Plan, String>> {
+    pub fn poll(&self) -> Option<Result<Ready, String>> {
         match self.answer.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
@@ -145,15 +152,9 @@ impl Install {
     }
 }
 
-/// Readies `release` in `dir`; on failure nothing is left there.
-fn run(
-    http: &dyn Http,
-    release: &Release,
-    source: &UpdateSource,
-    dir: &Path,
-    shared: &Shared,
-) -> Result<Plan, String> {
-    let result = ready(http, release, source, dir, shared);
+/// Readies `found` in `dir`; on failure nothing is left there.
+fn run(http: &dyn Http, found: &Found, dir: &Path, shared: &Shared) -> Result<Ready, String> {
+    let result = ready(http, found, dir, shared);
     if let Err(e) = &result {
         log::warn!("update: {e}");
         let _ = std::fs::remove_dir_all(dir);
@@ -161,27 +162,73 @@ fn run(
     result
 }
 
-fn ready(
-    http: &dyn Http,
-    release: &Release,
-    source: &UpdateSource,
-    dir: &Path,
-    shared: &Shared,
-) -> Result<Plan, String> {
+fn ready(http: &dyn Http, found: &Found, dir: &Path, shared: &Shared) -> Result<Ready, String> {
     let platform = Platform::current()
         .filter(|p| p.installs())
         .ok_or_else(|| tr("Updates install themselves on macOS and Windows only.").to_owned())?;
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let file = fetch_checked(http, source, release, platform, dir, shared)?;
+    // The small file first: without it the app does not update either.
+    let addon = found
+        .addon
+        .as_ref()
+        .map(|(source, release)| fetch_addon(http, source, release, dir, shared))
+        .transpose()?;
+    let file = fetch_checked(http, &found.source, &found.release, platform, dir, shared)?;
     shared.preparing.store(true, Ordering::Relaxed);
-    match platform {
+    let plan = match platform {
         Platform::Mac => mac::prepare(&file, dir).map(Plan::Mac),
         Platform::Windows => windows::prepare(&file).map(Plan::Windows),
         Platform::Linux => {
             Err(tr("Updates install themselves on macOS and Windows only.").to_owned())
         }
-    }
+    }?;
+    Ok(Ready { plan, addon })
+}
+
+/// Downloads the add-on's file of `release` like [`fetch_checked`]; its path.
+fn fetch_addon(
+    http: &dyn Http,
+    source: &UpdateSource,
+    release: &Release,
+    dir: &Path,
+    shared: &Shared,
+) -> Result<PathBuf, String> {
+    let name = asset::addon_name(&source.asset_prefix, release.version());
+    fetch_named(http, source, release, &name, dir, shared)
+}
+
+/// The file for the app's `version` of the add-on whose files come from `source`, downloaded
+/// and checked: its name and bytes. `None`: it has none.
+pub fn addon_for(
+    source: &UpdateSource,
+    version: &str,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    // A folder of its own: the updates' folder is emptied while this runs.
+    let dir = super::super::folder("Add-on files").join(&source.asset_prefix);
+    let found = find_addon(&Network::default(), source, version, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    found
+}
+
+fn find_addon(
+    http: &dyn Http,
+    source: &UpdateSource,
+    version: &str,
+    dir: &Path,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    let name = asset::addon_name(&source.asset_prefix, version);
+    let releases = net::releases(http, source)?;
+    let Some(release) = releases
+        .iter()
+        .find(|r| r.version() == version && asset::pick(&r.assets, &name).is_some())
+    else {
+        return Ok(None);
+    };
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = fetch_addon(http, source, release, dir, &Shared::default())?;
+    let bytes = std::fs::read(&file).map_err(|e| format!("{name}: {e}"))?;
+    Ok(Some((name, bytes)))
 }
 
 /// Downloads `release`'s installer for `platform` into `dir` and checks it
@@ -195,11 +242,23 @@ fn fetch_checked(
     shared: &Shared,
 ) -> Result<PathBuf, String> {
     let name = asset::installer_name(&source.asset_prefix, release.version(), platform);
-    let (installer, sums) = asset::pick(&release.assets, &name)
+    fetch_named(http, source, release, &name, dir, shared)
+}
+
+/// Downloads `release`'s file `name` into `dir` and checks it.
+fn fetch_named(
+    http: &dyn Http,
+    source: &UpdateSource,
+    release: &Release,
+    name: &str,
+    dir: &Path,
+    shared: &Shared,
+) -> Result<PathBuf, String> {
+    let (installer, sums) = asset::pick(&release.assets, name)
         .ok_or_else(|| tr("This release has no installer for this system yet.").to_owned())?;
-    let expected = asset::parse_sha256(&net::fetch_text(http, source, sums)?, &name)?;
+    let expected = asset::parse_sha256(&net::fetch_text(http, source, sums)?, name)?;
     shared.total.store(installer.size, Ordering::Relaxed);
-    let file = dir.join(&name);
+    let file = dir.join(name);
     let done = |n| shared.done.store(n, Ordering::Relaxed);
     let got = net::download(http, source, installer, &file, &shared.cancel, &done);
     let got = got.inspect_err(|_| {
@@ -215,10 +274,10 @@ fn fetch_checked(
     Ok(file)
 }
 
-/// A plan that leads nowhere, for the tests of what happens around one.
+/// An update whose plan leads nowhere, for the tests of what happens around one.
 #[cfg(test)]
-pub fn stand_in() -> Plan {
-    Plan::Mac(mac::Swap {
+pub fn stand_in() -> Ready {
+    let plan = Plan::Mac(mac::Swap {
         script: "/nowhere/update.sh".into(),
         pid: 0,
         app: "/nowhere/Fades.app".into(),
@@ -229,7 +288,8 @@ pub fn stand_in() -> Plan {
             keep: "/nowhere/keep".into(),
         },
         log: "/nowhere/log".into(),
-    })
+    });
+    Ready { plan, addon: None }
 }
 
 /// The plan to run once the app has quit.
@@ -330,5 +390,55 @@ mod tests {
         );
         assert!(none.is_err(), "no installer for that system");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_addons_file_that_does_not_match_its_checksum_stops_the_update() {
+        let source = UpdateSource::new("o/a", "Extra", "Extra");
+        let name = asset::addon_name("Extra", "0.0.2");
+        let asset = |id, name: String| Asset { id, name, size: 5 };
+        let release = Release {
+            tag: "v0.0.2".into(),
+            page: String::new(),
+            assets: vec![asset(1, name.clone()), asset(2, format!("{name}.sha256"))],
+        };
+        let listed = format!("{}  {name}\n", fades_library::backup::sha256_hex(b"addon"));
+        let dir = tempfile::tempdir().unwrap();
+        let fetch = |body: &[u8]| {
+            let http = Fake::default()
+                .answer(&source.asset_url(1), 200, body)
+                .answer(&source.asset_url(2), 200, listed.as_bytes());
+            fetch_addon(&http, &source, &release, dir.path(), &Shared::default())
+        };
+        assert!(fetch(b"other").unwrap_err().contains("checksum"));
+        assert!(!dir.path().join(&name).exists());
+        assert_eq!(fetch(b"addon").unwrap(), dir.path().join(&name));
+    }
+
+    #[test]
+    fn the_addons_file_for_this_very_version_is_found() {
+        let source = UpdateSource::new("o/a", "Extra", "").with_token("tok");
+        let name = asset::addon_name("Extra", "0.0.2");
+        let newer = asset::addon_name("Extra", "0.0.3");
+        let files = |id: u64, name: &str| {
+            serde_json::json!([
+                {"id": id, "name": name, "size": 5},
+                {"id": id + 1, "name": format!("{name}.sha256"), "size": 5},
+            ])
+        };
+        let releases = serde_json::json!([
+            {"tag_name": "v0.0.3", "html_url": "", "assets": files(3, &newer)},
+            {"tag_name": "v0.0.2", "html_url": "", "assets": files(1, &name)},
+        ]);
+        let listed = format!("{}  {name}\n", fades_library::backup::sha256_hex(b"addon"));
+        let http = Fake::default()
+            .answer(&source.releases_url(), 200, releases.to_string().as_bytes())
+            .answer(&source.asset_url(1), 200, b"addon")
+            .answer(&source.asset_url(2), 200, listed.as_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let find = |version| find_addon(&http, &source, version, dir.path()).unwrap();
+        let found = find("0.0.2");
+        assert_eq!(found, Some((name, b"addon".to_vec())));
+        assert_eq!(find("0.0.4"), None);
     }
 }

@@ -183,7 +183,9 @@ impl Browser {
 
     /// Whether the columns menu offers `column`.
     pub(super) fn column_offered(&self, column: BrowserColumn) -> bool {
-        column != BrowserColumn::PlaylistComment || self.comment_column_available()
+        let always = column == BrowserColumn::Sync
+            || self.addon_rows().is_some() && BrowserColumn::OF_ADDONS.contains(&column);
+        !always && (column != BrowserColumn::PlaylistComment || self.comment_column_available())
     }
 
     /// Loads every note (the tree's marks and tooltips).

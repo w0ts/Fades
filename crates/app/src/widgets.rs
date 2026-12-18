@@ -323,6 +323,18 @@ pub fn tree_head_item_with(
     )
 }
 
+/// The entry that follows a fold arrow and only opens and closes its fold:
+/// `mark`, its text, and what goes on behind it.
+pub fn tree_head_item_mark(
+    ui: &mut Ui,
+    mark: Option<Mark<'_>>,
+    work: Work,
+    text: impl Into<egui::WidgetText>,
+) -> Response {
+    let lead = tree_lead(tree_arrow_width(ui), true);
+    tree_row(ui, false, mark, work, lead, text)
+}
+
 /// Whether the pane shows its lists (an add-on page open lights none).
 fn tree_lists(ui: &Ui) -> bool {
     ui.ctx()

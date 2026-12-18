@@ -289,13 +289,8 @@ impl Popup {
                         .data(|d| d.get_temp::<f32>(chrome_id))
                         .unwrap_or_else(|| self.chrome_height(ui));
                     let room = (ui.available_height() - chrome).max(0.0);
-                    let size = vec2(ui.available_width(), room);
-                    let shown =
-                        ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
-                            ui.set_min_size(size);
-                            body(ui)
-                        });
-                    (shown.inner, Some(shown.response.rect.bottom()))
+                    let (inner, bottom) = filled(ui, self.id, room, body);
+                    (inner, Some(bottom))
                 }
                 Size::Small | Size::Medium => {
                     let chrome = ui
@@ -352,6 +347,50 @@ impl Popup {
         };
         error + footer
     }
+}
+
+/// What a [`Size::Large`] popup's body did with its room, frame to frame.
+#[derive(Debug, Clone, Copy, Default)]
+struct Fill {
+    /// Kept back from the room the body is told of.
+    kept: f32,
+    /// How much taller than its room the body was last time, and how tall.
+    over: f32,
+    used: f32,
+}
+
+impl Fill {
+    /// After a body `used` tall in `room`. One taller than its room makes the
+    /// window grow to hold it. When it then grows along with the room, its
+    /// list takes all it is told of with something below it: that much is
+    /// kept back from now on, or the window would grow every frame.
+    fn after(self, room: f32, used: f32) -> Self {
+        let over = used - room;
+        let follows = over > 0.1 && self.over > 0.1 && used > self.used + 0.1;
+        Self {
+            kept: if follows { self.kept + over } else { self.kept },
+            over,
+            used,
+        }
+    }
+}
+
+/// Draws the body of a resizable popup in `room`, filling it; its bottom.
+fn filled<R>(ui: &mut Ui, id: Id, room: f32, body: impl FnOnce(&mut Ui) -> R) -> (R, f32) {
+    let id = id.with("fill");
+    let fill: Fill = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+    let size = vec2(ui.available_width(), (room - fill.kept).max(0.0));
+    let shown = ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+        ui.set_min_size(size);
+        body(ui)
+    });
+    let drawn = shown.response.rect;
+    if drawn.height() < room {
+        ui.add_space(room - drawn.height());
+    }
+    let next = fill.after(room, drawn.height());
+    ui.ctx().data_mut(|d| d.insert_temp(id, next));
+    (shown.inner, drawn.bottom().max(drawn.top() + room))
 }
 
 /// The content width of a window `outer` wide: less its margins and line.
@@ -652,6 +691,58 @@ mod tests {
             screen.contains_rect(shown),
             "{shown:?} leaves the screen {screen:?}: its close box or buttons are out of reach"
         );
+    }
+
+    /// The heights of a resizable popup over 60 frames.
+    fn heights(name: &'static str, body: impl Fn(&mut Ui)) -> Vec<f32> {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        (0..60)
+            .map(|_| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1200.0, 1200.0),
+                    )),
+                    ..egui::RawInput::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    Popup::new(name, "List")
+                        .size(Size::Large {
+                            default: vec2(400.0, 300.0),
+                            min: vec2(200.0, 150.0),
+                        })
+                        .primary("Save")
+                        .show(ui.ctx(), &body);
+                });
+                output.textures_delta.clear();
+                ctx.memory(|m| m.area_rect(Id::unique(("fades-popup", name))))
+                    .expect("shown")
+                    .height()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_list_with_more_below_it_than_it_left_room_for_does_not_grow_the_window() {
+        let heights = heights("list", |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(ui.available_height() - 10.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| ui.allocate_space(vec2(50.0, 900.0)));
+            ui.allocate_space(vec2(50.0, 24.0));
+        });
+        assert!((heights[59] - heights[5]).abs() < 0.5, "grows: {heights:?}");
+        assert!(heights[59] < heights[1] + 60.0, "{heights:?}");
+    }
+
+    #[test]
+    fn a_window_still_grows_to_hold_what_is_taller() {
+        let heights = heights("tall body", |ui| {
+            ui.allocate_space(vec2(50.0, 500.0));
+        });
+        assert!(heights[59] > 500.0, "{heights:?}");
+        assert!((heights[59] - heights[5]).abs() < 0.5, "{heights:?}");
     }
 
     #[test]

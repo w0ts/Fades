@@ -12,11 +12,13 @@
 //! decks) and keeps what it needs from [`Services`] (the encrypted keys, the network, the
 //! data folder), handed over once at start.
 
+pub mod files;
 mod host;
+pub mod mark;
 
 use crate::toolkit::Space;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -139,6 +141,36 @@ pub trait Addon {
         let _ = (ctx, host);
     }
 
+    /// The rows of the list `list` under page `page`, asked every frame it is the list shown:
+    /// the same `Arc` until something in them changed. `None` when there is no such list
+    /// any more.
+    fn list_rows(&mut self, page: &str, list: &str) -> Option<Arc<[ListRow]>> {
+        let _ = (page, list);
+        None
+    }
+
+    /// Over that list, when there is something to say.
+    fn list_bar(&mut self, page: &str, list: &str, ui: &mut egui::Ui) {
+        let _ = (page, list, ui);
+    }
+
+    /// The menu of a page's entry with lists (its + too), or of its list `list`.
+    fn entry_menu(&mut self, page: &str, list: Option<&str>, ui: &mut egui::Ui) {
+        let _ = (page, list, ui);
+    }
+
+    /// Its own entries in the track list's right-click panel, for the rows of `list` at the
+    /// places `rows`.
+    fn rows_menu(&mut self, page: &str, list: &str, rows: &[usize]) -> Vec<(Icon, String)> {
+        let _ = (page, list, rows);
+        Vec::new()
+    }
+
+    /// The entry of [`Addon::rows_menu`] at the place `entry` was picked.
+    fn rows_picked(&mut self, page: &str, list: &str, rows: &[usize], entry: usize) {
+        let _ = (page, list, rows, entry);
+    }
+
     /// What it is doing now that quitting would cut off, as the quit question lists it.
     fn quit_task(&self) -> Option<&'static str> {
         None
@@ -186,32 +218,48 @@ pub struct Page {
     pub picture: Option<Picture>,
     /// Its job runs: the icon turns blue.
     pub running: bool,
+    /// Its lists, under the entry, which opens and closes them instead of showing a page;
+    /// `None` for a page.
+    pub lists: Option<Vec<ListEntry>>,
+    /// The tooltip of the + on the entry of such lists; empty for none.
+    pub add_hint: String,
 }
 
-/// The library tracks a page of an add-on lists, top to bottom, and where its selection
-/// stands among them ([`Host::list_tracks`]).
+/// A list of an add-on's under its page's entry: the app's track list shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PageTracks {
-    pub ids: Vec<i64>,
-    /// The selected rows, as places in `ids`.
-    pub selected: Vec<usize>,
-    /// The row last picked: the one a controller loads. `None` while that row has no
-    /// track of the library.
-    pub cursor: Option<usize>,
-    /// Without a cursor: the first track below the row last picked, where a step down
-    /// leads.
-    pub next: usize,
+pub struct ListEntry {
+    pub id: String,
+    pub name: String,
+    /// The entry's tooltip.
+    pub hint: String,
+    /// Shown after the name, each in its colour.
+    pub marks: Vec<(String, egui::Color32)>,
 }
 
-/// Starts dragging the library's tracks `ids` from a row, `id` the one held: they drop
-/// where the track list's do (a deck, a playlist). Called as the drag starts.
-pub fn drag_tracks(row: &egui::Response, id: i64, title: String, ids: Vec<i64>) {
-    row.dnd_set_drag_payload(crate::browser::TrackDrag {
-        id,
-        title,
-        tracks: ids,
-        entries: None,
-    });
+/// A row of an add-on's list: the library's track with its file, or what the add-on knows
+/// of a track the library has not.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListRow {
+    /// The track's file; empty while there is none.
+    pub file: String,
+    pub artist: String,
+    pub title: String,
+    pub album: String,
+    pub duration_s: f64,
+    /// The columns only an add-on's list has, always shown there.
+    pub sync: RowMark,
+    pub quality: RowMark,
+}
+
+/// What an add-on's column says of a row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RowMark {
+    pub text: String,
+    pub colour: egui::Color32,
+    /// The cell's tooltip.
+    pub tip: String,
+    /// What the column sorts by, then by its text.
+    pub order: f64,
 }
 
 /// What the app lends an add-on while it draws or works, one frame at a time.
@@ -225,26 +273,9 @@ pub trait Host {
         let _ = path;
         None
     }
-    /// What the open page lists, told every frame it is drawn: the controllers' browse and
-    /// load buttons, the arrow keys and [`Host::track_menu`] act on it as on the track
-    /// list. Gives the row the app moved to since the last frame, for the page to select
-    /// and scroll to.
-    fn list_tracks(&mut self, tracks: PageTracks) -> Option<usize> {
-        let _ = tracks;
-        None
-    }
-    /// The right-click panel on a row of the page's list: the track list's own for its
-    /// library track `id`, if it has one, then the page's `entries` under `caption`. The
-    /// entry picked, by its place.
-    fn track_menu(
-        &mut self,
-        row: &egui::Response,
-        id: Option<i64>,
-        caption: &str,
-        entries: &[(Icon, String)],
-    ) -> Option<usize> {
-        let _ = (row, id, caption, entries);
-        None
+    /// Shows the list `list` of `addon`'s page `page` in the track list.
+    fn show_list(&mut self, addon: &str, page: &str, list: &str) {
+        let _ = (addon, page, list);
     }
     /// The tracks on the decks: their files must not change underneath them.
     fn loaded_tracks(&self) -> Vec<i64>;
@@ -262,6 +293,12 @@ pub trait Host {
     /// Told again about a file, it asks nothing twice.
     fn look_up_new(&mut self, files: &[PathBuf]) {
         let _ = files;
+    }
+    /// The formats files were made from, by their path ("FLAC" for an MP3 encoded from
+    /// one): the track list's Quality column says it. Takes the place of what was told
+    /// before.
+    fn came_from(&mut self, origins: HashMap<String, String>) {
+        let _ = origins;
     }
     /// A short message for the user.
     fn notify(&mut self, text: &str);
@@ -370,7 +407,7 @@ thread_local! {
     static ADDONS: RefCell<Vec<Registered>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Plugs `addons` in (once, before the window opens).
+/// Plugs `addons` in, not started yet.
 pub(crate) fn register(addons: Vec<Box<dyn Addon>>) {
     ADDONS.with_borrow_mut(|all| {
         all.extend(addons.into_iter().map(|addon| Registered {
@@ -378,6 +415,12 @@ pub(crate) fn register(addons: Vec<Box<dyn Addon>>) {
             builtin: false,
         }));
     });
+}
+
+/// Plugs `addon` in while the app runs, and starts it.
+pub(crate) fn plug_in(mut addon: Box<dyn Addon>, services: Services, host: &mut dyn Host) {
+    addon.start(services, host);
+    register(vec![addon]);
 }
 
 /// Plugs a page of the app's own in, the way an add-on's is.
@@ -485,9 +528,57 @@ pub(crate) fn update_rows(ui: &mut egui::Ui) {
 
 /// Which add-on page the library shows: the add-on's name and the page's id.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PageKey {
+pub struct PageKey {
     pub addon: String,
     pub page: String,
+}
+
+/// Which list of an add-on's the library shows: its page, and its id there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListKey {
+    pub(crate) page: PageKey,
+    pub(crate) list: String,
+}
+
+/// Runs `f` on the add-on of the list or page `key`.
+fn with_addon<R>(key: &PageKey, f: impl FnOnce(&mut dyn Addon) -> R) -> Option<R> {
+    ADDONS.with_borrow_mut(|all| {
+        let found = all.iter_mut().find(|r| r.addon.name() == key.addon)?;
+        Some(f(&mut *found.addon))
+    })
+}
+
+pub(crate) fn list_rows(key: &ListKey) -> Option<Arc<[ListRow]>> {
+    with_addon(&key.page, |a| a.list_rows(&key.page.page, &key.list)).flatten()
+}
+
+pub(crate) fn list_bar(key: &ListKey, ui: &mut egui::Ui) {
+    with_addon(&key.page, |a| a.list_bar(&key.page.page, &key.list, ui));
+}
+
+pub(crate) fn entry_menu(key: &PageKey, list: Option<&str>, ui: &mut egui::Ui) {
+    with_addon(key, |a| a.entry_menu(&key.page, list, ui));
+}
+
+pub(crate) fn rows_menu(key: &ListKey, rows: &[usize]) -> Vec<(Icon, String)> {
+    with_addon(&key.page, |a| a.rows_menu(&key.page.page, &key.list, rows)).unwrap_or_default()
+}
+
+pub(crate) fn rows_picked(key: &ListKey, rows: &[usize], entry: usize) {
+    with_addon(&key.page, |a| {
+        a.rows_picked(&key.page.page, &key.list, rows, entry);
+    });
+}
+
+/// The page `key` as its add-on gives it now.
+pub(crate) fn page(key: &PageKey) -> Option<Page> {
+    pages().into_iter().find(|(k, _)| k == key).map(|(_, p)| p)
+}
+
+/// The list `key` as its add-on gives it now.
+pub(crate) fn list_entry(key: &ListKey) -> Option<ListEntry> {
+    let lists = page(&key.page)?.lists?;
+    lists.into_iter().find(|l| l.id == key.list)
 }
 
 /// Every add-on's pages, in order, each with its key.

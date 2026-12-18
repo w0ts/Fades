@@ -10,6 +10,7 @@ use crate::i18n::tr;
 use crate::kits::KitLibrary;
 use crate::status::DeckType;
 
+mod addon_files;
 pub(crate) mod backup;
 /// The part of the `full` screen inside the safe area `insets` (the status
 /// bar, the notch, the home indicator): where a full-screen modal draws its
@@ -56,6 +57,7 @@ mod wifi;
 mod wifi_receive;
 
 use crate::select::select;
+pub(crate) use addon_files::Listed as AddonListed;
 pub(crate) use fades_sync::{banner_text, switch_sync};
 pub use groups::Page;
 pub use pages::device_combo;
@@ -228,6 +230,10 @@ pub enum Global {
     ResetSettings,
     /// The setup from its first step.
     RunSetup,
+    /// An add-on from a file.
+    AddAddon,
+    /// The add-on at this place in the list was switched on: asked about like a new one.
+    AskAddon(usize),
     /// Another music folder.
     MusicFolder,
     /// What there is to do about the move into it.
@@ -247,6 +253,8 @@ pub struct Prefs {
     pub open: bool,
     /// What Fades' own trash holds; none where the system's is used.
     pub(crate) trash: Option<crate::browser::TrashHeld>,
+    /// The add-ons' files; `None` in a program that opens none.
+    pub(crate) addon_files: Option<Vec<addon_files::Listed>>,
     /// Where the hub's column of buttons starts, when the screen is to stop
     /// there and leave it as the way back (no Done then).
     pub(crate) beside: Option<f32>,
@@ -311,6 +319,7 @@ impl Prefs {
             backup: backup::State::default(),
             device_test: crate::device_test::ui::View::default(),
             trash: None,
+            addon_files: None,
         }
     }
 
@@ -726,6 +735,10 @@ impl Prefs {
                 let folder = dvs_log::rows(ui, s);
                 ui.add_space(Space::L);
                 global = global_settings(ui).or(folder);
+                if let Some(files) = &self.addon_files {
+                    ui.add_space(Space::L);
+                    global = addon_files::rows(ui, &mut s.addon_answers, files).or(global);
+                }
             }
             other @ Section::Tagging => retag::page(ui, s, other),
         }

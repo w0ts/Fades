@@ -596,7 +596,8 @@ impl Browser {
     /// computer's.
     pub(super) fn read_only(&self, id: i64) -> bool {
         id < 0
-            && (self.origin(id).is_some_and(|o| o.guest.is_some())
+            && (self.addon_missing(id)
+                || self.origin(id).is_some_and(|o| o.guest.is_some())
                 || matches!(
                     self.source,
                     Source::External(Outside::Guest(_), _)
@@ -679,7 +680,7 @@ impl Browser {
     /// drive, a track on a drive that is not connected, or one whose audio
     /// is only on another device.
     pub(super) fn row_away(&self, id: i64, path: &str) -> Option<String> {
-        if id < 0 && matches!(self.source, Source::Remote(..)) {
+        if id < 0 && matches!(self.source, Source::Remote(..) | Source::Addon(_)) {
             return self.remote_away(id);
         }
         let guests = self.origin(id).is_some_and(|o| o.guest.is_some())

@@ -146,8 +146,11 @@ impl Browser {
     /// never otherwise.
     pub(crate) fn shown_columns(&self, columns: Vec<BrowserColumn>) -> Vec<BrowserColumn> {
         let offered = self.comment_column_available();
+        let addons = self.addon_rows().is_some();
         let rest = columns.into_iter().filter(|c| {
-            !MATCH_COLUMNS.contains(c) && (offered || *c != BrowserColumn::PlaylistComment)
+            !MATCH_COLUMNS.contains(c)
+                && (offered || *c != BrowserColumn::PlaylistComment)
+                && (addons || *c != BrowserColumn::Sync)
         });
         let mut rest: Vec<BrowserColumn> = rest.collect();
         if rest.is_empty() && !self.matching() {

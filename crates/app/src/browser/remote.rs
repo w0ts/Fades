@@ -259,12 +259,12 @@ impl Browser {
         self.remote_row(id)?.local
     }
 
-    /// Why the remote row `id` shows greyed: its audio is not on this device.
+    /// Why the row `id` of a computer's or an add-on's list shows greyed:
+    /// its audio is not on this device.
     pub(super) fn remote_away(&self, id: i64) -> Option<String> {
-        let row = self.remote_row(id)?;
-        row.local
-            .is_none()
-            .then(|| tr("The audio of this track is not on this device").to_owned())
+        let missing =
+            self.addon_missing(id) || self.remote_row(id).is_some_and(|row| row.local.is_none());
+        missing.then(|| tr("The audio of this track is not on this device").to_owned())
     }
 
     /// The cue marks of the remote row `id`, from the computer's cues.
@@ -286,6 +286,9 @@ impl Browser {
 
     /// What loading `id` comes to when it is a row of a computer's list.
     pub(crate) fn load_target(&self, id: i64) -> LoadOf {
+        if self.addon_missing(id) {
+            return LoadOf::NotHere;
+        }
         let Some(row) = self.remote_row(id) else {
             return LoadOf::Elsewhere;
         };

@@ -12,7 +12,7 @@ use crate::App;
 use crate::i18n::tr;
 use crate::modal::{self, Ask};
 use crate::support::github;
-use crate::support::update::install::{self, Install, Installs, Plan, Stage};
+use crate::support::update::install::{self, Install, Installs, Ready, Stage};
 use crate::support::update::{self, Found};
 use crate::toolkit::popup::{self, Answer, Popup};
 use crate::toolkit::{Button, Role, page};
@@ -25,7 +25,7 @@ const READY: &str = "The update is ready. Restart now?";
 pub(crate) struct UpdateInstall {
     /// Downloaded and checked, with its version: installed once the app
     /// quits for it.
-    ready: Option<(String, Plan)>,
+    ready: Option<(String, Ready)>,
     /// Asked before quitting for it while that would cut something off.
     restart: Option<Ask<()>>,
     /// Why this copy cannot install the update itself.
@@ -149,7 +149,7 @@ impl App {
     }
 
     fn begin_install(&mut self, found: &Found) {
-        self.update_install.running = Some(Install::start(&found.release, &found.source));
+        self.update_install.running = Some(Install::start(found));
         self.update_install.error.clear();
         self.update_install.open = true;
     }
@@ -171,10 +171,19 @@ impl App {
     }
 
     fn quit_to_install(&mut self, ctx: &Context) {
-        let Some((_, plan)) = self.update_install.ready.take() else {
+        let Some((version, ready)) = self.update_install.ready.take() else {
             return;
         };
-        install::arm(plan);
+        if let Some(file) = &ready.addon
+            && let Err(e) = self.keep_updated_addon(file)
+        {
+            // The new version would start without the add-on: stay with this one, with the
+            // download kept for another try.
+            crate::toast::error(format!("{}: {e}", file.display()));
+            self.update_install.ready = Some((version, ready));
+            return;
+        }
+        install::arm(ready.plan);
         self.quit = super::Quit::Confirmed;
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
@@ -207,9 +216,9 @@ impl App {
         }
         let outcome = self.update_install.running.as_ref().and_then(Install::poll);
         match outcome {
-            Some(Ok(plan)) => {
+            Some(Ok(ready)) => {
                 self.update_install = UpdateInstall {
-                    ready: Some((found.release.version().to_owned(), plan)),
+                    ready: Some((found.release.version().to_owned(), ready)),
                     ..UpdateInstall::default()
                 };
                 self.install_ready(ctx, state);
@@ -269,6 +278,7 @@ mod tests {
                 assets: Vec::new(),
             },
             source: UpdateSource::new("o/r", "R", "Fades Plus"),
+            addon: None,
             installs,
         }
     }

@@ -11,5 +11,10 @@
 	<!-- Live Input decks, DVS decks and the recorders read audio inputs. -->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!-- Add-ons in files of their own are signed by whoever makes them, not by
+	     us. The app opens one only after the user said yes to it
+	     (crates/app/src/addon/files.rs). -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
 </dict>
 </plist>
