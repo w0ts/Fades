@@ -1,6 +1,7 @@
 //! The Devices area of the Fades Sync page: the requests to connect (a
 //! card each, Accept / Reject), a card per listed device (a header row of
-//! state dot, name and status; one card open at a time, with its details and
+//! state dot, name and status; a click anywhere in a closed card opens it, one
+//! on the top line closes it; one card open at a time, with its details and
 //! the footer Rename, Pause / Resume, Remove), and the one Add device dialog (the device ID alone: typed,
 //! pasted, scanned, or picked from the devices found nearby; one's own or
 //! someone else's).
@@ -232,13 +233,19 @@ fn device_card(
     } else {
         frame
     };
-    frame.show(ui, |ui| {
+    // The card itself takes the clicks its widgets leave; the name and the
+    // status stay what the keyboard reaches.
+    let clickable = egui::UiBuilder::new()
+        .id_salt(("fades-sync-card", &d.id))
+        .sense(Sense::CLICK);
+    let body = |ui: &mut Ui| {
         ui.set_width(ui.available_width());
-        let head = header(ui, &mut Top { s, handle, d, open }, &name, &line, ink);
-        if head {
-            let next = if open { String::new() } else { d.id.clone() };
-            ui.ctx().data_mut(|m| m.insert_temp(open_id(), next));
+        if !open {
+            // Text that can be selected would keep the click.
+            ui.style_mut().interaction.selectable_labels = false;
         }
+        let clicked = header(ui, &mut Top { s, handle, d, open }, &name, &line, ink);
+        let head_bottom = ui.min_rect().bottom();
         roles_row(ui, s, handle, d, &name);
         if !d.paused {
             transfer_rows(ui, &live.transfer);
@@ -250,8 +257,26 @@ fn device_card(
             ui.add_space(Space::S);
             details(ui, d);
         }
-    });
+        (clicked, head_bottom)
+    };
+    let card = ui.scope_builder(clickable, |ui| frame.show(ui, body).inner);
+    let (on_text, head_bottom) = card.inner;
+    let toggles = |at: Option<egui::Pos2>| at.is_some_and(|at| card_toggles(open, head_bottom, at));
+    if card.response.hovered() && toggles(card.response.hover_pos()) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let on_card = card.response.clicked() && toggles(card.response.interact_pointer_pos());
+    if on_text || on_card {
+        let next = if open { String::new() } else { d.id.clone() };
+        ui.ctx().data_mut(|m| m.insert_temp(open_id(), next));
+    }
     ui.add_space(Space::S);
+}
+
+/// Whether a click at `at` in a card opens or closes it: anywhere in a closed
+/// card, only on the top line (down to `head_bottom`) of an open one.
+fn card_toggles(open: bool, head_bottom: f32, at: egui::Pos2) -> bool {
+    !open || at.y <= head_bottom
 }
 
 /// The header row: the state dot and the name, with the open card's buttons

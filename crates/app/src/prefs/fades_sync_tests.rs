@@ -650,6 +650,32 @@ fn a_device_card_opens_on_a_click_with_its_buttons_inside() {
     assert!(p.node("Resume").is_none(), "closed again");
 }
 
+/// A closed card opens wherever it is clicked; open, it closes from anywhere
+/// on its top line, and from nowhere below it.
+#[test]
+fn the_whole_row_of_a_device_opens_it_and_its_top_line_closes_it() {
+    let mut p = Page::new(FULL, "whole-row");
+    let id = p.add_device(9);
+    p.connect(9);
+    let status = |p: &Page| {
+        let found = p.nodes.iter().find(|n| n.text.contains("Relay ·"));
+        found.expect("status").rect
+    };
+    // Between the name and the status, where nothing is drawn.
+    let gap = egui::pos2(FULL.x / 2.0, status(&p).center().y);
+    p.click_at(gap);
+    assert!(p.node("Pause").is_some(), "opened: {:?}", p.texts());
+    let below = p.node(&id).expect("the full ID").rect;
+    p.click_at(egui::pos2(below.right() + 200.0, below.center().y));
+    assert!(p.node("Pause").is_some(), "its body does not close it");
+    p.click_at(gap);
+    assert!(p.node("Pause").is_none(), "closed: {:?}", p.texts());
+    // The card's edge, outside its texts, counts too.
+    let edge = status(&p).right_bottom() + egui::vec2(6.0, 6.0);
+    p.click_at(edge);
+    assert!(p.node("Pause").is_some(), "opened from its edge");
+}
+
 /// Someone else's device: the request card offers the role once, a guest
 /// gets nothing until playlists are ticked, and a tick shares one playlist
 /// Read only (an untick takes it back).

@@ -561,6 +561,8 @@ no General page.
     ID while it has none), how it is connected (Local network, Direct,
     Relay, Not connected, Paused), a status line ("Up to date, 2 min
     ago", "Receiving audio 12 of 340", "Not seen yet"…), Pause / Resume and Remove, and a
+    body. A click anywhere in a closed card opens it; a click anywhere on an
+    open card's top line closes it. In the body, a
     folded **Details**: Rename (an inline field; Enter or leaving it keeps
     the name, Escape cancels, empty brings the device's own name back), the
     full ID, the last error, and a folded **Advanced** with the optional
