@@ -9,6 +9,7 @@ use crate::App;
 
 mod about;
 mod add_to_list;
+mod addon_list;
 mod audio_device;
 mod audio_rest;
 mod auto_box;
@@ -2546,6 +2547,25 @@ fn without_an_add_on_a_lookup_names_no_catalogue() {
         "nothing to say"
     );
     assert_eq!(h.app.browser.retag_report(), Some("Found on Discogs"));
+}
+
+#[test]
+fn an_add_ons_new_files_are_looked_up_and_filled_by_themselves() {
+    let (mut h, [a, b]) = retag_harness("retag-new", std::sync::Arc::new(OneRelease));
+    crate::addon::unregister_all();
+    let path = |h: &Harness, id| PathBuf::from(h.app.browser.library_track(id).unwrap().path);
+    let files = [path(&h, a), h.dir.join("not here yet.wav")];
+    crate::addon::Host::look_up_new(&mut *h.app, &files);
+    h.frame();
+    h.until("the lookup ends", |app| {
+        !app.browser.retag_running() && app.browser.library_track(a).unwrap().genre == "Techno"
+    });
+    assert_eq!(h.app.browser.retag_report(), None, "no window over the set");
+    let genre = |h: &Harness, id| h.app.browser.library_track(id).unwrap().genre;
+    assert_eq!(genre(&h, b), "", "the other track was not asked about");
+    crate::addon::Host::look_up_new(&mut *h.app, &files[..1]);
+    h.frame();
+    assert!(!h.app.browser.retag_running(), "answered: not asked again");
 }
 
 /// Two tracks with an artist and a title, looked up through `transport`.

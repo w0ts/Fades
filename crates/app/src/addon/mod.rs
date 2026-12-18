@@ -188,12 +188,64 @@ pub struct Page {
     pub running: bool,
 }
 
+/// The library tracks a page of an add-on lists, top to bottom, and where its selection
+/// stands among them ([`Host::list_tracks`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageTracks {
+    pub ids: Vec<i64>,
+    /// The selected rows, as places in `ids`.
+    pub selected: Vec<usize>,
+    /// The row last picked: the one a controller loads. `None` while that row has no
+    /// track of the library.
+    pub cursor: Option<usize>,
+    /// Without a cursor: the first track below the row last picked, where a step down
+    /// leads.
+    pub next: usize,
+}
+
+/// Starts dragging the library's tracks `ids` from a row, `id` the one held: they drop
+/// where the track list's do (a deck, a playlist). Called as the drag starts.
+pub fn drag_tracks(row: &egui::Response, id: i64, title: String, ids: Vec<i64>) {
+    row.dnd_set_drag_payload(crate::browser::TrackDrag {
+        id,
+        title,
+        tracks: ids,
+        entries: None,
+    });
+}
+
 /// What the app lends an add-on while it draws or works, one frame at a time.
 pub trait Host {
     /// The library; `None` when it could not be opened.
     fn library(&mut self) -> Option<&mut library::Library>;
     /// The track under the browser's cursor.
     fn selected_track(&self) -> Option<i64>;
+    /// The library's track with the file `path`.
+    fn track_of_file(&self, path: &str) -> Option<i64> {
+        let _ = path;
+        None
+    }
+    /// What the open page lists, told every frame it is drawn: the controllers' browse and
+    /// load buttons, the arrow keys and [`Host::track_menu`] act on it as on the track
+    /// list. Gives the row the app moved to since the last frame, for the page to select
+    /// and scroll to.
+    fn list_tracks(&mut self, tracks: PageTracks) -> Option<usize> {
+        let _ = tracks;
+        None
+    }
+    /// The right-click panel on a row of the page's list: the track list's own for its
+    /// library track `id`, if it has one, then the page's `entries` under `caption`. The
+    /// entry picked, by its place.
+    fn track_menu(
+        &mut self,
+        row: &egui::Response,
+        id: Option<i64>,
+        caption: &str,
+        entries: &[(Icon, String)],
+    ) -> Option<usize> {
+        let _ = (row, id, caption, entries);
+        None
+    }
     /// The tracks on the decks: their files must not change underneath them.
     fn loaded_tracks(&self) -> Vec<i64>;
     /// The file of track `id` changed: read it again and refresh the views.
@@ -205,6 +257,12 @@ pub trait Host {
     /// Tracks, playlists or files in the music folders were added or changed: refresh
     /// the browser and add the music folders' new files to the library.
     fn library_changed(&mut self);
+    /// The add-on put the new audio files `files` in the music folders: they are looked up
+    /// once they are in the library, and their empty fields filled from the sure answers.
+    /// Told again about a file, it asks nothing twice.
+    fn look_up_new(&mut self, files: &[PathBuf]) {
+        let _ = files;
+    }
     /// A short message for the user.
     fn notify(&mut self, text: &str);
     /// Sends `command` to the browser's preview player (it plays on the cue output).

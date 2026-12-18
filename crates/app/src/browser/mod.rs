@@ -60,6 +60,7 @@ mod lit;
 mod matches;
 mod next_guests;
 mod own_edits;
+mod page_list;
 mod playlist_notes;
 mod rating_popup;
 mod reading;
@@ -71,6 +72,7 @@ mod recall;
 mod rescan;
 mod retag;
 mod retag_fill;
+mod retag_new;
 mod retag_page;
 mod retag_review;
 mod score_wash;
@@ -411,6 +413,8 @@ pub struct Browser {
     addon_page: Option<crate::addon::PageKey>,
     /// Where that page goes this frame, kept by `ui` for the app to draw in.
     addon_rect: Option<egui::Rect>,
+    /// The tracks that page lists, shown in place of the track list's.
+    page_list: Option<page_list::PageList>,
     /// Where the last frame put the border tabs and what stands by them.
     #[cfg(test)]
     pub(crate) drawn: BorderDrawn,
@@ -655,6 +659,7 @@ impl Browser {
             panes: Panes::default(),
             addon_page: None,
             addon_rect: None,
+            page_list: None,
             #[cfg(test)]
             drawn: BorderDrawn {
                 tabs: None,
@@ -1142,6 +1147,10 @@ impl Browser {
     }
 
     fn recompute(&mut self) {
+        if self.page_tracks().is_some() {
+            // The page says what it lists; the track list is built when it is left.
+            return self.note_lists_held();
+        }
         let (ids, cursor) = self.remember_selection();
         self.rebuild_view();
         self.restore_selection(&ids, cursor);
@@ -1281,6 +1290,7 @@ impl Browser {
                 "This file cannot be played: {title}. It may be missing, damaged or in a format the app cannot read."
             ));
         }
+        self.settle_page_list();
         self.keyboard(ui, deck_count, playing, &mut actions);
         self.addon_rect = None;
         self.editor_page.rect = None;
@@ -1293,6 +1303,7 @@ impl Browser {
             if !ui.input(|i| i.pointer.any_down()) {
                 self.left_width_settled = self.left_width;
             }
+            self.settle_page_list();
             self.right_pane(ui, deck_count, &mut actions);
         });
         if !self.touch_sources() {
@@ -1484,6 +1495,11 @@ impl Browser {
         if ui.ctx().text_edit_focused() || self.view.is_empty() || self.ask.is_some() {
             return;
         }
+        // So does a window open over a page that lists its own tracks.
+        let on_page = self.page_tracks().is_some();
+        if on_page && crate::escape::popup_open(ui.ctx()) {
+            return;
+        }
         let none = egui::Modifiers::NONE;
         let (up, down, page_up, page_down, home, end, enter, f2) = ui.input_mut(|i| {
             (
@@ -1507,7 +1523,7 @@ impl Browser {
         if end {
             self.move_selection(i32::MAX);
         }
-        if (enter || f2) && self.inplace_edit && self.edit_selected() {
+        if (enter || f2) && !on_page && self.inplace_edit && self.edit_selected() {
             return;
         }
         if enter && let Some(track) = self.selected() {
@@ -1522,8 +1538,7 @@ impl Browser {
         }
         let next = match self.selection.cursor() {
             Some(i) => (i as i64 + i64::from(delta)).clamp(0, self.view.len() as i64 - 1) as usize,
-            None if delta == i32::MAX => self.view.len() - 1,
-            None => 0,
+            None => self.row_without_cursor(delta),
         };
         self.selection.select(next);
         self.scroll_to_selected = true;
@@ -1532,8 +1547,8 @@ impl Browser {
     pub fn step_selection(&mut self, step: i32) -> Option<i64> {
         let row = match self.selection.cursor() {
             Some(c) => c.checked_add_signed(step as isize)?,
-            None if step > 0 => 0,
-            None => return None,
+            None if step > 0 => self.row_without_cursor(step),
+            None => self.page_tracks()?.next.checked_sub(1)?,
         };
         let id = *self.view.get(row)?;
         self.selection.select(row);

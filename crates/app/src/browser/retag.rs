@@ -45,6 +45,8 @@ pub(crate) struct Retag {
     pub(super) running: Vec<i64>,
     /// Tracks asked for while a lookup runs: the next run takes them.
     pub(super) queued: Vec<(i64, Query)>,
+    /// The new files looked up by themselves.
+    pub(super) new: super::retag_new::NewFiles,
     /// The Tagging page shows in place of the track list.
     pub(super) page: bool,
     /// The page's tab, kept while the page is left.
@@ -83,6 +85,7 @@ impl Default for Retag {
             job: None,
             running: Vec::new(),
             queued: Vec::new(),
+            new: super::retag_new::NewFiles::default(),
             page: false,
             tab: super::retag_page::TaggingTab::default(),
             prefs_asked: false,
@@ -373,7 +376,7 @@ impl Browser {
         }
     }
 
-    fn start_lookup(&mut self, todo: Vec<(i64, Query)>, again: bool) {
+    pub(super) fn start_lookup(&mut self, todo: Vec<(i64, Query)>, again: bool) {
         self.say_why_the_catalogue_waits();
         let token = self.retag.secrets.get(DISCOGS_TOKEN);
         let setup = Setup {
@@ -429,6 +432,7 @@ impl Browser {
 
     /// Keeps what the running lookup found since the last frame.
     pub fn collect_retag(&mut self) {
+        self.start_new_lookup();
         let Some(job) = &mut self.retag.job else {
             return;
         };
@@ -454,6 +458,7 @@ impl Browser {
                 let name = Self::catalogue_name();
                 self.retag.report = Some(report(&self.track_label(id), &stored, &name));
             }
+            self.fill_new();
             let next = std::mem::take(&mut self.retag.queued);
             if !next.is_empty() {
                 self.start_lookup(next, true);

@@ -73,6 +73,7 @@ impl Browser {
             can_generate_stems: count == 1 && self.can_generate_stems(id),
             has_own_stems: count == 1 && self.has_own_stems(id),
             list: match (playlist, &self.source, self.loops) {
+                _ if self.page_tracks().is_some() => List::Other,
                 (_, Source::History(session), _) if self.read_only(id) => {
                     List::GuestPlayed(*session)
                 }
@@ -144,6 +145,31 @@ pub(super) fn show(ui: &mut Ui, panel: &Panel, out: &mut Out) {
             ui.vertical(|ui| show_column(ui, column, panel, out));
         }
     });
+}
+
+/// A column of an add-on page's own entries, in the panel's look; the one
+/// clicked, by its place.
+pub(super) fn page_column(ui: &mut Ui, caption: &str, entries: &[(Icon, String)]) -> Option<usize> {
+    let mut picked = None;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+        let width = entries
+            .iter()
+            .map(|(_, text)| toolkit::button::icon_text_width(ui, text, TEXT))
+            .fold(MIN_COLUMN, f32::max);
+        ui.set_width(width);
+        toolkit::text::caption(ui, caption);
+        for (n, (icon, text)) in entries.iter().enumerate() {
+            let button = toolkit::Button::icon_text(*icon, text)
+                .text_size(TEXT)
+                .size(vec2(width, ROW));
+            if ui.add(button).clicked() {
+                picked = Some(n);
+                ui.close();
+            }
+        }
+    });
+    picked
 }
 
 fn show_column(ui: &mut Ui, column: &[Part], panel: &Panel, out: &mut Out) {

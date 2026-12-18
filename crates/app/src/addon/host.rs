@@ -1,12 +1,12 @@
 //! The app's side of the add-on hook: what it lends an add-on, and where it calls it.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
 
-use super::{CollectionInfo, Host, Secrets, Services};
+use super::{CollectionInfo, Host, Icon, PageTracks, Secrets, Services};
 use crate::App;
 use crate::deck_view::DeckView;
 use crate::retag::secrets::Secrets as Keys;
@@ -28,6 +28,26 @@ impl Host for App {
 
     fn selected_track(&self) -> Option<i64> {
         self.browser.selected()
+    }
+
+    fn track_of_file(&self, path: &str) -> Option<i64> {
+        self.browser.track_of_file(path)
+    }
+
+    fn list_tracks(&mut self, tracks: PageTracks) -> Option<usize> {
+        self.browser.list_page_tracks(tracks)
+    }
+
+    fn track_menu(
+        &mut self,
+        row: &egui::Response,
+        id: Option<i64>,
+        caption: &str,
+        entries: &[(Icon, String)],
+    ) -> Option<usize> {
+        let decks = self.settings.deck_count;
+        self.browser
+            .page_track_menu(row, id, decks, (caption, entries))
     }
 
     fn loaded_tracks(&self) -> Vec<i64> {
@@ -66,6 +86,10 @@ impl Host for App {
         } else if !self.music_folder.import_waits {
             self.browser.import_music_folders();
         }
+    }
+
+    fn look_up_new(&mut self, files: &[PathBuf]) {
+        self.browser.look_up_new(files);
     }
 
     fn notify(&mut self, text: &str) {

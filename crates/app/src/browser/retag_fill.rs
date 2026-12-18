@@ -139,10 +139,9 @@ impl Browser {
         self.open_tagging_page();
     }
 
-    /// Writes the ticked tracks; returns how many changed.
-    pub(crate) fn apply_fill(&mut self, plan: &[TrackFill]) -> usize {
-        let edits: Vec<(i64, Vec<Edit>)> = plan
-            .iter()
+    /// The edits of the plan's ticked tracks.
+    pub(super) fn fill_edits(&self, plan: &[TrackFill]) -> Vec<(i64, Vec<Edit>)> {
+        plan.iter()
             .filter(|f| f.ticked)
             .filter_map(|f| {
                 let now = self.row_or_library(f.track_id)?;
@@ -152,7 +151,12 @@ impl Browser {
                     .collect();
                 (!edits.is_empty()).then_some((f.track_id, edits))
             })
-            .collect();
+            .collect()
+    }
+
+    /// Writes the ticked tracks; returns how many changed.
+    pub(crate) fn apply_fill(&mut self, plan: &[TrackFill]) -> usize {
+        let edits = self.fill_edits(plan);
         self.edit_tracks(&edits, Some("Fill Tags")).len()
     }
 
