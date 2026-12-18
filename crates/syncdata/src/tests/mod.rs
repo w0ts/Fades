@@ -11,6 +11,7 @@ mod given;
 mod perf;
 mod property;
 mod safety;
+mod same_identity;
 mod scope;
 mod share;
 mod share_in;

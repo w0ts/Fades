@@ -206,6 +206,28 @@ pub fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
         .optional()?)
 }
 
+/// Says that [`mark_still_here`] was done.
+const STILL_HERE: &str = "still_here_told";
+
+/// Journals, once per library, the tracks here that this device wrote down
+/// as gone: an earlier version did when another file of the same identity
+/// was merged into some other track.
+pub(crate) fn mark_still_here(conn: &Connection, device: &str) -> Result<()> {
+    if meta(conn, STILL_HERE)?.is_some() {
+        return Ok(());
+    }
+    conn.execute(
+        &format!(
+            "INSERT OR IGNORE INTO sync_dirty (kind, key, ms) \
+             SELECT 'track', '#' || t.id, {NOW_MS} FROM tracks t JOIN sync_state s \
+             ON s.kind = 'track' AND s.grp = ?1 AND s.key = t.uid \
+             WHERE s.author = ?2 AND json_extract(s.value, '$.alive') = 0"
+        ),
+        params![crate::record::EXISTS, device],
+    )?;
+    set_meta(conn, STILL_HERE, "1")
+}
+
 pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO sync_meta (key, value) VALUES (?1, ?2)",

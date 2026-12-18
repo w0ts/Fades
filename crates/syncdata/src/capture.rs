@@ -217,6 +217,7 @@ pub(crate) fn capture_in_turns(
         let mut ctx = Ctx::new(&tx, device)?;
         if std::mem::take(&mut first) {
             track_map::relink(&tx)?;
+            db::mark_still_here(&tx, device)?;
         }
         let all = capture_some(&mut ctx, &mut room)?;
         ctx.finish()?;

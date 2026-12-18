@@ -279,14 +279,15 @@ pub fn write_group(tx: &Transaction<'_>, id: i64, group: &str, value: &Value) ->
     Ok(())
 }
 
-/// The local row of a track identity (a real file's row before a stand-in),
-/// following identities the track went by before (aliases).
+/// The local row of a track identity: a real file's row before a stand-in,
+/// then the row that goes by it before one that only answers for it (an
+/// identity it went by before, or of a file merged into it).
 pub fn find(conn: &Connection, uid: &str) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
-            "SELECT id FROM (SELECT id, path FROM tracks WHERE uid = ?1 \
-             UNION SELECT t.id, t.path FROM uid_aliases a JOIN tracks t ON t.id = a.track_id \
-             WHERE a.old_uid = ?1) ORDER BY path LIKE 'fades-sync:%', id LIMIT 1",
+            "SELECT id FROM (SELECT id, path, 0 AS answers FROM tracks WHERE uid = ?1 \
+             UNION ALL SELECT t.id, t.path, 1 FROM uid_aliases a JOIN tracks t ON t.id = a.track_id \
+             WHERE a.old_uid = ?1) ORDER BY path LIKE 'fades-sync:%', answers, id LIMIT 1",
             [uid],
             |r| r.get(0),
         )
