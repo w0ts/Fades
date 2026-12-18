@@ -7,6 +7,8 @@ mod automation;
 pub(crate) mod bar_icons;
 pub(crate) mod bar_rows;
 mod centre;
+#[cfg(target_os = "macos")]
+mod covering;
 mod cues;
 mod device_test;
 mod direct;

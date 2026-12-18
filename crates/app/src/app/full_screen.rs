@@ -20,6 +20,9 @@ pub(crate) struct FullScreen {
     notch: Option<super::notch::Notch>,
     /// A switch asked, and by what (for the log).
     switch: Option<&'static str>,
+    /// The covering window as last logged, and nothing while it does not cover.
+    #[cfg(target_os = "macos")]
+    seen: Option<super::covering::Covering>,
 }
 
 impl FullScreen {
@@ -65,6 +68,20 @@ impl FullScreen {
         self.on = on;
     }
 
+    /// While the app covers the screen: a line in the log each time the
+    /// window or the menu bar is not as it was.
+    #[cfg(target_os = "macos")]
+    fn watch(&mut self, covering: bool) {
+        let now = covering.then(super::covering::now).flatten();
+        match now {
+            _ if now == self.seen => {}
+            Some(c) => log::info!("{}", c.line()),
+            None if covering => log::info!("full screen: the window does NOT fill: not found"),
+            None => {}
+        }
+        self.seen = now;
+    }
+
     /// Does an asked switch and reads the window's state. Once a frame,
     /// after the app has drawn.
     #[cfg(target_os = "macos")]
@@ -99,6 +116,7 @@ impl FullScreen {
         }
         let how = format!("system's full screen {system}, covering {covering}");
         self.settle(system || covering, asked, &how);
+        self.watch(covering);
     }
 
     /// Does an asked switch and reads the window's state. Once a frame,
