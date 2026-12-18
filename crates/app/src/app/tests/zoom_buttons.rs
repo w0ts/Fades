@@ -1,16 +1,68 @@
 //! The waveform zoom through the hand's paths: the − / + at the top right
 //! of a deck's big view (in the deck or in the strip above the decks),
-//! clicked, and the keyboard's − / = / + with the stock keyboard mapping.
+//! clicked, Ctrl + wheel over the waveform, and the keyboard's − / = / + with
+//! the stock keyboard mapping.
 
 use eframe::egui;
 
 use super::Harness;
-use super::cues::click;
+use super::cues::{click, frame_with};
 use super::layout::{frame_with_texts, themed};
 use crate::deck_view::{BigView, DeckSize, StemPlace, WaveAbove, ZoomKind};
 
 fn zooms(h: &Harness) -> (f64, f64) {
     (h.app.settings.wave_zoom_s, h.app.settings.strip_zoom_s)
+}
+
+/// A notch of the wheel at `at` with `modifiers` held.
+fn wheel(h: &mut Harness, at: egui::Pos2, y: f32, modifiers: egui::Modifiers) {
+    let notch = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, y),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers,
+    };
+    frame_with(h, vec![egui::Event::PointerMoved(at)]);
+    frame_with(h, vec![notch]);
+    h.frame();
+}
+
+#[test]
+fn ctrl_and_the_wheel_zoom_the_waveform_under_the_pointer() {
+    let mut h = themed("zoom-wheel");
+    let ids = h.tracks(&["a"]);
+    h.app.load_from_library(0, ids[0]);
+    h.until("A loaded", |app| {
+        app.decks[0].track_id().is_some() && !app.decks[0].is_busy()
+    });
+    for wave in [WaveAbove::Off, WaveAbove::Big] {
+        for view in [BigView::Waveform, BigView::StemLanes] {
+            let a = &mut h.app.decks[0];
+            let parts = a.parts().with_big_view(view).with_position(wave);
+            a.set_layout(DeckSize::Full, parts);
+            h.frame();
+            h.frame();
+            let a = &h.app.decks[0];
+            let area = match wave {
+                WaveAbove::Off => a.wave_drawn,
+                _ => a.strip_rect(),
+            };
+            let at = area.expect("a big view").center();
+            let of = |h: &Harness| match wave {
+                WaveAbove::Off => zooms(h).0,
+                _ => zooms(h).1,
+            };
+            let before = of(&h);
+            wheel(&mut h, at, 7.0, egui::Modifiers::NONE);
+            assert_eq!(of(&h), before, "{wave:?}, {view:?}: the wheel alone");
+            wheel(&mut h, at, 7.0, egui::Modifiers::CTRL);
+            let closer = of(&h);
+            assert!(closer < before, "{wave:?}, {view:?}: in");
+            wheel(&mut h, at, -7.0, egui::Modifiers::CTRL);
+            assert!((of(&h) - before).abs() < 1e-6, "{wave:?}, {view:?}: out");
+        }
+    }
 }
 
 #[test]

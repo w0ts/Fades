@@ -246,6 +246,7 @@ impl DeckView {
             egui::Stroke::NONE,
         ));
         self.zoom_buttons(ui, rect, kind);
+        self.wheel_zoom(ui, rect, kind);
         self.layout_popup(response, Area::BigView);
 
         self.zoom_texture = zoom_texture;
@@ -846,6 +847,22 @@ impl DeckView {
         }
     }
 
+    /// Ctrl + wheel (or a trackpad's pinch) over a zoomed view in `rect`
+    /// zooms that kind on every deck, as its − / + do.
+    pub(super) fn wheel_zoom(&mut self, ui: &Ui, rect: Rect, kind: ZoomKind) {
+        if !ui.rect_contains_pointer(rect) {
+            return;
+        }
+        let zoom = ui.input_mut(|i| {
+            let zoom = crate::wheel::zoom(&i.events)?;
+            i.smooth_scroll_delta = egui::Vec2::ZERO; // scrolls nothing behind
+            Some(zoom)
+        });
+        if let Some(zoom) = zoom {
+            self.zoom(kind, f64::from(zoom).recip());
+        }
+    }
+
     /// − and + in the top right corner of a zoomed view. A click zooms
     /// that kind on every deck (the app applies it).
     ///
@@ -860,12 +877,24 @@ impl DeckView {
         let top = ((rect.height() - size.y) / 2.0).min(4.0);
         let buttons = match kind {
             ZoomKind::Deck => [
-                ("−", ZOOM_STEP, "Zoom out, on every deck"),
-                ("+", 1.0 / ZOOM_STEP, "Zoom in, on every deck"),
+                ("−", ZOOM_STEP, "Zoom out, on every deck (Ctrl + wheel)"),
+                (
+                    "+",
+                    1.0 / ZOOM_STEP,
+                    "Zoom in, on every deck (Ctrl + wheel)",
+                ),
             ],
             ZoomKind::Strip => [
-                ("−", ZOOM_STEP, "Zoom out, on every waveform strip"),
-                ("+", 1.0 / ZOOM_STEP, "Zoom in, on every waveform strip"),
+                (
+                    "−",
+                    ZOOM_STEP,
+                    "Zoom out, on every waveform strip (Ctrl + wheel)",
+                ),
+                (
+                    "+",
+                    1.0 / ZOOM_STEP,
+                    "Zoom in, on every waveform strip (Ctrl + wheel)",
+                ),
             ],
         };
         for (i, (label, factor, hint)) in buttons.into_iter().enumerate() {
