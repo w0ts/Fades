@@ -2,7 +2,8 @@
 //! toolbar with the search's switch and Merge All, then one table of the
 //! groups found: a line per group (what happens to the copies not kept, and
 //! Apply), then a row per track, its dot marking the copy kept (the best
-//! quality is picked first). The status line sits at the bottom.
+//! quality is picked first; a click anywhere in a row keeps that copy). The
+//! status line sits at the bottom.
 
 use eframe::egui::{self, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -209,6 +210,7 @@ impl Browser {
             .id_salt("duplicates")
             .striped(true)
             .resizable(true)
+            .sense(egui::Sense::click())
             .auto_shrink([false, false])
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::auto())
@@ -274,6 +276,9 @@ impl Browser {
                                 ui.label(rich(path.as_str(), Ink::Faint))
                                     .on_hover_text(&path);
                             });
+                            if r.response().clicked() {
+                                keep = id;
+                            }
                         });
                     }
                     picks.push((n, keep, then));

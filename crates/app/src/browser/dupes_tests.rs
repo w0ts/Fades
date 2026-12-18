@@ -89,6 +89,24 @@ fn the_entry_opens_the_page_and_its_search_finds_the_copies() {
 }
 
 #[test]
+fn a_click_anywhere_in_a_row_keeps_that_copy() {
+    let ctx = context();
+    let (mut b, first, second) = twins();
+    search(&mut b);
+    b.open_dupes_page();
+    let kept = |b: &Browser| b.dupes.found.as_ref().unwrap().groups[0].keep;
+    assert_eq!(kept(&b), first);
+    // The table settles its column widths over its first frames.
+    texts(&mut b, &ctx);
+    click_text(&mut b, &ctx, "/m/Bob - B.mp3");
+    assert_eq!(kept(&b), second, "its path");
+    click_text(&mut b, &ctx, "Ann");
+    assert_eq!(kept(&b), first, "its artist");
+    click_text(&mut b, &ctx, "2 copies");
+    assert_eq!(kept(&b), first, "the group's own line picks nothing");
+}
+
+#[test]
 fn merging_keeps_the_chosen_copy_in_the_others_places() {
     let (mut b, first, second) = twins();
     let lib = b.library().unwrap();
