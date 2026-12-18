@@ -21,8 +21,9 @@ pub(super) struct NewFiles {
 }
 
 impl Browser {
-    /// Looks `files` up as soon as the library has them; a track with an
-    /// answer is not asked about again.
+    /// Looks `files` up as soon as the library has them. A track with an
+    /// answer is not asked about again, but filled from it when it has
+    /// neither genre nor label yet.
     pub(crate) fn look_up_new(&mut self, files: &[PathBuf]) {
         let files = files.iter().map(|f| f.to_string_lossy().into_owned());
         self.retag.new.waiting.extend(files);
@@ -52,10 +53,15 @@ impl Browser {
                 .unwrap_or_default()
         });
         let todo = store::pending(&rows, &lookups, asked.as_ref(), false);
+        let bare = rows
+            .iter()
+            .filter(|t| t.genre.is_empty() && t.label.is_empty())
+            .map(|t| t.id);
+        self.retag.new.filling = todo.iter().map(|(id, _)| *id).chain(bare).collect();
         if todo.is_empty() {
+            self.fill_new();
             return;
         }
-        self.retag.new.filling = todo.iter().map(|(id, _)| *id).collect();
         self.start_lookup(todo, false);
         // Only a lookup asked for one track from its menu is reported.
         if let Some(job) = &mut self.retag.job {

@@ -2566,6 +2566,17 @@ fn an_add_ons_new_files_are_looked_up_and_filled_by_themselves() {
     crate::addon::Host::look_up_new(&mut *h.app, &files[..1]);
     h.frame();
     assert!(!h.app.browser.retag_running(), "answered: not asked again");
+
+    // Looked up by hand before, its answer never taken.
+    h.app.browser.look_up(&[b]);
+    h.until("the lookup ends", |app| !app.browser.retag_running());
+    h.frame();
+    assert_eq!(genre(&h, b), "", "a lookup by hand fills nothing");
+    let files = [path(&h, b)];
+    crate::addon::Host::look_up_new(&mut *h.app, &files);
+    h.frame();
+    assert!(!h.app.browser.retag_running(), "answered: not asked again");
+    assert_eq!(genre(&h, b), "Techno", "filled from the answer it had");
 }
 
 /// Two tracks with an artist and a title, looked up through `transport`.
