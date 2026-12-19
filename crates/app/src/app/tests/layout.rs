@@ -1215,8 +1215,10 @@ fn adding_c_and_d_keeps_every_part_of_a_and_b() {
             h.app.load_from_library(0, ids[0]);
         }
         h.app.load_from_library(1, ids[1]);
+        // And analysed: the deck says so in a text of its own meanwhile.
         h.until("loaded", |app| {
-            app.decks[1].track_id().is_some() && (lanes || app.decks[0].track_id().is_some())
+            let ready = |d: usize| app.decks[d].track_id().is_some() && !app.decks[d].is_busy();
+            ready(1) && (lanes || ready(0))
         });
         h.app.settings.show_crossfader = crossfader;
         let (panel, view) = if lanes {

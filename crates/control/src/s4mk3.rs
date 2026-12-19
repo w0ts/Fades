@@ -2132,6 +2132,10 @@ pub(crate) mod tests {
                 std::thread::spawn(move || {
                     while !done.load(Ordering::Relaxed) {
                         scan();
+                        // As the controllers do, between scans: without it
+                        // one thread can take the lock again and again, and
+                        // the first never gets its turn (on Windows).
+                        std::thread::sleep(Duration::from_millis(1));
                     }
                 })
             })
