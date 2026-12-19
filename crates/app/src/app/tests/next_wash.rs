@@ -117,6 +117,8 @@ fn drawn(h: &mut Harness) -> Vec<ClippedShape> {
 #[test]
 fn the_next_list_washes_its_rows_by_score_and_keeps_its_order() {
     let mut h = Harness::new("next-wash");
+    // Tall enough for every row to show whole.
+    h.screen.y = 1000.0;
     let ids = next_list(&mut h);
     follow(&mut h, ids[0]);
     let shapes = drawn(&mut h);
