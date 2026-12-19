@@ -136,6 +136,12 @@ pub fn day_number(year: i64, month: u32, day: u32) -> Option<i64> {
     Some(before_year + i64::from(before_month) + i64::from(day))
 }
 
+/// Today, as a day number.
+pub fn today() -> i64 {
+    let now = crate::clock::LocalTime::now();
+    day_number(i64::from(now.year), now.month, now.day).unwrap_or_default()
+}
+
 /// The day the track entered the collection, as a day number.
 pub fn import_day(track: &TrackRow) -> Option<i64> {
     let c = TAG_DATE.captures(&track.import_date)?;

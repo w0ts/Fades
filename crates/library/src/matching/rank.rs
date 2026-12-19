@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
-use super::dims::{DIMS, Dim, Kind, dim_of};
+use super::dims::{DIMS, Dim, Kind, Scale, dim_of};
 use super::meta;
 use super::scores::{self, Factor, Wheel};
 use super::sound::Common;
@@ -28,6 +28,8 @@ pub struct Pool {
     styles: Vec<Vec<(String, f64)>>,
     /// Each scalar dimension's stored numbers, by dimension key.
     raw: HashMap<&'static str, Vec<Option<f64>>>,
+    /// The day the pool was built, as a day number (`meta::day_number`).
+    today: f64,
 }
 
 /// The facts of the online release match, by track.
@@ -36,6 +38,8 @@ pub struct Sources<'a> {
     pub matched: Option<&'a HashMap<i64, Record>>,
     /// The streaming service's release date, by track.
     pub streamed: Option<&'a HashMap<i64, String>>,
+    /// Today, as a day number (`meta::today`).
+    pub today: i64,
 }
 
 impl Pool {
@@ -96,6 +100,7 @@ impl Pool {
                 .map(|r| styles.remove(&r.id).unwrap_or_default())
                 .collect(),
             raw,
+            today: sources.today as f64,
         }
     }
 
@@ -115,7 +120,10 @@ impl Pool {
     /// Track `i`'s value of the scalar `dim`, on the 0..1 scale.
     pub fn value(&self, dim: &Dim, i: usize) -> Option<f64> {
         let v = (*self.raw.get(dim.key)?.get(i)?)?;
-        Some(dim.scale.apply(v))
+        Some(dim.scale.apply(match dim.scale {
+            Scale::Day => v - self.today,
+            _ => v,
+        }))
     }
 
     fn wheel(&self, i: usize) -> Option<Wheel> {
@@ -447,6 +455,40 @@ mod tests {
         };
         let common = Common::of(sounds.values().map(Vec::as_slice));
         assert!(scored(&common) > 1.5 * scored(&Common::default()));
+    }
+
+    #[test]
+    fn the_top_of_the_import_scale_is_today_and_favours_the_newest_tracks() {
+        let imported = |id, date: &str| TrackRow {
+            import_date: date.into(),
+            ..track(id, 120.0, None, "")
+        };
+        let rows = [
+            imported(1, "2009/3/1"),
+            imported(2, "2026/12/19"),
+            imported(3, "2026/10/30"),
+            imported(4, "2026/12/1"),
+            imported(5, "1999/1/1"),
+        ];
+        let sources = Sources {
+            today: meta::day_number(2026, 12, 19).unwrap(),
+            ..Sources::default()
+        };
+        let p = Pool::build(&rows, &Measures::new(), sources);
+        let dim = dim_of("imported").unwrap();
+        assert_eq!(p.value(dim, 1), Some(1.0), "today is the right end");
+        assert_eq!(p.value(dim, 4), Some(0.0), "over twenty years: the left");
+        let newest = Axis {
+            value: 1.0,
+            sync: false,
+            ..axis("imported", 1.0)
+        };
+        let r = rank_absolute(&p, &absolute_axes(&[newest]));
+        let ids: Vec<i64> = r.order.iter().map(|&i| p.ids[i]).collect();
+        assert_eq!(ids[..3], [2, 4, 3], "the newest first");
+        assert!((r.cells[1].score - 100.0).abs() < 1e-9);
+        assert!(r.cells[3].score > 80.0, "a few weeks ago still counts");
+        assert!(r.cells[0].score < 1.0, "years ago does not");
     }
 
     #[test]

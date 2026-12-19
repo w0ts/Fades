@@ -61,13 +61,14 @@ pub enum Scale {
     Stars,
     /// From a year, 1960..2030.
     Year,
-    /// From a day number, 2000-01-01..2035-01-01.
+    /// From days after today (so 0 or less), over the last `DAYS_BACK`.
     Day,
 }
 
 pub const YEARS: (f64, f64) = (1960.0, 2030.0);
-/// Day numbers (days since 0001-01-01, that day being 1) of the import scale.
-pub const DAYS: (f64, f64) = (730_120.0, 742_904.0);
+/// How far back the import scale reaches, in days: twenty years. It ends
+/// today, so its top always means the newest tracks.
+pub const DAYS_BACK: f64 = 7305.0;
 
 impl Scale {
     pub fn apply(self, v: f64) -> f64 {
@@ -77,7 +78,7 @@ impl Scale {
             Self::Nine => (v - 1.0) / 8.0,
             Self::Stars => v / 5.0,
             Self::Year => (v - YEARS.0) / (YEARS.1 - YEARS.0),
-            Self::Day => (v - DAYS.0) / (DAYS.1 - DAYS.0),
+            Self::Day => 1.0 + v / DAYS_BACK,
         };
         unit.clamp(0.0, 1.0)
     }
@@ -216,8 +217,8 @@ pub const DIMS: [Dim; 37] = [
         about: "The record label: the tag's, or the online release match's when the tag has none. The same label scores full, another none; names are tidied first ('Planet Rhythm Records' is 'Planet Rhythm'), and distributors and web addresses are not labels."),
     with!(scalar("year", "Release Year", Tags, "year"), short: "Year", scale: Scale::Year, hue: 45, poles: ("older", "newer"), sigma: Some(3.0 / 70.0), absolute: false,
         about: "When the record came out: the original year of its online release match (not a reissue's), else the release date of its tags. Follows the playing track by default (full score in the same year, falling away over a few years); set a target for an era."),
-    with!(scalar("imported", "Import Date", Tags, "import_day"), short: "Imported", scale: Scale::Day, hue: 160, poles: ("added long ago", "added recently"), sigma: Some(30.0 / (DAYS.1 - DAYS.0)), absolute: false,
-        about: "When the track entered your collection. Follows the playing track by default: tracks added in the same weeks tend to belong together, falling away over a month or two. Set a target to favour recent or old additions."),
+    with!(scalar("imported", "Import Date", Tags, "import_day"), short: "Imported", scale: Scale::Day, hue: 160, poles: ("added long ago", "added recently"), place: Place::Starred, sigma: Some(30.0 / DAYS_BACK), absolute: false,
+        about: "When the track entered your collection. Follows the playing track by default: tracks added in the same weeks tend to belong together, falling away over a month or two. Set a target to favour recent or old additions: the right end is today, the left end twenty years ago."),
     with!(scalar("party", "Party / Energy", Heard, "mood_party"), hue: 28, poles: ("chill", "peak"), place: Place::Starred,
         about: "How much the similarity model hears 'energetic party music, club banger, festival' rather than its opposite. A probability, 0 to 1."),
     with!(scalar("valence", "Mood / Valence", Heard, "valence"), scale: Scale::Nine, hue: 322, poles: ("dark", "uplifting"), place: Place::Starred,
@@ -304,6 +305,7 @@ mod tests {
                 "key",
                 "rating",
                 "genre",
+                "imported",
                 "party",
                 "valence",
                 "similarity",
@@ -319,6 +321,9 @@ mod tests {
         assert_eq!(Scale::Stars.apply(4.0), 0.8);
         assert_eq!(Scale::Year.apply(1995.0), 0.5);
         assert_eq!(Scale::Unit.apply(-1.0), 0.0);
+        assert_eq!(Scale::Day.apply(0.0), 1.0, "today");
+        assert_eq!(Scale::Day.apply(-DAYS_BACK / 2.0), 0.5);
+        assert_eq!(Scale::Day.apply(-2.0 * DAYS_BACK), 0.0, "older still");
         assert!((dim_of("year").unwrap().sigma() - 3.0 / 70.0).abs() < 1e-12);
         assert_eq!(dim_of("party").unwrap().sigma(), SIGMA);
     }

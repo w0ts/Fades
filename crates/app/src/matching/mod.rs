@@ -16,7 +16,9 @@ use fades_analysis::measures::words;
 use fades_library::matching::rank::STYLE_PREFIX;
 use fades_library::matching::sample::{SAMPLE, sample};
 use fades_library::matching::sound::Common;
-use fades_library::matching::{Cell, Filters, Pool, Sources, absolute_axes, rank, rank_absolute};
+use fades_library::matching::{
+    Cell, Filters, Pool, Sources, absolute_axes, meta, rank, rank_absolute,
+};
 use fades_library::measures::Measures;
 use fades_library::{Library, TrackRow};
 
@@ -263,6 +265,7 @@ impl Matching {
             Sources {
                 matched: Some(&matched),
                 streamed: Some(&streamed),
+                today: meta::today(),
             },
         );
         self.data = Some(Data {
@@ -414,6 +417,7 @@ impl Matching {
                     Sources {
                         matched: Some(&d.matched),
                         streamed: Some(&d.streamed),
+                        today: meta::today(),
                     },
                 );
                 d.rows = signature;

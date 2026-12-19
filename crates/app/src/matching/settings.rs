@@ -219,6 +219,7 @@ mod tests {
                 "key",
                 "rating",
                 "genre",
+                "imported",
                 "party",
                 "valence",
                 "similarity",
