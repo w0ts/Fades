@@ -24,6 +24,8 @@ ONNX model, downloaded with permission and verified by SHA-256) and `link`
 
 - Do only what is asked, with the smallest change.
 - **No commits or pushes.** The user makes them.
+- Worktrees: `scripts/new_worktree.py NAME` (a plain one takes four times the
+  space). Build files nothing used lately: `scripts/clean_builds.py target`.
 - `scripts/check.sh` (fmt, clippy pedantic `-D warnings`, tests) must pass
   when a change is done.
 - Follow the practices in `CONTRIBUTING.md`: no duplication, rules in pure
