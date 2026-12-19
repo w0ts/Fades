@@ -203,7 +203,7 @@ fn question(ctx: &Context, proposal: Proposal, install: Option<&Install>) -> Opt
 mod tests {
     use super::*;
 
-    const OLD: [u8; 3] = [0, 1, 0];
+    const OLD: [u8; 3] = [0, 0, 0];
 
     #[test]
     fn an_older_box_is_offered_an_update_first() {

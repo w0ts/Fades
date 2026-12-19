@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn the_line_says_what_the_box_has_next_to_the_app() {
-        assert!(state_line([0, 1, 0]).contains("comes with"));
+        assert!(state_line([0, 0, 0]).contains("comes with"));
         assert!(state_line(BUNDLED_VERSION).contains("up to date"));
         assert!(state_line([9, 9, 9]).contains("newer"));
     }

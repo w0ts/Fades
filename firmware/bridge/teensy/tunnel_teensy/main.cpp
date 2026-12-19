@@ -15,8 +15,8 @@
 #include "usbmidi.h"
 
 #define FW_MAJOR 0
-#define FW_MINOR 2
-#define FW_PATCH 6
+#define FW_MINOR 0
+#define FW_PATCH 1
 
 USBHost host;
 USBHub hub1(host);  // hubs first, so they take the hubs

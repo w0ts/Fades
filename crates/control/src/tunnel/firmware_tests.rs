@@ -113,7 +113,7 @@ fn the_bundled_firmware_reads_and_its_version_is_the_sources() {
 
 #[test]
 fn an_older_box_is_offered_the_bundled_firmware() {
-    assert_eq!(offer([0, 1, 0]), Offer::Update);
+    assert_eq!(offer([0, 0, 0]), Offer::Update);
     assert_eq!(offer(BUNDLED_VERSION), Offer::Current);
     assert_eq!(offer([9, 0, 0]), Offer::Newer);
 }

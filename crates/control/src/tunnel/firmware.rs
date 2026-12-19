@@ -17,7 +17,7 @@ const FLASH_BASE: u32 = 0x6000_0000;
 #[cfg(not(target_os = "ios"))]
 pub const BUNDLED_HEX: &str =
     include_str!("../../../../firmware/bridge/release/bridge-teensy41.hex");
-pub const BUNDLED_VERSION: [u8; 3] = [0, 2, 6];
+pub const BUNDLED_VERSION: [u8; 3] = [0, 0, 1];
 
 /// What a box's firmware is, next to the one that comes with the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
