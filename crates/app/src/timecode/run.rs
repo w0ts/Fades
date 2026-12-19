@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use fades_engine::timecode::{self as engine, Detection, Detector, Format, Table, TimecodeState};
 use fades_engine::{Command, DECKS, EngineState};
 
-use super::calibration::{AutoView, Measure, Step, cycles_per_frame};
+use super::calibration::{AutoView, Measure, Refusal, Step, cycles_per_frame, plays_steadily};
 use super::scope::Scope;
 use super::stability::{PitchHistory, Stability};
 use super::{Key, Mode, Record, decoder_config, wanted};
@@ -186,6 +186,9 @@ pub struct Runtime {
     /// byte it holds inline is stack in each of those frames.
     decks: Box<[DeckRun; DECKS]>,
     generation: u64,
+    /// The inputs Fades does not measure by itself any more this session:
+    /// measured, refused or set by hand.
+    settled: Vec<(u16, u16)>,
     /// The DVS log (`dvs_log`).
     pub(crate) log: super::dvs_log::LogRun,
 }
@@ -212,11 +215,13 @@ impl Runtime {
             done: None,
             decks: Box::new(std::array::from_fn(|_| DeckRun::default())),
             generation: 0,
+            settled: Vec::new(),
             log: super::dvs_log::LogRun::default(),
         }
     }
 
-    /// The engine was replaced: every decoder is asked for again.
+    /// The engine was replaced: every decoder is asked for again, and each
+    /// input measured again (it may be another device's).
     pub fn forget(&mut self) {
         for deck in &mut self.decks {
             deck.wanted = None;
@@ -225,7 +230,15 @@ impl Runtime {
             deck.named = false;
             deck.measure = None;
         }
+        self.settled.clear();
         self.log.forget();
+    }
+
+    /// `input` is not measured by itself any more this session.
+    fn settle(&mut self, input: (u16, u16)) {
+        if !self.settled.contains(&input) {
+            self.settled.push(input);
+        }
     }
 
     /// The worker thread, started the first time it is needed.
@@ -393,6 +406,7 @@ impl App {
         }
         self.feed_timecode_inputs(state, rate);
         self.step_auto(state);
+        self.measure_new_inputs(state, rate);
         let now = std::time::Instant::now();
         for d in 0..DECKS {
             // A DVS deck shows its mode button from the start, before an
@@ -543,11 +557,11 @@ impl App {
         };
         let input = run.wanted.map(|(key, _)| key.routing);
         if let (Some(input), Some(rate)) = (input, rate) {
-            run.measure = Some(Measure::new(input, rate));
+            run.measure = Some(Measure::new(input, rate, true));
             run.auto = AutoView::Measuring(0.0);
         } else {
             run.measure = None;
-            run.auto = AutoView::Refused(super::calibration::Refusal::NoSignal);
+            run.auto = AutoView::Refused(Refusal::NoSignal);
         }
     }
 
@@ -565,8 +579,38 @@ impl App {
             run.measure = None;
             run.auto = AutoView::Idle;
         }
-        self.settings.timecode.calibrations =
-            self.settings.timecode.calibrations.with(input, correction);
+        self.timecode.settle(input);
+        self.settings.timecode.calibrations = self
+            .settings
+            .timecode
+            .calibrations
+            .set_by_hand(input, correction);
+    }
+
+    /// Starts measuring each input whose record plays steadily for the first
+    /// time this session, unless it was set by hand.
+    fn measure_new_inputs(&mut self, state: &EngineState, rate: Option<u32>) {
+        let Some(rate) = rate else {
+            return;
+        };
+        for d in 0..DECKS {
+            let run = &self.timecode.decks[d];
+            let Some(input) = run.wanted.map(|(key, _)| key.routing) else {
+                continue;
+            };
+            let taken = self.timecode.settled.contains(&input)
+                || self.settings.timecode.calibrations.by_hand(input)
+                || self
+                    .timecode
+                    .decks
+                    .iter()
+                    .any(|run| run.measure.as_ref().is_some_and(|m| m.input == input));
+            if !taken && plays_steadily(state.timecode[d].as_ref(), run.pitches.stability()) {
+                let run = &mut self.timecode.decks[d];
+                run.measure = Some(Measure::new(input, rate, false));
+                run.auto = AutoView::Measuring(0.0);
+            }
+        }
     }
 
     /// Each measuring deck after its input was fed: stored once measured,
@@ -577,15 +621,28 @@ impl App {
             let Some(measure) = &run.measure else {
                 continue;
             };
+            let (input, asked) = (measure.input, measure.asked);
             let reading = state.timecode[d].filter(|_| run.wanted.is_some());
+            // By itself, only while nobody touches the record or the
+            // calibration: otherwise it waits for the next steady play.
+            if !asked
+                && (!plays_steadily(reading.as_ref(), run.pitches.stability())
+                    || self.settings.timecode.calibrations.by_hand(input))
+            {
+                run.auto = AutoView::Idle;
+                run.measure = None;
+                continue;
+            }
             match measure.step(reading.as_ref()) {
                 Step::Measuring => run.auto = AutoView::Measuring(measure.progress()),
                 Step::Refused(why) => {
                     run.auto = AutoView::Refused(why);
                     run.measure = None;
+                    if why == Refusal::Uncorrectable {
+                        self.timecode.settle(input);
+                    }
                 }
                 Step::Done(correction) => {
-                    let input = measure.input;
                     run.auto = AutoView::Done;
                     run.measure = None;
                     log::info!(
@@ -594,8 +651,12 @@ impl App {
                         correction.balance_db,
                         correction.phase_deg
                     );
-                    self.settings.timecode.calibrations =
-                        self.settings.timecode.calibrations.with(input, correction);
+                    self.timecode.settle(input);
+                    self.settings.timecode.calibrations = self
+                        .settings
+                        .timecode
+                        .calibrations
+                        .measured(input, correction);
                 }
             }
         }

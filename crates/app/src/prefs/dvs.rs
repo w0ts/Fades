@@ -164,8 +164,9 @@ fn calibrations(ui: &mut Ui, s: &mut Settings) {
     text::hint(
         ui,
         tr(
-            "Auto measures an input while its record plays: the Auto button in the \
-            deck's DVS panel. Here each input's result can be set by hand.",
+            "Fades measures each input once per session, when its record first \
+            plays steadily. An input set by hand here stays as it is until Reset, \
+            or Auto in the deck's DVS panel.",
         ),
     );
     ui.add_space(Space::M);
@@ -180,7 +181,7 @@ fn calibrations(ui: &mut Ui, s: &mut Settings) {
         let correction = s.timecode.calibrations.get(Some(input));
         let edited = dvs_correction_grid(ui, correction, ("dvs page calibration", input), labels);
         if edited != correction {
-            s.timecode.calibrations = s.timecode.calibrations.with(input, edited);
+            s.timecode.calibrations = s.timecode.calibrations.set_by_hand(input, edited);
         }
         ui.add_space(Space::M);
     }

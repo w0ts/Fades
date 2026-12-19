@@ -33,7 +33,7 @@ fn page() -> Harness {
     picked[0] = Some(DeckType::Timecode);
     h.app.apply_deck_types(picked);
     h.app.settings.input_routing.decks[0] = Some((0, 1));
-    h.app.settings.timecode.calibrations = h.app.settings.timecode.calibrations.with(
+    h.app.settings.timecode.calibrations = h.app.settings.timecode.calibrations.set_by_hand(
         (0, 1),
         Correction {
             balance_db: 4.0,

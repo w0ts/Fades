@@ -524,9 +524,10 @@ no General page.
 - **DVS** is listed while the DVS feature is on: Every Deck (Knock
   Tolerance, Needle Lift, Needle Drop Distance, Smoothing, Defaults, then
   Needle Lifted and Absolute Mode), Calibration (each input pair's Balance,
-  Phase and Reset; Auto runs from the deck's DVS button) and Decks (each
-  DVS deck's record, speed, input, input level and polarity). The deck's
-  DVS panel edits the same settings.
+  Phase and Reset; measured by itself once per session, on the first steady
+  play, unless set by hand; Auto in the deck's DVS panel measures again) and
+  Decks (each DVS deck's record, speed, input, input level and polarity).
+  The deck's DVS panel edits the same settings.
 - **Sync** holds External Sync only (the clock and its outputs); it leaves
   the list with the External Sync feature off.
 - **Fades Sync** is the person's own devices, and is always in the list.

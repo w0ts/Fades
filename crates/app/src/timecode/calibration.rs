@@ -1,8 +1,12 @@
 //! Each turntable input's calibration: the correction that brings its two
 //! channels to the same level and a quarter turn apart
 //! (`fades_engine::timecode::Correction`), stored per input pair in
-//! `TimecodeSettings::calibrations`, measured by Auto while the record
-//! plays or set by hand.
+//! `TimecodeSettings::calibrations`, measured while the record plays or
+//! set by hand.
+//!
+//! Fades measures each input by itself once per session, the first time its
+//! record is read and plays steadily (`plays_steadily`). An input set by hand
+//! is left alone, and a measure that cannot finish keeps what was saved.
 //!
 //! Auto measures about two seconds of the deck's input while the record
 //! turns and the decoder reads it, then stores the correction. It refuses
@@ -14,6 +18,8 @@ use fades_engine::timecode::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::stability::{Grade, Stability};
+
 /// One input pair's calibration, as saved.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -24,6 +30,9 @@ pub struct InputCalibration {
     pub balance_db: f32,
     /// How far the channels were from a quarter turn apart, in degrees.
     pub phase_deg: f32,
+    /// Set by hand: Fades does not measure it by itself. Files from before
+    /// this was kept read as measured.
+    pub by_hand: bool,
 }
 
 impl InputCalibration {
@@ -54,15 +63,33 @@ impl Calibrations {
         &self.0
     }
 
-    /// `input`'s correction, clamped; no correction removes its entry.
+    /// Whether `input`'s correction was set by hand.
+    pub fn by_hand(&self, input: (u16, u16)) -> bool {
+        self.0.iter().any(|c| c.input == input && c.by_hand)
+    }
+
+    /// `input`'s correction as measured.
     #[must_use]
-    pub fn with(&self, input: (u16, u16), correction: Correction) -> Self {
+    pub fn measured(&self, input: (u16, u16), correction: Correction) -> Self {
+        self.with(input, correction, false)
+    }
+
+    /// `input`'s correction as set by hand; none is a reset, after which
+    /// Fades measures the input again.
+    #[must_use]
+    pub fn set_by_hand(&self, input: (u16, u16), correction: Correction) -> Self {
+        self.with(input, correction, true)
+    }
+
+    /// `input`'s correction, clamped; no correction removes its entry.
+    fn with(&self, input: (u16, u16), correction: Correction, by_hand: bool) -> Self {
         let correction = correction.clamped();
         let others = self.0.iter().filter(|c| c.input != input).copied();
         let entry = (!correction.is_none()).then_some(InputCalibration {
             input,
             balance_db: correction.balance_db,
             phase_deg: correction.phase_deg,
+            by_hand,
         });
         Self(others.chain(entry).collect())
     }
@@ -126,6 +153,14 @@ pub fn readable(state: Option<&TimecodeState>) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Whether Fades can measure the input by itself now: the record's code is
+/// read and it plays steadily, not scratched, stopping or just set down.
+pub(super) fn plays_steadily(state: Option<&TimecodeState>, stability: Option<Stability>) -> bool {
+    readable(state).is_ok()
+        && state.is_some_and(|s| s.signal == Signal::Ok)
+        && stability.is_some_and(|s| s.grade() == Grade::Steady)
+}
+
 /// The record's tone in cycles per input frame, at the speed read.
 pub fn cycles_per_frame(format: Format, rpm_45: bool, pitch: f64, sample_rate: u32) -> f64 {
     let speed = if rpm_45 { SPEED_45 } else { SPEED_33 };
@@ -136,6 +171,8 @@ pub fn cycles_per_frame(format: Format, rpm_45: bool, pitch: f64, sample_rate: u
 #[derive(Debug, Clone)]
 pub struct Measure {
     pub input: (u16, u16),
+    /// Auto was pressed; otherwise Fades measures by itself.
+    pub asked: bool,
     estimator: Estimator,
     /// The frames that make the measure.
     needed: usize,
@@ -150,9 +187,10 @@ pub enum Step {
 }
 
 impl Measure {
-    pub fn new(input: (u16, u16), sample_rate: u32) -> Self {
+    pub fn new(input: (u16, u16), sample_rate: u32, asked: bool) -> Self {
         Self {
             input,
+            asked,
             estimator: Estimator::default(),
             needed: (MEASURE_S * f64::from(sample_rate)) as usize,
         }
@@ -233,10 +271,10 @@ mod tests {
             balance_db: 3.0,
             phase_deg: 40.0,
         };
-        let c = c.with((2, 3), set);
+        let c = c.measured((2, 3), set);
         assert_eq!(c.get(Some((2, 3))), set);
         assert!(c.get(Some((0, 1))).is_none(), "per input");
-        let c = c.with((2, 3), Correction::NONE);
+        let c = c.measured((2, 3), Correction::NONE);
         assert_eq!(c, Calibrations::default(), "reset removes it");
     }
 
@@ -258,6 +296,48 @@ mod tests {
     }
 
     #[test]
+    fn set_by_hand_stays_so_until_measured_or_reset() {
+        let set = Correction {
+            balance_db: 3.0,
+            phase_deg: 40.0,
+        };
+        let c = Calibrations::default().set_by_hand((0, 1), set);
+        assert!(c.by_hand((0, 1)) && !c.by_hand((2, 3)));
+        let back: Calibrations = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c, "kept in the settings");
+        assert!(!c.measured((0, 1), set).by_hand((0, 1)), "Auto");
+        let reset = c.set_by_hand((0, 1), Correction::NONE);
+        assert!(!reset.by_hand((0, 1)), "a reset");
+        let before: Calibrations =
+            serde_json::from_str(r#"[{"input": [0, 1], "balance_db": 1.5}]"#).unwrap();
+        assert!(!before.by_hand((0, 1)), "an earlier file");
+    }
+
+    #[test]
+    fn only_a_record_read_and_steady_is_measured_by_itself() {
+        let reading = |signal, pitch| TimecodeState {
+            signal,
+            pitch,
+            ..TimecodeState::default()
+        };
+        let wobble = |steady| {
+            Some(Stability {
+                wobble: 1.0 - steady,
+                steady,
+            })
+        };
+        let playing = reading(Signal::Ok, 1.0);
+        assert!(plays_steadily(Some(&playing), wobble(1.0)));
+        assert!(!plays_steadily(Some(&playing), wobble(0.5)), "scratched");
+        assert!(!plays_steadily(Some(&playing), None), "just set down");
+        let weak = reading(Signal::Weak, 1.0);
+        assert!(!plays_steadily(Some(&weak), wobble(1.0)), "not read");
+        let slow = reading(Signal::Ok, 0.2);
+        assert!(!plays_steadily(Some(&slow), wobble(1.0)), "stopping");
+        assert!(!plays_steadily(None, wobble(1.0)));
+    }
+
+    #[test]
     fn auto_needs_a_turning_record() {
         let reading = |signal, pitch| TimecodeState {
             signal,
@@ -274,7 +354,7 @@ mod tests {
             Err(Refusal::NotTurning)
         );
         assert_eq!(readable(Some(&reading(Signal::Weak, -1.0))), Ok(()));
-        let measure = Measure::new((0, 1), 44_100);
+        let measure = Measure::new((0, 1), 44_100, true);
         assert_eq!(
             measure.step(Some(&reading(Signal::Ok, 0.0))),
             Step::Refused(Refusal::NotTurning)
