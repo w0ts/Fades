@@ -1,3 +1,4 @@
+pub mod bulk_port;
 pub mod calibration;
 pub mod controller;
 pub mod device;

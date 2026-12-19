@@ -54,7 +54,7 @@ fn a_tunnelled_s4_mk2_plays_and_lights_like_a_local_one() {
             &events_tx,
             &outputs,
             &mut last,
-            &alive,
+            &|| alive.load(Ordering::Relaxed),
             &|| {},
         );
     });

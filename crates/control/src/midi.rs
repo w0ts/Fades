@@ -86,6 +86,18 @@ pub fn parse_clock(bytes: &[u8]) -> Option<(u8, u16)> {
 
 pub type ClockHandler = Box<dyn FnMut(u8, u16, u64) + Send>;
 
+/// Makes the process's first MIDI client, on the calling thread, which must
+/// be the main thread. The system tells a process of MIDI ports that come
+/// and go through the run loop of the thread that made its first client; a
+/// worker thread has none, and its lists would stay as they were at start.
+/// The system client lives on after the value is dropped (the MIDI library
+/// never frees its clients).
+pub fn start_on_main_thread() {
+    if let Err(e) = MidiInput::new("Fades") {
+        log::warn!("MIDI: no client on the main thread: {e}");
+    }
+}
+
 /// The input ports, by name; the bridge box's tunnel port is left out (the
 /// controllers behind it are opened by their drivers).
 pub fn input_ports() -> Vec<String> {

@@ -10,16 +10,9 @@ use super::Hub;
 
 const SCAN: Duration = Duration::from_secs(2);
 
-fn enabled() -> bool {
-    cfg!(target_os = "ios") || std::env::var_os("FADES_TUNNEL").is_some()
-}
-
 pub(super) fn shared() -> Option<Arc<Hub>> {
     static HUB: OnceLock<Option<Arc<Hub>>> = OnceLock::new();
     HUB.get_or_init(|| {
-        if !enabled() {
-            return None;
-        }
         let hub = Hub::new();
         let watched = Arc::clone(&hub);
         std::thread::Builder::new()
@@ -42,8 +35,13 @@ fn port_names(midi: &MidiInput) -> Vec<String> {
 /// Keeps the tunnel port open while the box is there.
 fn watch(hub: &Arc<Hub>) {
     let mut open: Option<(String, MidiInputConnection<()>)> = None;
+    let mut seen: Vec<String> = Vec::new();
     loop {
         let names = MidiInput::new("Fades").map_or_else(|_| Vec::new(), |m| port_names(&m));
+        if names != seen {
+            log::info!("bridge box: looking among the MIDI inputs {names:?}");
+            seen.clone_from(&names);
+        }
         let gone = open.as_ref().is_some_and(|(name, _)| !names.contains(name));
         if gone {
             log::info!("bridge box: its port is gone");

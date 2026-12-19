@@ -1,5 +1,5 @@
-# Tunnel protocol v1 test vectors (docs/controllers/bridge-tunnel.md in Fades-Plus).
-# Checked by the firmware's host tests (bridge/tunnel/test) and by Fades
+# Tunnel protocol v1 test vectors (docs/bridge-tunnel.md).
+# Checked by the firmware's host tests (firmware/bridge/test) and by Fades
 # (crates/control/src/tunnel/codec.rs). Hex, '-' for no bytes. Lines:
 #   pack <raw> <packed>
 #   frame <kind> <device> <part> <flags> <payload> <frame>

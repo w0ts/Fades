@@ -9,21 +9,27 @@ fn main() {
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(60);
+    let layout: &'static s4mk3::Layout = if std::env::args().nth(2).as_deref() == Some("mk2") {
+        &fades_control::kontrol::s4mk2::LAYOUT
+    } else {
+        &s4mk3::S4
+    };
     let (tx, rx) = mpsc::channel();
-    let device = match s4mk3::Device::start(&s4mk3::S4, tx, || {}) {
+    let device = match s4mk3::Device::start(layout, tx, || {}) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Cannot open the S4 MK3: {e}");
+            eprintln!("Cannot open the controller: {e}");
             std::process::exit(1);
         }
     };
-    let decoder = s4mk3::Decoder::default();
+    device.hold(true);
+    let decoder = s4mk3::Decoder::new(layout);
     let mut leds = Leds::default();
     let end = Instant::now() + Duration::from_secs(seconds);
     let wait = Instant::now() + Duration::from_secs(5);
     while !device.connected() {
         if Instant::now() > wait {
-            eprintln!("No S4 MK3 found.");
+            eprintln!("The controller did not connect within 5 s.");
             std::process::exit(1);
         }
         std::thread::sleep(Duration::from_millis(50));

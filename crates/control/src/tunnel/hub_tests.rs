@@ -242,3 +242,79 @@ fn messages_too_large_for_the_box_are_refused() {
         "joined from three frames"
     );
 }
+
+/// A device without HID, with a bulk IN and OUT endpoint on interface 0.
+fn bulk_attach() -> Attach {
+    Attach {
+        vendor_id: 0x17CC,
+        product_id: 0xBAFF,
+        configuration: vec![
+            9, 2, 32, 0, 1, 1, 0, 0x80, 50, //
+            9, 4, 0, 0, 2, 0xFF, 0, 0, 0, //
+            7, 5, 0x84, 2, 64, 0, 0, //
+            7, 5, 0x08, 2, 64, 0, 0,
+        ],
+        ..Attach::default()
+    }
+}
+
+#[test]
+fn a_device_without_hid_is_claimed_for_its_bulk_endpoints() {
+    let (hub, fake) = hub_with_box();
+    hub.receive(&up_frames(0, &hello()));
+    hub.receive(&up_frames(3, &Up::Attach(Box::new(bulk_attach()))));
+    assert!(
+        hub.claim(0x17CC, 0xBAFF).is_none(),
+        "no HID: not for a HID driver"
+    );
+    let device = hub.claim_device(0x17CC, 0xBAFF).expect("for a bulk driver");
+    assert!(device.write(&[1]).is_err(), "no HID interface to write to");
+    device.start_reading(0x84).expect("opened");
+    device.write_bulk(0x08, &[1, 2, 3]).expect("sent");
+    assert!(device.write_bulk(0x09, &[1]).is_err(), "no such endpoint");
+    let downs = fake.lock().unwrap().downs.clone();
+    assert_eq!(
+        downs,
+        vec![
+            (
+                3,
+                Down::Open {
+                    interface: 0,
+                    endpoint: 0x84,
+                    close: false
+                }
+            ),
+            (
+                3,
+                Down::Output {
+                    interface: 0,
+                    endpoint: 0x08,
+                    data: vec![1, 2, 3]
+                }
+            ),
+        ]
+    );
+    let other = Up::Input {
+        time_us: 1,
+        interface: 0,
+        endpoint: 0x85,
+        data: vec![9],
+    };
+    let wanted = Up::Input {
+        time_us: 2,
+        interface: 0,
+        endpoint: 0x84,
+        data: vec![7, 8],
+    };
+    hub.receive(&up_frames(3, &other));
+    hub.receive(&up_frames(3, &wanted));
+    let mut buf = [0u8; 8];
+    let wait = Duration::from_millis(50);
+    assert_eq!(device.read_bulk(0x84, &mut buf, wait), Ok(2));
+    assert_eq!(&buf[..2], &[7, 8]);
+    assert_eq!(
+        device.read_bulk(0x84, &mut buf, wait),
+        Ok(0),
+        "nothing more"
+    );
+}

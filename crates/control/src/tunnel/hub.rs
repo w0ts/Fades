@@ -9,11 +9,14 @@ use std::time::Duration;
 use super::codec::{self, Joined, Joiner, SysexReader};
 use super::descriptor::{self, HidInterface};
 use super::message::{Attach, Down, Hello, Status, Up, setup};
+use crate::bulk_port::BulkPort;
 use crate::hid_port::{HidPort, PortError};
 
 /// Where the hub's frames go: the tunnel port's MIDI output.
 pub type Sink = Box<dyn Fn(&[u8]) + Send + Sync>;
 
+/// The notice that carries a line of the box's own log.
+const LOG_NOTICE: u8 = 6;
 /// How long a control request waits for the box's answer.
 const CONTROL_WAIT: Duration = Duration::from_millis(500);
 /// Down limits until the box has said its own (the v1 boxes' values).
@@ -26,6 +29,7 @@ pub struct Input {
     /// The box's clock when the transfer completed (wraps).
     pub time_us: u32,
     pub interface: u8,
+    pub endpoint: u8,
     pub data: Vec<u8>,
 }
 
@@ -161,13 +165,31 @@ impl Hub {
     /// talk to as to a local HID device, when it is there, has a HID
     /// interface and no driver has it yet.
     pub fn claim(self: &Arc<Self>, vendor_id: u16, product_id: u16) -> Option<TunnelDevice> {
+        self.claim_where(vendor_id, product_id, true)
+    }
+
+    /// The device behind the box, for a driver that talks to its endpoints
+    /// itself ([`crate::bulk_port::BulkPort`]): with or without HID.
+    pub fn claim_device(self: &Arc<Self>, vendor_id: u16, product_id: u16) -> Option<TunnelDevice> {
+        self.claim_where(vendor_id, product_id, false)
+    }
+
+    fn claim_where(
+        self: &Arc<Self>,
+        vendor_id: u16,
+        product_id: u16,
+        needs_hid: bool,
+    ) -> Option<TunnelDevice> {
         let mut s = self.state();
         let (&device, attached) = s.devices.iter_mut().find(|(_, d)| {
             d.inputs.is_none()
                 && d.attach.vendor_id == vendor_id
                 && d.attach.product_id == product_id
         })?;
-        let hid = descriptor::hid_interface(&attached.attach.configuration)?;
+        let hid = descriptor::hid_interface(&attached.attach.configuration);
+        if needs_hid && hid.is_none() {
+            return None;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         attached.inputs = Some(tx);
         Some(TunnelDevice {
@@ -238,13 +260,14 @@ fn handle(s: &mut State, device: u8, message: Up) {
         Up::Input {
             time_us,
             interface,
+            endpoint,
             data,
-            ..
         } => {
             if let Some(tx) = s.devices.get(&device).and_then(|d| d.inputs.as_ref()) {
                 drop(tx.send(Input {
                     time_us,
                     interface,
+                    endpoint,
                     data,
                 }));
             }
@@ -253,6 +276,12 @@ fn handle(s: &mut State, device: u8, message: Up) {
             if let Some(tx) = s.pending.remove(&(device, tag)) {
                 drop(tx.send((status, data)));
             }
+        }
+        Up::Notice {
+            code: LOG_NOTICE,
+            fields,
+        } => {
+            log::info!("bridge box says: {}", String::from_utf8_lossy(&fields));
         }
         Up::Notice { code, fields } => {
             log::info!("bridge box notice {code} (device {device}): {fields:02x?}");
@@ -265,7 +294,7 @@ pub struct TunnelDevice {
     hub: Arc<Hub>,
     device: u8,
     generation: u64,
-    hid: HidInterface,
+    hid: Option<HidInterface>,
     attach: Arc<Attach>,
     inputs: Receiver<Input>,
 }
@@ -309,6 +338,38 @@ impl TunnelDevice {
         &self.attach
     }
 
+    /// Sends a control request to the device and waits for its answer.
+    ///
+    /// # Errors
+    /// When the box cannot carry it or the device does not answer.
+    pub fn control(&self, setup: [u8; 8], data: Vec<u8>) -> Result<Vec<u8>, PortError> {
+        self.hub.control(self.device, setup, data)
+    }
+
+    /// Asks the box to start (or stop) streaming an endpoint of the device.
+    #[must_use]
+    pub fn open_stream(&self, interface: u8, endpoint: u8, close: bool) -> bool {
+        let message = Down::Open {
+            interface,
+            endpoint,
+            close,
+        };
+        self.hub.send(self.device, &message)
+    }
+
+    fn hid(&self) -> Result<HidInterface, PortError> {
+        self.hid
+            .ok_or_else(|| PortError("the device has no HID interface".into()))
+    }
+
+    fn interface_of(&self, endpoint: u8) -> Result<u8, PortError> {
+        descriptor::endpoints(&self.attach.configuration)
+            .iter()
+            .find(|e| e.address == endpoint)
+            .map(|e| e.interface)
+            .ok_or_else(|| PortError(format!("the device has no endpoint {endpoint:02x}")))
+    }
+
     fn set_report(&self, kind: u16, report: &[u8]) -> Result<(), PortError> {
         let id = u16::from(report.first().copied().unwrap_or(0));
         let data = wire(report).to_vec();
@@ -317,7 +378,7 @@ impl TunnelDevice {
             TO_INTERFACE,
             SET_REPORT,
             kind | id,
-            u16::from(self.hid.interface),
+            u16::from(self.hid()?.interface),
             length,
         );
         self.hub.control(self.device, setup, data).map(drop)
@@ -330,7 +391,7 @@ impl TunnelDevice {
             FROM_INTERFACE,
             GET_REPORT,
             kind | id,
-            u16::from(self.hid.interface),
+            u16::from(self.hid()?.interface),
             length,
         );
         let data = self.hub.control(self.device, setup, Vec::new())?;
@@ -342,13 +403,14 @@ impl TunnelDevice {
 
 impl HidPort for TunnelDevice {
     fn write(&self, report: &[u8]) -> Result<usize, PortError> {
-        let Some(endpoint) = self.hid.output else {
+        let hid = self.hid()?;
+        let Some(endpoint) = hid.output else {
             return self
                 .set_report(OUTPUT_REPORT, report)
                 .map(|()| report.len());
         };
         let message = Down::Output {
-            interface: self.hid.interface,
+            interface: hid.interface,
             endpoint,
             data: wire(report).to_vec(),
         };
@@ -374,7 +436,7 @@ impl HidPort for TunnelDevice {
     fn read_timeout(&self, buf: &mut [u8], timeout_ms: i32) -> Result<usize, PortError> {
         let wait = Duration::from_millis(u64::try_from(timeout_ms.max(0)).unwrap_or(0));
         match self.inputs.recv_timeout(wait) {
-            Ok(input) if input.interface == self.hid.interface => {
+            Ok(input) if input.interface == self.hid()?.interface => {
                 let n = input.data.len().min(buf.len());
                 buf[..n].copy_from_slice(&input.data[..n]);
                 Ok(n)
@@ -382,6 +444,59 @@ impl HidPort for TunnelDevice {
             Ok(_) | Err(RecvTimeoutError::Timeout) => Ok(0),
             Err(RecvTimeoutError::Disconnected) => {
                 Err(PortError("the device left the bridge box".into()))
+            }
+        }
+    }
+}
+
+/// How long a bulk write waits for room in the link before it gives up.
+const BULK_WRITE_WAIT: Duration = Duration::from_millis(200);
+
+impl BulkPort for TunnelDevice {
+    fn start_reading(&self, endpoint: u8) -> Result<(), PortError> {
+        if self.open_stream(self.interface_of(endpoint)?, endpoint, false) {
+            Ok(())
+        } else {
+            Err(PortError("the bridge box cannot take the request".into()))
+        }
+    }
+
+    fn write_bulk(&self, endpoint: u8, data: &[u8]) -> Result<(), PortError> {
+        let message = Down::Output {
+            interface: self.interface_of(endpoint)?,
+            endpoint,
+            data: data.to_vec(),
+        };
+        let started = std::time::Instant::now();
+        while !self.hub.send(self.device, &message) {
+            if started.elapsed() > BULK_WRITE_WAIT {
+                return Err(PortError("the bridge box cannot take the transfer".into()));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+
+    fn read_bulk(
+        &self,
+        endpoint: u8,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> Result<usize, PortError> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.inputs.recv_timeout(left) {
+                Ok(input) if input.endpoint == endpoint => {
+                    let n = input.data.len().min(buf.len());
+                    buf[..n].copy_from_slice(&input.data[..n]);
+                    return Ok(n);
+                }
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => return Ok(0),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(PortError("the device left the bridge box".into()));
+                }
             }
         }
     }
