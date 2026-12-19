@@ -1,9 +1,11 @@
 use fades_control::feedback::Feedback;
 use fades_control::output::{self, OutMapping};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use fades_control::modifier::Modifiers;
-use fades_control::{Action, midi, session};
+use fades_control::relative::Source;
+use fades_control::{Action, MappingSet, midi, session};
 
 use super::Controls;
 
@@ -12,6 +14,18 @@ pub(super) struct Led {
     sent: output::Sender,
     keep_alive: session::KeepAlive,
     opened: Instant,
+}
+
+/// The modifiers output row `o` follows on `port`: its controller's.
+fn held(
+    set: &MappingSet,
+    sources: &HashMap<String, Source>,
+    o: &OutMapping,
+    port: &str,
+) -> Modifiers {
+    sources
+        .get(set.output_source(o, port))
+        .map_or_default(|s| s.modifiers)
 }
 
 impl Controls {
@@ -91,10 +105,6 @@ impl Controls {
                 .find(|m| m.port == led.port.name)
                 .map(|m| m.keep_alive.as_slice())
                 .filter(|m| !m.is_empty());
-            let mut modifiers = self
-                .sources
-                .get(&led.port.name)
-                .map_or_default(|s| s.modifiers);
             let outputs: Vec<OutMapping> = self
                 .set
                 .outputs
@@ -114,10 +124,12 @@ impl Controls {
             if let Some(message) = keep_alive {
                 if led.keep_alive.lapsed(now) {
                     led.sent.reset();
-                    if let Some(s) = self.sources.get_mut(&led.port.name) {
-                        s.modifiers = Modifiers::default();
+                    for o in &outputs {
+                        let source = self.set.output_source(o, &led.port.name);
+                        if let Some(s) = self.sources.get_mut(source) {
+                            s.modifiers = Modifiers::default();
+                        }
                     }
-                    modifiers = Modifiers::default();
                 }
                 if led.keep_alive.due(now)
                     && let Err(e) = led.port.send(message)
@@ -126,7 +138,8 @@ impl Controls {
                 }
             }
             led.sent.blink = output::blink_lit(now.saturating_duration_since(led.opened));
-            for message in led.sent.update(&outputs, feedback, &modifiers, &lit, false) {
+            let held = |o: &OutMapping| held(&self.set, &self.sources, o, &led.port.name);
+            for message in led.sent.update_each(&outputs, feedback, &held, &lit, false) {
                 if let Err(e) = led.port.send(&message) {
                     log::warn!("LED output {}: {e}", led.port.name);
                     break;
@@ -200,5 +213,113 @@ impl Controls {
 impl Drop for Controls {
     fn drop(&mut self) {
         self.close_outputs();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fades_control::device::{Device, Kind};
+    use fades_control::modifier::Condition;
+    use fades_control::{Input, InputEvent, Interaction, Mapping, MidiKind};
+
+    const OUT: &str = "Unit 1 Output";
+
+    fn note(number: u8) -> Input {
+        Input::Midi {
+            channel: 0,
+            kind: MidiKind::Note,
+            number,
+        }
+    }
+
+    fn unit(id: u32, in_port: &str) -> Device {
+        Device {
+            id,
+            name: format!("Unit {id}"),
+            preset: None,
+            kind: Kind::Midi,
+            in_port: Some(in_port.into()),
+            out_port: Some(OUT.into()),
+            target: None,
+            comment: String::new(),
+        }
+    }
+
+    /// Note 1 of each controller sets its modifier 1; its light `light`
+    /// shows the modifier, `light + 1` is lit only while it is held.
+    fn setup(devices: &[Device]) -> Controls {
+        let mut set = MappingSet {
+            devices: devices.to_vec(),
+            ..MappingSet::default()
+        };
+        let modifier = Action::Modifier { index: 0 };
+        for d in devices {
+            let mut shift = Mapping::new(note(1), modifier, Interaction::Hold);
+            shift.port.clone_from(&d.in_port);
+            shift.device = Some(d.id);
+            set.mappings.push(shift);
+            let light = 10 * u8::try_from(d.id).unwrap();
+            let mut shown = OutMapping::new(note(light), modifier);
+            shown.range = Some((7.0, 7.0));
+            let mut layer = OutMapping::new(note(light + 1), Action::Snap);
+            layer.conditions = vec![Condition {
+                modifier: 0,
+                value: 7,
+            }];
+            for mut o in [shown, layer] {
+                o.port = Some(OUT.into());
+                o.device = Some(d.id);
+                set.outputs.push(o);
+            }
+        }
+        Controls::detached_with(set)
+    }
+
+    fn press(c: &mut Controls, port: &str, down: bool) {
+        c.map(
+            port,
+            &InputEvent {
+                input: note(1),
+                value: f32::from(u8::from(down)),
+                raw: if down { 127 } else { 0 },
+                pressed: Some(down),
+            },
+        );
+    }
+
+    fn lights(c: &Controls, sent: &mut output::Sender) -> Vec<[u8; 3]> {
+        let feedback = Feedback {
+            snap: true,
+            ..Feedback::default()
+        };
+        let held = |o: &OutMapping| held(&c.set, &c.sources, o, OUT);
+        sent.update_each(&c.set.outputs, &feedback, &held, &[], false)
+    }
+
+    #[test]
+    fn modifiers_reach_the_lights_of_a_controller_with_two_port_names() {
+        for in_port in ["Unit 1 Input", OUT] {
+            let mut c = setup(&[unit(1, in_port)]);
+            let mut sent = output::Sender::default();
+            assert_eq!(lights(&c, &mut sent), [[0x90, 10, 0]], "{in_port}");
+            press(&mut c, in_port, true);
+            assert_eq!(
+                lights(&c, &mut sent),
+                [[0x90, 10, 127], [0x90, 11, 127]],
+                "{in_port}"
+            );
+            press(&mut c, in_port, false);
+            assert_eq!(lights(&c, &mut sent), [[0x90, 10, 0]], "{in_port}");
+        }
+    }
+
+    #[test]
+    fn two_controllers_on_one_out_port_keep_their_own_modifiers() {
+        let mut c = setup(&[unit(1, "Unit 1 Input"), unit(2, "Unit 2 Input")]);
+        let mut sent = output::Sender::default();
+        lights(&c, &mut sent);
+        press(&mut c, "Unit 2 Input", true);
+        assert_eq!(lights(&c, &mut sent), [[0x90, 20, 127], [0x90, 21, 127]]);
     }
 }

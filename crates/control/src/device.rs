@@ -318,6 +318,19 @@ impl MappingSet {
         self.devices[index].in_port = port;
     }
 
+    /// The In-Port whose modifiers output row `o` follows when it is sent
+    /// on `out_port`: its own controller's, whatever its ports are called.
+    pub fn output_source<'a>(&'a self, o: &OutMapping, out_port: &'a str) -> &'a str {
+        let on_port = |d: &&Device| d.kind == Kind::Midi && d.out_port.as_deref() == Some(out_port);
+        let device = match o.device {
+            Some(id) => self.devices.iter().find(|d| d.id == id),
+            None => self.devices.iter().find(on_port),
+        };
+        device
+            .and_then(|d| d.in_port.as_deref())
+            .unwrap_or(out_port)
+    }
+
     pub fn set_out_port(&mut self, index: usize, port: Option<String>) {
         let Some(device) = self.devices.get(index) else {
             return;

@@ -207,6 +207,15 @@ pub fn value(action: Action, f: &Feedback, modifiers: &Modifiers) -> Option<OutV
         Action::MonitorCue { channel: c } => on(channel(c)?.cue),
         Action::StemKnobs { channel: c } => on(*f.stem_switch.get(c)?),
         Action::Mute { channel: c } => on(channel(c)?.mute),
+        // Off without stems: the light goes out with the track that had them.
+        Action::Stem {
+            deck: d,
+            stem,
+            part: crate::StemPart::Mute,
+        } => on(deck(d)?
+            .stems
+            .and_then(|s| s.get(stem).copied())
+            .is_some_and(|s| s.muted)),
         Action::MixerFxOn { channel: c } => on(channel(c)?.mixer_fx_on),
         Action::ChannelFxSelect { channel: c, slot } => {
             on(usize::from(channel(c)?.mixer_fx) == slot)
@@ -372,12 +381,26 @@ impl Sender {
         lit: &[Action],
         force: bool,
     ) -> Vec<[u8; 3]> {
+        self.update_each(mappings, f, &|_| *modifiers, lit, force)
+    }
+
+    /// As [`Self::update`], each row with the modifiers of its own
+    /// controller (several can answer on one port).
+    pub fn update_each(
+        &mut self,
+        mappings: &[OutMapping],
+        f: &Feedback,
+        modifiers: &dyn Fn(&OutMapping) -> Modifiers,
+        lit: &[Action],
+        force: bool,
+    ) -> Vec<[u8; 3]> {
         if self.last.len() != mappings.len() {
             self.last = vec![None; mappings.len()];
             self.flagged = vec![false; mappings.len()];
         }
         let mut out = Vec::new();
         for (i, m) in mappings.iter().enumerate() {
+            let modifiers = modifiers(m);
             if !modifiers.hold(&m.conditions) || !crate::state::hold(&m.states, f) {
                 self.flagged[i] = true;
                 continue;
@@ -390,7 +413,7 @@ impl Sender {
             let v = if pulses(action) {
                 OutValue::Pulse(lit.contains(&action))
             } else {
-                let Some(v) = value(action, f, modifiers) else {
+                let Some(v) = value(action, f, &modifiers) else {
                     continue;
                 };
                 v
@@ -607,6 +630,31 @@ mod tests {
         assert_eq!(s.update(&mappings, &f, &free, &[], true), [[0x91, 1, 127]]);
         s.reset();
         assert_eq!(s.update(&mappings, &f, &free, &[], false), [[0x91, 1, 127]]);
+    }
+
+    #[test]
+    fn a_muted_stem_lights_until_a_load_clears_it() {
+        let mute = Action::Stem {
+            deck: 1,
+            stem: 2,
+            part: crate::StemPart::Mute,
+        };
+        assert!(supported(mute), "offered as a light");
+        let mut f = Feedback::default();
+        let free = Modifiers::default();
+        let row = [OutMapping::new(note(4), mute)];
+        let mut s = Sender::default();
+        assert_eq!(s.update(&row, &f, &free, &[], false), [[0x91, 4, 0]]);
+        let mut stems = [crate::feedback::StemFeedback::default(); 4];
+        stems[2].muted = true;
+        f.decks[1].stems = Some(stems);
+        assert_eq!(s.update(&row, &f, &free, &[], false), [[0x91, 4, 127]]);
+        f.decks[1].stems = None;
+        assert_eq!(
+            s.update(&row, &f, &free, &[], false),
+            [[0x91, 4, 0]],
+            "a track without stems turns it off"
+        );
     }
 
     #[test]
