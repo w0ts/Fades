@@ -3757,6 +3757,62 @@ fn space_toggles_the_browser_mode_on_and_off() {
     assert!(!h.app.browser_maximized, "second Space: off");
 }
 
+/// An add-on with one page that uses Space.
+struct TakesSpace(std::rc::Rc<std::cell::Cell<u32>>);
+
+impl crate::addon::Addon for TakesSpace {
+    fn name(&self) -> String {
+        "takes space".into()
+    }
+
+    fn pages(&self) -> Vec<crate::addon::Page> {
+        vec![crate::addon::Page {
+            id: "one".into(),
+            ..crate::addon::Page::default()
+        }]
+    }
+
+    fn takes_key(&self, id: &str, key: egui::Key) -> bool {
+        id == "one" && key == egui::Key::Space
+    }
+
+    fn page_ui(&mut self, _: &str, ui: &mut egui::Ui, _: &mut dyn crate::addon::Host) {
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+}
+
+#[test]
+fn a_page_that_uses_space_gets_it_and_its_mapping_stays_quiet() {
+    let set = fades_control::MappingSet {
+        mappings: vec![fades_control::Mapping::new(
+            fades_control::Input::Key("Space".into()),
+            Action::BrowserView,
+            fades_control::Interaction::Trigger,
+        )],
+        ..fades_control::MappingSet::default()
+    };
+    let pressed = std::rc::Rc::default();
+    crate::addon::register(vec![Box::new(TakesSpace(std::rc::Rc::clone(&pressed)))]);
+    let mut h = Harness::new("space-page");
+    h.app.controls = Some(crate::controls::Controls::detached_with(set));
+    h.app.browser.show_addon_page(Some(crate::addon::PageKey {
+        addon: "takes space".into(),
+        page: "one".into(),
+    }));
+    h.frame();
+    h.tap_key(egui::Key::Space);
+    assert!(!h.app.browser_maximized, "the page took it");
+    assert_eq!(pressed.get(), 1);
+    h.app.browser.show_addon_page(None);
+    h.frame();
+    h.tap_key(egui::Key::Space);
+    assert!(h.app.browser_maximized, "the track list leaves it alone");
+    assert_eq!(pressed.get(), 1);
+    crate::addon::unregister_all();
+}
+
 #[test]
 fn a_played_deck_starts_its_keylock_on_a_prepared_set() {
     // The offline engine prepares keylock starts between blocks

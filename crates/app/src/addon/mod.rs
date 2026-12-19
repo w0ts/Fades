@@ -119,6 +119,13 @@ pub trait Addon {
         let _ = (id, ui, host);
     }
 
+    /// Whether the page `id` uses `key`, pressed alone, while it is shown: the key then
+    /// reaches the page in its frame's input, and does not do what it is mapped to.
+    fn takes_key(&self, id: &str, key: egui::Key) -> bool {
+        let _ = (id, key);
+        false
+    }
+
     /// Its own page of Preferences, named after the add-on: its settings, and whether it
     /// shows at all.
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
@@ -302,7 +309,8 @@ pub trait Host {
     }
     /// A short message for the user.
     fn notify(&mut self, text: &str);
-    /// Sends `command` to the browser's preview player (it plays on the cue output).
+    /// Sends `command` to the browser's preview player (it plays on the cue output; on a
+    /// device without one, on the main output while no deck plays).
     fn preview(&mut self, command: engine::DeckCommand);
     /// The preview player now: what it holds, where it plays.
     fn preview_state(&mut self) -> engine::DeckState;
@@ -546,6 +554,11 @@ fn with_addon<R>(key: &PageKey, f: impl FnOnce(&mut dyn Addon) -> R) -> Option<R
         let found = all.iter_mut().find(|r| r.addon.name() == key.addon)?;
         Some(f(&mut *found.addon))
     })
+}
+
+/// Whether the page `page`, which is shown, uses `key` itself.
+pub(crate) fn takes_key(page: &PageKey, key: egui::Key) -> bool {
+    with_addon(page, |a| a.takes_key(&page.page, key)).unwrap_or(false)
 }
 
 pub(crate) fn list_rows(key: &ListKey) -> Option<Arc<[ListRow]>> {

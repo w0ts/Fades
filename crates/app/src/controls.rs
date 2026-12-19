@@ -647,7 +647,13 @@ impl Controls {
         }
     }
 
-    pub fn events(&mut self, ctx: &egui::Context) -> Vec<(String, InputEvent, direct::Routed)> {
+    /// What came in since the last call. The keys `taken` by the page shown
+    /// (pressed alone) stay in the frame's input for it: they do nothing else.
+    pub fn events(
+        &mut self,
+        ctx: &egui::Context,
+        taken: impl Fn(egui::Key) -> bool,
+    ) -> Vec<(String, InputEvent, direct::Routed)> {
         self.watch_ports(ctx);
         let mut events = Vec::new();
         if !ctx.text_edit_focused() {
@@ -662,6 +668,9 @@ impl Controls {
                         modifiers,
                     } = e
                     {
+                        if *pressed && modifiers.is_none() && taken(*key) {
+                            continue;
+                        }
                         let name = keys::name(physical_key.unwrap_or(*key), *modifiers);
                         if *pressed && key_mapped(&self.set, &name) {
                             mapped.push((*key, *modifiers));
@@ -691,7 +700,9 @@ impl Controls {
                 ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             }
             ctx.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+                if !taken(egui::Key::Space) {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+                }
                 // A key a mapping uses acts through the mapping only: the
                 // list and the other panels do not also take it.
                 for (key, modifiers) in mapped {

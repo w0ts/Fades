@@ -874,10 +874,14 @@ impl App {
     fn controller_events(&mut self, ctx: &egui::Context) -> crate::app::ControllerEvents {
         let clock = self.midi_clock.handlers();
         let mut events = self.idle.take_stashed();
+        let page = self.browser.addon_place().map(|(page, _)| page);
         let controls = self
             .controls
             .get_or_insert_with(|| Controls::open(ctx, clock));
-        events.extend(controls.events(ctx));
+        events.extend(controls.events(ctx, |key| {
+            page.as_ref()
+                .is_some_and(|page| crate::addon::takes_key(page, key))
+        }));
         if !events.is_empty() {
             self.idle.touch();
         }

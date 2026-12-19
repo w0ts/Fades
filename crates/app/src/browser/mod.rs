@@ -1582,6 +1582,12 @@ impl Browser {
         Some((self.addon_page.clone()?, self.addon_rect?))
     }
 
+    /// The add-on page shown, or the track list, as a click on its entry does.
+    #[cfg(test)]
+    pub(crate) fn show_addon_page(&mut self, page: Option<crate::addon::PageKey>) {
+        self.addon_page = page;
+    }
+
     /// Back to the track list from an add-on page.
     pub fn close_addon_page(&mut self) {
         self.addon_page = None;
