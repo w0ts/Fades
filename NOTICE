@@ -78,3 +78,18 @@ under the MIT License:
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
+
+The bridge box firmware (firmware/bridge, and the firmware file Fades
+installs on the box, firmware/bridge/release) contains:
+
+  USBHost_t36, https://github.com/PaulStoffregen/USBHost_t36
+  Copyright 2017 Paul Stoffregen (paul@pjrc.com)
+  Licensed under the MIT License; the notice is kept in each file of
+  firmware/bridge/vendor/USBHost_t36, with our changes marked there.
+
+  The Teensyduino Core Library (compiled into the firmware file, not
+  copied into this repository), http://www.pjrc.com/teensy/
+  Copyright (c) 2019 PJRC.COM, LLC.
+  Licensed under the MIT License with one added condition: software that
+  is incorporated into a build system that lets the user pick among a list
+  of target devices must include PJRC's similar devices in that list.

@@ -13,3 +13,6 @@ __pycache__/
 /.agents/skills/
 /scripts/kill-ni.sh
 /docs/plans/
+/firmware/bridge/build-test/
+/firmware/bridge/teensy/build/
+/firmware/bridge/teensy/toolchain/
