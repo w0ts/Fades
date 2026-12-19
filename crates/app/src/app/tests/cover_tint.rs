@@ -31,11 +31,12 @@ fn the_cover_tints_its_deck_only_while_both_options_are_on() {
     });
     h.app.decks[0].give_cover_colour(COVER);
     let own = |d: usize| theme::DECKS[d].gamma_multiply(DECK_WASH);
-    assert_eq!(washes(&mut h)[0], own(0), "off at first");
-    h.app.settings.deck_tint_cover = true;
     let tinted = washes(&mut h);
-    assert_eq!(tinted[0], COVER.gamma_multiply(COVER_WASH));
+    assert_eq!(tinted[0], COVER.gamma_multiply(COVER_WASH), "on at first");
     assert_eq!(tinted[1], own(1), "no cover: the deck's own colour");
+    h.app.settings.deck_tint_cover = false;
+    assert_eq!(washes(&mut h)[0], own(0), "the deck's own colour");
+    h.app.settings.deck_tint_cover = true;
     h.app.settings.deck_tint = false;
     assert_eq!(washes(&mut h)[0], own(0), "no tint at all");
 }

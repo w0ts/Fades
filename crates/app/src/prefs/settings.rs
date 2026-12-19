@@ -739,7 +739,7 @@ impl Default for Settings {
             date_lists: None,
             fill_hotcues: true,
             deck_tint: true,
-            deck_tint_cover: false,
+            deck_tint_cover: true,
             dvs_log: false,
             dvs_clips: false,
             live_input: crate::live_input::LiveInputSettings::default(),
