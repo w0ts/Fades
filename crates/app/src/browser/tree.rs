@@ -19,6 +19,7 @@ use crate::{theme, widgets};
 use super::addon_list::{page_mark, page_work};
 use super::dialogs::BrowserAsk;
 use super::files::subfolders;
+use super::tree_order::{Place, placed};
 use super::walk::{Fold, Group};
 use super::{
     Browser, BrowserAction, ListPage, NextDrag, NodeDrag, SetDrag, Source, SourceDrag, TrackDrag,
@@ -1101,6 +1102,7 @@ impl Browser {
                         None => response,
                     };
                     response.dnd_set_drag_payload(NodeDrag(node.id));
+                    self.drop_beside(ui, &response, node.id);
                     if response.clicked() {
                         self.show(Source::Node(node.id));
                     }
@@ -1137,6 +1139,11 @@ impl Browser {
     }
 
     pub(super) fn move_node(&mut self, id: i64, parent: Option<i64>) {
+        self.place_node(id, parent, None);
+    }
+
+    /// Moves a list or folder into `parent`: to `place` there, or where a move puts it.
+    pub(super) fn place_node(&mut self, id: i64, parent: Option<i64>, place: Option<Place<i64>>) {
         if id == parent.unwrap_or(-1) {
             return;
         }
@@ -1149,7 +1156,16 @@ impl Browser {
             return;
         }
         let old = crate::favorites::node_path(&self.nodes, id);
-        let result = self.with_lib(|lib| lib.move_node(id, parent));
+        let result = self.with_lib(|lib| {
+            lib.move_node(id, parent)?;
+            let Some(place) = place else {
+                return Ok(());
+            };
+            let nodes = lib.nodes()?.into_iter().filter(|n| n.parent == parent);
+            let held: Vec<i64> = nodes.map(|n| n.id).collect();
+            lib.order_nodes(parent, &placed(&held, id, place))?;
+            Ok(())
+        });
         Self::report(result);
         self.refresh_changed(&[]);
         if let (Some(old), Some(new)) = (old, crate::favorites::node_path(&self.nodes, id)) {

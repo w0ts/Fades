@@ -6,8 +6,8 @@ use eframe::egui::{self, Response, Ui};
 use crate::theme;
 use crate::toolkit::Space;
 
-use super::tree_order::{Spans, drop_place, ordered, placed};
-use super::{Browser, NextDrag, SourceDrag, TargetDrag, TreeItemDrag, TreeNode};
+use super::tree_order::{Place, Spans, drop_place, ordered, placed};
+use super::{Browser, NextDrag, NodeDrag, SourceDrag, TargetDrag, TreeItemDrag, TreeNode};
 
 /// The order of the pane's top-level items: as saved in the settings, made
 /// whole, and the one a drag in the pane chose (for the settings to take).
@@ -172,8 +172,39 @@ impl Browser {
             }
             return;
         }
-        let accent = theme::get(ctx).accent;
-        ui.painter()
-            .hline(ui.clip_rect().x_range(), y, egui::Stroke::new(2.0, accent));
+        drop_line(ui, ui.clip_rect().x_range(), y);
     }
+
+    /// While a playlist or folder is dragged over `row`, the row of list `node`, a line
+    /// above or below it, where it would land; let go, it moves there.
+    pub(super) fn drop_beside(&mut self, ui: &Ui, row: &Response, node: i64) {
+        let ctx = ui.ctx();
+        let Some(drag) = egui::DragAndDrop::payload::<NodeDrag>(ctx) else {
+            return;
+        };
+        let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else {
+            return;
+        };
+        if drag.0 == node || !row.contains_pointer() {
+            return;
+        }
+        let (place, y) = if pos.y < row.rect.center().y {
+            (Place::Before(node), row.rect.top())
+        } else {
+            (Place::After(node), row.rect.bottom())
+        };
+        if crate::widgets::released::<NodeDrag>(row).is_some() {
+            let parent = self.nodes.iter().find(|n| n.id == node);
+            self.place_node(drag.0, parent.and_then(|n| n.parent), Some(place));
+            return;
+        }
+        drop_line(ui, ui.clip_rect().x_range(), y);
+    }
+}
+
+/// The line where what is dragged would land.
+fn drop_line(ui: &Ui, across: egui::Rangef, y: f32) {
+    let accent = theme::get(ui.ctx()).accent;
+    ui.painter()
+        .hline(across, y, egui::Stroke::new(2.0, accent));
 }

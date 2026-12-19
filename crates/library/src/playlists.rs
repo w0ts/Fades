@@ -276,6 +276,35 @@ impl Library {
         )?;
         Ok(())
     }
+
+    /// Puts what `parent` holds in `order`; anything not named there follows as it was.
+    /// Whether the order changed: nothing is written when it did not.
+    pub fn order_nodes(&mut self, parent: Option<i64>, order: &[i64]) -> Result<bool> {
+        let held: Vec<i64> = self
+            .nodes()?
+            .into_iter()
+            .filter(|n| n.parent == parent)
+            .map(|n| n.id)
+            .collect();
+        let mut wanted: Vec<i64> = Vec::with_capacity(held.len());
+        for &id in order.iter().chain(&held) {
+            if held.contains(&id) && !wanted.contains(&id) {
+                wanted.push(id);
+            }
+        }
+        if wanted == held {
+            return Ok(false);
+        }
+        let tx = self.conn.transaction()?;
+        for (position, id) in wanted.iter().enumerate() {
+            tx.execute(
+                "UPDATE nodes SET position = ?2 WHERE id = ?1 AND position <> ?2",
+                params![id, position as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
 }
 
 /// The rows to delete from `(row, track, comment)` entries in list order
@@ -440,6 +469,32 @@ mod tests {
             lib.move_node(folder, Some(inner)).is_err(),
             "not into itself"
         );
+    }
+
+    #[test]
+    fn a_folders_lists_take_the_order_given() {
+        let (mut lib, outside, _) = library_with_playlist(1);
+        let folder = lib
+            .create_node(None, NodeKind::Folder, "Gigs", None)
+            .unwrap();
+        let made = ["a", "b", "c"].map(|name| {
+            lib.create_node(Some(folder), NodeKind::Playlist, name, None)
+                .unwrap()
+        });
+        let [a, b, c] = made;
+        let held = |lib: &Library| -> Vec<i64> {
+            let nodes = lib.nodes().unwrap().into_iter();
+            nodes
+                .filter(|n| n.parent == Some(folder))
+                .map(|n| n.id)
+                .collect()
+        };
+        assert!(lib.order_nodes(Some(folder), &[c, a, b]).unwrap());
+        assert_eq!(held(&lib), [c, a, b]);
+        assert!(!lib.order_nodes(Some(folder), &[c, a, b]).unwrap());
+        // One of another folder is left out, one named twice counts once, the rest follow.
+        assert!(lib.order_nodes(Some(folder), &[b, outside, b]).unwrap());
+        assert_eq!(held(&lib), [b, c, a]);
     }
 
     #[test]
