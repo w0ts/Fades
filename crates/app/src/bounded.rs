@@ -48,11 +48,11 @@ mod tests {
 
     #[test]
     fn a_slow_stop_is_left_behind_after_the_limit() {
-        let started = Instant::now();
-        let in_time = run_within("slow", Duration::from_millis(50), || {
-            std::thread::sleep(Duration::from_millis(1500));
+        let (go_on, waits) = channel::<()>();
+        let in_time = run_within("slow", Duration::from_millis(50), move || {
+            let _ = waits.recv_timeout(Duration::from_secs(30));
         });
         assert!(!in_time);
-        assert!(started.elapsed() < Duration::from_millis(1000));
+        assert!(go_on.send(()).is_ok(), "it is still stopping");
     }
 }

@@ -147,15 +147,17 @@ mod tests {
         let worker = std::thread::spawn(move || {
             let _guard = busy.lock().unwrap();
             held.0.send(()).unwrap();
-            // As long as a track's vector can take: until the test is done.
-            let _ = release.1.recv_timeout(std::time::Duration::from_secs(10));
+            // As long as a track's vector can take: until the test is done,
+            // or on its own when the question waits for it.
+            release
+                .1
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .is_ok()
         });
         held.1.recv().unwrap();
-        let start = std::time::Instant::now();
         assert!(ready(&m), "a model in use is there");
-        assert!(start.elapsed() < std::time::Duration::from_millis(50));
-        release.0.send(()).unwrap();
-        worker.join().unwrap();
+        let _ = release.0.send(());
+        assert!(worker.join().unwrap(), "it waited for the busy model");
         assert!(!ready(&m), "no model file");
     }
 }

@@ -3,7 +3,7 @@
 //! track): the interface never waits for it.
 
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::Harness;
 
@@ -19,19 +19,16 @@ fn a_load_does_not_wait_for_the_similarity_model_at_work() {
         let mut m = shared.lock().unwrap();
         m.set_path(Some(model));
         held.0.send(()).unwrap();
-        // A long track's vector: until the test lets go.
-        let _ = release.1.recv_timeout(Duration::from_secs(10));
+        // A long track's vector: until the test lets go, or on its own when
+        // the load waits for it.
+        release.1.recv_timeout(Duration::from_secs(30)).is_ok()
     });
     held.1.recv().unwrap();
-    let start = Instant::now();
     h.app.load_from_library(0, track);
     h.frame();
-    let took = start.elapsed();
-    // The worker may have let go on its own when the load waited for it.
     let _ = release.0.send(());
-    worker.join().unwrap();
     assert!(
-        took < Duration::from_secs(1),
-        "the load and a frame took {took:?} while the model was busy"
+        worker.join().unwrap(),
+        "the load and a frame waited for the busy model"
     );
 }

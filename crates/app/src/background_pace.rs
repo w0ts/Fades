@@ -73,7 +73,15 @@ impl Drop for Turn {
 
 /// Puts the calling thread at the system's lowest priority. A system that
 /// refuses keeps the thread as it is; that is logged, not an error.
+///
+/// The tests leave it as it is: they wait for this work, and on a Mac whose
+/// cores all have other work a thread at the lowest priority gets no time at
+/// all. [`tests::REAL`] lowers it there too.
 pub(crate) fn lowest_priority() {
+    #[cfg(test)]
+    if !tests::REAL.get() {
+        return;
+    }
     if let Err(e) =
         thread_priority::set_current_thread_priority(thread_priority::ThreadPriority::Min)
     {
@@ -155,6 +163,11 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    thread_local! {
+        /// Whether [`lowest_priority`] lowers this thread's priority in a test.
+        pub(super) static REAL: Cell<bool> = const { Cell::new(false) };
+    }
+
     #[test]
     fn paced_while_playing_and_for_the_grace_after() {
         let start = Instant::now();
@@ -217,6 +230,7 @@ mod tests {
 
     #[test]
     fn a_low_turn_hurries_while_it_holds_the_library() {
+        REAL.set(true);
         let pace = Pace::default();
         pace.set(true);
         let pacer = pacer(&pace);

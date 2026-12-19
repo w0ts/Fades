@@ -281,7 +281,7 @@ impl Harness {
         while !done(&self.app) {
             assert!(start.elapsed() < WAIT, "timed out: {what}");
             self.frame();
-            std::thread::sleep(Duration::from_millis(5));
+            pause();
         }
     }
 
@@ -290,6 +290,7 @@ impl Harness {
         while !done(&self.app.engine_state()) {
             assert!(start.elapsed() < WAIT, "timed out: {what}");
             self.frame();
+            pause();
         }
     }
 
@@ -305,6 +306,7 @@ impl Harness {
             }
             assert!(start.elapsed() < WAIT, "timed out: {what}");
             self.frame();
+            pause();
         }
     }
 
@@ -345,6 +347,12 @@ const RATE: u32 = 44_100;
 /// CI runners with few cores (one stem load there took over 30 s), and a
 /// test that waits for nothing only fails once this has passed.
 const WAIT: Duration = Duration::from_secs(300);
+
+/// Between two looks at what another thread does: a test that waits without
+/// it keeps a core busy, which the work it waits for may need.
+fn pause() {
+    std::thread::sleep(Duration::from_millis(5));
+}
 
 /// Writes interleaved stereo 16-bit samples at `RATE`.
 fn write_wav(dir: &Path, name: &str, samples: &[i16]) -> PathBuf {

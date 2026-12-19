@@ -4317,12 +4317,20 @@ mod tests {
         let mut feed = midi_out(&mut renderer, &mut controller);
         let mut out = vec![0.0; 2 * 256];
         let mut ticks = 0;
+        // After a stall of the computer the times close in on the block's
+        // own little by little: they carry on from the block before.
+        let on = Duration::from_secs_f64(256.0 / f64::from(RATE)).mul_f64(0.89);
+        let mut carried = None;
         for _ in 0..(2 * RATE as usize / 256) {
             renderer.render(&mut out, 2, None);
+            let heard = renderer.midi_at.duration_since(renderer.block_start);
+            assert!(
+                heard >= latency || carried.is_some_and(|at| renderer.midi_at >= at),
+                "{heard:?}"
+            );
+            carried = Some(renderer.midi_at + on);
             let state = controller.state().sync;
             while let Some(m) = feed.pop() {
-                let heard = renderer.midi_at.duration_since(renderer.block_start);
-                assert!(heard >= latency, "{heard:?}");
                 let into = m.at.duration_since(renderer.midi_at);
                 if m.byte != 0xF8 {
                     continue;

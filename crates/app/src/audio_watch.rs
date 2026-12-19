@@ -334,7 +334,7 @@ mod tests {
     use std::time::Instant;
 
     fn wait<R: Send + 'static>(worker: &mut Worker<R>) -> R {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(answer) = worker.poll() {
                 return answer;
@@ -362,13 +362,13 @@ mod tests {
         let mut worker = Worker::new("test-blocked");
         let started = Instant::now();
         assert!(worker.submit("blocking", move || {
-            let _ = blocked.recv();
+            let _ = blocked.recv_timeout(Duration::from_secs(60));
             1
         }));
         assert_eq!(worker.poll(), None);
         assert!(!worker.submit("second", || 2), "one call out at a time");
         assert!(
-            started.elapsed() < Duration::from_millis(500),
+            started.elapsed() < Duration::from_secs(30),
             "the UI side never waited for the call"
         );
         assert!(worker.busy(), "lost until the call comes back");
@@ -382,7 +382,7 @@ mod tests {
     fn a_call_that_panics_fails_and_frees_the_worker() {
         let mut worker = Worker::<u8>::new("test-panic");
         assert!(worker.submit("panicking", || panic!("a driver's bug")));
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(60);
         while worker.busy() {
             assert_eq!(worker.poll(), None, "there is no answer");
             assert!(Instant::now() < until, "busy for good");

@@ -309,6 +309,7 @@ fn until_shown(h: &mut Harness, key: &str, what: &str) {
     while h.app.decks[0].key_text() != Some(key) {
         assert!(start.elapsed() < super::WAIT, "timed out: {what}");
         h.frame();
+        super::pause();
         let deck = h.app.engine_state().decks[0];
         assert!(deck.playing && deck.loaded, "{what}: it plays on");
         assert!(deck.position_s >= at, "{what}: never sent back");
