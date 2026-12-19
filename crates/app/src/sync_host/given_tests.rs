@@ -35,6 +35,16 @@ fn some(ids: &[&str], lists: &[&str]) -> Scope {
     })
 }
 
+/// Collections, but the lists `without` do not come along.
+fn but(ids: &[&str], without: &[&str]) -> Scope {
+    let set = |of: &[&str]| of.iter().map(|s| (*s).to_owned()).collect();
+    Scope::Parts(Parts {
+        collection_ids: set(ids),
+        without: set(without),
+        ..Parts::default()
+    })
+}
+
 #[test]
 fn yesterdays_choices_read_and_the_pair_starts_empty() {
     let s = yesterday();
@@ -63,7 +73,7 @@ fn both_devices_give_the_pairs_ticks_and_a_held_item_is_left_out() {
     assert_eq!(given(d, Some(&none)).scope, some(&["t"], &["p1"]));
     assert!(given(d, Some(&none)).kinds.prefs);
     let held: BTreeSet<String> = ["l:p1".to_owned()].into();
-    assert_eq!(given(d, Some(&held)).scope, some(&["t"], &[]));
+    assert_eq!(given(d, Some(&held)).scope, but(&["t"], &["p1"]));
     assert_eq!(
         given(d, None).scope,
         some(&[], &[]),
@@ -83,8 +93,37 @@ fn both_devices_give_the_pairs_ticks_and_a_held_item_is_left_out() {
     let off = s.with_ticked(PAD, "l:p1", false, MAC);
     assert_eq!(
         given(&off.devices[0], Some(&BTreeSet::new())).scope,
-        some(&["t"], &[])
+        but(&["t"], &["p1"])
     );
+}
+
+#[test]
+fn a_playlist_that_comes_along_shows_ticked_and_can_be_unticked() {
+    let mut own = library(
+        &[
+            ("inside", ListKind::Playlist, None, 5),
+            ("other", ListKind::Playlist, None, 2),
+        ],
+        &[("t", 7)],
+    );
+    own.lists[0].brought_by = vec!["t".to_owned()];
+    let none = BTreeSet::new();
+    let seen = |pair: &Pair| {
+        let lines = lines(pair, &none, &collections(), &own, &Summary::default());
+        let on = |name: &str| {
+            let l = lines.iter().find(|l| l.name == name).expect(name);
+            (l.on, l.with)
+        };
+        (on("inside"), on("other"), total(&lines))
+    };
+    let pair = Pair::default().with_item("c:t", true, 1, MAC);
+    let off = (false, None);
+    assert_eq!(
+        seen(&pair),
+        ((true, Some(With::Collection)), off, (1, 7, 70))
+    );
+    let out = pair.with_item("l:inside", false, 2, MAC);
+    assert_eq!(seen(&out), (off, off, (1, 7, 70)));
 }
 
 #[test]
@@ -115,6 +154,7 @@ fn library(lists: &[(&str, ListKind, Option<&str>, usize)], cols: &[(&str, usize
                 parent: parent.map(str::to_owned),
                 tracks: *tracks,
                 bytes: 10,
+                brought_by: Vec::new(),
             })
             .collect(),
         collections: cols
@@ -155,15 +195,18 @@ fn the_block_lists_both_libraries_once_and_counts_each_side() {
     let lines = lines(&pair, &held, &collections(), &own, &theirs);
     let seen = |name: &str| {
         let l = lines.iter().find(|l| l.name == name).expect(name);
-        (l.on, l.within, l.here, l.there)
+        (l.on, l.with, l.here, l.there)
     };
-    assert_eq!(seen("Tracks"), (true, false, Some((7, 70)), Some((4, 70))));
+    assert_eq!(seen("Tracks"), (true, None, Some((7, 70)), Some((4, 70))));
     assert!(lines.iter().find(|l| l.name == "Tracks").expect("t").held);
-    assert_eq!(seen("p name"), (false, false, None, Some((2, 70))));
+    assert_eq!(seen("p name"), (false, None, None, Some((2, 70))));
     assert!(seen("a folder").0);
-    assert_eq!(seen("inside"), (true, true, Some((5, 10)), None));
-    assert_eq!(seen("z"), (false, false, Some((2, 10)), Some((3, 10))));
-    assert_eq!(seen("pad only"), (false, false, None, Some((1, 10))));
+    assert_eq!(
+        seen("inside"),
+        (true, Some(With::Folder), Some((5, 10)), None)
+    );
+    assert_eq!(seen("z"), (false, None, Some((2, 10)), Some((3, 10))));
+    assert_eq!(seen("pad only"), (false, None, None, Some((1, 10))));
     assert_eq!(lines.iter().filter(|l| l.name == "z").count(), 1, "once");
     assert_eq!(total(&lines), (2, 12, 80));
 }

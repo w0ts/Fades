@@ -68,6 +68,7 @@ pub fn catalog(lib: &mut Library) -> Result<Catalog> {
                 query,
                 tracks,
                 collections,
+                brought_by: Vec::new(),
             },
         );
     }

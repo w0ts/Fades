@@ -46,6 +46,7 @@ impl Given {
                 collections: BTreeSet::new(),
                 collection_ids: BTreeSet::new(),
                 playlists: BTreeSet::new(),
+                without: BTreeSet::new(),
                 unreadable: false,
             }),
             kinds: Switches::NONE,
@@ -122,6 +123,9 @@ pub fn taken(said: Said<'_>, own: &str, before: &Local) -> Local {
             parts
                 .collection_ids
                 .retain(|id| !before.refused.contains(id));
+            if parts.collection_ids.is_empty() {
+                parts.without.clear();
+            }
             Scope::Parts(parts)
         }
         Scope::Whole => Scope::Whole,

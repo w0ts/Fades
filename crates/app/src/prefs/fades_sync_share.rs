@@ -16,7 +16,7 @@ use super::fades_sync_devices::text_button;
 use crate::features::Feature;
 use crate::i18n::tr;
 use crate::sync_host::device_shares::short_name;
-use crate::sync_host::given::{self, Line};
+use crate::sync_host::given::{self, Line, With};
 use crate::sync_host::{DeviceView, Handle};
 use crate::toolkit::{Space, text};
 use crate::wifi_sync::audio::size_text;
@@ -35,6 +35,7 @@ pub(super) fn section(ui: &mut Ui, s: &mut Settings, handle: &Handle, d: &Device
         ui,
         tr("Both devices show this list. What is ticked goes both ways."),
     );
+    text::note(ui, tr("A collection brings the playlists with its tracks."));
     kinds(ui, s, &d.id, &own);
     super::fades_sync_removal::rows(ui, s, handle, &d.id);
     fades_sync_ask::rows(ui, s, handle, &d.id, &name);
@@ -91,7 +92,14 @@ fn music(ui: &mut Ui, s: &mut Settings, handle: &Handle, id: &str, (name, own): 
     let (count, tracks, bytes) = given::total(&lines);
     let key = listing_id(id);
     let listing = ui.ctx().data(|m| m.get_temp(key)).unwrap_or(false) || count == 0;
-    for line in lines.iter().filter(|l| listing || (l.on && !l.within)) {
+    let along = lines
+        .iter()
+        .filter(|l| l.with == Some(With::Collection))
+        .count();
+    for line in lines
+        .iter()
+        .filter(|l| listing || (l.on && l.with.is_none()))
+    {
         line_row(ui, s, (id, own), (line, name), listing);
     }
     ui.horizontal_wrapped(|ui| {
@@ -100,7 +108,7 @@ fn music(ui: &mut Ui, s: &mut Settings, handle: &Handle, id: &str, (name, own): 
             if text_button(ui, label).clicked() {
                 ui.ctx().data_mut(|m| m.insert_temp(key, !listing));
             }
-            text::note(ui, format!("{} {}", tr("Up to"), size_words(tracks, bytes)));
+            text::note(ui, total_words(tracks, bytes, along));
         } else {
             text::note(ui, tr("Nothing is ticked yet."));
         }
@@ -119,6 +127,17 @@ fn size_words(tracks: usize, bytes: u64) -> String {
         count
     } else {
         format!("{count} · {}", size_text(bytes))
+    }
+}
+
+/// What all that is ticked comes to; `along`: the playlists that come with
+/// the collections.
+fn total_words(tracks: usize, bytes: u64, along: usize) -> String {
+    let total = format!("{} {}", tr("Up to"), size_words(tracks, bytes));
+    match along {
+        0 => total,
+        1 => format!("{total} · 1 {}", tr("playlist")),
+        n => format!("{total} · {} {}", group_digits(n), tr("playlists")),
     }
 }
 
@@ -167,7 +186,9 @@ fn line_row(
             }
             let label = format!("{}{mark}", line.name);
             let tick = ui
-                .add_enabled_ui(!line.within, |ui| crate::widgets::check(ui, &mut on, label))
+                .add_enabled_ui(line.with != Some(With::Folder), |ui| {
+                    crate::widgets::check(ui, &mut on, label)
+                })
                 .inner;
             let words = line_words(line, name);
             if !words.is_empty() {
@@ -191,6 +212,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_total_names_the_playlists_that_come_along() {
+        assert_eq!(total_words(2, 0, 0), "Up to 2 tracks");
+        assert_eq!(total_words(2, 0, 1), "Up to 2 tracks · 1 playlist");
+        assert_eq!(total_words(2, 0, 17), "Up to 2 tracks · 17 playlists");
+    }
+
+    #[test]
     fn one_track_is_singular_and_an_unknown_size_is_left_out() {
         assert_eq!(size_words(1, 0), "1 track");
         assert_eq!(size_words(2, 0), "2 tracks");
@@ -207,7 +235,7 @@ mod tests {
             here,
             there,
             on: true,
-            within: false,
+            with: None,
             held,
         };
         let words = |h, t, held| line_words(&line(h, t, held), "mopad");

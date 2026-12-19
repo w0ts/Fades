@@ -226,6 +226,10 @@ pub struct SummaryList {
     pub tracks: usize,
     /// Their audio files' size, in bytes (as far as known).
     pub bytes: u64,
+    /// The collections (by identity) that bring it along (see
+    /// `Catalog::with_brought`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub brought_by: Vec<String>,
 }
 
 /// One collection of a summary.
@@ -331,6 +335,7 @@ impl Summary {
                     parent: l.parent.clone(),
                     tracks: r.tracks.len(),
                     bytes: bytes(&r.tracks),
+                    brought_by: l.brought_by.clone(),
                 }
             })
             .collect();
@@ -724,14 +729,15 @@ impl SourceScope {
     }
 
     /// Adds what comes back edited: the lists and tracks `own` gives this
-    /// device and that are there too.
-    fn with_back(mut self, own: &Published, theirs: &Published) -> Self {
+    /// device and that are there too. `own_dir`: this device's directory.
+    fn with_back(mut self, own_dir: &str, own: &Published, theirs: &Published) -> Self {
         let Filter::Parts { lists, tracks } = &mut self.filter else {
             return self;
         };
         let Some(given) = own.given_to(&self.device) else {
             return self;
         };
+        let both = along_on_both(given, theirs.given_to(own_dir), &own.catalog);
         let given = own.catalog.resolve(&given.scope);
         let there = &theirs.catalog;
         let back_lists: BTreeSet<String> = given
@@ -747,11 +753,27 @@ impl SourceScope {
         lists.extend(back_lists.iter().cloned());
         tracks.extend(back_tracks.iter().cloned());
         self.kept = Filter::Parts {
-            lists: back_lists,
+            lists: back_lists.difference(&both).cloned().collect(),
             tracks: back_tracks,
         };
         self
     }
+}
+
+/// The playlists of `own` that come along with a collection both devices
+/// give each other (`given` to the other one, `back` from it). The other one
+/// no longer gives such a playlist once the last of the collection's tracks
+/// is taken out of it there; that edit is followed here like any other.
+fn along_on_both(given: &Given, back: Option<&Given>, own: &Catalog) -> BTreeSet<String> {
+    let (Scope::Parts(given), Some(Scope::Parts(back))) = (&given.scope, back.map(|g| &g.scope))
+    else {
+        return BTreeSet::new();
+    };
+    let shared = given.collection_ids.intersection(&back.collection_ids);
+    own.along(&crate::scope::Parts {
+        collection_ids: shared.cloned().collect(),
+        ..given.clone()
+    })
 }
 
 /// How this device takes the records of each other device found under
@@ -808,7 +830,7 @@ pub fn sources(records_root: &Path, takes: Option<&Takes>, own: &str) -> Vec<Sou
                 ..with_catalog_collections(source, theirs, &mine.catalog)
             };
             match theirs.filter(|t| t.gives.is_some() && listed.contains_key(&dir)) {
-                Some(theirs) if !source.held => source.with_back(&mine, theirs),
+                Some(theirs) if !source.held => source.with_back(&own_dir, &mine, theirs),
                 _ => source,
             }
         })

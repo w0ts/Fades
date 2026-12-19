@@ -15,7 +15,10 @@
 //! - a smart list: its definition, and the audio of the tracks it matches
 //!   here; the collections its rules name travel as definitions (their
 //!   members, by track identity), so the rules mean the same there;
-//! - a collection: its members (definition and audio);
+//! - a collection: its members (definition and audio), and with one picked
+//!   by identity every playlist that holds a track of it. Such a playlist
+//!   brings no audio of its own: its tracks outside the collection stay
+//!   where they are, and take their place in it once they come another way;
 //! - the folders above a picked list come along (names only), so it shows in
 //!   the same place.
 //!
@@ -46,6 +49,9 @@ pub struct Parts {
     /// Collections by identity.
     pub collection_ids: BTreeSet<String>,
     pub playlists: BTreeSet<String>,
+    /// Lists a picked collection does not bring along, with all that is in
+    /// them (by their sync identity).
+    pub without: BTreeSet<String>,
     /// The saved choice could not all be read: what could not was left out.
     pub unreadable: bool,
 }
@@ -86,10 +92,12 @@ impl Scope {
                 let collections = names(value.get("collections"), &mut unreadable);
                 let collection_ids = names(value.get("collection_ids"), &mut unreadable);
                 let playlists = names(value.get("playlists"), &mut unreadable);
+                let without = names(value.get("without"), &mut unreadable);
                 Self::Parts(Parts {
                     collections,
                     collection_ids,
                     playlists,
+                    without,
                     unreadable,
                 })
             }
@@ -108,12 +116,18 @@ impl Scope {
                 "collections": p.collections,
                 "playlists": p.playlists,
             }),
-            Self::Parts(p) => json!({
-                "kind": "parts",
-                "collections": p.collections,
-                "collection_ids": p.collection_ids,
-                "playlists": p.playlists,
-            }),
+            Self::Parts(p) => {
+                let mut v = json!({
+                    "kind": "parts",
+                    "collections": p.collections,
+                    "collection_ids": p.collection_ids,
+                    "playlists": p.playlists,
+                });
+                if !p.without.is_empty() {
+                    v["without"] = json!(p.without);
+                }
+                v
+            }
         }
     }
 
@@ -169,6 +183,10 @@ pub struct CatalogList {
     pub tracks: BTreeSet<String>,
     /// The collections a smart list's rules name.
     pub collections: Vec<String>,
+    /// The collections (by identity) that bring a playlist along (see
+    /// [`Catalog::with_brought`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub brought_by: Vec<String>,
 }
 
 impl Default for CatalogList {
@@ -182,6 +200,7 @@ impl Default for CatalogList {
             query: None,
             tracks: BTreeSet::new(),
             collections: Vec::new(),
+            brought_by: Vec::new(),
         }
     }
 }
@@ -245,11 +264,65 @@ impl Catalog {
             .collect()
     }
 
+    /// Notes on each playlist the collections that bring it along: those it
+    /// holds a track of. `members`: each collection's tracks here by its
+    /// name, those other devices added too (`collections` leaves them out).
+    /// A folder or a smart list never comes along by itself.
+    #[must_use]
+    pub fn with_brought(mut self, members: &BTreeMap<String, BTreeSet<String>>) -> Self {
+        let known: Vec<(&String, &BTreeSet<String>)> = self
+            .collection_info
+            .iter()
+            .filter_map(|c| Some((&c.id, members.get(&c.name)?)))
+            .collect();
+        let playlists = self.lists.values_mut();
+        for list in playlists.filter(|l| l.kind == ListKind::Playlist) {
+            list.brought_by = known
+                .iter()
+                .filter(|(_, m)| !m.is_disjoint(&list.tracks))
+                .map(|(id, _)| (*id).clone())
+                .collect();
+        }
+        self
+    }
+
+    /// The playlists that come along with the picked collections of `parts`.
+    pub(crate) fn along(&self, parts: &Parts) -> BTreeSet<String> {
+        if parts.collection_ids.is_empty() {
+            return BTreeSet::new();
+        }
+        let parent = |key: &str| self.lists.get(key)?.parent.as_deref();
+        self.lists
+            .values()
+            .filter(|l| {
+                l.brought_by
+                    .iter()
+                    .any(|id| parts.collection_ids.contains(id))
+            })
+            .filter(|l| !within(&l.key, &parts.without, parent))
+            .map(|l| l.key.clone())
+            .collect()
+    }
+
     /// The members of the collection whose identity is `id`.
     pub fn members_of_id(&self, id: &str) -> Option<&BTreeSet<String>> {
         let info = self.collection_info.iter().find(|c| c.id == id)?;
         self.collections.get(&info.name)
     }
+}
+
+/// Whether the list `key` is one of `lists` or in a folder that is.
+/// `parent`: the folder a list is in.
+pub fn within<'a>(
+    key: &'a str,
+    lists: &BTreeSet<String>,
+    parent: impl Fn(&str) -> Option<&'a str>,
+) -> bool {
+    /// Folders deeper than this are a loop.
+    const DEEPEST: usize = 64;
+    std::iter::successors(Some(key), |at| parent(at))
+        .take(DEEPEST)
+        .any(|at| lists.contains(at))
 }
 
 /// What a scope comes to in one library.
@@ -364,6 +437,9 @@ impl Catalog {
                 }
             }
         }
+        // Last: the playlists that only come along bring no audio.
+        out.lists.extend(self.along(parts));
+        self.add_parents(&mut out.lists);
         out
     }
 

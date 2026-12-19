@@ -63,6 +63,14 @@ wins), notes, comments. A list ticked while only one side has it is created on t
 the import (as today for a picked list). No new conflict rule: concurrent edits of one shared
 list are the record layer's per-field-group last-writer-wins.
 
+**Playlists of a shared collection (the User, 2026-12-19).** A ticked collection brings every
+playlist that holds a track of it, with the folders above it, both ways. Such a playlist brings no
+audio of its own: its tracks outside the collection stay where they are, and the entries keep their
+place on the other device's records. Each device says in its catalog which collections bring a
+playlist (`CatalogList::brought_by`, tracks received from the other device included). A list
+unticked by hand, or in a folder unticked by hand, stays out (`Parts::without`). Smart lists have
+their own tick. Unticking the collection deletes nothing.
+
 **Collections.** Membership is files in the collection's folders, not records. Both sides
 already match a collection by id (`Collections::adopted`, `sharing::shared_by`, newest name
 wins `with_names_followed`). With the collection in the Pair, each side's scope holds its id,

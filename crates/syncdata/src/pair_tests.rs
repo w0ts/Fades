@@ -148,7 +148,11 @@ fn same_name_other_id_is_a_conflict_seen_the_same_from_both_sides() {
     assert_eq!((c.here.as_str(), c.there.as_str()), ("c-mac", "c-pad"));
     assert_eq!(c.survivor(), on_pad[0].survivor(), "the same either side");
     assert_eq!((c.survivor(), c.goes()), ("c-mac", "c-pad"));
-    assert_eq!(held(&on_mac), set(&["c:c-mac", "l:k-mac"]));
+    assert_eq!(
+        held(&on_mac),
+        set(&["c:c-mac", "c:c-pad", "l:k-mac", "l:k-pad"]),
+        "both of each"
+    );
     // Answered on the iPad: no conflict any more, on either side.
     let renamed = pair.answered(&on_pad[0], Answer::Rename, 3, "PAD");
     assert_eq!(conflicts(&renamed, &pad, &mac).len(), 1);
@@ -213,4 +217,55 @@ fn same_name_in_another_folder_or_family_is_no_conflict() {
         ..Summary::default()
     };
     assert_eq!(conflicts(&only, &mac_flat, &both), Vec::new());
+}
+
+/// A playlist that collection `by` brings along.
+fn brought(key: &str, name: &str, by: &str) -> SummaryList {
+    SummaryList {
+        brought_by: vec![by.to_owned()],
+        ..list(key, name, ListKind::Playlist, None)
+    }
+}
+
+#[test]
+fn a_ticked_collection_brings_its_playlists_but_those_unticked() {
+    let mac = Summary {
+        lists: vec![brought("a", "A", "c1"), brought("b", "B", "c1")],
+        ..Summary::default()
+    };
+    let none = Pair::default();
+    assert!(none.along(&mac).is_empty(), "nothing is ticked");
+    let pair = none.with_item("c:c1", true, 1, "MAC");
+    assert_eq!(pair.along(&mac), set(&["a", "b"]));
+    assert!(pair.parts(&BTreeSet::new()).without.is_empty());
+    let less = pair.with_item("l:b", false, 2, "PAD");
+    assert_eq!(less.along(&mac), set(&["a"]));
+    assert_eq!(less.parts(&BTreeSet::new()).without, set(&["b"]));
+    assert_eq!(less.parts(&set(&["l:a"])).without, set(&["a", "b"]), "held");
+    let own = pair.with_item("l:a", true, 2, "MAC");
+    assert_eq!(own.along(&mac), set(&["b"]), "a is ticked itself");
+}
+
+#[test]
+fn two_playlists_of_one_name_that_come_along_are_asked_about_once() {
+    let mac = Summary {
+        lists: vec![brought("k-mac", "Warmup", "c1")],
+        ..Summary::default()
+    };
+    let pad = Summary {
+        lists: vec![brought("k-pad", "warmup", "c1")],
+        ..Summary::default()
+    };
+    let pair = Pair::default().with_item("c:c1", true, 1, "MAC");
+    let asked = conflicts(&pair, &mac, &pad);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(held(&asked), set(&["l:k-mac", "l:k-pad"]));
+    let renamed = pair.answered(&asked[0], Answer::Rename, 2, "MAC");
+    assert_eq!(conflicts(&renamed, &mac, &pad), Vec::new());
+    assert_eq!(conflicts(&renamed, &pad, &mac), Vec::new());
+    let merged = pair.answered(&asked[0], Answer::Merge, 2, "MAC");
+    assert_eq!(conflicts(&merged, &mac, &pad), Vec::new());
+    assert_eq!(merged.merges().len(), 1);
+    assert!(!merged.on("l:k-mac"), "it goes on coming along");
+    assert_eq!(merged.along(&mac), set(&["k-mac"]));
 }

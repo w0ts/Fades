@@ -14,6 +14,7 @@ fn list(key: &str, kind: ListKind, parent: Option<&str>, tracks: &[&str]) -> Cat
         query: None,
         tracks: set(tracks),
         collections: Vec::new(),
+        brought_by: Vec::new(),
     }
 }
 
@@ -170,4 +171,61 @@ fn a_folder_loop_in_the_catalog_does_not_hang() {
     }
     let r = cat.resolve(&parts(&[], &["p2"]));
     assert!(r.lists.contains("p2") && r.lists.contains("G"));
+}
+
+/// The catalog with identities: Home is "home", Gig is "gig".
+fn known() -> Catalog {
+    let info = |id: &str, name: &str| CollectionInfo {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        ..CollectionInfo::default()
+    };
+    let cat = Catalog {
+        collection_info: vec![info("home", "Home"), info("gig", "Gig")],
+        ..catalog()
+    };
+    let members = cat.collections.clone();
+    cat.with_brought(&members)
+}
+
+fn by_id(ids: &[&str], without: &[&str]) -> Scope {
+    Scope::Parts(Parts {
+        collection_ids: set(ids),
+        without: set(without),
+        ..Parts::default()
+    })
+}
+
+#[test]
+fn a_collection_brings_the_playlists_with_its_tracks_and_no_audio_outside_it() {
+    let r = known().resolve(&by_id(&["home"], &[]));
+    assert_eq!(r.lists, set(&["F", "p1"]), "in its folder");
+    assert_eq!(r.tracks, set(&["u1", "u7"]), "not u2, which only p1 has");
+    let gig = known().resolve(&by_id(&["gig"], &[]));
+    assert!(gig.lists.is_empty(), "a smart list has its own tick");
+}
+
+#[test]
+fn a_list_left_out_does_not_come_along_nor_what_is_in_a_folder_left_out() {
+    for out in ["p1", "F"] {
+        let r = known().resolve(&by_id(&["home"], &[out]));
+        assert!(r.lists.is_empty(), "{out}");
+        assert_eq!(r.tracks, set(&["u1", "u7"]));
+    }
+    let mut picked = by_id(&["home"], &["F"]);
+    if let Scope::Parts(p) = &mut picked {
+        p.playlists = set(&["p1"]);
+    }
+    let r = known().resolve(&picked);
+    assert_eq!(r.lists, set(&["F", "p1"]), "ticked itself: it goes");
+    assert_eq!(r.tracks, set(&["u1", "u2", "u7"]), "with all its tracks");
+}
+
+#[test]
+fn what_is_left_out_is_saved_with_the_scope() {
+    let p = by_id(&["home"], &["p1"]);
+    let text = serde_json::to_string(&p).expect("json");
+    assert_eq!(serde_json::from_str::<Scope>(&text).expect("read"), p);
+    let none = serde_json::to_string(&by_id(&["home"], &[])).expect("json");
+    assert!(!none.contains("without"), "{none}");
 }

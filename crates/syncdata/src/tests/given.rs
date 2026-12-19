@@ -31,6 +31,8 @@ struct Side {
     before: Takes,
     gives: Option<Gives>,
     collections: Vec<(&'static str, &'static str, BTreeSet<String>)>,
+    /// Each collection's tracks by its name, whoever added them.
+    holds: Vec<(&'static str, BTreeSet<String>)>,
 }
 
 impl Side {
@@ -44,7 +46,14 @@ impl Side {
                 ..CollectionInfo::default()
             });
         }
-        cat
+        // Every collection here has its tracks on all the devices.
+        let uids = self.uids();
+        let members = self
+            .holds
+            .iter()
+            .map(|(name, m)| ((*name).to_owned(), m & &uids))
+            .collect();
+        cat.with_brought(&members)
     }
 
     /// Exports; gives the lines written.
@@ -191,18 +200,21 @@ fn present_state() -> Vec<Side> {
                 ("Tracks", "tracks", set(&["t1", "t2"])),
                 ("Compos", "compos", set(&["c1"])),
             ],
+            holds: Vec::new(),
         },
         Side {
             dev: pad,
             before: none_before(&[MAC, PHONE]),
             gives: Some(nothing.clone()),
             collections: Vec::new(),
+            holds: Vec::new(),
         },
         Side {
             dev: phone,
             before: none_before(&[MAC, PAD]),
             gives: Some(nothing),
             collections: Vec::new(),
+            holds: Vec::new(),
         },
     ]
 }
@@ -391,4 +403,105 @@ fn nothing_goes_while_a_list_is_unknown_or_audio_just_came() {
     sides[0].gives = empty();
     round(&mut sides);
     assert_eq!(sides[1].uids(), set(&["pad-own", "t1", "t2"]));
+}
+
+/// The tracks of the playlist `name`, in order.
+fn listed(side: &mut Side, name: &str) -> Vec<String> {
+    let conn = side.dev.lib.sync_connection();
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.uid FROM playlist_entries e JOIN nodes n ON n.id = e.node_id \
+             JOIN tracks t ON t.id = e.track_id WHERE n.name = ?1 ORDER BY e.position",
+        )
+        .expect("q");
+    stmt.query_map([name], |r| r.get(0))
+        .expect("rows")
+        .collect::<rusqlite::Result<_>>()
+        .expect("uids")
+}
+
+fn node(side: &mut Side, name: &str) -> i64 {
+    side.dev
+        .lib
+        .sync_connection()
+        .query_row("SELECT id FROM nodes WHERE name = ?1", [name], |r| r.get(0))
+        .expect("the list")
+}
+
+fn fill(side: &mut Side, name: &str, uids: &[&str]) {
+    let list = side.dev.playlist(name);
+    let rows: Vec<i64> = uids
+        .iter()
+        .map(|u| side.dev.track_id(u).expect("track"))
+        .collect();
+    side.dev.lib.add_to_playlist(list, &rows).expect("add");
+}
+
+fn take_first(side: &mut Side, name: &str) {
+    let list = node(side, name);
+    let lib = &mut side.dev.lib;
+    lib.remove_from_playlist(list, 0).expect("removed");
+}
+
+/// The Mac's collection Tracks (t1, t2) shared both ways with the iPad,
+/// which adds none of its own; x1 is in no shared collection.
+fn shared_tracks() -> Vec<Side> {
+    let mut mac = Dev::new(MAC);
+    for uid in ["t1", "t2", "x1"] {
+        mac.add_track(uid, uid);
+    }
+    let side = |dev, other: &str, own: &[&str]| Side {
+        dev,
+        before: none_before(&[other]),
+        gives: Some(gives(&[(other, collections(&["tracks"]))])),
+        collections: vec![("Tracks", "tracks", set(own))],
+        holds: vec![("Tracks", set(&["t1", "t2"]))],
+    };
+    let mut sides = vec![side(mac, PAD, &["t1", "t2"]), side(Dev::new(PAD), MAC, &[])];
+    fill(&mut sides[0], "Mixed", &["t1", "x1", "t2"]);
+    fill(&mut sides[0], "Single", &["t2"]);
+    fill(&mut sides[0], "Elsewhere", &["x1"]);
+    rounds(&mut sides);
+    sides
+}
+
+/// Rounds until nothing changes.
+fn rounds(sides: &mut [Side]) {
+    for _ in 0..6 {
+        if round(sides) == (0, 0) {
+            return;
+        }
+    }
+    panic!("the rounds do not settle");
+}
+
+#[test]
+fn a_shared_collection_brings_its_playlists_without_the_tracks_outside_it() {
+    let mut sides = shared_tracks();
+    assert_eq!(listed(&mut sides[1], "Mixed"), ["t1", "t2"]);
+    assert_eq!(listed(&mut sides[1], "Single"), ["t2"]);
+    assert_eq!(sides[1].uids(), set(&["t1", "t2"]));
+    let lists = scope_db::catalog(&mut sides[1].dev.lib).expect("catalog");
+    assert_eq!(lists.lists.len(), 2, "not Elsewhere");
+}
+
+#[test]
+fn edits_of_a_playlist_that_came_along_go_both_ways() {
+    let mut sides = shared_tracks();
+    // On the iPad, which added none of the tracks itself.
+    take_first(&mut sides[1], "Mixed");
+    fill(&mut sides[1], "From the iPad", &["t1"]);
+    rounds(&mut sides);
+    assert_eq!(listed(&mut sides[0], "Mixed"), ["x1", "t2"], "x1 stays");
+    assert_eq!(listed(&mut sides[0], "From the iPad"), ["t1"]);
+    // The last track of the collection taken out, on either device.
+    take_first(&mut sides[0], "Single");
+    take_first(&mut sides[1], "From the iPad");
+    take_first(&mut sides[1], "Mixed");
+    rounds(&mut sides);
+    for side in &mut sides {
+        assert_eq!(listed(side, "Single"), Vec::<String>::new());
+        assert_eq!(listed(side, "From the iPad"), Vec::<String>::new());
+    }
+    assert_eq!(listed(&mut sides[0], "Mixed"), ["x1"]);
 }

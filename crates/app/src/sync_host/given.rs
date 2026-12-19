@@ -2,7 +2,8 @@
 //! pair's one list (`fades_syncdata::pair`), the same on both devices. Each
 //! device gives the other exactly the pair's ticked collections and lists
 //! (and kinds of settings), so both share the same things both ways; the
-//! device that receives takes what it is given (`fades_syncdata::given`).
+//! device that receives takes what it is given (`fades_syncdata::given`). A
+//! ticked collection brings the playlists that hold its tracks along.
 //!
 //! A ticked item in a name conflict is held: given by neither device until
 //! one answers. Before both devices' summaries are here, no music is given:
@@ -107,6 +108,16 @@ pub(crate) fn ticked_collections(settings: &SyncSettings) -> BTreeMap<String, Ve
     out
 }
 
+/// What brings a list that is not ticked itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum With {
+    /// A ticked folder above it: it goes as long as the folder does.
+    Folder,
+    /// A ticked collection that has tracks of it: it brings no tracks of its
+    /// own, and unticking it leaves it out.
+    Collection,
+}
+
 /// One collection or list of the pair's block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Line {
@@ -121,8 +132,8 @@ pub(crate) struct Line {
     pub here: Option<(usize, u64)>,
     pub there: Option<(usize, u64)>,
     pub on: bool,
-    /// It goes along with a ticked folder above it.
-    pub within: bool,
+    /// What brings it, when it is not ticked itself.
+    pub with: Option<With>,
     /// A name conflict holds it back.
     pub held: bool,
 }
@@ -163,7 +174,7 @@ pub(crate) fn lines(
         depth,
         here,
         there,
-        within: false,
+        with: None,
     };
     // Not the empty collection of a fresh install.
     let shown = |i: usize, id: &str| {
@@ -201,6 +212,8 @@ pub(crate) fn lines(
             .find(|l| l.key == key)
             .map(|l| (l.tracks, l.bytes))
     };
+    let mut brought = pair.along(own);
+    brought.extend(pair.along(theirs));
     // The depth of the ticked folder the rows are in, while they are.
     let mut folder: Option<usize> = None;
     for row in ScopeEdit::new(&both, Parts::default()).rows() {
@@ -218,13 +231,18 @@ pub(crate) fn lines(
         let within = folder.is_some();
         let item = pair::list_item(&key);
         let ticked = pair.on(&item);
+        let with = if within {
+            Some(With::Folder)
+        } else {
+            brought.contains(&key).then_some(With::Collection)
+        };
         if ticked && !within {
             folder = Some(depth);
         }
         let (here, there) = (size_in(own, &key), size_in(theirs, &key));
         out.push(Line {
-            on: ticked || within,
-            within,
+            on: ticked || with.is_some(),
+            with,
             ..line(item, &name, Some(kind), depth, here, there)
         });
     }
@@ -232,11 +250,12 @@ pub(crate) fn lines(
 }
 
 /// What the ticked lines come to, "up to" (a track in two of them counts
-/// twice): how many are ticked, their tracks and audio bytes.
+/// twice): how many are ticked, their tracks and audio bytes. What comes
+/// along counts with its collection.
 pub(crate) fn total(lines: &[Line]) -> (usize, usize, u64) {
     lines
         .iter()
-        .filter(|l| l.on && !l.within)
+        .filter(|l| l.on && l.with.is_none())
         .fold((0, 0, 0), |(n, tracks, bytes), l| {
             let (t, b) = l.size().unwrap_or_default();
             (n + 1, tracks + t, bytes + b)

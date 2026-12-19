@@ -339,6 +339,85 @@ fn a_playlist_is_edited_on_both_and_lists_of_one_name_merge() {
     assert!(copies.iter().sum::<usize>() > 0, "a copy before the merge");
 }
 
+/// Changes the playlist `name` of `side`.
+fn change_list(side: &Side, name: &str, change: impl Fn(&mut fades_library::Library, i64)) {
+    let id = query(
+        side,
+        &format!("SELECT CAST(id AS TEXT) FROM nodes WHERE name = '{name}'"),
+    );
+    let id = id.concat().parse().expect("the list");
+    change(&mut side.lib.lock().expect("lock"), id);
+}
+
+/// As `until`, saying yes where a round asks: in so small a library one
+/// entry that goes is a large part of it.
+fn agreeing(a: &mut Side, b: &mut Side, what: &str, done: impl Fn(&Side, &Side) -> bool) {
+    run_until(a, b, |a, b| {
+        a.host.confirm();
+        b.host.confirm();
+        done(a, b)
+    });
+    assert!(done(a, b), "{what}");
+}
+
+#[test]
+fn a_shared_collection_brings_its_playlists_and_no_track_from_outside() {
+    let (mut a, mut b) = listed(side("Mac").called("Ingrid"), side("Pad").called("Beach"));
+    let one = a.add_file_track("home", "u1", "One");
+    let two = a.add_file_track("home", "u2", "Two");
+    // In a collection of its own, which is not shared.
+    let far = a.add_file_track("far", "x1", "Far");
+    let folder = a.dir.path().join("music").join("far");
+    a.collections = a
+        .collections
+        .adopted("far", "Far away", 1, folder)
+        .expect("a second collection");
+    playlist(&a, "Mixed", &[one, far, two]);
+    playlist(&a, "Single", &[two]);
+    playlist(&a, "Elsewhere", &[far]);
+    let unwanted = playlist(&a, "Unwanted", &[one]);
+    let item = first_item(&a);
+    a.tick_item(b.id(), &list_item(&unwanted), false);
+    a.tick_item(b.id(), &item, true);
+    until(&mut a, &mut b, "the playlists came", |_, b| {
+        ["u1", "u2"].iter().all(|u| has_in(b, u, "Ingrid"))
+            && entries(b, "Mixed") == ["One", "Two"]
+            && entries(b, "Single") == ["Two"]
+    });
+    for_a_while(&mut a, &mut b, 4);
+    assert_eq!(b.list_names(), ["Mixed", "Single"]);
+    assert_eq!(b.titles(), ["One", "Two"], "nothing from outside");
+    // An edit on B comes back, and the track B never had stays on A.
+    change_list(&b, "Mixed", |lib, id| {
+        lib.remove_from_playlist(id, 0).expect("removed");
+    });
+    agreeing(&mut a, &mut b, "B's edit came to A", |a, _| {
+        entries(a, "Mixed") == ["Far", "Two"]
+    });
+    // The last of the collection's tracks taken out: it goes on B too.
+    change_list(&a, "Single", |lib, id| {
+        lib.remove_from_playlist(id, 0).expect("removed");
+    });
+    agreeing(&mut a, &mut b, "it is empty on both", |_, b| {
+        entries(b, "Single").is_empty()
+    });
+    // A playlist made later with a track of it comes too.
+    playlist(&b, "Later", &[]);
+    let id = query(&b, "SELECT CAST(id AS TEXT) FROM tracks WHERE uid = 'u1'");
+    let id: i64 = id.concat().parse().expect("row");
+    change_list(&b, "Later", |lib, list| {
+        lib.add_to_playlist(list, &[id]).expect("add");
+    });
+    until(&mut a, &mut b, "B's new playlist came", |a, _| {
+        entries(a, "Later") == ["One"]
+    });
+    // Unticked: nothing is deleted.
+    a.tick_item(b.id(), &item, false);
+    for_a_while(&mut a, &mut b, 4);
+    assert_eq!(b.list_names(), ["Later", "Mixed", "Single"]);
+    assert_eq!(b.titles(), ["One", "Two"]);
+}
+
 /// Deletes the tracks `uids` of `side`, rows and files.
 pub(super) fn delete(side: &Side, uids: &[String]) {
     for uid in uids {

@@ -10,6 +10,9 @@
 //! exchange each way. A tick takes a clock past every clock of the pair, so a
 //! later tick always wins.
 //!
+//! A ticked collection brings the playlists that hold its tracks along
+//! (`Catalog::resolve`), but those unticked here by the person.
+//!
 //! Two different lists with the same name are a conflict ([`conflicts`]):
 //! the item is held (shared by neither) until one device answers
 //! ([`Answer`]); the first answer counts for both.
@@ -22,7 +25,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
 
 use crate::clock::Clock;
-use crate::scope::{ListKind, Parts};
+use crate::scope::{ListKind, Parts, within};
 use crate::scope_file::Summary;
 use crate::settings::Switches;
 
@@ -206,23 +209,29 @@ impl Pair {
         let survivor = c.survivor_item();
         if answer == Answer::Merge {
             let gone = c.item_of(c.goes());
+            // One that only came along with a collection goes on doing so.
+            let ticked = self.on(&c.item);
             if gone != survivor {
+                if ticked {
+                    next.items.insert(
+                        gone.clone(),
+                        Entry {
+                            on: false,
+                            at: at.clone(),
+                        },
+                    );
+                }
+                next.answers.insert(gone, record.clone());
+            }
+            if ticked {
                 next.items.insert(
-                    gone.clone(),
+                    survivor.clone(),
                     Entry {
-                        on: false,
+                        on: true,
                         at: at.clone(),
                     },
                 );
-                next.answers.insert(gone, record.clone());
             }
-            next.items.insert(
-                survivor.clone(),
-                Entry {
-                    on: true,
-                    at: at.clone(),
-                },
-            );
             next.answers.insert(survivor, record.clone());
         }
         next.answers.insert(c.item.clone(), record);
@@ -269,7 +278,8 @@ impl Pair {
     }
 
     /// The ticked collections and lists, but those in `held` (a name
-    /// conflict not answered yet).
+    /// conflict not answered yet). Neither those lists nor the unticked ones
+    /// come along with a ticked collection.
     pub fn parts(&self, held: &BTreeSet<String>) -> Parts {
         let mut parts = Parts::default();
         for item in self.ticked().filter(|i| !held.contains(*i)) {
@@ -279,7 +289,35 @@ impl Pair {
                 parts.playlists.insert(key.to_owned());
             }
         }
+        if !parts.collection_ids.is_empty() {
+            let held = held.iter().filter_map(|i| i.strip_prefix(LIST));
+            parts.without = held.map(str::to_owned).chain(self.unticked()).collect();
+        }
         parts
+    }
+
+    /// The lists unticked by the person (by their sync key).
+    fn unticked(&self) -> impl Iterator<Item = String> {
+        let off = self.items.iter().filter(|(_, e)| !e.on);
+        off.filter_map(|(k, _)| k.strip_prefix(LIST).map(str::to_owned))
+    }
+
+    /// The playlists of `s` that come along with a ticked collection and are
+    /// not ticked themselves (by their sync key).
+    pub fn along(&self, s: &Summary) -> BTreeSet<String> {
+        let off: BTreeSet<String> = self.unticked().collect();
+        let parents: BTreeMap<&str, &str> = s
+            .lists
+            .iter()
+            .filter_map(|l| Some((l.key.as_str(), l.parent.as_deref()?)))
+            .collect();
+        s.lists
+            .iter()
+            .filter(|l| l.brought_by.iter().any(|id| self.on(&collection_item(id))))
+            .filter(|l| !self.on(&list_item(&l.key)))
+            .filter(|l| !within(&l.key, &off, |k| parents.get(k).copied()))
+            .map(|l| l.key.clone())
+            .collect()
     }
 
     /// The kinds of settings ticked.
@@ -411,10 +449,11 @@ pub enum ConflictKind {
 }
 
 /// Two different collections or lists with the same name, one on each
-/// device, one of them ticked for the pair.
+/// device, one of them ticked for the pair or coming along with a ticked
+/// collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
-    /// The ticked item.
+    /// The ticked item, or the one that comes along.
     pub item: String,
     pub kind: ConflictKind,
     pub name: String,
@@ -442,6 +481,16 @@ impl Conflict {
             ConflictKind::Collection => collection_item(id),
             ConflictKind::List => list_item(id),
         }
+    }
+
+    /// The item ids of the two.
+    pub fn items(&self) -> [String; 2] {
+        [self.item_of(&self.here), self.item_of(&self.there)]
+    }
+
+    /// Whether `other` is about the same two.
+    fn is_about(&self, other: &Self) -> bool {
+        (self.kind, &self.here, &self.there) == (other.kind, &other.here, &other.there)
     }
 
     /// The item id of the survivor.
@@ -503,12 +552,17 @@ fn namesake_list(key: &str, named: &Summary, has: &Summary) -> Option<(String, S
 }
 
 /// The name conflicts of the pair, seen from this device (`here`: its
-/// summary; `there`: the other's): each ticked item that one device has and
-/// the other lacks, while the other has a different one of the same name.
-/// Answered items are not conflicts any more.
+/// summary; `there`: the other's): each ticked item, and each playlist that
+/// comes along with one, that one device has and the other lacks, while the
+/// other has a different one of the same name. Answered items are not
+/// conflicts any more, and the same two are one conflict.
 pub fn conflicts(pair: &Pair, here: &Summary, there: &Summary) -> Vec<Conflict> {
-    let mut out = Vec::new();
-    for item in pair.ticked().filter(|i| !pair.answers.contains_key(*i)) {
+    let mut out: Vec<Conflict> = Vec::new();
+    let mut along = pair.along(here);
+    along.extend(pair.along(there));
+    let along: Vec<String> = along.iter().map(|k| list_item(k)).collect();
+    let items = pair.ticked().chain(along.iter().map(String::as_str));
+    for item in items.filter(|i| !pair.answers.contains_key(*i)) {
         let (kind, id) = if let Some(id) = item.strip_prefix(COLLECTION) {
             (ConflictKind::Collection, id)
         } else if let Some(key) = item.strip_prefix(LIST) {
@@ -534,21 +588,26 @@ pub fn conflicts(pair: &Pair, here: &Summary, there: &Summary) -> Vec<Conflict> 
             _ => None,
         };
         if let Some((here_id, there_id, name)) = found {
-            out.push(Conflict {
+            let c = Conflict {
                 item: item.to_owned(),
                 kind,
                 name,
                 here: here_id,
                 there: there_id,
-            });
+            };
+            let known = out.iter().any(|o| c.is_about(o));
+            let answered = c.items().iter().any(|i| pair.answers.contains_key(i));
+            if !known && !answered {
+                out.push(c);
+            }
         }
     }
     out
 }
 
-/// The items held back by `conflicts`.
+/// The items held back by `conflicts`: both of each.
 pub fn held(conflicts: &[Conflict]) -> BTreeSet<String> {
-    conflicts.iter().map(|c| c.item.clone()).collect()
+    conflicts.iter().flat_map(Conflict::items).collect()
 }
 
 #[cfg(test)]

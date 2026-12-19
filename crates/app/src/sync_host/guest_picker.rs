@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use fades_syncdata::{ListKind, Summary, scope_db};
+use fades_syncdata::{ListKind, Summary, SummaryList, scope_db};
 
 use super::SyncHost;
 
@@ -29,14 +29,20 @@ fn summary_of(lib: &mut fades_library::Library) -> Result<Summary, String> {
 }
 
 /// The playlists of `lists` with the smart lists and collections of
-/// `counted`.
+/// `counted`, and the collections it found to bring each playlist along.
 fn with_counted(lists: &Summary, counted: Summary) -> Summary {
-    let smart = counted
+    let (smart, others): (Vec<SummaryList>, Vec<SummaryList>) = counted
         .lists
         .into_iter()
-        .filter(|l| l.kind == Some(ListKind::Smart));
+        .partition(|l| l.kind == Some(ListKind::Smart));
+    let brought: BTreeMap<String, Vec<String>> =
+        others.into_iter().map(|l| (l.key, l.brought_by)).collect();
+    let playlists = lists.lists.iter().map(|l| SummaryList {
+        brought_by: brought.get(&l.key).cloned().unwrap_or_default(),
+        ..l.clone()
+    });
     Summary {
-        lists: lists.lists.iter().cloned().chain(smart).collect(),
+        lists: playlists.chain(smart).collect(),
         collections: counted.collections,
         ..lists.clone()
     }

@@ -189,6 +189,7 @@ mod tests {
                 query: None,
                 tracks: tracks.iter().map(|s| (*s).to_owned()).collect(),
                 collections: Vec::new(),
+                brought_by: Vec::new(),
             };
         let lists = [
             list("f", "Gigs", ListKind::Folder, None, &[]),

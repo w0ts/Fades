@@ -73,6 +73,7 @@ pub(crate) fn full_catalog(
         && shared
             .get(&collections.list()[0].id)
             .is_none_or(Vec::is_empty);
+    let mut all: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (i, name) in scopes.names().into_iter().enumerate() {
         // One that arrived is offered again where another device lost it.
         let wanted = collections.list().get(i).and_then(|c| wanted.get(&c.id));
@@ -80,12 +81,15 @@ pub(crate) fn full_catalog(
             !arrived.contains(id)
                 || wanted.is_some_and(|w| uids.get(id).is_some_and(|uid| w.contains(uid)))
         };
-        let members: BTreeSet<String> = tracks
+        let here: Vec<i64> = tracks
             .iter()
-            .filter(|t| offered(&t.id))
             .filter(|t| scopes.holds(&name, t) == Some(true))
-            .filter_map(|t| uids.get(&t.id).cloned())
+            .map(|t| t.id)
             .collect();
+        let uid = |id: &i64| uids.get(id).cloned();
+        all.insert(name.clone(), here.iter().filter_map(uid).collect());
+        let offers = here.iter().filter(|id| offered(id));
+        let members: BTreeSet<String> = offers.filter_map(uid).collect();
         // The empty collection of a fresh install is nothing to share, nor
         // one of the same name as another device's.
         if i == 0 && untouched && members.is_empty() {
@@ -97,7 +101,7 @@ pub(crate) fn full_catalog(
         .into_iter()
         .filter(|c| catalog.collections.contains_key(&c.name))
         .collect();
-    Ok(catalog)
+    Ok(catalog.with_brought(&all))
 }
 
 /// Each collection of this device's identity, name and the devices it is
