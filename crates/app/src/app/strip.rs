@@ -92,7 +92,7 @@ impl App {
             .with_active(false)
             .with_always_on_top();
         let id = egui::ViewportId::from_hash_of("strip-bar");
-        let open = ctx.show_viewport_immediate(id, builder, |root, _| {
+        ctx.show_viewport_immediate(id, builder, |root, _| {
             // Right before it is painted: a change of size made it solid.
             #[cfg(target_os = "macos")]
             system::clear_ground();
@@ -109,9 +109,9 @@ impl App {
             if focused && !open && !ctx.egui_wants_keyboard_input() {
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
             }
-            open
+            #[cfg(target_os = "macos")]
+            self.full_screen.strip_drawn(open);
         });
-        self.full_screen.strip_drawn(open);
         true
     }
 

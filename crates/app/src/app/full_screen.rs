@@ -46,10 +46,6 @@ impl FullScreen {
         self.drawn = Some(open);
     }
 
-    /// Only macOS has the strip.
-    #[cfg(not(target_os = "macos"))]
-    pub(crate) fn strip_drawn(&mut self, _open: bool) {}
-
     /// Full screen with a camera housing, for the tests.
     #[cfg(test)]
     pub(crate) fn strip_for_test(&mut self, notch: super::notch::Notch) {
