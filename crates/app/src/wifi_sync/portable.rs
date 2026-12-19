@@ -234,6 +234,7 @@ pub(crate) const NEVER: &[&str] = &[
     "factory_kits_installed",
     "factory_kits",
     "hidden_tree_nodes",
+    "show_track_editor",
     "tree_order",
     "not_guest_drives",
     "guest_collections",

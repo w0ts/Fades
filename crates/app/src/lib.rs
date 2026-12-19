@@ -713,8 +713,7 @@ impl App {
                 browser.set_sources_hidden(settings.browser_sources_hidden);
                 browser.favorites.clone_from(&settings.favorites);
                 browser.panes.favorites = settings.show_favorites;
-                browser
-                    .set_hidden_nodes(&settings.features.tree_nodes(&settings.hidden_tree_nodes));
+                browser.set_hidden_nodes(&settings.hidden_nodes());
                 browser.set_tree_order(&settings.tree_order);
                 browser.features.clone_from(&settings.features);
                 browser.panes.preview_player = settings.show_preview_player;

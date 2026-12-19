@@ -112,6 +112,7 @@ fn full_pane(h: &mut Harness) -> (Vec<ClippedShape>, Rect) {
 #[test]
 fn every_row_and_caption_of_the_pane_has_a_drawn_icon_and_none_an_emoji() {
     let mut h = super::layout::themed("pane-icons");
+    h.app.settings.show_track_editor = true;
     let (shapes, pane) = full_pane(&mut h);
     let marks = marks(&shapes);
     for start in [

@@ -14,6 +14,7 @@ use crate::collections::CollectionAction;
 fn harness(name: &str) -> Harness {
     let mut h = themed(name);
     h.screen = egui::vec2(1500.0, 2400.0);
+    h.app.settings.show_track_editor = true;
     h.frame();
     h
 }

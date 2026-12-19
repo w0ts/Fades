@@ -507,6 +507,9 @@ pub struct Settings {
     pub factory_kits: u8,
     #[serde(deserialize_with = "crate::browser::TreeNode::read_list")]
     pub hidden_tree_nodes: Vec<crate::browser::TreeNode>,
+    /// The Track Editor is offered: its entry in the left pane and in the
+    /// tracks' menu. Off unless ticked, while it is not finished.
+    pub show_track_editor: bool,
     /// The order of the left pane's top-level items, as moved by the
     /// person (empty: the default order; an item missing from it takes its
     /// default place).
@@ -714,6 +717,7 @@ impl Default for Settings {
             factory_kits_installed: false,
             factory_kits: 0,
             hidden_tree_nodes: Vec::new(),
+            show_track_editor: false,
             tree_order: Vec::new(),
             not_guest_drives: Vec::new(),
             guest_collections: Vec::new(),
@@ -797,6 +801,18 @@ impl Settings {
             palette: self.wave_palette,
         };
         look.style(theme, self.wave_custom)
+    }
+
+    /// The left pane's items that do not show: the person's, those of
+    /// switched-off features, and the Track Editor unless it is ticked.
+    pub fn hidden_nodes(&self) -> Vec<crate::browser::TreeNode> {
+        let editor = crate::browser::TreeNode::TrackEditor;
+        let mut hidden = self.hidden_tree_nodes.clone();
+        hidden.retain(|n| *n != editor);
+        if !self.show_track_editor {
+            hidden.push(editor);
+        }
+        self.features.tree_nodes(&hidden)
     }
 
     /// The Track Editor's own waveform style.
@@ -1474,6 +1490,18 @@ mod tests {
         assert_eq!(old.deck_count, 4);
         assert_eq!(old.tempo_range, Settings::default().tempo_range);
         assert!(old.load_only_stopped, "protection is on unless turned off");
+    }
+
+    #[test]
+    fn the_track_editor_shows_only_once_it_is_ticked() {
+        use crate::browser::TreeNode as N;
+        let (mut s, _) = Settings::from_json(r#"{"hidden_tree_nodes": ["Music"]}"#);
+        assert_eq!(s.hidden_nodes(), [N::Music, N::TrackEditor]);
+        s.show_track_editor = true;
+        assert_eq!(s.hidden_nodes(), [N::Music]);
+        // Hidden by its tick in an earlier version: the new tick counts.
+        s.hidden_tree_nodes.push(N::TrackEditor);
+        assert_eq!(s.hidden_nodes(), [N::Music]);
     }
 
     #[test]

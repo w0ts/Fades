@@ -200,6 +200,7 @@ fn a_decks_header_dropped_on_the_track_editor_opens_it() {
     for window in WINDOWS {
         for from in ["cover", "title"] {
             let mut h = Harness::new("deck-drag-onto-editor");
+            h.app.settings.show_track_editor = true;
             staged(&mut h, window);
             let entry = painted(&mut h, "Track Editor")[0];
             let start = handle(&mut h, from);

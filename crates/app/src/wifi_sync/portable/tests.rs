@@ -82,6 +82,7 @@ fn what_never_travels_is_named_in_the_never_list() {
         "live_input",
         "favorites",
         "hidden_tree_nodes",
+        "show_track_editor",
         "tree_order",
         "date_lists",
         "deck_tempo_ranges",

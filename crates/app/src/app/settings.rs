@@ -123,12 +123,7 @@ impl App {
             self.settings.tree_order = order;
         }
         self.browser.set_tree_order(&self.settings.tree_order);
-        self.browser.set_hidden_nodes(
-            &self
-                .settings
-                .features
-                .tree_nodes(&self.settings.hidden_tree_nodes),
-        );
+        self.browser.set_hidden_nodes(&self.settings.hidden_nodes());
         self.browser.features.clone_from(&self.settings.features);
         self.browser.panes.preview_player = self.settings.show_preview_player;
         self.browser.row_height = self.settings.row_height;

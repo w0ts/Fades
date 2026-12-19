@@ -40,6 +40,15 @@ pub(super) struct Facts {
     pub has_own_stems: bool,
     /// The list the tracks were right-clicked in.
     pub list: List,
+    pub editor: Editor,
+}
+
+/// Whether the Track Editor is offered (Preferences' tick).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Editor {
+    #[default]
+    Off,
+    On,
 }
 
 impl Facts {
@@ -201,9 +210,9 @@ pub(super) fn acting_on(id: i64, read_only: bool, local: Option<i64>) -> i64 {
     }
 }
 
-/// The Track Editor takes one track at a time.
+/// The Track Editor takes one track at a time, while it is offered.
 fn editor(f: Facts) -> Option<Entry> {
-    (f.count == 1).then_some(Entry::TrackEditor)
+    (f.count == 1 && f.editor == Editor::On).then_some(Entry::TrackEditor)
 }
 
 fn is_empty(part: &Part) -> bool {
@@ -514,6 +523,7 @@ mod tests {
             id: 7,
             count: 1,
             deck_count: 2,
+            editor: Editor::On,
             ..Facts::default()
         }
     }
@@ -766,6 +776,18 @@ mod tests {
         assert!(
             !entries(several).contains(&Entry::TrackEditor),
             "one at a time"
+        );
+        let off = Facts {
+            editor: Editor::Off,
+            ..guest
+        };
+        assert_eq!(entries(off), [load(0), load(1), Entry::Preview]);
+        assert!(
+            !entries(Facts {
+                editor: Editor::Off,
+                ..one()
+            })
+            .contains(&Entry::TrackEditor)
         );
         assert!(!entries(guest).contains(&Entry::AddToPlaylist));
         let played = Facts {

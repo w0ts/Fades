@@ -219,8 +219,10 @@ fn add_to_playlist_on_a_row_whose_track_is_here_adds_the_local_track() {
 #[test]
 fn a_row_whose_audio_is_not_here_keeps_the_short_panel_and_changes_nothing() {
     let mut h = Harness::new("remote-menu-away");
+    h.app.settings.show_track_editor = true;
     pulled(&mut h);
     h.app.browser.show_remote(DEVICE, None);
+    h.frame();
     let away = row_for(&h, None);
     assert_eq!(h.app.browser.menu_acts_on(away), away);
     let labels = h.app.browser.menu_labels(away);

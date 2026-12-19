@@ -71,6 +71,7 @@ fn a_saved_order_draws_the_pane_and_leads_the_encoder_in_it() {
     let mut h = themed("tree-order-saved");
     h.screen = egui::vec2(1500.0, 2400.0);
     h.app.browser.fill_empty_items();
+    h.app.settings.show_track_editor = true;
     h.app.settings.tree_order = vec![TreeNode::Loops, TreeNode::History, TreeNode::Next];
     h.frame();
     assert_eq!(
@@ -100,6 +101,63 @@ fn a_saved_order_draws_the_pane_and_leads_the_encoder_in_it() {
     );
 }
 
+/// Where Preferences show their page in these tests, its edges left out.
+const PAGE: Rect = Rect::from_min_max(Pos2::new(230.0, 130.0), Pos2::new(800.0, 560.0));
+
+/// Scrolls Preferences' page down until `find` gives a place on it that
+/// stands still.
+fn scroll_to(
+    h: &mut Harness,
+    what: &str,
+    find: impl Fn(&[(String, Rect)]) -> Option<Pos2>,
+) -> Pos2 {
+    let mut last = None;
+    for _ in 0..400 {
+        let on_page = |all: Vec<(String, Rect)>| -> Vec<_> {
+            all.into_iter()
+                .filter(|(_, r)| PAGE.contains(r.center()))
+                .collect()
+        };
+        let found = find(&on_page(texts(&frame_with(h, Vec::new()))));
+        if let (Some(at), Some(before)) = (found, last)
+            && at == before
+        {
+            return at;
+        }
+        last = found;
+        if found.is_none() {
+            let notch = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -40.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame_with(h, vec![egui::Event::PointerMoved(PAGE.center())]);
+            frame_with(h, vec![notch]);
+        }
+    }
+    panic!("{what} is on the page");
+}
+
+/// The first text of the page that reads `name`.
+fn named(name: &str) -> impl Fn(&[(String, Rect)]) -> Option<Pos2> {
+    move |all| all.iter().find(|(t, _)| t == name).map(|(_, r)| r.center())
+}
+
+/// Opens Order, folded on the Library page.
+fn open_order(h: &mut Harness) {
+    let fold = scroll_to(h, "Order", named("Order"));
+    let shapes = frame_with(h, Vec::new());
+    assert!(
+        !texts(&shapes)
+            .iter()
+            .any(|(t, _)| t == "▲" || t == "Reset order"),
+        "folded at first"
+    );
+    click(h, fold, egui::PointerButton::Primary);
+}
+
 #[test]
 fn moving_an_item_up_in_preferences_moves_it_in_the_pane() {
     let mut h = themed("tree-order-prefs");
@@ -107,25 +165,17 @@ fn moving_an_item_up_in_preferences_moves_it_in_the_pane() {
     h.app.browser.fill_empty_items();
     assert_top_to_bottom(&mut h, &["Loops", "History"]);
     h.app.prefs.show_page(Page::Library);
-    h.frame();
-    let shapes = frame_with(&mut h, Vec::new());
-    let all = texts(&shapes);
-    // History's row in Preferences: the arrow most in line with a History
-    // (the pane's History may stand level with another row's arrows).
-    let ups: Vec<Rect> = all
-        .iter()
-        .filter(|(t, _)| t == "▲")
-        .map(|(_, r)| *r)
-        .collect();
-    let (_, up) = all
-        .iter()
-        .filter(|(t, _)| t == "History")
-        .flat_map(|(_, row)| {
-            ups.iter()
-                .map(move |up| ((up.center().y - row.center().y).abs(), up.center()))
+    open_order(&mut h);
+    // History's own arrow: the one in line with it.
+    let up = scroll_to(&mut h, "History's arrow", |all| {
+        let rows = all.iter().filter(|(t, _)| t == "History");
+        rows.flat_map(|(_, row)| {
+            let ups = all.iter().filter(|(t, _)| t == "▲");
+            ups.map(|(_, up)| up.center())
+                .filter(|up| (up.y - row.center().y).abs() < 3.0)
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .expect("History's row in Preferences has its arrows");
+        .next()
+    });
     click(&mut h, up, egui::PointerButton::Primary);
     h.frame();
     let order = &h.app.settings.tree_order;
@@ -285,4 +335,31 @@ fn a_track_dropped_on_a_playlist_still_joins_it_and_moves_nothing() {
         "the order is untouched"
     );
     assert_eq!(h.app.browser.tree_items(), TreeNode::ORDER);
+}
+
+/// Preferences' Library nodes: the Track Editor is off until its tick, and
+/// the buttons that move the nodes wait in Order, folded.
+#[test]
+fn the_track_editor_is_off_by_default_and_the_order_buttons_are_folded() {
+    let mut h = themed("library-nodes-page");
+    h.screen = egui::vec2(1500.0, 2400.0);
+    let pane_has = |h: &mut Harness, name: &str| {
+        h.frame();
+        let shapes = frame_with(h, Vec::new());
+        let area = pane(h);
+        texts(&shapes)
+            .iter()
+            .any(|(t, r)| t == name && area.contains(r.center()))
+    };
+    assert!(pane_has(&mut h, "Tagging"));
+    assert!(!pane_has(&mut h, "Track Editor"), "off by default");
+    h.app.prefs.show_page(Page::Library);
+    let tick = scroll_to(&mut h, "its tick", named("Track Editor"));
+    click(&mut h, tick, egui::PointerButton::Primary);
+    assert!(h.app.settings.show_track_editor);
+    h.app.prefs.open = false;
+    assert!(pane_has(&mut h, "Track Editor"), "ticked, it shows");
+    h.app.prefs.show_page(Page::Library);
+    open_order(&mut h);
+    scroll_to(&mut h, "Reset order", named("Reset order"));
 }

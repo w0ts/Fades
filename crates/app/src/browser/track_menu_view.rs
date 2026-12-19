@@ -11,7 +11,7 @@ use crate::{theme, widgets};
 use super::files::reveal;
 use super::retag::Menu;
 use super::table::Pending;
-use super::track_menu::{Effect, Entry, Facts, Flow, List, Part, acting_on, columns};
+use super::track_menu::{Editor, Effect, Entry, Facts, Flow, List, Part, acting_on, columns};
 use super::{Browser, BrowserAction, Source};
 
 /// The text size of the panel's buttons.
@@ -72,6 +72,11 @@ impl Browser {
                 || self.generated_stems(id).is_some(),
             can_generate_stems: count == 1 && self.can_generate_stems(id),
             has_own_stems: count == 1 && self.has_own_stems(id),
+            editor: if self.shown(super::TreeNode::TrackEditor) {
+                Editor::On
+            } else {
+                Editor::Off
+            },
             list: match (playlist, &self.source, self.loops) {
                 (_, Source::History(session), _) if self.read_only(id) => {
                     List::GuestPlayed(*session)
