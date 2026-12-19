@@ -89,7 +89,7 @@ pub struct Sync {
     /// Each deck's jump count last seen: a jump of the master deck takes
     /// the clock, and the decks following it, along.
     jumps: [u64; MAX_DECKS],
-    master_jumped: bool,
+    master_beat: MasterBeat,
     rules: Rules,
     pending_tempo: [bool; MAX_DECKS],
     pending_phase: [bool; MAX_DECKS],
@@ -106,6 +106,18 @@ pub struct Sync {
     /// phase meter showed): a deck moved off the phase on purpose starts
     /// there again after a stop.
     own_phase: [f64; MAX_DECKS],
+}
+
+/// What makes the clock take the master deck's beat again.
+#[derive(Debug, Clone, Copy, Default)]
+struct MasterBeat {
+    /// The master jumped, or was let go, this pass.
+    jumped: bool,
+    /// The master is held or plays backwards: the clock runs on without it,
+    /// and takes its beat again once it is back.
+    away: bool,
+    /// SYNC was pressed: a nudge may have moved the master off the clock.
+    asked: bool,
 }
 
 /// The user's choices on who leads and how a start follows.
@@ -172,7 +184,7 @@ impl Default for Sync {
             needs_alignment: [false; MAX_DECKS],
             seeks: [0; MAX_DECKS],
             jumps: [0; MAX_DECKS],
-            master_jumped: false,
+            master_beat: MasterBeat::default(),
             loaded_new: [false; MAX_DECKS],
             loaded: [(0, false); MAX_DECKS],
             rules: Rules {
@@ -200,6 +212,7 @@ impl Sync {
                 self.state.synced[deck] = on;
                 self.state.phase_locked[deck] = on;
                 self.needs_alignment[deck] = on;
+                self.master_beat.asked |= on;
                 self.multiple[deck] = None;
                 self.own_phase[deck] = 0.0;
             }
@@ -223,7 +236,10 @@ impl Sync {
             Command::SetOwnTempoStart(on) => self.rules.own_tempo_start = on,
             Command::SetSampleDecksLead(on) => self.rules.sample_decks_lead = on,
             Command::TempoSync(deck) if deck < MAX_DECKS => self.pending_tempo[deck] = true,
-            Command::PhaseSync(deck) if deck < MAX_DECKS => self.pending_phase[deck] = true,
+            Command::PhaseSync(deck) if deck < MAX_DECKS => {
+                self.pending_phase[deck] = true;
+                self.master_beat.asked = true;
+            }
             Command::SetClockBpm(bpm) if bpm.is_finite() && bpm > 0.0 && !self.state.external => {
                 self.state.clock_bpm = bpm.clamp(MIN_CLOCK_BPM, MAX_CLOCK_BPM);
             }
@@ -321,10 +337,14 @@ impl Sync {
         };
         self.state.leading =
             self.state.link && self.state.master.is_some_and(|m| candidates[m].playing);
-        self.master_jumped = self
-            .state
-            .master
-            .is_some_and(|m| candidates[m].jumps != self.jumps[m]);
+        // A master let go elsewhere has moved as by a jump.
+        let away = self.state.master.is_some_and(|m| candidates[m].away);
+        let returned = std::mem::replace(&mut self.master_beat.away, away) && !away;
+        self.master_beat.jumped = returned
+            || self
+                .state
+                .master
+                .is_some_and(|m| candidates[m].jumps != self.jumps[m]);
         for (seen, c) in self.jumps.iter_mut().zip(candidates) {
             *seen = c.jumps;
         }
@@ -545,7 +565,8 @@ impl Sync {
             lead => lead,
         };
         let master = self.state.master;
-        let realign = self.master_jumped
+        let realign = std::mem::take(&mut self.master_beat.asked)
+            || self.master_beat.jumped
             || master.is_some_and(|m| self.clock_master != Some(m) || !self.was_playing[m]);
         self.clock_master = master;
         let seconds = frames as f64 / f64::from(rate);
@@ -604,7 +625,7 @@ impl Sync {
             return;
         };
         let error = wrap_phase(self.state.clock_beat * multiple + goal - beat);
-        if engaging || self.master_jumped || error.abs() > JUMP_THRESHOLD_BEATS {
+        if engaging || self.master_beat.jumped || error.abs() > JUMP_THRESHOLD_BEATS {
             // On engaging, beat one of the follower's bar goes onto beat
             // one of the master's bar. Not when the follower counts two
             // beats to each of the master's: its bar is then half of one.

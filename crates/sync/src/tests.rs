@@ -519,6 +519,57 @@ fn nudging_the_master_leaves_the_follower_in_place() {
     }
 }
 
+/// Two decks in phase, the first one leading.
+fn in_phase() -> (Sync, [Deck; 2]) {
+    let mut decks = [deck(128.0, 0.1), deck(126.0, 0.37)];
+    let mut sync = Sync::default();
+    sync.handle(Command::SetMaster(Some(0)));
+    sync.handle(Command::SetSync(1, true));
+    decks[0].handle(DeckCommand::Seek { seconds: 20.0 });
+    decks[0].handle(DeckCommand::Play);
+    decks[1].handle(DeckCommand::Play);
+    run(&mut sync, &mut decks, 100);
+    assert!(phase_gap(&decks[0], &decks[1]) < 0.01);
+    (sync, decks)
+}
+
+#[test]
+fn the_follower_is_on_the_beat_of_a_master_held_moved_and_let_go() {
+    for moved in [-0.21, 0.07, 0.13, 3.46] {
+        let (mut sync, mut decks) = in_phase();
+        decks[0].handle(DeckCommand::ScratchStart);
+        decks[0].handle(DeckCommand::ScratchMove(moved));
+        let mut last = decks[1].state().position_s;
+        for _ in 0..13 {
+            run(&mut sync, &mut decks, 1);
+            let now = decks[1].state().position_s;
+            assert!(now > last, "{moved}: the follower plays on meanwhile");
+            last = now;
+        }
+        decks[0].handle(DeckCommand::ScratchEnd);
+        run(&mut sync, &mut decks, 20);
+        let gap = phase_gap(&decks[0], &decks[1]);
+        assert!(gap < 0.01, "{moved}: off the master's beat by {gap}");
+        let s = sync.state();
+        assert!(s.synced[1] && s.phase_locked[1], "{moved}");
+    }
+}
+
+#[test]
+fn sync_pressed_again_finds_the_beat_of_a_master_that_was_nudged() {
+    let (mut sync, mut decks) = in_phase();
+    decks[0].handle(DeckCommand::Nudge(0.06));
+    run(&mut sync, &mut decks, 100);
+    let gap = phase_gap(&decks[0], &decks[1]);
+    assert!(gap > 0.05, "the nudge is the User's: {gap}");
+    sync.handle(Command::SetSync(1, false));
+    run(&mut sync, &mut decks, 5);
+    sync.handle(Command::SetSync(1, true));
+    run(&mut sync, &mut decks, 5);
+    let gap = phase_gap(&decks[0], &decks[1]);
+    assert!(gap < 0.01, "off the master's beat by {gap}");
+}
+
 #[test]
 fn a_restarted_master_takes_the_clock_with_it() {
     let mut decks = [deck(120.0, 0.0), deck(120.0, 0.0)];
