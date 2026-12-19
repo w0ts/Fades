@@ -33,6 +33,11 @@ impl GrowingLanes {
         }
     }
 
+    /// The stems being separated.
+    pub(super) fn stems(&self) -> Arc<GrowingStems> {
+        Arc::clone(&self.growing)
+    }
+
     /// Takes in the blocks separated since the last look.
     fn update(&mut self) {
         for (b, filled) in self.filled.iter_mut().enumerate() {
@@ -160,13 +165,18 @@ impl DeckView {
         }
         loaded.stems = Some(fades_encode::generated_stems());
         loaded.growing = Some(Box::new(GrowingLanes::new(growing)));
+        self.send_stem_controls(out);
+        true
+    }
+
+    /// Sends the deck's stem controls as they are set.
+    pub(super) fn send_stem_controls(&self, out: &mut Vec<Command>) {
         for (stem, controls) in self.stem_controls.iter().enumerate() {
             out.push(Command::Stem(
                 self.index,
                 StemCommand::Controls(stem, *controls),
             ));
         }
-        true
     }
 
     /// The stems being separated moved to another store (flash): the lanes

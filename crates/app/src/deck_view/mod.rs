@@ -1489,12 +1489,7 @@ impl DeckView {
             self.index,
             StemCommand::Mastering(Some(head.master)),
         ));
-        for (stem, controls) in self.stem_controls.iter().enumerate() {
-            out.push(Command::Stem(
-                self.index,
-                StemCommand::Controls(stem, *controls),
-            ));
-        }
+        self.send_stem_controls(out);
         Some(head.info)
     }
 

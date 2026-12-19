@@ -73,8 +73,9 @@ impl DeckView {
     }
 
     /// Takes the deck's track for the next engine, with `state` (what the
-    /// old engine's deck last held). `None`: nothing to keep, or the track
-    /// cannot be handed over (its separation is still running).
+    /// old engine's deck last held), with the stems separated so far while
+    /// its separation runs. `None`: nothing to keep, or no audio to hand
+    /// over.
     pub(crate) fn keep(&mut self, state: &DeckState) -> Option<Kept> {
         // Still decoding: it loads again. Decoded and only analysing: the
         // track is whole, and what the analysis finds is left for next time.
@@ -85,9 +86,11 @@ impl DeckView {
         let streamed = loaded.streamed.as_ref();
         let stem_audio =
             loaded.stem_audio.is_some() || streamed.is_some_and(|s| s.play.layers() > 1);
-        let stems_ok = loaded.stems.is_none() || (stem_audio && loaded.stem_settings.is_some());
+        let stems_ok = loaded.stems.is_none()
+            || loaded.growing.is_some()
+            || (stem_audio && loaded.stem_settings.is_some());
         let audio = loaded.audio.is_some() || streamed.is_some();
-        if !audio || loaded.growing.is_some() || !stems_ok {
+        if !audio || !stems_ok {
             return None;
         }
         self.loading = None;
@@ -158,6 +161,11 @@ impl DeckView {
             },
         };
         self.send_load(material, head, out);
+        // Stems still being separated go on top of the mix just loaded.
+        if let Some(growing) = &loaded.growing {
+            out.push(self.deck(DeckCommand::Grow(growing.stems())));
+            self.send_stem_controls(out);
+        }
         if let Some(grid) = grid {
             let command = self.set_grid(Some(grid));
             out.push(command);

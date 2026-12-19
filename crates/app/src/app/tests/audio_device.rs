@@ -186,6 +186,7 @@ const KEEP: &str = "audio-keep";
 const KEEP_FAILED: &str = "audio-keep-failed";
 const KEEP_PLAYING: &str = "audio-keep-playing";
 const RECORDING: &str = "audio-keep-recording";
+const KEEP_LIVE_STEMS: &str = "audio-keep-live-stems";
 
 fn keep_devices() -> Vec<String> {
     vec![KEEP.to_owned(), KEEP_FAILED.to_owned()]
@@ -264,6 +265,39 @@ fn restarting_the_audio_keeps_the_decks_loaded_where_they_were() {
         h.app.engine_state().sync
     );
     assert!(h.app.audio_device.kept.states.is_none(), "handed over");
+}
+
+/// The sound card went and the speaker runs at another rate, while deck A's
+/// stems were being separated: the deck comes back with its track, the stems
+/// made so far and the separation going on.
+#[test]
+fn restarting_the_audio_keeps_a_deck_whose_stems_are_still_being_made() {
+    let mut h = Harness::new(KEEP_LIVE_STEMS);
+    let growing = super::live_stems_move::deck_with_live_stems(&mut h);
+    let id = h.app.decks[0].track_id();
+    h.app
+        .outbox
+        .push(Command::Deck(0, DeckCommand::Seek { seconds: 2.0 }));
+    h.until_engine("the deck is at 2 s", |s| {
+        (s.decks[0].position_s - 2.0).abs() < 0.2
+    });
+    h.app.settings.device = Some(KEEP_LIVE_STEMS.to_owned());
+    h.app.audio_device.start = renewed_start;
+    h.app.restart_audio(crate::audio_watch::Origin::Change);
+    h.until("the new engine is there", |app| app.engine.is_ok());
+    *h.renderer = renewed(KEEP_LIVE_STEMS);
+    assert_eq!(h.app.decks[0].track_id(), id, "the deck is not empty");
+    h.until_engine("the new engine has the track and its stems back", |s| {
+        let a = &s.decks[0];
+        a.loaded && a.stems && (a.position_s - 2.0).abs() < 0.2
+    });
+    assert!(!h.app.engine_state().decks[0].playing);
+    h.frame();
+    let same =
+        |g: Option<&std::sync::Arc<_>>| g.is_some_and(|g| std::sync::Arc::ptr_eq(g, &growing));
+    assert!(same(h.app.decks[0].growing()), "the deck shows them");
+    let separated = h.app.browser.stem_jobs().live_growing(0);
+    assert!(same(separated.as_ref()), "and the separation goes on");
 }
 
 /// The device let go of came back at another rate (other headphones): the
