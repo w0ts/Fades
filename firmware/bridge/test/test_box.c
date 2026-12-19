@@ -336,16 +336,22 @@ static void hello_request_replays_and_detach_goes_up(void) {
   CHECK(fake.msgs[fake.msg_count - 1].kind == TK_NOTICE && fake.msgs[fake.msg_count - 1].payload[1] == 0x7E);
 }
 
-static void log_lines_go_up_as_notices(void) {
+static void log_lines_wait_for_fades_then_go_up_as_notices(void) {
   reset();
   fake.keep_log = true;
-  box_poll();
-  size_t const before = fake.msg_count;
   box_log("seen %d", 42);
   box_poll();
-  msg_t const *m = &fake.msgs[fake.msg_count - 1];
-  CHECK(fake.msg_count == before + 1 && m->kind == TK_NOTICE && m->payload[0] == TN_LOG);
-  CHECK(m->len == 8 && memcmp(m->payload + 1, "seen 42", 7) == 0);
+  for (size_t i = 0; i < fake.msg_count; i++) CHECK(fake.msgs[i].kind != TK_NOTICE);  // held back
+  down(TK_HELLO_REQUEST, 0, NULL, 0, 256);
+  box_poll();
+  bool seen = false;  // the line written before Fades asked arrives now, first of the lines
+  for (size_t i = 0; i < fake.msg_count && !seen; i++) {
+    msg_t const *m = &fake.msgs[i];
+    if (m->kind != TK_NOTICE || m->payload[0] != TN_LOG) continue;
+    CHECK(m->len == 8 && memcmp(m->payload + 1, "seen 42", 7) == 0);
+    seen = true;
+  }
+  CHECK(seen);
   for (int i = 0; i < BOX_LOG_LINES + 4; i++) box_log("x");
   fake.msg_count = 0;
   box_poll();
@@ -361,5 +367,5 @@ void test_box(void) {
   output_and_control_reach_the_device();
   open_streams_a_vendor_endpoint();
   hello_request_replays_and_detach_goes_up();
-  log_lines_go_up_as_notices();
+  log_lines_wait_for_fades_then_go_up_as_notices();
 }

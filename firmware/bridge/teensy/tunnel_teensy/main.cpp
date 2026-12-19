@@ -15,7 +15,7 @@
 
 #define FW_MAJOR 0
 #define FW_MINOR 2
-#define FW_PATCH 0
+#define FW_PATCH 1
 
 USBHost host;
 USBHub hub1(host);  // hubs first, so they take the hubs
@@ -133,6 +133,43 @@ static void present(void) {
   phone_present(audio, audio_len, itfs, names, cables);
 }
 
+// A controller that has not shown up some time after power-up, or after it went away, gets the
+// port's power switched off and on, which is what unplugging it and plugging it back does.
+// Some start-ups (a phone or tablet powering the box) leave a controller that was already
+// plugged in unseen until then.
+static constexpr uint32_t FIRST_KICK_MS = 4000;
+static constexpr uint32_t KICK_EVERY_MS = 10000;
+static constexpr uint32_t PORT_OFF_MS = 300;
+static constexpr uint32_t PORT_POWER = 1u << 26;  // GPIO_EMC_40: the host port's power switch
+
+static void kick_host_port(bool any) {
+  static uint32_t since = 0;
+  static uint32_t off_at = 0;
+  static bool off = false;
+  static unsigned kicks = 0;
+  uint32_t const now = millis();
+  if (off) {
+    if (now - off_at >= PORT_OFF_MS) {
+      GPIO8_DR_SET = PORT_POWER;
+      off = false;
+      since = now;
+    }
+    return;
+  }
+  if (any) {
+    since = now;
+    kicks = 0;
+    return;
+  }
+  if (now - since < (kicks == 0 ? FIRST_KICK_MS : KICK_EVERY_MS)) return;
+  kicks++;
+  box_log("no device for %lu ms: the port's power goes off and on (%u)",
+          (unsigned long)(now - since), kicks);
+  GPIO8_DR_CLEAR = PORT_POWER;
+  off = true;
+  off_at = now;
+}
+
 void setup() {
   pinMode(LED_BUILTIN, OUTPUT);
   box_init(&platform, box_hello_t{FW_MAJOR, FW_MINOR, FW_PATCH, BOX_BOARD_TEENSY41, BOX_SPEED_HIGH,
@@ -164,6 +201,7 @@ void loop() {
   }
   phone_poll();
   digitalWriteFast(LED_BUILTIN, any);
+  kick_host_port(any);
   static uint32_t logged = 0;
   if (millis() - logged >= 1000) {
     logged = millis();

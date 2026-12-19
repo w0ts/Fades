@@ -599,6 +599,7 @@ pub fn import(device: &Device) -> Import {
             .collect();
         out.mappings = crate::kontrol::s4mk2_import::complete(file, &factory);
     }
+    out.mappings = crate::kontrol::stepped_encoders(native(device), out.mappings);
     out
 }
 
@@ -819,7 +820,11 @@ mod tests {
         };
         let gain = Action::Gain { channel: 0 };
         assert_eq!(rows("Mixer.A.Gain Push"), [(gain, Interaction::Reset)]);
-        assert_eq!(rows("Mixer.A.Gain"), [(gain, Interaction::Direct)]);
+        assert_eq!(
+            rows("Mixer.A.Gain"),
+            [(gain, Interaction::Relative)],
+            "the MK2's gain is an endless encoder: it turns the gain by steps"
+        );
         assert_eq!(interaction(3, false, gain).0, Interaction::Direct);
     }
 

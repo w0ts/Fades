@@ -71,6 +71,32 @@ fn default_mappings(layout: &Layout, extra: Vec<Mapping>) -> Vec<Mapping> {
     v
 }
 
+/// The rows of a native controller, with each control that is an endless
+/// encoder on it turned by steps: an encoder reads a step, never a
+/// position, so a row that set the value from it would send it to an end
+/// (a table made for a model where the same control is a knob, or
+/// imported that way).
+#[must_use]
+pub fn stepped_encoders(native: Option<&str>, rows: Vec<Mapping>) -> Vec<Mapping> {
+    let Some(layout) = native.and_then(|n| layouts().into_iter().find(|l| l.name == n)) else {
+        return rows;
+    };
+    rows.into_iter()
+        .map(|m| {
+            let endless = matches!(&m.input, Input::Hid(name)
+                if layout.encoders.iter().any(|e| e.name == name));
+            if endless && m.interaction == Interaction::Direct {
+                Mapping {
+                    interaction: Interaction::Relative,
+                    ..m
+                }
+            } else {
+                m
+            }
+        })
+        .collect()
+}
+
 fn map(name: &str, action: Action, interaction: Interaction) -> Mapping {
     Mapping::new(Input::Hid(name.to_owned()), action, interaction)
 }
@@ -261,6 +287,25 @@ mod tests {
         assert!(features(z2::NAME).expect("Z2").sound_card);
         assert!(features(z1::NAME).expect("Z1").stored_calibration);
         assert_eq!(features("Unknown"), None);
+    }
+
+    #[test]
+    fn an_encoder_set_like_a_knob_turns_by_steps_on_its_controller() {
+        let gain = |interaction| map("Mixer.A.Gain", Action::Gain { channel: 0 }, interaction);
+        let volume = map(
+            "Mixer.A.Volume",
+            Action::Volume { channel: 0 },
+            Interaction::Direct,
+        );
+        let rows = vec![gain(Interaction::Direct), volume.clone()];
+        let mk2 = stepped_encoders(Some(s4mk2::NAME), rows.clone());
+        assert_eq!(mk2, [gain(Interaction::Relative), volume.clone()]);
+        assert_eq!(
+            stepped_encoders(Some(crate::s4mk3::NAME), rows.clone()),
+            rows,
+            "a knob on the MK3"
+        );
+        assert_eq!(stepped_encoders(None, rows.clone()), rows);
     }
 
     #[test]

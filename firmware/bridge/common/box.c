@@ -90,6 +90,9 @@ static struct {
   uint32_t input_dropped, down_dropped;
   char log[BOX_LOG_LINES][BOX_LOG_LINE + 1];
   size_t log_head, log_count;
+  // Fades asked for a hello at least once: the log goes out from then on, so the lines written
+  // at start-up wait for it instead of being sent before anyone listens.
+  bool linked;
 
   uint8_t scratch[BOX_ATTACH_MAX];
   uint8_t frame[TUNNEL_HEADER_LEN + 1 + TUNNEL_FRAME_MAX_UP + (TUNNEL_FRAME_MAX_UP + 6) / 7];
@@ -424,6 +427,7 @@ static void on_message(uint8_t kind, uint8_t dev, uint8_t const *m, size_t len) 
     case TK_HELLO_REQUEST:
       box_log("hello asked, up %lu ms", (unsigned long)(box.p->now_us() / 1000u));
       box.hello_pending = true;
+      box.linked = true;
       for (size_t i = 0; i < BOX_DEVICES; i++) {
         if (box.slots[i].state == SLOT_LIVE) box.slots[i].state = SLOT_ATTACHING;
       }
@@ -504,7 +508,7 @@ void box_log(char const *format, ...) {
 }
 
 static void poll_log(void) {
-  while (box.log_count > 0) {
+  while (box.linked && box.log_count > 0) {
     char const *line = box.log[box.log_head];
     if (!emit(TK_NOTICE, 0, (uint8_t const *)line, strlen(line))) return;
     box.log_head = (box.log_head + 1) % BOX_LOG_LINES;

@@ -1573,7 +1573,11 @@ impl MappingSet {
             let all_outputs = outputs.len();
             let mut t: table::Table = serde_json::from_value(raw).ok()?;
             let (mappings, unread) = split(mappings);
-            t.mappings = mappings;
+            let native = match &t.owner {
+                table::Owner::Native(name) => Some(name.as_str()),
+                table::Owner::Device(_) => None,
+            };
+            t.mappings = kontrol::stepped_encoders(native, mappings);
             t.outputs = readable(outputs);
             let skipped = unread.len() + all_outputs - t.outputs.len();
             Some((t, skipped, unread))
@@ -1593,6 +1597,13 @@ impl MappingSet {
             unread.extend(rows.into_iter().map(|row| Unread { table: id, row }));
             tables.push(t);
         }
+        let mappings = mappings
+            .into_iter()
+            .flat_map(|m| {
+                let native = m.native.clone();
+                kontrol::stepped_encoders(native.as_deref(), vec![m])
+            })
+            .collect();
         let set = Self {
             mappings,
             midi_inputs: raw.midi_inputs,
