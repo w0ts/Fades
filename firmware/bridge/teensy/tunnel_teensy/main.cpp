@@ -11,11 +11,12 @@
 #include "phone.h"
 #include "relay.h"
 #include "tunnel_driver.h"
+#include "usbdev.h"
 #include "usbmidi.h"
 
 #define FW_MAJOR 0
 #define FW_MINOR 2
-#define FW_PATCH 1
+#define FW_PATCH 6
 
 USBHost host;
 USBHub hub1(host);  // hubs first, so they take the hubs
@@ -123,8 +124,16 @@ static void handle_events(void) {
   }
 }
 
+// While the box holds the controller port off for a host that went quiet, and a little after the
+// power comes back, what it presents stays as it was: a sleeping tablet then finds the same box
+// when it wakes, instead of a box that went away and came back twice.
+static bool hold_layout = false;
+static uint32_t hold_until = 0;  // 0: held until the port's power comes back
+static constexpr uint32_t HOLD_AFTER_MS = 6000;
+
 // What the box presents to the phone: the sound card and the MIDI cables of the devices behind it.
 static void present(void) {
+  if (hold_layout) return;
   static char names[BOX_CABLES][BOX_CABLE_NAME];
   size_t const cables = box_midi_ports(names, BOX_CABLES);
   size_t audio_len;
@@ -133,25 +142,68 @@ static void present(void) {
   phone_present(audio, audio_len, itfs, names, cables);
 }
 
-// A controller that has not shown up some time after power-up, or after it went away, gets the
-// port's power switched off and on, which is what unplugging it and plugging it back does.
-// Some start-ups (a phone or tablet powering the box) leave a controller that was already
-// plugged in unseen until then.
+// The controller port's power is on only while a computer or tablet has set the box up and keeps
+// its bus running. A controller with a power supply of its own can push power back into the box
+// through its cable; a tablet does not take a box that already has power on its plug. With the
+// port's switch off, a box unplugged from the tablet goes dark, and the tablet finds it unpowered,
+// as it expects, whichever is switched on first. A cable pulled out brings no bus reset, only a
+// bus gone quiet, so a bus suspended for a while counts as a host gone too.
+// A controller that has not shown up some time after the port's power came on, or after it went
+// away, gets the power switched off and on, which is what unplugging it and plugging it back does.
+static constexpr uint32_t HOST_GONE_MS = 3000;  // longer than the box's own re-presenting
 static constexpr uint32_t FIRST_KICK_MS = 4000;
 static constexpr uint32_t KICK_EVERY_MS = 10000;
 static constexpr uint32_t PORT_OFF_MS = 300;
 static constexpr uint32_t PORT_POWER = 1u << 26;  // GPIO_EMC_40: the host port's power switch
 
-static void kick_host_port(bool any) {
+static void port_power(bool on) {
+  if (on) {
+    GPIO8_DR_SET = PORT_POWER;
+  } else {
+    GPIO8_DR_CLEAR = PORT_POWER;
+  }
+}
+
+static void run_port_power(bool any) {
+  static bool powered = false;
+  static uint32_t host_seen = 0;
   static uint32_t since = 0;
   static uint32_t off_at = 0;
-  static bool off = false;
+  static bool kicked_off = false;
   static unsigned kicks = 0;
   uint32_t const now = millis();
-  if (off) {
+  bool const host = usbdev_configured() && !usbdev_suspended();
+  if (host) host_seen = now;
+  // Released once the port has had power again long enough for the controller to come back.
+  if (hold_layout && hold_until != 0 && !kicked_off && (int32_t)(now - hold_until) >= 0) {
+    hold_layout = false;
+  }
+  if (!powered) {
+    if (!host) return;
+    powered = true;
+    since = now;
+    kicks = 0;
+    box_log("set up by the host: the controller port's power goes on");
+    port_power(true);
+    if (hold_layout) hold_until = (now + HOLD_AFTER_MS) | 1;
+    return;
+  }
+  if (!host && now - host_seen >= HOST_GONE_MS) {
+    box_log(usbdev_configured() ? "the host's bus is quiet: the controller port's power goes off"
+                                : "the host is gone: the controller port's power goes off");
+    port_power(false);
+    powered = false;
+    kicked_off = false;
+    if (usbdev_configured()) {  // still set up: a host asleep, or the cable out
+      hold_layout = true;
+      hold_until = 0;
+    }
+    return;
+  }
+  if (kicked_off) {
     if (now - off_at >= PORT_OFF_MS) {
-      GPIO8_DR_SET = PORT_POWER;
-      off = false;
+      port_power(true);
+      kicked_off = false;
       since = now;
     }
     return;
@@ -165,8 +217,8 @@ static void kick_host_port(bool any) {
   kicks++;
   box_log("no device for %lu ms: the port's power goes off and on (%u)",
           (unsigned long)(now - since), kicks);
-  GPIO8_DR_CLEAR = PORT_POWER;
-  off = true;
+  port_power(false);
+  kicked_off = true;
   off_at = now;
 }
 
@@ -181,6 +233,7 @@ void setup() {
           (unsigned long)reset);
   present();
   host.begin();
+  port_power(false);  // until a host sets the box up (run_port_power)
 }
 
 void loop() {
@@ -201,7 +254,7 @@ void loop() {
   }
   phone_poll();
   digitalWriteFast(LED_BUILTIN, any);
-  kick_host_port(any);
+  run_port_power(any);
   static uint32_t logged = 0;
   if (millis() - logged >= 1000) {
     logged = millis();

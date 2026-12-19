@@ -43,6 +43,9 @@ void usbdev_start(usbdev_config_t const *config);
 // Lets go of the host (as if unplugged); usbdev_start again to come back with new descriptors.
 void usbdev_stop(void);
 bool usbdev_configured(void);
+// No traffic on the bus for 3 ms or more: the host suspended it, or the cable is out while the
+// box is powered from elsewhere (then no bus reset comes, and the box stays configured).
+bool usbdev_suspended(void);
 bool usbdev_high_speed(void);
 
 // Queues `len` bytes to send on IN endpoint `ep` (1..7), copied; false when its queue is full.

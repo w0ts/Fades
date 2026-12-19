@@ -417,6 +417,7 @@ void usbdev_stop(void) {
 }
 
 bool usbdev_configured(void) { return configured_; }
+bool usbdev_suspended(void) { return (USB1_PORTSC1 & USB_PORTSC1_SUSP) != 0; }
 bool usbdev_high_speed(void) { return (USB1_PORTSC1 & USB_PORTSC1_HSP) != 0; }
 
 bool usbdev_send(uint8_t ep, uint8_t const *data, uint16_t len) {
