@@ -49,6 +49,19 @@ fn preference_of(model: Option<StemModel>) -> Preference {
 
 /// The preference the separations run on: the limit's model when the test or
 /// the person asks for one, else the memory rule (`Preference::Auto`).
+/// The keylock quality a build can play: Light where the Fine engine is
+/// left out (`fine` false), whatever was chosen or measured.
+pub fn built(
+    quality: fades_capability::KeylockQuality,
+    fine: bool,
+) -> fades_capability::KeylockQuality {
+    if fine {
+        quality
+    } else {
+        fades_capability::KeylockQuality::Light
+    }
+}
+
 pub fn stems_preference(effective: Effective) -> Preference {
     preference_of(effective.stem_model)
 }
@@ -146,6 +159,13 @@ impl Idle {
 mod tests {
     use super::*;
     use fades_capability::{Choice, KeylockQuality, LimitChoices};
+
+    #[test]
+    fn a_build_without_the_fine_engine_plays_light() {
+        assert_eq!(built(KeylockQuality::Fine, true), KeylockQuality::Fine);
+        assert_eq!(built(KeylockQuality::Fine, false), KeylockQuality::Light);
+        assert_eq!(built(KeylockQuality::Light, false), KeylockQuality::Light);
+    }
 
     #[test]
     fn a_limit_under_four_shows_two_decks_and_remembers_the_choice() {

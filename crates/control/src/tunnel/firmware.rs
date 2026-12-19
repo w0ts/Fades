@@ -12,7 +12,9 @@ pub const BLOCK_HEADER: usize = 64;
 const FLASH_BASE: u32 = 0x6000_0000;
 
 /// The box's firmware that comes with the app (built with
-/// `RELEASE=1 firmware/bridge/teensy/build.sh`), and its version.
+/// `RELEASE=1 firmware/bridge/teensy/build.sh`), and its version. The file
+/// is left out on a phone or tablet, which cannot install it.
+#[cfg(not(target_os = "ios"))]
 pub const BUNDLED_HEX: &str =
     include_str!("../../../../firmware/bridge/release/bridge-teensy41.hex");
 pub const BUNDLED_VERSION: [u8; 3] = [0, 2, 0];

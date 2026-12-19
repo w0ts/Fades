@@ -1234,6 +1234,8 @@ impl App {
         self.offer_audio(&ctx);
         #[cfg(not(target_os = "ios"))]
         self.offer_bridge_firmware(&ctx);
+        #[cfg(all(target_os = "ios", feature = "accessory"))]
+        fades_control::kontrol::accessory::allow(!self.settings.bridge_box_only);
         self.ask_load_over(&ctx);
         self.update_device_test(&ctx, &state);
         self.update_setup(&ctx);

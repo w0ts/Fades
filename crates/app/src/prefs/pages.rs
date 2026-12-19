@@ -325,15 +325,22 @@ pub(super) fn transport(ui: &mut Ui, s: &mut Settings, s4: bool) {
                 ],
             );
             ui.end_row();
-            search::title(ui, "Keylock quality");
-            // The same setting as the Performance page's Keylock tile.
-            crate::device_test::ui::keylock_select(ui, "keylock quality", &mut s.limits.keylock)
+            // Nothing to choose in a build with the one engine.
+            if fades_engine::FINE {
+                search::title(ui, "Keylock quality");
+                // The same setting as the Performance page's Keylock tile.
+                crate::device_test::ui::keylock_select(
+                    ui,
+                    "keylock quality",
+                    &mut s.limits.keylock,
+                )
                 .on_hover_text(tr(
                     "Fine keeps the pitch exact and the stereo image truer, for about five \
                      times the processor time of Light. Changing it fades a keylocked deck \
                      out and back in",
                 ));
-            ui.end_row();
+                ui.end_row();
+            }
             if s4 {
                 jog_tension_row(ui, s);
             }

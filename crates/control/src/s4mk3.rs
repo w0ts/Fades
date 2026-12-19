@@ -1454,7 +1454,8 @@ fn hid() -> Option<&'static std::sync::Mutex<hidapi::HidApi>> {
 }
 
 /// On iOS there is no HID to open: a controller with an accessory link is
-/// read and lit through it, the others never connect.
+/// read and lit through it, one behind the bridge box through the box, the
+/// others never connect.
 #[cfg(target_os = "ios")]
 fn supervise(
     layout: &'static Layout,
@@ -1464,30 +1465,14 @@ fn supervise(
     status: &LinkStatus,
     wake: &dyn Fn(),
 ) {
-    use crate::kontrol::accessory;
-    let link = accessory::link(layout);
     let mut last = Sent::default();
     while running.load(Ordering::Relaxed) {
         let held = status.held();
-        let by_accessory = link
-            .as_ref()
-            .is_some_and(|l| accessory::session::present(l.protocol));
         let behind_box = crate::tunnel::present(layout.vendor_id, layout.product_id);
-        status.set_present(by_accessory || behind_box, wake);
+        status.set_present(accessory_present(layout) || behind_box, wake);
         let wanted = || running.load(Ordering::Relaxed) && status.held();
-        let session = link
-            .as_ref()
-            .filter(|_| held)
-            .and_then(|l| accessory::session::open(l.protocol).map(|s| (l, s)));
-        if let Some((link, session)) = session {
-            log::info!("{} connected as an accessory", layout.name);
-            connected_while(status, wake, || {
-                read_accessory(
-                    layout, link, &session, events, outputs, &mut last, &wanted, wake,
-                );
-                // Closed before the app hears it is let go of.
-                drop(session);
-            });
+        if held && play_accessory(layout, events, outputs, &mut last, &wanted, status, wake) {
+            // Played until it went away or the app let go of it.
         } else if let Some(device) = held
             .then(|| crate::tunnel::claim(layout.vendor_id, layout.product_id))
             .flatten()
@@ -1502,8 +1487,69 @@ fn supervise(
     }
 }
 
+/// Whether `layout`'s controller is there as an accessory, and those links
+/// are in use (`accessory::allow`).
+#[cfg(all(target_os = "ios", feature = "accessory"))]
+fn accessory_present(layout: &Layout) -> bool {
+    use crate::kontrol::accessory;
+    accessory::usable(accessory::link(layout), accessory::allowed())
+        .is_some_and(|l| accessory::session::present(l.protocol))
+}
+
+/// A build without the accessory links never sees one.
+#[cfg(all(target_os = "ios", not(feature = "accessory")))]
+fn accessory_present(_layout: &Layout) -> bool {
+    false
+}
+
+/// Opens `layout`'s controller as an accessory and plays it until it goes
+/// away, the app lets go of it or the links are switched off. False when
+/// there is no such accessory to open.
+#[cfg(all(target_os = "ios", feature = "accessory"))]
+fn play_accessory(
+    layout: &'static Layout,
+    events: &Sender<(String, InputEvent)>,
+    outputs: &Outputs,
+    last: &mut Sent,
+    wanted: &dyn Fn() -> bool,
+    status: &LinkStatus,
+    wake: &dyn Fn(),
+) -> bool {
+    use crate::kontrol::accessory;
+    let Some(link) = accessory::usable(accessory::link(layout), accessory::allowed()) else {
+        return false;
+    };
+    let Some(session) = accessory::session::open(link.protocol) else {
+        return false;
+    };
+    log::info!("{} connected as an accessory", layout.name);
+    let wanted = || wanted() && accessory::allowed();
+    connected_while(status, wake, || {
+        read_accessory(
+            layout, &link, &session, events, outputs, last, &wanted, wake,
+        );
+        // Closed before the app hears it is let go of.
+        drop(session);
+    });
+    true
+}
+
+/// A build without the accessory links has none to open.
+#[cfg(all(target_os = "ios", not(feature = "accessory")))]
+fn play_accessory(
+    _layout: &'static Layout,
+    _events: &Sender<(String, InputEvent)>,
+    _outputs: &Outputs,
+    _last: &mut Sent,
+    _wanted: &dyn Fn() -> bool,
+    _status: &LinkStatus,
+    _wake: &dyn Fn(),
+) -> bool {
+    false
+}
+
 /// Decodes the accessory's frames until it goes away or the app lets go.
-#[cfg(target_os = "ios")]
+#[cfg(all(target_os = "ios", feature = "accessory"))]
 #[allow(
     clippy::too_many_arguments,
     reason = "the same hand-over as the HID `run`, plus the link"

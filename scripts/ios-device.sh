@@ -51,10 +51,15 @@ PY
 # installers' profile: about 2-3 % less audio CPU, a clean build about twice as
 # long); everyday installs keep the release profile.
 profile="${FADES_IOS_PROFILE:-release}"
-cargo rustc --profile "$profile" -p fades-app --bin Fades --target "$target" -- -C link-arg=-Wl,-platform_version,ios,14.0,26.0
+# FADES_IOS_VARIANT=store builds without the app's default features: no DVS,
+# no Fine keylock engine, no controller over the system's accessory sessions.
+variant="${FADES_IOS_VARIANT:-full}"
+features=()
+[[ "$variant" == store ]] && features=(--no-default-features)
+cargo rustc --profile "$profile" -p fades-app --bin Fades --target "$target" ${features[@]+"${features[@]}"} -- -C link-arg=-Wl,-platform_version,ios,14.0,26.0
 version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="fades-app"))')"
 app="target/ios/Fades-device.app"
-scripts/ios-bundle.sh "target/$target/$profile/Fades" "$app" "$bundle_id" "$version"
+scripts/ios-bundle.sh "target/$target/$profile/Fades" "$app" "$bundle_id" "$version" "$variant"
 
 # The wildcard profile that lists the device, and the identity it names.
 profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"

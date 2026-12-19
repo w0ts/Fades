@@ -49,6 +49,7 @@ impl Feature {
                 self,
                 Self::SampleDecks | Self::DrumMachine | Self::LoopRecorder | Self::LiveKey
             ))
+            && (self != Self::Timecode || fades_engine::TIMECODE)
     }
 
     /// Whether the General page offers its switch; the others are always on

@@ -11,7 +11,29 @@
 //! of their own: one id, then every light block of the controller's HID
 //! layout, one after the other.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::s4mk3::Layout;
+
+/// Whether accessory links are used at all. Off, a controller is reached
+/// through the bridge box only, as in a build without this module.
+static ALLOWED: AtomicBool = AtomicBool::new(true);
+
+/// Switches the accessory links on or off; a session that is open ends.
+pub fn allow(on: bool) {
+    ALLOWED.store(on, Ordering::Relaxed);
+}
+
+#[must_use]
+pub fn allowed() -> bool {
+    ALLOWED.load(Ordering::Relaxed)
+}
+
+/// The link to use now: none while the links are switched off.
+#[must_use]
+pub fn usable(link: Option<Link>, allowed: bool) -> Option<Link> {
+    link.filter(|_| allowed)
+}
 
 #[cfg(target_os = "ios")]
 pub(crate) mod session;
@@ -112,6 +134,14 @@ pub fn lights(link: &Link, layout: &Layout, leds: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_link_is_unused_while_the_links_are_switched_off() {
+        let link = Some(super::S4_MK2);
+        assert_eq!(super::usable(link, true), link);
+        assert_eq!(super::usable(link, false), None);
+        assert_eq!(super::usable(None, true), None);
+    }
+
     use super::*;
     use crate::kontrol::s4mk2;
     use crate::s4mk3::Decoder;

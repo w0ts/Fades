@@ -8,11 +8,20 @@ publish.workspace = true
 
 [dependencies]
 signalsmith-stretch = { path = "../../vendor/signalsmith-stretch" }
-rubberband = { path = "../../vendor/rubberband" }
+rubberband = { path = "../../vendor/rubberband", optional = true }
 
 [features]
+default = ["fine"]
+# The Fine keylock engine. Without it `Fine` is a stand-in that plays its
+# input unstretched, and nothing of the engine's library is built or linked.
+fine = ["dep:rubberband"]
 # Counts the stretchers' work per thread (`work`), for tests and measures.
 work-counters = []
+
+# Checks the real Fine engine's output: nothing to check without it.
+[[test]]
+name = "fine_bit_exact"
+required-features = ["fine"]
 
 [lints]
 workspace = true

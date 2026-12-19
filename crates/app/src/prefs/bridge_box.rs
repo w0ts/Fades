@@ -55,3 +55,17 @@ fn install_button(ui: &mut Ui) {
         tr("To install the newer firmware, plug the box into a computer with Fades."),
     );
 }
+
+/// The switch that leaves a controller's own link to a phone or tablet
+/// unused, so that it is reached through the box only.
+#[cfg(all(target_os = "ios", feature = "accessory"))]
+pub(super) fn only_switch(ui: &mut Ui, s: &mut super::Settings) {
+    ui.add_space(Space::L);
+    super::search::check(ui, &mut s.bridge_box_only, "Bridge box only").on_hover_text(tr(
+        "Controllers are reached through the bridge box only, never by their own link to this device.",
+    ));
+}
+
+/// Nothing to switch where a controller has no link of its own to the device.
+#[cfg(not(all(target_os = "ios", feature = "accessory")))]
+pub(super) fn only_switch(_ui: &mut Ui, _s: &mut super::Settings) {}

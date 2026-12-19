@@ -2170,11 +2170,19 @@ impl Renderer {
 
 /// A deck's keylock engine of this kind, built (off the audio thread).
 pub fn keylock_of(engine: KeylockEngine, sample_rate: u32) -> Keylock {
-    match engine {
-        KeylockEngine::Light => Keylock::Light,
-        KeylockEngine::Fine => Keylock::Fine(FineKeylock::new(sample_rate, STEMS + 1)),
+    if FINE && engine == KeylockEngine::Fine {
+        Keylock::Fine(FineKeylock::new(sample_rate, STEMS + 1))
+    } else {
+        Keylock::Light
     }
 }
+
+/// Whether this build has the Fine keylock engine; without it a deck asked
+/// for Fine plays on Light.
+pub const FINE: bool = cfg!(feature = "fine");
+
+/// Whether this build has the timecode decoder, and so DVS decks.
+pub const TIMECODE: bool = cfg!(feature = "timecode");
 
 /// A gap between two callbacks of `block` each that counts as a stall.
 fn stalled_after(block: Duration) -> Duration {

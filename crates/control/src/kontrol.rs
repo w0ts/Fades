@@ -1,7 +1,7 @@
 use crate::s4mk3::{Analog, Button, Encoder, Jog, Layout, Shifted};
 use crate::{Action, Input, Interaction, Mapping};
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(all(target_os = "ios", feature = "accessory"), test))]
 pub mod accessory;
 pub mod d2;
 pub mod f1;

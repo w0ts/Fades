@@ -7,6 +7,15 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["timecode", "fine", "accessory"]
+# What the build for application stores leaves out (`--no-default-features`):
+# DVS decks, the Fine keylock engine, and controllers over the system's
+# accessory sessions.
+timecode = ["fades-engine/timecode"]
+fine = ["fades-engine/fine"]
+accessory = ["fades-control/accessory"]
+
 [dependencies]
 ab_glyph = "0.2.32"
 anyhow = "1.0.104"
@@ -27,11 +36,11 @@ ureq = "3"
 uuid = { version = "1.28.0", features = ["v4"] }
 fades-analysis = { path = "../analysis" }
 fades-capability = { path = "../capability" }
-fades-control = { path = "../control" }
+fades-control = { path = "../control", default-features = false }
 fades-decode = { path = "../decode" }
 fades-dsp = { path = "../dsp" }
 fades-encode = { path = "../encode" }
-fades-engine = { path = "../engine" }
+fades-engine = { path = "../engine", default-features = false }
 fades-formats = { path = "../formats" }
 fades-library = { path = "../library" }
 fades-mp3 = { path = "../mp3" }

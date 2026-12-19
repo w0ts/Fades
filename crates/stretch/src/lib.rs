@@ -1,3 +1,7 @@
+#[cfg(feature = "fine")]
+mod fine;
+#[cfg(not(feature = "fine"))]
+#[path = "fine_absent.rs"]
 mod fine;
 mod stagger;
 pub mod work;
@@ -643,6 +647,7 @@ mod tests {
         (out, read - pad)
     }
 
+    #[cfg(feature = "fine")]
     #[test]
     fn fine_stretches_tempo_without_changing_pitch_or_leaving_gaps() {
         let (out, read) = fine(1.25, 0.0, 200);
@@ -664,6 +669,7 @@ mod tests {
         assert!((read as f64 - expected).abs() < 12_000.0, "read {read}");
     }
 
+    #[cfg(feature = "fine")]
     #[test]
     fn a_fine_engine_is_handed_in_and_back() {
         let mut s = Stretcher::new(RATE);
@@ -679,6 +685,7 @@ mod tests {
         assert_eq!(s.engine(), Engine::Light);
     }
 
+    #[cfg(feature = "fine")]
     #[test]
     fn fine_transposes_by_semitones() {
         let (out, _) = fine(1.0, 12.0, 120);

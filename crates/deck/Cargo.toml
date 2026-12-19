@@ -9,10 +9,14 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The Fine keylock engine (`fades-stretch`); the app switches it on.
+fine = ["fades-stretch/fine"]
+
 [dependencies]
 fades-decode = { path = "../decode" }
 fades-formats = { path = "../formats" }
-fades-stretch = { path = "../stretch" }
+fades-stretch = { path = "../stretch", default-features = false }
 log = "0.4.34"
 
 [dev-dependencies]

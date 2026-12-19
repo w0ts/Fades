@@ -694,13 +694,16 @@ fn tiles(ui: &mut Ui, s: &mut Settings, status: &Status) {
                 );
             }
         });
-        ui.add_space(Space::PAGE);
-        ui.vertical(|ui| {
-            search::title(ui, "Keylock");
-            let engine = s.limits.keylock.or(auto.keylock);
-            text::chip(ui, tr(&keylock_name(engine)), toolkit::palette().lit);
-            keylock_select(ui, "limit-keylock", &mut s.limits.keylock);
-        });
+        // Nothing to choose in a build with the one engine.
+        if fades_engine::FINE {
+            ui.add_space(Space::PAGE);
+            ui.vertical(|ui| {
+                search::title(ui, "Keylock");
+                let engine = s.limits.keylock.or(auto.keylock);
+                text::chip(ui, tr(&keylock_name(engine)), toolkit::palette().lit);
+                keylock_select(ui, "limit-keylock", &mut s.limits.keylock);
+            });
+        }
         if let Some((capability, _)) = &status.tested {
             let badge = capability.backend.badge();
             if !badge.is_empty() {

@@ -138,6 +138,8 @@ pub(crate) const NEVER: &[&str] = &[
     "deck_tempo_ranges",
     // What this device can do (the device test): never carried to another.
     "limits",
+    // How this device reaches its controllers.
+    "bridge_box_only",
     "deck_count_wanted",
     "fx_panel_mode",
     "fx_snapshots",

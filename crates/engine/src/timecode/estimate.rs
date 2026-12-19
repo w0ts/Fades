@@ -143,5 +143,6 @@ impl Estimate {
     }
 }
 
-#[cfg(test)]
+// They read records made by the decoder's own generator.
+#[cfg(all(test, feature = "timecode"))]
 mod tests;

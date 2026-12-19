@@ -399,6 +399,9 @@ pub struct Settings {
     pub midi_clock_all_ports: bool,
     /// Seconds the clock keeps going after the last deck stopped.
     pub midi_clock_stop_after_s: u32,
+    /// A phone or tablet reaches controllers through the bridge box only,
+    /// never by a controller's own link to it.
+    pub bridge_box_only: bool,
     pub audio_switch: std::collections::BTreeMap<String, bool>,
     pub inactive_devices: std::collections::BTreeMap<String, DeviceAudio>,
     /// The MIDI clock offset (positive sends earlier) of the outputs
@@ -649,6 +652,7 @@ impl Default for Settings {
             midi_clock_outputs: Vec::new(),
             midi_clock_all_ports: false,
             midi_clock_stop_after_s: 10,
+            bridge_box_only: false,
             audio_switch: std::collections::BTreeMap::new(),
             inactive_devices: std::collections::BTreeMap::new(),
             midi_clock_offset_ms: 0,

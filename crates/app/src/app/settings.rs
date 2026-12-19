@@ -926,7 +926,10 @@ impl App {
     pub(crate) fn send_keylock(&mut self) {
         let tested = self.device_test.tested.as_ref().map(|(_, l)| l);
         let effective = crate::device_test::apply::effective(&self.settings, tested);
-        let quality = fades_capability::effective_keylock(effective);
+        let quality = crate::device_test::apply::built(
+            fades_capability::effective_keylock(effective),
+            fades_engine::FINE,
+        );
         self.device_test.keylock_sent = quality;
         let engine = match quality {
             fades_capability::KeylockQuality::Fine => KeylockEngine::Fine,

@@ -19,11 +19,18 @@ pub mod watch;
 
 use std::sync::Arc;
 
-pub use fades_timecode::{
+#[cfg(not(feature = "timecode"))]
+mod absent;
+#[cfg(not(feature = "timecode"))]
+use absent as decoder;
+#[cfg(feature = "timecode")]
+use fades_timecode as decoder;
+
+pub use decoder::{
     Candidate, Config as DecoderConfig, Detection, Detector, Format, Generator, SPEED_33, SPEED_45,
     Table, Upsample,
 };
-use fades_timecode::{Output, Timecoder};
+use decoder::{Output, Timecoder};
 
 pub use band::Margin;
 pub use correction::Correction;
@@ -380,5 +387,6 @@ pub fn decoder_config(
     config
 }
 
-#[cfg(test)]
+// They read records made by the decoder's own generator.
+#[cfg(all(test, feature = "timecode"))]
 mod tests;

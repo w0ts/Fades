@@ -99,6 +99,7 @@ pub(crate) fn seek() {
     counting::add(|w| w.seeks += 1);
 }
 
+#[cfg(any(test, feature = "fine"))]
 #[inline]
 pub(crate) fn feed() {
     counting::add(|w| w.feeds += 1);

@@ -6,6 +6,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["accessory"]
+# On iOS, controllers reached through the system's accessory sessions
+# (`kontrol/accessory`). Without it they come through the bridge box only.
+accessory = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-external-accessory", "dep:dispatch2"]
+
 [dependencies]
 base64 = "0.22"
 midir = "0.11.1"
@@ -37,10 +43,10 @@ rusb = { version = "0.9.4", features = ["vendored"] }
 # On iOS a controller that announces an accessory protocol is read through
 # the system's ExternalAccessory sessions (`kontrol/accessory`).
 [target.'cfg(target_os = "ios")'.dependencies]
-objc2 = "0.6.5"
-objc2-foundation = "0.3.2"
-objc2-external-accessory = "0.3.2"
-dispatch2 = "0.3.1"
+objc2 = { version = "0.6.5", optional = true }
+objc2-foundation = { version = "0.3.2", optional = true }
+objc2-external-accessory = { version = "0.3.2", optional = true }
+dispatch2 = { version = "0.3.1", optional = true }
 
 [lints]
 workspace = true

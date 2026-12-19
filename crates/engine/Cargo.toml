@@ -6,6 +6,14 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["timecode", "fine"]
+# The timecode decoder (`fades-timecode`). Without it a stand-in that reads
+# nothing takes its place (`timecode/absent.rs`) and DVS decks stay silent.
+timecode = ["dep:fades-timecode"]
+# The Fine keylock engine; without it every deck plays on Light.
+fine = ["fades-deck/fine"]
+
 [dependencies]
 cpal = "0.18.2"
 log = "0.4.34"
@@ -19,7 +27,7 @@ fades-link = { path = "../link" }
 fades-mixer = { path = "../mixer" }
 fades-sampler = { path = "../sampler" }
 fades-sync = { path = "../sync" }
-fades-timecode = { path = "../timecode" }
+fades-timecode = { path = "../timecode", optional = true }
 triple_buffer = "9.0.0"
 crossbeam-queue = "0.3.14"
 audio_thread_priority = { version = "0.38", default-features = false }

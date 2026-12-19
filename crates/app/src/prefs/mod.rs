@@ -712,6 +712,7 @@ impl Prefs {
                 let learning = controls.learning();
                 controllers(ui, ctx, s, controls, &mut self.screen_previews);
                 bridge_box::rows(ui);
+                bridge_box::only_switch(ui, s);
                 // Learn mode works on the main window: Preferences step aside.
                 if !learning && controls.learning() {
                     self.open = false;
