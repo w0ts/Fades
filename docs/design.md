@@ -707,20 +707,23 @@ shrinks both rows' buttons and gaps together; the edge stays shared.
   line), grid (beat lines, the downbeat taller). Each is learnable
   (`DeckPanel`).
 
-## Two fingers on a waveform
+## Fingers on a waveform
 
-On a touch screen two fingers work on every big waveform, in the deck and
-above the decks (`two_fingers`):
+On a touch screen, on every big waveform, in the deck and above the decks:
 
-- **Spread or pinched**, they zoom it in or out, on every deck, as − / + do.
-- **Slid right or left**, they speed the playing deck up or slow it down
-  while they move, at most 10 %, as a jog wheel's ring does. A stopped deck
-  stays where it is. On a synced deck the new phase is kept.
+- **One finger slid right or left** speeds the playing deck up or slows it
+  down while it moves, at most 10 %, as a jog wheel's ring does. On a synced
+  deck the new phase is kept. A stopped deck has no speed to bend: the finger
+  moves the track. A tap still searches.
+- **Two fingers slid** (`two_fingers`) hold the track and move it with them,
+  as a mouse's drag does; one finger up, the deck goes on as it was.
+- **Two fingers spread or pinched** zoom it in or out, on every deck, as
+  − / + do.
 
-Which of the two it is settles after 10 points and holds until a finger
-lifts: a zoom never bends the speed, and a slide never zooms. The second
-finger takes the waveform from the first, which then neither holds the track
-nor searches it. One finger holds and moves the track as ever.
+Which of the two a pair does settles after 10 points and holds until a finger
+lifts: a zoom never moves the track, and a slide never zooms. The second
+finger takes the waveform from the first. A mouse or a trackpad drags the
+track as ever.
 
 ## Deck types
 

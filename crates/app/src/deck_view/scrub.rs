@@ -3,8 +3,37 @@
 //! touched jog holds it and follows the pointer, at the waveform's zoom
 //! (`waveform::drag_seconds`); let go, the deck goes on as it was, playing
 //! or paused. A click without a drag keeps doing what it did.
+//!
+//! A finger is not a mouse: slid on a playing deck's waveform it bends the
+//! speed (`bend_seconds`), as a jog wheel's ring does, and two of them hold
+//! the track (`two_fingers`). A stopped deck has no speed to bend: there one
+//! finger moves the track too.
 
 use fades_engine::DeckCommand;
+
+/// Track seconds a point of a finger's slide moves the playing deck: 200
+/// points a second play 8 % faster while they last, as a turn a second of a
+/// jog's ring does.
+const BEND_PER_POINT: f64 = 0.08 / 200.0;
+
+/// Track seconds a finger slid `points` to the right moves the playing deck
+/// by, smoothly: right speeds it up, left slows it down.
+pub(crate) fn bend_seconds(points: f32) -> f64 {
+    f64::from(points) * BEND_PER_POINT
+}
+
+/// What a drag on a deck's big waveforms does, from frame to frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Grab {
+    /// The track is held.
+    pub scrubbing: bool,
+    /// Two fingers hold it (`hold_by_fingers`): no button is down.
+    pub by_fingers: bool,
+    /// The drag is a finger's, bending the playing deck's speed.
+    pub bending: bool,
+    /// How far that finger went since `take_bend`, in points.
+    pub bent: f32,
+}
 
 /// What the pointer did on the waveform this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -56,6 +85,12 @@ mod tests {
         stopped: false,
         down: true,
     };
+
+    #[test]
+    fn a_finger_slid_right_speeds_up_and_left_slows_down() {
+        assert!((bend_seconds(200.0) - 0.08).abs() < 1e-9);
+        assert!((bend_seconds(-10.0) + 0.004).abs() < 1e-9);
+    }
 
     #[test]
     fn a_drag_holds_moves_and_lets_go() {

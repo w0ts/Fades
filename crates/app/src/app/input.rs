@@ -893,25 +893,39 @@ impl App {
         self.carry_out_events(ctx, &events, state);
     }
 
-    /// What two fingers on a waveform asked for: a zoom, or a nudge of the
-    /// playing deck (the jog ring's, held to the same speed).
+    /// What two fingers on a waveform asked for: a zoom, or the track held
+    /// and moved.
     pub(crate) fn move_by_fingers(&mut self, state: &EngineState) {
         use crate::two_fingers::Move;
-        match self.fingers.take_move() {
-            Some((d, Move::Zoom(kind, by))) => self.decks[d].zoom(kind, f64::from(by).recip()),
-            Some((d, Move::Slide(seconds))) => {
-                let s = &state.decks[d];
-                if !s.playing || s.scratching {
-                    return;
-                }
-                if state.sync.synced[d] {
-                    self.outbox
-                        .push(Command::Sync(SyncCommand::ReleasePhase(d)));
-                }
-                let nudge = self.jog[d].nudge(seconds, Instant::now());
-                self.outbox.push(Command::Deck(d, nudge));
+        let Some((d, moved)) = self.fingers.take_move() else {
+            return;
+        };
+        let seconds = match moved {
+            Move::Zoom(kind, by) => return self.decks[d].zoom(kind, f64::from(by).recip()),
+            Move::Hold(seconds) => Some(seconds),
+            Move::LetGo => None,
+        };
+        self.gestures.begin(self.outbox.len());
+        self.decks[d].hold_by_fingers(seconds, &state.decks[d], &mut self.outbox);
+        self.gestures.end(self.outbox.len());
+    }
+
+    /// Bends the playing decks' speed by a finger slid on their waveforms
+    /// (the jog ring's nudge, held to the same speed).
+    pub(crate) fn bend_by_finger(&mut self, state: &EngineState) {
+        for d in 0..DECKS {
+            let points = self.decks[d].take_bend();
+            let s = &state.decks[d];
+            if points == 0.0 || !s.playing || s.scratching {
+                continue;
             }
-            None => {}
+            if state.sync.synced[d] {
+                self.outbox
+                    .push(Command::Sync(SyncCommand::ReleasePhase(d)));
+            }
+            let seconds = crate::deck_view::bend_seconds(points);
+            let nudge = self.jog[d].nudge(seconds, Instant::now());
+            self.outbox.push(Command::Deck(d, nudge));
         }
     }
 

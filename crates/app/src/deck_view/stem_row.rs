@@ -431,7 +431,7 @@ impl DeckView {
                 // opens the big view's layout panel, as around the lanes.
                 self.drag_track(response, *shown, window, state, out);
                 self.layout_popup(response, super::Area::BigView);
-                self.wheel_zoom(ui, *shown, kind);
+                self.wheel_zoom(ui, (*shown, window), kind);
             }
             if let Some(rect) = top_lane {
                 self.zoom_buttons(ui, rect, kind);

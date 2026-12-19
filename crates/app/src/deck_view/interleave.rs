@@ -267,7 +267,7 @@ impl DeckView {
                 self.track_drop(ui, &response);
             }
             self.layout_popup(&response, Area::BigView);
-            self.wheel_zoom(ui, area, ZoomKind::Strip);
+            self.wheel_zoom(ui, (area, window), ZoomKind::Strip);
             if k > 0 {
                 self.plain_marks(&ui.painter_at(area), (area, window), state);
             }

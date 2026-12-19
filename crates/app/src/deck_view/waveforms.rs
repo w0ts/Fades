@@ -246,7 +246,7 @@ impl DeckView {
             egui::Stroke::NONE,
         ));
         self.zoom_buttons(ui, rect, kind);
-        self.wheel_zoom(ui, rect, kind);
+        self.wheel_zoom(ui, (rect, window), kind);
         self.layout_popup(response, Area::BigView);
 
         self.zoom_texture = zoom_texture;
@@ -407,7 +407,8 @@ impl DeckView {
     }
 
     /// Grabbing a big waveform holds the track and moves it with the
-    /// pointer (`scrub`); let go, the deck goes on as it was.
+    /// pointer (`scrub`); let go, the deck goes on as it was. A finger on a
+    /// playing deck bends its speed instead.
     pub(super) fn drag_track(
         &mut self,
         response: &egui::Response,
@@ -423,15 +424,26 @@ impl DeckView {
         } else {
             0.0
         };
+        let started = response.drag_started_by(Primary);
+        let (down, finger) = response
+            .ctx
+            .input(|i| (i.pointer.primary_down(), i.any_touches()));
+        // Settled as the drag starts: a deck stopped or started under the
+        // finger does not change what the finger does.
+        self.grab.bending = down && (self.grab.bending || (started && finger && state.playing));
+        if self.grab.bending {
+            self.grab.bent += dx;
+            return;
+        }
         let drag = super::scrub::Drag {
-            started: response.drag_started_by(Primary),
+            started,
             seconds: if dx == 0.0 {
                 0.0
             } else {
                 waveform::drag_seconds(rect, window, dx)
             },
             stopped: response.drag_stopped_by(Primary),
-            down: response.ctx.input(|i| i.pointer.primary_down()),
+            down: down || self.grab.by_fingers,
         };
         self.scrub(drag, state, out);
         if state.loaded && dragged {
@@ -441,11 +453,35 @@ impl DeckView {
         }
     }
 
+    /// How far a finger slid on the waveform of the playing deck since the
+    /// last call, in points, to bend its speed by.
+    pub(crate) fn take_bend(&mut self) -> f32 {
+        std::mem::take(&mut self.grab.bent)
+    }
+
+    /// Two fingers hold the track and move it by `seconds`; `None` lets it
+    /// go (`two_fingers`).
+    pub(crate) fn hold_by_fingers(
+        &mut self,
+        seconds: Option<f64>,
+        state: &DeckState,
+        out: &mut Vec<Command>,
+    ) {
+        let drag = super::scrub::Drag {
+            started: seconds.is_some() && !self.grab.by_fingers,
+            seconds: seconds.unwrap_or(0.0),
+            stopped: seconds.is_none(),
+            down: seconds.is_some(),
+        };
+        self.grab.by_fingers = drag.down;
+        self.scrub(drag, state, out);
+    }
+
     /// A frame of a scrub: its commands, and the log's gesture lines.
     fn scrub(&mut self, drag: super::scrub::Drag, state: &DeckState, out: &mut Vec<Command>) {
-        let was = self.scrubbing;
+        let was = self.grab.scrubbing;
         let (held, commands) = super::scrub::step(was, state.loaded, drag);
-        self.scrubbing = held;
+        self.grab.scrubbing = held;
         if held != was {
             let what = if held { "starts" } else { "ends" };
             crate::deck_watch::gesture(self.index, "big waveform", what, state.position_s);
@@ -461,11 +497,11 @@ impl DeckView {
         state: &DeckState,
         out: &mut Vec<Command>,
     ) {
-        if !self.scrubbing {
+        if !self.grab.scrubbing {
             return;
         }
         let drag = super::scrub::Drag {
-            down: ctx.input(|i| i.pointer.primary_down()),
+            down: self.grab.by_fingers || ctx.input(|i| i.pointer.primary_down()),
             ..super::scrub::Drag::default()
         };
         self.scrub(drag, state, out);
@@ -849,9 +885,14 @@ impl DeckView {
 
     /// Ctrl + wheel (or a trackpad's pinch) over a zoomed view in `rect`
     /// zooms that kind on every deck, as its − / + do. Two fingers on it
-    /// zoom or slide (`two_fingers`).
-    pub(super) fn wheel_zoom(&mut self, ui: &Ui, rect: Rect, kind: ZoomKind) {
-        crate::two_fingers::offer(ui, self.index, kind, rect);
+    /// zoom it or move the track (`two_fingers`), by the `window` it shows.
+    pub(super) fn wheel_zoom(
+        &mut self,
+        ui: &Ui,
+        (rect, window): (Rect, (f64, f64)),
+        kind: ZoomKind,
+    ) {
+        crate::two_fingers::offer(ui, self.index, kind, (rect, window));
         if !ui.rect_contains_pointer(rect) {
             return;
         }

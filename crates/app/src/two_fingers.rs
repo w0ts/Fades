@@ -1,12 +1,13 @@
 //! Two fingers on a big waveform (iPad, iPhone, a touch screen): spread or
-//! pinched they zoom it, slid left or right they slow the playing deck down
-//! or speed it up, as a jog wheel's ring does.
+//! pinched they zoom it, slid left or right they hold the track and move it,
+//! as a mouse's drag does. (One finger slid bends the playing deck's speed:
+//! `deck_view::scrub`.)
 //!
 //! The finger that lands second takes the waveform from the first: the
-//! pointer the first one drives is let go away from everything, so the track
-//! is not held, searched or a menu opened, and stays away until every finger
+//! pointer the first one drives is let go away from everything, so the deck
+//! is not bent, searched or a menu opened, and stays away until every finger
 //! is up. What the fingers do is settled once per pair (`Way`): a zoom never
-//! bends the speed, and a slide never zooms.
+//! moves the track, and a slide never zooms.
 
 use eframe::egui::{
     Context, Event, Id, LayerId, Modifiers, PointerButton, Pos2, Rect, TouchDeviceId, TouchId,
@@ -25,16 +26,14 @@ const REACH: f32 = 44.0;
 const CLOSEST: f32 = 24.0;
 /// Where the first finger's pointer is let go: over nothing.
 const AWAY: Pos2 = pos2(-10_000.0, -10_000.0);
-/// Track seconds a point of slide moves the deck: 200 points a second play
-/// 8 % faster while they last, as a turn a second of a jog's ring does.
-const SECONDS_PER_POINT: f64 = 0.08 / 200.0;
-
 /// A big waveform as drawn in the last frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Area {
     pub deck: usize,
     pub kind: ZoomKind,
     pub rect: Rect,
+    /// Track seconds a point to the right moves the track (below 0: back).
+    pub seconds_per_point: f64,
     pub layer: LayerId,
 }
 
@@ -42,9 +41,10 @@ fn areas_id() -> Id {
     Id::unique("two fingers' waveforms")
 }
 
-/// Names the waveform drawn at `rect` for the next touches; not while
-/// controls are being mapped.
-pub(crate) fn offer(ui: &Ui, deck: usize, kind: ZoomKind, rect: Rect) {
+/// Names the waveform drawn at `rect`, showing `window`, for the next
+/// touches; not while controls are being mapped.
+pub(crate) fn offer(ui: &Ui, deck: usize, kind: ZoomKind, (rect, window): (Rect, (f64, f64))) {
+    let seconds_per_point = crate::waveform::drag_seconds(rect, window, 1.0);
     let rect = rect.intersect(ui.clip_rect());
     if !rect.is_positive() || crate::learn_mode::is_on(ui.ctx()) {
         return;
@@ -53,6 +53,7 @@ pub(crate) fn offer(ui: &Ui, deck: usize, kind: ZoomKind, rect: Rect) {
         deck,
         kind,
         rect,
+        seconds_per_point,
         layer: ui.layer_id(),
     };
     ui.ctx().data_mut(|d| {
@@ -72,8 +73,11 @@ pub(crate) fn offered(ctx: &Context) -> Vec<Area> {
 pub(crate) enum Move {
     /// Zooms the decks' views of that kind; above 1, in.
     Zoom(ZoomKind, f32),
-    /// Moves the playing deck by these track seconds, smoothly.
-    Slide(f64),
+    /// Holds the track, from the first one on, and moves it by these
+    /// track seconds.
+    Hold(f64),
+    /// The held track is let go.
+    LetGo,
 }
 
 /// What a pair of fingers does, once it moved enough to tell.
@@ -182,6 +186,7 @@ impl Fingers {
     fn touch(&mut self, id: (TouchDeviceId, TouchId), phase: TouchPhase, pos: Pos2) -> bool {
         match phase {
             TouchPhase::Start => {
+                self.part();
                 self.down.retain(|(on, _)| *on != id);
                 if self.down.is_empty() {
                     self.taken = None;
@@ -193,9 +198,23 @@ impl Fingers {
                     finger.1 = pos;
                 }
             }
-            TouchPhase::End | TouchPhase::Cancel => self.down.retain(|(on, _)| *on != id),
+            TouchPhase::End | TouchPhase::Cancel => {
+                self.down.retain(|(on, _)| *on != id);
+                self.part();
+            }
         }
         phase == TouchPhase::Start
+    }
+
+    /// A finger landed or left: the pair is no more, and what it held is let
+    /// go.
+    fn part(&mut self) {
+        let Some(taken) = &mut self.taken else {
+            return;
+        };
+        if taken.pair.take().and_then(|pair| pair.way) == Some(Way::Slide) {
+            self.moved = Some((taken.area.deck, Move::LetGo));
+        }
     }
 
     /// The second finger landed: the waveform under the first one is taken
@@ -222,29 +241,33 @@ impl Fingers {
             return;
         };
         let &[(_, a), (_, b)] = self.down.as_slice() else {
-            taken.pair = None;
             return;
         };
         let now = [a, b];
         let pair = taken.pair.unwrap_or(Pair::new(now));
         let last = pair.last;
+        let settled = pair.way.or_else(|| way(pair.from, now));
         taken.pair = Some(Pair {
             last: now,
-            way: pair.way.or_else(|| way(pair.from, now)),
+            way: settled,
             ..pair
         });
         let moved = match pair.way {
+            // The track is held as soon as it is told, and moves from there.
+            None => (settled == Some(Way::Slide)).then_some(Move::Hold(0.0)),
             Some(Way::Zoom) => {
                 let by = apart(now).max(CLOSEST) / apart(last).max(CLOSEST);
                 (apart(now) - apart(last) != 0.0).then_some(Move::Zoom(taken.area.kind, by))
             }
             Some(Way::Slide) => {
                 let points = middle(now) - middle(last);
-                (points != 0.0).then_some(Move::Slide(f64::from(points) * SECONDS_PER_POINT))
+                (points != 0.0)
+                    .then_some(Move::Hold(f64::from(points) * taken.area.seconds_per_point))
             }
-            None => None,
         };
-        self.moved = moved.map(|moved| (taken.area.deck, moved));
+        if let Some(moved) = moved {
+            self.moved = Some((taken.area.deck, moved));
+        }
     }
 }
 
@@ -272,6 +295,7 @@ mod tests {
             deck,
             kind: ZoomKind::Deck,
             rect: Rect::from_min_max(pos2(100.0, top), pos2(500.0, top + 100.0)),
+            seconds_per_point: -0.01,
             layer: LayerId::background(),
         }
     }
@@ -341,17 +365,45 @@ mod tests {
     }
 
     #[test]
-    fn fingers_slid_right_speed_up_and_left_slow_down() {
+    fn slid_fingers_hold_the_track_and_move_it_until_one_is_up() {
         let mut fingers = down(250.0, 350.0);
-        assert_eq!(to(&mut fingers, 265.0, 365.0), None, "told");
+        assert_eq!(to(&mut fingers, 255.0, 355.0), None, "not told yet");
+        let held = Some((0, Move::Hold(0.0)));
+        assert_eq!(to(&mut fingers, 265.0, 365.0), held, "told");
         let slide = |moved| match moved {
-            Some((0, Move::Slide(seconds))) => seconds,
+            Some((0, Move::Hold(seconds))) => seconds,
             other => panic!("{other:?}"),
         };
-        assert!((slide(to(&mut fingers, 275.0, 375.0)) - 0.004).abs() < 1e-9);
-        assert!((slide(to(&mut fingers, 255.0, 355.0)) + 0.008).abs() < 1e-9);
+        // To the right goes back in the track, as the waveform follows.
+        assert!((slide(to(&mut fingers, 275.0, 375.0)) + 0.1).abs() < 1e-9);
+        assert!((slide(to(&mut fingers, 255.0, 355.0)) - 0.2).abs() < 1e-9);
         // The fingers spread on the way: still a slide.
-        assert!((slide(to(&mut fingers, 245.0, 385.0)) - 0.004).abs() < 1e-9);
+        assert!((slide(to(&mut fingers, 245.0, 385.0)) + 0.1).abs() < 1e-9);
+        assert_eq!(to(&mut fingers, 245.0, 385.0), None, "held still");
+        feed(&mut fingers, vec![touch(2, TouchPhase::End, 385.0, 150.0)]);
+        assert_eq!(fingers.take_move(), Some((0, Move::LetGo)));
+        feed(&mut fingers, vec![touch(1, TouchPhase::Move, 300.0, 150.0)]);
+        assert_eq!(fingers.take_move(), None, "the other one moves nothing");
+    }
+
+    #[test]
+    fn a_finger_changed_for_another_at_once_does_not_jump() {
+        let mut fingers = down(250.0, 350.0);
+        to(&mut fingers, 270.0, 370.0);
+        let changed = vec![
+            touch(2, TouchPhase::End, 370.0, 150.0),
+            touch(3, TouchPhase::Start, 470.0, 150.0),
+        ];
+        feed(&mut fingers, changed);
+        assert_eq!(fingers.take_move(), Some((0, Move::LetGo)));
+    }
+
+    #[test]
+    fn zooming_fingers_let_nothing_go() {
+        let mut fingers = down(250.0, 350.0);
+        to(&mut fingers, 230.0, 370.0);
+        feed(&mut fingers, vec![touch(2, TouchPhase::End, 370.0, 150.0)]);
+        assert_eq!(fingers.take_move(), None);
     }
 
     #[test]
@@ -418,6 +470,7 @@ mod tests {
             &mut fingers,
             vec![touch(3, TouchPhase::Start, 450.0, 150.0)],
         );
+        assert_eq!(fingers.take_move(), Some((0, Move::LetGo)));
         assert_eq!(to(&mut fingers, 290.0, 390.0), None);
         feed(&mut fingers, vec![touch(3, TouchPhase::End, 450.0, 150.0)]);
         assert_eq!(to(&mut fingers, 295.0, 395.0), None, "told anew");

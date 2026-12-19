@@ -1343,6 +1343,7 @@ impl App {
                     });
                 });
         }
+        self.bend_by_finger(&state);
         self.gestures.end(self.outbox.len());
         self.watchdog_phase(watchdog::Phase::Background);
         self.background_work(ui.ctx(), &state);

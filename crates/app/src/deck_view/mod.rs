@@ -79,6 +79,7 @@ pub(crate) use dvs_rows::{
     needle_rows as dvs_needle_rows, top_rows as dvs_top_rows,
 };
 pub(crate) use header::{clock, sync_press};
+pub(crate) use scrub::bend_seconds;
 pub(crate) use stem_row::{stem_colour, stem_name};
 use waveforms::OverviewKey;
 
@@ -748,8 +749,8 @@ pub struct DeckView {
     /// The sync master is a DVS deck (`App::update`): its tempo wobbles
     /// with the record.
     pub(crate) master_dvs: bool,
-    /// The track held by a drag on a big waveform (`scrub`).
-    scrubbing: bool,
+    /// What a drag on a big waveform does (`scrub`).
+    grab: scrub::Grab,
     pub zoom_s: f64,
     /// The strips' zoom, shown here; the value lives in the settings.
     strip_zoom_s: f64,
@@ -885,7 +886,7 @@ impl DeckView {
             shown_tempo: None,
             shown_fader_tempo: None,
             master_dvs: false,
-            scrubbing: false,
+            grab: scrub::Grab::default(),
             zoom_s: DEFAULT_ZOOM_S,
             strip_zoom_s: DEFAULT_ZOOM_S,
             zoom_click: None,
