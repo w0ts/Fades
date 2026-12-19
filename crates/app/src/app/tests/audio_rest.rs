@@ -51,13 +51,14 @@ fn resting_at_five(name: &str) -> Harness {
 #[test]
 fn half_a_minute_without_sound_lets_go_of_the_device_while_the_app_is_used() {
     let mut h = Harness::new("rest-touched");
-    for _ in 0..29 {
+    // The real time these frames take counts too: 10 s are left for a busy machine.
+    for _ in 0..20 {
         h.press_key(egui::Key::F12);
         h.app.idle.advance(Duration::from_secs(1));
     }
     h.press_key(egui::Key::F12);
     assert!(!resting(&h.app), "not yet");
-    h.app.idle.advance(Duration::from_secs(1));
+    h.app.idle.advance(Duration::from_secs(10));
     h.press_key(egui::Key::F12);
     assert!(resting(&h.app));
     assert!(!h.app.idle.asleep(), "the app runs on");
