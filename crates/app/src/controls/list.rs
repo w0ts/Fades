@@ -51,6 +51,26 @@ pub(super) struct Row {
     pub comment: String,
     pub kind: Type,
     pub connected: bool,
+    /// Connected through the bridge box, not to this device itself.
+    pub through_bridge: bool,
+}
+
+impl Row {
+    /// What stands after the name: the comment, and the way it is connected.
+    fn note(&self) -> String {
+        let bridge = if self.through_bridge {
+            tr("via Fades bridge")
+        } else {
+            ""
+        };
+        let parts = [self.comment.as_str(), bridge];
+        parts
+            .map(str::trim)
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
 }
 
 /// What a row's own buttons asked for.
@@ -211,12 +231,18 @@ impl Controls {
             .devices
             .iter()
             .enumerate()
-            .map(|(i, d)| Row {
-                pick: Selected::Device(i),
-                name: d.name.clone(),
-                comment: d.comment.trim().to_owned(),
-                kind: Type::of(d.kind),
-                connected: d.kind == Kind::Keyboard || midi_connected(d.in_port.as_deref(), &open),
+            .map(|(i, d)| {
+                let port = d.in_port.as_deref();
+                let heard = d.kind == Kind::Midi && midi_connected(port, &open);
+                Row {
+                    pick: Selected::Device(i),
+                    name: d.name.clone(),
+                    comment: d.comment.trim().to_owned(),
+                    kind: Type::of(d.kind),
+                    connected: d.kind == Kind::Keyboard || heard,
+                    through_bridge: heard
+                        && port.is_some_and(fades_control::tunnel::is_box_midi_port),
+                }
             })
             .collect();
         for name in self.listed_natives() {
@@ -227,6 +253,7 @@ impl Controls {
                     comment: String::new(),
                     kind: Type::Native,
                     connected: d.connected(),
+                    through_bridge: d.through_bridge(),
                 });
             }
         }
@@ -536,11 +563,12 @@ fn list_row(ui: &mut Ui, row: &Row, chosen: bool, learning: bool) -> Option<RowA
         crate::toolkit::sans(crate::toolkit::Type::BODY),
         ink,
     );
-    if !row.comment.is_empty() {
+    let note = row.note();
+    if !note.is_empty() {
         painter.text(
             name.right_center() + egui::vec2(Space::M, 0.0),
             egui::Align2::LEFT_CENTER,
-            &row.comment,
+            note,
             crate::toolkit::sans(crate::toolkit::Type::BODY),
             faint,
         );
@@ -611,6 +639,22 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_controller_behind_the_bridge_says_so_after_its_name() {
+        let row = |comment: &str, through_bridge| Row {
+            pick: Selected::Device(0),
+            name: "X1".into(),
+            comment: comment.into(),
+            kind: Type::Midi,
+            connected: true,
+            through_bridge,
+        };
+        assert_eq!(row("", false).note(), "");
+        assert_eq!(row("left", false).note(), "left");
+        assert_eq!(row("", true).note(), "via Fades bridge");
+        assert_eq!(row("left", true).note(), "left · via Fades bridge");
     }
 
     #[test]

@@ -121,6 +121,10 @@ impl Controller for S4Mk3 {
         self.device.present()
     }
 
+    fn through_bridge(&self) -> bool {
+        self.connected() && crate::tunnel::drives(self.layout.vendor_id, self.layout.product_id)
+    }
+
     fn hold(&mut self, on: bool) {
         self.device.hold(on);
     }

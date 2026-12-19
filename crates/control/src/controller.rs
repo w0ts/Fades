@@ -29,6 +29,10 @@ pub trait Controller {
     fn present(&self) -> bool {
         self.connected()
     }
+    /// Whether the controller is connected through the bridge box.
+    fn through_bridge(&self) -> bool {
+        false
+    }
     /// Takes the controller when it is plugged in, or lets it go: its
     /// lights out, its device closed, free for others. A controller starts
     /// let go of.

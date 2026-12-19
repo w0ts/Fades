@@ -77,6 +77,13 @@ pub fn present(vendor_id: u16, product_id: u16) -> bool {
     })
 }
 
+/// Whether a driver has the device `vendor_id`:`product_id` through the
+/// bridge box now.
+#[must_use]
+pub fn drives(vendor_id: u16, product_id: u16) -> bool {
+    shared().is_some_and(|hub| hub.drives(vendor_id, product_id))
+}
+
 /// The device `vendor_id`:`product_id` behind the bridge box, for its driver.
 #[must_use]
 pub fn claim(vendor_id: u16, product_id: u16) -> Option<TunnelDevice> {

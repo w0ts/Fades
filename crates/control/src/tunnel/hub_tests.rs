@@ -318,3 +318,15 @@ fn a_device_without_hid_is_claimed_for_its_bulk_endpoints() {
         "nothing more"
     );
 }
+
+#[test]
+fn a_device_is_driven_through_the_box_while_a_driver_has_it() {
+    let (hub, _) = hub_with_box();
+    attach_s4(&hub, 3);
+    assert!(!hub.drives(0x17CC, 0x1310), "there, but no driver has it");
+    let device = hub.claim(0x17CC, 0x1310).expect("the S4");
+    assert!(hub.drives(0x17CC, 0x1310));
+    assert!(!hub.drives(0x17CC, 0x1311), "another model");
+    drop(device);
+    assert!(!hub.drives(0x17CC, 0x1310), "let go of");
+}

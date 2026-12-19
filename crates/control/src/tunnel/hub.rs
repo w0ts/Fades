@@ -161,6 +161,16 @@ impl Hub {
         }
     }
 
+    /// Whether a driver has the device `vendor_id`:`product_id` (`claim`).
+    #[must_use]
+    pub fn drives(&self, vendor_id: u16, product_id: u16) -> bool {
+        self.state().devices.values().any(|d| {
+            d.inputs.is_some()
+                && d.attach.vendor_id == vendor_id
+                && d.attach.product_id == product_id
+        })
+    }
+
     /// The device `vendor_id`:`product_id` behind the box, for a driver to
     /// talk to as to a local HID device, when it is there, has a HID
     /// interface and no driver has it yet.
