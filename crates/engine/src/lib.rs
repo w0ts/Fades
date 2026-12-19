@@ -66,6 +66,7 @@ mod outside;
 pub use outside::{ClockMove, DriveMove, Outside, OutsideMove, ReplayMove};
 mod midi_clock;
 mod prepare_link;
+mod preview_out;
 pub use prepare_link::PrepareTimes;
 mod record;
 mod sched_ffi;
@@ -443,11 +444,15 @@ impl Stats {
     }
 }
 
+/// The main output counts as free below this (-60 dB): what is left of an
+/// effect's tail does not keep the preview away.
+const MAIN_FREE: f32 = 0.001;
+
 #[derive(Debug)]
 pub struct Renderer {
     decks: [Deck; SLOTS],
     preview: Deck,
-    preview_buffer: Box<[f32]>,
+    preview_out: preview_out::PreviewOut,
     mixer: Mixer,
     sync: Sync,
     fx: Rack,
@@ -808,7 +813,7 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
             deck
         }),
         preview: Deck::new(sample_rate),
-        preview_buffer: buffer(),
+        preview_out: preview_out::PreviewOut::new(buffer()),
         mixer: Mixer::new(sample_rate),
         sync: Sync::default(),
         fx: Rack::new(sample_rate),
@@ -1006,6 +1011,8 @@ impl Renderer {
                 self.write_external(block, channels, &pairs);
                 continue;
             }
+            let monitor = monitor.filter(|&(l, r)| l < channels && r < channels);
+            self.preview_without_cue(frames, monitor.is_none());
             let master = &self.master[..2 * frames];
             let cue = &self.cue[..2 * frames];
             let main = if self.main_pair.0 < channels && self.main_pair.1 < channels {
@@ -1022,10 +1029,7 @@ impl Renderer {
                 }
                 frame[main.0] = l;
                 frame[main.1] = r;
-                if let Some((ml, mr)) = monitor
-                    && ml < channels
-                    && mr < channels
-                {
+                if let Some((ml, mr)) = monitor {
                     frame[ml] = cue[2 * i];
                     frame[mr] = cue[2 * i + 1];
                 }
@@ -1087,6 +1091,22 @@ impl Renderer {
         self.channel_workers.given_up()
     }
 
+    /// With no cue output the preview goes out on the main one, as long as
+    /// no deck plays and nothing else is heard there.
+    fn preview_without_cue(&mut self, frames: usize, no_cue: bool) {
+        let len = 2 * frames;
+        let open = no_cue
+            && !self.is_shadow
+            && self.preview.state().playing
+            && !self.decks.iter().any(|d| d.state().playing)
+            && self.master[..len].iter().all(|s| s.abs() < MAIN_FREE);
+        self.preview_out.add(
+            &mut self.master[..len],
+            open,
+            fader_gain(self.mixer.state().master_volume),
+        );
+    }
+
     /// The device test's engine renders this block too, its sound dropped.
     fn render_shadow(&mut self, frames: usize) {
         if let Some(shadow) = self.shadow.as_deref_mut() {
@@ -1109,7 +1129,7 @@ impl Renderer {
             .zip(&self.deck_buffers)
             .map(|(p, b)| (*p, &b[..2 * frames]))
             .chain([
-                (pairs.preview, &self.preview_buffer[..2 * frames]),
+                (pairs.preview, &self.preview_out.buffer[..2 * frames]),
                 // The editor deck has no output of its own: it goes where
                 // the preview player goes.
                 (pairs.preview, &self.deck_buffers[EDITOR][..2 * frames]),
@@ -1942,7 +1962,7 @@ impl Renderer {
                 *m += wet - dry;
             }
         }
-        let preview = &mut self.preview_buffer[..len];
+        let preview = &mut self.preview_out.buffer[..len];
         self.preview.process(preview);
         if !keep(Place::Source, preview) {
             self.preview.restart_sound();
@@ -3811,6 +3831,46 @@ mod tests {
         assert!(peak(2) > 0.01, "cue output carries the preview");
         assert!(peak(0) < 1e-6, "the master does not");
         assert!(controller.state().preview.playing);
+    }
+
+    #[test]
+    fn without_a_cue_output_the_preview_is_heard_on_the_main_one_unless_a_deck_plays() {
+        let (mut renderer, mut controller) = channel(48_000);
+        controller
+            .send(Command::Preview(DeckCommand::Load(tone_track())))
+            .unwrap();
+        controller
+            .send(Command::Preview(DeckCommand::Play))
+            .unwrap();
+        let peak = |renderer: &mut Renderer| {
+            let mut out = vec![0.0f32; 2 * 4096];
+            for _ in 0..4 {
+                renderer.render(&mut out, 2, None);
+            }
+            out.iter().fold(0.0f32, |p, s| p.max(s.abs()))
+        };
+        assert!(peak(&mut renderer) > 0.01, "a laptop's speakers");
+        controller
+            .send(Command::Deck(
+                0,
+                DeckCommand::Load(Arc::new(Track::from_stereo(
+                    RATE,
+                    vec![0.0; 8 * RATE as usize],
+                ))),
+            ))
+            .unwrap();
+        controller
+            .send(Command::Deck(0, DeckCommand::Play))
+            .unwrap();
+        assert!(peak(&mut renderer) < 1e-6, "never over a playing deck");
+        controller
+            .send(Command::Deck(0, DeckCommand::Pause))
+            .unwrap();
+        assert!(peak(&mut renderer) > 0.01, "back once it stops");
+        controller
+            .send(Command::Preview(DeckCommand::Pause))
+            .unwrap();
+        assert!(peak(&mut renderer) < 1e-6, "and silent when paused");
     }
 
     #[test]
