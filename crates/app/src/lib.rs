@@ -286,6 +286,8 @@ fn start(
         }
     };
     let previous = support::log::init();
+    // Before any worker thread lists the MIDI ports.
+    fades_control::midi::start_on_main_thread();
     // After the log opens, so its lines are kept; before the engine starts.
     #[cfg(target_os = "ios")]
     ios_audio::prepare();
