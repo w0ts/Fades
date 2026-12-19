@@ -153,7 +153,7 @@ fn section_break(ui: &mut Ui) {
 /// The room between the groups of a column of equal buttons.
 const SECTION_GAP: f32 = 14.0;
 /// The room between the buttons of a row in a phone's column.
-const PHONE_ROW_GAP: f32 = 4.0;
+pub(super) const PHONE_ROW_GAP: f32 = 4.0;
 
 /// Which part of the master section a row of the app's bar holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -882,9 +882,9 @@ impl App {
     }
 
     /// The same controls for a touch column: the toggles `columns` across (a
-    /// phone's one, a tablet's two), the gear across the whole width, the
-    /// tempo, then AUTO and MASTER side by side; each row `row` tall and the
-    /// groups `gap` apart.
+    /// phone's one, a tablet's two), a tablet's gear across the whole width and
+    /// its tempo (a phone's stand at the column's foot), then AUTO and MASTER
+    /// side by side; each row `row` tall and the groups `gap` apart.
     pub(super) fn tools_group_pairs(
         &mut self,
         ui: &mut Ui,
@@ -921,7 +921,7 @@ impl App {
                 }
             });
         });
-        if super::hub::phone_library(ui.ctx()) {
+        if super::hub::phone_library(ui.ctx()) && !phone {
             self.hub_gear_button(ui, vec2(width, row));
         }
         ui.add_space(gap);

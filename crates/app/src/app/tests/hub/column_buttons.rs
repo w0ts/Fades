@@ -142,9 +142,9 @@ fn an_iphones_buttons_have_the_same_edges_on_both_sides_of_the_column() {
                     "{w}x{high} {side:?}: {row:?} in {edges:?}"
                 );
             }
-            // Only AUTO and MASTER share a row.
+            // Only AUTO and MASTER share a row, and the switch and the gear.
             let shared = rows.iter().filter(|r| r.len() == 2).count();
-            let halves = usize::from(side == PhoneColumn::Tools);
+            let halves = 1 + usize::from(side == PhoneColumn::Tools);
             assert_eq!(shared, halves, "{side:?}: {rows:?}");
             assert!(rows.iter().all(|r| r.len() <= 2), "{rows:?}");
         }
@@ -185,12 +185,12 @@ fn overflow(h: &mut Harness) -> f32 {
 /// Each phone with Link's button, with the MIDI clock's as well (one more
 /// row), and with a set playing (TAKES takes one more row again).
 #[test]
-fn an_iphones_tools_fit_without_scrolling_but_for_the_midi_clock_and_takes() {
+fn an_iphones_tools_fit_without_scrolling_but_for_the_midi_clock_with_takes() {
     const LINK: (bool, bool) = (true, false);
     const LINK_AND_MIDI: (bool, bool) = (true, true);
     // What still scrolls, `(buttons, a set playing)`.
-    let one_more = vec![(LINK_AND_MIDI, false), (LINK, true), (LINK_AND_MIDI, true)];
-    let scrolling = [one_more.clone(), one_more, vec![(LINK_AND_MIDI, true)]];
+    let both = vec![(LINK_AND_MIDI, true)];
+    let scrolling = [both.clone(), both, Vec::new()];
     for ((w, high), expected) in super::PHONES.into_iter().zip(scrolling) {
         let mut h = super::phone_of("column-fits", egui::vec2(w, high));
         h.app.phone_column = PhoneColumn::Tools;

@@ -547,4 +547,26 @@ fn a_phones_column_switches_between_its_pages_and_its_tools() {
         "at the foot: {switch:?} on {:?}",
         h.screen
     );
+    // The settings stand beside it on both sides, and open with one tap.
+    for side in [
+        crate::app::PhoneColumn::Pages,
+        crate::app::PhoneColumn::Tools,
+    ] {
+        h.app.phone_column = side;
+        h.app.prefs.open = false;
+        let (texts, _) = settled(&mut h);
+        let at = |label: &str| texts.iter().find(|(t, _)| t == label).map(|(_, r)| *r);
+        let switch = at("Tools").or_else(|| at("Pages")).expect("the switch");
+        let gear = h.app.hub_gear;
+        assert!(
+            gear.left() > switch.right(),
+            "{side:?}: {gear:?} {switch:?}"
+        );
+        assert!((gear.center().y - switch.center().y).abs() < 1.5);
+        assert!(gear.width() >= 44.0 && gear.height() >= 36.0, "{gear:?}");
+        point(&mut h, gear.center(), Some(true));
+        point(&mut h, gear.center(), Some(false));
+        assert!(h.app.prefs.open, "{side:?}: one tap opens the settings");
+        assert_eq!(h.app.phone_column, side, "and the side stays");
+    }
 }

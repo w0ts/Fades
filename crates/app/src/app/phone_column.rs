@@ -1,15 +1,15 @@
 //! A phone's column of buttons shows one side at a time: its pages (A/B,
 //! C/D, A/B/C/D, Mixer, FX, Library) or its tools (snap, quantize, stems,
-//! Link, REC, SET, settings), each as wide and as tall as a page button,
+//! Link, REC, SET), each as wide and as tall as a page button,
 //! then AUTO and MASTER side by side. The clock, the battery and the meters stand on the pages
-//! side only. The tempo and, under it, the switch between the sides stand
-//! at the column's very bottom, on both, each as wide as the column. The
-//! side stays as it was left.
+//! side only. The tempo, as wide as the column, stands at the column's very
+//! bottom on both sides, and under it, side by side, the switch between the
+//! sides and the settings. The side stays as it was left.
 
 use eframe::egui::{self, Ui};
 use fades_engine::EngineState;
 
-use super::layout::PHONE_TEMPO_SIZE;
+use super::layout::{PHONE_ROW_GAP, PHONE_TEMPO_SIZE};
 use crate::i18n::tr;
 use crate::{App, theme};
 
@@ -64,15 +64,21 @@ impl App {
     }
 
     /// The column's foot on both sides, at its very bottom: the tempo, then
-    /// the switch to the other side, each as wide as the column.
+    /// the switch to the other side beside the settings.
     pub(super) fn phone_column_foot(&mut self, ui: &mut Ui, state: &EngineState, size: egui::Vec2) {
         let t = theme::get(ui.ctx());
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         self.tempo_screen(ui, state, rect, &t, PHONE_TEMPO_SIZE);
-        let switch = crate::toolkit::Button::new(tr(self.phone_column.switch_label())).size(size);
-        if crate::learn_mode::live::clicked(&ui.add(switch)) {
-            self.phone_column = self.phone_column.other();
-        }
+        let half = egui::vec2(((size.x - PHONE_ROW_GAP) / 2.0).floor(), size.y);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = PHONE_ROW_GAP;
+            let label = tr(self.phone_column.switch_label());
+            let switch = ui.add(crate::toolkit::Button::new(label).size(half));
+            if crate::learn_mode::live::clicked(&switch) {
+                self.phone_column = self.phone_column.other();
+            }
+            self.hub_gear_button(ui, half);
+        });
     }
 }
 

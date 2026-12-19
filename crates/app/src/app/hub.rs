@@ -970,7 +970,7 @@ impl App {
                     if self.phone_column == super::PhoneColumn::Tools {
                         self.phone_tools_grid(ui, state, size);
                     } else {
-                        self.phone_foot(ui, size);
+                        self.phone_foot(ui, width);
                     }
                 } else {
                     crate::toolkit::button::fill_size(ui, vec2(width, TOUCH_BUTTON), |ui| {
@@ -1033,13 +1033,8 @@ impl App {
 
     /// A phone's column under AUTO and MASTER: the clock and the battery,
     /// then the same two meters as an iPad's; where they do not fit, the
-    /// column scrolls to them. In learn mode Done stands over them: the gear
-    /// is on the tools side.
-    fn phone_foot(&mut self, ui: &mut Ui, size: egui::Vec2) {
-        if crate::learn_mode::is_on(ui.ctx()) {
-            self.hub_gear_button(ui, size);
-        }
-        let width = size.x;
+    /// column scrolls to them.
+    fn phone_foot(&mut self, ui: &mut Ui, width: f32) {
         self.phone_status(ui, width);
         self.hub_meters(ui, width);
     }

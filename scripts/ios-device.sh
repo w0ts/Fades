@@ -3,6 +3,7 @@
 #
 #   scripts/ios-device.sh "My iPad"            build, sign, install
 #   scripts/ios-device.sh "My iPad" --launch   and start it (unlock the device first)
+#   scripts/ios-device.sh "My iPad" --build    build and sign only (for ios-publish.sh)
 #
 # The device has to be paired (Xcode > Window > Devices and Simulators) and in
 # Developer Mode. The signing profile is the newest wildcard one in Xcode's
@@ -11,7 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-name="${1:?usage: scripts/ios-device.sh \"<device name>\" [--launch]}"
+name="${1:?usage: scripts/ios-device.sh \"<device name>\" [--launch|--build]}"
 launch="${2:-}"
 target=aarch64-apple-ios
 bundle_id=io.github.w0ts.fades
@@ -102,6 +103,10 @@ PLIST
 codesign --force --sign "$(cat "$work/identity")" "$app/Frameworks/libonnxruntime.dylib"
 codesign --force --sign "$(cat "$work/identity")" --entitlements "$work/entitlements.plist" "$app"
 
+if [[ "$launch" == "--build" ]]; then
+    echo "built and signed $app for $name"
+    exit 0
+fi
 xcrun devicectl device install app --device "$udid" "$app"
 echo "installed $bundle_id on $name"
 if [[ "$launch" == "--launch" ]]; then
