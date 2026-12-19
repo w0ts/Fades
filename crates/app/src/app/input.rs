@@ -889,6 +889,28 @@ impl App {
         self.carry_out_events(ctx, &events, state);
     }
 
+    /// What two fingers on a waveform asked for: a zoom, or a nudge of the
+    /// playing deck (the jog ring's, held to the same speed).
+    pub(crate) fn move_by_fingers(&mut self, state: &EngineState) {
+        use crate::two_fingers::Move;
+        match self.fingers.take_move() {
+            Some((d, Move::Zoom(kind, by))) => self.decks[d].zoom(kind, f64::from(by).recip()),
+            Some((d, Move::Slide(seconds))) => {
+                let s = &state.decks[d];
+                if !s.playing || s.scratching {
+                    return;
+                }
+                if state.sync.synced[d] {
+                    self.outbox
+                        .push(Command::Sync(SyncCommand::ReleasePhase(d)));
+                }
+                let nudge = self.jog[d].nudge(seconds, Instant::now());
+                self.outbox.push(Command::Deck(d, nudge));
+            }
+            None => {}
+        }
+    }
+
     /// What the jog wheels still do after their last turn: a scrub that
     /// ended lets go of its deck, a scan catches up.
     fn tick_jogs(&mut self, ctx: &egui::Context, state: &EngineState, now: Instant) {

@@ -185,6 +185,7 @@ mod track_store;
 mod transfer_list;
 mod transfer_view;
 mod trash;
+mod two_fingers;
 #[cfg(test)]
 mod ui_scan;
 mod undo;
@@ -409,6 +410,8 @@ struct App {
     slip_rolls: [slip_roll::SlipRoll; DECKS],
     next_screen: Instant,
     jog: [Jog; DECKS],
+    /// Two fingers on a big waveform.
+    fingers: two_fingers::Fingers,
     platters: [platter::Platter; DECKS],
     link: fades_link::Link,
     link_tempo: f64,
@@ -743,6 +746,7 @@ impl App {
             housekeeping: app::Housekeeping::default(),
             next_screen: Instant::now(),
             jog: [Jog::new(settings.jog_turntable); DECKS],
+            fingers: two_fingers::Fingers::default(),
             platters: [platter::Platter::default(); DECKS],
             link: fades_link::Link::new(fades_engine::DEFAULT_CLOCK_BPM),
             link_tempo: 0.0,
@@ -1035,13 +1039,20 @@ impl eframe::App for App {
         }
     }
 
-    /// Wheel scrolling without smoothing (`wheel`).
+    /// Wheel scrolling without smoothing (`wheel`), and two fingers on a
+    /// waveform (`two_fingers`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let line = ctx.options(|o| o.input_options.line_scroll_speed);
         raw_input.events = wheel::unsmoothed(std::mem::take(&mut raw_input.events), line);
         // The press that woke a sleeping app reaches the screen built for it.
         let replay = self.idle.take_replay();
         raw_input.events.splice(0..0, replay);
+        let areas = two_fingers::offered(ctx);
+        raw_input.events =
+            self.fingers
+                .follow(std::mem::take(&mut raw_input.events), &areas, |at| {
+                    ctx.layer_id_at(at)
+                });
     }
 }
 
@@ -1198,6 +1209,7 @@ impl App {
         }
         self.follow_hardware_main();
         self.handle_controls(&ctx, &state);
+        self.move_by_fingers(&state);
         // The controllers' commands go now, not after the frame's drawing.
         self.flush_with_controls();
         self.update_undo(&ctx);

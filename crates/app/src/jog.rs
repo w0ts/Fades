@@ -121,6 +121,11 @@ impl Jog {
         }
     }
 
+    /// Moves a playing deck by `seconds`, held to the speed the ring is.
+    pub fn nudge(&mut self, seconds: f64, now: Instant) -> DeckCommand {
+        DeckCommand::Nudge(self.capped_bend(seconds, now))
+    }
+
     /// Moves the deck the wheel holds, taking it first when it does not
     /// hold it yet or any more.
     fn hold(&mut self, seconds: f64, scratching: bool, now: Instant) -> Vec<DeckCommand> {

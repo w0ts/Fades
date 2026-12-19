@@ -848,8 +848,10 @@ impl DeckView {
     }
 
     /// Ctrl + wheel (or a trackpad's pinch) over a zoomed view in `rect`
-    /// zooms that kind on every deck, as its − / + do.
+    /// zooms that kind on every deck, as its − / + do. Two fingers on it
+    /// zoom or slide (`two_fingers`).
     pub(super) fn wheel_zoom(&mut self, ui: &Ui, rect: Rect, kind: ZoomKind) {
+        crate::two_fingers::offer(ui, self.index, kind, rect);
         if !ui.rect_contains_pointer(rect) {
             return;
         }

@@ -127,6 +127,7 @@ mod track_lists;
 mod track_sections;
 mod tree_order;
 mod tree_rows;
+mod two_fingers;
 mod undo;
 mod wake_up;
 mod wifi_send;

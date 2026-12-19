@@ -1,0 +1,425 @@
+//! Two fingers on a big waveform (iPad, iPhone, a touch screen): spread or
+//! pinched they zoom it, slid left or right they slow the playing deck down
+//! or speed it up, as a jog wheel's ring does.
+//!
+//! The finger that lands second takes the waveform from the first: the
+//! pointer the first one drives is let go away from everything, so the track
+//! is not held, searched or a menu opened, and stays away until every finger
+//! is up. What the fingers do is settled once per pair (`Way`): a zoom never
+//! bends the speed, and a slide never zooms.
+
+use eframe::egui::{
+    Context, Event, Id, LayerId, Modifiers, PointerButton, Pos2, Rect, TouchDeviceId, TouchId,
+    TouchPhase, Ui, pos2,
+};
+
+use crate::deck_view::ZoomKind;
+
+/// How far the fingers move, in points, before it is settled what they do.
+const SETTLE: f32 = 10.0;
+/// How far above or below the waveform the second finger may land, in
+/// points: the strips are lower than a hand is wide.
+const REACH: f32 = 44.0;
+/// Fingers closer than this, in points, count as this far apart: a zoom
+/// compares distances.
+const CLOSEST: f32 = 24.0;
+/// Where the first finger's pointer is let go: over nothing.
+const AWAY: Pos2 = pos2(-10_000.0, -10_000.0);
+/// Track seconds a point of slide moves the deck: 200 points a second play
+/// 8 % faster while they last, as a turn a second of a jog's ring does.
+const SECONDS_PER_POINT: f64 = 0.08 / 200.0;
+
+/// A big waveform as drawn in the last frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Area {
+    pub deck: usize,
+    pub kind: ZoomKind,
+    pub rect: Rect,
+    pub layer: LayerId,
+}
+
+fn areas_id() -> Id {
+    Id::unique("two fingers' waveforms")
+}
+
+/// Names the waveform drawn at `rect` for the next touches; not while
+/// controls are being mapped.
+pub(crate) fn offer(ui: &Ui, deck: usize, kind: ZoomKind, rect: Rect) {
+    let rect = rect.intersect(ui.clip_rect());
+    if !rect.is_positive() || crate::learn_mode::is_on(ui.ctx()) {
+        return;
+    }
+    let area = Area {
+        deck,
+        kind,
+        rect,
+        layer: ui.layer_id(),
+    };
+    ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<Area>>(areas_id())
+            .push(area);
+    });
+}
+
+/// The waveforms of the last frame, forgotten.
+pub(crate) fn offered(ctx: &Context) -> Vec<Area> {
+    ctx.data_mut(|d| d.remove_temp(areas_id()))
+        .unwrap_or_default()
+}
+
+/// What the fingers asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Move {
+    /// Zooms the decks' views of that kind; above 1, in.
+    Zoom(ZoomKind, f32),
+    /// Moves the playing deck by these track seconds, smoothly.
+    Slide(f64),
+}
+
+/// What a pair of fingers does, once it moved enough to tell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Way {
+    Zoom,
+    Slide,
+}
+
+/// Two fingers down.
+#[derive(Debug, Clone, Copy)]
+struct Pair {
+    from: [Pos2; 2],
+    last: [Pos2; 2],
+    way: Option<Way>,
+}
+
+impl Pair {
+    fn new(at: [Pos2; 2]) -> Self {
+        Self {
+            from: at,
+            last: at,
+            way: None,
+        }
+    }
+}
+
+fn apart([a, b]: [Pos2; 2]) -> f32 {
+    a.distance(b)
+}
+
+fn middle([a, b]: [Pos2; 2]) -> f32 {
+    f32::midpoint(a.x, b.x)
+}
+
+/// What fingers that went `from` there `to` here do: the larger of how far
+/// they spread and how far both slid sideways.
+fn way(from: [Pos2; 2], to: [Pos2; 2]) -> Option<Way> {
+    let spread = (apart(to) - apart(from)).abs();
+    let slid = (middle(to) - middle(from)).abs();
+    (spread.max(slid) >= SETTLE).then_some(if slid > spread { Way::Slide } else { Way::Zoom })
+}
+
+/// The waveform the fingers took, until every one is up.
+#[derive(Debug, Clone, Copy)]
+struct Taken {
+    area: Area,
+    pair: Option<Pair>,
+}
+
+/// The fingers on the screen, in the order they landed.
+#[derive(Debug, Default)]
+pub(crate) struct Fingers {
+    down: Vec<((TouchDeviceId, TouchId), Pos2)>,
+    taken: Option<Taken>,
+    moved: Option<(usize, Move)>,
+}
+
+impl Fingers {
+    /// Takes a frame's `events` in and gives back what the screen sees of
+    /// them. `areas`: the waveforms drawn; `top`: the layer on top at a
+    /// point (a window over a waveform keeps its touches).
+    pub fn follow(
+        &mut self,
+        events: Vec<Event>,
+        areas: &[Area],
+        top: impl Fn(Pos2) -> Option<LayerId>,
+    ) -> Vec<Event> {
+        let mut seen = Vec::with_capacity(events.len());
+        for event in events {
+            match event {
+                Event::Touch {
+                    device_id,
+                    id,
+                    phase,
+                    pos,
+                    ..
+                } => {
+                    seen.push(event);
+                    if self.touch((device_id, id), phase, pos) && self.take(areas, &top) {
+                        seen.extend(let_go());
+                    }
+                }
+                Event::PointerMoved(_)
+                | Event::PointerGone
+                | Event::PointerButton {
+                    button: PointerButton::Primary,
+                    ..
+                } if self.taken.is_some() => {}
+                _ => seen.push(event),
+            }
+        }
+        self.measure();
+        if self.down.is_empty() {
+            self.taken = None;
+        }
+        seen
+    }
+
+    /// What the last events asked for, of which deck.
+    pub fn take_move(&mut self) -> Option<(usize, Move)> {
+        self.moved.take()
+    }
+
+    /// Keeps a finger's place; true when it just landed.
+    fn touch(&mut self, id: (TouchDeviceId, TouchId), phase: TouchPhase, pos: Pos2) -> bool {
+        match phase {
+            TouchPhase::Start => {
+                self.down.retain(|(on, _)| *on != id);
+                if self.down.is_empty() {
+                    self.taken = None;
+                }
+                self.down.push((id, pos));
+            }
+            TouchPhase::Move => {
+                if let Some(finger) = self.down.iter_mut().find(|(on, _)| *on == id) {
+                    finger.1 = pos;
+                }
+            }
+            TouchPhase::End | TouchPhase::Cancel => self.down.retain(|(on, _)| *on != id),
+        }
+        phase == TouchPhase::Start
+    }
+
+    /// The second finger landed: the waveform under the first one is taken
+    /// when the second is on it too, or just above or below.
+    fn take(&mut self, areas: &[Area], top: impl Fn(Pos2) -> Option<LayerId>) -> bool {
+        let (None, &[(_, first), (_, second)]) = (self.taken, self.down.as_slice()) else {
+            return false;
+        };
+        let area = areas.iter().copied().find(|area| {
+            let reach = area.rect.expand2(eframe::egui::vec2(0.0, REACH));
+            area.rect.contains(first)
+                && reach.contains(second)
+                && [first, second]
+                    .into_iter()
+                    .all(|at| top(at).is_none_or(|layer| layer == area.layer))
+        });
+        self.taken = area.map(|area| Taken { area, pair: None });
+        self.taken.is_some()
+    }
+
+    /// What the pair did since the last events.
+    fn measure(&mut self) {
+        let Some(taken) = &mut self.taken else {
+            return;
+        };
+        let &[(_, a), (_, b)] = self.down.as_slice() else {
+            taken.pair = None;
+            return;
+        };
+        let now = [a, b];
+        let pair = taken.pair.unwrap_or(Pair::new(now));
+        let last = pair.last;
+        taken.pair = Some(Pair {
+            last: now,
+            way: pair.way.or_else(|| way(pair.from, now)),
+            ..pair
+        });
+        let moved = match pair.way {
+            Some(Way::Zoom) => {
+                let by = apart(now).max(CLOSEST) / apart(last).max(CLOSEST);
+                (apart(now) - apart(last) != 0.0).then_some(Move::Zoom(taken.area.kind, by))
+            }
+            Some(Way::Slide) => {
+                let points = middle(now) - middle(last);
+                (points != 0.0).then_some(Move::Slide(f64::from(points) * SECONDS_PER_POINT))
+            }
+            None => None,
+        };
+        self.moved = moved.map(|moved| (taken.area.deck, moved));
+    }
+}
+
+/// The first finger's pointer, let go away from everything: what it held is
+/// released there, which is neither a click nor a long press.
+fn let_go() -> [Event; 3] {
+    [
+        Event::PointerMoved(AWAY),
+        Event::PointerButton {
+            pos: AWAY,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerGone,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(deck: usize, top: f32) -> Area {
+        Area {
+            deck,
+            kind: ZoomKind::Deck,
+            rect: Rect::from_min_max(pos2(100.0, top), pos2(500.0, top + 100.0)),
+            layer: LayerId::background(),
+        }
+    }
+
+    fn touch(id: u64, phase: TouchPhase, x: f32, y: f32) -> Event {
+        Event::Touch {
+            device_id: TouchDeviceId(0),
+            id: TouchId(id),
+            phase,
+            pos: pos2(x, y),
+            force: None,
+        }
+    }
+
+    fn feed(fingers: &mut Fingers, events: Vec<Event>) -> Vec<Event> {
+        let areas = [area(0, 100.0), area(1, 300.0)];
+        fingers.follow(events, &areas, |_| Some(LayerId::background()))
+    }
+
+    /// Two fingers down at `a` and `b` (on one height).
+    fn down(a: f32, b: f32) -> Fingers {
+        let mut fingers = Fingers::default();
+        let first = vec![touch(1, TouchPhase::Start, a, 150.0)];
+        assert_eq!(feed(&mut fingers, first.clone()), first);
+        let seen = feed(&mut fingers, vec![touch(2, TouchPhase::Start, b, 150.0)]);
+        assert_eq!(seen.len(), 4, "the pointer is let go");
+        fingers
+    }
+
+    fn to(fingers: &mut Fingers, a: f32, b: f32) -> Option<(usize, Move)> {
+        let moves = vec![
+            touch(1, TouchPhase::Move, a, 150.0),
+            touch(2, TouchPhase::Move, b, 150.0),
+        ];
+        feed(fingers, moves);
+        fingers.take_move()
+    }
+
+    #[test]
+    fn spread_fingers_zoom_in_and_pinched_ones_out() {
+        let mut fingers = down(250.0, 350.0);
+        assert_eq!(to(&mut fingers, 248.0, 352.0), None, "not told yet");
+        assert_eq!(to(&mut fingers, 240.0, 360.0), None, "told");
+        let Some((0, Move::Zoom(ZoomKind::Deck, by))) = to(&mut fingers, 210.0, 390.0) else {
+            panic!("a zoom");
+        };
+        assert!((by - 1.5).abs() < 1e-6);
+        let Some((0, Move::Zoom(_, by))) = to(&mut fingers, 255.0, 345.0) else {
+            panic!("a zoom");
+        };
+        assert!((by - 0.5).abs() < 1e-6);
+        assert_eq!(to(&mut fingers, 255.0, 345.0), None, "held still");
+        let Some((_, Move::Zoom(_, by))) = to(&mut fingers, 300.0, 300.0) else {
+            panic!("a zoom");
+        };
+        assert!(by > 0.2, "fingers that meet: {by}");
+        let slid = to(&mut fingers, 400.0, 400.0);
+        assert_eq!(slid, None, "a zoom never slides");
+    }
+
+    #[test]
+    fn one_finger_still_and_one_moving_zoom() {
+        let mut fingers = down(250.0, 350.0);
+        to(&mut fingers, 250.0, 370.0);
+        let moved = to(&mut fingers, 250.0, 400.0);
+        assert!(matches!(moved, Some((0, Move::Zoom(_, by))) if by > 1.0));
+    }
+
+    #[test]
+    fn fingers_slid_right_speed_up_and_left_slow_down() {
+        let mut fingers = down(250.0, 350.0);
+        assert_eq!(to(&mut fingers, 265.0, 365.0), None, "told");
+        let slide = |moved| match moved {
+            Some((0, Move::Slide(seconds))) => seconds,
+            other => panic!("{other:?}"),
+        };
+        assert!((slide(to(&mut fingers, 275.0, 375.0)) - 0.004).abs() < 1e-9);
+        assert!((slide(to(&mut fingers, 255.0, 355.0)) + 0.008).abs() < 1e-9);
+        // The fingers spread on the way: still a slide.
+        assert!((slide(to(&mut fingers, 245.0, 385.0)) - 0.004).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_pointer_stays_away_until_every_finger_is_up() {
+        let mut fingers = down(250.0, 350.0);
+        let up = |pos| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        let at = pos2(250.0, 150.0);
+        let first = touch(1, TouchPhase::End, 250.0, 150.0);
+        let lifted = vec![first.clone(), up(at), Event::PointerGone];
+        assert_eq!(feed(&mut fingers, lifted), [first]);
+        // The other one left alone moves nothing.
+        let alone = touch(2, TouchPhase::Move, 450.0, 150.0);
+        let events = vec![alone.clone(), Event::PointerMoved(at)];
+        assert_eq!(feed(&mut fingers, events), [alone]);
+        assert_eq!(fingers.take_move(), None);
+        feed(
+            &mut fingers,
+            vec![touch(2, TouchPhase::End, 450.0, 150.0), up(at)],
+        );
+        let next = vec![
+            touch(3, TouchPhase::Start, 250.0, 150.0),
+            Event::PointerMoved(at),
+        ];
+        assert_eq!(feed(&mut fingers, next.clone()), next, "a finger as ever");
+    }
+
+    #[test]
+    fn only_two_fingers_on_one_waveform_take_it() {
+        // Where the second one lands, and whose waveform it takes.
+        for (x, y, takes) in [
+            (300.0, 230.0, true),
+            (300.0, 350.0, false),
+            (600.0, 150.0, false),
+        ] {
+            let mut fingers = Fingers::default();
+            let events = vec![
+                touch(1, TouchPhase::Start, 250.0, 150.0),
+                touch(2, TouchPhase::Start, x, y),
+            ];
+            let seen = feed(&mut fingers, events);
+            assert_eq!(seen.len() > 2, takes, "{x}, {y}");
+        }
+        // A window on top keeps its touches.
+        let mut fingers = Fingers::default();
+        let events = vec![
+            touch(1, TouchPhase::Start, 250.0, 150.0),
+            touch(2, TouchPhase::Start, 350.0, 150.0),
+        ];
+        let window = LayerId::debug();
+        let seen = fingers.follow(events.clone(), &[area(0, 100.0)], |_| Some(window));
+        assert_eq!(seen, events);
+    }
+
+    #[test]
+    fn a_third_finger_stops_it_and_two_left_start_again() {
+        let mut fingers = down(250.0, 350.0);
+        to(&mut fingers, 270.0, 370.0);
+        feed(
+            &mut fingers,
+            vec![touch(3, TouchPhase::Start, 450.0, 150.0)],
+        );
+        assert_eq!(to(&mut fingers, 290.0, 390.0), None);
+        feed(&mut fingers, vec![touch(3, TouchPhase::End, 450.0, 150.0)]);
+        assert_eq!(to(&mut fingers, 295.0, 395.0), None, "told anew");
+    }
+}
