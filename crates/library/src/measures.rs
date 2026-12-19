@@ -21,6 +21,11 @@ CREATE TABLE IF NOT EXISTS track_measures (
 CREATE INDEX IF NOT EXISTS track_measures_family ON track_measures(family);
 ";
 
+/// One track's measures of a family. The `+` keeps the index on the family out
+/// of it: that one leads to the measures of every track, read through for each
+/// track asked for.
+const OF_TRACK: &str = "FROM track_measures WHERE track_id = ?1 AND +family = ?2";
+
 /// Every stored value of every track, by name, then by track.
 pub type Measures = HashMap<String, HashMap<i64, f64>>;
 
@@ -28,10 +33,7 @@ impl Library {
     /// Replaces the measures of `family` of track `id` with `values`.
     pub fn save_measures(&mut self, id: i64, family: &str, values: &[(&str, f64)]) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "DELETE FROM track_measures WHERE track_id = ?1 AND family = ?2",
-            params![id, family],
-        )?;
+        tx.execute(&format!("DELETE {OF_TRACK}"), params![id, family])?;
         {
             let mut insert = tx.prepare(
                 "INSERT OR REPLACE INTO track_measures (track_id, family, name, value)
@@ -76,9 +78,9 @@ impl Library {
 
     /// Those of `tracks` with at least one measure of `family`.
     pub fn measured_of(&self, family: &str, tracks: &[i64]) -> Result<Vec<i64>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT EXISTS (SELECT 1 FROM track_measures WHERE track_id = ?1 AND family = ?2)",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT EXISTS (SELECT 1 {OF_TRACK})"))?;
         let mut out = Vec::new();
         for &id in tracks {
             if stmt.query_row(params![id, family], |r| r.get::<_, bool>(0))? {
@@ -116,6 +118,22 @@ mod tests {
         assert!(lib.measured("other").unwrap().is_empty());
         assert_eq!(lib.measured_of("words", &[id, id + 1]).unwrap(), [id]);
         assert_eq!(lib.measured_of("other", &[id]).unwrap(), [0; 0]);
+    }
+
+    #[test]
+    fn one_tracks_measures_are_looked_up_by_the_track() {
+        let lib = Library::open_in_memory().unwrap();
+        for what in ["SELECT 1", "DELETE"] {
+            let plan: String = lib
+                .conn
+                .query_row(
+                    &format!("EXPLAIN QUERY PLAN {what} {OF_TRACK}"),
+                    params![1, "signal"],
+                    |r| r.get(3),
+                )
+                .unwrap();
+            assert!(plan.contains("(track_id=?)"), "{what}: {plan}");
+        }
     }
 
     #[test]
