@@ -2,7 +2,8 @@
 //! loader is out of reach on iOS): an update for a box with older firmware,
 //! an install for a Teensy 4.1 or a board waiting in its loader. Never
 //! without the user's yes: the board may be meant for something else.
-//! "Not now" holds until the box or board goes away.
+//! "Not now" holds until the box or board goes away; a question whose board or
+//! box went away (or was brought up to date) goes away with it.
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -73,6 +74,16 @@ fn propose(
         .map(|b| Proposal::Install(*b))
 }
 
+/// Whether what a question asks about is still there: a board that left its
+/// loader (another tool flashing it, say) or a box brought up to date takes
+/// its question away.
+fn still_stands(proposal: Proposal, on_box: Option<[u8; 3]>, boards: &[Board]) -> bool {
+    match proposal {
+        Proposal::Update(_) => on_box.is_some_and(|v| firmware::offer(v) == Offer::Update),
+        Proposal::Install(board) => boards.contains(&board),
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct BridgeOffer {
     scan: Option<Receiver<Vec<Board>>>,
@@ -121,6 +132,13 @@ impl App {
         }
         offer.was_installing = installing;
         let quiet = offer.quiet_until.is_some_and(|t| Instant::now() < t);
+        if !offer.started
+            && offer
+                .asking
+                .is_some_and(|p| !still_stands(p, on_box, &offer.boards))
+        {
+            offer.asking = None;
+        }
         if offer.asking.is_none() && !quiet {
             offer.asking = propose(on_box, &offer.boards, &offer.declined, installing);
             offer.started = false;
@@ -224,6 +242,23 @@ mod tests {
             Some(Proposal::Install(Board::Teensy41))
         );
         assert_eq!(propose(None, &[], &d, false), None);
+    }
+
+    #[test]
+    fn a_question_goes_away_with_its_reason() {
+        let install = Proposal::Install(Board::Loader);
+        assert!(still_stands(install, None, &[Board::Loader]));
+        assert!(
+            !still_stands(install, Some(BUNDLED_VERSION), &[]),
+            "the board left its loader"
+        );
+        let update = Proposal::Update(OLD);
+        assert!(still_stands(update, Some(OLD), &[]));
+        assert!(
+            !still_stands(update, Some(BUNDLED_VERSION), &[]),
+            "brought up to date"
+        );
+        assert!(!still_stands(update, None, &[]), "the box went away");
     }
 
     #[test]
