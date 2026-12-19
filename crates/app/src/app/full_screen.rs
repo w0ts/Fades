@@ -1,6 +1,7 @@
 //! Full screen, the system's own on every platform. On macOS the window's
 //! green button switches it, so the app's bar has no button of its own
-//! there; the menu and Esc switch it too.
+//! there; the menu and Esc switch it too. Beside a laptop's camera the bar
+//! goes up into the strip the system leaves (`super::strip`).
 
 use eframe::egui;
 
@@ -11,6 +12,14 @@ pub(crate) struct FullScreen {
     on: bool,
     /// A switch asked, and by what (for the log).
     switch: Option<&'static str>,
+    /// The camera housing beside which the bar goes, in the system's points.
+    strip: Option<super::notch::Notch>,
+    #[cfg(target_os = "macos")]
+    settling: super::strip::Settling,
+    /// The bar was drawn in the strip this frame, and whether something of
+    /// its own is open under it.
+    #[cfg(target_os = "macos")]
+    drawn: Option<bool>,
 }
 
 impl FullScreen {
@@ -23,6 +32,53 @@ impl FullScreen {
     #[cfg(test)]
     pub(crate) fn on_for_test(&mut self) {
         self.on = true;
+    }
+
+    /// The camera housing the bar goes beside, in points at `zoom`.
+    pub(crate) fn strip(&self, zoom: f32) -> Option<super::notch::Notch> {
+        self.strip.map(|notch| notch.zoomed(zoom))
+    }
+
+    /// The bar was drawn in the strip; `open`: with a list, a menu or a
+    /// tooltip under it.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn strip_drawn(&mut self, open: bool) {
+        self.drawn = Some(open);
+    }
+
+    /// Only macOS has the strip.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn strip_drawn(&mut self, _open: bool) {}
+
+    /// Full screen with a camera housing, for the tests.
+    #[cfg(test)]
+    pub(crate) fn strip_for_test(&mut self, notch: super::notch::Notch) {
+        self.on = true;
+        self.strip = Some(notch);
+    }
+
+    /// Follows the camera housing and keeps the bar's window beside it.
+    #[cfg(target_os = "macos")]
+    fn follow_strip(&mut self, ctx: &egui::Context) {
+        use super::strip::system;
+        let time = ctx.input(|i| i.time);
+        let seen = self.on.then(system::housing).flatten();
+        let strip = self.settling.follow(seen, time);
+        if strip != self.strip {
+            log::info!("full screen: the strip beside the camera: {strip:?}");
+            self.strip = strip;
+            ctx.request_repaint();
+        }
+        if self.settling.waits(time) {
+            ctx.request_repaint();
+        }
+        let drawn = self.drawn.take();
+        if let Some(open) = drawn {
+            system::place(open);
+        }
+        if self.on {
+            system::keep_menu_away(drawn.is_some());
+        }
     }
 
     /// Asks to switch full screen on or off at the end of the frame;
@@ -39,6 +95,8 @@ impl FullScreen {
             log::info!("full screen {}", if on { "on" } else { "off" });
         }
         self.on = on;
+        #[cfg(target_os = "macos")]
+        self.follow_strip(ctx);
         if let Some(by) = self.switch.take() {
             log::info!(
                 "full screen: {by} asks for {}",

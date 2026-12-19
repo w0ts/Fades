@@ -81,6 +81,7 @@ mod matching_stats;
 mod mixer_menu;
 mod next_cue_warning;
 mod next_wash;
+mod notch_bar;
 mod off_features;
 mod pad_mode;
 mod pad_move;

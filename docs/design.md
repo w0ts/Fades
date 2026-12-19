@@ -199,6 +199,13 @@ macOS the window's green button switches it and the bar has no button for it;
 off macOS the bar has one, last on the right. The menu's Toggle Full Screen
 (macOS) and Esc, when nothing else takes it, switch it too.
 
+On a laptop screen with a camera housing, macOS keeps the window under the
+strip beside the camera. The bar then goes up into that strip, in a small
+window of its own (`app::strip`): the tools left of the camera, the master
+section and the right side right of it (`app::notch`), and the decks take the
+row it leaves. The menu bar stays away meanwhile. When the bar's groups do not
+fit beside the camera, the bar stays in the window.
+
 When its controls do not fit across the window, the bar takes **two rows**
 instead of squeezing or dropping any (`app::bar_rows`): the first holds the
 tools, transport, tempo and sync (snap, quantize, the sync and clock

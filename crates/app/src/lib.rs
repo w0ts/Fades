@@ -1261,9 +1261,12 @@ impl App {
         let full_foot = setup || !self.compact_hub();
         self.keep_out_of_safe_area(ui, &state, full_foot);
         if !self.compact_hub() && !setup {
-            Panel::top("top")
-                .frame(bar)
-                .show(ui, |ui| self.top_bar(ui, &state));
+            // In the strip beside a laptop's camera when it can be there.
+            if !self.strip_bar(ui, &state) {
+                Panel::top("top")
+                    .frame(bar)
+                    .show(ui, |ui| self.top_bar(ui, &state));
+            }
         }
         // The compact hub has no status row: its text would not fit a touch screen.
         let status_height = if self.compact_hub() || setup {

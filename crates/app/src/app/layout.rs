@@ -253,6 +253,32 @@ impl App {
         });
     }
 
+    /// The bar in the strip beside a camera housing, in one row as tall as
+    /// the strip: the tools left of the housing, the master section and the
+    /// right side right of it.
+    pub(super) fn bar_around_notch(
+        &mut self,
+        ui: &mut Ui,
+        state: &EngineState,
+        t: &theme::Theme,
+        around: super::notch::Around,
+    ) {
+        if self.bar_rows != 1 {
+            self.bar_rows = 1;
+            ui.ctx().request_repaint();
+        }
+        let grab = window_grab(ui, false, around.row);
+        widgets::panel_menu(&grab, |ui| self.panels_menu(ui));
+        let row = vec2(ui.available_width(), around.row);
+        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_height(around.row);
+            self.centred_master_row(ui, state, t, (BarPart::Tools, around.tools), true);
+            ui.add_space((around.rest.0 - ui.cursor().left()).max(0.0));
+            self.centred_master_row(ui, state, t, (BarPart::Master, around.rest), true);
+            self.bar_right(ui, state, t);
+        });
+    }
+
     /// The bar right of the master section: the update notice (and the
     /// preferences off macOS), then on the right the layout, the tooltips
     /// switch and REC.
@@ -300,8 +326,8 @@ impl App {
         remember(ui, &mut self.bar_widths.others, others);
     }
 
-    /// The master section's `part`, centred in `area` (across the bar)
-    /// from its width at the last frame (one
+    /// The master section's `part`, centred in `area` (across the bar,
+    /// or a side of a camera housing) from its width at the last frame (one
     /// more frame is drawn when that width changes), clear of the bar's
     /// right side.
     fn centred_master_row(

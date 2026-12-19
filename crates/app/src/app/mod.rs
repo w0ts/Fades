@@ -39,6 +39,7 @@ mod load_over;
 mod loading;
 mod loop_rec;
 mod loop_save;
+mod notch;
 mod pad_fx;
 mod pads;
 mod quit;
@@ -55,6 +56,7 @@ mod setup;
 pub(crate) mod sleep;
 pub(crate) mod storage_move;
 mod stream_setup;
+mod strip;
 mod tempo_box;
 #[cfg(test)]
 mod tests;
