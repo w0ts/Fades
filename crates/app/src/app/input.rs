@@ -17,13 +17,33 @@ const GRID_SECONDS_PER_TURN: f64 = 0.1;
 const PREVIEW_BLINK: Duration = Duration::from_millis(300);
 
 /// Which FX controls of the hardware show the FX page: a press, a turn or a
-/// knob that really moved; not a release, a re-sync, a knob's jitter, nor
-/// whatever comes with a browser control (the encoder's push).
+/// knob that really moved; not a release, a re-sync, a knob's jitter, where
+/// the knobs of a controller stand when it arrives, nor whatever comes with a
+/// browser control (the encoder's push).
 #[derive(Debug, Default)]
 pub(crate) struct FxPageGuard {
     browser_at: Option<Instant>,
     knobs: Vec<(Action, f32)>,
+    /// The controllers connected, by name.
+    connected: Vec<String>,
+    arrival: Arrival,
 }
+
+/// A controller that arrives tells where all its knobs stand.
+#[derive(Debug, Default, Clone, Copy)]
+enum Arrival {
+    /// Nothing arrived lately: a value away from the last one is a turn.
+    #[default]
+    Over,
+    /// One arrived and has told nothing yet.
+    Awaited,
+    /// It tells its knobs, until then.
+    Telling(Instant),
+}
+
+/// How long an arriving controller tells its knobs from the first one on (a
+/// first report may be empty, the real one right behind it).
+const ARRIVAL: Duration = Duration::from_millis(500);
 
 /// How soon after a browser control the FX controls are left alone, and how
 /// far a knob must move to count.
@@ -31,6 +51,35 @@ const FX_AFTER_BROWSER: Duration = Duration::from_millis(600);
 const FX_KNOB_MOVE: f32 = 0.03;
 
 impl FxPageGuard {
+    /// The controllers connected now: with a new one, where the knobs stood
+    /// is forgotten.
+    pub(crate) fn controllers<'a>(&mut self, now: impl Iterator<Item = &'a str> + Clone) {
+        if now.clone().eq(self.connected.iter().map(String::as_str)) {
+            return;
+        }
+        if now
+            .clone()
+            .any(|name| !self.connected.iter().any(|c| c == name))
+        {
+            self.knobs.clear();
+            self.arrival = Arrival::Awaited;
+        }
+        self.connected = now.map(str::to_owned).collect();
+    }
+
+    /// Whether a knob's value at `now` only tells where an arriving
+    /// controller's knob stands.
+    fn arriving(&mut self, now: Instant) -> bool {
+        if matches!(self.arrival, Arrival::Awaited) {
+            self.arrival = Arrival::Telling(now + ARRIVAL);
+        }
+        let telling = matches!(self.arrival, Arrival::Telling(until) if now < until);
+        if !telling {
+            self.arrival = Arrival::Over;
+        }
+        telling
+    }
+
     pub(crate) fn deliberate(&mut self, action: Action, trigger: Trigger, now: Instant) -> bool {
         if matches!(
             action,
@@ -53,12 +102,13 @@ impl FxPageGuard {
         match trigger {
             Trigger::Press | Trigger::Delta(_) => true,
             Trigger::Set(value) => {
+                let arriving = self.arriving(now);
                 if let Some((_, last)) = self.knobs.iter_mut().find(|(a, _)| *a == action) {
                     let moved = (value - *last).abs() >= FX_KNOB_MOVE;
                     if moved {
                         *last = value;
                     }
-                    moved
+                    moved && !arriving
                 } else {
                     self.knobs.push((action, value));
                     false
@@ -882,6 +932,8 @@ impl App {
             page.as_ref()
                 .is_some_and(|page| crate::addon::takes_key(page, key))
         }));
+        // After its events are read: a controller connects before it sends.
+        self.fx_page_guard.controllers(controls.connected_names());
         if !events.is_empty() {
             self.idle.touch();
         }

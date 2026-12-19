@@ -866,6 +866,13 @@ impl Controls {
         !self.ports.is_empty() || self.devices.iter().any(|d| d.connected())
     }
 
+    /// The controllers plugged in, by name (`controller_connected`).
+    pub fn connected_names(&self) -> impl Iterator<Item = &str> + Clone {
+        let ports = self.ports.iter().map(|p| p.name.as_str());
+        let natives = self.devices.iter().filter(|d| d.connected());
+        ports.chain(natives.map(|d| d.name()))
+    }
+
     pub fn native_connected(&self, name: &str) -> bool {
         self.devices
             .iter()

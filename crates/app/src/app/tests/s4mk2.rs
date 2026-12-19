@@ -483,3 +483,31 @@ fn freeze_and_move_picked_on_the_mk2_show_on_the_deck_and_the_deck_s_pick_reache
         }]
     );
 }
+
+/// Every FX knob of the controller reported at `value`, as on its arrival.
+fn report_fx_knobs(h: &mut Harness, value: f32) {
+    for side in ["Left", "Right"] {
+        for knob in 1..=4 {
+            turn(h, &format!("{side}.FX.Knob {knob}"), value);
+        }
+    }
+}
+
+#[test]
+fn a_controller_that_comes_back_does_not_bring_the_fx_page_up() {
+    let mut h = with_mk2("mk2-arrival");
+    h.app.settings.compact_hub = true;
+    h.frame();
+    report_fx_knobs(&mut h, 0.2);
+    assert_eq!(h.app.hub_slide, None, "where the knobs stand");
+    // It leaves, its knobs are turned meanwhile, and it comes back: first an
+    // empty report, then the real one.
+    let connected = |h: &mut Harness, names: &[&str]| {
+        h.app.fx_page_guard.controllers(names.iter().copied());
+    };
+    connected(&mut h, &[]);
+    connected(&mut h, &[NAME]);
+    report_fx_knobs(&mut h, 0.0);
+    report_fx_knobs(&mut h, 0.7);
+    assert_eq!(h.app.hub_slide, None, "its arrival turns nothing");
+}

@@ -1356,6 +1356,36 @@ fn the_fx_page_ignores_the_browser_encoders_company_and_a_knobs_jitter() {
 }
 
 #[test]
+fn the_fx_page_takes_an_arriving_controllers_knobs_as_they_stand() {
+    use fades_control::{Action, Trigger};
+    use std::time::{Duration, Instant};
+    let mut g = crate::app::FxPageGuard::default();
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let knob = |knob| Action::FxKnob { unit: 0, knob };
+    g.controllers(["S4"].into_iter());
+    assert!(!g.deliberate(knob(0), Trigger::Set(0.2), at(0)));
+    assert!(g.deliberate(knob(0), Trigger::Set(0.4), at(2000)), "turned");
+    // Still there: nothing is forgotten.
+    g.controllers(["S4"].into_iter());
+    assert!(g.deliberate(knob(0), Trigger::Set(0.6), at(2100)));
+    // Gone and back, its first values late and settling.
+    g.controllers(std::iter::empty());
+    g.controllers(["S4"].into_iter());
+    assert!(!g.deliberate(knob(0), Trigger::Set(0.0), at(9000)), "first");
+    assert!(!g.deliberate(knob(0), Trigger::Set(0.9), at(9050)), "real");
+    assert!(!g.deliberate(knob(1), Trigger::Set(0.5), at(9060)));
+    assert!(!g.deliberate(knob(0), Trigger::Set(0.9), at(10_000)));
+    assert!(
+        g.deliberate(knob(0), Trigger::Set(0.8), at(10_100)),
+        "turned"
+    );
+    // A press is a press, however new the controller is.
+    g.controllers(["S4", "X1"].into_iter());
+    assert!(g.deliberate(Action::FxOn { unit: 0 }, Trigger::Press, at(10_200)));
+}
+
+#[test]
 fn the_phones_main_screen_does_not_change_from_frame_to_frame() {
     for (w, high) in PHONES {
         for (count, cd) in [(2, false), (4, false), (4, true)] {
