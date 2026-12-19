@@ -50,6 +50,9 @@ fn m_takes_the_big_view_in_and_out_of_the_deck_and_keeps_the_sizes() {
             .any(|m| m.input == Input::Key("M".into()) && m.action == Action::BigViewPosition),
         "M is mapped"
     );
+    assert_eq!(positions(&h), [WaveAbove::Big; 4], "above at first");
+    h.press(Action::BigViewPosition);
+    assert_eq!(positions(&h), [WaveAbove::Off; 4], "in the deck");
     h.press(Action::BigViewPosition);
     assert_eq!(positions(&h), [WaveAbove::Big; 4], "out, big by default");
     assert_eq!(h.app.settings.deck_sizes, [DeckSize::Full; 4], "sizes stay");

@@ -41,9 +41,9 @@ impl Default for DeckParts {
     fn default() -> Self {
         Self {
             big_view: BigView::default(),
-            paired_lanes: false,
+            paired_lanes: true,
             stem_controls: None,
-            position: WaveAbove::Off,
+            position: WaveAbove::Big,
             above_size: WaveAbove::Big,
             panel: PanelTab::Cue,
             readouts: Readouts::default(),
@@ -67,7 +67,9 @@ pub fn by_row<T: Copy, const N: usize>(per_deck: [T; N]) -> [T; N] {
 /// The parts as saved, by this version or an earlier one (`close_up` and
 /// `stem_lanes` were two switches before `big_view`; `loop_controls`, now
 /// always shown, is read and left). Parts saved before `position` had it
-/// in the size (`big_view::split` reads it from there).
+/// in the size (`big_view::split` reads it from there). A part that was
+/// not saved yet keeps the look it had then: the big view in the deck, the
+/// two decks apart.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct SavedParts {
@@ -93,9 +95,9 @@ impl From<SavedParts> for DeckParts {
         });
         Self {
             big_view: saved.big_view.or(earlier).unwrap_or(d.big_view),
-            paired_lanes: saved.paired_lanes.unwrap_or(d.paired_lanes),
+            paired_lanes: saved.paired_lanes.unwrap_or(false),
             stem_controls: saved.stem_controls.or(d.stem_controls),
-            position: saved.position.unwrap_or(d.position),
+            position: saved.position.unwrap_or(WaveAbove::Off),
             above_size: saved
                 .above_size
                 .filter(|&w| w != WaveAbove::Off)
@@ -418,10 +420,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_decks_start_interleaved_in_the_big_strip_with_their_stem_lanes() {
+        let start = DeckParts::default();
+        assert_eq!(start.big_view, BigView::StemLanes);
+        assert!(start.paired_lanes);
+        assert_eq!(start.position, WaveAbove::Big);
+    }
+
+    #[test]
     fn interleaving_is_saved_and_off_in_earlier_parts() {
-        let paired = DeckParts::default().with_paired_lanes(true);
-        let saved = serde_json::to_string(&paired).unwrap();
-        assert_eq!(serde_json::from_str::<DeckParts>(&saved).unwrap(), paired);
+        for paired in [true, false] {
+            let parts = DeckParts::default().with_paired_lanes(paired);
+            let saved = serde_json::to_string(&parts).unwrap();
+            assert_eq!(serde_json::from_str::<DeckParts>(&saved).unwrap(), parts);
+        }
         let earlier: DeckParts = serde_json::from_str(r#"{"big_view":"StemLanes"}"#).unwrap();
         assert!(!earlier.paired_lanes);
     }

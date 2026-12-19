@@ -1893,7 +1893,7 @@ impl DeckView {
         } else {
             self.size
         };
-        heights::Kind::of(size, self.parts.position, self.sample_deck.is_some())
+        heights::Kind::of(size, self.own_position(), self.sample_deck.is_some())
     }
 
     /// Where the deck shows its big view: the decks' position, when its

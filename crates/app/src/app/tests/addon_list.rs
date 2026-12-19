@@ -98,6 +98,7 @@ fn row(file: String, title: &str, sync: &str, order: f64) -> ListRow {
 fn opened(name: &str) -> (Harness, Rc<RefCell<State>>, Vec<i64>) {
     addon::unregister_all();
     let mut h = Harness::new(name);
+    h.big_view_in_decks();
     let ids = h.tracks(&["One", "Two", "Three"]);
     h.frame();
     let path = |id| h.app.browser.library_track(id).expect("there").path;

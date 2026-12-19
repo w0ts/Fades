@@ -20,6 +20,7 @@ fn switch(h: &mut Harness, feature: Feature, on: bool) {
 /// A track on deck A with a loop playing.
 fn looping(name: &str) -> Harness {
     let mut h = Harness::new(name);
+    h.big_view_in_decks();
     // No offer of the stem model over the deck.
     h.app.settings.realtime_stems = false;
     loaded(&mut h);

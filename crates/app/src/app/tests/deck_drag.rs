@@ -96,6 +96,7 @@ fn a_deck_does_not_copy_itself() {
 /// playlist in the tree: the track and the playlist.
 fn staged(h: &mut Harness, (width, height): (f32, f32)) -> (i64, i64) {
     h.screen = vec2(width, height);
+    h.big_view_in_decks();
     let id = h.tracks(&["Drag"])[0];
     let lib = h.app.browser.library().unwrap();
     lib.set_text(id, TextField::Title, TITLE).unwrap();

@@ -1378,7 +1378,7 @@ impl App {
     }
 
     /// The two decks of a row whose strips show as one, interleaved, its
-    /// height (both strips') and how they share it: when both decks can
+    /// height (as tall as both strips stacked) and how they share it: when both decks can
     /// ([`crate::deck_view::DeckView::interleaves`]).
     fn interleaved(
         &self,
@@ -1396,7 +1396,9 @@ impl App {
             controls: one.strip_controls() || two.strip_controls(),
             small: one.small_strip() || two.small_strip(),
         };
-        Some((a, b, one.parallel_strip()? + two.parallel_strip()?, shared))
+        // Two strips stacked have one border more between them.
+        let height = one.parallel_strip()? + two.parallel_strip()? + theme::BORDER;
+        Some((a, b, height, shared))
     }
 
     /// What the mixer strips need to know this frame.

@@ -14,7 +14,7 @@ fn main(mut h: Harness, decks: usize, interleaved: bool) -> Harness {
     h.app.settings.deck_count = decks;
     h.app.settings.hub_main = true;
     h.app.settings.main_four = decks == 4;
-    if interleaved {
+    if h.app.decks[0].parts().paired_lanes != interleaved {
         h.app.toggle_interleaved();
     }
     settle(&mut h);

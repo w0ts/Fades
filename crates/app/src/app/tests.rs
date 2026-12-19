@@ -209,6 +209,17 @@ impl Harness {
         }
     }
 
+    /// The big view in each deck and the decks apart, for the tests about
+    /// that look (the app starts with the two decks of a row interleaved
+    /// above them).
+    fn big_view_in_decks(&mut self) {
+        let parts = crate::deck_view::DeckParts::default()
+            .with_position(crate::deck_view::WaveAbove::Off)
+            .with_paired_lanes(false);
+        self.app.settings.deck_parts = [parts; fades_engine::DECKS];
+        self.app.restore_deck_layouts();
+    }
+
     fn frame(&mut self) {
         let mut out = vec![0.0; 2 * 512];
         self.renderer.render(&mut out, 2, None);
@@ -1858,13 +1869,14 @@ fn a_zoom_click_on_one_deck_zooms_every_deck_of_that_kind() {
 fn deck_parts_shown_or_hidden_reach_the_settings_and_come_back() {
     use crate::deck_view::{BigView, DeckParts, DeckSize, PanelTab};
     let mut h = Harness::new("deck-parts");
+    h.big_view_in_decks();
     h.frame();
     h.frame();
     h.app.decks[0].set_size(DeckSize::Full);
     h.frame();
     h.frame();
     let full = h.app.decks[0].min_height();
-    let parts = DeckParts::default().with_big_view(BigView::Off);
+    let parts = h.app.decks[0].parts().with_big_view(BigView::Off);
     h.app.decks[0].set_parts(parts);
     h.frame();
     h.frame();
@@ -2359,6 +2371,7 @@ fn the_stem_lanes_fill_in_as_the_stems_are_separated() {
     use fades_engine::{STEMS, StemBlock};
 
     let mut h = Harness::new("live-stem-lanes");
+    h.big_view_in_decks();
     h.app.settings.auto_analyze_on_load = false;
     let file = click_wav(&h.dir, "plain", 120, 6);
     let ids = h.app.browser.add_files(std::slice::from_ref(&file));

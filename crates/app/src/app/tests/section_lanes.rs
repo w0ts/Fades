@@ -37,6 +37,7 @@ fn painted(h: &mut Harness, text: &str) -> Vec<Rect> {
 #[test]
 fn the_stem_lanes_carry_the_cues_and_sections() {
     let mut h = Harness::new("section-lanes-stems");
+    h.big_view_in_decks();
     let id = track_with_map(&mut h);
     stems_for(&mut h, id);
     load(&mut h, id);

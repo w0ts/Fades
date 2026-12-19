@@ -8,9 +8,11 @@ use crate::deck_view::heights::{self, GAP};
 use crate::deck_view::{DeckParts, DeckSize, PanelTab, WaveAbove};
 use crate::mixer_layout::{self, MiniColumn};
 
-/// A harness with the app's fonts and spacing, as on screen.
+/// A harness with the app's fonts and spacing, as on screen, the big view
+/// in the decks.
 pub(super) fn themed(name: &str) -> Harness {
     let mut h = Harness::new(name);
+    h.big_view_in_decks();
     // Tall enough for two rows of Full decks with their panels.
     h.screen = eframe::egui::vec2(1500.0, 1400.0);
     h.ctx.set_fonts(crate::theme::fonts());
@@ -427,6 +429,22 @@ fn one_row_with_its_strips_above_sits_right_under_the_fx_row() {
     for &(deck, rect, _) in &h.app.drawn_rows[0].decks {
         let rect = rect.expect("drawn");
         assert!((rect.top() - row.top()).abs() < NEAR, "deck {deck}");
+    }
+}
+
+#[test]
+fn two_decks_interleaved_above_leave_no_gap_over_the_browser() {
+    let mut h = themed("layout-interleaved-above");
+    for wave in [WaveAbove::Small, WaveAbove::Big] {
+        let parts = DeckParts::default().with_position(wave);
+        h.app.settings.deck_parts = [parts; fades_engine::DECKS];
+        h.app.restore_deck_layouts();
+        for _ in 0..3 {
+            h.frame();
+        }
+        let strips = [0, 1].map(|d| h.app.decks[d].strip_rect().expect("a strip above"));
+        assert_eq!(strips[0], strips[1], "{wave:?}: one strip for both");
+        check_rows(&h, &format!("interleaved, {wave:?}"));
     }
 }
 

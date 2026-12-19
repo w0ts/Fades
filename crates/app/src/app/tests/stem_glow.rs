@@ -39,6 +39,7 @@ fn brightness(c: Color32) -> u32 {
 #[test]
 fn a_decks_stem_lanes_glow_along_their_centre_line() {
     let mut h = Harness::new("stem-lanes-glow");
+    h.big_view_in_decks();
     h.app.settings.auto_analyze_on_load = false;
     let file = click_wav(&h.dir, "plain", 120, 6);
     let ids = h.app.browser.add_files(std::slice::from_ref(&file));

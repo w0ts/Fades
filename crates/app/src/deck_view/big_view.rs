@@ -250,7 +250,7 @@ mod tests {
     fn the_parallel_sizes_read_as_a_size_and_a_position() {
         use DeckSize::*;
         use WaveAbove::{Big, Off, Small};
-        let parts = DeckParts::default();
+        let parts = DeckParts::default().with_position(Off);
         for (old, size, wave) in [
             (ParallelSlim, Full, Small),
             (ParallelFull, Full, Big),
@@ -273,7 +273,7 @@ mod tests {
     fn settings_with_the_position_in_the_sizes_read_the_picture_they_showed() {
         use DeckSize::*;
         use WaveAbove::{Off, Small};
-        let parts = [DeckParts::default(); 4];
+        let parts = [DeckParts::default().with_position(Off); 4];
         let (sizes, read) = split_all(([Micro, Micro, ParallelSlim, ParallelSlim], parts));
         assert_eq!(sizes, [Micro, Micro, Full, Full]);
         assert!(

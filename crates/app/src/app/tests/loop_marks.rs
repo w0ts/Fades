@@ -28,6 +28,7 @@ fn loop_shapes(shapes: &[ClippedShape]) -> (Vec<Rect>, Vec<Vec<Pos2>>) {
 #[test]
 fn a_playing_loop_shows_on_the_zoomed_waveform_and_the_overview() {
     let mut h = Harness::new("loop-marks");
+    h.big_view_in_decks();
     loaded(&mut h);
     h.app
         .outbox

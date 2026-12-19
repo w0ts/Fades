@@ -30,6 +30,8 @@ fn profile() -> Settings {
         stem_controls: None,
         panel,
         readouts,
+        position: crate::deck_view::WaveAbove::Off,
+        paired_lanes: false,
         ..DeckParts::default()
     };
     let features = [
