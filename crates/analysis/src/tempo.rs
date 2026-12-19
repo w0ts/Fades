@@ -107,12 +107,25 @@ pub fn estimate(env: &Envelopes, range: BpmRange) -> Option<Beatgrid> {
         return None;
     }
     let coarse = consensus(&window_votes(&novelty, range))?;
-    let bpm = quantize(refine_tempo(&novelty, coarse));
-    let beat_s = resolve_half_beat(env, phase(&novelty, bpm), bpm);
-    Some(Beatgrid {
+    Some(placed(env, &novelty, coarse))
+}
+
+/// The grid at the tempo near `bpm` that fits the onsets best, for a tempo
+/// known from elsewhere. `None` for a track of less than two beats.
+pub(crate) fn near(env: &Envelopes, bpm: f64) -> Option<Beatgrid> {
+    let novelty = novelty(env);
+    let duration_s = novelty.len() as f64 / ENVELOPE_RATE;
+    (duration_s >= 2.0 * 60.0 / bpm).then(|| placed(env, &novelty, bpm))
+}
+
+/// The grid near the tempo `coarse`: the tempo refined, the beats placed.
+fn placed(env: &Envelopes, novelty: &[f32], coarse: f64) -> Beatgrid {
+    let bpm = quantize(refine_tempo(novelty, coarse));
+    let beat_s = resolve_half_beat(env, phase(novelty, bpm), bpm);
+    Beatgrid {
         bpm,
         anchor_s: first_beat(beat_s - GRID_LEAD_S, 60.0 / bpm),
-    })
+    }
 }
 
 /// The first beat of the file for a beat at `anchor_s`, `period_s` apart.

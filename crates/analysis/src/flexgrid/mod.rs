@@ -23,6 +23,7 @@ mod onsets;
 mod phase;
 mod segments;
 mod stretches;
+mod wrong_tempo;
 
 pub use bar_one::{bar_one, bar_votes, bass_votes, settled};
 pub use choose::{Choice, Judged, Kept, Source, choose};
@@ -36,6 +37,7 @@ pub use number::{Numbered, bar_phase, without_strays};
 pub use onsets::on_onsets;
 pub use phase::{ONSETS_KEPT, PHASE_KEEP, in_phase_with, onset_strength, phase_gap};
 pub use stretches::{JUMP, JUMP_GAIN, MIN_STRETCH_S, stretched};
+pub use wrong_tempo::at_the_models_tempo;
 
 use fades_formats::tempo::{Anchor, TempoMap};
 
@@ -54,6 +56,15 @@ const MIN_BEATS: usize = 16;
 /// A steady tempo this close to a whole number is rounded to it when the
 /// beats still keep to the rounded tempo within [`TOLERANCE_S`].
 const ROUND_BPM: f64 = 0.02;
+
+/// `map`, a grid of the tempo analysis, with what the model's `beats` (s)
+/// show to be wrong in it put right: its tempo first
+/// ([`at_the_models_tempo`]), then its beats ([`off_the_half_beat`]). `None`
+/// when both are fine.
+pub fn put_right(map: &TempoMap, beats: &[f64], mono: &[f32]) -> Option<TempoMap> {
+    let tempo = at_the_models_tempo(map, beats, mono);
+    off_the_half_beat(tempo.as_ref().unwrap_or(map), beats, mono).or(tempo)
+}
 
 /// Where the onsets the beats are moved onto, and grids are judged on,
 /// come from.

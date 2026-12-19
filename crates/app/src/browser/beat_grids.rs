@@ -38,6 +38,7 @@ impl Browser {
             today,
             file,
             what: What::Grid,
+            own: row.analysis_version.is_some(),
         })
     }
 

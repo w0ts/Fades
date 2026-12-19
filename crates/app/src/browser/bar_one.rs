@@ -3,8 +3,9 @@
 //! model finds the bars, so a track just analysed, and a track loaded on a
 //! deck that still has the grid of that analysis, has its bars numbered from
 //! the model's downbeats where the low end agrees, in the background. The
-//! tempo stays, and the beats too unless the model finds them halfway between
-//! the grid's: the tempo analysis took the off-beat for the beat.
+//! tempo and the beats stay unless the model shows that the tempo analysis
+//! counted a rhythm across the beat, or took the off-beat for the beat; in a
+//! grid brought over from another program they always stay.
 //!
 //! A grid the analysis gave has no stored map; one the user edited, or the
 //! beat grid analysis gave, has one. The grids the beat grid analysis of
@@ -12,6 +13,8 @@
 //! looked at too, until the user changes them. Looked at, a track's grid is stored as
 //! its map, moved or not, so it is looked at once. Locked tracks, and every
 //! track while the model is not there, are left alone.
+
+use fades_formats::tempo::TempoMap;
 
 use super::beat_grids::analysed;
 use super::{AnalysedGrid, Browser};
@@ -95,8 +98,12 @@ impl Browser {
             self.tags_changed(&[track]);
             self.sections_on_new_grid(track);
             let name = self.track_label(track);
-            self.activity
-                .push(Level::Done, format!("{} {name}", tr("Bar lines moved:")));
+            let text = if same_tempo(&map, &today) {
+                tr("Bar lines moved:")
+            } else {
+                tr("Tempo corrected:")
+            };
+            self.activity.push(Level::Done, format!("{text} {name}"));
         }
         let end = self.row_or_library(track).and_then(|r| r.duration_s);
         Some(AnalysedGrid {
@@ -104,4 +111,9 @@ impl Browser {
             ..analysed(track, map, end)
         })
     }
+}
+
+/// Whether two grids have the same tempo, as far as it is shown.
+fn same_tempo(a: &TempoMap, b: &TempoMap) -> bool {
+    (a.bpm() - b.bpm()).abs() < 0.01
 }

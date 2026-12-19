@@ -8,8 +8,8 @@
 //! tempo changes where it clearly sits better. The onsets come from the
 //! track's drum stem when it has one. Nothing is taken unless the model is
 //! there.
-//! [`What::BarOne`] keeps the tempo of the track's grid, and its beats unless
-//! they are half a beat off ([`flexgrid::off_the_half_beat`]), and numbers its
+//! [`What::BarOne`] keeps the track's grid unless its tempo is a simple ratio
+//! off or its beats half a beat ([`flexgrid::put_right`]), and numbers its
 //! bars where the model's downbeats and the low end agree
 //! ([`flexgrid::settled`]).
 //! "Analyse harder" ([`What::Harder`]) runs the model on the track's stems
@@ -58,6 +58,9 @@ pub struct Job {
     /// agree on them: the track's own, or the one it had before an analysis
     /// that took the model's word alone.
     pub before: Option<TempoMap>,
+    /// An analysis of Fades stored its grid. One brought over from another
+    /// program keeps its tempo and its beats.
+    pub own: bool,
 }
 
 /// A track's new grid; `Ok(None)` when it keeps the one it has.
@@ -346,6 +349,15 @@ fn beats_in(
     Ok(fades_analysis::beats::detect(&act))
 }
 
+/// `today`, the grid of `job`'s track, on the model's `beats` when it came
+/// straight from the tempo analysis and counts a rhythm across the beat, or
+/// is half a beat off; its bar lines then say nothing.
+fn beats_put_right(job: &Job, today: &TempoMap, beats: &[f64], mono: &[f32]) -> Option<TempoMap> {
+    (job.own && job.before == job.today)
+        .then(|| flexgrid::put_right(today, beats, mono))
+        .flatten()
+}
+
 /// The grid `job`'s track has, its bar one where it should be
 /// ([`flexgrid::settled`]).
 fn bar_one_of(
@@ -360,11 +372,7 @@ fn bar_one_of(
     let mono = mono_at_analysis_rate(&track);
     drop(track);
     let found = beats_in(&mono, model_path, model)?;
-    // A grid straight from the tempo analysis may be half a beat off; its
-    // bar lines then say nothing.
-    let moved = (job.before == job.today)
-        .then(|| flexgrid::off_the_half_beat(today, &found.beats, &mono))
-        .flatten();
+    let moved = beats_put_right(job, today, &found.beats, &mono);
     let (grid, before) = match &moved {
         Some(moved) => (moved, None),
         None => (today, job.before.as_ref()),
@@ -421,7 +429,35 @@ mod tests {
             today: None,
             before: None,
             what: What::Grid,
+            own: true,
         }
+    }
+
+    #[test]
+    fn only_a_grid_of_fades_own_analysis_gets_other_beats() {
+        let rate = 22_050.0; // the analysis rate
+        let beats: Vec<f64> = (0..120).map(|k| 0.1 + f64::from(k) * 0.5).collect();
+        let mut mono = vec![0.0f32; (61.0 * rate) as usize];
+        for &beat in &beats {
+            let from = (beat * rate) as usize;
+            for (i, out) in mono[from..][..(0.15 * rate) as usize]
+                .iter_mut()
+                .enumerate()
+            {
+                let t = i as f64 / rate;
+                *out += ((-t * 25.0).exp() * (std::f64::consts::TAU * 57.0 * t).sin()) as f32;
+            }
+        }
+        let off = TempoMap::constant(120.0, 0.35).unwrap();
+        let own = Job {
+            today: Some(off.clone()),
+            before: Some(off.clone()),
+            ..job(1)
+        };
+        let moved = beats_put_right(&own, &off, &beats, &mono).expect("half a beat off");
+        assert!(((moved.first_bar_s() - 0.1).rem_euclid(0.5) - 0.25).abs() > 0.2);
+        let brought = Job { own: false, ..own };
+        assert_eq!(beats_put_right(&brought, &off, &beats, &mono), None);
     }
 
     /// What the queue gives back within a few seconds, at least `n`.
