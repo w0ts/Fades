@@ -119,6 +119,8 @@ fn start_scan(ctx: Context) -> Receiver<Vec<Board>> {
 
 impl App {
     pub(crate) fn offer_bridge_firmware(&mut self, ctx: &Context) {
+        // The setup fills the window: the question waits until it is done.
+        let covered = self.full_page();
         let offer = &mut self.bridge_offer;
         let scan = offer.scan.get_or_insert_with(|| start_scan(ctx.clone()));
         if let Some(boards) = scan.try_iter().last() {
@@ -131,6 +133,10 @@ impl App {
             offer.quiet_until = Some(Instant::now() + AFTER_INSTALL);
         }
         offer.was_installing = installing;
+        if covered && !offer.started {
+            offer.asking = None;
+            return;
+        }
         let quiet = offer.quiet_until.is_some_and(|t| Instant::now() < t);
         if !offer.started
             && offer
@@ -232,6 +238,15 @@ mod tests {
         );
         assert_eq!(propose(Some(BUNDLED_VERSION), &[], &d, false), None);
         assert_eq!(propose(Some(OLD), &[], &d, true), None, "installing");
+    }
+
+    #[test]
+    fn no_question_over_the_setup() {
+        let (mut app, _renderer) = App::offline();
+        app.bridge_offer.asking = Some(Proposal::Install(Board::Loader));
+        app.open_setup(crate::setup::Who::New);
+        app.offer_bridge_firmware(&Context::default());
+        assert_eq!(app.bridge_offer.asking, None, "it waits");
     }
 
     #[test]
