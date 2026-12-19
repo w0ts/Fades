@@ -8,6 +8,7 @@ pub mod meta;
 pub mod rank;
 pub mod sample;
 pub mod scores;
+pub mod sound;
 pub mod stats;
 
 pub use dims::{DIMS, Dim, Group, Kind, Place, Scale, dim_of};

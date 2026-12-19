@@ -15,6 +15,7 @@ use std::hash::{Hash, Hasher};
 use fades_analysis::measures::words;
 use fades_library::matching::rank::STYLE_PREFIX;
 use fades_library::matching::sample::{SAMPLE, sample};
+use fades_library::matching::sound::Common;
 use fades_library::matching::{Cell, Filters, Pool, Sources, absolute_axes, rank, rank_absolute};
 use fades_library::measures::Measures;
 use fades_library::{Library, TrackRow};
@@ -97,6 +98,13 @@ struct Data {
     streamed: HashMap<i64, String>,
     pool: Pool,
     rows: u64,
+    /// What the sounds have in common, and of how many.
+    common: (Common, usize),
+}
+
+/// What `sounds` have in common, and how many they are.
+fn common(sounds: &HashMap<i64, Vec<f32>>) -> (Common, usize) {
+    (Common::of(sounds.values().map(Vec::as_slice)), sounds.len())
 }
 
 /// What a ranking was made from.
@@ -263,6 +271,7 @@ impl Matching {
             streamed,
             pool,
             rows: rows_signature(rows),
+            common: common(sounds),
         });
     }
 
@@ -305,7 +314,7 @@ impl Matching {
         if self.shown.as_ref().is_some_and(|(i, _)| *i == inputs) {
             return false;
         }
-        let shown = self.ranked(&data.pool, source, tempo, sounds, searching);
+        let shown = self.ranked(data, source, tempo, sounds, searching);
         self.shown = Some((inputs, shown));
         true
     }
@@ -368,7 +377,7 @@ impl Matching {
         let Some(data) = &self.data else {
             return Vec::new();
         };
-        let shown = self.ranked(&data.pool, Some(track), tempo, sounds, false);
+        let shown = self.ranked(data, Some(track), tempo, sounds, false);
         if shown.source.is_none() {
             return Vec::new();
         }
@@ -411,16 +420,20 @@ impl Matching {
             }
             Some(_) => {}
         }
+        if let Some(d) = self.data.as_mut().filter(|d| d.common.1 != sounds.len()) {
+            d.common = common(sounds);
+        }
     }
 
     fn ranked(
         &self,
-        pool: &Pool,
+        data: &Data,
         source: Option<i64>,
         tempo: Option<f64>,
         sounds: &HashMap<i64, Vec<f32>>,
         searching: bool,
     ) -> Shown {
+        let pool = &data.pool;
         let at = source.and_then(|id| pool.ids.iter().position(|i| *i == id));
         let axes = self
             .settings
@@ -435,7 +448,7 @@ impl Matching {
                     harmonic_only: self.settings.harmonic_only,
                 }
             };
-            let r = rank(pool, i, tempo, &axes, filters, sounds);
+            let r = rank(pool, i, tempo, &axes, filters, sounds, &data.common.0);
             let src_tempo = tempo.or_else(|| Some(pool.bpm[i]).filter(|b| *b > 0.0));
             return Shown {
                 list: ids(&r.order),

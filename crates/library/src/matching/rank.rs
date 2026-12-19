@@ -7,6 +7,7 @@ use std::hash::BuildHasher;
 use super::dims::{DIMS, Dim, Kind, dim_of};
 use super::meta;
 use super::scores::{self, Factor, Wheel};
+use super::sound::Common;
 use crate::TrackRow;
 use crate::measures::Measures;
 use crate::retag::fields::Record;
@@ -216,8 +217,9 @@ fn sound_scores<S: BuildHasher>(
     pool: &Pool,
     source: usize,
     sounds: &HashMap<i64, Vec<f32>, S>,
+    common: &Common,
 ) -> Scores {
-    let Some(src) = sounds.get(&pool.ids[source]) else {
+    let Some(src) = sounds.get(&pool.ids[source]).and_then(|s| common.like(s)) else {
         return (vec![0.0; pool.len()], vec![false; pool.len()]);
     };
     pool.ids
@@ -225,7 +227,7 @@ fn sound_scores<S: BuildHasher>(
         .map(|id| {
             sounds
                 .get(id)
-                .and_then(|v| scores::sound_score(src, v))
+                .and_then(|v| src.score(v))
                 .map_or((0.0, false), |s| (s, true))
         })
         .unzip()
@@ -254,7 +256,8 @@ fn in_order(pool: &Pool, mut keep: Vec<usize>, cells: &[Cell]) -> Vec<usize> {
 }
 
 /// Ranks every track but `source` (a pool index) against it, its tempo
-/// taken as `tempo` (the deck's) or else its own.
+/// taken as `tempo` (the deck's) or else its own. `common` is what the
+/// collection's `sounds` have in common.
 pub fn rank<S: BuildHasher>(
     pool: &Pool,
     source: usize,
@@ -262,6 +265,7 @@ pub fn rank<S: BuildHasher>(
     axes: &[Axis],
     filters: Filters,
     sounds: &HashMap<i64, Vec<f32>, S>,
+    common: &Common,
 ) -> Ranked {
     let n = pool.len();
     let src_bpm = tempo.filter(|t| *t > 0.0).unwrap_or(pool.bpm[source]);
@@ -328,7 +332,7 @@ pub fn rank<S: BuildHasher>(
             Kind::Genre => genre_scores(pool, source, &candidates),
             Kind::Label => label_scores(pool, source),
             Kind::Style => style_scores(pool, source),
-            Kind::Similarity => sound_scores(pool, source, sounds),
+            Kind::Similarity => sound_scores(pool, source, sounds, common),
             Kind::Scalar => scalar_scores(pool, dim, a.value),
         };
         for i in 0..n {
@@ -426,6 +430,26 @@ mod tests {
     }
 
     #[test]
+    fn what_all_sounds_share_is_taken_off_before_they_are_compared() {
+        let rows = [1, 2, 3].map(|id| track(id, 120.0, None, ""));
+        let sounds = HashMap::from([
+            (1, vec![3.0, 1.0, 0.0]),
+            (2, vec![3.0, 0.0, 1.0]),
+            (3, vec![3.0, 1.0, 0.1]),
+        ]);
+        let p = pool(&rows, &Measures::new());
+        let scored = |common: &Common| {
+            let axes = [axis("similarity", 1.0)];
+            let r = rank(&p, 0, None, &axes, Filters::default(), &sounds, common);
+            let ids: Vec<i64> = r.order.iter().map(|&i| p.ids[i]).collect();
+            assert_eq!(ids, [3, 2]);
+            r.cells[2].score - r.cells[1].score
+        };
+        let common = Common::of(sounds.values().map(Vec::as_slice));
+        assert!(scored(&common) > 1.5 * scored(&Common::default()));
+    }
+
+    #[test]
     fn tempo_and_key_rank_and_the_source_is_left_out() {
         let rows = [
             track(1, 120.0, Some(0), ""),
@@ -442,6 +466,7 @@ mod tests {
             &[axis("bpm", 0.5), axis("key", 0.5)],
             Filters::default(),
             &HashMap::new(),
+            &Common::default(),
         );
         let ids: Vec<i64> = r.order.iter().map(|&i| p.ids[i]).collect();
         assert_eq!(ids, [4, 2, 5, 3], "no data is neutral 50, not the worst");
@@ -451,7 +476,15 @@ mod tests {
             tempo_window: 10.0,
             harmonic_only: false,
         };
-        let r = rank(&p, 0, None, &[axis("bpm", 0.5)], window, &HashMap::new());
+        let r = rank(
+            &p,
+            0,
+            None,
+            &[axis("bpm", 0.5)],
+            window,
+            &HashMap::new(),
+            &Common::default(),
+        );
         assert_eq!(
             r.order.len(),
             2,
@@ -464,6 +497,7 @@ mod tests {
             &[axis("bpm", 0.5)],
             Filters::default(),
             &HashMap::new(),
+            &Common::default(),
         );
         assert_eq!(p.ids[r.order[0]], 3, "the deck's tempo counts");
     }
@@ -478,10 +512,26 @@ mod tests {
         let p = pool(&rows, &Measures::new());
         let mut key = axis("key", 1.0);
         key.shift_limit = 3;
-        let r = rank(&p, 0, None, &[key], Filters::default(), &HashMap::new());
+        let r = rank(
+            &p,
+            0,
+            None,
+            &[key],
+            Filters::default(),
+            &HashMap::new(),
+            &Common::default(),
+        );
         assert_eq!((r.cells[1].shift, r.cells[1].score), (-1, 88.0));
         assert_eq!(r.cells[2].shift, 0, "a track without a key is not shifted");
-        let keyless = rank(&p, 2, None, &[key], Filters::default(), &HashMap::new());
+        let keyless = rank(
+            &p,
+            2,
+            None,
+            &[key],
+            Filters::default(),
+            &HashMap::new(),
+            &Common::default(),
+        );
         assert!(
             keyless.cells.iter().all(|c| c.shift == 0),
             "nothing is shifted against a source without a key"
@@ -491,7 +541,16 @@ mod tests {
             harmonic_only: true,
         };
         assert_eq!(
-            rank(&p, 0, None, &[key], only, &HashMap::new()).order,
+            rank(
+                &p,
+                0,
+                None,
+                &[key],
+                only,
+                &HashMap::new(),
+                &Common::default()
+            )
+            .order,
             Vec::<usize>::new()
         );
     }
@@ -517,13 +576,22 @@ mod tests {
             &[axis("genre", 1.0)],
             Filters::default(),
             &HashMap::new(),
+            &Common::default(),
         );
         assert_eq!(r.cells[1].score, 100.0);
         assert_eq!(r.cells[2].score, 0.0);
         assert_eq!(r.cells[3].score, 50.0, "junk genre counts as none");
         let mut party = axis("party", 1.0);
         party.value = 0.9;
-        let r = rank(&p, 0, None, &[party], Filters::default(), &HashMap::new());
+        let r = rank(
+            &p,
+            0,
+            None,
+            &[party],
+            Filters::default(),
+            &HashMap::new(),
+            &Common::default(),
+        );
         assert_eq!(p.ids[r.order[0]], 3);
         let alone = rank_absolute(&p, &absolute_axes(&[party, axis("bpm", 1.0)]));
         assert!(alone.order.len() == 4 && !alone.relative);
@@ -546,6 +614,7 @@ mod tests {
             &[axis("style", 1.0)],
             Filters::default(),
             &HashMap::new(),
+            &Common::default(),
         );
         assert!((r.cells[1].score - 100.0).abs() < 1e-9);
     }

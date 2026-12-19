@@ -216,29 +216,6 @@ pub fn style_score(source: &[(String, f64)], candidate: &[(String, f64)]) -> Opt
     Some((dot / (ns * nc)).clamp(0.0, 1.0) * 100.0)
 }
 
-/// How much alike two sounds are below which they count as nothing alike.
-pub const SOUND_FLOOR: f64 = 0.20;
-
-/// How alike two sound vectors are, 0..100, through [`SOUND_FLOOR`];
-/// `None` when either has no length.
-pub fn sound_score(source: &[f32], candidate: &[f32]) -> Option<f64> {
-    if source.len() != candidate.len() {
-        return None;
-    }
-    let norm = |v: &[f32]| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
-    let (ns, nc) = (norm(source), norm(candidate));
-    if ns == 0.0 || nc == 0.0 {
-        return None;
-    }
-    let dot: f64 = source
-        .iter()
-        .zip(candidate)
-        .map(|(a, b)| f64::from(*a) * f64::from(*b))
-        .sum();
-    let cos = dot / ns / nc;
-    Some(((cos - SOUND_FLOOR) / (1.0 - SOUND_FLOOR)).max(0.0) * 100.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,14 +293,11 @@ mod tests {
     }
 
     #[test]
-    fn styles_and_sounds() {
+    fn styles_and_closeness() {
         let a = vec![("techno".to_owned(), 0.5), ("house".to_owned(), 0.2)];
         assert!((style_score(&a, &a).unwrap() - 100.0).abs() < 1e-9);
         assert_eq!(style_score(&a, &[("jazz".to_owned(), 0.3)]), Some(0.0));
         assert_eq!(style_score(&a, &[]), None);
-        assert_eq!(sound_score(&[1.0, 0.0], &[1.0, 0.0]), Some(100.0));
-        assert_eq!(sound_score(&[1.0, 0.0], &[0.0, 1.0]), Some(0.0));
-        assert_eq!(sound_score(&[0.0, 0.0], &[0.0, 1.0]), None);
         assert!((closeness(0.5, 0.5, 0.4) - 100.0).abs() < 1e-12);
     }
 }
