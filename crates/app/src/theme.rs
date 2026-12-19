@@ -193,7 +193,7 @@ pub fn section(kind: Option<fades_analysis::section_map::PartKind>) -> Color32 {
         Some(PartKind::Vocal) => rgb(0xB06A9A),
         Some(PartKind::Chorus) => rgb(0xD8609A),
         Some(PartKind::Bridge) => rgb(0x3FA7B0),
-        Some(PartKind::Outro) => rgb(0x6E7A88),
+        Some(PartKind::Outro) => rgb(0x6B7785),
     }
 }
 

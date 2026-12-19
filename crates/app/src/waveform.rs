@@ -1045,7 +1045,14 @@ pub enum Edge {
 
 /// The tag of a hotcue at the end of its line; a memory cue's is smaller
 /// and carries no number.
-pub const TAG: f32 = 11.0;
+pub const TAG: f32 = 15.0;
+/// A hotcue's tag on a low waveform (a table row's), which it must not hide.
+const LOW_TAG: f32 = 11.0;
+/// How much of a waveform's height a hotcue's tag takes at most.
+const TAG_SHARE: f32 = 0.4;
+/// The size of a tag's number for each point of the tag: in a plain tag, and
+/// in a shape, which leaves less room.
+const NUMBER: (f32, f32) = (0.85, 0.7);
 const MEMORY_TAG: f32 = 7.0;
 /// How tall a loop cue's band runs along the top.
 const LOOP_BAND: f32 = 3.0;
@@ -1067,7 +1074,11 @@ pub struct CueAt {
 
 /// Where the tag of a cue whose line is at `x` is drawn, and clicked.
 pub fn tag_rect(rect: Rect, x: f32, pad: bool, edge: Edge) -> Rect {
-    let size = if pad { TAG } else { MEMORY_TAG };
+    let size = if pad {
+        (rect.height() * TAG_SHARE).clamp(LOW_TAG, TAG)
+    } else {
+        MEMORY_TAG
+    };
     let top = match edge {
         Edge::Top => rect.top(),
         Edge::Foot => rect.bottom() - size,
@@ -1123,6 +1134,8 @@ pub fn paint_tag(
 ) {
     use crate::cue_look::Shape;
     let (l, t, r, b) = (tag.left(), tag.top(), tag.right(), tag.bottom());
+    // A fade's low end: with a number, high enough to hold it.
+    let low = if pad.is_some() { tag.center().y } else { b };
     // Where the number sits inside the shape, as fractions of the tag.
     let (points, number_at) = match crate::cue_look::shape(kind) {
         Shape::Flag | Shape::Loop | Shape::Grid => (None, (0.5, 0.5)),
@@ -1130,8 +1143,14 @@ pub fn paint_tag(
             Some(vec![pos2(l, t), pos2(r, tag.center().y), pos2(l, b)]),
             (0.35, 0.5),
         ),
-        Shape::FadeIn => (Some(vec![pos2(l, b), pos2(r, t), pos2(r, b)]), (0.68, 0.68)),
-        Shape::FadeOut => (Some(vec![pos2(l, t), pos2(r, b), pos2(l, b)]), (0.32, 0.68)),
+        Shape::FadeIn => (
+            Some(vec![pos2(l, b), pos2(l, low), pos2(r, t), pos2(r, b)]),
+            (0.6, 0.6),
+        ),
+        Shape::FadeOut => (
+            Some(vec![pos2(l, t), pos2(r, low), pos2(r, b), pos2(l, b)]),
+            (0.4, 0.6),
+        ),
         Shape::Drop => (
             Some(vec![pos2(l, t), pos2(r, t), pos2(tag.center().x, b)]),
             (0.5, 0.32),
@@ -1157,7 +1176,7 @@ pub fn paint_tag(
             (Some(diamond), (0.5, 0.5))
         }
     };
-    let size = if points.is_some() { 7.5 } else { 9.0 };
+    let size = tag.width() * if points.is_some() { NUMBER.1 } else { NUMBER.0 };
     match points {
         Some(points) => {
             painter.add(egui::Shape::convex_polygon(points, colour, Stroke::NONE));
@@ -1176,7 +1195,7 @@ pub fn paint_tag(
             egui::Align2::CENTER_CENTER,
             (pad + 1).to_string(),
             egui::FontId::monospace(size),
-            Color32::BLACK,
+            crate::toolkit::ink::on(colour),
         );
     }
 }
@@ -1234,6 +1253,97 @@ mod tests {
         assert_eq!(hotcue.width(), TAG);
         assert!(tag_rect(rect, 30.0, false, Edge::Top).width() < TAG);
         assert_eq!(tag_rect(rect, 30.0, true, Edge::Foot).bottom(), 60.0);
+        let low = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 20.0));
+        assert_eq!(tag_rect(low, 30.0, true, Edge::Top).width(), LOW_TAG);
+    }
+
+    /// Every colour a hotcue's tag can have, with the type it stands for.
+    fn tag_looks() -> Vec<(fades_engine::CueKind, Color32)> {
+        use fades_analysis::section_map::PartKind;
+        use fades_engine::CueKind;
+        let kinds = [
+            CueKind::Cue,
+            CueKind::Loop,
+            CueKind::Load,
+            CueKind::FadeIn,
+            CueKind::FadeOut,
+            CueKind::Grid,
+            CueKind::Drop,
+            CueKind::Break,
+        ];
+        let parts = [
+            PartKind::Intro,
+            PartKind::Groove,
+            PartKind::Build,
+            PartKind::Drop,
+            PartKind::Down,
+            PartKind::Break,
+            PartKind::Vocal,
+            PartKind::Chorus,
+            PartKind::Bridge,
+            PartKind::Outro,
+        ];
+        let sections = std::iter::once(None).chain(parts.map(Some));
+        kinds
+            .into_iter()
+            .map(|kind| (kind, crate::theme::cue_type(kind)))
+            .chain(sections.map(|part| (CueKind::Section, crate::theme::section(part))))
+            .collect()
+    }
+
+    #[test]
+    fn the_number_on_a_hotcue_s_tag_reads_on_every_colour() {
+        use crate::toolkit::ink;
+        for (kind, colour) in tag_looks() {
+            let ratio = ink::ratio(ink::on(colour), colour);
+            assert!(ratio >= ink::BODY_RATIO, "{kind:?} {colour:?}: {ratio}");
+        }
+    }
+
+    /// Every hotcue tag on a tall and a low waveform, at twice the pixels.
+    #[test]
+    #[ignore = "writes a picture; set FADES_TAG_SHOT=<file.png>"]
+    fn picture_of_the_tags() {
+        let to = std::path::PathBuf::from(
+            fades_formats::env::var_os("FADES_TAG_SHOT").expect("FADES_TAG_SHOT"),
+        );
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        ctx.set_pixels_per_point(2.0);
+        let size = egui::vec2(640.0, 110.0);
+        let mut textures = crate::test_pictures::Textures::default();
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                let painter = ui.painter();
+                for (top, height, edge) in [(4.0, 60.0, Edge::Foot), (80.0, 22.0, Edge::Top)] {
+                    for (n, (kind, colour)) in tag_looks().into_iter().enumerate() {
+                        let at = pos2(8.0 + n as f32 * 33.0, top);
+                        let rect = Rect::from_min_size(at, egui::vec2(28.0, height));
+                        painter.rect_filled(rect, 0.0, Color32::from_rgb(20, 60, 60));
+                        let cue = CueAt {
+                            start_s: 0.2,
+                            len_s: 0.0,
+                            kind,
+                            pad: Some(n % 8),
+                            edge,
+                        };
+                        cue_point(painter, rect, (0.0, 1.0), cue, colour);
+                    }
+                }
+            });
+            textures.take(out.textures_delta);
+            shapes = out.shapes;
+        }
+        let prims = ctx.tessellate(shapes, 2.0);
+        let size = ((size.x * 2.0) as usize, (size.y * 2.0) as usize);
+        let mut px = vec![[0.0f32; 4]; size.0 * size.1];
+        crate::test_pictures::fill(&mut px, size, &prims, (2.0, &textures));
+        crate::test_pictures::image(&px, size).save(to).unwrap();
     }
 
     #[test]
