@@ -86,7 +86,8 @@ impl DeckView {
             .text_size(PAD_TEXT);
         let action = pad.action(self.index);
         let hint = tr("Plays what this pad plays in the pad mode (on the controller too)");
-        let response = ui.add(button).on_hover_text(hint);
+        let usable = !matches!(pad, RowPad::Stem(_)) || self.stems_usable();
+        let response = ui.add_enabled(usable, button).on_hover_text(hint);
         crate::learn_mode::tag(ui, response.rect, action);
         if response.clicked() {
             self.events.push(DeckEvent::Action(action));

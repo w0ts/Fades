@@ -296,6 +296,9 @@ pub struct MixerView {
     pub input_peaks: Vec<f32>,
     /// Each deck's stems, while its track has them.
     pub stems: [Option<[crate::screen::StemOverlay; 4]>; 4],
+    /// Whether each deck's stems are there to work on
+    /// (`DeckView::stems_usable`): their controls are greyed until then.
+    pub stems_usable: [bool; 4],
     /// How far each stem's volume control is lit, as its meter.
     pub stem_meters: [[f32; fades_engine::STEMS]; 4],
     /// Where each channel sets its stem volumes.
@@ -404,6 +407,7 @@ impl MixerView {
             inputs: 0,
             input_peaks: Vec::new(),
             stems: Default::default(),
+            stems_usable: [false; 4],
             stem_meters: Default::default(),
             stem_levels: [StemLevels::Deck; 4],
             stem_place: mixer_layout::StemPlace::Switch,
@@ -1399,17 +1403,14 @@ impl MixerView {
     }
 
     /// The four stem volumes as a column of their own beside the EQ. A
-    /// channel without stems shows them greyed and still.
+    /// channel without stems, or whose stems are still to come, shows them
+    /// greyed and still.
     fn stems_column(&mut self, ui: &mut Ui, i: usize, actions: &mut Vec<(Action, Trigger)>) {
         ui.set_width(column_width(true));
-        if let Some(stems) = self.stems[i].clone() {
+        let stems = self.stems[i].clone().unwrap_or_else(absent_stems);
+        ui.add_enabled_ui(self.stems_usable[i], |ui| {
             stem_knobs(ui, i, true, (&stems, &self.stem_meters[i]), actions);
-        } else {
-            let grey = absent_stems();
-            ui.add_enabled_ui(false, |ui| {
-                stem_knobs(ui, i, true, (&grey, &[0.0; 4]), &mut Vec::new());
-            });
-        }
+        });
     }
 
     /// A column of the strip, one knob wide.
@@ -1498,14 +1499,19 @@ impl MixerView {
             let stems = self.stems[i].clone().filter(|_| levels != StemLevels::Deck);
             let bands = if self.four_band { 4 } else { 3 };
             let gone = mixer_layout::eq_gone(self.channel(i), self.facts());
-            match (&stems, levels) {
-                (Some(s), StemLevels::Faders) => {
+            match &stems {
+                Some(s) => {
                     let stems = (s, &self.stem_meters[i]);
-                    stem_faders(ui, i, (compact, bands), stems, actions);
+                    ui.add_enabled_ui(self.stems_usable[i], |ui| {
+                        if levels == StemLevels::Faders {
+                            stem_faders(ui, i, (compact, bands), stems, actions);
+                        } else {
+                            stem_knobs(ui, i, compact, stems, actions);
+                        }
+                    });
                 }
-                (Some(s), _) => stem_knobs(ui, i, compact, (s, &self.stem_meters[i]), actions),
-                (None, _) if gone => {}
-                (None, _) => self.eq(ui, i, compact, send),
+                None if gone => {}
+                None => self.eq(ui, i, compact, send),
             }
             if let Some(length) = fader {
                 if !gone {
@@ -1667,9 +1673,9 @@ impl MixerView {
         self.fx_dirty[i] |= knob_moved || dot_clicked || picked.is_some();
     }
 
-    /// The switch for where the stem volumes are set (when the track has
-    /// stems; otherwise its room stays empty, so the strips line up), and
-    /// the FX unit routing.
+    /// The switch for where the stem volumes are set (greyed until the track
+    /// has stems to work on, but never in the way back to the EQ), and the
+    /// FX unit routing.
     fn effect_rows(
         &mut self,
         ui: &mut Ui,
@@ -1680,7 +1686,9 @@ impl MixerView {
         let width = ui.available_width();
         if self.stem_place == mixer_layout::StemPlace::Beside {
             ui.allocate_space(egui::vec2(width, STEM_SWITCH));
-        } else if self.stems[i].is_some() {
+        } else if self.stems[i].is_some()
+            && (self.stems_usable[i] || self.stem_levels[i] != StemLevels::Deck)
+        {
             let levels = self.stem_levels[i];
             let button = ui
                 .add(
@@ -1705,6 +1713,11 @@ impl MixerView {
         } else {
             // Without stems the switch stays, greyed, so the strips line up
             // and the user sees why there is nothing to switch.
+            let why = if self.stems[i].is_some() {
+                "The stems are still being separated"
+            } else {
+                "This track has no stems"
+            };
             let button = ui
                 .add_enabled(
                     false,
@@ -1712,7 +1725,7 @@ impl MixerView {
                         .text_size(9.5)
                         .size(egui::vec2(width, STEM_SWITCH)),
                 )
-                .on_disabled_hover_text(tr("This track has no stems"));
+                .on_disabled_hover_text(tr(why));
             crate::learn_mode::tag(ui, button.rect, Action::StemKnobs { channel: i });
         }
         self.drawn_routing[i] = Some(ui.cursor().top());

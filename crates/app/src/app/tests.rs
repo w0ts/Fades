@@ -116,6 +116,7 @@ mod stem_glow;
 mod stem_knobs;
 mod stem_square;
 mod stem_wash;
+mod stems_to_come;
 mod storage_move;
 mod stream_decks;
 mod tagging_page;

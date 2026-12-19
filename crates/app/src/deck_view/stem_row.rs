@@ -252,6 +252,15 @@ impl DeckView {
         })
     }
 
+    /// Whether the stems' controls do something: the deck has its stems or,
+    /// while they are separated, at least a first part of them. Until then
+    /// every stem control is greyed.
+    pub(crate) fn stems_usable(&self) -> bool {
+        self.loaded.as_ref().is_some_and(|l| {
+            l.stems.is_some() && l.growing.as_deref().is_none_or(|g| g.separated() > 0)
+        })
+    }
+
     pub fn stem_feedback(&self) -> Option<[StemFeedback; STEMS]> {
         let info = self.loaded.as_ref()?.stems.as_ref()?;
         Some(std::array::from_fn(|stem| {
@@ -318,14 +327,15 @@ impl DeckView {
         <[crate::screen::StemOverlay; 4]>::try_from(all).ok()
     }
 
-    /// The stems' names and colours, and whether the stems are there: while
-    /// they are to come (`stems_coming`), the names they will have, with
-    /// their controls greyed.
+    /// The stems' names and colours, and whether their controls do something
+    /// (`stems_usable`): while the stems are to come (`stems_coming`), the
+    /// names they will have, with their controls greyed.
     pub(super) fn stem_info(&self) -> (Vec<fades_formats::stem::StemInfo>, bool) {
-        match self.loaded.as_ref().and_then(|l| l.stems.clone()) {
-            Some(info) => (info, true),
-            None => (fades_encode::generated_stems(), false),
-        }
+        let info = self.loaded.as_ref().and_then(|l| l.stems.clone());
+        (
+            info.unwrap_or_else(fades_encode::generated_stems),
+            self.stems_usable(),
+        )
     }
 
     /// The stems as lanes `lane` tall: each its own waveform over the

@@ -1392,6 +1392,11 @@ impl App {
                 .get(i)
                 .and_then(crate::deck_view::DeckView::stem_overlays)
         });
+        self.mixer.stems_usable = std::array::from_fn(|i| {
+            self.decks
+                .get(i)
+                .is_some_and(crate::deck_view::DeckView::stems_usable)
+        });
         self.mixer.stem_meters = std::array::from_fn(|i| {
             std::array::from_fn(|stem| self.decks.get(i).map_or(0.0, |d| d.stem_meter(stem)))
         });
