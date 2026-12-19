@@ -64,21 +64,18 @@ impl App {
 
     /// Deck `d`'s section starts as the deck shows them, the user's edits
     /// included, in seconds, each with the kind it stands for
-    /// (`track_sections::standing_for`); none until the deck has read its
+    /// (`track_sections::changes`); none until the deck has read its
     /// track's found map.
     pub(super) fn deck_sections(&self, d: usize) -> Vec<(f64, Option<PartKind>)> {
         let view = &self.decks[d];
         if view.automatic.stale(view.track_id()) {
             return Vec::new();
         }
-        let near_s = view.section_near_s();
-        view.section_starts()
-            .iter()
-            .map(|s| {
-                let kind = track_sections::standing_for(s, &view.automatic.cues, near_s);
-                (s.start_s, kind)
-            })
-            .collect()
+        track_sections::changes(
+            &view.section_starts(),
+            &view.automatic.cues,
+            view.section_near_s(),
+        )
     }
 
     /// Deck `d`'s mix-out cue in seconds: its fade out cue, else its last

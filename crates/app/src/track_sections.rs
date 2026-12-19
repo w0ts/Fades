@@ -190,6 +190,29 @@ pub fn standing_for(section: &Section, found: &[AutomaticCue], near_s: f64) -> O
     })
 }
 
+/// Where the music changes for the automatic transition, with the kind each
+/// section stands for ([`standing_for`]): `sections` (of [`starts`]) without
+/// the found ones that go on with the kind of the found one before them.
+/// Those are changes to see and to jump to; the transition plans across them.
+pub fn changes(
+    sections: &[Section],
+    found: &[AutomaticCue],
+    near_s: f64,
+) -> Vec<(f64, Option<PartKind>)> {
+    let mut map: Vec<Section> = found_sections(found).collect();
+    map.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
+    let goes_on: Vec<f64> = map
+        .windows(2)
+        .filter(|w| w[0].kind == w[1].kind)
+        .map(|w| w[1].start_s)
+        .collect();
+    sections
+        .iter()
+        .filter(|s| s.cue.is_some() || !goes_on.contains(&s.start_s))
+        .map(|s| (s.start_s, standing_for(s, found, near_s)))
+        .collect()
+}
+
 /// The sections of the analysis's map, as found.
 fn found_sections(found: &[AutomaticCue]) -> impl Iterator<Item = Section> + '_ {
     found.iter().filter(|c| is_section(c)).filter_map(|c| {

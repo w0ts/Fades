@@ -12,6 +12,8 @@
 //!   where the levels of the four bars after it differ enough from the four
 //!   bars before it.
 //! - Each part's kind comes from what plays in it (see [`PartKind`]).
+//!   Neighbours of one kind are one part, unless the change between them is
+//!   a strong one ([`KEEP`]).
 //!
 //! Bars come from [`bar_starts`], the one place the map reads the grid.
 
@@ -158,6 +160,10 @@ const BOUNDARY: f32 = 0.35;
 /// How much clearer a change must be on a line halfway through an 8-bar
 /// phrase.
 const HALF_LINE: f32 = 1.5;
+/// How much the levels must change between two parts of the same kind for
+/// them to stay two. Chosen on the User's tracks against rekordbox's phrases
+/// (Fades Plus, docs/algorithm-benchmark.md).
+const KEEP: f32 = 0.7;
 /// How much each level counts in a change.
 const WEIGHTS: Weights = Weights {
     kick: 1.0,
@@ -215,7 +221,7 @@ pub fn parts(levels: &[BarLevels]) -> Vec<Part> {
             kind,
         })
         .collect();
-    merge(absorb_short(&scaled, merge(labelled)))
+    merge(&scaled, absorb_short(&scaled, merge(&scaled, labelled)))
 }
 
 /// Whether a part this short stands on its own: a break and a build are
@@ -515,12 +521,15 @@ fn choruses(means: &[BarLevels], kinds: &mut [PartKind]) {
     }
 }
 
-/// Neighbours of the same kind as one part.
-fn merge(parts: Vec<Part>) -> Vec<Part> {
+/// Neighbours of the same kind as one part, unless the levels change by
+/// [`KEEP`] or more between them.
+fn merge(levels: &[BarLevels], parts: Vec<Part>) -> Vec<Part> {
     let mut out: Vec<Part> = Vec::with_capacity(parts.len());
     for p in parts {
         match out.last_mut() {
-            Some(last) if last.kind == p.kind => last.bars += p.bars,
+            Some(last) if last.kind == p.kind && novelty(levels, p.start) < KEEP => {
+                last.bars += p.bars;
+            }
             _ => out.push(p),
         }
     }

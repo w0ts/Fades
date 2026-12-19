@@ -310,3 +310,30 @@ fn a_new_map_takes_the_old_ones_place_and_keeps_the_drops_and_breaks() {
     assert_eq!(kept.grid, Some((120.0, 0.0)));
     assert_eq!(kept.cues, [vec![drop], found(&[(4.0, "build")])].concat());
 }
+
+#[test]
+fn the_transition_plans_across_a_found_section_of_the_kind_before() {
+    let seen = |found: &[AutomaticCue], own: &[CuePoint]| -> Vec<f64> {
+        let list = CueList::new(own);
+        let starts = starts(Some(&list), found, 0.5);
+        changes(&starts, found, 0.5).iter().map(|c| c.0).collect()
+    };
+    let map = found(&[
+        (0.0, "intro"),
+        (30.0, "groove"),
+        (60.0, "groove"),
+        (90.0, "break"),
+        (120.0, "groove"),
+    ]);
+    // As when the two grooves were one section.
+    assert_eq!(seen(&map, &[]), [0.0, 30.0, 90.0, 120.0]);
+    let own = section(45.0, "Drop");
+    assert_eq!(seen(&map, &[own]), [0.0, 30.0, 45.0, 90.0, 120.0]);
+    assert_eq!(seen(&map, &[gone(90.0)]), [0.0, 30.0, 120.0]);
+    let there = section(60.0, "Groove");
+    assert_eq!(
+        seen(&map, &[there]),
+        [0.0, 30.0, 60.0, 90.0, 120.0],
+        "the user's own counts"
+    );
+}

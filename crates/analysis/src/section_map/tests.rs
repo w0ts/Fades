@@ -112,6 +112,25 @@ fn a_pickup_bar_shifts_the_phrases_and_stays_in_the_intro() {
 }
 
 #[test]
+fn a_strong_change_between_two_full_parts_stays_a_section_start() {
+    let with = |drums: f32, other: f32| BarLevels {
+        drums,
+        other,
+        ..FULL
+    };
+    let grooves = |before, after| {
+        let levels = [hold(32, before), hold(32, after)].concat();
+        kinds(&parts(&levels))
+    };
+    let (bare, all) = (with(0.1, 0.1), with(1.0, 1.0));
+    let two = [(PartKind::Groove, 32), (PartKind::Groove, 32)];
+    assert_eq!(grooves(bare, all), two, "hats and chords come in");
+    assert_eq!(grooves(all, bare), two, "and go out");
+    let one = [(PartKind::Groove, 64)];
+    assert_eq!(grooves(with(0.1, 1.0), all), one, "the hats alone do not");
+}
+
+#[test]
 fn four_bars_out_between_full_parts_are_a_break() {
     let levels = [hold(32, FULL), hold(4, PADS), hold(32, FULL)].concat();
     assert_eq!(
