@@ -490,9 +490,6 @@ pub(crate) struct SyncHost {
     /// The device ID typed in the Add device dialog (open while
     /// `scope.adding`), and what the last action of the screen has to say.
     pub typed_id: String,
-    /// Whose device the Add device dialog adds: none until the person
-    /// picks one.
-    pub add_as: Option<guests::Role>,
     pub notice: Option<String>,
     /// The question before a large removal, while it is on show.
     pub ask: Option<crate::modal::Ask<()>>,
@@ -596,7 +593,6 @@ impl SyncHost {
             arrived: Vec::new(),
             seen_root,
             typed_id: String::new(),
-            add_as: None,
             notice: None,
             ask: None,
             scope: scope_edit::Picker::default(),

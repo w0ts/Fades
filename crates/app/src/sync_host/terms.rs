@@ -19,13 +19,20 @@ pub(crate) const TEXT: &str = "Only share music that you both have the right to 
 /// The button that agrees.
 pub(crate) const AGREE: &str = "I agree";
 
+/// The device added in the Add device dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Added {
+    /// The one whose ID was typed, pasted or scanned.
+    Typed,
+    /// The one picked nearby.
+    Nearby(Device),
+}
+
 /// What waits for the person's yes to the terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Pairing {
-    /// The device typed in the Add device dialog.
-    Typed,
-    /// The device picked nearby in the Add device dialog.
-    Nearby(Device),
+    /// The device added in the Add device dialog.
+    Add(Added),
     /// The device that asked to connect, accepted as someone else's.
     Request(DeviceId),
     /// One of own devices (its ID and name) made someone else's.

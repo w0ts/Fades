@@ -1,6 +1,6 @@
 //! The roles both sides picked, on the page: a difference shows on the
-//! device card with the one button that makes it agree; the Add device
-//! dialog needs a role; a device that lists this one as someone else's can
+//! device card with the one button that makes it agree; a device added is
+//! listed once its role is picked; a device that lists this one as someone else's can
 //! only be accepted so.
 
 use super::*;
@@ -84,18 +84,23 @@ fn a_guest_that_lists_this_device_as_its_own_shows_it_without_a_button() {
 }
 
 #[test]
-fn the_add_dialog_adds_nothing_until_a_role_is_picked() {
+fn a_device_that_cannot_be_added_is_said_before_its_role_is_asked() {
     let mut p = Page::new(PHONE, "roles-add");
     p.click("Add a device by its device ID.");
     let id = fades_bep::DeviceId::from_bytes([9; 32]).to_string();
+    for wrong in ["not an ID".to_owned(), p.own().to_string()] {
+        p.handle.borrow_mut().typed_id.clone_from(&wrong);
+        p.frames(2);
+        p.key(egui::Key::Enter);
+        assert!(p.handle.borrow().notice.is_some(), "{wrong}: said why");
+        assert!(p.node("Someone else's").is_none(), "{:?}", p.texts());
+    }
     p.handle.borrow_mut().typed_id.clone_from(&id);
     p.frames(2);
-    assert!(p.shows("Choose whose device it is."), "{:?}", p.texts());
     p.key(egui::Key::Enter);
     assert!(p.handle.borrow().scope.adding, "still open");
     assert!(p.s.fades_sync.devices.is_empty() && p.s.fades_sync.guests.is_empty());
     p.click("Someone else's");
-    p.key(egui::Key::Enter);
     p.click("I agree");
     assert!(!p.handle.borrow().scope.adding, "added");
     assert_eq!(p.s.fades_sync.guests.len(), 1);
@@ -138,11 +143,11 @@ fn a_request_from_a_device_that_says_someone_else_offers_only_that() {
 fn an_own_device_is_added_without_the_sharing_terms() {
     let mut p = Page::new(PHONE, "roles-own");
     p.click("Add a device by its device ID.");
-    p.click("My own device");
     let id = fades_bep::DeviceId::from_bytes([9; 32]).to_string();
     p.handle.borrow_mut().typed_id.clone_from(&id);
     p.frames(2);
     p.key(egui::Key::Enter);
+    p.click("My own device");
     assert!(p.handle.borrow().scope.agreeing.is_none());
     assert!(p.node("I agree").is_none(), "{:?}", p.texts());
     assert_eq!(p.s.fades_sync.devices.len(), 1, "added at once");

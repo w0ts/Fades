@@ -3,8 +3,8 @@
 //! state dot, name and status; a click anywhere in a closed card opens it, one
 //! on the top line closes it; one card open at a time, with its details and
 //! the footer Rename, Pause / Resume, Remove), and the one Add device dialog (the device ID alone: typed,
-//! pasted, scanned, or picked from the devices found nearby; one's own or
-//! someone else's). Someone else's device is listed, accepted or made so only
+//! pasted, scanned, or picked from the devices found nearby), which then asks
+//! whose device it is. Someone else's device is listed, accepted or made so only
 //! once the sharing terms are agreed to (`fades_sync_terms`).
 
 use crate::toolkit::text;
@@ -22,8 +22,8 @@ use crate::sync_host::pair_line::PairState;
 use crate::sync_host::peers::Link;
 use crate::sync_host::pending::{Answer, Request};
 use crate::sync_host::roles;
-use crate::sync_host::settings::parse_device;
-use crate::sync_host::terms::{self, Pairing};
+use crate::sync_host::settings::{SyncSettings, parse_device};
+use crate::sync_host::terms::{self, Added, Pairing};
 use crate::sync_host::{DeviceView, Handle, SyncHost, View, overall, pair_line, texts};
 use crate::toolkit::Button;
 use crate::toolkit::button::Icon;
@@ -44,7 +44,7 @@ pub(super) fn area(ui: &mut Ui, s: &mut Settings, handle: &Handle, view: &View) 
         if crate::toolkit::add_button(ui, "Add a device by its device ID.").clicked() {
             let mut host = handle.borrow_mut();
             host.scope.adding = true;
-            host.add_as = None;
+            host.scope.whose = None;
             host.notice = None;
         }
     });
@@ -520,41 +520,75 @@ fn id_buttons(ui: &mut Ui, host: &mut SyncHost) {
     }
 }
 
-/// Whose device is being added, above the ways to add one: a nearby row
-/// adds at a tap, so the choice comes first.
-fn role_choice(ui: &mut Ui, chosen: &mut Option<Role>) {
-    ui.horizontal_wrapped(|ui| {
-        for (role, label) in [
-            (Role::Me, "My own device"),
-            (Role::Someone, "Someone else's"),
-        ] {
-            let on = *chosen == Some(role);
-            let button = ui.add(Button::new(tr(label)).lit(on));
-            button.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, tr(label))
-            });
-            if button.clicked() {
-                *chosen = Some(role);
+/// The question whose device was just added, while it is open, in the place
+/// of the Add device dialog: the answer lists the device (someone else's once
+/// the sharing terms are agreed to), Cancel goes back to the dialog. Whether
+/// it is on show.
+fn whose_dialog(ctx: &egui::Context, s: &mut Settings, host: &mut SyncHost) -> bool {
+    let Some(added) = host.scope.whose.clone() else {
+        return false;
+    };
+    let mut role = None;
+    let shown = Popup::new("fades-sync-whose", "Whose device is this?")
+        .size(Size::Medium)
+        .order(OVER)
+        .cancel("Cancel")
+        .show(ctx, |ui| {
+            popup::lead(ui, &added_name(&added, host));
+            for (of, label) in [
+                (Role::Me, "My own device"),
+                (Role::Someone, "Someone else's"),
+            ] {
+                ui.add_space(Space::M);
+                let size = vec2(ui.available_width(), WHOSE_HEIGHT);
+                let button = ui.add(Button::new(tr(label)).size(size));
+                button
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr(label)));
+                if button.clicked() {
+                    role = Some(of);
+                }
+                popup::hint(ui, of.explains());
             }
+        });
+    if let Some(role) = role {
+        host.scope.whose = None;
+        if terms::asked_for(role) {
+            host.scope.agreeing = Some(Pairing::Add(added));
+        } else {
+            list(s, host, &added, role);
         }
-    });
-    popup::hint(ui, chosen.map_or(CHOOSE_ROLE, Role::explains));
+    } else if shown.answer.is_some() {
+        host.scope.whose = None;
+    }
+    true
 }
 
-/// What the Add device dialog says until whose device it is was picked.
-const CHOOSE_ROLE: &str = "Choose whose device it is.";
+/// The height of the two answers: as tall as a nearby device's row.
+const WHOSE_HEIGHT: f32 = 28.0;
 
-/// The Add device dialog, while open: whose device it is, and its ID (typed,
-/// pasted, scanned on iOS, or picked nearby); Add device (Enter) lists it,
-/// Cancel (Esc) closes.
+/// The device the question is about: its name when it was found nearby, and
+/// the start of its ID.
+fn added_name(added: &Added, host: &SyncHost) -> String {
+    match added {
+        Added::Nearby(device) => nearby_label(device),
+        Added::Typed => host.typed_id.trim().chars().take(7).collect(),
+    }
+}
+
+/// The Add device dialog, while open: the device's ID (typed, pasted, scanned
+/// on iOS, or picked nearby); Add device (Enter) or a tap on a nearby one
+/// asks whose it is, Cancel (Esc) closes.
 pub(super) fn add_dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle) {
     let mut host = handle.borrow_mut();
     // The sharing terms show in its place while they are asked.
     if !host.scope.adding || host.scope.agreeing.is_some() {
         return;
     }
+    if whose_dialog(ctx, s, &mut host) {
+        return;
+    }
     take_id(ctx, &mut host);
-    let ready = !host.typed_id.trim().is_empty() && host.add_as.is_some();
+    let ready = !host.typed_id.trim().is_empty();
     let ios = cfg!(target_os = "ios");
     let error = host.notice.clone().unwrap_or_default();
     let nearby = host.nearby_view(&s.fades_sync);
@@ -575,7 +609,6 @@ pub(super) fn add_dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle)
                     "The system asks once whether Fades may find devices on the local network: allow it.",
                 );
             }
-            role_choice(ui, &mut host.add_as);
             picked = nearby_list(ui, &nearby);
             ui.add_space(Space::M);
             popup::hint(
@@ -593,20 +626,12 @@ pub(super) fn add_dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle)
             }
             ui.horizontal_wrapped(|ui| id_buttons(ui, &mut host));
         });
-    let terms_first = host.add_as.is_some_and(terms::asked_for);
     if let Some(device) = picked {
-        if terms_first {
-            host.scope.agreeing = Some(Pairing::Nearby(device));
-        } else {
-            add_nearby(s, &mut host, &device);
-        }
+        ask_whose(s, &mut host, Added::Nearby(device));
         return;
     }
     match shown.answer {
-        Some(popup::Answer::Primary) if terms_first => {
-            host.scope.agreeing = Some(Pairing::Typed);
-        }
-        Some(popup::Answer::Primary) => add(s, &mut host),
+        Some(popup::Answer::Primary) => ask_whose(s, &mut host, Added::Typed),
         Some(popup::Answer::Cancel) => {
             host.scope.adding = false;
             host.typed_id.clear();
@@ -616,24 +641,58 @@ pub(super) fn add_dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle)
     }
 }
 
-/// Lists the typed device in the chosen role, or says why not (the dialog
-/// stays open).
-pub(super) fn add(s: &mut Settings, host: &mut SyncHost) {
-    let added = host
+/// Asks whose device `added` is, or says in the dialog why it cannot be
+/// added (no ID, this device itself, listed already).
+fn ask_whose(s: &Settings, host: &mut SyncHost, added: Added) {
+    match listed(s, host, &added, Role::Me) {
+        Ok(_) => {
+            host.notice = None;
+            host.scope.whose = Some(added);
+        }
+        Err(why) => host.notice = Some(tr(&why).to_owned()),
+    }
+}
+
+/// The settings with `added` listed in `role`, with the address a nearby
+/// device was heard at (tried first), or why it cannot be listed.
+fn listed(
+    s: &Settings,
+    host: &SyncHost,
+    added: &Added,
+    role: Role,
+) -> Result<SyncSettings, String> {
+    let own = host
         .device_id()
-        .ok_or_else(|| tr("This device has no ID yet.").to_owned())
-        .and_then(|own| {
-            let role = host.add_as.ok_or_else(|| CHOOSE_ROLE.to_owned())?;
-            let id = parse_device(&host.typed_id)?;
-            s.fades_sync.with_role(role, id, "", own)
-        });
+        .ok_or_else(|| tr("This device has no ID yet.").to_owned())?;
     match added {
+        Added::Typed => s
+            .fades_sync
+            .with_role(role, parse_device(&host.typed_id)?, "", own),
+        Added::Nearby(device) => {
+            let next = s.fades_sync.with_role(role, device.id, "", own)?;
+            if device.address.is_empty() {
+                return Ok(next);
+            }
+            // An address that cannot be read is only a hint lost.
+            let with = next.with_address(&device.id.to_string(), &device.address);
+            Ok(with.unwrap_or(next))
+        }
+    }
+}
+
+/// Lists `added` in `role` (it is asked to accept) and closes the dialog, or
+/// says in it why not.
+pub(super) fn list(s: &mut Settings, host: &mut SyncHost, added: &Added, role: Role) {
+    match listed(s, host, added, role) {
         Ok(next) => {
             s.fades_sync = next;
-            let short: String = host.typed_id.trim().chars().take(7).collect();
-            let said = match host.add_as {
-                Some(Role::Someone) => "Added as someone else's:",
-                _ => "Added",
+            let said = match role {
+                Role::Someone => "Added as someone else's:",
+                Role::Me => "Added",
+            };
+            let short = match added {
+                Added::Typed => host.typed_id.trim().chars().take(7).collect(),
+                Added::Nearby(device) => device.id.short_text(),
             };
             host.note(format!("{} {short}", tr(said)));
             host.typed_id.clear();
@@ -644,6 +703,16 @@ pub(super) fn add(s: &mut Settings, host: &mut SyncHost) {
     }
 }
 
+/// A nearby device in words: its name and the start of its ID.
+fn nearby_label(device: &Device) -> String {
+    let name = if device.name.is_empty() {
+        tr("Fades device")
+    } else {
+        &device.name
+    };
+    format!("{name} · {}", device.id.short_text())
+}
+
 /// The devices found nearby: a row each (name and the start of its ID), and
 /// what to do when there is none. The device picked, if one was.
 fn nearby_list(ui: &mut Ui, nearby: &NearbyView) -> Option<Device> {
@@ -651,12 +720,7 @@ fn nearby_list(ui: &mut Ui, nearby: &NearbyView) -> Option<Device> {
     text::caption(ui, tr("Nearby"));
     let mut picked = None;
     for d in &nearby.devices {
-        let name = if d.name.is_empty() {
-            tr("Fades device")
-        } else {
-            &d.name
-        };
-        let label = format!("{name} · {}", d.id.short_text());
+        let label = nearby_label(d);
         let size = vec2(ui.available_width(), 28.0);
         let row = ui.add(Button::new(&label).left().size(size));
         row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
@@ -685,24 +749,5 @@ fn nearby_empty(nearby: &NearbyView) -> &'static str {
         "Finding nearby devices did not start."
     } else {
         "No devices found yet. The other device needs Fades Sync on and Discoverable on."
-    }
-}
-
-/// Lists the device picked from the nearby list, trying the address it was
-/// heard at first; it is asked to accept. The dialog stays open with the
-/// reason when it cannot be listed.
-pub(super) fn add_nearby(s: &mut Settings, host: &mut SyncHost, device: &Device) {
-    let typed = std::mem::replace(&mut host.typed_id, device.id.to_string());
-    add(s, host);
-    if host.scope.adding {
-        host.typed_id = typed;
-        return;
-    }
-    if !device.address.is_empty()
-        && let Ok(next) = s
-            .fades_sync
-            .with_address(&device.id.to_string(), &device.address)
-    {
-        s.fades_sync = next;
     }
 }

@@ -363,11 +363,14 @@ fn the_add_dialog_adds_with_enter_and_closes_with_escape() {
         assert!(!p.handle.borrow().scope.adding, "closed");
         assert!(p.s.fades_sync.devices.is_empty(), "nothing added");
         p.click("Add a device by its device ID.");
-        p.click("My own device");
+        assert!(p.node("My own device").is_none(), "asked after the device");
         let id = fades_bep::DeviceId::from_bytes([9; 32]).to_string();
         p.handle.borrow_mut().typed_id.clone_from(&id);
         p.frames(2);
         p.key(egui::Key::Enter);
+        assert!(p.shows("Whose device is this?"), "{:?}", p.texts());
+        assert!(p.s.fades_sync.devices.is_empty(), "not before the answer");
+        p.click("My own device");
         assert!(!p.handle.borrow().scope.adding, "closed after adding");
         assert_eq!(p.s.fades_sync.devices.len(), 1, "{size:?}");
         assert_eq!(p.s.fades_sync.devices[0].id, id);
@@ -376,28 +379,27 @@ fn the_add_dialog_adds_with_enter_and_closes_with_escape() {
     }
 }
 
-/// The dialog asks whose device it is, nothing picked (again at every
-/// opening); typed, pasted and scanned IDs are added in the role picked.
+/// Once a device is added (typed, pasted or scanned), the app asks whose it
+/// is; Cancel goes back to the dialog, and the answer lists it.
 #[test]
 fn the_add_dialog_adds_someone_elses_device_with_nothing_shared() {
     for size in [PHONE, FULL] {
         let mut p = Page::new(size, "add-guest");
-        let chosen = |p: &Page, t: &str| p.node(t).and_then(|n| n.on);
         let id = fades_bep::DeviceId::from_bytes([9; 32]).to_string();
         p.click("Add a device by its device ID.");
-        assert_eq!(chosen(&p, "My own device"), Some(false), "{:?}", p.texts());
-        assert_eq!(chosen(&p, "Someone else's"), Some(false));
-        p.click("Someone else's");
-        assert_eq!(chosen(&p, "Someone else's"), Some(true));
-        assert!(p.shows("It gets nothing until you tick"), "{:?}", p.texts());
-        p.key(egui::Key::Escape);
-        p.click("Add a device by its device ID.");
-        assert_eq!(chosen(&p, "Someone else's"), Some(false), "none again");
-        p.click("Someone else's");
+        assert!(p.node("Someone else's").is_none(), "{:?}", p.texts());
         // What Paste ID and a scan do: they fill the field.
         p.handle.borrow_mut().paste_id(&id);
         p.frames(2);
         p.key(egui::Key::Enter);
+        assert!(p.shows("It gets nothing until you tick"), "{:?}", p.texts());
+        p.key(egui::Key::Enter);
+        assert!(p.shows("Whose device is this?"), "Enter answers nothing");
+        p.key(egui::Key::Escape);
+        assert!(p.handle.borrow().scope.adding, "back in the dialog");
+        assert!(p.node("Someone else's").is_none(), "{:?}", p.texts());
+        p.key(egui::Key::Enter);
+        p.click("Someone else's");
         // The sharing terms first: nothing is added before the yes, Enter
         // does not agree, and Cancel goes back to the dialog.
         assert!(p.shows("the right to use"), "{:?}", p.texts());
@@ -407,8 +409,8 @@ fn the_add_dialog_adds_someone_elses_device_with_nothing_shared() {
         p.click("Cancel");
         assert!(p.s.fades_sync.guests.is_empty(), "nothing added");
         assert!(p.handle.borrow().scope.adding, "the dialog is back");
-        assert_eq!(chosen(&p, "Someone else's"), Some(true), "as it was");
         p.key(egui::Key::Enter);
+        p.click("Someone else's");
         p.click("I agree");
         assert!(!p.handle.borrow().scope.adding, "closed after adding");
         assert!(p.s.fades_sync.devices.is_empty(), "not one of my own");
@@ -524,20 +526,12 @@ fn the_add_dialog_lists_nearby_devices_and_a_tap_adds_one() {
         .expect("row")
         .rect
         .center();
-    // Whose device it is comes first: a tap before it adds nothing.
+    // A tap, then whose device it is: nothing is listed before the answer.
     p.click_at(at);
-    assert!(p.handle.borrow().scope.adding, "still open");
+    assert!(p.shows("Whose device is this?"), "{:?}", p.texts());
+    assert!(p.shows("Studio iPad"), "the one tapped: {:?}", p.texts());
     assert!(p.s.fades_sync.devices.is_empty() && p.s.fades_sync.guests.is_empty());
-    assert!(p.shows("Choose whose device it is."), "{:?}", p.texts());
     p.click("My own device");
-    let at = p
-        .nodes
-        .iter()
-        .find(|n| n.text.contains("Studio iPad"))
-        .expect("row")
-        .rect
-        .center();
-    p.click_at(at);
     assert!(!p.handle.borrow().scope.adding, "closed after adding");
     let devices = &p.s.fades_sync.devices;
     assert_eq!(devices.len(), 1);
@@ -547,7 +541,7 @@ fn the_add_dialog_lists_nearby_devices_and_a_tap_adds_one() {
     assert!(!p.handle.borrow().browsing(), "stops with the dialog");
 }
 
-/// A nearby tap adds in the role chosen above the list.
+/// A nearby tap adds in the role answered after it.
 #[test]
 fn a_nearby_tap_adds_in_the_chosen_role() {
     use crate::sync_host::nearby_browse::{Feed, Scripted};
@@ -560,7 +554,6 @@ fn a_nearby_tap_adds_in_the_chosen_role() {
         .borrow_mut()
         .browse_with(Arc::new(Feed(Arc::clone(&feed))));
     p.click("Add a device by its device ID.");
-    p.click("Someone else's");
     let other = fades_bep::DeviceId::from_bytes([7; 32]);
     feed.found
         .lock()
@@ -590,6 +583,7 @@ fn a_nearby_tap_adds_in_the_chosen_role() {
         .rect
         .center();
     p.click_at(at);
+    p.click("Someone else's");
     assert!(p.s.fades_sync.guests.is_empty(), "the sharing terms first");
     p.click("I agree");
     assert!(!p.handle.borrow().scope.adding, "closed after adding");

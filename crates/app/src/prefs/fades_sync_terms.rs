@@ -42,8 +42,7 @@ pub(super) fn dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle) -> 
 /// What waited for the yes, done.
 fn go_on(s: &mut Settings, host: &mut SyncHost, pairing: Pairing) {
     match pairing {
-        Pairing::Typed => devices::add(s, host),
-        Pairing::Nearby(device) => devices::add_nearby(s, host, &device),
+        Pairing::Add(added) => devices::list(s, host, &added, Role::Someone),
         Pairing::Request(id) => {
             let accept = Answer::Accept(Role::Someone);
             if let Some(next) = host.answer_request(id, accept, &s.fades_sync) {

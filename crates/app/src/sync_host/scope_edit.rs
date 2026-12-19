@@ -13,6 +13,9 @@ pub(crate) struct Picker {
     pub forget: Option<(String, String, crate::modal::Ask<()>)>,
     /// The Add device dialog is open.
     pub adding: bool,
+    /// The device just added in it, until the person says whose it is:
+    /// nothing is listed before.
+    pub whose: Option<super::terms::Added>,
     /// What waits for the person's yes to the sharing terms.
     pub agreeing: Option<super::terms::Pairing>,
     /// When the Fades Sync page last drew: while it shows, its questions
