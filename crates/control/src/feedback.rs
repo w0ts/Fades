@@ -242,6 +242,9 @@ pub struct Feedback {
     pub fx_units: u8,
     /// Decks shown in the app (2 or 4; 0 when not told).
     pub deck_count: u8,
+    /// More decks than A and B are in use, but the screen shows those two
+    /// and C and D are quiet.
+    pub pair_shown: bool,
     /// Each deck's stem levels, in slot order (1.0 the normal level).
     pub stem_levels: [[f32; STEMS]; DECKS],
     /// The mixer channels whose strip on screen is switched to STEM: their

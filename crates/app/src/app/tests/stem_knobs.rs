@@ -148,3 +148,46 @@ fn with_two_decks_the_switch_of_channels_c_and_d_does_nothing() {
     h.app.execute(switch, fades_control::Trigger::Press, &state);
     assert!(!h.app.mixer.stem_knobs(2));
 }
+
+#[test]
+fn with_four_decks_channel_c_fades_deck_a_s_stem_while_a_and_b_are_on_screen() {
+    let mut h = with_midi("stem-knobs-pair", 4);
+    let eq = h.app.mixer.knobs().eq;
+    h.app.settings.compact_hub = true;
+    h.app.settings.hub_main = true;
+    h.app.settings.main_four = false;
+    h.app.settings.main_cd = false;
+    h.frame();
+    h.frame();
+    go(&mut h, knob(2, 0.5));
+    go(&mut h, knob(2, 0.0));
+    assert!(volume(&h) < 1e-3, "{}", volume(&h));
+    assert_eq!(h.app.mixer.knobs().eq, eq);
+}
+
+#[test]
+fn the_pair_lends_its_knobs_only_while_c_and_d_are_neither_shown_nor_used() {
+    let mut h = with_midi("stem-knobs-pair-rule", 4);
+    h.app.settings.compact_hub = true;
+    h.app.settings.hub_main = true;
+    h.app.settings.main_four = false;
+    h.app.settings.main_cd = false;
+    let state = h.app.engine_state();
+    assert!(h.app.pair_shown(&state));
+    h.app.playing[0] = true;
+    assert!(h.app.pair_shown(&state), "A may play");
+    h.app.playing[3] = true;
+    assert!(!h.app.pair_shown(&state), "D plays");
+    h.app.playing[3] = false;
+    h.app.decks[2].live = true;
+    assert!(!h.app.pair_shown(&state), "C is a live input");
+    h.app.decks[2].live = false;
+    h.app.settings.main_cd = true;
+    assert!(!h.app.pair_shown(&state), "C and D are on screen");
+    h.app.settings.main_cd = false;
+    h.app.settings.main_four = true;
+    assert!(!h.app.pair_shown(&state), "all four are");
+    h.app.settings.main_four = false;
+    h.app.settings.hub_main = false;
+    assert!(!h.app.pair_shown(&state), "the mixer is");
+}

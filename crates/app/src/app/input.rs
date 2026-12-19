@@ -990,6 +990,7 @@ impl App {
         let (audio_overloaded, audio_dropouts) = self.audio_health();
         let load_refused: [bool; DECKS] = std::array::from_fn(|d| self.load_refused(d));
         let browsing = self.browsing();
+        let pair_shown = self.pair_shown(state);
         if let Some(controls) = &mut self.controls {
             controls.show(
                 state,
@@ -1010,6 +1011,7 @@ impl App {
                     audio_overloaded,
                     fx_units: u8::try_from(self.settings.fx_units).unwrap_or(2),
                     deck_count: u8::try_from(self.settings.deck_count).unwrap_or(4),
+                    pair_shown,
                     stem_levels: std::array::from_fn(|d| {
                         self.decks[d].stem_controls.map(|c| c.volume)
                     }),

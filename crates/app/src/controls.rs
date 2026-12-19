@@ -586,6 +586,7 @@ impl Controls {
         feedback.audio_overloaded = app.audio_overloaded;
         feedback.fx_units = app.fx_units;
         feedback.deck_count = app.deck_count;
+        feedback.pair_shown = app.pair_shown;
         feedback.stem_levels = app.stem_levels;
         feedback.stem_switch = app.stem_switch;
         feedback.audio_dropout = self
@@ -1005,6 +1006,8 @@ pub struct AppFeedback {
     pub fx_units: u8,
     /// Decks shown in the app (2 or 4).
     pub deck_count: u8,
+    /// The screen shows decks A and B, and C and D are quiet.
+    pub pair_shown: bool,
     /// Each deck's stem levels, in slot order.
     pub stem_levels: [[f32; STEMS]; DECKS],
     /// The channels whose strip is switched to STEM.

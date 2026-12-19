@@ -1656,6 +1656,23 @@ impl App {
         chosen && self.settings.deck_count.min(DECKS) > 2
     }
 
+    /// Whether decks A and B are the ones on screen while C and D are quiet
+    /// (nothing plays there and no live input comes in): their mixer knobs
+    /// are then free for A's and B's stems.
+    pub(crate) fn pair_shown(&self, state: &EngineState) -> bool {
+        let phone = self.hub_form == HubForm::Phone;
+        let chosen = self.settings.hub_main
+            && !self.shows_four(phone)
+            && self.main_first(phone) == 0
+            && !matches!(self.hub_slide, Some(Slide::Deck(deck)) if deck >= 2);
+        let quiet = |d: usize| {
+            !self.playing[d]
+                && !self.decks[d].live
+                && state.sample_deck[d].as_ref().is_none_or(|s| !s.playing)
+        };
+        self.compact_hub() && chosen && (2..DECKS).all(quiet)
+    }
+
     /// How many decks the performance screen shows: four or two.
     pub(super) fn main_deck_count(&self, phone: bool) -> usize {
         let most = if self.shows_four(phone) { 4 } else { 2 };

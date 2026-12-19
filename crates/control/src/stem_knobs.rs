@@ -1,6 +1,7 @@
 //! Stem knobs: the EQ and filter knobs of a mixer channel set stem levels
 //! and FX sends in place of the EQ, on any controller. With two decks in
-//! use, channels C and D do so for decks A and B; a channel switched to
+//! use, or decks A and B alone on screen while C and D are quiet, channels
+//! C and D do so for decks A and B; a channel switched to
 //! STEM (SHIFT + its CUE, or the switch on its strip) does so for its own
 //! deck. It works on what a control is mapped to, not on which control it
 //! is, so a controller needs nothing of its own for it.
@@ -18,7 +19,8 @@ const KEPT: f32 = 1e-3;
 /// (a held SHIFT, pads that show stems).
 pub fn stem_deck(channel: usize, shown: &Feedback, own: bool) -> Option<usize> {
     let switched = *shown.stem_switch.get(channel)? || own;
-    let deck = if shown.deck_count == 2 && channel >= 2 {
+    let lent = shown.deck_count == 2 || shown.pair_shown;
+    let deck = if lent && channel >= 2 {
         channel - 2
     } else if switched {
         channel
@@ -204,6 +206,15 @@ mod tests {
             let mixer = vec![(action, Trigger::Set(0.3))];
             assert_eq!(StemKnobs::default().apply(mixer.clone(), &f), mixer);
         }
+    }
+
+    #[test]
+    fn with_four_decks_channels_c_and_d_are_lent_while_only_a_and_b_show() {
+        let mut f = shown(4, 1.0, [false; DECKS]);
+        assert_eq!(stem_deck(2, &f, false), None);
+        f.pair_shown = true;
+        let decks = [0, 1, 2, 3].map(|channel| stem_deck(channel, &f, false));
+        assert_eq!(decks, [None, None, Some(0), Some(1)]);
     }
 
     #[test]
