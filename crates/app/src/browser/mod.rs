@@ -103,8 +103,14 @@ pub(crate) use files::is_inside_other_app_data;
 pub use files::library_path;
 use table::drag_preview;
 
-pub fn free_deck(deck_count: usize, playing: [bool; 4]) -> usize {
-    (0..deck_count.min(4)).find(|&d| !playing[d]).unwrap_or(0)
+/// The deck a load without a deck of its own goes to: the first stopped one,
+/// else the first playing with its fader down (not `in_use`), else A.
+pub fn free_deck(deck_count: usize, playing: [bool; 4], in_use: [bool; 4]) -> usize {
+    let decks = || 0..deck_count.min(4);
+    decks()
+        .find(|&d| !playing[d])
+        .or_else(|| decks().find(|&d| !in_use[d]))
+        .unwrap_or(0)
 }
 
 /// The left pane's first width, and the range its edge drags within.
@@ -527,6 +533,9 @@ pub struct Browser {
     /// The recorded sets, listed under Sets.
     performance_sets: Vec<SetListing>,
     sample_decks: [bool; 4],
+    /// The decks that play with their fader up: a load there replaces what
+    /// is heard.
+    decks_in_use: [bool; 4],
     deleting: Option<(Vec<i64>, bool)>,
     /// The clean-up of imported tracks asked for: how many months old.
     /// The touch import: its cleanup dialog and its running copy.
@@ -635,6 +644,7 @@ impl Browser {
             sets: Vec::new(),
             performance_sets: Vec::new(),
             sample_decks: [false; 4],
+            decks_in_use: [false; 4],
             history_positions: Vec::new(),
             played: HashSet::new(),
             lately: crate::played_lately::PlayedLately::new(crate::played_lately::Stamp::now()),
@@ -862,6 +872,10 @@ impl Browser {
             Source::Set(id) => Some(id),
             _ => None,
         }
+    }
+
+    pub fn set_decks_in_use(&mut self, decks: [bool; 4]) {
+        self.decks_in_use = decks;
     }
 
     pub fn set_sample_decks(&mut self, decks: [bool; 4]) {
@@ -1328,7 +1342,8 @@ impl Browser {
         }
         drag_preview(ui.ctx(), self.dragged_list(ui.ctx()));
         self.dialogs(ui.ctx());
-        self.card_ui(ui.ctx(), (deck_count, playing), &mut actions);
+        // A deck playing with its fader down takes a load like a free one.
+        self.card_ui(ui.ctx(), (deck_count, self.decks_in_use), &mut actions);
         actions.append(&mut self.tree_actions);
         self.mark_match_loads(&mut actions);
         actions
@@ -1540,7 +1555,7 @@ impl Browser {
             return;
         }
         if enter && let Some(track) = self.selected() {
-            let deck = free_deck(deck_count, playing);
+            let deck = free_deck(deck_count, playing, self.decks_in_use);
             actions.push(BrowserAction::Load { deck, track });
         }
     }

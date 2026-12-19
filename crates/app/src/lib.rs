@@ -1126,6 +1126,7 @@ impl App {
             crate::matching::deck_facts(state, tracks),
             self.settings.deck_count,
         );
+        self.browser.set_decks_in_use(self.decks_in_use());
         self.browser.set_sample_decks(std::array::from_fn(|d| {
             self.decks.get(d).is_some_and(|v| v.sample_deck.is_some())
         }));

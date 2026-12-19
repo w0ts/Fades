@@ -46,7 +46,7 @@ impl Notice {
         Self::kept(
             Level::Warning,
             "Deck is playing",
-            "Stop the deck before loading another track",
+            "Stop the deck or pull its fader down before loading another track",
         )
     }
 
@@ -310,7 +310,7 @@ mod tests {
     fn a_toast_names_the_deck() {
         assert_eq!(
             toast_text(1, &Notice::deck_locked()),
-            "Deck is playing (B): Stop the deck before loading another track"
+            "Deck is playing (B): Stop the deck or pull its fader down before loading another track"
         );
     }
 

@@ -17,14 +17,30 @@ use crate::{App, tap_tempo, track_store};
 /// deck jump.
 const BEAT_MOVES: f64 = 0.02;
 
+/// A channel fader at or under this is down: the deck is not heard (-80 dB),
+/// and some controllers' faders rest a hair above zero.
+const FADER_DOWN: f32 = 0.01;
+
+/// Whether a load must not replace what a deck plays: it plays, and its
+/// channel's fader is up. A deck nobody hears is as free as a stopped one.
+fn in_use(playing: bool, fader: f32) -> bool {
+    playing && fader > FADER_DOWN
+}
+
 impl App {
+    /// The decks a load must not replace the track of now (`in_use`).
+    pub(crate) fn decks_in_use(&self) -> [bool; DECKS] {
+        let faders = self.mixer.status().fader;
+        std::array::from_fn(|d| in_use(self.playing[d], faders[d]))
+    }
+
     /// Whether a load onto `deck` over a playing track is refused now.
     pub(super) fn load_locked(&self, deck: usize) -> bool {
-        self.settings.load_only_stopped && self.playing.get(deck) == Some(&true)
+        self.settings.load_only_stopped && self.decks_in_use().get(deck) == Some(&true)
     }
 
     /// Whether the app refuses a load onto `deck` now: a live input deck,
-    /// or a playing one with loads only on stopped decks.
+    /// or one playing with its fader up, with loads only on stopped decks.
     pub(super) fn load_refused(&self, deck: usize) -> bool {
         self.decks.get(deck).is_some_and(|d| d.live) || self.load_locked(deck)
     }
@@ -79,7 +95,8 @@ impl App {
     }
 
     /// Files a later start of Fades handed over go to the shown decks that
-    /// are not playing, in order; a playing deck is never loaded over.
+    /// are not playing, in order, then to those playing with their fader
+    /// down; a deck that is heard is never loaded over.
     pub(crate) fn open_handed_files(&mut self) {
         let mut handed = self.idle.take_handed();
         handed.extend(
@@ -87,9 +104,11 @@ impl App {
                 .as_ref()
                 .map_or_default(crate::single_instance::Wakes::take),
         );
-        let free: Vec<usize> = (0..self.settings.deck_count.min(self.decks.len()))
-            .filter(|&d| !self.playing[d])
+        let in_use = self.decks_in_use();
+        let mut free: Vec<usize> = (0..self.settings.deck_count.min(self.decks.len()))
+            .filter(|&d| !in_use[d])
             .collect();
+        free.sort_by_key(|&d| self.playing[d]);
         for path in handed.iter().skip(free.len()) {
             log::info!("no free deck for {}", path.display());
         }
@@ -891,5 +910,19 @@ impl App {
         });
         self.browser.refresh_track(track_id);
         stored
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_use;
+
+    #[test]
+    fn a_deck_is_in_use_while_it_plays_with_its_fader_up() {
+        assert!(in_use(true, 1.0));
+        assert!(in_use(true, 0.05), "barely open still sounds");
+        assert!(!in_use(true, 0.0));
+        assert!(!in_use(true, 0.004), "a fader that rests above zero");
+        assert!(!in_use(false, 1.0));
     }
 }

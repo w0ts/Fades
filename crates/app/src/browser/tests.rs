@@ -1475,3 +1475,15 @@ fn the_archive_groups_thirty_sessions_by_month_and_year_newest_open() {
     b.show(Source::History(tree[1].items[0]));
     assert_eq!(b.source, Source::History(tree[1].items[0]));
 }
+
+#[test]
+fn a_load_without_a_deck_takes_a_stopped_one_then_one_that_is_not_heard() {
+    let on = |decks: &[usize]| std::array::from_fn(|d| decks.contains(&d));
+    assert_eq!(free_deck(4, on(&[0]), on(&[])), 1, "stopped before silent");
+    assert_eq!(
+        free_deck(2, on(&[0, 1]), on(&[0])),
+        1,
+        "B has its fader down"
+    );
+    assert_eq!(free_deck(2, on(&[0, 1]), on(&[0, 1])), 0, "refused there");
+}
