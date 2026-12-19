@@ -11,7 +11,14 @@ fn main() {
     };
     if path == "--loader" {
         let found = hidapi::HidApi::new().is_ok_and(|api| flash::request_restart(&api));
-        println!("{}", if found { "restart asked" } else { "no box found" });
+        println!(
+            "{}",
+            if found {
+                "restart asked"
+            } else {
+                "no box found"
+            }
+        );
         return;
     }
     let hex = match std::fs::read_to_string(&path) {
