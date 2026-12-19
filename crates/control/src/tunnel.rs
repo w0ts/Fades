@@ -7,6 +7,7 @@
 //! The box is looked for on every system: its tunnel port is opened as
 //! soon as it shows up.
 
+pub mod boards;
 pub mod codec;
 pub mod descriptor;
 pub mod firmware;

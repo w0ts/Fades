@@ -19,11 +19,16 @@ const FIRST_WRITES: usize = 4;
 const ERASE_WAIT: Duration = Duration::from_secs(45);
 const WRITE_WAIT: Duration = Duration::from_millis(500);
 const LOADER_WAIT: Duration = Duration::from_secs(10);
+/// How long a board that is not a box yet is waited for, while the user
+/// presses its button.
+const BUTTON_WAIT: Duration = Duration::from_secs(120);
 
 /// How far a flash went, for a progress bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Restarting,
+    /// No box answered: waiting for the user to press the board's button.
+    PressButton,
     /// The block just written, of all of them.
     Writing(usize, usize),
     Starting,
@@ -53,8 +58,8 @@ pub fn request_restart(api: &HidApi) -> bool {
     !boxes.is_empty()
 }
 
-fn wait_for_loader(api: &mut HidApi) -> Result<HidDevice, String> {
-    let until = Instant::now() + LOADER_WAIT;
+fn wait_for_loader(api: &mut HidApi, wait: Duration) -> Result<HidDevice, String> {
+    let until = Instant::now() + wait;
     loop {
         drop(api.refresh_devices());
         if loader_present(api)
@@ -63,9 +68,7 @@ fn wait_for_loader(api: &mut HidApi) -> Result<HidDevice, String> {
             return Ok(device);
         }
         if Instant::now() > until {
-            return Err(
-                "the box did not restart into its loader: press the button on the board".into(),
-            );
+            return Err("the board did not start its loader: press the button on the board".into());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -90,7 +93,8 @@ fn write(device: &HidDevice, data: &[u8], wait: Duration) -> Result<(), String> 
 }
 
 /// Flashes `hex` into the box: a running one is restarted into its loader
-/// first; one already in its loader is written at once.
+/// first; one already in its loader is written at once; with neither, the
+/// user's press of the board's button is waited for.
 ///
 /// # Errors
 /// When the file is not a firmware for the box, no box is found, or the
@@ -99,13 +103,15 @@ pub fn flash(hex: &str, mut progress: impl FnMut(Step)) -> Result<(), String> {
     let image = Image::from_hex(hex).map_err(|e| e.to_string())?;
     let writes = image.writes();
     let mut api = HidApi::new().map_err(|e| e.to_string())?;
+    let mut wait = LOADER_WAIT;
     if !loader_present(&api) {
         progress(Step::Restarting);
         if !request_restart(&api) {
-            return Err("no bridge box found".into());
+            progress(Step::PressButton);
+            wait = BUTTON_WAIT;
         }
     }
-    let device = wait_for_loader(&mut api)?;
+    let device = wait_for_loader(&mut api, wait)?;
     for (i, block) in writes.iter().enumerate() {
         let wait = if i < FIRST_WRITES {
             ERASE_WAIT

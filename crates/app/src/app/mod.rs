@@ -7,6 +7,8 @@ mod automatic_cues;
 mod automation;
 pub(crate) mod bar_icons;
 pub(crate) mod bar_rows;
+#[cfg(not(target_os = "ios"))]
+mod bridge_offer;
 mod centre;
 mod cues;
 mod device_test;
@@ -70,6 +72,8 @@ pub(crate) use about::About;
 pub(crate) use addon_files::AddonFiles;
 pub(crate) use audio_offer::AudioOffer;
 pub(crate) use automation::Automation;
+#[cfg(not(target_os = "ios"))]
+pub(crate) use bridge_offer::BridgeOffer;
 pub(crate) use device_test::DeviceTestState;
 pub(crate) use full_screen::FullScreen;
 pub(crate) use history::History;

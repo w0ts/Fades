@@ -263,7 +263,6 @@ pub struct Prefs {
     search_box: egui::Id,
     native: Option<&'static str>,
     screen_previews: screens::Previews,
-    bridge_box: bridge_box::BridgeBox,
     kit: kits::KitEditor,
     layouts: layouts::LayoutEditor,
     pub deck_setup: crate::layouts::DeckSetup,
@@ -303,7 +302,6 @@ impl Prefs {
             search_box: egui::Id::NULL,
             native: None,
             screen_previews: screens::Previews::default(),
-            bridge_box: bridge_box::BridgeBox::default(),
             kit: kits::KitEditor::default(),
             layouts: layouts::LayoutEditor::default(),
             deck_setup: crate::layouts::DeckSetup::default(),
@@ -713,7 +711,7 @@ impl Prefs {
             Section::ControllerManager => {
                 let learning = controls.learning();
                 controllers(ui, ctx, s, controls, &mut self.screen_previews);
-                bridge_box::rows(ui, &mut self.bridge_box);
+                bridge_box::rows(ui);
                 // Learn mode works on the main window: Preferences step aside.
                 if !learning && controls.learning() {
                     self.open = false;

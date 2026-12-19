@@ -22,6 +22,7 @@ mod background_pace;
 mod beat_grid_queue;
 mod beat_model;
 mod bounded;
+mod bridge_box;
 mod browser;
 #[cfg(test)]
 mod build_date;
@@ -525,6 +526,8 @@ struct App {
     /// left.
     set: app::SetState,
     audio_offer: app::AudioOffer,
+    #[cfg(not(target_os = "ios"))]
+    bridge_offer: app::BridgeOffer,
     /// A touch library load onto a playing deck, waiting for a yes.
     load_over: Option<app::LoadOver>,
     /// The device test, its result and the limits it gives.
@@ -826,6 +829,8 @@ impl App {
             rec_ask: None,
             set: app::SetState::default(),
             audio_offer: app::AudioOffer::default(),
+            #[cfg(not(target_os = "ios"))]
+            bridge_offer: app::BridgeOffer::default(),
             load_over: None,
             device_test: app::DeviceTestState::new(persist),
             crash: None,
@@ -1227,6 +1232,8 @@ impl App {
         self.open_handed_files();
         self.guard_quit(&ctx, &state);
         self.offer_audio(&ctx);
+        #[cfg(not(target_os = "ios"))]
+        self.offer_bridge_firmware(&ctx);
         self.ask_load_over(&ctx);
         self.update_device_test(&ctx, &state);
         self.update_setup(&ctx);
