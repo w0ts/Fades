@@ -1,0 +1,70 @@
+** Drc report for bridge.kicad_pcb **
+** Created on 2026-12-19T19:17:45 **
+** Report includes: Errors, Warnings, Exclusions **
+
+** Found 14 DRC violations **
+[via_dangling]: Via is not connected or connected on only one layer
+    Local override; warning
+    @(118.4000 mm, 118.3000 mm): Via [DCDC_PSWITCH] on F.Cu - B.Cu
+[via_dangling]: Via is not connected or connected on only one layer
+    Local override; warning
+    @(122.9500 mm, 118.9500 mm): Via [I2C_SDA] on F.Cu - B.Cu
+[via_dangling]: Via is not connected or connected on only one layer
+    Local override; warning
+    @(123.6000 mm, 116.3500 mm): Via [SWCLK] on F.Cu - B.Cu
+[via_dangling]: Via is not connected or connected on only one layer
+    Local override; warning
+    @(122.9500 mm, 117.6500 mm): Via [I2C_SCL] on F.Cu - B.Cu
+[via_dangling]: Via is not connected or connected on only one layer
+    Local override; warning
+    @(118.4000 mm, 119.6000 mm): Via [FLASH_CS] on F.Cu - B.Cu
+[track_dangling]: Track has unconnected end
+    Local override; warning
+    @(122.9500 mm, 121.5500 mm): Track [XT24_OUT] on F.Cu, length 0.8500 mm
+[track_dangling]: Track has unconnected end
+    Local override; warning
+    @(120.6750 mm, 121.5500 mm): Track [HOST_DP] on F.Cu, length 0.8500 mm
+[track_dangling]: Track has unconnected end
+    Local override; warning
+    @(121.3250 mm, 121.5500 mm): Track [VDD_HIGH_CAP] on F.Cu, length 0.8500 mm
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
+    @(150.0000 mm, 140.0000 mm): Segment on Edge.Cuts
+    @(105.8000 mm, 138.3000 mm): Segment of J3 on F.Silkscreen
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
+    @(150.0000 mm, 140.0000 mm): Segment on Edge.Cuts
+    @(115.2000 mm, 138.3000 mm): Segment of J3 on F.Silkscreen
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
+    @(150.0000 mm, 100.0000 mm): Segment on Edge.Cuts
+    @(148.3000 mm, 102.8000 mm): Segment of J2 on F.Silkscreen
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
+    @(150.0000 mm, 100.0000 mm): Segment on Edge.Cuts
+    @(148.3000 mm, 112.2000 mm): Segment of J2 on F.Silkscreen
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
+    @(150.0000 mm, 140.0000 mm): Segment on Edge.Cuts
+    @(126.8000 mm, 138.3000 mm): Segment of J1 on F.Silkscreen
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
+    @(150.0000 mm, 140.0000 mm): Segment on Edge.Cuts
+    @(136.2000 mm, 138.3000 mm): Segment of J1 on F.Silkscreen
+
+** Found 1 unconnected pads **
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(120.6750 mm, 121.5500 mm): Track [HOST_DP] on F.Cu, length 0.8500 mm
+    @(119.4220 mm, 134.6124 mm): Track [HOST_DP] on F.Cu, length 0.0004 mm
+
+** Found 0 Footprint errors **
+
+** Ignored checks **
+    - Footprint has no courtyard defined
+    - Track endpoint not centered on via
+    - Tuning profile track geometries
+    - Footprint doesn't match symbol's footprint filters
+    - Footprint component type doesn't match footprint pads
+
+** End of Report **
