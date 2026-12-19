@@ -210,6 +210,58 @@ fn an_empty_item_hides_and_comes_back_in_its_place_after_a_drag() {
 }
 
 #[test]
+fn a_playlist_dragged_above_or_below_another_stays_there() {
+    let mut h = themed("tree-order-playlists");
+    h.screen = egui::vec2(1500.0, 2400.0);
+    let lib = h.app.browser.library().unwrap();
+    let folder = lib
+        .create_node(None, NodeKind::Folder, "Gigs", None)
+        .unwrap();
+    for (parent, name) in [
+        (None, "One"),
+        (None, "Two"),
+        (None, "Three"),
+        (Some(folder), "Inner"),
+    ] {
+        lib.create_node(parent, NodeKind::Playlist, name, None)
+            .unwrap();
+    }
+    h.app.browser.refresh();
+    let held = |h: &mut Harness, parent: Option<i64>| -> Vec<String> {
+        let nodes = h.app.browser.library().unwrap().nodes().unwrap();
+        let inside = nodes.into_iter().filter(|n| n.parent == parent);
+        // (The library's own hidden lists start with an underscore.)
+        let names = inside.map(|n| n.name);
+        names.filter(|name| !name.starts_with('_')).collect()
+    };
+    // Lets `name` go near the top (or the bottom) edge of `on`'s row.
+    let drag = |h: &mut Harness, name: &str, on: &str, below: bool| {
+        h.frame();
+        let shapes = frame_with(h, Vec::new());
+        let from = text_in(&shapes, pane(h), name).center();
+        let on = text_in(&shapes, pane(h), on);
+        let y = if below {
+            on.bottom() - 1.0
+        } else {
+            on.top() + 1.0
+        };
+        drag_and_drop(h, from, Pos2::new(on.center().x, y));
+    };
+    drag(&mut h, "Three", "One", false);
+    assert_eq!(held(&mut h, None), ["Gigs", "Three", "One", "Two"]);
+    drag(&mut h, "Three", "Two", true);
+    assert_eq!(held(&mut h, None), ["Gigs", "One", "Two", "Three"]);
+    // From a folder, it joins the list it is let go beside.
+    drag(&mut h, "Inner", "Two", false);
+    assert_eq!(held(&mut h, None), ["Gigs", "One", "Inner", "Two", "Three"]);
+    assert_eq!(held(&mut h, Some(folder)), [""; 0]);
+    // On a folder's own row it still goes inside.
+    drag(&mut h, "One", "Gigs", true);
+    assert_eq!(held(&mut h, Some(folder)), ["One"]);
+    assert!(h.app.settings.tree_order.is_empty(), "the pane's own order");
+}
+
+#[test]
 fn a_track_dropped_on_a_playlist_still_joins_it_and_moves_nothing() {
     let mut h = themed("tree-order-track-drop");
     h.screen = egui::vec2(1500.0, 2400.0);

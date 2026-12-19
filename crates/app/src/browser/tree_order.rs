@@ -107,14 +107,14 @@ pub fn ordered(saved: &[TreeNode], all: &[TreeNode]) -> Vec<TreeNode> {
 
 /// Where a dragged item lands: before an item or after one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Place {
-    Before(TreeNode),
-    After(TreeNode),
+pub enum Place<T> {
+    Before(T),
+    After(T),
 }
 
 /// `order` with `item` moved to `place` (unchanged when `place` names the
 /// item itself or an item not in the order).
-pub fn placed(order: &[TreeNode], item: TreeNode, place: Place) -> Vec<TreeNode> {
+pub fn placed<T: Copy + PartialEq>(order: &[T], item: T, place: Place<T>) -> Vec<T> {
     let (target, after) = match place {
         Place::Before(t) => (t, false),
         Place::After(t) => (t, true),
@@ -122,7 +122,7 @@ pub fn placed(order: &[TreeNode], item: TreeNode, place: Place) -> Vec<TreeNode>
     if target == item || !order.contains(&target) || !order.contains(&item) {
         return order.to_vec();
     }
-    let mut out: Vec<TreeNode> = order.iter().copied().filter(|n| *n != item).collect();
+    let mut out: Vec<T> = order.iter().copied().filter(|n| *n != item).collect();
     let at = out.iter().position(|n| *n == target).unwrap_or(out.len()) + usize::from(after);
     out.insert(at, item);
     out
@@ -149,7 +149,7 @@ pub type Spans = [(TreeNode, f32, f32)];
 /// Where an item let go at height `y` lands: at the boundary between the
 /// drawn items nearest to it. Returns the place and the boundary's height;
 /// none above or below the items (what is drawn there takes its drops).
-pub fn drop_place(spans: &Spans, y: f32) -> Option<(Place, f32)> {
+pub fn drop_place(spans: &Spans, y: f32) -> Option<(Place<TreeNode>, f32)> {
     let (first, last) = (spans.first()?, spans.last()?);
     if y < first.1 || y > last.2 {
         return None;
