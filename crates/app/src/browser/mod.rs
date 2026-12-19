@@ -515,6 +515,8 @@ pub struct Browser {
     stem_memory_refused: Option<u64>,
     analysis_range: fades_analysis::BpmRange,
     analyze_imports: bool,
+    /// What waited when the app closed was queued again.
+    analysis_resumed: bool,
     /// Fill empty hotcue slots with section cues after each analysis.
     fill_hotcues: bool,
     tag_writer: TagWriter,
@@ -752,6 +754,7 @@ impl Browser {
             stem_memory_refused: None,
             analysis_range: fades_analysis::BpmRange::AUTOMATIC,
             analyze_imports: false,
+            analysis_resumed: false,
             fill_hotcues: true,
             tag_writer: TagWriter::default(),
             ctx: None,

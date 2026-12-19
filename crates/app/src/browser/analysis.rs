@@ -56,8 +56,36 @@ impl Browser {
                 Level::Info,
                 format!("{} {}", tr("Analysis queued:"), count(jobs.len())),
             );
+            let ids: Vec<i64> = jobs.iter().map(|&(id, ..)| id).collect();
+            let noted = self.with_lib(|lib| lib.analysis_waits(&ids, &parts.to_text()));
+            Self::report(noted);
             self.analysis.add(jobs, parts, &ctx);
         }
+    }
+
+    /// Once after the start: goes on with the tracks whose analysis was still
+    /// to come when the app closed.
+    fn resume_analysis(&mut self) {
+        if self.analysis_resumed || self.ctx.is_none() {
+            return;
+        }
+        self.analysis_resumed = true;
+        match self.with_lib_value(|lib| lib.analysis_waiting()) {
+            Ok(waiting) => {
+                for (parts, tracks) in waiting {
+                    let parts = Parts::from_text(&parts).unwrap_or_else(|| self.default_parts());
+                    self.analyse(&tracks, parts);
+                }
+            }
+            Err(e) => log::warn!("analysis: what waited cannot be read: {e}"),
+        }
+    }
+
+    /// Drops the tracks that wait to be analysed, for good.
+    pub(super) fn stop_analysis(&mut self) {
+        self.analysis.cancel();
+        let forgotten = self.with_lib(fades_library::Library::analysis_stopped);
+        Self::report(forgotten);
     }
 
     /// The background work now, for the memory log.
@@ -120,6 +148,7 @@ impl Browser {
     }
 
     pub fn collect_analysis(&mut self) -> Vec<AnalysedGrid> {
+        self.resume_analysis();
         self.collect_measures();
         let mut grids = self.collect_beat_grids();
         self.collect_rescan();
@@ -178,6 +207,8 @@ impl Browser {
                 }
             };
             Self::report(result);
+            let ended = self.with_lib(|lib| lib.analysis_ended(done.track));
+            Self::report(ended);
             self.refresh_track(done.track);
         }
         grids

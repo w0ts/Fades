@@ -34,6 +34,41 @@ impl Default for Parts {
     }
 }
 
+impl Parts {
+    /// As the library keeps it for a track that waits.
+    pub fn to_text(self) -> String {
+        let flags = [
+            self.bpm,
+            self.grid,
+            self.key,
+            self.gain,
+            self.replace_locked,
+            self.parallel,
+        ];
+        let flags: String = flags.map(|on| if on { '1' } else { '0' }).iter().collect();
+        format!("{flags} {} {}", self.range.min, self.range.max)
+    }
+
+    /// What [`Parts::to_text`] wrote; `None` for anything else.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let mut words = text.split(' ');
+        let flags: Vec<bool> = words.next()?.chars().map(|c| c == '1').collect();
+        let [bpm, grid, key, gain, replace_locked, parallel] = flags[..] else {
+            return None;
+        };
+        let (min, max) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
+        Some(Self {
+            bpm,
+            grid,
+            key,
+            gain,
+            replace_locked,
+            range: BpmRange { min, max },
+            parallel,
+        })
+    }
+}
+
 pub struct Done {
     pub track: i64,
     pub parts: Parts,
@@ -353,6 +388,22 @@ mod tests {
             [1, 2, 4, 8, 10, 16, 24].map(workers),
             [2, 2, 2, 4, 5, 8, 12]
         );
+    }
+
+    #[test]
+    fn parts_come_back_from_their_text() {
+        let some = Parts {
+            key: false,
+            replace_locked: true,
+            range: BpmRange::from_mode(3),
+            ..Parts::default()
+        };
+        for parts in [Parts::default(), some] {
+            assert_eq!(Parts::from_text(&parts.to_text()), Some(parts));
+        }
+        for text in ["", "1101", "110101 78", "110101 a b"] {
+            assert_eq!(Parts::from_text(text), None, "{text:?}");
+        }
     }
 
     #[test]

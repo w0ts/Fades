@@ -44,7 +44,7 @@ impl Browser {
     pub fn stop_job(&mut self, kind: JobKind) {
         match kind {
             JobKind::Analysis => {
-                self.analysis.cancel();
+                self.stop_analysis();
                 self.activity.push(Level::Info, tr("Analysis cancelled"));
             }
             JobKind::BeatGrids => {

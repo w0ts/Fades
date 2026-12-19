@@ -45,6 +45,7 @@ mod tempo_fold;
 #[cfg(test)]
 mod test_files;
 pub mod transfer_lists;
+pub mod waiting;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -711,6 +712,7 @@ impl Library {
         conn.execute_batch(sample_deck::SCHEMA)?;
         conn.execute_batch(sound::SCHEMA)?;
         conn.execute_batch(measures::SCHEMA)?;
+        conn.execute_batch(waiting::SCHEMA)?;
         conn.execute_batch(automatic_cues::SCHEMA)?;
         automatic_cues::migrate(&conn)?;
         conn.execute_batch(grid_versions::SCHEMA)?;

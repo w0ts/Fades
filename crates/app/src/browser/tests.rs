@@ -435,6 +435,36 @@ fn every_imported_file_is_analysed_before_the_view_refreshes() {
 }
 
 #[test]
+fn an_analysis_cut_short_goes_on_at_the_next_start() {
+    let restart = |b: &mut Browser| {
+        b.analysis = AnalysisQueue::default();
+        b.analysis.hold.set(true);
+        b.analysis_resumed = false;
+        b.collect_analysis();
+        b.analysis.total
+    };
+    let mut b = browser(&[]);
+    b.ctx = Some(egui::Context::default());
+    b.analysis.hold.set(true);
+    let lib = b.library().unwrap();
+    let ids = ["a", "b", "c"].map(|n| lib.add_file(Path::new(&format!("/m/{n}.mp3"))).unwrap());
+    b.reanalyse_replaced(&ids);
+    b.analysis.deliver(crate::analysis_queue::Done {
+        track: ids[0],
+        parts: Parts::default(),
+        result: Err("cannot be read".to_owned()),
+        overview: Vec::new(),
+        sound: None,
+        measures: Vec::new(),
+        automatic: None,
+    });
+    b.collect_analysis();
+    assert_eq!(restart(&mut b), 2, "not the one that is done");
+    b.stop_analysis();
+    assert_eq!(restart(&mut b), 0, "stopped: for good");
+}
+
+#[test]
 fn loading_a_folder_file_imports_it() {
     let dir = music_dir("import");
     let mut b = browser(&[]);
