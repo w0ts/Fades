@@ -80,9 +80,6 @@ impl Stage {
         let (settings, rejected) = Settings::from_json(&value.to_string());
         assert!(rejected.is_empty(), "settings not read: {rejected:?}");
         let own = |p: PathBuf| PathBuf::from(under(&run, &p.to_string_lossy()));
-        #[cfg(not(target_os = "ios"))]
-        let homes = vec![own(crate::dirs::music()), own(crate::dirs::earlier_music())];
-        #[cfg(target_os = "ios")]
         let homes = vec![own(crate::dirs::music())];
         let stage = Self {
             settings,

@@ -28,7 +28,6 @@ mod browser;
 mod build_date;
 #[cfg(any(target_os = "ios", test))]
 mod camera_scan;
-mod carry_over;
 mod clip_meter;
 mod clipboard;
 mod collections;
@@ -107,8 +106,6 @@ mod moves;
 #[cfg(target_os = "macos")]
 mod music_api;
 mod music_folders;
-#[cfg(not(target_os = "ios"))]
-mod music_move;
 mod native_dialog;
 mod next_cue;
 mod outbox_origin;
@@ -273,7 +270,6 @@ fn start(
     #[cfg(not(target_os = "ios"))]
     addon::register_builtin(Box::new(usb_export::UsbExport::of(browser::library_path())));
     addon::register(addons);
-    let carried = dirs::carry_over_earlier();
     // The folders picked in earlier runs, readable again.
     native_dialog::restore_access();
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -303,11 +299,6 @@ fn start(
     coreml_probe::start();
     #[cfg(target_os = "ios")]
     coreml_probe::request_stems();
-    match (&carried, carried.report()) {
-        (carry_over::CarryOver::Failed { .. }, Some(line)) => log::warn!("{line}"),
-        (_, Some(line)) => log::info!("{line}"),
-        (_, None) => {}
-    }
     support::crash::install();
     let crash = support::crash::take_pending(&previous);
     let options = eframe::NativeOptions {
@@ -581,18 +572,6 @@ impl App {
     fn new() -> Self {
         let first_run = !Settings::exists();
         let mut settings = Settings::load();
-        #[cfg(not(target_os = "ios"))]
-        let music_moved = match music_move::run(&settings) {
-            music_move::Outcome::Moved {
-                from,
-                to,
-                settings: moved,
-            } => {
-                settings = *moved;
-                Some((from, to))
-            }
-            music_move::Outcome::Nothing => None,
-        };
         let (engine, audio_missing) = app::start_engine(&settings.audio_config());
         let mut kits = kits::KitLibrary::open(kits::KitLibrary::default_dir());
         let seen = settings
@@ -601,11 +580,6 @@ impl App {
         settings.factory_kits = kits.install_new_factory(seen);
         settings.factory_kits_installed = true;
         let mut browser = Browser::open(settings.collections.folders());
-        // Before the import, which would add the moved files anew.
-        #[cfg(not(target_os = "ios"))]
-        if let (Some((from, to)), Some(lib)) = (&music_moved, browser.library()) {
-            music_move::repoint_library(lib, from, to);
-        }
         browser.find_programs();
         browser.open_matching();
         // Before the import, which finds deleted tracks again.

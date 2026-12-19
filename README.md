@@ -7,10 +7,9 @@
 Fades is a DJ app for macOS, Windows and Linux, written in Rust (egui/eframe), GPL-3.0
 (Fades' own code GPL-3.0-or-later; includes a GPL-3.0-only timecode decoder).
 
-The app was called Backspn before. It still reads what that name left behind: on the first start that finds no `Fades`
-data folder but a `Backspn` one beside it, it copies that folder once and leaves the old one as it was; files with the
-earlier extensions (`.backspn`, `.bsmap`, `.bsctl`, `.bskit`, `.bstem`) still open, and every `FADES_*` environment
-variable is also read under its earlier `BACKSPN_*` name (`crates/formats/src/env.rs`).
+The app was called Backspn before. It takes nothing over from that app's folders. Files with the earlier extensions
+(`.backspn`, `.bsmap`, `.bsctl`, `.bskit`, `.bstem`) still open, and every `FADES_*` environment variable is also read
+under its earlier `BACKSPN_*` name (`crates/formats/src/env.rs`).
 
 ## Building
 

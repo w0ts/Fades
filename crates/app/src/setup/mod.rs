@@ -51,9 +51,6 @@ impl Env {
     fn system() -> Self {
         use crate::dirs;
         let root = crate::received::destination::default_root();
-        #[cfg(not(target_os = "ios"))]
-        let homes = vec![root.clone(), dirs::music(), dirs::earlier_music()];
-        #[cfg(target_os = "ios")]
         let homes = vec![root.clone(), dirs::music()];
         Self {
             ios: IOS,

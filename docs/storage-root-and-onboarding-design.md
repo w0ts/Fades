@@ -18,7 +18,6 @@ the two-way sharing (`docs/two-way-sharing-design.md`).
 | Copies of picked folders (iOS) | `storage::imports_dir()`, `pick_music_folders` | `<container>/Documents/Imported/<name>` |
 | Folder choices offered | `folder_choices.rs` (`Places`, `Kind`) | "In Fades", collection folders, drives, "Other folder…" |
 | Music received before | `received/moving.rs` + `prefs/received_move.rs` (one-time move, dry run, log, undo) | `<imports>/Fades Sync/...`, `Received from <name>/` |
-| Old name rename | `music_move.rs` (`~/Music/Backspn` → `~/Music/Fades`) | at start |
 | The four folder buttons | `prefs/pages.rs` `choose_folder` (stems l.862, sample sets l.590, recordings l.1006) | Library › File Management, Sampler, General |
 
 Read from the code, not checked on a device: on iOS `dirs::music()` is `<data>/Music`, and
@@ -101,7 +100,7 @@ setup: SetupState { seen: u32, done: BTreeSet<Step> }   // Step = Root | Models 
 then on. What is in the earlier folders is used from there: sets are listed, stems are found. A
 collection that gets another name keeps its folder.
 
-**What is Fades' own** (moved): files under `dirs::music()`, `dirs::earlier_music()`,
+**What is Fades' own** (moved): files under `dirs::music()`,
 `destination::default_root()` folders that Fades made for collections, `storage::imports_dir()`,
 the earlier received folders that `received/moving.rs` knows, and the four saved folders when
 they still hold their defaults. A collection folder the User added is not, even when received
@@ -256,7 +255,7 @@ Mac (window)                                         iPhone (full screen)
 | `app/performance.rs::due` + first-launch open | `setup/` |
 | `app/received_asks.rs`, `wifi_popups.rs` folder lists | the list of 5a |
 
-`music_move.rs` (Backspn rename) stays, before the setup. **Size:** about 1,600 new lines
+**Size:** about 1,600 new lines
 (~900 of tests; layout 450, move 650, setup 650, wiring 250), about 600 removed.
 
 ## 8. Tests (no network; fake `Fetcher` as `app/performance.rs` tests do)

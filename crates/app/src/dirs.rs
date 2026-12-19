@@ -1,14 +1,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-
-use crate::carry_over::{CarryOver, carry_over};
 
 const APP: &str = "Fades";
-
-/// The app's earlier name: its data folder is carried over on the first
-/// start under the current name.
-const EARLIER_APP: &str = "Backspn";
 
 /// Where an iPad app's files live changes now and then (the container's
 /// name is new after a reinstall that keeps the data), while paths saved
@@ -39,36 +32,10 @@ pub fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The folder this run uses when it is not the usual one: set once by
-/// [`carry_over_earlier`].
-static IN_USE: OnceLock<PathBuf> = OnceLock::new();
-
 /// The folder of the app's data (settings, library, mappings, kits, models,
 /// logs, stem cache).
 pub fn data() -> PathBuf {
-    IN_USE
-        .get()
-        .cloned()
-        .unwrap_or_else(|| data_base_here().join(APP))
-}
-
-/// Copies the data folder of the app's earlier name to the current one when
-/// that is missing (the first start after the rename). Called once, by the
-/// app's start, before anything reads the folder; tests and tools never
-/// trigger it. When the copy fails, this run keeps the earlier folder.
-///
-/// A run with its own settings file (`FADES_SETTINGS`: snapshots, trials on
-/// copies) carries nothing over, so it never takes the copy in the User's
-/// stead.
-pub fn carry_over_earlier() -> CarryOver {
-    if fades_formats::env::var_os("FADES_SETTINGS").is_some() {
-        return CarryOver::Nothing;
-    }
-    let base = data_base_here();
-    let (used, done) = carry_over(&base.join(EARLIER_APP), &base.join(APP));
-    // Only the app's start calls it, once per run.
-    let _ = IN_USE.set(used);
-    done
+    data_base_here().join(APP)
 }
 
 fn data_base_here() -> PathBuf {
@@ -90,13 +57,6 @@ pub fn music() -> PathBuf {
     } else {
         user_music().join(APP)
     }
-}
-
-/// The default music folder under the app's earlier name, which
-/// `music_move` moves to [`music`] once.
-#[cfg(not(target_os = "ios"))]
-pub fn earlier_music() -> PathBuf {
-    user_music().join(EARLIER_APP)
 }
 
 /// The default folder for recordings. On iOS the only one: it is inside the
@@ -213,16 +173,6 @@ mod tests {
         assert_eq!(
             data_base(System::Other, &home, &none).join(APP),
             home.join(".local/share/Fades")
-        );
-    }
-
-    #[test]
-    fn the_earlier_folder_sits_beside_the_current_one() {
-        let home = std::env::temp_dir().join("u");
-        let base = data_base(System::Mac, &home, &vars(&[]));
-        assert_eq!(
-            base.join(EARLIER_APP),
-            home.join("Library/Application Support/Backspn")
         );
     }
 }
