@@ -6,7 +6,7 @@ use fades_engine::{DECKS, EngineState, InputsDone};
 
 use crate::App;
 use crate::audio_watch::Done;
-use crate::inputs_wanted::{InputPage, InputReaders, Opening, PrefsShown, inputs_wanted};
+use crate::inputs_wanted::{InputPage, InputReaders, PrefsShown, inputs_wanted};
 use crate::prefs::Section;
 
 impl App {
@@ -46,11 +46,6 @@ impl App {
             return;
         }
         if let Some(job) = engine.want_inputs(wanted) {
-            if self.audio_device.opening_inputs == Opening::DropsOutput {
-                // The session switch drops the output for a moment: our own
-                // doing, not a lost device.
-                self.audio_device.own_switch = Some(std::time::Instant::now());
-            }
             let sent = self
                 .audio_device
                 .worker

@@ -407,6 +407,7 @@ impl App {
     /// device is back. Nothing here waits on the device: every call that can
     /// goes to the worker, and the audio shows as lost until it answers.
     pub(crate) fn watch_audio(&mut self, ctx: &eframe::egui::Context) {
+        self.follow_audio_gap();
         self.poll_audio_device();
         if let Ok(engine) = &mut self.engine {
             engine.watch_callbacks(std::time::Instant::now());
@@ -420,15 +421,6 @@ impl App {
             Ok(engine) => engine.lost(),
             Err(_) => self.audio_missing,
         };
-        // Said once per loss; the decks stay as they are meanwhile. A drop
-        // the app caused itself is not a loss to tell.
-        let own = crate::audio_watch::own_switch_recent(self.audio_device.own_switch);
-        if waiting && !self.audio_device.told_lost && !own {
-            crate::toast::warning(crate::i18n::tr(
-                "Audio device lost: the decks stay loaded, paused where they were.",
-            ));
-        }
-        self.audio_device.told_lost = waiting;
         if !waiting {
             self.watch_low_rate(ctx);
             return;
@@ -445,6 +437,32 @@ impl App {
             .submit("listing the audio devices", move || {
                 Done::Present(fades_engine::device_present(wanted.as_deref(), &list()))
             });
+    }
+
+    /// The decks play on when the audio comes back, unless it was gone for
+    /// too long (`audio_watch::gap`): then they are paused where they stood.
+    fn follow_audio_gap(&mut self) {
+        let gone = self.engine.as_ref().map_or(true, Engine::gone);
+        if !self.audio_device.gap.follow(self.idle.now(), gone) {
+            return;
+        }
+        log::info!("no audio for too long: what played is paused");
+        let state = self.engine_state();
+        let decks = state.decks.iter().enumerate().filter(|(_, d)| d.playing);
+        self.outbox
+            .extend(decks.map(|(d, _)| Command::Deck(d, DeckCommand::Pause)));
+        if state.preview.playing {
+            self.outbox.push(Command::Preview(DeckCommand::Pause));
+        }
+        let kept = &mut self.audio_device.kept;
+        kept.later
+            .retain(|c| !matches!(c, Command::Deck(_, DeckCommand::Play)));
+        if let Some(states) = &mut kept.states {
+            *states = states.map(|d| fades_engine::DeckState {
+                playing: false,
+                ..d
+            });
+        }
     }
 
     /// While the output is converted for a device in a call, looks whether
@@ -470,6 +488,7 @@ impl App {
     /// A few frames after the decks were handed to the new engine: what had
     /// to wait for the load to settle.
     fn send_kept_later(&mut self) {
+        self.give_own_tempo_start_back();
         let kept = &mut self.audio_device.kept;
         if kept.later.is_empty() {
             return;
@@ -477,6 +496,24 @@ impl App {
         kept.wait_frames = kept.wait_frames.saturating_sub(1);
         if kept.wait_frames == 0 {
             self.outbox.append(&mut kept.later);
+        }
+    }
+
+    /// "Start at own tempo" as it is set, once the decks that played on run.
+    fn give_own_tempo_start_back(&mut self) {
+        let waits = self.audio_device.kept.own_tempo_waits;
+        if waits == 0 {
+            return;
+        }
+        let run = self.engine.as_ref().is_ok_and(|e| !e.gone())
+            && self.engine_state().decks.iter().any(|d| d.playing);
+        let left = if run { 0 } else { waits - 1 };
+        self.audio_device.kept.own_tempo_waits = left;
+        if left == 0 {
+            self.outbox
+                .push(Command::Sync(SyncCommand::SetOwnTempoStart(
+                    self.settings.own_tempo_start,
+                )));
         }
     }
 
@@ -629,7 +666,7 @@ impl App {
         self.finish_recording();
         self.live_key.forget();
         self.timecode.forget();
-        self.keep_deck_states(origin);
+        self.keep_deck_states();
         // Tried again by itself: what is wrong stays in view meanwhile.
         let meanwhile = match &self.engine {
             Err(trouble) if origin != Origin::Change => trouble.clone(),
@@ -661,26 +698,15 @@ impl App {
     /// Remembers what the decks hold on the engine about to be given up, for
     /// the next one. An engine that is already gone has nothing newer: what
     /// was kept before stays.
-    fn keep_deck_states(&mut self, origin: Origin) {
+    fn keep_deck_states(&mut self) {
         let Ok(engine) = &mut self.engine else {
             return;
         };
         // What was pressed while the stream was opening counts too.
         engine.serve_while_lost();
-        let states = engine.controller().state().decks;
-        if origin != Origin::Rest
-            && self
-                .decks
-                .iter()
-                .any(|d| d.track_id().is_some() || d.is_busy())
-            && !crate::audio_watch::own_switch_recent(self.audio_device.own_switch)
-        {
-            crate::toast::warning(crate::i18n::tr(
-                "Audio device lost: the decks stay loaded, paused where they were.",
-            ));
-            self.audio_device.told_lost = true;
-        }
-        self.audio_device.kept.states = Some(states);
+        let state = engine.controller().state();
+        self.audio_device.kept.states = Some(state.decks);
+        self.audio_device.kept.sync = state.sync;
     }
 
     /// The rest of a restart, once the new engine (or its failure) is there.
@@ -728,32 +754,45 @@ impl App {
         }
     }
 
-    /// Loads the tracks the old decks held on the new engine, each paused
-    /// where it was; what cannot be handed over stays unloaded, said in a
-    /// toast.
+    /// Loads the tracks the old decks held on the new engine, each where it
+    /// was; those that played go on. What cannot be handed over stays
+    /// unloaded, said in a toast.
     fn hand_decks_over(&mut self, mut old: [DeckView; DECKS]) {
         let (Some(states), rate) = (self.audio_device.kept.states.take(), self.output_rate())
         else {
             return;
         };
         let mut lost = 0;
+        let mut playing = Vec::new();
         for (d, (old, state)) in old.iter_mut().zip(&states).enumerate() {
             if !old.has_track() && !old.is_busy() {
                 continue;
             }
             match old.keep(state) {
                 Some(kept) => {
+                    // A track still decoding loads again from its start: only
+                    // the press that asked for the device starts it there.
+                    let whole = kept.whole();
+                    if state.playing && (whole || self.audio_device.origin == Origin::Rest) {
+                        playing.push(d);
+                    }
                     let later = &mut self.audio_device.kept.later;
                     self.decks[d].adopt(kept, rate, &mut self.outbox, later);
-                    // The press that asked for the device: it starts here.
-                    if state.playing && self.audio_device.origin == Origin::Rest {
-                        later.push(Command::Deck(d, DeckCommand::Play));
-                    }
                 }
                 None => lost += 1,
             }
         }
-        self.audio_device.kept.wait_frames = 3;
+        let kept = &mut self.audio_device.kept;
+        // A start the person asked for is a start like any other.
+        if !playing.is_empty() && self.audio_device.origin != Origin::Rest {
+            kept.later
+                .push(Command::Sync(SyncCommand::SetOwnTempoStart(false)));
+            kept.own_tempo_waits = OWN_TEMPO_FRAMES;
+        }
+        kept.later.extend(crate::audio_watch::gap::resume_commands(
+            &kept.sync, &playing,
+        ));
+        kept.wait_frames = 3;
         if lost > 0 {
             crate::toast::warning(crate::i18n::tr(
                 "A deck could not keep its track while the audio restarted.",
@@ -965,6 +1004,9 @@ const AUDIO_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 const AUDIO_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// The engine's "error" while the worker starts the audio again.
 pub(crate) const RESTARTING: &str = "restarting";
+
+/// The most frames "start at own tempo" waits for the decks that play on.
+const OWN_TEMPO_FRAMES: u8 = 120;
 
 pub(crate) fn start_engine(config: &fades_engine::Config) -> (Result<Engine, String>, bool) {
     match Engine::start(config) {

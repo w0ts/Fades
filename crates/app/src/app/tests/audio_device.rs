@@ -187,6 +187,8 @@ const KEEP_FAILED: &str = "audio-keep-failed";
 const KEEP_PLAYING: &str = "audio-keep-playing";
 const RECORDING: &str = "audio-keep-recording";
 const KEEP_LIVE_STEMS: &str = "audio-keep-live-stems";
+const GAP_SHORT: &str = "audio-gap-short";
+const GAP_LONG: &str = "audio-gap-long";
 
 fn keep_devices() -> Vec<String> {
     vec![KEEP.to_owned(), KEEP_FAILED.to_owned()]
@@ -311,13 +313,117 @@ fn a_start_that_needs_a_new_engine_is_not_lost() {
     h.app.outbox.push(Command::Deck(0, DeckCommand::TogglePlay));
     h.until_engine("started", |s| s.decks[0].playing);
     h.app.restart_audio(crate::audio_watch::Origin::Rest);
-    assert!(!h.app.audio_device.told_lost, "no device was lost");
     h.until("the new engine is there", |app| app.engine.is_ok());
     *h.renderer = renewed(KEEP_PLAYING);
     h.until_engine("it plays on the new engine", |s| s.decks[0].playing);
     assert_eq!(h.app.decks[0].track_id(), Some(id));
     let at = h.app.engine_state().decks[0].position_s;
     assert!((4.9..7.0).contains(&at), "from where it stood: {at}");
+}
+
+/// The sound card went while two synced decks played, and its return needs a
+/// new engine (the iPad's speaker runs at another rate): they play on, the
+/// second still synced to the first.
+#[test]
+fn the_decks_play_on_after_a_short_gap_still_in_sync() {
+    let (mut h, id) = deck_at_five(GAP_SHORT);
+    load_steady(&mut h, 1, "second.wav");
+    h.until("the second track is whole", |app| {
+        app.decks[1].audio().is_some()
+    });
+    h.app.outbox.extend([
+        Command::Sync(fades_engine::SyncCommand::SetMaster(Some(0))),
+        Command::Sync(fades_engine::SyncCommand::SetSync(1, true)),
+        Command::Sync(fades_engine::SyncCommand::SetSync(2, false)),
+        Command::Deck(0, DeckCommand::Play),
+        Command::Deck(1, DeckCommand::Play),
+    ]);
+    h.until_engine("both play", |s| s.decks[0].playing && s.decks[1].playing);
+    // Turned while it plays: the start itself took it to the track's own.
+    h.app
+        .outbox
+        .push(Command::Deck(0, DeckCommand::SetTempo(1.03)));
+    h.until_engine("at the new tempo", |s| {
+        (s.decks[0].tempo - 1.03).abs() < 1e-6
+    });
+    let before = h.app.engine_state();
+    h.app.settings.device = Some(GAP_SHORT.to_owned());
+    h.app.audio_device.start = unplugged_start;
+    h.app.restart_audio(crate::audio_watch::Origin::Change);
+    h.until("no device", |app| {
+        !app.audio_device.worker.busy() && app.audio_missing
+    });
+    let stood = h.app.audio_device.kept.states.expect("kept")[0].position_s;
+    h.app.idle.advance(Duration::from_secs(10));
+    h.ui_frame();
+    h.app.audio_device.start = renewed_start;
+    h.app.restart_audio(crate::audio_watch::Origin::Watch);
+    h.until("the new engine is there", |app| app.engine.is_ok());
+    *h.renderer = renewed(GAP_SHORT);
+    h.until_engine("both play on", |s| s.decks[0].playing && s.decks[1].playing);
+    for _ in 0..10 {
+        h.frame();
+    }
+    assert_eq!(h.app.audio_device.kept.own_tempo_waits, 0, "as set again");
+    let state = h.app.engine_state();
+    assert_eq!(h.app.decks[0].track_id(), Some(id));
+    let on = state.decks[0].position_s - stood;
+    assert!((0.0..1.0).contains(&on), "from where it stood: {on}");
+    let tempos = |s: &fades_engine::EngineState| [s.decks[0].tempo, s.decks[1].tempo];
+    for (was, is) in tempos(&before).into_iter().zip(tempos(&state)) {
+        assert!(
+            (was - is).abs() < 1e-3,
+            "{:?} {:?} / {:?} {:?}",
+            tempos(&before),
+            before.sync,
+            tempos(&state),
+            state.sync
+        );
+    }
+    assert_eq!(state.sync.synced, before.sync.synced);
+    assert!(state.sync.synced[1] && !state.sync.synced[2]);
+    assert_eq!(state.sync.master, Some(0));
+}
+
+/// Gone for longer, what played is paused: on a new engine, and on the one
+/// that only waits for its stream.
+#[test]
+fn after_a_long_gap_the_decks_are_paused() {
+    let (mut h, id) = deck_at_five(GAP_LONG);
+    h.app.outbox.push(Command::Deck(0, DeckCommand::Play));
+    h.until_engine("it plays", |s| s.decks[0].playing);
+    h.app.settings.device = Some(GAP_LONG.to_owned());
+    h.app.audio_device.start = unplugged_start;
+    h.app.restart_audio(crate::audio_watch::Origin::Change);
+    h.until("no device", |app| {
+        !app.audio_device.worker.busy() && app.audio_missing
+    });
+    h.app.idle.advance(crate::audio_watch::gap::RESUME_WITHIN);
+    h.ui_frame();
+    h.app.audio_device.start = renewed_start;
+    h.app.restart_audio(crate::audio_watch::Origin::Watch);
+    h.until("the new engine is there", |app| app.engine.is_ok());
+    *h.renderer = renewed(GAP_LONG);
+    h.until_engine("the track is back", |s| s.decks[0].loaded);
+    for _ in 0..10 {
+        h.frame();
+    }
+    assert!(!h.app.engine_state().decks[0].playing, "paused");
+    assert_eq!(h.app.decks[0].track_id(), Some(id));
+
+    // The same engine, its stream gone.
+    h.app.audio_device.list = Vec::new;
+    h.app.engine = Ok(Engine::offline_lost(RATE));
+    load_steady(&mut h, 0, "a.wav");
+    h.until_engine("loaded", |s| s.decks[0].loaded);
+    h.app.outbox.push(Command::Deck(0, DeckCommand::Play));
+    h.until_engine("started", |s| s.decks[0].playing);
+    h.app.idle.advance(Duration::from_secs(5));
+    h.ui_frame();
+    h.ui_frame();
+    assert!(h.app.engine_state().decks[0].playing, "a short gap");
+    h.app.idle.advance(crate::audio_watch::gap::RESUME_WITHIN);
+    h.until_engine("a long one", |s| !s.decks[0].playing);
 }
 
 #[test]

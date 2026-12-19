@@ -2741,6 +2741,12 @@ impl Engine {
         self.lost.load(Ordering::Relaxed) || self.failed.load(Ordering::Relaxed)
     }
 
+    /// Whether the device is gone, also while its stream is being opened
+    /// again; not when it was let go of on purpose.
+    pub fn gone(&self) -> bool {
+        !self.resting() && (self.lost() || (self.stream.is_none() && !self.offline))
+    }
+
     /// Looks whether the open stream still asks for audio, and counts it as
     /// lost when it stopped without an error (a driver or the system's audio
     /// service can go that way). Called every frame. Not on iOS, where the

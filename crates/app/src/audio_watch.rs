@@ -9,6 +9,8 @@
 //! `note` keeps the names of the last device calls for the UI watchdog, so a
 //! frozen screen says what it was waiting for.
 
+pub(crate) mod gap;
+
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Mutex, PoisonError};
@@ -225,10 +227,16 @@ pub(crate) enum Origin {
 #[derive(Debug, Default)]
 pub(crate) struct KeptDecks {
     pub(crate) states: Option<[fades_engine::DeckState; fades_engine::SLOTS]>,
+    /// Who led and who followed then.
+    pub(crate) sync: fades_engine::SyncState,
     /// Commands for a frame or two after the load (`later_commands`), and the
     /// frames still to wait.
     pub(crate) later: Vec<fades_engine::Command>,
     pub(crate) wait_frames: u8,
+    /// Decks play on at the tempo they had, though nothing played before on
+    /// this engine: "start at own tempo" is off until they run, for so many
+    /// frames at most.
+    pub(crate) own_tempo_waits: u8,
     /// A recording ran when the audio restarted: it goes on in a new file
     /// once an engine runs again.
     pub(crate) record_again: bool,
@@ -253,11 +261,8 @@ pub(crate) struct AudioDevice {
     /// Tries in a row that found the device not ready (the next look waits
     /// longer: `backoff`).
     pub(crate) failures: u32,
-    /// The loss of the audio was told to the person (once per loss).
-    pub(crate) told_lost: bool,
-    /// When the app last switched the audio session itself (`OWN_SWITCH`):
-    /// the output it drops comes back without a word.
-    pub(crate) own_switch: Option<Instant>,
+    /// How long there has been no audio: the decks play on after a short gap.
+    pub(crate) gap: crate::audio_watch::gap::Gap,
     /// What the decks held when the audio was lost, for the engine that
     /// comes next (`Kept`): the audio restarts without unloading them.
     pub(crate) kept: KeptDecks,
@@ -281,8 +286,7 @@ impl Default for AudioDevice {
             change_waits: false,
             origin: Origin::Watch,
             failures: 0,
-            told_lost: false,
-            own_switch: None,
+            gap: crate::audio_watch::gap::Gap::default(),
             kept: KeptDecks::default(),
             inputs_wanted: false,
             opening_inputs: crate::inputs_wanted::Opening::HERE,
@@ -299,15 +303,6 @@ impl AudioDevice {
 }
 
 /// The longest wait between two looks for a device that is not ready.
-/// How long after the app switched the audio session itself a dropped
-/// output is its own doing (the switch and the reopen take about a second).
-pub(crate) const OWN_SWITCH: Duration = Duration::from_secs(3);
-
-/// Whether the app switched the audio session itself within `OWN_SWITCH`.
-pub(crate) fn own_switch_recent(at: Option<Instant>) -> bool {
-    at.is_some_and(|at| at.elapsed() < OWN_SWITCH)
-}
-
 const BACKOFF_MAX: Duration = Duration::from_secs(16);
 
 /// How long to wait before the next look after `failures` in a row: `every`
@@ -320,14 +315,6 @@ pub(crate) fn backoff(every: Duration, failures: u32) -> Duration {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn a_session_switch_is_the_apps_own_doing_for_a_moment() {
-        assert!(!own_switch_recent(None));
-        assert!(own_switch_recent(Some(Instant::now())));
-        let long_ago = Instant::now().checked_sub(OWN_SWITCH + Duration::from_secs(1));
-        assert!(!own_switch_recent(long_ago));
-    }
 
     use super::*;
     use std::sync::mpsc::sync_channel;

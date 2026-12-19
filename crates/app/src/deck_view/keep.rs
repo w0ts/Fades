@@ -2,7 +2,8 @@
 //! the view still holds what it needs to load the track again at once: the
 //! decoded audio (the decks resample it to the new rate), the grid, the cues.
 //! What the old engine's deck held (position, loop, tempo, key) is read from
-//! its last state and sent after the load, the deck paused where it was.
+//! its last state and sent after the load; a deck that played goes on from
+//! there once all are loaded (`audio_watch::gap`).
 
 use std::sync::Arc;
 
@@ -20,6 +21,13 @@ pub(crate) enum Kept {
     Whole(Box<Whole>),
 }
 
+impl Kept {
+    /// Whether the track goes on where it was, not from its start.
+    pub(crate) fn whole(&self) -> bool {
+        matches!(self, Self::Whole(_))
+    }
+}
+
 pub(crate) struct Whole {
     loaded: Loaded,
     state: DeckState,
@@ -31,7 +39,7 @@ pub(crate) struct Whole {
 
 /// The commands that put a deck back as it was, once its track is loaded:
 /// its cue and hotcues, tempo, keylock, key, loop, and last the position. The
-/// deck stays paused: after a lost device the person starts it again.
+/// deck is not started here.
 pub(crate) fn restore_commands(
     state: &DeckState,
     hotcues: [Option<HotcuePoint>; HOTCUES],

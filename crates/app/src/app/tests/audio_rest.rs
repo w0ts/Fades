@@ -62,7 +62,6 @@ fn half_a_minute_without_sound_lets_go_of_the_device_while_the_app_is_used() {
     h.press_key(egui::Key::F12);
     assert!(resting(&h.app));
     assert!(!h.app.idle.asleep(), "the app runs on");
-    assert!(!h.app.audio_device.told_lost, "nothing was lost");
 }
 
 #[test]
@@ -197,7 +196,7 @@ fn a_changed_device_waits_for_the_next_stream() {
     h.ui_frame();
     assert!(resting(&h.app));
     assert!(!h.app.audio_device.worker.busy() && !h.app.audio_device.change_waits);
-    assert!(h.app.engine.is_ok() && !h.app.audio_device.told_lost);
+    assert!(h.app.engine.is_ok());
 }
 
 #[test]
