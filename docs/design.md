@@ -718,7 +718,8 @@ On a touch screen, on every big waveform, in the deck and above the decks:
 - **Two fingers slid** (`two_fingers`) hold the track and move it with them,
   as a mouse's drag does; one finger up, the deck goes on as it was.
 - **Two fingers spread or pinched** zoom it in or out, on every deck, as
-  − / + do.
+  − / + do. They may be on two different waveforms, where a slide does
+  nothing.
 
 Which of the two a pair does settles after 10 points and holds until a finger
 lifts: a zoom never moves the track, and a slide never zooms. The second
