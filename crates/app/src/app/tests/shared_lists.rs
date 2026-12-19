@@ -256,3 +256,45 @@ fn something_newly_shared_is_asked_about_on_arrival() {
     h.frame();
     assert!(h.app.sync.borrow().offer_ask.is_none(), "asked once");
 }
+
+/// Accepting from one of own devices that lists this one as someone else's
+/// makes it someone else's here: the sharing terms come first, only a click
+/// agrees, and the list then goes where the question said.
+#[test]
+fn accepting_from_a_device_whose_roles_differ_asks_for_the_sharing_terms() {
+    use crate::sync_host::guests::Role;
+    let mut h = Harness::new("shared-lists-terms");
+    let dir = h.dir.join("sync");
+    *h.app.sync.borrow_mut() = SyncHost::new(Config {
+        dir: Some(dir.clone()),
+        ..Config::offline()
+    });
+    h.app.settings.fades_sync.discoverable = false;
+    let ana = DeviceId::from_bytes([7; 32]);
+    let own = DeviceId::from_bytes([1; 32]);
+    let s = h.app.settings.fades_sync.with_device(&ana.to_string(), own);
+    let s = s
+        .expect("own device")
+        .with_peer_roles(|_| Some(Role::Someone));
+    h.app.settings.fades_sync = s.expect("heard");
+    h.app.settings.fades_sync.devices[0].address = "127.0.0.1:1".into();
+    offered(&dir, ana, 1);
+    h.frame();
+    h.frame();
+    assert!(h.app.sync.borrow().offer_ask.is_some(), "a question");
+    h.press_key(egui::Key::Enter);
+    h.frame();
+    assert!(h.app.sync.borrow().scope.agreeing.is_some(), "the terms");
+    assert_eq!(h.app.settings.fades_sync.devices.len(), 1, "not yet");
+    h.press_key(egui::Key::Enter);
+    h.frame();
+    assert_eq!(h.app.settings.fades_sync.devices.len(), 1, "only a click");
+    super::fades_sync::click_text(&mut h, "I agree");
+    let s = &h.app.settings.fades_sync;
+    assert!(s.devices.is_empty(), "someone else's now");
+    assert!(s.guests[0].answers[0].accepted, "{:?}", s.guests[0]);
+    assert_eq!(
+        s.guests[0].collection,
+        h.app.settings.collections.list()[0].name
+    );
+}

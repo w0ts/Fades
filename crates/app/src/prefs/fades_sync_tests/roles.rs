@@ -40,6 +40,11 @@ fn roles_that_differ_show_on_the_card_and_the_button_makes_them_agree() {
         assert!(p.shows("Salim lists this device as someone else's"));
         assert!(!p.shows("Someone else ·"), "not called someone else's yet");
         p.click("Make someone else's");
+        assert_eq!(p.s.fades_sync.devices.len(), 1, "the sharing terms first");
+        p.click("Cancel");
+        assert_eq!(p.s.fades_sync.devices.len(), 1, "as it was");
+        p.click("Make someone else's");
+        p.click("I agree");
         assert!(p.s.fades_sync.devices.is_empty(), "{:?}", p.texts());
         assert_eq!(p.s.fades_sync.guests.len(), 1);
         assert_eq!(p.s.fades_sync.guests[0].name, "Salim");
@@ -91,6 +96,7 @@ fn the_add_dialog_adds_nothing_until_a_role_is_picked() {
     assert!(p.s.fades_sync.devices.is_empty() && p.s.fades_sync.guests.is_empty());
     p.click("Someone else's");
     p.key(egui::Key::Enter);
+    p.click("I agree");
     assert!(!p.handle.borrow().scope.adding, "added");
     assert_eq!(p.s.fades_sync.guests.len(), 1);
 }
@@ -122,6 +128,22 @@ fn a_request_from_a_device_that_says_someone_else_offers_only_that() {
         p.texts()
     );
     p.click("Accept as someone else's");
+    p.click("I agree");
     assert!(p.s.fades_sync.devices.is_empty(), "not one of my own");
     assert_eq!(p.s.fades_sync.guests.len(), 1);
+}
+
+/// One of own devices is never asked for the sharing terms.
+#[test]
+fn an_own_device_is_added_without_the_sharing_terms() {
+    let mut p = Page::new(PHONE, "roles-own");
+    p.click("Add a device by its device ID.");
+    p.click("My own device");
+    let id = fades_bep::DeviceId::from_bytes([9; 32]).to_string();
+    p.handle.borrow_mut().typed_id.clone_from(&id);
+    p.frames(2);
+    p.key(egui::Key::Enter);
+    assert!(p.handle.borrow().scope.agreeing.is_none());
+    assert!(p.node("I agree").is_none(), "{:?}", p.texts());
+    assert_eq!(p.s.fades_sync.devices.len(), 1, "added at once");
 }

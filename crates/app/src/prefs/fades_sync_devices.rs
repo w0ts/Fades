@@ -4,7 +4,8 @@
 //! on the top line closes it; one card open at a time, with its details and
 //! the footer Rename, Pause / Resume, Remove), and the one Add device dialog (the device ID alone: typed,
 //! pasted, scanned, or picked from the devices found nearby; one's own or
-//! someone else's).
+//! someone else's). Someone else's device is listed, accepted or made so only
+//! once the sharing terms are agreed to (`fades_sync_terms`).
 
 use crate::toolkit::text;
 use crate::toolkit::{Space, Width};
@@ -22,6 +23,7 @@ use crate::sync_host::peers::Link;
 use crate::sync_host::pending::{Answer, Request};
 use crate::sync_host::roles;
 use crate::sync_host::settings::parse_device;
+use crate::sync_host::terms::{self, Pairing};
 use crate::sync_host::{DeviceView, Handle, SyncHost, View, overall, pair_line, texts};
 use crate::toolkit::Button;
 use crate::toolkit::button::Icon;
@@ -163,19 +165,23 @@ fn request_card(ui: &mut Ui, s: &mut Settings, handle: &Handle, request: &Reques
         });
     });
     ui.add_space(Space::S);
-    if let Some(answer) = answer {
-        let next = handle
-            .borrow_mut()
-            .answer_request(request.id, answer, &s.fades_sync);
-        if let Some(next) = next {
-            s.fades_sync = next;
-        }
+    let Some(answer) = answer else {
+        return;
+    };
+    let mut host = handle.borrow_mut();
+    // Someone else's device: the sharing terms first.
+    if let Some(pairing) = terms::for_answer(request.id, answer) {
+        host.scope.agreeing = Some(pairing);
+        return;
+    }
+    if let Some(next) = host.answer_request(request.id, answer, &s.fades_sync) {
+        s.fades_sync = next;
     }
 }
 
 /// When the roles differ: what the other side says, and on one of own
 /// devices the one button that makes it someone else's here too.
-fn roles_row(ui: &mut Ui, s: &mut Settings, handle: &Handle, d: &DeviceView, name: &str) {
+fn roles_row(ui: &mut Ui, handle: &Handle, d: &DeviceView, name: &str) {
     let Some(here) = d.roles_differ else {
         return;
     };
@@ -191,10 +197,11 @@ fn roles_row(ui: &mut Ui, s: &mut Settings, handle: &Handle, d: &DeviceView, nam
             .on_hover_text(tr(Role::Someone.explains()))
             .clicked()
     {
-        s.fades_sync = s.fades_sync.with_role_matched(&d.id);
-        handle
-            .borrow_mut()
-            .note(format!("{} {name}", tr("Made someone else's:")));
+        // Done once the sharing terms are agreed to.
+        handle.borrow_mut().scope.agreeing = Some(Pairing::Matched {
+            id: d.id.clone(),
+            name: name.to_owned(),
+        });
     }
 }
 
@@ -246,7 +253,7 @@ fn device_card(
         }
         let clicked = header(ui, &mut Top { s, handle, d, open }, &name, &line, ink);
         let head_bottom = ui.min_rect().bottom();
-        roles_row(ui, s, handle, d, &name);
+        roles_row(ui, handle, d, &name);
         if !d.paused {
             transfer_rows(ui, &live.transfer);
         }
@@ -542,7 +549,8 @@ const CHOOSE_ROLE: &str = "Choose whose device it is.";
 /// Cancel (Esc) closes.
 pub(super) fn add_dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle) {
     let mut host = handle.borrow_mut();
-    if !host.scope.adding {
+    // The sharing terms show in its place while they are asked.
+    if !host.scope.adding || host.scope.agreeing.is_some() {
         return;
     }
     take_id(ctx, &mut host);
@@ -585,11 +593,19 @@ pub(super) fn add_dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle)
             }
             ui.horizontal_wrapped(|ui| id_buttons(ui, &mut host));
         });
+    let terms_first = host.add_as.is_some_and(terms::asked_for);
     if let Some(device) = picked {
-        add_nearby(s, &mut host, &device);
+        if terms_first {
+            host.scope.agreeing = Some(Pairing::Nearby(device));
+        } else {
+            add_nearby(s, &mut host, &device);
+        }
         return;
     }
     match shown.answer {
+        Some(popup::Answer::Primary) if terms_first => {
+            host.scope.agreeing = Some(Pairing::Typed);
+        }
         Some(popup::Answer::Primary) => add(s, &mut host),
         Some(popup::Answer::Cancel) => {
             host.scope.adding = false;
@@ -602,7 +618,7 @@ pub(super) fn add_dialog(ctx: &egui::Context, s: &mut Settings, handle: &Handle)
 
 /// Lists the typed device in the chosen role, or says why not (the dialog
 /// stays open).
-fn add(s: &mut Settings, host: &mut SyncHost) {
+pub(super) fn add(s: &mut Settings, host: &mut SyncHost) {
     let added = host
         .device_id()
         .ok_or_else(|| tr("This device has no ID yet.").to_owned())
@@ -675,7 +691,7 @@ fn nearby_empty(nearby: &NearbyView) -> &'static str {
 /// Lists the device picked from the nearby list, trying the address it was
 /// heard at first; it is asked to accept. The dialog stays open with the
 /// reason when it cannot be listed.
-fn add_nearby(s: &mut Settings, host: &mut SyncHost, device: &Device) {
+pub(super) fn add_nearby(s: &mut Settings, host: &mut SyncHost, device: &Device) {
     let typed = std::mem::replace(&mut host.typed_id, device.id.to_string());
     add(s, host);
     if host.scope.adding {

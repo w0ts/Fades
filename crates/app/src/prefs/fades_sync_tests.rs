@@ -398,6 +398,18 @@ fn the_add_dialog_adds_someone_elses_device_with_nothing_shared() {
         p.handle.borrow_mut().paste_id(&id);
         p.frames(2);
         p.key(egui::Key::Enter);
+        // The sharing terms first: nothing is added before the yes, Enter
+        // does not agree, and Cancel goes back to the dialog.
+        assert!(p.shows("the right to use"), "{:?}", p.texts());
+        assert!(p.node("My own device").is_none(), "in the dialog's place");
+        p.key(egui::Key::Enter);
+        assert!(p.s.fades_sync.guests.is_empty(), "Enter does not agree");
+        p.click("Cancel");
+        assert!(p.s.fades_sync.guests.is_empty(), "nothing added");
+        assert!(p.handle.borrow().scope.adding, "the dialog is back");
+        assert_eq!(chosen(&p, "Someone else's"), Some(true), "as it was");
+        p.key(egui::Key::Enter);
+        p.click("I agree");
         assert!(!p.handle.borrow().scope.adding, "closed after adding");
         assert!(p.s.fades_sync.devices.is_empty(), "not one of my own");
         assert_eq!(p.s.fades_sync.guests.len(), 1, "{size:?}");
@@ -578,6 +590,8 @@ fn a_nearby_tap_adds_in_the_chosen_role() {
         .rect
         .center();
     p.click_at(at);
+    assert!(p.s.fades_sync.guests.is_empty(), "the sharing terms first");
+    p.click("I agree");
     assert!(!p.handle.borrow().scope.adding, "closed after adding");
     assert!(p.s.fades_sync.devices.is_empty(), "not one of my own");
     let guest = &p.s.fades_sync.guests[0];
@@ -719,6 +733,14 @@ fn a_request_accepted_as_someone_else_shares_only_what_is_ticked() {
         p.texts()
     );
     p.click("Accept as someone else's");
+    // The sharing terms first; Cancel leaves the request waiting.
+    assert!(p.shows("the right to use"), "{:?}", p.texts());
+    assert!(p.s.fades_sync.guests.is_empty(), "not before the yes");
+    p.click("Cancel");
+    assert!(p.s.fades_sync.guests.is_empty(), "nothing accepted");
+    assert!(p.node("Accept as someone else's").is_some(), "still asked");
+    p.click("Accept as someone else's");
+    p.click("I agree");
     assert!(p.s.fades_sync.devices.is_empty(), "not one of my own");
     assert_eq!(p.s.fades_sync.guests.len(), 1);
     assert_eq!(p.s.fades_sync.guests[0].shares.len(), 0);

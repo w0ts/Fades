@@ -414,3 +414,58 @@ fn an_arrived_audio_file_shows_in_the_list_of_tracks_coming() {
     assert_eq!(view.transfers.arrived(), 1);
     assert!(view.transfers.active(), "a failure stays in sight");
 }
+
+/// A click on the one text that reads `text` on screen.
+pub(super) fn click_text(h: &mut Harness, text: &str) {
+    let shapes = super::cues::frame_with(h, Vec::new());
+    let found = super::cues::texts(&shapes);
+    let at = found
+        .iter()
+        .find(|(t, _)| t == text)
+        .unwrap_or_else(|| panic!("{text} is not drawn: {found:?}"))
+        .1
+        .center();
+    super::cues::click(h, at, egui::PointerButton::Primary);
+    h.frame();
+}
+
+/// Over the app too, someone else's device is accepted only once the
+/// sharing terms are agreed to; Cancel asks about the device again.
+#[test]
+fn accepting_as_someone_elses_over_the_app_asks_for_the_sharing_terms() {
+    use crate::sync_host::terms::Pairing;
+    let mut h = Harness::new("fades-sync-request-terms");
+    let other = fades_bep::DeviceId::from_bytes([9; 32]);
+    let settings = h.app.settings.fades_sync.clone();
+    h.app.sync.borrow_mut().hear_request(
+        &fades_bep::NodeEvent::PendingDevice {
+            device: other,
+            name: "Sam".into(),
+            address: "127.0.0.2:50000".into(),
+        },
+        &settings,
+    );
+    h.frame();
+    h.frame();
+    click_text(&mut h, "Accept as someone else's");
+    assert_eq!(
+        h.app.sync.borrow().scope.agreeing,
+        Some(Pairing::Request(other))
+    );
+    assert!(h.app.settings.fades_sync.guests.is_empty(), "not yet");
+    click_text(&mut h, "Cancel");
+    h.frame();
+    assert!(
+        h.app.settings.fades_sync.guests.is_empty(),
+        "nothing accepted"
+    );
+    assert!(h.app.sync.borrow().request_ask.is_some(), "asked again");
+    click_text(&mut h, "Accept as someone else's");
+    click_text(&mut h, "I agree");
+    assert_eq!(h.app.settings.fades_sync.guests.len(), 1, "accepted");
+    assert!(
+        h.app.settings.fades_sync.devices.is_empty(),
+        "not one of my own"
+    );
+    assert!(h.app.sync.borrow().request().is_none(), "answered");
+}

@@ -14,8 +14,9 @@ use crate::controls::sync::{Replaced, TableItem};
 use crate::i18n::tr;
 use crate::kits::sync as kit_sync;
 use crate::modal::{self, Ask};
+use crate::sync_host::guests::Role;
 use crate::sync_host::pending::Answer;
-use crate::sync_host::{guest_folders, items, roles, texts};
+use crate::sync_host::{guest_folders, items, roles, terms, texts};
 use crate::toolkit::Space;
 use crate::toolkit::popup::{self, Answer as Pressed, Popup};
 use crate::wifi_sync::portable;
@@ -200,6 +201,10 @@ impl App {
             self.ask_received(ctx);
             return;
         };
+        // The sharing terms are asked: one question at a time.
+        if self.sync.borrow().scope.agreeing.is_some() {
+            return;
+        }
         let mut chosen = {
             let host = self.sync.borrow();
             match &host.offer_ask {
@@ -238,6 +243,18 @@ impl App {
                 return;
             }
         };
+        // Accepting from one of own devices that lists this one as someone
+        // else's makes it someone else's here: the sharing terms first.
+        let differs = self.settings.fades_sync.roles_differ(&offer.host) == Some(Role::Me);
+        if yes && differs {
+            self.sync.borrow_mut().scope.agreeing = Some(terms::Pairing::Offer {
+                id: offer.host,
+                list: offer.list,
+                since: offer.since,
+                collection: chosen,
+            });
+            return;
+        }
         let mut next =
             self.settings
                 .fades_sync
@@ -290,8 +307,8 @@ impl App {
             host.request_ask = None;
             return;
         }
-        // After any other Fades Sync question.
-        if host.ask.is_some() {
+        // After any other Fades Sync question, the sharing terms included.
+        if host.ask.is_some() || host.scope.agreeing.is_some() {
             return;
         }
         let mut slot = host.request_ask.take().or_else(|| {
@@ -312,6 +329,11 @@ impl App {
                 return;
             }
         };
+        // Someone else's device: the sharing terms first.
+        if let Some(pairing) = terms::for_answer(request.id, answer) {
+            host.scope.agreeing = Some(pairing);
+            return;
+        }
         if let Some(next) = host.answer_request(request.id, answer, &self.settings.fades_sync) {
             self.settings.fades_sync = next;
         }

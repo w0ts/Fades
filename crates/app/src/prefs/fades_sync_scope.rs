@@ -34,7 +34,10 @@ pub(super) fn remove_row(ui: &mut Ui, handle: &Handle) {
 /// about most of a collection gone at once and two lists of the same name. Drawn by the Fades Sync page while it
 /// shows, else by the app.
 pub(crate) fn dialogs(ctx: &egui::Context, s: &mut Settings, handle: &Handle) {
-    // One question at a time.
+    // One question at a time, the sharing terms before the others.
+    if super::fades_sync_terms::dialog(ctx, s, handle) {
+        return;
+    }
     if !super::fades_sync_removal::dialog(ctx, s, handle) {
         super::fades_sync_ask::dialog(ctx, s, handle);
     }

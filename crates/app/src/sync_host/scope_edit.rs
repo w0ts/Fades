@@ -13,6 +13,8 @@ pub(crate) struct Picker {
     pub forget: Option<(String, String, crate::modal::Ask<()>)>,
     /// The Add device dialog is open.
     pub adding: bool,
+    /// What waits for the person's yes to the sharing terms.
+    pub agreeing: Option<super::terms::Pairing>,
     /// When the Fades Sync page last drew: while it shows, its questions
     /// and requests draw there; else the app draws them.
     pub page_seen: Option<std::time::Instant>,

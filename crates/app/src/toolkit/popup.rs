@@ -505,6 +505,9 @@ fn footer_button(ui: &mut Ui, slot: &Slot, fixed: Option<f32>) -> bool {
         .role(slot.role)
         .size(vec2(width, BUTTON_HEIGHT));
     let response = ui.add_enabled(slot.enabled, button);
+    // Its words are its accessible label.
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, slot.enabled, &slot.label));
     let response = if slot.hint.is_empty() {
         response
     } else {

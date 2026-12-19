@@ -56,6 +56,7 @@ pub(crate) mod settings;
 pub(crate) mod shares;
 pub(crate) mod sharing;
 mod sharing_host;
+pub(crate) mod terms;
 pub(crate) mod texts;
 mod transfer_host;
 

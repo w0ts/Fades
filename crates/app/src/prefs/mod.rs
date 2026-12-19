@@ -36,6 +36,7 @@ mod fades_sync_reach;
 mod fades_sync_removal;
 pub(crate) mod fades_sync_scope;
 mod fades_sync_share;
+mod fades_sync_terms;
 #[cfg(test)]
 mod fades_sync_tests;
 #[cfg(test)]
