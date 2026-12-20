@@ -402,6 +402,20 @@ pub fn wanted(
 }
 
 /// The decoder settings for `key`.
+/// What the deck's END mark says, when it shows: the needle near the label,
+/// or past the track's end (absolute, exact: the deck waits there, silent).
+pub(crate) fn end_note(state: &engine::TimecodeState) -> Option<&'static str> {
+    if state.past_safe {
+        Some(
+            "The needle is near the label: the deck plays on, its place is not taken from the needle",
+        )
+    } else if state.past_end {
+        Some("The needle is past the end of the track: the deck waits at its end")
+    } else {
+        None
+    }
+}
+
 pub fn decoder_config(key: &Key) -> engine::DecoderConfig {
     let mut config = engine::decoder_config(key.format, key.sample_rate, key.rpm_45, key.phono);
     config.invert = key.invert;

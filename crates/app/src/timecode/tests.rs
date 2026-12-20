@@ -135,3 +135,16 @@ fn a_timecode_deck_whose_record_stands_still_is_not_playing() {
         "engine stopped"
     );
 }
+
+#[test]
+fn the_end_mark_says_near_the_label_or_past_the_tracks_end() {
+    let state = |past_safe, past_end| engine::TimecodeState {
+        past_safe,
+        past_end,
+        ..engine::TimecodeState::default()
+    };
+    assert_eq!(super::end_note(&state(false, false)), None);
+    assert!(super::end_note(&state(false, true)).is_some_and(|n| n.contains("past the end")));
+    // The label wins: there the needle's place is not followed at all.
+    assert!(super::end_note(&state(true, true)).is_some_and(|n| n.contains("label")));
+}

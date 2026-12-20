@@ -66,8 +66,9 @@ const ROWS: [Row; 4] = [
     Row {
         title: "Needle Drop Distance",
         also: "needle drop move jump groove",
-        hint: "How far from the deck's place a lifted needle must land for the \
-               deck to jump there (seconds of record)",
+        hint: "Adaptive: how far from the deck's place a lifted needle must land \
+               for the deck to jump there (seconds of record). Exact always \
+               jumps to the needle.",
         range: NEEDLE_MOVE_S,
         field: |t| &mut t.needle_move_s,
         shown: seconds,

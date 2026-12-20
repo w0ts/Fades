@@ -114,6 +114,9 @@ pub struct TimecodeState {
     pub record_s: Option<f64>,
     /// The needle is near the label.
     pub past_safe: bool,
+    /// The needle is past the track's end (absolute, exact): the deck waits
+    /// at its end.
+    pub past_end: bool,
     /// The signal's peak level (0 to 1).
     pub level: f64,
     /// The share of locked blocks over the last second (0 to 1).
@@ -348,6 +351,7 @@ impl TimecodeDeck {
             forwards: out.forwards,
             record_s: out.position.map(|p| self.record_time(p.cycle)),
             past_safe: out.position.is_some_and(|p| p.past_safe),
+            past_end: status.past_end_s > 0.0,
             level: out.level,
             quality: self.quality as f32,
             inverted: out.inverted,

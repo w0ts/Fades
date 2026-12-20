@@ -610,9 +610,8 @@ impl DeckView {
         let (rect, response) = ui.allocate_exact_size(vec2(10.0, 22.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 4.0, color);
         response.on_hover_text(tr(text));
-        if state.is_some_and(|s| s.past_safe) {
-            ui.label(mono("END", 11.0, t.danger))
-                .on_hover_text(tr("The needle is near the label"));
+        if let Some(why) = state.and_then(|s| crate::timecode::end_note(&s)) {
+            ui.label(mono("END", 11.0, t.danger)).on_hover_text(tr(why));
         }
     }
 

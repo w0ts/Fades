@@ -123,22 +123,6 @@ fn by_share(map: NeedleMap, end_s: Option<f64>) -> bool {
     map == NeedleMap::Adaptive && end_s.is_some_and(|e| e > 0.0)
 }
 
-/// The record moved by hand on a deck placed by shares: the deck moves by
-/// the share of the track the needle's move is, so a sweep across the side
-/// scrubs across the whole track (by time a second of record is a second
-/// of track, as the hand's motion already is).
-fn by_share_scrub(motion: Motion, deck: &DeckView, s: &Settings) -> Motion {
-    let span = s.side_s - s.lead_in_s;
-    match (motion, deck.end_s) {
-        (Motion::Handle { delta_s }, Some(end)) if by_share(s.needle, deck.end_s) && span > 0.0 => {
-            Motion::Handle {
-                delta_s: delta_s * end / span,
-            }
-        }
-        _ => motion,
-    }
-}
-
 /// What a deck does when the needle is lifted while the record plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LostSignal {
@@ -221,6 +205,9 @@ const CODE_BACK_BITS: u32 = 8;
 const LIFT_QUIET: f64 = 0.25;
 /// ...that level followed over this long.
 const PLAY_LEVEL_S: f64 = 0.5;
+/// A landing the reads never agree on stops holding the deck silent after
+/// this much read code: it plays on, the next needle move places it.
+const LANDING_MAX_S: f64 = 0.5;
 /// The deck spreads a nudge over 80 ms: the next one waits.
 const NUDGE_WAIT_S: f64 = 0.1;
 /// A jump made in the app lands after its fade: for this long the needle
@@ -381,6 +368,14 @@ pub struct Policy {
     /// the deck's place.
     skip_s: f64,
     band: Band,
+    /// The needle came down after a lift and the deck is not placed again
+    /// yet (absolute mode), with how long the code has read since: once it
+    /// reads, the deck stays silent until it is placed at the needle by a
+    /// seek; past `LANDING_MAX_S` it plays on without being placed.
+    landing: Option<f64>,
+    /// How far the needle is past the track's end (exact), in seconds of
+    /// record; 0 inside the track. The deck waits at its end.
+    past_end_s: f64,
     /// What a deck that followed the clock and now leads plays at against
     /// the platter's speed (1: the platter's own speed), kept until it
     /// follows again, its SYNC goes off or it has another track.
@@ -400,6 +395,9 @@ pub struct Status {
     pub following: bool,
     /// The last trusted speed.
     pub speed: f64,
+    /// How far the needle is past the track's end (seconds of record, 0
+    /// inside it): the deck waits at its end.
+    pub past_end_s: f64,
 }
 
 /// `value` moved toward `target` by a first-order step of `dt` with time
@@ -441,6 +439,8 @@ impl Policy {
             skip_s: 0.0,
             band: Band::default(),
             lead_ratio: 1.0,
+            landing: None,
+            past_end_s: 0.0,
         }
     }
 
@@ -451,6 +451,7 @@ impl Policy {
             rolling: !self.handling,
             following: self.band.following(),
             speed: self.speed,
+            past_end_s: self.past_end_s,
         }
     }
 
@@ -467,6 +468,10 @@ impl Policy {
             p.track = Some(deck.track);
             p.candidate = None;
             p.record_expect = None;
+            p.past_end_s = 0.0;
+        }
+        if p.mode != Mode::Absolute || r.past_safe {
+            (p.landing, p.past_end_s) = (None, 0.0);
         }
         // Only the User changes the mode (the deck's button or a mapping).
         // A jump made in the app on an exact deck is not kept: the next
@@ -500,7 +505,8 @@ impl Policy {
         let trusted = good && (p.lost_s == 0.0 || p.good_s >= RECOVER_S);
         let fresh = trusted && r.record_s.is_some() && r.read_age_s < missing;
         let quiet = p.quiet(r.level, fresh, dt);
-        p.watch_lift(r.record_s.filter(|_| trusted), !good || quiet, dt);
+        let exact = s.needle == NeedleMap::Exact;
+        p.watch_lift(r.record_s.filter(|_| trusted), !good || quiet, exact, dt);
         let trusted = p.on_record(good, quiet, fresh) && trusted;
         let held = p.hold(trusted && r.valid_bits < CODE_BACK_BITS, fresh, dt);
         let motion = if held {
@@ -511,14 +517,16 @@ impl Policy {
             p.lose(s, dt)
         };
         let motion = p.sync_band(motion, deck, s, dt);
-        let motion = if p.mode == Mode::Absolute {
-            by_share_scrub(motion, deck, s)
-        } else {
-            motion
-        };
         p.record_expect = p.record_expect.map(|e| e + p.speed * dt);
         let (motion, correction) = if trusted && !held && p.mode == Mode::Absolute && !r.past_safe {
-            p.correct(motion, r, deck, s, dt)
+            let (motion, correction) = p.correct(motion, r, deck, s, dt);
+            p.landing = p.landing.map(|t| t + dt).filter(|t| *t < LANDING_MAX_S);
+            // Landed, not placed yet: nothing of the old place is heard.
+            if p.landing.is_some() {
+                (Motion::Handle { delta_s: 0.0 }, correction)
+            } else {
+                (motion, correction)
+            }
         } else {
             p.candidate = None;
             (motion, Correction::None)
@@ -563,7 +571,9 @@ impl Policy {
     /// a loud signal that does not verify is the needle leaving, landing or
     /// shaken) and, at the first read after, notes whether that was the
     /// needle lifted and put down elsewhere.
-    fn watch_lift(&mut self, read: Option<f64>, in_air: bool, dt: f64) {
+    /// A lift starts a landing (`landing`): on an `exact` deck wherever the
+    /// needle comes down, on an adaptive one where it counts as moved.
+    fn watch_lift(&mut self, read: Option<f64>, in_air: bool, exact: bool, dt: f64) {
         let Some(record_s) = read else {
             self.off_s += dt;
             if in_air {
@@ -573,10 +583,14 @@ impl Policy {
         };
         // The landing may lose the code once more, for a moment: that does
         // not undo the lift (`correct` does, once the needle has not moved).
-        if self.air_s >= LIFT_AIR_S
-            && lifted_elsewhere(self.off_s, self.record_expect, record_s, &self.tuning)
-        {
+        let lifted = self.air_s >= LIFT_AIR_S && self.off_s >= self.tuning.needle_lift_s;
+        let elsewhere =
+            lifted && lifted_elsewhere(self.off_s, self.record_expect, record_s, &self.tuning);
+        if elsewhere {
             self.put_down_at = Some(record_s);
+        }
+        if elsewhere || (lifted && exact) {
+            self.landing = Some(0.0);
         }
         (self.off_s, self.air_s) = (0.0, 0.0);
     }
@@ -716,7 +730,8 @@ impl Policy {
         };
         // A first read (a new track or mode) or a jump made in the app puts
         // the deck at the needle.
-        let placing = self.refollow_s > 0.0 || self.record_expect.is_none();
+        let placing =
+            self.refollow_s > 0.0 || self.record_expect.is_none() || self.landing.is_some();
         let jumped = self
             .record_expect
             .is_some_and(|e| (record_s - e).abs() > DROP_S);
@@ -766,11 +781,19 @@ impl Policy {
             .filter(|_| self.handling && !shares)
             .unwrap_or(position_s);
         let error = wanted - current;
+        self.past_end_s = match deck.end_s {
+            Some(end) if end > 0.0 && !shares => {
+                (record_s - self.skip_s - s.lead_in_s - end).max(0.0)
+            }
+            _ => 0.0,
+        };
         // A deck the needle places only when it moves is placed by any
         // move (a short one by share is a small error, still the needle's
         // new place); the others take a big error as a drop and nudge the
         // small ones away.
-        let drop = if placed_only {
+        let drop = if self.landing.is_some() {
+            error.abs() > IGNORE_S
+        } else if placed_only {
             needle_moved && error.abs() > IGNORE_S
         } else {
             error.abs() > DROP_S
@@ -782,6 +805,7 @@ impl Policy {
             if self.confirmed(record_s, dt) {
                 self.record_expect = Some(record_s);
                 self.refollow_s = 0.0;
+                self.landing = None;
                 if self.handling {
                     self.target_s = Some(wanted.max(0.0));
                 }
@@ -790,6 +814,7 @@ impl Policy {
             return (motion, Correction::None);
         }
         self.candidate = None;
+        self.landing = None;
         if error.abs() < IGNORE_S || placed_only {
             return (motion, Correction::None);
         }
@@ -1122,12 +1147,7 @@ mod tests {
             };
             let drive;
             (self.p, drive) = self.p.step(r, &view, &self.s, DT);
-            self.deck += match drive.motion {
-                Motion::Roll { speed } => speed * DT,
-                Motion::Synced { bend } => bend * DT,
-                Motion::Handle { delta_s } => delta_s,
-                Motion::Free => 0.0,
-            };
+            self.block_motion(drive.motion);
             match drive.correction {
                 Correction::Seek(to) => {
                     self.seeks.push(to);
@@ -1136,6 +1156,16 @@ mod tests {
                 Correction::Nudge(by) => self.deck += by,
                 Correction::None => {}
             }
+        }
+
+        /// Moves the deck by `motion` (one block).
+        fn block_motion(&mut self, motion: Motion) {
+            self.deck += match motion {
+                Motion::Roll { speed } => speed * DT,
+                Motion::Synced { bend } => bend * DT,
+                Motion::Handle { delta_s } => delta_s,
+                Motion::Free => 0.0,
+            };
         }
 
         /// `seconds` with the needle in the groove.
@@ -1304,14 +1334,15 @@ mod tests {
     }
 
     #[test]
-    fn a_longer_drop_distance_lets_the_deck_play_on_near_its_place() {
+    fn a_longer_drop_distance_lets_an_adaptive_deck_play_on_near_its_place() {
         // The distance set to 2 s: a needle put down nearer than that to
-        // the deck's place leaves the deck playing, without a seek.
+        // the deck's place leaves an adaptive deck playing, without a seek.
         for lost in [LostSignal::Continue, LostSignal::Stop] {
             for back in [0.0, 1.0] {
                 let mut t = Turntable::new(
                     Settings {
                         lost,
+                        needle: NeedleMap::Adaptive,
                         tuning: Tuning {
                             needle_move_s: 2.0,
                             ..Tuning::default()
@@ -1335,6 +1366,121 @@ mod tests {
                 assert!((moved - 1.0).abs() <= DROP_S, "{case}: moved {moved}");
             }
         }
+    }
+
+    #[test]
+    fn an_exact_deck_is_placed_at_the_needle_at_any_distance_without_sliding() {
+        // Put back 1.8 s off with the distance at 2 s, or 0.17 s and 0.42 s
+        // off: the deck is silent from the code's read until it is placed,
+        // by a seek, never by moving through the audio.
+        for back in [1.8, 0.17, -0.42, -1.75] {
+            for lost in [LostSignal::Continue, LostSignal::Stop] {
+                let s = Settings {
+                    lost,
+                    tuning: Tuning {
+                        needle_move_s: 2.0,
+                        ..Tuning::default()
+                    },
+                    ..settings(Mode::Absolute)
+                };
+                let mut t = Turntable::new(s, false);
+                t.play(1.0);
+                let lifted_at = t.needle;
+                t.silence(1.0);
+                t.needle = lifted_at + back;
+                let case = format!("{lost:?} back {back}");
+                let (mut placed, mut landed) = (false, false);
+                for _ in 0..(1.0 / DT) as usize {
+                    let view = DeckView {
+                        position_s: Some(t.deck),
+                        ..DeckView::default()
+                    };
+                    let (q, drive) = t.p.step(&locked(1.0, t.needle), &view, &t.s, DT);
+                    t.p = q;
+                    // Stop: silent. Continue: it plays on until the code
+                    // reads, then is silent. Never a slide.
+                    let still = drive.motion == Motion::Handle { delta_s: 0.0 };
+                    let coasts = matches!(drive.motion, Motion::Roll { .. });
+                    let seeks = matches!(drive.correction, Correction::Seek(_));
+                    let ended = landed && t.p.landing.is_none();
+                    if !placed && !seeks && !ended {
+                        assert!(
+                            still || (coasts && lost == LostSignal::Continue),
+                            "{case}: {drive:?}"
+                        );
+                    }
+                    landed |= t.p.landing.is_some();
+                    if let Correction::Seek(to) = drive.correction {
+                        assert!(!placed, "{case}: seeks twice");
+                        (placed, t.deck) = (true, to);
+                    } else if landed && t.p.landing.is_none() {
+                        // Placed, by a seek or by the needle reaching the
+                        // deck's place on its own.
+                        placed = true;
+                        t.block_motion(drive.motion);
+                    }
+                    t.needle += DT;
+                }
+                assert!(placed, "{case}");
+                assert!(t.off().abs() < 0.01, "{case}: off {}", t.off());
+            }
+        }
+    }
+
+    #[test]
+    fn an_adaptive_deck_handled_moves_with_the_record_one_to_one() {
+        let s = Settings {
+            needle: NeedleMap::Adaptive,
+            ..settings(Mode::Absolute)
+        };
+        let view = DeckView {
+            position_s: Some(100.0),
+            end_s: Some(300.0),
+            ..deck()
+        };
+        let mut p = on_record(&s);
+        let mut record = 200.0;
+        // Placed by the first read, then turned slowly by hand.
+        for _ in 0..(0.5 / DT) as usize {
+            (p, _) = p.step(&locked(1.0, record), &view, &s, DT);
+            record += DT;
+        }
+        for _ in 0..10 {
+            let (q, drive) = p.step(&locked(0.3, record), &view, &s, DT);
+            p = q;
+            record += 0.3 * DT;
+            if let Motion::Handle { delta_s } = drive.motion {
+                assert!((delta_s - 0.3 * DT).abs() < 1e-9, "{delta_s}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_exact_needle_past_the_tracks_end_is_shown() {
+        let s = settings(Mode::Absolute);
+        let mut view = DeckView {
+            position_s: Some(100.0),
+            end_s: Some(300.0),
+            ..deck()
+        };
+        let mut p = on_record(&s);
+        run(&mut p, &locked(1.0, 100.0), &s, 5);
+        assert_eq!(p.status().past_end_s, 0.0);
+        view.position_s = Some(300.0);
+        for _ in 0..20 {
+            (p, _) = p.step(&locked(1.0, 400.0), &view, &s, DT);
+        }
+        assert!(p.status().past_end_s > 50.0);
+        // Adaptive spreads the side over the track: never past its end.
+        let s = Settings {
+            needle: NeedleMap::Adaptive,
+            ..s
+        };
+        let mut p = on_record(&s);
+        for _ in 0..20 {
+            (p, _) = p.step(&locked(1.0, 400.0), &view, &s, DT);
+        }
+        assert_eq!(p.status().past_end_s, 0.0);
     }
 
     #[test]

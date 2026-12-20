@@ -878,9 +878,12 @@ fn an_absolute_deck_scrubs_with_the_record_moved_by_hand() {
             // The hand slows the record to a stop, then moves it back and
             // forth, under half the normal speed, slower and slower.
             rig.play(0.3, |t| (1.0 - t / 0.3).max(0.0));
+            // By hand, a second of record is a second of track in either
+            // mode: Adaptive spreads the side over the track only to place
+            // a needle drop.
             let wanted = |rig: &Rig| {
                 let record = rig.cycles / f64::from(def.resolution) / speed;
-                needle_to_track(record, 0.0, side, Some(120.0), needle)
+                needle_to_track(record, 0.0, side, Some(120.0), NeedleMap::Exact)
             };
             let jumps = rig.controller.state().decks[0].jumps;
             let (mut from_deck, mut from_needle) = (None, 0.0);

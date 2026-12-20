@@ -244,10 +244,9 @@ pub(crate) fn signal_column(ui: &mut Ui, monitor: &DeckMonitor) {
         let (color, text) = signal_text(&state, &t);
         lamp(ui, color);
         ui.label(tr(text));
-        if state.past_safe {
-            ui.label(RichText::new(tr("END")).color(t.danger)).on_hover_text(tr(
-                "The needle is near the label: the deck plays on, its place is not taken from the needle",
-            ));
+        if let Some(why) = crate::timecode::end_note(&state) {
+            ui.label(RichText::new(tr("END")).color(t.danger))
+                .on_hover_text(tr(why));
         }
     });
     // Each bar is the column wide, its figure on the line above.
