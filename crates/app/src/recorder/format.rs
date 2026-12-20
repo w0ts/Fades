@@ -8,10 +8,10 @@ use fades_mp3::Kbps;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Format {
     Pcm16,
-    #[default]
     Pcm24,
     Float32,
     Mp3At256,
+    #[default]
     Mp3At320,
 }
 
@@ -77,7 +77,7 @@ mod tests {
                 "MP3 320 kbps"
             ]
         );
-        assert_eq!(Format::default(), Format::Pcm24);
+        assert_eq!(Format::default(), Format::Mp3At320);
     }
 
     #[test]
