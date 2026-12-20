@@ -337,6 +337,13 @@ impl Run<'_> {
         if !(due.leave.is_empty() && due.back.is_empty()) {
             (_, (now, holds)) = self.look(index, id)?;
         }
+        // Moved out here: gone, so that a track put back from the trash is
+        // said to be back, and not taken out once more.
+        for (uid, _) in &due.leave {
+            if !now.members.contains_key(uid) {
+                shared.gone.insert(uid.clone());
+            }
+        }
         if self.second_copies(id, &shared, &now)? {
             (_, (now, holds)) = self.look(index, id)?;
         }

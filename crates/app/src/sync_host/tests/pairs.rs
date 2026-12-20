@@ -226,6 +226,8 @@ fn a_track_that_leaves_a_shared_collection_leaves_it_on_both() {
     }
     // Put back on B it stays there, and A's stays where A put it.
     put_back(&b);
+    // A round of B's at once: the one that would take it out again.
+    b.host.sync_now();
     for_a_while(&mut a, &mut b, 5);
     assert!(has_in(&b, "u1", "Ingrid") && has_in(&a, "u1", "elsewhere"));
     assert_eq!(trash_of(&b).1.len(), 0);
