@@ -672,6 +672,8 @@ impl Prefs {
             Section::InputRouting => self.input_pairs_open = input_routing(ui, s, audio),
             Section::Dvs => {
                 dvs::section(ui, s, audio.map_or(0, |a| a.inputs), &self.dvs);
+                ui.add_space(Space::L);
+                global = dvs_log::rows(ui, s);
             }
             Section::Transport => {
                 transport(ui, s, controls.native_connected(fades_control::s4mk3::NAME));
@@ -734,9 +736,7 @@ impl Prefs {
             Section::General => {
                 general(ui, s);
                 ui.add_space(Space::L);
-                let folder = dvs_log::rows(ui, s);
-                ui.add_space(Space::L);
-                global = global_settings(ui).or(folder);
+                global = global_settings(ui);
                 if let Some(files) = &self.addon_files {
                     ui.add_space(Space::L);
                     global = addon_files::rows(ui, &mut s.addon_answers, files).or(global);

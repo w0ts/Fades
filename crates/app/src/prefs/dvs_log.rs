@@ -1,4 +1,4 @@
-//! The General page's DVS log rows: the log, its audio clips, and a way
+//! The DVS page's log rows: the log, its audio clips, and a way
 //! to its folder.
 
 use eframe::egui::Ui;
