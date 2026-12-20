@@ -96,6 +96,19 @@ pub(crate) struct BridgeOffer {
     quiet_until: Option<Instant>,
 }
 
+impl BridgeOffer {
+    /// Never looks at the USB devices: the tests' app, which must not touch
+    /// the machine's own (hundreds of scans at once break the USB library).
+    #[cfg(test)]
+    pub(crate) fn detached() -> Self {
+        let (_, none) = mpsc::channel();
+        Self {
+            scan: Some(none),
+            ..Self::default()
+        }
+    }
+}
+
 /// Lists the boards on a thread of its own, every `BOARD_CHECK`; the
 /// thread ends with the receiver.
 fn start_scan(ctx: Context) -> Receiver<Vec<Board>> {

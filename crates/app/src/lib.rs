@@ -622,6 +622,7 @@ impl App {
             false,
         );
         app.controls = Some(Controls::detached());
+        app.bridge_offer = app::BridgeOffer::detached();
         app.status_source = status_bar::fixed;
         // The tests that switch Link on never reach the network.
         app.link = fades_link::Link::with_options(
