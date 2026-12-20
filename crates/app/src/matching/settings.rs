@@ -128,8 +128,8 @@ impl Default for MatchSettings {
             cards: BTreeMap::new(),
             key_mode: KeyMode::default(),
             shift_range: MAX_SHIFT,
-            bpm_restrict: false,
-            bpm_window: 10,
+            bpm_restrict: true,
+            bpm_window: 20,
             harmonic_only: false,
             related_at: 0.85,
         }
@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(s.axes(|_| None)[1].shift_limit, 0);
         let old: MatchSettings = serde_json::from_str(r#"{"shift_range": 9}"#).unwrap();
         assert_eq!(old.shift_limit(), 5);
-        assert_eq!(old.bpm_window, 10, "missing fields take their defaults");
+        assert_eq!(old.bpm_window, 20, "missing fields take their defaults");
         let restricted = MatchSettings {
             bpm_restrict: true,
             bpm_window: 40,

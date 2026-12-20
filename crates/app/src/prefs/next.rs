@@ -187,10 +187,10 @@ mod tests {
     #[test]
     fn the_defaults_are_the_reference_ones() {
         let m = MatchSettings::default();
-        assert!(!m.bpm_restrict, "any tempo out of the box");
-        assert_eq!(m.bpm_window, 10);
+        assert!(m.bpm_restrict, "within ±20 % out of the box");
+        assert_eq!(m.bpm_window, 20);
         assert!(!m.harmonic_only);
         assert_eq!(m.shift_range, 3);
-        assert!(m.tempo_window().abs() < f64::EPSILON);
+        assert!((m.tempo_window() - 20.0).abs() < f64::EPSILON);
     }
 }

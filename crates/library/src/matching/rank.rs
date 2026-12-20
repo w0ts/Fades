@@ -284,8 +284,10 @@ pub fn rank<S: BuildHasher>(
         .map(|&b| scores::best_tempo(src_bpm, b))
         .collect();
     let window = filters.tempo_window;
+    // A track whose tempo is not known yet is not left out: the window
+    // cannot judge it.
     let in_window = |i: usize| {
-        if window <= 0.0 || src_bpm <= 0.0 {
+        if window <= 0.0 || src_bpm <= 0.0 || pool.bpm[i] <= 0.0 {
             return true;
         }
         (tempos[i].1 - src_bpm).abs() / src_bpm * 100.0 <= window
@@ -527,11 +529,13 @@ mod tests {
             &HashMap::new(),
             &Common::default(),
         );
-        assert_eq!(
-            r.order.len(),
-            2,
+        let ids: Vec<i64> = r.order.iter().map(|&i| p.ids[i]).collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert!(
+            [2, 4].iter().all(|id| ids.contains(id)),
             "within ten percent, halves and doubles included"
         );
+        assert!(ids.contains(&5), "no tempo known: not left out");
         let r = rank(
             &p,
             0,
