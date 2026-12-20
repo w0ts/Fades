@@ -52,10 +52,18 @@ pub enum DeckType {
     LiveInput,
     /// A track deck played from a timecode record on a turntable.
     Timecode,
+    /// A Digitone II running Wishes, played through its helper.
+    Dn2,
 }
 
 impl DeckType {
-    pub const ALL: [Self; 4] = [Self::Track, Self::Timecode, Self::Sample, Self::LiveInput];
+    pub const ALL: [Self; 5] = [
+        Self::Track,
+        Self::Timecode,
+        Self::Sample,
+        Self::LiveInput,
+        Self::Dn2,
+    ];
 
     /// The type of a deck whose timecode is `on`: a track deck turns DVS.
     #[must_use]
@@ -83,6 +91,7 @@ impl DeckType {
             Self::Sample => "Sample",
             Self::LiveInput => "Live Input",
             Self::Timecode => "DVS",
+            Self::Dn2 => "Wishes",
         }
     }
 }

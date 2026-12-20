@@ -15,6 +15,9 @@ impl App {
                 .settings
                 .features
                 .on(crate::features::Feature::Timecode);
+        if self.dn2.decks.get(d) == Some(&true) {
+            return DeckType::Dn2;
+        }
         DeckType::of(self.deck_kind(d), self.decks[d].live).with_timecode(dvs)
     }
 

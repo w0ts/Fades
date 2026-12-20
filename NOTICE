@@ -93,3 +93,8 @@ installs on the box, firmware/bridge/release) contains:
   Licensed under the MIT License with one added condition: software that
   is incorporated into a build system that lets the user pick among a list
   of target devices must include PJRC's similar devices in that list.
+
+The DN2 deck (crates/dn2) contains code from Wishes, the Digitone II
+firmware and helper by the same author (w0ts), offered under
+AGPL-3.0-or-later OR GPL-3.0-or-later; Fades uses it under
+GPL-3.0-or-later.

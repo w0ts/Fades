@@ -190,9 +190,20 @@ impl DeckView {
         let color = t.deck(self.index);
         let loaded = self.loaded.as_mut().filter(|_| state.loaded);
         // An empty deck shows nothing: no name, no times, no tempo.
-        let empty =
-            loaded.is_none() && self.loading.is_none() && !self.live && self.sample_deck.is_none();
+        let empty = loaded.is_none()
+            && self.loading.is_none()
+            && !self.live
+            && self.sample_deck.is_none()
+            && self.dn2.look.is_none();
         let (title, artist, comment) = match (&self.loading, &loaded) {
+            _ if self.dn2.look.is_some() => (
+                "Wishes".to_owned(),
+                self.dn2
+                    .look
+                    .as_ref()
+                    .map_or_else(String::new, crate::dn2::Look::text),
+                String::new(),
+            ),
             _ if self.live => ("Live Input".to_owned(), String::new(), String::new()),
             _ if self.sample_deck.is_some() => (
                 self.sample_deck

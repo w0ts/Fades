@@ -48,6 +48,7 @@ pub mod callback_ring;
 mod channel_balance_tests;
 mod channel_schedule;
 mod channel_workers;
+pub mod dn2_deck;
 mod heard;
 pub mod input;
 mod input_demand;
@@ -209,6 +210,12 @@ pub enum Command {
     Stem(usize, StemCommand),
     LinkTimeline(Option<fades_link::Timeline>),
     LiveInput(usize, Option<(u16, u16)>),
+    /// A DN2 deck on a channel, or none (the old one goes to be freed and
+    /// lets the DN2 go).
+    Dn2(usize, Option<Box<dn2_deck::Dn2Deck>>),
+    /// A DN2 deck's play: its sequencer starts on the master clock's next
+    /// bar, or stops.
+    Dn2Play(usize, bool),
     /// A live input deck's trim, as a gain (1 is unity); it ramps there
     /// (`live_tap::GainRamp`).
     LiveGain(usize, f32),
@@ -297,6 +304,8 @@ pub enum Garbage {
     MidiClockTap(MidiClockTap),
     MidiClockInput(MidiClockInFeed),
     SampleDeck(Box<SampleDeck>),
+    /// A DN2 deck taken off (its ring mapping and buffers).
+    Dn2(Box<dn2_deck::Dn2Deck>),
     LoopCopy(Box<loop_recorder::LoopCopy>),
     /// A timecode deck taken off (it holds its record's table).
     Timecode(Box<timecode::TimecodeDeck>),
@@ -501,6 +510,7 @@ pub struct Renderer {
     output_latency_us: i64,
     input: Option<Box<input::InputFeed>>,
     live: [Option<(u16, u16)>; SLOTS],
+    dn2: [Option<Box<dn2_deck::Dn2Deck>>; SLOTS],
     live_taps: live_tap::Taps,
     send_input: Option<(u16, u16)>,
     record_source: RecordSource,
@@ -796,6 +806,14 @@ pub fn channel_with_period(
     )
 }
 
+/// A channel's deck, with stems. Light keylock: each layer's
+/// once-per-interval work gets its own place in the interval.
+fn player_deck(sample_rate: u32, stagger: &Arc<fades_deck::StaggerGroup>) -> Deck {
+    let mut deck = Deck::with_stems(sample_rate);
+    deck.stagger_keylock(Some(stagger));
+    deck
+}
+
 fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Controller) {
     let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(COMMAND_CAPACITY);
     let (gc_tx, gc_rx) = rtrb::RingBuffer::new(GARBAGE_CAPACITY);
@@ -806,12 +824,7 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
     let (live_taps, live_readers) = live_tap::taps(sample_rate);
     let stagger = fades_deck::StaggerGroup::new();
     let renderer = Renderer {
-        decks: std::array::from_fn(|_| {
-            let mut deck = Deck::with_stems(sample_rate);
-            // Light keylock: each layer's once-per-interval work gets its own place in the interval.
-            deck.stagger_keylock(Some(&stagger));
-            deck
-        }),
+        decks: std::array::from_fn(|_| player_deck(sample_rate, &stagger)),
         preview: Deck::new(sample_rate),
         preview_out: preview_out::PreviewOut::new(buffer()),
         mixer: Mixer::new(sample_rate),
@@ -855,6 +868,7 @@ fn build(sample_rate: u32, channel_workers: ChannelWorkers) -> (Renderer, Contro
         output_latency_us: 0,
         input: None,
         live: [None; SLOTS],
+        dn2: std::array::from_fn(|_| None),
         live_taps,
         send_input: None,
         record_source: RecordSource::Master,
@@ -1339,6 +1353,12 @@ impl Renderer {
                 self.deck_input_command(c);
             }
             Command::LiveGain(ch, gain) => self.live_taps.set_gain(ch, gain),
+            Command::Dn2(ch, deck) => self.set_dn2(ch, deck),
+            Command::Dn2Play(ch, on) => {
+                if let Some(Some(deck)) = self.dn2.get_mut(ch) {
+                    deck.set_playing(on);
+                }
+            }
             Command::SendInput(send) => self.send_input = send,
             Command::Input(feed) => {
                 if let Some(old) = std::mem::replace(&mut self.input, feed) {
@@ -1809,7 +1829,7 @@ impl Renderer {
         let mut contexts = [clock_ctx; SLOTS];
         let len = 2 * frames;
         let sources: [Source; SLOTS] = std::array::from_fn(|ch| {
-            if self.live[ch].is_some() {
+            if self.live[ch].is_some() || self.dn2[ch].is_some() {
                 Source::None
             } else if self.sample_deck[ch].is_some() {
                 Source::Sample
@@ -1849,6 +1869,15 @@ impl Renderer {
             self.channels_ns = callback_ring::ns32(began.elapsed());
         }
         for ch in 0..SLOTS {
+            if let Some(deck) = &mut self.dn2[ch] {
+                let buf = &mut self.deck_buffers[ch][..len];
+                deck.render(buf, &mut self.stem_strips[ch], filter);
+                deck.follow(frames, clock.clock_bpm, clock_from);
+                if ch < FX_CHANNELS {
+                    self.fx.process(ch, buf, &contexts[ch]);
+                }
+                continue;
+            }
             if let Some(routing) = self.live[ch] {
                 let buf = &mut self.deck_buffers[ch][..len];
                 match &self.input {
@@ -1904,6 +1933,9 @@ impl Renderer {
             self.fx.process_mixer_fx(ch, input, &contexts[ch]);
         }
         self.mixer.post_channels(inputs, &mut self.cue[..len]);
+        for deck in self.dn2.iter().flatten() {
+            deck.add_cue(&mut self.cue[..len]);
+        }
         let external = matches!(self.outputs, Outputs::External(_));
         for (i, deck) in self.decks.iter().enumerate() {
             if self.ticks[i] && !external {
@@ -2120,13 +2152,14 @@ impl Renderer {
     /// Each channel's state word, for the Diagnose recorder.
     fn channel_activity(&self, channels: &mut [callback_ring::ChannelRecord; SLOTS]) {
         for (ch, channel) in channels.iter_mut().enumerate() {
-            (channel.activity, channel.prepare) = if self.live[ch].is_some() {
-                (callback_ring::LIVE_INPUT, 0)
-            } else if self.sample_deck[ch].is_some() {
-                (callback_ring::SAMPLE_DECK, 0)
-            } else {
-                (self.decks[ch].activity(), self.decks[ch].prepare_state())
-            };
+            (channel.activity, channel.prepare) =
+                if self.live[ch].is_some() || self.dn2[ch].is_some() {
+                    (callback_ring::LIVE_INPUT, 0)
+                } else if self.sample_deck[ch].is_some() {
+                    (callback_ring::SAMPLE_DECK, 0)
+                } else {
+                    (self.decks[ch].activity(), self.decks[ch].prepare_state())
+                };
         }
     }
 

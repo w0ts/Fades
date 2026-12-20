@@ -341,6 +341,9 @@ impl DeckView {
     /// (`stems_usable`): while the stems are to come (`stems_coming`), the
     /// names they will have, with their controls greyed.
     pub(super) fn stem_info(&self) -> (Vec<fades_formats::stem::StemInfo>, bool) {
+        if self.dn2.look.is_some() {
+            return (crate::dn2::group_stems(), true);
+        }
         let info = self.loaded.as_ref().and_then(|l| l.stems.clone());
         (
             info.unwrap_or_else(fades_encode::generated_stems),

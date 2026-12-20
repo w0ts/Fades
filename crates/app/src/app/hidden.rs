@@ -60,14 +60,14 @@ impl App {
             events.extend(self.decks[deck].poll(&mut self.outbox));
             // What the User dropped or edited on the deck: gestures.
             self.gestures.begin(self.outbox.len());
-            if let Some(path) = self.decks[deck].pending_open.take() {
+            if let Some(path) = self.decks[deck].pending.open.take() {
                 self.open_file(deck, path);
             }
-            if let Some(track) = self.decks[deck].pending_track.take() {
+            if let Some(track) = self.decks[deck].pending.track.take() {
                 // A drop from the list: from Next while it shows, as a click.
                 self.load_selected(deck, track, crate::stems::LoadAs::Primary);
             }
-            if std::mem::take(&mut self.decks[deck].pending_save_loop) {
+            if std::mem::take(&mut self.decks[deck].pending.save_loop) {
                 self.save_loop_from(sample_view::LoopDrag::Deck(deck));
             }
             for (id, edit) in self.decks[deck].take_cue_edits() {
@@ -119,5 +119,6 @@ impl App {
         self.poll_set_playback();
         self.follow_live_key();
         self.poll_timecode(state);
+        self.poll_dn2();
     }
 }

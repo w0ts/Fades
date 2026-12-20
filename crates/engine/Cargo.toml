@@ -20,6 +20,7 @@ log = "0.4.34"
 rtrb = "0.4.0"
 thiserror.workspace = true
 fades-deck = { path = "../deck" }
+fades-dn2 = { path = "../dn2" }
 fades-dsp = { path = "../dsp" }
 fades-formats = { path = "../formats" }
 fades-fx = { path = "../fx" }

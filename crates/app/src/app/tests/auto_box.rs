@@ -138,7 +138,7 @@ fn a_track_dropped_on_a_deck_from_next_gets_the_mode() {
     h.frame();
     h.frame();
     assert!((h.app.mixer.status().fader[1] - 1.0).abs() < 1e-6);
-    h.app.decks[1].pending_track = Some(ids[0]);
+    h.app.decks[1].pending.track = Some(ids[0]);
     h.frame();
     assert!(
         h.app.mixer.status().fader[1].abs() < 1e-6,
@@ -147,7 +147,7 @@ fn a_track_dropped_on_a_deck_from_next_gets_the_mode() {
 
     h.app.browser.toggle_matching();
     h.frame();
-    h.app.decks[0].pending_track = Some(ids[1]);
+    h.app.decks[0].pending.track = Some(ids[1]);
     h.frame();
     assert!(
         (h.app.mixer.status().fader[0] - 1.0).abs() < 1e-6,

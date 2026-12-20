@@ -52,6 +52,7 @@ mod device_scan;
 mod device_test;
 mod dialog;
 mod dirs;
+mod dn2;
 mod drive_watch;
 mod escape;
 mod favorites;
@@ -541,6 +542,8 @@ struct App {
     live_key: live_key::Follower,
     /// The timecode decks at run time.
     timecode: timecode::Runtime,
+    /// The DN2 decks at run time.
+    dn2: dn2::Runtime,
     /// How wide the app's bar's groups were at the last frame (the right
     /// side: to know whether the live key readout fits), to know whether
     /// the bar takes one row or two.
@@ -623,6 +626,8 @@ impl App {
         );
         app.controls = Some(Controls::detached());
         app.bridge_offer = app::BridgeOffer::detached();
+        // A DN2 on the test machine is never touched.
+        app.dn2 = dn2::Runtime::detached(false);
         app.status_source = status_bar::fixed;
         // The tests that switch Link on never reach the network.
         app.link = fades_link::Link::with_options(
@@ -823,6 +828,7 @@ impl App {
             master_row_width: 0.0,
             live_key: live_key::Follower::default(),
             timecode: timecode::Runtime::new(),
+            dn2: dn2::Runtime::default(),
             bar_widths: app::bar_rows::Widths::default(),
             bar_rows: 1,
             learn_view: learn_mode::overlay::View::default(),
@@ -890,6 +896,7 @@ impl App {
             .into_iter()
             .zip(self.outbox.drain(..))
             .filter(|(_, c)| !timecode::exact::refuses(exact, c))
+            .map(|(o, c)| (o, dn2::translate(c, self.dn2.decks, &mut self.dn2.playing)))
             .unzip();
         self.deck_watch.note(&commands, Instant::now());
         let mut pending = std::mem::take(&mut self.backlog);
@@ -962,6 +969,8 @@ impl Drop for App {
         let mut t = Instant::now();
         addon::quit();
         step("addons", &mut t);
+        self.dn2.leave();
+        step("DN2", &mut t);
         self.leave_screens();
         step("screens", &mut t);
         self.finish_recording();

@@ -323,13 +323,14 @@ impl Entry {
 }
 
 /// Whether the panel offers `deck_type` to a deck of type `current`, with
-/// `(sample decks, DVS)` the features that are on: a type only while its
-/// feature is on (a deck that is of the type keeps its entry).
-pub fn offers(deck_type: DeckType, current: DeckType, on: (bool, bool)) -> bool {
-    let (sample_decks, timecode) = on;
+/// `(sample decks, DVS, a DN2 plugged in)` what is on: a type only while
+/// it is (a deck that is of the type keeps its entry).
+pub fn offers(deck_type: DeckType, current: DeckType, on: (bool, bool, bool)) -> bool {
+    let (sample_decks, timecode, dn2) = on;
     let allowed = match deck_type {
         DeckType::Sample => sample_decks,
         DeckType::Timecode => timecode,
+        DeckType::Dn2 => dn2,
         DeckType::Track | DeckType::LiveInput => true,
     };
     allowed || deck_type == current
@@ -736,26 +737,26 @@ mod tests {
     #[test]
     fn sample_decks_are_offered_only_while_switched_on() {
         use DeckType::{LiveInput, Sample, Track};
-        assert!(offers(Sample, Track, (true, true)));
-        assert!(!offers(Sample, Track, (false, true)));
+        assert!(offers(Sample, Track, (true, true, false)));
+        assert!(!offers(Sample, Track, (false, true, false)));
         assert!(
-            offers(Sample, Sample, (false, true)),
+            offers(Sample, Sample, (false, true, false)),
             "a sample deck keeps it"
         );
-        assert!(offers(Track, Sample, (false, false)));
-        assert!(offers(LiveInput, Track, (false, false)));
+        assert!(offers(Track, Sample, (false, false, false)));
+        assert!(offers(LiveInput, Track, (false, false, false)));
     }
 
     #[test]
     fn dvs_is_offered_only_while_its_feature_is_on() {
         use DeckType::{Timecode, Track};
-        assert!(offers(Timecode, Track, (true, true)));
-        assert!(!offers(Timecode, Track, (true, false)));
+        assert!(offers(Timecode, Track, (true, true, false)));
+        assert!(!offers(Timecode, Track, (true, false, false)));
         assert!(
-            offers(Timecode, Timecode, (true, false)),
+            offers(Timecode, Timecode, (true, false, false)),
             "a DVS deck keeps it"
         );
-        assert!(offers(Track, Timecode, (true, false)));
+        assert!(offers(Track, Timecode, (true, false, false)));
     }
 
     #[test]

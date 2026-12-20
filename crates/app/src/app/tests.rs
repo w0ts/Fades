@@ -32,6 +32,7 @@ mod cues;
 mod deck_drag;
 mod direct;
 mod discard_received;
+mod dn2_deck;
 mod drop_on_deck;
 mod dvs_calibration;
 mod dvs_deck;
@@ -1154,10 +1155,10 @@ fn focus_actions_move_the_focus_and_the_deck_marks_follow() {
 #[test]
 fn changing_the_audio_device_keeps_the_decks() {
     let mut h = Harness::new("audio-change");
-    h.app.decks[0].pending_open = Some(PathBuf::from("kept.wav"));
+    h.app.decks[0].pending.open = Some(PathBuf::from("kept.wav"));
     h.app.change_audio();
     assert_eq!(
-        h.app.decks[0].pending_open,
+        h.app.decks[0].pending.open,
         Some(PathBuf::from("kept.wav")),
         "same rate: the stream moves, the decks stay"
     );

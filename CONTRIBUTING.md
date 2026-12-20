@@ -15,6 +15,7 @@
 | `crates/control` | MIDI and keyboard mappings, MIDI learn, mapping scripts (Rhai), native HID drivers behind a trait (`control::controller`) |
 | `crates/timecode` | Timecode record and CD decoder: pitch, direction and position from a stereo input. GPL-3.0-only (see `NOTICE`) |
 | `crates/usb` | USB export: the libraries, analysis files and covers DJ players read from a key (parts under MIT, see `NOTICE`) |
+| `crates/dn2` | A Digitone II running Wishes as a deck: the helper's client, its shared ring and clock, the four track groups and the cue mix, and the USB mode keeper. AGPL-3.0-or-later or GPL-3.0-or-later (see `NOTICE`) |
 | `crates/app` | The egui application |
 | `crates/shared` | The macOS and Windows apps' program and the library with the app's code it shares with add-ons in files of their own (`shared.sh` in `packaging/macos` and `packaging/windows`) |
 

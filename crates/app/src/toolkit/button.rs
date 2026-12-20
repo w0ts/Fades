@@ -212,6 +212,8 @@ pub enum Icon {
     Calendar,
     /// A four-pointed spark and a small one: suggested for you.
     Sparkle,
+    /// A box with a row of steps under a display line: a step sequencer.
+    Sequencer,
     /// The icon of a deck's pad mode.
     Pad(PadIcon),
 }
@@ -652,6 +654,7 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::Computer => pane_icons::computer(painter, c, ink),
         Icon::Calendar => pane_icons::calendar(painter, c, ink),
         Icon::Sparkle => pane_icons::sparkle(painter, c, ink),
+        Icon::Sequencer => pane_icons::sequencer(painter, c, ink),
         Icon::Pad(icon) => pad_icons::paint(painter, c, icon, ink),
     }
 }

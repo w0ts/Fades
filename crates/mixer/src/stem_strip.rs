@@ -111,6 +111,16 @@ impl StemStrip {
         self.peaks = self.peaks.map(|held| held * fall);
     }
 
+    /// A block in which the stems are not played (the deck plays its own
+    /// mix while the controls rest) but their meters still follow them.
+    /// Real-time safe.
+    pub fn meter_only(&mut self, stems: [&[f32]; STEMS]) {
+        self.rest(stems[0].len() / 2);
+        for (peak, stem) in self.peaks.iter_mut().zip(stems) {
+            *peak = stem.iter().fold(*peak, |m, x| m.max(x.abs())).min(PEAK_MAX);
+        }
+    }
+
     /// The stems whose gains are exactly 0 on both paths and settled there:
     /// nothing of them reaches the output, so the deck need not render them.
     pub fn silent_stems(&self) -> [bool; STEMS] {
@@ -188,6 +198,19 @@ mod tests {
         assert!((i - 0.2).abs() < 1e-6 && (b - 0.6).abs() < 1e-6);
         let muted = StemControls { mute: true, ..fx };
         assert_eq!(muted.route_gains(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn meters_follow_stems_that_are_not_played() {
+        let mut strip = StemStrip::new(1_000.0);
+        let a = [0.5f32; 16];
+        let b = [-0.25f32; 16];
+        let quiet = [0.0f32; 16];
+        strip.meter_only([&a, &b, &quiet, &quiet]);
+        assert_eq!(strip.peaks(), [0.5, 0.25, 0.0, 0.0]);
+        strip.meter_only([&quiet; STEMS]);
+        let held = strip.peaks();
+        assert!(held[0] > 0.0 && held[0] < 0.5, "the meter falls: {held:?}");
     }
 
     #[test]

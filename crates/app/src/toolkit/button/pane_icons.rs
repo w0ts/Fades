@@ -72,6 +72,26 @@ pub fn computer(painter: &Painter, c: Pos2, ink: Color32) {
     painter.rect_filled(base, 0.5, ink);
 }
 
+/// A box with a row of four steps and a display line above them.
+pub fn sequencer(painter: &Painter, c: Pos2, ink: Color32) {
+    outline(
+        painter,
+        Rect::from_min_max(pos2(c.x - 7.0, c.y - 5.0), pos2(c.x + 7.0, c.y + 5.0)),
+        ink,
+    );
+    for step in 0..4 {
+        let x = c.x - 5.0 + 3.0 * step as f32;
+        let lit = Rect::from_min_max(pos2(x, c.y + 0.5), pos2(x + 2.0, c.y + 2.5));
+        painter.rect_filled(lit, 0.0, ink);
+    }
+    line(
+        painter,
+        pos2(c.x - 5.0, c.y - 2.0),
+        pos2(c.x + 1.0, c.y - 2.0),
+        ink,
+    );
+}
+
 pub fn calendar(painter: &Painter, c: Pos2, ink: Color32) {
     outline(
         painter,

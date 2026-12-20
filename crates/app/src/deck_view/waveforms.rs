@@ -250,7 +250,7 @@ impl DeckView {
         self.layout_popup(response, Area::BigView);
 
         self.zoom_texture = zoom_texture;
-        self.pending_save_loop |= save;
+        self.pending.save_loop |= save;
         if let Some(id) = menu {
             self.open_cue_menu(ui.ctx(), id);
         }
@@ -732,7 +732,7 @@ impl DeckView {
             self.layout_popup(&strip, Area::Overview);
         }
         self.overview_texture = overview_texture;
-        self.pending_save_loop |= save;
+        self.pending.save_loop |= save;
         if let Some(id) = menu {
             self.open_cue_menu(ui.ctx(), id);
         }

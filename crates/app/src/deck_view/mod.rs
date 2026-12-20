@@ -23,6 +23,7 @@ mod big_view;
 mod bottom;
 mod cue_menu;
 mod cue_panel;
+mod dn2;
 mod dvs;
 mod dvs_calibration;
 mod dvs_meter;
@@ -625,6 +626,17 @@ impl Hold {
     }
 }
 
+/// What a deck asks of the app, taken at its next frame.
+#[derive(Debug, Default)]
+pub struct Pending {
+    /// A file to load.
+    pub open: Option<PathBuf>,
+    /// A library track to load.
+    pub track: Option<i64>,
+    /// The loop to save.
+    pub save_loop: bool,
+}
+
 #[allow(clippy::struct_excessive_bools)]
 pub struct DeckView {
     pub index: usize,
@@ -771,9 +783,8 @@ pub struct DeckView {
     /// load never changes its height.
     pub stems_always: bool,
     size: DeckSize,
-    pub pending_open: Option<PathBuf>,
-    pub pending_track: Option<i64>,
-    pub pending_save_loop: bool,
+    /// What the deck asks of the app at its next frame.
+    pub pending: Pending,
     pub sample_deck: Option<Box<crate::sample_view::SampleView>>,
     pub sample_state: Option<fades_engine::SampleState>,
     /// Drawn as a performance deck (`heights::PERFORM`) on the hub's main screen.
@@ -797,6 +808,8 @@ pub struct DeckView {
     /// The tint behind the card (a preference).
     pub(crate) tint: crate::deck_tint::Tint,
     pub live: bool,
+    /// The deck's DN2 and whether one is offered (`App::poll_dn2`).
+    pub(crate) dn2: crate::dn2::DeckDn2,
     /// The live input's meter, trim, spectrum and scope, while `live`
     /// (`App::feed_live_views`).
     pub(crate) live_view: Option<Box<crate::live_input::LiveView>>,
@@ -893,12 +906,11 @@ impl DeckView {
             warnings: readouts::Warnings::default(),
             auto_cue_db: None,
             end_warning_since: None,
-            pending_open: None,
-            pending_track: None,
-            pending_save_loop: false,
+            pending: Pending::default(),
             sample_deck: None,
             live: false,
             live_view: None,
+            dn2: crate::dn2::DeckDn2::default(),
             timecode: None,
             dvs: None,
             stems_wanted: true,
@@ -1986,6 +1998,12 @@ impl DeckView {
             // A live input: its header, then its panel in all the rest
             // (no tempo fader, no transport, loops, pads or panels: none
             // of them acts on an input).
+            heights::Kind::Micro | heights::Kind::Standard { .. } if self.dn2.look.is_some() => {
+                let top = ui.cursor().top();
+                self.header_band(ui, state, sync, out);
+                let rest = (inner - (ui.cursor().top() - top)).max(0.0);
+                self.band(ui, rest, |this, ui| this.dn2_view(ui, rest, out));
+            }
             heights::Kind::Micro | heights::Kind::Standard { .. } if self.live => {
                 let top = ui.cursor().top();
                 self.header_band(ui, state, sync, out);
@@ -2252,7 +2270,7 @@ impl DeckView {
             );
         }
         if let Some(drag) = crate::widgets::released::<TrackDrag>(response) {
-            self.pending_track = Some(drag.id);
+            self.pending.track = Some(drag.id);
         }
         if let Some(from) = crate::widgets::released::<crate::sample_view::DeckDrag>(response)
             && from.0 != self.index

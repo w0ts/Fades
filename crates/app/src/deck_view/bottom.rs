@@ -331,7 +331,7 @@ impl DeckView {
             looping = looping
                 .interact(eframe::egui::Sense::drag())
                 .on_hover_text(format!("{}. {}", tr("Loop on / off"), tr(hint)));
-            let save = &mut self.pending_save_loop;
+            let save = &mut self.pending.save_loop;
             Self::loop_drag_source(&looping, self.index, goes, save);
         } else {
             looping = looping.on_hover_text(tr("Loop on / off"));

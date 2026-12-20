@@ -1938,6 +1938,7 @@ dependencies = [
  "fades-capability",
  "fades-control",
  "fades-decode",
+ "fades-dn2",
  "fades-dsp",
  "fades-encode",
  "fades-engine",
@@ -1953,6 +1954,7 @@ dependencies = [
  "if-addrs 0.13.4",
  "image",
  "log",
+ "midir",
  "muda",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -2051,6 +2053,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fades-dn2"
+version = "0.5.0"
+dependencies = [
+ "libc",
+ "log",
+]
+
+[[package]]
 name = "fades-dsp"
 version = "0.5.0"
 
@@ -2074,6 +2084,7 @@ dependencies = [
  "crossbeam-queue",
  "fades-deck",
  "fades-decode",
+ "fades-dn2",
  "fades-dsp",
  "fades-formats",
  "fades-fx",

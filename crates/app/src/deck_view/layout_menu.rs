@@ -147,6 +147,7 @@ impl DeckView {
                     (
                         self.features.on(Feature::SampleDecks),
                         self.features.on(Feature::Timecode),
+                        self.dn2.offered,
                     ),
                 ),
                 // Only with a track loaded.
@@ -310,7 +311,9 @@ impl DeckView {
     }
 
     pub(crate) fn deck_type(&self) -> DeckType {
-        if self.live {
+        if self.dn2.look.is_some() {
+            DeckType::Dn2
+        } else if self.live {
             DeckType::LiveInput
         } else if self.dvs.is_some() {
             DeckType::Timecode
@@ -433,6 +436,7 @@ fn entry_icon(entry: Entry) -> Icon {
         Entry::DeckType(DeckType::Sample) => Icon::Pads,
         Entry::DeckType(DeckType::LiveInput) => Icon::Mic,
         Entry::DeckType(DeckType::Timecode) => Icon::Turntable,
+        Entry::DeckType(DeckType::Dn2) => Icon::Sequencer,
         Entry::DeckCount => Icon::FourDecks,
         Entry::OpenInLibrary => Icon::Folder,
     }

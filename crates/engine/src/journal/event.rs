@@ -185,6 +185,8 @@ pub fn project(command: &Command) -> Option<SetEvent> {
         // The editor deck (and anything past the player decks), the
         // preview, taps and device wiring.
         Command::Deck(..)
+        | Command::Dn2(..)
+        | Command::Dn2Play(..)
         | Command::Keylock(..)
         | Command::Preview(_)
         | Command::RecordTap(_)

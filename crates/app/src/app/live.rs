@@ -4,6 +4,8 @@ use crate::App;
 use crate::sample_view::DeckKind;
 
 const NO_INPUT: (u16, u16) = (u16::MAX, u16::MAX);
+/// The block a DN2 deck is sized for when the sound card does not say.
+const DN2_BLOCK: u32 = 512;
 
 impl App {
     pub(crate) fn set_live(&mut self, deck: usize, on: bool, state: &EngineState) {
@@ -20,6 +22,9 @@ impl App {
             if self.deck_kind(deck) != DeckKind::Track {
                 self.set_deck_kind(deck, DeckKind::Track);
             }
+            // A deck plays one input: no DN2 either.
+            let off = self.dn2.set(deck, false);
+            self.outbox.extend(off);
             self.outbox.push(Command::Deck(deck, DeckCommand::Pause));
             self.outbox.push(Command::Deck(deck, DeckCommand::Unload));
             // A deck plays one input: its timecode goes off.
@@ -44,7 +49,12 @@ impl App {
         if matches!(deck_type, DeckType::Track | DeckType::Sample) {
             self.settings.timecode.decks[deck].on = false;
         }
+        if deck_type != DeckType::Dn2 {
+            let off = self.dn2.set(deck, false);
+            self.outbox.extend(off);
+        }
         match deck_type {
+            DeckType::Dn2 => self.set_dn2(deck, state),
             DeckType::Track => {
                 self.set_live(deck, false, state);
                 self.set_deck_kind(deck, DeckKind::Track);
@@ -55,6 +65,36 @@ impl App {
             }
             DeckType::LiveInput => self.set_live(deck, true, state),
             DeckType::Timecode => self.set_timecode(deck, true, state),
+        }
+    }
+
+    /// Makes `deck` a DN2 deck: no input, no timecode, a track deck's
+    /// place, then the DN2's session.
+    fn set_dn2(&mut self, deck: usize, state: &EngineState) {
+        self.set_live(deck, false, state);
+        self.settings.timecode.decks[deck].on = false;
+        if self.deck_kind(deck) != DeckKind::Track {
+            self.set_deck_kind(deck, DeckKind::Track);
+        }
+        let on = self.dn2.set(deck, true);
+        self.outbox.extend(on);
+    }
+
+    /// The DN2 decks' news, once a frame: decks built for the engine, what
+    /// each deck shows, whether a DN2 is there to offer.
+    pub(crate) fn poll_dn2(&mut self) {
+        let output = self.engine.as_ref().ok().map(|e| {
+            let info = e.info();
+            (info.sample_rate, info.buffer_frames.unwrap_or(DN2_BLOCK))
+        });
+        let commands = self.dn2.poll(output);
+        self.outbox.extend(commands);
+        let offered = self.dn2.available();
+        for (d, view) in self.decks.iter_mut().enumerate().take(DECKS) {
+            view.dn2 = crate::dn2::DeckDn2 {
+                look: self.dn2.look(d),
+                offered,
+            };
         }
     }
 
