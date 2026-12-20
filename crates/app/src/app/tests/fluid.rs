@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use fades_control::{Action, Trigger};
 
+use crate::background_jobs::JobKind;
+
 use super::{Harness, RATE, write_wav};
 
 /// Four decks with a minute of music each, playing.
@@ -168,6 +170,16 @@ fn an_idle_frame_sends_no_commands() {
     // when it lands. Idle is once it has.
     h.until("the decks are analysed", |app| {
         (0..4).all(|d| !app.decks[d].is_analysing())
+    });
+    // The track's beat grid and sections, found behind, would reach all four
+    // decks: what waits is stopped, and the one being worked on lands first.
+    let behind = [JobKind::BeatGrids, JobKind::Sections];
+    for kind in behind {
+        h.app.browser.stop_job(kind);
+    }
+    h.until("the background work landed", |app| {
+        let jobs = app.browser.background_jobs();
+        !jobs.iter().any(|j| behind.contains(&j.kind))
     });
     for _ in 0..30 {
         h.frame();
