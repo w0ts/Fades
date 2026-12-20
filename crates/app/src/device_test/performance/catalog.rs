@@ -66,6 +66,7 @@ pub fn installed(model: Model) -> bool {
         Model::StemBest => stem_path(Size::Best).is_file(),
         Model::CoreMl => coreml_path().is_dir(),
         Model::Beat => crate::beat_model::usable().is_some(),
+        Model::Sound => crate::sound_model::installed(),
     }
 }
 
@@ -89,6 +90,10 @@ pub fn row(model: Model) -> ModelRow {
             true,
         ),
         Model::Beat => (Some(megabytes(crate::beat_model::item().size)), true),
+        Model::Sound => (
+            Some(megabytes(crate::model_bundle::sound_item().size)),
+            true,
+        ),
     };
     let fetch = if installed(model) {
         Fetch::Installed
@@ -113,9 +118,11 @@ pub fn rows() -> Vec<ModelRow> {
         .collect()
 }
 
-/// The models the setup offers: those of the test, and the beat model.
+/// The models the setup offers: those of the test, the beat model and the
+/// similarity model.
 pub fn setup_rows() -> Vec<ModelRow> {
-    rows().into_iter().chain([row(Model::Beat)]).collect()
+    let own = [Model::Beat, Model::Sound].map(row);
+    rows().into_iter().chain(own).collect()
 }
 
 /// The real downloads: the stem models and the beat model, each from the
@@ -151,6 +158,11 @@ impl Fetcher for Net {
             Model::Beat => {
                 crate::model_bundle::fetch_all(&[crate::beat_model::item()], &mut report, cancel)
             }
+            Model::Sound => crate::model_bundle::fetch_all(
+                &[crate::model_bundle::sound_item()],
+                &mut report,
+                cancel,
+            ),
         };
         result.map_err(|e| e.to_string())
     }

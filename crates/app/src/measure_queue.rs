@@ -60,6 +60,10 @@ pub struct MeasureQueue {
     asked: HashSet<i64>,
     /// Whether the tracks the library has measures of are known.
     pub library_read: bool,
+    /// The tracks were asked for with the similarity model there, and when
+    /// it was last looked for while it was not.
+    pub with_sound: bool,
+    pub model_looked: Option<Instant>,
     /// The similarity model, shared with the analysis.
     pub sound: crate::sound_model::Shared,
     /// The worker waits here, before its next track, while the app sleeps.
@@ -82,6 +86,8 @@ impl Default for MeasureQueue {
             known: HashSet::new(),
             asked: HashSet::new(),
             library_read: false,
+            with_sound: false,
+            model_looked: None,
             sound: Arc::default(),
             hold: crate::idle_sleep::Hold::default(),
             pace: crate::background_pace::Pace::default(),
@@ -172,6 +178,16 @@ impl MeasureQueue {
             job.3.any()
         });
         self.total = self.total.saturating_sub(before - shared.jobs.len());
+    }
+
+    /// The similarity model came while the app ran: the tracks waiting
+    /// were asked for without it, and every track may be asked for again.
+    pub fn ask_again(&mut self) {
+        if let Ok(mut shared) = self.shared.lock() {
+            self.total = self.total.saturating_sub(shared.jobs.len());
+            shared.jobs.clear();
+        }
+        self.asked.clear();
     }
 
     /// How many tracks wait.
@@ -379,6 +395,32 @@ mod tests {
         assert_eq!(q.waiting_count(), 0);
         q.later(vec![job(1)], &ctx);
         assert_eq!(q.waiting_count(), 1, "asked again after the stop");
+        q.cancel();
+        q.hold.set(false);
+    }
+
+    #[test]
+    fn once_the_model_came_every_track_is_asked_again_with_its_sound() {
+        let ctx = eframe::egui::Context::default();
+        let mut q = MeasureQueue::default();
+        q.hold.set(true);
+        let without = |id| (id, PathBuf::from("/m/a.mp3"), None, MEASURES);
+        q.later(vec![without(1), without(2)], &ctx);
+        q.later(vec![without(2)], &ctx);
+        let before = q.waiting_count();
+        assert!(before >= 1, "the worker may have taken the first");
+        q.ask_again();
+        assert_eq!((q.waiting_count(), q.total), (0, 0), "asked without it");
+        let with = Needs {
+            measures: true,
+            sound: true,
+        };
+        q.later(vec![(2, PathBuf::from("/m/a.mp3"), None, with)], &ctx);
+        let left: Vec<(i64, Needs)> = {
+            let shared = q.shared.lock().unwrap();
+            shared.jobs.iter().map(|j| (j.0, j.3)).collect()
+        };
+        assert_eq!(left, [(2, with)], "asked again, its sound too");
         q.cancel();
         q.hold.set(false);
     }

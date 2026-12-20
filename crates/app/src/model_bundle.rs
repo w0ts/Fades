@@ -44,14 +44,18 @@ impl Item {
 /// `stem_path` first.
 pub fn all(quality: Quality, stem_path: PathBuf) -> Vec<Item> {
     let stem_url = crate::stem_jobs::model_url(quality);
-    let sound_url = crate::sound_model::url();
     vec![
         Item::of(&quality.download(&stem_url), stem_path),
-        Item::of(
-            &fades_separate::embed::download(&sound_url),
-            crate::sound_model::path(),
-        ),
+        sound_item(),
     ]
+}
+
+/// The similarity model's file.
+pub fn sound_item() -> Item {
+    Item::of(
+        &fades_separate::embed::download(&crate::sound_model::url()),
+        crate::sound_model::path(),
+    )
 }
 
 /// Every model the separation now uses would need, not on disk yet.

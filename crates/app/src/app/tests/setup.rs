@@ -22,6 +22,7 @@ fn models(fetch: Fetch) -> Vec<ModelRow> {
         (Model::StemBest, 172),
         (Model::CoreMl, 79),
         (Model::Beat, 11),
+        (Model::Sound, 40),
     ]
     .map(|(model, mb)| ModelRow {
         model,
@@ -155,9 +156,9 @@ fn going_through_keeps_the_answers() {
 
     // The models: one unticked, the others downloaded.
     assert_eq!(step(&h), Some(Step::Models));
-    assert!(shows(&mut h, "348 MB in all"));
+    assert!(shows(&mut h, "388 MB in all"));
     press(&mut h, "Stems, fast");
-    assert!(shows(&mut h, "262 MB in all"));
+    assert!(shows(&mut h, "302 MB in all"));
     press(&mut h, "Download");
     h.until("the models are there", |app| {
         app.device_test
@@ -177,7 +178,7 @@ fn going_through_keeps_the_answers() {
     assert_eq!(step(&h), Some(Step::Test));
     press(&mut h, "Skip");
     assert_eq!(step(&h), None, "the summary");
-    assert!(shows(&mut h, "3 models on this device"));
+    assert!(shows(&mut h, "4 models on this device"));
     press(&mut h, "Open Fades");
     assert!(!h.app.setup.is_open());
     let kept = &h.app.settings.setup;

@@ -23,6 +23,9 @@ pub enum Model {
     CoreMl,
     /// The beat model: no part of the test, so the setup alone lists it.
     Beat,
+    /// The similarity model (what a track sounds like, for Next): the setup
+    /// alone lists it too.
+    Sound,
 }
 
 impl Model {
@@ -36,6 +39,7 @@ impl Model {
             Self::StemBest => "Stems Best",
             Self::CoreMl => "Core ML",
             Self::Beat => "Beats",
+            Self::Sound => "Similarity",
         }
     }
 }

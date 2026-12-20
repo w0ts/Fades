@@ -12,8 +12,8 @@ use crate::toolkit::{Space, text};
 
 pub(super) fn question() -> (&'static str, String) {
     let about = tr(
-        "With these, Fades separates stems and finds beats on your own device. \
-         Untick what you do not want; you can still get it later.",
+        "With these, Fades separates stems, finds beats and hears which tracks sound \
+         alike, on your own device. Untick what you do not want; you can still get it later.",
     );
     (tr("Download the models"), about.to_owned())
 }
@@ -72,6 +72,7 @@ fn name(model: Model) -> &'static str {
         Model::StemBest => "Stems, best",
         Model::CoreMl => "Stems, for Apple chips",
         Model::Beat => "Beats",
+        Model::Sound => "Similarity",
     }
 }
 
@@ -81,6 +82,7 @@ fn about(model: Model) -> &'static str {
         Model::StemBest => "The same in better quality. Takes longer.",
         Model::CoreMl => "The fast model, built for Apple chips.",
         Model::Beat => "Finds the beats and the first beat of a bar.",
+        Model::Sound => "Lets Next suggest tracks that sound like the one playing.",
     }
 }
 

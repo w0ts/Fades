@@ -14,6 +14,9 @@ use crate::i18n::tr;
 use crate::matching::{DeckFacts, cells};
 use crate::measure_queue::{Job, Needs};
 
+/// How often a missing similarity model is looked for.
+const MODEL_LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The match columns, in the order they are put first in the list. The
 /// score shows as the wash behind each row (`score_wash`), not as a column.
 const MATCH_COLUMNS: [BrowserColumn; 2] = [BrowserColumn::BpmMatch, BrowserColumn::KeyMatch];
@@ -268,6 +271,24 @@ impl Browser {
         }
     }
 
+    /// Whether the similarity model arrived since the tracks were asked for
+    /// without it (looked for now and then, from Preferences' download or
+    /// the setup's alike): they are then asked for again, for their sound.
+    fn model_came(&mut self) -> bool {
+        if self.measures.with_sound || !self.measures.library_read {
+            return false;
+        }
+        let due = self
+            .measures
+            .model_looked
+            .is_none_or(|t| t.elapsed() >= MODEL_LOOK);
+        if !due {
+            return false;
+        }
+        self.measures.model_looked = Some(std::time::Instant::now());
+        self.sound_ready()
+    }
+
     /// Whether the similarity model is there and has not failed.
     fn sound_ready(&self) -> bool {
         crate::sound_model::ready(&self.analysis.sound)
@@ -304,6 +325,7 @@ impl Browser {
         let Some(ctx) = self.ctx.clone() else { return };
         self.know_measured();
         let sound_ready = self.sound_ready();
+        self.measures.with_sound |= sound_ready;
         let jobs: Vec<Job> = self
             .rows
             .iter()
@@ -332,6 +354,10 @@ impl Browser {
     /// Stores the measures the background took, and asks for the tracks
     /// still without any.
     pub(crate) fn collect_measures(&mut self) {
+        if self.scan.drives.known() && self.model_came() {
+            self.measures.ask_again();
+            self.start_measures();
+        }
         if self.scan.drives.known() && self.rows.len() != self.measures_rows {
             self.measures_rows = self.rows.len();
             self.start_measures();
