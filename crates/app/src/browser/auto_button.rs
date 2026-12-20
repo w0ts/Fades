@@ -356,7 +356,7 @@ mod tests {
             })
             .collect();
         assert_eq!(icons.len(), Mode::ALL.len());
-        assert_eq!(look(AutoView::default(), &t), (Icon::Headphones, ON));
+        assert_eq!(look(AutoView::default(), &t), (Icon::Off, OFF));
         let mixing = AutoView {
             mode: Mode::AutoDj,
             in_flight: true,

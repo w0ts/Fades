@@ -31,9 +31,9 @@ pub use plan::Style;
 /// The AUTO button's modes, in the order a click cycles them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Mode {
+    #[default]
     #[serde(rename = "off")]
     Off,
-    #[default]
     #[serde(rename = "play_cue")]
     PlayCue,
     #[serde(rename = "automix")]
@@ -109,7 +109,7 @@ pub struct AutomationSettings {
 impl Default for AutomationSettings {
     fn default() -> Self {
         Self {
-            mode: Mode::PlayCue,
+            mode: Mode::Off,
             ramp_bars: 4,
             auto_length: true,
             style: None,
@@ -319,7 +319,11 @@ mod tests {
         assert_eq!(Mode::PlayCue.next(), Mode::AutoMix);
         assert_eq!(Mode::AutoMix.next(), Mode::AutoDj);
         assert_eq!(Mode::AutoDj.next(), Mode::Off);
-        assert_eq!(AutomationSettings::default().mode, Mode::PlayCue);
+        assert_eq!(
+            AutomationSettings::default().mode,
+            Mode::Off,
+            "tracks from Next touch nothing out of the box"
+        );
         assert_eq!(AutomationSettings::default().ramp_bars, 4);
     }
 
