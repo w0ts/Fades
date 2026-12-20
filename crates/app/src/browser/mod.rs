@@ -517,6 +517,8 @@ pub struct Browser {
     analyze_imports: bool,
     /// What waited when the app closed was queued again.
     analysis_resumed: bool,
+    /// The lookups that waited when the app closed were asked for again.
+    lookups_resumed: bool,
     /// Fill empty hotcue slots with section cues after each analysis.
     fill_hotcues: bool,
     tag_writer: TagWriter,
@@ -755,6 +757,7 @@ impl Browser {
             analysis_range: fades_analysis::BpmRange::AUTOMATIC,
             analyze_imports: false,
             analysis_resumed: false,
+            lookups_resumed: false,
             fill_hotcues: true,
             tag_writer: TagWriter::default(),
             ctx: None,

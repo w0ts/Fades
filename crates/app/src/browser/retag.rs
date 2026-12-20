@@ -324,6 +324,7 @@ impl Browser {
             return;
         }
         if self.retag.job.is_some() {
+            self.note_waiting(&todo, true);
             self.retag.queued = enqueue(&self.retag.queued, &self.retag.running, todo);
             crate::toast::info(format!(
                 "{} {} {}",
@@ -406,6 +407,7 @@ impl Browser {
             self.retag.rate,
         );
         self.activity.push(Level::Info, self.retag.status.clone());
+        self.note_waiting(&todo, again);
         self.retag.running = todo.iter().map(|(id, _)| *id).collect();
         self.retag.job = Some(Job::start(todo, setup, self.ctx.clone()));
     }
@@ -422,8 +424,48 @@ impl Browser {
         }
     }
 
-    /// Stops the running lookup after its current track; the queue goes too.
-    pub(super) fn stop_lookup(&mut self) {
+    /// Notes the tracks `todo` in the library until they are answered, so an
+    /// app closed in the middle goes on with them.
+    fn note_waiting(&mut self, todo: &[(i64, Query)], again: bool) {
+        let ids: Vec<i64> = todo.iter().map(|(id, _)| *id).collect();
+        Self::report(self.with_lib(|lib| lib.lookups_wait(&ids, again)));
+    }
+
+    /// Once after the start: looks up again the tracks that waited when the
+    /// app closed.
+    fn resume_lookups(&mut self) {
+        if self.lookups_resumed || self.ctx.is_none() {
+            return;
+        }
+        self.lookups_resumed = true;
+        let waiting = match self.with_lib_value(|lib| lib.lookups_waiting()) {
+            Ok(waiting) => waiting,
+            Err(e) => {
+                log::warn!("lookup: what waited cannot be read: {e}");
+                return;
+            }
+        };
+        let again = waiting.iter().any(|&(_, again)| again);
+        let todo: Vec<(i64, Query)> = waiting
+            .iter()
+            .filter_map(|&(id, _)| Some((id, store::query_of(&*self.row_or_library(id)?)?)))
+            .collect();
+        // A track that cannot be asked about any more (no artist or title) waits no more.
+        let gone: Vec<i64> = waiting
+            .iter()
+            .map(|&(id, _)| id)
+            .filter(|id| todo.iter().all(|(t, _)| t != id))
+            .collect();
+        Self::report(self.with_lib(|lib| lib.lookups_ended(&gone)));
+        if !todo.is_empty() {
+            self.start_lookup(todo, again);
+        }
+    }
+
+    /// Stops the running lookup after its current track; the queue goes too,
+    /// for good.
+    pub(crate) fn stop_lookup(&mut self) {
+        Self::report(self.with_lib(fades_library::Library::lookups_stopped));
         self.retag.queued.clear();
         if let Some(job) = &self.retag.job {
             job.stop();
@@ -432,6 +474,9 @@ impl Browser {
 
     /// Keeps what the running lookup found since the last frame.
     pub fn collect_retag(&mut self) {
+        if self.retag.job.is_none() {
+            self.resume_lookups();
+        }
         self.start_new_lookup();
         let Some(job) = &mut self.retag.job else {
             return;
@@ -450,7 +495,9 @@ impl Browser {
         }
         if finished {
             self.retag.job = None;
-            self.retag.running.clear();
+            // The run is over: the tracks it left without an answer wait no more.
+            let left = std::mem::take(&mut self.retag.running);
+            Self::report(self.with_lib(|lib| lib.lookups_ended(&left)));
             self.retag.counts = None;
             if let Some(id) = single
                 && let Ok(Some(stored)) = self.with_lib_value(|lib| lib.lookup_of(id))
@@ -471,7 +518,10 @@ impl Browser {
             Event::Looked(stored) => {
                 self.retag.counts = None;
                 self.retag.running.retain(|&id| id != stored.track_id);
-                self.with_lib(|lib| lib.save_lookup(&stored))
+                self.with_lib(|lib| {
+                    lib.save_lookup(&stored)?;
+                    lib.lookups_ended(&[stored.track_id])
+                })
             }
             Event::Catalogue { track_id, details } => self.with_lib(|lib| match details {
                 Some(d) => lib.save_catalogue_search(track_id, &d),
@@ -635,6 +685,15 @@ impl Browser {
         let saved = self.with_lib(|lib| lib.set_text(id, field, value));
         Self::report(saved);
         self.refresh_track(id);
+    }
+
+    /// As a fresh start: the lookup gone, and what waited not asked again yet.
+    #[cfg(test)]
+    pub(crate) fn restart_lookups_for_tests(&mut self) {
+        self.retag.job = None;
+        self.retag.running.clear();
+        self.retag.queued.clear();
+        self.lookups_resumed = false;
     }
 }
 

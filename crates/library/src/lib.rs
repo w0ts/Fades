@@ -18,6 +18,7 @@ pub mod identity;
 pub mod kept;
 pub mod lead;
 pub mod library_file;
+pub mod lookup_waiting;
 pub mod maintenance;
 pub mod matching;
 pub mod measures;
@@ -713,6 +714,7 @@ impl Library {
         conn.execute_batch(sound::SCHEMA)?;
         conn.execute_batch(measures::SCHEMA)?;
         conn.execute_batch(waiting::SCHEMA)?;
+        conn.execute_batch(lookup_waiting::SCHEMA)?;
         conn.execute_batch(automatic_cues::SCHEMA)?;
         automatic_cues::migrate(&conn)?;
         conn.execute_batch(grid_versions::SCHEMA)?;

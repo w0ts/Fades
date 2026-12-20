@@ -2652,6 +2652,44 @@ fn a_look_up_asked_while_one_runs_waits_on_the_tagging_page() {
     }
 }
 
+#[test]
+fn a_lookup_cut_short_goes_on_at_the_next_start() {
+    let (mut h, [a, b]) = retag_harness("retag-resume", std::sync::Arc::new(OneRelease));
+    h.app.browser.look_up(&[a, b]);
+    // Closed before any answer came.
+    h.app.browser.restart_lookups_for_tests();
+    h.frame();
+    assert_eq!(
+        h.app.browser.retag_waiting(),
+        [a, b],
+        "asked again at the start"
+    );
+    h.until("the lookup ends", |app| !app.browser.retag_running());
+    for id in [a, b] {
+        let stored = h
+            .app
+            .browser
+            .with_lib_value(|lib| lib.lookup_of(id))
+            .unwrap();
+        assert!(stored.is_some(), "track {id} has its answer");
+    }
+    let left = h
+        .app
+        .browser
+        .with_lib_value(|lib| lib.lookups_waiting())
+        .unwrap();
+    assert!(left.is_empty(), "answered: nothing waits");
+    // Stopped: for good.
+    h.app.browser.look_up(&[a]);
+    h.app.browser.stop_lookup();
+    h.app.browser.restart_lookups_for_tests();
+    h.frame();
+    assert!(
+        !h.app.browser.retag_running(),
+        "a stopped lookup does not come back"
+    );
+}
+
 /// The release database out of reach: the review's tracklists do not come.
 struct NoNetwork;
 

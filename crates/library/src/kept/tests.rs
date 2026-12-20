@@ -3,9 +3,10 @@ use crate::NodeKind;
 use crate::clock::LocalTime;
 
 /// Tables with a `track_id` that a kept track leaves out, and why.
-const LEFT_OUT: [&str; 2] = [
+const LEFT_OUT: [&str; 3] = [
     // A deleted track waits for nothing.
     "analysis_waiting",
+    "lookup_waiting",
     // Not filled any more.
     "transients",
 ];
