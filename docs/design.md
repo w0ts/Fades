@@ -752,7 +752,7 @@ then the signal band, then phono, polarity, what a lifted needle does
 (Absolute Mode). Exact: the record's time is the track's time and only the
 record moves the deck, so its hot cues, loops, REV, beat jumps and SYNC are
 greyed, with the reason on hover, and do nothing from any source; MASTER
-stays. Adaptive: the record side spans the track, cues, loops and SYNC work,
+stays. Adaptive (the default): the record side spans the track, cues, loops and SYNC work,
 and a needle drop counts from where the deck is: the groove the needle left
 is the playhead, the first and last 10 s of the side are the track's start
 and end. Needle Lifted and Absolute

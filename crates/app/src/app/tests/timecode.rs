@@ -296,38 +296,38 @@ fn the_deck_s_mode_is_saved_and_every_new_decoder_takes_it() {
 fn the_needle_drop_setting_is_one_for_every_deck_and_saved() {
     use crate::timecode::NeedleDrop;
     let mut h = timecode_on("timecode needle drop", 0);
-    assert_eq!(h.app.settings.timecode.needle_drop, NeedleDrop::Exact);
+    assert_eq!(h.app.settings.timecode.needle_drop, NeedleDrop::Adaptive);
     poll_until(&mut h, "the decoder", |c| {
         matches!(c, Command::Timecode(0, Some(t))
-            if t.settings().needle == fades_engine::timecode::NeedleMap::Exact)
+            if t.settings().needle == fades_engine::timecode::NeedleMap::Adaptive)
     });
     // Deck 2's panel sets it (as its row does): every deck takes it.
     h.app.feed_dvs_views();
     let shown = h.app.decks[0].dvs.as_ref().map(|s| s.deck.needle_drop);
-    assert_eq!(shown, Some(NeedleDrop::Exact));
+    assert_eq!(shown, Some(NeedleDrop::Adaptive));
     let mut deck = h.app.settings.timecode.decks[1].clone();
-    deck.needle_drop = NeedleDrop::Adaptive;
+    deck.needle_drop = NeedleDrop::Exact;
     h.app.apply_dvs_setup(1, (deck, None));
-    assert_eq!(h.app.settings.timecode.needle_drop, NeedleDrop::Adaptive);
+    assert_eq!(h.app.settings.timecode.needle_drop, NeedleDrop::Exact);
     assert_eq!(
         h.app.settings.timecode.decks[1].needle_drop,
-        NeedleDrop::Exact,
+        NeedleDrop::Adaptive,
         "not kept per deck"
     );
     let sent = polled(&mut h);
     assert!(
         sent.iter()
             .any(|c| matches!(c, Command::TimecodeSettings(0, s)
-            if s.needle == fades_engine::timecode::NeedleMap::Adaptive)),
+            if s.needle == fades_engine::timecode::NeedleMap::Exact)),
         "every deck's engine settings: {sent:?}"
     );
-    // Saved, and read back; old files and a broken value read as exact.
+    // Saved, and read back; old files and a broken value read as adaptive.
     let saved = serde_json::to_string(&h.app.settings).expect("the settings save");
     let loaded: crate::prefs::Settings = serde_json::from_str(&saved).expect("and load");
-    assert_eq!(loaded.timecode.needle_drop, NeedleDrop::Adaptive);
+    assert_eq!(loaded.timecode.needle_drop, NeedleDrop::Exact);
     let old: crate::prefs::Settings =
         serde_json::from_str(r#"{"timecode": {"decks": [{"on": true}]}}"#).expect("old");
-    assert_eq!(old.timecode.needle_drop, NeedleDrop::Exact);
+    assert_eq!(old.timecode.needle_drop, NeedleDrop::Adaptive);
     assert!(old.timecode.decks[0].on);
     // The setting's earlier names.
     for (name, now) in [
@@ -341,7 +341,7 @@ fn the_needle_drop_setting_is_one_for_every_deck_and_saved() {
     let broken: crate::prefs::Settings =
         serde_json::from_str(r#"{"timecode": {"decks": [{"on": true}], "needle_drop": 3}}"#)
             .expect("broken");
-    assert_eq!(broken.timecode.needle_drop, NeedleDrop::Exact);
+    assert_eq!(broken.timecode.needle_drop, NeedleDrop::Adaptive);
     assert!(broken.timecode.decks[0].on);
 }
 

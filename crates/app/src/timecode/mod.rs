@@ -112,11 +112,12 @@ impl Lost {
 pub enum NeedleDrop {
     /// The record's time is the track's time, and only the record moves the
     /// deck (`exact`).
-    #[default]
     #[serde(alias = "Time")]
     Exact,
     /// The record side spans the track; cues, loops and SYNC work, and a
-    /// needle drop counts from where the deck is.
+    /// needle drop counts from where the deck is. The default: what DJs
+    /// expect of a timecode record.
+    #[default]
     #[serde(alias = "WholeTrack")]
     Adaptive,
 }
