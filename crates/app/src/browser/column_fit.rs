@@ -103,7 +103,7 @@ impl Browser {
         };
         let header = width(crate::widgets::column_head_text(
             &t,
-            column.name(),
+            self.column_title(column),
             self.sorted(column),
         ));
         let now = Stamp::now();

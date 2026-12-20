@@ -1286,11 +1286,10 @@ impl Browser {
                 &rows[index[&id]]
             }
         };
-        let marks = self.addon_rows();
+        let list = self.shown_addon_list();
         order.sort_by(|&a, &b| {
             crate::columns::compare_with(sorting, |c| {
-                marks
-                    .and_then(|rows| addon_list::compare(c, rows.get(a)?, rows.get(b)?))
+                list.and_then(|l| addon_list::compare(l, c, l.row(a)?, l.row(b)?))
                     .unwrap_or_else(|| c.compare(get(source[a]), get(source[b])))
             })
         });
@@ -1607,6 +1606,16 @@ impl Browser {
     #[cfg(test)]
     pub(crate) fn show_addon_page(&mut self, page: Option<crate::addon::PageKey>) {
         self.addon_page = page;
+    }
+
+    /// Shows the add-on page `key` in place of the track list.
+    pub(crate) fn open_addon_page(&mut self, key: crate::addon::PageKey) {
+        self.suggestions.open = false;
+        self.retag.page = false;
+        self.dupes.page = false;
+        self.list_page = None;
+        self.close_editor_page();
+        self.addon_page = Some(key);
     }
 
     /// Back to the track list from an add-on page.

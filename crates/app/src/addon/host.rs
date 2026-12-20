@@ -44,6 +44,13 @@ impl Host for App {
         });
     }
 
+    fn show_page(&mut self, addon: &str, page: &str) {
+        self.browser.open_addon_page(PageKey {
+            addon: addon.to_owned(),
+            page: page.to_owned(),
+        });
+    }
+
     fn loaded_tracks(&self) -> Vec<i64> {
         self.decks.iter().filter_map(DeckView::track_id).collect()
     }

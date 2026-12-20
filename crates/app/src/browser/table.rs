@@ -199,7 +199,7 @@ impl Browser {
         let header = |ui: &mut Ui, this: &mut Self, column: BrowserColumn| {
             let sorted = this.sorted(column);
             let sortable = super::matches::sorts_by(column, this.matching());
-            crate::widgets::column_head(ui, column.name(), sorted);
+            crate::widgets::column_head(ui, this.column_title(column), sorted);
             // The whole cell reacts, not only the text.
             let cell = ui.max_rect();
             let mut zone = ui.interact(
@@ -618,7 +618,7 @@ impl Browser {
             .into_iter()
             .filter(|&c| super::matches::movable(c))
             .collect();
-        text::note(ui, column.name());
+        text::note(ui, self.column_title(column));
         ui.horizontal(|ui| {
             for (label, right) in [("Move left", false), ("Move right", true)] {
                 let to = crate::columns::neighbour(&drawn, column, right);

@@ -156,6 +156,15 @@ pub trait Addon {
         None
     }
 
+    /// The titles of the list's own columns, in order (at most
+    /// [`OWN_COLUMNS`]); each row fills them in [`ListRow::marks`]. Empty, the
+    /// list shows Sync and Quality ([`ListRow::sync`], [`ListRow::quality`]).
+    /// Asked whenever its rows change.
+    fn list_columns(&mut self, page: &str, list: &str) -> Vec<String> {
+        let _ = (page, list);
+        Vec::new()
+    }
+
     /// Over that list, when there is something to say.
     fn list_bar(&mut self, page: &str, list: &str, ui: &mut egui::Ui) {
         let _ = (page, list, ui);
@@ -256,7 +265,12 @@ pub struct ListRow {
     /// The columns only an add-on's list has, always shown there.
     pub sync: RowMark,
     pub quality: RowMark,
+    /// Its own columns, in the order [`Addon::list_columns`] names them.
+    pub marks: Vec<RowMark>,
 }
+
+/// The most columns of its own an add-on's list shows.
+pub const OWN_COLUMNS: usize = crate::columns::BrowserColumn::OWN.len();
 
 /// What an add-on's column says of a row.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -283,6 +297,10 @@ pub trait Host {
     /// Shows the list `list` of `addon`'s page `page` in the track list.
     fn show_list(&mut self, addon: &str, page: &str, list: &str) {
         let _ = (addon, page, list);
+    }
+    /// Shows `addon`'s page `page`, as a click on its entry does.
+    fn show_page(&mut self, addon: &str, page: &str) {
+        let _ = (addon, page);
     }
     /// The tracks on the decks: their files must not change underneath them.
     fn loaded_tracks(&self) -> Vec<i64>;
@@ -563,6 +581,13 @@ pub(crate) fn takes_key(page: &PageKey, key: egui::Key) -> bool {
 
 pub(crate) fn list_rows(key: &ListKey) -> Option<Arc<[ListRow]>> {
     with_addon(&key.page, |a| a.list_rows(&key.page.page, &key.list)).flatten()
+}
+
+pub(crate) fn list_columns(key: &ListKey) -> Vec<String> {
+    let mut titles =
+        with_addon(&key.page, |a| a.list_columns(&key.page.page, &key.list)).unwrap_or_default();
+    titles.truncate(OWN_COLUMNS);
+    titles
 }
 
 pub(crate) fn list_bar(key: &ListKey, ui: &mut egui::Ui) {

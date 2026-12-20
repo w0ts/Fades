@@ -129,13 +129,22 @@ pub enum BrowserColumn {
     /// The file's format and bitrate ([`quality`]); in an add-on's list,
     /// what the add-on says of it.
     Quality,
+    /// The columns of an add-on's list that names its own
+    /// (`addon::Addon::list_columns`), in their order; only in such a list.
+    Own1,
+    Own2,
+    Own3,
+    Own4,
 }
 
 impl BrowserColumn {
     /// The columns an add-on's list always shows, as the add-on fills them.
     pub const OF_ADDONS: [Self; 2] = [Self::Sync, Self::Quality];
 
-    pub const ALL: [Self; 38] = [
+    /// The columns an add-on's list names itself, at most this many.
+    pub const OWN: [Self; 4] = [Self::Own1, Self::Own2, Self::Own3, Self::Own4];
+
+    pub const ALL: [Self; 42] = [
         Self::Number,
         Self::BpmMatch,
         Self::KeyMatch,
@@ -174,6 +183,10 @@ impl BrowserColumn {
         Self::Location,
         Self::Sync,
         Self::Quality,
+        Self::Own1,
+        Self::Own2,
+        Self::Own3,
+        Self::Own4,
     ];
 
     pub fn defaults() -> Vec<Self> {
@@ -230,6 +243,11 @@ impl BrowserColumn {
             Self::PlaylistComment => "Playlist comment",
             Self::Sync => "Sync",
             Self::Quality => "Quality",
+            // Over the list, the add-on's own names (`Browser::column_title`).
+            Self::Own1 => "Add-on 1",
+            Self::Own2 => "Add-on 2",
+            Self::Own3 => "Add-on 3",
+            Self::Own4 => "Add-on 4",
         }
     }
 
@@ -270,6 +288,10 @@ impl BrowserColumn {
             | Self::Location
             | Self::Sync
             | Self::Quality
+            | Self::Own1
+            | Self::Own2
+            | Self::Own3
+            | Self::Own4
             | Self::Stems => free(200.0),
         }
     }
@@ -348,6 +370,10 @@ impl BrowserColumn {
             | Self::BpmMatch
             | Self::KeyMatch
             | Self::Sync
+            | Self::Own1
+            | Self::Own2
+            | Self::Own3
+            | Self::Own4
             | Self::PlaylistComment => Ordering::Equal,
             Self::Quality => quality_rank(a).cmp(&quality_rank(b)),
             Self::Color => a.color.cmp(&b.color),
@@ -434,6 +460,10 @@ impl BrowserColumn {
             | Self::BpmMatch
             | Self::KeyMatch
             | Self::Sync
+            | Self::Own1
+            | Self::Own2
+            | Self::Own3
+            | Self::Own4
             | Self::PlaylistComment => String::new(),
             Self::Quality => quality(track),
             Self::Color => fades_library::smart::COLOR_NAMES[usize::from(track.color.min(7))]

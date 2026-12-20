@@ -262,3 +262,114 @@ fn the_quality_column_is_offered_in_every_list() {
         "{shown:?}"
     );
 }
+
+/// A page whose list names its own columns, and which shows the page again on asking.
+struct OwnColumns {
+    rows: Arc<[ListRow]>,
+    /// The next tick shows: the list (`Some(true)`) or the page (`Some(false)`).
+    asks: Rc<RefCell<Option<bool>>>,
+}
+
+impl Addon for OwnColumns {
+    fn name(&self) -> String {
+        "own".into()
+    }
+
+    fn pages(&self) -> Vec<Page> {
+        vec![Page {
+            id: "soul".into(),
+            title: "Searches".into(),
+            ..Page::default()
+        }]
+    }
+
+    fn list_rows(&mut self, _: &str, _: &str) -> Option<Arc<[ListRow]>> {
+        Some(self.rows.clone())
+    }
+
+    fn list_columns(&mut self, _: &str, _: &str) -> Vec<String> {
+        vec!["State".into(), "When".into()]
+    }
+
+    fn tick(&mut self, _: &egui::Context, host: &mut dyn Host) {
+        match self.asks.borrow_mut().take() {
+            Some(true) => host.show_list("own", "soul", "transfers"),
+            Some(false) => host.show_page("own", "soul"),
+            None => {}
+        }
+    }
+}
+
+#[test]
+fn a_list_that_names_its_own_columns_shows_them_in_place_of_sync_and_quality() {
+    addon::unregister_all();
+    let mut h = Harness::new("addon-own-columns");
+    h.big_view_in_decks();
+    let ids = h.tracks(&["One", "Two"]);
+    h.frame();
+    let path = |id| h.app.browser.library_track(id).expect("there").path;
+    let mark = |text: &str, order| RowMark {
+        text: text.into(),
+        order,
+        ..RowMark::default()
+    };
+    let rows: Arc<[ListRow]> = Arc::from([
+        ListRow {
+            file: path(ids[1]),
+            marks: vec![mark("Done", 2.0), mark("4 h ago", 0.0)],
+            ..ListRow::default()
+        },
+        ListRow {
+            title: "Wanted".into(),
+            // A row may leave its last columns out.
+            marks: vec![mark("Not found", 1.0)],
+            ..ListRow::default()
+        },
+    ]);
+    let asks = Rc::new(RefCell::new(Some(true)));
+    addon::register(vec![Box::new(OwnColumns {
+        rows,
+        asks: asks.clone(),
+    })]);
+    h.frame();
+    h.frame();
+    assert_eq!(
+        h.app.browser.view_ids(),
+        [ids[1], -2],
+        "a library track and a wanted one"
+    );
+    let columns = h.app.browser.drawn_columns();
+    assert!(
+        columns.ends_with(&[BrowserColumn::Own1, BrowserColumn::Own2]),
+        "{columns:?}"
+    );
+    assert!(!columns.contains(&BrowserColumn::Sync), "{columns:?}");
+    for text in ["STATE", "Done", "Not found"] {
+        assert!(place(&mut h, text).is_some(), "{text}");
+    }
+    assert_eq!(h.app.browser.column_title(BrowserColumn::Own2), "When");
+    assert_eq!(h.app.browser.column_title(BrowserColumn::Title), "Title");
+    h.app.browser.sort_by(BrowserColumn::Own1);
+    h.frame();
+    assert_eq!(
+        h.app.browser.view_ids(),
+        [-2, ids[1]],
+        "by the add-on's order"
+    );
+    h.app.browser.set_search("not found");
+    h.frame();
+    assert_eq!(
+        h.app.browser.view_ids(),
+        [-2],
+        "the search reads its columns"
+    );
+
+    *asks.borrow_mut() = Some(false);
+    h.frame();
+    assert_eq!(
+        h.app.browser.page_label(),
+        "the add-on page own/soul",
+        "the page again"
+    );
+    addon::unregister_all();
+}

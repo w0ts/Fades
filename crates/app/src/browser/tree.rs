@@ -245,19 +245,16 @@ impl Browser {
                 continue;
             }
             let (mark, work) = (Some(page_mark(&page)), page_work(&page));
-            let open =
-                self.lit() == super::lit::Lit::Addon && self.addon_page.as_ref() == Some(&key);
+            // Its page, or a list of its own in the track list.
+            let open = self.lit() == super::lit::Lit::Addon
+                && self.addon_page.as_ref() == Some(&key)
+                || matches!(self.lit_source(), Some(super::Source::Addon(l)) if l.page == key);
             let entry = crate::widgets::tree_item_mark(ui, open, mark, work, &page.title)
                 .on_hover_text(&page.hint);
             let page = super::Page::Addon(key.clone());
             super::tree_items::carries_target(&entry, crate::favorites::Target::Page(page));
             if entry.clicked() {
-                self.suggestions.open = false;
-                self.retag.page = false;
-                self.dupes.page = false;
-                self.list_page = None;
-                self.close_editor_page();
-                self.addon_page = Some(key);
+                self.open_addon_page(key);
             }
         }
     }

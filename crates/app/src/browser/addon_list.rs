@@ -1,7 +1,9 @@
 //! A list an add-on keeps under its entry of the left pane, shown in the
 //! track list as a playlist is: the library's tracks as everywhere, and a
 //! row of its own, greyed, for each track the library has not. Two columns
-//! are filled by the add-on (`BrowserColumn::OF_ADDONS`) and always shown here.
+//! are filled by the add-on (`BrowserColumn::OF_ADDONS`) and always shown
+//! here, or, when the add-on names columns of its own, those
+//! (`BrowserColumn::OWN`) in their place.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -22,20 +24,54 @@ use crate::widgets::{self, StyledMenu};
 pub(super) struct AddonList {
     key: ListKey,
     rows: Arc<[ListRow]>,
+    /// The titles of its own columns; empty for Sync and Quality.
+    columns: Vec<String>,
 }
 
-/// What `column` says of `row`, when it is an add-on's column.
-fn mark(column: BrowserColumn, row: &ListRow) -> Option<&RowMark> {
-    match column {
-        BrowserColumn::Sync => Some(&row.sync),
-        BrowserColumn::Quality => Some(&row.quality),
-        _ => None,
+impl AddonList {
+    /// The columns the add-on fills in this list.
+    fn filled(&self) -> &'static [BrowserColumn] {
+        if self.columns.is_empty() {
+            &BrowserColumn::OF_ADDONS
+        } else {
+            &BrowserColumn::OWN[..self.columns.len()]
+        }
+    }
+
+    /// What `column` says of `row`, when the add-on fills it in this list.
+    fn mark<'a>(&self, column: BrowserColumn, row: &'a ListRow) -> Option<&'a RowMark> {
+        if self.columns.is_empty() {
+            return match column {
+                BrowserColumn::Sync => Some(&row.sync),
+                BrowserColumn::Quality => Some(&row.quality),
+                _ => None,
+            };
+        }
+        let at = BrowserColumn::OWN.iter().position(|&c| c == column)?;
+        let empty: &'a RowMark = empty_mark();
+        (at < self.columns.len()).then(|| row.marks.get(at).unwrap_or(empty))
+    }
+
+    /// Its row at the place `n`.
+    pub(super) fn row(&self, n: usize) -> Option<&ListRow> {
+        self.rows.get(n)
     }
 }
 
-/// How `a` and `b` stand in an add-on's `column`; `None` for the others.
-pub(super) fn compare(column: BrowserColumn, a: &ListRow, b: &ListRow) -> Option<Ordering> {
-    let (a, b) = (mark(column, a)?, mark(column, b)?);
+/// The mark of a column a row leaves empty.
+fn empty_mark() -> &'static RowMark {
+    static EMPTY: std::sync::OnceLock<RowMark> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(RowMark::default)
+}
+
+/// How `a` and `b` stand in an add-on's `column` of `list`; `None` for the others.
+pub(super) fn compare(
+    list: &AddonList,
+    column: BrowserColumn,
+    a: &ListRow,
+    b: &ListRow,
+) -> Option<Ordering> {
+    let (a, b) = (list.mark(column, a)?, list.mark(column, b)?);
     let text = |m: &RowMark| m.text.to_lowercase();
     Some(
         a.order
@@ -90,7 +126,8 @@ impl Browser {
         };
         let same = |l: &AddonList| l.key == key && Arc::ptr_eq(&l.rows, &rows);
         if !self.addon_list.as_ref().is_some_and(same) {
-            self.addon_list = Some(AddonList { key, rows });
+            let columns = addon::list_columns(&key);
+            self.addon_list = Some(AddonList { key, rows, columns });
             self.recompute();
         }
     }
@@ -103,23 +140,35 @@ impl Browser {
         self.show(Source::Addon(key));
     }
 
-    /// The rows behind the list shown, when it is an add-on's.
-    pub(super) fn addon_rows(&self) -> Option<&[ListRow]> {
+    /// The add-on's list shown, when it is one.
+    pub(super) fn shown_addon_list(&self) -> Option<&AddonList> {
         let Source::Addon(key) = &self.source else {
             return None;
         };
         let list = self.addon_list.as_ref()?;
-        (list.key == *key && !self.matching()).then_some(&*list.rows)
+        (list.key == *key && !self.matching()).then_some(list)
+    }
+
+    /// The rows behind the list shown, when it is an add-on's.
+    pub(super) fn addon_rows(&self) -> Option<&[ListRow]> {
+        self.shown_addon_list().map(|l| &*l.rows)
+    }
+
+    /// The columns the add-on fills in the list shown; none in the others.
+    pub(super) fn addon_columns(&self) -> &'static [BrowserColumn] {
+        self.shown_addon_list().map_or(&[], AddonList::filled)
     }
 
     /// The columns to draw, those an add-on's list always shows among them.
     pub(crate) fn drawn_columns(&self) -> Vec<BrowserColumn> {
-        let always: &[BrowserColumn] = if self.addon_rows().is_some() {
-            &BrowserColumn::OF_ADDONS
-        } else {
-            &[]
-        };
-        self.shown_columns(self.columns.visible_with(always))
+        self.shown_columns(self.columns.visible_with(self.addon_columns()))
+    }
+
+    /// The title of `column` over the list shown: an add-on names its own.
+    pub(crate) fn column_title(&self, column: BrowserColumn) -> &str {
+        let at = BrowserColumn::OWN.iter().position(|&c| c == column);
+        at.and_then(|at| self.shown_addon_list()?.columns.get(at))
+            .map_or_else(|| column.name(), String::as_str)
     }
 
     /// The track ids of the list `key`. A track the library has not gets an
@@ -170,13 +219,16 @@ impl Browser {
 
     /// What an add-on's `column` says of the shown row `n`.
     pub(super) fn addon_mark(&self, column: BrowserColumn, n: usize) -> Option<&RowMark> {
-        mark(column, self.addon_rows()?.get(*self.view_source.get(n)?)?)
+        let list = self.shown_addon_list()?;
+        list.mark(column, list.rows.get(*self.view_source.get(n)?)?)
     }
 
     /// What the add-on says of its list's entry `entry`, for the search.
     pub(super) fn addon_text(&self, entry: usize) -> Option<String> {
-        let row = self.addon_rows()?.get(entry)?;
-        Some(format!("{} {}", row.sync.text, row.quality.text))
+        let list = self.shown_addon_list()?;
+        let row = list.rows.get(entry)?;
+        let marks = list.filled().iter().filter_map(|&c| list.mark(c, row));
+        Some(marks.map(|m| m.text.as_str()).collect::<Vec<_>>().join(" "))
     }
 
     /// Draws an add-on's column; false for the others.
