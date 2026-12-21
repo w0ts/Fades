@@ -1,5 +1,3 @@
-use std::f32::consts::TAU;
-
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Ui, pos2};
 use fades_decode::Track;
 
@@ -167,18 +165,17 @@ impl WaveLook {
     }
 }
 
+pub mod band_split;
 mod fine;
 pub mod glow;
 mod palette;
 pub mod sections;
 mod spans;
 pub mod spectro;
+pub use band_split::BandSplit;
 pub use fine::{Fine, FineOutline};
 pub use palette::{PaletteChoice, WavePalette, paint_swatch};
 use spans::Spans;
-
-const LOW_HZ: f32 = 200.0;
-const HIGH_HZ: f32 = 2_500.0;
 
 pub use fades_library::overview::COLUMNS as OVERVIEW_COLUMNS;
 use fades_library::overview::{OLD_STRIDE as OLD_OVERVIEW_STRIDE, stride as overview_stride};
@@ -223,10 +220,7 @@ impl Peaks {
     /// Per bin: the lowest and highest sample, the mean and the peak of the
     /// three bands.
     fn outline(track: &Track) -> Outline {
-        let rate = track.sample_rate() as f32;
-        let coeff = |hz: f32| 1.0 - (-TAU * hz / rate).exp();
-        let (a_low, a_high) = (coeff(LOW_HZ), coeff(HIGH_HZ));
-        let (mut low1, mut low2, mut high1, mut high2) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut band_split = BandSplit::new(track.sample_rate());
         let mut bins = Vec::new();
         let mut bands = Vec::new();
         let mut band_max = Vec::new();
@@ -239,11 +233,7 @@ impl Peaks {
                 let s = l.midpoint(r);
                 lo = lo.min(s);
                 hi = hi.max(s);
-                low1 += a_low * (s - low1);
-                low2 += a_low * (low1 - low2);
-                high1 += a_high * (s - high1);
-                high2 += a_high * (high1 - high2);
-                let split = [low2.abs(), (high2 - low2).abs(), (s - high2).abs()];
+                let split = band_split.split(s);
                 for b in 0..3 {
                     energy[b] += split[b];
                     peak[b] = peak[b].max(split[b]);
@@ -443,7 +433,7 @@ pub fn column(peaks: &Peaks, style: &WaveStyle, t0: f64, t1: f64) -> Vec<Layer> 
 
 /// A column's layers in `style`; `reference`: the track's, for the
 /// single-colour look ([`glow`]).
-fn layers(
+pub(crate) fn layers(
     style: &WaveStyle,
     ([low, mids, high], mean_bands): ([f32; 3], [f32; 3]),
     (lo, hi): (f32, f32),
@@ -588,7 +578,7 @@ pub fn paint_fine<F: Fine + ?Sized>(
 
 /// Draws each column of `window` in `rect` as `layers` gives it, dimmed
 /// where it is played.
-fn paint_columns(
+pub(crate) fn paint_columns(
     painter: &egui::Painter,
     rect: Rect,
     (from_s, to_s): (f64, f64),
@@ -1233,6 +1223,7 @@ pub fn cue_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
 
     #[test]
     fn in_shows_until_out_closes_the_loop() {

@@ -911,7 +911,7 @@ impl DeckView {
     ///
     /// Above the decks the strips share one zoom: only the first deck's
     /// strip carries the pair.
-    pub(super) fn zoom_buttons(&mut self, ui: &mut Ui, rect: Rect, kind: ZoomKind) {
+    pub(crate) fn zoom_buttons(&mut self, ui: &mut Ui, rect: Rect, kind: ZoomKind) {
         if kind == ZoomKind::Strip && self.index != 0 {
             return;
         }

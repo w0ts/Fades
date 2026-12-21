@@ -110,7 +110,7 @@ fn the_dn2_s_main_plays_through_the_deck_s_channel() {
     );
     let view = h.app.decks[0].live_view.as_ref().expect("the box's viewer");
     assert!(view.from_box, "a viewer without input controls");
-    let bins: Vec<f32> = view.scroll().bins().collect();
+    let bins: Vec<f32> = view.scroll().bins().map(|b| b.hi.max(-b.lo)).collect();
     assert!(
         bins.iter().any(|&b| b > 0.2),
         "the scrolling waveform shows the tone: {:?}",
@@ -339,5 +339,41 @@ fn the_usb_transfer_size_reaches_the_session_and_the_engine_s_deck() {
             .map(|l| l.settings.transfer_blocks),
         Some(10),
         "the panel shows it"
+    );
+}
+
+#[test]
+fn the_box_s_view_can_show_its_waveform_alone_and_keeps_that_choice() {
+    let mut h = plugged("dn2-wave-alone");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    h.ui_frame();
+    let view = h.app.decks[0].live_view.as_ref().expect("the box's viewer");
+    let drawn = view.drawn.expect("drawn");
+    assert!(drawn.spectrum.is_some(), "the analysers show at first");
+
+    h.app.settings.live_input.boxes[0] = crate::live_input::DeckInput {
+        stereo: false,
+        show: crate::live_input::Show::Neither,
+        ..crate::live_input::DeckInput::default()
+    };
+    h.ui_frame();
+    h.ui_frame();
+    let view = h.app.decks[0].live_view.as_ref().expect("the box's viewer");
+    assert!(view.settings.only_waveform(), "the saved choice reaches it");
+    let drawn = view.drawn.expect("drawn");
+    assert_eq!(
+        (drawn.spread, drawn.spectrum, drawn.scope),
+        (None, None, None)
+    );
+    assert!(
+        drawn.switches.is_some(),
+        "the switches stay, to bring them back"
+    );
+    assert_eq!(
+        h.app.settings.live_input.decks[0],
+        crate::live_input::DeckInput::default(),
+        "a live input's own choice is untouched"
     );
 }

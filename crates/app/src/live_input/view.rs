@@ -13,7 +13,7 @@ use eframe::egui::{
 use super::analyser::{self, BANDS, Spectrum};
 use super::zone::Zone;
 use super::{DeckInput, Drawn, LiveView, TRIM_MAX_DB, TRIM_MIN_DB, TRIM_STEP_DB};
-use crate::deck_view::DeckView;
+use crate::deck_view::{DeckView, ZoomKind};
 use crate::i18n::tr;
 use crate::theme::{self, Theme};
 use crate::toolkit::Type;
@@ -52,8 +52,13 @@ impl DeckView {
     /// the deck shows under its header.
     pub(crate) fn live_input_view(&mut self, ui: &mut Ui, height: f32) {
         let size = vec2(ui.available_width(), height);
+        let zoom = self.zoom_of(ZoomKind::Deck);
         match self.live_view.as_deref_mut() {
-            Some(view) => show(ui, view, size),
+            Some(view) => {
+                if let Some(wave) = show(ui, view, size, zoom) {
+                    self.zoom_buttons(ui, wave, ZoomKind::Deck);
+                }
+            }
             None => {
                 ui.allocate_exact_size(size, Sense::hover());
             }
@@ -64,6 +69,7 @@ impl DeckView {
 /// The panel in the place a live C or D leaves in its row (`place`), under
 /// the place's caption: where that caption goes.
 pub(crate) fn folded(deck: &mut DeckView, ui: &mut Ui, place: Rect) -> Pos2 {
+    let zoom = deck.zoom_of(ZoomKind::Deck);
     let Some(view) = deck.live_view.as_deref_mut() else {
         return place.center();
     };
@@ -71,9 +77,14 @@ pub(crate) fn folded(deck: &mut DeckView, ui: &mut Ui, place: Rect) -> Pos2 {
     if area.height() < 30.0 {
         return place.center();
     }
-    ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-        show(ui, view, area.size());
-    });
+    let wave = ui
+        .scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            show(ui, view, area.size(), zoom)
+        })
+        .inner;
+    if let Some(wave) = wave {
+        deck.zoom_buttons(ui, wave, ZoomKind::Deck);
+    }
     pos2(place.center().x, place.top() + CAPTION / 2.0)
 }
 
@@ -121,11 +132,12 @@ fn parts(inner: Rect, stereo: bool) -> Parts {
     meters_and_analysers(inner, stereo, picker, knob, readout, 2.0)
 }
 
-/// An Overbridge panel's parts in `inner`: its one meter at the left, then
-/// the spread and the analysers as in an input's panel.
+/// An Overbridge panel's parts in `inner`: no meter (its waveform shows
+/// the level), the spread and the analysers from the left edge as in an
+/// input's panel.
 fn box_parts(inner: Rect, stereo: bool) -> Parts {
-    let start = Rect::from_min_size(pos2(inner.left() - SPACE, inner.top()), Vec2::ZERO);
-    meters_and_analysers(inner, stereo, start, start, false, 1.0)
+    let start = Rect::from_min_size(pos2(inner.left() - 2.0 * SPACE, inner.top()), Vec2::ZERO);
+    meters_and_analysers(inner, stereo, start, start, false, 0.0)
 }
 
 /// The meters after `knob` (`count` of them: raw then gain, or one), the
@@ -178,17 +190,36 @@ fn meters_and_analysers(
     }
 }
 
-fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2) {
+/// The panel `size` big; an Overbridge panel's waveform shows the deck's
+/// zoom (`zoom_half_s`: half its window). Where that waveform went.
+fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2, zoom_half_s: f64) -> Option<Rect> {
     view.analyse();
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let t = theme::get(ui.ctx());
     let mut inner = rect.shrink(if rect.height() < 60.0 { 2.0 } else { 4.0 });
+    let mut wave = None;
+    if view.from_box && view.settings.only_waveform() {
+        scroll_waveform(ui, view, inner, 2.0 * zoom_half_s, &t);
+        let switches = switches(ui, view, inner, true);
+        view.drawn = Some(Drawn {
+            picker: Rect::NOTHING,
+            knob: Rect::NOTHING,
+            raw: Rect::NOTHING,
+            meter: Rect::NOTHING,
+            spread: None,
+            spectrum: None,
+            scope: None,
+            switches: Some(switches),
+        });
+        return Some(inner);
+    }
     if view.from_box {
         let strip = inner.height() * SCROLL_SHARE;
         if inner.height() - strip >= UNDER_SCROLL_LEAST {
             let top = Rect::from_min_size(inner.min, vec2(inner.width(), strip));
-            scroll_waveform(ui, view, top, &t);
+            scroll_waveform(ui, view, top, 2.0 * zoom_half_s, &t);
             inner.min.y = top.bottom() + SPACE;
+            wave = Some(top);
         }
     }
     let parts = if view.from_box {
@@ -202,16 +233,11 @@ fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2) {
         picker(ui, view, parts.picker);
         let knob = gain_knob(ui, view, parts.knob, parts.readout, &t);
         raw_meter(ui, view, parts.raw, &t);
+        level_meter(ui, view, parts.meter, &t);
         knob
     };
-    level_meter(ui, view, parts.meter, &t);
-    if parts.names {
-        let names: &[(Rect, &str)] = if view.from_box {
-            &[(parts.meter, tr("OUT"))]
-        } else {
-            &[(parts.raw, tr("RAW")), (parts.meter, tr("GAIN"))]
-        };
-        for &(rect, name) in names {
+    if parts.names && !view.from_box {
+        for (rect, name) in [(parts.raw, tr("RAW")), (parts.meter, tr("GAIN"))] {
             ui.painter().text(
                 pos2(rect.center().x, rect.bottom() + NAME_LINE / 2.0 + 1.0),
                 Align2::CENTER_CENTER,
@@ -242,28 +268,38 @@ fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2) {
         scope,
         switches,
     });
+    wave
 }
 
-/// The scrolling waveform in `rect`: one bar per bin, mirrored round the
-/// middle, the newest at the right edge, coloured by its level's zone.
-fn scroll_waveform(ui: &mut Ui, view: &LiveView, rect: Rect, t: &Theme) {
+/// The scrolling waveform in `rect`, the newest at the right edge, drawn
+/// as the decks' big waveforms are: their look and colours (a spectrogram
+/// look as its spectrum colours, as a deck shows it before its
+/// spectrogram is worked out; the stems' look as the three bands), and
+/// their columns a pixel wide, each always over the same bins, so it
+/// moves by whole pixels and keeps no seams between the bins.
+fn scroll_waveform(ui: &mut Ui, view: &LiveView, rect: Rect, span_s: f64, t: &Theme) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, t.well);
-    let bins = view.scroll().bins();
-    let n = bins.len();
-    let step = rect.width() / super::scroll::BINS as f32;
-    let middle = rect.center().y;
-    let half = rect.height() / 2.0;
-    for (i, level) in bins.enumerate() {
-        let x = rect.right() - (n - i) as f32 * step;
-        let h = (analyser::meter_fraction(level) * half).max(0.5);
-        painter.line_segment(
-            [pos2(x, middle - h), pos2(x, middle + h)],
-            Stroke::new(step.max(1.0), Zone::of_level(level).colour(t)),
-        );
-    }
+    let style = crate::waveform::WaveStyle::get(ui.ctx()).without_spectrogram();
+    let scroll = view.scroll();
+    crate::waveform::paint_columns(
+        &painter,
+        rect,
+        scroll.window(span_s),
+        f64::NEG_INFINITY,
+        |t0, t1| {
+            scroll.column(t0, t1).map_or_else(Vec::new, |bin| {
+                crate::waveform::layers(
+                    &style,
+                    (bin.peaks, bin.means),
+                    (bin.lo, bin.hi),
+                    crate::waveform::glow::Reference::default(),
+                )
+            })
+        },
+    );
     ui.allocate_rect(rect, Sense::hover())
-        .on_hover_text(tr("What the box plays, the last six seconds"));
+        .on_hover_text(tr("What the box plays, the newest at the right"));
 }
 
 /// The input picker: the same button and list as the DVS panel's, with
@@ -418,7 +454,8 @@ fn analysers(
             )
         }
         (true, false) => (Some(area), None),
-        _ => (None, Some(area)),
+        (false, true) => (None, Some(area)),
+        (false, false) => (None, None),
     };
     if let Some(r) = spectrum_rect {
         draw_spectrum(&painter, r, view.spectrum(), t);
@@ -442,7 +479,7 @@ fn analysers(
             t.text_faint,
         );
     }
-    let switches = switches(ui, view, area);
+    let switches = switches(ui, view, area, false);
     (spectrum_rect, scope_rect, Some(switches))
 }
 
@@ -547,36 +584,41 @@ impl Switch {
     }
 
     /// The settings after a click: the spread on its own, the spectrum and
-    /// the scope as [`super::Show::toggled`] keeps one of them on.
-    fn toggled(self, settings: DeckInput) -> DeckInput {
+    /// the scope as [`super::Show::toggled_in`] keeps one of them on, or
+    /// not in an Overbridge deck's view (`from_box`).
+    fn toggled(self, settings: DeckInput, from_box: bool) -> DeckInput {
         match self {
             Self::Stereo => DeckInput {
                 stereo: !settings.stereo,
                 ..settings
             },
             Self::Spectrum | Self::Scope => DeckInput {
-                show: settings.show.toggled(self == Self::Spectrum),
+                show: settings.show.toggled_in(self == Self::Spectrum, from_box),
                 ..settings
             },
         }
     }
 }
 
-/// STEREO, SPEC and SCOPE in the analysers' top right corner, lit blue
-/// while on: where each was drawn, left to right.
-fn switches(ui: &mut Ui, view: &mut LiveView, area: Rect) -> [Rect; 3] {
+/// STEREO, SPEC and SCOPE in the analysers' top right corner (`area`'s),
+/// lit blue while on: where each was drawn, left to right. Over an
+/// Overbridge deck's waveform alone (`from_left`) they stand in its top
+/// left corner instead, clear of its − and +.
+fn switches(ui: &mut Ui, view: &mut LiveView, area: Rect, from_left: bool) -> [Rect; 3] {
     let p = toolkit::palette();
     let mut settings = view.settings;
+    let widths = Switch::ALL.map(|s| toolkit::button::width(ui, s.text(), SWITCH_TEXT));
+    let mut left = if from_left {
+        area.left() + 2.0
+    } else {
+        area.right() - widths.iter().map(|w| w + 2.0).sum::<f32>()
+    };
     let mut places = [Rect::NOTHING; 3];
-    let mut right = area.right() - 2.0;
-    for (i, switch) in Switch::ALL.into_iter().enumerate().rev() {
+    for (i, switch) in Switch::ALL.into_iter().enumerate() {
         let text = switch.text();
-        let width = toolkit::button::width(ui, text, SWITCH_TEXT);
-        let place = Rect::from_min_size(
-            pos2(right - width, area.top() + 2.0),
-            vec2(width, SWITCH_HEIGHT),
-        );
-        right = place.left() - 2.0;
+        let place =
+            Rect::from_min_size(pos2(left, area.top() + 2.0), vec2(widths[i], SWITCH_HEIGHT));
+        left = place.right() + 2.0;
         places[i] = place;
         let clicked = ui
             .put(
@@ -590,7 +632,7 @@ fn switches(ui: &mut Ui, view: &mut LiveView, area: Rect) -> [Rect; 3] {
             .on_hover_text(switch.hint())
             .clicked();
         if clicked {
-            settings = switch.toggled(settings);
+            settings = switch.toggled(settings, view.from_box);
         }
     }
     view.edit(settings);
@@ -652,18 +694,29 @@ mod tests {
     #[test]
     fn the_stereo_switch_stands_apart_from_spec_and_scope() {
         let start = DeckInput::default();
-        let off = Switch::Stereo.toggled(start);
+        let off = Switch::Stereo.toggled(start, false);
         assert!(!off.stereo && !Switch::Stereo.on(off));
         assert_eq!(off.show, start.show, "the analysers stay");
-        assert_eq!(Switch::Stereo.toggled(off), start);
-        let spec_off = Switch::Spectrum.toggled(off);
+        assert_eq!(Switch::Stereo.toggled(off, false), start);
+        let spec_off = Switch::Spectrum.toggled(off, false);
         assert!(!spec_off.stereo && !Switch::Spectrum.on(spec_off));
-        let scope_off = Switch::Scope.toggled(spec_off);
+        let scope_off = Switch::Scope.toggled(spec_off, false);
         assert!(
             Switch::Spectrum.on(scope_off) && !Switch::Scope.on(scope_off),
             "one of spectrum and scope stays on"
         );
         assert!(!scope_off.stereo);
+    }
+
+    #[test]
+    fn a_box_s_view_switches_all_three_off_for_the_waveform_alone() {
+        let mut s = DeckInput::default();
+        for switch in Switch::ALL {
+            s = switch.toggled(s, true);
+        }
+        assert!(s.only_waveform(), "{s:?}");
+        let back = Switch::Scope.toggled(s, true);
+        assert!(Switch::Scope.on(back) && !back.only_waveform());
     }
 
     #[test]

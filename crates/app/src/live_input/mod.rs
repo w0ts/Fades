@@ -37,15 +37,35 @@ pub enum Show {
     Both,
     Spectrum,
     Scope,
+    /// Neither (an Overbridge deck's view only: its waveform then takes
+    /// the room).
+    Neither,
 }
 
 impl Show {
     pub fn spectrum(self) -> bool {
-        self != Self::Scope
+        matches!(self, Self::Both | Self::Spectrum)
     }
 
     pub fn scope(self) -> bool {
-        self != Self::Spectrum
+        matches!(self, Self::Both | Self::Scope)
+    }
+
+    /// After a click on the spectrum's switch (`spectrum`) or the scope's,
+    /// in a view where both may be off (`may_hide_both`: an Overbridge
+    /// deck's); elsewhere one of them always stays on.
+    pub fn toggled_in(self, spectrum: bool, may_hide_both: bool) -> Self {
+        let next = self.toggled(spectrum);
+        let both_off = if spectrum {
+            self == Self::Spectrum
+        } else {
+            self == Self::Scope
+        };
+        if may_hide_both && both_off {
+            Self::Neither
+        } else {
+            next
+        }
     }
 
     /// After a click on the spectrum's switch (`spectrum`) or the scope's:
@@ -119,6 +139,17 @@ impl DeckInput {
 #[serde(default)]
 pub struct LiveInputSettings {
     pub decks: [DeckInput; DECKS],
+    /// What each Overbridge deck's view shows (its own, apart from a live
+    /// input's on the same deck; a file from before it reads as all on).
+    pub boxes: [DeckInput; DECKS],
+}
+
+impl DeckInput {
+    /// Nothing shows beside an Overbridge deck's waveform: the spread, the
+    /// spectrum and the scope are all off.
+    pub fn only_waveform(self) -> bool {
+        !self.stereo && self.show == Show::Neither
+    }
 }
 
 /// A live input deck's screen: what it analyses and the settings it edits.
@@ -302,7 +333,8 @@ impl App {
         for d in 0..DECKS.min(self.decks.len()) {
             let deck = &mut self.decks[d];
             if deck.dn2.look.is_some() && !deck.live {
-                feed_box_view(deck, d, rate, &mut self.engine);
+                let saved = &mut self.settings.live_input.boxes[d];
+                feed_box_view(deck, (d, saved), rate, &mut self.engine);
                 continue;
             }
             if !deck.live {
@@ -343,9 +375,10 @@ impl App {
 
 /// An Overbridge deck's view: made on its first frame, fed from the tap the
 /// engine copies the box's sound to.
+/// What the view shows is kept in `saved`, as a live input's is.
 fn feed_box_view(
     deck: &mut crate::deck_view::DeckView,
-    d: usize,
+    (d, saved): (usize, &mut DeckInput),
     rate: u32,
     engine: &mut Result<fades_engine::Engine, String>,
 ) {
@@ -356,6 +389,10 @@ fn feed_box_view(
     let view = deck
         .live_view
         .get_or_insert_with(|| Box::new(LiveView::of_box(rate)));
+    if let Some(changed) = view.take_changes() {
+        *saved = changed;
+    }
+    view.settings = *saved;
     if let Ok(engine) = engine {
         if fresh {
             engine.controller().read_live_input(d, |_| {});
@@ -377,6 +414,23 @@ mod tests {
         assert_eq!(Show::Scope.toggled(true), Show::Both);
         assert_eq!(Show::Spectrum.toggled(true), Show::Scope);
         assert_eq!(Show::Scope.toggled(false), Show::Spectrum);
+    }
+
+    #[test]
+    fn a_box_s_view_may_hide_both_and_bring_either_back() {
+        assert_eq!(Show::Both.toggled_in(true, true), Show::Scope);
+        assert_eq!(Show::Scope.toggled_in(false, true), Show::Neither);
+        assert_eq!(Show::Spectrum.toggled_in(true, true), Show::Neither);
+        assert_eq!(Show::Neither.toggled_in(true, true), Show::Spectrum);
+        assert_eq!(Show::Neither.toggled_in(false, true), Show::Scope);
+        assert_eq!(Show::Scope.toggled_in(false, false), Show::Spectrum);
+        assert!(!Show::Neither.spectrum() && !Show::Neither.scope());
+        let only = DeckInput {
+            stereo: false,
+            show: Show::Neither,
+            ..DeckInput::default()
+        };
+        assert!(only.only_waveform() && !DeckInput::default().only_waveform());
     }
 
     #[test]
@@ -415,6 +469,11 @@ mod tests {
                 stereo: false,
                 ..DeckInput::default()
             }; DECKS],
+            boxes: [DeckInput {
+                stereo: false,
+                show: Show::Neither,
+                ..DeckInput::default()
+            }; DECKS],
         };
         let text = serde_json::to_string(&off).unwrap();
         let read: LiveInputSettings = serde_json::from_str(&text).unwrap();
@@ -424,6 +483,10 @@ mod tests {
                 .unwrap();
         assert!(!read.decks[0].stereo && read.decks[1].stereo);
         assert_eq!(read.decks[0].show, Show::Spectrum);
+        assert!(
+            read.boxes.iter().all(|b| *b == DeckInput::default()),
+            "boxes all on"
+        );
     }
 
     #[test]
