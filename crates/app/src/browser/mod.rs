@@ -66,6 +66,7 @@ mod playlist_notes;
 mod rating_popup;
 mod reading;
 mod remote;
+mod snapshots_page;
 pub(crate) use remote::LoadOf;
 mod add_to_list;
 mod add_to_list_view;
@@ -103,6 +104,8 @@ pub(crate) use walk::Page;
 pub(crate) use files::is_inside_other_app_data;
 pub use files::library_path;
 use table::drag_preview;
+#[cfg(test)]
+pub(crate) use table::dragged_item_text;
 
 /// The deck a load without a deck of its own goes to: the first stopped one,
 /// else the first playing with its fader down (not `in_use`), else A.
@@ -319,6 +322,8 @@ enum ListPage {
     Sets,
     /// Fades' own trash.
     Trash,
+    /// The Overbridge boxes' snapshots (all, or one device type's).
+    Snapshots,
 }
 
 /// A recorded set as the tree lists it.
@@ -1406,6 +1411,7 @@ impl Browser {
             ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| match page {
                 ListPage::Sets => self.sets_page(ui),
                 ListPage::Trash => self.trash_page(ui),
+                ListPage::Snapshots => self.snapshots_page(ui),
             });
         } else {
             self.list_column(ui, deck_count, actions);
@@ -1645,6 +1651,9 @@ impl Browser {
             None if self.dupes.page => "the Duplicates page".to_owned(),
             None if self.list_page == Some(ListPage::Sets) => "the Sets page".to_owned(),
             None if self.list_page == Some(ListPage::Trash) => "the Trash page".to_owned(),
+            None if self.list_page == Some(ListPage::Snapshots) => {
+                "the Overbridge snapshots".to_owned()
+            }
             None => "the track list".to_owned(),
         }
     }

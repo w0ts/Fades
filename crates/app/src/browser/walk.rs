@@ -271,10 +271,13 @@ impl Browser {
         } else if self.dupes.page {
             Some(Page::Duplicates)
         } else if let Some(page) = self.list_page {
-            Some(match page {
-                ListPage::Sets => Page::Sets,
-                ListPage::Trash => Page::Trash,
-            })
+            match page {
+                ListPage::Sets => Some(Page::Sets),
+                ListPage::Trash => Some(Page::Trash),
+                // Opened from the Overbridge section's own rows, which the
+                // keyboard does not walk.
+                ListPage::Snapshots => None,
+            }
         } else if let Some(key) = &self.addon_page {
             Some(Page::Addon(key.clone()))
         } else {

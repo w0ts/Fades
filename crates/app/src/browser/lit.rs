@@ -19,6 +19,8 @@ pub(super) enum Lit {
     Sets,
     /// The Trash page.
     Trash,
+    /// The Overbridge snapshots in the right pane.
+    Snapshots,
     Editor,
 }
 
@@ -38,6 +40,7 @@ impl Browser {
             (self.dupes.page, Lit::Duplicates),
             (self.list_page == Some(ListPage::Sets), Lit::Sets),
             (self.list_page == Some(ListPage::Trash), Lit::Trash),
+            (self.list_page == Some(ListPage::Snapshots), Lit::Snapshots),
             (self.editor_page_open(), Lit::Editor),
         ];
         let open: Vec<Lit> = open.iter().filter(|o| o.0).map(|o| o.1).collect();
@@ -63,15 +66,16 @@ mod tests {
             Lit::Duplicates,
             Lit::Sets,
             Lit::Trash,
+            Lit::Snapshots,
             Lit::Editor,
         ];
-        for bits in 0..128u8 {
-            let open: Vec<Lit> = (0..7)
+        for bits in 0..=255u8 {
+            let open: Vec<Lit> = (0..8)
                 .filter(|n| bits & (1 << n) != 0)
                 .map(|n| pages[n])
                 .collect();
             let expected = open.last().copied().unwrap_or(Lit::Source);
-            assert_eq!(lit(&open), expected, "{bits:07b}");
+            assert_eq!(lit(&open), expected, "{bits:08b}");
         }
     }
 

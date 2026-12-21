@@ -6,6 +6,8 @@
 
 use std::path::PathBuf;
 
+use eframe::egui;
+
 use super::Harness;
 use crate::deck_view::DeckEvent;
 use crate::dn2::snapshot_job::Ask;
@@ -196,5 +198,43 @@ fn a_loaded_snapshot_names_the_deck_until_the_deck_changes() {
         title(&h).as_deref(),
         Some("Digitone II"),
         "a new Overbridge deck starts without it"
+    );
+}
+
+#[test]
+fn the_right_pane_lists_the_snapshots_and_a_dragged_one_shows_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let wishes = snapshot(dir.path(), "Wishes");
+    snapshot(dir.path(), "Digitone II");
+    let mut h = playing("snap-list", true, dir.path());
+    h.app.browser.open_snapshots(Some("Wishes".into()));
+    h.frame();
+    assert_eq!(h.app.browser.page_label(), "the Overbridge snapshots");
+    assert_eq!(
+        h.app.browser.listed_snapshots(),
+        std::slice::from_ref(&wishes),
+        "only the Wishes folder's"
+    );
+    h.app.browser.open_snapshots(None);
+    h.frame();
+    assert_eq!(h.app.browser.listed_snapshots().len(), 2);
+
+    // A snapshot carried from the list draws its item beside the pointer
+    // (the frame takes the payload without trouble) and lands on the deck.
+    egui::DragAndDrop::set_payload(&h.ctx, crate::snapshots::SnapshotDrag(wishes.clone()));
+    h.frame();
+    assert_eq!(
+        crate::browser::dragged_item_text(&h.ctx).as_deref(),
+        Some("Live")
+    );
+    egui::DragAndDrop::clear_payload(&h.ctx);
+    h.app
+        .handle_deck_events(vec![DeckEvent::OverbridgeSnapshotLoad {
+            deck: 0,
+            path: wishes,
+        }]);
+    assert!(
+        h.app.box_snapshot_ask.is_some(),
+        "the same question as from the left pane"
     );
 }

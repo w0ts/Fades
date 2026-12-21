@@ -13,6 +13,9 @@ use crate::track_edit::{Edit, TrackEdit};
 use super::track_menu_view;
 use super::{Browser, BrowserAction, Source, TrackDrag};
 use crate::sample_view::DeckDrag;
+use crate::snapshots::SnapshotDrag;
+use crate::toolkit::Icon;
+use crate::toolkit::button::{ICON_HALF, paint_icon};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ColumnDrag(BrowserColumn);
@@ -76,18 +79,34 @@ pub(super) fn drop_line(row: &egui::Response, colour: egui::Color32) {
     );
 }
 
-pub(super) fn drag_preview(ctx: &egui::Context, list: Option<DraggedList>) {
+/// What a dragged item shows beside the pointer: a mark, then its text.
+/// A track's mark is a note in its text; a snapshot's is its file icon,
+/// as its row in the left pane shows it.
+fn dragged_item(ctx: &egui::Context) -> Option<(Option<Icon>, String)> {
     let track = egui::DragAndDrop::payload::<TrackDrag>(ctx)
         .map(|drag| drag.title.clone())
         .or_else(|| egui::DragAndDrop::payload::<DeckDrag>(ctx).map(|drag| drag.1.clone()));
-    let text = match track {
-        Some(title) => format!("♫  {title}"),
+    if let Some(title) = track {
+        return Some((None, format!("♫  {title}")));
+    }
+    egui::DragAndDrop::payload::<SnapshotDrag>(ctx).map(|drag| (Some(Icon::File), drag.name()))
+}
+
+/// The text of the item being dragged, for the tests.
+#[cfg(test)]
+pub(crate) fn dragged_item_text(ctx: &egui::Context) -> Option<String> {
+    dragged_item(ctx).map(|(_, text)| text)
+}
+
+pub(super) fn drag_preview(ctx: &egui::Context, list: Option<DraggedList>) {
+    let (icon, text) = match dragged_item(ctx) {
+        Some(item) => item,
         None => match list {
             Some(list) => {
                 if list_ghost(ctx, &list) {
                     return;
                 }
-                list.text
+                (None, list.text)
             }
             None => return,
         },
@@ -107,7 +126,14 @@ pub(super) fn drag_preview(ctx: &egui::Context, list: Option<DraggedList>) {
                 .corner_radius(0)
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(text).color(t.text));
+                    ui.horizontal(|ui| {
+                        if let Some(icon) = icon {
+                            let side = egui::Vec2::splat(2.0 * ICON_HALF);
+                            let (rect, _) = ui.allocate_exact_size(side, egui::Sense::hover());
+                            paint_icon(ui.painter(), rect.center(), icon, t.text);
+                        }
+                        ui.label(RichText::new(text).color(t.text));
+                    });
                 });
         });
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);

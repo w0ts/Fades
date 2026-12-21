@@ -2,6 +2,8 @@
 //! per device type. Shown while there are snapshots or a box is plugged
 //! in. A snapshot is dragged onto an Overbridge deck, or loaded onto one
 //! from its menu (the app asks first); it is deleted from its menu too.
+//! A click on OVERBRIDGE or on a device type's name lists those snapshots
+//! in the right pane (`snapshots_page`), with the same drag and menu.
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +11,7 @@ use eframe::egui::{self, Ui};
 use fades_engine::DECKS;
 
 use super::dialogs::BrowserAsk;
-use super::{Browser, BrowserAction};
+use super::{Browser, BrowserAction, ListPage};
 use crate::i18n::tr;
 use crate::modal::Ask;
 use crate::snapshots::{Entry, SnapshotDrag, Store, rules};
@@ -22,7 +24,7 @@ const DECK_NAMES: [&str; DECKS] = ["A", "B", "C", "D"];
 #[derive(Debug, Default)]
 pub(super) struct Section {
     store: Store,
-    entries: Vec<Entry>,
+    pub(super) entries: Vec<Entry>,
     /// The device types of the boxes plugged in.
     plugged: Vec<String>,
     /// Each deck's box's device type, while it is an Overbridge deck whose
@@ -33,6 +35,12 @@ pub(super) struct Section {
     /// A device-type folder whose name was clicked: it opens or closes on
     /// the next frame (its arrow keeps the state between runs).
     toggle: Option<(String, bool)>,
+    /// What the right pane lists while it shows the snapshots: one device
+    /// type's, or all of them.
+    pub(super) listed: Option<String>,
+    pub(super) sort: crate::snapshots::listing::Sort,
+    /// The row picked in the right pane.
+    pub(super) picked: Option<PathBuf>,
 }
 
 /// The fold key of a device type's folder.
@@ -147,7 +155,19 @@ impl Browser {
         if !self.overbridge_shown() {
             return;
         }
-        let (open, _) = self.caption_row(ui, "overbridge", Icon::Sequencer, "OVERBRIDGE");
+        let (open, caption) = self.caption_row(ui, "overbridge", Icon::Sequencer, "OVERBRIDGE");
+        if caption.clicked() {
+            // Its name lists every snapshot; the section stays open (its
+            // arrow alone closes it).
+            self.open_snapshots(None);
+            if !open {
+                let fold = super::walk::Fold::Group(super::walk::Group::Caption("overbridge"));
+                self.folds.insert(fold.clone(), true);
+                self.toggled = Some(fold);
+                ui.ctx().request_repaint();
+                return;
+            }
+        }
         if !open {
             return;
         }
@@ -170,8 +190,9 @@ impl Browser {
         });
     }
 
-    /// A device type's folder row: its fold arrow, then its name (a click
-    /// on either opens or closes it). Returns whether it is open.
+    /// A device type's folder row: its fold arrow (a click opens or closes
+    /// it), then its name (a click lists its snapshots in the right pane and
+    /// opens it). Returns whether it is open.
     fn device_folder(&mut self, ui: &mut Ui, device_type: &str) -> bool {
         let forced = self
             .overbridge
@@ -189,8 +210,11 @@ impl Browser {
             (open, header)
         });
         if header.clicked() {
-            self.overbridge.toggle = Some((device_type.to_string(), !open));
-            ui.ctx().request_repaint();
+            self.open_snapshots(Some(device_type.to_string()));
+            if !open {
+                self.overbridge.toggle = Some((device_type.to_string(), true));
+                ui.ctx().request_repaint();
+            }
         }
         open
     }
@@ -200,47 +224,56 @@ impl Browser {
             .interact(egui::Sense::drag())
             .on_hover_text(tooltip(entry));
         row.dnd_set_drag_payload(SnapshotDrag(entry.path.clone()));
+        let entry = entry.clone();
+        row.styled_menu(|ui| self.snapshot_menu(ui, &entry));
+    }
+
+    /// Shows the snapshots in the right pane: `device_type`'s, or all.
+    pub(crate) fn open_snapshots(&mut self, device_type: Option<String>) {
+        self.open_list_page(ListPage::Snapshots);
+        self.overbridge.listed = device_type;
+    }
+
+    /// A snapshot's menu, the same in the left pane and the right: load it
+    /// onto a deck of its device type, rename it, delete it.
+    pub(super) fn snapshot_menu(&mut self, ui: &mut Ui, entry: &Entry) {
         let decks = decks_for(&self.overbridge.decks, &entry.device_type);
-        let untried = rules::untried(entry.meta.usb_pid);
-        let path: PathBuf = entry.path.clone();
-        row.styled_menu(|ui| {
-            for d in 0..DECKS {
-                let label = format!("{} {}", tr("Load onto Deck"), DECK_NAMES[d]);
-                let item = ui
-                    .add_enabled_ui(decks.contains(&d), |ui| {
-                        crate::widgets::menu_item(ui, &label)
-                    })
-                    .inner;
-                if item.clicked() {
-                    self.tree_actions.push(BrowserAction::LoadSnapshot {
-                        deck: d,
-                        path: path.clone(),
-                    });
-                    ui.close();
-                }
-            }
-            if untried {
-                crate::toolkit::text::note(ui, tr("Not tried on this box yet"));
-            }
-            if crate::widgets::menu_item(ui, tr("Rename…")).clicked() {
+        for d in 0..DECKS {
+            let label = format!("{} {}", tr("Load onto Deck"), DECK_NAMES[d]);
+            let item = ui
+                .add_enabled_ui(decks.contains(&d), |ui| {
+                    crate::widgets::menu_item(ui, &label)
+                })
+                .inner;
+            if item.clicked() {
+                self.tree_actions.push(BrowserAction::LoadSnapshot {
+                    deck: d,
+                    path: entry.path.clone(),
+                });
                 ui.close();
-                self.overbridge.renaming = Some((path.clone(), entry.name.clone()));
             }
-            if crate::widgets::menu_item(ui, tr("Delete…")).clicked() {
-                ui.close();
-                self.ask = Some(Ask::destructive(
-                    "Delete Snapshot",
-                    format!(
-                        "{} \"{}\"? {}",
-                        tr("Delete the snapshot"),
-                        entry.name,
-                        tr("Its file is deleted; the box is not touched.")
-                    ),
-                    "Delete",
-                    BrowserAsk::DeleteSnapshot(path.clone()),
-                ));
-            }
-        });
+        }
+        if rules::untried(entry.meta.usb_pid) {
+            crate::toolkit::text::note(ui, tr("Not tried on this box yet"));
+        }
+        if crate::widgets::menu_item(ui, tr("Rename…")).clicked() {
+            ui.close();
+            self.overbridge.renaming = Some((entry.path.clone(), entry.name.clone()));
+        }
+        if crate::widgets::menu_item(ui, tr("Delete…")).clicked() {
+            ui.close();
+            self.ask = Some(Ask::destructive(
+                "Delete Snapshot",
+                format!(
+                    "{} \"{}\"? {}",
+                    tr("Delete the snapshot"),
+                    entry.name,
+                    tr("Its file is deleted; the box is not touched.")
+                ),
+                "Delete",
+                BrowserAsk::DeleteSnapshot(entry.path.clone()),
+            ));
+        }
     }
 }
 

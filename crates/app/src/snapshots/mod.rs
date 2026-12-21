@@ -5,6 +5,7 @@
 //! device type after a question (`crate::dn2` runs the jobs).
 
 pub mod fsnap;
+pub mod listing;
 pub mod rules;
 pub mod store;
 
@@ -14,3 +15,12 @@ pub use store::{Entry, Store};
 /// A snapshot dragged from the library onto a deck: its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotDrag(pub std::path::PathBuf);
+
+impl SnapshotDrag {
+    /// The name the library shows for it: its file's.
+    pub fn name(&self) -> String {
+        self.0
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+    }
+}

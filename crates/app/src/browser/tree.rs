@@ -169,6 +169,9 @@ impl Browser {
         if !self.shown(TreeNode::Sets) && self.list_page == Some(ListPage::Sets) {
             self.list_page = None;
         }
+        if !self.shown(TreeNode::Overbridge) && self.list_page == Some(ListPage::Snapshots) {
+            self.list_page = None;
+        }
         if !self.shown(TreeNode::TrackEditor) {
             self.close_editor_page();
         }
