@@ -20,9 +20,6 @@ use crate::toolkit::{self, Space, Type};
 
 /// The sliders' length in the settings panel.
 const SLIDER: f32 = 220.0;
-/// The panel's size with the routes in it.
-const ROUTES_SIZE: egui::Vec2 = vec2(560.0, 470.0);
-const ROUTES_MIN: egui::Vec2 = vec2(520.0, 300.0);
 
 /// What a route reads as in the panel.
 pub(crate) fn route_label(route: Route) -> &'static str {
@@ -58,30 +55,16 @@ impl DeckView {
             return;
         };
         let groups = look.groups();
-        let size = if groups {
-            Size::Large {
-                default: ROUTES_SIZE,
-                min: ROUTES_MIN,
-            }
-        } else {
-            Size::Medium
-        };
         let mut edited = look.settings;
+        // Closed by its close box or Esc: every change applies at once.
         let shown = Popup::new(("overbridge panel", self.index), "Box Settings")
-            .size(size)
-            .primary("Done")
+            .size(Size::Fit)
             .show(ctx, |ui| {
-                if !groups {
-                    settings_body(ui, &mut edited, false, look.latency);
-                    return;
+                settings_body(ui, &mut edited, groups, look.latency);
+                if groups {
+                    ui.add_space(Space::M);
+                    routes_body(ui, &mut edited, look.wishes);
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt(("overbridge panel body", self.index))
-                    .show(ui, |ui| {
-                        settings_body(ui, &mut edited, true, look.latency);
-                        ui.add_space(Space::M);
-                        routes_body(ui, &mut edited, look.wishes);
-                    });
             });
         self.send_box_settings(edited.clamped());
         if shown.answer.is_some() {

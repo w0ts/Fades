@@ -143,11 +143,24 @@ pub struct Look {
     pub loaded: Option<String>,
 }
 
-/// A DN2 deck's title: the snapshot loaded onto its box, else the box's
-/// name once its audio is open, else the box chosen, else the deck type.
-pub fn deck_title(loaded: Option<&str>, name: &str, chosen: Option<&BoxId>) -> String {
+/// A DN2 deck's title: the snapshot loaded onto its box after the box's
+/// device type ("Wishes · Set A"), else the box's name once its audio is
+/// open, else the box chosen, else the deck type.
+pub fn deck_title(
+    loaded: Option<&str>,
+    device_type: Option<&str>,
+    name: &str,
+    chosen: Option<&BoxId>,
+) -> String {
+    let box_name = device_type
+        .filter(|t| !t.is_empty())
+        .or((!name.is_empty()).then_some(name))
+        .or(chosen.map(|c| c.name.as_str()));
     if let Some(snapshot) = loaded.filter(|s| !s.is_empty()) {
-        snapshot.to_string()
+        match box_name {
+            Some(b) => format!("{b} · {snapshot}"),
+            None => snapshot.to_string(),
+        }
     } else if !name.is_empty() {
         name.to_string()
     } else if let Some(chosen) = chosen {
@@ -183,7 +196,12 @@ impl Look {
 
     /// The deck's title (`deck_title`).
     pub fn title(&self) -> String {
-        deck_title(self.loaded.as_deref(), &self.name, self.chosen.as_ref())
+        deck_title(
+            self.loaded.as_deref(),
+            self.device_type.as_deref(),
+            &self.name,
+            self.chosen.as_ref(),
+        )
     }
 
     /// The line under the deck's title: only while the box is not
@@ -863,12 +881,21 @@ mod tests {
     fn the_title_is_the_snapshot_then_the_box_then_the_deck_type() {
         let dn2 = BoxId::digitone_ii();
         assert_eq!(
-            deck_title(Some("Set A"), "Digitone II", Some(&dn2)),
-            "Set A"
+            deck_title(Some("Set A"), Some("Wishes"), "Digitone II", Some(&dn2)),
+            "Wishes · Set A"
         );
-        assert_eq!(deck_title(None, "Digitone II", Some(&dn2)), "Digitone II");
-        assert_eq!(deck_title(Some(""), "", Some(&dn2)), "Digitone II");
-        assert_eq!(deck_title(None, "", None), "Overbridge");
+        assert_eq!(
+            deck_title(Some("Set A"), None, "Digitone II", Some(&dn2)),
+            "Digitone II · Set A",
+            "the box's name until its type is known"
+        );
+        assert_eq!(deck_title(Some("Set A"), None, "", None), "Set A");
+        assert_eq!(
+            deck_title(None, Some("Wishes"), "Digitone II", Some(&dn2)),
+            "Digitone II"
+        );
+        assert_eq!(deck_title(Some(""), None, "", Some(&dn2)), "Digitone II");
+        assert_eq!(deck_title(None, None, "", None), "Overbridge");
     }
 
     #[test]
@@ -876,7 +903,7 @@ mod tests {
         let mut rt = Runtime::detached(true);
         rt.set(0, true);
         rt.take_told(0, snapshot_job::Told::Loaded("Set A".into()));
-        assert_eq!(rt.look(0).unwrap().title(), "Set A");
+        assert_eq!(rt.look(0).unwrap().title(), "Digitone II · Set A");
         rt.take_boxes(vec![BoxId::digitone_ii()]);
         assert_eq!(rt.look(0).unwrap().loaded.as_deref(), Some("Set A"));
         rt.take_boxes(Vec::new());

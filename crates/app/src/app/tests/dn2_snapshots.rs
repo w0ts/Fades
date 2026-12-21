@@ -183,7 +183,11 @@ fn a_loaded_snapshot_names_the_deck_until_the_deck_changes() {
         crate::dn2::snapshot_job::Told::Work(crate::dn2::snapshot_job::Work::Idle),
     );
     h.frame();
-    assert_eq!(title(&h).as_deref(), Some("Set A"), "the snapshot's name");
+    assert_eq!(
+        title(&h).as_deref(),
+        Some("Wishes · Set A"),
+        "the box type, then the snapshot's name"
+    );
     assert_eq!(
         h.app.decks[0].dn2.look.as_ref().unwrap().snapshot,
         crate::dn2::snapshot_job::Work::Idle,

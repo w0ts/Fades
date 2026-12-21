@@ -43,6 +43,9 @@ pub enum Size {
     /// A list or a table: resizable, opens in the middle with `default`,
     /// never smaller than `min`.
     Large { default: Vec2, min: Vec2 },
+    /// As large as its content, fixed, in the middle of the window (a
+    /// panel of settings that is read whole).
+    Fit,
 }
 
 impl Size {
@@ -51,7 +54,7 @@ impl Size {
         match self {
             Self::Small => Some(SMALL),
             Self::Medium => Some(MEDIUM),
-            Self::Large { .. } => None,
+            Self::Large { .. } | Self::Fit => None,
         }
     }
 }
@@ -255,7 +258,7 @@ impl Popup {
             // Never taller than the screen: the body scrolls instead, so the
             // close box and the footer stay within reach (a phone's screen is
             // short).
-            Size::Small | Size::Medium => window
+            Size::Small | Size::Medium | Size::Fit => window
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .resizable(false)
                 .max_height(screen.height() - 2.0 * SCREEN_MARGIN),
@@ -292,7 +295,7 @@ impl Popup {
                     let (inner, bottom) = filled(ui, self.id, room, body);
                     (inner, Some(bottom))
                 }
-                Size::Small | Size::Medium => {
+                Size::Small | Size::Medium | Size::Fit => {
                     let chrome = ui
                         .ctx()
                         .data(|d| d.get_temp::<f32>(chrome_id))
