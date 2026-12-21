@@ -89,6 +89,14 @@ struct Predicted {
     run: u64,
 }
 
+/// A resync planned: the pattern starts again from the top at `beat`, a
+/// bar line, with run `run`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Restart {
+    beat: f64,
+    run: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct Clock {
     run: u64,
@@ -96,6 +104,9 @@ pub struct Clock {
     next: Option<f64>,
     start_beat: f64,
     predicted: Option<Predicted>,
+    /// A resync asked for, planned at the next playing block.
+    restart_wanted: bool,
+    restart: Option<Restart>,
 }
 
 fn tempo120(bpm: f64) -> u16 {
@@ -146,12 +157,17 @@ impl Clock {
         let long = frames as f64 * per_frame;
         if t.playing {
             if self.next.is_none_or(|n| (n - t.beats).abs() > SAME) {
+                // a start or a jump is a fresh start already
+                self.drop_restart();
                 self.begin_run(t, bar, long);
+            } else {
+                self.plan_restart(t, bar, LOOP_AHEAD_FRAMES * per_frame / ratio);
             }
             self.next = Some(t.beats + long);
         } else {
             self.next = None;
             self.drop_prediction();
+            self.drop_restart();
         }
         Segment {
             frame,
@@ -162,6 +178,60 @@ impl Clock {
             start_beat: self.start_beat,
             bar_beats: bar,
         }
+    }
+
+    /// Starts the pattern again from the top (a resync): on the first bar
+    /// line at least `LOOP_AHEAD_FRAMES` ahead, announced as a loop's jump
+    /// is (`restart_ahead`), so the box plays on until then and comes in on
+    /// time. Nothing while stopped.
+    pub fn restart(&mut self) {
+        self.restart_wanted = true;
+    }
+
+    /// A resync asked for gets its bar line (`ahead`: the quarter notes of
+    /// `LOOP_AHEAD_FRAMES`); a planned one takes over once its bar line is
+    /// reached.
+    fn plan_restart(&mut self, t: &Time, bar: f64, ahead: f64) {
+        if std::mem::take(&mut self.restart_wanted) && self.restart.is_none() {
+            let zero = t.bar_start.unwrap_or(0.0);
+            let beat = zero + ((t.beats + ahead - zero) / bar).ceil() * bar;
+            let run = self.predicted.map_or(self.run, |p| p.run.max(self.run)) + 1;
+            self.restart = Some(Restart { beat, run });
+        }
+        if let Some(r) = self.restart.filter(|r| t.beats + SAME >= r.beat) {
+            (self.run, self.start_beat, self.restart) = (r.run, r.beat, None);
+        }
+    }
+
+    /// A resync no longer wanted: its run number is never used again.
+    fn drop_restart(&mut self) {
+        self.restart_wanted = false;
+        if let Some(r) = self.restart.take() {
+            self.run = self.run.max(r.run);
+        }
+    }
+
+    /// The segment of a planned resync, pushed after the block's own
+    /// segment every block until its bar line (`block`'s arguments, after
+    /// `block`): the pattern's top at that bar line, with its run.
+    pub fn restart_ahead(
+        &self,
+        t: &Time,
+        frame: f64,
+        ratio: f64,
+        out_rate: f64,
+    ) -> Option<Segment> {
+        let r = self.restart.filter(|r| t.playing && t.beats < r.beat)?;
+        let per_frame = t.bpm / 60.0 / out_rate;
+        Some(Segment {
+            frame: frame + (r.beat - t.beats) / per_frame * ratio,
+            beats: r.beat,
+            beats_per_frame: per_frame / ratio,
+            tempo120: tempo120(t.bpm),
+            run: r.run,
+            start_beat: r.beat,
+            bar_beats: bar_of(t),
+        })
     }
 
     /// A start or a jump: the announced loop jump keeps its run, anything
@@ -298,6 +368,53 @@ mod tests {
         };
         assert_eq!(give(&mut c, stop).run, 0);
         assert_eq!(give(&mut c, at(8.03)).run, 13, "started again");
+    }
+
+    #[test]
+    fn a_restart_is_announced_and_the_pattern_starts_again_on_its_bar_line() {
+        let mut c = Clock::new(10);
+        let a = give(&mut c, at(4.0));
+        give(&mut c, at(4.02));
+        c.restart();
+        // 9,600 frames = 0.4 quarter notes ahead: from 5.3, bar 8
+        c.next = Some(5.3);
+        let r = give(&mut c, at(5.3));
+        assert_eq!((r.run, r.start_beat), (a.run, 4.0), "the box plays on");
+        let ahead = c.restart_ahead(&at(5.3), 1_000.5, 1.0, 48_000.0).unwrap();
+        assert_eq!(
+            (ahead.run, ahead.beats, ahead.start_beat),
+            (a.run + 1, 8.0, 8.0)
+        );
+        assert!((ahead.frame - (1_000.5 + 2.7 * 24_000.0)).abs() < 1e-6);
+        c.next = Some(7.99);
+        give(&mut c, at(7.99));
+        assert!(c.restart_ahead(&at(7.99), 0.0, 1.0, 48_000.0).is_some());
+        let top = give(&mut c, at(8.01));
+        assert_eq!((top.run, top.start_beat), (a.run + 1, 8.0), "taken over");
+        assert_eq!(c.restart_ahead(&at(8.01), 0.0, 1.0, 48_000.0), None);
+        assert_eq!(give(&mut c, at(8.03)).run, top.run, "one restart only");
+        // too near a bar line: the next one
+        c.restart();
+        c.next = Some(11.8);
+        give(&mut c, at(11.8));
+        let far = c.restart_ahead(&at(11.8), 0.0, 1.0, 48_000.0).unwrap();
+        assert_eq!(far.beats, 16.0);
+        // a stop drops it, and its number is never used again
+        let stopped = Time {
+            playing: false,
+            ..at(12.0)
+        };
+        assert_eq!(give(&mut c, stopped).run, 0);
+        assert_eq!(c.restart_ahead(&at(12.0), 0.0, 1.0, 48_000.0), None);
+        c.restart();
+        assert_eq!(give(&mut c, stopped).run, 0, "stopped: nothing starts");
+        let again = give(&mut c, at(12.0));
+        assert_eq!(again.run, far.run + 1);
+        assert_eq!(
+            c.restart_ahead(&at(12.0), 0.0, 1.0, 48_000.0),
+            None,
+            "a start is fresh already"
+        );
     }
 
     #[test]

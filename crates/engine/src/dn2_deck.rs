@@ -208,6 +208,15 @@ impl Dn2Deck {
         self.playing
     }
 
+    /// The box starts its pattern again from the top on the clock's next
+    /// bar line at least 200 ms away (`Clock::restart`), playing on until
+    /// then; nothing while the deck is stopped. Real-time safe.
+    pub fn resync(&mut self) {
+        if self.playing {
+            self.clock.restart();
+        }
+    }
+
     /// The DN2's pattern volume (0..127), for the level of the stems.
     pub fn set_pattern_volume(&mut self, volume: f32) {
         self.audio.set_pattern_volume(volume);
@@ -353,6 +362,9 @@ impl Dn2Deck {
         let ratio = IN_RATE / self.rate;
         let segment = self.clock.block(&time, frames, played, ratio, self.rate);
         sync.push(&segment);
+        if let Some(top) = self.clock.restart_ahead(&time, played, ratio, self.rate) {
+            sync.push(&top);
+        }
     }
 
     /// Lets the DN2 go (tempo 0): it keeps the last tempo and stops
@@ -374,6 +386,11 @@ impl crate::Renderer {
             crate::Command::Dn2Play(ch, on) => {
                 if let Some(Some(deck)) = self.dn2.get_mut(ch) {
                     deck.set_playing(on);
+                }
+            }
+            crate::Command::Dn2Resync(ch) => {
+                if let Some(Some(deck)) = self.dn2.get_mut(ch) {
+                    deck.resync();
                 }
             }
             crate::Command::Dn2Tune(ch, tuning) => {
@@ -840,5 +857,68 @@ mod tests {
             "started: the next bar"
         );
         assert_eq!(got[2].tempo120, 0, "let go");
+    }
+
+    #[test]
+    fn a_resync_announces_the_pattern_s_top_on_the_next_bar_and_a_stopped_deck_does_nothing() {
+        let sink = Sink::default();
+        let mut d = deck(Some(sink.clone()));
+        let mut strip = StemStrip::new(48_000.0);
+        let mut out = vec![0.0; 512];
+        let step = 256.0 / 24_000.0;
+        let mut beat = 9.0;
+        let mut block = |d: &mut Dn2Deck| {
+            d.render(&mut out, &mut strip, FILTER);
+            d.follow(256, (120.0, beat), false);
+            beat += step;
+        };
+        let taken = |sink: &Sink| std::mem::take(&mut *sink.0.lock().unwrap());
+        d.resync();
+        block(&mut d);
+        assert_eq!(
+            taken(&sink)[0].run,
+            0,
+            "stopped: the resync started nothing"
+        );
+        d.set_playing(true);
+        block(&mut d);
+        let start = taken(&sink);
+        assert_eq!(
+            (start.len(), start[0].run, start[0].start_beat),
+            (1, 2, 12.0)
+        );
+        d.resync();
+        // from beat 9.02 the box plays on, bar 12 announced every block
+        for _ in 0..280 {
+            block(&mut d);
+        }
+        let got = taken(&sink);
+        let (own, ahead): (Vec<&Segment>, Vec<&Segment>) = got.iter().partition(|s| s.run == 2);
+        assert_eq!(own.len(), 280, "the box plays on until the bar");
+        assert_eq!(ahead.len(), 280);
+        assert!(own.iter().all(|s| (s.start_beat - 12.0).abs() < 1e-9));
+        for a in &ahead {
+            assert_eq!((a.run, a.beats, a.start_beat), (3, 12.0, 12.0));
+        }
+        // each block's announced top lies on the bar line its own segment
+        // places (ring frames at the master's tempo)
+        for pair in got.chunks(2) {
+            let own = &pair[0];
+            let on_bar = own.frame + (12.0 - own.beats) / own.beats_per_frame;
+            assert!((pair[1].frame - on_bar).abs() < 1e-6, "{pair:?}");
+            assert!((pair[1].beats_per_frame - own.beats_per_frame).abs() < 1e-15);
+        }
+        block(&mut d);
+        let top = taken(&sink);
+        assert_eq!(
+            (top.len(), top[0].run, top[0].start_beat),
+            (1, 3, 12.0),
+            "taken over, one restart only"
+        );
+        d.set_playing(false);
+        block(&mut d);
+        d.resync();
+        block(&mut d);
+        assert!(taken(&sink).iter().all(|s| s.run == 0), "stopped again");
     }
 }

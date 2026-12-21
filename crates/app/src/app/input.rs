@@ -349,7 +349,8 @@ impl App {
             | Action::PhaseSync { deck: d }
                 if platter_deck(d) => {}
             Action::Sync { deck: d } if pressed && d < DECKS => {
-                out.push(crate::deck_view::sync_press(&state.sync, d));
+                let press = crate::dn2::master::sync_press(self.dn2.decks[d], self.dn2.playing[d]);
+                out.extend(press.command(d, crate::deck_view::sync_press(&state.sync, d)));
             }
             Action::TempoSync { deck: d } if pressed && d < DECKS => {
                 out.push(Command::Sync(SyncCommand::TempoSync(d)));

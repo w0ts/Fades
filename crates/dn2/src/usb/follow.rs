@@ -608,6 +608,11 @@ mod tests {
 
         /// `song(newest)` = the segment a deck would give now.
         fn run(&mut self, transfers: usize, mut song: impl FnMut(u64) -> Segment) {
+            self.run_all(transfers, |n| [Some(song(n)), None]);
+        }
+
+        /// As `run`, with the segments a deck pushes in one block (its own, then one announced ahead).
+        fn run_all(&mut self, transfers: usize, mut song: impl FnMut(u64) -> [Option<Segment>; 2]) {
             for _ in 0..transfers {
                 while self.made.len() < 168 * IN_CHANNELS {
                     self.dn2.period(&mut self.made);
@@ -629,8 +634,9 @@ mod tests {
                     self.loud += usize::from(f[0] > 0.9);
                     self.ring += 1;
                 }
-                let s = song(self.ring);
-                self.f.push(s);
+                for s in song(self.ring).into_iter().flatten() {
+                    self.f.push(s);
+                }
                 self.send();
             }
         }
@@ -1016,6 +1022,72 @@ mod tests {
             &b.clicks[4..],
             (4..).map(|k| from + f64::from(k) * 24_000.0),
         );
+    }
+
+    /// The bench's ring frame of the fake DN2's own frame `t`.
+    const FAKE_TO_RING: i64 = 5_000;
+
+    /// A song from `from` as a deck's clock gives it, resynced once when the heard beat passes `press`: the
+    /// bench, the ring frames of the pattern's tops, `from`.
+    fn resynced(reach: Option<u32>, press: f64) -> (Bench, Vec<f64>, f64) {
+        let mut b = Bench::new();
+        if let Some(r) = reach {
+            b.f.set_reach(r);
+        }
+        b.run(60, |n| stopped(n, 120.0));
+        let from = b.ring as f64 + A;
+        let mut clock = crate::follow::Clock::new(0);
+        let mut pressed = false;
+        b.run_all(3_200, |n| {
+            let frame = n as f64 + A;
+            let t = crate::follow::Time {
+                playing: true,
+                bpm: 120.0,
+                beats: (frame - from) / 24_000.0,
+                bar_start: None,
+                bar_beats: 4.0,
+                loop_beats: None,
+            };
+            if !pressed && t.beats >= press {
+                pressed = true;
+                clock.restart();
+            }
+            let own = clock.block(&t, 168, frame, 1.0, 48_000.0);
+            [Some(own), clock.restart_ahead(&t, frame, 1.0, 48_000.0)]
+        });
+        let tops = b
+            .dn2
+            .tops
+            .iter()
+            .map(|t| (t + FAKE_TO_RING) as f64)
+            .collect();
+        (b, tops, from)
+    }
+
+    #[test]
+    fn a_resync_starts_the_pattern_again_exactly_on_the_next_bar_and_the_box_plays_on_until_then() {
+        // pressed in the middle of bar 2 (beat 9.3); pressed 100 ms before bar 3: too near, bar 4
+        for (press, top) in [(9.3, 12.0), (11.8, 16.0)] {
+            for reach in [None, Some(tight_reach())] {
+                let (b, tops, from) = resynced(reach, press);
+                let want = from + top * 24_000.0;
+                assert_eq!(tops.len(), 2, "{reach:?}: {tops:?}");
+                assert!((tops[0] - from).abs() <= 1.5, "{reach:?}: {tops:?}");
+                assert!(
+                    (tops[1] - want).abs() <= 1.5,
+                    "{reach:?}: the top at {}, wanted {want}",
+                    tops[1]
+                );
+                assert_eq!(
+                    (b.dn2.starts, b.dn2.bad, b.f.report().late_starts),
+                    (2, 0, 0),
+                    "{reach:?}"
+                );
+                // no beat lost or added around it
+                near(&b.clicks, (0..).map(|k| from + f64::from(k) * 24_000.0));
+                assert!(b.clicks.len() > 20, "{}", b.clicks.len());
+            }
+        }
     }
 
     /// 36 ms of ring frames.

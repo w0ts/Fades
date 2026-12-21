@@ -1,7 +1,8 @@
 //! An Overbridge deck and the master clock: it can be made master, its
 //! tempo fader then sets the clock's tempo and a synced track deck follows
 //! it; its SYNC stays on whatever asks; "keep playing" is kept per box and
-//! reaches the engine's deck. No test touches a real box.
+//! reaches the engine's deck; SYNC pressed while the box plays resyncs it,
+//! from the screen or a controller. No test touches a real box.
 
 use fades_dn2::follow::{Report, Segment, SyncSink};
 use fades_dn2::ring::{CHANNELS, FrameSource};
@@ -10,6 +11,12 @@ use fades_engine::dn2_lead::OthersStop;
 use fades_engine::{Command, DeckCommand, SyncCommand};
 
 use super::dvs_tempo::load_track;
+use std::sync::{Arc, Mutex};
+
+use fades_control::Action;
+
+use super::cues::click;
+use super::learn_mode::{controls, target};
 use super::{Harness, RATE};
 use crate::dn2::Runtime;
 use crate::dn2::box_settings::{self, BoxSettings};
@@ -49,16 +56,46 @@ impl SyncSink for Nowhere {
     }
 }
 
+/// The box's clock follower that writes down what it is told.
+#[derive(Clone, Default)]
+struct Told(Arc<Mutex<Vec<Segment>>>);
+
+impl SyncSink for Told {
+    fn push(&self, s: &Segment) {
+        self.0.lock().unwrap().push(*s);
+    }
+    fn report(&self) -> Report {
+        Report::default()
+    }
+}
+
+impl Told {
+    /// The runs told since the last look (a block's own and one announced
+    /// ahead), each once, in their order.
+    fn runs(&self) -> Vec<u64> {
+        let mut runs: Vec<u64> = std::mem::take(&mut *self.0.lock().unwrap())
+            .iter()
+            .map(|s| s.run)
+            .collect();
+        runs.sort_unstable();
+        runs.dedup();
+        runs
+    }
+}
+
 /// Deck A a track deck at 124 BPM, deck B a playing Digitone II that
 /// follows the clock.
 fn decks(name: &str) -> Harness {
+    decks_told(name, Box::new(Nowhere))
+}
+
+fn decks_told(name: &str, sink: Box<dyn SyncSink + Send>) -> Harness {
     let mut h = Harness::new(name);
     h.app.dn2 = Runtime::detached(true);
     load_track(&mut h, 0, "a", 124.0);
     let state = h.app.engine_state();
     h.app.set_deck_type(1, DeckType::Overbridge, &state);
     h.frame();
-    let sink = Box::new(Nowhere) as Box<dyn SyncSink + Send>;
     let deck = Dn2Deck::new(
         Box::new(Silent { pos: 0 }),
         Some(sink),
@@ -159,4 +196,83 @@ fn keep_playing_is_kept_for_the_box_and_reaches_the_engine_s_deck() {
     h.app.outbox.push(Command::Deck(0, DeckCommand::Pause));
     frames(&mut h, 10);
     assert_eq!(h.app.engine_state().sync.master, Some(1), "the box leads");
+}
+
+/// Deck B's box plays, deck A's track too; what the box's follower is told
+/// is written down.
+fn playing_box(name: &str) -> (Harness, Told) {
+    let told = Told::default();
+    let mut h = decks_told(name, Box::new(told.clone()));
+    h.app.outbox.push(Command::Deck(0, DeckCommand::Play));
+    frames(&mut h, 4);
+    assert!(h.app.dn2.playing[1]);
+    let runs = told.runs();
+    assert!(runs.last().is_some_and(|r| *r != 0), "it plays: {runs:?}");
+    (h, told)
+}
+
+/// The run the box plays now (one block more).
+fn playing_run(h: &mut Harness, told: &Told) -> u64 {
+    h.frame();
+    let runs = told.runs();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    runs[0]
+}
+
+#[test]
+fn sync_clicked_on_a_playing_overbridge_deck_resyncs_its_box() {
+    let (mut h, told) = playing_box("overbridge-resync-click");
+    h.app.controls = Some(crate::controls::Controls::detached_with(
+        fades_control::MappingSet::default(),
+    ));
+    controls(&mut h).set_learning(true);
+    frames(&mut h, 2);
+    let sync = target(&h, Action::Sync { deck: 1 });
+    controls(&mut h).set_learning(false);
+    frames(&mut h, 2);
+    let run = playing_run(&mut h, &told);
+    click(&mut h, sync.center(), eframe::egui::PointerButton::Primary);
+    frames(&mut h, 2);
+    let runs = told.runs();
+    assert_eq!(
+        runs,
+        [run, run + 1],
+        "the pattern's top announced: {runs:?}"
+    );
+    assert!(h.app.engine_state().sync.synced[1], "SYNC stays on");
+    assert!(h.app.dn2.playing[1], "the box plays on");
+}
+
+#[test]
+fn sync_pressed_on_a_controller_resyncs_a_playing_box_master_or_not_and_does_nothing_to_a_stopped_one()
+ {
+    let (mut h, told) = playing_box("overbridge-resync-controller");
+    let run = playing_run(&mut h, &told);
+    h.press(Action::Sync { deck: 1 });
+    frames(&mut h, 2);
+    assert_eq!(told.runs(), [run, run + 1]);
+    // the restart comes on its bar line, and the box plays that run on
+    for _ in 0..400 {
+        if told.runs() == [run + 1] {
+            break;
+        }
+        h.frame();
+    }
+    // made the master, it restarts on the next bar of the clock it leads
+    h.app
+        .outbox
+        .push(Command::Sync(SyncCommand::SetMaster(Some(1))));
+    frames(&mut h, 4);
+    assert_eq!(h.app.engine_state().sync.master, Some(1));
+    let run = playing_run(&mut h, &told);
+    h.press(Action::Sync { deck: 1 });
+    frames(&mut h, 2);
+    assert_eq!(told.runs(), [run, run + 1], "the master resyncs too");
+    h.app.outbox.push(Command::Deck(1, DeckCommand::Pause));
+    frames(&mut h, 2);
+    told.runs();
+    h.press(Action::Sync { deck: 1 });
+    frames(&mut h, 2);
+    assert_eq!(told.runs(), [0], "stopped: nothing starts");
+    assert!(h.app.engine_state().sync.synced[1], "SYNC stays on");
 }

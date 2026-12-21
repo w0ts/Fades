@@ -47,6 +47,8 @@ pub struct FakeSync {
     pub starts: u64,
     /// At every restart of a running pattern: how many frames after it the old clock's tick (1/96 quarter) would come.
     pub old_clock: Vec<i64>,
+    /// When each start's first step (the pattern's top) is heard: frames of its own counter.
+    pub tops: Vec<i64>,
     count: Option<u16>,
     moment: Option<i64>,
 }
@@ -81,6 +83,7 @@ impl FakeSync {
             bad: 0,
             starts: 0,
             old_clock: vec![],
+            tops: vec![],
             count: None,
             moment: None,
         }
@@ -145,8 +148,11 @@ impl FakeSync {
             let mut beat = (p0 - o).div_euclid(QUARTER) * QUARTER + o;
             while beat < self.phase {
                 if beat >= p0 && beat >= o {
-                    self.clicks
-                        .push_back(t0 + (beat - p0) * PERIOD / step + super::follow::SOUND_AFTER);
+                    let heard = t0 + (beat - p0) * PERIOD / step + super::follow::SOUND_AFTER;
+                    if beat == o {
+                        self.tops.push(heard);
+                    }
+                    self.clicks.push_back(heard);
                 }
                 beat += QUARTER;
             }

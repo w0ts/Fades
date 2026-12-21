@@ -705,8 +705,13 @@ impl DeckView {
         compact: bool,
         out: &mut Vec<Command>,
     ) {
-        // An Overbridge deck's box always follows: its SYNC is on, greyed.
+        // An Overbridge deck's box always follows: its SYNC is on, greyed
+        // while the box is stopped; pressed while it plays, it resyncs.
         let forced = crate::dn2::master::sync_forced(self.dn2.look.is_some());
+        let press = crate::dn2::master::sync_press(
+            self.dn2.look.is_some(),
+            self.dn2.look.as_ref().is_some_and(|l| l.playing),
+        );
         let lit = forced.unwrap_or_else(|| sync_light(sync, self.index));
         let small = vec2(COMPACT_BUTTON, 22.0);
         let sync_button = if compact {
@@ -719,16 +724,19 @@ impl DeckView {
         } else {
             crate::timecode::exact::HINT
         };
+        let pressable = press != crate::dn2::master::SyncPress::Nothing;
         let sync_button = ui
-            .add_enabled(!self.exact() && forced.is_none(), sync_button)
+            .add_enabled(!self.exact() && pressable, sync_button)
             .on_disabled_hover_text(tr(why));
         let deck = self.index;
         crate::learn_mode::tag(ui, sync_button.rect, Action::Sync { deck });
-        if sync_button
-            .on_hover_text(tr("Synchronise the tempo and phase to the tempo master"))
-            .clicked()
-        {
-            out.push(sync_press(sync, self.index));
+        let hint = if press == crate::dn2::master::SyncPress::Resync {
+            crate::dn2::master::RESYNC_HINT
+        } else {
+            "Synchronise the tempo and phase to the tempo master"
+        };
+        if sync_button.on_hover_text(tr(hint)).clicked() {
+            out.extend(press.command(deck, sync_press(sync, deck)));
         }
         let is_master = sync.master == Some(self.index);
         let master = if compact {
