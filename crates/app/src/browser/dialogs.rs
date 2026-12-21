@@ -25,6 +25,8 @@ pub(super) enum BrowserAsk {
     ClearCollectionOf(usize),
     DeleteNode(i64),
     DeleteSets(Vec<i64>),
+    /// Deletes an Overbridge box's snapshot (its file).
+    DeleteSnapshot(PathBuf),
     /// Deletes these history sessions (a group of the older ones).
     DeleteHistories(Vec<i64>),
     NmlReplace(PathBuf, bool),
@@ -80,6 +82,7 @@ impl Browser {
                 Self::report(result);
                 self.refresh_changed(&[]);
             }
+            BrowserAsk::DeleteSnapshot(path) => self.delete_snapshot(&path),
             BrowserAsk::DeleteSets(sets) => {
                 let result =
                     self.with_lib(|lib| sets.iter().try_for_each(|&id| lib.delete_sample_set(id)));

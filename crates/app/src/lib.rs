@@ -150,6 +150,7 @@ mod single_instance;
 mod slip_roll;
 mod smartlist_editor;
 mod snapshot;
+mod snapshots;
 mod sound_model;
 pub mod spikes;
 mod star_rating;
@@ -512,6 +513,9 @@ struct App {
     /// (`quit_event`), read on the main thread outside the frame.
     quit_asks: Arc<AtomicBool>,
     reset_ask: Option<modal::Ask<()>>,
+    /// The question before a snapshot replaces an Overbridge box's
+    /// project.
+    box_snapshot_ask: Option<modal::Ask<app::box_snapshots::LoadAsk>>,
     /// The question REC asks, and whether it is about stopping.
     rec_ask: Option<(modal::Ask<()>, bool)>,
     /// Set recording: SET, its part file, the question about one a crash
@@ -600,6 +604,7 @@ impl App {
         let guest_stems = dirs::data().join(guests::stems::FOLDER);
         guests::stems::remove(&guest_stems);
         browser.set_guest_stems(Some(guest_stems));
+        browser.set_snapshot_store(snapshots::Store::of_app());
         let mut app = Self::build(settings, engine, kits, browser, true);
         app.streaming = Some(streaming::start());
         app.session_files = session_files::SessionFiles::start(session_files::root());
@@ -805,6 +810,7 @@ impl App {
             quit_ask: None,
             quit_asks: Arc::default(),
             reset_ask: None,
+            box_snapshot_ask: None,
             rec_ask: None,
             set: app::SetState::default(),
             audio_offer: app::AudioOffer::default(),
@@ -1353,6 +1359,7 @@ impl App {
         self.addon_frame(&ctx);
         self.crash_prompt(&ctx);
         self.reset_prompt(&ctx);
+        self.box_snapshot_prompt(&ctx);
         self.browser.trash_prompt(&ctx);
         self.recording_prompt(&ctx);
         self.set_prompt(&ctx);

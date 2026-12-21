@@ -25,6 +25,7 @@ mod cue_menu;
 mod cue_panel;
 pub(crate) mod dn2;
 mod dn2_panels;
+mod dn2_snapshot;
 mod dvs;
 mod dvs_calibration;
 mod dvs_meter;
@@ -596,6 +597,18 @@ pub enum DeckEvent {
         deck: usize,
         id: fades_dn2::usb::BoxId,
     },
+    /// Save the deck's box's project as a snapshot named so.
+    OverbridgeSnapshotSave {
+        deck: usize,
+        name: String,
+    },
+    /// A snapshot dropped on the deck: load it onto the box (asked first).
+    OverbridgeSnapshotLoad {
+        deck: usize,
+        path: std::path::PathBuf,
+    },
+    /// The deck's snapshot note was clicked away.
+    OverbridgeSnapshotDismiss(usize),
     /// An Overbridge deck's settings or routes changed in its panels.
     OverbridgeSettings {
         deck: usize,
@@ -821,9 +834,8 @@ pub struct DeckView {
     pub live: bool,
     /// The deck's DN2 and whether one is offered (`App::poll_dn2`).
     pub(crate) dn2: crate::dn2::DeckDn2,
-    /// An Overbridge deck's panel open over the app.
-    /// The Overbridge deck's settings panel is open.
-    pub(crate) dn2_panel: bool,
+    /// The Overbridge deck's popup open over the app, if any.
+    pub(crate) dn2_popup: Dn2Popup,
     /// The live input's meter, trim, spectrum and scope, while `live`
     /// (`App::feed_live_views`).
     pub(crate) live_view: Option<Box<crate::live_input::LiveView>>,
@@ -836,6 +848,17 @@ pub struct DeckView {
     pub stems_wanted: bool,
     /// The analysis's automatic cues of the loaded track, kept by the app.
     pub automatic: crate::automatic_cues::Marks,
+}
+
+/// The popup an Overbridge deck has open: one at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum Dn2Popup {
+    #[default]
+    Closed,
+    /// The box's settings (and a Digitone II's routes).
+    Settings,
+    /// A new snapshot's name, as typed so far.
+    SnapshotName(String),
 }
 
 impl DeckView {
@@ -925,7 +948,7 @@ impl DeckView {
             live: false,
             live_view: None,
             dn2: crate::dn2::DeckDn2::default(),
-            dn2_panel: false,
+            dn2_popup: Dn2Popup::Closed,
             timecode: None,
             dvs: None,
             stems_wanted: true,

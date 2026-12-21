@@ -49,11 +49,11 @@ pub(crate) fn routed(settings: BoxSettings, p: usize, to: Route, wishes: bool) -
 impl DeckView {
     /// Draws the panel while it is open.
     pub(super) fn dn2_panels(&mut self, ctx: &egui::Context) {
-        if !self.dn2_panel {
+        if self.dn2_popup != super::Dn2Popup::Settings {
             return;
         }
         let Some(look) = self.dn2.look.clone() else {
-            self.dn2_panel = false;
+            self.dn2_popup = super::Dn2Popup::Closed;
             return;
         };
         let groups = look.groups();
@@ -84,7 +84,7 @@ impl DeckView {
             });
         self.send_box_settings(edited.clamped());
         if shown.answer.is_some() {
-            self.dn2_panel = false;
+            self.dn2_popup = super::Dn2Popup::Closed;
         }
     }
 }

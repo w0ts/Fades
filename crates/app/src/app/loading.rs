@@ -354,6 +354,9 @@ impl App {
                     }
                 }
                 BrowserAction::LoadSet { deck, set } => self.load_sample_set(deck, set),
+                BrowserAction::LoadSnapshot { deck, path } => {
+                    self.ask_box_snapshot_load(deck, path);
+                }
                 BrowserAction::ExportSet(set) => self.export_set(set),
                 BrowserAction::ImportSet => self.import_set(),
                 BrowserAction::FoldersChanged(folders) => self.set_music_folders(&folders),
@@ -417,6 +420,13 @@ impl App {
                     let commands = self.dn2.choose(deck, Some(id));
                     self.outbox.extend(commands);
                 }
+                DeckEvent::OverbridgeSnapshotSave { deck, name } => {
+                    self.save_box_snapshot(deck, &name);
+                }
+                DeckEvent::OverbridgeSnapshotLoad { deck, path } => {
+                    self.ask_box_snapshot_load(deck, path);
+                }
+                DeckEvent::OverbridgeSnapshotDismiss(deck) => self.dn2.dismiss_snapshot_note(deck),
                 DeckEvent::OverbridgeSettings { deck, settings } => {
                     self.set_overbridge_settings(deck, settings);
                 }

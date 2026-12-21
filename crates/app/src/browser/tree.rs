@@ -60,6 +60,8 @@ pub enum TreeNode {
     AddonPages,
     /// Fades' own trash (iPhone, iPad).
     Trash,
+    /// OVERBRIDGE: the boxes' snapshots.
+    Overbridge,
 }
 
 impl TreeNode {
@@ -112,6 +114,7 @@ impl TreeNode {
             Self::LibraryXml => "Library XML",
             Self::AddonPages => "Add-on Pages",
             Self::Trash => "Trash",
+            Self::Overbridge => "Overbridge",
         }
     }
 

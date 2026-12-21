@@ -32,6 +32,8 @@ pub enum Event {
     Name(String),
     /// Whether the box runs Wishes, once it answered.
     Wishes(bool),
+    /// What the box runs, for its snapshots (`None` while it is asked).
+    Facts(Option<crate::snapshots::Facts>),
     /// A deck for the engine, on the stream's current ring.
     Deck(Box<Dn2Deck>),
     /// The box or its stream is gone: the channel falls silent.
@@ -60,6 +62,7 @@ impl std::fmt::Debug for Event {
             Self::Link(l) => write!(f, "Link({l:?})"),
             Self::Name(n) => write!(f, "Name({n})"),
             Self::Wishes(on) => write!(f, "Wishes({on})"),
+            Self::Facts(facts) => write!(f, "Facts({facts:?})"),
             Self::Deck(_) => f.write_str("Deck"),
             Self::NoDeck => f.write_str("NoDeck"),
         }
@@ -169,6 +172,8 @@ struct Worker {
     link: Link,
     /// What the deck was told about Wishes.
     wishes: bool,
+    /// What the deck was told the box runs.
+    facts: Option<crate::snapshots::Facts>,
     /// Blocks per USB transfer; nothing opens until it is known.
     transfer: Option<usize>,
 }
@@ -197,6 +202,7 @@ impl Worker {
             built: None,
             link: Link::Off,
             wishes: false,
+            facts: None,
             transfer: None,
         }
     }
@@ -241,6 +247,11 @@ impl Worker {
         if self.keeper.wishes() != self.wishes {
             self.wishes = !self.wishes;
             self.emit(Event::Wishes(self.wishes));
+        }
+        let facts = self.keeper.facts();
+        if facts != self.facts {
+            self.facts.clone_from(&facts);
+            self.emit(Event::Facts(facts));
         }
         if !self.keeper.ready() {
             self.tell(Link::Starting(self.keeper.message()));

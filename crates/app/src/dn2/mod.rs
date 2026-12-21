@@ -21,6 +21,9 @@ pub mod box_settings;
 mod port;
 #[cfg(target_os = "macos")]
 mod session;
+pub mod snapshot_job;
+
+use snapshot_job::Work;
 
 /// Whether a MIDI port's name is a DN2's ("Elektron Digitone II", maybe
 /// with a port number).
@@ -130,6 +133,27 @@ pub struct Look {
     /// What the box's sound waits for before it is heard, while the
     /// engine's deck runs (`App::poll_dn2`).
     pub latency: Option<box_settings::LatencyParts>,
+    /// The box's device type for its snapshots, once Fades knows what it
+    /// runs.
+    pub device_type: Option<String>,
+    /// The deck's snapshot work.
+    pub snapshot: Work,
+}
+
+impl Look {
+    /// Whether a snapshot can be saved now: the box plays, what it runs is
+    /// known, no snapshot work runs.
+    pub fn can_save(&self) -> bool {
+        self.link == Link::Playing && self.device_type.is_some() && !self.snapshot.busy()
+    }
+
+    /// The box's snapshots have not been tried (every box but the
+    /// Digitone II).
+    pub fn untried(&self) -> bool {
+        self.chosen
+            .as_ref()
+            .is_some_and(|c| crate::snapshots::rules::untried(c.usb_pid))
+    }
 }
 
 impl Look {
@@ -193,6 +217,17 @@ pub struct Runtime {
     names: [String; DECKS],
     /// Each deck's box runs Wishes (its session found out).
     wishes: [bool; DECKS],
+    /// What each deck's box runs, once known (for its snapshots).
+    facts: [Option<crate::snapshots::Facts>; DECKS],
+    /// Each deck's snapshot work.
+    work: [Work; DECKS],
+    #[cfg(target_os = "macos")]
+    jobs: [Option<snapshot_job::Job>; DECKS],
+    /// The work the tests' runtime was asked for (it starts none).
+    #[cfg(test)]
+    asked: Vec<(usize, snapshot_job::Ask)>,
+    /// A snapshot was saved since the last look: the library lists it.
+    saved: bool,
     /// The settings each deck's engine deck has (sent again with every
     /// deck built).
     tunings: [Option<fades_engine::dn2_deck::Tuning>; DECKS],
@@ -275,6 +310,8 @@ impl Runtime {
             wishes: self.wishes[d],
             settings: box_settings::BoxSettings::default(),
             latency: None,
+            device_type: self.device_type(d),
+            snapshot: self.work[d].clone(),
         })
     }
 
@@ -283,6 +320,140 @@ impl Runtime {
     pub fn chosen(&self, d: usize) -> Option<(&BoxId, bool)> {
         let id = self.chosen.get(d)?.as_ref()?;
         Some((id, self.wishes[d]))
+    }
+
+    /// Deck `d`'s box's device type, once Fades knows what it runs.
+    pub fn device_type(&self, d: usize) -> Option<String> {
+        let id = self.chosen.get(d)?.as_ref()?;
+        let facts = self.facts.get(d)?.as_ref()?;
+        Some(crate::snapshots::rules::device_type(id, facts.wishes))
+    }
+
+    /// The device types of the boxes plugged in, for the library: a box a
+    /// deck plays, once Fades knows what it runs, by its type ("Wishes"),
+    /// any other by its model.
+    pub fn plugged_types(&self) -> Vec<String> {
+        self.boxes
+            .iter()
+            .map(|b| {
+                (0..DECKS)
+                    .find(|&d| self.taken(d, b))
+                    .and_then(|d| self.device_type(d))
+                    .unwrap_or_else(|| b.name.clone())
+            })
+            .collect()
+    }
+
+    /// What deck `d`'s box runs, once known.
+    pub fn facts(&self, d: usize) -> Option<&crate::snapshots::Facts> {
+        self.facts.get(d)?.as_ref()
+    }
+
+    /// The tests' word of what deck `d`'s box runs (a session finds it
+    /// out from the box).
+    #[cfg(test)]
+    pub fn set_facts(&mut self, d: usize, facts: Option<crate::snapshots::Facts>) {
+        self.wishes[d] = facts.as_ref().is_some_and(|f| f.wishes);
+        self.facts[d] = facts;
+    }
+
+    /// The work the tests' runtime was asked for.
+    #[cfg(test)]
+    pub fn asked(&self) -> &[(usize, snapshot_job::Ask)] {
+        &self.asked
+    }
+
+    /// Whether deck `d` may start snapshot work: an Overbridge deck whose
+    /// box plays, what it runs known, no work running.
+    fn ready_for_work(&self, d: usize) -> Result<(BoxId, crate::snapshots::Facts), String> {
+        let refuse = |text: &str| Err(tr(text).to_string());
+        if d >= DECKS || !self.decks[d] {
+            return refuse("The deck is no Overbridge deck.");
+        }
+        let Some(id) = self.chosen[d].clone() else {
+            return refuse("The deck has no box playing.");
+        };
+        if self.links[d] != Link::Playing {
+            return refuse("The box is not playing yet.");
+        }
+        let Some(facts) = self.facts[d].clone() else {
+            return refuse("The box is still being asked what it runs: try again in a moment.");
+        };
+        if self.work[d].busy() {
+            return refuse("The deck's snapshot work still runs.");
+        }
+        Ok((id, facts))
+    }
+
+    /// Saves deck `d`'s box's project as the snapshot `name` in `store`.
+    pub fn save_snapshot(
+        &mut self,
+        d: usize,
+        name: &str,
+        store: &crate::snapshots::Store,
+    ) -> Result<(), String> {
+        let (id, facts) = self.ready_for_work(d)?;
+        let saved_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |t| t.as_secs());
+        let meta = snapshot_job::new_meta(name, &id, &facts, saved_at);
+        self.start_work(
+            d,
+            id,
+            snapshot_job::Ask::Save {
+                meta: Box::new(meta),
+                store: store.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Loads the snapshot at `path` onto deck `d`'s box (asked and checked
+    /// by the app before).
+    pub fn load_snapshot(
+        &mut self,
+        d: usize,
+        path: std::path::PathBuf,
+        plan: crate::snapshots::LoadPlan,
+    ) -> Result<(), String> {
+        let (id, _) = self.ready_for_work(d)?;
+        self.start_work(d, id, snapshot_job::Ask::Load { path, plan });
+        Ok(())
+    }
+
+    /// Clears what deck `d`'s snapshot work said last.
+    pub fn dismiss_snapshot_note(&mut self, d: usize) {
+        if let Some(work) = self.work.get_mut(d)
+            && !work.busy()
+        {
+            *work = Work::Idle;
+        }
+    }
+
+    /// Whether a snapshot was saved since the last call.
+    pub fn take_saved(&mut self) -> bool {
+        std::mem::take(&mut self.saved)
+    }
+
+    fn start_work(&mut self, d: usize, id: BoxId, ask: snapshot_job::Ask) {
+        self.work[d] = Work::Busy {
+            text: tr("Starting…").to_string(),
+            fraction: None,
+        };
+        #[cfg(test)]
+        self.asked.push((d, ask.clone()));
+        if self.detached {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.jobs[d] = Some(snapshot_job::Job::start(id, ask));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (id, ask);
+            self.work[d] = Work::Trouble(tr("Snapshots need macOS for now.").to_string());
+        }
     }
 
     /// The settings deck `d`'s engine deck was last sent.
@@ -416,6 +587,12 @@ impl Runtime {
         self.links[d] = Link::Off;
         self.names[d].clear();
         self.wishes[d] = false;
+        self.facts[d] = None;
+        self.work[d] = Work::Idle;
+        #[cfg(target_os = "macos")]
+        {
+            self.jobs[d] = None;
+        }
         self.tunings[d] = None;
         self.transfers[d] = None;
         #[cfg(target_os = "macos")]
@@ -440,10 +617,33 @@ impl Runtime {
         self.links[d] = Link::Starting(tr("Connecting to the box…").to_string());
     }
 
+    /// What each deck's snapshot job told.
+    fn poll_jobs(&mut self) {
+        for d in 0..DECKS {
+            let Some(job) = &self.jobs[d] else {
+                continue;
+            };
+            let (told, gone) = job.told();
+            for told in told {
+                match told {
+                    snapshot_job::Told::Saved => self.saved = true,
+                    snapshot_job::Told::Work(work) => self.work[d] = work,
+                }
+            }
+            if gone && self.work[d].busy() {
+                self.work[d] = Work::Trouble(tr("The snapshot work stopped.").to_string());
+            }
+            if !self.work[d].busy() {
+                self.jobs[d] = None;
+            }
+        }
+    }
+
     fn poll_mac(&mut self, output: Option<(u32, u32)>, out: &mut Vec<Command>) {
         if self.detached {
             return;
         }
+        self.poll_jobs();
         let watch = self.watch.get_or_insert_with(port::Watch::start);
         let boxes = watch.boxes();
         self.take_boxes(boxes);
@@ -463,6 +663,7 @@ impl Runtime {
                     session::Event::Link(link) => self.links[d] = link,
                     session::Event::Name(name) => self.names[d] = name,
                     session::Event::Wishes(on) => self.wishes[d] = on,
+                    session::Event::Facts(facts) => self.facts[d] = facts,
                     session::Event::Deck(deck) => {
                         out.push(Command::Dn2(d, Some(deck)));
                         out.push(Command::Dn2Play(d, self.playing[d]));

@@ -246,10 +246,14 @@ fn the_deck_s_one_panel_opens_and_stays_until_done() {
     let state = h.app.engine_state();
     h.app.set_deck_type(0, DeckType::Overbridge, &state);
     h.frame();
-    h.app.decks[0].dn2_panel = true;
+    h.app.decks[0].dn2_popup = crate::deck_view::Dn2Popup::Settings;
     h.ui_frame();
     h.ui_frame();
-    assert!(h.app.decks[0].dn2_panel, "open until Done");
+    assert_eq!(
+        h.app.decks[0].dn2_popup,
+        crate::deck_view::Dn2Popup::Settings,
+        "open until Done"
+    );
     assert!(
         h.app.decks[0]
             .dn2

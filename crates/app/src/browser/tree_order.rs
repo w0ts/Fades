@@ -20,13 +20,14 @@ impl Page {
 impl TreeNode {
     /// Every top-level item of the pane, in the order it shows them until
     /// the person moves one.
-    pub const ORDER: [Self; 20] = [
+    pub const ORDER: [Self; 21] = [
         Self::Next,
         Self::Collections,
         Self::Music,
         Self::SampleSets,
         Self::Recordings,
         Self::Sets,
+        Self::Overbridge,
         Self::Loops,
         Self::History,
         Self::Playlists,
@@ -75,6 +76,7 @@ impl TreeNode {
             "guests" => Self::Guests,
             "dj_software" => Self::DjSoftware,
             "library_xml" => Self::LibraryXml,
+            "overbridge" => Self::Overbridge,
             _ => return None,
         })
     }

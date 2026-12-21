@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use fades_dn2::usb::{BoxId, boxes_on_usb};
+use fades_dn2::wishes::buildinfo::BuildInfoAsk;
 use fades_dn2::wishes::cue_lease::CueLease;
 use fades_dn2::wishes::frame;
 use fades_dn2::wishes::keeper::{KeeperConfig, KeeperState, UsbModeKeeper};
@@ -113,6 +114,8 @@ pub struct KeeperPort {
     /// box's never is.
     port: bool,
     probe: Probe,
+    /// What a Wishes box runs (asked once the probe knows).
+    build: BuildInfoAsk,
     /// The keeper was started or woken for the port as it is now open.
     woken: bool,
     keeper: UsbModeKeeper,
@@ -151,6 +154,7 @@ impl KeeperPort {
         Self {
             port,
             probe: Probe::new(),
+            build: BuildInfoAsk::default(),
             woken: false,
             keeper: UsbModeKeeper::new(KeeperConfig::default(), Instant::now()),
             lease: CueLease::new(),
@@ -198,6 +202,23 @@ impl KeeperPort {
         self.probe.firmware() == Firmware::Wishes
     }
 
+    /// What the box runs, once known (`None` while it is asked): a box
+    /// without Wishes at once, a Wishes box once its BUILDINFO answered or
+    /// did not in time.
+    pub fn facts(&self) -> Option<crate::snapshots::Facts> {
+        if !self.port {
+            return Some(crate::snapshots::Facts::default());
+        }
+        match self.probe.firmware() {
+            Firmware::Asking => None,
+            Firmware::Other => Some(crate::snapshots::Facts::default()),
+            Firmware::Wishes => self.build.done().then(|| crate::snapshots::Facts {
+                wishes: true,
+                build: self.build.info().cloned(),
+            }),
+        }
+    }
+
     /// The flag the engine's deck reads: the cue pair is the cue.
     pub fn cue_pair(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cue_pair)
@@ -230,6 +251,7 @@ impl KeeperPort {
                 self.open = None;
                 // It may come back with another firmware: ask again then.
                 self.probe = Probe::new();
+                self.build = BuildInfoAsk::default();
                 self.woken = false;
                 if self.started {
                     let r = self.keeper.on_port_gone(now);
@@ -272,7 +294,12 @@ impl KeeperPort {
                 self.send(r);
                 let on = self.lease.on_reply(&reply);
                 self.send_raw(on);
+                self.build.on_reply(&reply);
             }
+        }
+        if self.open.is_some() {
+            let question = self.build.tick(now);
+            self.send_raw(question);
         }
         if self.keeper.waiting_for_reply() && self.sent_at.is_some_and(|t| now - t >= REPLY_TIMEOUT)
         {

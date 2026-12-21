@@ -125,6 +125,7 @@ impl Browser {
             TreeNode::Received => self.remote_section(ui, true),
             TreeNode::Computers => self.remote_section(ui, false),
             TreeNode::LibraryXml => self.library_xml_tree(ui),
+            TreeNode::Overbridge => self.overbridge_section(ui),
             TreeNode::AddonPages => self.addon_entries(ui, crate::addon::pages()),
             TreeNode::TrackEditor => self.editor_entry(ui),
             // A part of History, not an item of its own.

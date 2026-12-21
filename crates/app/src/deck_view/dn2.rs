@@ -36,12 +36,15 @@ impl DeckView {
         let top = ui.cursor().top();
         self.box_picker(ui, width);
         self.dn2_buttons(ui, width, out);
+        self.snapshot_line(ui, width);
         let two_rows = self.split.stems;
         let left = height - (ui.cursor().top() - top);
         let controls = super::stem_row::controls_height(two_rows);
         let groups = self.dn2.look.as_ref().is_some_and(crate::dn2::Look::groups);
         let (view, stems) = split_room(left, controls, Space::S, groups);
-        let (room, _) = ui.allocate_exact_size(vec2(width, left.max(0.0)), Sense::hover());
+        let (room, room_response) =
+            ui.allocate_exact_size(vec2(width, left.max(0.0)), Sense::hover());
+        self.snapshot_drop(ui, &room_response);
         if view >= VIEW_LEAST {
             let rect = Rect::from_min_size(room.min, vec2(width, view));
             let ui = &mut ui.new_child(UiBuilder::new().max_rect(rect));
@@ -54,9 +57,10 @@ impl DeckView {
             self.stem_controls_row(ui, two_rows, out);
         }
         self.dn2_panels(ui.ctx());
+        self.snapshot_popup(ui.ctx());
     }
 
-    /// Play across the row, then the box's settings (with a Digitone II's
+    /// Play across the row, then saving a snapshot and the box's settings (with a Digitone II's
     /// routes) as an icon.
     fn dn2_buttons(&mut self, ui: &mut Ui, width: f32, out: &mut Vec<Command>) {
         let Some(look) = &self.dn2.look else {
@@ -64,8 +68,9 @@ impl DeckView {
         };
         let playing = look.playing;
         let gap = ui.spacing().item_spacing.x;
-        let play_width = (width - (ROW + gap)).max(ROW);
+        let play_width = (width - 2.0 * (ROW + gap)).max(ROW);
         let mut open = false;
+        let mut save = false;
         ui.horizontal(|ui| {
             let (icon, text) = if playing {
                 (Icon::Pause, tr("Stop"))
@@ -78,6 +83,7 @@ impl DeckView {
             {
                 out.push(Command::Deck(self.index, DeckCommand::TogglePlay));
             }
+            save = super::dn2_snapshot::save_button(ui, look);
             if ui
                 .add(toolkit::Button::icon(Icon::Sliders).size(vec2(ROW, ROW)))
                 .on_hover_text(tr("The box's settings: latency and routes"))
@@ -87,7 +93,10 @@ impl DeckView {
             }
         });
         if open {
-            self.dn2_panel = true;
+            self.dn2_popup = super::Dn2Popup::Settings;
+        }
+        if save {
+            self.open_snapshot_popup();
         }
     }
 

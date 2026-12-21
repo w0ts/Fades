@@ -90,6 +90,7 @@ impl App {
         });
         let commands = self.dn2.poll(output);
         self.outbox.extend(commands);
+        self.poll_box_snapshots();
         let offered = self.dn2.available();
         let latencies = self.engine.as_mut().ok().map(|e| {
             let controller = e.controller();

@@ -8,6 +8,7 @@ mod automation;
 pub(crate) mod bar_icons;
 pub(crate) mod bar_rows;
 #[cfg(not(target_os = "ios"))]
+pub(crate) mod box_snapshots;
 mod bridge_offer;
 mod centre;
 mod cues;

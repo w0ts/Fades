@@ -60,6 +60,7 @@ mod jobs;
 mod lit;
 mod matches;
 mod next_guests;
+mod overbridge;
 mod own_edits;
 mod playlist_notes;
 mod rating_popup;
@@ -258,6 +259,11 @@ pub enum BrowserAction {
         set: i64,
     },
     ExportSet(i64),
+    /// Load an Overbridge box's snapshot onto a deck's box (asked first).
+    LoadSnapshot {
+        deck: usize,
+        path: std::path::PathBuf,
+    },
     ImportSet,
     FoldersChanged(Vec<PathBuf>),
     /// The Collection menu's choice, for the settings.
@@ -398,6 +404,8 @@ pub struct Browser {
     /// The tree scrolls to the row the encoder is on (this frame only).
     tree_follow: bool,
     tree_actions: Vec<BrowserAction>,
+    /// The Overbridge section: the boxes' snapshots.
+    overbridge: overbridge::Section,
     /// Playlist notes and the comments of the entries shown.
     playlist_notes: playlist_notes::NotesState,
     /// The playlists other people share with this person.
@@ -665,6 +673,7 @@ impl Browser {
             tree_cursor: None,
             tree_follow: false,
             tree_actions: Vec::new(),
+            overbridge: overbridge::Section::default(),
             search: String::new(),
             search_error: None,
             find: false,
