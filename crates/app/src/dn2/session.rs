@@ -13,8 +13,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 use fades_dn2::follow::SyncSink;
 #[cfg(target_os = "macos")]
-use fades_dn2::hostsync::SyncShm;
-#[cfg(target_os = "macos")]
 use fades_dn2::shm::{RingReader, Shm};
 use fades_dn2::usb::BoxId;
 #[cfg(target_os = "macos")]
@@ -589,32 +587,19 @@ impl Worker {
         if self.built.as_deref() == Some(name.as_str()) {
             return;
         }
-        let dn2 = stream.served().id.is_digitone_ii();
         let deck = Shm::open(&name).map(|shm| {
-            let sync = dn2
-                .then(|| {
-                    SyncShm::open(&name)
-                        .map_err(|e| log::warn!("Overbridge sync: {e}"))
-                        .ok()
-                })
-                .flatten();
             Dn2Deck::new(
                 Box::new(RingReader::new(shm)),
-                sync.map(|s| Box::new(s) as Box<dyn SyncSink + Send>),
+                None,
                 f64::from(rate),
                 block as usize,
                 MAX_BLOCK,
                 first_run(),
             )
-            .with_cue_pair(self.keeper.cue_pair())
         });
         match deck {
             Ok(deck) => {
-                let report = dn2
-                    .then(|| SyncShm::open(&name).ok())
-                    .flatten()
-                    .map(|s| Box::new(s) as Box<dyn SyncSink + Send>);
-                let deck = self.watched(deck, report);
+                let deck = self.watched(deck, None);
                 log::info!("Overbridge: deck built on ring {name} for {rate} Hz, block {block}");
                 self.built = Some(name);
                 self.emit(Event::Deck(Box::new(deck)));

@@ -88,11 +88,6 @@ impl SharedMemory {
         Self::open_as(name, len, libc::O_RDONLY, libc::PROT_READ)
     }
 
-    /// Existing memory, to write into as well.
-    pub fn open_writable(name: &str, len: usize) -> Result<Self, String> {
-        Self::open_as(name, len, libc::O_RDWR, libc::PROT_READ | libc::PROT_WRITE)
-    }
-
     fn open_as(
         name: &str,
         len: usize,

@@ -9,12 +9,10 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use super::BoxId;
 use super::devices::{self, Device};
-use super::follow::Allow;
 use super::owners::{self, Blocked};
 use super::pipe::{AudioOptions, AudioPipe, AudioStats};
 use super::region::{Region, RingWriter};
 use super::stream::Stream;
-use super::sync_region::SyncRegion;
 
 /// Why a box's audio does not open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +74,7 @@ fn tag(id: &BoxId, open: u32) -> u32 {
 }
 
 /// The ring's name for this open of the box: at most 19 characters (macOS
-/// allows 31), its sync region's 21.
+/// allows 31).
 fn region_name(pid: u32, id: &BoxId, open: u32) -> String {
     format!("/fades.{pid}.{:06x}", tag(id, open))
 }
@@ -98,8 +96,8 @@ fn check_owners(model: &Device) -> Result<(), OpenError> {
 impl BoxStream {
     /// Opens the box `id` (the first of its model when its serial is
     /// empty): checks that its audio interfaces are free, makes the shared
-    /// ring (and for the Digitone II the sync region beside it) and starts
-    /// the USB pipe into it, `blocks` per transfer (`super::transfer`).
+    /// ring and starts the USB pipe into it, `blocks` per transfer
+    /// (`super::transfer`).
     pub fn open(id: &BoxId, blocks: usize) -> Result<Self, OpenError> {
         let model = devices::by_pid(id.usb_pid)
             .ok_or_else(|| OpenError::Unsupported(format!("USB product id {:04x}", id.usb_pid)))?;
@@ -115,12 +113,7 @@ impl BoxStream {
         let name = region_name(std::process::id(), id, open);
         let region =
             Region::create(&name, model.ins.len(), model.pid).map_err(OpenError::Failed)?;
-        let sync = if id.is_digitone_ii() {
-            Some(SyncRegion::create(&name).map_err(OpenError::Failed)?)
-        } else {
-            None
-        };
-        let sink = Stream::new(RingWriter::new(Arc::clone(&region)), sync, Allow::Song);
+        let sink = Stream::new(RingWriter::new(Arc::clone(&region)));
         let serial = (!id.serial.is_empty()).then_some(id.serial.as_str());
         let pipe = AudioPipe::start_box(
             model,
@@ -146,8 +139,7 @@ impl BoxStream {
         })
     }
 
-    /// The ring's name, for `crate::shm::Shm::open` (and for the Digitone
-    /// II `crate::hostsync::SyncShm::open`).
+    /// The ring's name, for `crate::shm::Shm::open`.
     pub fn shm_name(&self) -> &str {
         self.region.name()
     }
@@ -201,7 +193,6 @@ mod tests {
         let b = region_name(99_999, &id, 1);
         assert_ne!(a, b);
         assert!(a.starts_with("/fades.99999.") && a.len() == 19, "{a}");
-        assert!(a.len() + 2 <= 31, "the sync region's name fits too");
         let other = BoxId {
             serial: "000123456780".into(),
             ..id.clone()

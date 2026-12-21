@@ -4,8 +4,8 @@
 //! - `usb`: the boxes on USB, and one box's stream into a shared ring;
 //! - `shm`: read the box's channels from that ring;
 //! - `audio`: turn them into the deck's buses at the output's rate;
-//! - `follow`: where the deck is in the music, for the stream to lock the
-//!   Digitone II's sequencer to (`hostsync` carries it);
+//! - `follow`: where the deck is in the music, for the Digitone II's
+//!   sequencer to lock to (the Wishes daemon's sync region carries it);
 //! - `wishes`: the cue lease and BUILDINFO question Fades asks a Digitone II
 //!   running Wishes, over its MIDI port;
 //! - `recall`: snapshots of a box's whole project.
@@ -22,8 +22,6 @@ pub mod route;
 pub mod usb;
 pub mod wishes;
 
-#[cfg(target_os = "macos")]
-pub mod hostsync;
 #[cfg(target_os = "macos")]
 pub mod shm;
 #[cfg(target_os = "macos")]
