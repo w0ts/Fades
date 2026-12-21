@@ -7,8 +7,16 @@
 //! The files stay Fades': a copy dn2d hands over (the project's inner
 //! layer) is checked and saved as a `.fsnap`; a snapshot to load is read
 //! from its `.fsnap`, checked, and its inner layer handed to dn2d in a file
-//! of Fades' own in dn2d's folder. The inner layer is the same bytes on
-//! both sides: nothing is converted.
+//! of Fades' own in dn2d's folder. The box's bytes are the same on both
+//! sides: nothing is converted.
+//!
+//! dn2d adds a word to every copy it hands out: the firmware the copy was
+//! made on (`obclient::recall::Made`), which it reads before a load (a
+//! stock box loads only a copy that says stock). Fades keeps the firmware
+//! in the snapshot's description (`Meta::firmware`), its one record of it:
+//! the word is taken off a copy before it is saved, so a `.fsnap` holds the
+//! box's bytes only, as it always did, and is written anew from the
+//! description into the file handed to dn2d (`hand_over`).
 //!
 //! What dn2d says (`News`) is turned into what the deck shows by pure
 //! functions (`on_save`, `on_load`); `save` and `load` run them on the
@@ -24,10 +32,12 @@ use dn2d::{Client, ClientEvent, ClientOptions};
 use fades_dn2::recall::job::Stage;
 use fades_dn2::recall::{Layout, Project, Trailers};
 use fades_dn2::usb::BoxId;
+use obclient::recall::{MADE_MAGIC, Made};
 
 use super::snapshot_job::{Told, Work, copying_text, loaded_note, loading_text};
 use crate::i18n::tr;
 use crate::snapshots::fsnap::Meta;
+use crate::snapshots::rules::saved_on_wishes;
 use crate::snapshots::{LoadPlan, Store};
 
 /// How long connecting to Fades' dn2d may take.
@@ -190,6 +200,26 @@ fn follow<T>(
     }
 }
 
+/// The firmware a snapshot was saved on, as dn2d's word says it.
+pub fn made(meta: &Meta) -> Made {
+    if saved_on_wishes(meta) {
+        let version = (!meta.wishes_version.is_empty()).then(|| meta.wishes_version.clone());
+        Made::Wishes { version }
+    } else {
+        Made::Stock
+    }
+}
+
+/// What Fades hands dn2d to load: a snapshot's bytes (`data`), checked, with
+/// the firmware word of its description (`meta`), in place of any word the
+/// bytes carry (a snapshot saved before the word was taken off).
+pub fn hand_over(meta: &Meta, data: Vec<u8>, layout: Layout) -> Result<Vec<u8>, String> {
+    let project = Project::from_inner(data, layout)?.without(MADE_MAGIC);
+    let theirs = obclient::recall::Project::from_inner(project.inner().to_vec())
+        .map_err(|e| e.to_string())?;
+    Ok(theirs.with_made(&made(meta)).inner().to_vec())
+}
+
 /// Copies the box's project through dn2d and saves it as `meta`'s
 /// snapshot in `store`.
 pub fn save(
@@ -203,8 +233,9 @@ pub fn save(
     client.recall_copy_for(None, false)?;
     let file = follow(&client, &events, stop, to, on_save)?;
     let data = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    // checked as every copy is; dn2d checked completeness and the way back
-    let project = Project::from_inner(data, Layout::DigitoneII)?;
+    // checked as every copy is; dn2d checked completeness and the way back.
+    // Its firmware word goes: the description says the firmware.
+    let project = Project::from_inner(data, Layout::DigitoneII)?.without(MADE_MAGIC);
     let meta = Meta {
         has_trailers: project.has_trailers(),
         project_name: project.name(),
@@ -230,9 +261,9 @@ pub fn load(
 ) -> Result<(), String> {
     let (meta, data) = Store::read(path)?;
     // checked whole before anything goes to dn2d
-    let project = Project::from_inner(data, Layout::of(id.usb_pid))?;
+    let given = hand_over(&meta, data, Layout::of(id.usb_pid))?;
     let folder = dir.join(HAND_OVER);
-    let file = dn2d::recall::write_file(&folder, LOAD_FILE, project.inner())?;
+    let file = dn2d::recall::write_file(&folder, LOAD_FILE, &given)?;
     let ended = (|| {
         let (client, events) = connect(dir)?;
         client.recall_load(&file, plan.trailers == Trailers::Cut)?;

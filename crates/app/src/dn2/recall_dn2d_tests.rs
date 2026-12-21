@@ -10,12 +10,14 @@ use std::time::{Duration, Instant};
 
 use dn2d::embedded::{self, Handle};
 use dn2d::fake::{FakeBackend, FakeControl, OnSet};
+use dn2d::recall::WISHES_ON_STOCK;
 use dn2d::{Config, StreamOptions};
 use fades_dn2::recall::project::{
     IMAGE_END, IMAGE_LEN, IMAGE_MAGIC, STORAGE_VERSION, TRAILER_MAGIC,
 };
 
 use super::*;
+use crate::snapshots::rules::{Facts, Refusal, may_load};
 
 /// A synthetic Digitone II image named `name`.
 pub fn image(name: &str) -> Vec<u8> {
@@ -113,6 +115,13 @@ fn meta(name: &str) -> Meta {
         usb_pid: BoxId::digitone_ii().usb_pid,
         firmware: "wishes".into(),
         ..Meta::default()
+    }
+}
+
+fn stock_meta(name: &str) -> Meta {
+    Meta {
+        firmware: "stock".into(),
+        ..meta(name)
     }
 }
 
@@ -222,6 +231,17 @@ fn a_copy_is_saved_as_a_snapshot_bit_for_bit() {
         ("Set A", "HELD")
     );
     assert!(m.has_trailers);
+    assert_eq!(m.firmware, "wishes", "the firmware is the description's");
+    let handed = std::fs::read(dn2.dir.path().join("recall").join("copy-1.dn2r")).unwrap();
+    assert_eq!(
+        obclient::recall::Project::from_inner(handed)
+            .unwrap()
+            .made(),
+        Some(Made::Wishes {
+            version: Some("2.0.0".into())
+        }),
+        "dn2d's copy carried its word; the snapshot holds the box's bytes only"
+    );
 }
 
 #[test]
@@ -252,8 +272,10 @@ fn a_snapshot_loads_bit_for_bit_and_its_hand_over_file_goes() {
 }
 
 #[test]
-fn a_stock_box_takes_the_snapshot_without_its_wishes_data_only_when_the_question_said_so() {
+fn a_wishes_box_that_does_not_take_its_data_back_takes_the_snapshot_without_it_only_when_the_question_said_so()
+ {
     let dn2 = FakeDn2::start(&project("HELD", None), false);
+    dn2.fake.wishes_11();
     let store_dir = tempfile::tempdir().unwrap();
     let store = Store::at(store_dir.path());
     let want = project("WANT", Some(b"MTRLinserts"));
@@ -283,6 +305,119 @@ fn a_stock_box_takes_the_snapshot_without_its_wishes_data_only_when_the_question
         dn2.holds(),
         project("WANT", None).inner(),
         "the image, bit for bit, without the trailer"
+    );
+}
+
+/// A store in a folder of its own holding `want` saved as `meta`.
+fn saved(meta: &Meta, want: &Project) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = Store::at(dir.path()).save(meta, want.inner()).unwrap();
+    (dir, path)
+}
+
+fn load_on(dn2: &FakeDn2, path: &std::path::Path, trailers: Trailers) -> Result<(), String> {
+    let (to, _rx) = channel();
+    load(
+        dn2.dir.path(),
+        &BoxId::digitone_ii(),
+        path,
+        plan(trailers),
+        &AtomicBool::new(false),
+        &to,
+    )
+}
+
+#[test]
+fn an_earlier_stock_snapshot_without_the_word_loads_onto_a_stock_box() {
+    let dn2 = FakeDn2::start(&project("HELD", None), false);
+    let want = project("WANT", None);
+    // the box's bytes alone, as every .fsnap held before the word
+    let (_store, path) = saved(&stock_meta("Old stock"), &want);
+    let (m, data) = Store::read(&path).unwrap();
+    assert_eq!(data, want.inner());
+    let id = BoxId::digitone_ii();
+    let facts = Facts::default();
+    assert!(may_load(&m, Some(&id), Some(&facts)).is_ok(), "Fades' rule");
+    load_on(&dn2, &path, Trailers::Cut).unwrap();
+    assert_eq!(dn2.holds(), want.inner(), "loaded, bit for bit");
+}
+
+#[test]
+fn a_wishes_snapshot_is_refused_on_a_stock_box() {
+    let dn2 = FakeDn2::start(&project("HELD", None), false);
+    for want in [project("WANT", None), project("WANT", Some(b"MTRLdata"))] {
+        let (_store, path) = saved(&meta("Set W"), &want);
+        let (m, _) = Store::read(&path).unwrap();
+        assert_eq!(
+            may_load(&m, Some(&BoxId::digitone_ii()), Some(&Facts::default())),
+            Err(Refusal::NeedsWishes),
+            "Fades' rule first"
+        );
+        for trailers in [Trailers::Keep, Trailers::Cut] {
+            let r = load_on(&dn2, &path, trailers);
+            assert_eq!(r, Err(WISHES_ON_STOCK.to_string()), "dn2d's too");
+        }
+    }
+    assert_eq!(dn2.holds(), project("HELD", None).inner(), "untouched");
+}
+
+#[test]
+fn the_hand_over_file_carries_the_word_of_the_snapshot_s_description() {
+    let read = |m: &Meta, p: &Project| {
+        let given = hand_over(m, p.inner().to_vec(), Layout::DigitoneII).unwrap();
+        obclient::recall::Project::from_inner(given).unwrap()
+    };
+    let plain = project("P", None);
+    let stock = read(&stock_meta("S"), &plain);
+    assert_eq!(stock.made(), Some(Made::Stock));
+    assert!(stock.loads_on_stock());
+    let wishes = read(&meta("W"), &plain);
+    assert_eq!(wishes.made(), Some(Made::Wishes { version: None }));
+    assert!(!wishes.loads_on_stock());
+    let earlier = Meta {
+        device_type: crate::snapshots::rules::WISHES.into(),
+        firmware: String::new(),
+        wishes_version: "2.0.0".into(),
+        ..meta("E")
+    };
+    assert_eq!(
+        read(&earlier, &plain).made(),
+        Some(Made::Wishes {
+            version: Some("2.0.0".into())
+        }),
+        "an earlier Wishes snapshot says so by its device type"
+    );
+    for (m, p) in [
+        (stock_meta("S"), &plain),
+        (meta("W"), &project("T", Some(b"MTRLx"))),
+    ] {
+        let theirs = read(&m, p);
+        assert_eq!(
+            theirs.trailers(),
+            p.trailers(),
+            "the box's own trailers stay"
+        );
+        assert_eq!(
+            theirs.to_wire(obclient::recall::Trailers::Keep).unwrap(),
+            p.to_wire(Trailers::Keep).unwrap(),
+            "the box gets its own bytes"
+        );
+    }
+    // a file saved with dn2d's word in it: the description decides
+    let worded = obclient::recall::Project::from_inner(plain.inner().to_vec())
+        .unwrap()
+        .with_made(&Made::Wishes { version: None });
+    let given = hand_over(
+        &stock_meta("S"),
+        worded.inner().to_vec(),
+        Layout::DigitoneII,
+    )
+    .unwrap();
+    let theirs = obclient::recall::Project::from_inner(given).unwrap();
+    assert_eq!(
+        theirs.made(),
+        Some(Made::Stock),
+        "one word, the description's"
     );
 }
 

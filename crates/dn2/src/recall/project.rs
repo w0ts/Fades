@@ -270,6 +270,26 @@ impl Project {
         self.image_frame < self.inner.len()
     }
 
+    /// The same project without the skippable frames of `magic` (one a
+    /// program added to a stored copy, not the box's own); every other
+    /// frame stays as it was, in order.
+    #[must_use]
+    pub fn without(&self, magic: u32) -> Self {
+        let mut inner = self.inner[..self.image_frame].to_vec();
+        for (m, data) in self.trailers().into_iter().filter(|t| t.0 != magic) {
+            inner.extend_from_slice(&m.to_le_bytes());
+            // read with a u32 length in from_inner
+            inner.extend_from_slice(&u32::try_from(data.len()).unwrap_or(u32::MAX).to_le_bytes());
+            inner.extend_from_slice(data);
+        }
+        Self {
+            inner,
+            image_frame: self.image_frame,
+            image: self.image.clone(),
+            layout: self.layout,
+        }
+    }
+
     /// What is stored: the inner layer, byte for byte.
     pub fn inner(&self) -> &[u8] {
         &self.inner
@@ -389,6 +409,23 @@ pub(crate) mod tests {
         assert_eq!(p.image(), &image()[..]);
         assert!(p.trailers().is_empty() && !p.has_trailers());
         assert_eq!(p, project());
+    }
+
+    #[test]
+    fn a_frame_another_program_added_is_taken_off_and_the_rest_kept() {
+        const WORD: u32 = 0x184d_2a5d;
+        let plain = project();
+        let box_trailer = skippable(TRAILER_MAGIC, b"MTRL data");
+        let box_own = [plain.inner(), &box_trailer].concat();
+        let with_word = [&box_own[..], &skippable(WORD, b"word")].concat();
+        let p = Project::from_inner(with_word, Layout::DigitoneII).unwrap();
+        let back = p.without(WORD);
+        assert_eq!(back.inner(), &box_own[..], "the box's own bytes");
+        assert_eq!(
+            back,
+            Project::from_inner(box_own, Layout::DigitoneII).unwrap()
+        );
+        assert_eq!(plain.without(WORD), plain, "nothing to take off");
     }
 
     #[test]

@@ -166,7 +166,6 @@ dn2d = { path = "../../vendor/dn2-wishes/app/crates/dn2d" }
 # Wishes' own detection requests and USB-mode keeper (the DN2's MIDI port).
 midir = "0.11.1"
 wishmidi = { path = "../../vendor/dn2-wishes/app/crates/wishmidi" }
-
-# The saved kit the tests' Digitone II editor reads (no DN2): same licence.
-[target.'cfg(any(target_os = "macos", windows))'.dev-dependencies]
+# Wishes' project checks and the firmware word dn2d reads before a load
+# (also the saved kit the tests' Digitone II editor reads).
 obclient = { path = "../../vendor/dn2-wishes/app/crates/obclient" }
