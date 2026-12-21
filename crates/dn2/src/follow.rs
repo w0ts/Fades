@@ -63,6 +63,14 @@ pub const LOOP_AHEAD_FRAMES: f64 = 9_600.0;
 /// Two places this near (quarter notes) are the same.
 const SAME: f64 = 1e-3;
 const BAR_SAME: f64 = 1e-6;
+/// A step of the clock this small (quarter notes; 31 ms at 120 BPM) is a
+/// correction of the same run, as an outside clock's phase nudges are:
+/// the stream moves the box's phase within its run (forward at once; back
+/// by holding it that long). Larger steps start the pattern again.
+pub const NUDGE_BEATS: f64 = 1.0 / 16.0;
+/// A step of whole bars (a loop's wrap, a jump of bars) within this much
+/// (quarter notes; 8 ms at 120 BPM) keeps the bar phase: the run goes on.
+pub const BARS_SLACK: f64 = 1.0 / 64.0;
 /// The DN2 takes tempos from 30 to 300 BPM.
 const TEMPO120_MIN: f64 = 3_600.0;
 const TEMPO120_MAX: f64 = 36_000.0;
@@ -107,6 +115,23 @@ pub struct Clock {
     /// A resync asked for, planned at the next playing block.
     restart_wanted: bool,
     restart: Option<Restart>,
+    /// The music's beats minus the box's: whole bars the music jumped by
+    /// within one run (`carried`). Segments are in the box's beats.
+    offset: f64,
+}
+
+/// What a step of `gap` quarter notes from where the block should begin
+/// does to the run: `Some(bars)` = it goes on, the box's beats moving by
+/// `bars` (whole bars; 0 for a small nudge); `None` = a new run.
+pub fn carried(gap: f64, bar: f64) -> Option<f64> {
+    if !gap.is_finite() {
+        return None;
+    }
+    if gap.abs() <= NUDGE_BEATS {
+        return Some(0.0);
+    }
+    let bars = (gap / bar).round() * bar;
+    ((gap - bars).abs() <= BARS_SLACK).then_some(bars)
 }
 
 fn tempo120(bpm: f64) -> u16 {
@@ -156,12 +181,24 @@ impl Clock {
         let bar = bar_of(t);
         let long = frames as f64 * per_frame;
         if t.playing {
-            if self.next.is_none_or(|n| (n - t.beats).abs() > SAME) {
-                // a start or a jump is a fresh start already
-                self.drop_restart();
-                self.begin_run(t, bar, long);
-            } else {
-                self.plan_restart(t, bar, LOOP_AHEAD_FRAMES * per_frame / ratio);
+            let ahead = LOOP_AHEAD_FRAMES * per_frame / ratio;
+            let gap = self.next.map(|n| t.beats - n);
+            match gap {
+                Some(g) if g.abs() <= SAME => self.plan_restart(t, bar, ahead),
+                Some(g) if self.predicted.is_none() && carried(g, bar).is_some() => {
+                    // a nudge or whole bars: the box plays on in its run
+                    let bars = carried(g, bar).unwrap_or(0.0);
+                    self.offset += bars;
+                    if let Some(r) = &mut self.restart {
+                        r.beat += bars;
+                    }
+                    self.plan_restart(t, bar, ahead);
+                }
+                _ => {
+                    // a start or a jump is a fresh start already
+                    self.drop_restart();
+                    self.begin_run(t, bar, long);
+                }
             }
             self.next = Some(t.beats + long);
         } else {
@@ -171,13 +208,19 @@ impl Clock {
         }
         Segment {
             frame,
-            beats: t.beats,
+            beats: t.beats - self.offset,
             beats_per_frame: per_frame / ratio,
             tempo120: tempo120(t.bpm),
             run: if t.playing { self.run } else { 0 },
             start_beat: self.start_beat,
             bar_beats: bar,
         }
+    }
+
+    /// Forgets where the next block should begin: the next playing block
+    /// starts a run (the box was let go meanwhile).
+    pub fn lose_place(&mut self) {
+        self.next = None;
     }
 
     /// Starts the pattern again from the top (a resync): on the first bar
@@ -199,7 +242,7 @@ impl Clock {
             self.restart = Some(Restart { beat, run });
         }
         if let Some(r) = self.restart.filter(|r| t.beats + SAME >= r.beat) {
-            (self.run, self.start_beat, self.restart) = (r.run, r.beat, None);
+            (self.run, self.start_beat, self.restart) = (r.run, r.beat - self.offset, None);
         }
     }
 
@@ -225,11 +268,11 @@ impl Clock {
         let per_frame = t.bpm / 60.0 / out_rate;
         Some(Segment {
             frame: frame + (r.beat - t.beats) / per_frame * ratio,
-            beats: r.beat,
+            beats: r.beat - self.offset,
             beats_per_frame: per_frame / ratio,
             tempo120: tempo120(t.bpm),
             run: r.run,
-            start_beat: r.beat,
+            start_beat: r.beat - self.offset,
             bar_beats: bar_of(t),
         })
     }
@@ -239,9 +282,10 @@ impl Clock {
     fn begin_run(&mut self, t: &Time, bar: f64, long: f64) {
         match self.predicted.take() {
             Some(p) if self.next.is_some() && (t.beats - p.loop_start).abs() <= long + SAME => {
-                (self.run, self.start_beat) = (p.run, p.loop_start);
+                (self.run, self.start_beat) = (p.run, p.loop_start - self.offset);
             }
             p => {
+                self.offset = 0.0;
                 self.run = p.map_or(self.run, |p| p.run) + 1;
                 let zero = t.bar_start.unwrap_or(0.0);
                 let last = zero + ((t.beats + BAR_SAME - zero) / bar).floor() * bar;
@@ -309,11 +353,11 @@ impl Clock {
             .run;
         Some(Segment {
             frame: frame + (e - t.beats) / per_frame * ratio,
-            beats: s,
+            beats: s - self.offset,
             beats_per_frame: per_frame / ratio,
             tempo120: tempo120(t.bpm),
             run,
-            start_beat: s,
+            start_beat: s - self.offset,
             bar_beats: bar,
         })
     }
@@ -486,6 +530,63 @@ mod tests {
             (other.run, other.start_beat),
             (a.run + 2, 4.0),
             "a new run, the next bar"
+        );
+    }
+
+    #[test]
+    fn a_nudge_or_whole_bars_carry_the_run_and_anything_else_starts_one() {
+        assert_eq!(carried(0.05, 4.0), Some(0.0), "a nudge");
+        assert_eq!(carried(-NUDGE_BEATS, 4.0), Some(0.0));
+        assert_eq!(carried(-16.003, 4.0), Some(-16.0), "a loop's wrap");
+        assert_eq!(carried(8.01, 4.0), Some(8.0));
+        assert_eq!(carried(0.07, 4.0), None, "more than a nudge");
+        assert_eq!(carried(2.0, 4.0), None, "half a bar");
+        assert_eq!(carried(3.95, 4.0), None, "a bar, but off its line");
+        assert_eq!(carried(1.0, 4.0), None, "a beat");
+        assert_eq!(carried(f64::NAN, 4.0), None);
+    }
+
+    #[test]
+    fn a_nudge_keeps_the_run_and_its_beats_as_the_clock_has_them() {
+        let mut c = Clock::new(10);
+        let a = give(&mut c, at(4.0));
+        let n = give(&mut c, at(4.07));
+        assert_eq!((n.run, n.start_beat, n.beats), (a.run, 4.0, 4.07));
+        let m = give(&mut c, at(4.06));
+        assert_eq!((m.run, m.beats), (a.run, 4.06), "back 0.03");
+    }
+
+    #[test]
+    fn whole_bars_keep_the_run_and_the_box_s_beats_go_on() {
+        let mut c = Clock::new(10);
+        let first = give(&mut c, at(16.0));
+        give(&mut c, at(16.02));
+        // back four bars, as a loop's wrap
+        let wrap = give(&mut c, at(0.04));
+        assert_eq!((wrap.run, wrap.start_beat), (first.run, 16.0));
+        assert!((wrap.beats - 16.04).abs() < 1e-9, "{}", wrap.beats);
+        // a resync after it: the bar line in the box's beats
+        c.restart();
+        let resync = give(&mut c, at(0.06));
+        assert_eq!(resync.run, first.run);
+        let ahead = c.restart_ahead(&at(0.06), 0.0, 1.0, 48_000.0).unwrap();
+        assert_eq!(
+            (ahead.run, ahead.beats, ahead.start_beat),
+            (first.run + 1, 20.0, 20.0)
+        );
+        assert!((ahead.frame - 3.94 * 24_000.0).abs() < 1e-6);
+        c.next = Some(4.0);
+        let top = give(&mut c, at(4.0));
+        assert_eq!(
+            (top.run, top.start_beat, top.beats),
+            (first.run + 1, 20.0, 20.0)
+        );
+        // a jump of half a bar: a new run, in the clock's beats again
+        c.next = Some(5.0);
+        let half = give(&mut c, at(7.0));
+        assert_eq!(
+            (half.run, half.start_beat, half.beats),
+            (first.run + 2, 8.0, 7.0)
         );
     }
 

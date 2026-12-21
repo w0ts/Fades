@@ -1995,6 +1995,7 @@ dependencies = [
  "fades-formats",
  "fades-library",
  "fades-link",
+ "fades-mixer",
  "fades-mp3",
  "fades-separate",
  "fades-syncdata",

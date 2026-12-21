@@ -88,6 +88,11 @@ pub fn lead_ms(tight: bool) -> f64 {
     f64::from(reach_frames(tight)) / IN_RATE * 1000.0
 }
 
+/// How long (s) the box plays on without being told where the music is:
+/// the stream lets it go when its newest segment is this old (24,000 ring
+/// frames, its `STALE`).
+pub const UNTOLD_LIMIT_S: f64 = 0.5;
+
 /// One DN2 deck, built off the audio thread and handed over whole.
 pub struct Dn2Deck {
     source: Box<dyn FrameSource + Send>,
@@ -121,6 +126,8 @@ pub struct Dn2Deck {
     /// the master clock's jump.
     told_run: u64,
     next_beat: Option<f64>,
+    /// Seconds of output since the box was last told where the music is.
+    untold: f64,
 }
 
 impl std::fmt::Debug for Dn2Deck {
@@ -172,6 +179,7 @@ impl Dn2Deck {
             watch: None,
             told_run: 0,
             next_beat: None,
+            untold: 0.0,
         }
     }
 
@@ -382,14 +390,6 @@ impl Dn2Deck {
         let Some(sync) = &self.sync else {
             return;
         };
-        let Some(played) = self.audio.played() else {
-            if self.playing
-                && let Some(watch) = &self.watch
-            {
-                watch.unfollowed();
-            }
-            return;
-        };
         let time = Time {
             playing: box_runs(self.playing, self.tuning.others_stop, master_stopped),
             bpm,
@@ -399,12 +399,39 @@ impl Dn2Deck {
             loop_beats: None,
         };
         let ratio = IN_RATE / self.rate;
+        let Some(played) = self.audio.played() else {
+            self.coast(&time, frames, ratio);
+            return;
+        };
+        self.untold = 0.0;
         let segment = self.clock.block(&time, frames, played, ratio, self.rate);
         sync.push(&segment);
         if let Some(top) = self.clock.restart_ahead(&time, played, ratio, self.rate) {
             sync.push(&top);
         }
         self.count_run(&time, segment.run, frames);
+    }
+
+    /// A block without the box's sound (the ring primes again): the box
+    /// plays on from the last segment it was told, so the run follows the
+    /// clock through it and goes on when the sound is back. Longer than
+    /// the stream waits for a segment (`UNTOLD_LIMIT_S`), the box has been
+    /// let go: the next segment starts a run, as at any start.
+    fn coast(&mut self, time: &Time, frames: usize, ratio: f64) {
+        if self.playing
+            && let Some(watch) = &self.watch
+        {
+            watch.unfollowed();
+        }
+        self.untold += frames as f64 / self.rate;
+        if self.untold > UNTOLD_LIMIT_S {
+            self.clock.lose_place();
+            return;
+        }
+        let _untold = self.clock.block(time, frames, 0.0, ratio, self.rate);
+        self.next_beat = time
+            .playing
+            .then(|| time.beats + frames as f64 * time.bpm / 60.0 / self.rate);
     }
 
     /// A run that changed while the box ran one (it stops and starts its
@@ -972,8 +999,9 @@ mod tests {
         (deck, written, watch, sink)
     }
 
-    #[test]
-    fn a_ring_that_runs_dry_counts_its_underrun_its_silence_and_the_new_run_it_causes() {
+    /// A playing deck whose ring runs dry for `dry` blocks of 256 frames
+    /// after a steady start: its counts once it plays again.
+    fn after_a_dry_ring(dry: usize) -> crate::dn2_watch::Dn2Counts {
         let (mut d, written, watch, _sink) = watched();
         let mut strip = StemStrip::new(48_000.0);
         let mut out = vec![0.0; 512];
@@ -999,22 +1027,33 @@ mod tests {
             "{steady:?}"
         );
         // the stream stalls: the ring runs dry, the deck primes again
-        for _ in 0..30 {
+        for _ in 0..dry {
             block(&mut d, 0);
         }
         for _ in 0..60 {
             block(&mut d, 512);
         }
-        let after = watch.counts();
+        watch.counts()
+    }
+
+    #[test]
+    fn a_ring_that_runs_dry_counts_its_silence_and_the_box_plays_on_in_its_run() {
+        // 30 blocks: 160 ms
+        let after = after_a_dry_ring(30);
         assert_eq!(after.underruns, 1, "{after:?}");
         assert!(after.silent_frames >= 256 * 10, "{after:?}");
         assert!(after.unfollowed >= 10, "{after:?}");
-        assert_eq!(after.new_runs, 1, "the box starts again: {after:?}");
-        assert!(
-            after.last_gap > 0.1,
-            "the blocks it was not told: {}",
-            after.last_gap
-        );
+        assert_eq!(after.new_runs, 0, "the run goes on: {after:?}");
+        assert_eq!(after.stops, 0);
+    }
+
+    #[test]
+    fn a_ring_dry_for_longer_than_the_stream_waits_starts_a_run_as_any_start() {
+        // 100 blocks: 533 ms, past `UNTOLD_LIMIT_S`
+        let after = after_a_dry_ring(100);
+        assert_eq!(after.new_runs, 1, "{after:?}");
+        // from the last block it still followed: the blocks after the limit
+        assert!(after.last_gap > 0.0, "{}", after.last_gap);
     }
 
     #[test]
@@ -1046,14 +1085,15 @@ mod tests {
             written.fetch_add(256, Ordering::Relaxed);
             d.render(&mut out, &mut strip, FILTER);
             if k == 10 {
-                beat += 0.01;
+                // half a bar: more than a nudge
+                beat += 2.0;
             }
             d.follow(256, (120.0, beat), k >= 15);
             beat += step;
         }
         let c = watch.counts();
         assert_eq!((c.underruns, c.new_runs, c.stops), (0, 1, 1), "{c:?}");
-        assert!((c.last_gap - 0.01).abs() < 1e-9, "{}", c.last_gap);
+        assert!((c.last_gap - 2.0).abs() < 1e-9, "{}", c.last_gap);
     }
 
     #[test]

@@ -98,6 +98,8 @@ rustix = { version = "1.1", features = ["fs"] }
 winresource = { version = "0.1.34", default-features = false }
 
 [dev-dependencies]
+# The stem strip an Overbridge deck renders through (`dn2/follow_bench_tests.rs`).
+fades-mixer = { path = "../mixer" }
 # Feeds a test input to the engine (`app/tests/live_input.rs`).
 rtrb = "0.4.0"
 # Writes a guest drive's one-library database (`app/tests/guests.rs`).
