@@ -14,12 +14,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Quarter notes in a bar of the master clock.
 const BAR_BEATS: f64 = 4.0;
-/// The DN2 plays 3 dB above its own output by default (the User,
-/// 2026-12-20): in the channel and in the headphones alike. 10^(3/20).
-pub const LEVEL_BOOST: f32 = 1.412_537_5;
+/// The box plays 12 dB above its own output by default, in the channel and
+/// in the headphones alike: a groovebox is far quieter than a mastered
+/// track (the User, 2026-12-21). 10^(12/20).
+pub const LEVEL_BOOST: f32 = 3.981_071_7;
 /// The gain boost's default and its limits, dB (the box's settings).
-pub const BOOST_DB: f32 = 3.0;
-pub const BOOST_RANGE: std::ops::RangeInclusive<f32> = 0.0..=12.0;
+pub const BOOST_DB: f32 = 12.0;
+pub const BOOST_RANGE: std::ops::RangeInclusive<f32> = 0.0..=24.0;
 
 /// The gain a boost of `db` gives, within `BOOST_RANGE` (not a number:
 /// the default).
@@ -359,11 +360,11 @@ mod tests {
     fn the_gain_boost_is_in_db_within_its_limits() {
         assert!(
             (boost_gain(BOOST_DB) - LEVEL_BOOST).abs() < 1e-6,
-            "the default is +3 dB"
+            "the default is +12 dB"
         );
         assert!((boost_gain(0.0) - 1.0).abs() < 1e-6);
         assert!((boost_gain(6.0) - 1.995_262_3).abs() < 1e-5);
-        assert!((boost_gain(40.0) - boost_gain(12.0)).abs() < 1e-6, "capped");
+        assert!((boost_gain(40.0) - boost_gain(24.0)).abs() < 1e-6, "capped");
         assert!((boost_gain(-5.0) - 1.0).abs() < 1e-6, "never a cut");
         assert!((boost_gain(f32::NAN) - LEVEL_BOOST).abs() < 1e-6);
     }

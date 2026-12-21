@@ -274,7 +274,7 @@ mod tests {
         let old: BoxSettings = serde_json::from_str(r#"{"safety_ms": 8}"#).unwrap();
         assert!(
             (old.boost_db - BOOST_DB).abs() < f32::EPSILON,
-            "an old save: +3 dB"
+            "an old save: the default"
         );
         let loud = BoxSettings {
             boost_db: 9.0,
@@ -284,7 +284,7 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&loud).unwrap()).unwrap();
         assert!((back.boost_db - 9.0).abs() < f32::EPSILON);
         let wild: BoxSettings = serde_json::from_str(r#"{"boost_db": 99}"#).unwrap();
-        assert!((wild.boost_db - 12.0).abs() < f32::EPSILON, "capped");
+        assert!((wild.boost_db - 24.0).abs() < f32::EPSILON, "capped");
         assert!((loud.tuning(false, false).boost_db - 9.0).abs() < f32::EPSILON);
         assert!((loud.tuning(true, true).boost_db - 9.0).abs() < f32::EPSILON);
     }
