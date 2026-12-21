@@ -9,9 +9,9 @@ use fades_dn2::usb::BoxId;
 use super::{Link, Look, Path, path_for};
 
 /// Whether a deck's box has the editor: a Digitone II, whose sound comes
-/// through the daemon (macOS only for now, as that path).
+/// through the daemon (macOS and Windows, as that path).
 pub fn offered(look: &Look) -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(target_os = "macos", windows))
         && look
             .chosen
             .as_ref()

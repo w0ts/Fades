@@ -105,33 +105,42 @@ pub enum Told {
 }
 
 /// Which way a job reaches the box.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Via {
-    /// Fades' own job on the box's parameter channel.
+    /// Fades' own job on the box's parameter channel (macOS only).
+    #[cfg(target_os = "macos")]
     Usb,
     /// The recall of Fades' dn2d, in this folder, which holds the box.
     Dn2d(PathBuf),
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub use run::Job;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod run {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
+
+    #[cfg(target_os = "macos")]
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[cfg(target_os = "macos")]
     use fades_dn2::recall::usb::{self, Loaded, Progress};
+    #[cfg(target_os = "macos")]
     use fades_dn2::recall::{Layout, Project};
     use fades_dn2::usb::BoxId;
 
-    use super::{Ask, Told, Via, Work, copying_text, loaded_note, loading_text};
+    use super::{Ask, Told, Via, Work};
+    #[cfg(target_os = "macos")]
+    use super::{copying_text, loaded_note, loading_text};
     use crate::dn2::recall_dn2d;
     use crate::i18n::tr;
+    #[cfg(target_os = "macos")]
     use crate::snapshots::Store;
+    #[cfg(target_os = "macos")]
     use crate::snapshots::fsnap::Meta;
 
     /// A running job; dropping it asks it to stop (a load already sent may
@@ -154,6 +163,7 @@ mod run {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn progress(to: &Sender<Told>, p: Progress) {
         let work = match p {
             Progress::Copying { bytes, total } => {
@@ -172,6 +182,7 @@ mod run {
         tell(to, Told::Work(work));
     }
 
+    #[cfg(target_os = "macos")]
     fn save(
         id: &BoxId,
         meta: Meta,
@@ -201,6 +212,7 @@ mod run {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
     fn load(
         id: &BoxId,
         path: &std::path::Path,
@@ -235,9 +247,11 @@ mod run {
                 .name("ob-snapshot".into())
                 .spawn(move || {
                     let r = match (ask, via) {
+                        #[cfg(target_os = "macos")]
                         (Ask::Save { meta, store }, Via::Usb) => {
                             save(&id, *meta, &store, &stopping, &to)
                         }
+                        #[cfg(target_os = "macos")]
                         (Ask::Load { path, plan }, Via::Usb) => {
                             load(&id, &path, plan, &stopping, &to)
                         }

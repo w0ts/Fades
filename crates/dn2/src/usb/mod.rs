@@ -12,7 +12,9 @@
 //! - `params`: the box's parameter channel (interface 3), for snapshots;
 //!   `split` cuts what it reads into messages.
 //!
-//! The USB side is macOS only for now.
+//! The listing works on macOS and Windows; the rest of the USB side is
+//! macOS only (on Windows the maker's driver holds a box's audio
+//! interfaces, and only a Digitone II is reached, through dn2d).
 
 pub mod blocks;
 pub mod devices;
@@ -43,7 +45,12 @@ mod wait;
 #[cfg(target_os = "macos")]
 mod box_stream;
 #[cfg(target_os = "macos")]
-pub use box_stream::{BoxStream, OpenError, Served, boxes_on_usb};
+pub use box_stream::{BoxStream, OpenError, Served};
+
+#[cfg(any(target_os = "macos", windows))]
+mod list;
+#[cfg(any(target_os = "macos", windows))]
+pub use list::boxes_on_usb;
 
 /// The USB vendor id of every Overbridge box.
 pub const ELEKTRON_VID: u16 = 0x1935;

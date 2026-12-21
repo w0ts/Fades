@@ -20,7 +20,7 @@ use wishmidi::usbmode::{CMD_USB_MODE, REPLY_TIMEOUT, UsbModeRequest};
 use wishmidi::{KeeperConfig, KeeperState, UsbModeKeeper};
 
 use super::firmware::{self, Detect, Firmware};
-use super::{is_dn2_port, offered_boxes};
+use super::{OWN_USB, is_dn2_port, offered_boxes, plays_here};
 use crate::i18n::tr;
 
 const CLIENT: &str = "Fades DN2";
@@ -30,8 +30,9 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// for about 2.5 s while the DN2 changes its mode.
 const KEEPER_LOOKS_EVERY: Duration = Duration::from_millis(400);
 
-/// The Overbridge boxes plugged in: looked at by a thread of its own,
-/// every two seconds. Listing only: no box is opened.
+/// The Overbridge boxes plugged in that a deck may play here
+/// (`plays_here`): looked at by a thread of its own, every two seconds.
+/// Listing only: no box is opened.
 #[derive(Debug)]
 pub struct Watch {
     boxes: Arc<Mutex<Vec<BoxId>>>,
@@ -54,7 +55,11 @@ impl Watch {
             .name("dn2-watch".into())
             .spawn(move || {
                 loop {
-                    let now = offered_boxes(boxes_on_usb(), dn2_listed());
+                    let here = boxes_on_usb()
+                        .into_iter()
+                        .filter(|b| plays_here(b, OWN_USB))
+                        .collect();
+                    let now = offered_boxes(here, dn2_listed());
                     *shared.lock().unwrap_or_else(PoisonError::into_inner) = now;
                     std::thread::sleep(LOOK_EVERY);
                 }

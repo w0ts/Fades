@@ -33,13 +33,13 @@ mod deck_drag;
 mod direct;
 mod discard_received;
 mod dn2_deck;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod dn2_editor;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod dn2_firmware;
 mod dn2_master;
 mod dn2_snapshots;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod dn2_snapshots_dn2d;
 mod drop_on_deck;
 mod dvs_calibration;

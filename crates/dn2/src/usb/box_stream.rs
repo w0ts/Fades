@@ -7,8 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use nusb::MaybeFuture;
-
+use super::BoxId;
 use super::devices::{self, Device};
 use super::follow::Allow;
 use super::owners::{self, Blocked};
@@ -16,25 +15,6 @@ use super::pipe::{AudioOptions, AudioPipe, AudioStats};
 use super::region::{Region, RingWriter};
 use super::stream::Stream;
 use super::sync_region::SyncRegion;
-use super::{BoxId, supported_boxes};
-
-/// Every supported box on USB now. Lists the devices only: nothing is
-/// opened or claimed. Empty (and logged) when the list cannot be read.
-pub fn boxes_on_usb() -> Vec<BoxId> {
-    match nusb::list_devices().wait() {
-        Ok(devs) => {
-            let devs: Vec<nusb::DeviceInfo> = devs.collect();
-            supported_boxes(
-                devs.iter()
-                    .map(|d| (d.vendor_id(), d.product_id(), d.serial_number())),
-            )
-        }
-        Err(e) => {
-            log::warn!("Overbridge: cannot list USB devices: {e}");
-            Vec::new()
-        }
-    }
-}
 
 /// Why a box's audio does not open.
 #[derive(Debug, Clone, PartialEq, Eq)]

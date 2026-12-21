@@ -11,7 +11,9 @@
 //! builds the engine's deck. A Digitone II's sound comes through the Wishes
 //! daemon Fades runs (`dn2d_link`), every other box's through Fades' own
 //! USB stream (`fades_dn2::usb::BoxStream`): `path_for`. One deck per box.
-//! macOS only for now: elsewhere nothing is ever offered.
+//! On macOS every supported box is offered; on Windows only the Digitone
+//! II, through dn2d and the maker's driver (`plays_here`); on Linux nothing
+//! is ever offered.
 
 use fades_dn2::usb::BoxId;
 use fades_engine::{Command, DECKS, DeckCommand};
@@ -19,19 +21,19 @@ use fades_engine::{Command, DECKS, DeckCommand};
 use crate::i18n::tr;
 
 pub mod box_settings;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod dn2d_link;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub mod editor;
 pub mod editor_rules;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub mod firmware;
 pub mod master;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod port;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub mod recall_dn2d;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod session;
 pub mod snapshot_job;
 
@@ -43,7 +45,7 @@ pub fn is_dn2_port(name: &str) -> bool {
     name.contains("Digitone II")
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 /// The boxes a deck may play: those on USB, and a Digitone II not on USB
 /// yet while its MIDI port is there (`dn2_port`; Fades switches a Wishes
 /// box to its Overbridge mode, a stock one waits for its owner to).
@@ -71,7 +73,7 @@ pub fn box_label(id: &BoxId, boxes: &[BoxId]) -> String {
     format!("{} · {tail}", id.name)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 /// Deck `d`'s box, when the watch knows it better: a box chosen before it
 /// was on USB (no serial) takes the serial of the one that came.
 fn known(chosen: &BoxId, boxes: &[BoxId]) -> Option<BoxId> {
@@ -135,6 +137,18 @@ pub fn path_for(id: &BoxId) -> Path {
     } else {
         Path::Usb
     }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+/// Whether this system streams a box over Fades' own USB path (macOS):
+/// elsewhere only the boxes dn2d reaches (a Digitone II) can play.
+pub const OWN_USB: bool = cfg!(target_os = "macos");
+
+#[cfg(any(target_os = "macos", windows, test))]
+/// Whether a deck may play the box `id` on a system with (`own_usb`) or
+/// without Fades' own USB stream: there only a box on dn2d's path.
+pub fn plays_here(id: &BoxId, own_usb: bool) -> bool {
+    own_usb || path_for(id) == Path::Dn2d
 }
 
 /// What the deck says while another program holds its DN2 (it plays it
@@ -289,12 +303,12 @@ pub struct Runtime {
     work: [Work; DECKS],
     /// The snapshot last loaded onto each deck's box.
     loaded: [Option<String>; DECKS],
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     jobs: [Option<snapshot_job::Job>; DECKS],
     /// The folder of the dn2d a Digitone II's snapshot work goes through
     /// (`None`: Fades' own, in its usual place). The tests' runtime runs
     /// snapshot work only when it has one (a fake DN2's).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     dn2d_dir: Option<std::path::PathBuf>,
     /// The work the tests' runtime was asked for (it starts none).
     #[cfg(test)]
@@ -307,9 +321,9 @@ pub struct Runtime {
     /// The USB transfer size (blocks) and safety buffer (ms) each deck's
     /// session was asked for; a new session opens its box once it has them.
     transfers: [Option<(usize, f32)>; DECKS],
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     watch: Option<port::Watch>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     sessions: [Option<session::Session>; DECKS],
     /// The output the decks were built for (rate, usual block).
     output: Option<(u32, u32)>,
@@ -350,7 +364,7 @@ impl Runtime {
 
     /// The tests' runtime with a Digitone II plugged in whose snapshot work
     /// goes through the dn2d in `dir` (a fake DN2's).
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub fn detached_on_dn2d(dir: std::path::PathBuf) -> Self {
         Self {
             dn2d_dir: Some(dir),
@@ -383,7 +397,7 @@ impl Runtime {
     /// The app quits: every DN2 goes back to its own mode before the app
     /// is gone.
     pub fn leave(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         for session in self.sessions.iter_mut().filter_map(Option::take) {
             session.finish();
         }
@@ -552,7 +566,7 @@ impl Runtime {
         };
         #[cfg(test)]
         self.asked.push((d, ask.clone()));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             if self.detached && self.dn2d_dir.is_none() {
                 return;
@@ -561,11 +575,17 @@ impl Runtime {
                 Path::Dn2d => snapshot_job::Via::Dn2d(
                     self.dn2d_dir.clone().unwrap_or_else(dn2d_link::dn2d_dir),
                 ),
+                #[cfg(target_os = "macos")]
                 Path::Usb => snapshot_job::Via::Usb,
+                #[cfg(windows)]
+                Path::Usb => {
+                    self.work[d] = Work::Trouble(tr("Snapshots need macOS for now.").to_string());
+                    return;
+                }
             };
             self.jobs[d] = Some(snapshot_job::Job::start(id, ask, via));
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             if self.detached {
                 return;
@@ -629,7 +649,7 @@ impl Runtime {
         let stream = (tuning.transfer_blocks, tuning.safety_ms);
         if self.transfers[d] != Some(stream) {
             self.transfers[d] = Some(stream);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             if let Some(session) = &mut self.sessions[d] {
                 session.set_stream(stream.0, stream.1);
             }
@@ -642,9 +662,9 @@ impl Runtime {
     /// rate and usual block.
     pub fn poll(&mut self, output: Option<(u32, u32)>) -> Vec<Command> {
         let mut out = Vec::new();
-        #[cfg(target_os = "macos")]
-        self.poll_mac(output, &mut out);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(any(target_os = "macos", windows))]
+        self.poll_boxes(output, &mut out);
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = output;
         out
     }
@@ -711,7 +731,7 @@ impl Runtime {
         self.decks[o] && self.chosen[o].as_ref().is_some_and(|c| c.matches(id))
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     /// The watch's list is new: a deck's box chosen before it was on USB
     /// takes the serial of the one that came (its session goes on).
     fn take_boxes(&mut self, boxes: Vec<BoxId>) {
@@ -741,18 +761,18 @@ impl Runtime {
         self.facts[d] = None;
         self.work[d] = Work::Idle;
         self.loaded[d] = None;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             self.jobs[d] = None;
         }
         self.tunings[d] = None;
         self.transfers[d] = None;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         self.start_session(d, self.decks[d]);
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl Runtime {
     /// Starts deck `d`'s session (`on`) or ends it; a new one asks at once
     /// for a deck for the output already known.
@@ -788,7 +808,7 @@ impl Runtime {
         }
     }
 
-    fn poll_mac(&mut self, output: Option<(u32, u32)>, out: &mut Vec<Command>) {
+    fn poll_boxes(&mut self, output: Option<(u32, u32)>, out: &mut Vec<Command>) {
         self.poll_jobs();
         if self.detached {
             return;
@@ -1032,6 +1052,17 @@ mod tests {
         assert_eq!(path_for(&id(0x0b34, "A1", "Digitone II")), Path::Dn2d);
         assert_eq!(path_for(&id(0x0b4a, "S1", "Syntakt")), Path::Usb);
         assert_eq!(path_for(&id(0x0b2c, "D1", "Digitakt")), Path::Usb);
+    }
+
+    #[test]
+    fn without_fades_own_usb_only_a_digitone_ii_plays() {
+        let syntakt = id(0x0b4a, "S1", "Syntakt");
+        let dn2 = id(0x0b34, "A1", "Digitone II");
+        assert!(plays_here(&syntakt, true));
+        assert!(plays_here(&dn2, true));
+        assert!(!plays_here(&syntakt, false), "no own USB stream there");
+        assert!(plays_here(&dn2, false), "through dn2d");
+        assert!(plays_here(&BoxId::digitone_ii(), false));
     }
 
     #[test]

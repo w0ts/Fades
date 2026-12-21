@@ -549,7 +549,7 @@ struct App {
     /// The DN2 decks at run time.
     dn2: dn2::Runtime,
     /// The Digitone II deck's editor.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     dn2_editor: dn2::editor::Editor,
     /// How wide the app's bar's groups were at the last frame (the right
     /// side: to know whether the live key readout fits), to know whether
@@ -637,7 +637,7 @@ impl App {
         // A DN2 on the test machine is never touched.
         app.dn2 = dn2::Runtime::detached(false);
         // Nor does its editor: it draws a saved kit.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             app.dn2_editor = dn2::editor::Editor::new(dn2::editor::offline);
         }
@@ -843,7 +843,7 @@ impl App {
             live_key: live_key::Follower::default(),
             timecode: timecode::Runtime::new(),
             dn2: dn2::Runtime::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             dn2_editor: dn2::editor::Editor::default(),
             bar_widths: app::bar_rows::Widths::default(),
             bar_rows: 1,

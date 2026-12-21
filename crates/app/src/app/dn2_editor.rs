@@ -1,12 +1,13 @@
 //! The Digitone II deck's editor in the app (`dn2::editor`): opened from
 //! the deck's button, drawn with the app's windows, following the deck.
-//! macOS only, as the daemon's path; elsewhere the button never shows.
+//! macOS and Windows, as the daemon's path; elsewhere the button never
+//! shows.
 
 use eframe::egui;
 
 use crate::App;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl App {
     /// The deck's button: the editor of deck `deck`'s box, when it has one.
     pub(crate) fn open_dn2_editor(&mut self, deck: usize) {
@@ -35,7 +36,7 @@ impl App {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 impl App {
     /// No editor here: the deck never offers it.
     pub(crate) fn open_dn2_editor(&mut self, _deck: usize) {}

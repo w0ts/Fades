@@ -4,16 +4,20 @@
 //! stream stops, the output changes or the USB transfer size does (the
 //! stream opens again with it). A Digitone II is opened through the Wishes
 //! daemon Fades runs (`Dn2dLink`), any other box over USB by Fades itself
-//! (`BoxStream`): `super::path_for`.
+//! (`BoxStream`, macOS only): `super::path_for`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(target_os = "macos")]
 use fades_dn2::hostsync::SyncShm;
+#[cfg(target_os = "macos")]
 use fades_dn2::shm::{RingReader, Shm};
-use fades_dn2::usb::{BoxId, BoxStream, OpenError, boxes_on_usb};
+use fades_dn2::usb::BoxId;
+#[cfg(target_os = "macos")]
+use fades_dn2::usb::{BoxStream, OpenError, boxes_on_usb};
 use fades_engine::dn2_deck::Dn2Deck;
 
 use super::dn2d_link::{self, Busy, Dn2dLink, StartError};
@@ -136,6 +140,7 @@ impl Drop for Session {
 }
 
 /// What the deck shows when the box's audio does not open, in plain words.
+#[cfg(target_os = "macos")]
 fn trouble(error: &OpenError) -> Link {
     match error {
         OpenError::NotOnUsb => Link::Starting(tr("Waiting for the box…").to_string()),
@@ -163,6 +168,7 @@ fn waiting(chosen: &BoxId) -> Link {
 
 /// The deck's box, open.
 enum Opened {
+    #[cfg(target_os = "macos")]
     Usb(Box<BoxStream>),
     Dn2d(Box<Dn2dLink>),
 }
@@ -171,6 +177,7 @@ impl Opened {
     /// Why its sound stopped, once it did.
     fn failure(&mut self) -> Option<String> {
         match self {
+            #[cfg(target_os = "macos")]
             Self::Usb(stream) => stream.failure(),
             Self::Dn2d(link) => link.failure(),
         }
@@ -239,6 +246,7 @@ impl Worker {
         // go) before a DN2 is asked back to its own mode.
         match self.stream.take() {
             Some(Opened::Dn2d(link)) => link.finish(),
+            #[cfg(target_os = "macos")]
             Some(Opened::Usb(stream)) => drop(stream),
             None => {}
         }
@@ -337,12 +345,28 @@ impl Worker {
             self.open_dn2d(blocks, now);
             return;
         }
+        self.open_usb(&chosen, blocks, now);
+    }
+
+    /// Any other box than a Digitone II: never offered where Fades has no
+    /// USB stream of its own (`super::plays_here`).
+    #[cfg(not(target_os = "macos"))]
+    fn open_usb(&mut self, chosen: &BoxId, _blocks: usize, _now: Instant) {
+        log::warn!("Overbridge: {} has no stream on this system", chosen.name);
+        self.tell(Link::Trouble(
+            tr("Fades cannot play this box's sound yet.").to_string(),
+        ));
+    }
+
+    /// Opens the box over Fades' own USB stream once it is on USB.
+    #[cfg(target_os = "macos")]
+    fn open_usb(&mut self, chosen: &BoxId, blocks: usize, now: Instant) {
         if !boxes_on_usb().iter().any(|b| chosen.matches(b)) {
-            self.tell(waiting(&chosen));
+            self.tell(waiting(chosen));
             return;
         }
         self.tell(Link::Starting(tr("Opening the box's sound…").to_string()));
-        match BoxStream::open(&chosen, blocks) {
+        match BoxStream::open(chosen, blocks) {
             Ok(stream) => {
                 log::info!(
                     "Overbridge: {} open on {}",
@@ -356,7 +380,7 @@ impl Worker {
             Err(e) => {
                 log::warn!("Overbridge: {}: {e}", chosen.name);
                 let link = if e == OpenError::NotOnUsb {
-                    waiting(&chosen)
+                    waiting(chosen)
                 } else {
                     self.next_try = now + TRY_AGAIN;
                     trouble(&e)
@@ -405,6 +429,7 @@ impl Worker {
             return;
         };
         match &mut self.stream {
+            #[cfg(target_os = "macos")]
             Some(Opened::Usb(_)) => self.build_usb_deck(rate, block),
             Some(Opened::Dn2d(_)) => self.build_dn2d_deck(rate, block),
             None => {}
@@ -480,6 +505,7 @@ impl Worker {
         self.link = Link::Playing;
     }
 
+    #[cfg(target_os = "macos")]
     fn build_usb_deck(&mut self, rate: u32, block: u32) {
         let Some(Opened::Usb(stream)) = &self.stream else {
             return;
@@ -544,6 +570,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn a_box_that_is_not_there_yet_is_waited_for_and_trouble_is_said_plainly() {
         assert_eq!(
             waiting(&BoxId::digitone_ii()),

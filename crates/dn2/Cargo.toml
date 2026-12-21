@@ -17,6 +17,9 @@ lz4_flex = { version = "0.11", default-features = false, features = ["std", "saf
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.190"
+
+# Listing the boxes plugged in (and, on macOS, Fades' own USB stream).
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 nusb = "0.2.9"
 
 [lints]
