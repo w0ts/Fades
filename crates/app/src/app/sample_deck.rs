@@ -1,8 +1,6 @@
 use fades_control::{Action, SamplePart, Trigger};
 use fades_engine::loop_recorder::LoopCopy;
-use fades_engine::{
-    Command, DECKS, DeckCommand, EngineState, SampleDeck, SampleDeckCommand, Track,
-};
+use fades_engine::{Command, DECKS, EngineState, SampleDeck, SampleDeckCommand, Track};
 
 use crate::App;
 use crate::features::Feature;
@@ -28,8 +26,7 @@ impl App {
         }
         match deck_kind {
             DeckKind::SampleDeck => {
-                self.outbox.push(Command::Deck(deck, DeckCommand::Pause));
-                self.outbox.push(Command::Deck(deck, DeckCommand::Unload));
+                self.unload_for_type(deck);
                 let rate = self.output_rate();
                 self.outbox.push(Command::SampleDeck(
                     deck,

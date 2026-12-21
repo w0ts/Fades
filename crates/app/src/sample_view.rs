@@ -134,6 +134,9 @@ pub struct SampleView {
     pub is_master: bool,
     pub is_synced: bool,
     pages_width: f32,
+    /// Something a cell or a slot takes is carried over one this frame:
+    /// it shows where it lands (the deck's card stays as it is).
+    pub drop_over_cell: bool,
 }
 
 impl std::fmt::Debug for SampleView {
@@ -172,6 +175,7 @@ impl SampleView {
             is_master: false,
             is_synced: false,
             pages_width: 0.0,
+            drop_over_cell: false,
         }
     }
 
@@ -588,6 +592,7 @@ impl SampleView {
     ) {
         let t = theme::get(ui.ctx());
         let colour = t.deck(self.deck);
+        self.drop_over_cell = false;
         let Some(state) = state else {
             ui.label(RichText::new(tr("Sample deck starting…")).color(t.text_dim));
             return;
@@ -805,6 +810,10 @@ impl SampleView {
             deck: self.deck,
             slot,
         });
+        self.drop_over_cell |= header.dnd_hover_payload::<TrackDrag>().is_some()
+            || header.dnd_hover_payload::<DeckDrag>().is_some()
+            || header.dnd_hover_payload::<LoopDrag>().is_some()
+            || header.dnd_hover_payload::<SlotDrag>().is_some();
         if let Some(event) = slot_drop(&header, slot, active) {
             self.events.push(event);
         }
@@ -950,9 +959,10 @@ impl SampleView {
                 from: *from,
             });
         }
-        if response.dnd_hover_payload::<TrackDrag>().is_some()
-            || response.dnd_hover_payload::<LoopDrag>().is_some()
-        {
+        let over = response.dnd_hover_payload::<TrackDrag>().is_some()
+            || response.dnd_hover_payload::<LoopDrag>().is_some();
+        self.drop_over_cell |= over;
+        if over {
             ui.painter().rect_stroke(
                 response.rect,
                 2.0,

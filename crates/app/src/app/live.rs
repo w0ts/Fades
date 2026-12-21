@@ -1,4 +1,4 @@
-use fades_engine::{Command, DECKS, DeckCommand, EngineState};
+use fades_engine::{Command, DECKS, EngineState};
 
 use crate::App;
 use crate::dn2::box_settings::{self, BoxSettings, LatencyParts};
@@ -27,8 +27,7 @@ impl App {
             // A deck plays one input: no DN2 either.
             let off = self.dn2.set(deck, false);
             self.outbox.extend(off);
-            self.outbox.push(Command::Deck(deck, DeckCommand::Pause));
-            self.outbox.push(Command::Deck(deck, DeckCommand::Unload));
+            self.unload_for_type(deck);
             // A deck plays one input: its timecode goes off.
             self.settings.timecode.decks[deck].on = false;
         }
@@ -99,6 +98,11 @@ impl App {
         self.settings.timecode.decks[deck].on = false;
         if self.deck_kind(deck) != DeckKind::Track {
             self.set_deck_kind(deck, DeckKind::Track);
+        }
+        // The box plays here now: the track the deck held goes (before
+        // the box's deck takes the engine's).
+        if self.dn2.decks.get(deck) != Some(&true) {
+            self.unload_for_type(deck);
         }
         let saved = self.remembered_box(deck);
         // A box's own name read in an earlier run shows until it is read

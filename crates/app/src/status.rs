@@ -88,6 +88,25 @@ impl DeckType {
         }
     }
 
+    /// Why a music file or a library track does not load onto a deck of
+    /// this type, from any load path (a drop, a button, a controller,
+    /// Next, a file handed over); `None` for the types that play tracks
+    /// (a track deck and a DVS deck). A sample deck takes tracks into its
+    /// cells only, never onto the deck.
+    pub fn refuses_tracks(self) -> Option<&'static str> {
+        match self {
+            Self::Track | Self::Timecode => None,
+            Self::Sample => Some("A sample deck plays its samples"),
+            Self::LiveInput => Some("A live input deck plays its input"),
+            Self::Overbridge => Some("An Overbridge deck plays its box"),
+        }
+    }
+
+    /// Whether a track loads onto a deck of this type (`refuses_tracks`).
+    pub fn takes_tracks(self) -> bool {
+        self.refuses_tracks().is_none()
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Track => "Track",
@@ -222,6 +241,31 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_track_and_dvs_decks_take_tracks_and_the_others_say_why() {
+        for deck_type in DeckType::ALL {
+            let takes = matches!(deck_type, DeckType::Track | DeckType::Timecode);
+            assert_eq!(deck_type.takes_tracks(), takes, "{deck_type:?}");
+            assert_eq!(
+                deck_type.refuses_tracks().is_some(),
+                !takes,
+                "{deck_type:?}"
+            );
+        }
+        assert_eq!(
+            DeckType::Overbridge.refuses_tracks(),
+            Some("An Overbridge deck plays its box")
+        );
+        assert_eq!(
+            DeckType::Sample.refuses_tracks(),
+            Some("A sample deck plays its samples")
+        );
+        assert_eq!(
+            DeckType::LiveInput.refuses_tracks(),
+            Some("A live input deck plays its input")
+        );
+    }
 
     #[test]
     fn a_deck_saved_as_a_dn2_deck_reads_as_an_overbridge_deck() {

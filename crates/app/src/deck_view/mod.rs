@@ -1258,6 +1258,12 @@ impl DeckView {
         self.informer.post(notice, Some(key), Some(until), now);
     }
 
+    /// The short text of the deck's notice under `key`, while it waits.
+    #[cfg(test)]
+    pub fn notice_of(&self, key: Key) -> Option<&str> {
+        self.informer.short_of(key)
+    }
+
     pub fn clear_notice(&mut self, key: Key) {
         self.informer.remove(key);
     }
@@ -2330,7 +2336,12 @@ impl DeckView {
         let from_deck = response
             .dnd_hover_payload::<crate::sample_view::DeckDrag>()
             .is_some_and(|d| d.0 != self.index);
-        if from_deck || response.dnd_hover_payload::<TrackDrag>().is_some() {
+        let carried = from_deck || response.dnd_hover_payload::<TrackDrag>().is_some();
+        if let Some(why) = self.deck_type().refuses_tracks() {
+            self.refuse_track_drop(ui, response, carried, why);
+            return;
+        }
+        if carried {
             let t = theme::get(ui.ctx());
             let color = t.deck(self.index);
             let painter = ui.painter();
@@ -2360,6 +2371,20 @@ impl DeckView {
                 from: from.0,
             });
         }
+    }
+
+    /// A track or a deck carried over a deck whose type takes no track:
+    /// the forbidden sign and `why` (a sample deck's cells take tracks as
+    /// samples: over one, the cell shows where it lands), and a drop there
+    /// loads nothing onto the deck.
+    fn refuse_track_drop(&mut self, ui: &Ui, card: &egui::Response, carried: bool, why: &str) {
+        let over_cell = self.sample_deck.as_ref().is_some_and(|s| s.drop_over_cell);
+        if carried && !over_cell {
+            crate::toolkit::drop_zone::refuses(ui, card.rect, crate::i18n::tr(why));
+        }
+        // Taken and dropped: the carry ends here, with nothing loaded.
+        let _ = crate::widgets::released::<TrackDrag>(card);
+        let _ = crate::widgets::released::<crate::sample_view::DeckDrag>(card);
     }
 
     pub fn contains(&self, pos: egui::Pos2) -> bool {

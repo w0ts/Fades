@@ -39,16 +39,26 @@ impl App {
         self.settings.load_only_stopped && self.decks_in_use().get(deck) == Some(&true)
     }
 
-    /// Whether the app refuses a load onto `deck` now: a live input deck,
-    /// or one playing with its fader up, with loads only on stopped decks.
+    /// Why `deck`'s type takes no track (`DeckType::refuses_tracks`): an
+    /// Overbridge, sample or live input deck.
+    pub(crate) fn refuses_tracks(&self, deck: usize) -> Option<&'static str> {
+        (deck < self.decks.len())
+            .then(|| self.deck_type(deck).refuses_tracks())
+            .flatten()
+    }
+
+    /// Whether the app refuses a load onto `deck` now: a deck whose type
+    /// takes no track, or one playing with its fader up, with loads only
+    /// on stopped decks.
     pub(super) fn load_refused(&self, deck: usize) -> bool {
-        self.decks.get(deck).is_some_and(|d| d.live) || self.load_locked(deck)
+        self.refuses_tracks(deck).is_some() || self.load_locked(deck)
     }
 
     pub(super) fn may_load(&mut self, deck: usize) -> bool {
         use crate::deck_informer::{Key, Notice};
-        if self.decks.get(deck).is_some_and(|d| d.live) {
-            self.decks[deck].notify_for(Notice::deck_type(), Key::DeckType);
+        if let Some(why) = self.refuses_tracks(deck) {
+            let notice = Notice::deck_type(crate::i18n::tr(why));
+            self.decks[deck].notify_for(notice, Key::DeckType);
             return false;
         }
         let blocked = self.load_locked(deck);
@@ -58,6 +68,22 @@ impl App {
             self.decks[deck].notify_for(notice, Key::DeckLocked);
         }
         !blocked
+    }
+
+    /// `deck` turned into a type that takes no track (an Overbridge,
+    /// sample or live input deck): the track it held goes, from the engine
+    /// and from the panel, so nothing of it (waveform, sections, cues,
+    /// grid, title) shows in the deck, its overview or its strip above the
+    /// decks. A dropped file stays known to the session.
+    pub(crate) fn unload_for_type(&mut self, deck: usize) {
+        if deck >= DECKS {
+            return;
+        }
+        self.keep_dropped(deck);
+        self.outbox.push(Command::Deck(deck, DeckCommand::Pause));
+        self.outbox.push(Command::Deck(deck, DeckCommand::Unload));
+        self.decks[deck].show_empty();
+        self.watch[deck] = None;
     }
 
     pub(crate) fn open_file(&mut self, deck: usize, path: PathBuf) {
@@ -106,7 +132,7 @@ impl App {
         );
         let in_use = self.decks_in_use();
         let mut free: Vec<usize> = (0..self.settings.deck_count.min(self.decks.len()))
-            .filter(|&d| !in_use[d])
+            .filter(|&d| !in_use[d] && self.deck_type(d).takes_tracks())
             .collect();
         free.sort_by_key(|&d| self.playing[d]);
         for path in handed.iter().skip(free.len()) {

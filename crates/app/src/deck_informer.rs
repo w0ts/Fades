@@ -50,12 +50,9 @@ impl Notice {
         )
     }
 
-    pub fn deck_type() -> Self {
-        Self::kept(
-            Level::Warning,
-            "A live input deck cannot load tracks",
-            "Change its deck type first",
-        )
+    /// A track refused by the deck's type: `why` (`DeckType::refuses_tracks`).
+    pub fn deck_type(why: &str) -> Self {
+        Self::kept(Level::Warning, why, "Change its deck type first")
     }
 
     pub fn unplayable() -> Self {
@@ -169,6 +166,16 @@ impl DeckInformer {
         for queue in &mut self.queues {
             queue.retain(|e| e.key != Some(key));
         }
+    }
+
+    /// The short text of the notice posted under `key`, while it waits.
+    #[cfg(test)]
+    pub(crate) fn short_of(&self, key: Key) -> Option<&str> {
+        self.queues
+            .iter()
+            .flatten()
+            .find(|e| e.key == Some(key))
+            .map(|e| e.notice.short.as_str())
     }
 
     #[cfg(test)]
