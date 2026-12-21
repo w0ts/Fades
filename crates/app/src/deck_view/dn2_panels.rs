@@ -1,17 +1,18 @@
 //! An Overbridge deck's one panel, kept for its box: the latency it adds,
 //! on a Digitone II the latency switch (Low latency, or Normal with its
-//! early start), the safety buffer, and on a Digitone II its routes under
-//! them (where each of its pairs goes: a stem, the deck under no stem, or
-//! the headphones; on a box running Wishes the input is its cue mix, locked
-//! to the headphones).
+//! early start), the safety buffer, the USB transfer size, and on a
+//! Digitone II its routes under them (where each of its pairs goes: a stem,
+//! the deck under no stem, or the headphones; on a box running Wishes the
+//! input is its cue mix, locked to the headphones).
 
 use eframe::egui::{self, Ui, vec2};
 use fades_dn2::audio::{SAFETY_MS, SAFETY_RANGE};
 use fades_dn2::route::{self, PAIRS, Route};
+use fades_dn2::usb::transfer;
 
 use super::DeckView;
 use super::dvs_calibration::slider;
-use crate::dn2::box_settings::{BoxSettings, Latency, LatencyParts};
+use crate::dn2::box_settings::{BoxSettings, Latency, LatencyParts, transfer_label};
 use crate::i18n::tr;
 use crate::toolkit::popup::{self, Popup, Size};
 use crate::toolkit::{self, Space, Type};
@@ -147,6 +148,22 @@ fn settings_body(
     popup::hint(
         ui,
         "Room for late USB transfers: less is heard sooner, more never drops out.",
+    );
+    ui.add_space(Space::S);
+    popup::field(ui, "USB transfer", |ui| {
+        for blocks in transfer::CHOICES {
+            let on = s.transfer_blocks == blocks;
+            if ui
+                .add(toolkit::Button::new(&transfer_label(blocks)).lit(on))
+                .clicked()
+            {
+                s.transfer_blocks = blocks;
+            }
+        }
+    });
+    popup::hint(
+        ui,
+        "Smaller transfers reach the deck sooner and come more often. A change opens the box's sound again (a short silence).",
     );
 }
 

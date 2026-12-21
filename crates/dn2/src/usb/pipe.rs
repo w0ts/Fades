@@ -34,6 +34,7 @@ use super::devices::Device;
 use super::find_box;
 use super::owners::DEXT_HINT;
 use super::rt::{self, RT_NOT_TRIED, RT_OK, RtPolicy};
+use super::transfer;
 use crate::sys::raise_thread_priority;
 use nusb::transfer::{Buffer, ControlIn, ControlType, In, Interrupt, Out, Recipient};
 use nusb::{Endpoint, MaybeFuture};
@@ -58,7 +59,7 @@ pub const MAX_BLOCKS: usize = 24;
 pub const DEFAULT_IN_FLIGHT: usize = 12;
 /// OUT carries silence today; when it carries audio, each queued OUT transfer adds 3.5 ms to the DN2's input.
 pub const DEFAULT_OUT_IN_FLIGHT: usize = 4;
-pub const MAX_IN_FLIGHT: usize = 32;
+pub use super::transfer::MAX_IN_FLIGHT;
 /// The ring's allowance for a late delivery beyond one transfer (a reader may size its fill target from it). The 33.3 ms
 /// gap of 2026-12-17 was before the real-time threads; with them two 2-minute soaks on the DN2 passed with worst gaps
 /// 4.4 and 4.0 ms (0 lost, 0 underruns), the second with 10 ms (ring 26 ms instead of 48 ms). --usb-jitter-ms raises it.
@@ -88,7 +89,7 @@ pub struct AudioOptions {
 impl Default for AudioOptions {
     fn default() -> Self {
         AudioOptions {
-            blocks_per_transfer: 24,
+            blocks_per_transfer: transfer::DEFAULT_BLOCKS,
             in_flight: DEFAULT_IN_FLIGHT,
             out_in_flight: DEFAULT_OUT_IN_FLIGHT,
             run_out: true,
@@ -100,6 +101,17 @@ impl Default for AudioOptions {
 }
 
 impl AudioOptions {
+    /// The defaults with `blocks` per transfer (an allowed size), and as many IN transfers in flight as queue the
+    /// same time as the default (`transfer::in_flight`).
+    pub fn for_transfer(blocks: usize) -> Self {
+        let blocks = transfer::allowed(blocks);
+        AudioOptions {
+            blocks_per_transfer: blocks,
+            in_flight: transfer::in_flight(blocks),
+            ..AudioOptions::default()
+        }
+    }
+
     pub fn checked(self) -> Result<AudioOptions, String> {
         if !(MIN_BLOCKS..=MAX_BLOCKS).contains(&self.blocks_per_transfer) {
             return Err(format!(
@@ -879,6 +891,29 @@ mod tests {
         let o = AudioOptions::default();
         assert_eq!(o.frames_per_transfer(), 168);
         assert!((o.transfer_period().as_secs_f64() - 0.0035).abs() < 1e-9);
+    }
+
+    #[test]
+    fn every_transfer_choice_is_a_valid_stream_with_the_same_queue() {
+        let d = AudioOptions::default();
+        assert_eq!(
+            AudioOptions::for_transfer(transfer::DEFAULT_BLOCKS).in_flight,
+            d.in_flight,
+            "the default size keeps today's queue"
+        );
+        for blocks in transfer::CHOICES {
+            let o = AudioOptions::for_transfer(blocks).checked().unwrap();
+            assert_eq!(o.blocks_per_transfer, blocks);
+            assert!(
+                o.queue_headroom() >= Duration::from_micros(33_300),
+                "{blocks}"
+            );
+            assert_eq!(o.jitter_ms, d.jitter_ms);
+        }
+        assert_eq!(
+            AudioOptions::for_transfer(3).blocks_per_transfer,
+            MIN_BLOCKS
+        );
     }
 
     /// The USB queue rides out the worst stall measured before the real-time threads (33.3 ms, 2026-12-17); the ring

@@ -15,11 +15,10 @@
 use crate::resample::{FillController, Frame, RESAMPLER_DELAY_FRAMES, Resampler, ring_target};
 use crate::ring::{CAPACITY, CHANNELS, FrameSource, MARGIN};
 use crate::route::{self, PLAN_CUE, PLAN_MAIN, Plan, Routes, STEM_BUSES};
+use crate::usb::transfer;
 
 /// The DN2's rate.
 pub const IN_RATE: f64 = 48_000.0;
-/// Frames per USB transfer: what lands in the ring at once.
-pub const BURST_FRAMES: u32 = 168;
 /// The fill target grows by this allowance for late transfers: the worst
 /// USB gap measured was 33 ms. The deck's Normal setting.
 pub const SAFETY_MS: f32 = 32.0;
@@ -126,6 +125,8 @@ pub struct Engine {
     target: f64,
     /// The allowance for late transfers in it.
     safety_ms: f32,
+    /// Blocks per USB transfer: what lands in the ring at once.
+    blocks: usize,
     ctl: FillController,
     rs: [Resampler; BUSES],
     /// Input frames read but not used yet, 42 interleaved channels.
@@ -147,27 +148,52 @@ pub struct Engine {
     pub stats: Stats,
 }
 
+/// How the ring is filled: the allowance for late transfers and the USB
+/// transfer size (blocks, `crate::usb::transfer`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fill {
+    pub safety_ms: f32,
+    pub blocks: usize,
+}
+
+impl Default for Fill {
+    fn default() -> Self {
+        Self {
+            safety_ms: SAFETY_MS,
+            blocks: transfer::DEFAULT_BLOCKS,
+        }
+    }
+}
+
 /// The fill target (input frames) for an output's block size and rate,
-/// with `safety_ms` for late transfers.
-pub fn target_frames(block: usize, out_rate: f64, safety_ms: f32) -> f64 {
-    let safety = safety_ms.clamp(*SAFETY_RANGE.start(), *SAFETY_RANGE.end());
+/// with `fill`'s allowance for late transfers and its transfer size.
+pub fn target_frames(block: usize, out_rate: f64, fill: Fill) -> f64 {
+    let safety = fill
+        .safety_ms
+        .clamp(*SAFETY_RANGE.start(), *SAFETY_RANGE.end());
     let jitter = (f64::from(safety) / 1000.0 * IN_RATE).round() as u32;
-    ring_target(BURST_FRAMES, block as u32, IN_RATE, out_rate, jitter)
+    ring_target(
+        transfer::frames(fill.blocks),
+        block as u32,
+        IN_RATE,
+        out_rate,
+        jitter,
+    )
 }
 
 /// How late the DN2's sound is heard, in output frames: the fill target
 /// plus the resampler's look-ahead.
-pub fn latency_frames(block: usize, out_rate: f64, safety_ms: f32) -> f64 {
-    (target_frames(block, out_rate, safety_ms) + RESAMPLER_DELAY_FRAMES) * out_rate / IN_RATE
+pub fn latency_frames(block: usize, out_rate: f64, fill: Fill) -> f64 {
+    (target_frames(block, out_rate, fill) + RESAMPLER_DELAY_FRAMES) * out_rate / IN_RATE
 }
 
 /// Above this fill the backlog is dropped; never more than the ring holds
 /// before the reader would be overrun.
-fn backlog_limit(target: f64, max_block: usize) -> f64 {
+fn backlog_limit(target: f64, max_block: usize, blocks: usize) -> f64 {
     let ring_room = (CAPACITY as u64 - MARGIN) as f64 - max_block as f64 * 2.0;
     (target * BACKLOG_TARGETS)
         .min(ring_room)
-        .max(target + 2.0 * f64::from(BURST_FRAMES))
+        .max(target + 2.0 * f64::from(transfer::frames(blocks)))
 }
 
 impl Engine {
@@ -180,13 +206,14 @@ impl Engine {
         // The most input one block can need: the steered ratio is at most
         // 0.5 % above nominal.
         let stage_cap = (max_block as f64 * IN_RATE / out_rate * 1.01).ceil() as usize + 16;
-        let target = target_frames(block, out_rate, SAFETY_MS);
+        let target = target_frames(block, out_rate, Fill::default());
         Self {
             out_rate,
             block,
             max_block,
             target,
             safety_ms: SAFETY_MS,
+            blocks: transfer::DEFAULT_BLOCKS,
             ctl: FillController::new(IN_RATE, out_rate, target),
             rs: std::array::from_fn(|_| Resampler::new()),
             staging: vec![0.0; stage_cap * CHANNELS],
@@ -207,18 +234,27 @@ impl Engine {
         self.max_block
     }
 
-    pub fn latency_frames(&self) -> f64 {
-        latency_frames(self.block, self.out_rate, self.safety_ms)
+    fn fill(&self) -> Fill {
+        Fill {
+            safety_ms: self.safety_ms,
+            blocks: self.blocks,
+        }
     }
 
-    /// The allowance for late transfers: a new fill target, reached by
-    /// priming again (a short silence). Real-time safe.
-    pub fn set_safety(&mut self, safety_ms: f32) {
-        if safety_ms.to_bits() == self.safety_ms.to_bits() {
+    pub fn latency_frames(&self) -> f64 {
+        latency_frames(self.block, self.out_rate, self.fill())
+    }
+
+    /// The allowance for late transfers and the transfer size: a new fill
+    /// target, reached by priming again (a short silence). Real-time safe.
+    pub fn set_fill(&mut self, fill: Fill) {
+        let blocks = transfer::allowed(fill.blocks);
+        if fill.safety_ms.to_bits() == self.safety_ms.to_bits() && blocks == self.blocks {
             return;
         }
-        self.safety_ms = safety_ms;
-        self.target = target_frames(self.block, self.out_rate, safety_ms);
+        self.safety_ms = fill.safety_ms;
+        self.blocks = blocks;
+        self.target = target_frames(self.block, self.out_rate, self.fill());
         self.restart();
     }
 
@@ -297,7 +333,7 @@ impl Engine {
                 Some(self.ctl.update(self.target))
             }
             Phase::Running => {
-                if fill > backlog_limit(self.target, self.max_block) {
+                if fill > backlog_limit(self.target, self.max_block, self.blocks) {
                     self.stats.backlogs += 1;
                     src.skip((fill - self.target).floor() as u64);
                     return Some(self.ctl.update(self.target));
@@ -542,7 +578,7 @@ mod tests {
     #[test]
     fn a_ring_that_runs_dry_primes_again() {
         let mut e = Engine::new(48_000.0, 256, 256);
-        let target = target_frames(256, 48_000.0, SAFETY_MS) as u64;
+        let target = target_frames(256, 48_000.0, Fill::default()) as u64;
         let mut src = Fake {
             written: target + 10,
             pos: 0,
@@ -554,12 +590,57 @@ mod tests {
         assert!(!e.is_running());
     }
 
+    fn with_safety(safety_ms: f32) -> Fill {
+        Fill {
+            safety_ms,
+            ..Fill::default()
+        }
+    }
+
     #[test]
-    fn the_latency_is_about_42_ms_at_48k_with_256_frames() {
-        let ms = latency_frames(256, 48_000.0, SAFETY_MS) / 48.0;
-        // 168 + 256 + 1,536 + 64 + 2 frames.
-        assert!((ms - 42.2).abs() < 0.1, "{ms} ms");
-        let low = latency_frames(256, 48_000.0, LOW_SAFETY_MS) / 48.0;
-        assert!((ms - low - 24.0).abs() < 0.05, "{low} ms");
+    fn the_latency_is_about_41_5_ms_at_48k_with_256_frames() {
+        let frames = latency_frames(256, 48_000.0, Fill::default());
+        // 168 + 256 + 1,536 + 32 + 2 frames.
+        assert!((frames - 1_994.0).abs() < 1e-9, "{frames}");
+        let low = latency_frames(256, 48_000.0, with_safety(LOW_SAFETY_MS)) / 48.0;
+        assert!((frames / 48.0 - low - 24.0).abs() < 0.05, "{low} ms");
+    }
+
+    #[test]
+    fn a_smaller_transfer_lowers_the_fill_target_by_its_frames() {
+        let at = |blocks, safety_ms| target_frames(256, 48_000.0, Fill { safety_ms, blocks });
+        for safety in [2.0, SAFETY_MS] {
+            assert!((at(24, safety) - at(10, safety) - 98.0).abs() < 1e-9);
+            assert!((at(24, safety) - at(16, safety) - 56.0).abs() < 1e-9);
+            assert!((at(24, safety) - at(12, safety) - 84.0).abs() < 1e-9);
+        }
+        // at 2 ms: one transfer + 256 + 96 + 32 frames
+        assert!((at(24, 2.0) - 552.0).abs() < 1e-9);
+        assert!((at(10, 2.0) - 454.0).abs() < 1e-9);
+        assert_eq!(at(3, 2.0), at(10, 2.0), "an unknown size is an allowed one");
+    }
+
+    #[test]
+    fn a_new_transfer_size_primes_again_on_its_own_target() {
+        let mut e = Engine::new(48_000.0, 256, 256);
+        let mut src = Fake {
+            written: 100_000,
+            pos: 0,
+        };
+        e.render(&mut src, 256);
+        assert!(e.is_running());
+        let before = e.latency_frames();
+        let small = Fill {
+            blocks: 10,
+            ..Fill::default()
+        };
+        e.set_fill(small);
+        assert!(!e.is_running(), "primes again");
+        assert!((before - e.latency_frames() - 98.0).abs() < 1e-9);
+        src.written += 10_000;
+        e.render(&mut src, 256);
+        assert!(e.is_running());
+        e.set_fill(small);
+        assert!(e.is_running(), "the same fill: nothing changes");
     }
 }

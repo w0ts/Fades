@@ -2,7 +2,8 @@
 //! An Overbridge box's audio over USB, inside Fades: no helper process.
 //!
 //! - `devices`: the boxes Fades knows, by USB product id; `blocks`: their
-//!   audio blocks (both pure, everywhere);
+//!   audio blocks; `transfer`: the transfer sizes a box streams with (all
+//!   pure, everywhere);
 //! - `boxes_on_usb`: the supported boxes plugged in (listing only);
 //! - `BoxStream`: one box's audio, from its USB interfaces 1 and 2 into a
 //!   shared ring the deck reads (`crate::shm`), and for the Digitone II the
@@ -13,6 +14,7 @@
 
 pub mod blocks;
 pub mod devices;
+pub mod transfer;
 
 #[cfg(all(test, target_os = "macos"))]
 mod fake_sync;

@@ -119,8 +119,8 @@ impl BoxStream {
     /// Opens the box `id` (the first of its model when its serial is
     /// empty): checks that its audio interfaces are free, makes the shared
     /// ring (and for the Digitone II the sync region beside it) and starts
-    /// the USB pipe into it.
-    pub fn open(id: &BoxId) -> Result<Self, OpenError> {
+    /// the USB pipe into it, `blocks` per transfer (`super::transfer`).
+    pub fn open(id: &BoxId, blocks: usize) -> Result<Self, OpenError> {
         let model = devices::by_pid(id.usb_pid)
             .ok_or_else(|| OpenError::Unsupported(format!("USB product id {:04x}", id.usb_pid)))?;
         if !model.supported() {
@@ -145,7 +145,7 @@ impl BoxStream {
         let pipe = AudioPipe::start_box(
             model,
             serial,
-            AudioOptions::default(),
+            AudioOptions::for_transfer(blocks),
             Arc::new(AudioStats::default()),
             sink,
         )
@@ -236,7 +236,7 @@ mod tests {
             ..BoxId::default()
         };
         assert!(matches!(
-            BoxStream::open(&tonverk),
+            BoxStream::open(&tonverk, crate::usb::transfer::DEFAULT_BLOCKS),
             Err(OpenError::Unsupported(_))
         ));
         let unknown = BoxId {
@@ -244,7 +244,7 @@ mod tests {
             ..BoxId::default()
         };
         assert!(matches!(
-            BoxStream::open(&unknown),
+            BoxStream::open(&unknown, crate::usb::transfer::DEFAULT_BLOCKS),
             Err(OpenError::Unsupported(_))
         ));
     }

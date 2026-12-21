@@ -296,3 +296,44 @@ fn the_settings_show_the_deck_s_latency_and_the_switch_moves_it_by_the_lead() {
     );
     assert!((normal.ring - low.ring).abs() < 1e-3);
 }
+
+#[test]
+fn the_usb_transfer_size_reaches_the_session_and_the_engine_s_deck() {
+    use crate::dn2::box_settings::BoxSettings;
+    let mut h = plugged("overbridge-transfer");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    assert_eq!(h.app.dn2.transfer(0), Some(24), "the session waits for it");
+    let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 48_000.0, 256, 4096, 1);
+    h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
+    h.frame();
+    let mut out = vec![0.0; 2 * 256];
+    h.renderer.render(&mut out, 2, None);
+    h.frame();
+    let latency = |h: &Harness| h.app.decks[0].dn2.look.as_ref().unwrap().latency;
+    let before = latency(&h).expect("the running deck's latency");
+
+    let small = BoxSettings {
+        transfer_blocks: 10,
+        ..BoxSettings::default()
+    };
+    send_settings(&mut h, 0, small);
+    assert_eq!(h.app.dn2.tuning(0).map(|t| t.transfer_blocks), Some(10));
+    assert_eq!(h.app.dn2.transfer(0), Some(10), "the stream opens again");
+    h.renderer.render(&mut out, 2, None);
+    h.frame();
+    let after = latency(&h).unwrap();
+    // one transfer of 168 frames becomes one of 70
+    let less = before.ring - after.ring;
+    assert!((less - 98.0 / 48.0).abs() < 1e-3, "{less} ms");
+    assert_eq!(
+        h.app.decks[0]
+            .dn2
+            .look
+            .as_ref()
+            .map(|l| l.settings.transfer_blocks),
+        Some(10),
+        "the panel shows it"
+    );
+}

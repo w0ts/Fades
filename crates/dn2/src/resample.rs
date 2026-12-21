@@ -113,13 +113,15 @@ impl FillController {
     }
 }
 
-/// Frames kept on top of the computed need (resampler look-ahead, callback
-/// timing noise).
-const MARGIN_FRAMES: f64 = 64.0;
+/// Frames kept on top of the computed need: the reader's look-ahead (a
+/// block's frames + 4 staged, 2 in the resampler). A late output callback
+/// only raises the fill; late USB transfers have the safety allowance.
+const MARGIN_FRAMES: f64 = 32.0;
 
 /// The fill target in input frames: one burst + one output buffer (in
 /// input frames) + the jitter allowance + a small margin. Just before a
 /// burst lands the fill is at its lowest; a burst late by J needs J more.
+/// The burst is one USB transfer, whatever its size.
 pub fn ring_target(burst: u32, out_buf: u32, in_rate: f64, out_rate: f64, jitter: u32) -> f64 {
     f64::from(burst) + f64::from(out_buf) * in_rate / out_rate + f64::from(jitter) + MARGIN_FRAMES
 }

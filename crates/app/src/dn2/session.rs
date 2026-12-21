@@ -1,7 +1,8 @@
 //! One Overbridge deck's worker: a thread that keeps a Wishes DN2 in its
 //! Overbridge mode, opens the deck's box over USB (`BoxStream`), and builds
 //! the engine's deck on the ring the stream writes, again whenever the
-//! box comes back, the stream stops or the output changes.
+//! box comes back, the stream stops, the output changes or the USB transfer
+//! size does (the stream opens again with it).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +41,9 @@ pub enum Event {
 enum Ask {
     /// Build a deck for this output (rate, usual block).
     Deck(u32, u32),
+    /// Stream with this many blocks per USB transfer. The box is opened
+    /// only once the size is known.
+    Transfer(usize),
 }
 
 #[derive(Debug)]
@@ -85,6 +89,14 @@ impl Session {
     /// The output changed (or is first known): a deck for it.
     pub fn want_deck(&mut self, rate: u32, block: u32) {
         if self.asks.send(Ask::Deck(rate, block)).is_err() {
+            log::warn!("Overbridge session ended");
+        }
+    }
+
+    /// The deck's USB transfer size (blocks): an open stream opens again
+    /// with it.
+    pub fn set_transfer(&mut self, blocks: usize) {
+        if self.asks.send(Ask::Transfer(blocks)).is_err() {
             log::warn!("Overbridge session ended");
         }
     }
@@ -157,6 +169,14 @@ struct Worker {
     link: Link,
     /// What the deck was told about Wishes.
     wishes: bool,
+    /// Blocks per USB transfer; nothing opens until it is known.
+    transfer: Option<usize>,
+}
+
+/// Whether a stream open with `current` blocks per transfer (`None`: none
+/// asked yet) opens again for the size `asked`.
+fn reopens(current: Option<usize>, asked: usize) -> bool {
+    current.is_some_and(|c| c != asked)
 }
 
 impl Worker {
@@ -177,6 +197,7 @@ impl Worker {
             built: None,
             link: Link::Off,
             wishes: false,
+            transfer: None,
         }
     }
 
@@ -206,10 +227,15 @@ impl Worker {
     }
 
     fn step(&mut self) {
-        for ask in self.asks.try_iter() {
-            let Ask::Deck(rate, block) = ask;
-            self.output = Some((rate, block));
-            self.built = None;
+        let asks: Vec<Ask> = self.asks.try_iter().collect();
+        for ask in asks {
+            match ask {
+                Ask::Deck(rate, block) => {
+                    self.output = Some((rate, block));
+                    self.built = None;
+                }
+                Ask::Transfer(blocks) => self.set_transfer(blocks),
+            }
         }
         self.keeper.step();
         if self.keeper.wishes() != self.wishes {
@@ -225,6 +251,21 @@ impl Worker {
             self.open();
         }
         self.build_deck();
+    }
+
+    /// A new transfer size: an open stream is closed and the box opened
+    /// again at once with it (a short silence).
+    fn set_transfer(&mut self, blocks: usize) {
+        let reopen = reopens(self.transfer, blocks);
+        self.transfer = Some(blocks);
+        if !reopen || self.stream.is_none() {
+            return;
+        }
+        log::info!("Overbridge: opening again with {blocks} blocks per transfer");
+        self.stream = None;
+        self.built = None;
+        self.emit(Event::NoDeck);
+        self.next_try = Instant::now();
     }
 
     /// A stream that stopped (the box left, a USB error) is let go; the box
@@ -243,7 +284,7 @@ impl Worker {
 
     /// Opens the chosen box once it is on USB.
     fn open(&mut self) {
-        let Some(chosen) = self.chosen.clone() else {
+        let (Some(chosen), Some(blocks)) = (self.chosen.clone(), self.transfer) else {
             return;
         };
         let now = Instant::now();
@@ -256,7 +297,7 @@ impl Worker {
             return;
         }
         self.tell(Link::Starting(tr("Opening the box's sound…").to_string()));
-        match BoxStream::open(&chosen) {
+        match BoxStream::open(&chosen, blocks) {
             Ok(stream) => {
                 log::info!(
                     "Overbridge: {} open on {}",
@@ -334,6 +375,14 @@ fn first_run() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_new_transfer_size_opens_the_stream_again() {
+        assert!(!reopens(None, 24), "the first size opens it");
+        assert!(!reopens(Some(24), 24));
+        assert!(reopens(Some(24), 10));
+        assert!(reopens(Some(10), 24));
+    }
 
     #[test]
     fn a_box_that_is_not_there_yet_is_waited_for_and_trouble_is_said_plainly() {

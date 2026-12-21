@@ -23,6 +23,9 @@ pub const LEVEL_BOOST: f32 = 1.412_537_5;
 pub struct Tuning {
     /// The allowance for late USB transfers in the fill target.
     pub safety_ms: f32,
+    /// Blocks per USB transfer the box streams with
+    /// (`fades_dn2::usb::transfer`): one transfer is in the fill target.
+    pub transfer_blocks: usize,
     /// A start may come `TIGHT_LEAD_MS` late and keep its first bar (the
     /// box's Normal latency); off, the box is heard that much sooner (Low
     /// latency).
@@ -37,6 +40,7 @@ impl Default for Tuning {
     fn default() -> Self {
         Self {
             safety_ms: fades_dn2::audio::SAFETY_MS,
+            transfer_blocks: fades_dn2::usb::transfer::DEFAULT_BLOCKS,
             tight_starts: false,
             routes: route::default_routes(),
             in_locked: false,
@@ -129,10 +133,13 @@ impl Dn2Deck {
         }
     }
 
-    /// The deck's settings. Real-time safe: a new safety primes the ring
-    /// again (a short silence).
+    /// The deck's settings. Real-time safe: a new safety or transfer size
+    /// primes the ring again (a short silence).
     pub fn set_tuning(&mut self, tuning: Tuning) {
-        self.audio.set_safety(tuning.safety_ms);
+        self.audio.set_fill(fades_dn2::audio::Fill {
+            safety_ms: tuning.safety_ms,
+            blocks: tuning.transfer_blocks,
+        });
         self.audio.set_routes(tuning.routes, tuning.in_locked);
         if let Some(sync) = &self.sync {
             sync.set_reach(reach_frames(tuning.tight_starts));
@@ -582,6 +589,30 @@ mod tests {
             (before - d.latency_frames() - 1_152.0).abs() < 1.0,
             "24 ms less"
         );
+    }
+
+    #[test]
+    fn a_smaller_transfer_lowers_the_published_latency_by_its_frames() {
+        let (mut r, _controller) = crate::channel(48_000);
+        r.set_dn2(0, Some(Box::new(deck(None))));
+        let before = published(&r) as f64;
+        let small = Tuning {
+            safety_ms: 2.0,
+            transfer_blocks: 10,
+            ..Tuning::default()
+        };
+        let two_ms = Tuning {
+            safety_ms: 2.0,
+            ..Tuning::default()
+        };
+        r.dn2_command(&crate::Command::Dn2Tune(0, two_ms));
+        let at_24 = published(&r) as f64;
+        r.dn2_command(&crate::Command::Dn2Tune(0, small));
+        let at_10 = published(&r) as f64;
+        // 168 - 70 = 98 frames at 48 kHz
+        let less = at_24 - at_10;
+        assert!((less - 98.0 / 48_000.0 * 1e9).abs() < 2.0, "{less} ns");
+        assert!(before > at_24, "30 ms less safety");
     }
 
     /// The latency the app reads for channel 0.

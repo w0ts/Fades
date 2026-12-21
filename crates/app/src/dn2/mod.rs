@@ -196,6 +196,9 @@ pub struct Runtime {
     /// The settings each deck's engine deck has (sent again with every
     /// deck built).
     tunings: [Option<fades_engine::dn2_deck::Tuning>; DECKS],
+    /// The USB transfer size each deck's session was asked for (blocks);
+    /// a new session opens its box once it has one.
+    transfers: [Option<usize>; DECKS],
     #[cfg(target_os = "macos")]
     watch: Option<port::Watch>,
     #[cfg(target_os = "macos")]
@@ -288,6 +291,12 @@ impl Runtime {
         self.tunings.get(d).copied().flatten()
     }
 
+    /// The USB transfer size deck `d`'s session was last asked for.
+    #[cfg(test)]
+    pub fn transfer(&self, d: usize) -> Option<usize> {
+        self.transfers.get(d).copied().flatten()
+    }
+
     /// The tests' word that deck `d`'s box runs Wishes (a session finds
     /// it out from the box).
     #[cfg(test)]
@@ -296,11 +305,21 @@ impl Runtime {
     }
 
     /// Deck `d`'s settings for the engine: the command when they changed.
+    /// A new USB transfer size goes to the deck's session as well (its
+    /// stream opens again with it).
     pub fn tune(&mut self, d: usize, tuning: fades_engine::dn2_deck::Tuning) -> Option<Command> {
         if d >= DECKS || !self.decks[d] || self.tunings[d] == Some(tuning) {
             return None;
         }
         self.tunings[d] = Some(tuning);
+        let blocks = tuning.transfer_blocks;
+        if self.transfers[d] != Some(blocks) {
+            self.transfers[d] = Some(blocks);
+            #[cfg(target_os = "macos")]
+            if let Some(session) = &mut self.sessions[d] {
+                session.set_transfer(blocks);
+            }
+        }
         Some(Command::Dn2Tune(d, tuning))
     }
 
@@ -398,6 +417,7 @@ impl Runtime {
         self.names[d].clear();
         self.wishes[d] = false;
         self.tunings[d] = None;
+        self.transfers[d] = None;
         #[cfg(target_os = "macos")]
         self.start_session(d, self.decks[d]);
     }

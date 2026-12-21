@@ -1,4 +1,5 @@
-//! An Overbridge deck's settings, kept per box: the safety buffer, on a
+//! An Overbridge deck's settings, kept per box: the safety buffer, the USB
+//! transfer size, on a
 //! Digitone II the latency switch (Low latency, or Normal with its early
 //! start) and where each of its pairs goes. Read field by field: an
 //! earlier file, or one with a field this version does not know (the shift
@@ -9,7 +10,7 @@ use std::time::Duration;
 
 use fades_dn2::audio::{SAFETY_MS, SAFETY_RANGE};
 use fades_dn2::route::{self, PAIRS, Route, Routes};
-use fades_dn2::usb::BoxId;
+use fades_dn2::usb::{BoxId, transfer};
 use fades_engine::dn2_deck::{Tuning, lead_ms};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -73,9 +74,27 @@ impl LatencyParts {
     }
 }
 
+/// What a USB transfer size reads as in the panel: its time, in the fewest
+/// decimals that say it exactly (at most two), else one ("3.5 ms",
+/// "2.3 ms", "1.75 ms", "1.5 ms").
+pub fn transfer_label(blocks: usize) -> String {
+    let ms = transfer::period_ms(blocks);
+    let hundredths = (ms * 100.0).round();
+    let text = if (ms * 100.0 - hundredths).abs() < 1e-6 {
+        let exact = format!("{ms:.2}");
+        exact.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        format!("{ms:.1}")
+    };
+    format!("{text} ms")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoxSettings {
     pub safety_ms: f32,
+    /// Blocks per USB transfer (`transfer::CHOICES`): smaller is heard
+    /// sooner; a change opens the box's stream again.
+    pub transfer_blocks: usize,
     /// The latency switch (`Latency`): Normal = tight starts.
     pub tight_starts: bool,
     pub routes: Routes,
@@ -85,6 +104,7 @@ impl Default for BoxSettings {
     fn default() -> Self {
         Self {
             safety_ms: SAFETY_MS,
+            transfer_blocks: transfer::DEFAULT_BLOCKS,
             tight_starts: false,
             routes: route::default_routes(),
         }
@@ -92,7 +112,8 @@ impl Default for BoxSettings {
 }
 
 impl BoxSettings {
-    /// Within the limits: the safety buffer 2..100 ms.
+    /// Within the limits: the safety buffer 2..100 ms, the transfer size
+    /// one of the choices.
     #[must_use]
     pub fn clamped(self) -> Self {
         let safety = if self.safety_ms.is_finite() {
@@ -102,6 +123,7 @@ impl BoxSettings {
         };
         Self {
             safety_ms: safety.clamp(*SAFETY_RANGE.start(), *SAFETY_RANGE.end()),
+            transfer_blocks: transfer::allowed(self.transfer_blocks),
             ..self
         }
     }
@@ -128,17 +150,20 @@ impl BoxSettings {
     }
 
     /// What the engine's deck takes. Only a Digitone II has its pairs and
-    /// follows the master clock; another box keeps its safety buffer only.
+    /// follows the master clock; another box keeps its safety buffer and
+    /// transfer size only.
     pub fn tuning(&self, digitone_ii: bool, wishes: bool) -> Tuning {
         let s = self.clamped();
         if !digitone_ii {
             return Tuning {
                 safety_ms: s.safety_ms,
+                transfer_blocks: s.transfer_blocks,
                 ..Tuning::default()
             };
         }
         Tuning {
             safety_ms: s.safety_ms,
+            transfer_blocks: s.transfer_blocks,
             tight_starts: s.tight_starts,
             routes: s.routes(wishes),
             in_locked: wishes,
@@ -166,8 +191,15 @@ impl BoxSettings {
                 }
             }
         }
+        let transfer_blocks = value
+            .get("transfer_blocks")
+            .and_then(serde_json::Value::as_u64)
+            .map_or(d.transfer_blocks, |b| {
+                usize::try_from(b).unwrap_or(usize::MAX)
+            });
         Self {
             safety_ms: number("safety_ms", d.safety_ms),
+            transfer_blocks,
             tight_starts: value
                 .get("tight_starts")
                 .and_then(serde_json::Value::as_bool)
@@ -185,6 +217,7 @@ impl Serialize for BoxSettings {
             .collect();
         serde_json::json!({
             "safety_ms": self.safety_ms,
+            "transfer_blocks": self.transfer_blocks,
             "tight_starts": self.tight_starts,
             "routes": routes,
         })
@@ -275,16 +308,42 @@ mod tests {
     }
 
     #[test]
+    fn the_transfer_sizes_read_as_their_times() {
+        let labels = transfer::CHOICES.map(transfer_label);
+        assert_eq!(labels, ["3.5 ms", "2.3 ms", "1.75 ms", "1.5 ms"]);
+    }
+
+    #[test]
+    fn the_transfer_size_is_one_of_the_choices_and_reaches_every_box() {
+        let s = |transfer_blocks| {
+            BoxSettings {
+                transfer_blocks,
+                ..BoxSettings::default()
+            }
+            .clamped()
+        };
+        assert_eq!(BoxSettings::default().transfer_blocks, 24, "as before");
+        assert_eq!(s(12).transfer_blocks, 12);
+        assert_eq!(s(4).transfer_blocks, 10);
+        assert_eq!(s(99).transfer_blocks, 24);
+        assert_eq!(s(13).transfer_blocks, 12);
+        assert_eq!(s(10).tuning(true, false).transfer_blocks, 10);
+        assert_eq!(s(16).tuning(false, false).transfer_blocks, 16);
+    }
+
+    #[test]
     fn settings_are_saved_and_read_back() {
         let mut routes = route::default_routes();
         routes[3] = Route::Headphones;
         routes[route::REVERB] = Route::Stem2;
         let s = BoxSettings {
             safety_ms: 12.0,
+            transfer_blocks: 12,
             tight_starts: true,
             routes,
         };
         let text = serde_json::to_string(&s).unwrap();
+        assert!(text.contains("\"transfer_blocks\":12"), "{text}");
         assert!(text.contains("\"REVERB\":\"stem2\""), "{text}");
         assert!(!text.contains("shift"), "{text}");
         assert_eq!(serde_json::from_str::<BoxSettings>(&text).unwrap(), s);
@@ -310,6 +369,14 @@ mod tests {
             "an unknown route: the default"
         );
         assert_eq!(read("[1, 2]"), BoxSettings::default());
+        // Saved before the transfer size: today's; out of range or not a
+        // size: an allowed one, else the default.
+        assert_eq!(old.transfer_blocks, 24);
+        assert_eq!(read(r#"{"transfer_blocks": 6}"#).transfer_blocks, 10);
+        assert_eq!(read(r#"{"transfer_blocks": 1000}"#).transfer_blocks, 24);
+        assert_eq!(read(r#"{"transfer_blocks": -3}"#).transfer_blocks, 24);
+        assert_eq!(read(r#"{"transfer_blocks": "small"}"#).transfer_blocks, 24);
+        assert_eq!(read(r#"{"transfer_blocks": 1e30}"#).transfer_blocks, 24);
     }
 
     #[test]
@@ -342,6 +409,7 @@ mod tests {
         routes[route::IN] = Route::Stem1;
         let s = BoxSettings {
             safety_ms: 8.0,
+            transfer_blocks: 12,
             tight_starts: true,
             routes,
         };
@@ -356,6 +424,7 @@ mod tests {
             other,
             Tuning {
                 safety_ms: 8.0,
+                transfer_blocks: 12,
                 ..Tuning::default()
             }
         );
