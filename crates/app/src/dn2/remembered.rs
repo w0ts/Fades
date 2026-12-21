@@ -123,6 +123,18 @@ pub fn display_name(id: &BoxId, known: Option<&str>) -> String {
         .map_or_else(|| id.name.clone(), str::to_owned)
 }
 
+/// The most characters a box's own name has (the box keeps 31).
+pub const NAME_MAX: usize = 31;
+
+/// What a name a box `model` tells becomes on the deck: trimmed and cut to
+/// `NAME_MAX` characters; none when it is empty or the model's own name
+/// (the box was given no name of its own).
+pub fn own_name(told: &str, model: &str) -> Option<String> {
+    let name: String = told.trim().chars().take(NAME_MAX).collect();
+    let name = name.trim_end();
+    (!name.is_empty() && !name.eq_ignore_ascii_case(model.trim())).then(|| name.to_owned())
+}
+
 /// Whether the box `id` is among those `plugged`.
 pub fn connected(id: &BoxId, plugged: &[BoxId]) -> bool {
     plugged.iter().any(|b| id.matches(b))
@@ -328,6 +340,31 @@ mod tests {
             Some("Digitone mots is not connected: plug it in to play it here")
         );
         assert_eq!(known(&names, &id(0x0010, "2", "Digitone II")), None);
+    }
+
+    #[test]
+    fn a_told_name_is_trimmed_cut_and_none_when_empty_or_the_model_s() {
+        let model = "Digitone II";
+        assert_eq!(own_name("", model), None);
+        assert_eq!(own_name("   ", model), None);
+        assert_eq!(own_name("Digitone II", model), None, "no name given");
+        assert_eq!(own_name(" digitone ii ", model), None);
+        assert_eq!(
+            own_name(" Digitone II mots ", model).as_deref(),
+            Some("Digitone II mots")
+        );
+        let long = "A box with a name far longer than the box keeps";
+        let cut = own_name(long, model).unwrap();
+        assert_eq!(cut.chars().count(), NAME_MAX);
+        assert!(long.starts_with(&cut));
+        assert_eq!(
+            own_name("Ébène—très-long-nom-de-boîte-à-rythmes", model)
+                .unwrap()
+                .chars()
+                .count(),
+            NAME_MAX,
+            "characters, not bytes"
+        );
     }
 
     #[test]

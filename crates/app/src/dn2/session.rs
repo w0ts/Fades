@@ -37,6 +37,9 @@ pub enum Event {
     Link(Link),
     /// The box's name, once its audio is open.
     Name(String),
+    /// The box's own name as it told it (the model's when it was given
+    /// none): `remembered::own_name` decides what shows.
+    DeviceName(String),
     /// Whether the box runs Wishes, once it answered.
     Wishes(bool),
     /// What the box runs, for its snapshots (`None` while it is asked).
@@ -68,6 +71,7 @@ impl std::fmt::Debug for Event {
         match self {
             Self::Link(l) => write!(f, "Link({l:?})"),
             Self::Name(n) => write!(f, "Name({n})"),
+            Self::DeviceName(n) => write!(f, "DeviceName({n})"),
             Self::Wishes(on) => write!(f, "Wishes({on})"),
             Self::Facts(facts) => write!(f, "Facts({facts:?})"),
             Self::Deck(_) => f.write_str("Deck"),
@@ -282,6 +286,9 @@ impl Worker {
             }
         }
         self.keeper.step();
+        if let Some(name) = self.keeper.take_name() {
+            self.emit(Event::DeviceName(name));
+        }
         if self.keeper.wishes() != self.wishes {
             self.wishes = !self.wishes;
             self.emit(Event::Wishes(self.wishes));
@@ -500,6 +507,10 @@ impl Worker {
             ring.burst
         );
         self.built = Some(ring.key);
+        let model = self.chosen.as_ref().map_or("", |c| c.name.as_str());
+        if let Some(own) = dn2d_link::own_name(&name, model) {
+            self.emit(Event::DeviceName(own));
+        }
         self.emit(Event::Name(name));
         self.emit(Event::Deck(Box::new(deck)));
         self.link = Link::Playing;

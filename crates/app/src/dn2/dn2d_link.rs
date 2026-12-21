@@ -333,6 +333,22 @@ impl Drop for Dn2dLink {
     }
 }
 
+/// The box's own name in what dn2d says the DN2 is (`Dn2dLink::device`),
+/// if it is there: over USB dn2d says the box's product name (the model's),
+/// through the maker's driver the model's followed by the link in brackets;
+/// neither is a name the User gave the box, and then there is none.
+pub fn own_name(device: &str, model: &str) -> Option<String> {
+    let device = device.trim();
+    let model = model.trim();
+    let described = device
+        .strip_prefix(model)
+        .is_some_and(|rest| rest.starts_with(" ("));
+    if described {
+        return None;
+    }
+    super::remembered::own_name(device, model)
+}
+
 fn connect(dir: &Path) -> Result<Client, String> {
     Client::connect(ClientOptions {
         dir: dir.to_path_buf(),

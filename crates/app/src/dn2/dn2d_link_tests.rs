@@ -313,3 +313,27 @@ fn the_box_s_settings_become_dn2d_s_stream() {
 }
 
 const CHANNELS: usize = fades_dn2::ring::CHANNELS;
+
+#[test]
+fn what_dn2d_says_the_box_is_names_it_only_when_it_is_not_the_model() {
+    let dir = Dir::new("device-name");
+    let link = fake_link(&dir);
+    let told = link.device().expect("dn2d says the box");
+    // The fake's name is no model's: it counts as the box's own.
+    assert_eq!(
+        super::own_name(&told, "Digitone II").as_deref(),
+        Some(dn2d::fake::FAKE_NAME)
+    );
+    link.finish();
+    // Over USB dn2d says the product name, through the maker's driver the
+    // model with the link: neither is the box's own name.
+    assert_eq!(super::own_name("Digitone II", "Digitone II"), None);
+    assert_eq!(
+        super::own_name("Digitone II (Overbridge Engine :49165)", "Digitone II"),
+        None
+    );
+    assert_eq!(
+        super::own_name(" Digitone II mots ", "Digitone II").as_deref(),
+        Some("Digitone II mots")
+    );
+}

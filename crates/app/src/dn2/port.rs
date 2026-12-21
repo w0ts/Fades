@@ -20,6 +20,7 @@ use wishmidi::usbmode::{CMD_USB_MODE, REPLY_TIMEOUT, UsbModeRequest};
 use wishmidi::{KeeperConfig, KeeperState, UsbModeKeeper};
 
 use super::firmware::{self, Detect, Firmware};
+use super::name_ask::NameAsk;
 use super::{OWN_USB, is_dn2_port, offered_boxes, plays_here};
 use crate::i18n::tr;
 
@@ -125,6 +126,8 @@ pub struct KeeperPort {
     detect: Detect,
     /// What a Wishes box runs (asked once the detection knows).
     build: BuildInfoAsk,
+    /// The box's own name (asked once it is ready).
+    name: NameAsk,
     /// The keeper was started or woken for the port as it is now open.
     woken: bool,
     keeper: UsbModeKeeper,
@@ -164,6 +167,7 @@ impl KeeperPort {
             port,
             detect: Detect::new(),
             build: BuildInfoAsk::default(),
+            name: NameAsk::default(),
             woken: false,
             keeper: UsbModeKeeper::new(KeeperConfig::default(), Instant::now()),
             lease: CueLease::new(),
@@ -254,6 +258,7 @@ impl KeeperPort {
                 // It may come back with another firmware: ask again then.
                 self.detect = Detect::new();
                 self.build = BuildInfoAsk::default();
+                self.name = NameAsk::default();
                 self.woken = false;
                 if self.started {
                     let r = self.keeper.on_port_gone(now);
@@ -280,14 +285,15 @@ impl KeeperPort {
             self.looked = Some(now);
             self.look(now);
         }
-        self.ask(now);
+        let messages = self.received(now);
+        let messages = self.ask(now, messages);
         if !self.wishes() {
-            self.rx.try_iter().for_each(drop);
             self.cue_pair.store(false, Ordering::Relaxed);
+            self.ask_name(now);
             return;
         }
         self.wake(now);
-        while let Ok(message) = self.rx.try_recv() {
+        for message in messages {
             if let Some(reply) = wishmidi::frame::decode_reply(&message) {
                 if reply.cmd == CMD_USB_MODE {
                     self.sent_at = None;
@@ -321,15 +327,40 @@ impl KeeperPort {
         if held != self.cue_pair.swap(held, Ordering::Relaxed) {
             log::info!("DN2: cue pair {}", if held { "held" } else { "not held" });
         }
+        self.ask_name(now);
+    }
+
+    /// What came from the port since the last step, but the answer to the
+    /// name's question, which the name's ask reads.
+    fn received(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        let messages: Vec<Vec<u8>> = self.rx.try_iter().collect();
+        messages
+            .into_iter()
+            .filter(|m| !self.name.on_message(m, now))
+            .collect()
+    }
+
+    /// Once the box is ready here, its own name is asked (bounded tries).
+    fn ask_name(&mut self, now: Instant) {
+        if self.ready() {
+            let question = self.name.tick(now);
+            self.send_raw(question);
+        }
+    }
+
+    /// The box's own name as it told it, once.
+    pub fn take_name(&mut self) -> Option<String> {
+        self.name.take()
     }
 
     /// While the port is open and the detection still asks: its questions,
-    /// and the answers, which only the detection reads until it knows.
-    fn ask(&mut self, now: Instant) {
+    /// and the answers, which only the detection reads until it knows (none
+    /// are left for the others then).
+    fn ask(&mut self, now: Instant, messages: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
         if self.open.is_none() || self.detect.firmware() != Firmware::Asking {
-            return;
+            return messages;
         }
-        while let Ok(message) = self.rx.try_recv() {
+        for message in messages {
             if let Some(reply) = wishmidi::frame::decode_reply(&message) {
                 self.detect.on_reply(&reply);
             }
@@ -341,6 +372,7 @@ impl KeeperPort {
             Firmware::Stock => log::info!("DN2: the box runs stock firmware: no Wishes requests"),
             Firmware::Asking => {}
         }
+        Vec::new()
     }
 
     /// A Wishes box whose port just opened: the keeper starts (the first

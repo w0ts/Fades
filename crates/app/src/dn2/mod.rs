@@ -30,6 +30,8 @@ pub mod editor_rules;
 pub mod firmware;
 pub mod master;
 #[cfg(any(target_os = "macos", windows))]
+mod name_ask;
+#[cfg(any(target_os = "macos", windows))]
 mod port;
 #[cfg(any(target_os = "macos", windows))]
 pub mod recall_dn2d;
@@ -926,6 +928,7 @@ impl Runtime {
         match event {
             session::Event::Link(link) => self.take_link(d, link),
             session::Event::Name(name) => self.names[d] = name,
+            session::Event::DeviceName(told) => self.take_device_name(d, &told),
             session::Event::Wishes(on) => self.wishes[d] = on,
             session::Event::Facts(facts) => self.facts[d] = facts,
             session::Event::Deck(deck) => {
@@ -938,6 +941,24 @@ impl Runtime {
             }
             session::Event::NoDeck => out.push(Command::Dn2(d, None)),
         }
+    }
+
+    /// Deck `d`'s box told its own name: it shows from now on, and the
+    /// model's again when the box says it has none.
+    fn take_device_name(&mut self, d: usize, told: &str) {
+        let Some(id) = self.chosen[d].clone() else {
+            return;
+        };
+        let own = remembered::own_name(told, &id.name).unwrap_or_default();
+        self.set_device_name(&id, own);
+    }
+
+    /// What a session tells once its box's own name is read, as the tests
+    /// tell it.
+    #[cfg(test)]
+    pub fn told_device_name(&mut self, d: usize, told: &str) {
+        let mut out = Vec::new();
+        self.take_event(d, session::Event::DeviceName(told.to_owned()), &mut out);
     }
 
     /// What a session tells once its box's firmware is detected, as the

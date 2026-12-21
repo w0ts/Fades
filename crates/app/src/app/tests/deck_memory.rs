@@ -185,3 +185,46 @@ fn settings_from_before_read_every_deck_as_no_overbridge_deck() {
     assert!(!s.status.overbridge[0].on);
     assert!(s.status.overbridge[1].on);
 }
+
+/// A DN2's own name, as its session reads it from the box, shows on the
+/// deck's title, its picker and its message, and after a restart.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_box_s_own_name_shows_on_the_deck_and_after_a_restart() {
+    let mut h = Harness::new("deck-memory-own-name");
+    h.app.dn2 = Runtime::detached_with_ids(vec![dn2("000000000001")]);
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    assert_eq!(chosen(&h, 0), Some(dn2("000000000001")));
+    // Told the model's name only: the model's shows.
+    h.app.dn2.told_device_name(0, "Digitone II");
+    h.frame();
+    assert_eq!(
+        h.app.decks[0].dn2.look.clone().unwrap().title(),
+        "Digitone II"
+    );
+
+    h.app.dn2.told_device_name(0, "  Digitone II mots ");
+    h.frame();
+    let look = h.app.decks[0].dn2.look.clone().unwrap();
+    assert_eq!(look.title(), "Digitone II mots");
+    let id = look.chosen.clone().unwrap();
+    let hover = crate::dn2::box_label(
+        &id,
+        &look.boxes,
+        crate::dn2::remembered::known(&look.device_names, &id),
+    );
+    assert!(hover.contains("Digitone II mots"), "{hover}");
+    let entries = crate::dn2::remembered::picker_entries(look.chosen.as_ref(), &look.boxes);
+    let listed = crate::dn2::remembered::picker_label(&entries[0], &look.boxes, &look.device_names);
+    assert_eq!(listed, "Digitone II mots");
+
+    let again = restarted(&mut h, "deck-memory-own-name-again", Vec::new());
+    let look = again.app.decks[0].dn2.look.clone().expect("it waits");
+    assert_eq!(look.title(), "Digitone II mots", "saved");
+    assert_eq!(
+        look.text(),
+        "Digitone II mots is not connected: plug it in to play it here"
+    );
+}
