@@ -6,6 +6,7 @@
 
 pub mod button;
 mod cue_strip;
+pub mod dot;
 pub mod drag;
 mod fader;
 mod gallery;
@@ -29,6 +30,7 @@ pub mod value;
 
 pub use button::{Button, Icon, Lit, Role, add_button};
 pub use cue_strip::cue_strip;
+pub use dot::Dot;
 pub use fader::{Fader, WIDTH as FADER_WIDTH};
 pub use gallery::Gallery;
 pub use knob::Knob;

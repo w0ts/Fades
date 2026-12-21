@@ -11,17 +11,16 @@ use fades_dn2::route::{self, PAIRS, Route};
 
 use super::DeckView;
 use super::dvs_calibration::slider;
-use super::layout_menu::{ROW, TEXT};
 use crate::dn2::box_settings::{BoxSettings, Latency, LatencyParts};
 use crate::i18n::tr;
 use crate::toolkit::popup::{self, Popup, Size};
-use crate::toolkit::{self, Space};
+use crate::toolkit::{self, Space, Type};
 
 /// The sliders' length in the settings panel.
 const SLIDER: f32 = 220.0;
 /// The panel's size with the routes in it.
-const ROUTES_SIZE: egui::Vec2 = vec2(620.0, 720.0);
-const ROUTES_MIN: egui::Vec2 = vec2(480.0, 300.0);
+const ROUTES_SIZE: egui::Vec2 = vec2(560.0, 470.0);
+const ROUTES_MIN: egui::Vec2 = vec2(520.0, 300.0);
 
 /// What a route reads as in the panel.
 pub(crate) fn route_label(route: Route) -> &'static str {
@@ -158,34 +157,40 @@ fn routes_body(ui: &mut Ui, s: &mut BoxSettings, wishes: bool) {
         "Where each of the box's pairs goes: a stem, the deck under no stem, or the headphones only.",
     );
     ui.add_space(Space::S);
-    let label = popup::LABEL_COLUMN;
-    let gap = ui.spacing().item_spacing.x;
-    let cells = Route::ALL.len() as f32;
-    let cell = ((ui.available_width() - label - cells * gap) / cells).max(ROW);
-    for p in 0..PAIRS {
-        let locked = p == route::IN && wishes;
-        let current = s.routes(wishes)[p];
-        popup::field(ui, route::pair_name(p), |ui| {
+    let routes = s.routes(wishes);
+    egui::Grid::new("overbridge routes")
+        .spacing(vec2(Space::XS, Space::XS))
+        .show(ui, |ui| {
+            ui.label("");
+            for p in 0..PAIRS {
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        toolkit::ink::rich(short_pair_name(p), toolkit::ink::Ink::Dim)
+                            .size(Type::MICRO),
+                    );
+                });
+            }
+            ui.end_row();
             for to in Route::ALL {
-                let text = if locked && to == Route::Headphones {
-                    tr("Headphones (cue)")
-                } else {
-                    tr(route_label(to))
-                };
-                if locked && to != Route::Headphones {
-                    continue;
+                ui.label(
+                    toolkit::ink::rich(tr(route_label(to)), toolkit::ink::Ink::Dim)
+                        .size(Type::SMALL),
+                );
+                for p in 0..PAIRS {
+                    let locked = p == route::IN && wishes;
+                    if locked && to != Route::Headphones {
+                        ui.add_space(toolkit::dot::CELL);
+                        continue;
+                    }
+                    let name = format!("{} → {}", route::pair_name(p), tr(route_label(to)));
+                    let dot = toolkit::Dot::new(routes[p] == to, &name);
+                    if ui.add_enabled(!locked, dot).clicked() {
+                        *s = routed(*s, p, to, wishes);
+                    }
                 }
-                let button = toolkit::Button::new(text)
-                    .lit(current == to)
-                    .text_size(TEXT)
-                    .size(vec2(cell, ROW));
-                let clicked = ui.add_enabled(!locked, button).clicked();
-                if clicked {
-                    *s = routed(*s, p, to, wishes);
-                }
+                ui.end_row();
             }
         });
-    }
     if wishes {
         popup::hint(
             ui,
@@ -194,9 +199,30 @@ fn routes_body(ui: &mut Ui, s: &mut BoxSettings, wishes: bool) {
     }
 }
 
+/// A pair's name short enough for its column.
+pub(crate) fn short_pair_name(p: usize) -> &'static str {
+    match route::pair_name(p) {
+        "DELAY" => "DLY",
+        "REVERB" => "REV",
+        "CHORUS" => "CHO",
+        name => name.strip_prefix('T').unwrap_or(name),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_columns_are_named_short_and_one_each() {
+        let names: Vec<_> = (0..PAIRS).map(short_pair_name).collect();
+        assert_eq!(&names[..3], &["1", "2", "3"]);
+        assert_eq!(&names[15..], &["16", "DLY", "REV", "CHO", "IN"]);
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), PAIRS);
+    }
 
     #[test]
     fn a_pair_goes_where_it_is_sent_but_the_locked_input_stays() {
