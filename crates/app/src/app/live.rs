@@ -2,6 +2,7 @@ use fades_engine::{Command, DECKS, DeckCommand, EngineState};
 
 use crate::App;
 use crate::dn2::box_settings::{self, BoxSettings, LatencyParts};
+use crate::dn2::remembered::SavedBox;
 use crate::sample_view::DeckKind;
 
 const NO_INPUT: (u16, u16) = (u16::MAX, u16::MAX);
@@ -55,7 +56,7 @@ impl App {
             self.outbox.extend(off);
         }
         match deck_type {
-            DeckType::Overbridge => self.set_dn2(deck, state),
+            DeckType::Overbridge => self.set_dn2(deck, state, false),
             DeckType::Track => {
                 self.set_live(deck, false, state);
                 self.set_deck_kind(deck, DeckKind::Track);
@@ -69,16 +70,57 @@ impl App {
         }
     }
 
+    /// The box deck `d` played last: in this run, else when the app
+    /// closed.
+    pub(crate) fn remembered_box(&self, d: usize) -> Option<SavedBox> {
+        self.dn2.last_box(d).map_or_else(
+            || self.settings.status.overbridge[d].saved.clone(),
+            |id| {
+                Some(SavedBox {
+                    device_name: self.dn2.device_name(id).map(str::to_owned),
+                    ..SavedBox::of(id)
+                })
+            },
+        )
+    }
+
+    /// Deck `deck` comes back as the Overbridge deck it was when the app
+    /// closed, on the box it played, plugged in or not (it waits for it).
+    pub(crate) fn restore_overbridge(&mut self, deck: usize, state: &EngineState) {
+        self.set_dn2(deck, state, true);
+    }
+
     /// Makes `deck` a DN2 deck: no input, no timecode, a track deck's
-    /// place, then the DN2's session.
-    fn set_dn2(&mut self, deck: usize, state: &EngineState) {
+    /// place, then the DN2's session on the box the deck remembers (else
+    /// the first free one); a box not plugged in is taken when the deck
+    /// `waits` for it.
+    fn set_dn2(&mut self, deck: usize, state: &EngineState, waits: bool) {
         self.set_live(deck, false, state);
         self.settings.timecode.decks[deck].on = false;
         if self.deck_kind(deck) != DeckKind::Track {
             self.set_deck_kind(deck, DeckKind::Track);
         }
+        let saved = self.remembered_box(deck);
+        // A box's own name read in an earlier run shows until it is read
+        // again.
+        if let Some(saved) = &saved
+            && let Some(name) = &saved.device_name
+            && self.dn2.device_name(&saved.id()).is_none()
+        {
+            self.dn2.set_device_name(&saved.id(), name.clone());
+        }
         let on = self.dn2.set(deck, true);
         self.outbox.extend(on);
+        let remembered = crate::dn2::remembered::remembered_box(
+            saved.as_ref(),
+            self.dn2.boxes(),
+            &|id| self.dn2.taken_by_other(deck, id),
+            waits,
+        );
+        if let Some(id) = remembered {
+            let chosen = self.dn2.choose(deck, Some(id));
+            self.outbox.extend(chosen);
+        }
     }
 
     /// The DN2 decks' news, once a frame: decks built for the engine, what

@@ -35,7 +35,8 @@ const KEEPER_LOOKS_EVERY: Duration = Duration::from_millis(400);
 /// Listing only: no box is opened.
 #[derive(Debug)]
 pub struct Watch {
-    boxes: Arc<Mutex<Vec<BoxId>>>,
+    /// `None` until the first look.
+    boxes: Arc<Mutex<Option<Vec<BoxId>>>>,
 }
 
 /// Whether a DN2's MIDI port is listed right now.
@@ -49,7 +50,7 @@ fn dn2_listed() -> bool {
 
 impl Watch {
     pub fn start() -> Self {
-        let boxes = Arc::new(Mutex::new(Vec::new()));
+        let boxes = Arc::new(Mutex::new(None));
         let shared = Arc::clone(&boxes);
         let spawned = std::thread::Builder::new()
             .name("dn2-watch".into())
@@ -60,7 +61,7 @@ impl Watch {
                         .filter(|b| plays_here(b, OWN_USB))
                         .collect();
                     let now = offered_boxes(here, dn2_listed());
-                    *shared.lock().unwrap_or_else(PoisonError::into_inner) = now;
+                    *shared.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
                     std::thread::sleep(LOOK_EVERY);
                 }
             });
@@ -70,7 +71,8 @@ impl Watch {
         Self { boxes }
     }
 
-    pub fn boxes(&self) -> Vec<BoxId> {
+    /// The boxes plugged in; `None` until the watch has looked once.
+    pub fn boxes(&self) -> Option<Vec<BoxId>> {
         self.boxes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

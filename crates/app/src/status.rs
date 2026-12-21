@@ -7,6 +7,7 @@ use fades_engine::{
 use serde::{Deserialize, Serialize};
 
 use crate::App;
+use crate::dn2::remembered::{self, OverbridgeDeck};
 use crate::fx_view::UnitStatus;
 use crate::mixer_view::MixerStatus;
 use crate::sample_view::DeckKind;
@@ -108,6 +109,9 @@ pub struct Status {
     pub fx: Option<[UnitStatus; FX_UNITS]>,
     /// Link on: it comes back on at the next start.
     pub link: bool,
+    /// Each deck's Overbridge deck and box, whatever the layout.
+    #[serde(deserialize_with = "crate::dn2::remembered::tolerant")]
+    pub overbridge: [OverbridgeDeck; DECKS],
 }
 
 impl Default for Status {
@@ -119,6 +123,7 @@ impl Default for Status {
             clock_external: false,
             fx: None,
             link: false,
+            overbridge: std::array::from_fn(|_| OverbridgeDeck::default()),
         }
     }
 }
@@ -145,6 +150,10 @@ impl App {
             if deck.live {
                 let state = self.engine_state();
                 self.set_live(d, true, &state);
+            }
+            if remembered::comes_back(&status.overbridge[d], remembered::PLAYS_BOXES) {
+                let state = self.engine_state();
+                self.restore_overbridge(d, &state);
             }
         }
         self.clock_bpm = status.clock_bpm;
@@ -185,6 +194,12 @@ impl App {
             clock_external: state.sync.external,
             fx: Some(self.fx.status()),
             link: self.link.enabled(),
+            overbridge: std::array::from_fn(|d| OverbridgeDeck {
+                on: self.dn2.decks[d],
+                // A deck that is no longer an Overbridge deck keeps the
+                // box it played, for when it turns one again.
+                saved: self.remembered_box(d),
+            }),
         }
     }
 

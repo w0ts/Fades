@@ -30,6 +30,7 @@ mod contrast;
 mod cover_tint;
 mod cues;
 mod deck_drag;
+mod deck_memory;
 mod direct;
 mod discard_received;
 mod dn2_deck;

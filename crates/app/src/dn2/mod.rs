@@ -33,6 +33,7 @@ pub mod master;
 mod port;
 #[cfg(any(target_os = "macos", windows))]
 pub mod recall_dn2d;
+pub mod remembered;
 #[cfg(any(target_os = "macos", windows))]
 mod session;
 pub mod snapshot_job;
@@ -59,18 +60,19 @@ pub fn offered_boxes(on_usb: Vec<BoxId>, dn2_port: bool) -> Vec<BoxId> {
 
 /// The box's name in the picker; when another listed box is the same
 /// model, the last four characters of its serial tell them apart.
-pub fn box_label(id: &BoxId, boxes: &[BoxId]) -> String {
+pub fn box_label(id: &BoxId, boxes: &[BoxId], known: Option<&str>) -> String {
     let twin = boxes
         .iter()
         .any(|b| b.usb_pid == id.usb_pid && b.serial != id.serial);
+    let name = remembered::display_name(id, known);
     if !twin || id.serial.is_empty() {
-        return id.name.clone();
+        return name;
     }
     let tail: String = {
         let chars: Vec<char> = id.serial.chars().collect();
         chars[chars.len().saturating_sub(4)..].iter().collect()
     };
-    format!("{} · {tail}", id.name)
+    format!("{name} · {tail}")
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -177,6 +179,10 @@ pub struct Look {
     /// when there are several).
     pub chosen: Option<BoxId>,
     pub boxes: Vec<BoxId>,
+    /// The boxes plugged in were looked at (`boxes` is no guess).
+    pub listed: bool,
+    /// The boxes' own names, once read (`remembered::display_name`).
+    pub device_names: remembered::Names,
     /// The box runs Wishes: its input pair is its cue mix.
     pub wishes: bool,
     /// The box's settings (the app's, `App::poll_dn2`).
@@ -198,27 +204,32 @@ pub struct Look {
 }
 
 /// A DN2 deck's title: the snapshot loaded onto its box after the box's
-/// device type ("Wishes · Set A"), else the box's name once its audio is
-/// open, else the box chosen, else the deck type.
+/// device type ("Wishes · Set A"), else the box's own name (`known`, read
+/// from it), else its name once its audio is open, else the box chosen,
+/// else the deck type.
 pub fn deck_title(
     loaded: Option<&str>,
     device_type: Option<&str>,
     name: &str,
     chosen: Option<&BoxId>,
+    known: Option<&str>,
 ) -> String {
+    let own = known.map(str::trim).filter(|n| !n.is_empty());
+    let shown = own.or((!name.is_empty()).then_some(name));
+    let chosen_name = chosen.map(|c| remembered::display_name(c, known));
     let box_name = device_type
         .filter(|t| !t.is_empty())
-        .or((!name.is_empty()).then_some(name))
-        .or(chosen.map(|c| c.name.as_str()));
+        .or(shown)
+        .or(chosen_name.as_deref());
     if let Some(snapshot) = loaded.filter(|s| !s.is_empty()) {
         match box_name {
             Some(b) => format!("{b} · {snapshot}"),
             None => snapshot.to_string(),
         }
-    } else if !name.is_empty() {
-        name.to_string()
-    } else if let Some(chosen) = chosen {
-        chosen.name.clone()
+    } else if let Some(shown) = shown {
+        shown.to_string()
+    } else if let Some(chosen) = chosen_name {
+        chosen
     } else {
         tr("Overbridge").to_string()
     }
@@ -270,12 +281,24 @@ impl Look {
             self.device_type.as_deref(),
             &self.name,
             self.chosen.as_ref(),
+            self.chosen
+                .as_ref()
+                .and_then(|c| remembered::known(&self.device_names, c)),
         )
     }
 
     /// The line under the deck's title: only while the box is not
-    /// playing yet or something is in the way.
+    /// playing yet or something is in the way (first: it is not plugged
+    /// in).
     pub fn text(&self) -> String {
+        if let Some(absent) = remembered::not_connected(
+            self.chosen.as_ref(),
+            &self.boxes,
+            self.listed,
+            &self.device_names,
+        ) {
+            return absent;
+        }
         match &self.link {
             Link::Off | Link::Playing => String::new(),
             Link::Starting(what) | Link::Trouble(what) => what.clone(),
@@ -300,12 +323,16 @@ pub fn group_stems() -> Vec<fades_formats::stem::StemInfo> {
 /// The Overbridge decks at run time.
 #[derive(Debug, Default)]
 pub struct Runtime {
-    /// A box is plugged in.
-    available: bool,
     /// The boxes plugged in (`offered_boxes`).
     boxes: Vec<BoxId>,
+    /// The boxes plugged in were looked at once at least.
+    listed: bool,
+    /// The boxes' own names, once read from them or remembered.
+    device_names: remembered::Names,
     /// Each Overbridge deck's box.
     chosen: [Option<BoxId>; DECKS],
+    /// The box each deck played last, kept after it turns another type.
+    last: [Option<BoxId>; DECKS],
     /// Which decks are DN2 decks.
     pub decks: [bool; DECKS],
     /// Whether each DN2 deck's sequencer runs.
@@ -394,8 +421,8 @@ impl Runtime {
     #[cfg(test)]
     pub fn detached_with_ids(boxes: Vec<BoxId>) -> Self {
         Self {
-            available: !boxes.is_empty(),
             boxes,
+            listed: true,
             detached: true,
             ..Self::default()
         }
@@ -408,8 +435,9 @@ impl Runtime {
         (0..DECKS).any(|d| self.decks[d] && self.playing[d] && self.links[d] == Link::Playing)
     }
 
+    /// A box is plugged in.
     pub fn available(&self) -> bool {
-        self.available
+        !self.boxes.is_empty()
     }
 
     /// The app quits: every DN2 goes back to its own mode before the app
@@ -429,6 +457,8 @@ impl Runtime {
             name: self.names[d].clone(),
             chosen: self.chosen[d].clone(),
             boxes: self.boxes.clone(),
+            listed: self.listed,
+            device_names: self.device_names.clone(),
             wishes: self.wishes[d],
             settings: box_settings::BoxSettings::default(),
             latency: None,
@@ -736,6 +766,9 @@ impl Runtime {
         if self.chosen[d] != id || id.is_none() {
             let had = self.chosen[d].is_some();
             self.chosen[d] = id;
+            if let Some(id) = &self.chosen[d] {
+                self.last[d] = Some(id.clone());
+            }
             self.playing[d] = false;
             self.reset(d);
             if had {
@@ -743,6 +776,40 @@ impl Runtime {
             }
         }
         out
+    }
+
+    /// The box deck `d` played last in this run, Overbridge deck or not
+    /// now.
+    pub fn last_box(&self, d: usize) -> Option<&BoxId> {
+        self.last.get(d)?.as_ref()
+    }
+
+    /// The box `id`'s own name, once read (or remembered from before).
+    pub fn device_name(&self, id: &BoxId) -> Option<&str> {
+        remembered::known(&self.device_names, id)
+    }
+
+    /// The box `id`'s own name, as read from it. Where a box's name is
+    /// read once its session talks to it, it is handed in here; the deck,
+    /// its picker and its message show it from then on, and it is saved
+    /// with the deck's box.
+    pub fn set_device_name(&mut self, id: &BoxId, name: String) {
+        let key = box_settings::key(id);
+        if name.trim().is_empty() {
+            self.device_names.remove(&key);
+        } else {
+            self.device_names.insert(key, name);
+        }
+    }
+
+    /// The boxes plugged in.
+    pub fn boxes(&self) -> &[BoxId] {
+        &self.boxes
+    }
+
+    /// Whether a deck other than `d` plays the box `id`.
+    pub fn taken_by_other(&self, d: usize, id: &BoxId) -> bool {
+        (0..DECKS).any(|o| o != d && self.taken(o, id))
     }
 
     /// Whether deck `o` plays the box `id`.
@@ -754,9 +821,10 @@ impl Runtime {
     /// The watch's list is new: a deck's box chosen before it was on USB
     /// takes the serial of the one that came (its session goes on).
     fn take_boxes(&mut self, boxes: Vec<BoxId>) {
-        for chosen in self.chosen.iter_mut().flatten() {
-            if let Some(id) = known(chosen, &boxes) {
-                *chosen = id;
+        for (chosen, last) in self.chosen.iter_mut().zip(self.last.iter_mut()) {
+            if let Some(id) = chosen.as_ref().and_then(|c| known(c, &boxes)) {
+                *last = Some(id.clone());
+                *chosen = Some(id);
             }
         }
         for (chosen, loaded) in self.chosen.iter().zip(self.loaded.iter_mut()) {
@@ -767,8 +835,8 @@ impl Runtime {
                 *loaded = None;
             }
         }
-        self.available = !boxes.is_empty();
         self.boxes = boxes;
+        self.listed = true;
     }
 
     /// Deck `d` starts again on its box (or stops, when it is no longer an
@@ -833,8 +901,9 @@ impl Runtime {
             return;
         }
         let watch = self.watch.get_or_insert_with(port::Watch::start);
-        let boxes = watch.boxes();
-        self.take_boxes(boxes);
+        if let Some(boxes) = watch.boxes() {
+            self.take_boxes(boxes);
+        }
         let output_changed = output != self.output;
         self.output = output;
         for d in 0..DECKS {
@@ -999,10 +1068,10 @@ mod tests {
         let b = id(0x0b2c, "000123455678", "Digitakt");
         let s = id(0x0b4a, "S1", "Syntakt");
         let all = [a.clone(), b.clone(), s.clone()];
-        assert_eq!(box_label(&a, &all), "Digitakt · 1234");
-        assert_eq!(box_label(&b, &all), "Digitakt · 5678");
-        assert_eq!(box_label(&s, &all), "Syntakt");
-        assert_eq!(box_label(&a, &[a.clone(), s]), "Digitakt", "alone");
+        assert_eq!(box_label(&a, &all, None), "Digitakt · 1234");
+        assert_eq!(box_label(&b, &all, None), "Digitakt · 5678");
+        assert_eq!(box_label(&s, &all, None), "Syntakt");
+        assert_eq!(box_label(&a, &[a.clone(), s], None), "Digitakt", "alone");
     }
 
     #[test]
@@ -1066,21 +1135,39 @@ mod tests {
     fn the_title_is_the_snapshot_then_the_box_then_the_deck_type() {
         let dn2 = BoxId::digitone_ii();
         assert_eq!(
-            deck_title(Some("Set A"), Some("Wishes"), "Digitone II", Some(&dn2)),
+            deck_title(
+                Some("Set A"),
+                Some("Wishes"),
+                "Digitone II",
+                Some(&dn2),
+                None
+            ),
             "Wishes · Set A"
         );
         assert_eq!(
-            deck_title(Some("Set A"), None, "Digitone II", Some(&dn2)),
+            deck_title(Some("Set A"), None, "Digitone II", Some(&dn2), None),
             "Digitone II · Set A",
             "the box's name until its type is known"
         );
-        assert_eq!(deck_title(Some("Set A"), None, "", None), "Set A");
+        assert_eq!(deck_title(Some("Set A"), None, "", None, None), "Set A");
         assert_eq!(
-            deck_title(None, Some("Wishes"), "Digitone II", Some(&dn2)),
+            deck_title(None, Some("Wishes"), "Digitone II", Some(&dn2), None),
             "Digitone II"
         );
-        assert_eq!(deck_title(Some(""), None, "", Some(&dn2)), "Digitone II");
-        assert_eq!(deck_title(None, None, "", None), "Overbridge");
+        assert_eq!(
+            deck_title(Some(""), None, "", Some(&dn2), None),
+            "Digitone II"
+        );
+        assert_eq!(deck_title(None, None, "", None, None), "Overbridge");
+        assert_eq!(
+            deck_title(None, None, "Digitone II", Some(&dn2), Some("Digitone mots")),
+            "Digitone mots",
+            "the box's own name, once read"
+        );
+        assert_eq!(
+            deck_title(Some("Set A"), None, "", Some(&dn2), Some("Digitone mots")),
+            "Digitone mots · Set A"
+        );
     }
 
     #[test]

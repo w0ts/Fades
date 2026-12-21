@@ -1,5 +1,5 @@
-//! An Overbridge deck's panel under its header: the box picker when
-//! several boxes are plugged in, the play that starts and stops the box's
+//! An Overbridge deck's panel under its header: the box picker (the
+//! boxes plugged in and its own), the play that starts and stops the box's
 //! sequencer, SYNC (always on) and MASTER beside the buttons of its
 //! snapshot and its settings (in the
 //! header beside the cover, or here under a small header), the viewer of
@@ -135,29 +135,37 @@ impl DeckView {
         });
     }
 
-    /// The box the deck plays, as a button that lists the boxes plugged in:
-    /// only when there are several (one is taken without asking).
+    /// The box the deck plays, as a button that lists the boxes plugged in
+    /// that play here, and the deck's own box when it is not plugged in.
     fn box_picker(&mut self, ui: &mut Ui, width: f32) {
+        use crate::dn2::remembered::{picker_entries, picker_label};
         let Some(look) = &self.dn2.look else {
             return;
         };
-        if look.boxes.len() < 2 {
+        let entries = picker_entries(look.chosen.as_ref(), &look.boxes);
+        if entries.is_empty() {
             return;
         }
         let label = look.chosen.as_ref().map_or_else(
             || tr("Pick a box").to_string(),
-            |id| crate::dn2::box_label(id, &look.boxes),
+            |id| {
+                crate::dn2::box_label(
+                    id,
+                    &look.boxes,
+                    crate::dn2::remembered::known(&look.device_names, id),
+                )
+            },
         );
         let button = ui
             .add(panel_text_button(&label, look.chosen.is_some(), width))
             .on_hover_text(tr("The Overbridge box this deck plays (click to change)"));
         let mut picked = None;
         egui::Popup::menu(&button).show(|ui| {
-            for id in &look.boxes {
-                let on = look.chosen.as_ref().is_some_and(|c| c.matches(id));
-                let label = crate::dn2::box_label(id, &look.boxes);
+            for entry in &entries {
+                let on = look.chosen.as_ref().is_some_and(|c| c.matches(&entry.id));
+                let label = picker_label(entry, &look.boxes, &look.device_names);
                 if crate::widgets::choice(ui, on, &label).clicked() {
-                    picked = Some(id.clone());
+                    picked = Some(entry.id.clone());
                     ui.close();
                 }
             }
