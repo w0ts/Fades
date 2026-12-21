@@ -657,7 +657,8 @@ impl Controls {
     ) -> Vec<(String, InputEvent, direct::Routed)> {
         self.watch_ports(ctx);
         let mut events = Vec::new();
-        if !ctx.text_edit_focused() {
+        // The Digitone II's editor under the pointer has the keyboard.
+        if !ctx.text_edit_focused() && !crate::dn2::editor_rules::has_keys(ctx) {
             let mut mapped = Vec::new();
             ctx.input(|i| {
                 for e in &i.events {

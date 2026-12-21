@@ -661,7 +661,8 @@ impl Browser {
     }
 
     pub(super) fn list_keys(&self, ui: &Ui, pending: &mut Vec<Pending>) {
-        if ui.ctx().text_edit_focused() {
+        // The Digitone II's editor under the pointer has the keyboard.
+        if ui.ctx().text_edit_focused() || crate::dn2::editor_rules::has_keys(ui.ctx()) {
             return;
         }
         let (all, delete) = ui.input_mut(|i| {

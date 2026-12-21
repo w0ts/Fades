@@ -149,7 +149,10 @@ impl App {
 
     #[allow(clippy::too_many_lines)]
     pub(crate) fn preferences(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+        // Over the Digitone II's editor, Cmd+, opens the editor's settings.
+        if !crate::dn2::editor_rules::has_keys(ctx)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma))
+        {
             self.prefs.toggle();
         }
         self.settings.deck_tempo_ranges = std::array::from_fn(|d| self.decks[d].tempo_range());

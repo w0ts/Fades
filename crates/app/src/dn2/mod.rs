@@ -21,6 +21,9 @@ use crate::i18n::tr;
 pub mod box_settings;
 #[cfg(target_os = "macos")]
 mod dn2d_link;
+#[cfg(target_os = "macos")]
+pub mod editor;
+pub mod editor_rules;
 pub mod master;
 #[cfg(target_os = "macos")]
 mod port;

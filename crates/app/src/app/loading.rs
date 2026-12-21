@@ -427,6 +427,7 @@ impl App {
                     self.ask_box_snapshot_load(deck, path);
                 }
                 DeckEvent::OverbridgeSnapshotDismiss(deck) => self.dn2.dismiss_snapshot_note(deck),
+                DeckEvent::OverbridgeEditor(deck) => self.open_dn2_editor(deck),
                 DeckEvent::OverbridgeSettings { deck, settings } => {
                     self.set_overbridge_settings(deck, settings);
                 }

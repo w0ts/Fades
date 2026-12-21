@@ -609,6 +609,8 @@ pub enum DeckEvent {
     },
     /// The deck's snapshot note was clicked away.
     OverbridgeSnapshotDismiss(usize),
+    /// Open the editor of the deck's box (a Digitone II).
+    OverbridgeEditor(usize),
     /// An Overbridge deck's settings or routes changed in its panels.
     OverbridgeSettings {
         deck: usize,

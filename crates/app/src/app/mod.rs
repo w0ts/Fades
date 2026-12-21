@@ -14,6 +14,7 @@ mod centre;
 mod cues;
 mod device_test;
 mod direct;
+mod dn2_editor;
 mod fades_sync;
 mod folders;
 mod full_screen;

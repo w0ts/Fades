@@ -214,7 +214,8 @@ impl App {
     /// its own undo).
     pub(crate) fn update_undo(&mut self, ctx: &egui::Context) {
         self.take_undo_notes();
-        if ctx.text_edit_focused() {
+        // The Digitone II's editor under the pointer undoes its own edits.
+        if ctx.text_edit_focused() || crate::dn2::editor_rules::has_keys(ctx) {
             return;
         }
         match ctx.input_mut(undo_key) {

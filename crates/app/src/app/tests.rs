@@ -33,6 +33,8 @@ mod deck_drag;
 mod direct;
 mod discard_received;
 mod dn2_deck;
+#[cfg(target_os = "macos")]
+mod dn2_editor;
 mod dn2_master;
 mod dn2_snapshots;
 mod drop_on_deck;

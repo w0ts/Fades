@@ -548,6 +548,9 @@ struct App {
     timecode: timecode::Runtime,
     /// The DN2 decks at run time.
     dn2: dn2::Runtime,
+    /// The Digitone II deck's editor.
+    #[cfg(target_os = "macos")]
+    dn2_editor: dn2::editor::Editor,
     /// How wide the app's bar's groups were at the last frame (the right
     /// side: to know whether the live key readout fits), to know whether
     /// the bar takes one row or two.
@@ -633,6 +636,11 @@ impl App {
         app.bridge_offer = app::BridgeOffer::detached();
         // A DN2 on the test machine is never touched.
         app.dn2 = dn2::Runtime::detached(false);
+        // Nor does its editor: it draws a saved kit.
+        #[cfg(target_os = "macos")]
+        {
+            app.dn2_editor = dn2::editor::Editor::new(dn2::editor::offline);
+        }
         app.status_source = status_bar::fixed;
         // The tests that switch Link on never reach the network.
         app.link = fades_link::Link::with_options(
@@ -835,6 +843,8 @@ impl App {
             live_key: live_key::Follower::default(),
             timecode: timecode::Runtime::new(),
             dn2: dn2::Runtime::default(),
+            #[cfg(target_os = "macos")]
+            dn2_editor: dn2::editor::Editor::default(),
             bar_widths: app::bar_rows::Widths::default(),
             bar_rows: 1,
             learn_view: learn_mode::overlay::View::default(),
@@ -1362,6 +1372,7 @@ impl App {
         self.crash_prompt(&ctx);
         self.reset_prompt(&ctx);
         self.box_snapshot_prompt(&ctx);
+        self.dn2_editor_window(&ctx);
         self.browser.trash_prompt(&ctx);
         self.recording_prompt(&ctx);
         self.set_prompt(&ctx);

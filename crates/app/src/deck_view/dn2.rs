@@ -72,8 +72,8 @@ impl DeckView {
 
     /// Play (the deck's own play button), SYNC (always on: the box
     /// follows) and MASTER of a box that follows the clock, then saving a
-    /// snapshot and the box's settings (with a Digitone II's routes) as
-    /// icons, on the row `ui` lays out.
+    /// snapshot, the box's settings (with a Digitone II's routes) and a
+    /// Digitone II's editor as icons, on the row `ui` lays out.
     pub(super) fn dn2_buttons(&mut self, ui: &mut Ui, sync: &SyncState, out: &mut Vec<Command>) {
         let Some(look) = &self.dn2.look else {
             return;
@@ -100,6 +100,22 @@ impl DeckView {
             .clicked();
         if open {
             self.dn2_popup = super::Dn2Popup::Settings;
+        }
+        if crate::dn2::editor_rules::offered(look) {
+            let hint = tr("Editor");
+            let ready = crate::dn2::editor_rules::ready(look);
+            let editor = ui.add_enabled(
+                ready,
+                toolkit::Button::icon(Icon::Pencil).size(vec2(ROW, ROW)),
+            );
+            // Its name is its accessible label.
+            editor.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, hint));
+            let editor = editor
+                .on_hover_text(hint)
+                .on_disabled_hover_text(tr("Editor (once the box's sound comes in)"));
+            if editor.clicked() {
+                self.events.push(DeckEvent::OverbridgeEditor(self.index));
+            }
         }
         if save {
             self.open_snapshot_popup();

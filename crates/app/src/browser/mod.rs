@@ -1545,7 +1545,12 @@ impl Browser {
     ) {
         // The browser's open question keeps Enter (its primary) and the
         // arrows: they do not reach the list under it.
-        if ui.ctx().text_edit_focused() || self.view.is_empty() || self.ask.is_some() {
+        // Nor while the Digitone II's editor under the pointer has them.
+        if ui.ctx().text_edit_focused()
+            || self.view.is_empty()
+            || self.ask.is_some()
+            || crate::dn2::editor_rules::has_keys(ui.ctx())
+        {
             return;
         }
         let none = egui::Modifiers::NONE;
