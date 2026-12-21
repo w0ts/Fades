@@ -299,6 +299,13 @@ impl Runtime {
         }
     }
 
+    /// Whether an Overbridge deck plays its box: the box's sound streams
+    /// in and the deck is started. It counts as a playing deck (the audio
+    /// device is kept).
+    pub fn sounding(&self) -> bool {
+        (0..DECKS).any(|d| self.decks[d] && self.playing[d] && self.links[d] == Link::Playing)
+    }
+
     pub fn available(&self) -> bool {
         self.available
     }
@@ -807,6 +814,22 @@ mod tests {
         rt.take_boxes(Vec::new());
         assert_eq!(rt.chosen[0], Some(came), "a box that left stays chosen");
         assert!(!rt.available());
+    }
+
+    #[test]
+    fn a_started_deck_with_its_box_streaming_counts_as_sounding() {
+        let mut rt = Runtime::detached_with(&["Digitone II"]);
+        rt.set(0, true);
+        assert!(!rt.sounding(), "not started, not streaming");
+        rt.playing[0] = true;
+        assert!(!rt.sounding(), "started but the box's sound is not in yet");
+        rt.links[0] = Link::Playing;
+        assert!(rt.sounding());
+        rt.playing[0] = false;
+        assert!(!rt.sounding(), "stopped");
+        rt.playing[0] = true;
+        rt.set(0, false);
+        assert!(!rt.sounding(), "no longer an Overbridge deck");
     }
 
     #[test]

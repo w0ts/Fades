@@ -43,6 +43,8 @@ pub(crate) enum Need {
     /// Something reads the inputs (`inputs_wanted`): a live input, a
     /// timecode record, the input pages.
     Inputs,
+    /// An Overbridge deck plays its box.
+    Overbridge,
     /// Audio files are copied on a phone or tablet: with the device held,
     /// the copy goes on while another app is on the screen.
     Copying,

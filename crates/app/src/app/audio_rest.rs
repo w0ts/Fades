@@ -58,6 +58,7 @@ impl App {
                 (self.set_playing(), Need::SetPlayback),
                 (self.device_test.running(), Need::Test),
                 (inputs, Need::Inputs),
+                (self.dn2.sounding(), Need::Overbridge),
                 (self.copying_in_background(), Need::Copying),
             ]
             .into_iter()
