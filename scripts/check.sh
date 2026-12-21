@@ -2,7 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cargo fmt --all --check
+# The workspace's own crates only: `--all` would also check path dependencies
+# such as vendor/dn2-wishes, which keeps its own style.
+cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 case "$(uname)" in
     Darwin | MINGW*)
