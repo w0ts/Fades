@@ -7,6 +7,7 @@ use crate::waveform::{FRAMES_PER_BIN, WavePalette, spectral_color, vivid};
 
 pub const ROWS: usize = 32;
 
+#[derive(Debug, Clone)]
 struct Splitter {
     f: [f32; 3],
     band: [f32; 3],
@@ -57,7 +58,7 @@ impl Splitter {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Cell {
+pub(crate) struct Cell {
     hits: u16,
     bands: [u8; 3],
 }
@@ -66,10 +67,68 @@ struct Cell {
 pub struct Density {
     bins: Vec<[Cell; ROWS]>,
     bin_s: f64,
+    /// Bins dropped from the front (a live recording's oldest): the first
+    /// kept bin's number.
+    origin: usize,
 }
 
 fn row_of(v: f32) -> usize {
     ((f32::midpoint(v.clamp(-1.0, 1.0), 1.0) * (ROWS - 1) as f32).round() as usize).min(ROWS - 1)
+}
+
+/// One bin of a density being worked out, frame by frame: each frame's
+/// level (after `gain`) and its bands go to the rows it crosses from the
+/// one before.
+#[derive(Debug, Clone)]
+pub(crate) struct Grow {
+    splitter: Splitter,
+    gain: f32,
+    previous: usize,
+    sums: [[f32; 3]; ROWS],
+    hits: [u32; ROWS],
+}
+
+impl Grow {
+    pub(crate) fn new(rate: f32, gain: f32) -> Self {
+        Self {
+            splitter: Splitter::new(rate),
+            gain,
+            previous: row_of(0.0),
+            sums: [[0.0; 3]; ROWS],
+            hits: [0; ROWS],
+        }
+    }
+
+    pub(crate) fn frame(&mut self, l: f32, r: f32) {
+        let v = l.midpoint(r) * self.gain;
+        let levels = self.splitter.split(v);
+        let row = row_of(v);
+        for y in row.min(self.previous)..=row.max(self.previous) {
+            self.hits[y] += 1;
+            for (s, l) in self.sums[y].iter_mut().zip(levels) {
+                *s += l;
+            }
+        }
+        self.previous = row;
+    }
+
+    /// The bin so far, finished; the next one starts empty.
+    pub(crate) fn finish(&mut self) -> [Cell; ROWS] {
+        let bin = std::array::from_fn(|y| {
+            let n = self.hits[y];
+            Cell {
+                hits: n.min(u32::from(u16::MAX)) as u16,
+                bands: if n == 0 {
+                    [0; 3]
+                } else {
+                    self.sums[y].map(|s| ((s / n as f32).clamp(0.0, 1.0) * 255.0) as u8)
+                },
+            }
+        });
+        self.sums = [[0.0; 3]; ROWS];
+        self.hits = [0; ROWS];
+        bin
+    }
 }
 
 impl Density {
@@ -82,40 +141,53 @@ impl Density {
             .map(|&[l, r]| l.midpoint(r).abs())
             .fold(0.0f32, f32::max);
         let gain = if peak > 1e-6 { 0.95 / peak } else { 1.0 };
-        let mut splitter = Splitter::new(track.sample_rate() as f32);
-        let mut previous = row_of(0.0);
+        let mut grow = Grow::new(track.sample_rate() as f32, gain);
         let mut bins = Vec::with_capacity(track.frames() / FRAMES_PER_BIN + 1);
         for chunk in samples.chunks(FRAMES_PER_BIN * 2) {
-            let mut sums = [[0.0f32; 3]; ROWS];
-            let mut hits = [0u32; ROWS];
             for &[l, r] in chunk.as_chunks::<2>().0 {
-                let v = l.midpoint(r) * gain;
-                let levels = splitter.split(v);
-                let row = row_of(v);
-                for y in row.min(previous)..=row.max(previous) {
-                    hits[y] += 1;
-                    for (s, l) in sums[y].iter_mut().zip(levels) {
-                        *s += l;
-                    }
-                }
-                previous = row;
+                grow.frame(l, r);
             }
-            bins.push(std::array::from_fn(|y| {
-                let n = hits[y];
-                Cell {
-                    hits: n.min(u32::from(u16::MAX)) as u16,
-                    bands: if n == 0 {
-                        [0; 3]
-                    } else {
-                        sums[y].map(|s| ((s / n as f32).clamp(0.0, 1.0) * 255.0) as u8)
-                    },
-                }
-            }));
+            bins.push(grow.finish());
         }
         Self {
             bins,
             bin_s: FRAMES_PER_BIN as f64 / f64::from(track.sample_rate()),
+            origin: 0,
         }
+    }
+
+    /// An empty density whose bins come later, one by one (`push`), room
+    /// made for `capacity` of them; a bin lasts `bin_s`.
+    pub(crate) fn growing(bin_s: f64, capacity: usize) -> Self {
+        Self {
+            bins: Vec::with_capacity(capacity),
+            bin_s,
+            origin: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, bin: [Cell; ROWS]) {
+        self.bins.push(bin);
+    }
+
+    /// The oldest `count` bins dropped: the rest keep their times.
+    pub(crate) fn drop_front(&mut self, count: usize) {
+        let count = count.min(self.bins.len());
+        self.bins.drain(..count);
+        self.origin += count;
+    }
+
+    /// The kept bins from the bin at `from_s` to the one at `to_s` (as
+    /// counted from the first bin ever, dropped ones included).
+    fn kept(&self, from_s: f64, to_s: f64) -> std::ops::Range<usize> {
+        let len = self.bins.len();
+        let start = ((from_s.max(0.0) / self.bin_s) as usize)
+            .saturating_sub(self.origin)
+            .min(len);
+        let end = ((to_s / self.bin_s).ceil() as usize)
+            .saturating_sub(self.origin)
+            .clamp(start, len);
+        start..end
     }
 
     pub fn image(
@@ -174,8 +246,7 @@ impl Density {
             if t1 <= 0.0 {
                 continue;
             }
-            let start = ((t0.max(0.0) / self.bin_s) as usize).min(self.bins.len());
-            let end = ((t1 / self.bin_s).ceil() as usize).clamp(start, self.bins.len());
+            let std::ops::Range { start, end } = self.kept(t0, t1);
             if start >= end {
                 continue;
             }
@@ -213,8 +284,7 @@ impl Density {
         if self.bins.is_empty() || self.bin_s <= 0.0 || to_s <= 0.0 {
             return [0.0; 3];
         }
-        let start = ((from_s.max(0.0) / self.bin_s) as usize).min(self.bins.len());
-        let end = ((to_s / self.bin_s).ceil() as usize).clamp(start, self.bins.len());
+        let std::ops::Range { start, end } = self.kept(from_s, to_s);
         let mut n = 0u32;
         let mut sum = [0.0f32; 3];
         for cell in self.bins[start..end].iter().flatten() {
@@ -271,6 +341,61 @@ mod tests {
             })
             .collect();
         Track::from_stereo(rate, samples)
+    }
+
+    /// The bins as worked out before the loop moved into `Grow`, written
+    /// out: the two must agree bit for bit.
+    #[test]
+    fn the_bins_are_as_before_bit_for_bit() {
+        let rate = 44_100;
+        let samples: Vec<f32> = (0..30_000)
+            .flat_map(|i| {
+                let t = i as f32 / rate as f32;
+                [
+                    0.7 * (TAU * 90.0 * t).sin(),
+                    0.3 * (TAU * 5_000.0 * t).sin(),
+                ]
+            })
+            .collect();
+        let track = Track::from_stereo(rate, samples.clone());
+        let peak = samples
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[l, r]| l.midpoint(r).abs())
+            .fold(0.0f32, f32::max);
+        let gain = 0.95 / peak;
+        let mut splitter = Splitter::new(rate as f32);
+        let mut previous = row_of(0.0);
+        let mut old = Vec::new();
+        for chunk in samples.chunks(FRAMES_PER_BIN * 2) {
+            let mut sums = [[0.0f32; 3]; ROWS];
+            let mut hits = [0u32; ROWS];
+            for &[l, r] in chunk.as_chunks::<2>().0 {
+                let v = l.midpoint(r) * gain;
+                let levels = splitter.split(v);
+                let row = row_of(v);
+                for y in row.min(previous)..=row.max(previous) {
+                    hits[y] += 1;
+                    for (s, l) in sums[y].iter_mut().zip(levels) {
+                        *s += l;
+                    }
+                }
+                previous = row;
+            }
+            old.push(std::array::from_fn::<_, ROWS, _>(|y| {
+                let n = hits[y];
+                Cell {
+                    hits: n.min(u32::from(u16::MAX)) as u16,
+                    bands: if n == 0 {
+                        [0; 3]
+                    } else {
+                        sums[y].map(|s| ((s / n as f32).clamp(0.0, 1.0) * 255.0) as u8)
+                    },
+                }
+            }));
+        }
+        assert_eq!(Density::compute(&track).bins, old);
     }
 
     #[test]

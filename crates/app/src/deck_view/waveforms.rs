@@ -138,6 +138,39 @@ impl DeckView {
         true
     }
 
+    /// An Overbridge deck's panel waveform in `rect`: what its box played
+    /// as long ago as the deck's zoom shows, the newest at the right edge,
+    /// in the big view's look and colours; its − / + zoom it.
+    pub(crate) fn paint_recording(&mut self, ui: &mut Ui, rect: Rect) {
+        let span = 2.0 * self.zoom_of(ZoomKind::Deck);
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, theme::get(ui.ctx()).well);
+        let mut texture = self
+            .live_view
+            .as_deref_mut()
+            .and_then(|v| v.texture.0.take());
+        if let Some(recording) = self.live_view.as_deref().and_then(|v| v.recording()) {
+            let end = recording.end_s();
+            let window = (end - span, end);
+            // Nothing in it is dimmed as played: all of it is.
+            let shown = (recording.peaks(), window.0);
+            self.paint_zoomed(ui, (&painter, rect, window), shown, ("panel", &mut texture));
+        }
+        if let Some(view) = self.live_view.as_deref_mut() {
+            view.texture.0 = texture;
+        }
+        ui.allocate_rect(rect, egui::Sense::hover())
+            .on_hover_text(crate::i18n::tr(
+                "What the box plays, the newest at the right",
+            ));
+        self.zoom_buttons(ui, rect, ZoomKind::Deck);
+    }
+
+    /// The Overbridge deck's recording of its box's sound, if it is one.
+    pub(super) fn recording(&self) -> Option<&waveform::live::LivePeaks> {
+        self.live_view.as_deref().and_then(|v| v.recording())
+    }
+
     /// The seconds of track a zoomed waveform of that kind shows, around
     /// the playhead. The deck's own tempo does not zoom it (the wave moves
     /// faster or slower); only the master's speed is the reference: a deck
@@ -233,6 +266,11 @@ impl DeckView {
             {
                 seek = Some(waveform::time_at(rect, window, pos));
             }
+        } else if let Some(recording) = self.recording() {
+            let view = if parallel { "strip" } else { "deck" };
+            let place = (&painter, rect, window);
+            let played = (recording.peaks(), state.position_s);
+            self.paint_zoomed(ui, place, played, (view, &mut zoom_texture));
         }
         let x = waveform::x_of(rect, window, state.position_s);
         waveform::marker(&painter, rect, x, t.danger, 2.0);

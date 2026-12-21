@@ -338,10 +338,20 @@ impl DeckView {
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, t.well);
         let mut texture = self.zoom_texture.take();
-        if let Some(loaded) = self.loaded.as_ref().filter(|_| state.loaded) {
+        let peaks = match self.loaded.as_ref().filter(|_| state.loaded) {
+            Some(loaded) => Some(&loaded.peaks),
+            None => self
+                .recording()
+                .map(crate::waveform::live::LivePeaks::peaks),
+        };
+        if let Some(peaks) = peaks {
             let place = (&painter, wave, window);
-            let played = (&loaded.peaks, state.position_s);
-            self.paint_zoomed(ui, place, played, ("strip", &mut texture));
+            self.paint_zoomed(
+                ui,
+                place,
+                (peaks, state.position_s),
+                ("strip", &mut texture),
+            );
         }
         self.zoom_texture = texture;
         let x = crate::waveform::x_of(area, window, state.position_s);

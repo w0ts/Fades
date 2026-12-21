@@ -110,12 +110,10 @@ fn the_dn2_s_main_plays_through_the_deck_s_channel() {
     );
     let view = h.app.decks[0].live_view.as_ref().expect("the box's viewer");
     assert!(view.from_box, "a viewer without input controls");
-    let bins: Vec<f32> = view.scroll().bins().map(|b| b.hi.max(-b.lo)).collect();
-    assert!(
-        bins.iter().any(|&b| b > 0.2),
-        "the scrolling waveform shows the tone: {:?}",
-        &bins[bins.len().saturating_sub(4)..]
-    );
+    let recording = view.recording().expect("the box's sound is recorded");
+    let end = recording.end_s();
+    let level = recording.peaks().amplitude(end - 0.1, end);
+    assert!(level > 0.2, "the recorded waveform shows the tone: {level}");
 
     let state = h.app.engine_state();
     h.app.set_deck_type(0, DeckType::Track, &state);
@@ -376,4 +374,28 @@ fn the_box_s_view_can_show_its_waveform_alone_and_keeps_that_choice() {
         crate::live_input::DeckInput::default(),
         "a live input's own choice is untouched"
     );
+}
+
+#[test]
+fn the_box_s_recorded_waveform_takes_the_deck_s_strip_above_the_decks() {
+    let mut h = plugged("dn2-strip");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    super::layout::set_row_at(&mut h, 0, crate::deck_view::WaveAbove::Big);
+    let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 44_100.0, 512, 4096, 1);
+    h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
+    h.frame();
+    let mut out = vec![0.0; 2 * 512];
+    for _ in 0..40 {
+        h.renderer.render(&mut out, 2, None);
+        h.ui_frame();
+    }
+    assert!(
+        h.app.decks[0].parallel_strip().is_some(),
+        "the Overbridge deck has its strip as a track deck has"
+    );
+    assert!(h.app.decks[0].strip_rect().is_some(), "and it is drawn");
+    let view = h.app.decks[0].live_view.as_ref().expect("the box's viewer");
+    let recording = view.recording().expect("recorded");
+    assert!(recording.end_s() > 0.2, "{}", recording.end_s());
 }

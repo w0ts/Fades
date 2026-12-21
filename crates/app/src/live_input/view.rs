@@ -3,8 +3,10 @@
 //! on the mixer, each with its clip light), the stereo spread, then the
 //! spectrum and the scope, with the switches (STEREO, SPEC, SCOPE) that
 //! show them. The signal is drawn blue, orange when high, red at clipping
-//! (`super::zone`). An Overbridge deck's panel has no picker, knob or raw
-//! meter: its scrolling waveform runs over the meter and the analysers.
+//! (`super::zone`). An Overbridge deck's panel has no picker, knob or
+//! meters: its waveform (what the box played, drawn by the deck) runs over
+//! the spread and the analysers, or takes the whole panel with all three
+//! switched off.
 
 use eframe::egui::{
     Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
@@ -13,7 +15,7 @@ use eframe::egui::{
 use super::analyser::{self, BANDS, Spectrum};
 use super::zone::Zone;
 use super::{DeckInput, Drawn, LiveView, TRIM_MAX_DB, TRIM_MIN_DB, TRIM_STEP_DB};
-use crate::deck_view::{DeckView, ZoomKind};
+use crate::deck_view::DeckView;
 use crate::i18n::tr;
 use crate::theme::{self, Theme};
 use crate::toolkit::Type;
@@ -52,11 +54,10 @@ impl DeckView {
     /// the deck shows under its header.
     pub(crate) fn live_input_view(&mut self, ui: &mut Ui, height: f32) {
         let size = vec2(ui.available_width(), height);
-        let zoom = self.zoom_of(ZoomKind::Deck);
         match self.live_view.as_deref_mut() {
             Some(view) => {
-                if let Some(wave) = show(ui, view, size, zoom) {
-                    self.zoom_buttons(ui, wave, ZoomKind::Deck);
+                if let Some(wave) = show(ui, view, size) {
+                    wave_and_switches(self, ui, wave);
                 }
             }
             None => {
@@ -69,7 +70,6 @@ impl DeckView {
 /// The panel in the place a live C or D leaves in its row (`place`), under
 /// the place's caption: where that caption goes.
 pub(crate) fn folded(deck: &mut DeckView, ui: &mut Ui, place: Rect) -> Pos2 {
-    let zoom = deck.zoom_of(ZoomKind::Deck);
     let Some(view) = deck.live_view.as_deref_mut() else {
         return place.center();
     };
@@ -79,13 +79,28 @@ pub(crate) fn folded(deck: &mut DeckView, ui: &mut Ui, place: Rect) -> Pos2 {
     }
     let wave = ui
         .scope_builder(UiBuilder::new().max_rect(area), |ui| {
-            show(ui, view, area.size(), zoom)
+            show(ui, view, area.size())
         })
         .inner;
     if let Some(wave) = wave {
-        deck.zoom_buttons(ui, wave, ZoomKind::Deck);
+        wave_and_switches(deck, ui, wave);
     }
     pos2(place.center().x, place.top() + CAPTION / 2.0)
+}
+
+/// An Overbridge panel's waveform in `wave` (the place `show` left), and
+/// over it the switches when it shows alone.
+fn wave_and_switches(deck: &mut DeckView, ui: &mut Ui, wave: Rect) {
+    deck.paint_recording(ui, wave);
+    let Some(view) = deck.live_view.as_deref_mut() else {
+        return;
+    };
+    if view.settings.only_waveform() {
+        let placed = switches(ui, view, wave, true);
+        if let Some(drawn) = &mut view.drawn {
+            drawn.switches = Some(placed);
+        }
+    }
 }
 
 /// Where the panel's parts go in `inner`.
@@ -190,17 +205,17 @@ fn meters_and_analysers(
     }
 }
 
-/// The panel `size` big; an Overbridge panel's waveform shows the deck's
-/// zoom (`zoom_half_s`: half its window). Where that waveform went.
-fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2, zoom_half_s: f64) -> Option<Rect> {
+/// The panel `size` big. An Overbridge panel leaves the place of its
+/// waveform, for the deck to draw (`DeckView::paint_recording`): where.
+fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2) -> Option<Rect> {
     view.analyse();
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let t = theme::get(ui.ctx());
     let mut inner = rect.shrink(if rect.height() < 60.0 { 2.0 } else { 4.0 });
     let mut wave = None;
     if view.from_box && view.settings.only_waveform() {
-        scroll_waveform(ui, view, inner, 2.0 * zoom_half_s, &t);
-        let switches = switches(ui, view, inner, true);
+        // The switches go over the waveform once it is drawn
+        // (`wave_and_switches`).
         view.drawn = Some(Drawn {
             picker: Rect::NOTHING,
             knob: Rect::NOTHING,
@@ -209,7 +224,7 @@ fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2, zoom_half_s: f64) -> Optio
             spread: None,
             spectrum: None,
             scope: None,
-            switches: Some(switches),
+            switches: None,
         });
         return Some(inner);
     }
@@ -217,7 +232,6 @@ fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2, zoom_half_s: f64) -> Optio
         let strip = inner.height() * SCROLL_SHARE;
         if inner.height() - strip >= UNDER_SCROLL_LEAST {
             let top = Rect::from_min_size(inner.min, vec2(inner.width(), strip));
-            scroll_waveform(ui, view, top, 2.0 * zoom_half_s, &t);
             inner.min.y = top.bottom() + SPACE;
             wave = Some(top);
         }
@@ -269,37 +283,6 @@ fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2, zoom_half_s: f64) -> Optio
         switches,
     });
     wave
-}
-
-/// The scrolling waveform in `rect`, the newest at the right edge, drawn
-/// as the decks' big waveforms are: their look and colours (a spectrogram
-/// look as its spectrum colours, as a deck shows it before its
-/// spectrogram is worked out; the stems' look as the three bands), and
-/// their columns a pixel wide, each always over the same bins, so it
-/// moves by whole pixels and keeps no seams between the bins.
-fn scroll_waveform(ui: &mut Ui, view: &LiveView, rect: Rect, span_s: f64, t: &Theme) {
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, t.well);
-    let style = crate::waveform::WaveStyle::get(ui.ctx()).without_spectrogram();
-    let scroll = view.scroll();
-    crate::waveform::paint_columns(
-        &painter,
-        rect,
-        scroll.window(span_s),
-        f64::NEG_INFINITY,
-        |t0, t1| {
-            scroll.column(t0, t1).map_or_else(Vec::new, |bin| {
-                crate::waveform::layers(
-                    &style,
-                    (bin.peaks, bin.means),
-                    (bin.lo, bin.hi),
-                    crate::waveform::glow::Reference::default(),
-                )
-            })
-        },
-    );
-    ui.allocate_rect(rect, Sense::hover())
-        .on_hover_text(tr("What the box plays, the newest at the right"));
 }
 
 /// The input picker: the same button and list as the DVS panel's, with

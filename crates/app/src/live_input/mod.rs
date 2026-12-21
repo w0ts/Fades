@@ -3,7 +3,8 @@
 //! gain, the stereo spread, and a spectrum and a scope of what comes in;
 //! the analysers draw the signal blue, orange when high, red at clipping
 //! ([`zone`]). An Overbridge deck shows the same analysers of its box's
-//! sound, with a scrolling waveform ([`scroll`]) and no input controls.
+//! sound, with a scrolling waveform (its recording: [`crate::waveform::live`]) and no
+//! input controls.
 //!
 //! The engine copies the input of each live deck, after its gain, to a ring
 //! (`fades_engine::live_tap`); each frame the app empties it into the deck's
@@ -11,7 +12,6 @@
 //! before the gain is the device's own input meter.
 
 pub mod analyser;
-pub mod scroll;
 pub(crate) mod spread;
 mod view;
 pub mod zone;
@@ -152,6 +152,16 @@ impl DeckInput {
     }
 }
 
+/// A texture kept between frames (a view that scrolls refills it).
+#[derive(Default)]
+pub(crate) struct Texture(pub Option<eframe::egui::TextureHandle>);
+
+impl std::fmt::Debug for Texture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "Texture" } else { "None" })
+    }
+}
+
 /// A live input deck's screen: what it analyses and the settings it edits.
 #[derive(Debug)]
 pub struct LiveView {
@@ -182,7 +192,11 @@ pub struct LiveView {
     /// The deck plays an Overbridge box, not an input: no picker, gain or
     /// raw meter; a scrolling waveform instead.
     pub(crate) from_box: bool,
-    scroll: scroll::Scroll,
+    /// An Overbridge deck's sound as a track's waveform, recorded as it
+    /// plays (`None` for a live input: nothing draws it).
+    recording: Option<crate::waveform::live::LivePeaks>,
+    /// The texture the panel's waveform draws its density in.
+    pub(crate) texture: Texture,
 }
 
 /// The deck's input: its routing (the setting), the device's inputs and
@@ -229,7 +243,8 @@ impl LiveView {
             picked: None,
             drawn: None,
             from_box: false,
-            scroll: scroll::Scroll::new(sample_rate),
+            recording: None,
+            texture: Texture::default(),
         }
     }
 
@@ -237,13 +252,14 @@ impl LiveView {
     pub fn of_box(sample_rate: u32) -> Self {
         Self {
             from_box: true,
+            recording: Some(crate::waveform::live::LivePeaks::new(sample_rate)),
             ..Self::new(sample_rate, DeckInput::default())
         }
     }
 
-    /// The scrolling waveform's bins, oldest first.
-    pub fn scroll(&self) -> &scroll::Scroll {
-        &self.scroll
+    /// What the box played, as a track's waveform (an Overbridge deck's).
+    pub fn recording(&self) -> Option<&crate::waveform::live::LivePeaks> {
+        self.recording.as_ref()
     }
 
     /// Stereo samples from the engine's tap, oldest first.
@@ -251,9 +267,11 @@ impl LiveView {
         for frame in stereo.as_chunks::<2>().0 {
             self.levels.feed(*frame);
             self.history.push(f32::midpoint(frame[0], frame[1]));
-            self.scroll.push(*frame);
         }
         self.spread.feed(stereo);
+        if let Some(recording) = &mut self.recording {
+            recording.feed(stereo);
+        }
         self.pending += stereo.len() / 2;
     }
 

@@ -168,6 +168,7 @@ impl WaveLook {
 pub mod band_split;
 mod fine;
 pub mod glow;
+pub mod live;
 mod palette;
 pub mod sections;
 mod spans;
@@ -193,6 +194,9 @@ pub struct Peaks {
     /// What the single-colour look compares each column with.
     glow: glow::Reference,
     pub density: crate::density::Density,
+    /// Bins dropped from the front (a live recording's oldest): the first
+    /// kept bin's number.
+    origin: usize,
 }
 
 impl Peaks {
@@ -213,6 +217,7 @@ impl Peaks {
                 density: density
                     .join()
                     .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                origin: 0,
             }
         })
     }
@@ -224,24 +229,15 @@ impl Peaks {
         let mut bins = Vec::new();
         let mut bands = Vec::new();
         let mut band_max = Vec::new();
+        let mut sum = live::BinSum::default();
         for chunk in track.samples().chunks(FRAMES_PER_BIN * 2) {
-            let (mut lo, mut hi) = (0.0f32, 0.0f32);
-            let mut energy = [0.0f32; 3];
-            let mut peak = [0.0f32; 3];
-            let frames = chunk.as_chunks::<2>().0;
-            for &[l, r] in frames {
+            for &[l, r] in chunk.as_chunks::<2>().0 {
                 let s = l.midpoint(r);
-                lo = lo.min(s);
-                hi = hi.max(s);
-                let split = band_split.split(s);
-                for b in 0..3 {
-                    energy[b] += split[b];
-                    peak[b] = peak[b].max(split[b]);
-                }
+                sum.add(s, band_split.split(s));
             }
-            let n = frames.len().max(1) as f32;
-            bins.push((lo, hi));
-            bands.push(energy.map(|e| e / n));
+            let (outline, mean, peak) = sum.finish();
+            bins.push(outline);
+            bands.push(mean);
             band_max.push(peak);
         }
         (bins, bands, band_max)
@@ -258,6 +254,7 @@ impl Peaks {
             bin_s: FRAMES_PER_BIN as f64 / f64::from(rate),
             glow: glow::Reference::default(),
             density: crate::density::Density::compute(&Track::from_stereo(rate, Vec::new())),
+            origin: 0,
         }
     }
 
@@ -312,9 +309,12 @@ impl Peaks {
         if self.bins.is_empty() || to_s <= 0.0 {
             return None;
         }
-        let start = ((from_s.max(0.0) / self.bin_s) as usize).min(self.bins.len());
+        let start = ((from_s.max(0.0) / self.bin_s) as usize)
+            .saturating_sub(self.origin)
+            .min(self.bins.len());
         let end = ((to_s / self.bin_s).ceil() as usize)
             .max(1)
+            .saturating_sub(self.origin)
             .clamp(start, self.bins.len());
         Some(start..end)
     }

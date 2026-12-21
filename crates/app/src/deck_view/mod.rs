@@ -2655,9 +2655,15 @@ impl DeckView {
 
     /// `state` with the playhead where the scrolling waveforms draw it
     /// this frame.
+    /// An Overbridge deck's: at the end of its recording, what its box
+    /// plays now.
     fn scrolled(&self, state: &DeckState) -> DeckState {
+        let position_s = match self.recording() {
+            Some(recording) if !state.loaded => recording.end_s(),
+            _ => self.scroll.position(state),
+        };
         DeckState {
-            position_s: self.scroll.position(state),
+            position_s,
             ..*state
         }
     }
