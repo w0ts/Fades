@@ -154,7 +154,7 @@ impl Browser {
             tr("Drag it onto an Overbridge deck of the same box to load it")
         ));
         if response.drag_started() {
-            response.dnd_set_drag_payload(SnapshotDrag(entry.path.clone()));
+            response.dnd_set_drag_payload(SnapshotDrag::of(entry));
         }
         response.styled_menu(|ui| self.snapshot_menu(ui, entry));
     }

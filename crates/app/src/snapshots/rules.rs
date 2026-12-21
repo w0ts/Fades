@@ -72,6 +72,8 @@ pub fn untried(usb_pid: u16) -> bool {
 /// Why a snapshot does not go onto a deck's box.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
+    /// The deck is not an Overbridge deck.
+    NotOverbridge,
     /// The deck has no box playing yet.
     NoBox,
     /// The box is still being asked what it runs.
@@ -86,6 +88,7 @@ impl Refusal {
     /// In plain words, for the deck.
     pub fn text(&self) -> String {
         match self {
+            Self::NotOverbridge => crate::i18n::tr("Not an Overbridge deck.").to_string(),
             Self::NoBox => crate::i18n::tr("The deck has no box playing.").to_string(),
             Self::NotKnownYet => {
                 crate::i18n::tr("The box is still being asked what it runs: try again in a moment.")
@@ -100,6 +103,55 @@ impl Refusal {
             )
             .to_string(),
         }
+    }
+}
+
+impl Refusal {
+    /// In a few words, beside the forbidden sign of a deck a snapshot is
+    /// carried over.
+    pub fn hint(&self) -> String {
+        use crate::i18n::tr;
+        match self {
+            Self::NotOverbridge => tr("Not an Overbridge deck").to_string(),
+            Self::NoBox => tr("The box is not connected").to_string(),
+            Self::NotKnownYet => tr("The box is still being asked what it runs").to_string(),
+            Self::OtherType { snapshot, deck } => {
+                tr("Made on a {snapshot}: this deck plays a {deck}")
+                    .replace("{snapshot}", snapshot)
+                    .replace("{deck}", deck)
+            }
+            Self::NeedsWishes => tr("Saved on Wishes: this box runs stock").to_string(),
+        }
+    }
+}
+
+/// What a deck is to a snapshot carried over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropDeck {
+    /// A deck of another type (tracks, samples, timecode…).
+    NotOverbridge,
+    /// An Overbridge deck whose box is not plugged in, or has none.
+    NoBox,
+    /// Its box is plugged in and still being asked what it runs.
+    Asking,
+    /// Its box, known.
+    Box(DeckBox),
+}
+
+/// Whether a snapshot (its folder's device type and description) carried
+/// over `deck` lands there: where the library offers it (`fits`), else why
+/// not.
+pub fn drop_onto(device_type: &str, meta: &Meta, deck: &DropDeck) -> Result<(), Refusal> {
+    match deck {
+        DropDeck::NotOverbridge => Err(Refusal::NotOverbridge),
+        DropDeck::NoBox => Err(Refusal::NoBox),
+        DropDeck::Asking => Err(Refusal::NotKnownYet),
+        DropDeck::Box(b) if fits(device_type, meta, b) => Ok(()),
+        DropDeck::Box(b) if model_of(device_type) != b.device_type => Err(Refusal::OtherType {
+            snapshot: model_of(device_type).to_string(),
+            deck: b.device_type.clone(),
+        }),
+        DropDeck::Box(_) => Err(Refusal::NeedsWishes),
     }
 }
 
@@ -309,6 +361,60 @@ mod tests {
         renamed_model.usb_pid = 0x0b34;
         renamed_model.device_type = "Digitone II".into();
         assert!(may_load(&renamed_model, Some(&syntakt()), Some(&stock)).is_err());
+    }
+
+    #[test]
+    fn a_carried_snapshot_lands_only_where_the_library_offers_it() {
+        let dn2_box = |wishes| {
+            DropDeck::Box(DeckBox {
+                device_type: "Digitone II".into(),
+                wishes,
+            })
+        };
+        let stock = meta(&dn2(), false, false);
+        let on_wishes = meta(&dn2(), true, true);
+        assert_eq!(drop_onto("Digitone II", &stock, &dn2_box(false)), Ok(()));
+        assert_eq!(
+            drop_onto("Digitone II", &stock, &dn2_box(true)),
+            Ok(()),
+            "stock onto Wishes"
+        );
+        assert_eq!(drop_onto("Digitone II", &on_wishes, &dn2_box(true)), Ok(()));
+        assert_eq!(
+            drop_onto("Digitone II", &on_wishes, &dn2_box(false)),
+            Err(Refusal::NeedsWishes),
+            "Wishes onto stock"
+        );
+        assert_eq!(
+            drop_onto("Digitone II", &stock, &DropDeck::NotOverbridge),
+            Err(Refusal::NotOverbridge),
+            "a track deck"
+        );
+        let syntakt_box = DropDeck::Box(DeckBox {
+            device_type: "Syntakt".into(),
+            wishes: false,
+        });
+        let other = drop_onto(WISHES, &on_wishes, &syntakt_box);
+        assert_eq!(
+            other,
+            Err(Refusal::OtherType {
+                snapshot: "Digitone II".into(),
+                deck: "Syntakt".into()
+            }),
+            "an earlier Wishes snapshot is a Digitone II's"
+        );
+        assert_eq!(
+            other.unwrap_err().hint(),
+            "Made on a Digitone II: this deck plays a Syntakt"
+        );
+        assert_eq!(
+            drop_onto("Digitone II", &stock, &DropDeck::NoBox),
+            Err(Refusal::NoBox)
+        );
+        assert_eq!(
+            drop_onto("Digitone II", &stock, &DropDeck::Asking),
+            Err(Refusal::NotKnownYet)
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ pub mod button;
 mod cue_strip;
 pub mod dot;
 pub mod drag;
+pub mod drop_zone;
 mod fader;
 mod gallery;
 pub mod ink;

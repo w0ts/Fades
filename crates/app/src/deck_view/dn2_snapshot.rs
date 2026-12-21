@@ -1,7 +1,8 @@
 //! An Overbridge deck's snapshots: the button that saves the box's project
-//! (a popup asks the name), the line that says how the work goes, and the
-//! deck as a place to drop a snapshot from the library (the app asks
-//! before it loads).
+//! (a popup asks the name), the line that says how the work goes, and
+//! every deck as a place to drop a snapshot from the library: an Overbridge
+//! deck whose box fits takes it (the app asks before it loads), any other
+//! shows the forbidden sign.
 
 use eframe::egui::{self, Response, Sense, Ui, vec2};
 
@@ -66,20 +67,30 @@ impl DeckView {
         }
     }
 
-    /// A snapshot dropped on the deck's panel: the app asks before it
-    /// loads it.
-    pub(super) fn snapshot_drop(&mut self, ui: &Ui, room: &Response) {
-        if !egui::DragAndDrop::has_payload_of_type::<SnapshotDrag>(ui.ctx()) {
+    /// A snapshot carried over the deck's card (`card`), whatever the
+    /// deck's type: an Overbridge deck whose box fits takes it (the app
+    /// asks before it loads); any other deck shows the forbidden sign and
+    /// why, and a drop there does nothing.
+    pub(super) fn snapshot_drop(&mut self, ui: &Ui, card: &Response) {
+        let Some(drag) = card.dnd_hover_payload::<SnapshotDrag>() else {
             return;
-        }
-        if room.contains_pointer() {
-            crate::widgets::hover_outline(ui, room);
-        }
-        if let Some(drag) = crate::widgets::released::<SnapshotDrag>(room) {
-            self.events.push(DeckEvent::OverbridgeSnapshotLoad {
-                deck: self.index,
-                path: drag.0.clone(),
-            });
+        };
+        let deck = self
+            .dn2
+            .look
+            .as_ref()
+            .map_or(rules::DropDeck::NotOverbridge, Look::drop_deck);
+        match rules::drop_onto(&drag.device_type, &drag.meta, &deck) {
+            Ok(()) => {
+                toolkit::drop_zone::takes(ui, card.rect, tr("Load the snapshot onto the box"));
+                if let Some(drag) = crate::widgets::released::<SnapshotDrag>(card) {
+                    self.events.push(DeckEvent::OverbridgeSnapshotLoad {
+                        deck: self.index,
+                        path: drag.path.clone(),
+                    });
+                }
+            }
+            Err(refusal) => toolkit::drop_zone::refuses(ui, card.rect, &refusal.hint()),
         }
     }
 

@@ -187,6 +187,9 @@ pub struct Look {
     /// The box's device type for its snapshots, once Fades knows what it
     /// runs.
     pub device_type: Option<String>,
+    /// The deck's box for its snapshots, once Fades knows what it runs
+    /// (the library's `Runtime::deck_box`).
+    pub deck_box: Option<crate::snapshots::rules::DeckBox>,
     /// The deck's snapshot work.
     pub snapshot: Work,
     /// The snapshot last loaded onto the box, while it is the box's
@@ -238,6 +241,21 @@ impl Look {
 }
 
 impl Look {
+    /// What the deck is to a snapshot carried over it: without its box
+    /// plugged in, then while the box is asked what it runs, then its box.
+    pub fn drop_deck(&self) -> crate::snapshots::rules::DropDeck {
+        use crate::snapshots::rules::DropDeck;
+        let plugged = self
+            .chosen
+            .as_ref()
+            .is_some_and(|c| self.boxes.iter().any(|b| c.matches(b)));
+        match &self.deck_box {
+            _ if !plugged => DropDeck::NoBox,
+            None => DropDeck::Asking,
+            Some(b) => DropDeck::Box(b.clone()),
+        }
+    }
+
     /// Whether the deck has the box's four track groups as stems: only a
     /// Digitone II (the layout they are made for); another box plays its
     /// main alone.
@@ -415,6 +433,7 @@ impl Runtime {
             settings: box_settings::BoxSettings::default(),
             latency: None,
             device_type: self.device_type(d),
+            deck_box: self.deck_box(d),
             snapshot: self.work[d].clone(),
             loaded: self.loaded[d].clone(),
         })
@@ -911,6 +930,39 @@ mod tests {
             serial: serial.into(),
             name: name.into(),
         }
+    }
+
+    #[test]
+    fn a_carried_snapshot_sees_the_box_only_while_it_is_plugged_in() {
+        use crate::snapshots::rules::{DeckBox, DropDeck};
+        let dn2 = BoxId::digitone_ii();
+        let known = DeckBox {
+            device_type: "Digitone II".into(),
+            wishes: true,
+        };
+        let look = |chosen: Option<BoxId>, boxes: Vec<BoxId>, deck_box| Look {
+            chosen,
+            boxes,
+            deck_box,
+            ..Look::default()
+        };
+        assert_eq!(
+            look(None, vec![dn2.clone()], None).drop_deck(),
+            DropDeck::NoBox
+        );
+        assert_eq!(
+            look(Some(dn2.clone()), Vec::new(), Some(known.clone())).drop_deck(),
+            DropDeck::NoBox,
+            "chosen but unplugged"
+        );
+        assert_eq!(
+            look(Some(dn2.clone()), vec![dn2.clone()], None).drop_deck(),
+            DropDeck::Asking
+        );
+        assert_eq!(
+            look(Some(dn2.clone()), vec![dn2], Some(known.clone())).drop_deck(),
+            DropDeck::Box(known)
+        );
     }
 
     #[test]

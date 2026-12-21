@@ -52,9 +52,7 @@ impl DeckView {
         let controls = super::stem_row::controls_height(two_rows);
         let groups = self.dn2.look.as_ref().is_some_and(crate::dn2::Look::groups);
         let (view, stems) = split_room(left, controls, Space::S, groups);
-        let (room, room_response) =
-            ui.allocate_exact_size(vec2(width, left.max(0.0)), Sense::hover());
-        self.snapshot_drop(ui, &room_response);
+        let (room, _) = ui.allocate_exact_size(vec2(width, left.max(0.0)), Sense::hover());
         if view >= VIEW_LEAST {
             let rect = Rect::from_min_size(room.min, vec2(width, view));
             let ui = &mut ui.new_child(UiBuilder::new().max_rect(rect));

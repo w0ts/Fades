@@ -1899,6 +1899,7 @@ impl DeckView {
             self.perform_drawn = Some((self.perform, card.rect.height()));
         }
         self.track_drop(ui, card);
+        self.snapshot_drop(ui, card);
         self.rect = Some(card.rect);
         self.cue_menu(ui);
     }

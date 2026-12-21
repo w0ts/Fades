@@ -12,14 +12,29 @@ pub mod store;
 pub use rules::{Facts, LoadPlan};
 pub use store::{Entry, Store};
 
-/// A snapshot dragged from the library onto a deck: its file.
+/// A snapshot dragged from the library onto a deck: its file, and its
+/// folder's device type and description (a deck it is carried over says
+/// whether it takes it).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SnapshotDrag(pub std::path::PathBuf);
+pub struct SnapshotDrag {
+    pub path: std::path::PathBuf,
+    pub device_type: String,
+    pub meta: fsnap::Meta,
+}
 
 impl SnapshotDrag {
+    /// The library's snapshot `entry`, carried.
+    pub fn of(entry: &Entry) -> Self {
+        Self {
+            path: entry.path.clone(),
+            device_type: entry.device_type.clone(),
+            meta: entry.meta.clone(),
+        }
+    }
+
     /// The name the library shows for it: its file's.
     pub fn name(&self) -> String {
-        self.0
+        self.path
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
     }

@@ -136,7 +136,13 @@ pub(super) fn drag_preview(ctx: &egui::Context, list: Option<DraggedList>) {
                     });
                 });
         });
-    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    // A drop zone that refuses what is carried keeps its not-allowed
+    // pointer.
+    ctx.output_mut(|o| {
+        if o.cursor_icon != egui::CursorIcon::NotAllowed {
+            o.cursor_icon = egui::CursorIcon::Grabbing;
+        }
+    });
 }
 
 pub(super) struct DraggedList {

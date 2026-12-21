@@ -54,6 +54,80 @@ fn snapshot(dir: &std::path::Path, device_type: &str) -> PathBuf {
     Store::at(dir).save(&meta, b"project").unwrap()
 }
 
+/// The snapshot at `path` as the library carries it.
+fn carried(path: &std::path::Path) -> crate::snapshots::SnapshotDrag {
+    let meta = Store::read_meta(path).unwrap();
+    crate::snapshots::SnapshotDrag {
+        path: path.to_path_buf(),
+        device_type: meta.device_type.clone(),
+        meta,
+    }
+}
+
+/// Carries the snapshot at `path` over deck `deck`'s card and lets it go
+/// there: the texts painted while it hovered.
+fn drop_on_deck(h: &mut Harness, path: &std::path::Path, deck: usize) -> Vec<String> {
+    let at = h.app.decks[deck]
+        .card_rect()
+        .expect("the deck was drawn")
+        .center();
+    egui::DragAndDrop::set_payload(&h.ctx, carried(path));
+    let shapes = super::cues::frame_with(h, vec![egui::Event::PointerMoved(at)]);
+    let texts = super::cues::texts(&shapes)
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect();
+    super::cues::frame_with(h, vec![super::tree_order::press(at, false)]);
+    h.frame();
+    texts
+}
+
+#[test]
+fn a_snapshot_dropped_on_its_box_s_deck_asks_to_load_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let stock = snapshot(dir.path(), "Digitone II");
+    let mut h = playing("snap-drop-takes", true, dir.path());
+    let texts = drop_on_deck(&mut h, &stock, 0);
+    assert!(
+        texts.iter().any(|t| t == "Load the snapshot onto the box"),
+        "the deck says what a drop does: {texts:?}"
+    );
+    assert!(h.app.box_snapshot_ask.is_some(), "stock onto Wishes: asked");
+}
+
+#[test]
+fn a_snapshot_dropped_on_a_track_deck_does_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let stock = snapshot(dir.path(), "Digitone II");
+    let mut h = playing("snap-drop-tracks", true, dir.path());
+    let texts = drop_on_deck(&mut h, &stock, 1);
+    assert!(
+        texts.iter().any(|t| t == "Not an Overbridge deck"),
+        "the forbidden sign says why: {texts:?}"
+    );
+    assert!(h.app.box_snapshot_ask.is_none(), "no question");
+    assert_eq!(h.app.dn2.asked(), []);
+    assert!(
+        !egui::DragAndDrop::has_any_payload(&h.ctx),
+        "the drag is over"
+    );
+}
+
+#[test]
+fn a_wishes_snapshot_dropped_on_a_stock_box_shows_why_and_does_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let on_wishes = snapshot(dir.path(), "Wishes");
+    let mut h = playing("snap-drop-stock", false, dir.path());
+    let texts = drop_on_deck(&mut h, &on_wishes, 0);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Saved on Wishes: this box runs stock"),
+        "{texts:?}"
+    );
+    assert!(h.app.box_snapshot_ask.is_none());
+}
+
 #[test]
 fn the_deck_s_save_reaches_the_box_s_runtime() {
     let dir = tempfile::tempdir().unwrap();
@@ -225,7 +299,7 @@ fn the_right_pane_lists_the_snapshots_and_a_dragged_one_shows_its_name() {
 
     // A snapshot carried from the list draws its item beside the pointer
     // (the frame takes the payload without trouble) and lands on the deck.
-    egui::DragAndDrop::set_payload(&h.ctx, crate::snapshots::SnapshotDrag(wishes.clone()));
+    egui::DragAndDrop::set_payload(&h.ctx, carried(&wishes));
     h.frame();
     assert_eq!(
         crate::browser::dragged_item_text(&h.ctx).as_deref(),

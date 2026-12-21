@@ -228,7 +228,7 @@ impl Browser {
         let row = crate::widgets::tree_item_icon(ui, false, Some(Icon::File), &entry.name)
             .interact(egui::Sense::drag())
             .on_hover_text(tooltip(entry));
-        row.dnd_set_drag_payload(SnapshotDrag(entry.path.clone()));
+        row.dnd_set_drag_payload(SnapshotDrag::of(entry));
         let entry = entry.clone();
         row.styled_menu(|ui| self.snapshot_menu(ui, &entry));
     }
