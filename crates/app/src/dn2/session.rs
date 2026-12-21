@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
+use fades_dn2::follow::SyncSink;
 #[cfg(target_os = "macos")]
 use fades_dn2::hostsync::SyncShm;
 #[cfg(target_os = "macos")]
@@ -19,9 +20,11 @@ use fades_dn2::usb::BoxId;
 #[cfg(target_os = "macos")]
 use fades_dn2::usb::{BoxStream, OpenError, boxes_on_usb};
 use fades_engine::dn2_deck::Dn2Deck;
+use fades_engine::dn2_watch::Dn2Watch;
 
 use super::dn2d_link::{self, Busy, Dn2dLink, StartError};
 use super::port::KeeperPort;
+use super::watch_log::{Seen, WatchLog};
 use super::{Link, Path, path_for};
 use crate::i18n::tr;
 
@@ -30,6 +33,8 @@ const MAX_BLOCK: usize = 4096;
 const STEP: Duration = Duration::from_millis(50);
 /// How often a box not on USB yet is looked for.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
+/// How long dn2d's status is waited for, for the log.
+const STATUS_WAIT: Duration = Duration::from_millis(200);
 /// How long after a failed open or a stopped stream the box is tried again.
 const TRY_AGAIN: Duration = Duration::from_secs(3);
 
@@ -209,6 +214,11 @@ struct Worker {
     /// The safety buffer (ms): dn2d's allowance for late deliveries when
     /// it starts next.
     safety_ms: f32,
+    /// The built deck's counters and a reader of what its stream reports,
+    /// for the log.
+    watch: Option<Arc<Dn2Watch>>,
+    report: Option<Box<dyn SyncSink + Send>>,
+    watch_log: WatchLog,
 }
 
 /// Whether a stream open with `current` blocks per transfer (`None`: none
@@ -238,6 +248,9 @@ impl Worker {
             facts: None,
             transfer: None,
             safety_ms: fades_dn2::audio::SAFETY_MS,
+            watch: None,
+            report: None,
+            watch_log: WatchLog::default(),
         }
     }
 
@@ -307,6 +320,52 @@ impl Worker {
             self.open();
         }
         self.build_deck();
+        self.log_watch();
+    }
+
+    /// At most once a second: what the deck counted and what its stream
+    /// reported, in the log when it changed.
+    fn log_watch(&mut self) {
+        let (Some(watch), Some((rate, _))) = (&self.watch, self.output) else {
+            return;
+        };
+        let now = Instant::now();
+        if !self.watch_log.due(now) {
+            return;
+        }
+        let starts = match &mut self.stream {
+            Some(Opened::Dn2d(link)) => link.stream_starts(),
+            _ => None,
+        };
+        let seen = Seen {
+            counts: watch.counts(),
+            report: self.report.as_ref().map(|r| r.report()),
+            starts,
+        };
+        let lines = self.watch_log.look(now, seen, f64::from(rate));
+        for line in &lines {
+            if line.warn {
+                log::warn!("{}", line.text);
+            } else {
+                log::info!("{}", line.text);
+            }
+        }
+        // dn2d's own USB counters at that moment, beside a warning
+        if lines.iter().any(|l| l.warn)
+            && let Some(Opened::Dn2d(link)) = &self.stream
+            && let Some(usb) = link.usb_status(STATUS_WAIT)
+        {
+            log::warn!("Overbridge (dn2d): {usb}");
+        }
+    }
+
+    /// The deck about to go to the engine counts for the log.
+    fn watched(&mut self, deck: Dn2Deck, report: Option<Box<dyn SyncSink + Send>>) -> Dn2Deck {
+        let watch = Arc::new(Dn2Watch::default());
+        self.watch = Some(Arc::clone(&watch));
+        self.report = report;
+        self.watch_log.new_deck();
+        deck.with_watch(watch)
     }
 
     /// A new transfer size: an open stream is closed and the box opened
@@ -481,6 +540,10 @@ impl Worker {
             .sync()
             .map_err(|e| log::warn!("Overbridge (dn2d) sync: {e}"))
             .ok();
+        let report = link
+            .sync()
+            .ok()
+            .map(|s| Box::new(s) as Box<dyn SyncSink + Send>);
         let frames = match link.frames() {
             Ok(frames) => frames,
             Err(e) => {
@@ -493,7 +556,7 @@ impl Worker {
         };
         let deck = Dn2Deck::new(
             Box::new(frames),
-            sync.map(|s| Box::new(s) as Box<dyn fades_dn2::follow::SyncSink + Send>),
+            sync.map(|s| Box::new(s) as Box<dyn SyncSink + Send>),
             f64::from(rate),
             block as usize,
             MAX_BLOCK,
@@ -501,6 +564,7 @@ impl Worker {
         )
         .with_burst(ring.burst)
         .with_cue_pair(self.keeper.cue_pair());
+        let deck = self.watched(deck, report);
         log::info!(
             "Overbridge: deck built on dn2d's ring {} for {rate} Hz, block {block}, burst {}",
             ring.key,
@@ -536,7 +600,7 @@ impl Worker {
                 .flatten();
             Dn2Deck::new(
                 Box::new(RingReader::new(shm)),
-                sync.map(|s| Box::new(s) as Box<dyn fades_dn2::follow::SyncSink + Send>),
+                sync.map(|s| Box::new(s) as Box<dyn SyncSink + Send>),
                 f64::from(rate),
                 block as usize,
                 MAX_BLOCK,
@@ -546,6 +610,11 @@ impl Worker {
         });
         match deck {
             Ok(deck) => {
+                let report = dn2
+                    .then(|| SyncShm::open(&name).ok())
+                    .flatten()
+                    .map(|s| Box::new(s) as Box<dyn SyncSink + Send>);
+                let deck = self.watched(deck, report);
                 log::info!("Overbridge: deck built on ring {name} for {rate} Hz, block {block}");
                 self.built = Some(name);
                 self.emit(Event::Deck(Box::new(deck)));

@@ -138,6 +138,10 @@ impl FrameSource for Dn2dFrames {
     fn skip(&mut self, frames: u64) -> u64 {
         self.0.skip(frames)
     }
+
+    fn overruns(&self) -> u64 {
+        self.0.overruns
+    }
 }
 
 /// Where the engine's deck tells dn2d the master clock: dn2d's sync
@@ -306,6 +310,20 @@ impl Dn2dLink {
     pub fn sync(&mut self) -> Result<Dn2dSync, String> {
         let shm = self.mapped()?;
         SyncShm::open(&shm.name()).map(|shm| Dn2dSync { shm })
+    }
+
+    /// How many times dn2d started the box's stream, for the log.
+    pub fn stream_starts(&mut self) -> Option<u32> {
+        self.mapped().ok().map(|shm| shm.starts())
+    }
+
+    /// dn2d's USB counters (lost blocks, late deliveries, the longest
+    /// gap), its status line for them, waiting `wait` at most.
+    pub fn usb_status(&self, wait: Duration) -> Option<String> {
+        let text = self.client.as_ref()?.status(wait).ok()?;
+        text.lines()
+            .find(|l| l.starts_with("usb:"))
+            .map(str::to_string)
     }
 
     /// Lets the DN2 go and waits until dn2d is gone (the app's quit).

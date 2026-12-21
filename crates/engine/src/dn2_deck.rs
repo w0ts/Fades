@@ -5,6 +5,7 @@
 //! Everything here runs on the audio thread: no allocation, no lock.
 
 use crate::dn2_lead::{BAR_BEATS, Leading, OthersStop, box_runs};
+use crate::dn2_watch::Dn2Watch;
 use fades_dn2::audio::{BUS_CUE, BUS_GROUP, BUS_MAIN, BUS_RETURNS, Engine, GROUPS, IN_RATE};
 use fades_dn2::follow::{Clock, Segment, SyncSink, TIGHT_LEAD_MS, Time};
 use fades_dn2::ring::FrameSource;
@@ -113,6 +114,13 @@ pub struct Dn2Deck {
     burst: Option<u32>,
     /// The deck's own clock, for when it leads.
     leading: Leading,
+    /// What the log reads (`Dn2Watch`), when the app asked for it.
+    watch: Option<Arc<Dn2Watch>>,
+    /// The run the box was told last (0 = stopped) and where the next
+    /// block's beat should be: a run that changes without a resync shows
+    /// the master clock's jump.
+    told_run: u64,
+    next_beat: Option<f64>,
 }
 
 impl std::fmt::Debug for Dn2Deck {
@@ -161,7 +169,18 @@ impl Dn2Deck {
             tuning: Tuning::default(),
             burst: None,
             leading: Leading::default(),
+            watch: None,
+            told_run: 0,
+            next_beat: None,
         }
+    }
+
+    /// Counts where the deck's sound fell silent and where the box was
+    /// stopped or started again, for the app's log.
+    #[must_use]
+    pub fn with_watch(mut self, watch: Arc<Dn2Watch>) -> Self {
+        self.watch = Some(watch);
+        self
     }
 
     /// The stream delivers `frames` at once (it says so itself): the fill
@@ -245,6 +264,7 @@ impl Dn2Deck {
             .is_some_and(|f| f.load(Ordering::Relaxed));
         self.audio.set_cue_pair(cue_pair);
         self.audio.render(self.source.as_mut(), frames);
+        self.count_ring(frames);
         // A pair sent to the headphones is in the DN2's own main: the deck
         // plays the stems then, which leave it out.
         let want_main = plays_main(&strip.controls())
@@ -298,6 +318,20 @@ impl Dn2Deck {
         self.main_share = to;
     }
 
+    /// The ring's news for the log: its totals, and the block's frames
+    /// when it played silent while priming.
+    fn count_ring(&self, frames: usize) {
+        let Some(watch) = &self.watch else {
+            return;
+        };
+        let stats = self.audio.stats;
+        let overruns = self.source.overruns();
+        watch.ring(stats.underruns, stats.backlogs, stats.trimmed, overruns);
+        if self.audio.played().is_none() {
+            watch.silent(frames as u64);
+        }
+    }
+
     /// Copies the box's four track groups of the last block (`frames`) to
     /// channel `ch`'s stem taps, as routed and before the deck's stem
     /// controls (as a track's stems are what they hold, whatever the
@@ -349,6 +383,11 @@ impl Dn2Deck {
             return;
         };
         let Some(played) = self.audio.played() else {
+            if self.playing
+                && let Some(watch) = &self.watch
+            {
+                watch.unfollowed();
+            }
             return;
         };
         let time = Time {
@@ -364,6 +403,25 @@ impl Dn2Deck {
         sync.push(&segment);
         if let Some(top) = self.clock.restart_ahead(&time, played, ratio, self.rate) {
             sync.push(&top);
+        }
+        self.count_run(&time, segment.run, frames);
+    }
+
+    /// A run that changed while the box ran one (it stops and starts its
+    /// pattern again on a bar line), or a stop while the deck plays.
+    fn count_run(&mut self, time: &Time, run: u64, frames: usize) {
+        let before = std::mem::replace(&mut self.told_run, run);
+        let expected = self.next_beat.take();
+        if time.playing {
+            self.next_beat = Some(time.beats + frames as f64 * time.bpm / 60.0 / self.rate);
+        }
+        let Some(watch) = &self.watch else {
+            return;
+        };
+        if before != 0 && run != 0 && run != before {
+            watch.new_run(expected.map_or(f64::NAN, |e| time.beats - e));
+        } else if before != 0 && run == 0 && self.playing {
+            watch.stop();
         }
     }
 
@@ -857,6 +915,145 @@ mod tests {
             "started: the next bar"
         );
         assert_eq!(got[2].tempo120, 0, "let go");
+    }
+
+    /// A ring the test feeds: `written` frames so far, all of them 0.1.
+    struct Fed {
+        written: Arc<std::sync::atomic::AtomicU64>,
+        pos: u64,
+    }
+
+    impl FrameSource for Fed {
+        fn available(&self) -> u64 {
+            self.written.load(Ordering::Relaxed) - self.pos
+        }
+        fn position(&self) -> u64 {
+            self.pos
+        }
+        fn read_all(&mut self, out: &mut [f32], max: usize) -> usize {
+            let n = (self.available() as usize)
+                .min(max)
+                .min(out.len() / CHANNELS);
+            out[..n * CHANNELS].fill(0.1);
+            self.pos += n as u64;
+            n
+        }
+        fn skip(&mut self, frames: u64) -> u64 {
+            let n = frames.min(self.available());
+            self.pos += n;
+            n
+        }
+    }
+
+    /// A fed deck that counts for the log, its ring, its counts and its
+    /// sink; 48 kHz both sides, blocks of 256.
+    fn watched() -> (
+        Dn2Deck,
+        Arc<std::sync::atomic::AtomicU64>,
+        Arc<crate::dn2_watch::Dn2Watch>,
+        Sink,
+    ) {
+        let written = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let watch = Arc::new(crate::dn2_watch::Dn2Watch::default());
+        let sink = Sink::default();
+        let source = Fed {
+            written: Arc::clone(&written),
+            pos: 0,
+        };
+        let deck = Dn2Deck::new(
+            Box::new(source),
+            Some(Box::new(sink.clone())),
+            48_000.0,
+            256,
+            4096,
+            1,
+        )
+        .with_watch(Arc::clone(&watch));
+        (deck, written, watch, sink)
+    }
+
+    #[test]
+    fn a_ring_that_runs_dry_counts_its_underrun_its_silence_and_the_new_run_it_causes() {
+        let (mut d, written, watch, _sink) = watched();
+        let mut strip = StemStrip::new(48_000.0);
+        let mut out = vec![0.0; 512];
+        d.set_playing(true);
+        let step = 256.0 / 24_000.0;
+        let mut beat = 9.0;
+        // the ring is fed as fast as it is played, from a full target on
+        let target = d.latency_frames() as u64;
+        written.store(target, Ordering::Relaxed);
+        let mut block = |d: &mut Dn2Deck, feed: u64| {
+            written.fetch_add(feed, Ordering::Relaxed);
+            d.render(&mut out, &mut strip, FILTER);
+            d.follow(256, (120.0, beat), false);
+            beat += step;
+        };
+        for _ in 0..50 {
+            block(&mut d, 256);
+        }
+        let steady = watch.counts();
+        assert_eq!(
+            (steady.underruns, steady.new_runs, steady.unfollowed),
+            (0, 0, 0),
+            "{steady:?}"
+        );
+        // the stream stalls: the ring runs dry, the deck primes again
+        for _ in 0..30 {
+            block(&mut d, 0);
+        }
+        for _ in 0..60 {
+            block(&mut d, 512);
+        }
+        let after = watch.counts();
+        assert_eq!(after.underruns, 1, "{after:?}");
+        assert!(after.silent_frames >= 256 * 10, "{after:?}");
+        assert!(after.unfollowed >= 10, "{after:?}");
+        assert_eq!(after.new_runs, 1, "the box starts again: {after:?}");
+        assert!(
+            after.last_gap > 0.1,
+            "the blocks it was not told: {}",
+            after.last_gap
+        );
+    }
+
+    #[test]
+    fn a_dropped_backlog_counts_the_frames_it_skipped() {
+        let (mut d, written, watch, _sink) = watched();
+        let mut strip = StemStrip::new(48_000.0);
+        let mut out = vec![0.0; 512];
+        let target = d.latency_frames() as u64;
+        written.store(target, Ordering::Relaxed);
+        d.render(&mut out, &mut strip, FILTER);
+        assert_eq!(watch.counts().backlogs, 0);
+        written.fetch_add(14_000, Ordering::Relaxed);
+        d.render(&mut out, &mut strip, FILTER);
+        let c = watch.counts();
+        assert_eq!(c.backlogs, 1);
+        assert!(c.trimmed_frames > 13_000, "{c:?}");
+    }
+
+    #[test]
+    fn a_master_clock_jump_or_a_stopped_master_is_counted_while_the_deck_plays() {
+        let (mut d, written, watch, _sink) = watched();
+        let mut strip = StemStrip::new(48_000.0);
+        let mut out = vec![0.0; 512];
+        d.set_playing(true);
+        written.store(d.latency_frames() as u64, Ordering::Relaxed);
+        let step = 256.0 / 24_000.0;
+        let mut beat = 9.0;
+        for k in 0..20 {
+            written.fetch_add(256, Ordering::Relaxed);
+            d.render(&mut out, &mut strip, FILTER);
+            if k == 10 {
+                beat += 0.01;
+            }
+            d.follow(256, (120.0, beat), k >= 15);
+            beat += step;
+        }
+        let c = watch.counts();
+        assert_eq!((c.underruns, c.new_runs, c.stops), (0, 1, 1), "{c:?}");
+        assert!((c.last_gap - 0.01).abs() < 1e-9, "{}", c.last_gap);
     }
 
     #[test]

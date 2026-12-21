@@ -21,4 +21,8 @@ pub trait FrameSource {
     fn read_all(&mut self, out: &mut [f32], max: usize) -> usize;
     /// Drops up to `frames` frames without reading them.
     fn skip(&mut self, frames: u64) -> u64;
+    /// Times the writer overtook this reader (its frames were lost).
+    fn overruns(&self) -> u64 {
+        0
+    }
 }

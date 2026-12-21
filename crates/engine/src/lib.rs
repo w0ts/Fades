@@ -50,6 +50,7 @@ mod channel_schedule;
 mod channel_workers;
 pub mod dn2_deck;
 pub mod dn2_lead;
+pub mod dn2_watch;
 mod heard;
 pub mod input;
 mod input_demand;

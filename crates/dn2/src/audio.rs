@@ -114,6 +114,8 @@ enum Phase {
 pub struct Stats {
     pub underruns: u64,
     pub backlogs: u64,
+    /// Ring frames the dropped backlogs skipped.
+    pub trimmed: u64,
 }
 
 #[derive(Debug)]
@@ -355,7 +357,7 @@ impl Engine {
             Phase::Running => {
                 if fill > backlog_limit(self.target, self.max_block, self.fill().burst_frames()) {
                     self.stats.backlogs += 1;
-                    src.skip((fill - self.target).floor() as u64);
+                    self.stats.trimmed += src.skip((fill - self.target).floor() as u64);
                     return Some(self.ctl.update(self.target));
                 }
                 Some(self.ctl.update(fill))

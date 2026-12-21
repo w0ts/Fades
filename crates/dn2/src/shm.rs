@@ -206,6 +206,10 @@ impl FrameSource for RingReader {
         self.pos += n;
         n
     }
+
+    fn overruns(&self) -> u64 {
+        self.overruns
+    }
 }
 
 #[cfg(test)]

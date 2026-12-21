@@ -39,6 +39,7 @@ pub mod remembered;
 #[cfg(any(target_os = "macos", windows))]
 mod session;
 pub mod snapshot_job;
+pub mod watch_log;
 
 use snapshot_job::Work;
 
