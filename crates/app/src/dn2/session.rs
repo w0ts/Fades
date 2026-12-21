@@ -1,8 +1,10 @@
 //! One Overbridge deck's worker: a thread that keeps a Wishes DN2 in its
-//! Overbridge mode, opens the deck's box over USB (`BoxStream`), and builds
-//! the engine's deck on the ring the stream writes, again whenever the
-//! box comes back, the stream stops, the output changes or the USB transfer
-//! size does (the stream opens again with it).
+//! Overbridge mode, opens the deck's box, and builds the engine's deck on
+//! the ring its stream writes, again whenever the box comes back, the
+//! stream stops, the output changes or the USB transfer size does (the
+//! stream opens again with it). A Digitone II is opened through the Wishes
+//! daemon Fades runs (`Dn2dLink`), any other box over USB by Fades itself
+//! (`BoxStream`): `super::path_for`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,8 +16,9 @@ use fades_dn2::shm::{RingReader, Shm};
 use fades_dn2::usb::{BoxId, BoxStream, OpenError, boxes_on_usb};
 use fades_engine::dn2_deck::Dn2Deck;
 
-use super::Link;
+use super::dn2d_link::{self, Busy, Dn2dLink, StartError};
 use super::port::KeeperPort;
+use super::{Link, Path, path_for};
 use crate::i18n::tr;
 
 /// The most frames one render asks of the deck.
@@ -43,9 +46,9 @@ pub enum Event {
 enum Ask {
     /// Build a deck for this output (rate, usual block).
     Deck(u32, u32),
-    /// Stream with this many blocks per USB transfer. The box is opened
-    /// only once the size is known.
-    Transfer(usize),
+    /// Stream with this many blocks per USB transfer and this safety
+    /// buffer (ms). The box is opened only once they are known.
+    Stream(usize, f32),
 }
 
 #[derive(Debug)]
@@ -96,10 +99,10 @@ impl Session {
         }
     }
 
-    /// The deck's USB transfer size (blocks): an open stream opens again
-    /// with it.
-    pub fn set_transfer(&mut self, blocks: usize) {
-        if self.asks.send(Ask::Transfer(blocks)).is_err() {
+    /// The deck's USB transfer size (blocks) and safety buffer (ms): an
+    /// open stream opens again with a new transfer size.
+    pub fn set_stream(&mut self, blocks: usize, safety_ms: f32) {
+        if self.asks.send(Ask::Stream(blocks, safety_ms)).is_err() {
             log::warn!("Overbridge session ended");
         }
     }
@@ -158,12 +161,28 @@ fn waiting(chosen: &BoxId) -> Link {
     })
 }
 
+/// The deck's box, open.
+enum Opened {
+    Usb(Box<BoxStream>),
+    Dn2d(Box<Dn2dLink>),
+}
+
+impl Opened {
+    /// Why its sound stopped, once it did.
+    fn failure(&mut self) -> Option<String> {
+        match self {
+            Self::Usb(stream) => stream.failure(),
+            Self::Dn2d(link) => link.failure(),
+        }
+    }
+}
+
 struct Worker {
     asks: Receiver<Ask>,
     events: Sender<Event>,
     keeper: KeeperPort,
     chosen: Option<BoxId>,
-    stream: Option<BoxStream>,
+    stream: Option<Opened>,
     /// When the box is looked for or opened next.
     next_try: Instant,
     output: Option<(u32, u32)>,
@@ -176,6 +195,9 @@ struct Worker {
     facts: Option<crate::snapshots::Facts>,
     /// Blocks per USB transfer; nothing opens until it is known.
     transfer: Option<usize>,
+    /// The safety buffer (ms): dn2d's allowance for late deliveries when
+    /// it starts next.
+    safety_ms: f32,
 }
 
 /// Whether a stream open with `current` blocks per transfer (`None`: none
@@ -204,6 +226,7 @@ impl Worker {
             wishes: false,
             facts: None,
             transfer: None,
+            safety_ms: fades_dn2::audio::SAFETY_MS,
         }
     }
 
@@ -212,9 +235,13 @@ impl Worker {
             self.step();
             std::thread::sleep(STEP);
         }
-        // The box's interfaces go back before a DN2 is asked back to its
-        // own mode.
-        self.stream = None;
+        // The box's interfaces go back (Fades' dn2d stops and lets the DN2
+        // go) before a DN2 is asked back to its own mode.
+        match self.stream.take() {
+            Some(Opened::Dn2d(link)) => link.finish(),
+            Some(Opened::Usb(stream)) => drop(stream),
+            None => {}
+        }
         self.keeper.quit();
         log::info!("Overbridge: left, keeper {:?}", self.keeper.state());
     }
@@ -240,7 +267,10 @@ impl Worker {
                     self.output = Some((rate, block));
                     self.built = None;
                 }
-                Ask::Transfer(blocks) => self.set_transfer(blocks),
+                Ask::Stream(blocks, safety_ms) => {
+                    self.safety_ms = safety_ms;
+                    self.set_transfer(blocks);
+                }
             }
         }
         self.keeper.step();
@@ -282,7 +312,7 @@ impl Worker {
     /// A stream that stopped (the box left, a USB error) is let go; the box
     /// is opened again a little later.
     fn watch_stream(&mut self) {
-        let Some(why) = self.stream.as_ref().and_then(BoxStream::failure) else {
+        let Some(why) = self.stream.as_mut().and_then(Opened::failure) else {
             return;
         };
         log::warn!("Overbridge stream: {why}");
@@ -303,6 +333,10 @@ impl Worker {
             return;
         }
         self.next_try = now + LOOK_AGAIN;
+        if path_for(&chosen) == Path::Dn2d {
+            self.open_dn2d(blocks, now);
+            return;
+        }
         if !boxes_on_usb().iter().any(|b| chosen.matches(b)) {
             self.tell(waiting(&chosen));
             return;
@@ -316,7 +350,7 @@ impl Worker {
                     stream.shm_name()
                 );
                 self.emit(Event::Name(stream.served().id.name.clone()));
-                self.stream = Some(stream);
+                self.stream = Some(Opened::Usb(Box::new(stream)));
                 self.built = None;
             }
             Err(e) => {
@@ -332,8 +366,122 @@ impl Worker {
         }
     }
 
+    /// Starts Fades' dn2d for the DN2 (it finds the box itself). While
+    /// another program holds the DN2 the deck says which, and it is tried
+    /// again a little later; another program's dn2d is never joined.
+    fn open_dn2d(&mut self, blocks: usize, now: Instant) {
+        self.tell(Link::Starting(tr("Opening the box's sound…").to_string()));
+        let options = dn2d_link::stream_options(blocks, self.safety_ms);
+        match Dn2dLink::start(dn2d_link::host_config(options)) {
+            Ok(link) => {
+                log::info!("Overbridge: the DN2 through Fades' dn2d, {blocks} blocks per transfer");
+                self.stream = Some(Opened::Dn2d(Box::new(link)));
+                self.built = None;
+            }
+            Err(StartError::Busy(Busy::Held(holder))) => {
+                log::info!("Overbridge: {holder} holds the DN2");
+                self.next_try = now + TRY_AGAIN;
+                self.tell(super::held_by(&holder));
+            }
+            Err(StartError::Busy(Busy::Wait(why))) => {
+                log::info!("Overbridge (dn2d): {why}");
+                self.next_try = now + TRY_AGAIN;
+                self.tell(Link::Starting(
+                    tr("Waiting for the box to be free…").to_string(),
+                ));
+            }
+            Err(StartError::Failed(e)) => {
+                log::warn!("Overbridge (dn2d): {e}");
+                self.next_try = now + TRY_AGAIN;
+                self.tell(Link::Trouble(
+                    tr("The box's sound cannot be opened.").to_string(),
+                ));
+            }
+        }
+    }
+
     fn build_deck(&mut self) {
-        let (Some(stream), Some((rate, block))) = (&self.stream, self.output) else {
+        let Some((rate, block)) = self.output else {
+            return;
+        };
+        match &mut self.stream {
+            Some(Opened::Usb(_)) => self.build_usb_deck(rate, block),
+            Some(Opened::Dn2d(_)) => self.build_dn2d_deck(rate, block),
+            None => {}
+        }
+    }
+
+    /// The deck on the ring of Fades' dn2d, once the box's sound streams
+    /// and dn2d says its burst; again when either changes.
+    fn build_dn2d_deck(&mut self, rate: u32, block: u32) {
+        let Some(Opened::Dn2d(link)) = &mut self.stream else {
+            return;
+        };
+        let ring = match link.ring() {
+            Ok(Some(ring)) => ring,
+            Ok(None) => {
+                let waiting_for = if link.device().is_some() {
+                    Link::Starting(tr("Opening the box's sound…").to_string())
+                } else {
+                    self.chosen.as_ref().map_or(Link::Off, waiting)
+                };
+                if self.built.is_none() {
+                    self.tell(waiting_for);
+                }
+                return;
+            }
+            Err(e) => {
+                log::warn!("Overbridge (dn2d) ring: {e}");
+                self.tell(Link::Trouble(
+                    tr("The box's sound cannot be read.").to_string(),
+                ));
+                return;
+            }
+        };
+        if self.built.as_deref() == Some(ring.key.as_str()) {
+            return;
+        }
+        let name = link
+            .device()
+            .or_else(|| self.chosen.as_ref().map(|c| c.name.clone()))
+            .unwrap_or_default();
+        let sync = link
+            .sync()
+            .map_err(|e| log::warn!("Overbridge (dn2d) sync: {e}"))
+            .ok();
+        let frames = match link.frames() {
+            Ok(frames) => frames,
+            Err(e) => {
+                log::warn!("Overbridge (dn2d) ring: {e}");
+                self.tell(Link::Trouble(
+                    tr("The box's sound cannot be read.").to_string(),
+                ));
+                return;
+            }
+        };
+        let deck = Dn2Deck::new(
+            Box::new(frames),
+            sync.map(|s| Box::new(s) as Box<dyn fades_dn2::follow::SyncSink + Send>),
+            f64::from(rate),
+            block as usize,
+            MAX_BLOCK,
+            first_run(),
+        )
+        .with_burst(ring.burst)
+        .with_cue_pair(self.keeper.cue_pair());
+        log::info!(
+            "Overbridge: deck built on dn2d's ring {} for {rate} Hz, block {block}, burst {}",
+            ring.key,
+            ring.burst
+        );
+        self.built = Some(ring.key);
+        self.emit(Event::Name(name));
+        self.emit(Event::Deck(Box::new(deck)));
+        self.link = Link::Playing;
+    }
+
+    fn build_usb_deck(&mut self, rate: u32, block: u32) {
+        let Some(Opened::Usb(stream)) = &self.stream else {
             return;
         };
         let name = stream.shm_name().to_string();

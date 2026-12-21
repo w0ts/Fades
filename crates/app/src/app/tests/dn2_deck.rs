@@ -493,3 +493,40 @@ fn a_digitone_ii_deck_s_stem_lanes_draw_its_four_recorded_groups() {
     assert!(h.app.decks[0].interleaves(), "interleaved");
     assert!(h.app.decks[0].interleaves_stems(), "with its stems' lines");
 }
+
+#[test]
+fn a_digitone_ii_deck_plays_through_the_daemon_and_another_box_through_fades_own_usb() {
+    use crate::dn2::Path;
+    let mut h = Harness::new("overbridge-paths");
+    h.app.dn2 = Runtime::detached_with(&["Digitone II", "Syntakt"]);
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    let state = h.app.engine_state();
+    h.app.set_deck_type(1, DeckType::Overbridge, &state);
+    h.frame();
+    assert_eq!(h.app.dn2.path(0), Some(Path::Dn2d), "the Digitone II");
+    assert_eq!(h.app.dn2.path(1), Some(Path::Usb), "the Syntakt");
+    assert_eq!(h.app.dn2.path(2), None, "a track deck");
+}
+
+#[test]
+fn the_deck_names_the_program_that_holds_its_dn2() {
+    let mut h = plugged("overbridge-held");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    h.app.dn2.told_link(0, crate::dn2::held_by("Wishes"));
+    h.frame();
+    let look = h.app.decks[0].dn2.look.clone().expect("a DN2 deck");
+    assert_eq!(look.text(), "Wishes holds the DN2: quit it to play it here");
+    assert!(
+        !h.app.dn2.sounding(),
+        "nothing plays while another program holds it"
+    );
+    h.app.dn2.told_link(0, crate::dn2::Link::Playing);
+    h.frame();
+    assert_eq!(
+        h.app.decks[0].dn2.look.clone().expect("a DN2 deck").text(),
+        ""
+    );
+}

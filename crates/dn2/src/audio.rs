@@ -127,6 +127,8 @@ pub struct Engine {
     safety_ms: f32,
     /// Blocks per USB transfer: what lands in the ring at once.
     blocks: usize,
+    /// What lands at once when the stream says so itself (`Fill::burst`).
+    burst: Option<u32>,
     ctl: FillController,
     rs: [Resampler; BUSES],
     /// Input frames read but not used yet, 42 interleaved channels.
@@ -148,12 +150,20 @@ pub struct Engine {
     pub stats: Stats,
 }
 
+/// The largest burst a stream may say it delivers at once: a quarter of
+/// the ring.
+pub const MAX_BURST: u32 = (CAPACITY / 4) as u32;
+
 /// How the ring is filled: the allowance for late transfers and the USB
 /// transfer size (blocks, `crate::usb::transfer`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fill {
     pub safety_ms: f32,
     pub blocks: usize,
+    /// The frames the stream delivers at once, when the stream itself says
+    /// (a stream another program runs, which may not deliver in transfers
+    /// of `blocks`); `None` or 0: one transfer of `blocks`.
+    pub burst: Option<u32>,
 }
 
 impl Default for Fill {
@@ -161,7 +171,17 @@ impl Default for Fill {
         Self {
             safety_ms: SAFETY_MS,
             blocks: transfer::DEFAULT_BLOCKS,
+            burst: None,
         }
+    }
+}
+
+impl Fill {
+    /// The frames that land in the ring at once (at most `MAX_BURST`).
+    pub fn burst_frames(&self) -> u32 {
+        self.burst
+            .filter(|&f| f > 0)
+            .map_or_else(|| transfer::frames(self.blocks), |f| f.min(MAX_BURST))
     }
 }
 
@@ -172,13 +192,7 @@ pub fn target_frames(block: usize, out_rate: f64, fill: Fill) -> f64 {
         .safety_ms
         .clamp(*SAFETY_RANGE.start(), *SAFETY_RANGE.end());
     let jitter = (f64::from(safety) / 1000.0 * IN_RATE).round() as u32;
-    ring_target(
-        transfer::frames(fill.blocks),
-        block as u32,
-        IN_RATE,
-        out_rate,
-        jitter,
-    )
+    ring_target(fill.burst_frames(), block as u32, IN_RATE, out_rate, jitter)
 }
 
 /// How late the DN2's sound is heard, in output frames: the fill target
@@ -189,11 +203,11 @@ pub fn latency_frames(block: usize, out_rate: f64, fill: Fill) -> f64 {
 
 /// Above this fill the backlog is dropped; never more than the ring holds
 /// before the reader would be overrun.
-fn backlog_limit(target: f64, max_block: usize, blocks: usize) -> f64 {
+fn backlog_limit(target: f64, max_block: usize, burst: u32) -> f64 {
     let ring_room = (CAPACITY as u64 - MARGIN) as f64 - max_block as f64 * 2.0;
     (target * BACKLOG_TARGETS)
         .min(ring_room)
-        .max(target + 2.0 * f64::from(transfer::frames(blocks)))
+        .max(target + 2.0 * f64::from(burst))
 }
 
 impl Engine {
@@ -214,6 +228,7 @@ impl Engine {
             target,
             safety_ms: SAFETY_MS,
             blocks: transfer::DEFAULT_BLOCKS,
+            burst: None,
             ctl: FillController::new(IN_RATE, out_rate, target),
             rs: std::array::from_fn(|_| Resampler::new()),
             staging: vec![0.0; stage_cap * CHANNELS],
@@ -238,6 +253,7 @@ impl Engine {
         Fill {
             safety_ms: self.safety_ms,
             blocks: self.blocks,
+            burst: self.burst,
         }
     }
 
@@ -249,11 +265,15 @@ impl Engine {
     /// target, reached by priming again (a short silence). Real-time safe.
     pub fn set_fill(&mut self, fill: Fill) {
         let blocks = transfer::allowed(fill.blocks);
-        if fill.safety_ms.to_bits() == self.safety_ms.to_bits() && blocks == self.blocks {
+        if fill.safety_ms.to_bits() == self.safety_ms.to_bits()
+            && blocks == self.blocks
+            && fill.burst == self.burst
+        {
             return;
         }
         self.safety_ms = fill.safety_ms;
         self.blocks = blocks;
+        self.burst = fill.burst;
         self.target = target_frames(self.block, self.out_rate, self.fill());
         self.restart();
     }
@@ -333,7 +353,7 @@ impl Engine {
                 Some(self.ctl.update(self.target))
             }
             Phase::Running => {
-                if fill > backlog_limit(self.target, self.max_block, self.blocks) {
+                if fill > backlog_limit(self.target, self.max_block, self.fill().burst_frames()) {
                     self.stats.backlogs += 1;
                     src.skip((fill - self.target).floor() as u64);
                     return Some(self.ctl.update(self.target));
@@ -608,7 +628,17 @@ mod tests {
 
     #[test]
     fn a_smaller_transfer_lowers_the_fill_target_by_its_frames() {
-        let at = |blocks, safety_ms| target_frames(256, 48_000.0, Fill { safety_ms, blocks });
+        let at = |blocks, safety_ms| {
+            target_frames(
+                256,
+                48_000.0,
+                Fill {
+                    safety_ms,
+                    blocks,
+                    burst: None,
+                },
+            )
+        };
         for safety in [2.0, SAFETY_MS] {
             assert!((at(24, safety) - at(10, safety) - 98.0).abs() < 1e-9);
             assert!((at(24, safety) - at(16, safety) - 56.0).abs() < 1e-9);
@@ -618,6 +648,33 @@ mod tests {
         assert!((at(24, 2.0) - 552.0).abs() < 1e-9);
         assert!((at(10, 2.0) - 454.0).abs() < 1e-9);
         assert_eq!(at(3, 2.0), at(10, 2.0), "an unknown size is an allowed one");
+    }
+
+    #[test]
+    fn a_burst_the_stream_says_replaces_the_transfer_size() {
+        let with = |burst| Fill {
+            burst,
+            ..Fill::default()
+        };
+        let usual = target_frames(256, 48_000.0, Fill::default());
+        assert_eq!(
+            target_frames(256, 48_000.0, with(Some(0))),
+            usual,
+            "0: unknown"
+        );
+        assert_eq!(target_frames(256, 48_000.0, with(Some(168))), usual);
+        let engine_block = target_frames(256, 48_000.0, with(Some(128)));
+        assert!((usual - engine_block - 40.0).abs() < 1e-9, "{engine_block}");
+        assert_eq!(with(Some(1_000_000)).burst_frames(), MAX_BURST);
+        let mut e = Engine::new(48_000.0, 256, 256);
+        let mut src = Fake {
+            written: 100_000,
+            pos: 0,
+        };
+        e.render(&mut src, 256);
+        e.set_fill(with(Some(128)));
+        assert!(!e.is_running(), "a new burst primes again");
+        assert!((e.latency_frames() - latency_frames(256, 48_000.0, with(Some(128)))).abs() < 1e-9);
     }
 
     #[test]

@@ -7,9 +7,11 @@
 //! (`master`); when it runs Wishes, its cue mix plays in the headphones.
 //!
 //! The `Watch` lists the boxes on USB; a `Session` per deck (a thread)
-//! keeps a Wishes box in its Overbridge mode, opens the deck's box
-//! (`fades_dn2::usb::BoxStream`) and builds the engine's deck. One deck per
-//! box. macOS only for now: elsewhere nothing is ever offered.
+//! keeps a Wishes box in its Overbridge mode, opens the deck's box and
+//! builds the engine's deck. A Digitone II's sound comes through the Wishes
+//! daemon Fades runs (`dn2d_link`), every other box's through Fades' own
+//! USB stream (`fades_dn2::usb::BoxStream`): `path_for`. One deck per box.
+//! macOS only for now: elsewhere nothing is ever offered.
 
 use fades_dn2::usb::BoxId;
 use fades_engine::{Command, DECKS, DeckCommand};
@@ -17,6 +19,8 @@ use fades_engine::{Command, DECKS, DeckCommand};
 use crate::i18n::tr;
 
 pub mod box_settings;
+#[cfg(target_os = "macos")]
+mod dn2d_link;
 pub mod master;
 #[cfg(target_os = "macos")]
 mod port;
@@ -105,6 +109,31 @@ pub enum Link {
     Playing,
     /// Something is in the way, in plain words.
     Trouble(String),
+}
+
+/// How a deck's box's sound reaches Fades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Path {
+    /// Through the Wishes daemon Fades runs on a thread of its own, as the
+    /// Wishes app and plugin do: a Digitone II.
+    Dn2d,
+    /// Fades' own USB stream: every other box.
+    Usb,
+}
+
+/// The path of the box `id`'s sound.
+pub fn path_for(id: &BoxId) -> Path {
+    if id.is_digitone_ii() {
+        Path::Dn2d
+    } else {
+        Path::Usb
+    }
+}
+
+/// What the deck says while another program holds its DN2 (it plays it
+/// here by itself once that program lets it go).
+pub fn held_by(holder: &str) -> Link {
+    Link::Trouble(tr("{holder} holds the DN2: quit it to play it here").replace("{holder}", holder))
 }
 
 /// What a deck's view knows of the DN2s.
@@ -263,9 +292,9 @@ pub struct Runtime {
     /// The settings each deck's engine deck has (sent again with every
     /// deck built).
     tunings: [Option<fades_engine::dn2_deck::Tuning>; DECKS],
-    /// The USB transfer size each deck's session was asked for (blocks);
-    /// a new session opens its box once it has one.
-    transfers: [Option<usize>; DECKS],
+    /// The USB transfer size (blocks) and safety buffer (ms) each deck's
+    /// session was asked for; a new session opens its box once it has them.
+    transfers: [Option<(usize, f32)>; DECKS],
     #[cfg(target_os = "macos")]
     watch: Option<port::Watch>,
     #[cfg(target_os = "macos")]
@@ -524,7 +553,31 @@ impl Runtime {
     /// The USB transfer size deck `d`'s session was last asked for.
     #[cfg(test)]
     pub fn transfer(&self, d: usize) -> Option<usize> {
-        self.transfers.get(d).copied().flatten()
+        self.transfers
+            .get(d)
+            .copied()
+            .flatten()
+            .map(|(blocks, _)| blocks)
+    }
+
+    /// The path deck `d`'s box's sound takes, while the deck has a box
+    /// (its session picks it the same way).
+    #[cfg(test)]
+    pub fn path(&self, d: usize) -> Option<Path> {
+        self.chosen.get(d)?.as_ref().map(path_for)
+    }
+
+    /// What a session told about deck `d`'s box, as the tests tell it.
+    #[cfg(test)]
+    pub fn told_link(&mut self, d: usize, link: Link) {
+        self.take_link(d, link);
+    }
+
+    /// What deck `d` shows about its box, from its session.
+    fn take_link(&mut self, d: usize, link: Link) {
+        if let Some(slot) = self.links.get_mut(d) {
+            *slot = link;
+        }
     }
 
     /// The tests' word that deck `d`'s box runs Wishes (a session finds
@@ -535,19 +588,19 @@ impl Runtime {
     }
 
     /// Deck `d`'s settings for the engine: the command when they changed.
-    /// A new USB transfer size goes to the deck's session as well (its
-    /// stream opens again with it).
+    /// A new USB transfer size or safety buffer goes to the deck's session
+    /// as well (a new transfer size opens its stream again).
     pub fn tune(&mut self, d: usize, tuning: fades_engine::dn2_deck::Tuning) -> Option<Command> {
         if d >= DECKS || !self.decks[d] || self.tunings[d] == Some(tuning) {
             return None;
         }
         self.tunings[d] = Some(tuning);
-        let blocks = tuning.transfer_blocks;
-        if self.transfers[d] != Some(blocks) {
-            self.transfers[d] = Some(blocks);
+        let stream = (tuning.transfer_blocks, tuning.safety_ms);
+        if self.transfers[d] != Some(stream) {
+            self.transfers[d] = Some(stream);
             #[cfg(target_os = "macos")]
             if let Some(session) = &mut self.sessions[d] {
-                session.set_transfer(blocks);
+                session.set_stream(stream.0, stream.1);
             }
         }
         Some(Command::Dn2Tune(d, tuning))
@@ -725,7 +778,7 @@ impl Runtime {
             }
             for event in session.events() {
                 match event {
-                    session::Event::Link(link) => self.links[d] = link,
+                    session::Event::Link(link) => self.take_link(d, link),
                     session::Event::Name(name) => self.names[d] = name,
                     session::Event::Wishes(on) => self.wishes[d] = on,
                     session::Event::Facts(facts) => self.facts[d] = facts,
@@ -919,6 +972,25 @@ mod tests {
         rt.take_told(0, snapshot_job::Told::Loaded("Set B".into()));
         rt.choose(0, None);
         assert_eq!(rt.look(0).unwrap().loaded, None, "another box");
+    }
+
+    #[test]
+    fn a_digitone_ii_goes_through_the_daemon_and_other_boxes_fades_own_usb() {
+        assert_eq!(path_for(&BoxId::digitone_ii()), Path::Dn2d);
+        assert_eq!(path_for(&id(0x0b34, "A1", "Digitone II")), Path::Dn2d);
+        assert_eq!(path_for(&id(0x0b4a, "S1", "Syntakt")), Path::Usb);
+        assert_eq!(path_for(&id(0x0b2c, "D1", "Digitakt")), Path::Usb);
+    }
+
+    #[test]
+    fn the_program_holding_the_dn2_is_named() {
+        let Link::Trouble(text) = held_by("Wishes (Live plugin)") else {
+            panic!("trouble");
+        };
+        assert_eq!(
+            text,
+            "Wishes (Live plugin) holds the DN2: quit it to play it here"
+        );
     }
 
     #[test]

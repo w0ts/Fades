@@ -108,6 +108,9 @@ pub struct Dn2Deck {
     /// DN2's input and never reaches the headphones.
     cue_pair: Option<Arc<AtomicBool>>,
     tuning: Tuning,
+    /// The frames the box's stream delivers at once, when the stream says
+    /// so itself (`with_burst`); else one transfer of the tuning's size.
+    burst: Option<u32>,
     /// The deck's own clock, for when it leads.
     leading: Leading,
 }
@@ -156,22 +159,38 @@ impl Dn2Deck {
             main_share: 1.0,
             cue_pair: None,
             tuning: Tuning::default(),
+            burst: None,
             leading: Leading::default(),
         }
+    }
+
+    /// The stream delivers `frames` at once (it says so itself): the fill
+    /// target holds that burst instead of one transfer of the tuning's
+    /// size. Off the audio thread, before the deck is handed over.
+    #[must_use]
+    pub fn with_burst(mut self, frames: u32) -> Self {
+        self.burst = Some(frames);
+        self.apply_fill();
+        self
+    }
+
+    fn apply_fill(&mut self) {
+        self.audio.set_fill(fades_dn2::audio::Fill {
+            safety_ms: self.tuning.safety_ms,
+            blocks: self.tuning.transfer_blocks,
+            burst: self.burst,
+        });
     }
 
     /// The deck's settings. Real-time safe: a new safety or transfer size
     /// primes the ring again (a short silence).
     pub fn set_tuning(&mut self, tuning: Tuning) {
-        self.audio.set_fill(fades_dn2::audio::Fill {
-            safety_ms: tuning.safety_ms,
-            blocks: tuning.transfer_blocks,
-        });
+        self.tuning = tuning;
+        self.apply_fill();
         self.audio.set_routes(tuning.routes, tuning.in_locked);
         if let Some(sync) = &self.sync {
             sync.set_reach(reach_frames(tuning.tight_starts));
         }
-        self.tuning = tuning;
     }
 
     /// The flag that says the DN2's cue pair carries the cued track.
@@ -725,6 +744,24 @@ mod tests {
         assert!(
             (before - d.latency_frames() - 1_152.0).abs() < 1.0,
             "24 ms less"
+        );
+    }
+
+    #[test]
+    fn a_dn2_burst_the_stream_says_holds_through_new_settings() {
+        let usual = deck(None).latency_frames();
+        let mut d = deck(None).with_burst(128);
+        assert!(
+            (usual - d.latency_frames() - 40.0).abs() < 1e-9,
+            "128 frames, not 168"
+        );
+        d.set_tuning(Tuning {
+            transfer_blocks: 10,
+            ..Tuning::default()
+        });
+        assert!(
+            (usual - d.latency_frames() - 40.0).abs() < 1e-9,
+            "the stream's own burst, whatever size the settings name"
         );
     }
 
