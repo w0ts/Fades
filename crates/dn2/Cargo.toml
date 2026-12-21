@@ -12,6 +12,8 @@ publish.workspace = true
 
 [dependencies]
 log = "0.4.34"
+# The box's project travels in LZ4 frames (snapshots).
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode", "frame"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.190"

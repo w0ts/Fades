@@ -4,6 +4,7 @@
 //! mode while the deck uses it, and back after; and the probe that asks
 //! first whether the box runs Wishes at all.
 
+pub mod buildinfo;
 pub mod cue_lease;
 pub mod frame;
 pub mod keeper;

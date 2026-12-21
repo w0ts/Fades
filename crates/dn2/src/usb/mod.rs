@@ -8,12 +8,15 @@
 //! - `BoxStream`: one box's audio, from its USB interfaces 1 and 2 into a
 //!   shared ring the deck reads (`crate::shm`), and for the Digitone II the
 //!   deck's music back to it (`follow`, `sync_region`). While a stream runs,
-//!   Fades owns the box's audio interfaces.
+//!   Fades owns the box's audio interfaces;
+//! - `params`: the box's parameter channel (interface 3), for snapshots;
+//!   `split` cuts what it reads into messages.
 //!
 //! The USB side is macOS only for now.
 
 pub mod blocks;
 pub mod devices;
+pub mod split;
 pub mod transfer;
 
 #[cfg(all(test, target_os = "macos"))]
@@ -22,6 +25,8 @@ mod fake_sync;
 pub mod follow;
 #[cfg(target_os = "macos")]
 pub mod owners;
+#[cfg(target_os = "macos")]
+pub mod params;
 #[cfg(target_os = "macos")]
 pub mod pipe;
 #[cfg(target_os = "macos")]
