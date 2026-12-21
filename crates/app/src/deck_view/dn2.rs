@@ -1,8 +1,7 @@
 //! An Overbridge deck's panel under its header: the play that starts and
 //! stops the box's sequencer, SYNC (always on) and MASTER beside the
-//! buttons of its snapshot, its settings and the box picker (a small
-//! button listing the boxes plugged in and its own) (in the
-//! header beside the cover, or here under a small header), the viewer of
+//! buttons of its snapshot and its settings (in the header beside the
+//! cover, or here under a small header), the viewer of
 //! what the box plays (scrolling waveform, meter, spread, spectrum and
 //! scope), and under the viewer, in a place of their own, a Digitone II's
 //! four stems' controls, on one line when they fit (another box plays its
@@ -15,6 +14,9 @@ use super::layout_menu::ROW;
 use super::{DeckEvent, DeckView};
 use crate::i18n::tr;
 use crate::toolkit::{self, Icon, Space};
+
+/// The box picker's accessible name.
+const PICKER: &str = "Change the box";
 
 /// The least height the viewer shows in.
 const VIEW_LEAST: f32 = 30.0;
@@ -114,7 +116,6 @@ impl DeckView {
                 self.events.push(DeckEvent::OverbridgeEditor(self.index));
             }
         }
-        self.box_picker(ui);
         if save {
             self.open_snapshot_popup();
         }
@@ -135,11 +136,11 @@ impl DeckView {
         });
     }
 
-    /// The box the deck plays, as a small button on the deck's button row
-    /// (the deck's title already names the box) that lists the boxes
+    /// The box the deck plays, as a small button right after the deck's
+    /// title (which names the box), in either header, that lists the boxes
     /// plugged in that play here, and the deck's own box when it is not
     /// plugged in.
-    fn box_picker(&mut self, ui: &mut Ui) {
+    pub(super) fn box_picker(&mut self, ui: &mut Ui) {
         use crate::dn2::remembered::{picker_entries, picker_label};
         let Some(look) = &self.dn2.look else {
             return;
@@ -161,6 +162,8 @@ impl DeckView {
         let button = ui
             .add(toolkit::Button::icon(Icon::ChevronDown).size(vec2(ROW, ROW)))
             .on_hover_text(format!("{label}: {}", tr("click to change the box")));
+        // Its name is its accessible label.
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr(PICKER)));
         let mut picked = None;
         egui::Popup::menu(&button).show(|ui| {
             for entry in &entries {

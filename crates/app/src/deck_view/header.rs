@@ -331,19 +331,36 @@ impl DeckView {
                             }
                             ui.add(egui::Label::new(rich).truncate());
                         };
-                    if compact && !artist.is_empty() {
-                        let mut job = egui::text::LayoutJob::default();
-                        let font = egui::FontId::proportional(Type::TITLE);
-                        job.append(
-                            &title,
-                            0.0,
-                            egui::TextFormat::simple(font.clone(), title_color),
-                        );
-                        let dim = egui::TextFormat::simple(font, artist_color);
-                        job.append(&format!("  {artist}"), 0.0, dim);
-                        ui.add(egui::Label::new(job).truncate());
+                    let title_line = |ui: &mut Ui| {
+                        if compact && !artist.is_empty() {
+                            let mut job = egui::text::LayoutJob::default();
+                            let font = egui::FontId::proportional(Type::TITLE);
+                            job.append(
+                                &title,
+                                0.0,
+                                egui::TextFormat::simple(font.clone(), title_color),
+                            );
+                            let dim = egui::TextFormat::simple(font, artist_color);
+                            job.append(&format!("  {artist}"), 0.0, dim);
+                            ui.add(egui::Label::new(job).truncate());
+                        } else {
+                            line(ui, &title, 17.0, title_color, true);
+                        }
+                    };
+                    if self.dn2.look.is_some() {
+                        // An Overbridge deck: the box picker right after
+                        // the title, which names the box.
+                        ui.horizontal(|ui| {
+                            let picker = super::layout_menu::ROW + ui.spacing().item_spacing.x;
+                            let room = (ui.available_width() - picker).max(0.0);
+                            ui.scope(|ui| {
+                                ui.set_max_width(room);
+                                title_line(ui);
+                            });
+                            self.box_picker(ui);
+                        });
                     } else {
-                        line(ui, &title, 17.0, title_color, true);
+                        title_line(ui);
                     }
                     if small {
                         // One line: the title alone.
