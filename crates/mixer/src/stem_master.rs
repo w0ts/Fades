@@ -237,13 +237,36 @@ const BUS_THRESHOLD_DB: f32 = -6.0;
 /// The master compressor's amount out of the box: -6 dB threshold, 2:1.
 pub const BUS_DEFAULT_AMOUNT: f32 = 0.25;
 
-/// The bus compressor's settings for `amount` from 0 (light: -2 dB, 1.5:1)
-/// to 1 (strong: -18 dB, 3.5:1).
-fn bus_settings(amount: f32) -> CompressorSettings {
+/// The bus compressor's threshold and ratio for `amount` from 0 (light:
+/// -2 dB, 1.5:1) to 1 (strong: -18 dB, 3.5:1).
+fn bus_curve(amount: f32) -> (f32, f32) {
     let a = amount.clamp(0.0, 1.0);
+    (BUS_THRESHOLD_DB + 4.0 - 16.0 * a, 1.5 + 2.0 * a)
+}
+
+/// How much a full-scale peak is turned down at `amount`, in dB.
+fn bus_full_scale_reduction_db(amount: f32) -> f32 {
+    let (threshold_db, ratio) = bus_curve(amount);
+    -threshold_db * (1.0 - 1.0 / ratio)
+}
+
+/// The make-up gain at `amount`, in dB: half of what a full-scale peak
+/// loses beyond the default amount. None at the default or lighter, so the
+/// default sounds as it always did.
+fn bus_makeup_db(amount: f32) -> f32 {
+    let beyond =
+        bus_full_scale_reduction_db(amount) - bus_full_scale_reduction_db(BUS_DEFAULT_AMOUNT);
+    0.5 * beyond.max(0.0)
+}
+
+/// The bus compressor's settings for `amount` (see [`bus_curve`]), with
+/// its make-up gain.
+fn bus_settings(amount: f32) -> CompressorSettings {
+    let (threshold_db, ratio) = bus_curve(amount);
     CompressorSettings {
-        threshold_db: BUS_THRESHOLD_DB + 4.0 - 16.0 * a,
-        ratio: 1.5 + 2.0 * a,
+        threshold_db,
+        ratio,
+        output_gain_db: BUS_COMPRESSOR.output_gain_db + bus_makeup_db(amount),
         ..BUS_COMPRESSOR
     }
 }
@@ -345,6 +368,7 @@ mod tests {
         let d = bus_settings(BUS_DEFAULT_AMOUNT);
         assert!((d.threshold_db - BUS_COMPRESSOR.threshold_db).abs() < 1e-6);
         assert!((d.ratio - BUS_COMPRESSOR.ratio).abs() < 1e-6);
+        assert!((d.output_gain_db - BUS_COMPRESSOR.output_gain_db).abs() < 1e-6);
         assert!(
             bus_settings(1.0).threshold_db < d.threshold_db,
             "stronger goes lower"
@@ -353,6 +377,26 @@ mod tests {
     }
 
     const RATE: f64 = 44_100.0;
+
+    #[test]
+    fn a_stronger_amount_makes_up_some_of_the_level_it_takes() {
+        assert!(bus_makeup_db(BUS_DEFAULT_AMOUNT).abs() < 1e-6);
+        assert!(bus_makeup_db(0.0).abs() < 1e-6, "lighter: no cut either");
+        let strong = bus_makeup_db(1.0);
+        assert!((4.7..5.1).contains(&strong), "half of the extra ({strong})");
+        let mut last = 0.0;
+        for i in 0..=20 {
+            let m = bus_makeup_db(i as f32 / 20.0);
+            assert!(m >= last - 1e-6, "never less for a stronger amount");
+            last = m;
+        }
+        // Quiet music, under every threshold, comes out louder by the make-up.
+        let mut c = BusCompressor::new(RATE);
+        c.set_amount(1.0, RATE);
+        let [out, _] = c.tick([0.01, 0.01]);
+        let gain_db = 20.0 * (out / 0.01).log10();
+        assert!((gain_db - strong).abs() < 0.05, "{gain_db} vs {strong}");
+    }
 
     #[test]
     fn a_reset_bus_compressor_sounds_like_new() {
