@@ -16,7 +16,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -133,27 +132,18 @@ impl FrameSource for Dn2dFrames {
 }
 
 /// Where the engine's deck tells dn2d the master clock: dn2d's sync
-/// memory. Tight starts tell the DN2 every place `ahead` ring frames
-/// early: a start reaches it that much sooner (and the deck counts the
-/// lead in its latency), instead of a reach word dn2d does not have.
+/// memory. Tight starts set its reach word: dn2d tells the DN2 each start
+/// that much ahead (the deck counts the lead in its latency). A new dn2d's
+/// memory starts at 0: the deck built on it is tuned again, which writes
+/// the reach again.
 pub struct Dn2dSync {
     shm: SyncShm,
-    ahead: AtomicU32,
 }
 
-impl Dn2dSync {
-    fn new(shm: SyncShm) -> Self {
-        Self {
-            shm,
-            ahead: AtomicU32::new(0),
-        }
-    }
-}
-
-/// The segment dn2d gets for the deck's `s`, told `ahead` ring frames early.
-fn told_ahead(s: &Segment, ahead: u32) -> hostsync::Segment {
+/// The segment dn2d gets for the deck's `s`.
+fn segment(s: &Segment) -> hostsync::Segment {
     hostsync::Segment {
-        frame: s.frame + f64::from(ahead),
+        frame: s.frame,
         beats: s.beats,
         beats_per_frame: s.beats_per_frame,
         tempo120: s.tempo120,
@@ -165,8 +155,7 @@ fn told_ahead(s: &Segment, ahead: u32) -> hostsync::Segment {
 
 impl SyncSink for Dn2dSync {
     fn push(&self, s: &Segment) {
-        self.shm
-            .push(&told_ahead(s, self.ahead.load(Ordering::Relaxed)));
+        self.shm.push(&segment(s));
     }
 
     fn report(&self) -> Report {
@@ -181,7 +170,7 @@ impl SyncSink for Dn2dSync {
     }
 
     fn set_reach(&self, frames: u32) {
-        self.ahead.store(frames, Ordering::Relaxed);
+        self.shm.set_reach(frames);
     }
 }
 
@@ -307,7 +296,7 @@ impl Dn2dLink {
     /// The sync memory of the ring.
     pub fn sync(&mut self) -> Result<Dn2dSync, String> {
         let shm = self.mapped()?;
-        SyncShm::open(&shm.name()).map(Dn2dSync::new)
+        SyncShm::open(&shm.name()).map(|shm| Dn2dSync { shm })
     }
 
     /// Lets the DN2 go and waits until dn2d is gone (the app's quit).

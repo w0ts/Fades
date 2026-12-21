@@ -2,7 +2,7 @@
 //! Each test runs its own dn2d in a directory of its own.
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use dn2d::backend::{Backend, Deliver};
@@ -172,12 +172,13 @@ fn the_ring_target_follows_the_burst_the_stream_says() {
 }
 
 #[test]
-fn the_master_clock_s_segments_reach_dn2d_and_tight_starts_tell_them_ahead() {
+fn the_master_clock_s_segments_reach_dn2d_as_they_are_and_tight_starts_set_the_reach() {
     let dir = Dir::new("sync");
     let mut link = fake_link(&dir);
     ring_of(&mut link);
     let sync = link.sync().expect("the sync memory");
     let reader = SyncShm::open(&link.mapped().expect("mapped").name()).expect("dn2d's side");
+    assert_eq!(reader.reach(), 0, "a new dn2d's memory: dn2d's own reach");
     let before = reader.written();
     let s = Segment {
         frame: 1_000.5,
@@ -190,17 +191,18 @@ fn the_master_clock_s_segments_reach_dn2d_and_tight_starts_tell_them_ahead() {
     };
     sync.push(&s);
     assert_eq!(reader.written(), before + 1);
-    assert_eq!(reader.segment(before), Some(told_ahead(&s, 0)));
-    assert_eq!(told_ahead(&s, 0).frame, 1_000.5, "as it is");
+    assert_eq!(reader.segment(before), Some(segment(&s)));
+    assert_eq!(segment(&s).frame, 1_000.5);
     sync.set_reach(1_728);
+    assert_eq!(reader.reach(), 1_728, "36 ms");
     sync.push(&s);
-    let ahead = reader.segment(before + 1).expect("the second");
-    assert_eq!(ahead.frame, 1_000.5 + 1_728.0, "36 ms early");
     assert_eq!(
-        (ahead.beats, ahead.run, ahead.start_beat, ahead.tempo120),
-        (8.0, 7, 8.0, 14_400)
+        reader.segment(before + 1).map(|t| t.frame),
+        Some(1_000.5),
+        "the segment as it is: dn2d reaches ahead itself"
     );
     sync.set_reach(0);
+    assert_eq!(reader.reach(), 0);
     sync.push(&Segment::default());
     assert_eq!(
         reader.segment(before + 2).map(|s| s.tempo120),
@@ -208,6 +210,50 @@ fn the_master_clock_s_segments_reach_dn2d_and_tight_starts_tell_them_ahead() {
         "let go"
     );
     assert!(sync.report().allowed, "dn2d may send the song");
+}
+
+#[test]
+fn the_deck_writes_the_reach_once_tuned_on_each_dn2d_it_is_built_on() {
+    use fades_engine::dn2_deck::{Dn2Deck, Tuning};
+    let dir = Dir::new("reach");
+    let mut link = fake_link(&dir);
+    ring_of(&mut link);
+    let reader = SyncShm::open(&link.mapped().expect("mapped").name()).expect("dn2d's side");
+    let build = |link: &mut Dn2dLink| {
+        let sync: Box<dyn fades_dn2::follow::SyncSink + Send> =
+            Box::new(link.sync().expect("the sync memory"));
+        Dn2Deck::new(
+            Box::new(link.frames().expect("the ring")),
+            Some(sync),
+            48_000.0,
+            256,
+            4096,
+            1,
+        )
+    };
+    let tight = Tuning {
+        tight_starts: true,
+        ..Tuning::default()
+    };
+    let mut deck = build(&mut link);
+    deck.set_tuning(tight);
+    assert_eq!(reader.reach(), 1_728, "tight starts");
+    let lead = deck.latency_frames();
+    deck.set_tuning(Tuning {
+        tight_starts: false,
+        ..tight
+    });
+    assert_eq!(reader.reach(), 0, "Low latency: dn2d's own");
+    assert!(
+        deck.latency_frames() < lead,
+        "the lead is counted in the latency"
+    );
+    // The memory of the next dn2d starts at 0: the deck built on it is
+    // tuned again (the runtime sends the tuning with every deck built).
+    reader.set_reach(0);
+    let mut again = build(&mut link);
+    again.set_tuning(tight);
+    assert_eq!(reader.reach(), 1_728, "written again after the attach");
 }
 
 #[test]
