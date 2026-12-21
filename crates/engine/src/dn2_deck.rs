@@ -178,7 +178,7 @@ impl Dn2Deck {
         }
     }
 
-    /// Tells the helper where the master clock is at the first frame of the
+    /// Tells the box's stream where the master clock is at the first frame of the
     /// last block: the DN2's sequencer locks to it. `beat` and `bpm` are the
     /// master clock's.
     pub fn follow(&mut self, frames: usize, bpm: f64, beat: f64) {

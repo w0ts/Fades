@@ -1,15 +1,17 @@
-//! An Overbridge box as a deck: offered while one is plugged in (and the
-//! Wishes helper is installed), played through the helper. Its main is the
-//! channel's sound. A Digitone II also has its four track groups as stems
-//! and follows the master clock (the deck's play starts it on the next bar,
-//! pause stops it); when it runs Wishes, its cue mix plays in the
-//! headphones.
+//! An Overbridge box as a deck: offered while one is on USB in its
+//! Overbridge mode (or a Digitone II's MIDI port is there: Fades may switch
+//! a Wishes box to that mode), its audio taken over USB by Fades itself.
+//! Its main is the channel's sound. A Digitone II also has its four track
+//! groups as stems and follows the master clock (the deck's play starts it
+//! on the next bar, pause stops it); when it runs Wishes, its cue mix plays
+//! in the headphones.
 //!
-//! `watch` sees the boxes by their MIDI ports; a `Session` per deck (a
-//! thread) keeps a Wishes box in its Overbridge mode, connects to the
-//! helper for the deck's box and builds the engine's deck. One deck per
+//! The `Watch` lists the boxes on USB; a `Session` per deck (a thread)
+//! keeps a Wishes box in its Overbridge mode, opens the deck's box
+//! (`fades_dn2::usb::BoxStream`) and builds the engine's deck. One deck per
 //! box. macOS only for now: elsewhere nothing is ever offered.
 
+use fades_dn2::usb::BoxId;
 use fades_engine::{Command, DECKS, DeckCommand};
 
 use crate::i18n::tr;
@@ -25,43 +27,45 @@ pub fn is_dn2_port(name: &str) -> bool {
     name.contains("Digitone II")
 }
 
-/// The box a MIDI port belongs to, by the port's name: what follows the
-/// maker's name, without a port number ("Elektron Syntakt" and
-/// "Digitone OB Elektron Digitone II Port 1" are the Syntakt and the
-/// Digitone II). `None`: not an Overbridge box's port.
-pub fn box_name(port: &str) -> Option<String> {
-    const MAKER: &str = "Elektron";
-    let after = &port[port.rfind(MAKER)? + MAKER.len()..];
-    let mut words: Vec<&str> = after.split_whitespace().collect();
-    if let [.., "Port", n] = words[..]
-        && n.bytes().all(|b| b.is_ascii_digit())
-    {
-        words.truncate(words.len() - 2);
-    }
-    (!words.is_empty()).then(|| words.join(" "))
-}
-
-/// The boxes among MIDI ports' names, each once, in the ports' order.
-pub fn box_names<'a>(ports: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut boxes: Vec<String> = Vec::new();
-    for name in ports.into_iter().filter_map(box_name) {
-        if !boxes.iter().any(|b| same_box(b, &name)) {
-            boxes.push(name);
-        }
+#[cfg(any(target_os = "macos", test))]
+/// The boxes a deck may play: those on USB, and a Digitone II not on USB
+/// yet while its MIDI port is there (`dn2_port`; Fades switches a Wishes
+/// box to its Overbridge mode, a stock one waits for its owner to).
+pub fn offered_boxes(on_usb: Vec<BoxId>, dn2_port: bool) -> Vec<BoxId> {
+    let mut boxes = on_usb;
+    if dn2_port && !boxes.iter().any(BoxId::is_digitone_ii) {
+        boxes.push(BoxId::digitone_ii());
     }
     boxes
 }
 
-/// Whether two names are one box's: letters and digits alike, case aside
-/// (the helper's "Analog Rytm MKII" and a port's "Analog Rytm MK II").
-pub fn same_box(a: &str, b: &str) -> bool {
-    let key = |s: &str| -> String {
-        s.chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_lowercase())
-            .collect()
+/// The box's name in the picker; when another listed box is the same
+/// model, the last four characters of its serial tell them apart.
+pub fn box_label(id: &BoxId, boxes: &[BoxId]) -> String {
+    let twin = boxes
+        .iter()
+        .any(|b| b.usb_pid == id.usb_pid && b.serial != id.serial);
+    if !twin || id.serial.is_empty() {
+        return id.name.clone();
+    }
+    let tail: String = {
+        let chars: Vec<char> = id.serial.chars().collect();
+        chars[chars.len().saturating_sub(4)..].iter().collect()
     };
-    key(a) == key(b)
+    format!("{} · {tail}", id.name)
+}
+
+#[cfg(any(target_os = "macos", test))]
+/// Deck `d`'s box, when the watch knows it better: a box chosen before it
+/// was on USB (no serial) takes the serial of the one that came.
+fn known(chosen: &BoxId, boxes: &[BoxId]) -> Option<BoxId> {
+    if !chosen.serial.is_empty() {
+        return None;
+    }
+    boxes
+        .iter()
+        .find(|b| !b.serial.is_empty() && chosen.matches(b))
+        .cloned()
 }
 
 /// What becomes of a command for deck `d` when the deck is a DN2 deck: its
@@ -90,7 +94,7 @@ pub fn translate(command: Command, dn2: [bool; DECKS], playing: &mut [bool; DECK
 pub enum Link {
     #[default]
     Off,
-    /// Switching the DN2's mode, starting the helper.
+    /// Switching the DN2's mode, opening the box's audio.
     Starting(String),
     /// Its sound comes in.
     Playing,
@@ -112,12 +116,12 @@ pub struct DeckDn2 {
 pub struct Look {
     pub link: Link,
     pub playing: bool,
-    /// The box's name as the helper gives it; empty until it is known.
+    /// The box's name once its audio is open; empty until then.
     pub name: String,
     /// The deck's box, and every box plugged in (the deck's picker shows
     /// when there are several).
-    pub chosen: Option<String>,
-    pub boxes: Vec<String>,
+    pub chosen: Option<BoxId>,
+    pub boxes: Vec<BoxId>,
 }
 
 impl Look {
@@ -125,7 +129,7 @@ impl Look {
     /// Digitone II (the layout they are made for); another box plays its
     /// main alone.
     pub fn groups(&self) -> bool {
-        is_dn2_port(&self.name) || self.chosen.as_deref().is_some_and(is_dn2_port)
+        self.chosen.as_ref().is_some_and(BoxId::is_digitone_ii)
     }
 
     /// The deck's title: the box's name, or the deck type's until known.
@@ -133,7 +137,7 @@ impl Look {
         if !self.name.is_empty() {
             self.name.clone()
         } else if let Some(chosen) = &self.chosen {
-            chosen.clone()
+            chosen.name.clone()
         } else {
             tr("Overbridge").to_string()
         }
@@ -167,18 +171,18 @@ pub fn group_stems() -> Vec<fades_formats::stem::StemInfo> {
 /// The Overbridge decks at run time.
 #[derive(Debug, Default)]
 pub struct Runtime {
-    /// A box is plugged in and the helper is installed.
+    /// A box is plugged in.
     available: bool,
-    /// The boxes plugged in, by their MIDI ports.
-    boxes: Vec<String>,
+    /// The boxes plugged in (`offered_boxes`).
+    boxes: Vec<BoxId>,
     /// Each Overbridge deck's box.
-    chosen: [Option<String>; DECKS],
+    chosen: [Option<BoxId>; DECKS],
     /// Which decks are DN2 decks.
     pub decks: [bool; DECKS],
     /// Whether each DN2 deck's sequencer runs.
     pub playing: [bool; DECKS],
     pub links: [Link; DECKS],
-    /// Each deck's box name, once the helper named it.
+    /// Each deck's box name, once its audio is open.
     names: [String; DECKS],
     #[cfg(target_os = "macos")]
     watch: Option<port::Watch>,
@@ -186,7 +190,7 @@ pub struct Runtime {
     sessions: [Option<session::Session>; DECKS],
     /// The output the decks were built for (rate, usual block).
     output: Option<(u32, u32)>,
-    /// Never looks at the MIDI ports nor starts a session: the tests' app,
+    /// Never looks at USB or the MIDI ports nor starts a session: the tests' app,
     /// which must not touch a DN2 that is plugged in.
     detached: bool,
 }
@@ -200,12 +204,33 @@ impl Runtime {
         Self::detached_with(boxes)
     }
 
-    /// The tests' runtime with these boxes plugged in.
+    /// The tests' runtime with these boxes plugged in, by their names in
+    /// the table (no serial).
     #[cfg(test)]
     pub fn detached_with(boxes: &[&str]) -> Self {
+        let boxes: Vec<BoxId> = boxes
+            .iter()
+            .map(|name| {
+                let model = fades_dn2::usb::devices::DEVICES
+                    .iter()
+                    .find(|d| d.name == *name)
+                    .expect("a box of the table");
+                BoxId {
+                    usb_pid: model.pid,
+                    serial: String::new(),
+                    name: model.name.to_string(),
+                }
+            })
+            .collect();
+        Self::detached_with_ids(boxes)
+    }
+
+    /// The tests' runtime with these boxes plugged in.
+    #[cfg(test)]
+    pub fn detached_with_ids(boxes: Vec<BoxId>) -> Self {
         Self {
             available: !boxes.is_empty(),
-            boxes: boxes.iter().map(ToString::to_string).collect(),
+            boxes,
             detached: true,
             ..Self::default()
         }
@@ -275,26 +300,26 @@ impl Runtime {
         out
     }
 
-    /// Deck `d` plays the box `name` (`None`: none yet). One deck per box
-    /// (the helper streams a box once, one program follows the clock): a
-    /// deck that played it becomes a track deck. The commands for the
-    /// engine are returned.
-    pub fn choose(&mut self, d: usize, name: Option<String>) -> Vec<Command> {
+    /// Deck `d` plays the box `id` (`None`: none yet). One deck per box
+    /// (a box's audio is opened once, one deck follows the clock): a deck
+    /// that played it becomes a track deck. The commands for the engine
+    /// are returned.
+    pub fn choose(&mut self, d: usize, id: Option<BoxId>) -> Vec<Command> {
         if d >= DECKS || !self.decks[d] {
             return Vec::new();
         }
         let mut out = Vec::new();
-        if let Some(name) = &name {
+        if let Some(id) = &id {
             let others: Vec<usize> = (0..DECKS)
-                .filter(|&o| self.taken(o, name) && o != d)
+                .filter(|&o| self.taken(o, id) && o != d)
                 .collect();
             for other in others {
                 out.extend(self.set(other, false));
             }
         }
-        if self.chosen[d] != name || name.is_none() {
+        if self.chosen[d] != id || id.is_none() {
             let had = self.chosen[d].is_some();
-            self.chosen[d] = name;
+            self.chosen[d] = id;
             self.playing[d] = false;
             self.reset(d);
             if had {
@@ -304,9 +329,22 @@ impl Runtime {
         out
     }
 
-    /// Whether deck `o` plays the box `name`.
-    fn taken(&self, o: usize, name: &str) -> bool {
-        self.decks[o] && self.chosen[o].as_deref().is_some_and(|c| same_box(c, name))
+    /// Whether deck `o` plays the box `id`.
+    fn taken(&self, o: usize, id: &BoxId) -> bool {
+        self.decks[o] && self.chosen[o].as_ref().is_some_and(|c| c.matches(id))
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    /// The watch's list is new: a deck's box chosen before it was on USB
+    /// takes the serial of the one that came (its session goes on).
+    fn take_boxes(&mut self, boxes: Vec<BoxId>) {
+        for chosen in self.chosen.iter_mut().flatten() {
+            if let Some(id) = known(chosen, &boxes) {
+                *chosen = id;
+            }
+        }
+        self.available = !boxes.is_empty();
+        self.boxes = boxes;
     }
 
     /// Deck `d` starts again on its box (or stops, when it is no longer an
@@ -341,8 +379,8 @@ impl Runtime {
             return;
         }
         let watch = self.watch.get_or_insert_with(port::Watch::start);
-        self.boxes = watch.boxes();
-        self.available = !self.boxes.is_empty() && fades_dn2::client::helper_exe().is_some();
+        let boxes = watch.boxes();
+        self.take_boxes(boxes);
         let output_changed = output != self.output;
         self.output = output;
         for d in 0..DECKS {
@@ -406,39 +444,66 @@ mod tests {
         assert!(dn2.set(0, false).is_empty(), "already a track deck");
     }
 
-    #[test]
-    fn only_a_digitone_ii_has_track_groups() {
-        let look = |name: &str| Look {
-            name: name.to_string(),
-            ..Look::default()
-        };
-        assert!(look("Digitone II").groups());
-        assert!(!look("Digitakt").groups());
-        assert!(!look("").groups(), "not before the box is known");
+    fn id(usb_pid: u16, serial: &str, name: &str) -> BoxId {
+        BoxId {
+            usb_pid,
+            serial: serial.into(),
+            name: name.into(),
+        }
     }
 
     #[test]
-    fn a_box_is_named_by_its_port() {
-        assert_eq!(box_name("Elektron Syntakt").as_deref(), Some("Syntakt"));
+    fn only_a_digitone_ii_has_track_groups() {
+        let look = |chosen: Option<BoxId>| Look {
+            chosen,
+            ..Look::default()
+        };
+        assert!(look(Some(BoxId::digitone_ii())).groups());
+        assert!(!look(Some(id(0x0b2c, "D1", "Digitakt"))).groups());
+        assert!(!look(None).groups(), "not before the box is known");
+    }
+
+    #[test]
+    fn a_dn2_s_port_offers_it_before_it_is_on_usb() {
+        let syntakt = id(0x0b4a, "S1", "Syntakt");
         assert_eq!(
-            box_name("Digitone OB Elektron Digitone II Port 1").as_deref(),
-            Some("Digitone II")
+            offered_boxes(vec![syntakt.clone()], true),
+            [syntakt.clone(), BoxId::digitone_ii()]
         );
+        let dn2 = id(0x0b34, "A1", "Digitone II");
         assert_eq!(
-            box_name("Elektron Analog Heat MKII").as_deref(),
-            Some("Analog Heat MKII")
+            offered_boxes(vec![dn2.clone()], true),
+            [dn2],
+            "once on USB, the box itself"
         );
-        assert_eq!(box_name("IAC Driver Bus 1"), None);
-        assert_eq!(box_name("Elektron"), None);
-        let ports = [
-            "Elektron Digitakt",
-            "IAC",
-            "Elektron Digitakt Port 2",
-            "Elektron Syntakt",
-        ];
-        assert_eq!(box_names(ports), ["Digitakt", "Syntakt"]);
-        assert!(same_box("Analog Rytm MKII", "analog rytm mk ii"));
-        assert!(!same_box("Digitone", "Digitone II"));
+        assert_eq!(offered_boxes(vec![syntakt.clone()], false), [syntakt]);
+        assert_eq!(offered_boxes(Vec::new(), false), []);
+    }
+
+    #[test]
+    fn two_boxes_of_one_model_are_told_apart_by_their_serials() {
+        let a = id(0x0b2c, "000123451234", "Digitakt");
+        let b = id(0x0b2c, "000123455678", "Digitakt");
+        let s = id(0x0b4a, "S1", "Syntakt");
+        let all = [a.clone(), b.clone(), s.clone()];
+        assert_eq!(box_label(&a, &all), "Digitakt · 1234");
+        assert_eq!(box_label(&b, &all), "Digitakt · 5678");
+        assert_eq!(box_label(&s, &all), "Syntakt");
+        assert_eq!(box_label(&a, &[a.clone(), s]), "Digitakt", "alone");
+    }
+
+    #[test]
+    fn a_box_chosen_before_it_came_takes_its_serial_and_stays_chosen() {
+        let mut rt = Runtime::detached_with_ids(vec![BoxId::digitone_ii()]);
+        rt.set(0, true);
+        assert_eq!(rt.chosen[0], Some(BoxId::digitone_ii()));
+        let came = id(0x0b34, "A1", "Digitone II");
+        rt.take_boxes(vec![came.clone()]);
+        assert_eq!(rt.chosen[0], Some(came.clone()));
+        assert!(rt.decks[0], "the deck goes on");
+        rt.take_boxes(Vec::new());
+        assert_eq!(rt.chosen[0], Some(came), "a box that left stays chosen");
+        assert!(!rt.available());
     }
 
     #[test]
@@ -446,19 +511,22 @@ mod tests {
         let mut rt = Runtime::detached_with(&["Digitone II", "Syntakt"]);
         rt.set(0, true);
         rt.set(1, true);
-        assert_eq!(rt.chosen[0].as_deref(), Some("Digitone II"));
-        assert_eq!(rt.chosen[1].as_deref(), Some("Syntakt"));
+        let name = |rt: &Runtime, d: usize| rt.chosen[d].as_ref().map(|c| c.name.clone());
+        assert_eq!(name(&rt, 0).as_deref(), Some("Digitone II"));
+        assert_eq!(name(&rt, 1).as_deref(), Some("Syntakt"));
         assert_eq!(rt.decks, [true, true, false, false], "two boxes, two decks");
-        let moved = rt.choose(1, Some("Digitone II".into()));
+        let dn2 = rt.boxes[0].clone();
+        let syntakt = rt.boxes[1].clone();
+        let moved = rt.choose(1, Some(dn2.clone()));
         assert!(matches!(moved[0], Command::Dn2(0, None)), "{moved:?}");
         assert_eq!(
             rt.decks,
             [false, true, false, false],
             "the box leaves deck A"
         );
-        assert_eq!(rt.look(1).unwrap().boxes, ["Digitone II", "Syntakt"]);
+        assert_eq!(rt.look(1).unwrap().boxes, [dn2, syntakt.clone()]);
         assert!(rt.look(1).unwrap().groups(), "a Digitone II has its groups");
-        rt.choose(1, Some("Syntakt".into()));
+        rt.choose(1, Some(syntakt));
         assert!(
             !rt.look(1).unwrap().groups(),
             "a Syntakt plays its main alone"

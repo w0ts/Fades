@@ -593,7 +593,7 @@ pub enum DeckEvent {
     /// An Overbridge deck's box picked in its panel.
     OverbridgeBox {
         deck: usize,
-        name: String,
+        id: fades_dn2::usb::BoxId,
     },
     /// A DVS deck's setup changed in its own panel: its timecode settings
     /// and input pair.

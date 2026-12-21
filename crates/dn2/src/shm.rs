@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
-//! dn2d's audio rings in shared memory, the reader's side: one writer
-//! (dn2d), any number of readers, each with its own position. The writer
+//! A box's audio rings in shared memory, the reader's side: one writer
+//! (`usb::region`, on the USB thread), any number of readers, each with its own position. The writer
 //! never waits. Layout version 2: a 4 KiB header (with the box's channel
 //! count and USB product id), 256 transfer stamps, then one planar ring of
 //! `CAPACITY` f32 per channel of the box. Every shared word is read through
@@ -17,27 +17,40 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"DN2DSHM1");
 pub const VERSION: u32 = 2;
-const STAMPS: usize = 256;
+pub(crate) const STAMPS: usize = 256;
 /// The most channels a box's region holds.
 pub const MAX_CHANNELS: usize = 64;
+/// Frames per second in the ring.
+pub(crate) const RATE: u32 = 48_000;
 
-const OFF_MAGIC: usize = 0;
-const OFF_VERSION: usize = 8;
-const OFF_CHANNELS: usize = 12;
-const OFF_CAPACITY: usize = 16;
-const OFF_STAMPS: usize = 24;
-const OFF_USB_PID: usize = 40;
+pub(crate) const OFF_MAGIC: usize = 0;
+pub(crate) const OFF_VERSION: usize = 8;
+pub(crate) const OFF_CHANNELS: usize = 12;
+pub(crate) const OFF_CAPACITY: usize = 16;
+pub(crate) const OFF_RATE: usize = 20;
+pub(crate) const OFF_STAMPS: usize = 24;
+pub(crate) const OFF_TB_NUMER: usize = 28;
+pub(crate) const OFF_TB_DENOM: usize = 32;
+/// The writing process's id.
+pub(crate) const OFF_PID: usize = 36;
+pub(crate) const OFF_USB_PID: usize = 40;
 const HEADER_LEN: usize = 4096;
-const OFF_WRITE: usize = 64;
-const OFF_STREAMING: usize = 192;
-const DATA_BASE: usize = 8192;
+pub(crate) const OFF_WRITE: usize = 64;
+pub(crate) const OFF_STAMPS_WRITTEN: usize = 128;
+pub(crate) const OFF_STREAMING: usize = 192;
+pub(crate) const OFF_STARTS: usize = 196;
+/// Each transfer stamp: the frame just past its last one, and the host
+/// ticks it completed at (16 bytes).
+pub(crate) const STAMP_BASE: usize = HEADER_LEN;
+pub(crate) const DATA_BASE: usize = 8192;
 /// The region's length for a box of `channels` channels.
 pub const fn shm_len(channels: usize) -> usize {
     DATA_BASE + channels * CAPACITY * 4
 }
+const _: () = assert!(STAMP_BASE + STAMPS * 16 <= DATA_BASE);
 const _: () = assert!(CAPACITY.is_power_of_two());
 
-/// A read-only mapping of dn2d's region.
+/// A read-only mapping of a box's region.
 #[derive(Debug)]
 pub struct Shm {
     mem: SharedMemory,
@@ -69,7 +82,7 @@ impl Shm {
         self.mem.word32(OFF_USB_PID).load(Relaxed)
     }
 
-    /// Frames published since dn2d started.
+    /// Frames published since the writer started.
     pub fn written(&self) -> u64 {
         self.mem.word64(OFF_WRITE).load(Acquire)
     }
@@ -90,7 +103,7 @@ impl Shm {
 /// Checks the header's layout; the box's channel count.
 fn check(mem: &SharedMemory) -> Result<usize, String> {
     if mem.word64(OFF_MAGIC).load(Acquire) != MAGIC {
-        return Err("shared memory: not the helper's region".into());
+        return Err("shared memory: not a box's region".into());
     }
     let [version, channels, capacity, stamps] =
         [OFF_VERSION, OFF_CHANNELS, OFF_CAPACITY, OFF_STAMPS].map(|o| mem.word32(o).load(Relaxed));

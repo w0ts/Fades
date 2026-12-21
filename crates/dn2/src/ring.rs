@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
-//! The shape of dn2d's ring, and what a reader of it can do: shared by the
+//! The shape of a box's ring, and what a reader of it can do: shared by the
 //! shared-memory reader and the fakes in tests.
 
 /// Main, 16 tracks, three effect returns and the cue pair, each stereo.

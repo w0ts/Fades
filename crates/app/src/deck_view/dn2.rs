@@ -53,27 +53,28 @@ impl DeckView {
         if look.boxes.len() < 2 {
             return;
         }
-        let label = look
-            .chosen
-            .clone()
-            .unwrap_or_else(|| tr("Pick a box").to_string());
+        let label = look.chosen.as_ref().map_or_else(
+            || tr("Pick a box").to_string(),
+            |id| crate::dn2::box_label(id, &look.boxes),
+        );
         let button = ui
             .add(panel_text_button(&label, look.chosen.is_some(), width))
             .on_hover_text(tr("The Overbridge box this deck plays (click to change)"));
         let mut picked = None;
         egui::Popup::menu(&button).show(|ui| {
-            for name in &look.boxes {
-                let on = look.chosen.as_deref() == Some(name.as_str());
-                if crate::widgets::choice(ui, on, name).clicked() {
-                    picked = Some(name.clone());
+            for id in &look.boxes {
+                let on = look.chosen.as_ref().is_some_and(|c| c.matches(id));
+                let label = crate::dn2::box_label(id, &look.boxes);
+                if crate::widgets::choice(ui, on, &label).clicked() {
+                    picked = Some(id.clone());
                     ui.close();
                 }
             }
         });
-        if let Some(name) = picked {
+        if let Some(id) = picked {
             self.events.push(DeckEvent::OverbridgeBox {
                 deck: self.index,
-                name,
+                id,
             });
         }
     }

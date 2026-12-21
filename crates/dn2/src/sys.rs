@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
-//! The system calls the client needs that have no safe wrapper: mapping
-//! dn2d's shared memory and no SIGPIPE on its
-//! socket. The only file of the crate that calls unsafe code; everything
-//! that decides anything lives in the safe files next to it.
+//! The system calls the crate needs that have no safe wrapper: named shared
+//! memory (made, mapped, unnamed), the computer's steady clock, and the
+//! scheduling of the USB audio thread. The only file of the crate that
+//! calls unsafe code; everything that decides anything lives in the safe
+//! files next to it.
 
 #![allow(
     unsafe_code,
-    reason = "shm_open, mmap, munmap and setsockopt have no safe wrapper in the libc crate; this is their only caller"
+    reason = "shm_open, ftruncate, mmap, munmap, shm_unlink, mach_absolute_time, mach_timebase_info, thread_policy_set and pthread_set_qos_class_self_np have no safe wrapper in the libc crate; this is their only caller"
 )]
 
 use std::ffi::CString;
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 
-/// A mapping of a named shared memory region that dn2d created. Unmapped
-/// when dropped; the name stays (dn2d owns it).
+/// A mapping of a named shared memory region. Unmapped when dropped; the
+/// name is removed too when this mapping made the region (`create`).
 #[derive(Debug)]
 pub struct SharedMemory {
     /// Page-aligned, so aligned for every word.
     base: *mut u64,
     len: usize,
+    /// The region's name, when this mapping made it and removes it.
+    owned: Option<CString>,
 }
 
 // SAFETY: the pointer never changes after mapping and every access to the
@@ -42,6 +42,47 @@ fn os_err(what: &str, name: &str) -> String {
 }
 
 impl SharedMemory {
+    /// New zeroed memory of `len` bytes, readable and writable, for this
+    /// process to write and others to read. What an earlier process left
+    /// under the same name is removed first. The name goes with this value.
+    pub fn create(name: &str, len: usize) -> Result<Self, String> {
+        let c = c_name(name)?;
+        let size =
+            libc::off_t::try_from(len).map_err(|_| format!("shared memory {name}: {len} B"))?;
+        // SAFETY: `c` is a NUL-terminated string; removing a name that does
+        // not exist only fails.
+        unsafe { libc::shm_unlink(c.as_ptr()) };
+        // SAFETY: as above; the descriptor is closed on every path below.
+        let fd = unsafe {
+            libc::shm_open(
+                c.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err(os_err("cannot create shared memory", name));
+        }
+        // SAFETY: `fd` is open and ours.
+        if unsafe { libc::ftruncate(fd, size) } != 0 {
+            let e = os_err("cannot size shared memory", name);
+            // SAFETY: `fd` is open and not used after this; `c` is valid.
+            unsafe {
+                libc::close(fd);
+                libc::shm_unlink(c.as_ptr());
+            }
+            return Err(e);
+        }
+        let mapped = Self::map(fd, len, libc::PROT_READ | libc::PROT_WRITE, name);
+        if mapped.is_err() {
+            // SAFETY: `c` is a NUL-terminated string.
+            unsafe { libc::shm_unlink(c.as_ptr()) };
+        }
+        let mut mem = mapped?;
+        mem.owned = Some(c);
+        Ok(mem)
+    }
+
     /// Existing memory, for reading only.
     pub fn open(name: &str, len: usize) -> Result<Self, String> {
         Self::open_as(name, len, libc::O_RDONLY, libc::PROT_READ)
@@ -77,6 +118,11 @@ impl SharedMemory {
                 st.st_size
             ));
         }
+        Self::map(fd, len, access, name)
+    }
+
+    /// Maps `len` bytes of the open object `fd` and closes `fd`.
+    fn map(fd: libc::c_int, len: usize, access: libc::c_int, name: &str) -> Result<Self, String> {
         // SAFETY: a fresh shared mapping of `len` bytes of an object at
         // least that long; the kernel picks the address.
         let p = unsafe { libc::mmap(std::ptr::null_mut(), len, access, libc::MAP_SHARED, fd, 0) };
@@ -88,6 +134,7 @@ impl SharedMemory {
         Ok(Self {
             base: p.cast(),
             len,
+            owned: None,
         })
     }
 
@@ -123,36 +170,121 @@ impl SharedMemory {
 impl Drop for SharedMemory {
     fn drop(&mut self) {
         // SAFETY: the mapping was made with `len` bytes and nothing uses it
-        // after this (every reference borrows `self`).
+        // after this (every reference borrows `self`); the name is a valid C
+        // string.
         unsafe {
             libc::munmap(self.base.cast(), self.len);
+            if let Some(name) = &self.owned {
+                libc::shm_unlink(name.as_ptr());
+            }
         }
     }
 }
 
-/// `~/Library/Caches`.
-pub fn user_cache() -> PathBuf {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
-        .join("Library/Caches")
+#[repr(C)]
+struct MachTimebase {
+    numer: u32,
+    denom: u32,
 }
 
-/// A write to a socket dn2d closed returns an error instead of killing the
-/// process.
-pub fn no_sigpipe(s: &UnixStream) {
-    let one: libc::c_int = 1;
-    // SAFETY: a valid socket, a valid option and a value of the size given.
-    let status = unsafe {
-        libc::setsockopt(
-            s.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_NOSIGPIPE,
-            std::ptr::from_ref(&one).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+// The libc crate has these two only as deprecated items (it points to
+// another crate); declared here instead.
+unsafe extern "C" {
+    fn mach_absolute_time() -> u64;
+    fn mach_timebase_info(info: *mut MachTimebase) -> libc::c_int;
+}
+
+/// The computer's steady clock in ticks (Mach absolute time, the sound
+/// system's host time).
+pub fn host_ticks() -> u64 {
+    // SAFETY: no arguments, no state.
+    unsafe { mach_absolute_time() }
+}
+
+/// (numer, denom): ticks × numer / denom = ns.
+pub fn timebase() -> (u32, u32) {
+    let mut tb = MachTimebase { numer: 0, denom: 0 };
+    // SAFETY: writes the two fields of `tb`.
+    let r = unsafe { mach_timebase_info(&raw mut tb) };
+    if r != 0 || tb.numer == 0 || tb.denom == 0 {
+        (1, 1)
+    } else {
+        (tb.numer, tb.denom)
+    }
+}
+
+/// Puts the calling thread in the user-interactive class. Whether it took.
+pub fn raise_thread_priority() -> bool {
+    // SAFETY: affects only the calling thread; no pointers are passed.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) == 0
+    }
+}
+
+/// Puts the calling thread under the time-constraint policy, in Mach ticks.
+/// The kernel's result (0 = done).
+pub fn set_time_constraint(period: u32, computation: u32, constraint: u32) -> i64 {
+    let mut policy = libc::thread_time_constraint_policy {
+        period,
+        computation,
+        constraint,
+        preemptible: 1,
+    };
+    // SAFETY: the policy struct is the layout thread_policy_set expects for
+    // this flavor and count; the thread port from pthread_mach_thread_np is
+    // the caller's own and needs no release.
+    let r = unsafe {
+        let me = libc::pthread_mach_thread_np(libc::pthread_self());
+        libc::thread_policy_set(
+            me,
+            libc::THREAD_TIME_CONSTRAINT_POLICY as libc::thread_policy_flavor_t,
+            std::ptr::from_mut(&mut policy).cast(),
+            libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT,
         )
     };
-    if status != 0 {
-        log::warn!("dn2d socket: SO_NOSIGPIPE refused");
+    i64::from(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn made_memory_is_seen_by_a_second_mapping_and_gone_with_its_maker() {
+        let name = format!("/fades.t{}", std::process::id());
+        assert!(
+            SharedMemory::open(&name, 4096).is_err(),
+            "nothing there yet"
+        );
+        let a = SharedMemory::create(&name, 4096).unwrap();
+        let b = SharedMemory::open(&name, 4096).unwrap();
+        assert_eq!(
+            b.word32(4092).load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "zeroed"
+        );
+        a.word32(4092)
+            .store(7, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(b.word32(4092).load(std::sync::atomic::Ordering::Relaxed), 7);
+        drop(a);
+        assert!(
+            SharedMemory::open(&name, 4096).is_err(),
+            "the name went with its maker"
+        );
+        assert_eq!(
+            b.word32(4092).load(std::sync::atomic::Ordering::Relaxed),
+            7,
+            "a reader keeps its mapping"
+        );
+        assert!(SharedMemory::create("no-slash", 4096).is_err());
+    }
+
+    #[test]
+    fn the_clock_counts_nanoseconds() {
+        let (n, d) = timebase();
+        let t = host_ticks();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let ms = (host_ticks() - t) as f64 * f64::from(n) / f64::from(d) / 1e6;
+        assert!((19.0..2000.0).contains(&ms), "{ms} ms");
     }
 }

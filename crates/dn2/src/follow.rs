@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
-//! Where the music is, as `Segment`s for dn2d: which frame of the DN2's
-//! audio is heard at which beat. dn2d locks the DN2's sequencer to it:
+//! Where the music is, as `Segment`s for the box's stream: which frame of the DN2's
+//! audio is heard at which beat. The stream locks the DN2's sequencer to it:
 //! tempo, phase, start and stop. Real-time safe.
 //!
 //! A start begins the DN2's pattern at step 1 on a bar line, the first one
@@ -9,7 +9,7 @@
 //! in on time.
 
 /// From `frame` on the music runs like this, until the next segment. The
-/// same words dn2d reads from its sync region.
+/// same words the stream reads from its sync region.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Segment {
     /// Ring frame, with its fraction.
@@ -26,10 +26,10 @@ pub struct Segment {
     pub bar_beats: f64,
 }
 
-/// What dn2d says back.
+/// What the stream says back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Report {
-    /// dn2d may drive the DN2 at all.
+    /// The stream may drive the DN2 at all.
     pub allowed: bool,
     /// Frames from a USB frame sent to the DN2 to the same moment in the
     /// audio that comes back; 0 = not known yet.
@@ -41,7 +41,7 @@ pub struct Report {
     pub late_starts: u32,
 }
 
-/// Where segments go: dn2d's sync region, or a fake in tests.
+/// Where segments go: the stream's sync region, or a fake in tests.
 pub trait SyncSink {
     /// The audio thread; one writer at a time.
     fn push(&self, s: &Segment);

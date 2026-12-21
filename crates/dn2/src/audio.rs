@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
-//! The DN2's sound for one deck, block by block: dn2d's 42 channels at
+//! The DN2's sound for one deck, block by block: the ring's 42 channels at
 //! 48 kHz in, seven stereo buses at the output's rate out: the DN2's main,
 //! the four track groups (the deck's stems), the three effect returns
 //! together, and the DN2's cue mix.

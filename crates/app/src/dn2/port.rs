@@ -1,6 +1,7 @@
-//! The DN2's MIDI port: whether one is plugged in (`Watch`), and the Wishes
-//! keeper's requests and answers over it (`KeeperPort`), which keep the
-//! DN2 in its Overbridge mode while a deck uses it.
+//! The boxes plugged in (`Watch`: on USB, and a DN2's MIDI port), and the
+//! Wishes keeper's requests and answers over the DN2's MIDI port
+//! (`KeeperPort`), which keep the DN2 in its Overbridge mode while a deck
+//! uses it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -8,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use fades_dn2::usb::{BoxId, boxes_on_usb};
 use fades_dn2::wishes::cue_lease::CueLease;
 use fades_dn2::wishes::frame;
 use fades_dn2::wishes::keeper::{KeeperConfig, KeeperState, UsbModeKeeper};
@@ -15,36 +17,21 @@ use fades_dn2::wishes::probe::{Firmware, Probe};
 use fades_dn2::wishes::usbmode::{CMD_USB_MODE, REPLY_TIMEOUT, UsbModeRequest};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 
-use super::{box_names, is_dn2_port};
+use super::{is_dn2_port, offered_boxes};
 use crate::i18n::tr;
 
 const CLIENT: &str = "Fades DN2";
-/// How often the watch looks at the MIDI ports.
+/// How often the watch looks at USB and the MIDI ports.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// How often the keeper looks whether the port went or came back: it goes
 /// for about 2.5 s while the DN2 changes its mode.
 const KEEPER_LOOKS_EVERY: Duration = Duration::from_millis(400);
 
-/// The Overbridge boxes whose MIDI ports are there: looked at by a thread
-/// of its own, every two seconds.
+/// The Overbridge boxes plugged in: looked at by a thread of its own,
+/// every two seconds. Listing only: no box is opened.
 #[derive(Debug)]
 pub struct Watch {
-    boxes: Arc<Mutex<Vec<String>>>,
-}
-
-/// The boxes whose MIDI ports are listed right now.
-fn boxes_listed() -> Vec<String> {
-    MidiOutput::new(CLIENT).map_or_else(
-        |_| Vec::new(),
-        |out| {
-            let names: Vec<String> = out
-                .ports()
-                .iter()
-                .filter_map(|p| out.port_name(p).ok())
-                .collect();
-            box_names(names.iter().map(String::as_str))
-        },
-    )
+    boxes: Arc<Mutex<Vec<BoxId>>>,
 }
 
 /// Whether a DN2's MIDI port is listed right now.
@@ -64,7 +51,7 @@ impl Watch {
             .name("dn2-watch".into())
             .spawn(move || {
                 loop {
-                    let now = boxes_listed();
+                    let now = offered_boxes(boxes_on_usb(), dn2_listed());
                     *shared.lock().unwrap_or_else(PoisonError::into_inner) = now;
                     std::thread::sleep(LOOK_EVERY);
                 }
@@ -75,7 +62,7 @@ impl Watch {
         Self { boxes }
     }
 
-    pub fn boxes(&self) -> Vec<String> {
+    pub fn boxes(&self) -> Vec<BoxId> {
         self.boxes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

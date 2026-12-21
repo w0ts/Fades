@@ -1,34 +1,37 @@
-//! One DN2 deck's worker: a thread that keeps the DN2 in its Overbridge
-//! mode, connects to the helper, asks for the audio, and builds the
-//! engine's deck on the ring the helper shares, again whenever the helper
-//! restarts, the DN2 comes back or the output changes.
+//! One Overbridge deck's worker: a thread that keeps a Wishes DN2 in its
+//! Overbridge mode, opens the deck's box over USB (`BoxStream`), and builds
+//! the engine's deck on the ring the stream writes, again whenever the
+//! box comes back, the stream stops or the output changes.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use fades_dn2::client::{self, Client};
 use fades_dn2::hostsync::SyncShm;
-use fades_dn2::proto::Want;
 use fades_dn2::shm::{RingReader, Shm};
+use fades_dn2::usb::{BoxId, BoxStream, OpenError, boxes_on_usb};
 use fades_engine::dn2_deck::Dn2Deck;
 
+use super::Link;
 use super::port::KeeperPort;
-use super::{Link, is_dn2_port, same_box};
 use crate::i18n::tr;
 
 /// The most frames one render asks of the deck.
 const MAX_BLOCK: usize = 4096;
 const STEP: Duration = Duration::from_millis(50);
+/// How often a box not on USB yet is looked for.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+/// How long after a failed open or a stopped stream the box is tried again.
+const TRY_AGAIN: Duration = Duration::from_secs(3);
 
 pub enum Event {
     Link(Link),
-    /// The box's name, as the helper gives it.
+    /// The box's name, once its audio is open.
     Name(String),
-    /// A deck for the engine, on the helper's current ring.
+    /// A deck for the engine, on the stream's current ring.
     Deck(Box<Dn2Deck>),
-    /// The DN2 or the helper is gone: the channel falls silent.
+    /// The box or its stream is gone: the channel falls silent.
     NoDeck,
 }
 
@@ -57,9 +60,8 @@ impl std::fmt::Debug for Event {
 }
 
 impl Session {
-    /// A session for the box `chosen` (`None`: the only box, or the
-    /// Digitone II).
-    pub fn start(chosen: Option<String>) -> Self {
+    /// A session for the box `chosen` (`None`: no box yet, nothing opens).
+    pub fn start(chosen: Option<BoxId>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let (ask_tx, ask_rx) = channel();
         let (event_tx, event_rx) = channel();
@@ -67,7 +69,7 @@ impl Session {
         let thread = std::thread::Builder::new()
             .name("dn2-session".into())
             .spawn(move || Worker::new(chosen, ask_rx, event_tx).run(&stopping))
-            .map_err(|e| log::warn!("DN2 session: {e}"))
+            .map_err(|e| log::warn!("Overbridge session: {e}"))
             .ok();
         Self {
             stop,
@@ -80,7 +82,7 @@ impl Session {
     /// The output changed (or is first known): a deck for it.
     pub fn want_deck(&mut self, rate: u32, block: u32) {
         if self.asks.send(Ask::Deck(rate, block)).is_err() {
-            log::warn!("DN2 session ended");
+            log::warn!("Overbridge session ended");
         }
     }
 
@@ -88,15 +90,16 @@ impl Session {
         self.events.try_iter().collect()
     }
 
-    /// Ends the session and waits until the DN2 is back in its own mode
-    /// (the keeper gives up after a few seconds): for the app's quit, after
-    /// which no thread is left to do it.
+    /// Ends the session and waits until the box's audio is closed and a
+    /// DN2 is back in its own mode (the keeper gives up after a few
+    /// seconds): for the app's quit, after which no thread is left to do
+    /// it.
     pub fn finish(mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
-            log::warn!("DN2 session ended in a panic");
+            log::warn!("Overbridge session ended in a panic");
         }
     }
 }
@@ -104,41 +107,67 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        // The worker sends the DN2 back to its own mode on the way out; it
-        // finishes by itself, the app does not wait for it.
+        // The worker closes the box's audio and sends a DN2 back to its own
+        // mode on the way out; it finishes by itself, the app does not wait
+        // for it.
         drop(self.thread.take());
     }
+}
+
+/// What the deck shows when the box's audio does not open, in plain words.
+fn trouble(error: &OpenError) -> Link {
+    match error {
+        OpenError::NotOnUsb => Link::Starting(tr("Waiting for the box…").to_string()),
+        OpenError::DriverHolds(_) => Link::Trouble(
+            tr("The box's maker's driver holds its audio. Turn the \"Overbridge Engine\" driver extension off in System Settings (General > Login Items & Extensions > Driver Extensions), then plug the box in again.")
+                .to_string(),
+        ),
+        OpenError::Unsupported(_) => {
+            Link::Trouble(tr("Fades cannot play this box's sound yet.").to_string())
+        }
+        OpenError::Failed(_) => {
+            Link::Trouble(tr("The box's sound cannot be opened.").to_string())
+        }
+    }
+}
+
+/// What the deck shows while its box is not on USB in its Overbridge mode.
+fn waiting(chosen: &BoxId) -> Link {
+    Link::Starting(if chosen.is_digitone_ii() {
+        tr("Waiting for the Digitone II in its Overbridge USB mode…").to_string()
+    } else {
+        tr("Waiting for the box…").to_string()
+    })
 }
 
 struct Worker {
     asks: Receiver<Ask>,
     events: Sender<Event>,
     keeper: KeeperPort,
-    client: Option<(Client, Receiver<client::Event>)>,
+    chosen: Option<BoxId>,
+    stream: Option<BoxStream>,
+    /// When the box is looked for or opened next.
+    next_try: Instant,
     output: Option<(u32, u32)>,
-    /// The helper's ring and DN2 the last deck was built on.
-    built: Option<(u64, String)>,
+    /// The ring the last deck was built on.
+    built: Option<String>,
     link: Link,
-    /// The deck's box by name, and what the helper is asked for: none at
-    /// first, then the box of that name in the helper's list.
-    chosen: Option<String>,
-    want: Want,
 }
 
 impl Worker {
-    fn new(chosen: Option<String>, asks: Receiver<Ask>, events: Sender<Event>) -> Self {
-        let keeper = if chosen.as_deref().is_none_or(is_dn2_port) {
+    fn new(chosen: Option<BoxId>, asks: Receiver<Ask>, events: Sender<Event>) -> Self {
+        let keeper = if chosen.as_ref().is_none_or(BoxId::is_digitone_ii) {
             KeeperPort::new()
         } else {
             KeeperPort::without_port()
         };
         Self {
-            chosen,
-            want: Want::default(),
             asks,
             events,
             keeper,
-            client: None,
+            chosen,
+            stream: None,
+            next_try: Instant::now(),
             output: None,
             built: None,
             link: Link::Off,
@@ -150,14 +179,11 @@ impl Worker {
             self.step();
             std::thread::sleep(STEP);
         }
-        if let Some((client, _)) = &self.client
-            && let Err(e) = client.set_audio(false)
-        {
-            log::debug!("DN2 audio off: {e}");
-        }
-        self.client = None;
+        // The box's interfaces go back before a DN2 is asked back to its
+        // own mode.
+        self.stream = None;
         self.keeper.quit();
-        log::info!("DN2: left, keeper {:?}", self.keeper.state());
+        log::info!("Overbridge: left, keeper {:?}", self.keeper.state());
     }
 
     fn tell(&mut self, link: Link) {
@@ -169,7 +195,7 @@ impl Worker {
 
     fn emit(&self, event: Event) {
         if self.events.send(event).is_err() {
-            log::debug!("DN2 event after the deck ended");
+            log::debug!("Overbridge event after the deck ended");
         }
     }
 
@@ -184,117 +210,83 @@ impl Worker {
             self.tell(Link::Starting(self.keeper.message()));
             return;
         }
-        if self.client.is_none() {
-            self.connect();
+        self.watch_stream();
+        if self.stream.is_none() {
+            self.open();
         }
-        if !self.served_the_chosen_box() {
-            return;
-        }
-        self.follow_helper();
         self.build_deck();
     }
 
-    fn connect(&mut self) {
-        self.tell(Link::Starting(tr("Starting the DN2's audio…").to_string()));
-        match Client::connect("Fades", self.want.clone()) {
-            Ok((client, events)) => {
-                if let Err(e) = client.set_audio(true) {
-                    log::warn!("DN2 audio: {e}");
-                }
-                log::info!("DN2: helper connected, audio asked for");
-                self.client = Some((client, events));
-            }
-            Err(e) => {
-                log::warn!("DN2 helper: {e}");
-                self.tell(Link::Trouble(
-                    tr("The DN2's helper does not answer.").to_string(),
-                ));
-            }
-        }
-    }
-
-    /// Whether the helper serves the deck's box; when it serves another,
-    /// the client asks again for the chosen one by its id.
-    fn served_the_chosen_box(&mut self) -> bool {
-        let (Some(chosen), Some((client, _))) = (&self.chosen, &self.client) else {
-            return self.client.is_some();
-        };
-        let served = client.served().id;
-        if same_box(&served.name, chosen) {
-            return true;
-        }
-        let Some(listed) = client
-            .boxes()
-            .into_iter()
-            .find(|b| same_box(&b.name, chosen))
-        else {
-            self.tell(Link::Trouble(
-                tr("The helper does not serve this box.").to_string(),
-            ));
-            return false;
-        };
-        let want = Want {
-            usb_pid: listed.usb_pid,
-            serial: listed.serial,
-        };
-        if want == self.want {
-            return true;
-        }
-        log::info!("Overbridge: asking the helper for {chosen}");
-        self.want = want;
-        self.client = None;
-        self.built = None;
-        false
-    }
-
-    /// The helper's news: a restart or a DN2 that left drop the deck.
-    fn follow_helper(&mut self) {
-        let Some((_, events)) = &self.client else {
+    /// A stream that stopped (the box left, a USB error) is let go; the box
+    /// is opened again a little later.
+    fn watch_stream(&mut self) {
+        let Some(why) = self.stream.as_ref().and_then(BoxStream::failure) else {
             return;
         };
-        let news: Vec<client::Event> = events.try_iter().collect();
-        for event in news {
-            match event {
-                client::Event::Reconnected | client::Event::Device(None) => {
-                    self.built = None;
-                    self.emit(Event::NoDeck);
-                }
-                client::Event::Lost(why) => {
-                    log::warn!("DN2 helper: {why}");
-                    self.client = None;
-                    self.built = None;
-                    self.emit(Event::NoDeck);
-                    self.tell(Link::Trouble(
-                        tr("The DN2's helper refused Fades.").to_string(),
-                    ));
-                    return;
-                }
-                client::Event::Audio { error: Some(e), .. } => log::warn!("DN2 audio: {e}"),
-                client::Event::Device(Some(_))
-                | client::Event::Audio { .. }
-                | client::Event::Boxes(_) => {}
+        log::warn!("Overbridge stream: {why}");
+        self.stream = None;
+        self.built = None;
+        self.emit(Event::NoDeck);
+        self.tell(Link::Trouble(tr("The box's sound stopped.").to_string()));
+        self.next_try = Instant::now() + TRY_AGAIN;
+    }
+
+    /// Opens the chosen box once it is on USB.
+    fn open(&mut self) {
+        let Some(chosen) = self.chosen.clone() else {
+            return;
+        };
+        let now = Instant::now();
+        if now < self.next_try {
+            return;
+        }
+        self.next_try = now + LOOK_AGAIN;
+        if !boxes_on_usb().iter().any(|b| chosen.matches(b)) {
+            self.tell(waiting(&chosen));
+            return;
+        }
+        self.tell(Link::Starting(tr("Opening the box's sound…").to_string()));
+        match BoxStream::open(&chosen) {
+            Ok(stream) => {
+                log::info!(
+                    "Overbridge: {} open on {}",
+                    stream.served().id.name,
+                    stream.shm_name()
+                );
+                self.emit(Event::Name(stream.served().id.name.clone()));
+                self.stream = Some(stream);
+                self.built = None;
+            }
+            Err(e) => {
+                log::warn!("Overbridge: {}: {e}", chosen.name);
+                let link = if e == OpenError::NotOnUsb {
+                    waiting(&chosen)
+                } else {
+                    self.next_try = now + TRY_AGAIN;
+                    trouble(&e)
+                };
+                self.tell(link);
             }
         }
     }
 
     fn build_deck(&mut self) {
-        let (Some((client, _)), Some((rate, block))) = (&self.client, self.output) else {
+        let (Some(stream), Some((rate, block))) = (&self.stream, self.output) else {
             return;
         };
-        let Some(device) = client.device() else {
-            self.tell(Link::Starting(tr("Waiting for the DN2…").to_string()));
-            return;
-        };
-        let place = (client.generation(), device);
-        if self.built.as_ref() == Some(&place) {
+        let name = stream.shm_name().to_string();
+        if self.built.as_deref() == Some(name.as_str()) {
             return;
         }
-        self.emit(Event::Name(client.served().id.name));
-        let name = client.shm_name();
+        let dn2 = stream.served().id.is_digitone_ii();
         let deck = Shm::open(&name).map(|shm| {
-            let sync = SyncShm::open(&name)
-                .map_err(|e| log::warn!("DN2 sync: {e}"))
-                .ok();
+            let sync = dn2
+                .then(|| {
+                    SyncShm::open(&name)
+                        .map_err(|e| log::warn!("Overbridge sync: {e}"))
+                        .ok()
+                })
+                .flatten();
             Dn2Deck::new(
                 Box::new(RingReader::new(shm)),
                 sync.map(|s| Box::new(s) as Box<dyn fades_dn2::follow::SyncSink + Send>),
@@ -307,15 +299,15 @@ impl Worker {
         });
         match deck {
             Ok(deck) => {
-                self.built = Some(place);
-                log::info!("DN2: deck built on ring {name} for {rate} Hz, block {block}");
+                log::info!("Overbridge: deck built on ring {name} for {rate} Hz, block {block}");
+                self.built = Some(name);
                 self.emit(Event::Deck(Box::new(deck)));
                 self.link = Link::Playing;
             }
             Err(e) => {
-                log::warn!("DN2 ring: {e}");
+                log::warn!("Overbridge ring: {e}");
                 self.tell(Link::Trouble(
-                    tr("The DN2's sound cannot be read.").to_string(),
+                    tr("The box's sound cannot be read.").to_string(),
                 ));
             }
         }
@@ -327,4 +319,37 @@ fn first_run() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(1, |d| d.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_that_is_not_there_yet_is_waited_for_and_trouble_is_said_plainly() {
+        assert_eq!(
+            waiting(&BoxId::digitone_ii()),
+            Link::Starting("Waiting for the Digitone II in its Overbridge USB mode…".to_string())
+        );
+        let syntakt = BoxId {
+            usb_pid: 0x0b4a,
+            ..BoxId::default()
+        };
+        assert_eq!(
+            waiting(&syntakt),
+            Link::Starting("Waiting for the box…".to_string())
+        );
+        assert!(matches!(trouble(&OpenError::NotOnUsb), Link::Starting(_)));
+        let detail = "cannot claim USB interface 1: busy";
+        for e in [
+            OpenError::DriverHolds(detail.into()),
+            OpenError::Unsupported(detail.into()),
+            OpenError::Failed(detail.into()),
+        ] {
+            let Link::Trouble(text) = trouble(&e) else {
+                panic!("{e:?} is trouble");
+            };
+            assert!(!text.contains(detail), "plain words, not the error: {text}");
+        }
+    }
 }

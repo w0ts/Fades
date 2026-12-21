@@ -2,10 +2,11 @@
 name = "fades-dn2"
 version.workspace = true
 edition.workspace = true
-# The client side of dn2d, the helper that owns a Digitone II running Wishes.
-# The same code is in the Wishes project under the AGPL; its author offers it
-# under both licences.
-license = "AGPL-3.0-or-later OR GPL-3.0-or-later"
+# An Overbridge box as a deck, over USB. The author's own code is offered
+# under both licences (the same code is in the Wishes project under the
+# AGPL); the files derived from Overwitch (src/usb/devices.rs, blocks.rs,
+# pipe.rs) are GPL-3.0-or-later (see NOTICE), and so is the crate as a whole.
+license = "GPL-3.0-or-later"
 repository.workspace = true
 publish.workspace = true
 
@@ -14,6 +15,7 @@ log = "0.4.34"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.190"
+nusb = "0.2.9"
 
 [lints]
 workspace = true

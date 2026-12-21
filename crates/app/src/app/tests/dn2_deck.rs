@@ -146,7 +146,7 @@ fn with_two_boxes_each_deck_plays_one_and_the_panel_moves_a_box() {
             .dn2
             .look
             .as_ref()
-            .and_then(|l| l.chosen.clone())
+            .and_then(|l| l.chosen.as_ref().map(|c| c.name.clone()))
     };
     assert_eq!(chosen(&h, 0).as_deref(), Some("Digitone II"));
     assert_eq!(chosen(&h, 1).as_deref(), Some("Syntakt"), "the free box");
@@ -160,7 +160,7 @@ fn with_two_boxes_each_deck_plays_one_and_the_panel_moves_a_box() {
     h.app
         .handle_deck_events(vec![crate::deck_view::DeckEvent::OverbridgeBox {
             deck: 1,
-            name: "Digitone II".into(),
+            id: fades_dn2::usb::BoxId::digitone_ii(),
         }]);
     h.frame();
     assert_eq!(chosen(&h, 1).as_deref(), Some("Digitone II"));

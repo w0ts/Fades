@@ -1,25 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
-//! A Digitone II running Wishes, as a deck: the client side of dn2d, the
-//! helper that owns the DN2's USB audio.
+//! An Overbridge box as a deck, its audio taken over USB by Fades itself.
 //!
-//! - `client`: connect to dn2d (starting it when installed), reconnect;
-//! - `shm`: read the DN2's 42 channels from dn2d's ring;
+//! - `usb`: the boxes on USB, and one box's stream into a shared ring;
+//! - `shm`: read the box's channels from that ring;
 //! - `audio`: turn them into the deck's buses at the output's rate;
-//! - `follow`: where the deck is in the music, for dn2d to lock the DN2's
-//!   sequencer to (`hostsync` carries it).
+//! - `follow`: where the deck is in the music, for the stream to lock the
+//!   Digitone II's sequencer to (`hostsync` carries it);
+//! - `wishes`: a Digitone II running Wishes, over its MIDI port.
 //!
-//! The pure parts build everywhere; the connection and the shared memory
-//! are macOS only for now.
+//! The pure parts build everywhere; USB and the shared memory are macOS
+//! only for now.
 
 pub mod audio;
 pub mod follow;
-pub mod proto;
 pub mod resample;
 pub mod ring;
+pub mod usb;
 pub mod wishes;
 
-#[cfg(target_os = "macos")]
-pub mod client;
 #[cfg(target_os = "macos")]
 pub mod hostsync;
 #[cfg(target_os = "macos")]
