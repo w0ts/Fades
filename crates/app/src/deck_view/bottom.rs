@@ -24,6 +24,17 @@ const MIN_PAD: f32 = 14.0;
 
 /// The play button is the widest on the row, the one found at a glance.
 const PLAY_WIDTH: f32 = 72.0;
+/// The play button's size on a deck's transport row at full size.
+pub(super) const PLAY_SIZE: egui::Vec2 = vec2(PLAY_WIDTH, super::heights::TRANSPORT - 2.0);
+
+/// The deck's play button: PLAY, or pause lit while it plays.
+pub(super) fn play_look(playing: bool) -> toolkit::Button<'static> {
+    let icon = if playing { Icon::Pause } else { Icon::Play };
+    toolkit::Button::icon(icon)
+        .lit(playing)
+        .color(palette().play)
+}
+
 /// CUE, CUP and REV.
 const HELD_WIDTH: f32 = 42.0;
 /// The extra space between groups of the transport row: CUE and CUP, REV
@@ -198,16 +209,7 @@ impl DeckView {
         size: egui::Vec2,
         out: &mut Vec<Command>,
     ) -> egui::Response {
-        let icon = if state.playing {
-            Icon::Pause
-        } else {
-            Icon::Play
-        };
-        let play = toolkit::Button::icon(icon)
-            .lit(state.playing)
-            .color(palette().play)
-            .size(size);
-        let play = ui.add(play);
+        let play = ui.add(play_look(state.playing).size(size));
         let deck = self.index;
         crate::learn_mode::tag(ui, play.rect, Action::PlayPause { deck });
         if play.clicked() {

@@ -253,14 +253,7 @@ impl DeckView {
             }
             Show::Track => (title, t.text, artist, t.text_dim),
         };
-        let small = self.sample_deck.is_some()
-            || match self.perform {
-                Perform::Compact => true,
-                Perform::Full => false,
-                Perform::Off => {
-                    !self.touch_hub && matches!(self.size, DeckSize::Micro | DeckSize::Essential)
-                }
-            };
+        let small = self.header_small();
         let row = if small { SMALL_ROW } else { COVER };
         // The compact performance header (four decks) shows a small cover,
         // the artist on the title's line, and a second readout per column
@@ -298,12 +291,16 @@ impl DeckView {
                 if drags_track(self.loaded.is_some(), self.touch_hub) {
                     response.dnd_set_drag_payload(self.deck_drag());
                 }
-                covers::paint(
-                    ui.painter(),
-                    rect,
-                    cover.as_ref().map(egui::TextureHandle::id),
-                    color,
-                );
+                if self.dn2.look.is_some() {
+                    covers::paint_groovebox(ui.painter(), rect, color);
+                } else {
+                    covers::paint(
+                        ui.painter(),
+                        rect,
+                        cover.as_ref().map(egui::TextureHandle::id),
+                        color,
+                    );
+                }
                 widgets::hover_outline(ui, &response);
                 let response = match cover_hint(self.loaded.is_some(), self.touch_hub) {
                     Some(hint) => response.on_hover_text(tr(hint)),
@@ -348,7 +345,16 @@ impl DeckView {
                     } else {
                         line(ui, &title, 17.0, title_color, true);
                     }
-                    if !small {
+                    if small {
+                        // One line: the title alone.
+                    } else if self.dn2.look.is_some() {
+                        // An Overbridge deck: its buttons beside the cover,
+                        // a line of trouble after them.
+                        ui.horizontal(|ui| {
+                            self.dn2_buttons(ui, out);
+                            line(ui, &artist, 13.5, artist_color, false);
+                        });
+                    } else {
                         line(ui, &artist, 13.5, artist_color, false);
                         line(ui, &third, 12.5, third_color, false);
                     }
@@ -461,6 +467,19 @@ impl DeckView {
                 }
             });
         });
+    }
+
+    /// Whether the header draws as a single small line (no cover, no
+    /// second line).
+    pub(super) fn header_small(&self) -> bool {
+        self.sample_deck.is_some()
+            || match self.perform {
+                Perform::Compact => true,
+                Perform::Full => false,
+                Perform::Off => {
+                    !self.touch_hub && matches!(self.size, DeckSize::Micro | DeckSize::Essential)
+                }
+            }
     }
 
     /// What a drag from the header carries.

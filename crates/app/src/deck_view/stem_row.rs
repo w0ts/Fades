@@ -680,6 +680,12 @@ pub(super) fn controls_one_row() -> f32 {
     stems * CONTROLS_WIDTH + (stems - 1.0) * CONTROLS_GAP
 }
 
+/// Whether the four stems' controls go two by two in `width`: only when
+/// they do not fit side by side.
+pub(super) fn controls_two_rows(width: f32) -> bool {
+    width < controls_one_row()
+}
+
 /// One of four lanes that fill `height`, one under the other.
 pub(super) fn lane_in(height: f32) -> f32 {
     let stems = fades_engine::STEMS as f32;
@@ -772,6 +778,16 @@ fn colour_square(ui: &mut Ui, colour: Color32, lane: f32, muted: bool) -> egui::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stems_controls_go_on_one_line_when_they_fit() {
+        let one = controls_one_row();
+        assert!((one - (4.0 * CONTROLS_WIDTH + 3.0 * CONTROLS_GAP)).abs() < 1e-3);
+        assert!(!controls_two_rows(one), "just room: one line");
+        assert!(!controls_two_rows(900.0));
+        assert!(controls_two_rows(one - 1.0), "too narrow: two by two");
+        assert_eq!(controls_height(controls_two_rows(900.0)), LANE);
+    }
 
     #[test]
     fn the_controls_fit_the_strips_above_the_decks() {

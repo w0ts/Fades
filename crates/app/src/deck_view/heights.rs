@@ -372,7 +372,7 @@ pub fn split(width: f32) -> Split {
     Split {
         grid: body < GRID_ONE_ROW,
         cue: body < CUE_ONE_ROW,
-        stems: body < stem_row::controls_one_row(),
+        stems: stem_row::controls_two_rows(body),
     }
 }
 

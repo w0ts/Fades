@@ -5,6 +5,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle};
 use fades_library::TrackRow;
 
+mod groovebox;
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Source {
     File(PathBuf),
@@ -81,10 +83,7 @@ pub fn paint(
             Color32::WHITE,
         );
     } else {
-        let radius = (rect.width() * 0.1).min(6.0);
-        let wash = colour.gamma_multiply(0.18);
-        painter.rect_filled(rect, radius, wash);
-        let glyph = crate::toolkit::ink::readable_on(colour.gamma_multiply(0.7), wash);
+        let glyph = wash(painter, rect, colour);
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -93,6 +92,21 @@ pub fn paint(
             glyph,
         );
     }
+}
+
+/// An Overbridge deck's cover: a groovebox on the deck colour's wash.
+pub fn paint_groovebox(painter: &egui::Painter, rect: Rect, colour: Color32) {
+    let glyph = wash(painter, rect, colour);
+    groovebox::paint(painter, rect, glyph);
+}
+
+/// The wash of a cover without a picture, in `colour`; returns the ink
+/// drawn on it.
+fn wash(painter: &egui::Painter, rect: Rect, colour: Color32) -> Color32 {
+    let radius = (rect.width() * 0.1).min(6.0);
+    let wash = colour.gamma_multiply(0.18);
+    painter.rect_filled(rect, radius, wash);
+    crate::toolkit::ink::readable_on(colour.gamma_multiply(0.7), wash)
 }
 
 const CAPACITY: usize = 400;

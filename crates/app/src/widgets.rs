@@ -625,22 +625,27 @@ pub fn fold_caption_forced(
     text: &str,
     forced: Option<bool>,
 ) -> (bool, Response) {
-    let id = fold_id(key);
-    let mut open = fold_state(ui, id, forced);
-    let (arrow, hit) = arrow_slot(ui);
-    ui.add_space(TREE_PAD.x);
-    // The ink of the pane's other rows.
-    let ink = ui.visuals().text_color();
-    let response = caption_with(ui, icon, text, ink).interact(Sense::click());
-    if hit.clicked() || response.clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_persisted(id, open));
-    }
-    paint_fold_arrow(ui, arrow, open);
-    (
-        open,
-        response.on_hover_text(crate::i18n::tr("Click to open or close")),
-    )
+    // One row whatever the layout it is drawn in: in a top-down one its
+    // arrow, icon and text would each take a line of their own.
+    ui.horizontal(|ui| {
+        let id = fold_id(key);
+        let mut open = fold_state(ui, id, forced);
+        let (arrow, hit) = arrow_slot(ui);
+        ui.add_space(TREE_PAD.x);
+        // The ink of the pane's other rows.
+        let ink = ui.visuals().text_color();
+        let response = caption_with(ui, icon, text, ink).interact(Sense::click());
+        if hit.clicked() || response.clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_persisted(id, open));
+        }
+        paint_fold_arrow(ui, arrow, open);
+        (
+            open,
+            response.on_hover_text(crate::i18n::tr("Click to open or close")),
+        )
+    })
+    .inner
 }
 
 /// `icon` in its slot (as a row's), then the caption `text`; the icon in
@@ -1316,6 +1321,32 @@ mod tests {
         let marked = tree_text_x(left + arrow, tree_lead(arrow, true), 14.0);
         assert_eq!(marked, tree_text_x(left, tree_lead(arrow, false), 14.0));
         assert_eq!(tree_arrow_centre_gap(arrow), 32.0);
+    }
+
+    #[test]
+    fn a_fold_caption_is_one_row_in_a_top_down_layout() {
+        let ctx = egui::Context::default();
+        let (mut caption, mut drawn, mut row) = (Rect::NOTHING, Rect::NOTHING, 0.0);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                row = ui.spacing().interact_size.y;
+                let shown =
+                    ui.vertical(|ui| fold_caption(ui, "test caption", Icon::Folder, "CAPTION"));
+                caption = shown.inner.1.rect;
+                drawn = shown.response.rect;
+            });
+        });
+        out.textures_delta.clear();
+        assert!(
+            drawn.height() <= row.max(caption.height()) + 0.5,
+            "the caption takes {} for a text {} tall in rows {row} tall",
+            drawn.height(),
+            caption.height()
+        );
+        assert!(
+            caption.left() > drawn.left() + 1.0,
+            "the arrow and icon come before the text"
+        );
     }
 
     #[test]

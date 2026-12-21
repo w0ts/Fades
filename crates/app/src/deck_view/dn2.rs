@@ -1,15 +1,16 @@
 //! An Overbridge deck's panel under its header: the box picker when
 //! several boxes are plugged in, the play that starts and stops the box's
-//! sequencer beside the buttons of its routes (a Digitone II) and its
-//! settings, the viewer of what the box plays (scrolling waveform, meter,
-//! spread, spectrum and scope), and under the viewer, in a place of their
-//! own, a Digitone II's four stems' controls (another box plays its main
-//! alone).
+//! sequencer beside the buttons of its snapshot and its settings (in the
+//! header beside the cover, or here under a small header), the viewer of
+//! what the box plays (scrolling waveform, meter, spread, spectrum and
+//! scope), and under the viewer, in a place of their own, a Digitone II's
+//! four stems' controls, on one line when they fit (another box plays its
+//! main alone).
 
 use eframe::egui::{self, Rect, Sense, Ui, UiBuilder, vec2};
 use fades_engine::{Command, DeckCommand};
 
-use super::layout_menu::{ROW, panel_button, panel_text_button};
+use super::layout_menu::{ROW, panel_text_button};
 use super::{DeckEvent, DeckView};
 use crate::i18n::tr;
 use crate::toolkit::{self, Icon, Space};
@@ -35,9 +36,12 @@ impl DeckView {
         let width = ui.available_width();
         let top = ui.cursor().top();
         self.box_picker(ui, width);
-        self.dn2_buttons(ui, width, out);
+        // The full header carries the buttons beside its cover.
+        if self.header_small() {
+            ui.horizontal(|ui| self.dn2_buttons(ui, out));
+        }
         self.snapshot_line(ui, width);
-        let two_rows = self.split.stems;
+        let two_rows = super::stem_row::controls_two_rows(width);
         let left = height - (ui.cursor().top() - top);
         let controls = super::stem_row::controls_height(two_rows);
         let groups = self.dn2.look.as_ref().is_some_and(crate::dn2::Look::groups);
@@ -60,38 +64,27 @@ impl DeckView {
         self.snapshot_popup(ui.ctx());
     }
 
-    /// Play across the row, then saving a snapshot and the box's settings (with a Digitone II's
-    /// routes) as an icon.
-    fn dn2_buttons(&mut self, ui: &mut Ui, width: f32, out: &mut Vec<Command>) {
+    /// Play (the deck's own play button), then saving a snapshot and the
+    /// box's settings (with a Digitone II's routes) as icons, on the row
+    /// `ui` lays out.
+    pub(super) fn dn2_buttons(&mut self, ui: &mut Ui, out: &mut Vec<Command>) {
         let Some(look) = &self.dn2.look else {
             return;
         };
-        let playing = look.playing;
-        let gap = ui.spacing().item_spacing.x;
-        let play_width = (width - 2.0 * (ROW + gap)).max(ROW);
-        let mut open = false;
-        let mut save = false;
-        ui.horizontal(|ui| {
-            let (icon, text) = if playing {
-                (Icon::Pause, tr("Stop"))
-            } else {
-                (Icon::Play, tr("Play"))
-            };
-            if ui
-                .add(panel_button(icon, text, playing, play_width))
-                .clicked()
-            {
-                out.push(Command::Deck(self.index, DeckCommand::TogglePlay));
-            }
-            save = super::dn2_snapshot::save_button(ui, look);
-            if ui
-                .add(toolkit::Button::icon(Icon::Sliders).size(vec2(ROW, ROW)))
-                .on_hover_text(tr("The box's settings: latency and routes"))
-                .clicked()
-            {
-                open = true;
-            }
-        });
+        let play = ui.add(super::bottom::play_look(look.playing).size(super::bottom::PLAY_SIZE));
+        crate::learn_mode::tag(
+            ui,
+            play.rect,
+            fades_control::Action::PlayPause { deck: self.index },
+        );
+        if play.clicked() {
+            out.push(Command::Deck(self.index, DeckCommand::TogglePlay));
+        }
+        let save = super::dn2_snapshot::save_button(ui, look);
+        let open = ui
+            .add(toolkit::Button::icon(Icon::Sliders).size(vec2(ROW, ROW)))
+            .on_hover_text(tr("The box's settings: latency and routes"))
+            .clicked();
         if open {
             self.dn2_popup = super::Dn2Popup::Settings;
         }
