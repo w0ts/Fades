@@ -396,6 +396,9 @@ pub struct Stats {
     window_max_ns: AtomicU64,
     /// How the callbacks' load was spread, ever (`StatsReader::histogram`).
     hist: load_hist::AtomicLoadHist,
+    /// Each channel's DN2 deck's own latency, ns; 0 = no DN2 deck there
+    /// (`Controller::dn2_latency`).
+    dn2_latency_ns: [AtomicU64; SLOTS],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -2274,6 +2277,14 @@ impl Controller {
 
     pub fn stats(&self) -> StatsSnapshot {
         self.stats.snapshot()
+    }
+
+    /// How late channel `ch`'s DN2 deck makes the box heard, before the
+    /// output device: its ring, resampler and early-start lead. `None`
+    /// without a DN2 deck there.
+    pub fn dn2_latency(&self, ch: usize) -> Option<Duration> {
+        let nanos = self.stats.dn2_latency_ns.get(ch)?.load(Ordering::Relaxed);
+        (nanos > 0).then(|| Duration::from_nanos(nanos))
     }
 
     /// The statistics for another thread to read.

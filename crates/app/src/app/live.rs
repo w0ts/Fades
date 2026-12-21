@@ -1,7 +1,7 @@
 use fades_engine::{Command, DECKS, DeckCommand, EngineState};
 
 use crate::App;
-use crate::dn2::box_settings::{self, BoxSettings};
+use crate::dn2::box_settings::{self, BoxSettings, LatencyParts};
 use crate::sample_view::DeckKind;
 
 const NO_INPUT: (u16, u16) = (u16::MAX, u16::MAX);
@@ -91,16 +91,29 @@ impl App {
         let commands = self.dn2.poll(output);
         self.outbox.extend(commands);
         let offered = self.dn2.available();
+        let latencies = self.engine.as_mut().ok().map(|e| {
+            let controller = e.controller();
+            let output = controller.stats().output_latency;
+            (
+                std::array::from_fn::<_, DECKS, _>(|d| controller.dn2_latency(d)),
+                output,
+            )
+        });
         for d in 0..DECKS {
             let settings = self.overbridge_settings(d);
+            let mut tight = false;
             if let Some((id, wishes)) = self.dn2.chosen(d) {
                 let tuning = settings.tuning(id.is_digitone_ii(), wishes);
+                tight = tuning.tight_starts;
                 self.outbox.extend(self.dn2.tune(d, tuning));
             }
-            let look = self
-                .dn2
-                .look(d)
-                .map(|look| crate::dn2::Look { settings, ..look });
+            let latency =
+                latencies.and_then(|(decks, output)| LatencyParts::of(decks[d], tight, output));
+            let look = self.dn2.look(d).map(|look| crate::dn2::Look {
+                settings,
+                latency,
+                ..look
+            });
             self.decks[d].dn2 = crate::dn2::DeckDn2 { look, offered };
         }
     }

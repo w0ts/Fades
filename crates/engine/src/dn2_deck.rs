@@ -23,10 +23,10 @@ pub const LEVEL_BOOST: f32 = 1.412_537_5;
 pub struct Tuning {
     /// The allowance for late USB transfers in the fill target.
     pub safety_ms: f32,
-    /// A start may come `TIGHT_LEAD_MS` late and keep its first bar.
+    /// A start may come `TIGHT_LEAD_MS` late and keep its first bar (the
+    /// box's Normal latency); off, the box is heard that much sooner (Low
+    /// latency).
     pub tight_starts: bool,
-    /// The DN2 against the master grid, positive = later.
-    pub shift_ms: f32,
     /// Where each of the DN2's pairs goes.
     pub routes: Routes,
     /// The input pair is the DN2's cue mix (Wishes): the headphones only.
@@ -38,15 +38,11 @@ impl Default for Tuning {
         Self {
             safety_ms: fades_dn2::audio::SAFETY_MS,
             tight_starts: false,
-            shift_ms: 0.0,
             routes: route::default_routes(),
             in_locked: false,
         }
     }
 }
-
-/// The shift's limits, ms.
-pub const SHIFT_MS: std::ops::RangeInclusive<f32> = -20.0..=20.0;
 
 /// Ring frames a start may come late with these settings (0 = the
 /// stream's own allowance).
@@ -56,6 +52,11 @@ fn reach_frames(tight: bool) -> u32 {
     } else {
         0
     }
+}
+
+/// The lead tight starts add to the latency, ms (0 without them).
+pub fn lead_ms(tight: bool) -> f64 {
+    f64::from(reach_frames(tight)) / IN_RATE * 1000.0
 }
 
 /// One DN2 deck, built off the audio thread and handed over whole.
@@ -166,6 +167,11 @@ impl Dn2Deck {
         self.audio.latency_frames() + lead
     }
 
+    /// [`Dn2Deck::latency_frames`] as a time at the output's rate.
+    pub fn latency(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f64(self.latency_frames() / self.rate)
+    }
+
     /// Renders one block into `out` (interleaved stereo): the DN2's main
     /// while the stem controls rest, else its groups through `strip`.
     pub fn render(&mut self, out: &mut [f32], strip: &mut StemStrip, filter: (FilterModel, f32)) {
@@ -256,13 +262,7 @@ impl Dn2Deck {
             loop_beats: None,
         };
         let ratio = IN_RATE / self.rate;
-        let shift = f64::from(
-            self.tuning
-                .shift_ms
-                .clamp(*SHIFT_MS.start(), *SHIFT_MS.end()),
-        );
-        let heard = played + shift / 1000.0 * IN_RATE;
-        let segment = self.clock.block(&time, frames, heard, ratio, self.rate);
+        let segment = self.clock.block(&time, frames, played, ratio, self.rate);
         sync.push(&segment);
     }
 
@@ -291,6 +291,7 @@ impl crate::Renderer {
                 if let Some(Some(deck)) = self.dn2.get_mut(ch) {
                     deck.set_tuning(tuning);
                 }
+                self.publish_dn2_latency(ch);
             }
             _ => {}
         }
@@ -308,6 +309,20 @@ impl crate::Renderer {
             old.let_go();
             drop(self.garbage.push(crate::Garbage::Dn2(old)));
         }
+        self.publish_dn2_latency(ch);
+    }
+
+    /// Channel `ch`'s DN2 deck's latency for the app to read
+    /// (`Controller::dn2_latency`): when a deck comes or goes, and when its
+    /// settings change (its rate and block are its own for life).
+    fn publish_dn2_latency(&self, ch: usize) {
+        let Some(slot) = self.stats.dn2_latency_ns.get(ch) else {
+            return;
+        };
+        let nanos = self.dn2[ch].as_ref().map_or(0, |deck| {
+            u64::try_from(deck.latency().as_nanos()).unwrap_or(u64::MAX)
+        });
+        slot.store(nanos, Ordering::Relaxed);
     }
 }
 
@@ -550,29 +565,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shift_moves_the_dn2_against_the_grid_and_tight_starts_add_latency() {
-        let segment = |shift_ms: f32| {
-            let sink = Sink::default();
-            let mut d = deck(Some(sink.clone()));
-            d.set_tuning(Tuning {
-                shift_ms,
-                ..Tuning::default()
-            });
-            let mut strip = StemStrip::new(48_000.0);
-            let mut out = vec![0.0; 512];
-            d.render(&mut out, &mut strip, FILTER);
-            d.follow(256, 120.0, 9.0);
-            sink.0.lock().unwrap()[0]
-        };
-        let (zero, later) = (segment(0.0), segment(10.0));
-        assert!(
-            (later.frame - zero.frame - 480.0).abs() < 1e-9,
-            "10 ms later"
-        );
-        assert!(
-            (segment(-50.0).frame - zero.frame + 960.0).abs() < 1e-9,
-            "-20 ms at most"
-        );
+    fn tight_starts_add_their_lead_to_the_latency_and_the_safety_its_own() {
         let mut d = deck(None);
         let before = d.latency_frames();
         d.set_tuning(Tuning {
@@ -580,6 +573,7 @@ mod tests {
             ..Tuning::default()
         });
         assert!((d.latency_frames() - before - 1_728.0).abs() < 1e-9);
+        assert!((lead_ms(true) - 36.0).abs() < 1e-9 && lead_ms(false) == 0.0);
         d.set_tuning(Tuning {
             safety_ms: fades_dn2::audio::LOW_SAFETY_MS,
             ..Tuning::default()
@@ -588,6 +582,36 @@ mod tests {
             (before - d.latency_frames() - 1_152.0).abs() < 1.0,
             "24 ms less"
         );
+    }
+
+    /// The latency the app reads for channel 0.
+    fn published(r: &crate::Renderer) -> u64 {
+        r.stats.dn2_latency_ns[0].load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn the_deck_s_latency_is_published_and_follows_tight_starts() {
+        let (mut r, _controller) = crate::channel(48_000);
+        assert_eq!(published(&r), 0, "no deck: none");
+        let d = deck(None);
+        let want = d.latency_frames() / 48_000.0 * 1e9;
+        r.set_dn2(0, Some(Box::new(d)));
+        assert!(
+            (published(&r) as f64 - want).abs() < 2.0,
+            "{}",
+            published(&r)
+        );
+        let tight = Tuning {
+            tight_starts: true,
+            ..Tuning::default()
+        };
+        r.dn2_command(&crate::Command::Dn2Tune(0, tight));
+        let more = published(&r) as f64 - want;
+        assert!((more - 36e6).abs() < 2.0, "36 ms more: {more}");
+        r.dn2_command(&crate::Command::Dn2Tune(0, Tuning::default()));
+        assert!((published(&r) as f64 - want).abs() < 2.0);
+        r.set_dn2(0, None);
+        assert_eq!(published(&r), 0, "taken off: none");
     }
 
     #[test]

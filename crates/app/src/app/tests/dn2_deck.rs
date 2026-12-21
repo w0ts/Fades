@@ -187,18 +187,14 @@ fn a_box_s_settings_are_kept_for_it_and_reach_the_engine_s_deck() {
     let first = h.app.dn2.tuning(0).expect("the deck's settings were sent");
     assert_eq!(first, fades_engine::dn2_deck::Tuning::default());
     let low = BoxSettings {
-        tight_starts: true,
-        shift_ms: 2.5,
-        ..BoxSettings::default().with_latency(Latency::Low)
+        safety_ms: 8.0,
+        ..BoxSettings::default().with_latency(Latency::Normal)
     };
     send_settings(&mut h, 0, low);
     let key = box_settings::key(&fades_dn2::usb::BoxId::digitone_ii());
     assert_eq!(h.app.settings.overbridge.get(&key), Some(&low));
     let tuning = h.app.dn2.tuning(0).unwrap();
-    assert_eq!(
-        (tuning.safety_ms, tuning.tight_starts, tuning.shift_ms),
-        (8.0, true, 2.5)
-    );
+    assert_eq!((tuning.safety_ms, tuning.tight_starts), (8.0, true));
     assert_eq!(
         h.app.decks[0].dn2.look.as_ref().map(|l| l.settings),
         Some(low),
@@ -245,17 +241,58 @@ fn routes_go_to_the_engine_and_on_wishes_the_input_stays_in_the_headphones() {
 }
 
 #[test]
-fn the_deck_s_panels_open_and_close() {
-    use crate::deck_view::dn2::Dn2Panel;
+fn the_deck_s_one_panel_opens_and_stays_until_done() {
     let mut h = plugged("overbridge-panels");
     let state = h.app.engine_state();
     h.app.set_deck_type(0, DeckType::Overbridge, &state);
     h.frame();
-    for panel in [Dn2Panel::Settings, Dn2Panel::Routes] {
-        h.app.decks[0].dn2_panel = Some(panel);
-        h.ui_frame();
-        h.ui_frame();
-        assert_eq!(h.app.decks[0].dn2_panel, Some(panel), "open until Done");
-        h.app.decks[0].dn2_panel = None;
-    }
+    h.app.decks[0].dn2_panel = true;
+    h.ui_frame();
+    h.ui_frame();
+    assert!(h.app.decks[0].dn2_panel, "open until Done");
+    assert!(
+        h.app.decks[0]
+            .dn2
+            .look
+            .as_ref()
+            .is_some_and(crate::dn2::Look::groups),
+        "a Digitone II: the routes are in the same panel"
+    );
+}
+
+#[test]
+fn the_settings_show_the_deck_s_latency_and_the_switch_moves_it_by_the_lead() {
+    use crate::dn2::box_settings::{BoxSettings, Latency};
+    let mut h = plugged("overbridge-latency");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    h.frame();
+    let latency = |h: &Harness| h.app.decks[0].dn2.look.as_ref().unwrap().latency;
+    assert_eq!(latency(&h), None, "no engine deck yet: nothing to show");
+    let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 48_000.0, 256, 4096, 1);
+    let want = deck.latency_frames() / 48.0;
+    h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
+    h.frame();
+    let mut out = vec![0.0; 2 * 256];
+    h.renderer.render(&mut out, 2, None);
+    h.frame();
+    let low = latency(&h).expect("the running deck's latency");
+    assert!((low.ring - want).abs() < 1e-3, "{} vs {want}", low.ring);
+    assert_eq!(low.lead, 0.0, "Low latency: no early start");
+
+    send_settings(
+        &mut h,
+        0,
+        BoxSettings::default().with_latency(Latency::Normal),
+    );
+    h.renderer.render(&mut out, 2, None);
+    h.frame();
+    let normal = latency(&h).unwrap();
+    assert!(
+        (normal.total_ms() - low.total_ms() - 36.0).abs() < 1e-3,
+        "{} then {}",
+        low.total_ms(),
+        normal.total_ms()
+    );
+    assert!((normal.ring - low.ring).abs() < 1e-3);
 }

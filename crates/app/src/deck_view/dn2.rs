@@ -17,13 +17,6 @@ use crate::toolkit::{self, Icon, Space};
 /// The least height the viewer shows in.
 const VIEW_LEAST: f32 = 30.0;
 
-/// A panel of an Overbridge deck, open over the app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Dn2Panel {
-    Settings,
-    Routes,
-}
-
 /// How the room under the buttons is shared: the viewer's height on top,
 /// and whether the stems' controls (`controls` tall) fit under it, `gap`
 /// apart. The viewer never runs under the controls.
@@ -63,17 +56,16 @@ impl DeckView {
         self.dn2_panels(ui.ctx());
     }
 
-    /// Play across the row, then the routes (a Digitone II) and the
-    /// settings as icons.
+    /// Play across the row, then the box's settings (with a Digitone II's
+    /// routes) as an icon.
     fn dn2_buttons(&mut self, ui: &mut Ui, width: f32, out: &mut Vec<Command>) {
         let Some(look) = &self.dn2.look else {
             return;
         };
-        let (playing, groups) = (look.playing, look.groups());
-        let icons = if groups { 2.0 } else { 1.0 };
+        let playing = look.playing;
         let gap = ui.spacing().item_spacing.x;
-        let play_width = (width - icons * (ROW + gap)).max(ROW);
-        let mut open = None;
+        let play_width = (width - (ROW + gap)).max(ROW);
+        let mut open = false;
         ui.horizontal(|ui| {
             let (icon, text) = if playing {
                 (Icon::Pause, tr("Stop"))
@@ -86,25 +78,16 @@ impl DeckView {
             {
                 out.push(Command::Deck(self.index, DeckCommand::TogglePlay));
             }
-            let square = vec2(ROW, ROW);
-            if groups
-                && ui
-                    .add(toolkit::Button::icon(Icon::Stems).size(square))
-                    .on_hover_text(tr("Routes: where each of the box's tracks goes"))
-                    .clicked()
-            {
-                open = Some(Dn2Panel::Routes);
-            }
             if ui
-                .add(toolkit::Button::icon(Icon::Sliders).size(square))
-                .on_hover_text(tr("The box's settings: latency, starts, shift"))
+                .add(toolkit::Button::icon(Icon::Sliders).size(vec2(ROW, ROW)))
+                .on_hover_text(tr("The box's settings: latency and routes"))
                 .clicked()
             {
-                open = Some(Dn2Panel::Settings);
+                open = true;
             }
         });
-        if open.is_some() {
-            self.dn2_panel = open;
+        if open {
+            self.dn2_panel = true;
         }
     }
 

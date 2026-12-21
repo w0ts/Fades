@@ -1,21 +1,21 @@
-//! An Overbridge deck's settings, kept per box: the latency (the safety
-//! buffer, with its Low latency and Normal presets), tight starts, the
-//! shift against the master grid, and on a Digitone II where each of its
-//! pairs goes. Read field by field: an earlier file, or one with a field
-//! this version does not know, keeps whatever it can.
+//! An Overbridge deck's settings, kept per box: the safety buffer, on a
+//! Digitone II the latency switch (Low latency, or Normal with its early
+//! start) and where each of its pairs goes. Read field by field: an
+//! earlier file, or one with a field this version does not know (the shift
+//! of earlier versions), keeps whatever it can.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use fades_dn2::audio::{LOW_SAFETY_MS, SAFETY_MS, SAFETY_RANGE};
+use fades_dn2::audio::{SAFETY_MS, SAFETY_RANGE};
 use fades_dn2::route::{self, PAIRS, Route, Routes};
 use fades_dn2::usb::BoxId;
-use fades_engine::dn2_deck::{SHIFT_MS, Tuning};
+use fades_engine::dn2_deck::{Tuning, lead_ms};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// The shift's step, ms.
-pub const SHIFT_STEP_MS: f32 = 0.01;
-
-/// The latency presets the safety buffer can be set to at once.
+/// The latency switch of a Digitone II: Normal gives a start that reaches
+/// the box a little late its first beat (tight starts), at the price of
+/// their lead; Low latency does without.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Latency {
     Low,
@@ -25,11 +25,8 @@ pub enum Latency {
 impl Latency {
     pub const ALL: [Self; 2] = [Self::Low, Self::Normal];
 
-    pub fn safety_ms(self) -> f32 {
-        match self {
-            Self::Low => LOW_SAFETY_MS,
-            Self::Normal => SAFETY_MS,
-        }
+    pub fn tight_starts(self) -> bool {
+        self == Self::Normal
     }
 
     pub fn label(self) -> &'static str {
@@ -39,21 +36,48 @@ impl Latency {
         }
     }
 
-    /// The preset a safety buffer is, if it is one (one moved by hand
-    /// between them is neither).
-    pub fn of(safety_ms: f32) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|l| (l.safety_ms() - safety_ms).abs() < 0.5)
+    /// The switch's place for settings with or without tight starts.
+    pub fn of(tight_starts: bool) -> Self {
+        if tight_starts {
+            Self::Normal
+        } else {
+            Self::Low
+        }
+    }
+}
+
+/// What the box's sound waits for before it is heard, ms: the deck's ring
+/// and resampler, the early start's lead, and the output device.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LatencyParts {
+    pub ring: f64,
+    pub lead: f64,
+    pub output: f64,
+}
+
+impl LatencyParts {
+    /// From the engine's deck latency (`None`: no deck running), whether
+    /// its starts are tight, and the output device's latency.
+    pub fn of(deck: Option<Duration>, tight_starts: bool, output: Duration) -> Option<Self> {
+        let deck_ms = deck?.as_secs_f64() * 1000.0;
+        let lead_ms = lead_ms(tight_starts).min(deck_ms);
+        Some(Self {
+            ring: deck_ms - lead_ms,
+            lead: lead_ms,
+            output: output.as_secs_f64() * 1000.0,
+        })
+    }
+
+    pub fn total_ms(&self) -> f64 {
+        self.ring + self.lead + self.output
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoxSettings {
     pub safety_ms: f32,
+    /// The latency switch (`Latency`): Normal = tight starts.
     pub tight_starts: bool,
-    /// Positive = the box later than the master grid.
-    pub shift_ms: f32,
     pub routes: Routes,
 }
 
@@ -62,15 +86,13 @@ impl Default for BoxSettings {
         Self {
             safety_ms: SAFETY_MS,
             tight_starts: false,
-            shift_ms: 0.0,
             routes: route::default_routes(),
         }
     }
 }
 
 impl BoxSettings {
-    /// Within the limits: the safety buffer 2..100 ms, the shift ±20 ms on
-    /// its step.
+    /// Within the limits: the safety buffer 2..100 ms.
     #[must_use]
     pub fn clamped(self) -> Self {
         let safety = if self.safety_ms.is_finite() {
@@ -78,24 +100,23 @@ impl BoxSettings {
         } else {
             SAFETY_MS
         };
-        let shift = if self.shift_ms.is_finite() {
-            self.shift_ms
-        } else {
-            0.0
-        };
         Self {
             safety_ms: safety.clamp(*SAFETY_RANGE.start(), *SAFETY_RANGE.end()),
-            shift_ms: ((shift / SHIFT_STEP_MS).round() * SHIFT_STEP_MS)
-                .clamp(*SHIFT_MS.start(), *SHIFT_MS.end()),
             ..self
         }
     }
 
-    /// A latency preset picked: its safety buffer.
+    /// The latency switch's place.
+    pub fn latency(&self) -> Latency {
+        Latency::of(self.tight_starts)
+    }
+
+    /// The latency switch set: tight starts or none; the safety buffer
+    /// stays as it is.
     #[must_use]
     pub fn with_latency(self, latency: Latency) -> Self {
         Self {
-            safety_ms: latency.safety_ms(),
+            tight_starts: latency.tight_starts(),
             ..self
         }
     }
@@ -119,7 +140,6 @@ impl BoxSettings {
         Tuning {
             safety_ms: s.safety_ms,
             tight_starts: s.tight_starts,
-            shift_ms: s.shift_ms,
             routes: s.routes(wishes),
             in_locked: wishes,
         }
@@ -152,7 +172,6 @@ impl BoxSettings {
                 .get("tight_starts")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(d.tight_starts),
-            shift_ms: number("shift_ms", d.shift_ms),
             routes,
         }
         .clamped()
@@ -167,7 +186,6 @@ impl Serialize for BoxSettings {
         serde_json::json!({
             "safety_ms": self.safety_ms,
             "tight_starts": self.tight_starts,
-            "shift_ms": self.shift_ms,
             "routes": routes,
         })
         .serialize(serializer)
@@ -213,44 +231,47 @@ mod tests {
     }
 
     #[test]
-    fn the_presets_set_the_safety_buffer_and_show_when_it_is_one() {
-        let s = BoxSettings::default();
-        assert_eq!(Latency::of(s.safety_ms), Some(Latency::Normal));
-        let low = s.with_latency(Latency::Low);
-        assert_eq!(low.safety_ms, 8.0);
-        assert_eq!(Latency::of(low.safety_ms), Some(Latency::Low));
-        assert_eq!(Latency::of(20.0), None, "moved by hand: neither");
-        assert_eq!(
-            low.with_latency(Latency::Normal).safety_ms,
-            32.0,
-            "Normal is the buffer the deck always had"
-        );
+    fn the_switch_is_tight_starts_and_leaves_the_safety_buffer_alone() {
+        let s = BoxSettings {
+            safety_ms: 12.0,
+            ..BoxSettings::default()
+        };
+        assert_eq!(s.latency(), Latency::Low, "the default: no early start");
+        let normal = s.with_latency(Latency::Normal);
+        assert!(normal.tight_starts);
+        assert_eq!(normal.latency(), Latency::Normal);
+        assert_eq!(normal.safety_ms, 12.0);
+        assert_eq!(normal.with_latency(Latency::Low), s);
     }
 
     #[test]
-    fn settings_stay_within_their_limits() {
-        let wild = BoxSettings {
-            safety_ms: 500.0,
-            shift_ms: -33.333,
-            ..BoxSettings::default()
-        }
-        .clamped();
-        assert_eq!((wild.safety_ms, wild.shift_ms), (100.0, -20.0));
-        let s = BoxSettings {
-            safety_ms: 1.0,
-            shift_ms: 1.234_56,
-            ..BoxSettings::default()
-        }
-        .clamped();
-        assert_eq!(s.safety_ms, 2.0);
-        assert!((s.shift_ms - 1.23).abs() < 1e-5, "{}", s.shift_ms);
-        let nan = BoxSettings {
-            safety_ms: f32::NAN,
-            shift_ms: f32::INFINITY,
-            ..BoxSettings::default()
-        }
-        .clamped();
-        assert_eq!((nan.safety_ms, nan.shift_ms), (32.0, 0.0));
+    fn the_safety_buffer_stays_within_its_limits() {
+        let clamp = |safety_ms| {
+            BoxSettings {
+                safety_ms,
+                ..BoxSettings::default()
+            }
+            .clamped()
+            .safety_ms
+        };
+        assert_eq!(clamp(500.0), 100.0);
+        assert_eq!(clamp(1.0), 2.0);
+        assert_eq!(clamp(f32::NAN), 32.0);
+    }
+
+    #[test]
+    fn the_latency_is_the_deck_s_and_the_output_s() {
+        let output = Duration::from_micros(9_300);
+        assert_eq!(LatencyParts::of(None, true, output), None, "no deck");
+        let deck = Duration::from_millis(42);
+        let low = LatencyParts::of(Some(deck), false, output).unwrap();
+        assert!((low.ring - 42.0).abs() < 1e-9 && low.lead == 0.0);
+        assert!((low.total_ms() - 51.3).abs() < 1e-9);
+        let normal = LatencyParts::of(Some(deck + Duration::from_millis(36)), true, output);
+        let normal = normal.unwrap();
+        assert!((normal.ring - 42.0).abs() < 1e-9);
+        assert!((normal.lead - 36.0).abs() < 1e-9);
+        assert!((normal.total_ms() - low.total_ms() - 36.0).abs() < 1e-9);
     }
 
     #[test]
@@ -261,11 +282,11 @@ mod tests {
         let s = BoxSettings {
             safety_ms: 12.0,
             tight_starts: true,
-            shift_ms: -3.25,
             routes,
         };
         let text = serde_json::to_string(&s).unwrap();
         assert!(text.contains("\"REVERB\":\"stem2\""), "{text}");
+        assert!(!text.contains("shift"), "{text}");
         assert_eq!(serde_json::from_str::<BoxSettings>(&text).unwrap(), s);
     }
 
@@ -277,7 +298,11 @@ mod tests {
             r#"{"safety_ms": "fast", "shift_ms": 2.5, "routes": {"T1": "stem4", "T2": "moon", "XYZ": "stem1"}, "later": 1}"#,
         );
         assert_eq!(partial.safety_ms, 32.0);
-        assert_eq!(partial.shift_ms, 2.5);
+        assert!(!partial.tight_starts, "the old shift is ignored");
+        // A save of the old presets: Low latency was an 8 ms buffer, kept
+        // as it is; its tight starts are the switch now.
+        let old = read(r#"{"safety_ms": 8.0, "tight_starts": true, "shift_ms": -3.0}"#);
+        assert_eq!((old.safety_ms, old.latency()), (8.0, Latency::Normal));
         assert_eq!(partial.routes[0], Route::Stem4);
         assert_eq!(
             partial.routes[1],
@@ -297,7 +322,7 @@ mod tests {
         saved.insert(key(&BoxId::digitone_ii()), before);
         assert_eq!(of(&saved, &dn2("A1")), before, "picked before it came");
         let own = BoxSettings {
-            shift_ms: 4.0,
+            safety_ms: 4.0,
             ..BoxSettings::default()
         };
         saved.insert(key(&dn2("A1")), own);
@@ -318,7 +343,6 @@ mod tests {
         let s = BoxSettings {
             safety_ms: 8.0,
             tight_starts: true,
-            shift_ms: 1.0,
             routes,
         };
         let wishes = s.tuning(true, true);

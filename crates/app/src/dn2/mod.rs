@@ -127,6 +127,9 @@ pub struct Look {
     pub wishes: bool,
     /// The box's settings (the app's, `App::poll_dn2`).
     pub settings: box_settings::BoxSettings,
+    /// What the box's sound waits for before it is heard, while the
+    /// engine's deck runs (`App::poll_dn2`).
+    pub latency: Option<box_settings::LatencyParts>,
 }
 
 impl Look {
@@ -268,6 +271,7 @@ impl Runtime {
             boxes: self.boxes.clone(),
             wishes: self.wishes[d],
             settings: box_settings::BoxSettings::default(),
+            latency: None,
         })
     }
 
