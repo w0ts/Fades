@@ -87,7 +87,6 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3.1"
-midir = "0.11.1"
 muda = "0.21.2"
 objc2 = { version = "0.6.5", features = ["exception"] }
 objc2-foundation = "0.3.2"
@@ -165,6 +164,7 @@ files = { "../../packaging/linux/99-fades.rules" = "lib/udev/rules.d/99-fades.ru
 dn2ui = { path = "../../vendor/dn2-wishes/app/crates/dn2ui" }
 dn2d = { path = "../../vendor/dn2-wishes/app/crates/dn2d" }
 # Wishes' own detection requests and USB-mode keeper (the DN2's MIDI port).
+midir = "0.11.1"
 wishmidi = { path = "../../vendor/dn2-wishes/app/crates/wishmidi" }
 
 # The saved kit the tests' Digitone II editor reads (no DN2): same licence.
