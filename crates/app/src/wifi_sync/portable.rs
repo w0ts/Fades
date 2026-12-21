@@ -140,6 +140,9 @@ pub(crate) const NEVER: &[&str] = &[
     "limits",
     // How this device reaches its controllers.
     "bridge_box_only",
+    // The Overbridge boxes plugged into this device: their routes, buffer
+    // and latency belong to this device.
+    "overbridge",
     "deck_count_wanted",
     "fx_panel_mode",
     "fx_snapshots",
