@@ -166,6 +166,12 @@ impl Density {
         }
     }
 
+    /// The empty density with its first bin to come numbered `origin` (a
+    /// recording that starts later than another it goes with).
+    pub(crate) fn starting_at(self, origin: usize) -> Self {
+        Self { origin, ..self }
+    }
+
     pub(crate) fn push(&mut self, bin: [Cell; ROWS]) {
         self.bins.push(bin);
     }

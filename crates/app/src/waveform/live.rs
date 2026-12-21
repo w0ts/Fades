@@ -1,10 +1,12 @@
-//! A waveform recorded as it plays (an Overbridge box's sound): the same
-//! [`Peaks`] a track has, its bins worked out the same way frame by frame,
-//! growing as the sound comes; the last [`KEEP_S`] seconds are kept, the
-//! room for them made once.
+//! A waveform recorded as it plays (an Overbridge box's sound, and its
+//! stems on a box that has them): the same [`Peaks`] a track and its stems
+//! have, their bins worked out the same way frame by frame, growing as the
+//! sound comes; the last [`KEEP_S`] seconds are kept, the room for them
+//! made once.
 
 use super::{BandSplit, FRAMES_PER_BIN, Peaks, glow};
 use crate::density::{self, Density};
+use fades_engine::STEMS;
 
 /// The seconds a recording keeps.
 pub const KEEP_S: f64 = 300.0;
@@ -44,15 +46,87 @@ impl BinSum {
     }
 }
 
+/// What works a recording's bins out frame by frame: the bands, the
+/// density and the bin's sums.
 #[derive(Debug, Clone)]
-pub struct LivePeaks {
-    peaks: Peaks,
+struct Builder {
     split: BandSplit,
     density: density::Grow,
     sum: BinSum,
+}
+
+impl Builder {
+    fn new(rate: u32) -> Self {
+        Self {
+            split: BandSplit::new(rate),
+            // The sound as it is: a track's density is brought up to its
+            // own peak, which a recording does not know yet.
+            density: density::Grow::new(rate as f32, 1.0),
+            sum: BinSum::default(),
+        }
+    }
+
+    /// One frame (numbers only).
+    fn frame(&mut self, l: f32, r: f32) {
+        let s = l.midpoint(r);
+        self.sum.add(s, self.split.split(s));
+        self.density.frame(l, r);
+    }
+
+    /// The bin so far, added to `peaks`; the next starts empty.
+    fn close(&mut self, peaks: &mut Peaks) {
+        let (outline, mean, peak) = self.sum.finish();
+        peaks.bins.push(outline);
+        peaks.bands.push(mean);
+        peaks.band_max.push(peak);
+        peaks.glow = peaks.glow.louder(outline.1.max(-outline.0));
+        peaks.density.push(self.density.finish());
+    }
+}
+
+/// Empty peaks with room for `room` bins of `bin_s`, the first to come
+/// numbered `origin`.
+fn empty(bin_s: f64, room: usize, origin: usize) -> Peaks {
+    let density = Density::growing(bin_s, room).starting_at(origin);
+    Peaks {
+        bins: Vec::with_capacity(room),
+        bands: Vec::with_capacity(room),
+        band_max: Vec::with_capacity(room),
+        bin_s,
+        glow: glow::Reference::default(),
+        density,
+        origin,
+    }
+}
+
+/// Drops `peaks`' bins before bin number `origin`: the rest keep their
+/// times.
+fn drop_before(peaks: &mut Peaks, origin: usize) {
+    let n = origin.saturating_sub(peaks.origin).min(peaks.bins.len());
+    peaks.bins.drain(..n);
+    peaks.bands.drain(..n);
+    peaks.band_max.drain(..n);
+    peaks.density.drop_front(n);
+    peaks.origin += n;
+}
+
+/// The stems' recordings (an Overbridge deck's track groups), in step with
+/// its sound's.
+#[derive(Debug, Clone)]
+struct Stems {
+    peaks: [Peaks; STEMS],
+    built: [Builder; STEMS],
+}
+
+#[derive(Debug, Clone)]
+pub struct LivePeaks {
+    peaks: Peaks,
+    built: Builder,
+    rate: u32,
     /// Bins kept at most, and dropped at once past it.
     keep: usize,
     drop: usize,
+    stems: Option<Box<Stems>>,
 }
 
 impl LivePeaks {
@@ -62,62 +136,90 @@ impl LivePeaks {
         let keep = (KEEP_S / bin_s).ceil() as usize;
         let drop = ((DROP_S / bin_s).ceil() as usize).max(1);
         Self {
-            peaks: Peaks {
-                bins: Vec::with_capacity(keep + 1),
-                bands: Vec::with_capacity(keep + 1),
-                band_max: Vec::with_capacity(keep + 1),
-                bin_s,
-                glow: glow::Reference::default(),
-                density: Density::growing(bin_s, keep + 1),
-                origin: 0,
-            },
-            split: BandSplit::new(rate),
-            // The sound as it is: a track's density is brought up to its
-            // own peak, which a recording does not know yet.
-            density: density::Grow::new(rate as f32, 1.0),
-            sum: BinSum::default(),
+            peaks: empty(bin_s, keep + 1, 0),
+            built: Builder::new(rate),
+            rate,
             keep,
             drop,
+            stems: None,
         }
+    }
+
+    /// Records the stems too from now on (`on`), each as a track's stem
+    /// waveform, in step with the sound: their room is made at once. Off,
+    /// their recordings are dropped.
+    pub fn record_stems(&mut self, on: bool) {
+        if !on {
+            self.stems = None;
+            return;
+        }
+        if self.stems.is_some() {
+            return;
+        }
+        // They start with the sound's next bin; before it they are silent.
+        let origin = self.peaks.origin + self.peaks.bins.len();
+        let room = self.keep + 1;
+        self.stems = Some(Box::new(Stems {
+            peaks: std::array::from_fn(|_| empty(self.peaks.bin_s, room, origin)),
+            built: std::array::from_fn(|_| Builder::new(self.rate)),
+        }));
     }
 
     /// Stereo frames, oldest first. A sample that is not a number counts
     /// as silence.
     pub fn feed(&mut self, stereo: &[f32]) {
-        let finite = |x: f32| if x.is_finite() { x } else { 0.0 };
-        for &[l, r] in stereo.as_chunks::<2>().0 {
-            let (l, r) = (finite(l), finite(r));
-            let s = l.midpoint(r);
-            self.sum.add(s, self.split.split(s));
-            self.density.frame(l, r);
-            if self.sum.frames == FRAMES_PER_BIN {
+        self.feed_with_stems(stereo, [&[]; STEMS]);
+    }
+
+    /// Stereo frames of the sound and, frame for frame, of its stems
+    /// (when they are recorded), oldest first. A stem shorter than the
+    /// sound is silent past its end. A sample that is not a number counts
+    /// as silence.
+    pub fn feed_with_stems(&mut self, stereo: &[f32], stems: [&[f32]; STEMS]) {
+        let stems = stems.map(|s| s.as_chunks::<2>().0);
+        for (k, &[l, r]) in stereo.as_chunks::<2>().0.iter().enumerate() {
+            self.built.frame(finite(l), finite(r));
+            if let Some(recorded) = &mut self.stems {
+                for (built, stem) in recorded.built.iter_mut().zip(stems) {
+                    let [l, r] = stem.get(k).copied().unwrap_or_default();
+                    built.frame(finite(l), finite(r));
+                }
+            }
+            if self.built.sum.frames == FRAMES_PER_BIN {
                 self.close_bin();
             }
         }
     }
 
+    /// Closes the bin of the sound and of each stem together; when full,
+    /// all drop their oldest bins together.
     fn close_bin(&mut self) {
         if self.peaks.bins.len() >= self.keep {
-            let peaks = &mut self.peaks;
-            let n = self.drop.min(peaks.bins.len());
-            peaks.bins.drain(..n);
-            peaks.bands.drain(..n);
-            peaks.band_max.drain(..n);
-            peaks.density.drop_front(n);
-            peaks.origin += n;
+            let origin = self.peaks.origin + self.drop;
+            drop_before(&mut self.peaks, origin);
+            if let Some(stems) = &mut self.stems {
+                for peaks in &mut stems.peaks {
+                    drop_before(peaks, origin);
+                }
+            }
         }
-        let (outline, mean, peak) = self.sum.finish();
-        let peaks = &mut self.peaks;
-        peaks.bins.push(outline);
-        peaks.bands.push(mean);
-        peaks.band_max.push(peak);
-        peaks.glow = peaks.glow.louder(outline.1.max(-outline.0));
-        peaks.density.push(self.density.finish());
+        self.built.close(&mut self.peaks);
+        if let Some(stems) = &mut self.stems {
+            for (built, peaks) in stems.built.iter_mut().zip(&mut stems.peaks) {
+                built.close(peaks);
+            }
+        }
     }
 
     /// What is recorded, its times counted from the start of the recording.
     pub fn peaks(&self) -> &Peaks {
         &self.peaks
+    }
+
+    /// Each stem's recording, its times as the sound's, while stems are
+    /// recorded.
+    pub fn stems(&self) -> Option<&[Peaks; STEMS]> {
+        self.stems.as_deref().map(|s| &s.peaks)
     }
 
     /// Where the recording ends (seconds from its start): the newest
@@ -131,6 +233,10 @@ impl LivePeaks {
     fn kept(&self) -> usize {
         self.peaks.bins.len()
     }
+}
+
+fn finite(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
 }
 
 #[cfg(test)]
@@ -228,6 +334,90 @@ mod tests {
         assert_eq!(live.peaks().amplitude(0.0, 1.0), 0.0);
         let mean = live.peaks().density.mean_bands(end - 1.0, end);
         assert!(mean.iter().all(|b| b.is_finite()));
+    }
+
+    /// The stems recorded with the sound hold what a track's stems of the
+    /// same sounds hold (each stem's `Peaks::compute`, as a track's stem
+    /// waveforms are made), bit for bit apart from the density's level,
+    /// fed in pieces whose stems' share of a read may end early.
+    #[test]
+    fn recorded_stems_hold_the_peaks_a_track_s_stems_have() {
+        let rate = 48_000;
+        let mix = tone(rate, 0.8);
+        let whole = (mix.len() / 2 / FRAMES_PER_BIN) * FRAMES_PER_BIN * 2;
+        let stems: [Vec<f32>; STEMS] = std::array::from_fn(|k| {
+            mix.iter()
+                .enumerate()
+                .map(|(i, x)| x * (0.2 + 0.2 * k as f32) * (1.0 + (i % (k + 2)) as f32 * 0.01))
+                .collect()
+        });
+        let mut live = LivePeaks::new(rate);
+        live.record_stems(true);
+        let piece = 2 * 333;
+        for at in (0..mix.len()).step_by(piece) {
+            let to = (at + piece).min(mix.len());
+            live.feed_with_stems(&mix[at..to], std::array::from_fn(|k| &stems[k][at..to]));
+        }
+        let recorded = live.stems().expect("stems recorded");
+        for (k, stem) in stems.iter().enumerate() {
+            let track = Peaks::compute(&Track::from_stereo(rate, stem[..whole].to_vec()));
+            let p = &recorded[k];
+            assert_eq!(p.bins, track.bins, "stem {k}");
+            assert_eq!(p.bands, track.bands, "stem {k}");
+            assert_eq!(p.band_max, track.band_max, "stem {k}");
+            assert_eq!(p.bin_s.to_bits(), track.bin_s.to_bits());
+        }
+        // A read whose stems came short: silent past their end.
+        let mut short = LivePeaks::new(rate);
+        short.record_stems(true);
+        short.feed_with_stems(&mix[..2 * FRAMES_PER_BIN], [&mix[..FRAMES_PER_BIN]; STEMS]);
+        let first = short.stems().unwrap()[0].bins[0];
+        let half = Peaks::compute(&Track::from_stereo(rate, mix[..FRAMES_PER_BIN].to_vec()));
+        assert_eq!(first, half.bins[0]);
+    }
+
+    #[test]
+    fn the_sound_and_its_stems_are_trimmed_in_step_in_their_room() {
+        let rate = 8_000;
+        let mut live = LivePeaks::new(rate);
+        let second = vec![0.25f32; 2 * rate as usize];
+        live.feed(&second[..2 * 1_000]);
+        // The stems come later than the sound: silent before.
+        live.record_stems(true);
+        let rooms = live.stems().unwrap().each_ref().map(|p| p.bins.capacity());
+        for _ in 0..(KEEP_S as usize + 45) {
+            live.feed_with_stems(&second, [&second; STEMS]);
+        }
+        let main = live.peaks();
+        for (k, p) in live.stems().unwrap().iter().enumerate() {
+            assert_eq!(p.origin, main.origin, "stem {k}");
+            assert_eq!(p.bins.len(), main.bins.len(), "stem {k}");
+            assert_eq!(p.density.mean_bands(0.0, 1.0), [0.0; 3]);
+            assert_eq!(p.bins.capacity(), rooms[k], "no new room");
+        }
+        let end = live.end_s();
+        let stem = &live.stems().unwrap()[0];
+        assert!((stem.amplitude(end - 1.0, end) - main.amplitude(end - 1.0, end)).abs() < 1e-6);
+        assert_eq!(stem.amplitude(0.0, 1.0), 0.0, "dropped");
+        live.record_stems(false);
+        assert!(live.stems().is_none());
+    }
+
+    #[test]
+    fn stems_started_late_are_silent_before_and_in_step_after() {
+        let rate = 8_000;
+        let mut live = LivePeaks::new(rate);
+        let tone = vec![0.5f32; 2 * FRAMES_PER_BIN * 3];
+        live.feed(&tone[..2 * (FRAMES_PER_BIN * 2 + 10)]);
+        live.record_stems(true);
+        live.feed_with_stems(&tone, [&tone; STEMS]);
+        let main = live.peaks();
+        let stem = &live.stems().unwrap()[2];
+        assert_eq!(stem.origin, 2, "from the sound's next bin");
+        assert_eq!(stem.origin + stem.bins.len(), main.origin + main.bins.len());
+        let bin = main.bin_s;
+        assert_eq!(stem.amplitude(0.0, 2.0 * bin), 0.0);
+        assert!(stem.amplitude(3.0 * bin, 4.0 * bin) > 0.4);
     }
 
     #[test]

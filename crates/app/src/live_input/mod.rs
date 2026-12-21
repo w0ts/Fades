@@ -195,8 +195,47 @@ pub struct LiveView {
     /// An Overbridge deck's sound as a track's waveform, recorded as it
     /// plays (`None` for a live input: nothing draws it).
     recording: Option<crate::waveform::live::LivePeaks>,
+    /// The box's stems this frame, read before its sound and fed with it
+    /// frame for frame (`feed`); room for a whole tap made once.
+    stem_reads: Option<Box<StemReads>>,
     /// The texture the panel's waveform draws its density in.
     pub(crate) texture: Texture,
+}
+
+/// An Overbridge deck's stems as read from the engine's taps this frame,
+/// and how far the sound fed has used them.
+#[derive(Debug)]
+struct StemReads {
+    samples: [Vec<f32>; fades_engine::STEMS],
+    used: usize,
+}
+
+impl StemReads {
+    fn new() -> Self {
+        Self {
+            samples: std::array::from_fn(|_| {
+                Vec::with_capacity(fades_engine::live_tap::TAP_CAPACITY)
+            }),
+            used: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        for s in &mut self.samples {
+            s.clear();
+        }
+        self.used = 0;
+    }
+
+    /// The next `floats` of each stem (shorter where a stem has less).
+    fn take(&mut self, floats: usize) -> [&[f32]; fades_engine::STEMS] {
+        let from = self.used;
+        self.used += floats;
+        std::array::from_fn(|k| {
+            let s = &self.samples[k];
+            &s[from.min(s.len())..(from + floats).min(s.len())]
+        })
+    }
 }
 
 /// The deck's input: its routing (the setting), the device's inputs and
@@ -244,6 +283,7 @@ impl LiveView {
             drawn: None,
             from_box: false,
             recording: None,
+            stem_reads: None,
             texture: Texture::default(),
         }
     }
@@ -262,7 +302,24 @@ impl LiveView {
         self.recording.as_ref()
     }
 
-    /// Stereo samples from the engine's tap, oldest first.
+    /// Records the box's stems with its sound (a box whose track groups
+    /// are the deck's stems), or no more.
+    pub fn record_stems(&mut self, on: bool) {
+        let Some(recording) = &mut self.recording else {
+            return;
+        };
+        recording.record_stems(on);
+        if on {
+            self.stem_reads
+                .get_or_insert_with(|| Box::new(StemReads::new()));
+        } else {
+            self.stem_reads = None;
+        }
+    }
+
+    /// Stereo samples from the engine's tap, oldest first; with the box's
+    /// stems read before them this frame (`read_stem`), theirs frame for
+    /// frame.
     pub fn feed(&mut self, stereo: &[f32]) {
         for frame in stereo.as_chunks::<2>().0 {
             self.levels.feed(*frame);
@@ -270,9 +327,32 @@ impl LiveView {
         }
         self.spread.feed(stereo);
         if let Some(recording) = &mut self.recording {
-            recording.feed(stereo);
+            match &mut self.stem_reads {
+                Some(reads) => recording.feed_with_stems(stereo, reads.take(stereo.len())),
+                None => recording.feed(stereo),
+            }
         }
         self.pending += stereo.len() / 2;
+    }
+
+    /// Starts a frame's read of the box's stems: what the last frame read
+    /// is used up.
+    fn begin_stem_read(&mut self) {
+        if let Some(reads) = &mut self.stem_reads {
+            reads.clear();
+        }
+    }
+
+    /// Samples of the box's stem `stem` from the engine's tap, oldest first,
+    /// read before the sound they go with.
+    pub fn read_stem(&mut self, stem: usize, stereo: &[f32]) {
+        if let Some(s) = self
+            .stem_reads
+            .as_mut()
+            .and_then(|r| r.samples.get_mut(stem))
+        {
+            s.extend_from_slice(stereo);
+        }
     }
 
     /// The newest frames after the gain (the stereo spread).
@@ -404,6 +484,7 @@ fn feed_box_view(
         deck.live_view = None;
     }
     let fresh = deck.live_view.is_none();
+    let groups = deck.dn2.look.as_ref().is_some_and(crate::dn2::Look::groups);
     let view = deck
         .live_view
         .get_or_insert_with(|| Box::new(LiveView::of_box(rate)));
@@ -411,11 +492,17 @@ fn feed_box_view(
         *saved = changed;
     }
     view.settings = *saved;
+    view.record_stems(groups);
+    view.begin_stem_read();
     if let Ok(engine) = engine {
         if fresh {
-            engine.controller().read_live_input(d, |_| {});
+            engine.controller().read_box_sound(d, |_, _| {});
         } else {
-            engine.controller().read_live_input(d, |s| view.feed(s));
+            // The stems come first, kept until the sound they go with.
+            engine.controller().read_box_sound(d, |part, s| match part {
+                Some(stem) => view.read_stem(stem, s),
+                None => view.feed(s),
+            });
         }
     }
 }

@@ -178,6 +178,7 @@ impl BoxSettings {
             routes: s.routes(wishes),
             in_locked: wishes,
             boost_db: s.boost_db,
+            groups: true,
         }
     }
 
@@ -450,7 +451,7 @@ mod tests {
         };
         let wishes = s.tuning(true, true);
         assert_eq!(wishes.routes[route::IN], Route::Headphones);
-        assert!(wishes.in_locked && wishes.tight_starts);
+        assert!(wishes.in_locked && wishes.tight_starts && wishes.groups);
         let stock = s.tuning(true, false);
         assert_eq!(stock.routes[route::IN], Route::Stem1);
         assert!(!stock.in_locked);

@@ -1967,10 +1967,12 @@ impl DeckView {
             } else {
                 self.parts.big_view
             },
+            // A Digitone II's track groups are its Overbridge deck's stems.
             stems: self.show_stems
                 && (self.loaded.as_ref().is_some_and(|l| l.stems.is_some())
                     || self.stems_coming
-                    || (self.stems_always && !self.live)),
+                    || (self.stems_always && !self.live)
+                    || self.dn2.look.as_ref().is_some_and(crate::dn2::Look::groups)),
             // On the touch hub the stem controls live in the decks only,
             // never on the big waveform.
             stem_place: if self.touch_hub {

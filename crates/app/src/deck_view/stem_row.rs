@@ -218,6 +218,18 @@ impl DeckView {
         ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Rect>>(id).push(rect));
     }
 
+    fn strip_lanes_id(&self) -> egui::Id {
+        egui::Id::unique("stem lanes drawn in the strip").with(self.index)
+    }
+
+    /// The stem lanes in the strip above the decks drawn with their stem's
+    /// waveform, the last time the strip drew them (tests).
+    #[cfg(test)]
+    pub(crate) fn strip_lanes_drawn(&self, ctx: &egui::Context) -> usize {
+        ctx.data(|d| d.get_temp(self.strip_lanes_id()))
+            .unwrap_or_default()
+    }
+
     /// Forgets the squares of the last frame.
     pub(super) fn clear_stem_squares(&self, ctx: &egui::Context) {
         ctx.data_mut(|d| d.remove::<Vec<egui::Rect>>(self.squares_id()));
@@ -252,14 +264,37 @@ impl DeckView {
     }
 
     /// Whether the lanes show the stems, or the track's one waveform until
-    /// the first stems are there (`lanes_ready`).
+    /// the first stems are there (`lanes_ready`). An Overbridge deck's
+    /// lanes are there while its box's stems are recorded.
     pub(crate) fn lanes_ready(&self) -> bool {
+        if self.recording().is_some() {
+            return self.recorded_stems().is_some();
+        }
         self.loaded.as_ref().is_some_and(|l| {
             lanes_ready(
                 l.stem_peaks.is_some(),
                 l.growing.as_deref().map(GrowingLanes::separated),
             )
         })
+    }
+
+    /// The Overbridge deck's stems as recorded (a box whose track groups
+    /// are its stems).
+    fn recorded_stems(&self) -> Option<&StemPeaks> {
+        self.recording().and_then(waveform::live::LivePeaks::stems)
+    }
+
+    /// The stems' waveforms the deck draws: a track's (as far as they are
+    /// separated), else what an Overbridge deck's box's stems played.
+    fn shown_stem_peaks(&self) -> Option<&StemPeaks> {
+        if self.recording().is_some() {
+            return self.recorded_stems();
+        }
+        let l = self.loaded.as_ref()?;
+        l.growing
+            .as_deref()
+            .map(|g| &*g.peaks)
+            .or(l.stem_peaks.as_deref())
     }
 
     /// Whether the stems' controls do something: the deck has its stems or,
@@ -310,13 +345,14 @@ impl DeckView {
     /// The stems' waveforms in their colours (a muted stem in grey), while
     /// the track has stems.
     pub(super) fn stem_wave(&self, muted: Color32) -> Option<waveform::StemWave<'_>> {
-        let loaded = self.loaded.as_ref()?;
-        let info = loaded.stems.as_ref()?;
-        let peaks = loaded
-            .growing
-            .as_deref()
-            .map(|g| &*g.peaks)
-            .or(loaded.stem_peaks.as_deref())?;
+        let peaks = self.shown_stem_peaks()?;
+        let groups;
+        let info: &[fades_formats::stem::StemInfo] = if self.recording().is_some() {
+            groups = crate::dn2::group_stems();
+            &groups
+        } else {
+            self.loaded.as_ref()?.stems.as_deref()?
+        };
         Some(waveform::StemWave {
             peaks,
             order: crate::stems::display_order(),
@@ -382,6 +418,7 @@ impl DeckView {
         let wash =
             (controls && kind == ZoomKind::Strip).then(|| ui.painter().add(egui::Shape::Noop));
         let mut block: Option<egui::Rect> = None;
+        let mut strip_lanes: usize = 0;
         for stem in crate::stems::display_order().into_iter().rev() {
             let (name, colour) = stem_look(&info, stem);
             // Exactly a lane tall: a plain row would be at least the
@@ -410,11 +447,17 @@ impl DeckView {
                     let drawn = self.lane_wave(ui, (rect, rect), stem, (window, state), colour);
                     if kind == ZoomKind::Deck {
                         self.lanes_drawn.push((rect, drawn));
+                    } else if self.shown_stem_peaks().is_some() {
+                        strip_lanes += 1;
                     }
                 }
                 top_lane.get_or_insert(rect);
                 waves = Some(waves.map_or(rect, |shown| shown.union(rect)));
             });
+        }
+        if kind == ZoomKind::Strip {
+            let id = self.strip_lanes_id();
+            ui.ctx().data_mut(|d| d.insert_temp(id, strip_lanes));
         }
         if let (Some(wash), Some(block)) = (wash, block) {
             let fill = egui::Shape::rect_filled(block, 0.0, t.deck_wash(self.index));
@@ -572,10 +615,7 @@ impl DeckView {
             || vec![(rect.left(), rect.right())],
             |g| across_lane(rect, window, &g.spans_s(true)),
         );
-        let peaks = growing
-            .map(|g| &*g.peaks)
-            .or_else(|| self.loaded.as_ref().and_then(|l| l.stem_peaks.as_deref()))
-            .map(|p| &p[stem]);
+        let peaks = self.shown_stem_peaks().map(|p| &p[stem]);
         if let Some(peaks) = peaks {
             let style = self.lane_style(stem, colour, t.text_faint);
             for &(x0, x1) in &drawn {

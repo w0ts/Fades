@@ -183,7 +183,14 @@ fn a_box_s_settings_are_kept_for_it_and_reach_the_engine_s_deck() {
     h.app.set_deck_type(0, DeckType::Overbridge, &state);
     h.frame();
     let first = h.app.dn2.tuning(0).expect("the deck's settings were sent");
-    assert_eq!(first, fades_engine::dn2_deck::Tuning::default());
+    assert_eq!(
+        first,
+        fades_engine::dn2_deck::Tuning {
+            groups: true,
+            ..fades_engine::dn2_deck::Tuning::default()
+        },
+        "a Digitone II's groups are its stems"
+    );
     let low = BoxSettings {
         safety_ms: 8.0,
         ..BoxSettings::default().with_latency(Latency::Normal)
@@ -398,4 +405,91 @@ fn the_box_s_recorded_waveform_takes_the_deck_s_strip_above_the_decks() {
     let view = h.app.decks[0].live_view.as_ref().expect("the box's viewer");
     let recording = view.recording().expect("recorded");
     assert!(recording.end_s() > 0.2, "{}", recording.end_s());
+}
+
+/// A DN2 whose first track plays a tone, the others silent: as routed,
+/// the first group carries it.
+struct FirstTrack {
+    pos: u64,
+}
+
+impl FrameSource for FirstTrack {
+    fn available(&self) -> u64 {
+        1_000_000
+    }
+    fn position(&self) -> u64 {
+        self.pos
+    }
+    fn read_all(&mut self, out: &mut [f32], max: usize) -> usize {
+        let n = max.min(out.len() / CHANNELS);
+        for frame in out[..n * CHANNELS].as_chunks_mut::<CHANNELS>().0 {
+            let x = (self.pos as f32 * 2.0 * std::f32::consts::PI * 440.0 / 48_000.0).sin() * 0.25;
+            frame.fill(0.0);
+            let first = fades_dn2::audio::TRACK_LEFT;
+            frame[first] = x;
+            frame[first + 1] = x;
+            frame[0] = x;
+            frame[1] = x;
+            self.pos += 1;
+        }
+        n
+    }
+    fn skip(&mut self, frames: u64) -> u64 {
+        self.pos += frames;
+        frames
+    }
+}
+
+#[test]
+fn a_digitone_ii_deck_s_stem_lanes_draw_its_four_recorded_groups() {
+    use crate::deck_view::{BigView, WaveAbove};
+    let mut h = plugged("dn2-stem-lanes");
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    super::layout::set_row_at(&mut h, 0, WaveAbove::Big);
+    let parts = h.app.decks[0]
+        .parts()
+        .with_big_view(BigView::StemLanes)
+        .with_paired_lanes(false);
+    h.app.decks[0].set_parts(parts);
+    h.frame();
+    let mut deck = Dn2Deck::new(
+        Box::new(FirstTrack { pos: 0 }),
+        None,
+        44_100.0,
+        512,
+        4096,
+        1,
+    );
+    let tuning = h.app.dn2.tuning(0).expect("the deck's settings");
+    assert!(tuning.groups, "a Digitone II's groups go to the stem taps");
+    deck.set_tuning(tuning);
+    h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
+    h.frame();
+    let mut out = vec![0.0; 2 * 512];
+    for _ in 0..40 {
+        h.renderer.render(&mut out, 2, None);
+        h.ui_frame();
+    }
+    let d = &h.app.decks[0];
+    assert_eq!(d.shape().big_above(), BigView::StemLanes);
+    assert!(d.lanes_ready(), "the lanes show the box's stems");
+    assert_eq!(
+        d.strip_lanes_drawn(&h.ctx),
+        fades_engine::STEMS,
+        "four lanes, each its waveform"
+    );
+    let recording = d.live_view.as_ref().unwrap().recording().unwrap();
+    let stems = recording.stems().expect("the stems recorded");
+    let end = recording.end_s();
+    let loud = |k: usize| stems[k].amplitude(end - 0.2, end);
+    assert!(loud(0) > 0.1, "the first group plays: {}", loud(0));
+    assert!((1..4).all(|k| loud(k) == 0.0), "the others are silent");
+    // Interleaved with the other deck of the row, its stems can share the
+    // strip line by line too.
+    let parts = h.app.decks[0].parts().with_paired_lanes(true);
+    h.app.decks[0].set_parts(parts);
+    h.ui_frame();
+    assert!(h.app.decks[0].interleaves(), "interleaved");
+    assert!(h.app.decks[0].interleaves_stems(), "with its stems' lines");
 }

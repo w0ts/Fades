@@ -12,6 +12,8 @@ use fades_mixer::stem_strip::{StemControls, StemStrip};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+const _: () = assert!(GROUPS == crate::STEMS, "a group per stem");
+
 /// Quarter notes in a bar of the master clock.
 const BAR_BEATS: f64 = 4.0;
 /// The box plays 12 dB above its own output by default, in the channel and
@@ -48,6 +50,9 @@ pub struct Tuning {
     /// The box's level above its own output, dB, in the channel and the
     /// headphones.
     pub boost_db: f32,
+    /// The box's track groups are the deck's stems (a Digitone II): they
+    /// go to the deck's stem taps for the screen.
+    pub groups: bool,
 }
 
 impl Default for Tuning {
@@ -59,6 +64,7 @@ impl Default for Tuning {
             routes: route::default_routes(),
             in_locked: false,
             boost_db: BOOST_DB,
+            groups: false,
         }
     }
 }
@@ -256,6 +262,21 @@ impl Dn2Deck {
         }
         out[len..].fill(0.0);
         self.main_share = to;
+    }
+
+    /// Copies the box's four track groups of the last block (`frames`) to
+    /// channel `ch`'s stem taps, as routed and before the deck's stem
+    /// controls (as a track's stems are what they hold, whatever the
+    /// stems' knobs do), at the deck's level (its boost, as its sound in
+    /// the deck's own tap). Only when the groups are the deck's stems.
+    pub fn tap_groups(&self, taps: &mut crate::live_tap::Taps, ch: usize, frames: usize) {
+        if !self.tuning.groups {
+            return;
+        }
+        let boost = boost_gain(self.tuning.boost_db);
+        for g in 0..GROUPS {
+            taps.copy_stem(ch, g, self.audio.bus(BUS_GROUP + g, frames), boost);
+        }
     }
 
     /// Adds the DN2's cue mix of the last block to the headphones' bus.
@@ -580,6 +601,67 @@ mod tests {
             "fifteen tracks left: {deck}"
         );
         assert!((cue - 0.25 * gain * LEVEL_BOOST).abs() < 1e-4, "{cue}");
+    }
+
+    /// The stem taps carry each group as routed (a track sent to the
+    /// headphones left out of its group), before the stem controls, at the
+    /// deck's boost: bit for bit the box's group buses times the boost.
+    #[test]
+    fn the_stem_taps_carry_each_routed_group_bit_for_bit() {
+        let mut d = deck(None);
+        let mut routes = route::default_routes();
+        routes[0] = route::Route::Headphones;
+        let mut strip = StemStrip::new(48_000.0);
+        // A stem control away from rest: the deck plays its groups through
+        // the strip, which changes them in its own buffers only.
+        let controls = StemControls {
+            volume: 0.3,
+            ..StemControls::default()
+        };
+        strip.set(1, controls);
+        let (mut taps, mut readers) = crate::live_tap::taps(48_000);
+        let mut out = vec![0.0; 512];
+        for (boost_db, groups) in [(0.0, true), (12.0, true), (12.0, false)] {
+            d.set_tuning(Tuning {
+                routes,
+                boost_db,
+                groups,
+                ..Tuning::default()
+            });
+            for _ in 0..40 {
+                d.render(&mut out, &mut strip, FILTER);
+            }
+            d.tap_groups(&mut taps, 1, 256);
+            taps.copy(1, &out);
+            let mut got: Vec<Vec<f32>> = vec![Vec::new(); GROUPS];
+            readers.read_box(1, |part, s| {
+                if let Some(g) = part {
+                    got[g].extend_from_slice(s);
+                }
+            });
+            if !groups {
+                assert!(got.iter().all(Vec::is_empty), "no groups, no stems");
+                continue;
+            }
+            let gain = boost_gain(boost_db);
+            for (g, got) in got.iter().enumerate() {
+                let want: Vec<u32> = d
+                    .audio
+                    .bus(BUS_GROUP + g, 256)
+                    .iter()
+                    .map(|x| (x * gain).to_bits())
+                    .collect();
+                let got: Vec<u32> = got.iter().map(|x| x.to_bits()).collect();
+                assert_eq!(got, want, "group {g} at {boost_db} dB");
+            }
+            let first = got[0][0];
+            let gain_100 = fades_dn2::audio::stem_gain(100.0);
+            assert!(
+                (first - 3.0 * 0.25 * gain_100 * gain).abs() < 1e-4,
+                "three tracks in the first group: {first}"
+            );
+            assert!((got[1][0] - 4.0 * 0.25 * gain_100 * gain).abs() < 1e-4);
+        }
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! A live input deck's trim and its tap: the input's samples, after the
 //! trim, copied for the screen (level meter, spectrum, scope). An
-//! Overbridge deck's sound goes to its deck's tap too, as it is.
+//! Overbridge deck's sound goes to its deck's tap too, as it is, and a
+//! Digitone II's four track groups to the deck's four stem taps.
 //!
 //! On the audio thread: no allocation, no lock. The rings are made once
 //! with the renderer; a full ring drops what does not fit. Nothing runs
 //! for a deck that is not a live input.
 
-use crate::{Controller, DECKS};
+use crate::{Controller, DECKS, STEMS};
 
 /// Floats per deck in a tap's ring (stereo, interleaved): about a third
 /// of a second at 48 kHz, many frames of the screen.
@@ -82,40 +83,48 @@ impl GainRamp {
     }
 }
 
-/// The audio thread's side: each deck's trim and the ring its input goes
-/// to.
+/// The audio thread's side: each deck's trim, the ring its input goes
+/// to, and its stems' rings (an Overbridge deck's track groups).
 #[derive(Debug)]
 pub struct Taps {
     rings: [rtrb::Producer<f32>; DECKS],
+    stems: [[rtrb::Producer<f32>; STEMS]; DECKS],
     gains: [GainRamp; DECKS],
 }
 
-/// The screen's side: each deck's ring.
+/// The screen's side: each deck's ring and its stems' rings.
 #[derive(Debug)]
 pub struct TapReaders {
     rings: [rtrb::Consumer<f32>; DECKS],
+    stems: [[rtrb::Consumer<f32>; STEMS]; DECKS],
+}
+
+/// `N` rings of `TAP_CAPACITY`: their writing and their reading sides.
+fn ring_set<const N: usize>() -> ([rtrb::Producer<f32>; N], [rtrb::Consumer<f32>; N]) {
+    let (producers, consumers): (Vec<_>, Vec<_>) =
+        (0..N).map(|_| rtrb::RingBuffer::new(TAP_CAPACITY)).unzip();
+    (array(producers), array(consumers))
+}
+
+fn array<T, const N: usize>(items: Vec<T>) -> [T; N] {
+    items
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("made N of them"))
 }
 
 pub fn taps(sample_rate: u32) -> (Taps, TapReaders) {
-    let mut producers = Vec::with_capacity(DECKS);
-    let mut consumers = Vec::with_capacity(DECKS);
-    for _ in 0..DECKS {
-        let (p, c) = rtrb::RingBuffer::new(TAP_CAPACITY);
-        producers.push(p);
-        consumers.push(c);
-    }
-    let rings: [rtrb::Producer<f32>; DECKS] = producers
-        .try_into()
-        .unwrap_or_else(|_| unreachable!("one ring per deck"));
-    let readers: [rtrb::Consumer<f32>; DECKS] = consumers
-        .try_into()
-        .unwrap_or_else(|_| unreachable!("one ring per deck"));
+    let (rings, readers) = ring_set::<DECKS>();
+    let (stems, stem_readers): (Vec<_>, Vec<_>) = (0..DECKS).map(|_| ring_set::<STEMS>()).unzip();
     (
         Taps {
             rings,
+            stems: array(stems),
             gains: [GainRamp::new(sample_rate); DECKS],
         },
-        TapReaders { rings: readers },
+        TapReaders {
+            rings: readers,
+            stems: array(stem_readers),
+        },
     )
 }
 
@@ -143,6 +152,16 @@ impl Taps {
             write(ring, stereo);
         }
     }
+
+    /// Copies one of a deck's stems (stereo), times `gain`, to the stem's
+    /// ring, as much as fits. Written before the deck's own sound of the
+    /// same block (`copy`), so the reader never finds the deck's sound
+    /// ahead of its stems.
+    pub fn copy_stem(&mut self, deck: usize, stem: usize, stereo: &[f32], gain: f32) {
+        if let Some(ring) = self.stems.get_mut(deck).and_then(|s| s.get_mut(stem)) {
+            write_scaled(ring, stereo, gain);
+        }
+    }
 }
 
 /// Whole frames of `stereo` into `ring`, as many as fit.
@@ -156,6 +175,31 @@ fn write(ring: &mut rtrb::Producer<f32>, stereo: &[f32]) {
     }
 }
 
+/// [`write`], each sample times `gain` (at unity, as it is).
+fn write_scaled(ring: &mut rtrb::Producer<f32>, stereo: &[f32], gain: f32) {
+    let n = ring.slots().min(stereo.len());
+    let n = n - n % 2;
+    if n > 0
+        && let Ok(chunk) = ring.write_chunk_uninit(n)
+    {
+        chunk.fill_from_iter(stereo[..n].iter().map(|x| x * gain));
+    }
+}
+
+/// Hands up to `floats` of what `ring` holds to `read` (one or two
+/// pieces, oldest first) and takes them out.
+fn read_up_to(ring: &mut rtrb::Consumer<f32>, floats: usize, read: &mut impl FnMut(&[f32])) {
+    let n = ring.slots().min(floats);
+    if let Ok(chunk) = ring.read_chunk(n) {
+        let (a, b) = chunk.as_slices();
+        read(a);
+        if !b.is_empty() {
+            read(b);
+        }
+        chunk.commit_all();
+    }
+}
+
 impl Controller {
     /// Hands what a live input deck's tap holds to `read` (stereo,
     /// interleaved, oldest first, in one or two pieces) and empties it.
@@ -164,14 +208,30 @@ impl Controller {
             return;
         };
         let n = ring.slots();
-        if let Ok(chunk) = ring.read_chunk(n) {
-            let (a, b) = chunk.as_slices();
-            read(a);
-            if !b.is_empty() {
-                read(b);
-            }
-            chunk.commit_all();
+        read_up_to(ring, n, &mut read);
+    }
+
+    /// An Overbridge deck's tap and its stems' together, in step: first
+    /// each stem's samples (`read(Some(stem), samples)`), as many as the
+    /// deck's own tap holds and no more (a stem's block whose deck's sound
+    /// is not written yet waits for the next read), then the deck's sound
+    /// (`read(None, samples)`), as `read_live_input` hands it.
+    pub fn read_box_sound(&mut self, deck: usize, read: impl FnMut(Option<usize>, &[f32])) {
+        self.live_taps.read_box(deck, read);
+    }
+}
+
+impl TapReaders {
+    /// [`Controller::read_box_sound`].
+    pub(crate) fn read_box(&mut self, deck: usize, mut read: impl FnMut(Option<usize>, &[f32])) {
+        let (Some(ring), Some(stems)) = (self.rings.get_mut(deck), self.stems.get_mut(deck)) else {
+            return;
+        };
+        let n = ring.slots();
+        for (k, stem_ring) in stems.iter_mut().enumerate() {
+            read_up_to(stem_ring, n, &mut |s| read(Some(k), s));
         }
+        read_up_to(ring, n, &mut |s| read(None, s));
     }
 }
 
@@ -193,6 +253,50 @@ mod tests {
         let chunk = ring.read_chunk(ring.slots()).unwrap();
         got.extend(chunk);
         assert_eq!(got, sound[..8], "no gain, the odd sample left out");
+    }
+
+    /// A deck's stems reach the reader with the deck's sound, in step: no
+    /// more of a stem than of the deck's sound, the rest kept for the next
+    /// read; each stem times its gain.
+    #[test]
+    fn a_box_s_stems_come_in_step_with_its_sound() {
+        let (mut taps, mut readers) = taps(RATE);
+        let block = |k: f32| -> Vec<f32> { (0..8).map(|i| k + i as f32).collect() };
+        for s in 0..STEMS {
+            taps.copy_stem(2, s, &block(10.0 * s as f32), 1.0);
+        }
+        taps.copy(2, &block(100.0));
+        // The next block's stems are written, its sound not yet.
+        for s in 0..STEMS {
+            taps.copy_stem(2, s, &block(1_000.0), 0.5);
+        }
+        taps.copy_stem(DECKS, 0, &block(0.0), 1.0);
+        taps.copy_stem(2, STEMS, &block(0.0), 1.0);
+        let mut stems: Vec<Vec<f32>> = vec![Vec::new(); STEMS];
+        let mut main = Vec::new();
+        readers.read_box(2, |part, x| match part {
+            Some(s) => stems[s].extend_from_slice(x),
+            None => main.extend_from_slice(x),
+        });
+        assert_eq!(main, block(100.0));
+        for (s, got) in stems.iter().enumerate() {
+            assert_eq!(*got, block(10.0 * s as f32), "stem {s}");
+        }
+        taps.copy(2, &block(200.0));
+        let mut later = Vec::new();
+        readers.read_box(2, |part, x| {
+            if let Some(s) = part {
+                later.extend(x.iter().map(|v| (s, *v)));
+            }
+        });
+        let first: Vec<f32> = later.iter().filter(|(s, _)| *s == 0).map(|p| p.1).collect();
+        let halved: Vec<f32> = block(1_000.0).iter().map(|x| x * 0.5).collect();
+        assert_eq!(first, halved, "the waiting block, at its gain");
+        assert_eq!(
+            readers.stems[0][0].slots(),
+            0,
+            "another deck's stems untouched"
+        );
     }
 
     #[test]
