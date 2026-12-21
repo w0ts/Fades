@@ -312,7 +312,7 @@ impl DeckView {
 
     pub(crate) fn deck_type(&self) -> DeckType {
         if self.dn2.look.is_some() {
-            DeckType::Dn2
+            DeckType::Overbridge
         } else if self.live {
             DeckType::LiveInput
         } else if self.dvs.is_some() {
@@ -333,6 +333,15 @@ impl DeckView {
 /// (the Track Editor's look panel too).
 pub(crate) fn panel_button(icon: Icon, text: &str, on: bool, width: f32) -> toolkit::Button<'_> {
     toolkit::Button::icon_text(icon, text)
+        .lit(on)
+        .text_size(TEXT)
+        .size(vec2(width, ROW))
+}
+
+/// A text button the panel's size, for a choice made in a deck's panel
+/// (an Overbridge deck's box).
+pub(crate) fn panel_text_button(text: &str, on: bool, width: f32) -> toolkit::Button<'_> {
+    toolkit::Button::new(text)
         .lit(on)
         .text_size(TEXT)
         .size(vec2(width, ROW))
@@ -436,7 +445,7 @@ fn entry_icon(entry: Entry) -> Icon {
         Entry::DeckType(DeckType::Sample) => Icon::Pads,
         Entry::DeckType(DeckType::LiveInput) => Icon::Mic,
         Entry::DeckType(DeckType::Timecode) => Icon::Turntable,
-        Entry::DeckType(DeckType::Dn2) => Icon::Sequencer,
+        Entry::DeckType(DeckType::Overbridge) => Icon::Sequencer,
         Entry::DeckCount => Icon::FourDecks,
         Entry::OpenInLibrary => Icon::Folder,
     }

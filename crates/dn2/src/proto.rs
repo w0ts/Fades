@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
 //! The socket protocol between dn2d and its clients, the part Fades uses.
 //! Frame = `u32 LE length` + `u8 kind` + payload; the length counts kind +
-//! payload. Kinds this client does not use are kept as `Other`.
+//! payload. Integers are little-endian; a `str8` is a `u8` length and that
+//! many bytes of UTF-8; a list is a `u8` count and its entries; "text" is
+//! the rest of the payload, empty for none. Kinds this client does not use
+//! are kept as `Other`.
 
 use std::io::{self, Read, Write};
 
 /// The protocol version this client speaks; dn2d refuses another.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 /// The largest frame either side accepts (kind + payload).
 pub const MAX_FRAME: usize = 64 * 1024;
 
@@ -16,12 +19,39 @@ const WELCOME: u8 = 0x81;
 const DEVICE: u8 = 0x82;
 const AUDIO_STATE: u8 = 0x85;
 const REFUSED: u8 = 0x87;
+const BOXES: u8 = 0x89;
+
+/// The box a client asks for: by USB product id (0: any) and serial
+/// (empty: any). Neither: the only box, or the Digitone II.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Want {
+    pub usb_pid: u16,
+    pub serial: String,
+}
+
+/// A box on USB that dn2d can serve.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoxId {
+    pub usb_pid: u16,
+    /// Empty while the box is not on USB.
+    pub serial: String,
+    pub name: String,
+}
+
+/// The box a client is served: its channels, in the shared memory's order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoxInfo {
+    pub id: BoxId,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
     // client -> dn2d
     Hello {
         version: u16,
+        want: Want,
         name: String,
     },
     Audio(bool),
@@ -30,6 +60,8 @@ pub enum Msg {
         version: u16,
         pid: u32,
         shm: String,
+        served: BoxInfo,
+        boxes: Vec<BoxId>,
         device: Option<String>,
     },
     Device(Option<String>),
@@ -38,6 +70,8 @@ pub enum Msg {
         error: Option<String>,
     },
     Refused(String),
+    /// The boxes on USB changed.
+    Boxes(Vec<BoxId>),
     /// A kind this client does not read.
     Other(u8),
 }
@@ -58,16 +92,85 @@ fn flag(b: &[u8]) -> Result<bool, String> {
     }
 }
 
-fn u16_at(b: &[u8]) -> Result<u16, String> {
-    b.get(..2)
-        .map(|x| u16::from_le_bytes([x[0], x[1]]))
-        .ok_or_else(|| "short frame".to_string())
+/// Reads a payload field by field, front to back.
+struct Fields<'a>(&'a [u8]);
+
+impl<'a> Fields<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        if self.0.len() < n {
+            return Err("short frame".into());
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, String> {
+        let b = self.take(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn str8(&mut self) -> Result<String, String> {
+        let n = self.u8()? as usize;
+        text(self.take(n)?)
+    }
+
+    fn names(&mut self) -> Result<Vec<String>, String> {
+        (0..self.u8()?).map(|_| self.str8()).collect()
+    }
+
+    fn box_id(&mut self) -> Result<BoxId, String> {
+        Ok(BoxId {
+            usb_pid: self.u16()?,
+            serial: self.str8()?,
+            name: self.str8()?,
+        })
+    }
+
+    fn boxes(&mut self) -> Result<Vec<BoxId>, String> {
+        (0..self.u8()?).map(|_| self.box_id()).collect()
+    }
+
+    fn rest(self) -> &'a [u8] {
+        self.0
+    }
 }
 
-fn u32_at(b: &[u8]) -> Result<u32, String> {
-    b.get(..4)
-        .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
-        .ok_or_else(|| "short frame".to_string())
+/// `s` as a `str8`: cut at a character boundary to 255 bytes at most.
+fn put_str8(p: &mut Vec<u8>, s: &str) {
+    let mut n = s.len().min(255);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    p.push(n as u8);
+    p.extend_from_slice(&s.as_bytes()[..n]);
+}
+
+fn put_names(p: &mut Vec<u8>, names: &[String]) {
+    let n = names.len().min(255);
+    p.push(n as u8);
+    names[..n].iter().for_each(|s| put_str8(p, s));
+}
+
+fn put_box_id(p: &mut Vec<u8>, b: &BoxId) {
+    p.extend_from_slice(&b.usb_pid.to_le_bytes());
+    put_str8(p, &b.serial);
+    put_str8(p, &b.name);
+}
+
+fn put_boxes(p: &mut Vec<u8>, boxes: &[BoxId]) {
+    let n = boxes.len().min(255);
+    p.push(n as u8);
+    boxes[..n].iter().for_each(|b| put_box_id(p, b));
 }
 
 impl Msg {
@@ -75,8 +178,14 @@ impl Msg {
     pub fn encode(&self) -> Vec<u8> {
         let mut p = Vec::new();
         let kind = match self {
-            Self::Hello { version, name } => {
+            Self::Hello {
+                version,
+                want,
+                name,
+            } => {
                 p.extend_from_slice(&version.to_le_bytes());
+                p.extend_from_slice(&want.usb_pid.to_le_bytes());
+                put_str8(&mut p, &want.serial);
                 p.extend_from_slice(name.as_bytes());
                 HELLO
             }
@@ -88,13 +197,17 @@ impl Msg {
                 version,
                 pid,
                 shm,
+                served,
+                boxes,
                 device,
             } => {
-                let n = shm.len().min(255);
                 p.extend_from_slice(&version.to_le_bytes());
                 p.extend_from_slice(&pid.to_le_bytes());
-                p.push(n as u8);
-                p.extend_from_slice(&shm.as_bytes()[..n]);
+                put_str8(&mut p, shm);
+                put_box_id(&mut p, &served.id);
+                put_names(&mut p, &served.inputs);
+                put_names(&mut p, &served.outputs);
+                put_boxes(&mut p, boxes);
                 p.extend_from_slice(device.as_deref().unwrap_or("").as_bytes());
                 WELCOME
             }
@@ -111,6 +224,10 @@ impl Msg {
                 p.extend_from_slice(t.as_bytes());
                 REFUSED
             }
+            Self::Boxes(boxes) => {
+                put_boxes(&mut p, boxes);
+                BOXES
+            }
             Self::Other(kind) => *kind,
         };
         let mut f = Vec::with_capacity(5 + p.len());
@@ -123,30 +240,36 @@ impl Msg {
     /// One frame's kind + payload (the length already taken off).
     pub fn decode(frame: &[u8]) -> Result<Self, String> {
         let (&kind, p) = frame.split_first().ok_or("empty frame")?;
+        let mut f = Fields(p);
         Ok(match kind {
             HELLO => Self::Hello {
-                version: u16_at(p)?,
-                name: text(p.get(2..).unwrap_or_default())?,
+                version: f.u16()?,
+                want: Want {
+                    usb_pid: f.u16()?,
+                    serial: f.str8()?,
+                },
+                name: text(f.rest())?,
             },
             AUDIO => Self::Audio(flag(p)?),
-            WELCOME => {
-                let version = u16_at(p)?;
-                let pid = u32_at(p.get(2..).unwrap_or_default())?;
-                let n = *p.get(6).ok_or("short frame")? as usize;
-                let shm = p.get(7..7 + n).ok_or("short frame")?;
-                Self::Welcome {
-                    version,
-                    pid,
-                    shm: text(shm)?,
-                    device: opt(&p[7 + n..])?,
-                }
-            }
+            WELCOME => Self::Welcome {
+                version: f.u16()?,
+                pid: f.u32()?,
+                shm: f.str8()?,
+                served: BoxInfo {
+                    id: f.box_id()?,
+                    inputs: f.names()?,
+                    outputs: f.names()?,
+                },
+                boxes: f.boxes()?,
+                device: opt(f.rest())?,
+            },
             DEVICE => Self::Device(opt(p)?),
             AUDIO_STATE => Self::AudioState {
-                streaming: flag(p.get(..1).ok_or("short frame")?)?,
-                error: opt(&p[1..])?,
+                streaming: flag(f.take(1)?)?,
+                error: opt(f.rest())?,
             },
             REFUSED => Self::Refused(text(p)?),
+            BOXES => Self::Boxes(f.boxes()?),
             other => Self::Other(other),
         })
     }
@@ -183,11 +306,20 @@ pub fn read_msg(r: &mut impl Read) -> io::Result<Option<Msg>> {
 mod tests {
     use super::*;
 
+    fn syntakt() -> BoxId {
+        BoxId {
+            usb_pid: 0x0b4a,
+            serial: "S1".into(),
+            name: "Syntakt".into(),
+        }
+    }
+
     #[test]
     fn every_message_crosses_the_socket_unchanged() {
         let all = [
             Msg::Hello {
                 version: VERSION,
+                want: Want::default(),
                 name: "Fades".into(),
             },
             Msg::Audio(true),
@@ -195,12 +327,20 @@ mod tests {
                 version: VERSION,
                 pid: 42,
                 shm: "/dn2d.501".into(),
-                device: Some("Digitone II".into()),
+                served: BoxInfo {
+                    id: syntakt(),
+                    inputs: vec!["Main L".into(), "Main R".into()],
+                    outputs: vec!["Main L in".into()],
+                },
+                boxes: vec![syntakt(), BoxId::default()],
+                device: Some("Syntakt".into()),
             },
             Msg::Welcome {
                 version: VERSION,
                 pid: 1,
                 shm: "/x".into(),
+                served: BoxInfo::default(),
+                boxes: Vec::new(),
                 device: None,
             },
             Msg::Device(None),
@@ -209,6 +349,7 @@ mod tests {
                 error: Some("gone".into()),
             },
             Msg::Refused("old".into()),
+            Msg::Boxes(vec![syntakt()]),
         ];
         let mut wire = Vec::new();
         for m in &all {
@@ -219,6 +360,38 @@ mod tests {
             assert_eq!(read_msg(&mut r).unwrap().as_ref(), Some(m));
         }
         assert_eq!(read_msg(&mut r).unwrap(), None);
+    }
+
+    #[test]
+    fn a_hello_has_the_helper_s_bytes() {
+        // The helper's own example: product id 0x0b4a, serial "S1", name "F".
+        let hello = Msg::Hello {
+            version: 5,
+            want: Want {
+                usb_pid: 0x0b4a,
+                serial: "S1".into(),
+            },
+            name: "F".into(),
+        };
+        assert_eq!(
+            hello.encode(),
+            [
+                0x09, 0, 0, 0, 0x01, 0x05, 0x00, 0x4a, 0x0b, 0x02, b'S', b'1', b'F'
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_name_is_cut_at_a_character_boundary() {
+        let long = "é".repeat(200);
+        let m = Msg::Boxes(vec![BoxId {
+            name: long,
+            ..BoxId::default()
+        }]);
+        let Msg::Boxes(back) = Msg::decode(&m.encode()[4..]).unwrap() else {
+            panic!("not BOXES");
+        };
+        assert_eq!(back[0].name.len(), 254, "127 whole characters");
     }
 
     #[test]

@@ -590,6 +590,11 @@ pub enum DeckEvent {
     },
     /// A layout change from the deck's right-click menu.
     Layout(LayoutEdit),
+    /// An Overbridge deck's box picked in its panel.
+    OverbridgeBox {
+        deck: usize,
+        name: String,
+    },
     /// A DVS deck's setup changed in its own panel: its timecode settings
     /// and input pair.
     Dvs {

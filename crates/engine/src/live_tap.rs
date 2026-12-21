@@ -1,5 +1,6 @@
 //! A live input deck's trim and its tap: the input's samples, after the
-//! trim, copied for the screen (level meter, spectrum, scope).
+//! trim, copied for the screen (level meter, spectrum, scope). An
+//! Overbridge deck's sound goes to its deck's tap too, as it is.
 //!
 //! On the audio thread: no allocation, no lock. The rings are made once
 //! with the renderer; a full ring drops what does not fit. Nothing runs
@@ -132,13 +133,26 @@ impl Taps {
             return;
         };
         ramp.apply(stereo);
-        let n = ring.slots().min(stereo.len());
-        let n = n - n % 2;
-        if n > 0
-            && let Ok(chunk) = ring.write_chunk_uninit(n)
-        {
-            chunk.fill_from_iter(stereo[..n].iter().copied());
+        write(ring, stereo);
+    }
+
+    /// Copies a deck's stereo sound to its ring, as much as fits, without
+    /// touching it (an Overbridge deck: its box's main).
+    pub fn copy(&mut self, deck: usize, stereo: &[f32]) {
+        if let Some(ring) = self.rings.get_mut(deck) {
+            write(ring, stereo);
         }
+    }
+}
+
+/// Whole frames of `stereo` into `ring`, as many as fit.
+fn write(ring: &mut rtrb::Producer<f32>, stereo: &[f32]) {
+    let n = ring.slots().min(stereo.len());
+    let n = n - n % 2;
+    if n > 0
+        && let Ok(chunk) = ring.write_chunk_uninit(n)
+    {
+        chunk.fill_from_iter(stereo[..n].iter().copied());
     }
 }
 
@@ -166,6 +180,20 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 48_000;
+
+    #[test]
+    fn a_copy_reaches_the_reader_untouched_and_whole_frames_only() {
+        let (mut taps, mut readers) = taps(RATE);
+        taps.set_gain(1, 4.0);
+        let sound: Vec<f32> = (0..9).map(|i| i as f32 * 0.1).collect();
+        taps.copy(1, &sound);
+        taps.copy(DECKS, &sound);
+        let mut got = Vec::new();
+        let ring = &mut readers.rings[1];
+        let chunk = ring.read_chunk(ring.slots()).unwrap();
+        got.extend(chunk);
+        assert_eq!(got, sound[..8], "no gain, the odd sample left out");
+    }
 
     #[test]
     fn at_unity_the_input_is_left_bit_for_bit() {

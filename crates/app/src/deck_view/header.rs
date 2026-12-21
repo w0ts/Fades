@@ -197,7 +197,10 @@ impl DeckView {
             && self.dn2.look.is_none();
         let (title, artist, comment) = match (&self.loading, &loaded) {
             _ if self.dn2.look.is_some() => (
-                "Wishes".to_owned(),
+                self.dn2
+                    .look
+                    .as_ref()
+                    .map_or_else(String::new, crate::dn2::Look::title),
                 self.dn2
                     .look
                     .as_ref()

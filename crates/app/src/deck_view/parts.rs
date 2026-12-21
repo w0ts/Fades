@@ -330,7 +330,7 @@ pub fn offers(deck_type: DeckType, current: DeckType, on: (bool, bool, bool)) ->
     let allowed = match deck_type {
         DeckType::Sample => sample_decks,
         DeckType::Timecode => timecode,
-        DeckType::Dn2 => dn2,
+        DeckType::Overbridge => dn2,
         DeckType::Track | DeckType::LiveInput => true,
     };
     allowed || deck_type == current

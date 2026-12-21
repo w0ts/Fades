@@ -2,7 +2,8 @@
 //! input picker, its gain knob, the input's level before and after the
 //! gain, the stereo spread, and a spectrum and a scope of what comes in;
 //! the analysers draw the signal blue, orange when high, red at clipping
-//! ([`zone`]).
+//! ([`zone`]). An Overbridge deck shows the same analysers of its box's
+//! sound, with a scrolling waveform ([`scroll`]) and no input controls.
 //!
 //! The engine copies the input of each live deck, after its gain, to a ring
 //! (`fades_engine::live_tap`); each frame the app empties it into the deck's
@@ -10,6 +11,7 @@
 //! before the gain is the device's own input meter.
 
 pub mod analyser;
+pub mod scroll;
 pub(crate) mod spread;
 mod view;
 pub mod zone;
@@ -146,6 +148,10 @@ pub struct LiveView {
     picked: Option<crate::mixer_view::Picked>,
     /// Where the last frame drew the parts (tests).
     pub(crate) drawn: Option<Drawn>,
+    /// The deck plays an Overbridge box, not an input: no picker, gain or
+    /// raw meter; a scrolling waveform instead.
+    pub(crate) from_box: bool,
+    scroll: scroll::Scroll,
 }
 
 /// The deck's input: its routing (the setting), the device's inputs and
@@ -191,7 +197,22 @@ impl LiveView {
             raw_hold: crate::clip_meter::Hold::default(),
             picked: None,
             drawn: None,
+            from_box: false,
+            scroll: scroll::Scroll::new(sample_rate),
         }
+    }
+
+    /// The view of an Overbridge deck's sound.
+    pub fn of_box(sample_rate: u32) -> Self {
+        Self {
+            from_box: true,
+            ..Self::new(sample_rate, DeckInput::default())
+        }
+    }
+
+    /// The scrolling waveform's bins, oldest first.
+    pub fn scroll(&self) -> &scroll::Scroll {
+        &self.scroll
     }
 
     /// Stereo samples from the engine's tap, oldest first.
@@ -199,6 +220,7 @@ impl LiveView {
         for frame in stereo.as_chunks::<2>().0 {
             self.levels.feed(*frame);
             self.history.push(f32::midpoint(frame[0], frame[1]));
+            self.scroll.push(*frame);
         }
         self.spread.feed(stereo);
         self.pending += stereo.len() / 2;
@@ -279,9 +301,16 @@ impl App {
             .map_or(44_100, |e| e.info().sample_rate);
         for d in 0..DECKS.min(self.decks.len()) {
             let deck = &mut self.decks[d];
+            if deck.dn2.look.is_some() && !deck.live {
+                feed_box_view(deck, d, rate, &mut self.engine);
+                continue;
+            }
             if !deck.live {
                 deck.live_view = None;
                 continue;
+            }
+            if deck.live_view.as_ref().is_some_and(|v| v.from_box) {
+                deck.live_view = None;
             }
             let saved = &mut self.settings.live_input.decks[d];
             let fresh = deck.live_view.is_none();
@@ -308,6 +337,30 @@ impl App {
                     engine.controller().read_live_input(d, |s| view.feed(s));
                 }
             }
+        }
+    }
+}
+
+/// An Overbridge deck's view: made on its first frame, fed from the tap the
+/// engine copies the box's sound to.
+fn feed_box_view(
+    deck: &mut crate::deck_view::DeckView,
+    d: usize,
+    rate: u32,
+    engine: &mut Result<fades_engine::Engine, String>,
+) {
+    if deck.live_view.as_ref().is_some_and(|v| !v.from_box) {
+        deck.live_view = None;
+    }
+    let fresh = deck.live_view.is_none();
+    let view = deck
+        .live_view
+        .get_or_insert_with(|| Box::new(LiveView::of_box(rate)));
+    if let Ok(engine) = engine {
+        if fresh {
+            engine.controller().read_live_input(d, |_| {});
+        } else {
+            engine.controller().read_live_input(d, |s| view.feed(s));
         }
     }
 }

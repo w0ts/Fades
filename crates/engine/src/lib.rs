@@ -1873,6 +1873,7 @@ impl Renderer {
                 let buf = &mut self.deck_buffers[ch][..len];
                 deck.render(buf, &mut self.stem_strips[ch], filter);
                 deck.follow(frames, clock.clock_bpm, clock_from);
+                self.live_taps.copy(ch, buf);
                 if ch < FX_CHANNELS {
                     self.fx.process(ch, buf, &contexts[ch]);
                 }

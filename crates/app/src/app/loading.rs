@@ -413,6 +413,10 @@ impl App {
                 }
                 DeckEvent::DroppedAnalyzed(deck) => self.keep_dropped(deck),
                 DeckEvent::ShowInBrowser(track) => self.browser.jump_to_track(track),
+                DeckEvent::OverbridgeBox { deck, name } => {
+                    let commands = self.dn2.choose(deck, Some(name));
+                    self.outbox.extend(commands);
+                }
                 DeckEvent::TapGrid {
                     deck,
                     tapped,

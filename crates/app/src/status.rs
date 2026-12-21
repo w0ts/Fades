@@ -52,8 +52,10 @@ pub enum DeckType {
     LiveInput,
     /// A track deck played from a timecode record on a turntable.
     Timecode,
-    /// A Digitone II running Wishes, played through its helper.
-    Dn2,
+    /// An Overbridge box (with Wishes' extras when it runs Wishes),
+    /// played through its helper. Saved by earlier versions as `Dn2`.
+    #[serde(alias = "Dn2")]
+    Overbridge,
 }
 
 impl DeckType {
@@ -62,7 +64,7 @@ impl DeckType {
         Self::Timecode,
         Self::Sample,
         Self::LiveInput,
-        Self::Dn2,
+        Self::Overbridge,
     ];
 
     /// The type of a deck whose timecode is `on`: a track deck turns DVS.
@@ -91,7 +93,7 @@ impl DeckType {
             Self::Sample => "Sample",
             Self::LiveInput => "Live Input",
             Self::Timecode => "DVS",
-            Self::Dn2 => "Wishes",
+            Self::Overbridge => "Overbridge",
         }
     }
 }
@@ -205,6 +207,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deck_saved_as_a_dn2_deck_reads_as_an_overbridge_deck() {
+        let earlier: DeckType = serde_json::from_str(r#""Dn2""#).unwrap();
+        assert_eq!(earlier, DeckType::Overbridge);
+        assert_eq!(serde_json::to_string(&earlier).unwrap(), r#""Overbridge""#);
+    }
 
     #[test]
     fn link_is_read_with_the_status_and_off_when_an_earlier_version_saved_it() {

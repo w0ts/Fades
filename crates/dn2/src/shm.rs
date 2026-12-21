@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
 //! dn2d's audio rings in shared memory, the reader's side: one writer
 //! (dn2d), any number of readers, each with its own position. The writer
-//! never waits. Layout version 1: a 4 KiB header, 256 transfer stamps, then
-//! 42 planar rings of `CAPACITY` f32. Every shared word is read through
+//! never waits. Layout version 2: a 4 KiB header (with the box's channel
+//! count and USB product id), 256 transfer stamps, then one planar ring of
+//! `CAPACITY` f32 per channel of the box. Every shared word is read through
 //! atomics: no lock, no allocation, no system call on the audio path.
+//!
+//! A reader's frames are always `CHANNELS` wide (the Digitone II's layout):
+//! a box with fewer channels leaves the rest silent; its main is the first
+//! pair, as on every box.
 
 pub use crate::ring::{CAPACITY, CHANNELS, FrameSource, MARGIN};
 use crate::sys::SharedMemory;
@@ -11,49 +16,57 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"DN2DSHM1");
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const STAMPS: usize = 256;
+/// The most channels a box's region holds.
+pub const MAX_CHANNELS: usize = 64;
 
 const OFF_MAGIC: usize = 0;
 const OFF_VERSION: usize = 8;
 const OFF_CHANNELS: usize = 12;
 const OFF_CAPACITY: usize = 16;
 const OFF_STAMPS: usize = 24;
+const OFF_USB_PID: usize = 40;
+const HEADER_LEN: usize = 4096;
 const OFF_WRITE: usize = 64;
 const OFF_STREAMING: usize = 192;
 const DATA_BASE: usize = 8192;
-pub const SHM_LEN: usize = DATA_BASE + CHANNELS * CAPACITY * 4;
+/// The region's length for a box of `channels` channels.
+pub const fn shm_len(channels: usize) -> usize {
+    DATA_BASE + channels * CAPACITY * 4
+}
 const _: () = assert!(CAPACITY.is_power_of_two());
 
 /// A read-only mapping of dn2d's region.
 #[derive(Debug)]
 pub struct Shm {
     mem: SharedMemory,
+    /// The box's channels in the region (its frame width).
+    channels: usize,
 }
 
 impl Shm {
-    /// Maps the region `name` and checks its layout.
+    /// Maps the region `name`: its header first, for the channel count,
+    /// then the whole of it; checks the layout.
     pub fn open(name: &str) -> Result<Arc<Self>, String> {
+        let header = SharedMemory::open(name, HEADER_LEN)?;
+        let channels = check(&header)?;
         let shm = Self {
-            mem: SharedMemory::open(name, SHM_LEN)?,
+            mem: SharedMemory::open(name, shm_len(channels))?,
+            channels,
         };
-        shm.check()?;
+        check(&shm.mem)?;
         Ok(Arc::new(shm))
     }
 
-    fn check(&self) -> Result<(), String> {
-        if self.mem.word64(OFF_MAGIC).load(Acquire) != MAGIC {
-            return Err("shared memory: not the helper's region".into());
-        }
-        let got = [OFF_VERSION, OFF_CHANNELS, OFF_CAPACITY, OFF_STAMPS]
-            .map(|o| self.mem.word32(o).load(Relaxed));
-        let want = [VERSION, CHANNELS as u32, CAPACITY as u32, STAMPS as u32];
-        if got != want {
-            return Err(format!(
-                "shared memory layout {got:?} (version, channels, capacity, stamps), this build reads {want:?}"
-            ));
-        }
-        Ok(())
+    /// The box's channels in the region.
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// The box's USB product id.
+    pub fn usb_pid(&self) -> u32 {
+        self.mem.word32(OFF_USB_PID).load(Relaxed)
     }
 
     /// Frames published since dn2d started.
@@ -72,6 +85,33 @@ impl Shm {
                 .load(Relaxed),
         )
     }
+}
+
+/// Checks the header's layout; the box's channel count.
+fn check(mem: &SharedMemory) -> Result<usize, String> {
+    if mem.word64(OFF_MAGIC).load(Acquire) != MAGIC {
+        return Err("shared memory: not the helper's region".into());
+    }
+    let [version, channels, capacity, stamps] =
+        [OFF_VERSION, OFF_CHANNELS, OFF_CAPACITY, OFF_STAMPS].map(|o| mem.word32(o).load(Relaxed));
+    layout(version, channels, capacity, stamps)
+}
+
+/// Whether a header's numbers are the layout this build reads: the box's
+/// channel count when they are.
+fn layout(version: u32, channels: u32, capacity: u32, stamps: u32) -> Result<usize, String> {
+    let channels = channels as usize;
+    if version != VERSION || capacity as usize != CAPACITY || stamps as usize != STAMPS {
+        return Err(format!(
+            "shared memory layout {:?} (version, capacity, stamps), this build reads {:?}",
+            [version, capacity, stamps],
+            [VERSION, CAPACITY as u32, STAMPS as u32],
+        ));
+    }
+    if !(1..=MAX_CHANNELS).contains(&channels) {
+        return Err(format!("shared memory: {channels} channels"));
+    }
+    Ok(channels)
 }
 
 /// One reader with its own position; never blocks the writer. Starts at
@@ -132,9 +172,11 @@ impl FrameSource for RingReader {
             .enumerate()
         {
             let slot = (self.pos + k as u64) as usize & (CAPACITY - 1);
-            for (ch, x) in frame.iter_mut().enumerate() {
+            let (theirs, beyond) = frame.split_at_mut(self.shm.channels.min(CHANNELS));
+            for (ch, x) in theirs.iter_mut().enumerate() {
                 *x = self.shm.sample(ch, slot);
             }
+            beyond.fill(0.0);
         }
         // Overtaken while copying: the oldest frames may be torn, drop all.
         let w2 = self.shm.written();
@@ -150,5 +192,32 @@ impl FrameSource for RingReader {
         let n = frames.min(self.available());
         self.pos += n;
         n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_of_any_width_up_to_the_most_is_read() {
+        assert_eq!(layout(2, 42, 16_384, 256), Ok(42), "Digitone II");
+        assert_eq!(layout(2, 12, 16_384, 256), Ok(12), "Digitakt");
+        assert_eq!(layout(2, 64, 16_384, 256), Ok(64));
+        assert!(layout(2, 0, 16_384, 256).is_err());
+        assert!(layout(2, 65, 16_384, 256).is_err());
+    }
+
+    #[test]
+    fn another_layout_is_refused() {
+        assert!(layout(1, 42, 16_384, 256).is_err(), "the earlier version");
+        assert!(layout(2, 42, 8192, 256).is_err());
+        assert!(layout(2, 42, 16_384, 128).is_err());
+    }
+
+    #[test]
+    fn the_region_grows_with_the_box_s_channels() {
+        assert_eq!(shm_len(42), 8192 + 42 * 65_536);
+        assert_eq!(shm_len(4), 8192 + 4 * 65_536);
     }
 }

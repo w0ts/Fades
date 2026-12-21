@@ -3,7 +3,8 @@
 //! on the mixer, each with its clip light), the stereo spread, then the
 //! spectrum and the scope, with the switches (STEREO, SPEC, SCOPE) that
 //! show them. The signal is drawn blue, orange when high, red at clipping
-//! (`super::zone`).
+//! (`super::zone`). An Overbridge deck's panel has no picker, knob or raw
+//! meter: its scrolling waveform runs over the meter and the analysers.
 
 use eframe::egui::{
     Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
@@ -41,6 +42,10 @@ const SPREAD_MAX: f32 = 220.0;
 const SPACE: f32 = 6.0;
 /// The narrowest the spectrum and scope area shows.
 const AREA_LEAST: f32 = 40.0;
+/// An Overbridge panel's waveform: its share of the height, and the least
+/// height left under it for the meter and the analysers.
+const SCROLL_SHARE: f32 = 0.4;
+const UNDER_SCROLL_LEAST: f32 = 40.0;
 
 impl DeckView {
     /// The live input's panel, `height` tall across the width left: all
@@ -113,6 +118,27 @@ fn parts(inner: Rect, stereo: bool) -> Parts {
         (picker, knob)
     };
     let readout = stacked && knob.height() - READOUT_LINE - caption >= 24.0;
+    meters_and_analysers(inner, stereo, picker, knob, readout, 2.0)
+}
+
+/// An Overbridge panel's parts in `inner`: its one meter at the left, then
+/// the spread and the analysers as in an input's panel.
+fn box_parts(inner: Rect, stereo: bool) -> Parts {
+    let start = Rect::from_min_size(pos2(inner.left() - SPACE, inner.top()), Vec2::ZERO);
+    meters_and_analysers(inner, stereo, start, start, false, 1.0)
+}
+
+/// The meters after `knob` (`count` of them: raw then gain, or one), the
+/// spread and the analysers in the rest of `inner`.
+fn meters_and_analysers(
+    inner: Rect,
+    stereo: bool,
+    picker: Rect,
+    knob: Rect,
+    readout: bool,
+    count: f32,
+) -> Parts {
+    let h = inner.height();
     let names = h >= METER_NAMES;
     let bars_bottom = if names {
         inner.bottom() - NAME_LINE
@@ -127,8 +153,8 @@ fn parts(inner: Rect, stereo: bool) -> Parts {
             pos2(x + crate::clip_meter::WIDTH, bars_bottom),
         )
     };
-    let (raw, meter) = (slot(0.0), slot(1.0));
-    let after_meters = knob.right() + SPACE + 2.0 * METER_SLOT + SPACE;
+    let (raw, meter) = (slot(count - 2.0), slot(count - 1.0));
+    let after_meters = knob.right() + SPACE + count * METER_SLOT + SPACE;
     let room = inner.right() - after_meters;
     let side = h.min(SPREAD_MAX).min(room / 2.0);
     let spread = (stereo && side >= 24.0).then(|| {
@@ -156,14 +182,36 @@ fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2) {
     view.analyse();
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let t = theme::get(ui.ctx());
-    let inner = rect.shrink(if rect.height() < 60.0 { 2.0 } else { 4.0 });
-    let parts = parts(inner, view.settings.stereo);
-    picker(ui, view, parts.picker);
-    let knob = gain_knob(ui, view, parts.knob, parts.readout, &t);
-    raw_meter(ui, view, parts.raw, &t);
+    let mut inner = rect.shrink(if rect.height() < 60.0 { 2.0 } else { 4.0 });
+    if view.from_box {
+        let strip = inner.height() * SCROLL_SHARE;
+        if inner.height() - strip >= UNDER_SCROLL_LEAST {
+            let top = Rect::from_min_size(inner.min, vec2(inner.width(), strip));
+            scroll_waveform(ui, view, top, &t);
+            inner.min.y = top.bottom() + SPACE;
+        }
+    }
+    let parts = if view.from_box {
+        box_parts(inner, view.settings.stereo)
+    } else {
+        parts(inner, view.settings.stereo)
+    };
+    let knob = if view.from_box {
+        parts.knob
+    } else {
+        picker(ui, view, parts.picker);
+        let knob = gain_knob(ui, view, parts.knob, parts.readout, &t);
+        raw_meter(ui, view, parts.raw, &t);
+        knob
+    };
     level_meter(ui, view, parts.meter, &t);
     if parts.names {
-        for (rect, name) in [(parts.raw, tr("RAW")), (parts.meter, tr("GAIN"))] {
+        let names: &[(Rect, &str)] = if view.from_box {
+            &[(parts.meter, tr("OUT"))]
+        } else {
+            &[(parts.raw, tr("RAW")), (parts.meter, tr("GAIN"))]
+        };
+        for &(rect, name) in names {
             ui.painter().text(
                 pos2(rect.center().x, rect.bottom() + NAME_LINE / 2.0 + 1.0),
                 Align2::CENTER_CENTER,
@@ -194,6 +242,28 @@ fn show(ui: &mut Ui, view: &mut LiveView, size: Vec2) {
         scope,
         switches,
     });
+}
+
+/// The scrolling waveform in `rect`: one bar per bin, mirrored round the
+/// middle, the newest at the right edge, coloured by its level's zone.
+fn scroll_waveform(ui: &mut Ui, view: &LiveView, rect: Rect, t: &Theme) {
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, t.well);
+    let bins = view.scroll().bins();
+    let n = bins.len();
+    let step = rect.width() / super::scroll::BINS as f32;
+    let middle = rect.center().y;
+    let half = rect.height() / 2.0;
+    for (i, level) in bins.enumerate() {
+        let x = rect.right() - (n - i) as f32 * step;
+        let h = (analyser::meter_fraction(level) * half).max(0.5);
+        painter.line_segment(
+            [pos2(x, middle - h), pos2(x, middle + h)],
+            Stroke::new(step.max(1.0), Zone::of_level(level).colour(t)),
+        );
+    }
+    ui.allocate_rect(rect, Sense::hover())
+        .on_hover_text(tr("What the box plays, the last six seconds"));
 }
 
 /// The input picker: the same button and list as the DVS panel's, with

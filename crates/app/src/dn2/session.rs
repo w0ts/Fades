@@ -10,12 +10,12 @@ use std::time::{Duration, SystemTime};
 
 use fades_dn2::client::{self, Client};
 use fades_dn2::hostsync::SyncShm;
+use fades_dn2::proto::Want;
 use fades_dn2::shm::{RingReader, Shm};
-use fades_dn2::wishes::keeper::KeeperState;
 use fades_engine::dn2_deck::Dn2Deck;
 
-use super::Link;
 use super::port::KeeperPort;
+use super::{Link, is_dn2_port, same_box};
 use crate::i18n::tr;
 
 /// The most frames one render asks of the deck.
@@ -24,6 +24,8 @@ const STEP: Duration = Duration::from_millis(50);
 
 pub enum Event {
     Link(Link),
+    /// The box's name, as the helper gives it.
+    Name(String),
     /// A deck for the engine, on the helper's current ring.
     Deck(Box<Dn2Deck>),
     /// The DN2 or the helper is gone: the channel falls silent.
@@ -47,6 +49,7 @@ impl std::fmt::Debug for Event {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Link(l) => write!(f, "Link({l:?})"),
+            Self::Name(n) => write!(f, "Name({n})"),
             Self::Deck(_) => f.write_str("Deck"),
             Self::NoDeck => f.write_str("NoDeck"),
         }
@@ -54,14 +57,16 @@ impl std::fmt::Debug for Event {
 }
 
 impl Session {
-    pub fn start() -> Self {
+    /// A session for the box `chosen` (`None`: the only box, or the
+    /// Digitone II).
+    pub fn start(chosen: Option<String>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let (ask_tx, ask_rx) = channel();
         let (event_tx, event_rx) = channel();
         let stopping = Arc::clone(&stop);
         let thread = std::thread::Builder::new()
             .name("dn2-session".into())
-            .spawn(move || Worker::new(ask_rx, event_tx).run(&stopping))
+            .spawn(move || Worker::new(chosen, ask_rx, event_tx).run(&stopping))
             .map_err(|e| log::warn!("DN2 session: {e}"))
             .ok();
         Self {
@@ -114,14 +119,25 @@ struct Worker {
     /// The helper's ring and DN2 the last deck was built on.
     built: Option<(u64, String)>,
     link: Link,
+    /// The deck's box by name, and what the helper is asked for: none at
+    /// first, then the box of that name in the helper's list.
+    chosen: Option<String>,
+    want: Want,
 }
 
 impl Worker {
-    fn new(asks: Receiver<Ask>, events: Sender<Event>) -> Self {
+    fn new(chosen: Option<String>, asks: Receiver<Ask>, events: Sender<Event>) -> Self {
+        let keeper = if chosen.as_deref().is_none_or(is_dn2_port) {
+            KeeperPort::new()
+        } else {
+            KeeperPort::without_port()
+        };
         Self {
+            chosen,
+            want: Want::default(),
             asks,
             events,
-            keeper: KeeperPort::new(),
+            keeper,
             client: None,
             output: None,
             built: None,
@@ -164,12 +180,15 @@ impl Worker {
             self.built = None;
         }
         self.keeper.step();
-        if *self.keeper.state() != KeeperState::Running {
+        if !self.keeper.ready() {
             self.tell(Link::Starting(self.keeper.message()));
             return;
         }
         if self.client.is_none() {
             self.connect();
+        }
+        if !self.served_the_chosen_box() {
+            return;
         }
         self.follow_helper();
         self.build_deck();
@@ -177,7 +196,7 @@ impl Worker {
 
     fn connect(&mut self) {
         self.tell(Link::Starting(tr("Starting the DN2's audio…").to_string()));
-        match Client::connect("Fades") {
+        match Client::connect("Fades", self.want.clone()) {
             Ok((client, events)) => {
                 if let Err(e) = client.set_audio(true) {
                     log::warn!("DN2 audio: {e}");
@@ -192,6 +211,40 @@ impl Worker {
                 ));
             }
         }
+    }
+
+    /// Whether the helper serves the deck's box; when it serves another,
+    /// the client asks again for the chosen one by its id.
+    fn served_the_chosen_box(&mut self) -> bool {
+        let (Some(chosen), Some((client, _))) = (&self.chosen, &self.client) else {
+            return self.client.is_some();
+        };
+        let served = client.served().id;
+        if same_box(&served.name, chosen) {
+            return true;
+        }
+        let Some(listed) = client
+            .boxes()
+            .into_iter()
+            .find(|b| same_box(&b.name, chosen))
+        else {
+            self.tell(Link::Trouble(
+                tr("The helper does not serve this box.").to_string(),
+            ));
+            return false;
+        };
+        let want = Want {
+            usb_pid: listed.usb_pid,
+            serial: listed.serial,
+        };
+        if want == self.want {
+            return true;
+        }
+        log::info!("Overbridge: asking the helper for {chosen}");
+        self.want = want;
+        self.client = None;
+        self.built = None;
+        false
     }
 
     /// The helper's news: a restart or a DN2 that left drop the deck.
@@ -217,7 +270,9 @@ impl Worker {
                     return;
                 }
                 client::Event::Audio { error: Some(e), .. } => log::warn!("DN2 audio: {e}"),
-                client::Event::Device(Some(_)) | client::Event::Audio { .. } => {}
+                client::Event::Device(Some(_))
+                | client::Event::Audio { .. }
+                | client::Event::Boxes(_) => {}
             }
         }
     }
@@ -234,6 +289,7 @@ impl Worker {
         if self.built.as_ref() == Some(&place) {
             return;
         }
+        self.emit(Event::Name(client.served().id.name));
         let name = client.shm_name();
         let deck = Shm::open(&name).map(|shm| {
             let sync = SyncShm::open(&name)

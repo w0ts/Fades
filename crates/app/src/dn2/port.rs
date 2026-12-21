@@ -2,8 +2,8 @@
 //! keeper's requests and answers over it (`KeeperPort`), which keep the
 //! DN2 in its Overbridge mode while a deck uses it.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 use fades_dn2::wishes::cue_lease::CueLease;
 use fades_dn2::wishes::frame;
 use fades_dn2::wishes::keeper::{KeeperConfig, KeeperState, UsbModeKeeper};
+use fades_dn2::wishes::probe::{Firmware, Probe};
 use fades_dn2::wishes::usbmode::{CMD_USB_MODE, REPLY_TIMEOUT, UsbModeRequest};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 
-use super::is_dn2_port;
+use super::{box_names, is_dn2_port};
+use crate::i18n::tr;
 
 const CLIENT: &str = "Fades DN2";
 /// How often the watch looks at the MIDI ports.
@@ -23,11 +25,26 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// for about 2.5 s while the DN2 changes its mode.
 const KEEPER_LOOKS_EVERY: Duration = Duration::from_millis(400);
 
-/// Whether a DN2's MIDI port is there: looked at by a thread of its own,
-/// every two seconds.
+/// The Overbridge boxes whose MIDI ports are there: looked at by a thread
+/// of its own, every two seconds.
 #[derive(Debug)]
 pub struct Watch {
-    seen: Arc<AtomicBool>,
+    boxes: Arc<Mutex<Vec<String>>>,
+}
+
+/// The boxes whose MIDI ports are listed right now.
+fn boxes_listed() -> Vec<String> {
+    MidiOutput::new(CLIENT).map_or_else(
+        |_| Vec::new(),
+        |out| {
+            let names: Vec<String> = out
+                .ports()
+                .iter()
+                .filter_map(|p| out.port_name(p).ok())
+                .collect();
+            box_names(names.iter().map(String::as_str))
+        },
+    )
 }
 
 /// Whether a DN2's MIDI port is listed right now.
@@ -41,24 +58,28 @@ fn dn2_listed() -> bool {
 
 impl Watch {
     pub fn start() -> Self {
-        let seen = Arc::new(AtomicBool::new(false));
-        let shared = Arc::clone(&seen);
+        let boxes = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::clone(&boxes);
         let spawned = std::thread::Builder::new()
             .name("dn2-watch".into())
             .spawn(move || {
                 loop {
-                    shared.store(dn2_listed(), Ordering::Relaxed);
+                    let now = boxes_listed();
+                    *shared.lock().unwrap_or_else(PoisonError::into_inner) = now;
                     std::thread::sleep(LOOK_EVERY);
                 }
             });
         if let Err(e) = spawned {
-            log::warn!("DN2 watch: {e}");
+            log::warn!("Overbridge watch: {e}");
         }
-        Self { seen }
+        Self { boxes }
     }
 
-    pub fn seen(&self) -> bool {
-        self.seen.load(Ordering::Relaxed)
+    pub fn boxes(&self) -> Vec<String> {
+        self.boxes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -96,9 +117,17 @@ fn open(answers: &Sender<Vec<u8>>) -> Option<Open> {
     Some(Open { out, _input: input })
 }
 
-/// The keeper on the DN2's port, and the cue flag held while the DN2 is
-/// in its Overbridge mode: call `step` often (every 50 ms or so).
+/// The box's port: first the probe asks whether it runs Wishes; only then
+/// the keeper (which holds a Wishes box in its Overbridge mode) and the cue
+/// flag run. A box without Wishes is sent nothing more. Call `step` often
+/// (every 50 ms or so).
 pub struct KeeperPort {
+    /// The box may run Wishes (a Digitone II): its port is used. Another
+    /// box's never is.
+    port: bool,
+    probe: Probe,
+    /// The keeper was started or woken for the port as it is now open.
+    woken: bool,
     keeper: UsbModeKeeper,
     lease: CueLease,
     /// Set while the DN2 confirms its cue pair carries the cued track.
@@ -120,9 +149,22 @@ impl std::fmt::Debug for KeeperPort {
 }
 
 impl KeeperPort {
+    /// For a Digitone II, which may run Wishes.
     pub fn new() -> Self {
+        Self::with_port(true)
+    }
+
+    /// For another box: nothing is sent to it, it is ready at once.
+    pub fn without_port() -> Self {
+        Self::with_port(false)
+    }
+
+    fn with_port(port: bool) -> Self {
         let (tx, rx) = channel();
         Self {
+            port,
+            probe: Probe::new(),
+            woken: false,
             keeper: UsbModeKeeper::new(KeeperConfig::default(), Instant::now()),
             lease: CueLease::new(),
             cue_pair: Arc::new(AtomicBool::new(false)),
@@ -139,8 +181,33 @@ impl KeeperPort {
         self.keeper.state()
     }
 
+    /// What the deck shows while the box is not ready.
     pub fn message(&self) -> String {
-        self.keeper.message()
+        if !self.port {
+            return String::new();
+        }
+        match self.probe.firmware() {
+            Firmware::Asking => tr("Asking the box…").to_string(),
+            Firmware::Wishes => self.keeper.message(),
+            Firmware::Other => String::new(),
+        }
+    }
+
+    /// The box can stream: a Wishes box held in its Overbridge mode, or a
+    /// box without Wishes (the User set its USB mode on the box) whose port
+    /// is there.
+    pub fn ready(&self) -> bool {
+        !self.port
+            || self.open.is_some()
+                && match self.probe.firmware() {
+                    Firmware::Asking => false,
+                    Firmware::Wishes => *self.keeper.state() == KeeperState::Running,
+                    Firmware::Other => true,
+                }
+    }
+
+    fn wishes(&self) -> bool {
+        self.probe.firmware() == Firmware::Wishes
     }
 
     /// The flag the engine's deck reads: the cue pair is the cue.
@@ -173,20 +240,18 @@ impl KeeperPort {
         match (self.open.is_some(), dn2_listed()) {
             (true, false) => {
                 self.open = None;
-                let r = self.keeper.on_port_gone(now);
-                self.send(r);
+                // It may come back with another firmware: ask again then.
+                self.probe = Probe::new();
+                self.woken = false;
+                if self.started {
+                    let r = self.keeper.on_port_gone(now);
+                    self.send(r);
+                }
             }
             (false, true) => {
                 self.open = open(&self.tx);
                 if self.open.is_some() {
                     log::info!("DN2: MIDI port open");
-                    let r = if self.started {
-                        self.keeper.on_port_back(now)
-                    } else {
-                        self.started = true;
-                        self.keeper.start(now)
-                    };
-                    self.send(r);
                 }
             }
             _ => {}
@@ -195,11 +260,21 @@ impl KeeperPort {
 
     /// The port's comings and goings, the answers, the timeouts, the clock.
     pub fn step(&mut self) {
+        if !self.port {
+            return;
+        }
         let now = Instant::now();
         if self.looked.is_none_or(|t| now - t >= KEEPER_LOOKS_EVERY) {
             self.looked = Some(now);
             self.look(now);
         }
+        self.ask(now);
+        if !self.wishes() {
+            self.rx.try_iter().for_each(drop);
+            self.cue_pair.store(false, Ordering::Relaxed);
+            return;
+        }
+        self.wake(now);
         while let Ok(message) = self.rx.try_recv() {
             if let Some(reply) = frame::decode_reply(&message) {
                 if reply.cmd == CMD_USB_MODE {
@@ -230,10 +305,49 @@ impl KeeperPort {
         }
     }
 
-    /// Asks the DN2 back to its saved mode; keeps stepping until done or
-    /// the keeper gives up.
+    /// While the port is open and the probe still asks: its HELLO, and the
+    /// answers, which only the probe reads until it knows.
+    fn ask(&mut self, now: Instant) {
+        if self.open.is_none() || self.probe.firmware() != Firmware::Asking {
+            return;
+        }
+        while let Ok(message) = self.rx.try_recv() {
+            if let Some(reply) = frame::decode_reply(&message) {
+                self.probe.on_reply(&reply);
+            }
+        }
+        let hello = self.probe.tick(now);
+        self.send_raw(hello);
+        match self.probe.firmware() {
+            Firmware::Wishes => log::info!("DN2: the box runs Wishes"),
+            Firmware::Other => log::info!("DN2: the box runs no Wishes: no Wishes requests"),
+            Firmware::Asking => {}
+        }
+    }
+
+    /// A Wishes box whose port just opened: the keeper starts (the first
+    /// time) or learns the port is back.
+    fn wake(&mut self, now: Instant) {
+        if self.woken || self.open.is_none() {
+            return;
+        }
+        self.woken = true;
+        let r = if self.started {
+            self.keeper.on_port_back(now)
+        } else {
+            self.started = true;
+            self.keeper.start(now)
+        };
+        self.send(r);
+    }
+
+    /// Asks a Wishes box back to its saved mode; keeps stepping until done
+    /// or the keeper gives up. A box without Wishes is left as it is.
     pub fn quit(&mut self) {
         self.cue_pair.store(false, Ordering::Relaxed);
+        if !self.started || !self.wishes() {
+            return;
+        }
         let end = self.lease.end();
         self.send_raw(end);
         let r = self.keeper.quit(Instant::now());

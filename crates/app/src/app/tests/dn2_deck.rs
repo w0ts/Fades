@@ -1,4 +1,4 @@
-//! A DN2 deck: offered only while a DN2 is plugged in, one deck at a time;
+//! An Overbridge deck: offered only while a box is plugged in, one deck at a time;
 //! its play starts and stops the DN2 instead of a track; the DN2's main
 //! plays through the deck's channel; a live input or a track deck takes
 //! the DN2 away. No test touches a real DN2 (`dn2::Runtime::detached`).
@@ -60,10 +60,10 @@ fn the_dn2_deck_type_is_offered_only_while_a_dn2_is_plugged_in() {
 fn a_dn2_deck_plays_and_stops_the_dn2_and_one_deck_at_a_time_is_one() {
     let mut h = plugged("dn2-deck");
     let state = h.app.engine_state();
-    h.app.set_deck_type(1, DeckType::Dn2, &state);
+    h.app.set_deck_type(1, DeckType::Overbridge, &state);
     h.frame();
-    assert_eq!(h.app.deck_type(1), DeckType::Dn2);
-    assert_eq!(h.app.decks[1].deck_type(), DeckType::Dn2);
+    assert_eq!(h.app.deck_type(1), DeckType::Overbridge);
+    assert_eq!(h.app.decks[1].deck_type(), DeckType::Overbridge);
     h.app.outbox.push(Command::Deck(1, DeckCommand::TogglePlay));
     h.frame();
     assert!(h.app.dn2.playing[1], "the deck's play starts the DN2");
@@ -73,10 +73,14 @@ fn a_dn2_deck_plays_and_stops_the_dn2_and_one_deck_at_a_time_is_one() {
     assert!(!h.app.dn2.playing[1], "and stops it");
 
     let state = h.app.engine_state();
-    h.app.set_deck_type(0, DeckType::Dn2, &state);
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
     h.frame();
-    assert_eq!(h.app.deck_type(0), DeckType::Dn2);
-    assert_ne!(h.app.deck_type(1), DeckType::Dn2, "one DN2 deck at a time");
+    assert_eq!(h.app.deck_type(0), DeckType::Overbridge);
+    assert_ne!(
+        h.app.deck_type(1),
+        DeckType::Overbridge,
+        "one DN2 deck at a time"
+    );
 
     let state = h.app.engine_state();
     h.app.set_deck_type(0, DeckType::LiveInput, &state);
@@ -89,7 +93,7 @@ fn a_dn2_deck_plays_and_stops_the_dn2_and_one_deck_at_a_time_is_one() {
 fn the_dn2_s_main_plays_through_the_deck_s_channel() {
     let mut h = plugged("dn2-sound");
     let state = h.app.engine_state();
-    h.app.set_deck_type(0, DeckType::Dn2, &state);
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
     let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 44_100.0, 512, 4096, 1);
     h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
     h.frame();
@@ -103,6 +107,14 @@ fn the_dn2_s_main_plays_through_the_deck_s_channel() {
     assert!(
         loudest > 0.05,
         "the DN2's tone reaches the main out: {loudest}"
+    );
+    let view = h.app.decks[0].live_view.as_ref().expect("the box's viewer");
+    assert!(view.from_box, "a viewer without input controls");
+    let bins: Vec<f32> = view.scroll().bins().collect();
+    assert!(
+        bins.iter().any(|&b| b > 0.2),
+        "the scrolling waveform shows the tone: {:?}",
+        &bins[bins.len().saturating_sub(4)..]
     );
 
     let state = h.app.engine_state();
@@ -118,4 +130,39 @@ fn the_dn2_s_main_plays_through_the_deck_s_channel() {
         loudest = out.iter().fold(loudest, |m, x| m.max(x.abs()));
     }
     assert!(loudest < 1e-4, "a track deck again is silent: {loudest}");
+}
+
+#[test]
+fn with_two_boxes_each_deck_plays_one_and_the_panel_moves_a_box() {
+    let mut h = Harness::new("overbridge-boxes");
+    h.app.dn2 = Runtime::detached_with(&["Digitone II", "Syntakt"]);
+    let state = h.app.engine_state();
+    h.app.set_deck_type(0, DeckType::Overbridge, &state);
+    let state = h.app.engine_state();
+    h.app.set_deck_type(1, DeckType::Overbridge, &state);
+    h.frame();
+    let chosen = |h: &Harness, d: usize| {
+        h.app.decks[d]
+            .dn2
+            .look
+            .as_ref()
+            .and_then(|l| l.chosen.clone())
+    };
+    assert_eq!(chosen(&h, 0).as_deref(), Some("Digitone II"));
+    assert_eq!(chosen(&h, 1).as_deref(), Some("Syntakt"), "the free box");
+    assert_eq!(
+        h.app.decks[1].dn2.look.as_ref().unwrap().boxes.len(),
+        2,
+        "the picker lists both"
+    );
+
+    // What the panel's picker sends.
+    h.app
+        .handle_deck_events(vec![crate::deck_view::DeckEvent::OverbridgeBox {
+            deck: 1,
+            name: "Digitone II".into(),
+        }]);
+    h.frame();
+    assert_eq!(chosen(&h, 1).as_deref(), Some("Digitone II"));
+    assert_ne!(h.app.deck_type(0), DeckType::Overbridge, "one deck per box");
 }

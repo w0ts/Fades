@@ -49,12 +49,12 @@ impl App {
         if matches!(deck_type, DeckType::Track | DeckType::Sample) {
             self.settings.timecode.decks[deck].on = false;
         }
-        if deck_type != DeckType::Dn2 {
+        if deck_type != DeckType::Overbridge {
             let off = self.dn2.set(deck, false);
             self.outbox.extend(off);
         }
         match deck_type {
-            DeckType::Dn2 => self.set_dn2(deck, state),
+            DeckType::Overbridge => self.set_dn2(deck, state),
             DeckType::Track => {
                 self.set_live(deck, false, state);
                 self.set_deck_kind(deck, DeckKind::Track);

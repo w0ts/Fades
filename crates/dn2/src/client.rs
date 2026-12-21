@@ -3,7 +3,7 @@
 //! say hello, and keep the connection, reconnecting when dn2d restarts.
 //! A thread reads dn2d's messages and turns them into `Event`s.
 
-use crate::proto::{Msg, VERSION, read_msg, write_msg};
+use crate::proto::{BoxId, BoxInfo, Msg, VERSION, Want, read_msg, write_msg};
 use crate::sys::{no_sigpipe, user_cache};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -52,6 +52,8 @@ pub enum Event {
     Reconnected,
     /// The connection ended for good (dn2d refused this client).
     Lost(String),
+    /// The boxes on USB changed.
+    Boxes(Vec<BoxId>),
 }
 
 #[derive(Debug, Default)]
@@ -59,12 +61,17 @@ struct State {
     shm: String,
     device: Option<String>,
     generation: u64,
+    /// The box this client is served, and all the boxes on USB.
+    served: BoxInfo,
+    boxes: Vec<BoxId>,
 }
 
 #[derive(Debug)]
 struct Inner {
     dir: PathBuf,
     name: String,
+    /// The box asked for, again at every reconnect.
+    want: Want,
     exe: Option<PathBuf>,
     writer: Mutex<Option<UnixStream>>,
     state: Mutex<State>,
@@ -114,6 +121,7 @@ fn establish(inner: &Inner) -> Result<(UnixStream, Msg), String> {
                     .map_err(|e| e.to_string())?;
                 let hello = Msg::Hello {
                     version: VERSION,
+                    want: inner.want.clone(),
                     name: inner.name.clone(),
                 };
                 write_msg(&mut s, &hello).map_err(|e| e.to_string())?;
@@ -153,7 +161,14 @@ impl Inner {
     }
 
     fn install(&self, s: &UnixStream, welcome: Msg) -> Result<(), String> {
-        let Msg::Welcome { shm, device, .. } = welcome else {
+        let Msg::Welcome {
+            shm,
+            device,
+            served,
+            boxes,
+            ..
+        } = welcome
+        else {
             return Err("no WELCOME".into());
         };
         let clone = s.try_clone().map_err(|e| e.to_string())?;
@@ -165,6 +180,8 @@ impl Inner {
         let mut st = lock(&self.state);
         st.shm = shm;
         st.device = device;
+        st.served = served;
+        st.boxes = boxes;
         Ok(())
     }
 
@@ -182,6 +199,10 @@ impl Inner {
             }
             Msg::AudioState { streaming, error } => self.emit(Event::Audio { streaming, error }),
             Msg::Refused(why) => self.emit(Event::Lost(format!("refused: {why}"))),
+            Msg::Boxes(boxes) => {
+                lock(&self.state).boxes.clone_from(&boxes);
+                self.emit(Event::Boxes(boxes));
+            }
             _ => {}
         }
     }
@@ -238,13 +259,15 @@ pub struct Client {
 }
 
 impl Client {
-    /// Connects, starting the helper when it is installed and not running.
-    /// Blocks up to a few seconds: call it off the UI thread.
-    pub fn connect(name: &str) -> Result<(Self, Receiver<Event>), String> {
+    /// Connects for the box `want` names, starting the helper when it is
+    /// installed and not running. Blocks up to a few seconds: call it off
+    /// the UI thread.
+    pub fn connect(name: &str, want: Want) -> Result<(Self, Receiver<Event>), String> {
         let (tx, rx) = channel();
         let inner = Arc::new(Inner {
             dir: default_dir(),
             name: name.to_string(),
+            want,
             exe: helper_exe(),
             writer: Mutex::new(None),
             state: Mutex::new(State::default()),
@@ -276,6 +299,17 @@ impl Client {
 
     pub fn device(&self) -> Option<String> {
         lock(&self.inner.state).device.clone()
+    }
+
+    /// The box this client is served (its serial empty while it is not on
+    /// USB).
+    pub fn served(&self) -> BoxInfo {
+        lock(&self.inner.state).served.clone()
+    }
+
+    /// The boxes on USB, as dn2d last listed them.
+    pub fn boxes(&self) -> Vec<BoxId> {
+        lock(&self.inner.state).boxes.clone()
     }
 
     pub fn shm_name(&self) -> String {
