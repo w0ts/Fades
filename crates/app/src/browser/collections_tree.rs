@@ -81,6 +81,12 @@ impl Browser {
             self.collections_menu(ui);
             ui.separator();
             self.node_menu(ui, None);
+            // Outside macOS, where no menu bar has them.
+            #[cfg(not(target_os = "macos"))]
+            {
+                ui.separator();
+                self.import_menu(ui);
+            }
         });
     }
 

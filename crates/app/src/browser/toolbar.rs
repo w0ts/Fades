@@ -154,9 +154,14 @@ impl Browser {
     }
 
     /// Outside macOS (where the menu bar has them), the import buttons, in
-    /// the main status bar's right part (drawn right to left).
+    /// the main status bar's right part (drawn right to left), only while
+    /// the library is empty; with tracks they are in the Collections menu
+    /// ([`Self::import_menu`]).
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn import_buttons(&mut self, ui: &mut Ui) {
+        if !self.rows.is_empty() {
+            return;
+        }
         if crate::widgets::menu_item(ui, tr("Export Collection…")).clicked() {
             self.export_collection();
         }
@@ -172,6 +177,31 @@ impl Browser {
             .clicked()
         {
             self.import_library_xml();
+        }
+    }
+
+    /// Outside macOS, the same entries in the Collections menu, top down;
+    /// each closes the menu.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn import_menu(&mut self, ui: &mut Ui) {
+        if crate::widgets::menu_item(ui, tr("Import Library XML…"))
+            .on_hover_text(tr(super::LIBRARY_XML_HINT))
+            .clicked()
+        {
+            self.import_library_xml();
+            ui.close();
+        }
+        if crate::widgets::menu_item(ui, tr("Import NML…")).clicked() {
+            self.import_nml();
+            ui.close();
+        }
+        if crate::widgets::menu_item(ui, tr("Import Collection…")).clicked() {
+            self.import_collection();
+            ui.close();
+        }
+        if crate::widgets::menu_item(ui, tr("Export Collection…")).clicked() {
+            self.export_collection();
+            ui.close();
         }
     }
 
