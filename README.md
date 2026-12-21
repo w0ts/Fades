@@ -36,7 +36,7 @@ Stem separation loads ONNX Runtime from a library next to the binary. Fetch it o
 `packaging/<macos|windows|linux>/onnxruntime.sh target/release` (or point `ORT_DYLIB_PATH` at a copy).
 `packaging/windows/runtime.sh` adds the Visual C++ runtime the Windows installer ships beside it.
 
-On Linux, HID controllers and controller screens need the udev rules without `sudo`: `sudo cp
+On Linux, HID controllers, controller screens and Overbridge boxes need the udev rules without `sudo`: `sudo cp
 packaging/linux/99-fades.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger` (the `.deb`
 installs them itself).
 

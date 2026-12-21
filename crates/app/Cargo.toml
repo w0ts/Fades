@@ -85,9 +85,12 @@ block2 = "0.6.1"
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "block2", "dispatch2", "objc2-quartz-core", "AVAnimation", "AVCaptureDevice", "AVCaptureInput", "AVCaptureMetadataOutput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoPreviewLayer", "AVMediaFormat", "AVMetadataObject"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 
+# The Overbridge deck's MIDI side (`dn2::port`), where the deck is offered.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+midir = "0.11.1"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3.1"
-midir = "0.11.1"
 muda = "0.21.2"
 objc2 = { version = "0.6.5", features = ["exception"] }
 objc2-foundation = "0.3.2"

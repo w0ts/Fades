@@ -15,9 +15,16 @@ log = "0.4.34"
 # The box's project travels in LZ4 frames (snapshots).
 lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode", "frame"] }
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+nusb = "0.2.9"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.190"
-nusb = "0.2.9"
+
+# Linux: SCHED_FIFO for the USB threads, as the engine's own workers get it
+# (without D-Bus: the system call itself).
+[target.'cfg(target_os = "linux")'.dependencies]
+audio_thread_priority = { version = "0.38", default-features = false }
 
 [lints]
 workspace = true

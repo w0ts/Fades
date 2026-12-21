@@ -9,13 +9,14 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Relaxed, Release};
 
+use crate::mem::SharedMemory;
 use crate::ring::CAPACITY;
 use crate::shm::{
     DATA_BASE, MAGIC, MAX_CHANNELS, OFF_CAPACITY, OFF_CHANNELS, OFF_MAGIC, OFF_PID, OFF_RATE,
     OFF_STAMPS, OFF_STAMPS_WRITTEN, OFF_STARTS, OFF_STREAMING, OFF_TB_DENOM, OFF_TB_NUMER,
     OFF_USB_PID, OFF_VERSION, OFF_WRITE, RATE, STAMP_BASE, STAMPS, VERSION, shm_len,
 };
-use crate::sys::{SharedMemory, timebase};
+use crate::sys::timebase;
 
 /// A box's region, as its maker holds it. The name goes with it.
 #[derive(Debug)]

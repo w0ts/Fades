@@ -1,2 +1,5 @@
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="17cc", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTRS{idVendor}=="17cc", TAG+="uaccess"
+# Overbridge boxes (USB vendor 1935): their audio and parameter interfaces
+# for the Overbridge deck and snapshots.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1935", TAG+="uaccess"

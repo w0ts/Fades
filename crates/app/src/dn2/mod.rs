@@ -9,7 +9,8 @@
 //! The `Watch` lists the boxes on USB; a `Session` per deck (a thread)
 //! keeps a Wishes box in its Overbridge mode, opens the deck's box
 //! (`fades_dn2::usb::BoxStream`) and builds the engine's deck. One deck per
-//! box. macOS only for now: elsewhere nothing is ever offered.
+//! box. macOS and Linux only for now: elsewhere (Windows, where the
+//! maker's driver holds the box; iOS) nothing is ever offered.
 
 use fades_dn2::usb::BoxId;
 use fades_engine::{Command, DECKS, DeckCommand};
@@ -17,9 +18,9 @@ use fades_engine::{Command, DECKS, DeckCommand};
 use crate::i18n::tr;
 
 pub mod box_settings;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod port;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod session;
 pub mod snapshot_job;
 
@@ -31,7 +32,7 @@ pub fn is_dn2_port(name: &str) -> bool {
     name.contains("Digitone II")
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 /// The boxes a deck may play: those on USB, and a Digitone II not on USB
 /// yet while its MIDI port is there (`dn2_port`; Fades switches a Wishes
 /// box to its Overbridge mode, a stock one waits for its owner to).
@@ -59,7 +60,7 @@ pub fn box_label(id: &BoxId, boxes: &[BoxId]) -> String {
     format!("{} · {tail}", id.name)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 /// Deck `d`'s box, when the watch knows it better: a box chosen before it
 /// was on USB (no serial) takes the serial of the one that came.
 fn known(chosen: &BoxId, boxes: &[BoxId]) -> Option<BoxId> {
@@ -221,7 +222,7 @@ pub struct Runtime {
     facts: [Option<crate::snapshots::Facts>; DECKS],
     /// Each deck's snapshot work.
     work: [Work; DECKS],
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     jobs: [Option<snapshot_job::Job>; DECKS],
     /// The work the tests' runtime was asked for (it starts none).
     #[cfg(test)]
@@ -234,9 +235,9 @@ pub struct Runtime {
     /// The USB transfer size each deck's session was asked for (blocks);
     /// a new session opens its box once it has one.
     transfers: [Option<usize>; DECKS],
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     watch: Option<port::Watch>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     sessions: [Option<session::Session>; DECKS],
     /// The output the decks were built for (rate, usual block).
     output: Option<(u32, u32)>,
@@ -293,7 +294,7 @@ impl Runtime {
     /// The app quits: every DN2 goes back to its own mode before the app
     /// is gone.
     pub fn leave(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         for session in self.sessions.iter_mut().filter_map(Option::take) {
             session.finish();
         }
@@ -445,14 +446,14 @@ impl Runtime {
         if self.detached {
             return;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             self.jobs[d] = Some(snapshot_job::Job::start(id, ask));
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = (id, ask);
-            self.work[d] = Work::Trouble(tr("Snapshots need macOS for now.").to_string());
+            self.work[d] = Work::Trouble(tr("Snapshots need macOS or Linux for now.").to_string());
         }
     }
 
@@ -486,7 +487,7 @@ impl Runtime {
         let blocks = tuning.transfer_blocks;
         if self.transfers[d] != Some(blocks) {
             self.transfers[d] = Some(blocks);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             if let Some(session) = &mut self.sessions[d] {
                 session.set_transfer(blocks);
             }
@@ -499,9 +500,9 @@ impl Runtime {
     /// rate and usual block.
     pub fn poll(&mut self, output: Option<(u32, u32)>) -> Vec<Command> {
         let mut out = Vec::new();
-        #[cfg(target_os = "macos")]
-        self.poll_mac(output, &mut out);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.poll_usb(output, &mut out);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = output;
         out
     }
@@ -568,7 +569,7 @@ impl Runtime {
         self.decks[o] && self.chosen[o].as_ref().is_some_and(|c| c.matches(id))
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
     /// The watch's list is new: a deck's box chosen before it was on USB
     /// takes the serial of the one that came (its session goes on).
     fn take_boxes(&mut self, boxes: Vec<BoxId>) {
@@ -589,18 +590,18 @@ impl Runtime {
         self.wishes[d] = false;
         self.facts[d] = None;
         self.work[d] = Work::Idle;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             self.jobs[d] = None;
         }
         self.tunings[d] = None;
         self.transfers[d] = None;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.start_session(d, self.decks[d]);
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Runtime {
     /// Starts deck `d`'s session (`on`) or ends it; a new one asks at once
     /// for a deck for the output already known.
@@ -639,7 +640,7 @@ impl Runtime {
         }
     }
 
-    fn poll_mac(&mut self, output: Option<(u32, u32)>, out: &mut Vec<Command>) {
+    fn poll_usb(&mut self, output: Option<(u32, u32)>, out: &mut Vec<Command>) {
         if self.detached {
             return;
         }
