@@ -6,7 +6,8 @@
 //! - `audio`: turn them into the deck's buses at the output's rate;
 //! - `follow`: where the deck is in the music, for the stream to lock the
 //!   Digitone II's sequencer to (`hostsync` carries it);
-//! - `wishes`: a Digitone II running Wishes, over its MIDI port;
+//! - `wishes`: the cue lease and BUILDINFO question Fades asks a Digitone II
+//!   running Wishes, over its MIDI port;
 //! - `recall`: snapshots of a box's whole project.
 //!
 //! The pure parts build everywhere; USB and the shared memory are macOS

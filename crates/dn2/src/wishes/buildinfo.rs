@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR GPL-3.0-or-later
 //! What a Wishes box is running: one BUILDINFO question on Wishes' `SysEx`
-//! channel, asked once the probe knows the box runs Wishes. It reads only.
+//! channel, asked once the box is known to run Wishes. It reads only.
 //! Its answer says the OS version, the build's label and version, and
 //! whether the firmware sends its own data with a project copy and takes
 //! it back at a load (capability bit 15). No answer = none of that is
@@ -14,7 +14,7 @@ pub const CMD_BUILDINFO: u8 = 33;
 /// Capability bit 15: a project's copy carries the firmware's own data
 /// behind the image, and a load takes it back.
 pub const CAP_RECALL: u32 = 0x8000;
-/// The question's own sequence number (the probe uses 0x5C00).
+/// The question's own sequence number (the Wishes detection uses 0x5C00).
 const SEQ: u16 = 0x5D00;
 /// How long the answer is waited for.
 pub const WAIT: Duration = Duration::from_millis(1500);
