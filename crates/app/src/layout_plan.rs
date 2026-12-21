@@ -68,7 +68,7 @@ pub fn side_width(width: f32, middle: f32, min: f32) -> f32 {
 /// A row's mixer is the mini one when its decks are Micro.
 fn mini(decks: &[DeckShape], pair: [Option<usize>; 2]) -> bool {
     let mut shown = pair.iter().flatten().peekable();
-    shown.peek().is_some() && shown.all(|&d| decks[d].kind == Kind::Micro)
+    shown.peek().is_some() && shown.all(|&d| matches!(decks[d].kind, Kind::Micro { .. }))
 }
 
 /// The plan: every row as tall as with one row of decks while the block

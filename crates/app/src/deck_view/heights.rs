@@ -129,8 +129,10 @@ pub struct DeckShape {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// The header and the whole-track strip.
-    Micro,
+    /// The header and the whole-track strip; unless `wave_above` is
+    /// `Off`, the big view is in the strip above the decks (none in the
+    /// card: no room for it there).
+    Micro { wave_above: WaveAbove },
     /// The header and the sample slots.
     Sample,
     /// The header (`small` for Essential) and the deck's body; unless
@@ -140,18 +142,29 @@ pub enum Kind {
 
 impl Kind {
     /// The kind of a deck of `size` with the decks' big view at
-    /// `position` (shown only by the sizes with a big view to place:
-    /// `big_view::position_shown`).
+    /// `position`. Every size shows it in the strip above the decks; a
+    /// Micro deck has none in the deck (the User, 2026-12-21).
     pub fn of(size: DeckSize, position: WaveAbove, sample: bool) -> Self {
         if sample {
             return Self::Sample;
         }
         match size.base() {
-            DeckSize::Micro => Self::Micro,
+            DeckSize::Micro => Self::Micro {
+                wave_above: position,
+            },
             size => Self::Standard {
                 small: size == DeckSize::Essential,
-                wave_above: super::big_view::position_shown(size, position),
+                wave_above: position,
             },
+        }
+    }
+
+    /// The strip above the decks the deck shows its big view in, `Off`
+    /// for none.
+    pub fn above(self) -> WaveAbove {
+        match self {
+            Self::Micro { wave_above } | Self::Standard { wave_above, .. } => wave_above,
+            Self::Sample => WaveAbove::Off,
         }
     }
 }
@@ -197,23 +210,17 @@ impl DeckShape {
     /// The big view in the strip above the decks: the lanes need stems
     /// and the big strip; the small strip shows the waveform.
     pub fn big_above(self) -> BigView {
-        match self.kind {
-            Kind::Standard {
-                wave_above: WaveAbove::Big,
-                ..
-            } => self.big_view.shown(self.stems),
-            Kind::Standard {
-                wave_above: WaveAbove::Small,
-                ..
-            } => self.big_view.shown(false),
-            _ => BigView::Off,
+        match self.kind.above() {
+            WaveAbove::Big => self.big_view.shown(self.stems),
+            WaveAbove::Small => self.big_view.shown(false),
+            WaveAbove::Off => BigView::Off,
         }
     }
 
     /// The track has stems in a deck that shows them, and their controls
     /// are asked on the big view.
     fn stems_on_big_view(self) -> bool {
-        matches!(self.kind, Kind::Standard { .. })
+        matches!(self.kind, Kind::Standard { .. } | Kind::Micro { .. })
             && self.stems
             && self.stem_place == StemPlace::OnBigView
     }
@@ -232,16 +239,10 @@ impl DeckShape {
     /// one, on a row over the waveform, when they fit on one row (`split`:
     /// a narrow deck keeps them on its own two rows).
     pub fn stem_on_strip(self, split: Split) -> bool {
-        let fits = match self.kind {
-            Kind::Standard {
-                wave_above: WaveAbove::Big,
-                ..
-            } => true,
-            Kind::Standard {
-                wave_above: WaveAbove::Small,
-                ..
-            } => !split.stems,
-            _ => false,
+        let fits = match self.kind.above() {
+            WaveAbove::Big => true,
+            WaveAbove::Small => !split.stems,
+            WaveAbove::Off => false,
         };
         fits && self.stems_on_big_view() && self.big_above() != BigView::Off
     }
@@ -280,7 +281,7 @@ impl DeckShape {
     pub fn chrome(self, split: Split) -> f32 {
         let header = |small| if small { HEADER_SMALL } else { HEADER };
         match self.kind {
-            Kind::Micro => header(true) + GAP + OVERVIEW_ROW,
+            Kind::Micro { .. } => header(true) + GAP + OVERVIEW_ROW,
             Kind::Sample => header(true) + GAP + SAMPLE_VIEW,
             Kind::Standard { small, .. } => {
                 // Every part sits GAP under the one above it, the first one
@@ -385,8 +386,8 @@ pub fn body_width(width: f32) -> f32 {
 mod tests {
     use super::*;
 
-    /// Every size with every position it can show (Micro and Essential
-    /// with a position above too: they show it in none).
+    /// Every size with the positions it is tried at (Micro and Essential
+    /// with a position above too: both show their big view there).
     const SHAPES: [(DeckSize, WaveAbove); 8] = [
         (DeckSize::Micro, WaveAbove::Off),
         (DeckSize::Essential, WaveAbove::Off),
@@ -452,7 +453,7 @@ mod tests {
             MIN_ZOOM_ONE_ROW + 50.0
         );
         let micro = DeckShape {
-            kind: Kind::Micro,
+            kind: Kind::of(DeckSize::Micro, WaveAbove::Off, false),
             ..deck
         };
         assert_eq!(micro.place(300.0, false, Split::default()).zoom, 0.0);
@@ -682,7 +683,12 @@ mod tests {
                 deck.stem_controls(split),
             ];
             let count = places.iter().filter(|&&p| p).count();
-            assert_eq!(count, usize::from(standard && stems), "{what}: one place");
+            // A Micro deck has its stems' controls only on its strip above
+            // the decks (the User, 2026-12-21: its big view goes there),
+            // never in its card.
+            let micro = usize::from(!standard && deck.stem_on_strip(split));
+            let want = if standard { usize::from(stems) } else { micro };
+            assert_eq!(count, want, "{what}: one place");
             if stem_place == StemPlace::InDeck || big_view == BigView::Off {
                 assert_eq!(deck.stem_controls(split), standard && stems, "{what}");
             }

@@ -26,7 +26,7 @@ pub struct DeckParts {
     /// a place of their own ([`Self::stem_place`]).
     pub stem_controls: Option<StemPlace>,
     /// Where the big view is, whatever the deck's size: in the deck, or
-    /// above the decks small or big (`big_view::position_shown`).
+    /// above the decks small or big (`big_view::position_shows`).
     pub position: WaveAbove,
     /// The strip above the decks last picked, small or big: where the Big
     /// View position action takes the big view out of the deck.

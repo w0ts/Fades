@@ -385,26 +385,32 @@ fn the_box_s_view_can_show_its_waveform_alone_and_keeps_that_choice() {
 
 #[test]
 fn the_box_s_recorded_waveform_takes_the_deck_s_strip_above_the_decks() {
-    let mut h = plugged("dn2-strip");
-    let state = h.app.engine_state();
-    h.app.set_deck_type(0, DeckType::Overbridge, &state);
-    super::layout::set_row_at(&mut h, 0, crate::deck_view::WaveAbove::Big);
-    let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 44_100.0, 512, 4096, 1);
-    h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
-    h.frame();
-    let mut out = vec![0.0; 2 * 512];
-    for _ in 0..40 {
-        h.renderer.render(&mut out, 2, None);
-        h.ui_frame();
+    // Micro too (the User, 2026-12-21): its big waveform outside the deck.
+    use crate::deck_view::DeckSize;
+    for size in [DeckSize::Full, DeckSize::Micro] {
+        let mut h = plugged("dn2-strip");
+        let state = h.app.engine_state();
+        h.app.set_deck_type(0, DeckType::Overbridge, &state);
+        super::layout::set_row_at(&mut h, 0, crate::deck_view::WaveAbove::Big);
+        let parts = h.app.decks[0].parts();
+        h.app.decks[0].set_layout(size, parts);
+        let deck = Dn2Deck::new(Box::new(Tone { pos: 0 }), None, 44_100.0, 512, 4096, 1);
+        h.app.outbox.push(Command::Dn2(0, Some(Box::new(deck))));
+        h.frame();
+        let mut out = vec![0.0; 2 * 512];
+        for _ in 0..40 {
+            h.renderer.render(&mut out, 2, None);
+            h.ui_frame();
+        }
+        assert!(
+            h.app.decks[0].parallel_strip().is_some(),
+            "{size:?}: the Overbridge deck has its strip as a track deck has"
+        );
+        assert!(h.app.decks[0].strip_rect().is_some(), "{size:?}: drawn");
+        let view = h.app.decks[0].live_view.as_ref().expect("the box's viewer");
+        let recording = view.recording().expect("recorded");
+        assert!(recording.end_s() > 0.2, "{size:?}: {}", recording.end_s());
     }
-    assert!(
-        h.app.decks[0].parallel_strip().is_some(),
-        "the Overbridge deck has its strip as a track deck has"
-    );
-    assert!(h.app.decks[0].strip_rect().is_some(), "and it is drawn");
-    let view = h.app.decks[0].live_view.as_ref().expect("the box's viewer");
-    let recording = view.recording().expect("recorded");
-    assert!(recording.end_s() > 0.2, "{}", recording.end_s());
 }
 
 /// A DN2 whose first track plays a tone, the others silent: as routed,

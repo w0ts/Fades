@@ -489,7 +489,13 @@ fn the_hub_leaves_the_desktop_sizes_and_parts_as_they_were() {
     h.app.settings.compact_hub = false;
     settle(&mut h);
     for deck in &h.app.decks {
-        assert_eq!(deck.shape().kind, Kind::Micro, "the desktop's own look");
+        assert_eq!(
+            deck.shape().kind,
+            Kind::Micro {
+                wave_above: WaveAbove::Small
+            },
+            "the desktop's own look, its big view in the strip"
+        );
     }
 }
 

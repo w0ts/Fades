@@ -94,7 +94,9 @@ impl StemPlace {
     }
 }
 
-/// Whether a deck of `size` has a big view to place: Micro has none.
+/// Whether a deck of `size` has a big view in the deck too: Micro shows
+/// its big view only in the strip above the decks (the User, 2026-12-21),
+/// so the shared one is taken from a deck that has it in both places.
 fn has_big_view(size: DeckSize) -> bool {
     matches!(
         size.base(),
@@ -102,16 +104,11 @@ fn has_big_view(size: DeckSize) -> bool {
     )
 }
 
-/// Where a deck of `size` shows its big view when the decks' position is
-/// `position`: there for the sizes that have one to place; Micro keeps
-/// its own look (in the deck), the position staying the decks' choice for
-/// when it grows back.
-pub fn position_shown(size: DeckSize, position: WaveAbove) -> WaveAbove {
-    if has_big_view(size) {
-        position
-    } else {
-        WaveAbove::Off
-    }
+/// Whether the position `position` gives a deck of `size` a big view:
+/// above the decks every size, in the deck all but Micro (no room in its
+/// card); the position stays the decks' choice either way.
+pub fn position_shows(size: DeckSize, position: WaveAbove) -> bool {
+    position != WaveAbove::Off || has_big_view(size)
 }
 
 /// Where the Big View position action puts the big view, now at
@@ -167,7 +164,7 @@ pub fn split_all<const N: usize>(
 /// The decks' parts with one big view for all of them: deck `from`'s look
 /// (or hidden), position and stems' controls' place on every deck. The
 /// sizes are not touched: a deck without a big view to place keeps the
-/// position for when it grows back (`position_shown`). Settings saved with
+/// position for when it grows back. Settings saved with
 /// a big view per deck read so too, from deck A.
 pub fn one_big_view<const N: usize>(parts: [DeckParts; N], from: usize) -> [DeckParts; N] {
     let from = parts[from];
@@ -227,23 +224,21 @@ mod tests {
     fn a_size_never_moves_the_big_view_and_a_position_never_resizes() {
         use DeckSize::{Advanced, Essential, Full, Micro};
         use WaveAbove::{Big, Off, Small};
-        for wave in WaveAbove::ALL {
-            assert_eq!(position_shown(Full, wave), wave);
-            assert_eq!(position_shown(Advanced, wave), wave);
-            assert_eq!(position_shown(Micro, wave), Off, "no big view to place");
-            assert_eq!(
-                position_shown(Essential, wave),
-                wave,
-                "Essential places it too"
-            );
+        for size in [Essential, Full, Advanced] {
+            for wave in WaveAbove::ALL {
+                assert!(position_shows(size, wave), "{size:?} {wave:?}");
+            }
         }
+        // The User, 2026-12-21: a Micro deck has its big waveform outside
+        // the deck, in the small or the big strip; in the deck, none.
+        assert!(position_shows(Micro, Small));
+        assert!(position_shows(Micro, Big));
+        assert!(!position_shows(Micro, Off), "no room in its card");
         // Full, Big, Essential, Full: the position stays Big.
         let parts = DeckParts::default().with_position(Big);
         for size in [Full, Essential, Full] {
             assert_eq!(split(size, parts), (size, parts));
         }
-        assert_eq!(position_shown(Full, parts.position), Big);
-        assert_eq!(position_shown(Micro, Small), Off);
     }
 
     #[test]

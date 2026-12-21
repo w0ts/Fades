@@ -1948,14 +1948,14 @@ impl DeckView {
         heights::Kind::of(size, self.own_position(), self.sample_deck.is_some())
     }
 
-    /// Where the deck shows its big view: the decks' position, when its
-    /// size has a big view to place (`big_view::position_shown`).
+    /// Where the deck shows its big view: the decks' position (a Micro
+    /// deck shows it only above the decks: `big_view::position_shows`).
     fn own_position(&self) -> WaveAbove {
         if self.touch_hub {
             // The hub gives every deck its strip (`give_strip`).
             return WaveAbove::Off;
         }
-        big_view::position_shown(self.size, self.parts.position)
+        self.parts.position
     }
 
     /// The deck's shape from its own size alone.
@@ -2063,16 +2063,18 @@ impl DeckView {
                     self.sides = Some((body_right, tempo.response.rect));
                 });
             }
-            heights::Kind::Micro | heights::Kind::Standard { .. } if self.dn2.look.is_some() => {
+            heights::Kind::Micro { .. } | heights::Kind::Standard { .. }
+                if self.dn2.look.is_some() =>
+            {
                 self.dn2_body(ui, (state, sync, inner), out);
             }
-            heights::Kind::Micro | heights::Kind::Standard { .. } if self.live => {
+            heights::Kind::Micro { .. } | heights::Kind::Standard { .. } if self.live => {
                 let top = ui.cursor().top();
                 self.header_band(ui, state, sync, out);
                 let rest = (inner - (ui.cursor().top() - top)).max(0.0);
                 self.band(ui, rest, |this, ui| this.live_input_view(ui, rest));
             }
-            heights::Kind::Micro => {
+            heights::Kind::Micro { .. } => {
                 self.header_band(ui, state, sync, out);
                 self.band(ui, heights::micro_strip(inner), |this, ui| {
                     this.overview_row(ui, state, true, out);
@@ -2379,10 +2381,7 @@ impl DeckView {
     /// The strip above the decks the deck shows its big view in: its own
     /// size's or the one the layout gives it, `Off` for none.
     pub(super) fn strip_wave(&self) -> WaveAbove {
-        match self.shape().kind {
-            heights::Kind::Standard { wave_above, .. } => wave_above,
-            _ => WaveAbove::Off,
-        }
+        self.shape().kind.above()
     }
 
     /// The strip the deck's own size asks for and shows, for the layout
@@ -3079,7 +3078,8 @@ mod tests {
         assert_eq!(deck.own_position(), WaveAbove::Big);
         deck.set_size(DeckSize::Micro);
         assert_eq!(deck.parts().position, WaveAbove::Big, "kept");
-        assert_eq!(deck.own_position(), WaveAbove::Off, "Micro shows none");
+        // The User, 2026-12-21: Micro shows it above the decks too.
+        assert_eq!(deck.own_position(), WaveAbove::Big, "Micro shows it");
         // An earlier parallel size reads as its size and position.
         deck.set_layout(DeckSize::ParallelSlimAdvanced, DeckParts::default());
         assert_eq!(deck.size(), DeckSize::Advanced);

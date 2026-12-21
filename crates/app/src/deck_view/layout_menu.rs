@@ -174,7 +174,7 @@ impl DeckView {
         if let Some(action) = self.entry_action(entry) {
             crate::learn_mode::tag(ui, response.rect, action);
         }
-        let response = with_hint(response, entry);
+        let response = with_hint(response, entry, self.entry_shows(entry));
         if response.clicked() {
             self.apply_entry(entry, on);
             if !entry.keeps_open() {
@@ -204,6 +204,16 @@ impl DeckView {
             Entry::DeckType(deck_type) => self.deck_type() == deck_type,
             Entry::DeckCount => self.deck_count == 4,
             Entry::OpenInLibrary => false,
+        }
+    }
+
+    /// Whether `entry` gives this deck what it names: the In deck position
+    /// gives a Micro deck no big view (no room in its card; the User,
+    /// 2026-12-21). It stays offered, the position being all the decks'.
+    fn entry_shows(&self, entry: Entry) -> bool {
+        match entry {
+            Entry::Above(wave) => super::big_view::position_shows(self.size, wave),
+            _ => true,
         }
     }
 
@@ -390,9 +400,13 @@ fn items_width(ui: &Ui, items: &[Item]) -> f32 {
         .fold(MIN_COLUMN, f32::max)
 }
 
-/// The longer text of a short entry, or why it is off.
-fn with_hint(response: Response, entry: Entry) -> Response {
+/// The longer text of a short entry, or why it is off; `shows`: whether
+/// it gives this deck what it names (`entry_shows`).
+fn with_hint(response: Response, entry: Entry, shows: bool) -> Response {
     match entry {
+        Entry::Above(WaveAbove::Off) if !shows => response.on_hover_text(tr(
+            "In the deck. A Micro deck has no room for the big waveform there and shows none.",
+        )),
         Entry::Readout(readout) if readout.label() != entry.label() => {
             response.on_hover_text(tr(readout.label()))
         }
@@ -568,6 +582,11 @@ mod tests {
         deck.apply_entry(Entry::Size(DeckSize::Micro), false);
         assert_eq!(deck.size, DeckSize::Micro);
         assert_eq!(deck.parts.position, WaveAbove::Big, "Micro keeps it too");
+        // The User, 2026-12-21: above the decks Micro has its big waveform;
+        // in the deck it has none, and the entry says so.
+        assert!(deck.entry_shows(Entry::Above(WaveAbove::Big)));
+        assert!(deck.entry_shows(Entry::Above(WaveAbove::Small)));
+        assert!(!deck.entry_shows(Entry::Above(WaveAbove::Off)));
         assert!(
             deck.entry_on(Entry::Above(WaveAbove::Big), LOOKS),
             "still lit"

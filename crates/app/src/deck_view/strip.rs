@@ -32,14 +32,19 @@ pub fn shared(asked: &[Option<WaveAbove>]) -> Vec<WaveAbove> {
 
 /// The deck's kind with the strip it is `given`: a deck with a big view of
 /// its own shows it in the strip instead, exactly as in the parallel sizes
-/// (its card loses that view's room). Micro and sample decks have none.
+/// (its card loses that view's room). A Micro deck shows its big view in
+/// the strip too, its card unchanged (the User, 2026-12-21); sample decks
+/// have none.
 pub fn kind(own: Kind, given: WaveAbove) -> Kind {
     match own {
         Kind::Standard { small, wave_above } => Kind::Standard {
             small,
             wave_above: larger(wave_above, given),
         },
-        other => other,
+        Kind::Micro { wave_above } => Kind::Micro {
+            wave_above: larger(wave_above, given),
+        },
+        Kind::Sample => Kind::Sample,
     }
 }
 
@@ -134,8 +139,9 @@ mod tests {
             kind(of(DeckSize::Advanced, Off), Off),
             of(DeckSize::Advanced, Off)
         );
-        // Essential keeps its small header; Micro and sample decks have
-        // no big view to move.
+        // Essential keeps its small header; a Micro deck takes the strip
+        // too (the User, 2026-12-21: its big waveform outside the deck);
+        // sample decks have no big view to move.
         assert_eq!(
             kind(of(DeckSize::Essential, Off), Big),
             Kind::Standard {
@@ -143,7 +149,14 @@ mod tests {
                 wave_above: Big
             }
         );
-        assert_eq!(kind(Kind::Micro, Big), Kind::Micro);
+        assert_eq!(
+            kind(of(DeckSize::Micro, Off), Big),
+            of(DeckSize::Micro, Big)
+        );
+        assert_eq!(
+            kind(of(DeckSize::Micro, Big), Small),
+            of(DeckSize::Micro, Big)
+        );
         assert_eq!(kind(Kind::Sample, Big), Kind::Sample);
         assert_eq!(wave_height(Big), Some(91.0));
         assert_eq!(wave_height(Small), Some(35.0));
