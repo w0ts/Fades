@@ -1,7 +1,7 @@
 //! An Overbridge deck's one panel, kept for its box: the latency it adds,
 //! on a Digitone II the latency switch (Low latency, or Normal with its
 //! early start) and whether the box keeps playing when the other decks
-//! stop, the safety buffer, the USB transfer size, and on a
+//! stop, the safety buffer, the USB transfer size (macOS), and on a
 //! Digitone II its routes under them (where each of its pairs goes: a stem,
 //! the deck under no stem, or the headphones; on a box running Wishes the
 //! input is its cue mix, locked to the headphones).
@@ -14,7 +14,9 @@ use fades_engine::dn2_deck::{BOOST_DB, BOOST_RANGE};
 
 use super::DeckView;
 use super::dvs_calibration::slider;
-use crate::dn2::box_settings::{BoxSettings, Latency, LatencyParts, transfer_label};
+use crate::dn2::box_settings::{
+    BoxSettings, Latency, LatencyParts, TRANSFER_CHOICE, transfer_label,
+};
 use crate::i18n::tr;
 use crate::toolkit::popup::{self, Popup, Size};
 use crate::toolkit::{self, Space, Type};
@@ -160,6 +162,9 @@ fn settings_body(
         ui,
         "The box's level above its own output, in the deck and the headphones.",
     );
+    if !TRANSFER_CHOICE {
+        return;
+    }
     ui.add_space(Space::S);
     popup::field(ui, "USB transfer", |ui| {
         for blocks in transfer::CHOICES {

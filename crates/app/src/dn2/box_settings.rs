@@ -77,6 +77,12 @@ impl LatencyParts {
     }
 }
 
+/// Whether the USB transfer size is the User's choice on this system: only
+/// where Fades or its dn2d stream the box over USB themselves (macOS). On
+/// Windows the maker's driver streams it in its own blocks, so the panel
+/// leaves the choice out.
+pub const TRANSFER_CHOICE: bool = cfg!(target_os = "macos");
+
 /// What a USB transfer size reads as in the panel: its time, in the fewest
 /// decimals that say it exactly (at most two), else one ("3.5 ms",
 /// "2.3 ms", "1.75 ms", "1.5 ms").
