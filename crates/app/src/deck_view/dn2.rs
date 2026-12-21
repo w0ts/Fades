@@ -1,7 +1,7 @@
-//! An Overbridge deck's panel under its header: the box picker (the
-//! boxes plugged in and its own), the play that starts and stops the box's
-//! sequencer, SYNC (always on) and MASTER beside the buttons of its
-//! snapshot and its settings (in the
+//! An Overbridge deck's panel under its header: the play that starts and
+//! stops the box's sequencer, SYNC (always on) and MASTER beside the
+//! buttons of its snapshot, its settings and the box picker (a small
+//! button listing the boxes plugged in and its own) (in the
 //! header beside the cover, or here under a small header), the viewer of
 //! what the box plays (scrolling waveform, meter, spread, spectrum and
 //! scope), and under the viewer, in a place of their own, a Digitone II's
@@ -11,7 +11,7 @@
 use eframe::egui::{self, Rect, Sense, Ui, UiBuilder, vec2};
 use fades_engine::{Command, DeckCommand, SyncState};
 
-use super::layout_menu::{ROW, panel_text_button};
+use super::layout_menu::ROW;
 use super::{DeckEvent, DeckView};
 use crate::i18n::tr;
 use crate::toolkit::{self, Icon, Space};
@@ -41,7 +41,6 @@ impl DeckView {
     ) {
         let width = ui.available_width();
         let top = ui.cursor().top();
-        self.box_picker(ui, width);
         // The full header carries the buttons beside its cover.
         if self.header_small() {
             ui.horizontal(|ui| self.dn2_buttons(ui, sync, out));
@@ -115,6 +114,7 @@ impl DeckView {
                 self.events.push(DeckEvent::OverbridgeEditor(self.index));
             }
         }
+        self.box_picker(ui);
         if save {
             self.open_snapshot_popup();
         }
@@ -135,9 +135,11 @@ impl DeckView {
         });
     }
 
-    /// The box the deck plays, as a button that lists the boxes plugged in
-    /// that play here, and the deck's own box when it is not plugged in.
-    fn box_picker(&mut self, ui: &mut Ui, width: f32) {
+    /// The box the deck plays, as a small button on the deck's button row
+    /// (the deck's title already names the box) that lists the boxes
+    /// plugged in that play here, and the deck's own box when it is not
+    /// plugged in.
+    fn box_picker(&mut self, ui: &mut Ui) {
         use crate::dn2::remembered::{picker_entries, picker_label};
         let Some(look) = &self.dn2.look else {
             return;
@@ -157,8 +159,8 @@ impl DeckView {
             },
         );
         let button = ui
-            .add(panel_text_button(&label, look.chosen.is_some(), width))
-            .on_hover_text(tr("The Overbridge box this deck plays (click to change)"));
+            .add(toolkit::Button::icon(Icon::ChevronDown).size(vec2(ROW, ROW)))
+            .on_hover_text(format!("{label}: {}", tr("click to change the box")));
         let mut picked = None;
         egui::Popup::menu(&button).show(|ui| {
             for entry in &entries {

@@ -744,6 +744,21 @@ pub fn chevron(painter: &Painter, c: Pos2, ink: Color32, side: f32) {
     line(painter, to(2.5, 0.0), to(-2.5, 6.0), ink);
 }
 
+pub fn chevron_down(painter: &Painter, c: Pos2, ink: Color32) {
+    line(
+        painter,
+        pos2(c.x - 6.0, c.y - 2.5),
+        pos2(c.x, c.y + 2.5),
+        ink,
+    );
+    line(
+        painter,
+        pos2(c.x, c.y + 2.5),
+        pos2(c.x + 6.0, c.y - 2.5),
+        ink,
+    );
+}
+
 pub fn cards(painter: &Painter, c: Pos2, ink: Color32) {
     outline(
         painter,

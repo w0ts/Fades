@@ -200,6 +200,8 @@ pub enum Icon {
     ChevronLeft,
     /// A chevron pointing right: bring the pane back.
     ChevronRight,
+    /// A chevron pointing down: a list to pick from.
+    ChevronDown,
     /// Two cards, one behind the other: the matching cards.
     Cards,
     /// A crate, three records standing in it: a collection.
@@ -653,6 +655,7 @@ pub fn paint_icon(painter: &Painter, c: Pos2, icon: Icon, ink: Color32) {
         Icon::BeatGrid => icons::beat_grid(painter, c, ink),
         Icon::ChevronLeft => icons::chevron(painter, c, ink, -1.0),
         Icon::ChevronRight => icons::chevron(painter, c, ink, 1.0),
+        Icon::ChevronDown => icons::chevron_down(painter, c, ink),
         Icon::Cards => icons::cards(painter, c, ink),
         Icon::Crate => pane_icons::crate_of_records(painter, c, ink),
         Icon::Playlist => pane_icons::playlist(painter, c, ink),

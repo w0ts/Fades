@@ -348,15 +348,6 @@ pub(crate) fn panel_button(icon: Icon, text: &str, on: bool, width: f32) -> tool
         .size(vec2(width, ROW))
 }
 
-/// A text button the panel's size, for a choice made in a deck's panel
-/// (an Overbridge deck's box).
-pub(crate) fn panel_text_button(text: &str, on: bool, width: f32) -> toolkit::Button<'_> {
-    toolkit::Button::new(text)
-        .lit(on)
-        .text_size(TEXT)
-        .size(vec2(width, ROW))
-}
-
 /// The panel's waveform group, its caption and a button per mode, for
 /// another panel (the Track Editor's): the mode clicked.
 pub(crate) fn wave_mode_group(ui: &mut Ui, current: WaveMode, width: f32) -> Option<WaveMode> {
