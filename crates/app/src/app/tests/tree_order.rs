@@ -111,6 +111,9 @@ fn scroll_to(
     what: &str,
     find: impl Fn(&[(String, Rect)]) -> Option<Pos2>,
 ) -> Pos2 {
+    // A page just shown draws nothing on its first frame: a scroll then
+    // would carry what sits at its top past the window.
+    frame_with(h, Vec::new());
     let mut last = None;
     for _ in 0..400 {
         let on_page = |all: Vec<(String, Rect)>| -> Vec<_> {
@@ -145,14 +148,16 @@ fn named(name: &str) -> impl Fn(&[(String, Rect)]) -> Option<Pos2> {
     move |all| all.iter().find(|(t, _)| t == name).map(|(_, r)| r.center())
 }
 
-/// Opens Order, folded on the Library page.
-fn open_order(h: &mut Harness) {
-    let fold = scroll_to(h, "Order", named("Order"));
+/// Opens Nodes, folded on the Library page: the nodes' ticks and their
+/// order buttons wait in it.
+fn open_nodes(h: &mut Harness) {
+    let fold = scroll_to(h, "Nodes", named("Nodes"));
     let shapes = frame_with(h, Vec::new());
     assert!(
         !texts(&shapes)
             .iter()
-            .any(|(t, _)| t == "▲" || t == "Reset order"),
+            .filter(|(_, r)| PAGE.contains(r.center()))
+            .any(|(t, _)| t == "▲" || t == "Reset order" || t == "Track Editor"),
         "folded at first"
     );
     click(h, fold, egui::PointerButton::Primary);
@@ -165,7 +170,7 @@ fn moving_an_item_up_in_preferences_moves_it_in_the_pane() {
     h.app.browser.fill_empty_items();
     assert_top_to_bottom(&mut h, &["Loops", "History"]);
     h.app.prefs.show_page(Page::Library);
-    open_order(&mut h);
+    open_nodes(&mut h);
     // History's own arrow: the one in line with it.
     let up = scroll_to(&mut h, "History's arrow", |all| {
         let rows = all.iter().filter(|(t, _)| t == "History");
@@ -338,9 +343,9 @@ fn a_track_dropped_on_a_playlist_still_joins_it_and_moves_nothing() {
 }
 
 /// Preferences' Library nodes: the Track Editor is off until its tick, and
-/// the buttons that move the nodes wait in Order, folded.
+/// the nodes' ticks and the buttons that move them wait in Nodes, folded.
 #[test]
-fn the_track_editor_is_off_by_default_and_the_order_buttons_are_folded() {
+fn the_track_editor_is_off_by_default_and_the_node_ticks_and_order_buttons_are_folded() {
     let mut h = themed("library-nodes-page");
     h.screen = egui::vec2(1500.0, 2400.0);
     let pane_has = |h: &mut Harness, name: &str| {
@@ -354,12 +359,13 @@ fn the_track_editor_is_off_by_default_and_the_order_buttons_are_folded() {
     assert!(pane_has(&mut h, "Tagging"));
     assert!(!pane_has(&mut h, "Track Editor"), "off by default");
     h.app.prefs.show_page(Page::Library);
+    open_nodes(&mut h);
     let tick = scroll_to(&mut h, "its tick", named("Track Editor"));
     click(&mut h, tick, egui::PointerButton::Primary);
     assert!(h.app.settings.show_track_editor);
+    // The order buttons sit in the same list, by the ticks.
+    scroll_to(&mut h, "an arrow", named("▲"));
+    scroll_to(&mut h, "Reset order", named("Reset order"));
     h.app.prefs.open = false;
     assert!(pane_has(&mut h, "Track Editor"), "ticked, it shows");
-    h.app.prefs.show_page(Page::Library);
-    open_order(&mut h);
-    scroll_to(&mut h, "Reset order", named("Reset order"));
 }
