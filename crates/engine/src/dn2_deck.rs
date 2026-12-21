@@ -1,8 +1,10 @@
 //! A channel played by a Digitone II running Wishes: its sound comes from
 //! the DN2's ring, its four stems are the DN2's track groups, its cue mix
-//! goes to the headphones, and the DN2's sequencer follows the master clock.
+//! goes to the headphones, and the DN2's sequencer follows the master clock
+//! (or its deck leads the clock: `dn2_lead`).
 //! Everything here runs on the audio thread: no allocation, no lock.
 
+use crate::dn2_lead::{BAR_BEATS, Leading, OthersStop, box_runs};
 use fades_dn2::audio::{BUS_CUE, BUS_GROUP, BUS_MAIN, BUS_RETURNS, Engine, GROUPS, IN_RATE};
 use fades_dn2::follow::{Clock, Segment, SyncSink, TIGHT_LEAD_MS, Time};
 use fades_dn2::ring::FrameSource;
@@ -14,8 +16,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const _: () = assert!(GROUPS == crate::STEMS, "a group per stem");
 
-/// Quarter notes in a bar of the master clock.
-const BAR_BEATS: f64 = 4.0;
 /// The box plays 12 dB above its own output by default, in the channel and
 /// in the headphones alike: a groovebox is far quieter than a mastered
 /// track (the User, 2026-12-21). 10^(12/20).
@@ -53,6 +53,8 @@ pub struct Tuning {
     /// The box's track groups are the deck's stems (a Digitone II): they
     /// go to the deck's stem taps for the screen.
     pub groups: bool,
+    /// What the box does when the other decks stop (`dn2_lead`).
+    pub others_stop: OthersStop,
 }
 
 impl Default for Tuning {
@@ -65,6 +67,7 @@ impl Default for Tuning {
             in_locked: false,
             boost_db: BOOST_DB,
             groups: false,
+            others_stop: OthersStop::Stop,
         }
     }
 }
@@ -105,6 +108,8 @@ pub struct Dn2Deck {
     /// DN2's input and never reaches the headphones.
     cue_pair: Option<Arc<AtomicBool>>,
     tuning: Tuning,
+    /// The deck's own clock, for when it leads.
+    leading: Leading,
 }
 
 impl std::fmt::Debug for Dn2Deck {
@@ -151,6 +156,7 @@ impl Dn2Deck {
             main_share: 1.0,
             cue_pair: None,
             tuning: Tuning::default(),
+            leading: Leading::default(),
         }
     }
 
@@ -288,10 +294,29 @@ impl Dn2Deck {
         }
     }
 
+    /// What the deck offers the sync engine before a block of `frames`
+    /// (`dn2_lead`): only a box that follows the clock may lead it.
+    /// `tempo` is the channel's tempo fader.
+    pub fn lead(&self, tempo: f64, frames: usize) -> Option<fades_sync::Lead> {
+        self.sync.as_ref()?;
+        let seconds = frames as f64 / self.rate;
+        Some(
+            self.leading
+                .lead(tempo, self.playing, self.tuning.others_stop, seconds),
+        )
+    }
+
+    /// After the sync step: the tempo the channel's fader goes back to
+    /// while the deck follows (`Leading::settle`).
+    pub fn settle(&mut self, clock: &fades_sync::SyncState, ch: usize) -> Option<f64> {
+        self.leading.settle(clock, ch)
+    }
+
     /// Tells the box's stream where the master clock is at the first frame of the
     /// last block: the DN2's sequencer locks to it. `beat` and `bpm` are the
-    /// master clock's.
-    pub fn follow(&mut self, frames: usize, bpm: f64, beat: f64) {
+    /// master clock's; `master_stopped`: another deck is the master and has
+    /// stopped (`box_runs`).
+    pub fn follow(&mut self, frames: usize, (bpm, beat): (f64, f64), master_stopped: bool) {
         let Some(sync) = &self.sync else {
             return;
         };
@@ -299,7 +324,7 @@ impl Dn2Deck {
             return;
         };
         let time = Time {
-            playing: self.playing,
+            playing: box_runs(self.playing, self.tuning.others_stop, master_stopped),
             bpm,
             beats: beat,
             bar_start: None,
@@ -764,10 +789,10 @@ mod tests {
         let mut strip = StemStrip::new(48_000.0);
         let mut out = vec![0.0; 512];
         d.render(&mut out, &mut strip, FILTER);
-        d.follow(256, 120.0, 9.0);
+        d.follow(256, (120.0, 9.0), false);
         d.set_playing(true);
         d.render(&mut out, &mut strip, FILTER);
-        d.follow(256, 120.0, 9.0 + 256.0 / 24_000.0);
+        d.follow(256, (120.0, 9.0 + 256.0 / 24_000.0), false);
         d.let_go();
         let got = sink.0.lock().unwrap().clone();
         assert_eq!(got.len(), 3);

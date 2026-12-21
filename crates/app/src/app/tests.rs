@@ -33,6 +33,7 @@ mod deck_drag;
 mod direct;
 mod discard_received;
 mod dn2_deck;
+mod dn2_master;
 mod dn2_snapshots;
 mod drop_on_deck;
 mod dvs_calibration;

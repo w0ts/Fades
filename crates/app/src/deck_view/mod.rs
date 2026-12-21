@@ -2038,11 +2038,31 @@ impl DeckView {
             // A live input: its header, then its panel in all the rest
             // (no tempo fader, no transport, loops, pads or panels: none
             // of them acts on an input).
+            // An Overbridge deck: its header and its panel, with the tempo
+            // fader on the right when the deck is large enough for one and
+            // its box follows the clock (a Digitone II, the box with groups).
+            heights::Kind::Standard { .. }
+                if self.dn2.look.as_ref().is_some_and(crate::dn2::Look::groups) =>
+            {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = heights::GAP;
+                    let width = heights::body_width(ui.available_width() + heights::CARD);
+                    let body_right = ui.cursor().left() + width;
+                    ui.allocate_ui_with_layout(
+                        vec2(width, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| self.dn2_body(ui, (state, sync, inner), out),
+                    );
+                    let tempo = ui.allocate_ui_with_layout(
+                        vec2(TEMPO_COLUMN, inner),
+                        Layout::top_down(Align::Center),
+                        |ui| self.tempo_fader(ui, state, sync, inner, out),
+                    );
+                    self.sides = Some((body_right, tempo.response.rect));
+                });
+            }
             heights::Kind::Micro | heights::Kind::Standard { .. } if self.dn2.look.is_some() => {
-                let top = ui.cursor().top();
-                self.header_band(ui, state, sync, out);
-                let rest = (inner - (ui.cursor().top() - top)).max(0.0);
-                self.band(ui, rest, |this, ui| this.dn2_view(ui, rest, out));
+                self.dn2_body(ui, (state, sync, inner), out);
             }
             heights::Kind::Micro | heights::Kind::Standard { .. } if self.live => {
                 let top = ui.cursor().top();
@@ -2099,6 +2119,21 @@ impl DeckView {
                 });
             }
         }
+    }
+
+    /// An Overbridge deck's header, then its panel in all the rest of
+    /// `inner` (no transport, loops, pads or panels: none of them acts on
+    /// a box).
+    fn dn2_body(
+        &mut self,
+        ui: &mut Ui,
+        (state, sync, inner): (&DeckState, &SyncState, f32),
+        out: &mut Vec<Command>,
+    ) {
+        let top = ui.cursor().top();
+        self.header_band(ui, state, sync, out);
+        let rest = (inner - (ui.cursor().top() - top)).max(0.0);
+        self.band(ui, rest, |this, ui| this.dn2_view(ui, (rest, sync), out));
     }
 
     /// The performance deck: the header, the sync row, the whole-track

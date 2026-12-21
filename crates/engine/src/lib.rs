@@ -49,6 +49,7 @@ mod channel_balance_tests;
 mod channel_schedule;
 mod channel_workers;
 pub mod dn2_deck;
+pub mod dn2_lead;
 mod heard;
 pub mod input;
 mod input_demand;
@@ -1752,11 +1753,18 @@ impl Renderer {
             std::array::from_fn(|i| on_air(&mixer.channels[i], mixer.crossfader));
         self.follow_outside_clock(frames);
         let leads: [Option<fades_sync::Lead>; SLOTS] = std::array::from_fn(|i| {
-            self.sample_deck[i].as_ref().map(|r| fades_sync::Lead {
-                loaded: r.has_audio(),
-                playing: r.is_playing(),
-                bpm: r.effective_bpm(),
-                beat: r.beat_position(),
+            // An Overbridge deck's tempo is its channel's tempo fader.
+            let dn2 = self.dn2[i]
+                .as_ref()
+                .and_then(|d| d.lead(self.decks[i].state().tempo, frames));
+            dn2.or_else(|| {
+                self.sample_deck[i].as_ref().map(|r| fades_sync::Lead {
+                    loaded: r.has_audio(),
+                    playing: r.is_playing(),
+                    bpm: r.effective_bpm(),
+                    beat: r.beat_position(),
+                    kind: fades_sync::LeadKind::Sample,
+                })
             })
         });
         self.sync
@@ -1800,6 +1808,21 @@ impl Renderer {
             bar_shift: bar.unwrap_or(0.0),
         };
         Some(bar.map_or(StartAt::NextBeat, StartAt::NextBar))
+    }
+
+    /// Whether channel `ch` plays: its deck, sample deck or Overbridge box.
+    fn channel_plays(&self, ch: usize) -> bool {
+        self.decks.get(ch).is_some_and(Deck::is_playing)
+            || self
+                .sample_deck
+                .get(ch)
+                .and_then(Option::as_ref)
+                .is_some_and(|d| d.is_playing())
+            || self
+                .dn2
+                .get(ch)
+                .and_then(Option::as_ref)
+                .is_some_and(|d| d.is_playing())
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1869,11 +1892,18 @@ impl Renderer {
         if let Some(began) = channels_began {
             self.channels_ns = callback_ring::ns32(began.elapsed());
         }
+        // A master that has stopped stands the clock still: a box stops
+        // with it unless it keeps playing.
+        let stopped_master = clock.master.filter(|&m| !self.channel_plays(m));
         for ch in 0..SLOTS {
             if let Some(deck) = &mut self.dn2[ch] {
+                if let Some(tempo) = deck.settle(&clock, ch) {
+                    self.decks[ch].set_tempo(tempo);
+                }
                 let buf = &mut self.deck_buffers[ch][..len];
                 deck.render(buf, &mut self.stem_strips[ch], filter);
-                deck.follow(frames, clock.clock_bpm, clock_from);
+                let master_stopped = stopped_master.is_some_and(|m| m != ch);
+                deck.follow(frames, (clock.clock_bpm, clock_from), master_stopped);
                 // The stems first: the screen reads no more of them than
                 // of the deck's sound.
                 deck.tap_groups(&mut self.live_taps, ch, len / 2);
@@ -4711,3 +4741,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod dn2_lead_tests;

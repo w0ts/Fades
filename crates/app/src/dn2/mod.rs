@@ -3,8 +3,8 @@
 //! a Wishes box to that mode), its audio taken over USB by Fades itself.
 //! Its main is the channel's sound. A Digitone II also has its four track
 //! groups as stems and follows the master clock (the deck's play starts it
-//! on the next bar, pause stops it); when it runs Wishes, its cue mix plays
-//! in the headphones.
+//! on the next bar, pause stops it), or leads it as the master deck
+//! (`master`); when it runs Wishes, its cue mix plays in the headphones.
 //!
 //! The `Watch` lists the boxes on USB; a `Session` per deck (a thread)
 //! keeps a Wishes box in its Overbridge mode, opens the deck's box
@@ -17,6 +17,7 @@ use fades_engine::{Command, DECKS, DeckCommand};
 use crate::i18n::tr;
 
 pub mod box_settings;
+pub mod master;
 #[cfg(target_os = "macos")]
 mod port;
 #[cfg(target_os = "macos")]

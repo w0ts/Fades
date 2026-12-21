@@ -705,6 +705,7 @@ fn a_playing_sample_deck_can_lead_unless_the_preference_says_no() {
         playing: true,
         bpm: 128.0,
         beat: 3.5,
+        kind: LeadKind::Sample,
     };
     let leads = [Some(lead), None];
     let mut sync = Sync::default();

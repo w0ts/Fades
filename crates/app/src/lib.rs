@@ -902,6 +902,8 @@ impl App {
             .into_iter()
             .zip(self.outbox.drain(..))
             .filter(|(_, c)| !timecode::exact::refuses(exact, c))
+            // An Overbridge deck's SYNC stays on.
+            .filter(|(_, c)| !dn2::master::refuses(self.dn2.decks, c))
             .map(|(o, c)| (o, dn2::translate(c, self.dn2.decks, &mut self.dn2.playing)))
             .unzip();
         self.deck_watch.note(&commands, Instant::now());

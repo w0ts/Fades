@@ -1,6 +1,7 @@
 //! An Overbridge deck's one panel, kept for its box: the latency it adds,
 //! on a Digitone II the latency switch (Low latency, or Normal with its
-//! early start), the safety buffer, the USB transfer size, and on a
+//! early start) and whether the box keeps playing when the other decks
+//! stop, the safety buffer, the USB transfer size, and on a
 //! Digitone II its routes under them (where each of its pairs goes: a stem,
 //! the deck under no stem, or the headphones; on a box running Wishes the
 //! input is its cue mix, locked to the headphones).
@@ -120,6 +121,21 @@ fn settings_body(
         popup::hint(
             ui,
             "Normal: a start keeps its first beat when it reaches the box a little late, instead of waiting for the next bar; the box is heard 36 ms later.",
+        );
+        ui.add_space(Space::S);
+        popup::field(ui, "Others stop", |ui| {
+            for (keep, label) in [(true, "Keep playing"), (false, "Stop with them")] {
+                if ui
+                    .add(toolkit::Button::new(tr(label)).lit(s.keep_playing == keep))
+                    .clicked()
+                {
+                    s.keep_playing = keep;
+                }
+            }
+        });
+        popup::hint(
+            ui,
+            "Keep playing: the box runs on when the other decks stop, and its deck becomes the tempo master. Stop with them: it stops while the master deck is stopped and starts with it.",
         );
         ui.add_space(Space::S);
     }

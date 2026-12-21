@@ -1,7 +1,9 @@
 //! An Overbridge deck's settings, kept per box: the safety buffer, the USB
 //! transfer size, on a
 //! Digitone II the latency switch (Low latency, or Normal with its early
-//! start) and where each of its pairs goes. Read field by field: an
+//! start), where each of its pairs goes and whether it keeps playing when
+//! the other decks stop. Per box: what a box does when the others stop
+//! depends on what it plays, as its routes do. Read field by field: an
 //! earlier file, or one with a field this version does not know (the shift
 //! of earlier versions), keeps whatever it can.
 
@@ -12,6 +14,7 @@ use fades_dn2::audio::{SAFETY_MS, SAFETY_RANGE};
 use fades_dn2::route::{self, PAIRS, Route, Routes};
 use fades_dn2::usb::{BoxId, transfer};
 use fades_engine::dn2_deck::{BOOST_DB, BOOST_RANGE, Tuning, lead_ms};
+use fades_engine::dn2_lead::OthersStop;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The latency switch of a Digitone II: Normal gives a start that reaches
@@ -100,6 +103,10 @@ pub struct BoxSettings {
     pub routes: Routes,
     /// The box's level above its own output, dB (`BOOST_RANGE`).
     pub boost_db: f32,
+    /// The box keeps running when the other decks stop, and its deck
+    /// becomes the tempo master when no other deck can lead; off, it stops
+    /// with the master deck (a Digitone II).
+    pub keep_playing: bool,
 }
 
 impl Default for BoxSettings {
@@ -110,6 +117,7 @@ impl Default for BoxSettings {
             tight_starts: false,
             routes: route::default_routes(),
             boost_db: BOOST_DB,
+            keep_playing: false,
         }
     }
 }
@@ -179,6 +187,7 @@ impl BoxSettings {
             in_locked: wishes,
             boost_db: s.boost_db,
             groups: true,
+            others_stop: OthersStop::of(s.keep_playing),
         }
     }
 
@@ -209,15 +218,19 @@ impl BoxSettings {
             .map_or(d.transfer_blocks, |b| {
                 usize::try_from(b).unwrap_or(usize::MAX)
             });
+        let flag = |key: &str, or: bool| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(or)
+        };
         Self {
             safety_ms: number("safety_ms", d.safety_ms),
             transfer_blocks,
-            tight_starts: value
-                .get("tight_starts")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(d.tight_starts),
+            tight_starts: flag("tight_starts", d.tight_starts),
             routes,
             boost_db: number("boost_db", d.boost_db),
+            keep_playing: flag("keep_playing", d.keep_playing),
         }
         .clamped()
     }
@@ -234,6 +247,7 @@ impl Serialize for BoxSettings {
             "tight_starts": self.tight_starts,
             "routes": routes,
             "boost_db": self.boost_db,
+            "keep_playing": self.keep_playing,
         })
         .serialize(serializer)
     }
@@ -288,6 +302,21 @@ mod tests {
         assert!((wild.boost_db - 24.0).abs() < f32::EPSILON, "capped");
         assert!((loud.tuning(false, false).boost_db - 9.0).abs() < f32::EPSILON);
         assert!((loud.tuning(true, true).boost_db - 9.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn keep_playing_is_off_unless_saved_on_and_reaches_a_digitone_ii_only() {
+        let read = |text: &str| serde_json::from_str::<BoxSettings>(text).unwrap();
+        assert!(!read("{}").keep_playing, "an earlier save: as before");
+        assert!(!read(r#"{"keep_playing": "yes"}"#).keep_playing);
+        let on = read(r#"{"keep_playing": true}"#);
+        assert!(on.keep_playing);
+        assert_eq!(on.tuning(true, false).others_stop, OthersStop::KeepPlaying);
+        assert_eq!(
+            on.tuning(false, false).others_stop,
+            OthersStop::Stop,
+            "it follows no clock"
+        );
     }
 
     fn dn2(serial: &str) -> BoxId {
@@ -376,6 +405,7 @@ mod tests {
             tight_starts: true,
             routes,
             boost_db: BOOST_DB,
+            keep_playing: true,
         };
         let text = serde_json::to_string(&s).unwrap();
         assert!(text.contains("\"transfer_blocks\":12"), "{text}");
@@ -448,10 +478,12 @@ mod tests {
             tight_starts: true,
             routes,
             boost_db: BOOST_DB,
+            keep_playing: true,
         };
         let wishes = s.tuning(true, true);
         assert_eq!(wishes.routes[route::IN], Route::Headphones);
         assert!(wishes.in_locked && wishes.tight_starts && wishes.groups);
+        assert_eq!(wishes.others_stop, OthersStop::KeepPlaying);
         let stock = s.tuning(true, false);
         assert_eq!(stock.routes[route::IN], Route::Stem1);
         assert!(!stock.in_locked);

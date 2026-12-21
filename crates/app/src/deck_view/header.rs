@@ -351,7 +351,7 @@ impl DeckView {
                         // An Overbridge deck: its buttons beside the cover,
                         // a line of trouble after them.
                         ui.horizontal(|ui| {
-                            self.dn2_buttons(ui, out);
+                            self.dn2_buttons(ui, sync, out);
                             line(ui, &artist, 13.5, artist_color, false);
                         });
                     } else {
@@ -698,23 +698,30 @@ impl DeckView {
     }
 
     /// SYNC and MASTER (S and M when `compact`).
-    fn sync_buttons(
+    pub(super) fn sync_buttons(
         &mut self,
         ui: &mut Ui,
         sync: &SyncState,
         compact: bool,
         out: &mut Vec<Command>,
     ) {
-        let lit = sync_light(sync, self.index);
+        // An Overbridge deck's box always follows: its SYNC is on, greyed.
+        let forced = crate::dn2::master::sync_forced(self.dn2.look.is_some());
+        let lit = forced.unwrap_or_else(|| sync_light(sync, self.index));
         let small = vec2(COMPACT_BUTTON, 22.0);
         let sync_button = if compact {
             toolkit::Button::new("S").state(lit).size(small)
         } else {
             toolkit::Button::new("SYNC").state(lit)
         };
+        let why = if forced.is_some() {
+            crate::dn2::master::SYNC_HINT
+        } else {
+            crate::timecode::exact::HINT
+        };
         let sync_button = ui
-            .add_enabled(!self.exact(), sync_button)
-            .on_disabled_hover_text(tr(crate::timecode::exact::HINT));
+            .add_enabled(!self.exact() && forced.is_none(), sync_button)
+            .on_disabled_hover_text(tr(why));
         let deck = self.index;
         crate::learn_mode::tag(ui, sync_button.rect, Action::Sync { deck });
         if sync_button
@@ -811,7 +818,9 @@ impl DeckView {
         height: f32,
         out: &mut Vec<Command>,
     ) {
-        let follower = sync.synced[self.index] && sync.master != Some(self.index);
+        // An Overbridge deck always follows, unless it leads.
+        let synced = sync.synced[self.index] || self.dn2.look.is_some();
+        let follower = synced && sync.master != Some(self.index);
         let fader_rule =
             super::tempo_smooth::fader_rule(follower, self.record_drives(), self.master_dvs);
         if fader_rule.follows || (state.tempo - 1.0).abs() > f64::from(self.tempo_range) {
@@ -834,11 +843,25 @@ impl DeckView {
         let length = (height - range_row - 4.0).max(40.0);
         let mut shown = (-at).clamp(-1.0, 1.0);
         let range = self.tempo_range;
+        // An Overbridge deck has no tempo of its own to count from: its
+        // fader reads in BPM.
+        let bpm_of = self
+            .dn2
+            .look
+            .is_some()
+            .then_some((sync.clock_bpm, state.tempo));
         let fader = ui
             .add_enabled(
                 !fader_rule.follows,
-                crate::toolkit::Fader::new(&mut shown, -1.0..=1.0, 0.0, length)
-                    .readout(|s| format!("{:+.2}%", -s * range * 100.0)),
+                crate::toolkit::Fader::new(&mut shown, -1.0..=1.0, 0.0, length).readout(|s| {
+                    let tempo = 1.0 - f64::from(s * range);
+                    match bpm_of {
+                        Some((clock, now)) => {
+                            format!("{:.2}", crate::dn2::master::fader_bpm(clock, now, tempo))
+                        }
+                        None => format!("{:+.2}%", -s * range * 100.0),
+                    }
+                }),
             )
             .on_hover_text(tr("Tempo (double-click resets)"));
         crate::learn_mode::tag(ui, fader.rect, Action::Tempo { deck: self.index });

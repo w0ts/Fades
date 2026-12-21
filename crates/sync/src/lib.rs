@@ -128,12 +128,37 @@ struct Rules {
     sample_decks_lead: bool,
 }
 
+/// A deck that is not a track deck and may lead: a sample deck or an
+/// Overbridge box. What it is says when it may become the master.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeadKind {
+    /// A sample deck: like a track deck, while sample decks may lead (the
+    /// setting). Its beats have no bars.
+    Sample,
+    /// An Overbridge box: made the master by hand, or with `auto` by the
+    /// auto master when no other deck can lead. Its bars start on beat 0.
+    Box { auto: bool },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lead {
     pub loaded: bool,
     pub playing: bool,
     pub bpm: f64,
     pub beat: f64,
+    pub kind: LeadKind,
+}
+
+/// How the auto master may pick a candidate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Pick {
+    /// Like any track deck.
+    #[default]
+    Any,
+    /// Only when no other deck can lead.
+    Fallback,
+    /// Never: it leads only once made the master by hand.
+    ByHand,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -144,6 +169,7 @@ struct Candidate {
     beat: Option<f64>,
     away: bool,
     jumps: u64,
+    pick: Pick,
 }
 
 impl Candidate {
@@ -156,6 +182,11 @@ impl Candidate {
                 beat: Some(l.beat),
                 away: false,
                 jumps: 0,
+                pick: match l.kind {
+                    LeadKind::Sample => Pick::Any,
+                    LeadKind::Box { auto: true } => Pick::Fallback,
+                    LeadKind::Box { auto: false } => Pick::ByHand,
+                },
             },
             None => Self {
                 loaded: deck.state().loaded,
@@ -164,6 +195,7 @@ impl Candidate {
                 beat: deck.beat_position(),
                 away: deck.state().reverse || deck.state().scratching,
                 jumps: deck.state().jumps,
+                pick: Pick::Any,
             },
         }
     }
@@ -325,7 +357,9 @@ impl Sync {
         let mut candidates = [Candidate::default(); MAX_DECKS];
         for (i, c) in candidates.iter_mut().enumerate().take(n) {
             *c = match leads.get(i).and_then(Option::as_ref) {
-                Some(_) if !self.rules.sample_decks_lead => Candidate::default(),
+                Some(l) if l.kind == LeadKind::Sample && !self.rules.sample_decks_lead => {
+                    Candidate::default()
+                }
                 lead => Candidate::of(&decks[i], lead),
             };
         }
@@ -465,10 +499,15 @@ impl Sync {
     }
 
     /// The playing master deck's beat, whose grid places beat one of its
-    /// bars. A sample deck or an outside clock leads beats only.
+    /// bars (a box's bars start on beat 0). A sample deck or an outside
+    /// clock leads beats only.
     fn bar_reference(&self, candidates: &[Candidate], leads: &[Option<Lead>]) -> Option<f64> {
         let m = self.state.master?;
-        if leads.get(m).and_then(Option::as_ref).is_some() {
+        if leads
+            .get(m)
+            .and_then(Option::as_ref)
+            .is_some_and(|l| l.kind == LeadKind::Sample)
+        {
             return None;
         }
         candidates.get(m).filter(|c| c.playing)?.beat
@@ -511,12 +550,21 @@ impl Sync {
         }
     }
 
+    /// The deck the auto master picks: the closest of those that may lead,
+    /// a fallback (a box) only when none of them can.
     fn closest_deck(&self, candidates: &[Candidate], on_air: &[bool]) -> Option<usize> {
+        self.closest_of(candidates, on_air, Pick::Any)
+            .or_else(|| self.closest_of(candidates, on_air, Pick::Fallback))
+    }
+
+    /// The candidate picked `pick` that is closest to the clock in tempo,
+    /// then in phase.
+    fn closest_of(&self, candidates: &[Candidate], on_air: &[bool], pick: Pick) -> Option<usize> {
         let clock_phase = self.state.clock_beat;
         let mut best = None;
         let (mut best_tempo, mut best_phase) = (*LEAD_BPM.end(), f64::MAX);
         for i in 0..candidates.len() {
-            if !self.can_lead(i, candidates, on_air) {
+            if candidates[i].pick != pick || !self.can_lead(i, candidates, on_air) {
                 continue;
             }
             let Some(bpm) = candidates[i].bpm else {
@@ -692,3 +740,6 @@ mod tests;
 
 #[cfg(test)]
 mod variable_tests;
+
+#[cfg(test)]
+mod box_lead_tests;

@@ -1,6 +1,7 @@
 //! An Overbridge deck's panel under its header: the box picker when
 //! several boxes are plugged in, the play that starts and stops the box's
-//! sequencer beside the buttons of its snapshot and its settings (in the
+//! sequencer, SYNC (always on) and MASTER beside the buttons of its
+//! snapshot and its settings (in the
 //! header beside the cover, or here under a small header), the viewer of
 //! what the box plays (scrolling waveform, meter, spread, spectrum and
 //! scope), and under the viewer, in a place of their own, a Digitone II's
@@ -8,7 +9,7 @@
 //! main alone).
 
 use eframe::egui::{self, Rect, Sense, Ui, UiBuilder, vec2};
-use fades_engine::{Command, DeckCommand};
+use fades_engine::{Command, DeckCommand, SyncState};
 
 use super::layout_menu::{ROW, panel_text_button};
 use super::{DeckEvent, DeckView};
@@ -32,13 +33,18 @@ pub(super) fn split_room(left: f32, controls: f32, gap: f32, groups: bool) -> (f
 
 impl DeckView {
     /// The box's panel, `height` tall across the width left.
-    pub(crate) fn dn2_view(&mut self, ui: &mut Ui, height: f32, out: &mut Vec<Command>) {
+    pub(crate) fn dn2_view(
+        &mut self,
+        ui: &mut Ui,
+        (height, sync): (f32, &SyncState),
+        out: &mut Vec<Command>,
+    ) {
         let width = ui.available_width();
         let top = ui.cursor().top();
         self.box_picker(ui, width);
         // The full header carries the buttons beside its cover.
         if self.header_small() {
-            ui.horizontal(|ui| self.dn2_buttons(ui, out));
+            ui.horizontal(|ui| self.dn2_buttons(ui, sync, out));
         }
         self.snapshot_line(ui, width);
         let two_rows = super::stem_row::controls_two_rows(width);
@@ -64,10 +70,11 @@ impl DeckView {
         self.snapshot_popup(ui.ctx());
     }
 
-    /// Play (the deck's own play button), then saving a snapshot and the
-    /// box's settings (with a Digitone II's routes) as icons, on the row
-    /// `ui` lays out.
-    pub(super) fn dn2_buttons(&mut self, ui: &mut Ui, out: &mut Vec<Command>) {
+    /// Play (the deck's own play button), SYNC (always on: the box
+    /// follows) and MASTER of a box that follows the clock, then saving a
+    /// snapshot and the box's settings (with a Digitone II's routes) as
+    /// icons, on the row `ui` lays out.
+    pub(super) fn dn2_buttons(&mut self, ui: &mut Ui, sync: &SyncState, out: &mut Vec<Command>) {
         let Some(look) = &self.dn2.look else {
             return;
         };
@@ -80,6 +87,12 @@ impl DeckView {
         if play.clicked() {
             out.push(Command::Deck(self.index, DeckCommand::TogglePlay));
         }
+        if look.groups() {
+            self.sync_buttons(ui, sync, false, out);
+        }
+        let Some(look) = &self.dn2.look else {
+            return;
+        };
         let save = super::dn2_snapshot::save_button(ui, look);
         let open = ui
             .add(toolkit::Button::icon(Icon::Sliders).size(vec2(ROW, ROW)))

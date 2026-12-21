@@ -16,7 +16,7 @@ const FRAMES: usize = 512;
 
 /// A track of steady sound analysed at `bpm` (grid from 0 s), loaded on
 /// `deck`.
-fn load_track(h: &mut Harness, deck: usize, name: &str, bpm: f64) {
+pub(super) fn load_track(h: &mut Harness, deck: usize, name: &str, bpm: f64) {
     let samples = vec![6000i16; 2 * (RATE * 60) as usize];
     let file = write_wav(&h.dir, name, &samples);
     let id = h.app.browser.add_files(&[file])[0];
