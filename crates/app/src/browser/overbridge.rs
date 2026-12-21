@@ -14,7 +14,8 @@ use super::dialogs::BrowserAsk;
 use super::{Browser, BrowserAction, ListPage};
 use crate::i18n::tr;
 use crate::modal::Ask;
-use crate::snapshots::{Entry, SnapshotDrag, Store, rules};
+use crate::snapshots::rules::{self, DeckBox};
+use crate::snapshots::{Entry, SnapshotDrag, Store};
 use crate::toolkit::Icon;
 use crate::widgets::StyledMenu;
 
@@ -29,7 +30,7 @@ pub(super) struct Section {
     plugged: Vec<String>,
     /// Each deck's box's device type, while it is an Overbridge deck whose
     /// box Fades knows.
-    decks: [Option<String>; DECKS],
+    decks: [Option<DeckBox>; DECKS],
     /// The snapshot being renamed, and the name typed so far.
     renaming: Option<(PathBuf, String)>,
     /// A device-type folder whose name was clicked: it opens or closes on
@@ -48,10 +49,14 @@ fn folder_key(device_type: &str) -> String {
     format!("overbridge/{device_type}")
 }
 
-/// The decks a snapshot of `device_type` may go onto.
-fn decks_for(decks: &[Option<String>; DECKS], device_type: &str) -> Vec<usize> {
+/// The decks the snapshot `entry` may go onto.
+fn decks_for(decks: &[Option<DeckBox>; DECKS], entry: &Entry) -> Vec<usize> {
     (0..DECKS)
-        .filter(|&d| decks[d].as_deref() == Some(device_type))
+        .filter(|&d| {
+            decks[d]
+                .as_ref()
+                .is_some_and(|b| rules::fits(&entry.device_type, &entry.meta, b))
+        })
         .collect()
 }
 
@@ -101,7 +106,7 @@ impl Browser {
     }
 
     /// The boxes plugged in, and each deck's box's device type.
-    pub fn set_overbridge_boxes(&mut self, plugged: Vec<String>, decks: [Option<String>; DECKS]) {
+    pub fn set_overbridge_boxes(&mut self, plugged: Vec<String>, decks: [Option<DeckBox>; DECKS]) {
         self.overbridge.plugged = plugged;
         self.overbridge.decks = decks;
     }
@@ -237,7 +242,7 @@ impl Browser {
     /// A snapshot's menu, the same in the left pane and the right: load it
     /// onto a deck of its device type, rename it, delete it.
     pub(super) fn snapshot_menu(&mut self, ui: &mut Ui, entry: &Entry) {
-        let decks = decks_for(&self.overbridge.decks, &entry.device_type);
+        let decks = decks_for(&self.overbridge.decks, entry);
         for d in 0..DECKS {
             let label = format!("{} {}", tr("Load onto Deck"), DECK_NAMES[d]);
             let item = ui
@@ -282,16 +287,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_snapshot_is_offered_to_the_decks_of_its_device_type() {
-        let decks = [
-            Some("Wishes".to_string()),
-            None,
-            Some("Digitone II".to_string()),
-            Some("Wishes".to_string()),
-        ];
-        assert_eq!(decks_for(&decks, "Wishes"), [0, 3]);
-        assert_eq!(decks_for(&decks, "Digitone II"), [2]);
-        assert_eq!(decks_for(&decks, "Syntakt"), Vec::<usize>::new());
+    fn a_snapshot_is_offered_to_the_decks_of_its_model_and_firmware() {
+        let deck = |wishes| {
+            Some(DeckBox {
+                device_type: "Digitone II".into(),
+                wishes,
+            })
+        };
+        let decks = [deck(true), None, deck(false), deck(true)];
+        let entry = |device_type: &str, firmware: &str| Entry {
+            device_type: device_type.into(),
+            name: "x".into(),
+            path: "x.fsnap".into(),
+            meta: crate::snapshots::fsnap::Meta {
+                device_type: device_type.into(),
+                firmware: firmware.into(),
+                ..Default::default()
+            },
+        };
+        assert_eq!(decks_for(&decks, &entry("Digitone II", "wishes")), [0, 3]);
+        assert_eq!(decks_for(&decks, &entry("Digitone II", "stock")), [0, 2, 3]);
+        assert_eq!(
+            decks_for(&decks, &entry("Wishes", "")),
+            [0, 3],
+            "an earlier one"
+        );
+        assert_eq!(
+            decks_for(&decks, &entry("Syntakt", "stock")),
+            Vec::<usize>::new()
+        );
     }
 
     #[test]

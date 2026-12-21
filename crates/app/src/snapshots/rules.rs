@@ -8,7 +8,8 @@ use fades_dn2::wishes::buildinfo::BuildInfo;
 use super::fsnap::Meta;
 use super::store::Entry;
 
-/// A Digitone II running Wishes: a device type of its own.
+/// The device type of snapshots saved before every Digitone II went into
+/// one folder (2026-12-21): a Digitone II running Wishes.
 pub const WISHES: &str = "Wishes";
 
 /// What the box runs, once its deck's session knows.
@@ -26,14 +27,41 @@ impl Facts {
     }
 }
 
-/// The box's device type: "Wishes" for a Digitone II running it, else its
-/// model.
-pub fn device_type(id: &BoxId, wishes: bool) -> String {
-    if wishes && id.is_digitone_ii() {
-        WISHES.to_string()
+/// The box's device type: its model, whatever firmware it runs (a
+/// Digitone II running Wishes is a Digitone II: the User, 2026-12-21).
+pub fn device_type(id: &BoxId) -> String {
+    id.name.clone()
+}
+
+/// A deck's box, for the library: its device type and whether it runs
+/// Wishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeckBox {
+    pub device_type: String,
+    pub wishes: bool,
+}
+
+/// Whether the snapshot was saved on a box running Wishes (an earlier
+/// snapshot says so by its device type).
+pub fn saved_on_wishes(meta: &Meta) -> bool {
+    meta.firmware == "wishes" || meta.device_type == WISHES
+}
+
+/// The model a snapshot of `device_type` is for: an earlier "Wishes"
+/// snapshot is a Digitone II's.
+fn model_of(device_type: &str) -> &str {
+    if device_type == WISHES {
+        fades_dn2::usb::devices::DIGITONE_II.name
     } else {
-        id.name.clone()
+        device_type
     }
+}
+
+/// Whether a snapshot (its folder's device type and description) may be
+/// offered to `deck`'s box: the same model, and a Wishes snapshot only
+/// onto a box running Wishes (a stock one goes onto either).
+pub fn fits(device_type: &str, meta: &Meta, deck: &DeckBox) -> bool {
+    model_of(device_type) == deck.device_type && (!saved_on_wishes(meta) || deck.wishes)
 }
 
 /// Snapshots of every box but the Digitone II have not been tried.
@@ -50,6 +78,8 @@ pub enum Refusal {
     NotKnownYet,
     /// The snapshot is of another device type.
     OtherType { snapshot: String, deck: String },
+    /// The snapshot was saved on Wishes and the box runs stock firmware.
+    NeedsWishes,
 }
 
 impl Refusal {
@@ -65,6 +95,10 @@ impl Refusal {
                 "{} ({snapshot} → {deck})",
                 crate::i18n::tr("This snapshot is for another kind of box")
             ),
+            Self::NeedsWishes => crate::i18n::tr(
+                "This snapshot was saved on Wishes: it loads only onto a box running Wishes.",
+            )
+            .to_string(),
         }
     }
 }
@@ -79,8 +113,9 @@ pub struct LoadPlan {
 }
 
 /// Whether the snapshot `meta` may go onto the box `id` (whose firmware is
-/// `facts`, `None` while unknown): the same model and the same device type
-/// (Wishes onto Wishes, stock onto stock).
+/// `facts`, `None` while unknown): the same model; a stock snapshot goes
+/// onto stock or Wishes, a Wishes one only onto Wishes (the User,
+/// 2026-12-21).
 pub fn may_load(
     meta: &Meta,
     id: Option<&BoxId>,
@@ -88,12 +123,14 @@ pub fn may_load(
 ) -> Result<LoadPlan, Refusal> {
     let id = id.ok_or(Refusal::NoBox)?;
     let facts = facts.ok_or(Refusal::NotKnownYet)?;
-    let deck = device_type(id, facts.wishes);
-    if meta.usb_pid != id.usb_pid || meta.device_type != deck {
+    if meta.usb_pid != id.usb_pid {
         return Err(Refusal::OtherType {
             snapshot: meta.device_type.clone(),
-            deck,
+            deck: device_type(id),
         });
+    }
+    if saved_on_wishes(meta) && !facts.wishes {
+        return Err(Refusal::NeedsWishes);
     }
     let trailers = if facts.takes_trailers() {
         Trailers::Keep
@@ -165,7 +202,8 @@ mod tests {
 
     fn meta(id: &BoxId, wishes: bool, has_trailers: bool) -> Meta {
         Meta {
-            device_type: device_type(id, wishes),
+            device_type: device_type(id),
+            firmware: if wishes { "wishes" } else { "stock" }.to_string(),
             usb_pid: id.usb_pid,
             has_trailers,
             ..Meta::default()
@@ -180,19 +218,41 @@ mod tests {
     }
 
     #[test]
-    fn wishes_is_a_device_type_of_its_own() {
-        assert_eq!(device_type(&dn2(), true), "Wishes");
-        assert_eq!(device_type(&dn2(), false), "Digitone II");
-        assert_eq!(
-            device_type(&syntakt(), true),
-            "Syntakt",
-            "only a Digitone II runs it"
-        );
+    fn a_digitone_ii_is_one_device_type_whatever_it_runs() {
+        assert_eq!(device_type(&dn2()), "Digitone II");
+        assert_eq!(device_type(&syntakt()), "Syntakt");
         assert!(!untried(0x0b34) && untried(0x0b4a));
     }
 
     #[test]
-    fn a_snapshot_goes_only_onto_its_own_device_type() {
+    fn stock_snapshots_are_offered_to_wishes_but_not_the_other_way() {
+        let stock_deck = DeckBox {
+            device_type: "Digitone II".into(),
+            wishes: false,
+        };
+        let wishes_deck = DeckBox {
+            wishes: true,
+            ..stock_deck.clone()
+        };
+        let stock = meta(&dn2(), false, false);
+        let on_wishes = meta(&dn2(), true, true);
+        assert!(fits("Digitone II", &stock, &stock_deck));
+        assert!(fits("Digitone II", &stock, &wishes_deck));
+        assert!(fits("Digitone II", &on_wishes, &wishes_deck));
+        assert!(!fits("Digitone II", &on_wishes, &stock_deck));
+        let earlier = Meta {
+            device_type: WISHES.into(),
+            firmware: String::new(),
+            ..stock.clone()
+        };
+        assert!(saved_on_wishes(&earlier), "an earlier Wishes snapshot");
+        assert!(fits(WISHES, &earlier, &wishes_deck));
+        assert!(!fits(WISHES, &earlier, &stock_deck));
+        assert!(!fits("Syntakt", &stock, &stock_deck));
+    }
+
+    #[test]
+    fn a_snapshot_goes_onto_its_model_and_wishes_only_onto_wishes() {
         let stock = Facts::default();
         let wishes = Facts {
             wishes: true,
@@ -210,18 +270,17 @@ mod tests {
                 drops_firmware_data: false
             }
         );
-        assert!(
-            matches!(
-                may_load(&meta(&dn2(), true, true), Some(&dn2()), Some(&stock)),
-                Err(Refusal::OtherType { .. })
-            ),
+        assert_eq!(
+            may_load(&meta(&dn2(), true, true), Some(&dn2()), Some(&stock)),
+            Err(Refusal::NeedsWishes),
             "Wishes onto stock"
         );
-        assert!(
-            matches!(
-                may_load(&meta(&dn2(), false, false), Some(&dn2()), Some(&wishes)),
-                Err(Refusal::OtherType { .. })
-            ),
+        assert_eq!(
+            may_load(&meta(&dn2(), false, false), Some(&dn2()), Some(&wishes)),
+            Ok(LoadPlan {
+                trailers: Trailers::Keep,
+                drops_firmware_data: false
+            }),
             "stock onto Wishes"
         );
         assert!(matches!(

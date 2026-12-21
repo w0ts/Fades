@@ -49,7 +49,7 @@ pub fn new_meta(name: &str, id: &BoxId, facts: &Facts, saved_at: u64) -> Meta {
     let build = facts.build.clone().unwrap_or_default();
     Meta {
         name: name.to_string(),
-        device_type: rules::device_type(id, facts.wishes),
+        device_type: rules::device_type(id),
         usb_pid: id.usb_pid,
         model: id.name.clone(),
         firmware: if facts.wishes { "wishes" } else { "stock" }.to_string(),
@@ -280,7 +280,7 @@ mod tests {
                 m.os_version.as_str(),
                 m.wishes_version.as_str()
             ),
-            ("Wishes", "wishes", "1.12", "2.0")
+            ("Digitone II", "wishes", "1.12", "2.0")
         );
         assert!(m.takes_trailers);
         let stock = new_meta("Set", &id, &Facts::default(), 7);

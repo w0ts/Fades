@@ -100,7 +100,7 @@ impl App {
         if self.dn2.take_saved() {
             self.browser.refresh_snapshots();
         }
-        let decks = std::array::from_fn(|d| self.dn2.device_type(d).filter(|_| self.dn2.decks[d]));
+        let decks = std::array::from_fn(|d| self.dn2.deck_box(d).filter(|_| self.dn2.decks[d]));
         self.browser
             .set_overbridge_boxes(self.dn2.plugged_types(), decks);
     }

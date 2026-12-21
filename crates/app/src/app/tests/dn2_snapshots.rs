@@ -60,7 +60,7 @@ fn the_deck_s_save_reaches_the_box_s_runtime() {
     let mut h = playing("snap-save", true, dir.path());
     let look = h.app.decks[0].dn2.look.clone().unwrap();
     assert!(look.can_save(), "the deck offers the save");
-    assert_eq!(look.device_type.as_deref(), Some("Wishes"));
+    assert_eq!(look.device_type.as_deref(), Some("Digitone II"));
     h.app
         .handle_deck_events(vec![DeckEvent::OverbridgeSnapshotSave {
             deck: 0,
@@ -74,7 +74,7 @@ fn the_deck_s_save_reaches_the_box_s_runtime() {
     };
     assert_eq!(
         (*deck, meta.name.as_str(), meta.device_type.as_str()),
-        (0, "Set A", "Wishes")
+        (0, "Set A", "Digitone II")
     );
     assert!(
         h.app.decks[0].dn2.look.as_ref().unwrap().snapshot.busy(),
@@ -137,17 +137,17 @@ fn a_load_asks_first_and_cancel_sends_nothing() {
 }
 
 #[test]
-fn a_snapshot_of_another_device_type_is_refused_without_a_question() {
+fn a_wishes_snapshot_onto_a_stock_box_is_refused_without_a_question() {
     let dir = tempfile::tempdir().unwrap();
-    let stock = snapshot(dir.path(), "Digitone II");
-    let mut h = playing("snap-refuse", true, dir.path());
+    let on_wishes = snapshot(dir.path(), "Wishes");
+    let mut h = playing("snap-refuse", false, dir.path());
     h.app
         .handle_deck_events(vec![DeckEvent::OverbridgeSnapshotLoad {
             deck: 0,
-            path: stock,
+            path: on_wishes,
         }]);
     h.frame();
-    assert!(h.app.box_snapshot_ask.is_none(), "stock onto Wishes: no");
+    assert!(h.app.box_snapshot_ask.is_none(), "Wishes onto stock: no");
     assert_eq!(h.app.dn2.asked(), []);
 }
 
@@ -185,7 +185,7 @@ fn a_loaded_snapshot_names_the_deck_until_the_deck_changes() {
     h.frame();
     assert_eq!(
         title(&h).as_deref(),
-        Some("Wishes · Set A"),
+        Some("Digitone II · Set A"),
         "the box type, then the snapshot's name"
     );
     assert_eq!(

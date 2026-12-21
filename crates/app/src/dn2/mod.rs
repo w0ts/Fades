@@ -364,14 +364,21 @@ impl Runtime {
 
     /// Deck `d`'s box's device type, once Fades knows what it runs.
     pub fn device_type(&self, d: usize) -> Option<String> {
-        let id = self.chosen.get(d)?.as_ref()?;
-        let facts = self.facts.get(d)?.as_ref()?;
-        Some(crate::snapshots::rules::device_type(id, facts.wishes))
+        self.deck_box(d).map(|b| b.device_type)
     }
 
-    /// The device types of the boxes plugged in, for the library: a box a
-    /// deck plays, once Fades knows what it runs, by its type ("Wishes"),
-    /// any other by its model.
+    /// Deck `d`'s box for the library, once Fades knows what it runs.
+    pub fn deck_box(&self, d: usize) -> Option<crate::snapshots::rules::DeckBox> {
+        let id = self.chosen.get(d)?.as_ref()?;
+        let facts = self.facts.get(d)?.as_ref()?;
+        Some(crate::snapshots::rules::DeckBox {
+            device_type: crate::snapshots::rules::device_type(id),
+            wishes: facts.wishes,
+        })
+    }
+
+    /// The device types of the boxes plugged in, for the library: each by
+    /// its model.
     pub fn plugged_types(&self) -> Vec<String> {
         self.boxes
             .iter()
