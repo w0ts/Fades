@@ -254,7 +254,7 @@ fn viewport() -> egui::ViewportBuilder {
             .with_active(false)
             .with_window_level(egui::WindowLevel::AlwaysOnBottom);
     }
-    if let Some(icon) = icon::app_icon() {
+    if let Some(icon) = icon::window_icon() {
         viewport = viewport.with_icon(icon);
     }
     viewport
