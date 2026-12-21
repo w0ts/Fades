@@ -1,6 +1,6 @@
-//! Preferences' Library nodes: the left pane's top-level items in the
-//! pane's order, each with its show tick (when it may be hidden). Under them
-//! Order, folded: the buttons that move an item up or down, and Reset order.
+//! Preferences' Library nodes: one folded list of the left pane's top-level
+//! items in the pane's order, each row with its show tick (when it may be
+//! hidden) and the buttons that move it up or down; Reset order under it.
 
 use eframe::egui::{self, Ui};
 
@@ -23,29 +23,18 @@ pub(super) fn library_nodes(ui: &mut Ui, s: &mut Settings) {
     // A feature that is off takes its nodes with it: no tick to bring back.
     // (The Trash shows by itself, where it is the app's own and not empty.)
     let off = s.features.tree_nodes(&[TreeNode::Trash]);
-    let offered = |item: &TreeNode| !off.contains(item);
-    for &item in order.iter().filter(|i| offered(i)) {
-        show_tick(ui, s, item, item.name());
-        // The archive is History's: its tick right under it.
-        if item == TreeNode::History {
-            ui.horizontal(|ui| {
-                ui.add_space(Space::L);
-                show_tick(ui, s, TreeNode::Archive, TreeNode::Archive.name());
-            });
-        }
-    }
-    text::note(
-        ui,
-        tr("Untick a node to hide it from LIBRARY; nothing is deleted."),
-    );
-    egui::CollapsingHeader::new(tr("Order"))
+    // Open while the search collects the page's words, so the names are found.
+    let open = search::collecting(ui).then_some(true);
+    egui::CollapsingHeader::new(tr("Nodes"))
         .id_salt("library-nodes-order")
         .default_open(false)
-        .show(ui, |ui| order_rows(ui, s, &order, &off));
+        .open(open)
+        .show(ui, |ui| node_rows(ui, s, &order, &off));
 }
 
-/// The nodes shown, each with its up and down buttons, and Reset order.
-fn order_rows(ui: &mut Ui, s: &mut Settings, order: &[TreeNode], off: &[TreeNode]) {
+/// The nodes shown, each with its tick and its up and down buttons, and
+/// Reset order.
+fn node_rows(ui: &mut Ui, s: &mut Settings, order: &[TreeNode], off: &[TreeNode]) {
     let offered = |item: &TreeNode| !off.contains(item);
     let first = order.iter().position(offered);
     let last = order.iter().rposition(offered);
@@ -58,11 +47,19 @@ fn order_rows(ui: &mut Ui, s: &mut Settings, order: &[TreeNode], off: &[TreeNode
                 if !offered(&item) {
                     continue;
                 }
-                ui.label(tr(item.name()));
+                show_tick(ui, s, item, item.name());
                 if let Some(up) = step_buttons(ui, first < Some(i), Some(i) < last) {
                     chosen = Some(Move::Step(item, up));
                 }
                 ui.end_row();
+                // The archive is History's: its tick right under it, no arrows.
+                if item == TreeNode::History {
+                    ui.horizontal(|ui| {
+                        ui.add_space(Space::L);
+                        show_tick(ui, s, TreeNode::Archive, TreeNode::Archive.name());
+                    });
+                    ui.end_row();
+                }
             }
         });
     if ui
@@ -79,7 +76,9 @@ fn order_rows(ui: &mut Ui, s: &mut Settings, order: &[TreeNode], off: &[TreeNode
     }
     text::note(
         ui,
-        tr("Move a node with its arrows here, or drag it by its name in the pane."),
+        tr(
+            "Untick a node to hide it from LIBRARY; nothing is deleted. Move a node with its arrows here, or drag it by its name in the pane.",
+        ),
     );
 }
 
